@@ -20,6 +20,7 @@ import { gitBash } from "../tools/run.mjs";
 import { scratch } from "./scratch.mjs";
 import { launch, store } from "../settings.mjs";
 import { apply, call, empty, listen } from "../web/state.js";
+import { typeOf } from "../web/figures.js";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const { home, repo, work, other, port: free, log, lock, starts, alive, engine } = await scratch("keyhole-app-");
@@ -106,6 +107,9 @@ try {
     // files run as the 4-bit-experts file does (results/quants.md); the files being checked have no start yet.
     assert.deepStrictEqual([wordOf({ file: "Qwen4-35B-A3B-UD-Q5_K_M", mode: "Exact" }), wordOf({ file: "Qwen4-35B-A3B-Q8_0", mode: "Never waiting" }), wordOf("qwen4-35b-q4"), STARTS.find(s => s.word === "qwen4-35b-q4").file.id,
         STARTS.some(s => s.file.checking), plan("qwen4-35b-q6kxl", {}, repo).args.slice(2, 6).join(" ")], ["qwen4-35b-q5km", "qwen4-35b", "qwen4-35b-q4", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", false, "--ctx 32768 --ram-gb 17"]);
+    // The side bar's File of each start: the catalog's name of the file after its model's, unsloth's files included.
+    assert.deepStrictEqual(state.app.modes.map(m => typeOf(m)), ["Q8_0", "Q8_0", "UD-Q5_K_M", "UD-Q4_K_M", "Q8_0-experts-IQ4_NL", "UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL",
+        "Q8_0", "Q8_0-experts-IQ4_NL", "IQ4_NL", "IQ4_NL", "IQ4_NL", "IQ4_NL", "Q8_0"]);
     const ud = plan({ file: "Qwen4-35B-A3B-UD-IQ4_XS", mode: "Exact" }, { KEYHOLE_CTX: "262144" }, repo);
     assert.deepStrictEqual([ud.args[0].replaceAll("\\", "/"), ud.args.slice(2).join(" "), ud.env.KEYHOLE_HALVES, ud.env.KEYHOLE_KV16, ud.env.KEYHOLE_WARM],
         ["models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "--ctx 262144 --ram-gb 16", "0", "1", undefined]);

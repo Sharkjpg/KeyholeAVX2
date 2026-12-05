@@ -99,6 +99,16 @@ experts' 68 GB, about 2%. The whole game is to have the right 2% close at hand, 
 - **Built for real work.** Claude Code, long sessions with the context kept between requests, tool
   calls, pictures, and an app that shows where every expert sits and how fast each reply was.
 
+## The app
+
+![The chat: the model reads, writes and runs things in its folder, with the page it builds live beside it](assets/screenshots/chat.png)
+
+| Start: a file, its mode, and where its experts will sit on this PC | Models: each file checked by SHA-256, what fits this PC marked |
+|---|---|
+| ![The Start page](assets/screenshots/start.png) | ![The Models page](assets/screenshots/models.png) |
+
+The real app against its scripted engine, drawn by `node assets/screenshots/src/capture.mjs`.
+
 ## Get started
 
 1. Download `Keyhole-VERSION-windows-x64.zip` from the release (48 MB) and unpack it anywhere.

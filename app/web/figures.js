@@ -9,6 +9,9 @@ export const MODEL = word => (/^qwen4-35b/.test(word) ? "Qwen4-35B-A3B" : /^qwen
 
 /** A start's word as the catalog names it: its file, its mode, its model (the app's `modes`). */
 export const startOf = (app, word) => app?.modes?.find(m => m.word === word) ?? null;
+/** A start's file type, as the side bar names it: the catalog's name of the file after its model's
+ *  (Qwen4-35B-A3B-UD-IQ4_XS: UD-IQ4_XS; Qwen3.8-Flash-Next-IQ4_NL: IQ4_NL). Empty without a start. */
+export const typeOf = start => (start?.file.startsWith(`${start.model}-`) ? start.file.slice(start.model.length + 1) : "");
 
 /** All the experts there are: 48 layers of 512 (docs/architecture.md). The SSD holds every one. */
 export const EXPERTS = 48 * 512;

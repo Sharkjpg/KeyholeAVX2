@@ -114,7 +114,9 @@ export function drawSide() {
     if (screen || which !== "engine") return;
     const { what, shape } = engineState(st), words = running(st), loading = app && ["waiting", "starting", "loading"].includes(app.phase), mode = app?.ran?.mode;
     const since = loading ? Math.round((Date.now() - app.since) / 1000) : 0;
-    const quant = /\((IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)/.exec(s.model ?? "")?.[1] ?? (/^qwen4-35b-(q4|unc)$/.test(mode ?? "") ? "IQ4_NL" : /^qwen-q8$|^qwen4-35b/.test(mode ?? "") ? "Q8_0" : /^qwen/.test(mode ?? "") ? "IQ4_NL" : "");
+    // The file's type: for a start the app made, from the catalog's name of the file (the mode's word alone named every
+    // unsloth file Q8_0); for an engine started from a terminal, the type its log's name of the file ends with.
+    const quant = F.typeOf(F.startOf(app, mode)) || (/\((IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)/.exec(s.model ?? "")?.[1] ?? "");
     const head = c.head ? c.head.replace(/^on, up to (\d+) drafts a pass$/, "on, $1 drafts") : app?.ran && /^qwen(-exact)?$|^qwen4-35b/.test(mode) ? "starting" : "";
     const state = el("span", { class: "panel-state" }, el("span", { class: "lamp " + shape }), loading ? `loading, ${since} s` : load && what === "Ready" ? `ready, loaded in ${load.seconds.toFixed(1)} s` : what.toLowerCase());
     const writing = s.state === "Writing", rate = writing ? parseFloat(s.speed) : c.rate;
