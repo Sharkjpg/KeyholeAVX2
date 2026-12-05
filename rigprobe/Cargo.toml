@@ -1,0 +1,15 @@
+[package]
+name = "rigprobe"
+version = "0.1.0"
+edition = "2021"
+description = "Measures a PC for Keyhole: memory bandwidth, the GPU's kernels, what Vulkan offers"
+license = "Apache-2.0"
+authors = ["iTroy0"]
+publish = false
+
+[dependencies]
+keyhole-engine = { path = "../engine" } # the MXFP4 kernel that rigprobe benchmarks
+wgpu = "24"
+ash = "0.38" # same version wgpu-hal 24 uses; needed for the one memory type wgpu cannot request
+pollster = "0.4"
+serde_json = "1"

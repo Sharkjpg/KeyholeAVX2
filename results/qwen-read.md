@@ -1,0 +1,1093 @@
+# Where a prompt's time goes, and what could halve it
+
+**Status:** A study of where a prompt's time goes (2026-11-26), written as measurement with nothing built, then extended. Where its first sections say a lever was not built, the later sections report what was: see "The batch's rows lent to experts" and, for the drive after the file was written anew, "The file written anew" and "The drive by read size" (2026-11-29). Numbers of the day: [now.md](now.md).
+
+In this file: [In short](#in-short) · [The ranked list](#3-the-ranked-list) · [The batch's rows lent to experts](#the-batchs-rows-lent-to-experts-2026-11-27) · [The file written anew](#the-file-written-anew) · [The drive by read size](#the-drive-by-read-size-one-matrix-a-read-stays-2026-11-29) · [Two pieces a layer at a time](#two-pieces-a-layer-at-a-time-2026-12-04) · [Qwen4-35B-A3B's read: the GPU's part](#qwen4-35b-a3bs-read-the-gpus-part-2026-12-04)
+
+A study of 2026-11-26. A prompt is read in
+pieces of up to 1,024 positions; the kernel work of the last two days went into a written token. The
+question: where a piece's time goes, and what each way of making it shorter would give, cost and risk.
+Nothing was built: every run is main's engine as built at 18:15 (main 2d2c8fd's code, `208bb6e` now).
+Outputs are in `results/cache/qwen-read/` (not shipped) (a1 to a4 the runs; `run.sh` holds every
+engine run's command, `drive.py` splits a run's SSD log by piece, `route.py` counts what pieces of each
+size pick; `session-*.txt` are a real session's count lines, below). Every number is one run.
+
+## In short
+
+- **A piece of 1,024 is three things one after the other, with the drive under all of them**: the
+  GPU's fixed part and the read-back of the picks (58 to 64 ms a layer), the moves (0 to 25), the CPU's
+  experts (52 to 76); 111 to 165 ms a layer, 5.3 to 7.9 s a piece. The GPU's kernels alone take 37 of
+  those 58 to 64 ms (`engine timing`); 20 to 26 ms a layer are the hand-off and the CPU's work on what
+  comes back, not timed apart.
+- **The drive is the floor, and it is nearly reached.** A piece reads 6,600 to 12,800 experts (18 to 35
+  GB) from the SSD at 4.6 to 4.8 GB/s: the drive is busy 73 to 97% of the piece. The code prompt's
+  first piece: 7.66 s of 7.93. The records' "SSD 2.4 to 4.6% of the picks" are only the picks whose
+  read had not begun when they were wanted: the read-ahead brings the rest into RAM first, and they
+  count as RAM's. So anything that makes the GPU or the CPU faster gains at most what the drive leaves:
+  0.3 s of the code piece's 7.9, 0.7 to 1.5 s of an encyclopedia piece's 5.2 to 7.0.
+- **What moves the floor is reading each expert for more positions.** Batches of up to 2,048 (a flag,
+  measured): the 2,743-token text in 15.5 s for 18.2 and 17.7 (176 tok/s for 151 and 155), the code
+  prompt in 9.5 s for 12.3 and 12.4 (143 for 110 and 109); the drive read 25% fewer experts in both.
+  But it takes 247 experts from VRAM, and over real1 that costs the replies about what
+  it gives the reading: not worth it as a default. (Built since, behind a switch: the rows' part past
+  1,024 positions holds experts while no longer piece runs, which keeps that read's speed for all but
+  13 to 30 experts: "The batch's rows lent to experts", below.)
+- **What could halve it**, by these numbers (estimated, nothing built): a piece read layer by layer
+  over several pieces of 1,024 positions (the rows stay as they are; each expert read from the drive
+  once for all of them), with the GPU's fixed part of one piece under the CPU's experts of another.
+  Ranked list and its seconds below. The one to build first is the first half of that: two pieces of
+  1,024 a layer at a time, whose gain the batch of 2,048 has already measured (24% of a piece),
+  without its VRAM.
+
+## A real session, by its count lines
+
+The server's log (`results/cache/code.log`) holds a line of record for each request
+and a line where each piece ends ("now msg_N: read D of F in S s"): counts and seconds only, which is
+all that was read of it (`grep -E` on those two forms; `session-requests.txt`, `session-pieces.txt`).
+47 requests, context 65,536, `KEYHOLE_IQ4` and `KEYHOLE_KV16` (3,766 experts in VRAM at load):
+
+| reads | requests | tokens | seconds | tok/s |
+|---|---|---|---|---|
+| fewer than 256 tokens (a tail: one piece that trades nothing, the old way) | 33 | 1,801 | 51.4 | 35 |
+| 256 to 1,023 | 7 | 4,286 | 44.5 | 96 |
+| 1,024 or more | 7 | 36,924 | 267.7 | 138 |
+| all | 47 | 43,011 | **363.5** | 118 |
+
+Writing took 2,358.9 s (86,940 tokens): reading is 13% of the session, and the long reads three
+quarters of it. The read of 18,513 tokens after Claude Code compacted the conversation, by piece:
+9.5 and 9.3 s for the first two, then 5.7 to 8.2 s (7.0 on average, 146 tok/s) for the next 16 out to
+position 18,432, and 3.1 s for the tail of 81. The pieces do not slow as the context grows past 2,050
+positions (where the indexer starts choosing). The first request of 1,682 tokens: 8.5 s for its first
+1,024 and 7.3 s for the other 658.
+
+## 1. The split of a piece of 1,024
+
+The `read` and `code` words of `results/cache/qwen-read/run.sh` (the `read` word of an earlier study as it
+was, plus the SSD log and the routing):
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SSD_LOG=OUT.bin $E run $MFLASH $WARMQ $C/qwen-engine/wiki-tokens.bin --tokens 20 --ctx 32768 --batch 1024 --ram-gb 24 --no-wait 0 --learn ROUTE.bin
+KEYHOLE_TIMES=1 KEYHOLE_SSD_LOG=OUT.bin $E run $MFLASH $WARMQ $C/qwen-engine/code.bin      --tokens 20 --ctx 32768 --batch 1024 --ram-gb 24 --no-wait 0 --learn ROUTE.bin
+python -I ssdprobe/ssdlog.py OUT.bin          # where the run starts in the log's clock (its longest idle gap)
+python -I results/cache/qwen-read/drive.py OUT.bin START SECONDS...    # each piece's reads, from its ms a layer x 48
+```
+
+(`a1-split.txt`; the same two runs again in `a2-timing-repeat.txt`: 17.7 s for 18.2 and 12.4 for
+12.3, the drive's reads 24,144 for 23,729 and 17,973 for 18,039.) The code prompt's split was already
+in the records (`d3-code-mine.txt` of another study: the same build at a context of 65,536, 58.3,
+21.6 and 77.6 ms a layer where this run has 59.6, 24.6 and 75.6); what is new is the drive under it
+and the text.
+
+| ms a layer (x 48 = the piece) | the text, 0 to 1,024 | the text, 1,024 to 2,048 | the text, 2,048 to 2,743 | the code, 0 to 1,024 | the code, 1,024 to 1,354 |
+|---|---|---|---|---|---|
+| until the picks are read: the GPU's fixed part, the read-back, the CPU's look at it | 57.6 | 63.5 | 49.5 | 59.6 | 23.5 |
+| the moves (and the shared expert's submission) | 0.1 | 9.0 | 5.6 | 24.6 | 0.8 |
+| the scratch (RAM's experts that 32 positions or more picked, through the GPU) and VRAM's experts' tables | 1.4 | 5.1 | 1.4 | 5.4 | 0 |
+| the CPU's experts, with the waits for the drive | 51.8 | 67.2 | 50.9 | 75.6 | 59.5 |
+| a layer | 110.9 | 144.8 | 107.4 | 165.2 | 83.8 |
+| the piece, s | 5.32 | 6.95 | 5.16 | 7.93 | 4.02 |
+| VRAM's experts on the GPU's clock (by expert) | 16.0 ms, 2.11 us a pair | 15.1, 2.34 | 11.6, 2.38 | 23.2, 3.36 | (the old way) |
+| of the piece's picks, VRAM's | 74.0% | 62.7% | 69.9% | 67.4% | |
+| the drive: experts read during the piece | 6,737 (18.6 GB) | 9,412 (26.0) | 7,580 (21.0) | 12,819 (35.4) | 5,220 (14.4) |
+| the drive busy | 3.86 s, 73% | 5.48, 79% | 4.50, 87% | 7.66, 97% | 3.16, 79% |
+| the main thread waited for it | 0.02 s | 0.05 | 0.18 | 1.07 | 1.51 |
+
+The prompts as a whole: the text 2,743 tokens in 18.2 s = 150.7 tok/s, picks VRAM 68.7%, RAM 28.9%,
+SSD 2.4%; the code 1,354 in 12.3 s = 110.0 tok/s, picks 67.7%, 27.7%, 4.6%. Experts in VRAM 3,473 (the
+budget read 15.61 GB on that load) and 3,570.
+
+- **The GPU's fixed part**: `engine timing $MFLASH $WARMQ --ctx 4096 --batch 1024` (`a2-timing-repeat.txt`):
+  a run of 1,024 from position 0 alone takes 2.06 ms a position, of which 0.35 are VRAM's experts the
+  old way (a piece of 512 or more computes them by expert instead) and 1.15 the Q8_0 products (2.8 T
+  multiply-adds a second, a quarter of the card's fp32 rate); the delta rule 0.28, the IQ4_NL products
+  0.29, the attention 0.07, all else 0.11. So 36.5 ms a layer for 1,024 positions, and about 0.9 more
+  for the router run ahead on h′ (the guesses); the piece measures 57.6. **The other 20 ms a layer were
+  not timed apart.** By reading `piece`: the copies of the picks, h′ and the guesses to RAM (12.7 MB,
+  some 0.5 ms), turning 2.6 million words of h′ into floats, and choosing the ten guesses of each of
+  1,024 positions (a sort of 512 a position) are all on the main thread, perhaps 7 to 9 ms; the rest
+  is not accounted for (the GPU's clock between two layers, its kernels slower after 50 ms idle, or
+  something else). At 2,048 positions it is 111.1 ms for some 78 by the kernels: it grows with the
+  positions, so it is not a fixed latency. One timing line (GPU timestamps around a piece's first
+  submission of a layer, the CPU's clock around the parse and the guesses) would settle it.
+- **The CPU's experts**: 2,300 to 2,700 picks a layer outside VRAM and the scratch, 22 to 27 us a pick
+  with the expert's read from RAM (45 us, shared by its picks) included: the records' 24. The waits
+  for the drive are inside this line: 1 to 4 ms a layer on the text, 22 on the code's first piece.
+- **The drive**: 921,600-byte reads, eight in flight, 4.6 to 4.8 GB/s (4.2 to 4.3 in the runs of 2,048, beside
+  other work). The read-ahead (the next layer's router on this layer's h′, ten guesses a
+  position) asks for 25,858 experts in the text's run, 20,211 of them already in RAM. A piece needs
+  about 280 experts a layer that VRAM lacks (`route.py`: the text 278, the code 273, with VRAM holding
+  each piece's own most picked); RAM, 8,642 experts for all 48 layers, cannot keep a piece's 13,000:
+  as the piece goes through the layers RAM makes room with the layers it is done with, so the next
+  piece finds the first layers' experts gone and reads them again.
+- **The moves** are worth their time when the text is unlike what VRAM holds: on the code (a warm-up of
+  encyclopedia text) VRAM holds 10% of the picks by the warm-up's own choice and 67% after the moves
+  (`route.py`, the warm-up's hot set against the piece's own); they cost 1.2 s of the 7.9.
+- **A piece under 512 positions goes the old way** (VRAM's experts by position, no scratch) and re-reads
+  what the piece before read: the code's last 330 positions take 4.0 s (82 tok/s), 5,220 experts read;
+  in the session, 490 positions in 7.7 s and 329 in 6.6.
+
+## 2. What it could become
+
+### A batch's RAM experts on the GPU
+
+It is half built: a piece of 512 or more sends RAM's experts that 32 positions or more picked
+through a scratch to the GPU (qwen4.rs, "A long piece"). The premise, an expert serving about
+20 positions in a batch of 1,024, holds for all of a layer's picked experts (26 on the text, 19 on the
+code); **for those VRAM lacks it is 7 to 10** (`route.py`, VRAM holding each piece's most picked): of
+their picks, 83% (text) and 73% (code) are of experts picked 8 times or more, 14% and 11% of 32 or more.
+
+What an expert costs each way, from these runs and the records: on the CPU 45 us and 17 to 22 us a
+pick; through the scratch 0.09 ms of packing on the CPU (from the store into memory the GPU copies
+from: the memory's rate, both ways) and 0.096 ms of the GPU's copy (2.76 MB at 28.8 GB/s), then 2.1
+to 3.4 us a pick on the GPU. The scratch is packed before the CPU starts its own experts and each round
+waits for the copy of the one before, so it is on the layer's path: it pays for an expert of 8 picks
+or more on the CPU's side, and the GPU idles 36 to 52 ms a layer while the CPU works.
+
+**Where the scratch's room comes from** is not the question: it lives in the mixers' and the VRAM
+experts' rows, idle between a layer's router and the next layer, and holds 32 experts at 1,024
+positions (more at 2,048: the rows grow). The 500 MB kept free (`MARGIN`) are for Windows and the
+allocator; a batch's rows (620 MB) are what a batch of 2,048 doubles.
+
+**What it can give: the drive's slack, no more.** The code's first piece has 0.3 s of it; the text's
+pieces 0.7 to 1.5 s.
+
+**Measured with the switch that exists** (`read:--scratch-from,8 code:--scratch-from,8`,
+`a4-scratch8.txt`): RAM's experts of 8 picks or more through the scratch.
+
+| ms a layer | the text's three pieces: from 32 (a1) | from 8 | the code's first piece: from 32 | from 8 |
+|---|---|---|---|---|
+| until the picks are read | 57.6, 63.5, 49.5 | 49.8, 57.9, 47.3 | 59.6 | 57.9 |
+| the scratch: waiting for the GPU's copy before, packing, the rest | 0, 0.9, 0.5; 0.2, 4.1, 0.8; 0, 1.0, 0.4 | 16.0, 17.7, 1.9; 16.3, 23.0, 4.0; 8.0, 13.6, 3.6 | 0, 3.7, 1.7 | 26.4, 22.1, 7.5 |
+| the CPU's experts | 51.8, 67.2, 50.9 | 20.6, 30.5, 37.2 | 75.6 | 46.3 |
+| a layer | 110.9, 144.8, 107.4 | 106.1, 139.1, 114.1 | 165.2 | 181.5 |
+| the prompt | 18.2 s (17.7 the repeat) | 18.1 | 12.3 (12.4) | **13.7** |
+
+The CPU's part falls by 30 to 34 ms a layer and the scratch's takes all of it back. Two things put the
+scratch on the layer's path: the CPU packs every scratch expert before it starts its own (0.09 to 0.11
+ms each, at the memory's rate), and a round's copy waits in the GPU's one queue behind the layer's VRAM
+experts, so the next round's packing waits for it (16 to 26 ms a layer). On the code, where the drive
+is the path, it is 11% slower, as the record said of 16 and 8 before. The cure would be RAM the GPU
+copies from by itself (the store's 24 GB as `Gpu::host` memory in VRAM's layout, the second pass's
+"What a token spends in no layer": no packing, the copy alone), and even then it gives the drive's
+slack: not worth its 24 GB in the driver's hands at 1,024. At 2,048 and more an expert serves twice
+as many positions and the scratch already pays as it is (the batch of 2,048 below).
+
+One thing this run shows beside its question: "until the picks are read" is 2 to 8 ms a layer shorter
+when the GPU computes the scratch's experts while the CPU works. The GPU then idles less before the
+next layer's kernels. That fits part of the 20 ms being the GPU's state after 50 ms idle; one run,
+a hint and not a measurement.
+
+### Which experts VRAM holds while a long prompt is read
+
+Every piece of 256 positions or more trades by `standing`: the experts written tokens used, then the
+piece's own most picked. After a compaction the read starts from zero and `reset` puts the written
+counts back to the seeded ones (none), so the 18,513-token read traded by its own pieces' counts.
+That is right for the read itself: the moves are what makes VRAM serve two thirds of a piece's picks
+on a text it was not warmed for (the code: 10% by the warm-up's set, 67% after the moves; the moves
+cost 1.2 s of 7.9), and on text it was warmed for they cost nothing (0.1 to 9 ms a layer). Trading
+only in a read's last piece would save the moves' 0 to 1.2 s a piece and lose that share. No change
+priced here gains; what VRAM should hold for the reply after a long read is the hot-set study's
+question (`results/qwen-hot.md`), not the read's.
+
+### The batch's size
+
+Measured, the same build, both prompts in batches of up to 2,048 (`read:--batch,2048 code:--batch,2048`,
+`a3-batch2048.txt`):
+
+| | text, 1,024 (two runs) | text, 2,048 | code, 1,024 (two runs) | code, 2,048 |
+|---|---|---|---|---|
+| experts in VRAM | 3,473; 3,570 | 3,323 | 3,570 | 3,323 |
+| the prompt | 18.2 s, 17.7 | **15.5** | 12.3, 12.4 | **9.5** |
+| tok/s | 150.7, 154.8 | 176.5 | 110.0, 109.4 | 143.0 |
+| experts read from the drive | 23,729; 24,144 | 17,968 | 18,039; 17,973 | 13,467 |
+| the drive busy | 13.8 s; 14.4 | 11.7 | 10.8; 10.8 | 8.6 |
+
+The piece of 2,048 of the text, ms a layer: until the picks 111.1, the moves 3.0, the scratch 20.5,
+the CPU's experts 60.3: 195 ms for 2,048 positions where two pieces of 1,024 take 256. The CPU's part
+halves because the scratch takes more (experts picked 32 times or more carry 50% of the outside picks
+at 2,048, 15% at 1,024). The code as one piece of 1,354: 9.0 s where 7.9 + 4.0 were.
+
+Smaller batches, measured in another study: 512 and 256 read the code at 77.9 and 63.7 tok/s.
+
+**Against the replies**: a batch's rows are 605 KB a position (at 65,536 positions 637: the scores' row
+grows with the context), so 2,048 takes 247 experts from VRAM, worth 0.3 to 0.9 ms of a written token by
+the records (100 experts are 0.13 to 0.35 ms): 1.3 to 3.7% of the session's 2,359 s of writing, 31 to
+87 s, against 20 to 25% of its 268 s of long reads, 54 to 67 s. A wash; not a default. (The written
+tokens of the 2,048 runs are not comparable: other work ran beside them, 81 us a call.)
+
+## 3. The ranked list
+
+Seconds on a real session's 18,513-token read (133.7 s; 130.6 of it in 18 pieces of 1,024) and on a first
+request of 1,700 tokens (1,682: 15.8 s, a piece of 1,024 and one of 658). Estimates scale each piece
+by what the runs above measured; "the same bits" is exact mode's: routing exact and waited for, the
+lab's picks, the `--still` gates' hashes unmoved (a piece of fewer than 512 positions keeps a step's
+bits; a longer one has given a sum order that follows what RAM holds since the long way was built,
+and keeps that).
+
+| | what it could give | cost to build | what could go wrong |
+|---|---|---|---|
+| **1. Two pieces of 1,024 read a layer at a time** (layer-major: the GPU's fixed part of each, then each expert read and computed once for both; the rows stay at 1,024, the second piece's residual, 40 KB a position, waits in a buffer of its own) | the batch of 2,048's 24% of a piece, without its 247 experts: the 18,513 read 133.7 → about 102 s (−31); the first request 15.8 → about 12 (−3.9, one call of 1,682 as the code's 1,354 measured) | high: `piece` becomes a loop of sub-pieces inside each layer (their own read-backs, the trades by both counts, the indexer's ring and the rows' liveness per sub-piece); the server's `feed` sends two pieces a call, so checkpoints and "read D of F" come every 2,048 | a liveness misread hides where only picks and KL guard; checkpoints twice as far apart (a prompt that differs reads up to 2,047 positions again, not 1,023); the head and pictures run through the same functions |
+| **2. The same over four pieces** | `route.py`: experts needed outside VRAM fall from 14.6 a position (1,024) to 10.3 (2,048) and 6.2 (4,096); by the measured share the drive reads (0.6 to 0.85 of what is needed), about half of today's; with the scratch taking 75 to 80% of the outside picks the CPU's part falls again. About 4.1 s per 1,024 positions where the text's middle piece takes 6.95 (the session's pieces 7.0): the 18,513 read about 80 s (−54); the first request as item 1 (1,682 positions are two sub-pieces) | item 1's, with 120 MB more for the waiting residuals (about 45 experts) | as item 1; RAM must hold a layer's 355 outside experts at once (1 GB: it does) |
+| **3. The GPU's fixed part under the CPU's experts** (the second sub-piece's or the next layer's GPU work while the CPU computes) | at 1,024 today only the drive's slack: 0.3 s of the code's piece, 0.7 to 1.5 s of the text's; over items 1 and 2, where the drive has room, a layer would take about the larger of the GPU's 75 to 80 ms (fixed part and its experts) and the CPU's 20 to 30: about 3.7 s per 1,024 positions, the 18,513 read about 73 s (−61: **the half**); the first request about 9 s (−7), where the drive's reads for 1,682 positions in one go, some 14,500 experts, take 8.7 s | medium on top of item 1 (two sub-pieces' state in flight, events between them) | the CPU's sums reach the next layer later than they are ready; a CPU expert computed for one sub-piece and again for the other is read from RAM twice (45 us each, cheap) |
+| **4. The 20 ms a layer between the GPU's kernels and the picks in hand** | up to 0.96 s a piece of 1,024 where the drive leaves room (the text's pieces, not the code's): the 18,513 read 0 to −17 s | small for the timing line that says what it is; small to medium for the cure (the guesses' sort and h′'s parse over the pool's threads, if that is it) | none to the bits (bookkeeping), if the read-ahead keeps its order |
+| **5. RAM's experts of 8 picks or more through the scratch** (`--scratch-from 8`, a flag) | measured: nothing on the text (18.1 s for 18.2 and 17.7), 11% slower on the code (13.7 for 12.3); with RAM the GPU copies from by itself, at most the drive's slack (0.3 to 1.5 s a piece) | none as a flag; high for the RAM the GPU reads (24 GB of `Gpu::host`, a second layout) | the packing and the GPU's one queue put the scratch on the layer's path |
+| **6. A tiled kernel for the batch's Q8_0 products** (1.15 of the GPU's 1.71 ms a position, at a quarter of the card's fp32 rate) | about 12 ms a layer per 1,024 (−0.6 s a piece) once items 1 to 3 make the GPU the path; nothing before | medium: a kernel, each output's sum in the step kernel's order (the fma rule) | tiling the inner dimension would break a batch's bits against a step's; the batch's and the step's kernels then differ in code |
+| **7. Batches of 2,048 (a flag)** | measured: 24% of a piece, the 18,513 read −31 s, a first request −3.9 s | none | the replies lose 247 experts: 31 to 87 s of the session's writing against 54 to 67 s of its reading |
+| **8. Tails (33 reads of fewer than 256 tokens, 51 s of the session)** | nothing found: a tail's expert serves one or two positions, which the CPU computes for less than the GPU's copy alone (45 + 22 us against 96) | | |
+| **9. No trades in a long read but its last piece** | negative on text unlike VRAM's (the code's VRAM share 10% for 67%); 0 to 1.2 s a piece saved | | |
+
+**The one I would build first: item 1**, two pieces of 1,024 positions a layer at a time. Of all
+the list, it is the only gain that is already measured (the batch of 2,048: 24% of a piece, 25% fewer
+reads from the drive), it reaches the code-like reads where the drive leaves nothing for items 3 to
+6, and it is the frame that items 2 and 3, which together make the half, are built in. Before it, the
+timing line of item 4 (one rig job), since it says what an eighth to a sixth of every piece is. Not before it:
+anything that only makes the GPU or the CPU faster at 1,024.
+
+## What is not tested
+
+- **Every number is one run** (the 1,024 runs twice, within 3%). Item 1's to item 3's seconds are
+  estimates scaled from the batch of 2,048 and `route.py`'s counts; nothing of them is built. The 4,096
+  case's drive reads are a ratio carried over from 1,024 and 2,048, not measured.
+- **The real session's configuration** (`KEYHOLE_IQ4`, `KEYHOLE_KV16`, a context of 65,536) was not run: the
+  runs are at 32,768 without switches. The session's pieces (7.0 s for 1,024) were taken from its log
+  with nothing of its text or its routing, so the drive's share in a session's piece is not known; the
+  two texts here bracket it (73 to 97% busy).
+- **The 20 ms a layer** in "until the picks are read" are not taken apart (it needs a build; none was
+  made).
+- **Contexts past 2,743 positions** were not run: the session's pieces out to 18,432 positions (5.7 to
+  8.2 s, no slower late than early) are the only evidence that a piece costs the same deep in a context.
+- **The bits of items 1 to 3** are argued, not shown: the batch kernels give a step's numbers whatever
+  the run's length, and the sub-pieces of a layer would run in the order its pieces run now.
+- **A batch of 2,048's replies** were not measured beside other work; their cost is the
+  records' rate for experts in VRAM.
+- No control was run.
+
+## The batch's rows lent to experts (2026-11-27)
+
+The question: pieces of 2,048 read a long prompt faster, but their rows keep experts out of VRAM for
+good ("The batch's size", above). Could the rows' part for positions past 1,024 hold experts while no
+long piece runs, give them up when one comes and take them back when the reply starts, and what would
+that cost the reply's first tokens? Outputs are in `results/cache/read-lend/` (not shipped); `run.sh`
+holds every engine run's command.
+
+### The batch's size on the engine as it stands
+
+Main 1b7674e, with one line added to `run` (when the reply's 1st, 10th and 50th tokens were written, and
+VRAM's share of their picks so far), one rig job each (`a1` to `a4`):
+
+```
+KEYHOLE_TIMES=1 $E run $MFLASH $WARMQ $C/qwen-engine/wiki-tokens.bin --tokens 200 --ctx 32768 --ram-gb 24 --no-wait 0 --batch 1024
+KEYHOLE_TIMES=1 $E run $MFLASH $WARMQ $C/qwen-engine/wiki-tokens.bin --tokens 200 --ctx 32768 --ram-gb 24 --no-wait 0 --batch 2048
+# and the same two on $C/qwen-engine/code.bin
+```
+
+| | text, 1,024 | text, 2,048 | code, 1,024 | code, 2,048 |
+|---|---|---|---|---|
+| experts in VRAM at load | 3,368 | 3,120 | 3,409 | 3,161 |
+| the prompt (2,743 and 1,354 tokens) | 19.5 s, 140.9 tok/s | **16.6 s**, 165.7 | 14.4 s, 94.2 | **10.5 s**, 128.8 |
+| the reply, 200 tokens | 35.1 tok/s | 32.7 | 38.1 | 39.1 |
+| VRAM's share of the reply's picks | 55.3% | 53.1% | 73.2% | 73.0% |
+| the reply's 1st, 10th and 50th token written at | 59, 541, 1,953 ms | 55, 558, 2,050 | 35, 235, 1,263 | 42, 241, 1,243 |
+| VRAM's share of the picks up to them | 17.3, 15.1, 37.1% | 16.0, 14.5, 36.0% | 70.2, 80.2, 72.3% | 61.0, 77.8, 74.7% |
+
+- **The gain holds**: 2.9 s of the text's 19.5 (15%) and 3.9 s of the code's 14.4 (27%), where the
+  study above had 14 to 17% and 23%. Both prompts read slower than then at either size (18.2 and
+  12.3 s at 1,024 then): the hour's PC, not the size.
+- **What it costs**: 248 experts fewer in VRAM at both loads, 224 of them the rows' room (1,024
+  positions more at 605 KB) and 24 the keys' (at load the keys' room is a batch's, and 2,048 positions
+  reach a second slot of each of the 24 shared buffers). After the text the reply found 2.2 points fewer
+  of its picks in VRAM, some 10 picks a token more for the CPU: 0.5 ms a token at its 46 to 51 µs an
+  expert. It wrote 2.4 tok/s slower, most of it the CPU's rate (45.7 µs an expert in the first run, 51.1
+  in the second, with other work on the PC). After the code, 0.2 points fewer and no slower.
+- **What a long read leaves the reply.** After the encyclopedia text VRAM held 15 to 17% of the first
+  ten tokens' picks at either size: the read's trades fill VRAM with what the text picked, and the
+  reply's moves bring in its own (37% by the 50th token, 53 to 55% over 200). After the code, 61 to 80%.
+
+### Built: `KEYHOLE_LEND=N`
+
+A switch, off unless the environment sets it, read where a command asks for pieces of 1,024 or more
+(`run`, `serve`, `chat`, `back`; `verify` with `--batch 1024`): the batch's rows are made for N positions
+(at most the context's) and a prompt goes in pieces of up to N (`engine/src/qwen4.rs`, the module's
+text, `Lend`).
+
+- **Where the rows are.** The rows are 33 buffers (605 KB a position in all), so their part for
+  positions past 1,024 is not one piece of memory but 33. All of them go on one block of VRAM, each a
+  buffer of its own over the block's memory (`Gpu::block`, `Gpu::alias`), laid out so that each row's
+  part past 1,024 positions starts on an expert's slot of 2.76 MB, the shorter rows in the gaps
+  (`lay_out`). The slots wholly inside those parts, 208 of them at 2,048 with a context of 32,768 (the
+  parts' 224 less what each row's part leaves of a slot), hold experts while no longer piece runs: the
+  block is one more home after the 24 shared buffers, of whole layers whose VRAM experts fill the slots,
+  the most that any choice of layers fits (`lenders`; 3 layers at 2,048). The kernels are unchanged:
+  a layer's experts are in one buffer, as before.
+- **Taking and giving back.** A piece of more than 1,024 positions first empties the slots: their
+  experts leave VRAM as the ones the keys reach do, counted as gone and read back into RAM behind
+  (`lend_out`). The first token written after it fills them again from RAM, of those layers' experts
+  the ones written tokens used most, then the ones used most lately (`lend_back`, as `come_back` gets a
+  context's experts back): nothing is read from the drive for it. The keys' first room is a piece of
+  1,024 positions', and a longer piece makes more (`make_room`).
+- **What orders it.** To wgpu the rows and the block's home are separate buffers, so it orders nothing
+  between them: a Vulkan barrier (all that was submitted before is done and seen) comes at each change
+  of hands, before the rows' first write over the slots and before the first expert written back.
+- **The guard.** The kernels check no index. Every run asserts that it files no more positions than
+  the rows have room for now (1,024 while the slots are lent: `rows_room`), and after every change the
+  table of where experts are is checked against the rows' layout: every expert of the block lies
+  inside it and clear of every row's positions a run may file, and none is there while a long piece
+  has the room (`lent_right`, `clear_of`). Unit tests: the layout on 2,000 random sets of rows (no two
+  rows over each other; every slot lent clear of the first 1,024 positions of every row and in the way
+  of some row's whole run; as many slots as the parts hold), the overlap rule at its edges, and the
+  choice of layers against every choice on 3,000 small cases (`cargo test`: all 110 pass).
+
+Measured: a prompt and a reply of 200 tokens with the rows lent and as the engine reads by default,
+in one rig job each pair, never waiting, a context of 32,768, 24 GB of RAM (`run2.sh`'s words
+`text-pair`, `code-pair`, `code-pair2`; outputs `b1` to `b3`):
+
+```
+KEYHOLE_LEND=2048 KEYHOLE_TIMES=1 $E run $MFLASH $WARMQ $C/qwen-engine/wiki-tokens.bin --tokens 200 --ctx 32768 --ram-gb 24 --no-wait 0 --batch 2048
+KEYHOLE_TIMES=1 $E run $MFLASH $WARMQ $C/qwen-engine/wiki-tokens.bin --tokens 200 --ctx 32768 --ram-gb 24 --no-wait 0 --batch 1024
+# and on $C/qwen-engine/code.bin: 1,024 first then lent, and again lent first
+```
+
+| | text: lent | text: 1,024 | code: 1,024 | code: lent | code: lent | code: 1,024 |
+|---|---|---|---|---|---|---|
+| order in the job | first | second | first | second | first | second |
+| experts in VRAM at load | 3,383 (208 in the rows' block) | 3,413 | 3,406 | 3,392 (208) | 3,383 (208) | 3,396 |
+| the prompt | **16.3 s**, 167.9 tok/s | 19.6 s, 139.8 | 13.9 s, 97.1 | **11.0 s**, 123.2 | **10.5 s**, 128.6 | 14.2 s, 95.6 |
+| the slots emptied; filled again from RAM | 0.5 ms; 69.1 ms | | | 0.5 ms; 87.1 ms | 0.6 ms; 68.1 ms | |
+| the reply | 31.9 tok/s | 31.1 | 40.0 | 31.8 | 36.4 | 36.9 |
+| VRAM's share of the reply's picks | 53.6% | 54.3% | 73.2% | 72.5% | 72.1% | 72.7% |
+| the reply's 1st, 10th, 50th token at | 122, 617, 2,060 ms | 55, 543, 2,017 | 30, 226, 1,255 | 145, 396, 1,677 | 111, 323, 1,406 | 32, 299, 1,402 |
+| the GPU idle until the CPU's sums, ms a token | 15.95 | 17.10 | 9.74 | 15.52 | 11.83 | 11.77 |
+
+- **The read is the batch of 2,048's.** 16.3 s for the text (16.6 at `--batch 2048` an hour before),
+  10.5 and 11.0 s for the code (10.5): 17% and 21 to 26% less than at 1,024 in the same job.
+- **The load keeps all but 13 to 30 experts** of what it holds at 1,024, where `--batch 2048` gives up 248:
+  the rows' 224 slots less the 208 lent, and the gaps of the block's layout (1.27 GB for 1.24 GB of rows).
+- **What the refill costs the reply: its first token, 68 to 87 ms**, the time of writing 208 experts
+  from RAM back into the slots (the 1st token at 111 to 145 ms for 30 to 55). Past it the reply finds
+  VRAM as the default does, less those 13 to 30 experts: 0.6 to 0.7 points less of its picks in VRAM in
+  all three pairs, which by the records' rate (a point is about 0.5 ms a token) is 0.3 ms of a 25 to 32
+  ms token. That is under what a run can tell: the reply wrote 0.8 tok/s faster lent on the text and
+  0.5 slower on the code when the lent run came first. In the one pair where the lent run came second
+  it wrote 31.8 tok/s for 40.0, with the GPU's part the same to 0.1 ms and VRAM's share 0.7 points less;
+  what grew was the CPU's experts (54.6 µs an expert for 46.1) and the waits for the drive (7.1 ms a
+  token for 3.6, though fewer picks were read from it): the PC in that minute, which the same pair the
+  other way round does not show.
+- **Why the 12 to 18% of decode that another engine's notes give for a large loan does not hold here**
+  (`docs/prior-art.md`, "Strata": a loan of 3.5 GB or more out of 16 GB, its slots also copied into host
+  RAM): this loan is 0.57 GB at 2,048, it is given back before the first token is written, and nothing
+  of it stays in RAM. The reply then runs with the hot set the load made, less 13 to 30 experts.
+
+**What is the same, and what is not.**
+
+- Without the switch nothing of it is made: the rows are made as before, in the same order and sizes,
+  and the gates this can touch hold with their values (`gates.sh`, `g3` and `g4`, on the branch with
+  main 9db23e2 merged): `cargo test` 110 passed; `verify ... --vram-gb 9 --still`: 3,255 experts in VRAM,
+  all 2,208 picks, `f6619eb5c28cdb77`; the budget-of-8 file: 3,255, all 2,352 picks, `0887f49479e0968f`;
+  `back ... --vram-gb 9 --still --batch 4 --tokens 8 --at 40`: the same bits at 9 of 9 rows,
+  `2ccb92608d152a86`.
+- With the rows lent and their slots holding experts (no piece longer than 1,024), the step's gate
+  holds to the bit (`run2.sh verify-lent`, `c1`): `KEYHOLE_LEND=2048 $E verify $MFLASH
+  $C/qwen-engine/warm-wiki-300.bin $C/model-check-qwen.bin --vram-gb 9 --still --batch 1024 --ctx 2048`:
+  3,255 experts in VRAM, 196 of them in the rows' block (3 layers), all 2,208 picks, KL 1.3e-9,
+  `f6619eb5c28cdb77`; the same command without the switch, the control at that context, the same.
+- With long pieces, which add their sums in an order that follows what RAM holds whether lent or not,
+  the picks are what must hold (`run2.sh back-lent`, `c2`): `KEYHOLE_LEND=2048 $E back $MFLASH $WARMQ
+  $C/qwen-engine/code.bin --tokens 8 --ctx 32768 --ram-gb 24`, three reads of 1,354 tokens, each taking
+  the slots (0.1 to 0.8 ms) and each reply giving them back (63.5 to 70.0 ms): all 64,992 picks after
+  going back are those of the read from zero, all 56,880 of the control (the first read against the
+  last), and the reply's logits the same most likely token at 9 of 9 rows, KL 2.7e-12 (not the same
+  bits, as for any read through the scratch).
+
+**A shed's re-read** (`run2.sh shed-lent` and `shed`, `c3` and `c4`, one job each, ten minutes apart):
+`KEYHOLE_LEND=2048 python -I lab/shed.py $E $MFLASH $WARMQ --ctx 32768 --ram-gb 24 --no-wait 0`, and the
+same without the switch. All checks passed both times (in 119 s and 137 s), with the gate's counts: 4,352
+tokens shed to 2,570, and 5,280 to 3,426 with 2,177 read again from token 1,249.
+
+| request | tokens read | lent | not lent |
+|---|---|---|---|
+| 1 | 1,734 | 11.5 s | 17.8 s |
+| 2 | 1,302 | 8.7 | 12.4 |
+| 3: the first shed, read from zero | 2,570 | **19.7** | 26.2 |
+| 4 | 1,354 | 10.3 | 13.0 |
+| 5: the second shed, read from its edge | 2,177 | **15.4** | 19.5 |
+| the five | 9,137 | 65.6 s | 88.8 s |
+
+The five requests whose prompts are the same in both runs read in 26% less time, the two sheds' reads
+in 25 and 21% less. (These two runs were before the server kept a checkpoint where the system text and
+the tools end. With that merged in, main 9db23e2, the run with the rows lent passes all its checks again
+with the gate's new counts, `c5`: the first shed read again from token 416, 2,154 tokens in 16.2 s, the
+second 2,177 tokens from token 1,249 in 16.1 s.)
+
+**What did not hold: a checkpoint is where a piece ends.** The sixth request's prompt differed from the
+context 4 tokens before the end of the fifth's read, and the context went back to its latest checkpoint
+before that: 2,065 lent, where the rest of that read (1,361 tokens after the shed's edge, which is kept)
+had been one piece, and 3,089 without the switch (pieces of 1,024 and 337). Lent it read 1,392 tokens
+again in 8.1 s, for 368 in 4.4. That is a cost of pieces of 2,048, lent or not: a prompt that differs
+inside a read's last piece reads up to 2,047 positions again, where pieces of 1,024 read up to 1,023
+(the ranked list above names it for its item 1). Here it took back 3.7 s of the 23.2 s the five
+requests saved.
+
+**Larger loans** (`run3.sh`, `d2`, one job: `KEYHOLE_LEND=4096`, then `3072` on both prompts, as above).
+
+- **4,096 positions do not fit.** The rows would take 2,525,036,544 bytes of their block, and a buffer,
+  here the home of the block's experts, binds at most 2,147,483,647 bytes on this card: the load stops
+  with that line before anything is made of it. The largest N that fits is about 3,480. The block's
+  slots split over two homes would lift it; that is not built.
+- **3,072**:
+
+| | text, lent 3,072 | code, lent 3,072 |
+|---|---|---|
+| experts in VRAM at load | 3,346 (432 in the rows' block, 5 layers) | 3,341 (432) |
+| the prompt | **13.4 s**, 204.0 tok/s (one piece) | 11.6 s, 116.7 |
+| the slots filled again | 141.2 ms | 144.5 ms |
+| the reply | 32.1 tok/s, VRAM 51.8% of its picks | 39.3 tok/s, 73.4% |
+| the reply's 1st, 10th, 50th token at | 192, 634, 1,916 ms | 192, 396, 1,424 ms |
+
+  The text in one piece of 2,743 reads 18% faster than lent at 2,048 (16.3 s) and 32% faster than at
+  1,024 (19.6), both from the job of the text pair, 40 minutes before. The code prompt is one piece at
+  either size and gains nothing (11.6 s for 10.5 and 11.0), while it does without 432 experts in its
+  read rather than 208. The refill doubles with the slots (141 and 145 ms), a checkpoint can be 3,071
+  positions back, and the loads held 3,341 and 3,346 experts where the loads lent at 2,048 held 3,383 to
+  3,392 (on budgets of 15.30 and 15.41 GB for 15.41 to 15.44: not one job, not taken apart).
+
+**Whether a launcher should set it** (as first judged by these numbers; see "In the launchers' modes"
+below for the verdict). A long read takes 17 to 26% less (the shed session 26%); what is written after
+it is as fast as without the switch within what a run can tell (VRAM's share of the reply's picks 0.6
+to 0.7 points less, about 0.3 ms a token); the first token after a long read comes 68 to 87 ms later;
+the picks are the default's. Against it, a prompt that differs inside a long read's last piece reads up
+to 1,024 tokens more again (once in the shed session: 3.7 s, where the session saved 23.2). At 3,072 a
+read of more than 2,048 tokens gains about a fifth more, a read of fewer nothing, and the refill and the
+checkpoints' distance grow: not without a session that shows which reads it serves.
+
+### In the launchers' modes
+
+The modes as the launch scripts start them, each a pair in one rig job, lent first (`run4.sh`'s words;
+outputs `e1` to `e7`). **The drive:** from 12:46 to about 14:15 a download wrote to the same drive at
+about 30 MB/s, which read at about half its usual speed meanwhile (one expert in 1.31 ms, ten in 7.78).
+A pair in one job is slowed alike on both sides, so its ratio stands and its seconds do not; every run
+in this part and the run of 3,072 above were taken in that time.
+
+**A context of 131,072, never waiting** (the text; `ctx131k`).
+
+- **What did not hold at first: the dealing** (`e1`). The lent load held 2,898 experts where the same
+  load without the switch held 3,198. With 4 layers homed in the rows' block, the other 44 were dealt to
+  the 24 shared buffers two at a time, as 48 are without the switch, and 4 buffers got one small layer
+  each. At 131,072 a buffer is as long as its keys, 97 slots of an expert, so such a buffer held some 45
+  experts and kept the rest of its length empty: room for about 185. At 32,768 the keys are 24 slots
+  and no buffer is that short of experts. Mended on the lending path alone: each layer, the most experts
+  first, goes to the buffer that holds the fewest so far (`deal_lent`); without the switch the dealing
+  is as before. A unit test holds it to the load's own arithmetic at 32,768 and 131,072, keys of 32 and
+  16 bits and experts of 4 and 8 bits: no buffer as long as its keys keeps whole slots free that a layer
+  of a buffer its experts make longer could take.
+- **After the mend** (`e2`):
+
+| | lent | not lent |
+|---|---|---|
+| experts in VRAM at load (budget) | 3,226 (244 in the rows' block, 3 layers; 15.27 GB) | 3,252 (15.23 GB) |
+| the prompt | 18.2 s | 20.1 s |
+| the slots filled again | 86.8 ms | |
+| the reply | 30.2 tok/s, VRAM 51.4% of its picks | 29.7 tok/s, 52.8% |
+| the reply's 1st, 10th, 50th token at | 156, 680, 2,208 ms | 62, 582, 2,170 ms |
+
+  The load keeps all but 26 experts and the reply writes as fast. VRAM's share of its picks is 1.4
+  points less, more than the 0.6 to 0.7 at 32,768 and near what two loads without the switch differed
+  by there (1.0). The read's gain, 9.5% here, waits for a quiet drive.
+- **The shed session** (`shed131k` and `shed131k-off`, `e6` and `e7`). Lent, every check of the sheds
+  passed, with the gate's counts (the first shed read again from token 416, the second from 1,249), but
+  the session's last check failed: asked for a line of a file, at temperature 0, the model spent its 400
+  tokens thinking (the server closed the thinking at 200) and answered nothing. Without the switch every
+  check passed (the line, in 62 tokens). The loads held 3,250 experts lent and 3,315 not; the server's
+  log does not give the budget. One run each: a never-waiting reply's text follows what memory holds,
+  and at 32,768 the lent session passed the same check twice.
+
+**`qwen-exact`: exact, with the drafting head** (the code prompt, a context of 32,768; `exact`,
+`exact-gate`; `e4`, `e3`):
+
+| | lent | not lent |
+|---|---|---|
+| experts in VRAM at load | 2,542 (208 in the block, 4 layers), the head loaded | 2,560 |
+| the prompt | 10.2 s | 14.8 s |
+| the slots filled again | 96.7 ms | |
+| the reply | 26.37 tok/s, VRAM 64.2% of its picks | 26.54 tok/s, 64.7% |
+| passes, tokens a pass, drafts kept | 63, 3.17, 137 of 144 | 63, 3.17, 137 of 144 |
+
+The gate written with the head, its pieces short (`verify ... --head MTP --steps 46 --batch 1024 --ctx
+2048 --vram-gb 7 --still`), lent and not: 2,531 experts each (196 in the block lent), 18 passes with 28
+of 30 drafts kept, all 2,208 picks, the same bits (`f1cf5e16b255d9c3`).
+
+**`qwen-lean`** (`KEYHOLE_IQ4`, `KEYHOLE_KV16=1`; the text, a context of 32,768; `lean`, `e5`):
+
+| | lent | not lent |
+|---|---|---|
+| experts in VRAM at load (budget) | 3,584 (208 in the block; 15.35 GB) | 3,613 (15.40 GB) |
+| the prompt | 16.3 s | 30.5 s |
+| the slots filled again | 71.9 ms | |
+| the reply | 33.5 tok/s, VRAM 55.5% of its picks | 31.0 tok/s, 55.4% |
+
+The second run's read (30.5 s, where reads of this text at 1,024 took 19.5 to 20.3 s in the hours
+before) was slowed by the drive: not a number of the switch.
+
+**`--still`.** With the rows lent a piece of more than 1,024 positions would empty the slots, which
+`--still` then never fills again: such a piece is refused, with the way round in the message
+(`KEYHOLE_LEND=0`, or pieces of 1,024). Short pieces run lent, as the gates above did.
+
+**A load that found VRAM full** (`e3`, `f1` to `f3`). Once a lent load, first in its job, ended at a
+buffer with "Not enough memory left". It did not happen again in 9 loads, 5 of them lent, in two jobs
+that tried for it, and a load elsewhere met it without the switch. A load that begins within about two
+seconds of another engine's end finds the card still held: Windows' counter of the card's dedicated
+memory read 16.1 GB while an engine ran, 8.65 GB about 2 s after it ended and 1.41 GB a second later.
+Every allocation of VRAM now waits for room up to ten seconds and says so (`docs/setup.md`, "What can
+go wrong"): a load started while another still held the card waited 4.5 s and 4 tries at its first
+shared buffer (417 MB) and then held 3,385 experts, as the same load does on a free card.
+
+**Never waiting is lossy as built.** In that mode a reply's text follows what VRAM and RAM hold, and
+the share of a reply's picks that the mode stood in for (`run`'s "picks wanted and not held") was
+higher lent in all five pairs: 4.9% for 4.8% (the text at 32,768), 5.1% for 4.9% (the code, in both
+orders), 5.2% for 5.1% (the text at 131,072), 4.8% for 4.7% (qwen-lean). Every run filled all its slots
+at the first written token (208 of 208, 244 at 131,072, 432 at 3,072), but from RAM, which the comers
+then leave: right after the refill VRAM and RAM together hold some 230 to 240 experts fewer than without
+the switch, and never waiting stands in for what neither holds. So the launchers do not set it for
+`qwen` and `qwen-lean`.
+
+**`qwen-exact` on a quiet drive** (`exact` again after the download, the engine of 9afcb9f; `h1` at the
+download's end, while its file was still read for its hash, and `h2` after):
+
+| | `h1` lent | `h1` not lent | `h2` lent | `h2` not lent |
+|---|---|---|---|---|
+| experts in VRAM at load (budget) | 2,537 (208 in the block; 15.44 GB) | 2,564 (15.43 GB) | 2,534 (15.41 GB) | 2,559 (15.41 GB) |
+| the prompt, 1,354 tokens | **10.4 s** | 14.8 s | **10.4 s** | 14.4 s |
+| the slots filled again | 81.1 ms | | 119.6 ms | |
+| the reply, 200 tokens | 25.15 tok/s | 25.66 tok/s | 26.82 tok/s | 27.27 tok/s |
+| VRAM's and the drive's share of its picks | 64.1%, 5.8% | 64.7%, 5.6% | 64.1%, 5.8% | 64.7%, 5.6% |
+| the reply's 1st, 12th, 53rd token at | 217, 641, 2,182 ms | 86, 479, 2,106 ms | 248, 643, 2,096 ms | 82, 443, 1,816 ms |
+
+Both ways the head made 144 drafts in 63 passes and kept 137, and the text was the same. The read takes
+28 to 30% less; the reply's first token comes 131 to 166 ms later, and over 200 tokens it writes 0.45 to
+0.5 tok/s slower (2%), the same both times. In exact mode the RAM the refill takes costs no stand-in but
+reads from the drive: 5.8% of the reply's picks for 5.6%.
+
+**`qwen-exact` at a context of 131,072** (`exact131k`, the same engine; `h3`): the lent load held 2,329
+experts (244 in the block, 5 layers) and used **15.42 GB of a budget of 15.42**; without the switch
+2,257, and 14.95 of 15.42. At that context, with the head in VRAM, the 24 key and value buffers are as
+long as their keys (6.44 GB in all) whatever the budget, so they could not give the rows' block its
+extra 0.75 GB, and it came out of the 0.5 GB the load keeps free. The read took 11.1 s for 15.5, and the
+reply wrote the same text and drafts 5% slower (23.81 tok/s for 25.10), its first token at 258 ms for 92.
+
+**Lent only where the budget keeps its margin.** So the load now reckons, before it makes anything,
+what it will hold lent (`beside`: the file's tensors it loads, the head's with its experts, the rows'
+block, the context's tables) and the shared buffers at their least length, and lends only where that
+leaves MARGIN of the budget; otherwise it loads as without the switch. The budget is the one the load
+will have: Windows reports 16.31 GB before a load and lowers it to 15.41 once about 12 GB are taken
+(`results/archive/engine.md`), and the rule held against the budget read before the load still lent at 131,072
+(`g1`: 15.41 GB used of 15.41). So the load makes the reckoned VRAM for a moment, in pieces of a GiB,
+reads the budget, and gives the memory back in reverse order before it makes anything else
+(`Gpu::vram_holding`); where the card has no room for a piece and the budget then has none either, it
+stops at once. Its line says what it found and in how long, lent or not. With `KEYHOLE_TIMES=1` the load
+prints the sum beside the card's use before the shared buffers: high by 31 to 39 MB in every load
+(8.535 GB for 8.504 unlent at 131,072, 8.728 for 8.690 lent at 65,536, 8.445 for 8.407 lent at 32,768).
+A unit test (`the_rows_are_lent_only_where_the_budget_keeps_its_margin`) runs the sum at contexts of
+32,768 to 131,072 in steps of 4,096, with and without the head, keys of 32 and 16 bits, experts of 4
+and 8 bits: wherever it lends, MARGIN is left, and no context lends that a smaller one does not. On the
+budget of 15.41 GB a load with the head lends up to about 117,000 positions, one without it at every
+context to 131,072.
+
+`qwen-exact` as launched (`run14.sh`: the code prompt, `--batch 1024` as `chat.sh`'s loads, the head;
+three loads a job, the switch asked in the middle; `g3` a pair, the switch asked first):
+
+| context | the load's line, asked | experts in VRAM, asked / not | the load, asked / not (s) | the read (s) | the reply (tok/s) |
+|---|---|---|---|---|---|
+| 32,768 (`g4`) | lent; holding 10.06 GB the budget was 16.31; 0.30 s | 2,536 / 2,562 | 24.6 / 25.5, 24.7 | 10.8 / 15.8, 15.3 | 24.46 / 25.47, 25.97 |
+| 65,536 (`g3`, `g5`, `g7` to `g9`) | lent; holding 11.95 GB the budget was 16.31; 0.34 to 0.40 s | 2,446 to 2,447 / 2,472 to 2,473 | 25.3 to 26.3 / 23.9 to 26.3 | 10.2 to 11.0 / 15.1 to 15.9 | 23.77 to 25.95 / 24.68 to 25.51 |
+| 131,072 (`g6`) | not lent; no room for 15.73 GB, holding 15.05 with a budget of 15.41; 0.44 s | 2,257 / 2,257 | 25.0 / 24.8, 26.4 | 15.0 / 15.5, 15.9 | 24.70 / 24.69, 23.83 |
+
+Every run wrote the same text, the head making 144 drafts in 63 passes and keeping 137. Every lent load
+used 14.91 or 14.92 GB of its budget of 15.41, and the refused one is the load without the switch, to
+its 14.95 GB. At 32,768 and 131,072 the load with the switch asked came within the loads without it;
+at 65,536 in one job of five (`g9`: 25.5 s for 25.9 and 26.3), and in the other four 1.1 to 1.5 s over
+their mean, where the loads without it ranged from 23.9 to 26.3 s. `g9`'s times put 0.45 to 0.53 s of
+the lent load beside the probe's 0.34 in filling VRAM's experts (3.23 s for 2.70 and 2.79). The reply
+after a lent read wrote 1.7 to 5.8% slower in six of seven jobs (`h1`, `h2`, `g4`, `g5`, `g7`, `g8`)
+and 1.7% faster in one (`g3`); the replies without the switch differ among themselves by up to 3.5%.
+The step's gate with the head (`exact-gate`, the switch asked, so the probe ran: 0.25 s) gave the same
+bits lent and not (`f1cf5e16b255d9c3`).
+
+With the switch, then, the load decides by itself: lent at 32,768 and 65,536 (and by the sum at 49,152
+and 98,304, not run), not at 131,072. The launcher sets it for no word (below).
+
+### The refill that leaves RAM whole
+
+When a long piece takes the rows' whole room, the experts in its slots go to RAM, and RAM gives up as
+many of its own for them. Those are now kept, and read again from the drive behind the reply's own reads
+once the slots are filled at the first written token, into the RAM slots the experts going back to VRAM
+leave (`lend_back`). With `KEYHOLE_TIMES=1` a run says when they are all there: 113 to 131 experts, within
+1 to 3 tokens, in every run below.
+
+Every job is three runs with `--batch 1024`, as `chat.sh`'s loads are: without the switch, with it asked,
+without again, or the other order where it says so (`run15.sh`, `run16.sh`). Never waiting, the first
+run keeps its reply (`--save`) and the two after it write that reply (`--follow`): all three write the
+same tokens, so their shares of picks stood in for compare. Exact writes the same text anyway, and the
+head made 144 drafts in 63 passes and kept 137 in every run. "Stood in" is the reply's share of picks
+never waiting stood in for; "the drive" is exact's share read from it.
+
+| job | the reply, tok/s: without (spread) / lent | stood in, or the drive | the read (s): without / lent | the load (s): without / lent |
+|---|---|---|---|---|
+| `qwen`, text, 32,768 (`m1`) | 32.28, 31.62 (2.1%) / **29.11** | 5.1%, 5.1% / **5.2%** | 19.8, 19.3 / 17.2 | 24.7, 26.5 / 25.0 |
+| `qwen`, code, 32,768 (`m-code`) | 39.82, 39.08 (1.9%) / 39.78 | 4.8%, 4.8% / 4.8% | 14.6, 14.5 / 10.8 | 23.6, 24.2 / 24.6 |
+| `qwen`, code, lent first (`m-code2`) | 41.48 / **36.68, 40.06** | 4.4% / **4.5%, 4.6%** | 14.2 / 10.2, 11.0 | 24.4 / 25.9, 26.2 |
+| `qwen`, text, 131,072 (`m-ctx131k`, its third run a job of its own) | 31.33, 33.82 (7.9%) / 31.28 | 4.4%, 4.4% / **4.5%** | 20.2, 18.8 / 17.2 | 25.3, 24.2 / 25.2 |
+| `qwen-lean`, text, 32,768 (`m-lean`) | 33.87, 30.14 (11.7%) / 32.77 | 5.1%, 5.1% / 5.1% | 19.5, 19.6 / 17.7 | 26.2, 24.4 / 24.6 |
+| `qwen-lean`, lent first (`m-lean2`) | 34.32 / **32.08, 31.93** | 5.0% / **5.1%, 5.1%** | 19.8 / 16.9, 16.7 | 25.7 / 26.4, 24.3 |
+| `qwen-exact`, code, 32,768 (`m-exact`) | 25.44, 25.29 (0.6%) / **24.16** | 5.5%, 5.5% / **5.8%** | 15.3, 15.7 / 11.2 | 25.6, 25.0 / 25.9 |
+| `qwen-exact`, code, 65,536 (`m-exact65k`) | 24.68, 25.30 (2.5%) / **23.77** | 5.6%, 5.6% / **5.9%** | 15.6, 15.9 / 11.0 | 27.6, 25.5 / 25.7 |
+
+So RAM is whole again within three tokens, and the reply after a lent read is still slower than the
+spread of the replies without the switch, or its share higher, in six jobs of eight (bold). In exact
+mode it wrote 3.7 to 6.0% slower and read 0.3 points more of its picks from the drive. There VRAM held
+24 to 28 experts fewer lent (2,598 for 2,624 and 2,626 at 32,768; 2,510 for 2,536 and 2,534 at 65,536), and
+VRAM's share of the reply's picks was 0.7 to 0.8 points lower: what the block costs beside its holes, and
+the experts the refill puts back, which are those RAM holds of the block's layers and not the ones that
+left. Never waiting, the code reply and `qwen-lean` met both bars in their first order and not with
+the switch first (the code 3 to 12% slower, `qwen-lean` 6.5 to 7.0%, each standing in for 0.1 to 0.2
+points more); the text at 32,768 wrote 8 to 10% slower. One lent text run spent 13.33
+ms a token on the CPU's experts against 11.52 and 11.61, at 65 µs a call for 24 and 30 (the workers'
+wake-up: `Times::fit`); the code runs did not (27 µs for 22 and 27). So the launchers set the switch for
+no word, and what is left is VRAM's side: the experts it holds fewer, and which ones come back.
+
+**The load's extra second at 65,536** (`KEYHOLE_TIMES=1`'s four parts; the fill of VRAM's experts split
+into reading them and packing and writing them, and the pieces into the rows' block counted apart). It did
+not come back in these jobs: the lent load at 65,536 took 25.7 s for 27.6 and 25.5. Writing costs the same
+lent and not (0.75 s for 0.77 and 0.77 in 157 to 159 pieces of 16 experts; the block's 16 pieces 0.09 s),
+so the dealing places no more or smaller fills; where a lent load was slower it was in reading the hot set
+from the drive (2.41 s for 2.01 and 2.18 at 32,768) and in learning the budget (0.25 to 0.44 s). Beyond
+that, measured and unexplained.
+
+### Not tested
+
+- The measurement on the engine as it stands is one run each, the two sizes not run in turn in one
+  job; the pairs with the switch are one job each, three pairs in all; 3,072 once, beside nothing.
+- A real session; `qwen-exact` at 49,152 and 98,304, and its replies drawn with the server's sampling
+  (the pairs wrote the most likely token); a card other than this one, whose budget may move otherwise.
+- How often a client's prompt differs inside the last piece of the read before it, which decides what
+  the checkpoints' distance costs a session.
+- The layout's gaps (the block is 2.5% larger than its rows) were not packed tighter, and the choice of
+  which layers the block homes was not weighed by what long reads pick.
+- No control was run.
+
+## The drive by read size: one matrix a read stays (2026-11-29)
+
+The question: a piece of 1,024 reads most experts of a layer, and a tensor holds a layer's gates (or
+ups, or downs) one after another, so many of a piece's reads are neighbours in the file. On
+Ornith-1.5-122B's file, whose matrices are 1.77 and 2.58 MB, the same drive gave 6.12 GB/s with eight
+reads in flight (`results/archive/ornith.md`, "The engine on the 122B"), where the run of record's reads of
+0.92 MB get 3.39 (`results/qwen-kernels.md`, the seventh pass). Would neighbours read together, each
+matrix into its own slot, give more bytes a second? Measured with `ssdprobe` on the model's file,
+unbuffered as the store reads; outputs in `results/cache/drive/` (not shipped). Nothing in the engine
+changed, so no gate was run. No control was run.
+
+```
+P=ssdprobe/target/release/ssdprobe.exe     # cargo build --release --offline --manifest-path ssdprobe/Cargo.toml
+bash $MAIN/rig.sh WHO 120 $P $MFLASH --secs 3 raw8x1 raw8x16 raw8x2 raw8x8 raw8x4 scat8x1 scat8x16 scat8x4 scat8x2 win1 win3 raw8x1 raw8x16   # a1
+bash $MAIN/rig.sh WHO 120 $P $MFLASH --secs 3 raw8 part16x2 raw16 part8x2 part32x4 raw12 part16x4 raw8x2 raw4 raw8                              # a2
+```
+
+`rawNxK`: N threads, each reading K neighbouring matrices of one tensor at once, from a random first
+one; `scatNxK`: the same reads, each matrix into a place of its own as slots in RAM would hold it
+(ReadFileScatter: every page straight into its place, a page two matrices share copied once);
+`partNxP`: one of P pieces of a matrix a read. Each figure is one phase of 3 s, the sizes in
+alternation within each job, the two jobs three minutes apart.
+
+**In short:**
+- **Neighbours read together halve the drive's rate on this file.** Eight reads in flight give 3.61
+  GB/s at one matrix a read (0.92 MB), 1.94 at two, 1.55 at four, 1.51 at eight, 1.57 to 1.66 at
+  sixteen. Read into their own places they give the same at each size (3.62, 1.89, 1.55, 1.69): the
+  cost is the read's size, not where it lands. Not built: the store keeps one matrix a read.
+- **The same bytes in flight in reads of one matrix are twice as fast**: 16 reads of 0.92 MB give 3.89
+  GB/s, where 8 of 1.84 MB give 1.94. Depth gives a little: 12 in flight 3.71, 16 in flight 3.89 (8%
+  over 8); halves and quarters of a matrix at the bytes in flight of 8 whole ones 3.75 and 3.54.
+- **The store already gets that rate in a piece**: the run of record's piece of 1,024, by the fifth
+  pass's log of 2026-11-28, kept the drive busy 10.10 of its 10.2 s, 99% of that with 8 reads in flight,
+  at 3.53 GB/s, idle 0.06 s. The piece of 330 stood idle 0.69 of its 4.8 s, in 66 gaps of 10 ms on
+  average, the longest 17 to 19: about one a layer, and as long as the GPU's part of such a layer up
+  to its picks (20.9 ms on its clock before the seventh pass, 17.3 since), so by their size between
+  layers, which only a read-ahead further ahead than the next layer would fill.
+- **The drive gives this file less than it did**: 3.61 GB/s today to the reads that gave 4.43 (4.06 to
+  4.70) on 2026-11-27 (`results/qwen-served.md`), and 4.6 to 4.8 in the engine's pieces on 2026-11-26
+  (section 1). Not heat, not the volume's layout (below). **It is the file as it lies in the drive**: a
+  fresh copy of 8 GB of it reads at 6.6 GB/s, single matrices and pairs alike, where the same bytes of
+  the file give 3.4 to 3.6 and 1.5 ("A fresh copy", below).
+
+### The drive by read size
+
+At eight reads in flight (`a1-probe.txt`, `a2-probe.txt`):
+
+| a read | as one read into one buffer, GB/s | each matrix into its own place |
+|---|---|---|
+| one matrix, 0.92 MB | 3.61 (a1, last), 3.61 (a2, last) | 3.62 |
+| two neighbours, 1.84 MB | 1.94 (a1), 1.94 (a2) | 1.89 |
+| four, 3.69 MB | 1.56 | 1.55 |
+| eight, 7.37 MB | 1.51 | |
+| sixteen, 14.75 MB | 1.57, 1.66 (a1, last) | 1.69 |
+
+By depth, and by pieces of a matrix (`a2-probe.txt`):
+
+| reads in flight, of | bytes in flight | GB/s |
+|---|---|---|
+| 4, a matrix | 3.7 MB | 2.91 |
+| 8, half a matrix (0.46 MB) | 3.7 MB | 3.12 |
+| 16, a quarter (0.23 MB) | 3.7 MB | 3.16 |
+| 8, a matrix | 7.4 MB | 3.32 (its first second 2.96), 3.61 |
+| 16, half a matrix | 7.4 MB | 3.75 |
+| 32, a quarter | 7.4 MB | 3.54 |
+| 12, a matrix | 11.1 MB | 3.71 |
+| 16, a matrix | 14.7 MB | **3.89** |
+| 8, two neighbours | 14.7 MB | **1.94** |
+
+Where the reads fall barely matters today: eight reads of a matrix within 1 GB of the file gave 3.72,
+within 3 GB 3.62, across all of it 3.61 (`win1`, `win3`; on gpt-oss-120b's file on 2026-11-25 it was
+4.87 within 1 GB against 3.1 to 3.6 across it, `results/archive/engine.md` section 13).
+
+**What a piece would have joined**, an estimate from the records' counts, not measured: a piece of
+1,024 reads some 267 experts a layer from the drive (12,819 in the code prompt's first piece, section
+1). If they fell at random among a layer's 512, an expert's neighbour would be read in the same piece
+about half the time: runs of some 2.1 experts, joined reads of 1.9 MB on average, which this file
+gives at about half the rate of single ones.
+
+### The drive under the run of record's prompt
+
+The fifth pass's log of the run of record (`results/qwen-kernels.md`, "A short read, part by part")
+read again with `ssdlog.py`, which now says how long the drive stood idle between a part's first read
+and its last (`a2-2-ssdlog.txt`):
+
+```
+python -I ssdprobe/ssdlog.py results/cache/tokens/a2-2.ssd --at 19.70 29.867 34.807
+```
+
+| part | GB read | the drive busy | its rate then; 8 in flight | idle |
+|---|---|---|---|---|
+| the load | 32.97 | 10.70 of 11.9 s | 3.08 GB/s; 86% of that time | 1.16 s, in 206 gaps of 1 to 9 ms |
+| the piece of 1,024 | 35.69 | 10.10 of 10.2 s | **3.53**; 99% | 0.06 s |
+| the piece of 330 | 15.10 | 4.12 of 4.8 s | 3.66; 96% | **0.69 s, in 66 gaps of 1 ms or more, the longest 17 to 19 ms** |
+| 200 tokens written | 17.79 | 5.24 of 5.4 s | 3.39; 95% | 0.13 s |
+
+### The drive itself
+
+- `ssdprobe/nvmehealth.ps1 -Drive 2` (the volume's drive, a 2 TB NVMe drive): 44 C (sensors 44 and 28),
+  no minute above its warning temperature and no throttle event of either level in its life;
+  `nvmequery.ps1 -Drive 2`: in its full-power state (PS0); PS0 to PS2 operational at 6.5, 5.8 and
+  3.6 W with no exit latency, PS3 and PS4 idle, exiting in 10 and 45 ms; a host memory buffer of 40
+  MiB, its own memory none. 689 GB of the volume's 2,000 are free.
+- `ssdprobe/extents.ps1`: Flash-Next's file of experts, 102.0 GB in 66 extents (median 208 MB), was
+  written on 2026-11-25 between 14:36 and 15:43; the 122B's, 75.8 GB in 8 (median 457 MB), on
+  2026-11-28 between 16:36 and 17:20. Neither is fragmented on the volume.
+- **A slow start after the file was left alone**: a job's first phase ran its first one or two seconds
+  at 1.02 to 1.04 GB/s some 20 and 8 minutes after the file's last read (`a1-probe.txt`,
+  `a3-check.txt`), at 2.96 two minutes after (`a2-probe.txt`), and at 3.2 to 3.7 from then on. Power
+  states that exit in 45 ms at most do not explain seconds; not studied further. A prompt served after
+  a pause would meet it; the run of record does not, as its load reads first.
+
+### A fresh copy
+
+Bytes 46,999,273,472 to 54,999,908,352 of the shard that holds the experts (8.00 GB, 8,236 of their
+matrices) were copied in order, unbuffered, in writes of 64 MiB (6.2 s; 3 extents), and a minute later
+read by the same phases as the same bytes of the file, in turn in one job (`b1-copy.txt`,
+`b2-fresh.txt`): single matrices at 8 in flight 6.61 and 6.63 GB/s against 3.57 and 3.39, pairs at 8
+6.49 and 6.49 against 1.50 and 1.47, single matrices at 16 6.66 and 6.65 against 3.82 and 3.59.
+Ornith-1.5-122B's file, written a day before, gave 5.46 to 5.81 by the same phases (its own matrices
+of 1.77 MB at 16 in flight, half of one at 8, pairs at 8; its first phase, its own at 8, 4.32: 2.86,
+4.46 and 5.63 by second). So the halved rate and the cost of larger reads are this file's, as it lies
+in the drive, not the drive's or the store's; a copy read two minutes after its writing may still sit
+in the drive's fast cache, so the day-old file's 5.5 to 5.8 is the safer figure for a rewritten one.
+
+```
+bash $MAIN/rig.sh WHO 150 $P $MFLASH --span 47:55 --copy results/cache/drive/span.bin write              # b1, then a minute of quiet
+$P $MFLASH --span 47:55 [--copy results/cache/drive/span.bin] --secs 3 raw8 | raw8x2 | raw16             # b2: one run a phase, in turn
+$P $MORN --secs 3 raw8 part8x2 raw8x2 raw16                                                             # b2, after them
+```
+
+### The file written anew
+
+Then the whole of it. The experts' shard (`Qwen3.8-Flash-Next-IQ4_NL-00002-of-00002.gguf`,
+102,037,963,584 bytes) was copied in order beside itself with `robocopy . rewrite-tmp FILE /J` (unbuffered,
+the size set first; 80 s, 1.28 GB/s), compared with the file byte for byte (`cmp`: the same, 239 s), and
+put in the file's place; the file as it was downloaded keeps its bytes under another name. Nothing in
+the engine changed (main `e1917da`'s build). One rig job a few minutes later:
+
+```
+$E verify $MFLASH $C/qwen-engine/warm-wiki-300.bin $C/model-check-qwen.bin --vram-gb 9 --still
+for mode in "--no-wait 0" ""; do
+  $E run $MFLASH $WARMQ engine/fixtures/qwen-code-prompt.bin --tokens 150 --ctx 32768 --batch 1024 --ram-gb 24 $mode
+done
+```
+
+| | the file as downloaded (the day's runs on the same build and its neighbours) | written anew |
+|---|---|---|
+| the gate | `f6619eb5c28cdb77`, loaded in 20.6 to 24.4 s | `f6619eb5c28cdb77`, 18.8 s |
+| the code prompt read, never waiting | 84.6 to 93.0 tok/s (seventeen runs) | 145.34 tok/s |
+| the reply after it, never waiting | 43.2 to 46.2 tok/s | 48.08 |
+| the code prompt read, exact mode | 85.6 and 91.2 | 146.87 |
+| the reply after it, exact mode | 20.9 and 21.2 | 31.25 |
+| the same a quarter of an hour later, never waiting: read, written | | 147.21, 48.16 |
+| the same two and a quarter hours later (07:33), after a session of 106 requests on the file | | 136.75, 47.60 |
+| exact mode with its drafting head, as `qwen-exact` starts it (`--head MTP`): read, written | 15.1 to 15.9 s for the prompt (85 to 90 tok/s), 24.5 to 26.0 tok/s written (2026-11-27, "In the launchers' modes" above) | 136.41, **40.31** (45 passes, 3.33 tokens a pass, 105 of 111 drafts kept) |
+
+A prompt reads two thirds faster, exact mode writes half again as fast, the default mode a tenth
+faster, with the same bytes and so the same output. With its drafting head exact mode now writes
+at 40 tok/s, about what the never-waiting mode wrote before. The drive was the floor of a piece, and the floor
+moved. Each figure on the right is one run, minutes after the copy was written: the 8 GB copy's doubt
+(the drive's fast write cache) holds for it too, and the 122B's day-old file, at 5.5 to 5.8 GB/s, is
+the safer guide to where this settles. No control was run.
+
+### The other large files
+
+The same question for two more files on the same drive, each by one run of the engine with the
+store's log (`KEYHOLE_SSD_LOG=FILE`, then `python -I ssdprobe/ssdlog.py FILE`):
+
+- **The 8-bit file** (`Qwen3.8-Flash-Next-Q8_0-00002-of-00002.gguf`, 163 GB, downloaded two days
+  after the 4-bit one), as `qwen-q8` runs it (`$E run $MQ8 $WARMQ engine/fixtures/qwen-code-prompt.bin
+  --tokens 60 --ctx 32768 --batch 1024 --ram-gb 24`): its load read 33.44 GB at 5.24 GB/s (5.64 with
+  eight reads in flight), the prompt at 52.80 tok/s, the reply at 11.95. It is near a fresh copy's rate
+  already, and was left as it is.
+- **gpt-oss-120b's file** (`gpt-oss-120b-MXFP4.gguf`, 63 GB, five days old), in its gate's run (`$E
+  verify $M120 $C/wiki-120b.bin $C/model-check-120b.bin --still`): the load read 31.25 GB at 2.58 GB/s
+  (2.62 with eight reads in flight, 3.48 with three: larger reads slower, as on Flash-Next's file), the
+  run after it at 3.15. Written anew the same way (`robocopy /J`, 38 s; `cmp`: the same bytes, 122 s),
+  the same job: 5.01 and 5.20 GB/s, the gate's hash `9a9fa6ab5cf22dd9` as before. Exact mode (`$E run
+  $M120 $C/wiki-120b.bin $C/prompt-0.bin --tokens 60`), before and after: loaded in 24.3 and 17.6 s, the
+  94-token prompt read at 13.09 and 30.06 tok/s, 60 tokens written at 13.28 and **19.12 tok/s**.
+
+So two of the three large files that the engine reads experts from had come to read at half the
+drive's rate, and one had not; their ages (five, four and two days) are the one thing that tells them
+apart here. Each figure is one run. No control was run.
+
+### Not done, not checked
+
+- **Joined reads in the store**: not built, by the first table.
+- **A deeper line for a piece's reads** (16 in flight: 3.89 GB/s for 3.61 in the probe, at most 8% of
+  a piece's drive time): not built. A written token's waited read takes longer the more reads fly
+  beside it (`results/qwen-served.md`), and a store that cannot tell a piece's reads from a token's
+  would need a rule that keeps a token's reads at 8.
+- The engine's own log of today's run of record, and the neighbours a piece's calls queue, counted:
+  the probe answered first.
+- What the rewritten file gives a day or more after its writing, and what made the downloaded file
+  slow: "The file written anew", above, was measured within minutes. On the 8 GB copy neither joined
+  reads nor a deeper line gave anything (pairs 6.49, 16 in flight 6.66, for 6.62 at 8 single matrices).
+- Ornith-1.5-122B's downs by read size (the probe reads its gates, ups and Q4_K downs: 1.77 MB each).
+- Every figure is one phase of one run.
+- No control was run.
+
+## Two pieces a layer at a time (2026-12-04)
+
+Items 1 and 3 of the ranked list, built behind a switch: `KEYHOLE_PAIRS=1` (off unless set;
+`engine/src/qwen4/pairs.rs`). Every figure is one run; the outputs were not kept. No control was run.
+
+**The default since the merge** (`KEYHOLE_PAIRS=0` turns it off). The read's gain is clear, and its
+one clean pair of replies after a read was not slower (52.82 tok/s for 50.20, the same VRAM share).
+The two things below that are not fully settled were weighed before it was made the default:
+- **The other pairs of replies.** Their loads held other hot sets, and the first build cost 20
+  experts, where the build merged costs about one.
+- **The long read's bits.** They follow where experts sit, as the long way's do without pairs at
+  another hot set (169 picks from the lab's at `--vram-gb 6.9`, 11 with pairs at 7).
+
+A check run once on the merged default is below, under "On by default".
+
+### Today's split of a long piece
+
+The engine as it stood (main `be574dd`), the launchers' setup, one rig job:
+
+```
+KEYHOLE_SPARE_GB=1.2 KEYHOLE_TIMES=1 KEYHOLE_SSD_LOG=OUT.ssd $E run $MFLASH $WARMQ LONG.bin --tokens 60 --ctx 65536 --batch 1024 --ram-gb 24 --no-wait 0 --head $MTP
+python -I ssdprobe/ssdlog.py OUT.ssd
+```
+
+`LONG.bin`: 12,500 tokens, `$C/qwen-keep/chat.bin` (10,000) and the first 2,500 of
+`$C/qwen-keep/rust.bin`. 99.2 s, 126.0 tok/s. A piece of 1,024, ms a layer, over its 12 pieces:
+
+| part | ms a layer |
+|---|---|
+| until the picks are read | 70.2 to 78.0 (on the GPU's clock 65.6 to 73.7) |
+| the scratch: waiting for the GPU's copy before, packing | 0.3 to 12.7, 5.6 to 9.5 |
+| the CPU's experts | 59.3 to 84.8 (waiting for the drive 2.7 to 4.7) |
+| the VRAM experts by expert, on the GPU's clock, while the CPU works | 14.3 to 17.8 |
+
+The drive read 421 GB during the read, busy 73.8 of its 100.3 s at 5.71 GB/s. So the study's
+premise has moved: the 20 ms a layer that were not timed apart are now the GPU's own (its clock
+says 66 to 74 of 70 to 78), and the drive is busy three quarters of the read, not all of it. The GPU
+and the CPU each take about half of a layer, one after the other: the overlap of item 3 pays.
+
+### What was built
+
+A batch's pieces go two at a time where both are long (`long`, 512 positions): A and B. The GPU runs
+B's layer up to its picks while the CPU computes A's experts of that layer, then A's next layer while
+the CPU computes B's. RAM makes room in a layer once both are done with it, so the drive reads a
+layer's experts once for both. B's runs are A's jobs bound to other rows where a row waits from one
+of B's layers to its next: x and h′ wait in rows no other run uses meanwhile (the attention's up to
+the n-gram layer, the n-gram layer's after it), the router's outputs, w′ and the picks in rows of B's
+own (2.4 KB a position, about one expert's VRAM). A server sends two pieces a call
+(`Qwen4::call_size`), so its checkpoints come every 2,048 positions.
+
+### The long read
+
+The same command without `KEYHOLE_TIMES` and the log, `--tokens 100`; main `7823075`'s engine
+against the branch's with `KEYHOLE_PAIRS=1`, one rig job each, in turn; from the second pair on
+every run writes the same 100 tokens (`--save` in one, `--follow` in the other).
+
+| pair | main: the read | pairs: the read | main: the reply, VRAM's share of its picks, experts in VRAM at load | pairs: the same |
+|---|---|---|---|---|
+| 1 | 94.4 s, 132.5 tok/s | 71.8 s, 174.1 | (another text) | |
+| 2 | 92.1 s | 69.5 s | 52.54 tok/s, 59.6%, 2,215 | 48.52, 58.7%, 2,196 |
+| 3 (pairs first) | 91.6 s | 69.6 s | 51.70, 59.3%, 2,180 | 46.11, 58.9%, 2,194 |
+| 4, the Swift LoRA | 92.8 s | 69.5 s | 56.22, 61.2%, 2,215 | 53.97, 60.8%, 2,177 |
+| 5 | 92.6 s | 70.6 s | 51.24, 59.6%, 2,215 | 49.08, 58.8%, 2,179 |
+| 6, the LoRA, `--vram-gb 5.8` | 92.7 s | 69.6 s | 50.20, 55.9%, 2,097 | **52.82, 55.9%, 2,097** |
+
+- **The read takes 24 to 25% less** in every pair: 69.5 to 71.8 s for 91.6 to 94.4 (174 to 180 tok/s
+  for 132 to 136). The 2,743-token text in a pair and a piece of 695: 12.7 to 13.3 s for 16.8 and 16.9
+  (`--vram-gb 7`).
+- **The reply after it.** Pairs 1 to 4 ran a first build whose B kept x and h′ in rows of its own
+  (53.5 KB a position, 20 experts); pair 5 and 6 the build described above. In pairs 2 to 5 the reply
+  after a pair was 4 to 11% slower, with 0.4 to 0.9 points less of its picks in VRAM; but those loads
+  held different hot sets (Windows' budget read 15.31 to 15.41 GB from load to load), and main wrote
+  its own text in pairs 2, 3 and 5, which favours its head's drafts (34 passes for the pairs' 35 and
+  36). In pair 6, with the hot set pinned to the same 2,097 experts and the pairs' run writing its own
+  text, the reply after a pair wrote 52.82 tok/s for main's 50.20, the same share in VRAM and the same
+  30 passes. One clean pair: the reply is not shown slower, nor shown not to be.
+
+### Exactness
+
+- **Switched off** (the default), the gates print today's hashes: `verify --vram-gb 9 --still`, with
+  `--batch 4` and `--batch 46`: `f6619eb5c28cdb77`; without `--still`: `17824bbef4fa73ec`; `--batch 46
+  --trades 0`: `af0aea7703ac6ea4`; the budget of 8, still and `--batch 49`: `0887f49479e0968f`; `back`:
+  the same bits at 9 of 9 rows, `2ccb92608d152a86`; `cargo test`: 154 passed.
+- **On, the same bits as two pieces read one after the other** wherever the keys reach no new slot:
+  `verify --vram-gb 9 --still --batch 23 --long 8` (a pair of 23 and 23) gives `eccea516af648095`
+  with and without pairs, and `--steps 10 --batch 18 --long 8 --trades 0` (1,731 experts moved)
+  `818c785252d843b4` both ways, all 2,208 picks, KL 1.3e-9. 1,024 tokens of the encyclopedia text in
+  pieces of 512, `--vram-gb 7 --still`, `--save`: the same bytes of every logit with and without
+  pairs, with the scratch and without it (`--scratch-from 100000`), and with the head, its drafts the
+  same (24 passes, 27 made, 16 kept).
+- **On a long read the bits are not two pieces' bits**, for two reasons, both in where experts are:
+  the keys' room is made for both pieces before A's first layer (so 24 experts move to other slots
+  before A runs, and a long piece's VRAM experts go in rounds by slot); and the scratch takes RAM's
+  experts first and the ones still to be read after the CPU's, a split that follows what RAM holds,
+  which a pair changes (the sums are added in the same order as before, by that split). On the
+  2,743-token text (`run ... --batch 1024 --vram-gb 7 --tokens 40 --learn`): 11 of the 103,200
+  (position, layer) picks of the first 2,150 positions differ from the lab's, all ninth or tenth
+  picks, the first at position 78, layer 41; two runs give the same bytes; without pairs, 0 differ,
+  and without pairs at `--vram-gb 6.9` (another hot set) 169, the first at the same (78, 41). The
+  40 tokens written are the same with and without pairs.
+
+### On by default
+
+Made the default at the merge (`engine/src/qwen4/pairs.rs`, `asked`: on unless `KEYHOLE_PAIRS=0`), and
+checked once on that build, one rig job each:
+- `verify $MFLASH ... model-check-qwen.bin --vram-gb 9 --still`: f6619eb5c28cdb77.
+- `back ... --batch 4 --tokens 8 --at 40 --head $MTP`: 44fb1d4e934ae8fc.
+- `cargo test`: 154 passed.
+- Qwen4-35B-A3B, the same build (`KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 $E run $MQ4
+  engine/fixtures/qwen4-35b-warm-wiki-1200.bin $C/qwen-engine/wiki-tokens.bin --tokens 20 --ctx 32768
+  --ram-gb 24`):
+
+  | | the 2,743-token prompt | the 20 tokens written |
+  |---|---|---|
+  | pairs on | 5.0 s, 543.34 tok/s | the same text either way |
+  | `KEYHOLE_PAIRS=0` | 5.3 s, 513.11 tok/s | |
+
+  Most of that model's experts are in VRAM and RAM, so there is less for the CPU to hide under the
+  GPU.
+
+### Not done, not checked
+
+- The reply after a read has one clean pair (above).
+- Item 2 (four pieces); the never-waiting check (`--save`, then `--follow ... --no-wait 0`); a real
+  session through the server, and what checkpoints every 2,048 positions cost when a prompt differs
+  inside a pair's second piece; pairs with `KEYHOLE_LEND` (none are made then) and on other models (none
+  are made where the attention's and the n-gram layer's rows cannot hold B's x and h′).
+- No control was run.
+
+## Qwen4-35B-A3B's read: the GPU's part (2026-12-04)
+
+On Qwen4-35B-A3B's 4-bit-experts file, RAM and VRAM hold nearly every expert, so a read waits for the
+GPU, not the drive. Every figure is one run; outputs are not kept. No control was run. The read of
+record, 10,000 tokens of a chat (`$C/qwen-keep/chat.bin`) in pairs of pieces of 1,024:
+
+```
+D=models/Qwen4-35B-A3B-GGUF
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 $E run $D/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf engine/fixtures/qwen4-35b-warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 50 --ctx 65536 --ram-gb 16 --batch 1024 --head $D/mtp-Qwen4-35B-A3B-Q4_0.gguf
+K=engine/target/release/kbench.exe
+$K qmany 1024 5        # a piece's VRAM experts by expert at this model's shapes, by the kernel's shape
+$K qshapes 1024 5      # a piece's dense products at this model's shapes, by rows x positions a workgroup ([flash]: Flash-Next's)
+```
+
+**Where a pair's layer went** (main, the GPU's clock where it says so; `KEYHOLE_TIMES` now prints the
+GPU's whole time from a layer's start to the next, and the wait before a pair's first layer):
+
+| part | main | now |
+|---|---|---|
+| a pair, a layer | 104.5 to 106.1 ms | 75.4 to 76.3 |
+| a piece's layer up to its picks, on the GPU's clock | 26.1 to 30.8 | 23.1 to 27.9 |
+| the VRAM experts by expert, a piece's layer | 11.9 ms, 1.60 to 1.64 us a pair | 5.0 to 5.2 ms, 0.69 us |
+| the GPU idle while the CPU made a layer's moves | some 13 ms a pair's layer | none: the CPU waits for the picks |
+| the n-gram layer's rows, a pair (32,768 reads of a page) | 290 to 520 ms before the first layer, the GPU idle | 140 to 290 ms, of which the first layer hides some 70 |
+
+**What was changed**, each with the same sums in the same order:
+- **The moves after a layer no longer wait for the GPU** (moves.rs `settle`). They are written through
+  wgpu's queue, which runs them after the layer's VRAM experts behind a barrier; the wait left the card
+  idle until the CPU had packed them and submitted the next layer. 469 → 491 to 505 tok/s alone.
+- **The VRAM experts by expert in blocks, spread, and 4 rows a workgroup** (`experts_many`). The
+  kernel's halving of 64 sums by 32 to 1 threads was most of down's time (its rows are a word a
+  thread), and a workgroup of 8 rows and 8 pairs took 16 KB of workgroup memory. `qmany`, 8,192 pairs
+  among 136 experts: as built 13.3 ms (gate 2.4, up 2.4, down 8.3); in blocks and spread 8.9 (down 4.5);
+  with 4 rows so 5.6 (gate 1.5, up 1.5, down 2.2). 8 × 4 gave 6.5, 4 × 4 6.8, 4 × 16 9.4, 2 × 8 7.5 to 9.0.
+- **A batch's products 4 rows a workgroup, not 8** (`qwen4_kernels::RB`), the same: `qshapes`, a
+  piece's products 635 ms with 8 × 8, 424 with 4 × 8 (8 × 4 448, 4 × 4 522, 4 × 16 601, 2 × 8 683;
+  each matrix in its fastest 406). The bf16 routers went from 600 to 187 us a run, the mixers' up
+  (8,192 × 256) from 1,738 to 754, the linear layers' input from 6,587 to 4,949. Flash-Next's shapes:
+  1,156 → 932 ms a piece. Every product of both kept a step's bits at every position.
+- **The n-gram rows are taken before the n-gram layer**, not before the first layer, so that the first
+  layer runs while they are read; a row the text asks for twice is read once (28 to 40% of a chat's
+  rows in pieces of 2,048), and 64 readers read them, not 16. The readers and the reads read once were
+  measured together: the wait varied from 140 to 320 ms between runs of the same build, so what each
+  gives was not taken apart.
+
+**The read, main against this build, in turn in one job** (main's executable first, then this build's):
+
+| | main | this build |
+|---|---|---|
+| Qwen4-35B-A3B, 10,000 tokens (command above) | 20.7 s, **483.46 tok/s** | 15.0 s, **668.82 tok/s** |
+| the same, the 50 tokens written after it | 108.86 tok/s | 108.49 tok/s, the same tokens |
+| Flash-Next, the code prompt (`$E run $MFLASH $F/qwen-warm-wiki-1200.bin $C/qwen-engine/code.bin --tokens 20 --ctx 32768 --ram-gb 24 --no-wait 0`) | 7.9 s, 172.10 tok/s | 7.2 s, 187.56 tok/s |
+
+Earlier single runs of the 35B read in the same session: main 469.25 tok/s, this build 669.75. On
+Flash-Next's code prompt, one piece of 1,354, its VRAM experts by expert took 14.0 ms a layer for 27.7
+and its layer up to the picks 59.4 for 67.7 on the GPU's clock; the drive takes most of the rest.
+
+**The bits.** A long read's logits are the same bytes on main and on this build: the 2,743-token text
+(`$C/qwen-engine/wiki-tokens.bin`, a pair of 1,024 and a piece of 695) with `--vram-gb 7 --still
+--tokens 8 --batch 1024 --save`, 7,957,256 bytes, `cmp` silent (and 586.55 → 817.83 tok/s read). The
+gates, on this build: Flash-Next `f6619eb5c28cdb77` (`--still --batch 46` and `--batch 8`),
+`af0aea7703ac6ea4` (`--batch 46 --trades 0`), `17824bbef4fa73ec` (no `--still`), `0887f49479e0968f`
+(the budget of 8, `--batch 49`), `back` the same bits at 9 of 9 rows, `2ccb92608d152a86`, and at
+`--vram-gb 5 --head` `44fb1d4e934ae8fc`; Qwen4-35B-A3B `c01cb1a95f03ab1d` (8-bit file, `--batch 46`),
+`7b1ae35bde8da98a` (4-bit file, `--batch 46`), `29eeef05169b0f04` (no `--still`), `15ee193a62a6592b`
+(`--batch 46 --trades 0`), `0de40592d5e2ce7e` (`model-check-prose-written.bin --vram-gb 4 --ram-gb 4
+--still --batch 94`); every pick the lab's. `cargo test`: 150 passed. The unit test
+`products_give_each_position_the_same` holds the experts' kernel (now in blocks, spread, 4 rows) and
+every batch product (4 rows) to a step's bits.
+
+**What is left of a pair's layer** (75 ms, this build): each piece's layer up to its picks 23 to 28 ms
+on the GPU's clock (of which the linear layers' delta rule some 7.5 ms, one workgroup a head walking
+the positions in order; the products some 10.6), its experts by expert 5, the copies after the picks
+(h′ to the CPU, the CPU's sums and the moves to the GPU) some 5, and the n-gram rows' wait, 0.07 to
+0.15 s a pair.
+
+### Not done, not checked
+
+- **The n-gram rows of the next call read ahead.** A server's prompt goes in calls of 2,048 positions,
+  so a call cannot read the next one's rows while it computes unless the server says what comes next;
+  with it, the 140 to 290 ms a pair would go under the layers (some 5% of a pair).
+- **The delta rule over more workgroups** (a head's value columns are independent): its bits are a
+  minefield (`delta_held` gave none of 24 forms its bits), not tried.
+- **Per-matrix shapes**: 8 × 4 was the fastest on the wide products (2,048 × 4,096: 1,617 us for 1,984),
+  4 × 8 on the rest; one shape for all gave 424 ms a piece of the 406 the fastest of each would.
+- The 8-bit file's experts by expert (`experts_many_q8`, now the same shape) were checked by the unit
+  test and its gate only, not timed. A real session through the server was not run.

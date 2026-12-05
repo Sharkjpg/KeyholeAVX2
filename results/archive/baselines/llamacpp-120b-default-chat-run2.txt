@@ -1,0 +1,6 @@
+prompt  1:   94 tokens in at     3.0 tok/s,  400 out at    7.81 tok/s
+prompt  2:   87 tokens in at     2.8 tok/s,  400 out at    7.03 tok/s
+prompt  3:  112 tokens in at     3.1 tok/s,  400 out at    8.25 tok/s
+prompt  4:   91 tokens in at     2.6 tok/s,  308 out at    8.86 tok/s
+prompt  5:   83 tokens in at     2.8 tok/s,  326 out at   11.10 tok/s
+prompt  6:   88 tokens in at     2.9 tok/s,  336 out at   12.05 tok/s

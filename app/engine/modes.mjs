@@ -1,0 +1,110 @@
+// The starts the app makes of the engine: a file of the catalog (app/models/catalog.mjs) and one of its modes, each
+// pair a word of chat.sh's (that script stays the terminal's way; this is the app's, with no shell). The flags follow
+// the file's kind, as chat.sh has them for its words; then the server's own flags as code.sh adds them when it serves
+// the app: the context, the shed of stale steps, the port. `node app/engine/modes.mjs WORD` prints the command a start
+// of WORD would run, for a comparison with `KEYHOLE_DRY=1 KEYHOLE_COMMAND=serve bash chat.sh WORD`.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { KEYHOLE, fold } from "../common.mjs";
+import { STARTS } from "../models/catalog.mjs";
+
+/** The words, in the catalog's order (model, file, mode), each with what it is: the file's name, its mode and its
+ *  packing, and its file and model for the page. */
+export const WORDS = STARTS.map(({ word, file, mode }) => ({ word, file: file.id, model: file.family, mode: mode.name, more: !!(mode.more || file.more),
+    text: `${file.id}, ${mode.name.toLowerCase()}: ${file.quant}` }));
+
+const FLASH = "Qwen3.8-Flash-Next-GGUF", Q35 = "Qwen4-35B-A3B-GGUF";
+
+/** A start's word from a word, or from a file and a mode (its word, or its name: "Exact", "Never waiting"). */
+export function wordOf(choice) {
+    if (typeof choice === "string") return choice;
+    return STARTS.find(s => s.file.id === choice?.file && (s.mode.word === choice.mode || s.mode.name === choice.mode))?.word ?? "";
+}
+
+/** What a start runs: the engine's arguments after `serve` (the file, its warm-up, the mode's flags, then `extra`, then
+ *  the server's), and the variables its process gets besides the caller's. `choice` is a word, or { file, mode }; `env`
+ *  is the settings' (the KEYHOLE_ variables app/settings.mjs makes), `root` Keyhole's folder. A start whose file is one
+ *  made on this PC, or that needs a file of the lab's, and finds it missing gives `error`; a downloaded file that is
+ *  missing is the engine's to say. */
+export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
+    const word = wordOf(choice), start = STARTS.find(s => s.word === word);
+    if (!start) return { error: `${typeof choice === "string" ? choice : JSON.stringify(choice)} is not a start: ${WORDS.map(w => w.word).join(", ")}` };
+    const { file } = start, exact = start.mode.name === "Exact";
+    const at = p => (path.isAbsolute(p) ? p : path.join(root, p)), there = p => fs.existsSync(at(p));
+    const models = env.KEYHOLE_MODELS || "models";
+    const vars = { KEYHOLE_SPARE_GB: env.KEYHOLE_SPARE_GB ?? "1.2" }; // chat.sh's: the engine's own is 0.5, and why 1.2 is there
+    const ctx = String(env.KEYHOLE_CTX ?? 32768), ram = gb => String(env.KEYHOLE_RAM_GB ?? gb);
+    const sees = f => (there(f) && env.KEYHOLE_VISION !== "0" ? ["--vision", f] : []); // served, the model sees pictures, unless KEYHOLE_VISION=0
+    const warmOf = (cache, fixture) => (there(cache) ? cache : fixture);
+    const model = path.join(models, file.folder, file.shards[0].name);
+    let args;
+    if (file.kind === "flash" || file.kind === "flash-q8") {
+        const head = path.join(models, FLASH, "mtp-Qwen3.8-Flash-Next-Q4_0.gguf");
+        let fast = [];
+        if (word === "qwen") fast = ["--no-wait", "0", ...(env.KEYHOLE_HEAD !== "0" && there(head) ? ["--head", head] : [])];
+        else if (word === "qwen-lean") {
+            fast = ["--no-wait", "0"];
+            Object.assign(vars, { KEYHOLE_IQ4: env.KEYHOLE_IQ4 || "results/cache/qwen-lossy/iq4-finer", KEYHOLE_KV16: "1" });
+            if (!there(path.join(vars.KEYHOLE_IQ4, "blk.3.attn_q.weight.bin"))) return { error: `qwen-lean needs the 4-bit copies in ${vars.KEYHOLE_IQ4} (results/qwen-lossy.md, "Closer to exact", says how they are made)` };
+        } else if (word === "qwen-fixed8") {
+            fast = ["--no-wait", "0"];
+            vars.KEYHOLE_FIXED8 = env.KEYHOLE_FIXED8 || "results/cache/qwen-fixed8/Qwen3.8-Flash-Next-fixed-Q8_0.gguf";
+            if (!there(vars.KEYHOLE_FIXED8)) return { error: `qwen-fixed8 needs the 8-bit file's always-used tensors in ${vars.KEYHOLE_FIXED8} (docs/setup.md says how they are made)` };
+        } else if (word === "qwen-exact") fast = env.KEYHOLE_HEAD === "0" ? [] : ["--head", head]; // KEYHOLE_HEAD=0: exact without its head
+        if (file.kind === "flash-q8" && !there(path.join(models, file.folder, file.shards[1].name))) return { error: `qwen-q8 needs the model's 8-bit file, both parts, in ${path.join(models, FLASH)} (docs/setup.md)` };
+        const warm = warmOf("results/cache/qwen-engine/warm-wiki-1200.bin", "engine/fixtures/qwen-warm-wiki-1200.bin");
+        args = [model, warm, "--ctx", ctx, "--ram-gb", ram(24), ...fast, ...sees(path.join(models, FLASH, "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf")), ...extra];
+    } else {
+        // Qwen4-35B-A3B and its uncensored copy, as chat.sh's qwen4-35b words. The 8-bit files: the GPU's cache warm-up
+        // with the head (KEYHOLE_WARM=64) and 24 GB of RAM. The files whose experts are in 4 or 5 bits (the one made
+        // from the 8-bit file, unsloth's UD files, results/quants.md): the head's 4-bit copy where it has been made, a
+        // checking run in one piece (KEYHOLE_HALVES=0) and 16 GB of RAM, which hold every expert VRAM does not. All:
+        // the drafting head where its file is (KEYHOLE_HEAD=0: without), drafting over the vocabulary's first 65,536
+        // tokens (KEYHOLE_HEAD_LIST); the experts' VRAM not mapped for the CPU (KEYHOLE_BAR=0: mapped, past about 2,900
+        // of the 8-bit experts it wrote 28% slower; results/qwen4-35b.md); the embedding table in RAM (KEYHOLE_TABLE);
+        // past 131,072 positions the attention's keys and values in 16 bits (in 32 they would take 10.7 GB of VRAM at
+        // 262,144, more than the weights leave on a 16 GB card; docs/modes.md, "16-bit keys and values"). Served,
+        // pictures through the stock model's vision part where it is there; a LoRA adapter of its own (settings.mjs,
+        // lora35), never Flash-Next's. The stock model's head and vision part serve the uncensored copy too.
+        const q4 = file.kind === "q35-4bit", dir = path.join(models, Q35), small = path.join(dir, "mtp-Qwen4-35B-A3B-Q4_0.gguf");
+        if (file.made && !there(model)) {
+            return { error: word === "qwen4-35b-q4" ? `qwen4-35b-q4 needs the file with the experts in 4 bits, ${model}: docs/qwen4-35b.md, "The experts in 4 bits", says how it is made from the 8-bit file (7 minutes)`
+                : word === "qwen4-35b-unc" ? `qwen4-35b-unc needs ${model}: docs/qwen4-35b.md, "An uncensored copy", says how it is made from OpenUncensored's 8-bit file`
+                    : `${word} needs ${model}, ${file.made}` };
+        }
+        const head = q4 && there(small) ? small : path.join(dir, "mtp-Qwen4-35B-A3B-Q8_0.gguf");
+        const warm = warmOf("results/cache/qwen4-35b/warm-wiki-1200.bin", "engine/fixtures/qwen4-35b-warm-wiki-1200.bin");
+        const fast = [...(exact ? [] : ["--no-wait", "0"]), ...(env.KEYHOLE_HEAD !== "0" && there(head) ? ["--head", head] : [])];
+        vars.KEYHOLE_BAR = env.KEYHOLE_BAR ?? "0";
+        if ((env.KEYHOLE_HEAD_LIST ?? "65536") !== "0") vars.KEYHOLE_HEAD_LIST = env.KEYHOLE_HEAD_LIST ?? "65536";
+        vars.KEYHOLE_TABLE = env.KEYHOLE_TABLE ?? "1";
+        if (+ctx > 131072) vars.KEYHOLE_KV16 = env.KEYHOLE_KV16 ?? "1";
+        if (q4) vars.KEYHOLE_HALVES = env.KEYHOLE_HALVES ?? "0";
+        else vars.KEYHOLE_WARM = env.KEYHOLE_WARM ?? "64";
+        args = [model, warm, "--ctx", ctx, "--ram-gb", ram(file.ram ?? (q4 ? 16 : 24)), ...fast, ...sees(path.join(dir, "mmproj-F16.gguf")), ...extra];
+    }
+    return { args, env: vars };
+}
+
+/** The server's flags after the mode's, as code.sh adds them: the context (the flags' --ctx, else 16,384), and for
+ *  Qwen3.8-Flash-Next and Qwen4-35B-A3B the shed of a history's stale steps only where KEYHOLE_SHED names a mark (`engine
+ *  serve --shed MARK --shed-whole K`, K by KEYHOLE_SHED_WHOLE, else four steps whole at a context of 131,072 or more and
+ *  two below; results/client.md, "Stale parts of a history leave"). Off by default: a step held short is one the model
+ *  no longer sees whole. */
+export function served(args, env = {}, port = 8080) {
+    const at = args.indexOf("--ctx"), ctx = at >= 0 ? +args[at + 1] : 16384;
+    let shed = [];
+    if (/Qwen3\.8-Flash-Next|Qwen4-35B-A3B/.test(args[0] ?? "")) {
+        const m = +(env.KEYHOLE_SHED ?? 0), w = +(env.KEYHOLE_SHED_WHOLE ?? (ctx >= 131072 ? 4 : 2));
+        if (m > 0) shed = ["--shed", String(m), "--shed-whole", String(w)];
+    }
+    return [...args, "--port", String(port), "--ctx", String(ctx), ...shed];
+}
+
+if (process.argv[1] && fold(fs.realpathSync(process.argv[1])) === fold(fileURLToPath(import.meta.url))) {
+    const word = process.argv[2] ?? "qwen", env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("KEYHOLE_")));
+    const made = plan(word, env, KEYHOLE, process.argv.slice(3));
+    if (made.error) { console.error(made.error); process.exit(1); }
+    console.log(`./engine/target/release/keyhole-engine.exe serve ${made.args.map(a => a.replaceAll("\\", "/")).join(" ")}`);
+}

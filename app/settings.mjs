@@ -1,0 +1,207 @@
+// The Keyhole app's settings: one file, %LOCALAPPDATA%\Keyhole\settings.json, written whole under another name and
+// then renamed, as conversations are, so that none is left half. A value is data: each setting has a check that
+// takes it or refuses it (it is never mended into something else), and what reaches the engine reaches it as one
+// argument or one variable of a process the app starts, never as text in a command line.
+import fs from "node:fs";
+import path from "node:path";
+import { STARTS } from "./models/catalog.mjs";
+
+/** The contexts a start may ask for (`--ctx`); 262,144 is Qwen4-35B-A3B's alone (`contexts`). */
+export const CONTEXTS = [32768, 49152, 65536, 98304, 131072, 262144];
+/** The contexts of a mode. Qwen4-35B-A3B's modes take 262,144 too: at that many positions its ten attention layers' keys
+ *  and values would take 10.7 GB of VRAM in 32 bits, more than its weights leave of a 16 GB card, so they are filed in
+ *  16 bits there (app/engine/modes.mjs). */
+export const contexts = mode => CONTEXTS.filter(n => n <= 131072 || /^qwen4-35b/.test(mode));
+/** A context of 0 is "auto": the longest this PC and the chosen file allow (app/fit.mjs), reckoned at the start. */
+export const AUTO = 0;
+const refuse = words => Object.assign(new Error(words), { status: 400 });
+const one = (values, what) => v => { if (!values.includes(v)) throw refuse(`${what} is one of ${values.join(", ")}`); return v; };
+const yes = what => v => { if (typeof v !== "boolean") throw refuse(`${what} is true or false`); return v; };
+/** A folder that is there, by its whole path as the system writes it. */
+export function folder(v) {
+    if (typeof v !== "string" || !v || v.length > 1000 || !path.isAbsolute(v) || /[\0\r\n]/.test(v)) throw refuse("a folder is given by its whole path");
+    let real;
+    try { real = fs.realpathSync.native(v); } catch { throw refuse("there is no such folder"); }
+    if (!fs.statSync(real).isDirectory()) throw refuse("that is a file, not a folder");
+    return real;
+}
+/** A file that is there, by its whole path as the system writes it. */
+export function file(v) {
+    if (typeof v !== "string" || !v || v.length > 1000 || !path.isAbsolute(v) || /[\0\r\n]/.test(v)) throw refuse("a file is given by its whole path");
+    let real;
+    try { real = fs.realpathSync.native(v); } catch { throw refuse("there is no such file"); }
+    if (!fs.statSync(real).isFile()) throw refuse("that is a folder, not a file");
+    return real;
+}
+
+/** The plain settings: what the start screen asks for, and the look. `mode` is also checked against the words
+ *  chat.sh knows, where it is used. */
+export const PLAIN = {
+    mode: { default: "qwen", check: v => { if (typeof v !== "string" || !/^[a-z0-9-]{1,32}$/.test(v)) throw refuse("a mode is one of the launch script's words"); return v; } },
+    effort: { default: "medium", check: one(["low", "medium", "high", "xhigh", "max"], "the effort") },
+    context: { default: AUTO, check: one([AUTO, ...CONTEXTS], "the context") },
+    folder: { default: "", check: v => (v === "" ? v : folder(v)) },
+    look: { default: "dark", check: one(["dark", "light", "system"], "the look") }, // Graphite, the app's own look, is dark
+    asks: { default: true, check: yes("whether the model asks first") },
+    // The MCP server whose tools the model may call (app/mcp.mjs), by its name in Claude Code's configuration; "" for
+    // none. Only the name's form is checked here: whether the entry is there and on stdio is said where it is chosen.
+    mcp: { default: "", check: v => { if (typeof v !== "string" || !(v === "" || /^[A-Za-z0-9_-]{1,64}$/.test(v))) throw refuse("an MCP server is named as in Claude Code's configuration: letters, digits, _ and - only"); return v; } },
+};
+/** The launch scripts' words that a setting reaches, where not every word's engine takes it (chat.sh's words, `bash chat.sh
+ *  models`): the note the screens show beside the setting, and the rule `launch` follows. A setting or a further switch
+ *  with `only` is given to a start of one of these words and to no other, and stays as it was set for them. Given to
+ *  another, the engine would stop at its load (a LoRA adapter is made for one model's tensors: `lora` for Flash-Next's,
+ *  `lora35` for Qwen4-35B-A3B's), or take it where it was not meant (every Flash-Next word reads KEYHOLE_IQ4's lighter weights, not
+ *  qwen-lean alone), or nothing would read it (the words with a head have it on unless it is switched off, the exact
+ *  ones by one switch and the never-waiting ones by another). */
+// The words by the catalog (app/models/catalog.mjs): Flash-Next's, Qwen4-35B-A3B's (its uncensored copy's too), the exact
+// modes with a head (the 8-bit Flash-Next file has none), the never-waiting ones and those of them with the head's switch.
+const wordsOf = test => STARTS.filter(test).map(s => s.word);
+const FLASH = wordsOf(s => s.file.model === "flash-next"), Q35 = wordsOf(s => s.file.model !== "flash-next");
+export const ONLY = {
+    flash: { says: "Qwen3.8-Flash-Next only.", words: FLASH },
+    q35: { says: "Qwen4-35B-A3B only.", words: Q35 },
+    served: { says: "Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: [...FLASH, ...Q35] },
+    head: { says: "Exact modes only.", words: wordsOf(s => s.mode.name === "Exact" && s.file.kind !== "flash-q8") },
+    qwen: { says: "qwen and qwen4-35b only.", words: wordsOf(s => s.mode.name === "Never waiting") },
+    never: { says: "The never-waiting modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: wordsOf(s => s.mode.name === "Never waiting" || ["qwen-lean", "qwen-fixed8"].includes(s.word)) },
+    lean: { says: "qwen-lean only.", words: ["qwen-lean"] },
+};
+/** Whether a start of `word` takes what `only` limits (no `only`, or no word: every start does). */
+export const takes = (only, word) => !only || !word || only.words.includes(word);
+
+const whole = (low, high, what) => v => { if (!Number.isInteger(v) || v < low || v > high) throw refuse(`${what} is a whole number from ${low} to ${high}`); return v; };
+const between = (low, high, step, what) => v => { if (typeof v !== "number" || !Number.isFinite(v) || v < low || v > high || Math.abs(v / step - Math.round(v / step)) > 1e-9) throw refuse(`${what} is a number from ${low} to ${high}, in steps of ${step}`); return v; };
+
+/** The further switches: variables of the engine's process that the scripts and the engine read and that have no
+ *  control of their own here. Only these names are taken, and a value of plain characters only: nothing of the
+ *  system's (PATH, NODE_OPTIONS, a loader's variables) and nothing the controls above set. */
+export const SWITCHES = [
+    { name: "KEYHOLE_KV16", only: ONLY.flash, says: "1: the attention's keys and values in 16 bits (qwen-lean sets it): half the bytes a position, a little further from exact" },
+    { name: "KEYHOLE_WRITTEN", only: ONLY.served, says: "0: a prompt's batch trades experts between RAM and VRAM by its own counts alone, as the engine did before" },
+    { name: "KEYHOLE_SHED_PIN", only: ONLY.served, says: "0: a shed keeps no checkpoint at its edge (for measuring what the checkpoint saves)" },
+    { name: "KEYHOLE_SSD_LOG", says: "a file: every expert read from the SSD is written to it, for ssdprobe/ssdlog.py" },
+];
+const PLAINLY = /^[A-Za-z0-9._:\\/-]{1,200}$/;
+function switches(v) {
+    if (!Array.isArray(v) || v.length > SWITCHES.length) throw refuse("further switches are a list of names and values");
+    return v.map(sw => {
+        const name = String(sw?.name ?? ""), value = String(sw?.value ?? "");
+        if (!SWITCHES.some(known => known.name === name)) throw refuse(`${name.slice(0, 40) || "a switch"} is not one the scripts or the engine know: ${SWITCHES.map(known => known.name).join(", ")}`);
+        if (!PLAINLY.test(value)) throw refuse(`the value of ${name} is letters, digits and . _ : / \\ - only, up to 200`);
+        return { name, value };
+    }).filter((sw, i, all) => all.findIndex(other => other.name === sw.name) === i);
+}
+
+/** The advanced settings, each with what it does, its default, its range and whether the engine must start again for
+ *  it. Each one reaches the engine today, through the launch scripts (`launch`), at a start of the words its `only`
+ *  names (ONLY). A default of null is the scripts' own choice, which `by` says. */
+export const ADVANCED = {
+    shed: { group: "Making room", label: "Stale steps leave from", unit: "tokens", min: 0, max: 262144, step: 1024, default: 0, only: ONLY.served, restart: true, check: whole(0, 262144, "the mark"),
+        says: "From this many tokens in the prompt on, the engine holds a session's older steps in a short form and reads again what follows them (engine serve --shed). 0, the default: never; a step held short is a step the model no longer sees whole." },
+    shedWhole: { group: "Making room", label: "Steps left whole", min: 1, max: 16, by: "2 (4 from 131,072 on)", only: ONLY.served, restart: true, check: whole(1, 16, "the steps left whole"),
+        says: "How many of a session's last steps a shed leaves as they are, at most (--shed-whole): of those, only as many as leave 4,096 tokens or fewer out of their short form, the newest one always." },
+    ramGb: { group: "Memory", label: "RAM for experts", unit: "GB", min: 8, max: 28, by: "24", only: ONLY.served, restart: true, check: whole(8, 28, "the RAM"),
+        says: "The RAM the engine locks for experts: 24 GB hold 8,642 of them and leave about 7 GB for Windows and everything else. Windows may grant less at a start, down to 18 GB, and then RAM holds fewer. Qwen4-35B-A3B's 8-bit experts are larger: 24 GB hold 7,154 of them." },
+    vramGb: { group: "Memory", label: "VRAM for experts, at most", unit: "GB", min: 1, max: 16, step: 0.5, by: "none (all the driver gives)", restart: true, check: between(1, 16, 0.5, "the VRAM"),
+        says: "A cap on the VRAM the experts may take (--vram-gb): 9 GB hold 3,255. Fewer experts in VRAM is slower; it leaves VRAM to another program." },
+    spareGb: { group: "Memory", label: "Room left on the GPU for other programs", unit: "GB", min: 0.5, max: 4, step: 0.1, default: 1.2, restart: true, check: between(0.5, 4, 0.1, "the room left on the GPU"),
+        says: "The GPU memory the engine leaves free when it starts (KEYHOLE_SPARE_GB). A browser's first seconds with a video page take 1.2 GB; beside an engine that left 0.5 GB, another program could take 1.07 GB before the engine's memory was moved out and its writing stalled. Each GB more is a GB fewer of experts in VRAM: 1.2 against 0.5 holds 254 experts fewer, and the speed written moved less than two runs of the same thing differ." },
+    think: { group: "Replies", label: "Thinking cap", unit: "tokens", min: 0, max: 32768, step: 256, by: "the effort's own", only: ONLY.served, restart: true, check: whole(0, 32768, "the cap"),
+        says: "One cap on a reply's thinking at every effort, in place of the effort's own (KEYHOLE_THINK); the engine closes the thinking there. 0: none. The engine has no cap by effort to set." },
+    head: { group: "Exact mode", label: "Drafting head", only: ONLY.head, kind: "bool", default: true, restart: true, check: yes("the drafting head"),
+        says: "The model's own head drafts tokens for the model to check, so an exact mode writes the same text faster: Flash-Next 22% in a scripted session at temperature 0, Qwen4-35B-A3B 78 to 80 tok/s for 72 on a code reply. Off: its VRAM goes to experts (Flash-Next's head takes 2.3 GB, 847 experts' room). The never-waiting modes have a switch of their own." },
+    headNever: { group: "Replies", label: "Drafting head", only: ONLY.qwen, kind: "bool", default: true, restart: true, check: yes("the drafting head"),
+        says: "The model's own head drafts tokens for the model to check: faster (Flash-Next 61 to 64 tok/s for 51 on a code reply and 53.8 in a Claude Code session; Qwen4-35B-A3B 73 to 77 on a code reply). Its VRAM is taken from experts, so a few more picks are stood in for and the text is a little further from exact. Used where its file is; off: KEYHOLE_HEAD=0." },
+    draft: { group: "Exact mode", label: "Drafts a pass", only: ONLY.head, min: 1, max: 8, default: 3, restart: true, check: whole(1, 8, "the drafts a pass"),
+        says: "How many tokens the drafting head proposes a pass (--draft)." },
+    showPreview: { group: "Replies", label: "Let the model open the preview", kind: "bool", default: true, check: yes("letting the model open the preview"), says: "The model may put a file of the folder before you beside the chat (its tool Show): never asked, once a reply at most, never taking the focus. Off: it is not offered the tool. Taken at the next message." },
+    vision: { group: "Replies", label: "Pictures", kind: "bool", default: true, only: ONLY.served, restart: true, check: yes("pictures"),
+        says: "The model sees pictures through its vision file, which is read when the first picture comes (834 MB of RAM for a second or two). Off: the model does not see pictures." },
+    waitHeaviest: { group: "Never waiting", label: "Missing experts waited for", only: ONLY.never, min: 0, max: 10, default: 1, restart: true, check: whole(0, 10, "the experts waited for"),
+        says: "While a never-waiting mode writes, it still waits for this many of a layer's heaviest wanted experts that memory lacks (--wait-heaviest). Waiting for fewer was a quarter faster in one test, and the model acted worse." },
+    waitShare: { group: "Never waiting", label: "Least weight waited for", only: ONLY.never, min: 0, max: 1, step: 0.01, default: 0, restart: true, check: between(0, 1, 0.01, "the least weight"),
+        says: "Such an expert is waited for only if its weight among the ten picked is at least this (--wait-share)." },
+    port: { group: "Files and port", label: "The engine's port", min: 1024, max: 65535, default: 8080, plain: true, restart: true, check: whole(1024, 65535, "the port"),
+        says: "Where the engine answers, on 127.0.0.1 only. Another program on the port stops a start." },
+    models: { group: "Files and port", label: "Model files", kind: "folder", by: "models beside the scripts", restart: true, check: v => (v === "" ? v : folder(v)),
+        says: "The folder that holds the model folders (Qwen3.8-Flash-Next-GGUF and the others)." },
+    lighter: { group: "Files and port", label: "Lighter weights", kind: "folder", by: "results/cache/qwen-lossy/iq4-finer", only: ONLY.lean, restart: true, check: v => (v === "" ? v : folder(v)),
+        says: "Where qwen-lean's 4-bit copies are (docs/setup.md, step 6)." },
+    lora: { group: "Files and port", label: "LoRA adapter", kind: "file", by: "none", only: ONLY.flash, restart: true, check: v => (v === "" ? v : file(v)),
+        says: "One LoRA adapter in llama.cpp's GGUF format, merged into the model's weights as the engine loads (KEYHOLE_LORA): each tensor it names stays in its own packing, so the engine runs as fast as without it, and the output is the adapted model's. The engine refuses to start on an adapter it cannot merge, and says why." },
+    lora35: { group: "Files and port", label: "LoRA adapter, Qwen4-35B-A3B", kind: "file", by: "none", only: ONLY.q35, restart: true, check: v => (v === "" ? v : file(v)),
+        says: "The same for Qwen4-35B-A3B's modes, with an adapter made for its tensors (KEYHOLE_LORA). Each model has its own: an adapter for the one stops the other's load." },
+    switches: { group: "Further switches", label: "Further switches", kind: "switches", default: [], restart: true, check: switches,
+        says: "A variable of the engine's process by its name, for what has no control here, from the list the scripts and the engine know." },
+};
+for (const item of Object.values(ADVANCED)) item.default ??= item.kind === "folder" || item.kind === "file" ? "" : null;
+const ALL = { ...PLAIN, ...ADVANCED };
+
+/** What the launch scripts are given for the settings `set` at a start of the word `word`: variables of their process
+ *  (the scripts' switches, docs/setup.md) and flags for the engine after the mode's own, without what that word's engine
+ *  does not take (ONLY); with no word, all of them. Each value has passed its setting's check. */
+export function launch(set, word) {
+    const s = Object.fromEntries(Object.entries(set).filter(([key]) => takes(ADVANCED[key]?.only, word)));
+    s.switches = (set.switches ?? []).filter(sw => takes(SWITCHES.find(known => known.name === sw.name)?.only, word));
+    const env = {}, flags = [];
+    if (s.shed != null) env.KEYHOLE_SHED = String(s.shed);
+    if (s.shedWhole != null) env.KEYHOLE_SHED_WHOLE = String(s.shedWhole);
+    if (s.ramGb != null) env.KEYHOLE_RAM_GB = String(s.ramGb);
+    if (s.spareGb != null) env.KEYHOLE_SPARE_GB = String(s.spareGb);
+    if (s.think != null) env.KEYHOLE_THINK = String(s.think);
+    if (s.head === false || s.headNever === false) env.KEYHOLE_HEAD = "0";
+    if (s.vision === false) env.KEYHOLE_VISION = "0";
+    if (s.port != null) env.KEYHOLE_PORT = String(s.port);
+    if (s.models) env.KEYHOLE_MODELS = s.models;
+    if (s.lighter) env.KEYHOLE_IQ4 = s.lighter;
+    if (s.lora) env.KEYHOLE_LORA = s.lora;
+    if (s.lora35) env.KEYHOLE_LORA = s.lora35; // the two never reach one start (ONLY)
+    for (const sw of s.switches ?? []) env[sw.name] = sw.value;
+    if (s.vramGb != null) flags.push("--vram-gb", String(s.vramGb));
+    if (s.draft != null && s.draft !== 3) flags.push("--draft", String(s.draft));
+    if (s.waitHeaviest != null && s.waitHeaviest !== 1) flags.push("--wait-heaviest", String(s.waitHeaviest));
+    if (s.waitShare) flags.push("--wait-share", String(s.waitShare));
+    return { env, flags };
+}
+/** The advanced settings as the page shows them: everything but the checks. */
+export const described = () => Object.entries(ADVANCED).map(([key, { check, ...item }]) => ({ key, ...item }));
+
+/** The settings kept in `file`. A file that cannot be read, or holds a value its check refuses, gives that
+ *  setting's default (a folder that is gone, for instance); the file is written again at the next change. */
+export function store(file) {
+    const defaults = () => Object.fromEntries(Object.entries(ALL).map(([key, s]) => [key, s.default]));
+    let held = { ...defaults(), recent: [] };
+    try {
+        const was = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (was?.v === 1 || was?.v === 2) {
+            // A file of the first form kept every default as a value, RAM's 24 GB too: that is the scripts' own choice
+            // now, the same 24 for every word of then.
+            if (was.v === 1 && was.ramGb === 24) delete was.ramGb;
+            for (const [key, s] of Object.entries(ALL)) try { if (key in was) held[key] = s.check(was[key]); } catch {}
+            held.recent = (Array.isArray(was.recent) ? was.recent : []).flatMap(dir => { try { return [folder(dir)]; } catch { return []; } }).slice(0, 6);
+        }
+    } catch {}
+    const save = () => {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file + ".part", JSON.stringify({ v: 2, ...held }, null, 1));
+        fs.renameSync(file + ".part", file);
+    };
+    return {
+        file,
+        get: () => structuredClone(held),
+        /** Changes the settings `patch` names, each by its check; refuses the whole patch if one fails. `null` is the default. */
+        set(patch) {
+            if (typeof patch !== "object" || patch === null || Array.isArray(patch)) throw refuse("settings are given as names and values");
+            const next = { ...held };
+            for (const [key, value] of Object.entries(patch)) {
+                if (!ALL[key]) throw refuse(`there is no setting ${String(key).slice(0, 40)}`);
+                next[key] = value === null ? ALL[key].default : ALL[key].check(value);
+            }
+            if (next.folder) next.recent = [next.folder, ...held.recent.filter(dir => dir.toLowerCase() !== next.folder.toLowerCase())].slice(0, 6);
+            held = next;
+            save();
+            return structuredClone(held);
+        },
+    };
+}

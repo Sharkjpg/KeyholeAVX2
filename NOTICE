@@ -1,0 +1,250 @@
+Keyhole
+Copyright 2026 iTroy0
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE), except for the
+parts named below, which stay under their own licenses.
+
+CREDITS.md has the thanks and the full provenance of what Keyhole uses; this file states what the
+licenses involved oblige. The licenses of others' models and data below are as their pages stated
+them on 2026-11-27 (results/models.md, "Licenses and cards, as read"), except where a line says it
+is read from a card downloaded with the files.
+
+====================================================================================================
+Wikipedia's text in this repository: CC BY-SA, not the Apache License
+====================================================================================================
+
+engine/fixtures/qwen-texts.bin holds, as tokens, 60 rows of the test set of WikiText-2
+(Salesforce/wikitext; Stephen Merity, Caiming Xiong, James Bradbury, Richard Socher, "Pointer
+Sentinel Mixture Models", 2016, arXiv 1609.07843). Those rows are text of Wikipedia's contributors,
+taken from WikiText-2. They stay under the Creative Commons Attribution-ShareAlike License, not under
+the Apache License: the dataset's card tags it cc-by-sa-3.0 (and gfdl), and its licensing
+information says CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). The rest of that
+file is texts written for this project and pieces of this repository's own public files.
+
+engine/fixtures/qwen-ref-prose-tokens.bin and .json hold, as 46 tokens, the opening of Wikipedia's
+article on the Eiffel Tower, text of Wikipedia's contributors: under Wikipedia's Creative Commons
+Attribution-ShareAlike license as well, not under the Apache License.
+
+====================================================================================================
+Code written after llama.cpp's: the MIT License
+====================================================================================================
+
+No file of llama.cpp's is copied into the engine. These parts were written after llama.cpp's
+functions step for step, or hold its declarations, and are covered by llama.cpp's license:
+
+- lab/qwen4_vision_llama.py declares C structures copied from the headers of llama.cpp, tag b12675
+  (include/llama.h, tools/mtmd/mtmd.h, tools/mtmd/mtmd-helper.h), to call llama.cpp's libraries as a
+  reference.
+- engine/src/qwen4_vision.rs, the function `resize`, and lab/qwen4_vision.py, its function `resize`:
+  after llama.cpp's `resize_pillow` (tools/mtmd/mtmd-image.cpp), written to give the same pixels.
+  That function is itself a port of Pillow's resize: Pillow's license follows llama.cpp's.
+- engine/src/tokenizer.rs: the pre-tokenizer `qwen35`, after llama.cpp's
+  `unicode_regex_split_custom_qwen35`, and the alternatives of the pre-tokenizer `gpt-4o`, as
+  llama.cpp's src/llama-vocab.cpp gives them.
+- lab/qwen4_lossy.py: `q4_0`, `q8_0` and `iq4nl_blocks`, after llama.cpp's `quantize_row_q4_0_ref`,
+  `quantize_row_q8_0_ref` and `quantize_row_iq4_nl_impl`; lab/qwen4_finer.py's `scales` does the
+  same search for a block's scale.
+- lab/qwen4.py: `q8`, the rounding of a product's input after ggml-cpu's `quantize_row_q8_0`.
+
+llama.cpp's license, from its LICENSE file at tag b12675:
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+====================================================================================================
+Code derived from Pillow: the MIT-CMU License
+====================================================================================================
+
+engine/src/qwen4_vision.rs and lab/qwen4_vision.py, their functions `resize`: Pillow's bicubic
+resize, through llama.cpp's port of it (above). Pillow's license, from
+https://raw.githubusercontent.com/python-pillow/Pillow/main/LICENSE:
+
+The Python Imaging Library (PIL) is
+
+    Copyright © 1997-2011 by Secret Labs AB
+    Copyright © 1995-2011 by Fredrik Lundh and contributors
+
+Pillow is the friendly PIL fork. It is
+
+    Copyright © 2010 by Jeffrey 'Alex' Clark and contributors
+
+Like PIL, Pillow is licensed under the open source MIT-CMU License:
+
+By obtaining, using, and/or copying this software and/or its associated
+documentation, you agree that you have read, understood, and will comply
+with the following terms and conditions:
+
+Permission to use, copy, modify and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appears in all copies, and that
+both that copyright notice and this permission notice appear in supporting
+documentation, and that the name of Secret Labs AB or the author not be
+used in advertising or publicity pertaining to distribution of the software
+without specific, written prior permission.
+
+SECRET LABS AB AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS
+SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS.
+IN NO EVENT SHALL SECRET LABS AB OR THE AUTHOR BE LIABLE FOR ANY SPECIAL,
+INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.
+
+====================================================================================================
+Unicode data: the Unicode License V3
+====================================================================================================
+
+engine/src/tokenizer/letters.rs holds tables of character classes generated from Python's Unicode
+data (Unicode 15.0) and one range that Unicode 15.1 added. The Unicode License V3, from
+https://www.unicode.org/license.txt:
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+====================================================================================================
+Other data in this repository
+====================================================================================================
+
+Written for this project, or measured by it, under the Apache License with the rest:
+
+- engine/fixtures/qwen-warm-wiki-1200.bin and qwen-warm-wiki-300.bin hold which experts
+  Qwen3.8-Flash-Next picked while it read WikiText-2's text, and qwen4-35b-warm-wiki-1200.bin which
+  experts Qwen4-35B-A3B picked on it: expert numbers only, no tokens and
+  no text.
+- engine/fixtures/qwen-code-prompt.bin holds the tokens of the first 4,200 bytes of an earlier
+  engine/src/tiers.rs: this project's own text.
+- engine/fixtures/qwen-ref-code-tokens.bin and .json hold the 55 tokens of the short code prompt the
+  checkpoint gate reads: seven lines of a prime test, typed for the check; no record names another
+  source.
+- engine/fixtures/qwen-requests.* and
+  qwen-prompts.txt hold conversations and requests written for this project, as the model's own chat
+  templates render them through llama.cpp. The templates' own text comes from the model files, under
+  the models' licenses below. engine/fixtures/qwen-replies.json holds short replies that
+  Qwen3.8-27B wrote to such requests.
+- results/archive/baselines/ holds counts and speeds of llama.cpp runs, no text. results/archive/traces/ holds
+  which experts gpt-oss (a model the engine ran before) picked (numbers and weights) on the lab's chat prompts and on WikiText-2,
+  and chat-20b.json the tokens of the lab's own prompts and of gpt-oss-20b's replies to them.
+
+====================================================================================================
+Software compiled into the engine and the probes, not in this repository
+====================================================================================================
+
+Building engine/, rigprobe/, ssdprobe/ or app/native/ (Keyhole.exe) fetches the Rust crates named
+in their Cargo.lock files, and a binary built from this repository contains them. Each is under the
+license its Cargo.toml states, listed crate by crate in CREDITS.md: MIT, Apache-2.0, or a choice among
+MIT, Apache-2.0, Zlib and the Unlicense, with ISC (libloading), CC0-1.0 (hexf-parse), Zlib (foldhash,
+zlib-rs) and Unicode-3.0 (part of unicode-ident, and the icu crates and their helpers in Keyhole.exe's).
+Five of Keyhole.exe's crates are under the Mozilla Public License 2.0 (cssparser, cssparser-macros,
+dtoa-short, option-ext, selectors), used as published on crates.io, where their source is (which of
+them end up in the program and which serve only its build's own steps was not checked). Whoever
+distributes such a binary must carry those crates' notices. Crates in the lock files that Cargo never
+fetched on the project's PC (for other platforms or features not used) are not compiled into its
+builds, and their licenses were not read.
+
+====================================================================================================
+Used but not shipped
+====================================================================================================
+
+Models. No model file is in this repository; each user downloads them (docs/setup.md). Read each
+license on the model's page before you use the model.
+
+  Qwen3.8-Flash-Next, by the Qwen Team (Alibaba Group): Qwen/Qwen3.8-Flash-Next, a gated
+    repository, under the Qwen Community License 1.0 (license tag qwen-community-1.0; its LICENSE
+    file: "Copyright (c) 2026 Qwen"). The GGUF files used here are ggml-org/Qwen3.8-Flash-Next-GGUF
+    (license tag "other"), automatically converted with https://github.com/ggml-org/convert from
+    Qwen's model and from incoai/Qwen3.8-Flash-Next-DFlash2.
+  The DFlash 2 draft model for it, by Inco AI (incoai/Qwen3.8-Flash-Next-DFlash2): apache-2.0.
+  Qwen4-35B-A3B, by the Qwen Team (Alibaba Group): Qwen/Qwen4-35B-A3B, apache-2.0. The GGUF files
+    used are Unsloth's (unsloth/Qwen4-35B-A3B-GGUF): apache-2.0. Both as their cards state (read
+    2026-12-05).
+  Qwen4-35B-A3B-Uncensored, by OpenUncensored (OpenUncensored/Qwen4-35B-A3B-Uncensored, and the GGUF
+    file used, OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF), an edit of Qwen4-35B-A3B: apache-2.0
+    on both cards (read 2026-12-05).
+  A LoRA adapter for Qwen3.8-Flash-Next (nazeshinjite/Qwen3.8-Flash-Next-Abliterated-LoRA, the file
+    HUIHUI-V2-Qwen3.8-Flash-Next-LoRA-F32.gguf), used to check KEYHOLE_LORA and not needed to run the
+    engine: license tag "other" (qwen-community-1.0), as the card downloaded with the file states
+    (read 2026-11-28).
+
+Models the engine ran or read before, and no longer does (their records are in results/archive/):
+
+  Qwen3.8-27B (Qwen/Qwen3.8-27B; GGUF by Unsloth, unsloth/Qwen3.8-27B-GGUF), used only for
+    comparison on llama.cpp: apache-2.0 on both cards.
+  Ornith-1.5-122B and Ornith-1.5-35B-A3B (ornith-ai/Ornith-1.5-122B, ornith-ai/Ornith-1.5-35B-A3B;
+    the files used are the Q4_K_M of ornith-ai/Ornith-1.5-122B-GGUF and of
+    ornith-ai/Ornith-1.5-35B-A3B-GGUF), read by the lab's reference and run on llama.cpp to check it
+    (results/archive/ornith.md): license tag mit, as the cards downloaded with the files state (read
+    2026-11-28).
+  gpt-oss-120b and gpt-oss-20b, by OpenAI (openai/gpt-oss-120b, openai/gpt-oss-20b): apache-2.0. The
+    GGUF files used are ggml-org's (ggml-org/gpt-oss-120b-GGUF, ggml-org/gpt-oss-20b-GGUF):
+    apache-2.0, "automatically converted using https://github.com/ggml-org/convert", as the cards
+    downloaded with the files state.
+  OLMoE-1B-7B-0125, by the Allen Institute for AI (allenai/OLMoE-1B-7B-0125), used in the lab's first
+    studies: apache-2.0, as the card downloaded with the files states.
+
+Programs:
+
+  llama.cpp b12675 (ggml-org), its prebuilt Windows release, used as a reference and a baseline:
+    the MIT License above. Its zips also carry LICENSE-jsonhpp and LICENSE-LLVM-OpenMP.
+  poppler 26.09.0, the Windows build of oschwartz10612/poppler-windows, an optional download for
+    PDFs: poppler's own license was not verified here; the download carries no license file for it.
+    It carries poppler-data's notices: its cMap files under Adobe's license (COPYING.adobe), its
+    cidToUnicode, nameToUnicode and unicodeMap files under the GNU GPL, version 2.
+  Claude Code (Anthropic), the client the server serves: under Anthropic's own terms.
+  Node.js, Python, PyTorch, NumPy, transformers, safetensors, pyarrow, huggingface_hub, Git for
+    Windows and PowerShell: installed by the user, under their own licenses.

@@ -1,0 +1,413 @@
+//! The GPU kernels of Qwen3.8-Flash-Next (qwen4.rs), named and ordered as docs/qwen4exp.md:
+//! products over Q8_0, IQ4_NL and f32 matrices, the mixers (section 5), the linear attention
+//! (section 6), the attention (section 7), the n-gram update (section 8), the router's picks,
+//! the shared expert's activation and the routed experts in VRAM (section 9).
+//!
+//! All of it in f32 on weights decoded exactly, and where it costs nothing in the reference's
+//! order of operations (transformers' and lab/qwen4.py's), so that the engine's numbers differ
+//! from the reference's by the order of additions alone.
+//!
+//! Every kernel takes a run of `count` positions (`Pos`): one token's step is a run of one, a
+//! prompt's batch a run of many, through the same kernels. Each position's numbers come out of
+//! the same operations in the same order whatever the run, so a batch gives a step's numbers to
+//! the bit. Buffers that differ by position hold a row for each ([position][...]). The products
+//! read a row from the cache for the positions after the first; the linear attention's
+//! recurrence walks the positions in order inside one kernel.
+
+use crate::kernels::{self, FOLD};
+
+mod products; // matrix products: Q8_0, IQ4_NL, Q4_0
+mod mixer; // write-backs, norms, the head's inputs, the mixer's steps
+mod delta; // the linear attention
+mod attention; // the attention
+mod indexer; // the indexer
+mod router; // the router's picks
+mod experts; // the routed experts in VRAM, the shared one's activation
+mod ple; // the n-gram update
+
+pub use products::{q8, iq4, q4_0, q4, mixer_up};
+use products::{F32_WALK, BF16_WALK, product};
+pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, lowrank, combine};
+pub use delta::{conv, delta, delta_held, delta_runs};
+pub use attention::{prep, attend, attend_scores, attend_groups, kv16};
+pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
+pub use router::{pick, pick_size, rule};
+pub use experts::{gate_up, experts_in, experts_in_q8, experts_out, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
+pub use ple::{ple_c, ple_x, ple_hist};
+
+/// What every kernel of a run is told: the position of its first token, and how many follow.
+/// And what two kinds of run add: the head's, how many rows before its own a position's
+/// residual is (HEAD_IN); the model's, which copy of the recurrent layers' state it starts
+/// from (RING).
+pub const POS: &str = r#"
+struct Pos {
+    pos: u32,
+    count: u32,
+    shift: u32,
+    slot: u32,
+}
+"#;
+
+/// The bytes of a `Pos`.
+pub fn pos(pos: usize, count: usize) -> [u8; 16] {
+    run(pos, count, 0, 0)
+}
+
+/// The bytes of a `Pos` with its last two fields.
+pub fn run(pos: usize, count: usize, shift: usize, slot: usize) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    for (i, v) in [pos, count, shift, slot].into_iter().enumerate() {
+        bytes[4 * i..][..4].copy_from_slice(&(v as u32).to_le_bytes());
+    }
+    bytes
+}
+
+/// The recurrent layers' state in COPIES copies, a ring, so that a run can be taken back to
+/// any of its last positions (qwen4.rs `take_back`): a run starts from copy `pp.slot`; each of
+/// its last COPIES - 1 positions reads the copy the position before it left and writes the
+/// next one, and the positions before those keep to the first. So after a run of COPIES
+/// positions or fewer every position's state is still there. With one copy every position
+/// reads and writes it, as before there was a ring. `ring_from(at)` and `ring_to(at)`: the
+/// copy position `at` of the run reads and the one it writes.
+const RING: &str = r#"
+override COPIES: u32 = 1u;
+
+fn ring_first() -> u32 {
+    return pp.count - min(pp.count, COPIES - 1u); // the first position that moves on
+}
+
+fn ring_from(at: u32) -> u32 {
+    return (pp.slot + max(at, ring_first()) - ring_first()) % COPIES;
+}
+
+fn ring_to(at: u32) -> u32 {
+    return (pp.slot + max(at + 1u, ring_first()) - ring_first()) % COPIES;
+}
+"#;
+
+/// The copy of the recurrent layers' state that a run of `count` positions from copy `slot`
+/// leaves after its first `kept` positions (1 to count), of `copies` copies: RING's `ring_to`.
+pub fn ring(slot: usize, count: usize, kept: usize, copies: usize) -> usize {
+    let first = count - count.min(copies - 1);
+    (slot + kept.max(first) - first) % copies
+}
+
+/// Rows and positions a workgroup of a batch's products takes (PRODUCT); a step's takes one of each.
+/// Four rows and eight positions, where it was eight and eight: half the workgroup memory, so a
+/// compute unit holds twice the workgroups. kbench qshapes, a piece of 1,024 positions at
+/// Qwen4-35B-A3B's shapes, every product a step's bits: 635 ms of products a piece with 8 x 8,
+/// 424 with 4 x 8 (the bf16 routers 600 → 187 us, the mixers' up 1,738 → 754, the linear
+/// layers' input 6,587 → 4,949); 8 x 4 was 448, 4 x 4 522, 2 x 8 683, 4 x 16 601.
+pub const RB: usize = 4;
+pub const TB: usize = 8;
+
+/// c + a·b as four fused multiply-adds in a fixed order. The products spell out every multiply
+/// and add so, which leaves the compiler nothing to contract: a kernel of several rows and
+/// positions then gives each the bits of the kernel of one. (Left to it, the compiler
+/// contracted some positions' multiplies and adds otherwise than others', and a batch no longer
+/// gave a step's numbers.)
+const DOT4: &str = r#"
+fn dot4(a: vec4<f32>, b: vec4<f32>, c: f32) -> f32 {
+    return fma(a.w, b.w, fma(a.z, b.z, fma(a.y, b.y, fma(a.x, b.x, c))));
+}
+"#;
+
+/// A product's kernel that writes its ROWS rows from element `at` on of a position's row of
+/// `row` elements, where the kernel as it is writes a row of ROWS: for a projection whose
+/// tensors are kept in two formats, each a product of its own into the one row. Only qwen4.rs's
+/// KEYHOLE_IQ4 asks for it; the kernels themselves are not touched.
+pub fn into(source: String, row: usize, at: usize) -> String {
+    swap(&source, "y[t * ROWS + r]", &format!("y[t * {row}u + {at}u + r]"))
+}
+
+/// The f32 product reads its matrix as vec4 (binding 1 declared over again).
+pub fn f32s(rows: usize, positions: usize) -> String {
+    product(F32_WALK, rows, positions).replace("var<storage, read> w: array<u32>;", "var<storage, read> wf: array<vec4<f32>>;")
+}
+
+pub fn bf16s(rows: usize, positions: usize) -> String {
+    product(BF16_WALK, rows, positions)
+}
+
+/// A batch's product (PRODUCT with R rows and T positions a workgroup, R T at most 64) with its
+/// halving spread over all its threads: PRODUCT halves each (row, position)'s 64 thread-sums
+/// with 32, 16, ..., 1 threads, each of them taking every (row, position) in turn, while the
+/// others wait at the barrier; here thread s takes the halving of (row, position) s, every step
+/// of it, with the same barrier between two steps. The adds are the halving's (k and k + 32,
+/// then k and k + 16, ...), each on two sums read from workgroup memory and written back there,
+/// as before: every output keeps its bits. A (row, position)'s sums are 65 apart, so that the 32
+/// threads of a wave reach theirs in 32 banks. (Halved by one thread in its registers, the adds
+/// were not the halving's: the driver's compiler orders a chain of adds as it likes, and the
+/// products lost their bits; kbench qlong.)
+pub fn spread(source: String) -> String {
+    let source = swap(&source, "array<f32, R * T * 64>", "array<f32, R * T * 65u>");
+    let source = swap(&source, "        parts[s * 64u + lane] = acc[s];", "        parts[s * 65u + lane] = acc[s];");
+    let tree = "        if (lane < half) {\n            for (var s = 0u; s < R * T; s++) {\n                parts[s * 64u + lane] += parts[s * 64u + lane + half];\n            }\n        }\n";
+    let source = swap(&source, tree, "        if (lane < R * T) {\n            for (var k = 0u; k < half; k++) {\n                parts[lane * 65u + k] += parts[lane * 65u + k + half];\n            }\n        }\n");
+    swap(&source, "= parts[lane * 64u];", "= parts[lane * 65u];")
+}
+
+/// PRODUCT's workgroups taken in blocks of BR tiles of rows by BP tiles of positions (a tile: the
+/// R rows or the T positions a workgroup takes; `tiles` of rows, its PERIOD classes), so that the
+/// workgroups the card runs at once read a block's weights and inputs over again from its L2
+/// cache, where in the grid's own order (positions first) each tile of rows reads every
+/// position's input once more from beyond it (results/kernels-kq.md).
+/// The grid is the one it had; each workgroup computes what it computed there, in another order.
+const BLOCKED: &str = r#"
+    let nx = groups.x;
+    let nt = PERIOD * (((ROWS + PERIOD - 1u) / PERIOD + R - 1u) / R); // `tiles`
+    let linear = group.x + nx * (group.y + 256u * group.z);
+    var tile = nt;
+    var ptile = 0u;
+    if (linear < nx * nt) {
+        let pb = linear / (BP * nt);
+        let wb = linear - pb * BP * nt;
+        let b = min(BP, nx - pb * BP);
+        let rb = wb / (BR * b);
+        let w2 = wb - rb * BR * b;
+        let a = min(BR, nt - rb * BR);
+        tile = rb * BR + w2 % a;
+        ptile = pb * BP + w2 / a;
+    }
+"#;
+
+/// A product's kernel (or `experts_many`'s) with its workgroups in blocks of `block_rows` tiles of
+/// rows by `block_positions` tiles of positions (or columns of pairs): BLOCKED. The same
+/// bindings, grid and bits.
+pub fn blocked(source: String, block_rows: usize, block_positions: usize) -> String {
+    let main = "fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {";
+    let source = swap(&source, main, "fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {");
+    let source = swap(&source, "group.x", "ptile"); // the tile of positions, or the column
+    let order = BLOCKED.replace("BR", &format!("{block_rows}u")).replace("BP", &format!("{block_positions}u"));
+    swap(&source, "    let tile = group.y + 256u * group.z;\n", &order)
+}
+
+/// The kernel of a batch (more than SHORT positions, qwen4.rs) of a product of `rows` rows of
+/// `cols`, from its source for RB rows and TB positions a workgroup: its workgroups in blocks of
+/// 64 tiles of rows by 16 of positions (`blocked`), and its halving spread over its threads
+/// (`spread`) where a matrix has fewer than 2,560 rows or its rows fewer than 2,560 weights. The
+/// same bits. kbench qlong, a piece of 1,024 positions, every product of its layers in the 4-bit
+/// file's formats: 1,685 ms as built (the grid's order, the halving by 32 to 1 threads), 1,406 in
+/// blocks, 1,384 spread, 1,116 both, 1,074 each in its fastest form. In blocks the attention's
+/// q, k, v (13,312 rows of 2,560) took 7.4 ms for 16.1; spread, the products of rows of 320 and
+/// 640 weights half their time, and the three largest (16,480 and 13,312 rows of 2,560, and
+/// 2,560 of 6,144) 2 to 11% more than in blocks alone.
+pub fn batch(source: String, rows: usize, cols: usize) -> String {
+    let source = if rows < 2560 || cols < 2560 { spread(source) } else { source };
+    blocked(source, 64, 16)
+}
+
+/// How many rows apart the walks of rows of `words` words start at the same word (PRODUCT).
+pub fn period(words: usize) -> usize {
+    let (mut a, mut b) = (64, words);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    words / a
+}
+
+/// A batch's product workgroups for all of `rows` rows (PRODUCT): RB rows of each class.
+pub fn tiles(rows: usize, period: usize) -> usize {
+    period * rows.div_ceil(period).div_ceil(RB)
+}
+
+/// Workgroups a position's logits are cut among for TOP10's first round: one workgroup over the
+/// vocabulary's 248,320 logits left one compute unit waiting on its reads.
+const PARTS: usize = 64;
+
+/// TOP10's source with PARTS in place, and PARTS: the head finds a draft step's ten most likely
+/// with it (qwen4/open.rs).
+pub fn top10() -> (String, usize) {
+    (TOP10.replace("PARTSu", &format!("{PARTS}u")), PARTS)
+}
+
+/// The ten largest of N logits and their places, largest first, of equal ones the first (what
+/// qwen4.rs `head_top` finds on the CPU), so that a draft step hands the CPU 80 bytes and not the
+/// vocabulary's logits. Two rounds: with FIRST, workgroup g the ten largest of its PARTS-th of the
+/// logits, into `part`; then one workgroup the ten largest of those. In each, a thread keeps the
+/// ten largest of what it reads, and ten turns take the largest of the threads' next ones.
+/// Dispatch (PARTS, 1) and (1, 1).
+const TOP10: &str = r#"
+override N: u32;
+override FIRST: u32;
+const PARTS = PARTSu;
+const K = 10u;
+
+@group(0) @binding(0) var<storage, read> logits: array<f32>;
+@group(0) @binding(1) var<storage, read_write> part: array<u32>;   // [PARTS][K][2]: a logit's bits, its place
+@group(0) @binding(2) var<storage, read_write> top: array<u32>;    // [K] places, then [K] their logits' bits
+
+var<workgroup> vals: array<f32, 256>;
+var<workgroup> ats: array<u32, 256>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    var v: array<f32, K>;
+    var at: array<u32, K>;
+    for (var k = 0u; k < K; k++) {
+        v[k] = bitcast<f32>(0xff800000u);
+        at[k] = N;
+    }
+    let size = (N + PARTS - 1u) / PARTS;
+    var i = select(lane, group.x * size + lane, FIRST == 1u);
+    let stop = select(PARTS * K, min(N, (group.x + 1u) * size), FIRST == 1u);
+    for (; i < stop; i += 256u) {
+        var l = 0.0;
+        var place = i;
+        if (FIRST == 1u) {
+            l = logits[i];
+        } else {
+            l = bitcast<f32>(part[2u * i]);
+            place = part[2u * i + 1u];
+        }
+        if (l > v[K - 1u] || (l == v[K - 1u] && place < at[K - 1u])) {
+            var j = K - 1u;
+            while (j > 0u && (l > v[j - 1u] || (l == v[j - 1u] && place < at[j - 1u]))) {
+                v[j] = v[j - 1u];
+                at[j] = at[j - 1u];
+                j--;
+            }
+            v[j] = l;
+            at[j] = place;
+        }
+    }
+    var next = 0u;
+    for (var k = 0u; k < K; k++) {
+        vals[lane] = select(bitcast<f32>(0xff800000u), v[min(next, K - 1u)], next < K);
+        ats[lane] = select(N, at[min(next, K - 1u)], next < K);
+        workgroupBarrier();
+        for (var half = 128u; half > 0u; half >>= 1u) {
+            if (lane < half) {
+                let b = vals[lane + half];
+                let c = ats[lane + half];
+                if (b > vals[lane] || (b == vals[lane] && c < ats[lane])) {
+                    vals[lane] = b;
+                    ats[lane] = c;
+                }
+            }
+            workgroupBarrier();
+        }
+        let won = ats[0];
+        if (lane == 0u) {
+            if (FIRST == 1u) {
+                part[(group.x * K + k) * 2u] = bitcast<u32>(vals[0]);
+                part[(group.x * K + k) * 2u + 1u] = won;
+            } else {
+                top[k] = won;
+                top[K + k] = bitcast<u32>(vals[0]);
+            }
+        }
+        if (next < K && at[min(next, K - 1u)] == won) {
+            next++;
+        }
+        workgroupBarrier();
+    }
+}
+"#;
+
+/// BEST's source with PARTS in place, and PARTS: the most likely token after a pass's run, for the
+/// next pass's first draft step behind the run's output (qwen4/draft.rs `guess_found`).
+pub fn best() -> (String, usize) {
+    (BEST.replace("PARTSu", &format!("{PARTS}u")), PARTS)
+}
+
+/// The most likely of each row of N logits: its place, of equal ones the last (sampling.rs
+/// `most_likely`), a logit taken as its bits made an integer that sorts as `total_cmp` sorts
+/// floats. Two rounds, as TOP10's: with FIRST, workgroup (g, r) the best of its PARTS-th of row r,
+/// into `part`; then workgroup (0, r) the best of row r's, into `best` (the place, then its
+/// integer, of each row). Dispatch (PARTS, rows) and (1, rows).
+const BEST: &str = r#"
+override N: u32;
+override FIRST: u32;
+const PARTS = PARTSu;
+
+@group(0) @binding(0) var<storage, read> logits: array<f32>;      // [row][N]
+@group(0) @binding(1) var<storage, read_write> part: array<u32>; // [row][PARTS][2]: an integer, its place
+@group(0) @binding(2) var<storage, read_write> best: array<u32>; // [row][2]: the place, its integer
+
+var<workgroup> keys: array<u32, 256>;
+var<workgroup> places: array<u32, 256>;
+
+// A logit's bits as an integer that sorts as total_cmp sorts the floats: a negative one's bits
+// all turned, another's sign bit set.
+fn key(l: f32) -> u32 {
+    let b = bitcast<u32>(l);
+    return select(b | 0x80000000u, ~b, b >= 0x80000000u);
+}
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let r = group.y;
+    var k = 0u;
+    var p = 0u;
+    if (FIRST == 1u) {
+        let size = (N + PARTS - 1u) / PARTS;
+        let stop = min(N, (group.x + 1u) * size);
+        for (var i = group.x * size + lane; i < stop; i += 256u) {
+            let c = key(logits[r * N + i]);
+            if (c > k || (c == k && i > p)) {
+                k = c;
+                p = i;
+            }
+        }
+    } else if (lane < PARTS) {
+        k = part[2u * (r * PARTS + lane)];
+        p = part[2u * (r * PARTS + lane) + 1u];
+    }
+    keys[lane] = k;
+    places[lane] = p;
+    workgroupBarrier();
+    for (var half = 128u; half > 0u; half >>= 1u) {
+        if (lane < half) {
+            let c = keys[lane + half];
+            let q = places[lane + half];
+            if (c > keys[lane] || (c == keys[lane] && q > places[lane])) {
+                keys[lane] = c;
+                places[lane] = q;
+            }
+        }
+        workgroupBarrier();
+    }
+    if (lane == 0u) {
+        if (FIRST == 1u) {
+            part[2u * (r * PARTS + group.x)] = keys[0];
+            part[2u * (r * PARTS + group.x) + 1u] = places[0];
+        } else {
+            best[2u * r] = places[0];
+            best[2u * r + 1u] = keys[0];
+        }
+    }
+}
+"#;
+
+/// COPY_ROW's source: a row of one buffer into another, the row's number read from a third.
+pub fn copy_row() -> String {
+    COPY_ROW.to_string()
+}
+
+/// Row `at[0]` of N words of `rows` into `row`, as they are: `Head::saved`'s row of the last
+/// position that stays where the GPU found it (qwen4/draft.rs `guess_step`). Dispatch (N / 256
+/// rounded up, 1).
+const COPY_ROW: &str = r#"
+override N: u32;
+
+@group(0) @binding(0) var<storage, read> rows: array<u32>;
+@group(0) @binding(1) var<storage, read> at: array<u32>;
+@group(0) @binding(2) var<storage, read_write> row: array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x < N) {
+        row[id.x] = rows[at[0] * N + id.x];
+    }
+}
+"#;
+
+/// `text` with `from` replaced by `to`, where `from` is in it exactly once.
+fn swap(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "the kernel's source no longer has {from:?} once");
+    text.replace(from, to)
+}
+
+#[cfg(test)]
+mod tests;

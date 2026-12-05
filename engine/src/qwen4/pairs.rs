@@ -1,0 +1,164 @@
+//! A prompt's pieces two at a time (KEYHOLE_PAIRS): two pieces of a batch go through the
+//! layers together, a layer at a time, so that the GPU runs one piece's layer up to its picks
+//! while the CPU computes the other's experts.
+//!
+//! A piece of 1,024 positions is three things one after the other: the GPU's part of a layer
+//! up to the picks, the scratch, the CPU's experts. The GPU idles while the CPU computes, and
+//! the CPU while the GPU runs; the drive reads under both. In a pair, A (the first piece) and B
+//! (the second) take turns: the GPU runs B's layer l while the CPU computes A's experts of l,
+//! then A's layer l + 1 while the CPU computes B's experts of l. Each layer's experts are read
+//! from the drive once for both: B's layer l comes right after A's, and RAM makes room in a
+//! layer only once both are done with it (`Settle`).
+//!
+//! B's runs are A's jobs bound elsewhere where a row lives from one of B's layers to its next
+//! while A's runs in between: x (the four streams), h′, the router's outputs, w′ of the MoE's
+//! write-back, the picks and their table (`routed`); and B's `Pos`. Every other row (the
+//! mixers', the experts' sums, the CPU's sum, the scratch) is used between a run's picks and its
+//! next layer only, and B's runs and A's never overlap there in the GPU's one queue. B's x and
+//! h′, 50 KB of the 53.5 a position, wait in rows that no run uses meanwhile: up to the n-gram
+//! layer (the second) in the attention's rows, qkv and q, which no layer before the first
+//! attention layer (the fourth) uses; after it in the n-gram layer's rows, its outputs and c_s,
+//! which no later layer uses. x moves from the one to the other at the end of B's n-gram layer.
+//! The rest, 2.4 KB a position, is B's own, made at the load before the hot set is sized (some 1
+//! expert's room at 1,024 positions). Where the model's layers do not allow that (another
+//! model), no pairs are made.
+//!
+//! Each position goes through the same operations as when the two pieces go one after the
+//! other: the kernels give a run's positions a step's numbers whatever the run (the linear
+//! attention's state and the n-gram history run on from A's last position to B's first, a
+//! layer at a time, in the same order), the trades are each piece's own by its own counts, and
+//! a layer's experts in VRAM are where they would be (the moves are a layer's own). What
+//! differs is what RAM holds when each layer runs, and the room the keys take at the start
+//! (made for both pieces): a long piece's scratch takes RAM's experts first and the ones still
+//! to be read after the CPU's, and a position's sum follows that split, as it already does
+//! between any two reads of the same text (qwen4.rs, "The context goes back"). The picks are
+//! the ones the model makes.
+
+use super::batch::Settle;
+use super::*;
+
+/// A pair's second piece's runs, rows and memory (module documentation).
+pub(super) struct Pair {
+    pub(super) jobs: Vec<Layer>, // [layer]: its mixer, rest, shared and VRAM experts and guesses, on its own rows
+    pub(super) params: Buffer,   // its `Pos`
+    pub(super) hm: Vec<Buffer>,  // [layer]: where its h′ is
+    /// Its x moves from where it waits up to the n-gram layer to where it waits after it: that
+    /// layer, the two buffers, the bytes of a position.
+    pub(super) moved: (usize, Buffer, Buffer, u64),
+    pub(super) picked: Buffer,   // its picks
+    /// (the run's rows, B's own, bytes a position): B's are copied into the run's once the pair
+    /// is done, where the output and the head find a piece's last layer.
+    pub(super) own: Vec<(Buffer, Buffer, u64)>,
+    pub(super) staging: [Buffer; 3], // its picks, h′ and guesses read back, as `Rows`
+    pub(super) hot: Vec<[BindGroup; 3]>,     // as `Grouped`'s, on B's h′
+    pub(super) scratch: Vec<[BindGroup; 3]>, // [layer]: likewise
+    pub(super) sum: BindGroup,
+    /// The scratch's way in for B, as `Grouped::from`: two buffers of its own, so that A's and
+    /// B's packing wait each for its own copies only.
+    pub(super) from: [(Buffer, *mut u8, vk::Event, bool); 2],
+    pub(super) rounds: usize,
+}
+
+/// Whether a prompt's pieces go in pairs: yes unless KEYHOLE_PAIRS is 0 (the default since a 12,500-token
+/// read took 24 to 25% less time in six alternating pairs; results/qwen-read.md).
+pub(super) fn asked() -> bool {
+    std::env::var("KEYHOLE_PAIRS").map_or(true, |v| v != "0")
+}
+
+/// `jobs` again, each bound to the same buffers but those `own` names, which it binds to their
+/// pair's second. `bound` holds every job's buffers in their order (open.rs).
+pub(super) fn rebound(gpu: &Gpu, pipes: &[ComputePipeline], bound: &std::collections::HashMap<BindGroup, Vec<Buffer>>, own: &[(&Buffer, &Buffer)], jobs: &[Job]) -> Vec<Job> {
+    let bind = |bind: &BindGroup, kernel: usize| {
+        let buffers = bound.get(bind).expect("every run of a layer binds buffers whose list is kept");
+        let buffers: Vec<&Buffer> = buffers.iter().map(|b| own.iter().find(|(of, _)| *of == b).map_or(b, |(_, to)| *to)).collect();
+        gpu.bind(&pipes[kernel], &buffers)
+    };
+    (jobs.iter())
+        .map(|j| Job {
+            kernel: j.kernel,
+            bind: bind(&j.bind, j.kernel),
+            grid: j.grid,
+            per: j.per,
+            bytes: j.bytes,
+            batch: j.batch.as_ref().map(|many| many.iter().map(|(most, kernel, b, grid)| (*most, *kernel, bind(b, *kernel), *grid)).collect()),
+        })
+        .collect()
+}
+
+impl Qwen4 {
+    /// Positions a layer has in the record buffer: a pair's two pieces with pairs.
+    pub(super) fn recorded(&self) -> usize {
+        RECORDED.min(self.made * if self.pair.is_some() { 2 } else { 1 })
+    }
+
+    /// How many tokens a server's call of `batch` should carry: two pieces where they go in
+    /// pairs, so that a pair is made; one otherwise. A checkpoint comes where a call ends.
+    pub fn call_size(&self) -> usize {
+        self.batch_max * if self.pair.is_some() { 2 } else { 1 }
+    }
+
+    /// Whether pieces `a` and `b`, one after the other, go as a pair: both long (`long`), and
+    /// with `record` their positions in the record buffer.
+    pub(super) fn pairs_with(&self, a: &[u32], b: &[u32]) -> bool {
+        self.pair.is_some() && [a, b].iter().all(|run| run.len() >= self.long.max(self.short + 1)) && (!self.record || a.len() + b.len() <= self.recorded())
+    }
+
+    /// Two pieces of a batch as a pair (module documentation): the logits after the last of
+    /// `b`, or with `all` after each of both. The head's run on `a` is made here, between A's
+    /// last layer and B's last experts; the caller makes B's, as a piece's.
+    pub(super) fn pair(&mut self, a: &[u32], b: &[u32], all: bool) -> io::Result<Vec<f32>> {
+        let (t0, start, layers) = (Instant::now(), self.ring, self.layers);
+        let mut parts = self.pieces_begin(&[a, b])?;
+        let (mut second, mut first) = (parts.pop().expect("B"), parts.pop().expect("A"));
+        let begun = t0.elapsed().as_secs_f64();
+        self.layer_up(&first, 0);
+        self.layer_up(&second, 0);
+        let mut logits = vec![];
+        for l in 0..layers {
+            let (ahead, uses) = self.layer_picks(&mut first, l)?;
+            let used = self.layer_experts(&mut first, l, ahead, &uses, Settle::First)?.expect("what A used of the layer");
+            if l + 1 < layers {
+                if l + 1 == self.hist.0 {
+                    self.rows_due(&mut [&mut first, &mut second])?;
+                }
+                self.layer_up(&first, l + 1);
+            } else {
+                // A is done: its outputs and the head's run on its rows, before B's last
+                // experts write over the rows the two share (the experts' sums, the CPU's).
+                if all {
+                    logits = self.outputs(first.count, true, None)?;
+                }
+                if self.head.is_some() {
+                    self.head_run(first.pos, a, 1, false, Some(a.len() - 1), a.len());
+                }
+            }
+            let (ahead, uses) = self.layer_picks(&mut second, l)?;
+            self.layer_experts(&mut second, l, ahead, &uses, Settle::Second(used))?;
+            if l + 1 < layers {
+                self.layer_up(&second, l + 1);
+            }
+        }
+        let (count, looped) = (a.len() + b.len(), t0.elapsed().as_secs_f64());
+        self.pieces_touch(count);
+        // B's rows of its own into the run's, and B's `Pos` for the output's products, as a
+        // piece read after A would leave them.
+        let pair = self.pair.as_ref().expect("a pair");
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        for (to, from, bytes) in &pair.own {
+            enc.copy_buffer_to_buffer(from, 0, to, 0, second.count as u64 * bytes);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        let ring = k::ring(start, first.count, first.count, self.copies);
+        self.gpu.queue.write_buffer(&self.params, 0, &k::run(second.pos, second.count, 0, ring));
+        if self.times.is_some() {
+            self.piece_times(&first, &format!("a pair's first piece of {}", first.count));
+            self.piece_times(&second, &format!("its second piece of {}", second.count));
+            println!("  the pair: {:.1} ms a layer, {:.2} s: before the first layer {:.2}, the layers {:.2}, after them {:.2}", 1e3 * t0.elapsed().as_secs_f64() / layers as f64, t0.elapsed().as_secs_f64(), begun, looped - begun, t0.elapsed().as_secs_f64() - looped);
+        }
+        logits.extend(self.outputs(second.count, all, self.record.then_some(count))?);
+        self.stats.tokens += count;
+        self.pos += count;
+        self.ring = k::ring(ring, second.count, second.count, self.copies);
+        Ok(logits)
+    }
+}

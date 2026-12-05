@@ -1,0 +1,156 @@
+# Where things stand
+
+The current numbers in one place, each with where it was measured. The records around this page
+say how each came to be; when a newer measurement replaces one here, this page changes with it.
+Last brought up to date: on 2026-12-05, from the records and nothing re-measured, the section on
+Qwen4-35B-A3B (below) and the defaults; the Qwen3.8-Flash-Next sections were not re-checked that day:
+their sessions are of 2026-12-04, the code reply with the head and the moves of 2026-12-02 and 2026-12-04
+(the ninth and tenth kernel passes), the rest of 2026-11-30, `main` at `9890c66`. The engine runs two
+families: Qwen4-35B-A3B and Qwen3.8-Flash-Next. The records of the models it no longer runs
+(gpt-oss, Ornith-1.5, Qwen3.8-27B) are in [archive/](archive/README.md).
+
+The reference PC: AMD Radeon RX 7900 GRE (16 GB), Ryzen 7 7800X3D, 32 GB of DDR5-6000, Fanxiang
+S790 2 TB NVMe, Windows 11 (`rig.json`).
+
+## Qwen4-35B-A3B
+
+Flash-Next's architecture smaller: 40 layers of 256 experts, 35 billion weights; its record is
+[qwen4-35b.md](qwen4-35b.md), its files [quants.md](quants.md) (unsloth's) and [models.md](models.md).
+The numbers below are single runs of the most likely token, a context of 32,768 unless a line says
+otherwise.
+
+**The gate.** Each file against the lab's 32-bit reference of its own weights, `verify ... --vram-gb 9
+--still`, a token at a time and as a batch: the 8-bit file all 1,840 picks the lab's, the same most
+likely token at 46 of 46, KL −1.2e-9, hash `c01cb1a95f03ab1d`; the 4-bit-experts file KL 1.3e-9,
+`7b1ae35bde8da98a`; unsloth's UD-Q4_K_M `60a33d67c58763ac`, UD-Q5_K_M `bca5f6ec7b18dfa3`, UD-IQ4_XS
+`ccedd55e2892fec9`, UD-Q4_K_XL `381635b3faf68f69`, UD-Q5_K_XL `5cf04e8ebdc5db2d`, UD-Q6_K_XL
+`0327825f23a1ce3d` (the commands: [CONTRIBUTING.md](../CONTRIBUTING.md), "The gates"; the results:
+[qwen4-35b.md](qwen4-35b.md), "The gate", [quants.md](quants.md), "The gate").
+
+**Each file's speed, like for like** (every file writes the same 600 tokens, the IQ4_NL-experts file's
+reply after the code prompt, with the head and the 4-bit word's settings, in one sitting;
+[quants.md](quants.md), "The CPU's experts of several inputs, and an AVX2 path"), with the file's mean
+KL from the 8-bit file on the code reply:
+
+| File | Written, tok/s | Experts in VRAM | VRAM's share of the written picks | Mean KL from the 8-bit file |
+|---|---|---|---|---|
+| IQ4_NL experts (made on this PC) | 133.87 | 5,558 | 88.3% | 1.37e-2 |
+| UD-IQ4_XS | 134.91 | 6,024 | 90.2% | 1.77e-2 |
+| UD-Q4_K_M | 118.21 | 4,276 | 81.0% | 1.20e-2 |
+| UD-Q4_K_XL | 119.24 | 4,328 | 81.7% | 9.44e-3 |
+| UD-Q5_K_M | 114.99 | 4,355 | 82.1% | 5.90e-3 |
+| UD-Q5_K_XL | 106.47 | 3,811 | 78.6% | 4.70e-3 |
+| UD-Q6_K_XL | 103.76 | 3,810 | 78.6% | 5.38e-3 |
+
+The K-quant files lose to the IQ4_NL file for two reasons the record gives: VRAM holds fewer and larger
+experts, and the CPU's experts take 2.4 to 3.2 ms a written token for its 1.4.
+
+**Longer replies on the 4-bit and 8-bit files** (600 tokens, the head; [qwen4-35b.md](qwen4-35b.md),
+"After the ninth kernel pass and drafts copied from the context", on `4d5c1ad`, a context of 65,536):
+
+| Word | After the code prompt | After the session-like prompt |
+|---|---|---|
+| 4-bit experts (`qwen4-35b-q4`: the 4-bit head, one piece, the head's list, 16 GB of RAM) | 131.12 tok/s | 109.73 |
+| 8-bit (`qwen4-35b-exact`: the 8-bit head, 24 GB of RAM) | 103.73 | 81.36 |
+
+On the same build a file written again (`engine/fixtures/qwen4-35b-copy-again.bin`) goes at 267.94 tok/s
+and an edit's old lines at 255.04, where drafts are copied from the context; a scripted Claude Code
+session wrote 1,018 tokens at 154.2 tok/s. A real session through the app on the 4-bit word on
+2026-12-04 (20 requests, 31,096 tokens): 115.84 tok/s ([qwen4-35b.md](qwen4-35b.md)). Before the
+copied drafts and the kernels' later passes the 4-bit word wrote 98 to 120 tok/s
+([qwen4-35b.md](qwen4-35b.md), "The experts in 4 bits"), and the 8-bit file 66 to 77.
+
+**What a long context costs a token.** The keys and values of a full context take the room of experts
+that VRAM would hold: at a context of 262,144 with 16-bit keys, 3,020 of the 4,934 experts a load put
+in VRAM are where the keys go and leave as the context fills. A real session of 262 requests wrote 269,694
+tokens at 119.43 tok/s: 130.60 under 16k tokens of prompt, 115.22 from 100k, 108.6 for the 42 requests of
+200,000 tokens or more; the GPU's own layers grew 0.19 ms a token across that range, its wait for the
+CPU's experts 0.81 and the CPU's experts 1.19 ([qwen4-35b.md](qwen4-35b.md), "What a long context costs
+a token"). With 16-bit keys at 120,000 positions: 89.47 tok/s for 80.06 with 32-bit ones, the same most
+likely token at 237 of 249 and KL 8.31e-3 ("16-bit keys and values at 120,000 positions"); the engine
+holds them in 16 bits past a context of 131,072 (`KEYHOLE_KV16`, set by the app and by `chat.sh`). Keeping
+the old keys in RAM was exact and gained nothing on balance
+([negative-results.md](../docs/negative-results.md), "A long context's old keys and values in RAM").
+
+**Where its experts sit.** In the 4-bit word VRAM holds about 5,000 of the 10,240 experts (5,400 at a context of
+32,768 with the word's settings) and serves 86 to 93% of a token's picks, and 16 GB of RAM holds every other expert, so no token
+reads the drive; the CPU computes the rest at RAM's rate (28.6 us an expert in the session of
+2026-12-04). In the 8-bit word VRAM holds 2,680 to 3,225 experts, 24 GB of RAM holds 7,154, and a written
+token read 0.0 to 0.7 experts from the drive ([qwen4-35b.md](qwen4-35b.md), "Speeds"; the 4-bit word's
+figures in "The experts in 4 bits" and [docs/qwen4-35b.md](../docs/qwen4-35b.md), section 9).
+
+**The AVX2 path.** A processor without AVX-512 computes the CPU's experts with AVX2 kernels that give the
+same bits (every gate above prints the same hash). Forced on this PC (`KEYHOLE_SIMD=avx2`), the 4-bit word
+wrote 136.07 and 134.02 tok/s for 142.25 and 142.49, and Flash-Next's default mode 61.79 for 63.69
+([avx2.md](avx2.md)). A processor without AVX-512 was not tried.
+
+**Not re-checked here:** the files on tasks or in a session of the app, never waiting's distance from
+exact on the K-quant files, and the 8-bit and unsloth files' gates at a long context
+([qwen4-35b.md](qwen4-35b.md) and [quants.md](quants.md), "Not checked").
+
+## Qwen3.8-Flash-Next
+
+### Speed
+
+The default mode (`qwen`): never waiting for the drive, with the drafting head where its file is.
+`run` writes 250 tokens after the prompt: `$E run $MFLASH $WARMQ PROMPT --tokens 250 --ctx 32768
+--ram-gb 24 --no-wait 0 [--head $HEAD]`, with `KEYHOLE_TIMES=1` for the parts.
+
+| What | With the head | Without |
+|---|---|---|
+| The code reply (`$F/qwen-code-prompt.bin`, 1,354 tokens) | 66.78 tok/s on `4d5c1ad` (2026-12-04, night: the ninth and tenth kernel passes), where the engine at `9a12c15` wrote 66.24 in the same job (a first pair of the same two engines read 61.70 and 65.46: the job's first run was the slower, so the kernels gave Flash-Next's reply about 1%); 61.2 to 64.0 on 2026-12-02 | 50.6 to 50.9 tok/s |
+| The prose reply (`$F/qwen-ref-prose-tokens.bin`, 46 tokens) | not measured since the head's last change | 47.7 to 48.2 tok/s |
+| Claude Code sessions (`lab/logparts.py`) | 53.8 tok/s on 2026-12-04, 26 requests and 58,032 tokens (56.2 and 52.7 at contexts under 16k and 16k to 32k; 3.19 tokens a pass, 79% of drafts kept; [client.md](client.md)). Before the moves' copy engine and BAR, on 2026-11-30, 46.9 and 46.3 tok/s in two sessions: 17 requests and 48,788 tokens (47.5, 49.7 and 44.4 at contexts under 16k, 16k to 32k and 32k to 48k; 3.12 tokens a pass, 78% of drafts kept), and 96 requests and 152,696 tokens (47.4, 46.0 and 46.3) | 42.0 tok/s: 51 requests, 62,052 tokens; 44.3, 40.7 and 41.3 |
+| Reading a prompt (the code prompt, 1,354 tokens) | | 178.05 tok/s on `4d5c1ad`, where `9a12c15` read 163.33 in the same job (`results/qwen-read.md`, the night of 2026-12-04); 170 to 176 before |
+
+The sessions did different work, so they compare roughly; the replies are one run each in one
+sitting. Exact mode and the other modes: [docs/benchmarks.md](../docs/benchmarks.md).
+
+### How far from exact
+
+Never waiting stands in for the experts a token would wait for: 5.2% of a session's picks without
+the head, 5.9 and 6.7% with it (its 2.2 GB of VRAM hold fewer experts; the longer session spent
+more of its time at large contexts, 7.8% from 32k on). On the kept code reply, the mean
+KL from exact is 1.58e-2 without the head and 1.63e-2 with it. Exact mode's gates and hashes:
+[CONTRIBUTING.md](../CONTRIBUTING.md), "The gates".
+
+### Where a token's time goes
+
+The code reply without the head, ms a token (`KEYHOLE_TIMES=1`): on the GPU's clock, the layers up
+to their picks 8.0, the shared and VRAM experts 3.1, idle until the CPU's sums 5.9, the output 1.2;
+on the CPU's, the experts that RAM holds 6.3 (45.7 us an expert, the floor 44.0). In sessions the
+CPU's experts take 8.4 to 9.8 ms a token: the longer the context, the fewer experts VRAM holds.
+
+### What limits it now
+
+- **RAM gives the CPU 61 to 63 GB/s**, whatever reads it, where two channels carry 96. A fabric
+  clock raised from 2,000 to 2,133 MHz left it the same; what holds it is not known
+  ([qwen-kernels.md](qwen-kernels.md), "The RAM's rate").
+- **With the head, the moves' packing.** A pass moves about 26 experts out of VRAM and 26 in (144
+  MB). The card's copy engine copies the ones that leave beside the draft steps, and the CPU packs
+  the ones that come straight into their slots through the card's BAR, so the checking run no
+  longer waits for copies, and the moves move about 145 MB a pass through RAM instead of 290. The
+  draft steps still wait 0.75 to 0.86 ms a pass for the packing. The copy engine gained about 3%
+  on the code reply with the head, and packing into VRAM about 3% more ([qwen.md](qwen.md), "The
+  moves on the copy engine" and "The moves packed straight into VRAM").
+- **The drive ages a file.** Flash-Next's file read 6.3 GB/s just after it was written again in
+  order, 5.1 a day or two later. Each start prints the rate ("the drive: ... GB/s"); written again,
+  the file reads as when new ([qwen-read.md](qwen-read.md), "The file written anew").
+
+## The defaults
+
+`chat.sh qwen` (and the app's default): never waiting (`--no-wait 0`), the drafting head where its
+file is (`KEYHOLE_HEAD=0` turns it off), 24 GB of RAM for experts, a context of 32,768, 1.2 GB of
+GPU memory left for other programs, and the drive's read rule `c2count2rank5`
+(`KEYHOLE_READ_RULE=off` for the rule before it). [docs/setup.md](../docs/setup.md) lists every
+variable.
+
+`chat.sh qwen4-35b-q4` (Qwen4-35B-A3B's 4-bit-experts file, exact): the head, with its 4-bit copy where
+that is there, a checking run in one piece (`KEYHOLE_HALVES=0`), the head's list (`KEYHOLE_HEAD_LIST=65536`),
+16 GB of RAM for experts, which hold every expert VRAM does not ([qwen4-35b.md](qwen4-35b.md), "The experts in
+4 bits"); the 8-bit words set `KEYHOLE_WARM=64` and the list, with 24 GB. Past a context of 131,072 the
+keys and values are held in 16 bits (`KEYHOLE_KV16=1`).
+
+In Claude Code sessions (`code.sh`, and the app's setting "Stale steps leave from") the shed of stale
+steps is off unless `KEYHOLE_SHED=N` names a mark, since 2026-12-05 (commit `d9001f3`: a step held short is
+one the model no longer sees whole).

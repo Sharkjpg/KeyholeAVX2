@@ -1,0 +1,416 @@
+// The self-check of the Keyhole app's hold on the engine: `node app/tests/app.mjs`. No model and no outside
+// request: a scratch copy of the launch scripts (code.sh, chat.sh) under the system's temporary folder, with the
+// scripted engine (app/tests/fake.mjs) in the engine's place, so that the starts, stops and waits for the rig here are
+// the scripts' own and touch neither this checkout's rig nor its log. The settings file is a scratch one too.
+import assert from "node:assert";
+import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { shellEnv } from "../app.mjs";
+import { loadOf } from "../engine/load.mjs";
+import { plan, wordOf } from "../engine/modes.mjs";
+import { fit } from "../fit.mjs";
+import { STARTS } from "../models/catalog.mjs";
+import { start } from "../host/start.mjs";
+import { lineOf, local, parse, resets } from "../resets.mjs";
+import { gitBash } from "../tools/run.mjs";
+import { scratch } from "./scratch.mjs";
+import { launch, store } from "../settings.mjs";
+import { apply, call, empty, listen } from "../web/state.js";
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const { home, repo, work, other, port: free, log, lock, starts, alive, engine } = await scratch("keyhole-app-");
+
+process.chdir(work);
+const settings = store(path.join(home, "settings", "settings.json"));
+// Claude Code's terminal, without a window: Git's bash runs code.sh, with a scripted `claude` first on the PATH, which
+// notes its arguments, its folder and the variables it was given, and ends when the check says so.
+const bin = path.join(home, "bin"), claudeSaw = path.join(home, "claude-saw.json");
+fs.mkdirSync(bin);
+fs.writeFileSync(path.join(bin, "claude"), `#!/usr/bin/env node\nconst fs = require("fs");\nfs.writeFileSync(${JSON.stringify(claudeSaw)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), env: { ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL, CLAUDE_CODE_MAX_OUTPUT_TOKENS: process.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, KEYHOLE_MCP: process.env.KEYHOLE_MCP } }));\nconst t = setInterval(() => { if (fs.existsSync(${JSON.stringify(claudeSaw + ".done")}) || Date.now() - ${Date.now()} > 120000) { clearInterval(t); } }, 100);\n`, { mode: 0o755 });
+const opens = ({ script, effort, folder, env }) => {
+    const name = Object.keys(env).find(key => key.toUpperCase() === "PATH");
+    return spawn(gitBash(), [script, "--effort", effort], { cwd: folder, env: { ...env, [name]: bin + path.delimiter + env[name] }, stdio: "ignore", windowsHide: true });
+};
+// Claude Code's configuration, a scratch one: a scripted MCP server on stdio (app/tests/fake-mcp.mjs), which notes each start's
+// process id, and a server of another kind.
+const claudeConfig = path.join(home, "claude.json"), pids = path.join(home, "mcp-pids.txt"), pidsOf = () => (fs.existsSync(pids) ? fs.readFileSync(pids, "utf8").trim().split("\n").map(Number) : []);
+fs.writeFileSync(claudeConfig, JSON.stringify({ mcpServers: { fake: { type: "stdio", command: process.execPath, args: [path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-mcp.mjs"), "small"], env: { FAKE_MCP_PIDS: pids } }, web: { type: "http", url: "https://example.com/mcp" } } }));
+// Windows' event logs as the app reads them (app/resets.mjs), a scratch one: what a log gives is what the check put in it.
+// A report of WER's as it was written on the project's PC when Windows reset its GPU (wevtutil's XML, the computer's
+// name taken out), and others made from it by changing its time, record, code, report and dump.
+const REPORT = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Windows Error Reporting' Guid='{0ead09bd-2157-539a-8d6d-c87f95b64d70}'/><EventID>1001</EventID><Version>0</Version><Level>4</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x8000000000000000</Keywords><TimeCreated SystemTime='2026-12-04T19:03:15.1303424Z'/><EventRecordID>169591</EventRecordID><Correlation/><Execution ProcessID='11260' ThreadID='9568'/><Channel>Application</Channel><Computer>PC</Computer><Security UserID='S-1-5-18'/></System>"
+    + "<EventData><Data Name='Bucket'></Data><Data Name='BucketType'>0</Data><Data Name='EventName'>LiveKernelEvent</Data><Data Name='Response'>Not available</Data><Data Name='CabId'>0</Data><Data Name='P1'>141</Data><Data Name='P2'>aaaaaaaaaaaaaaaa</Data><Data Name='P3'>aaaaaaaaaaaaaaaa</Data><Data Name='P4'>aaaaaaaaaaaaaaaa</Data><Data Name='P5'>aaaaaaaaaaaaaaaa</Data><Data Name='P6'>10_0_26300</Data><Data Name='P7'>0_0</Data><Data Name='P8'>256_1</Data><Data Name='P9'></Data><Data Name='P10'></Data><Data Name='AttachedFiles'>\n"
+    + "\\\\?\\C:\\WINDOWS\\LiveKernelReports\\WATCHDOG\\WATCHDOG-20261204-1903.dmp\n\\\\?\\C:\\WINDOWS\\SystemTemp\\WER-311531500-0.sysdata.xml\n\\\\?\\C:\\ProgramData\\Microsoft\\Windows\\WER\\Temp\\WER.5a65697e-10dd-4d05-b661-689feda90377.tmp.xml</Data>"
+    + "<Data Name='StorePath'>\\\\?\\C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportQueue\\Kernel_141_d5a5bdff6a6e2cc24dc29aeb44b22d16dc7ab_00000000_ea4fca80-8d62-48d8-8c36-900a841caca9</Data><Data Name='AnalysisSymbol'></Data><Data Name='Rechecking'>0</Data><Data Name='ReportId'>ea4fca80-8d62-48d8-8c36-900a841caca9</Data><Data Name='ReportStatus'>4</Data><Data Name='HashedBucket'></Data><Data Name='CabGuid'>0</Data></EventData></Event>";
+const report = ({ at, record = 1, code = 141, id = "ea4fca80-8d62-48d8-8c36-900a841caca9", dump = local(at).replace(/^(\d+)-(\d+)-(\d+) (\d+):(\d+).*/, "$1$2$3-$4$5") }) => REPORT
+    .replace(/SystemTime='[^']+'/, `SystemTime='${new Date(at).toISOString()}'`).replace(/<EventRecordID>\d+/, `<EventRecordID>${record}`).replace("'P1'>141", `'P1'>${code}`)
+    .replaceAll("ea4fca80-8d62-48d8-8c36-900a841caca9", id).replace("WATCHDOG-20261204-1903", `WATCHDOG-${dump}`).replace("_141_", `_${code}_`);
+const windowsLog = { System: "", Application: "" }, asked = [];
+const events = (name, query) => { asked.push([name, query]); return Promise.resolve(windowsLog[name] ?? ""); };
+const host = await start({ engine: `http://127.0.0.1:${free}`, ctx: 0, effort: "medium", log, bash: gitBash(), chats: path.join(home, "chats"), quiet: true, claudeConfig, app: { repo, bash: gitBash(), settings, opens, engine, events } });
+const state = empty(), stop = new AbortController();
+listen(host.url, host.token, e => apply(state, e), stop.signal).catch(() => {});
+const post = (route, body) => call(host.url, host.token, route, body);
+const until = async (test, what, tries = 600) => {
+    for (let i = 0; i < tries; i++, await sleep(25)) if (test(state)) return;
+    throw new Error(`waited in vain for ${what}: ${JSON.stringify({ app: { ...state.app, modes: undefined, settings: undefined }, status: state.status.state })}`);
+};
+try {
+    // 0. A load's lines as engine/load.mjs reads them, the app's and the page's alike: Qwen4-35B-A3B's at a context of
+    // 262,144 as the engine wrote them (16-bit keys, 3,020 of VRAM's experts leaving as the context fills, RAM locked
+    // late), and none before "loaded in".
+    const lines35 = ["  RAM: 16.0 GB locked of the 16.0 asked for, after 3.2 s of asking: the PC had no more free at first",
+        "  the drive: 12.43 GB read from the model's file of 42.97 GB in 2.08 s of reading: 5.96 GB/s",
+        "loaded in 12.3 s: 4833 experts in VRAM, room for 8979 in RAM (locked)",
+        "  VRAM: 14.11 GB used of a budget of 15.31 GB, keys and values for 262144 positions in 16 bits, batches of up to 1024",
+        "  3020 of the experts in VRAM are where a full context's keys and values go: they leave as it fills, a buffer's one every 1728 positions, and 1813 stay"];
+    assert.deepStrictEqual(loadOf(lines35), { seconds: 12.3, vram: 4833, ram: 8979, locked: true, used: 14.11, budget: 15.31, positions: 262144, kv16: true, stay: 1813, lockedGb: 16,
+        drive: { gb: 12.43, file: 42.97, seconds: 2.08, rate: 5.96 } });
+    assert.strictEqual(loadOf(lines35.slice(0, 2)), null);
+
+    // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
+    // which names its dump by that minute), and sent again a second later; another reset's report sent again then
+    // (its dump: 07:15 that morning); a LiveKernelEvent of another code; and a Display 4101 two seconds after the first,
+    // made by hand in the shape of the System log's events (that PC's Windows wrote none). One line a reset, at its first
+    // event; a report sent again alone is its dump's minute; the 4101 and the report are one reset.
+    const zone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    process.env.TZ = "UTC";
+    const display = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Display'/><EventID Qualifiers='0'>4101</EventID><Version>0</Version><Level>3</Level><Task>0</Task><Opcode>0</Opcode><Keywords>0x80000000000000</Keywords><TimeCreated SystemTime='2026-12-04T19:03:17.0000000Z'/><EventRecordID>4242</EventRecordID><Correlation/><Execution ProcessID='4' ThreadID='8'/><Channel>System</Channel><Computer>PC</Computer><Security/></System><EventData><Data>amdkmdag</Data><Data></Data></EventData></Event>";
+    const at0 = Date.parse("2026-12-04T19:03:15.1303424Z"), resent = report({ at: at0 + 1728, record: 169592, id: "3b638582-3639-4545-8c21-9ead83410114", dump: "20261204-0715" });
+    const sample = [REPORT, report({ at: at0 + 1751, record: 169593, dump: "20261204-1903" }).replace("'ReportStatus'>4", "'ReportStatus'>2049"), resent, report({ at: at0 - 86400e3, record: 169309, code: 193, id: "22c0e3ac", dump: "20261006-1222" }), display].join("");
+    const both = parse(sample), alone = parse(resent);
+    assert.deepStrictEqual(both.map(r => [r.at, r.how, r.ids]), [[Date.parse("2026-12-04T07:15:00Z"), "LiveKernelEvent 141", ["3b638582-3639-4545-8c21-9ead83410114"]], [at0, "LiveKernelEvent 141; Display 4101", ["ea4fca80-8d62-48d8-8c36-900a841caca9", "System 4242"]]]);
+    assert.deepStrictEqual([lineOf(both[1]), local(alone[0].at)], ["app: Windows reset the GPU at 2026-12-04 19:03:15: a GPU engine stopped answering (LiveKernelEvent 141; Display 4101)", "2026-12-04 07:15:00"]);
+    assert.deepStrictEqual([parse(""), parse("not XML"), parse(report({ at: at0, code: 193 }))], [[], [], []]);
+    process.env.TZ = zone;
+    // The looks: the first of all says nothing and marks its time; the next finds what came since, from both logs, and
+    // tells each reset once; a log that cannot be read says nothing.
+    const marks = path.join(home, "marks", "resets.json"), seen = resets({ file: marks, read: events });
+    assert.deepStrictEqual([await seen.look(), asked.length], [[], 0]);
+    const marked = JSON.parse(fs.readFileSync(marks, "utf8")).at;
+    windowsLog.Application = report({ at: Date.now() + 1000, id: "a-reset-now" });
+    const now1 = await seen.look();
+    assert.deepStrictEqual([now1.length, now1[0].ids, now1[0].since, asked.map(([name, query]) => [name, query.includes(`TimeCreated[@SystemTime>='${new Date(marked).toISOString()}']`)])], [1, ["a-reset-now"], marked, [["System", true], ["Application", true]]]);
+    assert.deepStrictEqual(await seen.look(), []);
+    assert.deepStrictEqual(await resets({ file: marks, read: () => Promise.reject(new Error("no rights")) }).look(), []);
+    windowsLog.Application = "";
+
+    // 1. Nothing runs before a start; the scripts' words are the modes; every call of the app's needs the token.
+    await until(s => s.app?.modes, "the launch script's modes");
+    assert.deepStrictEqual([state.app.phase, state.status.state, state.status.ready, state.app.modes.map(m => m.word)], ["idle", "Not started", false, ["qwen4-35b-exact", "qwen4-35b", "qwen4-35b-q5km", "qwen4-35b-q4km", "qwen4-35b-q4", "qwen4-35b-iq4xs", "qwen4-35b-q4kxl", "qwen4-35b-q5kxl", "qwen4-35b-q6kxl", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen", "qwen-exact", "qwen-lean", "qwen-fixed8", "qwen-q8"]]);
+    // A start is a file and a mode, each pair a word: a kept word (the settings' mode) is the same file and mode. The UD
+    // files run as the 4-bit-experts file does (results/quants.md); the files being checked have no start yet.
+    assert.deepStrictEqual([wordOf({ file: "Qwen4-35B-A3B-UD-Q5_K_M", mode: "Exact" }), wordOf({ file: "Qwen4-35B-A3B-Q8_0", mode: "Never waiting" }), wordOf("qwen4-35b-q4"), STARTS.find(s => s.word === "qwen4-35b-q4").file.id,
+        STARTS.some(s => s.file.checking), plan("qwen4-35b-q6kxl", {}, repo).args.slice(2, 6).join(" ")], ["qwen4-35b-q5km", "qwen4-35b", "qwen4-35b-q4", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", false, "--ctx 32768 --ram-gb 17"]);
+    const ud = plan({ file: "Qwen4-35B-A3B-UD-IQ4_XS", mode: "Exact" }, { KEYHOLE_CTX: "262144" }, repo);
+    assert.deepStrictEqual([ud.args[0].replaceAll("\\", "/"), ud.args.slice(2).join(" "), ud.env.KEYHOLE_HALVES, ud.env.KEYHOLE_KV16, ud.env.KEYHOLE_WARM],
+        ["models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "--ctx 262144 --ram-gb 16", "0", "1", undefined]);
+    // This PC's defaults (app/fit.mjs): what a start that names no RAM locks, and the recommended file.
+    await until(s => s.app.pc, "this PC's parts");
+    const autoRam = (word, ctx = 0) => fit(STARTS.find(s => s.word === word).file, state.app.pc, ctx).ram;
+    assert.ok(autoRam("qwen") >= 8 && autoRam("qwen") <= 28 && state.app.fits.byFile["Qwen4-35B-A3B-UD-Q5_K_M"].context <= 131072, JSON.stringify(state.app.fits.byFile["Qwen4-35B-A3B-UD-Q5_K_M"]));
+    if (state.app.pc.ram > 30e9 && state.app.pc.gpu?.bytes > 16e9) assert.deepStrictEqual([state.app.fits.fastest, state.app.fits.nearest], ["Qwen4-35B-A3B-UD-IQ4_XS", "Qwen4-35B-A3B-UD-Q5_K_M"]); // a PC as the records' (32 GB, a 16 GB card)
+    const at = new URL(host.url).port;
+    const raw = (route, headers, body = "{}") => new Promise(resolve => { const req = http.request({ host: "127.0.0.1", port: at, method: "POST", path: route, headers: { host: `127.0.0.1:${at}`, "content-type": "application/json", ...headers } }, res => { res.resume(); res.on("end", () => resolve(res.statusCode)); }); req.end(body); });
+    for (const route of ["/api/app/start", "/api/app/stop", "/api/app/restart", "/api/app/pick", "/api/app/folder", "/api/app/settings"]) {
+        assert.strictEqual(await raw(route, {}), 401, route + " without the token");
+        assert.strictEqual(await raw(route, { authorization: "Bearer " + host.token, origin: "https://evil.example" }), 403, route + " from another site");
+    }
+    assert.deepStrictEqual(await post("/api/send", { text: "hello" }), { status: 409, error: "the engine is not running: start it first" });
+
+    // 2. A value is data. Each choice is checked by its rule and refused otherwise; nothing reaches a script, and no
+    // command in a value runs (bash would run `a[$(...)]` in code.sh's arithmetic on the context, were it let through).
+    const mark = path.join(home, "PWNED");
+    const before = fs.readFileSync(path.join(home, "settings", "settings.json"), "utf8"); // this PC's context and RAM settled into it at the first run
+    assert.ok(JSON.parse(before).context > 0 && JSON.parse(before).ramGb >= 8, before);
+    const bad = [{ mode: "qwen; touch " + mark }, { mode: "$(touch " + mark + ")" }, { mode: "qwen", context: "32768; touch " + mark }, { mode: "qwen", context: `a[$(touch ${mark})]` }, { mode: "qwen", context: 12345 }, { mode: "qwen", context: 262144 },
+        { mode: "qwen", effort: "$(touch " + mark + ")" }, { mode: "qwen", folder: "relative/folder" }, { mode: "qwen", folder: path.join(home, "no such folder") }, { mode: "qwen", folder: work + "\n" }, { mode: "nothing" }];
+    for (const b of bad) assert.strictEqual((await post("/api/app/start", { folder: work, ...b })).status, 400, JSON.stringify(b));
+    for (const set of [{ context: "65536 && touch x" }, { effort: ["low"] }, { look: "<b>" }, { asks: "yes" }, { nothing: 1 }, { folder: "C:" }]) assert.strictEqual((await post("/api/app/settings", { set })).status, 400, JSON.stringify(set));
+    await sleep(300);
+    assert.deepStrictEqual([fs.existsSync(mark), starts().length, state.app.phase, fs.readFileSync(path.join(home, "settings", "settings.json"), "utf8")], [false, 0, "idle", before]); // the settings untouched
+    // A context of 262,144 is Qwen4-35B-A3B's alone (above: refused for qwen), with its keys and values in 16 bits there.
+    assert.deepStrictEqual([state.app.contextsOf.qwen.at(-1), state.app.contextsOf["qwen4-35b-q4"].at(-1)], [131072, 262144]);
+    assert.deepStrictEqual([131072, 262144].map(n => plan("qwen4-35b-exact", { KEYHOLE_CTX: String(n) }, repo).env.KEYHOLE_KV16), [undefined, "1"]);
+    // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
+    assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
+
+    // 2b. code.sh's dry line (KEYHOLE_DRY: what would run, and nothing runs) for every word, and for none: KEYHOLE_MCP,
+    // which gives Claude Code an MCP server in code.sh's second half, changes nothing in it.
+    const dry = (word, more = {}) => { const done = spawnSync(gitBash(), [path.join(repo, "code.sh"), ...(word ? [word] : [])], { cwd: work, encoding: "utf8", env: shellEnv(gitBash(), { KEYHOLE_DRY: "1", ...more }) }); return [done.stdout, done.stderr, done.status]; };
+    for (const word of [...state.app.modes.map(m => m.word), ""]) assert.deepStrictEqual(dry(word, { KEYHOLE_MCP: "fake" }), dry(word), word || "no word");
+    assert.deepStrictEqual(dry("qwen"), ["bash code.sh models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf engine/fixtures/qwen-warm-wiki-1200.bin --ctx 32768 --ram-gb 24 --no-wait 0 --\n", "", 0]);
+
+    // 3. A start: the scripts take the rig (the scratch copy's own lock), start the engine with the mode's flags and
+    // the context as chat.sh has them, and the chat window works on it. The choices are kept for the next start.
+    let t0 = Date.now();
+    assert.deepStrictEqual(await post("/api/app/start", { mode: "qwen", effort: "xhigh", context: 65536, folder: other }), { status: 200 });
+    assert.strictEqual((await post("/api/app/start", { mode: "qwen", folder: other })).status, 409); // one engine at a time
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    const ready1 = Date.now() - t0, [first] = starts();
+    assert.deepStrictEqual([first.args.slice(1).join(" ").replace(/^\S+/, "WARM"), first.env.KEYHOLE_CTX, fs.existsSync(path.join(lock, "who"))],
+        [`WARM --ctx 65536 --ram-gb ${autoRam("qwen", 65536)} --no-wait 0 --port ${free} --ctx 65536`, "65536", true]);
+    assert.match(first.args[0], /models[\\/]Qwen3\.8-Flash-Next-GGUF[\\/]Qwen3\.8-Flash-Next-IQ4_NL-00001-of-00002\.gguf$/);
+    // The engine's process id, as code.sh read it (here that of `env`, which starts the scripted engine, or of node).
+    assert.deepStrictEqual([state.status.room, state.folder, state.effort, state.app.engine > 0, state.app.ran.mode], [65536, fs.realpathSync(other), "xhigh", true, "qwen"]);
+    assert.strictEqual(state.chat.folder, fs.realpathSync(other)); // the conversation with nothing said yet moved with the tools: its first message is not "held" in the folder the host opened in
+    assert.deepStrictEqual(Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(path.join(home, "settings", "settings.json"), "utf8"))).filter(([key]) => ["v", "mode", "effort", "context", "folder"].includes(key))),
+        { v: 2, mode: "qwen", effort: "xhigh", context: 65536, folder: fs.realpathSync(other) });
+    assert.deepStrictEqual(await post("/api/send", { text: "hello" }), { status: 200 });
+    await until(s => !s.busy && s.chat.items.at(-1)?.t === "text", "the reply");
+    assert.strictEqual(state.chat.items.at(-1).text, "(the script is over)");
+    // The panels' memory: this PC's parts (read once), and what the engine's process holds, as Windows counts it (here
+    // the scripted engine's node, whose working set is some MB; it holds no VRAM of its own).
+    await until(s => s.app.pc && s.app.usage, "this PC's parts and the engine's memory");
+    assert.deepStrictEqual([state.app.pc.cpu.threads > 0, state.app.pc.ram > 0, state.app.usage.total === state.app.pc.ram, state.app.usage.used > 0],
+        [true, true, true, true]);
+    if (process.platform === "win32") assert.ok(state.app.usage.ram > 1e6 && state.app.usage.ram < 2e9, `the engine's working set: ${state.app.usage.ram}`);
+
+    // 4. Stop: the engine's process is gone, the rig is free, and the log says it was stopped.
+    t0 = Date.now();
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+    const stopped1 = Date.now() - t0; // said only once the engine's process is gone
+    assert.deepStrictEqual([alive(first.pid), fs.existsSync(lock), state.status.ready, state.status.state, fs.readFileSync(log, "utf8").trim().split("\n").at(-1)], [false, false, false, "Not started", "the engine was stopped"]);
+    assert.strictEqual((await post("/api/send", { text: "anyone?" })).status, 409);
+
+    // 5. A restart with another mode: the first engine is stopped before the second starts, with the exact mode's head.
+    await post("/api/app/start", { mode: "qwen", context: 32768, folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    t0 = Date.now();
+    await post("/api/app/restart", { mode: "qwen-exact", context: 32768, folder: other });
+    await until(s => s.app.phase === "ready" && s.app.ran.mode === "qwen-exact" && s.status.ready, "the restarted engine to answer");
+    const restarted = Date.now() - t0, [, second, third] = starts();
+    assert.deepStrictEqual([alive(second.pid), alive(third.pid), third.args.includes("--no-wait"), third.args[third.args.indexOf("--head") + 1].endsWith("mtp-Qwen3.8-Flash-Next-Q4_0.gguf")], [false, true, false, true]);
+    // 5b. Another model's mode, qwen4-35b-exact: its own 8-bit file and warm-up's twin, exact (no never-waiting flag; no
+    // head here, where its file is not), the experts' VRAM not mapped for the CPU, with the context, the RAM and the shed
+    // mark the Qwen words have.
+    await post("/api/app/restart", { mode: "qwen4-35b-exact", context: 32768, folder: other });
+    await until(s => s.app.phase === "ready" && s.app.ran.mode === "qwen4-35b-exact" && s.status.ready, "the restarted engine to answer");
+    const q35 = starts().at(-1);
+    assert.match(q35.args[0], /models[\\/]Qwen4-35B-A3B-GGUF[\\/]Qwen4-35B-A3B-Q8_0-00001-of-00002\.gguf$/);
+    assert.deepStrictEqual([q35.args.slice(1).join(" "), q35.env.KEYHOLE_BAR], [`engine/fixtures/qwen4-35b-warm-wiki-1200.bin --ctx 32768 --ram-gb ${autoRam("qwen4-35b-exact", 32768)} --port ${free} --ctx 32768`, "0"]);
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+
+    // 6. An engine that ends by itself: the page is told why, in the log's words, and the rig is free. A reset of the GPU
+    // that Windows logged while it ran is said once: a line under the engine's last, in the conversation's log too, and
+    // on the page.
+    process.env.FAKE_END_MS = "2500";
+    await post("/api/app/start", { mode: "qwen", folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    assert.deepStrictEqual(state.app.reset, { when: "start", since: null, list: [] });
+    await post("/api/send", { text: "before the end" });
+    await until(s => !s.busy && s.chat.items.at(-2)?.text === "before the end", "the reply");
+    const resetAt = Date.now();
+    windowsLog.Application = report({ at: resetAt, id: "a-reset-in-the-check" });
+    await until(s => s.app.phase === "ended", "the engine's own end");
+    delete process.env.FAKE_END_MS;
+    await until(s => s.app.reset?.when === "end" && s.app.reset.list.length === 1, "the reset on the page");
+    windowsLog.Application = "";
+    for (let i = 0; i < 40 && fs.existsSync(lock); i++) await sleep(50); // chat.sh's own end frees it, within 2 s
+    const resetLine = `app: Windows reset the GPU at ${local(resetAt)}: a GPU engine stopped answering (LiveKernelEvent 141)`;
+    assert.deepStrictEqual([state.app.why, state.status.state, state.status.ready, fs.existsSync(lock), fs.readFileSync(log, "utf8").trim().split("\n").slice(-2), state.app.reset.list[0].at],
+        ["Error: the device was lost", "The engine has stopped", false, false, ["error: the engine has ended", resetLine], resetAt]);
+    const chatLog = path.join(home, "chats", state.chat.id + ".log");
+    await until(() => fs.existsSync(chatLog) && fs.readFileSync(chatLog, "utf8").trim().split("\n").at(-1) === resetLine, "the line in the conversation's log");
+    // A start that fails before the engine: the scripts' own words.
+    await post("/api/app/start", { mode: "qwen-lean", folder: other });
+    await until(s => s.app.phase === "ended" && /qwen-lean/.test(s.app.why), "the failed start");
+    assert.match(state.app.why, /^qwen-lean needs the 4-bit copies in results\/cache\/qwen-lossy\/iq4-finer/);
+    assert.strictEqual(starts().length, 5);
+
+    // 7. The rig held by another job: the start waits and says who holds it; a stop ends the wait, and its place in the
+    // queue goes with it. No engine was started.
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, "who"), "a benchmark, since 12:00:00: bash rig.sh bench 170 engine run\n");
+    await post("/api/app/start", { mode: "qwen", folder: other });
+    await until(s => s.app.phase === "waiting", "the wait for the rig");
+    assert.strictEqual(state.app.holder, "a benchmark, since 12:00:00: bash rig.sh bench 170 engine run");
+    await sleep(800);
+    assert.ok(fs.readdirSync(path.join(repo, "results", "cache", "rig.queue")).length === 1, "a place in the queue while it waits");
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the end of the wait");
+    await sleep(300);
+    assert.deepStrictEqual([fs.readdirSync(path.join(repo, "results", "cache", "rig.queue")), fs.existsSync(path.join(lock, "who")), starts().length], [[], true, 5]);
+    fs.rmSync(lock, { recursive: true });
+
+    // 7b. Settings. A further switch is a KEYHOLE_ variable the scripts or the engine know, with a value of plain
+    // characters: nothing of the system's (PATH, NODE_OPTIONS, a loader's), nothing a control sets, nothing that a
+    // shell would read as more than a word. Each refusal changes nothing.
+    const refused = [[{ name: "PATH", value: "C:/evil" }], [{ name: "NODE_OPTIONS", value: "--require=x" }], [{ name: "LD_PRELOAD", value: "x.so" }], [{ name: "KEYHOLE_CTX", value: "8" }], [{ name: "KEYHOLE_SPARE_GB", value: "0.5" }], [{ name: "KEYHOLE_TEXT", value: "1" }],
+        [{ name: "KEYHOLE_WRITTEN", value: "0; touch x" }], [{ name: "KEYHOLE_WRITTEN", value: "$(touch x)" }], [{ name: "KEYHOLE_WRITTEN", value: "a b" }], "KEYHOLE_WRITTEN=0", [{ name: "keyhole_written", value: "0" }]];
+    for (const value of refused) assert.strictEqual((await post("/api/app/settings", { set: { switches: value } })).status, 400, JSON.stringify(value));
+    for (const set of [{ ramGb: 30 }, { ramGb: 20.5 }, { vramGb: 9.3 }, { spareGb: 0.3 }, { spareGb: 1.25 }, { think: -1 }, { waitShare: 2 }, { port: 80 }, { head: "no" }, { models: "relative" }, { shed: "8192 $(touch x)" }, { lora: "relative.gguf" }, { lora: other }]) assert.strictEqual((await post("/api/app/settings", { set })).status, 400, JSON.stringify(set));
+    assert.deepStrictEqual([state.app.settings.switches, state.app.settings.ramGb, fs.existsSync(mark)], [[], JSON.parse(before).ramGb, false]); // the RAM as the first run settled it
+    // Each reaches the engine through the scripts: as a variable of its process, or as a flag after the mode's own; and
+    // only at a start of a mode whose engine takes it (app/settings.mjs, `only`). Every such setting set at once here.
+    const models = path.join(home, "models"), lighter = path.join(home, "lighter");
+    fs.mkdirSync(path.join(models, "Qwen3.8-Flash-Next-GGUF"), { recursive: true });
+    fs.writeFileSync(path.join(models, "Qwen3.8-Flash-Next-GGUF", "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf"), "");
+    fs.mkdirSync(lighter);
+    fs.writeFileSync(path.join(lighter, "blk.3.attn_q.weight.bin"), ""); // what chat.sh looks for before qwen-lean starts
+    const adapter = path.join(models, "an-adapter.gguf");
+    fs.writeFileSync(adapter, "");
+    const every = [{ name: "KEYHOLE_KV16", value: "1" }, { name: "KEYHOLE_WRITTEN", value: "0" }, { name: "KEYHOLE_SHED_PIN", value: "0" }, { name: "KEYHOLE_SSD_LOG", value: "ssd.log" }];
+    assert.strictEqual((await post("/api/app/settings", { set: { models, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, head: false, vision: false, draft: 4, waitHeaviest: 2, waitShare: 0.16, shed: 8192, shedWhole: 3, lighter, lora: adapter, switches: every } })).status, 200);
+    // A start's flags after the model and its warm-up, and which of the settings' variables its engine's process had.
+    const NAMES = ["KEYHOLE_RAM_GB", "KEYHOLE_THINK", "KEYHOLE_HEAD", "KEYHOLE_VISION", "KEYHOLE_SHED", "KEYHOLE_SHED_WHOLE", "KEYHOLE_IQ4", "KEYHOLE_LORA", ...every.map(sw => sw.name)];
+    const given = start => [start.args.slice(2).join(" ").replace(/--vision \S*mmproj-Qwen3\.8-Flash-Next-Q8_0\.gguf/, "--vision MMPROJ"), NAMES.filter(name => name in start.env)];
+    const but = (...names) => NAMES.filter(name => !names.includes(name));
+    const between = Date.now(); // and a reset of the GPU while no engine ran, said at this start: its line opens the engine's log
+    windowsLog.Application = report({ at: between, id: "a-reset-between-starts" });
+    await post("/api/app/start", { mode: "qwen-exact", folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    windowsLog.Application = "";
+    assert.deepStrictEqual([fs.readFileSync(log, "utf8").split("\n")[0], state.app.reset.when, state.app.reset.list.map(r => r.ids)],
+        [`app: Windows reset the GPU at ${local(between)}: a GPU engine stopped answering (LiveKernelEvent 141)`, "start", [["a-reset-between-starts"]]]);
+    let set = starts().at(-1);
+    assert.deepStrictEqual([...given(set), set.env.KEYHOLE_THINK, set.env.KEYHOLE_WRITTEN, set.env.KEYHOLE_SPARE_GB, set.env.KEYHOLE_LORA, set.args[0].startsWith(models)],
+        [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_IQ4"), "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag, not qwen-lean's lighter weights
+    assert.strictEqual(state.app.stale, false);
+    await post("/api/app/settings", { set: { ramGb: null, vision: null } }); // changed while it runs: said to take effect at the next start
+    await until(s => s.app.stale === true, "the settings to be said changed since the start");
+    await post("/api/app/restart", { mode: "qwen", folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.mode === "qwen", "the restart");
+    assert.deepStrictEqual(given(starts().at(-1)), [`--ctx 32768 --ram-gb ${autoRam("qwen", 32768)} --no-wait 0 --vision MMPROJ --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`,
+        but("KEYHOLE_VISION", "KEYHOLE_HEAD", "KEYHOLE_IQ4")]); // RAM back to this PC's own (auto, app/fit.mjs) and the pictures to their default; no head, no drafts, no lighter weights
+    // A setting this mode's engine does not take, changed while it runs, changes nothing of it.
+    await post("/api/app/settings", { set: { draft: 5 } });
+    await until(s => s.app.settings.draft === 5, "the setting");
+    assert.strictEqual(state.app.stale, false);
+    await post("/api/app/settings", { set: { draft: 4, ramGb: 20, vision: false } });
+    // One start of each family more, every such setting set: what each mode's engine refuses or would not read is left out.
+    for (const [mode, line, names] of [
+        ["qwen-lean", `--ctx 32768 --ram-gb 20 --no-wait 0 --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_HEAD")],
+        ["qwen4-35b", `--ctx 32768 --ram-gb 20 --no-wait 0 --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_HEAD", "KEYHOLE_IQ4", "KEYHOLE_LORA", "KEYHOLE_KV16")]]) {
+        await post("/api/app/restart", { mode, folder: other });
+        await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.mode === mode, `${mode} to answer`);
+        set = starts().at(-1);
+        assert.deepStrictEqual(given(set), [line, names], mode);
+    }
+    assert.strictEqual(set.env.KEYHOLE_SPARE_GB, "2"); // what every engine takes
+    assert.strictEqual(starts().at(-2).env.KEYHOLE_IQ4, fs.realpathSync.native(lighter)); // qwen-lean's own
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+    // All advanced settings back to their defaults, at once.
+    await post("/api/app/settings", { set: Object.fromEntries(state.app.schema.map(item => [item.key, null])) });
+    await until(s => s.app.settings.ramGb === null && !s.app.settings.switches.length, "the defaults");
+    assert.deepStrictEqual(state.app.schema.map(item => JSON.stringify(state.app.settings[item.key])), state.app.schema.map(item => JSON.stringify(item.default)));
+    await post("/api/app/settings", { set: { port: free } });
+
+    // 7c. What this PC has: looked at by itself before the first start (no load kept yet), each line fine or not with
+    // what to do. Here the scratch copy has the engine's place filled and no model files.
+    await until(s => s.app.checks?.lines && !s.app.checks.busy, "the look at this PC");
+    const named = Object.fromEntries(state.app.checks.lines.map(l => [l.what, l]));
+    assert.deepStrictEqual([named["Node.js"].ok, named["Git for Windows"].ok, named["The engine"].ok, named["The model's weights"].ok, named["The lighter weights"].ok, typeof named["RAM"].ok !== "undefined"], [true, true, true, false, "optional", true]);
+    assert.strictEqual(named["The model's weights"].says, "both parts are missing");
+    if (process.platform === "win32") assert.match(named["GPU timeouts"].says, /^(none logged by Windows|\d+ logged by Windows|Windows' log could not)/);
+    assert.match(named["The model's weights"].todo, /docs\/setup\.md, step 4/);
+    // The model's file: no load has said what the drive gave it yet (the scripted engine says it only with FAKE_DRIVE);
+    // then a load at a fast rate and one at a slow rate, each line made from the engine's log as the load is seen, and
+    // kept for the next look.
+    assert.deepStrictEqual([named["The model's file"].ok, named["The model's file"].says], ["optional", "no load seen yet: each load says the rate the drive gave it, and this line then says whether the file reads slowly"]);
+    const fileLine = () => state.app.checks.lines.find(l => l.what === "The model's file");
+    for (const [rate, want] of [["5.6", { what: "The model's file", ok: true, says: "reads at 5.60 GB/s at the last load, qwen", todo: "" }],
+        ["3.08", { what: "The model's file", ok: false, says: "reads slowly (3.08 GB/s at the last load, qwen)", todo: "bash refresh.sh qwen writes it anew in order, about 5 minutes, the same bytes (docs/setup.md, step 4, \"Write the large file anew, in order\")." }]]) {
+        process.env.FAKE_DRIVE = rate;
+        await post("/api/app/start", { mode: "qwen", folder: other });
+        await until(s => s.app.phase === "ready" && s.status.ready && s.app.load?.drive && fileLine().ok === want.ok, `the line of a load at ${rate} GB/s`);
+        assert.deepStrictEqual([fileLine(), state.app.load.drive], [want, { gb: 28.91, file: 102.04, seconds: +(28.91 / rate).toFixed(2), rate: +rate }]);
+        await post("/api/app/stop");
+        await until(s => s.app.phase === "idle", "the stop");
+    }
+    delete process.env.FAKE_DRIVE;
+    await post("/api/app/check");
+    await until(s => s.app.checks?.lines && !s.app.checks.busy && s.app.checks.when > Date.now() - 5000, "a look after the loads");
+    assert.deepStrictEqual([fileLine().ok, Object.values(JSON.parse(fs.readFileSync(path.join(home, "settings", "loads.json"), "utf8"))).filter(l => l.drive).map(l => l.drive.rate)], [false, [3.08]]);
+
+    // 7d. Claude Code on the engine the app runs: code.sh's client half alone (KEYHOLE_SERVED), in the working folder,
+    // with the engine's own context; while it is open the chat sends nothing, and when it is closed the chat may again.
+    // The terminal here is no window: Git's bash runs code.sh, and a scripted `claude` notes what it was given.
+    await post("/api/app/start", { mode: "qwen", effort: "max", context: 65536, folder: other });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    assert.deepStrictEqual(state.app.claude.open, false);
+    process.env.KEYHOLE_MCP = "inherited"; // the app's own environment names a server, and its setting names none: Claude Code gets none
+    const claude = async () => {
+        for (const file of [claudeSaw, claudeSaw + ".done"]) fs.rmSync(file, { force: true });
+        await post("/api/app/claude");
+        await until(s => s.app.claude.open, "Claude Code to be open");
+        for (let i = 0; i < 200 && !fs.existsSync(claudeSaw); i++) await sleep(50);
+        return JSON.parse(fs.readFileSync(claudeSaw, "utf8"));
+    };
+    const closed = async () => { fs.writeFileSync(claudeSaw + ".done", ""); await until(s => !s.app.claude.open, "Claude Code's terminal to close"); };
+    let saw = await claude();
+    delete process.env.KEYHOLE_MCP;
+    assert.deepStrictEqual([saw.cwd, saw.env.ANTHROPIC_BASE_URL, saw.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, saw.env.KEYHOLE_MCP, saw.args.slice(0, 3), saw.args.at(-2), saw.args.at(-1)],
+        [fs.realpathSync(other), `http://127.0.0.1:${free}`, "16384", undefined, ["--bare", "--model", "keyhole"], "--effort", "max"]);
+    const configs = args => args.slice(args.indexOf("--mcp-config") + 1, args.findIndex((a, i) => i > args.indexOf("--mcp-config") && a.startsWith("--")));
+    assert.ok(configs(saw.args).length === 1 && configs(saw.args)[0].endsWith("/Key hole/code-mcp.json"), saw.args.join(" ")); // code-mcp.json alone, as before
+    assert.deepStrictEqual(await post("/api/send", { text: "hello" }), { status: 409, error: "Claude Code is using the engine: close its terminal first" });
+    assert.strictEqual((await post("/api/app/claude")).status, 409); // one at a time
+    await closed();
+    assert.deepStrictEqual(await post("/api/send", { text: "hello again" }), { status: 200 });
+    await until(s => !s.busy && s.chat.items.at(-1)?.t === "text", "the reply");
+
+    // 7e. The setting "MCP server": a stdio server of Claude Code's configuration (here a scratch one) by its name, which
+    // has a form of its own; the page is told the names and why the chosen one cannot be used. The server is started
+    // when a turn needs it and ended when the setting changes. Claude Code's terminal gets it as KEYHOLE_MCP, and code.sh
+    // gives Claude Code one --mcp-config more: app/mcp.mjs as a client of that server.
+    for (const mcp of ["a b", "$(touch x)", 5, "x".repeat(65), ["fake"]]) assert.strictEqual((await post("/api/app/settings", { set: { mcp } })).status, 400, JSON.stringify(mcp));
+    assert.deepStrictEqual([state.app.settings.mcp, state.app.mcp], ["", { names: ["fake"], why: "" }]);
+    await post("/api/app/settings", { set: { mcp: "web" } });
+    await until(s => s.app.settings.mcp === "web", "the setting");
+    assert.deepStrictEqual(state.app.mcp, { names: ["fake"], why: "web is an MCP server of type http: only stdio servers are taken" });
+    await post("/api/app/settings", { set: { mcp: "nothing" } });
+    await until(s => s.app.mcp.why === "nothing is not among the MCP servers of ~/.claude.json", "the line on a server that is not there");
+    await post("/api/app/settings", { set: { mcp: "fake" } });
+    await until(s => s.app.settings.mcp === "fake" && s.app.mcp.why === "", "the setting");
+    assert.deepStrictEqual(pidsOf(), []); // not started before a turn needs it
+    await post("/api/send", { text: "with a server" });
+    await until(s => !s.busy && s.chat.items.at(-2)?.text === "with a server", "the reply");
+    const [served] = pidsOf(), alive1 = pid => { try { process.kill(pid, 0); return true; } catch { return false; } }; // a look, not a kill
+    assert.ok(alive1(served), "started for the turn");
+    await post("/api/app/settings", { set: { mcp: "" } });
+    for (let i = 0; i < 100 && alive1(served); i++) await sleep(50);
+    assert.strictEqual(alive1(served), false, "ended when the setting changed");
+    await post("/api/app/settings", { set: { mcp: "fake" } });
+    saw = await claude();
+    assert.deepStrictEqual([saw.env.KEYHOLE_MCP, configs(saw.args).length, JSON.parse(configs(saw.args)[1]).mcpServers.fake.command, JSON.parse(configs(saw.args)[1]).mcpServers.fake.args.slice(1)], ["fake", 2, process.execPath, ["serve", "fake"]]); // the app's own Node.js, by its whole path
+    assert.match(JSON.parse(configs(saw.args)[1]).mcpServers.fake.args[0], /^[A-Z]:\/.*\/Key hole\/app\/mcp\.mjs$/i); // this checkout's, as Windows writes it
+    await closed();
+    await post("/api/send", { text: "the server again" });
+    await until(s => !s.busy && s.chat.items.at(-2)?.text === "the server again", "the reply");
+    const again = pidsOf().at(-1);
+    assert.ok(again !== served && alive1(again), "started again for the next turn");
+    await post("/api/app/stop");
+    await until(s => s.app.phase === "idle", "the stop");
+
+    // 8. The host ends (its window closed): the engine is stopped and the rig free before it has ended.
+    await post("/api/app/start", { mode: "qwen", folder: work });
+    await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    assert.strictEqual(state.folder, fs.realpathSync(work));
+    for (let i = 0; i < 100 && alive1(again); i++) await sleep(50);
+    assert.strictEqual(alive1(again), false, "the MCP server ended when the folder changed");
+    const last = starts().at(-1);
+    t0 = Date.now();
+    host.quit();
+    await host.ended;
+    const quit = Date.now() - t0;
+    assert.deepStrictEqual([alive(last.pid), fs.existsSync(lock)], [false, false]);
+    const left = spawnSync("tasklist", ["/FI", `PID eq ${last.pid}`, "/NH"], { encoding: "utf8" }).stdout;
+    assert.ok(!left.includes(String(last.pid)), "the engine's process is gone");
+    console.log(`ok: ready ${ready1} ms after a start, stopped in ${stopped1} ms, restarted in ${restarted} ms, the host ended in ${quit} ms with its engine stopped`);
+} finally {
+    stop.abort();
+    host.quit();
+    await sleep(500);
+    process.chdir(os.tmpdir());
+    // A process that still holds the scratch folder (a scripted client ending) must not hide what failed above.
+    try { fs.rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }); } catch (e) { console.error(`the scratch folder was left: ${e.code}`); }
+}
+process.exit(0);

@@ -1,0 +1,283 @@
+{
+  "budget": [
+    {
+      "per_s": 57444868196.51667,
+      "per_token": {
+        "10": 5744486819.651667,
+        "20": 2872243409.8258333,
+        "5": 11488973639.303333
+      },
+      "source": "RAM read (best thread count)",
+      "unit": "bytes"
+    },
+    {
+      "per_s": 59001990203.28318,
+      "per_token": {
+        "10": 5900199020.328318,
+        "20": 2950099510.164159,
+        "5": 11800398040.656635
+      },
+      "source": "RAM, MXFP4 GEMV on CPU",
+      "unit": "bytes"
+    },
+    {
+      "per_s": 140091319229.93875,
+      "per_token": {
+        "10": 14009131922.993876,
+        "20": 7004565961.496938,
+        "5": 28018263845.98775
+      },
+      "source": "VRAM read (naive GEMV)",
+      "unit": "bytes"
+    },
+    {
+      "per_s": 19129314688.753216,
+      "per_token": {
+        "10": 1912931468.8753216,
+        "20": 956465734.4376608,
+        "5": 3825862937.7506433
+      },
+      "source": "RAM to VRAM upload",
+      "unit": "bytes"
+    },
+    {
+      "per_s": 6681258926.465924,
+      "per_token": {
+        "10": 668125892.6465924,
+        "20": 334062946.3232962,
+        "5": 1336251785.2931848
+      },
+      "source": "C:\\keyhole-rigprobe sequential",
+      "unit": "bytes"
+    },
+    {
+      "per_s": 808369.6429304188,
+      "per_token": {
+        "10": 80836.96429304188,
+        "20": 40418.48214652094,
+        "5": 161673.92858608376
+      },
+      "source": "C:\\keyhole-rigprobe 4K random reads",
+      "unit": "reads"
+    },
+    {
+      "per_s": 5551380210.727397,
+      "per_token": {
+        "10": 555138021.0727397,
+        "20": 277569010.53636986,
+        "5": 1110276042.1454794
+      },
+      "source": "Model file, expert-sized random reads",
+      "unit": "bytes"
+    }
+  ],
+  "disks": [
+    {
+      "dir": "C:\\keyhole-rigprobe",
+      "file_bytes": 8589934592,
+      "rand_4k": [
+        {
+          "bytes_per_s": 65035674.10317021,
+          "iops": 15877.85012284429,
+          "mean_latency_us": 62.980818704243084,
+          "qd": 1
+        },
+        {
+          "bytes_per_s": 515816720.8084456,
+          "iops": 125931.81660362442,
+          "mean_latency_us": 63.526440067011265,
+          "qd": 8
+        },
+        {
+          "bytes_per_s": 1749367604.0669107,
+          "iops": 427091.7002116482,
+          "mean_latency_us": 74.92536142505739,
+          "qd": 32
+        },
+        {
+          "bytes_per_s": 3311082057.4429955,
+          "iops": 808369.6429304188,
+          "mean_latency_us": 158.34340282248542,
+          "qd": 128
+        }
+      ],
+      "seq_1m": [
+        {
+          "bytes_per_s": 4813641832.9054575,
+          "qd": 1
+        },
+        {
+          "bytes_per_s": 6681258926.465924,
+          "qd": 8
+        }
+      ],
+      "unix_time": 1795516222
+    }
+  ],
+  "gpu": {
+    "adapters": [
+      {
+        "device": "0x744c",
+        "driver": "AMD proprietary driver",
+        "driver_info": "26.11.2 (LLPC)",
+        "name": "AMD Radeon RX 7900 GRE",
+        "type": "DiscreteGpu",
+        "vendor": "0x1002"
+      }
+    ],
+    "gemv": {
+      "bounds_checks": false,
+      "bytes_per_s": 140091319229.93875,
+      "cols": 4096,
+      "dtype": "f32",
+      "flop_per_s": 70045659614.96938,
+      "rows": 65536,
+      "seconds_per_pass": 0.007664585
+    },
+    "handoff_copy_seconds": 0.000064723,
+    "handoff_raw_seconds": 0.0000585174,
+    "handoff_seconds": 0.0002026845,
+    "max_buffer_size": 18446744073709551615,
+    "max_storage_buffer_binding_size": 2147483647,
+    "selected": {
+      "device": "0x744c",
+      "driver": "AMD proprietary driver",
+      "driver_info": "26.11.2 (LLPC)",
+      "name": "AMD Radeon RX 7900 GRE",
+      "type": "DiscreteGpu",
+      "vendor": "0x1002"
+    },
+    "unix_time": 1795526849,
+    "upload": {
+      "bytes": 1073741824,
+      "bytes_per_s": 19129314688.753216,
+      "direct": {
+        "bytes_per_s": 19129314688.753216,
+        "memcpy": [
+          {
+            "bytes_per_s": 19063698074.884727,
+            "threads": 1
+          },
+          {
+            "bytes_per_s": 19129314688.753216,
+            "threads": 8
+          }
+        ],
+        "memory_type_index": 2,
+        "readback_bytes_per_s": 28870126.884441137
+      },
+      "direct_under_compute_load": {
+        "bytes_per_s": 22624476635.770016,
+        "memcpy": [
+          {
+            "bytes_per_s": 22425872897.85211,
+            "threads": 1
+          },
+          {
+            "bytes_per_s": 22624476635.770016,
+            "threads": 8
+          }
+        ],
+        "memory_type_index": 2,
+        "readback_bytes_per_s": 36375260.71817287
+      },
+      "staging": {
+        "bytes_per_s": 14167085457.037949,
+        "chunk_bytes": 268435456,
+        "host_to_staging_bytes_per_s": 29009308012.97898,
+        "staging_to_vram_bytes_per_s": 27689744182.20829
+      },
+      "vram_to_vram_copy_bytes_per_s": 245387440638.06937
+    }
+  },
+  "kernel": {
+    "bytes": 1128038400,
+    "mxfp4_gemv": [
+      {
+        "bytes_per_s": 10862179237.188986,
+        "threads": 1
+      },
+      {
+        "bytes_per_s": 43134666970.026634,
+        "threads": 4
+      },
+      {
+        "bytes_per_s": 57272316022.75584,
+        "threads": 8
+      },
+      {
+        "bytes_per_s": 59001990203.28318,
+        "threads": 16
+      }
+    ],
+    "unix_time": 1795528103,
+    "what": "y = W x, W 2880 x 2880 MXFP4 (AVX-512, f32 activations), verified against scalar"
+  },
+  "model_read": {
+    "file": "models/gpt-oss-120b-GGUF/gpt-oss-120b-MXFP4.gguf",
+    "file_bytes": 63387346208,
+    "reads": [
+      {
+        "block_bytes": 4407296,
+        "bytes_per_s": 2982967213.187539,
+        "qd": 1,
+        "what": "one matrix"
+      },
+      {
+        "block_bytes": 4407296,
+        "bytes_per_s": 5506129530.879413,
+        "qd": 3,
+        "what": "one matrix"
+      },
+      {
+        "block_bytes": 4407296,
+        "bytes_per_s": 5514309946.861767,
+        "qd": 8,
+        "what": "one matrix"
+      },
+      {
+        "block_bytes": 13221888,
+        "bytes_per_s": 4850492577.706602,
+        "qd": 1,
+        "what": "one expert"
+      },
+      {
+        "block_bytes": 13221888,
+        "bytes_per_s": 5520471393.6841345,
+        "qd": 3,
+        "what": "one expert"
+      },
+      {
+        "block_bytes": 13221888,
+        "bytes_per_s": 5551380210.727397,
+        "qd": 8,
+        "what": "one expert"
+      }
+    ],
+    "unix_time": 1795525678
+  },
+  "ram": {
+    "avail_bytes_at_start": 20552966144,
+    "buffer_bytes_per_thread": 1073741824,
+    "read": [
+      {
+        "bytes_per_s": 41614002202.63606,
+        "threads": 1
+      },
+      {
+        "bytes_per_s": 56527826458.90942,
+        "threads": 4
+      },
+      {
+        "bytes_per_s": 54492282793.62937,
+        "threads": 8
+      },
+      {
+        "bytes_per_s": 57444868196.51667,
+        "threads": 16
+      }
+    ],
+    "total_bytes": 33913995264,
+    "unix_time": 1795516196
+  }
+}

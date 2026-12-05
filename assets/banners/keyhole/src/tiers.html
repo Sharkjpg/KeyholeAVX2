@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Keyhole, an inference engine: memory tiers</title>
+<link rel="stylesheet" href="banner.css">
+<style>
+    /* The engine's idea as a picture: one model's experts as a row of cells, split across three tiers the way the app's
+       "Where the experts will sit" card shows them: the most used in VRAM, more in RAM, the rest on the drive. */
+    body { display: grid; grid-template-columns: auto auto; align-items: center; justify-content: space-between; padding: 0 96px; box-sizing: border-box;
+        background: radial-gradient(900px 520px at 78% 50%, rgb(139 151 255 / 7%), transparent 70%), var(--bg); }
+    .words { display: flex; flex-direction: column; }
+    .eyebrow { margin: 0 0 14px 4px; font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 16px; letter-spacing: 0.22em; text-transform: uppercase; color: var(--accent); }
+    .name { font-size: 108px; white-space: nowrap; }
+    .tagline { margin-top: 16px; font-size: 30px; white-space: nowrap; }
+    .tiers { display: grid; grid-template-columns: auto auto; align-items: center; justify-content: end; gap: 22px 18px; }
+    .tier { font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 17px; color: var(--second); letter-spacing: 0.04em; text-align: right; }
+    .cells { display: grid; grid-template-columns: repeat(24, 15px); gap: 6px; }
+    .cells i { height: 30px; border-radius: 4px; background: #24262c; }
+    .vram i.on { background: var(--good); box-shadow: 0 0 14px rgb(61 214 140 / 35%); }
+    .ram i.on { background: var(--warm); box-shadow: 0 0 14px rgb(245 181 74 / 28%); }
+    .ssd i.on { background: var(--bad); box-shadow: 0 0 14px rgb(240 132 106 / 22%); }
+
+    /* The README's strip: the same, smaller, on one line. */
+    @media (max-height: 400px) {
+        body { justify-content: center; gap: 120px; padding: 0; }
+        .eyebrow { margin: 0 0 8px 3px; font-size: 12px; }
+        .name { font-size: 76px; }
+        .tagline { margin-top: 8px; font-size: 22px; }
+        .tiers { gap: 12px 14px; }
+        .tier { font-size: 13px; }
+        .cells { grid-template-columns: repeat(24, 14px); gap: 5px; }
+        .cells i { height: 20px; border-radius: 3px; }
+    }
+</style>
+</head>
+<body>
+<div class="words">
+    <p class="eyebrow">Inference engine</p>
+    <h1 class="name" aria-label="Keyhole">Keyh<svg class="hole" viewBox="0 0 56 71" aria-hidden="true"><path fill="#8b97ff" d="M28 0a26 26 0 0 0-14 47.9L8 71h40l-6-23.1A26 26 0 0 0 28 0z"/></svg>le</h1>
+    <p class="tagline">Big models through a small door.</p>
+</div>
+<div class="tiers" aria-label="A model's experts across VRAM, RAM and the drive">
+    <span class="tier">VRAM</span><span class="cells vram" data-from="0" data-to="5"></span>
+    <span class="tier">RAM</span><span class="cells ram" data-from="5" data-to="12"></span>
+    <span class="tier">SSD</span><span class="cells ssd" data-from="12" data-to="24"></span>
+</div>
+<script>
+    // Each tier lights its own stretch of the one row of experts: a staircase, as one model split three ways.
+    for (const row of document.querySelectorAll(".cells")) {
+        for (let i = 0; i < 24; i++) {
+            const cell = document.createElement("i");
+            if (i >= +row.dataset.from && i < +row.dataset.to) cell.className = "on";
+            row.append(cell);
+        }
+    }
+</script>
+</body>
+</html>

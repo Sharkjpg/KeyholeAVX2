@@ -1,0 +1,76 @@
+// A model's large files written anew, in order, as refresh.sh does: on some drives a file reads at half the drive's
+// rate after some days, and a copy written in one go reads at its full rate again (docs/setup.md, step 4, "Write the
+// large file anew, in order"). Each file over 1 GB is copied with robocopy's unbuffered copy (/J) into a folder beside
+// it, the copy is checked by its SHA-256 against the catalog's, and then takes the file's name. The engine must not run
+// meanwhile, and the rig is held: nothing else reads the drive.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { take } from "../engine/rig.mjs";
+import { ITEMS, where } from "./catalog.mjs";
+import { sha256 } from "./hash.mjs";
+
+const MARGIN = 8e9; // bytes left free beyond the copy, as refresh.sh leaves them
+const free = dir => { try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return Infinity; } };
+
+/** Robocopy's copy of one file from `from` into `to`, unbuffered. Gives its status (0 to 7 is a success). */
+const robocopy = (from, to, name) => new Promise(resolve => {
+    const child = spawn("robocopy", [from, to, name, "/J", "/R:0", "/W:0", "/NP", "/NJH", "/NJS", "/NFL", "/NDL"], { stdio: "ignore", windowsHide: true });
+    child.on("error", () => resolve(16));
+    child.on("exit", code => resolve(code ?? 16));
+});
+
+/** Writing anew: `folder()` the models' folder, `root` Keyhole's (for the rig), `running()` whether the engine runs now;
+ *  `catalog` the models and `big` the size from which a file is written anew (CATALOG and 1 GB, but in the checks). */
+export function rewriter({ folder, root, tell, running, say = () => {}, catalog = ITEMS, big = 1e9 }) {
+    let job = null; // { id, state, file, got, of, since, error }
+    const view = () => job && { ...job, abort: undefined };
+    /** Checks that a model's files can be written anew now, and begins; what follows is told to the page. */
+    function start(id) {
+        const model = catalog.find(m => m.id === id);
+        if (!model) throw Object.assign(new Error("no such file"), { status: 400 });
+        if (job && ["waiting", "copying", "checking"].includes(job.state)) throw Object.assign(new Error("a file is being written anew already"), { status: 409 });
+        if (running()) throw Object.assign(new Error("the engine reads these files: stop it first"), { status: 409 });
+        const dir = where(folder(), model), files = model.shards.filter(f => f.sha256 && f.size > big && fs.statSync(path.join(dir, f.name), { throwIfNoEntry: false })?.size === f.size);
+        if (!files.length) throw Object.assign(new Error(`none of ${model.id}'s large shards with a known SHA-256 is there`), { status: 409 });
+        const abort = new AbortController();
+        job = { id, state: "waiting", file: "", got: 0, of: 0, since: Date.now(), error: "", abort };
+        tell();
+        run(id, dir, files, abort);
+    }
+    async function run(id, dir, files, abort) {
+        let rig = null;
+        try {
+            rig = await take(root, { signal: abort.signal });
+            if (!rig) throw new Error("stopped");
+            for (const file of files) {
+                const target = path.join(dir, file.name), tmp = path.join(dir, "rewrite-tmp"), copy = path.join(tmp, file.name);
+                if (free(dir) < file.size + MARGIN) throw new Error(`${dir} has ${(free(dir) / 1e9).toFixed(1)} GB free; a copy of ${file.name} needs its ${(file.size / 1e9).toFixed(1)} GB and 8 GB to spare`);
+                fs.mkdirSync(tmp, { recursive: true });
+                fs.rmSync(copy, { force: true });
+                Object.assign(job, { state: "copying", file: file.name, got: 0, of: file.size, since: Date.now() });
+                tell();
+                const status = await robocopy(dir, tmp, file.name);
+                if (status >= 8 || fs.statSync(copy, { throwIfNoEntry: false })?.size !== file.size) throw new Error(`robocopy did not copy ${file.name} (its status ${status}); the file is as it was`);
+                Object.assign(job, { state: "checking", got: 0, since: Date.now() });
+                tell();
+                let last = 0;
+                const hash = await sha256(copy, { signal: abort.signal, progress: n => { job.got = n; if (Date.now() - last > 500) { last = Date.now(); tell(); } } });
+                if (hash !== file.sha256) throw new Error(`the copy of ${file.name} is not the same bytes, so it was deleted; the file is as it was`);
+                fs.renameSync(copy, target); // the copy takes the name; the file as it was is gone with it
+                fs.rmSync(tmp, { recursive: true, force: true });
+                say(`models: ${file.name} written anew in ${((Date.now() - job.since) / 1000).toFixed(0)} s`);
+            }
+            job = { id, state: "done", file: "", got: 0, of: 0, since: Date.now(), error: "" };
+        } catch (e) {
+            for (const file of files) fs.rmSync(path.join(dir, "rewrite-tmp", file.name), { force: true });
+            fs.rmSync(path.join(dir, "rewrite-tmp"), { recursive: true, force: true });
+            job = { id, state: "error", file: "", got: 0, of: 0, since: Date.now(), error: abort.signal.aborted ? "stopped: the files are as they were" : e.message };
+        } finally {
+            rig?.release();
+            tell();
+        }
+    }
+    const stop = () => job?.abort?.abort();
+    return { view, start, stop, busy: () => !!job && ["waiting", "copying", "checking"].includes(job.state) };
+}

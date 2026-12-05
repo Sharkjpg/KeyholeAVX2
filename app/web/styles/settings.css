@@ -1,0 +1,48 @@
+/* The settings (screens/settings.js, screens/setting-row.js): a setting a line, its name on the left and its control on
+   the right, what it does under them; on the Settings screen, a card a group in two columns where the middle has room,
+   under a filter. */
+
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; min-height: 32px; padding: 3px 0; border-top: 1px solid var(--line); }
+.setting-name { color: var(--second); font-size: var(--small); }
+.setting-name .reset { margin-left: 6px; font-size: var(--tiny); }
+.setting-control { display: inline-flex; align-items: center; gap: 6px; justify-self: end; min-width: 0; }
+.setting input[type="number"] { width: 96px; height: 26px; font-size: 12px; }
+.setting input[type="text"] { height: 26px; font-size: 12px; }
+.setting select { height: 26px; max-width: 190px; font-size: var(--small); }
+.setting .switch span { min-width: 18px; color: var(--muted); font-size: var(--small); }
+.setting.wide-row { grid-template-columns: minmax(0, 1fr); padding: 6px 0; }
+.setting.wide-row .setting-control { justify-self: stretch; flex-wrap: wrap; }
+.setting .path { max-width: 190px; padding: 3px 8px; border-radius: 6px; background: var(--well); color: var(--muted); font-size: var(--tiny); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.unit { color: var(--faint); font-size: var(--small); }
+.setting-note { grid-column: 1 / -1; color: var(--warm); font-size: var(--tiny); }
+/* A field showing the value a setting has when it is not set: the same number, dimmer. */
+.setting-control input.is-default { color: var(--muted); }
+/* What a setting does: under it while it holds the focus (on the Settings screen always, below). */
+.setting-says { grid-column: 1 / -1; display: none; padding-bottom: 4px; color: var(--faint); font-size: var(--tiny); overflow-wrap: anywhere; }
+.setting:focus-within .setting-says, .setting-says.shown { display: block; }
+.setting-wrong { grid-column: 1 / -1; color: var(--bad); font-size: var(--small); }
+.switch-list { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.switch-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* The Settings screen. The filter and what it found on one line, the start the settings are shown for at its end. */
+.settings-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.settings-find { flex: 0 1 340px; min-width: 220px; background: var(--card); }
+.settings-find kbd { flex: none; }
+.settings-for { flex: 1 1 260px; text-align: right; overflow-wrap: anywhere; }
+.settings-for b { color: var(--second); font-weight: 500; }
+/* A card a group, flowing down two columns where each has 380 pixels, one otherwise. */
+.setting-cards { columns: 2 380px; column-gap: 14px; }
+.setting-cards > .card { break-inside: avoid; gap: 0; margin-bottom: 14px; padding: 10px 16px 8px; }
+.setting-group h2 { margin-bottom: 2px; }
+.setting-group .setting.lead { border-top: 0; } /* the group's first row in view */
+/* Two lines of what a setting does, an ellipsis where it goes on; all of it while the setting holds the focus, and
+   while the filter is in use, the words it found marked. */
+.settings-screen .setting-says { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; padding-bottom: 0; margin-bottom: 5px; }
+.settings-screen :is(.setting:focus-within, .filtering .setting) .setting-says { display: block; -webkit-line-clamp: none; overflow: visible; }
+.settings-screen mark { padding: 0 1px; border-radius: 3px; background: var(--warm-soft); color: var(--text); }
+.settings-none { padding: 4px 2px; }
+details.others { padding-top: 10px; border-top: 1px solid var(--line); }
+details.others > summary { display: inline-flex; gap: 6px; padding: 2px; color: var(--link); font-size: var(--small); cursor: pointer; }
+details.others > summary::before { content: "›"; display: inline-block; width: 8px; transition: transform 0.15s; }
+details.others[open] > summary::before { transform: rotate(90deg); }
+details.others > .setting-cards { margin-top: 10px; }

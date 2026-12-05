@@ -1,0 +1,501 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+The first release: an engine and one reference setup, measured on one PC
+(`docs/benchmarks.md`).
+
+### Removed (2026-12-04)
+
+- The engine runs the Qwen models alone: Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`).
+  gpt-oss (gpt-oss-20b, gpt-oss-120b: its forward pass, the harmony format, its commands and
+  fixtures, MXFP4) and Ornith-1.5 (`qwen35moe`: its load and forward pass, its templates, its
+  launcher words `ornith` and `ornith-122b`, its fixtures and lab scripts) are gone, and so are the
+  launcher words `120b`, `exact` and `20b`. The K-quants' kernels (Q4_K, Q6_K) stay. The entries
+  below that name either model are the history of what was built then; their records and lab scripts
+  moved to `results/archive/` and `lab/archive/` (2026-12-05), each with a README, and the entries'
+  links point there.
+
+### The engine (`engine/`)
+
+- Qwen3.8-Flash-Next (`qwen4exp`, the IQ4_NL GGUF of `ggml-org`) on the GPU through Vulkan (wgpu)
+  and on the CPU, with its experts in three tiers: a hot set in VRAM, 24 GB of locked RAM kept by
+  worth, and reads straight from the SSD.
+- Exact mode, checked against a 32-bit reference of the lab (`lab/qwen4.py`): the same expert picks
+  and a KL of about 1e-9 on the gate's 46 tokens; a batch gives a step's bits, except a long piece
+  whose RAM experts go through the GPU's scratch, which gives the same picks.
+- The model's 8-bit file (Q8_0 experts, from the same repository), computed exactly: all 2,208 picks
+  of the gate the same as the reference on that file, KL 1.0e-9. Memory holds about half as many of
+  its experts, and exact mode on it writes at about half the 4-bit file's speed (`results/qwen-q8.md`).
+- `KEYHOLE_FIXED8`: the 4-bit file with the 100 small tensors every token uses read in 8 bits, from a
+  file of 0.38 GB taken once from the 8-bit file, with a gate of its own against the reference of the
+  same mix; off unless set (`results/qwen-mixed.md`).
+- `KEYHOLE_LORA`: one LoRA adapter in llama.cpp's GGUF format, merged at the load into the tensors it
+  names, each put back into its own packing (Q8_0 rounded as ggml rounds), so that the engine runs at
+  its own speed; the gate against the lab's reference with the same merge, all 2,208 picks; a line for
+  each adapter it refuses; the app's setting "LoRA adapter". Off unless set (`results/qwen-lora.md`).
+  An adapter that names the two halves of a tensor the model's file holds as one (`attn_qkv` and
+  `attn_gate` for `attn_qkv_gate`, and the converter's three other such pairs) is merged into each
+  half's rows; the merge runs on every core, the same f32 steps for each weight (an adapter of rank
+  32 over 264 tensors: 1.9 s where it took 131.5).
+- Never waiting for the SSD while writing (`--no-wait 0`; only a layer's heaviest missing expert is
+  waited for), the mode the scripts and the app start with no word.
+- Experts that move into VRAM as a text uses them: by a prompt's counts during a batch, and up to 8
+  a written token (2 in exact mode). An expert a written token's moves take out of VRAM comes back
+  into RAM from the GPU's copy of it, not from the drive, with the same bytes in the same place:
+  the same text, and a quarter fewer reads behind a token that never waits; the code reply 37.5
+  to 39.8 tok/s for 41.4 to 42.9 at a context of 32,768 and 36.9 to 37.1 for 39.9 at 131,072, the
+  scripted session 30.9 for 33.6 at 32,768 (`KEYHOLE_BACK=0` reads them from the drive again;
+  `results/qwen-kernels.md`, the fifth pass).
+- Kernels for ggml's K-quants Q4_K and Q6_K, the packings of the Ornith-1.5 files (`qwen35moe`), on
+  the CPU (AVX-512) and the GPU, built on one skeleton with the format's decode step substituted:
+  a dense matrix and an expert's three, for one position and for a batch, each weight ggml's f32
+  value and every sum in a stated order (the CPU's fast kernel gives its scalar reference's bits, a
+  batch a step's on both). A matrix takes in VRAM the bytes it takes in the file. On the CPU an
+  expert takes what a plain read of its bytes from RAM takes (86 µs for Ornith-1.5-122B's 5.3 MB);
+  on the GPU a layer's 8 experts in VRAM read 467 to 485 GB/s for a step on the 122B and 353 to 357
+  on the 35B-A3B (`results/kernels-kq.md`; the lab's numpy reference is `lab/kquants.py`).
+- Ornith-1.5-35B-A3B (`qwen35moe`) runs exactly, on Qwen3.8-Flash-Next's step, batch, tiers and
+  checkpoints (`engine/src/qwen35.rs` loads it): all 2,160 picks of the lab's check file and a KL of
+  −3.6e-10, a step and a batch to the bit, going back to a checkpoint as a read from zero. All its
+  experts are in VRAM (6,239) and RAM (4,001, 8.2 GB) and its embedding table in RAM, so nothing is
+  read from the drive after the 9-second load; it writes 106 tok/s on the code prompt of record and
+  reads the prompt at 400. `verify`, `run`, `back`, `against`, `timing` and `check`
+  (`results/archive/ornith.md`, "The engine on the 35B").
+- A written token's 40 layers and its output go to the GPU as one submission, made during the token
+  before, where they went a layer at a time: between two submissions this GPU spends some 49 µs
+  whatever the CPU does (`kbench gaps`), 2.2 ms of the 35B's 9.1 ms token. Ornith-1.5-35B-A3B writes
+  124 to 128 tok/s on the code prompt where the engine before wrote 104 to 107 (the two in turn in
+  each job), every gate's hash the same; the first token after a prompt still goes a layer at a time
+  and comes 18 to 22 ms after it, where it came after 12 to 14 (`results/archive/ornith.md`, "One submission
+  a step"). With `KEYHOLE_TIMES` a prompt's piece also gives its GPU's clock.
+- Every write into host memory that the GPU copies from is fenced on the thread that wrote it
+  (`gpu::wrote_host`), in the hand-off every model's step uses among others: without it a layer's
+  CPU sum was now and then taken with some values of the layer before, on the 35B in 4 of 12 runs of
+  4,106 single steps, a step a layer at a time or one submission a step alike; with it in 0 of 12
+  (`results/archive/ornith.md`, "Single steps that did not repeat").
+- Its context up to its own 262,144 positions: the attention, which has no indexer, in sub-runs of 8
+  positions and segments of 2,048 (`attend_scores_run`, `attend_segment`, `attend_combine`), the old
+  kernel's bits below 2,048 and a step's bits in a batch at any length; on 4,352 positions forced to
+  the engine's picks the lab's KL is 1.6e-10, and a GPU test holds the kernels to f64 at 40,000. A
+  position's keys and values, 40,960 bytes, take VRAM from the experts as the context fills, which go
+  to RAM: at a full 131,072, 3,669 stay in VRAM. Filled to 32,768 it writes 76 tok/s where it writes
+  128 at the start, at 65,536 and 131,072 about 54 and 34 by the parts measured (`results/archive/ornith.md`,
+  "A long context"). `verify --from F` and `--picks`, the lab's `model-check --from F` and `run
+  --picks`: a long text's check; across 4,096 one token at a time, a gate of 4,106 single steps.
+- Served and chatted with (`serve`, `chat`), with its own template, the caps on thinking, the
+  checkpoints and the shed of Flash-Next's server, and its own vision part: the OCR test picture read
+  right at a prompt's start and past 2,048 positions; the launcher word `ornith` and the app's mode
+  (`results/archive/ornith.md`, "Served").
+- Ornith-1.5-35B-A3B reads a prompt's pieces of 128 positions or more with their VRAM experts by
+  expert, each read once for up to 8 positions, a position's experts still summed in the order of its
+  picks, so that a piece keeps a step's bits; a piece's trades pack their experts straight into the
+  memory wgpu copies them from; and where VRAM and RAM hold every expert a piece guesses at no next
+  layer's picks. The code prompt of 1,354 tokens reads at 778 to 784 tok/s where main read it at 524,
+  a read of 300 new tokens after a kept context takes 0.44 s for 0.62 (`results/archive/ornith.md`, "Reading
+  a prompt").
+- Ornith-1.5-35B-A3B writes with its own drafting block (block 40 of its file, llama.cpp's `nextn`)
+  where `--draft 3` asks for it (`--draft K`, `--sure P`; in `run`, `serve` and `chat`): up to three drafts a pass while
+  the block's confidence stays at 0.5, checked in one run of the model, the model's own pick at each
+  position deciding what stays, so the text is the text without it (greedy token for token; drawn,
+  the same draws for the same seed where the logits are a step's bits). The block is the lab's
+  reference of it at every draft of a check file of 110 positions (`engine mtp`); its ten best and a
+  greedy caller's most likely token are found on the GPU, and a run of several positions goes in a
+  few submissions. The code reply of record: 140.4 tok/s where main writes 126.5, prose 126.1 where
+  main writes 116.9 (with `KEYHOLE_TIMES`, the two in turn); the block takes 373 experts' room of
+  VRAM, and the code prompt reads at 667 to 679 tok/s where main reads it at 791 to 794, most of it
+  the recurrent layers' four copies of their state: so it is off by default
+  (`results/archive/ornith-draft.md`, section 7).
+- The K-quant kernels tuned on Ornith-1.5-35B-A3B's own shapes, every one the bits it gave: a batch's
+  products and the experts by expert take their workgroups in blocks that the card's L2 holds, where
+  in the grid's order every tile of rows read every position's input again from beyond it (a piece's
+  products of 1,354 positions 1,032 to 407 ms; the code prompt read at 526 tok/s where it was 398); a
+  short run of 2 to 8 positions has products of its own shapes, where it computed 8 positions
+  whatever its length (a pass of 2 positions 13.4 to 10.2 ms, of 4 15.9 to 13.2); and down, the VRAM
+  experts' second kernel, reads its slots before its loop and takes 8 threads to a Q6_K row of 512.
+  A step's kernels run at their memory's rate plus some 2 µs a dispatch (`results/kernels-kq.md`,
+  "The second pass").
+- Ornith-1.5-122B (`qwen35moe`) runs exactly on the same path, its experts in three tiers: VRAM and
+  RAM hold some 5,650 of its 12,288 and the rest are read from the drive when a token picks them.
+  All 2,592 picks of the lab's check file and a KL of 6.2e-11, a step and a batch to the bit; 10.07
+  tok/s written after the code prompt and 12.28 after the prose prompt, exact, where llama.cpp's
+  Vulkan build writes 2.2; never waiting stands in for 10 to 18% of the picks and is not offered for
+  it. `KEYHOLE_SSD_LOG` records each read's own bytes (a file of K-quants has matrices of two sizes)
+  (`results/archive/ornith.md`, "The engine on the 122B"). Served from the launcher word `ornith-122b` and the
+  app's mode, with its own vision part.
+- Prompts in pieces of up to 1,024 positions; pieces of 512 or more compute their experts on the
+  GPU expert by expert. With `KEYHOLE_LEND=N` (off unless set, and set by no launcher word) pieces of
+  up to N positions, whose rows lend their room to experts while no long piece runs: a 1,354-token
+  prompt read in 10.2 to 11.2 s for 14.2 to 15.9, but the reply after it slower than replies differ
+  among themselves, 3.7 to 6.0% in exact mode (`results/qwen-read.md`).
+- Two long pieces of a prompt go through the layers together, the GPU running one piece's layer
+  while the CPU computes the other's experts, and the drive reading a layer's experts once for
+  both: a 12,500-token prompt in 69.5 to 71.8 s for 91.6 to 94.4 (`KEYHOLE_PAIRS=0` reads them one
+  after the other; `results/qwen-read.md`, "Two pieces a layer at a time").
+- Qwen4-35B-A3B (`qwen4exp`, unsloth's Q8_0 GGUF) on the same engine, exact and never waiting, with
+  its drafting head, from the launcher words `qwen4-35b` and `qwen4-35b-exact`: the lab's picks on
+  the gate's prompt, and 78 to 80 tok/s on the code reply in exact mode with the head
+  (`docs/qwen4-35b.md`, `results/qwen4-35b.md`); 67.4 and 75.5 tok/s in two sessions in the app, in
+  exact mode. It sees
+  pictures through its F16 vision part, its rows the lab's to 2.1e-5 (`docs/qwen4-vision.md`, section
+  14), in the app and the launchers' served words.
+- Qwen4-35B-A3B with its experts in 4 bits, the launcher word `qwen4-35b-q4` and the app's "Exact,
+  4-bit experts": a file made once from the 8-bit one by llama.cpp's `llama-quantize` (the experts in
+  IQ4_NL, everything else as it was). VRAM holds about half of the experts and serves 86 to 93% of a
+  token's picks; 98 to 120 tok/s on a 600-token reply for the 8-bit file's 66 to 77, the most likely
+  token the 8-bit file's at 97% of the positions (`docs/qwen4-35b.md`, section 9).
+- unsloth's own GGUF files of Qwen4-35B-A3B, UD-Q4_K_M, UD-Q5_K_M and UD-IQ4_XS, exact to each
+  file: experts by layer in Q4_K, Q5_K, Q6_K and IQ4_XS (Q5_K and IQ4_XS new beside the K-quants'
+  kernels, on the CPU and the GPU), some fixed weights and the output in K-quants, the embedding in
+  Q5_K, the n-gram table in IQ4_NL or Q5_1. The lab's picks and a KL of about 1e-9 on each file; on
+  the code reply 138, 135 and 140 tok/s with the 4-bit word's settings; UD-Q5_K_M half as far from
+  the 8-bit file as the 4-bit-experts file by the KL (`docs/quants.md`, `results/quants.md`). No
+  launcher word starts them yet. Then the XL files, UD-Q4_K_XL, UD-Q5_K_XL and UD-Q6_K_XL, exact
+  too (the embedding in IQ4_NL, experts with Q6_K gate and up), each nearer to the 8-bit file than
+  the file of its name without XL; like for like 19 to 21% slower than the 4-bit-experts file, the
+  CPU's K-quant experts slower a byte than IQ4_NL's in a pass of several positions.
+- The CPU's K-quant experts: a few rows side by side and Q4_K's and IQ4_XS's weights by lookup, the
+  same bits; from RAM within 10% of its rate for one and two inputs, up to 18% sooner for three and
+  four. In the engine 2% on UD-Q4_K_XL and nothing measurable on the other files, whose CPU experts
+  are mostly of one input: what they lose is how many picks fall to the CPU (like for like 11 to 22%
+  slower than the 4-bit-experts file, UD-IQ4_XS 1% faster). The same kernels on AVX2 with FMA and
+  F16C for a CPU without AVX-512, the same bits; `KEYHOLE_SIMD=avx2` or `scalar` takes a lower path
+  than the CPU has, to check one (`results/quants.md`).
+- The 8-bit words of Qwen4-35B-A3B set `KEYHOLE_WARM=64` and `KEYHOLE_HEAD_LIST=65536`: 77.3 tok/s
+  for 66.5 after a session-like prompt, the same model and mode.
+- Drafts copied from the context beside the head's, wherever a pass writes exactly
+  (`KEYHOLE_LOOKUP=0` turns them off): up to 7 a pass, as far as a guard that counts how often such
+  copies were kept lets them go. On Qwen4-35B-A3B's 4-bit file a file written again with a change
+  ran at 239.8 tok/s for 125.4 and an edit's old text at 245.4 for 131.0 (7.4 and 7.5 tokens a
+  pass); the prompts of record as fast as before (`results/qwen.md`, "Drafts copied from the
+  context"). `engine tokens MODEL @FILE OUT.bin` makes a prompt file from a text.
+- The ninth kernel pass, at Qwen4-35B-A3B's shapes (`results/qwen-kernels.md`): the VRAM experts'
+  gate and up ask for a thread's whole walk at once, runs of 2 ask ahead in their products, runs of
+  5 and 6 take the 2-position products' kernel; the same bits. With copied drafts, the 4-bit word
+  wrote the code reply at 129.9 tok/s (7.70 ms a token) and a scripted Claude Code session at 152.2
+  tok/s, where the engine of the evening before wrote 123.8 (`results/qwen4-35b.md`).
+- The tenth kernel pass: a step's or short run's mixer in one kernel, the router's picks sorting as
+  many places as there are experts, runs of 7 and 8 on the 4-position products' kernel (about 1.5%
+  on Qwen4-35B-A3B's 4-bit word). A draft step's commands are encoded while the step before runs
+  (`KEYHOLE_HEAD_AHEAD=0`: as before); `KEYHOLE_HEAD_PROFILE` times a draft step kernel by kernel.
+  The same bits.
+- A prompt's read on Qwen4-35B-A3B's 4-bit word 483 → 669 tok/s, Flash-Next's code prompt 172 → 188:
+  the VRAM experts of a piece by expert in blocks with the halving spread, a batch's products in
+  rows of 4, the moves after a piece's layer no longer waiting for the GPU first, and the n-gram rows
+  taken just before their layer, a repeated row read once (`results/qwen-read.md`). The same bits.
+- Between two passes: the next step's commands a checking run did not use are let go after the run's
+  first submission, not before it (0.15 ms a pass); with `KEYHOLE_TABLE=1`, which the Qwen4-35B-A3B
+  words set, exact mode keeps the embedding table in RAM as never waiting does, and a pass's rows
+  are not read from the drive first. The server's count of drawn tokens that were the most likely
+  one takes the sampler's own, not a second pass over the logits.
+- The vision encoder reads F16 matrices as stored, as it reads BF16 ones: the same bytes on
+  Flash-Next's pictures, with 576 MB of its weights in RAM where they took 845.
+- A piece's dense products (Qwen3.8-Flash-Next's Q8_0, IQ4_NL and bf16, its head's Q4_0, the
+  Ornith-1.5 routers) take their workgroups in blocks that the card's L2 holds, and give each output's
+  halving to one thread where a matrix is narrow, with the same bits: a piece of 1,024 positions on
+  the GPU's clock 56.0 → 44.1 ms a layer up to the picks, its products alone 1,685 → 1,089 ms. A
+  prompt reads no faster for it on this PC: the drive is busy 94% of the code prompt's read (56 GB
+  at 3.39 GB/s) and takes the time back (86.0 → 87.0 tok/s; 10,000 tokens at 116.8 → 117.9).
+  `KEYHOLE_TIMES` splits a piece's CPU lap into the drive's waits, computing and `settle`
+  (`results/qwen-kernels.md`, the seventh pass).
+- The model's sparse attention past 2,050 positions (its indexer), and contexts of up to 131,072
+  positions whose room in VRAM is taken from the experts only as the context fills.
+- Checkpoints of the recurrent state (up to eight, in RAM), so that a prompt that differs from the
+  context is read on from the latest checkpoint before the difference; one is kept where the system
+  text and the tools end, so a new conversation's first request read 19 tokens in 0.81 s where it
+  read 1,526 from zero in 17.29 s.
+- The model's drafting head (`--head`): the same text as without it, shown at temperature 0 with
+  the experts held still. Drawn as the server draws, exact mode gains 3 to 10% on two replies and 6%
+  in a scripted session; the never-waiting mode loses 3% and 20% on a code reply and 23% in the
+  session, so only `qwen-exact` uses the head (`docs/qwen4-mtp.md`, section 14). `engine run` draws
+  as the server does with `--temperature`, `--top-p`, `--top-k` and `--seed`.
+- Pictures (`--vision`): the model's vision encoder, up to 1,024 tokens a picture; Windows' decoder
+  takes PNG, JPEG, GIF, BMP and TIFF, and PNG and JPEG were tested.
+- Ornith-1.5's vision parts (`mmproj-Ornith-1.5-35B-BF16.gguf`, `mmproj-Ornith-1.5-122B-BF16.gguf`):
+  Flash-Next's encoder in BF16 with rows of 2,048 and 3,072, which the encoder now reads, the width
+  from the file and each matrix as stored. Its rows are 4.8e-6 to 2.4e-5 from the lab's 32-bit
+  reference on four test pictures, and the reference is as near to llama.cpp's as llama.cpp's two
+  backends are to each other; Flash-Next's rows are the bytes they were. The 35B-A3B's text model
+  takes them at a picture's places with its M-RoPE positions, exactly as the lab's reference does
+  (KL −1.8e-10 on an OCR prompt the model reads right); prompts with pictures render as llama.cpp's
+  server and mtmd render them on both files (8 of 8). Served for the 35B-A3B (above;
+  `docs/qwen4-vision.md`, section 13).
+- Lighter weights behind switches that are off by default (`KEYHOLE_IQ4`, `KEYHOLE_KV16`):
+  experimental, and not the same bits.
+- A load leaves `KEYHOLE_SPARE_GB` of VRAM to other programs (0.5 unless set), and waits up to ten
+  seconds for a card that an engine which has just ended is still giving back. An engine asked to
+  stop (by the file `KEYHOLE_STOP` names) ends between its GPU submissions: ended in the middle of
+  them, a writing engine made Windows reset the GPU's engine 2 times in 4, asked first 0 times in 10
+  (`results/qwen-vram.md`).
+- Switches that only record, for studies: `KEYHOLE_SCORES` (the router's best experts, a file) and
+  `KEYHOLE_BUDGET` (VRAM's budget and use, a line a second).
+- gpt-oss-120b and gpt-oss-20b, exact and never waiting, kept working under their gates.
+- Ornith-1.5-122B and Ornith-1.5-35B-A3B (`qwen35moe`), their text side only: the file's architecture
+  picks Qwen's format and the file's template, told by its text, rendered natively beside
+  Flash-Next's in one renderer (every fixture request as llama.cpp's server renders it from the
+  file); their vocabulary is Flash-Next's (329 of 329 texts); their replies are read by Flash-Next's
+  reader, the form of a call being the same; and the file's sampling is taken (`results/archive/ornith.md`,
+  "The engine's text side"). The 35B-A3B is served since (above).
+- The experts' products in IQ4_NL and Q8_0, and the choice of the most likely token, run with AVX2,
+  FMA and F16C where the processor has no AVX-512, with the AVX-512 kernels' bits (the same 16 lanes
+  as two vectors of 8, added in the same order); `KEYHOLE_SIMD=avx2` or `scalar` forces a lower path.
+  On the reference PC, forced, the gates kept their hashes and the 4-bit Qwen4-35B-A3B wrote 134 to
+  136 tok/s for 142, Flash-Next's default mode 61.8 for 63.7 (`results/avx2.md`).
+- The eleventh to fifteenth kernel passes (`results/qwen-kernels.md`), each with the same bits: the
+  head's first draft step runs behind a pass's output, on the token a greedy pass would write next
+  (`KEYHOLE_GUESS=0` and `KEYHOLE_BEHIND=0` turn them off); a run's delta rule is held in registers
+  and its write-backs are asked for at once; the router's picks find their best by ranks in blocks
+  and merges, not by a sort of every place. On Qwen4-35B-A3B's 4-bit word, the fourteenth pass wrote
+  the code reply at 137.7 tok/s for 134.4 and the session-like reply at 119.0 for 115.6, and the
+  fifteenth 137.1 for 135.1 and 117.3 for 116.5, each against the engine before it, in one sitting.
+- Qwen4-35B-A3B's uncensored copy (OpenUncensored's 8-bit file) runs in the 4-bit-experts layout,
+  exact, with the stock model's drafting head and vision part: 138.5 and 139.9 tok/s on the code
+  reply (`qwen4-35b-unc`; `results/qwen4-35b.md`, "An uncensored copy").
+- The launchers and the app's starts take unsloth's files and the uncensored copy by words of
+  `chat.sh` (`qwen4-35b-iq4xs`, `-q4km`, `-q4kxl`, `-q5km`, `-q5kxl`, `-q6kxl`, `qwen4-35b-unc`,
+  `qwen4-35b-unc-q8`), each exact to its file with the drafting head.
+- Past 131,072 positions of context the 35B's keys and values are held in 16 bits
+  (`KEYHOLE_KV16=1`, set by `chat.sh` there), which moves exact mode's output: at 120,000 positions
+  the same most likely token at 95.2% of positions, KL 8.3e-3; the experts a full context's keys push
+  out of VRAM are counted in the RAM a start locks (`results/qwen4-35b.md`).
+- The shed of stale steps (`KEYHOLE_SHED`) is off by default, in `code.sh` and in the app (2026-12-05):
+  making room this way lowered the quality.
+- A negative result: keeping a long context's old keys and values in RAM, exact, shortens a pass by
+  5% at 230,000 positions (15.5 to 14.7 ms) and lengthens it at 96,000 (20.7 to 21.4 ms); on balance
+  no gain, left on its branch (`docs/negative-results.md`, "A long context's old keys and values in
+  RAM").
+
+### The server (`engine serve`)
+
+- OpenAI's chat completions and Anthropic's Messages API on 127.0.0.1, with streaming, tool calls
+  and pictures, one request at a time. Requests from web pages (an `Origin` header, or a `Host` that
+  is not this PC's) are refused.
+- Only what is new in a request is read; the model's own turns are kept as it wrote them.
+- A cap on thinking by effort (low 1,024 tokens, medium 2,048, high 4,096, xhigh 8,192, max 16,384,
+  and at most half of a reply's room); the app offers all five, and gives a reply at xhigh and max
+  twice its cap, up to half of the context.
+- A guard against a reply that only repeats itself, for every model served: 600 tokens in a row each
+  the token up to 200 before them close Qwen's thinking as its cap does, and 2,000 with a period of
+  up to 400 anywhere else end the reply as its limit does (`length`, `max_tokens`). Exact repeats
+  only; on unless `KEYHOLE_LOOP_GUARD=0`.
+- Stale parts of a session's history leave the prompt from a mark on (`--shed MARK`): the reasoning,
+  long arguments and long results of all but the newest steps, for any client; off unless the flag
+  is given (a mark of 0 is none), and given by `code.sh` for Qwen3.8-Flash-Next. The newest steps
+  stay whole, four at most and only as many as leave 4,096 tokens or fewer out of their short form
+  (`--shed-whole-tokens`), the newest one whatever it holds: in a session of 149 requests in the app
+  nine sheds read 146,503 tokens again, 76% of them the four steps each left whole, and by that
+  log's arithmetic the bound reads 78,023 again (`lab/session_log.py LOG --rules`). A shed that would
+  free less than an eighth of the mark is not taken, and the short form says that the model read the
+  text in full then. A long argument of a short step shows as `…`, and the note that says what it
+  stands for heads the call's result; a call the model writes with `…` as a line or with one of the
+  server's notes is never sent, and the model writes on after a short answer of the server's (the
+  model had copied the note into 5 of 23 calls of a real session: `results/client.md`, "The
+  server's note in a new call").
+- Tool calls that the model writes in other shapes than its template's (JSON in the wrapper, a
+  parameter's tag as the opener, a call without its wrapper, and more) are read,
+  each only for a tool the request declares, and counted in the log; a call without its wrapper
+  counts only where the turn ends after it, so an example quoted in an answer is not sent as a call.
+- A tool call that the reply's limit would cut is ended whole, for a tool that declares it can take
+  such a call. A call whose value may have been cut at a closer it quoted goes out with arguments
+  that are not JSON, so that no client runs it.
+- A log of counts and seconds; words only where `KEYHOLE_TEXT` asks for them, and a refused
+  request's line is its kind and counts, never its message.
+- `GET /v1/models` says the model's context and whether it sees pictures.
+
+### Around it
+
+- The Keyhole app (`Keyhole.cmd`): one window that starts, stops and restarts the engine, with a
+  start screen and the engine's screen, each kept to the window; Claude Code can be opened from it
+  in a terminal on the same engine. The start screen holds the model's mode, the effort and the
+  context as a list each on one line, the folder, where the experts will sit, and the settings: the
+  four most reached for in view (whether the model asks, the MCP server, the RAM, a LoRA adapter),
+  the others folded away as a ledger, a group a line. A setting that a mode's engine does not take is
+  left out of that mode's start, kept for the modes that take it, and named under the mode on the
+  start screen: one rule gives what each setting's row says and what a start passes (a LoRA adapter
+  set for Qwen3.8-Flash-Next no longer stops a start of Ornith-1.5, and `qwen-lean`'s lighter
+  weights no longer reach the other Flash-Next modes). A conversation with nothing said yet moves
+  with the tools when a start names another folder, so its first message is no longer shown as
+  "held" in the folder the window opened in. A command the model runs that leaves something in the
+  background (a web server started with `&`) comes back when the command itself ends; the tool's
+  call had waited for the background job, and a server kept a session from going on.
+- Each conversation keeps the engine's log lines of its turns beside its file (`ID.log` in the
+  chats folder: each engine start's own lines first, and the host's line of each turn), so that a
+  restart of the engine, which empties `results/cache/code.log`, loses none of them; deleting the
+  conversation deletes its log. Qwen4-35B-A3B's modes take a context of 262,144, with the
+  attention's keys and values in 16 bits there: in 32 they would take 10.7 GB of VRAM. Not yet
+  measured on a load.
+- The right bar and the Engine screen show the engine's memory from its load on, before any reply:
+  VRAM and RAM, each a bar of the engine's part, the other programs' and what is free, by Windows'
+  own counts taken every 5 s (the process's working set, its dedicated VRAM and the card's in all;
+  `app/pc.mjs`), with the experts each holds and those on the drive; and this PC's parts (the GPU and
+  its memory, the CPU, RAM, the drive's rate at the load). One reading of a load's lines serves the
+  app and the page (`app/engine/load.mjs`); RAM's experts are counted as RAM holds them (no more than
+  VRAM leaves), where the bar said RAM's room. Before the first reply the bar gives the mode's speed
+  from the records. The dark look's grounds are a step lighter.
+- The app's look made strict: one type scale (11, 12, 13, 15, 18, 26) and one set of corners; one lamp,
+  a dot with its word (the lamp of a question had taken the question card's own class name and was
+  drawn as a large diamond). The places are one switch on top of the left bar (Chat, Engine, Models);
+  Open in Claude Code is in the top bar, and what runs there opens the Engine screen. The right bar in
+  the order it is looked at, a fact a line where chips wrapped. Replies at 15 px, a run of tool calls
+  as one card, the folder by its name, a question's buttons in their order of safety. The Engine screen
+  has four figures across, the speed of each reply on a scale with its axis, the log folded, and the
+  right bar folds away while it is shown. The Start page's modes are cards under their models, the
+  experimental ones folded, and Start stays in view. The Models screen in the same manner: a card a
+  model under its name, its state a dot and a word, a file a row (what it is, its name, its size), the
+  folder under the title and **Change folder…** beside it, and the two cards side by side where there is
+  room, so that every model's button is in view at the window's first size; its buttons no longer take
+  the Start page's foot, which stays in view, and so stuck to the window's foot in each card.
+- The app in narrow windows and the light look, after pictures of every screen in both looks at 1240,
+  760 and 480 pixels (`app/tests/preview.mjs`, which now also lists any text under 4.5:1, any text cut
+  with no sign and any control past the window's edge): with no engine running, or on the Engine screen,
+  a window of 760 pixels or less drew the screen in a column of 236 pixels (the left bar's, which had
+  folded away); the placeholders ("default", the message box's) were 3.5:1 in the dark look and 4.2:1 in
+  the light, now 5:1 or more; the folder's chip over the chat no longer loses its name to a long title; a
+  mode's name wraps in a narrow window where it was cut; the shelf's three tracks are of one length, as
+  one scale must be. `Keyhole.exe`'s window can be made no smaller than 480 by 560.
+- The Start page as one list of model, file and mode, with downloads and defaults from this PC: under each
+  model its files by their published names (one catalog, `app/models/catalog.mjs`: a file's shards with their
+  paths, sizes and SHA-256, its packing in a line, its modes), each with its size, packing, state (on this PC,
+  download, progress, pause, made here, being checked) and modes as the choices; no speed estimates. Files
+  added: unsloth's UD-Q5_K_M, UD-Q4_K_M and UD-IQ4_XS of Qwen4-35B-A3B (exact, as the 4-bit-experts file runs),
+  OpenUncensored's 8-bit file; the XL files listed greyed while the engine is checked on them. The engine
+  starts from a file and a mode (`app/engine/modes.mjs`, the flags by the file's kind), each pair a word of
+  `chat.sh`'s, which gains `qwen4-35b-q5km`, `qwen4-35b-q4km`, `qwen4-35b-iq4xs` and `qwen4-35b-unc-q8`; a kept
+  word is the same file and mode. From this PC's RAM and GPU (`app/fit.mjs`): the RAM to lock, the VRAM, the
+  longest context in 32-bit keys, reckoned once (at the first run they become the settings: every field shows a
+  number, a default one dimmer; the RAM's row offers the figure where the RAM set leaves a chosen file's experts on
+  the drive; the RAM counts the experts a full context's keys push out of VRAM), a mark on each file ("fits this PC", or "reads N GB from the drive") and two
+  tags among the files that fit: "fastest" (the like-for-like times of results/quants.md) and "nearest the 8-bit file" (the
+  lowest KL). unsloth's UD-Q4_K_XL, UD-Q5_K_XL and UD-Q6_K_XL, exact (`qwen4-35b-q4kxl`, `-q5kxl`, `-q6kxl`; 16, 17 and 17 GB). A shard two files share is fetched once and hard-linked;
+  the Models screen checks a file by its SHA-256 and deletes one.
+- The GPU's resets in the app: at each start of the engine, for the time since its last look, and when
+  an engine ends by itself, the app reads Windows' record of the display driver's resets without admin
+  rights (`app/resets.mjs`: the System log's event 4101, and Windows Error Reporting's `LiveKernelEvent`
+  reports with code 141 or 117, a report sent again counted once) and tells each reset once, with its
+  time to the second: a line in the engine's log and so in the conversation's, under the engine's end on
+  the Start page, and on the Engine screen. On the project's PC the reports had the resets and the
+  System log had no 4101.
+- `Keyhole.exe` (`app/native`, Tauri 2 on WebView2): the app in a window of its own, in place of the
+  Edge window, around the same host and page. It starts the host with no console, opens Windows' own
+  folder and file dialogs for the page (no PowerShell 7 needed for them), opens a reply's links in the
+  default browser, runs once at a time, and when it is closed lets the host stop the engine and end.
+  WebView2 draws without the GPU and runs no extension, as the Edge window did; it takes fewer
+  processes and less memory than the Edge window (`results/client.md`, "What the app's window and host
+  take"). `node app/main.mjs` still opens the Edge window, and `Keyhole.cmd` with it.
+- `code.sh` (Claude Code on the engine, started with `--bare`), `chat.sh`, `serve.sh`. Their words
+  for Qwen3.8-Flash-Next: `qwen` (the default), `qwen-exact`, and, experimental, `qwen-lean`,
+  `qwen-fixed8` and `qwen-q8` (`docs/modes.md`); for Ornith-1.5, `ornith` and `ornith-122b`, both
+  exact, the 122B with 26 GB of RAM for experts and its warm-up's tracked twin. The scripts and the app
+  leave 1.2 GB of VRAM to other programs, and ask an engine to stop before they end it.
+- Three tools for Claude Code (`code-tools.mjs`): a file writer for the working folder, web search
+  and web fetch.
+- Keyhole's own chat window (`chat/`, `docs/chat.md`): a page in a window of its own and a host that
+  runs the model's tool calls (read, write, edit, commands, search, the web) and asks first where
+  `SECURITY.md` says; a change the file tools made can be undone; the app offers it beside
+  Claude Code. A status line over the message box says what the turn does, its time and its tokens;
+  the engine's figures stand in a panel of the side bar; the page follows the end only while the
+  reader is there.
+- The app's page, after a review: an undo in a conversation that went on after the engine was
+  started again puts back the file of the row it was asked on (the engine numbers its calls anew at
+  each start; the host now gives each call an id of its own); an Esc that closes a picture no longer
+  stops the reply too; a thinking cut off by a stop says "Thought"; the left bar, the right bar's
+  card and the Engine screen are no longer drawn again under a focused row, a "Delete?" or a
+  half-typed folder; the Start page takes one column wherever its middle is narrower than 860
+  pixels (at the window's first size with the engine running, the effort's "max" was under the
+  settings); a host that does not answer, a picture that cannot be read, a copy the clipboard
+  refused and a folder dialog that failed are said, no longer silent.
+- One MCP server for the chat window and for Claude Code (`chat/mcp.mjs`): the app's setting "MCP
+  server" picks a stdio server of Claude Code's configuration by name, and `KEYHOLE_MCP` gives the
+  same one to Claude Code through `code.sh`. A server whose tool definitions are 24,000 characters
+  or fewer is offered as it is; a larger one through three tools that find, describe and call its
+  tools (one of 263 tools: 316,471 characters of definitions offered in 1,248). In the chat window
+  every call is asked first, as a command is; Claude Code asks by its own rules.
+- The lab (`lab/`): the 32-bit reference, the studies of every record, and a simulator of the tier
+  rules (`lab/sim.py`); `lab/qfixed8.py` takes `KEYHOLE_FIXED8`'s 0.38 GB from the publisher's 8-bit
+  file by range requests, checked by its SHA-256.
+- Probes of the PC (`rigprobe/`, `ssdprobe/`, and `engine/src/bin/vramtake.rs`, which takes the
+  GPU's memory in steps beside an engine) and a kernel benchmark (`engine/src/bin/kbench`).
+  `ssdprobe` times reads by size (neighbouring matrices read together, as one read or each into a
+  place of its own, and pieces of one), within a span of the file or a fresh copy of it (`--span`,
+  `--copy`, `write`), and builds against the store as it is; `ssdprobe/ssdlog.py` says how long the
+  drive stood idle within each part of a run.
+- Documents: setup, architecture, modes, benchmarks, limits, negative results, prior art, and the
+  records of every measurement (`results/`), among them studies whose answer was no: reading experts
+  ahead by the router's runners-up (`results/qwen-ahead.md`), the drafting head in the
+  never-waiting mode (`docs/qwen4-mtp.md`, section 14), and reading an expert's neighbours in the
+  file together, which halves the drive's rate on Flash-Next's file as it lies on the drive, where
+  a fresh copy of it reads twice as fast (`results/qwen-read.md`, "The drive by read size").
+- Setup: the model's large file written anew in order after its download (`docs/setup.md`, step 4).
+  On the project's drive a prompt then reads at 145 to 147 tok/s where it read at 85 to 93, a
+  never-waiting reply writes at 48 tok/s for 43 to 46 and an exact one at 31 for 21 (40 with its
+  drafting head, for 25), with the same bytes (`results/qwen-read.md`, "The file written anew": 137
+  and 47.6 two hours later; gpt-oss-120b's file gained as much, the 8-bit file did not need it).
+  A prompt's piece of 1,024 positions is still the drive's after it: busy 95% of the piece at 5.7
+  GB/s, so a faster GPU or CPU could give it 5% at most (`results/qwen-kernels.md`, the eighth pass).
+  `refresh.sh WORD` does it in one command for each of a launcher word's files over 1 GB, safely: it
+  holds the rig, refuses when space is short, compares the copy byte for byte before it takes the
+  name, and keeps the old file as `.as-downloaded` unless told `--delete-old`. Every load says the
+  rate the drive gave its reads (`the drive: ... GB/s`), and the app's look at this PC says when the
+  last load's was under 4 GB/s, with that command.
+- `rig.sh`: a job's timers no longer hold the caller's pipe open, so a call whose output is piped
+  returns when its job ends, not at its time limit.
+- The app's preview pane, its first part: the files the model writes and edits, beside the chat
+  (`docs/app.md`, "Files beside the chat"). The right bar has a switch, Engine and Files: the files the
+  conversation changed, newest first, with what happened last and when, and those it only read, folded.
+  **Open** on each write's and edit's row opens the file in the pane, between the chat and the right bar,
+  with a divider whose width is kept; the left bar folds to its signs and the right bar to a strip while
+  it is open, and Esc closes it. **Code**: the text coloured and numbered, Wrap and Copy, following the
+  end while the model writes it; read only until **Edit**, then Save (Ctrl+S) and Cancel (Esc), which
+  asks first where changes would be lost; a save never goes over a change it has not seen: where the model
+  changed the file meanwhile, the pane says so and offers Keep mine or Take theirs. **Changes**: each write
+  and edit of the conversation's and each save of yours as a line diff of its own (`app/web/diff.js`),
+  unified or side by side, and **Undo this edit**, which asks first where later changes would go with it or
+  the file would be removed. The host keeps each change's text before and after (up to 1 MB), and the
+  model is told of a save or an undo with the next message. Files over 1 MB, binary files, files outside
+  the folder and files through a link out of it are not shown.
+- The preview pane's live preview: a page of the folder with its CSS and scripts, run in a frame from a
+  second server of the host's (`app/host/preview.mjs`: 127.0.0.1, a port and a random path of its own, read
+  only, the folder alone, no part with a leading dot), sandboxed with scripts alone, so it cannot reach the
+  app; Sandboxed and Network on say so. It is loaded again when a file of the folder changes (the host
+  watches the folder, `app/host/watch.mjs`), its errors and warnings counted under it (a short script the
+  server puts before the page's own sends them to the app's page alone, and gives the page storage the
+  sandbox refuses it), at desktop, tablet and phone widths. Markdown is drawn as replies are, SVG and
+  pictures as pictures. The model's tool Show opens a file there (never asked, once a reply, without the
+  focus), offered while the setting "Let the model open the preview" is on, and the system text names what
+  the person can preview. The right bar stays beside the chat with no engine running, so a conversation's
+  files open without one; the Edge window asks before it closes with an edit not saved.
+- The preview pane's third part: **Preview** on a reply's code blocks of HTML, SVG and Markdown, each in a tab of
+  its own (a page served from the app's memory by the preview's server, in the same sandbox, its relative
+  addresses the folder's files); JSON pretty-printed, CSV and TSV as a table, a PDF in the browser's own viewer.
+  **Network on** is a switch: off, a page and an SVG are served with a content security policy of the
+  preview's server alone, so that a page cannot send the folder's files elsewhere (one that goes to another
+  address itself still can). `Keyhole.exe`'s close button asks the page first and waits while the person is
+  asked about an edit not saved, or 3 s for a page that does not answer (`app/native/src/window.rs`; checked by
+  `cargo check`, not yet run). A conflict under an edit names the model once the conversation's record of its
+  change has come, which the folder's watch can tell of first.
+- The app's settings are a place of their own, **Settings**, the fourth in the left bar's switch (`docs/app.md`,
+  "Settings"): a card a group in two columns, each setting with two lines of what it does, the settings the
+  chosen start does not take folded at the end, and **Find a setting**, a filter by name or words (`/` or Ctrl+F,
+  Enter to the first found, Esc to empty it). The Start page keeps what a start needs beside the files, pinned
+  while they scroll: the effort, the context, the RAM (the same field and note as in Settings), the folder and
+  **All settings**. Its list is shorter: only the chosen model's files open, the other models a line each with how
+  many of their files are on this PC; in a model, the files on this PC first, a download on its way and the chosen
+  file, the rest folded under "N more to download". The settings card was at the foot of the Start page, below
+  the window's first size.
+- The Start page lists only the model files on this PC (a Model list, then its modes with a line of what each
+  does), and says "No models detected" with **Go to Models** where there are none. The Models screen is in the
+  catalog's order (Qwen4-35B-A3B, its uncensored copy, Qwen3.8-Flash-Next), downloads each file with Pause,
+  Resume, Cancel and Retry, checks each shard by its SHA-256, and says how a file made on this PC is made
+  (the IQ4_NL-experts file, the head's 4-bit copy). This PC's defaults (RAM, VRAM, context) are reckoned at the
+  first run (`app/fit.mjs`); an earlier build's function of that name never ran, and now does.
+- The records and lab scripts of the models the engine no longer runs moved to `results/archive/` and
+  `lab/archive/`, each folder with a README, and every reference to them was fixed. `docs/check-links.mjs`
+  checks every relative link and anchor of the repository's Markdown files as GitHub reads them
+  (`node docs/check-links.mjs`). The README opens with a banner (`assets/banners/keyhole/`), and its
+  numbers table and its model files section cover both families.
+
+### Known limits
+
+One PC, Windows only, one request at a time, a full context slower than an empty one, no task
+answered with any of the models' files or `qwen-fixed8` (so which file answers better is not
+known), and a mode writing code better or worse than exact not tested: `docs/limits.md`.

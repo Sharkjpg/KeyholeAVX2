@@ -1,0 +1,15 @@
+[package]
+name = "keyhole-engine"
+version = "0.1.0"
+edition = "2021"
+description = "An engine that runs a large mixture-of-experts language model on one consumer PC, its experts in VRAM, in RAM and on the SSD"
+license = "Apache-2.0"
+authors = ["iTroy0"]
+publish = false
+
+[dependencies]
+wgpu = "24" # Vulkan, as rigprobe uses it
+ash = "0.38" # wgpu's own Vulkan device, for events and mapped RAM; the version wgpu-hal 24 uses
+naga = { version = "24", features = ["wgsl-in", "spv-out"] } # kbench isa: a kernel to SPIR-V as wgpu writes it; the version wgpu 24 uses
+pollster = "0.4"
+windows = { version = "0.58", features = ["Win32_Graphics_Imaging", "Win32_System_Com"] } # Windows' picture decoder (qwen4_vision.rs); the version wgpu already brings

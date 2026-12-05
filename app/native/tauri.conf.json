@@ -1,0 +1,13 @@
+{
+  "productName": "Keyhole",
+  "mainBinaryName": "Keyhole",
+  "identifier": "app.keyhole",
+  "app": {
+    "windows": [],
+    "withGlobalTauri": false
+  },
+  "bundle": {
+    "icon": ["icons/keyhole.ico"],
+    "copyright": "Apache-2.0"
+  }
+}

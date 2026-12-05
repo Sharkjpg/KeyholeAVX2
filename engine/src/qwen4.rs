@@ -1,0 +1,1031 @@
+//! Qwen3.8-Flash-Next (`qwen4exp`), as docs/qwen4exp.md writes it down: the code follows its
+//! sections, names and order, so that a correction there lands in one place here.
+//!
+//! All fixed weights are in VRAM, loaded once (4.6 GB). Every layer runs on the GPU
+//! (qwen4_kernels.rs) up to the experts' input h′ and the router's picks, and the state stays
+//! there: the linear-attention layers' matrices S and convolution windows, the n-gram layer's
+//! history, the attention layers' keys and values. The CPU reads each token's embedding row and
+//! its 16 n-gram rows, which depend on the tokens alone: the embedding before the token starts,
+//! the n-gram rows while a step's first layer runs, as the second layer is the one that takes
+//! them (`rows_ask`, `cpu_part`); a batch's piece reads both before it starts.
+//!
+//! The routed experts are in three tiers (results/archive/engine.md): in VRAM a hot set, as
+//! many of the experts a recorded warm-up used most as the VRAM left beside the rest holds,
+//! computed by the GPU (kernels::gate_up_iq4nl and down_iq4nl, per position, or for the experts
+//! of the model's 8-bit file, Q8_0, gate_up_q8 and down_q8; a long piece of a batch by expert,
+//! below); in RAM the
+//! experts the warm-up used last and then the most worthy of those used since (store.rs: by
+//! worth, which counts uses and how long ago; `--keep lru`: those used lately), computed by the CPU
+//! (cpu::experts_many); the rest read from the SSD when a token needs them, and waited for:
+//! exact. A step moves a few into VRAM and a batch many (both below).
+//!
+//! Never waiting (`no_wait`, results/archive/engine.md section 6), a step's router picks
+//! among the experts VRAM and RAM hold (RAM from the moment a read starts), through a mask per
+//! layer the CPU writes at the end of its part of the layer before and the GPU copies in before
+//! the router runs. What stands in for a wanted expert that neither holds is `stand`'s rule,
+//! and the `wait` heaviest of a layer's wanted are waited for instead, each only if its weight
+//! among the wanted is at least `share` (0: whatever its weight; qwen4_kernels.rs PICK).
+//! An expert wanted and not held is read into RAM the `wanted`-th time, behind the layer's own
+//! reads, and is held from then on. Which expert leaves RAM follows from the calls alone, so the
+//! same tokens give the same picks on every run. A batch still routes exactly and waits.
+//!
+//! After an error half way through a step or batch the sequence is neither what it was nor what
+//! it was to become: every step and batch then refuses, until `rewind` or `restart` starts it
+//! over.
+//!
+//! For whoever goes on with this (what the code does not say by itself):
+//! - Why a step and a batch hand off differently. A step's GPU work is one submission, made
+//!   during the step before (`Qwen4::ahead`), and the GPU and the CPU meet through events and
+//!   RAM both keep mapped: the GPU waits inside the submission for each layer's
+//!   CPU sum, so no submission or readback sits between layers. Between two submissions this GPU
+//!   spends some 49 µs whatever the CPU does (`kbench gaps`), so a submission a layer, as a step
+//!   was sent before, cost a written token of Ornith-1.5-35B-A3B, a model the engine ran then, 2.2 ms of 9.1 (results/archive/ornith.md, "One
+//!   submission a step"). A run the step before did not make (the first step after a prompt, a
+//!   run of several positions, another mode) still goes a layer a submission, each layer's GPU
+//!   work submitted before the CPU's part of the layer before. A batch reads its picks and h′
+//!   back with `Gpu::read` and submits again, 48 round trips a call (some 24 ms; measured as the
+//!   batch's GPU and hand-offs
+//!   a call against `timing --batch N`), because a layer's CPU work there depends on what was
+//!   read back (the moves, the grouping by expert). A run of up to SHORT positions has no such
+//!   need and goes as a step does (`step_inner`), its positions' outputs computed at once: of
+//!   the GPU and the hand-offs a run of 4 takes 24 ms and one of 8 26 ms, where a batch's piece
+//!   took 52 and 56 and four steps take 62 (the prose prompt, hot set pinned and still). Its
+//!   products have a kernel of their own, a row and k::TB positions a workgroup
+//!   (`Product::short`): with the batch's, which computes eight positions for a run's two on
+//!   an eighth of a step's workgroups, a run of 2 took 20.8 ms and one of 4 22.8 after the
+//!   kernel study's two rewrites; with its own, 16.4 and 18.8 (the same prompt and flags,
+//!   `--batch 2` and `4`, the two engines in turn in one job).
+//! - Where a step's time goes: `run` with KEYHOLE_TIMES=1 says, on the GPU's clock (Vulkan
+//!   timestamps around each layer's parts) and on the CPU's. The code reply, exact, 250 tokens,
+//!   ms a token. The GPU: the layers up to their picks 14.9, their shared and VRAM experts 4.4
+//!   (41 µs a layer and 8.0 µs a VRAM expert: what `timing` says the kernels take alone), idle
+//!   until the CPU's sums 25.1 (never waiting 8.1), the output 1.3. The CPU: encoding and
+//!   submitting 4.1 (it is never late: no layer's picks were there before it asked), idle until
+//!   the picks 12.6, the experts that are there 8.0 (33 µs a call, the workers' wake-up, and
+//!   44.5 µs an expert), waiting for reads 17.6, the rest 2.3. So a step is the GPU's layers,
+//!   then the CPU's experts and the drive, one after the other 48 times; a VRAM expert is cheap.
+//!   Of the GPU's 14.9 the Q8_0 products are 8.4, at 489 GB/s of a card whose memory is rated 576:
+//!   the fixed weights' bytes are the floor. Tried and dropped: not zeroing the kernels'
+//!   workgroup memory (16.82 ms for 16.94 a position, `timing`); a step's products with RB rows
+//!   a workgroup (the IQ4_NL ones 2.87 ms for 1.10); the picks' ranks as sums of vec4 (1.69 ms
+//!   for 1.32). The output matrix in two steps, 4 bits then the exact rows of the candidates,
+//!   was not built: the 4-bit kernels read 240 to 300 GB/s where Q8_0 reads 524, so half the
+//!   bytes take as long, and the copy would take 129 experts' VRAM.
+//! - Traps. The products' bits: left to it, the GPU's compiler contracts multiplies and adds
+//!   differently in a kernel of several rows or positions than in one of one, so a batch stopped
+//!   giving a step's numbers (position 6 of 8 differed); every product's multiply-add is now an
+//!   explicit fma (qwen4_kernels.rs DOT4) and a batch kernel and a step kernel agree to the bit
+//!   (a test). Any new kernel that should agree with another needs the same. The products'
+//!   walk offsets rows (kernels::Q8's lesson: rows at one offset ran at a third of the speed),
+//!   which is why a batch workgroup's rows are PERIOD apart. wgpu drops a binding a shader does
+//!   not use from the pipeline's layout, so a bind group with it fails validation. A binding's
+//!   offset is a multiple of 256 on this card (MASKS). WGSL has no tuples (`let (a, b) =`).
+//!   `Store::get` hands out RAM that stays valid only until the store's next call: compute
+//!   before prefetching more. The hot set follows free VRAM, so the hash of an exact run moves
+//!   with it unless --vram-gb pins it (two loads an expert apart give a KL of 5e-13). And it
+//!   pins only while VRAM has room for all it asks for: at a context of 32,768 with batches of
+//!   1,354 that is 7.08 GB, so `--vram-gb 9`, the 46-token gates' pin, pins nothing there (two
+//!   loads in a row held 2,564 and 2,563 experts, and differed from the batch's layer 38 on);
+//!   the commands say when a pin does not hold (`open`). With one that holds, an exact run and a
+//!   run that never waits repeat to the bit, a batch with its moves and 250 steps (four runs and
+//!   two). To find where two runs part: KEYHOLE_TRACE=FILE writes, for every layer of every
+//!   batch and step, hashes of h′, the picks, the CPU's sum, and for a batch of where the layer's
+//!   experts are; then of the logits. `cmp` two runs' files. A step's line ends with its picks
+//!   and their weights: runs whose experts are in other places differ in every hash, and part
+//!   for good only where a pick differs (lab/qparts.py); if it has the other's weight to the digits
+//!   shown, at a tie. The code reply has one (position 1,556, layer 27: expert 98 or 490, at
+//!   0.070063 either way): exact runs on either side of it agree on the most likely token at
+//!   247 of its 249 positions.
+//! - The SSD's part of an exact step is the drive's, not the schedule's. A layer's missing
+//!   experts are asked for the moment its picks are known and computed last (`cpu_part`), and
+//!   the picks are handed over before the shared expert runs. What is left: 0.23 + 0.47 n ms
+//!   for a layer that misses n experts (`ssdprobe MODEL one each2 each3`: 4 GB/s for one
+//!   expert, 5.8 for ten; the store itself takes 5 µs to report a read), 24 to 33 misses a
+//!   token. Tried and dropped, their code and numbers in commit 3d06bc9: reading ahead what the
+//!   next layers' routers rank first on this layer's h′ (that finds 62% of the next layer's
+//!   ten, but of the experts it names that RAM lacks only 18 to 31% are then picked: slower);
+//!   an expert in one read instead of three (0.77 ms for 0.70), or in more pieces (the same);
+//!   other rules for what leaves RAM (at best 10% fewer misses, lab/qram.py; the one needed
+//!   furthest ahead, which nobody knows, 60% fewer).
+//! - Provisional: the attention is one workgroup per head and position (slow at thousands of
+//!   positions); a piece of fewer than `long` positions re-reads its VRAM experts' weights for
+//!   every position; never waiting reads nothing ahead within a token (--no-wait above 0; its
+//!   steps move 8 experts a token, below); the 25 (AGAIN) and the keep rule were measured on another model (results/archive/engine.md), not
+//!   here; RECORDED and MAX are round numbers.
+//!
+//! The kernels take a run of positions. `step` runs one token: the GPU computes a layer up to
+//! the picks, then the picked experts it holds; the CPU, meanwhile, those it does not. The
+//! hand-off: RAM that both keep mapped and two events per layer, the whole step in
+//! one submission that waits for each layer's CPU part on the GPU (above). The two sums meet in
+//! the next layer's first kernel. `batch` runs the tokens of a prompt
+//! layer by layer, all positions at once: the fixed weights are read once
+//! for all of them, the linear attention walks them in order inside its kernels, and each expert
+//! the CPU computes is read from RAM once for all the positions that picked it. The same kernels
+//! give each position the same operations in the same order either way, and the CPU's experts
+//! are cpu::experts to the bit, so a batch gives a step's numbers to the bit when every expert
+//! is where it was for the step (`still`; `engine verify --batch N --still`).
+//!
+//! The VRAM experts and the context share memory (`open_with`, `make_room`). A position's keys
+//! and values are 49 of the 52 KB of VRAM it takes, in 24 buffers (twelve attention layers'
+//! keys, and their values), and a context fills slowly. So each of those buffers also holds
+//! the VRAM experts of two MoE layers, in slots of an expert each from the slot the keys have
+//! reached on: an expert is 1,350 positions of a buffer (2,700 with KEYHOLE_KV16). The load
+//! fills every slot the budget allows; when the keys reach the next slot, every 1,350
+//! positions, each buffer's least worthy expert leaves VRAM and the one in the keys' way
+//! takes its slot. Nothing is allocated or freed after the load, and no kernel knows of it:
+//! keys are filed by position and experts read by slot, both from the buffer's first byte.
+//! At a full context VRAM holds what a load that took the whole context's room at once
+//! would, less a slot's rounding (at most one expert a buffer). Which experts are in VRAM
+//! does not change exact mode's picks; its bits follow them as they follow the moves. When a
+//! context starts again at position 0 (a server's prompt read from zero once the client
+//! compacts or clears), the keys' room goes back to a batch's and each buffer gets back as
+//! many experts as it had lost, the ones of its layers that RAM holds and that were used most
+//! lately (`come_back`).
+//!
+//! The batch's rows lent (KEYHOLE_LEND=N in the environment, read where a command asks for
+//! pieces of LEND_FROM positions or more; off unless set). A batch's rows take some 0.6 MB of
+//! VRAM a position, so rows for long pieces take the room of experts for good, which every
+//! written token pays for, while a long prompt reads faster in long pieces (results/qwen-read.md).
+//! Lent, the rows are made for N positions, all on one block of VRAM (`lay_out`), and the
+//! slots of the block that lie wholly in the rows' part for positions past LEND_FROM (its holes)
+//! hold experts: the block is one more home after the shared buffers, of whole layers whose
+//! VRAM experts fill the holes (`lenders`). While no piece of more than LEND_FROM positions
+//! runs, those are VRAM experts like any other. A longer piece first empties the holes
+//! (`lend_out`): its experts leave VRAM as the keys' leavers do, read back into RAM behind; the
+//! first token written after it fills them again from RAM (`lend_back`). To wgpu the rows and
+//! the experts' home are buffers of their own on the same memory (Gpu::alias), so it orders
+//! nothing between them: a barrier comes at each change of hands. The kernels check no index:
+//! every run asserts the rows' room (`rows_room`), and `lent_right` that no expert of the block
+//! lies where a run may write. Without the variable none of it is made. The block's experts' home
+//! is one buffer, so N is bounded by the largest binding: on a card that binds 2^31 - 1 bytes, as
+//! the one measured does, some 3,480 positions (4,096 stops the load and says so).
+//!
+//! A step's moves (`trade`, tiers::trades): once a
+//! token's layers are done and while the GPU computes its output, in the `moves` layers
+//! (--moves; 2, never waiting 8) where it gains most the token's pick in RAM that was used
+//! most lately takes the place of the layer's VRAM expert used least lately, if it leads by
+//! more than two uses.
+//! The one that comes is packed from RAM into memory the GPU copies from, behind the output
+//! and before the next token (0.13 ms of the CPU a move); the one that leaves is read back
+//! into RAM, not waited for: left out of memory it came back as a read waited for often
+//! enough to undo the gain. It is asked for once the next run's rows are (`left`): asked for at
+//! once, eight leavers held the drive while the next token read its rows (the drive's part of
+//! a token that never waits 3.0 ms for 1.0; now 1.6). Its bytes do not come from the drive
+//! (`back`, unless KEYHOLE_BACK=0): the GPU copies it, as VRAM holds it, into mapped RAM
+//! before the one that comes takes its slot, and the store puts it into the slot its read
+//! would have taken (`Store::prefetch_from`), in the file's layout, while the CPU waits for the
+//! next token's picks (`cpu_part`). RAM holds what it held with the read, so the text is the
+//! same; the drive, busy 96% of a written token, reads a quarter less (the code reply 37.5 to
+//! 39.8 tok/s for 41.4 to 42.9, waiting for reads 3.0 to 4.0 ms a token for 1.2 to 1.5;
+//! results/qwen-kernels.md, the fifth pass). An exact run with moves keeps the lab's picks, and its bits
+//! follow where each expert is: the gates run `--still`. Followed token by token over the two
+//! replies of record with the hot set pinned (2,350 experts), 0 and 2 moves a token: the
+//! picks in VRAM 60.6 and 63.8% of all (code), 40.1 and 47.8% (prose), the GPU's and the
+//! CPU's parts together 28.9 and 28.0 ms, 30.6 and 29.0; 21.6 and 23.4 tok/s, 22.6 and 23.2,
+//! of which the drive's part, 13 to 18 ms from run to run, decides more than the moves. 1 and
+//! 4 moves gave 28.2 and 27.9 ms, 29.6 and 28.7. More than 2 gain an exact step nothing: the
+//! five requests of `lab/session.sh qwen-exact short` wrote at 15.0 to 17.4 tok/s at 0, 2 and
+//! 4 moves, the reply's text deciding more than the moves, and at 8 slower on every request
+//! of the same text (14.5 for 15.0 and 15.5): each leaver is one more read on a drive that the
+//! token waits for.
+//!
+//! Never waiting, a step moves 8. What VRAM holds when a reply starts is what the prompt
+//! before it left, a tool's result as often as not, and while the reply is written nothing
+//! else corrects it: on the replies of record VRAM serves 62% of a written token's picks
+//! before any move, in a session 40%. The eight requests of `lab/session.sh qwen session`,
+//! one run each at 0, 4 and 8 moves a token: VRAM served 40.1, 47.4 and 49.7% of the written
+//! picks, the session wrote at 25.7, 26.5 and 27.3 tok/s (2 moves: 44.9% and 25.9; 16, with
+//! the leavers still asked for at once: 52.4% for 8's 52.9 and 24.9 tok/s for 26.8), read its
+//! prompts in the same 43 to 44 s, and stood in for 9.8, 9.6 and 8.9% of the written picks.
+//! That is 2.3 ms of a token's 38.9 for ten points of the picks: what the share is worth
+//! (a pick 8 us in VRAM, 47 on the CPU), no more. On the replies of record, where the moves
+//! have less to correct, 0 and 8 moves: code 32.0 and 32.6 tok/s with VRAM at 62.3 and 67.5%,
+//! the same most likely token as exact at 244 and 240 of 249 positions, KL 1.51e-2 and 1.58e-2
+//! to 1.98e-2 (it changes that much with what else memory holds: 4 moves gave 1.91e-2, 2 gave
+//! 1.68e-2), 5.3 and 5.6% of the picks not held; prose 29.3 and 30.6 tok/s, 41.9 and 57.8%,
+//! 233 and 233 of 249, 2.64e-2 and 2.71e-2, 5.6 and 5.6%. Two runs with 8 moves give the same
+//! trace.
+//!
+//! A batch's moves and reads (results/archive/engine.md sections 11
+//! and 14). Once a layer's picks are known for every position, the experts the batch picked
+//! most that VRAM lacks trade places with the ones of the layer VRAM holds that it picked
+//! least, while the first leads by more than two picks (tiers::bulk). A move is made before
+//! the layer's experts are computed, so that the GPU computes the newcomer for the batch (the
+//! picks run again for the new places), if the one that leaves is picked by none of the
+//! positions or by AGAIN fewer; otherwise once the layer is computed, as the CPU would have to
+//! read the one that left from the SSD at once. The one that came leaves RAM, the one that left
+//! memory. RAM gives room first to the experts of the layers the batch is done with, but for
+//! the ones each picked most, which stay for what follows; then to those of the layers furthest
+//! ahead. The CPU computes what RAM holds while the SSD reads what it lacks, then those CHUNK
+//! at a time as they arrive; behind them the SSD reads ahead the next layer's first guess of
+//! each position (the next layer's router on this layer's h′, on the GPU).
+//!
+//! What a prompt's piece may take from VRAM: a piece trades by its own counts, and what the
+//! model then writes is of another kind than what it just read (a tool's result, a file), so a
+//! reply started with the piece's experts in VRAM and not its own. The engine therefore counts
+//! each expert's uses by written tokens (`written`: a `step`, not a prompt's run), and in a
+//! piece's trades an expert that written tokens used outranks every expert they did not,
+//! whatever the piece's counts (`standing`): the piece fills
+//! the places written experts do not claim. A step's moves are as they were. A warm-up
+//! recorded from written tokens alone (`run --learn-written`) can seed the counts at load
+//! (`written_from`, `--warm-written`), for a session's first reply. KEYHOLE_WRITTEN=0 in the
+//! environment gives the old trades; KEYHOLE_TURNS=1 prints, at each prompt, where the tokens
+//! written before it found their experts. Measured so, on a conversation of five answers of
+//! 120 tokens through `engine chat` (temperature 0, the same tokens either way; the second
+//! and fourth questions carry a pasted source file and a document, 1,255 and 1,682 tokens):
+//! VRAM served 43, 44, 61, 51 and 58% of the answers' picks, where the old trades gave 43,
+//! 27, 45, 21 and 45%. The long questions were read no slower (120 to 132 tok/s for 115 to
+//! 120: fewer experts change places). In the eight requests of lab/session.sh, never waiting,
+//! whose replies are less alike (calls of several kinds), it is 40.6% of the written picks
+//! for 35.5%, 25.5 tok/s for 24.9, and 43.5 s of reading for 46.4: what was written before
+//! predicts the next reply only in part.
+//!
+//! A piece of fewer than TRADES positions trades nothing (`trades`, --trades N; 0: every piece
+//! trades, as before). A prompt's tail of 19 to 59 tokens is such a piece before every reply,
+//! and its trades cost it more than they give: in the scripted session's short form two tails
+//! of 32 tokens were read in 1.24 and 1.03 s for 2.05 and 1.34 (the moves 0.1 ms a layer for
+//! 10.0 and 1.9, and no second run of the picks for newcomers). Such a piece leaves VRAM as
+//! the last reply's steps and the last longer piece made it; its picks still count for the
+//! steps' moves that follow (`recent`). The reply after the tail finds as much there: the
+//! same session in exact mode with 8 moves a token, where the text is the same either way,
+//! has 46.4% of that reply's picks in VRAM for 46.9% (149 tokens), and 56.7% for 56.8% after
+//! a read's last piece of 59 (results/qwen-kernels.md, "A prompt's tail and a long read").
+//! A piece of TRADES positions or more trades as before.
+//!
+//! A long piece (`long` positions or more: --long N, 512) computes its experts on the GPU by
+//! expert (`long_experts`, k::experts_many): each is read once for up to eight of the
+//! positions that picked it. VRAM's first; then, through a scratch, those of RAM and the SSD
+//! that `scratch_from` positions or more picked (--scratch-from N, 32), packed into RAM the
+//! GPU copies from, as many at a time as the scratch holds; the CPU computes the rest, each
+//! for few positions. The scratch and the pairs' results are the mixers' p, n and g_up and the
+//! VRAM experts' activations, which nothing else uses between a layer's router and the next
+//! layer: the hot set gives up nothing (at 1,354 positions the scratch holds 32 experts). Such
+//! a piece does not give a step's bits: experts the CPU computes for a step the GPU computes
+//! here, and rounds otherwise. Its gate is the lab's picks and KL with the long way forced on
+//! the check files (`verify --batch 46 --still --long 1 --scratch-from 1`, and the budget-of-8
+//! file), and that it repeats: what goes through the scratch, and in which order, follows from
+//! the picks and from what RAM holds (a read on its way counts), not from what has arrived.
+//! What RAM keeps after it is what the old way keeps: the scratch's experts count with the
+//! CPU's for the layer's most picked, and what was read ahead for nothing makes room first
+//! (without both a reply found 29.0 picks a token on the SSD for 26.2, and never waiting stood
+//! in for 5.9% of picks for 5.4%).
+//!
+//! What a long prompt costs, measured (the 1,354-token code prompt, hot set pinned at 2,350,
+//! 24 GB of RAM; `run` with KEYHOLE_TIMES=1 prints a piece's layer): 117 to 125 tok/s the old
+//! way, 150 to 155 the long way; the 2,743-token encyclopedia prompt 129 and 150. In pieces of
+//! 128, 256 and 512 the two ways read 45 and 43, 64 and 64, 88 and 92 tok/s, hence the line. A
+//! layer of the 1,354 takes 176 ms: 79 until its picks are read back (the GPU's fixed part is
+//! 63: `timing --batch 1354`, 2.23 ms a position, the Q8_0 products 1.39 of them and at 3.7 T
+//! multiply-adds a second, arithmetic there), 15 for the batch's moves, 15 for the scratch
+//! (9 of packing, at the memory's rate), 67 for the CPU's experts and their reads. On the GPU's
+//! clock an expert takes 2.9 µs a position by expert, where a step's takes 8. Under all of it
+//! is the drive: 1,354 positions pick 405 of a layer's 512 experts, 19,440 in all (54 GB of
+//! the file's 68); VRAM and RAM hold a part, and 13,700 are read, 38 GB, 6.5 s at the drive's
+//! rate of the 9.0 the prompt takes. So a long piece reads ahead ten guesses a position for the next layer
+//! where the old way reads one (LONG_GUESSES; with one the CPU, which has less to compute, sat
+//! waiting for what it had not asked for: 127 to 133 tok/s; ten without the scratch: 123), a
+//! tenth of them for nothing. An expert through the scratch costs 0.19 ms of packing and its
+//! copy, one on the CPU 22 µs a position: they meet near 30 positions (from 16 and from 8:
+//! 143 and 140 tok/s before the last two changes).
+//!
+//! For the server (server.rs): `ctx`, `no_wait`, `step`, `batch`, `rewind` and
+//! `restart`.
+//!
+//! The context goes back to a checkpoint (`keep`, `rewind`). What a position reads of the ones
+//! before it is either filed by position (the attention's keys and values, the indexer's pooled
+//! keys, the head's cache: a position that is run again writes its own before anything reads
+//! them) or of fixed size and summed over all of them: the linear-attention layers' S and
+//! windows, the n-gram layer's history and its two tokens, the head's residual of the position
+//! before; and the indexer's raw keys of the block of four the checkpoint falls in, which are
+//! not pooled yet and whose places in their ring later positions take. A
+//! checkpoint is a copy of the second kind, 118.0 MB (docs/qwen4exp.md section 11), in RAM that
+//! the GPU copies into and from (`Gpu::host`): none of VRAM. One is kept where every batch
+//! ends, which is where a reply starts and, a server's prompt going a call a piece, every
+//! `batch_max` positions of a long prompt; and behind a written token once EVERY positions have
+//! passed since the last. At most CHECKPOINTS: one more, and the one leaves whose neighbours
+//! are closest for how far back they lie (`leaves`), so that they stand close near the
+//! context's end, where a client's next prompt differs if it does, and far apart early. Two
+//! of them may be made to stay (`pin`, `Stay`): the server's, where it knows its next prompts
+//! will differ far from the end (where the system text and the tools end, which a new
+//! conversation starts with, and the edge of what it has shed of a conversation's history).
+//! `rewind` goes back to the latest at or before the position asked for, or to 0. After it the
+//! engine computes what it computes on a fresh read of the same tokens: the same bits where a
+//! fresh read repeats to the bit (no expert moves, the hot set pinned, the pieces cut alike
+//! and none through the scratch: `engine back`, the gate; measured at 55, 1,354 and 2,743
+//! tokens, with the head, with the indexer choosing). A piece through the scratch adds its
+//! sums in an order that follows what RAM holds, so two reads of it differ in their last
+//! bits, from zero as after going back, and part where the model has a tie (the 2,743-token
+//! text's at position 1,845: results/qwen.md). Never waiting, what is kept was computed with
+//! stand-ins and stays as it was computed, the tokens read again are routed exactly, and what
+//! is then written depends, as always in that mode, on what VRAM and RAM hold by then; the
+//! same calls give the same bits.
+//!
+//! A picture in the sequence (docs/qwen4-vision.md section 6; `see`, `Picture`, `pictured`):
+//! where one stands the run reads the vision encoder's rows in place of embeddings, the token
+//! there being the picture's own, which the n-gram layer hashes; and its places turn by the
+//! picture's first position and their row and column (`rotary`), the text after it by the
+//! positions it left. The rotary table is filed by place, so the kernels, the checkpoints and
+//! going back are what they were: a picture changes the rows a run starts from and the rows of
+//! that table, written as its places are run, and a sequence that never saw one writes
+//! neither. Its gate is the lab's pass of an image prompt (`verify --picture ROWS.bin`): with
+//! the lab's rows every pick and a KL at the reference's own rounding, as for text; with the
+//! engine's encoder's rows, which are 8e-6 from the lab's, h′ up to 1.5e-4 off and the same
+//! picks and most likely tokens. The head reads the picture's token's row of its own table
+//! at a picture's places: not held against a reference, and its drafts are checked as ever.
+//!
+//! The attention's indexer (section 7) keeps, per attention layer, the pooled, normed, turned
+//! key of every complete block of 4, and the raw keys only until their block is pooled, in a
+//! ring of a run's positions and a few more (k::raw_ring): 512 bytes of VRAM a position of the
+//! context less in each of the twelve layers. Up to position
+//! 2,050 it chooses every block, and the attention reads every position; past that, each
+//! position's query scores every complete block, the best 512 are chosen (of equal scores the
+//! lower blocks), and the attention reads those and the tail of its own block
+//! (qwen4_kernels.rs IDX_*, ATTEND). With `open_with`'s budget (`--top-k N`, as lab/qwen4.py's)
+//! a short prompt goes past it.
+//!
+//! The head that drafts further tokens (docs/qwen4-mtp.md; `Head`, `head_run`): a 49th layer in
+//! a file of its own, loaded when `open_with` is given that file. It is a sparse-attention layer
+//! of the model's kernels on Q4_0 weights (k::q4, k::q4_0: IQ4_NL's kernels with another table of
+//! levels), with an input of its own (k::head_in, and eh_proj as two products: the embedding's
+//! half once a position, the residual's half once a stream) and its own output mixer and output
+//! matrix. It keeps no buffers of its own but its cache (as an attention layer's), its weights
+//! and its `Pos`: it runs on the layers' buffers, between two of the model's runs. All of it is
+//! on the GPU: its 512 experts are in VRAM (1.42 GB) and its router picks among them all, so
+//! the CPU has no part in it but to decode a token's row of its embedding (358 MB of RAM). In
+//! VRAM it takes 1.92 GB at a context of 94 (measured: 6.86 to 6.88 GB used with it, 4.95
+//! without, no expert of the model in VRAM; by size the experts, the output matrix 0.36, the
+//! other weights 0.06) and 4.7 KB a position of cache, 0.16 GB at 32,768: about 750 experts'
+//! room that the hot set gives up, until fewer of the head's experts are held.
+//! What it computes is held against the lab's reference by `engine mtp` (`mtp`): on both check
+//! files every draft, every list of ten tokens in order and every pick of experts is the lab's
+//! at each of three steps (82 and 91 chains), log-probabilities within 8.0e-4 nats, the
+//! residual within 4.6e-5 of its size. That is further off than a layer of the model (2.9e-6
+//! over all 48): the head's attention scores are seven times a layer's (its norms' weights are
+//! 3.7 where the layers' are 1.3 to 1.6), and the first mixer's output, which no attention has
+//! touched, is within 6.5e-7. A position's entry in its cache is made of the first mixer's
+//! output alone, so a position the model has run costs the head only as far as that (`whole`
+//! false): filled so in runs, the cache has the bits the chains' first steps leave.
+//!
+//! Writing with the head (`write`, a pass of docs/qwen4-mtp.md section 12; `--head FILE` on
+//! `run` and `verify --steps`, off without it). The head drafts the tokens it expects after the
+//! last one written (`drafts`: at most `draft`, 3, while its confidence stays at `sure`), the
+//! model runs that token and the drafts as one short run with every position's output
+//! (`step_inner`, checked), and the caller's `pick` is asked position by position: a draft
+//! stays while it is the token picked. What is run past the first that is not is taken back
+//! (`take_back`): the recurrent layers' state is kept in a ring of copies, the most drafts and
+//! one, inside the kernels that update it (k::RING: a position reads the copy the one before
+//! left and writes the next, so nothing is copied; 118 MB of VRAM a copy), the n-gram
+//! history's update waits until the picks are known, the attention's keys are written again
+//! before they are read, and only the positions that stay move experts and count as used.
+//! Every run of the model is followed by the head's catch-up on its positions.
+//! Exact, still and pinned, the text and every logit are the ones without the head: `verify
+//! --steps 46 --batch 8 --head` gives the step's hash with 3 drafts and with 7 always (58 of
+//! 91 drafts taken back), the budget-of-8 file too (the indexer choosing, 51 of 75 taken
+//! back), and `run --save` on the two replies of record keeps the same bytes with the head
+//! and without. Measured (250 tokens, 24 GB of RAM): exact, still, the hot set pinned at 1,627
+//! experts, code 18.4 tok/s to 26.5 (3.01 tokens a pass) and prose 18.2 to 22.5 (1.84); never
+//! waiting, code 37.1 to 38.3 without and 45.0 to 49.0 with it (3.3 to 3.6 tokens a pass; the
+//! same most likely token as exact at 242 of 249 positions for 238 without). 5 drafts gave
+//! 45.3 and 7 gave 42.5: a pass's time is the CPU's experts, which its positions share little
+//! (35.4 ms of a pass of four's 79.5; 52.5 at six positions, 67.8 at eight; a distinct expert
+//! 48 us as in a step), and the head took 880 experts' room from the hot set (1,775 for
+//! 2,658: VRAM serves 57 to 60% of the picks for 69 to 70%). A draft step is 1.0 ms on the
+//! GPU's clock and 1.9 ms of the pass (its logits read back, its ten best found by the CPU).
+//!
+//! In a session (`lab/session.sh`, one run each, 3 drafts; the server and the chat write
+//! through `write` when given --head): never waiting at temperature 0, 29.2 tok/s written
+//! without the head and 32.0 with it (3.46 tokens a pass: thinking 3.27, calls 3.83; 86% of
+//! the drafts stay), the prompts read in 43.3 s and 47.8; with the server's sampling 30.3 and
+//! 29.9 (3.14 a pass: thinking 2.74, calls 3.80: the draw is the most likely token at 82% of
+//! the tokens of thinking); exact, the first five requests, 18.6 and 22.6. So it is off unless
+//! --head is given. A session's pass is slower than the code reply's: beside the head VRAM
+//! serves 38 to 40% of the written picks (50 to 52% without), and the CPU's experts are half
+//! of a pass. A pass's positions that stay move as the steps they stand for would (`trade`,
+//! each: a pass of four tokens moves what four steps move, not what one does): VRAM's share
+//! rose from 38.5% to 44.0% and the speed did not (32.3 tok/s for 32.0), the moves' own time
+//! (0.13 ms each, 28 a pass, with the GPU idle) being what the share gives back.
+//! The floor follows what the request does (`sampled`, which the server sets before a pass;
+//! SAMPLED): exact with the server's sampling the session wrote at 19.5 tok/s without the head
+//! and 24.0 with it; never waiting with sampling no floor made the head win (29.0 to 29.9 for
+//! 30.3, and 25.5 when it drafts only in calls: beside the head a pass of one token costs
+//! more than a step, by the experts the hot set gave up and by what a pass does around its
+//! run). So the head pays where a token is dear, exact, at either sampling, and is level
+//! with nothing where a token never waits.
+
+use crate::gguf::{self, Gguf};
+use crate::gpu::{bytes, Gpu};
+use crate::mxfp4::{half, Format};
+use crate::store::Store;
+use crate::tiers::{self, plan, Trace};
+use crate::{cpu, kernels, qwen4_kernels as k};
+use ash::vk;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::path::Path;
+use std::time::Instant;
+use wgpu::{BindGroup, Buffer, BufferUsages, ComputePipeline};
+
+/// No expert, no slot.
+pub(crate) const NONE: u32 = u32::MAX;
+
+/// Seconds per part of the work and where expert reads were served from, summed over `tokens`.
+#[derive(Default, Clone)]
+pub struct Stats {
+    pub tokens: usize,
+    pub gpu: f64,         // all but the CPU's experts and the drive: the CPU waits for the GPU's input and picks, or the logits, and encodes meanwhile
+    pub ssd: f64,         // reading experts that were not in RAM
+    pub cpu_experts: f64, // the CPU's experts, and guessing the next layer's to read ahead; a batch's packing of its moves
+    pub from_vram: usize,
+    pub from_ram: usize,
+    pub from_ssd: usize,
+    pub substitutes: usize, // experts the router wanted and did not get, as none of VRAM and RAM held them
+    pub late: usize,        // experts held, but still on their way from the SSD when the CPU needed them
+    pub moves: usize,       // experts moved into VRAM
+}
+
+mod open; // the load: weights, buffers, pipelines
+mod layout; // VRAM's layout: dimensions, rows, slots
+mod step; // a token's step
+mod encode; // a run's GPU commands
+mod warm; // the card's cache warmed in a wait
+mod cpu_part; // a layer's experts on the CPU, the read rule
+mod draft; // the head's drafts and their checking run
+mod lookup; // drafts copied from the context
+mod room; // room for the keys, rows lent
+mod moves; // experts that trade places
+mod batch; // a prompt in batches
+mod pairs; // a prompt's pieces two at a time
+mod rows; // embedding and n-gram rows
+mod quants; // unsloth's files: K-quants and IQ4_XS at the load
+mod keep; // checkpoints, rewind, restart
+mod picture; // pictures and their places
+mod times; // where the time goes
+mod commands; // the engine's commands
+
+use layout::{spare, reach, spare_slots, vacate, returning, Dims, row_widths, beside, lay_out, clear_of};
+use encode::{Ahead, dispatch};
+use warm::{WarmUp, WARM_MIB};
+use cpu_part::{CpuSplit, ReadRule};
+pub use draft::head_flags;
+use draft::{behind, Head, Split, SplitRun, ALL};
+use room::{Lend, leaves, lenders, deal_lent};
+use batch::Grouped;
+use rows::{PAGE, RowReads, Ngram, Rows};
+pub use keep::Stay;
+use keep::{Checkpoint, Back};
+pub use picture::Picture;
+use picture::{frequencies, rope_table};
+use times::{Times, Watch};
+pub use commands::{is, runs, command};
+use commands::most_likely;
+#[cfg(test)]
+use layout::MARGIN;
+#[cfg(test)]
+use batch::standing;
+#[cfg(test)]
+use picture::{rope_row, rotary};
+
+/// Most positions in a batch, unless `--batch` says otherwise (past 2,050 positions the attention
+/// goes through the indexer's choice of blocks, as the model's does). A batch's buffers take some 0.57 MB of VRAM a
+/// position from the hot set, and a longer prompt goes in pieces, each reading its experts again
+/// (the 1,354-token code prompt: 56.6 tok/s in pieces of 256, 72.4 of 512, 100.0 as one).
+pub const MAX: usize = 2048;
+/// With KEYHOLE_LEND=N (module documentation, the batch's rows lent): the positions of the
+/// batch's rows a piece may use while their part for positions past it holds experts. A piece
+/// of more positions empties that part first (`lend_out`).
+const LEND_FROM: usize = 1024;
+/// Most positions a batch records h for (`record`).
+const RECORDED: usize = 256;
+/// Most positions that go through the model together as a step does, layer by layer with its
+/// hand-off (`step_inner`): what the hand-off's memory holds, and a workgroup of a batch's
+/// product (k::TB). A longer run is a batch's piece (`piece`).
+const SHORT: usize = 8;
+/// From this many positions on, a batch's piece computes its experts on the GPU by expert, the
+/// most picked of RAM's through a scratch (`long_experts`), unless --long says otherwise: such
+/// a piece no longer gives a step's bits. And how many positions must have picked an expert of
+/// RAM for it to go through the scratch (--scratch-from).
+const LONG: usize = 512;
+const SCRATCH_FROM: usize = 32;
+/// A batch's piece of fewer positions than this trades no experts between RAM and VRAM
+/// (module documentation; --trades N): a quarter of a batch, 2,560 picks a layer over its
+/// 512 experts, where a tail of 19 has 190.
+const TRADES: usize = 256;
+/// Slots for experts per position in the VRAM experts' activations (kernels::ROUTED holds 12).
+const SLOTS: usize = 12;
+/// A batch's move whose expert leaving VRAM some of its positions picked waits until the layer
+/// is computed, unless the one coming is picked by more than this many positions more
+/// (AGAIN; here an expert read from the SSD costs about 0.4 ms, a pick on the CPU 0.02).
+const AGAIN: usize = 25;
+/// Most experts a step moves into VRAM unless --moves says otherwise (`Qwen4::moves`, `trade`):
+/// writing exactly, and never waiting (module documentation). And the most it can: the room of
+/// the memory they go through (`Qwen4::moved_room`: MOVED, or with the head what a pass's
+/// positions move at 8 each).
+const MOVES: [usize; 2] = [2, 8];
+const MOVED: usize = 16;
+/// `Qwen4::moves` until something sets it: MOVES, by the mode the step writes in.
+pub const BY_MODE: usize = usize::MAX;
+/// Writing with the head (`Qwen4::write`), a pass drafts on while the head's confidence in its
+/// drafts so far stays at this or above (the product of each draft's probability among the
+/// head's own ten most likely): writing exactly, and never waiting. From docs/qwen4-mtp.md
+/// sections 12 and 13: a refused position costs an exact pass its reads from the SSD.
+const SURE: [f64; 2] = [0.7, 0.3];
+/// The same where the caller draws the tokens and what is written is thinking or an answer
+/// (`Qwen4::sampled`): a draft then stays only if the draw is it, which in the session it is
+/// at 78 to 85% of the tokens of thinking, and a draft taken back costs a pass what one that
+/// stays costs. Exact, 0.8 (2.68 tokens a pass in thinking, the session 24.0 tok/s for 19.5).
+/// Never waiting, the mode's own 0.3: the sampled session wrote at 29.9 tok/s with 0.3
+/// everywhere, 29.5 with 0.6 everywhere, 29.0 with 0.6 here and 0.3 in calls, and 25.5 with no
+/// draft here at all (a floor above 1: the head then only keeps up, `drafts`), for 30.3
+/// without the head: beside the head a pass of one token is slower than a step, so drafting
+/// less loses more. In calls the draw is the most likely token at 99% of positions and a pass
+/// writes 3.7 to 3.9 tokens at either sampling: SURE.
+const SAMPLED: [f64; 2] = [0.8, 0.3];
+/// `Qwen4::sure` until something sets it: SURE, by the mode the pass writes in, and DEEP past
+/// the third draft.
+pub const BY_RULE: f64 = f64::NAN;
+/// The most drafts a pass makes unless --draft says otherwise: what the head was measured to
+/// (docs/qwen4-mtp.md: three steps). Each one more is a copy of the recurrent layers' state
+/// in VRAM (118 MB, some 43 experts). More drafts by default were measured and lost where it
+/// counts (results/qwen.md, "Deeper passes where the head is sure"): six with DEEP wrote the code
+/// reply 5% faster, but with the Swift adapter 2% slower, prose no faster, a scripted session
+/// no faster, and the 129 experts the copies took from VRAM stood in for 0.2 points more of the
+/// picks on the code reply of record.
+const DRAFT: usize = 3;
+/// Past its third draft (DEEP_FROM), where --draft asks for more, a pass drafts on only while the
+/// head's confidence stays at DEEP or above, and the mode's floor where that is higher; where the
+/// caller draws and no call is being written (SAMPLED), not at all (what the scripted sessions
+/// were measured with; drafting deeper while drawing was not measured). Never waiting, six drafts
+/// wrote the code reply again token for token at 66.8 and 69.7 tok/s on two texts with DEEP, at
+/// 67.2 and 68.6 with 0.5, and seven with no floor at all (--sure 0) at 51.0; against SURE's 0.3
+/// at every depth it was not settled (results/qwen.md).
+const DEEP: f64 = 0.7;
+const DEEP_FROM: usize = 3;
+/// Checkpoints of a sequence (`Qwen4::keep`, `rewind`): at most this many, each 118 MB of RAM
+/// (43 experts' worth) and none of VRAM; and behind a written token one is kept once this many
+/// positions have passed since the last. Eight, by the counts of a session of Claude Code that
+/// reached 27,824 tokens (results/qwen.md): a prompt that differs in the context's last 3,000
+/// tokens then reads at most 916 tokens more than it must, one that differs 6,000 to 20,000
+/// tokens back 39 to 56% more. The two a server pins (`Stay`) are among them.
+const CHECKPOINTS: usize = 8;
+const EVERY: usize = 1024;
+/// Bytes of one of the indexer's raw keys (128 floats): a checkpoint carries four a layer.
+const RAW_KEY: u64 = 128 * 4;
+
+/// Bytes a layer's mask for the router's picks takes, a bit for each of 512 experts, and how
+/// far apart the layers' masks are (a binding's offset is a multiple of 256).
+const MASK: u64 = 64;
+const MASKS: u64 = 256;
+
+/// How a run's number of positions enters a kernel's grid of workgroups.
+#[derive(Clone, Copy)]
+enum Per {
+    None, // the kernel walks the positions itself
+    X,    // one workgroup a position in x
+    Y,    // in y
+    Z,    // in z
+    /// In y, and for a run of more than SHORT positions not run at all: a kernel a step and a
+    /// short run have for themselves (k::ATT_SCORES).
+    Short,
+    /// In y, and for a run of SHORT positions or fewer not run at all: a batch's piece's own
+    /// kernel, where a step and a short run have another (`Job::long`).
+    Long,
+    /// As None, for a step alone: a kernel that runs of more positions have another for (the
+    /// delta rule's, `k::delta_runs`).
+    Step,
+    /// As None, for runs of more than one position alone.
+    Runs,
+}
+
+/// One kernel run: which pipeline, on which buffers, how many workgroups; the bytes of its
+/// weights if it is a product (`time_gpu`), and a product's kernels for more than one position
+/// (`Product`): each for runs of up to so many positions, with its grid,
+/// whose x is the positions a workgroup takes; `dispatch` takes the first that serves the run.
+struct Job {
+    kernel: usize,
+    bind: BindGroup,
+    grid: [u32; 3],
+    per: Per,
+    bytes: u64,
+    batch: Option<Vec<(usize, usize, BindGroup, [u32; 3])>>,
+}
+
+/// A product's kernels (qwen4_kernels.rs PRODUCT): a step's, a row and a position a
+/// workgroup; a short run's, a row and k::TB positions; and a batch's, k::RB rows `period`
+/// apart and k::TB positions, its workgroups in blocks and its halving spread over its threads
+/// where that is faster (k::batch). A short run with the batch's kernel computed eight
+/// positions for its two and had an eighth of a step's workgroups: its second position cost 7
+/// to 8 ms of the layers up to their picks (the kernel profile in results/qwen.md).
+///
+/// A run of 2 or of 3 and 4 has a short run's kernel of 2 and of 4 positions a workgroup
+/// (`pair`, `quad`): k::TB's computes 8 whatever the run, and on the small matrices that cost
+/// it 2.3 ms of a run of 2's layers up to their picks, against a step's (`kbench step`: the
+/// hc_attn and hc_ffn products, 4.10 ms for 1.79). Each position's sums are the same in every
+/// kernel of a product (qwen4_kernels.rs PRODUCT), so the bits are too.
+#[derive(Clone, Copy)]
+struct Product {
+    step: usize,
+    pair: usize,
+    quad: usize,
+    short: usize,
+    batch: usize,
+    rows: usize,
+    tiles: usize, // the batch's workgroups for all the rows
+}
+
+/// Makes the kernels of a product of `rows` rows by `cols` in the format of `source`, whose
+/// rows' walks start at the same word every `period` rows.
+fn product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, kind: &'static str, source: impl Fn(usize, usize) -> String, rows: usize, cols: usize, period: usize) -> Product {
+    let constants = vec![("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64)];
+    let step = make(kind, (source(1, 1), constants.clone()));
+    let pair = make(kind, (source(1, 2), constants.clone()));
+    let quad = make(kind, (source(1, 4), constants.clone()));
+    let short = make(kind, (source(1, k::TB), constants.clone()));
+    let batch = make(kind, (k::batch(source(k::RB, k::TB), rows, cols), [constants, vec![("PERIOD", period as f64)]].concat()));
+    Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period) }
+}
+
+/// Makes the kernel of a mixer's low-rank step, up product and output in one (k::mixer_up), for
+/// a stream of `d`, `low` low rows and `inject` rows after them (none at the output), the up
+/// product's weights in Q8_0, IQ4_NL or (`q4`) Q4_0: one position a workgroup, for a short run a
+/// workgroup a position. At Qwen4-35B-A3B's shapes kbench took the layers up to their picks from
+/// 6.62 and 6.65 ms to 6.46 and 6.50 a step, from 7.07 and 7.10 to 6.97 and 7.01 a run of 2, and
+/// from 8.57 and 8.59 to 8.49 and 8.49 a run of 4. Of two positions a workgroup it was no faster
+/// than the three kernels it stands for (7.02 and 7.15, 8.61 and 8.61), and of four it gave other
+/// bits (`kbench rewrites mixer`; results/qwen-kernels.md, the tenth pass).
+fn mixer_up(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, kind: &'static str, iq4: bool, q4: bool, d: usize, low: usize, inject: usize) -> usize {
+    let words = low / 32 * if iq4 { 4 } else { 8 };
+    assert!(d % k::period(words) == 0, "the up product's rows of the four streams of an element do not start their walks at the same word");
+    let constants = vec![("ROWS", (4 * d) as f64), ("BLOCKS", (low / 32) as f64), ("PERIOD", d as f64), ("D", d as f64), ("CROW", (low + inject) as f64), ("INJECT", inject as f64)];
+    let source = k::mixer_up(iq4, 1);
+    make(kind, (if q4 { k::q4_0(source) } else { source }, constants))
+}
+
+impl Job {
+    fn groups(&self, count: usize) -> [u32; 3] {
+        let mut g = self.grid;
+        match self.per {
+            Per::None => {}
+            Per::X => g[0] = count as u32,
+            Per::Y => g[1] = count as u32,
+            Per::Z => g[2] = count as u32,
+            Per::Short => g[1] = if count <= SHORT { count as u32 } else { 0 },
+            Per::Long => g[1] = if count > SHORT { count as u32 } else { 0 },
+            Per::Step => g[1] = if count == 1 { g[1] } else { 0 },
+            Per::Runs => g[1] = if count > 1 { g[1] } else { 0 },
+        }
+        g
+    }
+
+    /// The job for a batch's pieces alone (more than SHORT positions): not run for a step or a
+    /// short run, which have a kernel of their own in its place (k::mixer_up for the mixers'
+    /// low-rank step, up product and output). A product's grids for those runs hold no
+    /// workgroups (`dispatch` passes them by); another job's positions go in y (Per::Long).
+    fn long(mut self) -> Job {
+        match &mut self.batch {
+            Some(many) => {
+                self.grid[1] = 0;
+                for m in many.iter_mut().filter(|m| m.0 <= SHORT) {
+                    m.3[1] = 0;
+                }
+            }
+            None => {
+                assert!(matches!(self.per, Per::Y), "a job for a batch's pieces alone takes its positions in y");
+                self.per = Per::Long;
+            }
+        }
+        self
+    }
+}
+
+/// A layer's runs: up to the token mixer's input h (section 4.2, steps 1 and 2); then the rest,
+/// up to the router's picks (steps 3 to 6), which are handed to the CPU; then the shared expert
+/// and the picked experts VRAM holds. And for a batch, the next layer's router on this layer's
+/// h′: a guess at what it picks, to read ahead (none for the last layer).
+struct Layer {
+    mixer: Vec<Job>,
+    rest: Vec<Job>,
+    vram: Vec<Job>,
+    guess: Vec<Job>,
+}
+
+pub struct Qwen4 {
+    gpu: Gpu,
+    store: Store, // the experts in RAM, and the file's reads
+    head: Option<Head>,
+    pub layers: usize,
+    pub vocab: usize,
+    pub experts: usize, // routed, per layer
+    pub used: usize,    // per layer and token
+    pub ctx: usize,
+    pub pos: usize,
+    pub d: usize, // the width of a stream
+    /// Most positions `batch` runs together; a longer prompt goes in pieces of this many. Set
+    /// higher than `open` was given, it stays at that.
+    pub batch_max: usize,
+    made: usize,   // positions a batch's buffers hold: what `open` was given
+    broken: bool,  // a step or batch failed half way: the sequence must start over (`rewind`, `restart`)
+    /// Never wait for the SSD (`never_wait`, module documentation): a step's router picks among
+    /// the experts VRAM and RAM hold. A batch still routes exactly.
+    pub no_wait: bool,
+    /// Never waiting, an expert the router wanted and did not get is read into RAM the
+    /// `wanted`-th time that happens, and held from then on.
+    pub wanted: usize,
+    wants: Vec<u32>, // [expert]: times wanted and not held since it was last read in for it
+    /// Never waiting, which of those are read and with how many uses they enter RAM
+    /// (KEYHOLE_READ_RULE, `ReadRule`); None: each one, with the count it had.
+    read_rule: Option<ReadRule>,
+    table: Vec<u8>,  // never waiting, the embedding table, as in the file
+    kept: Vec<u32>,  // never waiting, `slot` when the mode was switched on: what `restart` puts back
+    mask: Buffer,    // [layer][16 words]: which experts the layer's router may pick, for `pick`
+    mask_host: Buffer, // in RAM: the same, written by the CPU as a step goes, copied in by the GPU
+    mask_out: *mut u8,
+    mask_exact: bool, // `mask` holds every expert, and `rule` is exact's
+    rule: Buffer,     // qwen4_kernels.rs PICK's Rule
+    /// Never waiting, what stands in for a pick that neither VRAM nor RAM holds (PICK's Rule):
+    /// 0, the best expert they hold, with its own weight; 1, none, the others'
+    /// weights rescaled; 2, none, the others' weights as they were. 0 by measurement: teacher-
+    /// forced on 250 tokens after code.bin and after the prose prompt, mean KL from exact 2.3e-2
+    /// and 6.2e-2 against 5.2e-2 and 6.1e-2 for 1, 3.4e-2 and 5.7e-2 for 2.
+    pub stand: u32,
+    /// Never waiting, how many of a layer's heaviest picks are waited for if not held. 1 by
+    /// measurement: KL 2.3e-2 and 2.6e-2 (prose's down from 6.2e-2) for some 3% of the speed;
+    /// 3 gave 1.3e-2 and 2.6e-2 for 9%.
+    pub wait: u32,
+    /// And the least weight among the layer's wanted at which one of those is waited for
+    /// (--wait-share; 0: whatever its weight, the rule as it was).
+    pub share: f32,
+    /// Where each expert is: [layer * experts + expert] -> its slot in its layer's VRAM buffer,
+    /// or NONE: then the CPU computes it, from RAM.
+    slot: Vec<u32>,
+    slots: Vec<Buffer>, // [layer]: its part of `slot`, for the router's picks
+    hot: Vec<Buffer>,   // [layer]: the buffer its VRAM experts are in, packed (kernels::pack_expert): the shared buffer `home` names
+    /// The shared buffers (`open_with`): each holds an attention layer's keys, or its values,
+    /// from byte 0 on, `key_bytes` a position, and from slot `first` on the VRAM experts of the
+    /// layers whose `home` it is. `first` is the slots the context's positions have reached
+    /// (`make_room`): the experts have what the context has not, and leave as it fills.
+    first: usize,
+    key_bytes: usize,
+    home: Vec<usize>,
+    held: Vec<usize>,  // [shared buffer]: the experts the load put in it: as many are in it again when a context starts again (`come_back`)
+    kept_first: usize, // never waiting, `first` when the mode was switched on: what `restart` puts back
+    warm: Vec<u32>,    // [expert]: how often the warm-up used it: of experts used as little lately, the one that leaves VRAM first
+    mover: Buffer,     // an expert's room in VRAM: one moves to another slot of its buffer through it (wgpu copies between two buffers only)
+    room_x: usize,     // a position counts this many times for the room (KEYHOLE_ROOM_X; 1): for the gates, whose 46 tokens reach no slot
+    lend: Option<Lend>, // the batch's rows lent to experts while no long piece runs (KEYHOLE_LEND)
+    probe: Option<(Result<(u64, u64), Option<(u64, u64, u64)>>, f64)>, // where KEYHOLE_LEND asked for it: VRAM's budget and use holding all a lent load holds (Gpu::vram_holding), and the seconds that took (`lending`)
+    pub in_vram: usize,
+    /// No expert moves into VRAM, during a batch or after a step (module documentation): then a
+    /// batch gives a step's numbers to the bit, and a run its own again whatever came before.
+    pub still: bool,
+    /// Most experts a step moves into VRAM (`trade`; BY_MODE: MOVES of the mode it writes in), and
+    /// how much each expert was used lately, which decides them.
+    pub moves: usize,
+    recent: tiers::Recent,
+    by_worth: bool, // RAM keeps its experts by worth (store.rs), not by last use
+    /// How often written tokens (`step`, not a prompt's runs) used each expert. In a piece's
+    /// trades such an expert outranks every expert they did not use (`written_first`; with
+    /// KEYHOLE_WRITTEN=0 in the environment: by the piece's counts alone, as before).
+    /// It is forgotten with the context (`reset`: a conversation is not ruled by the one before,
+    /// and never waiting a restart repeats), but for what a warm-up counted (`written_from`).
+    written: Vec<u32>,
+    seeded: Vec<u32>,
+    pub written_first: bool,
+    /// The attention's keys and values are 16-bit floats (KEYHOLE_KV16; `open_with`).
+    pub kv16: bool,
+    turn: [usize; 8], // the tokens written since the last prompt, their picks from VRAM, RAM and the SSD, and those stood in for (KEYHOLE_TURNS); the passes that wrote them, the drafts made and kept
+    /// Writing with the head, the passes since the load by the drafts each made and kept
+    /// ([made][kept]), for `run`'s account of them.
+    pub drafted: [[usize; SHORT]; SHORT],
+    moves_due: usize, // positions a checking run kept whose moves are still to be made (`moves_made`)
+    /// A pass's run of one position is under way (`pass`): with `behind`, its moves are left to the
+    /// next pass's first draft step, as a checking run's are, and the head's run on it goes behind
+    /// its output.
+    pass_step: bool,
+    /// The next pass's first draft step, run behind the last pass's output on a guess
+    /// (`guess_step`): its position, its token, and whether it came after a checking run.
+    /// `head_run` takes it.
+    guess: Option<(usize, u32, bool)>,
+    guess_out: bool,                  // a guessed step went whose event no one has seen set yet
+    head_wait: Option<vk::Event>,     // the event of the step `head_top` reads next, where it is not `Head::top_host`'s
+    /// The guessed first steps since the load ([after a pass of one position, after a checking
+    /// run][made, held]), for `run`'s account of them.
+    pub guessed: [[usize; 2]; 2],
+    /// Writing with the head (`write`): the most drafts a pass makes (0: the head, if loaded,
+    /// only keeps its cache up), and the confidence the head must keep for a further draft
+    /// (BY_RULE: SURE, by the mode the pass writes in).
+    pub draft: usize,
+    pub sure: f64,
+    /// Writing with the head: the context's tokens and the copies out of them (lookup.rs), where
+    /// KEYHOLE_LOOKUP leaves them on.
+    lookup: Option<lookup::Lookup>,
+    /// What the caller says of the passes that follow, for `floor`: None, it takes the most
+    /// likely token; Some(calls), it draws, and what is being written is a call or is not.
+    pub sampled: Option<bool>,
+    /// The recurrent layers' state has `copies` copies, the most drafts and one (k::RING), and
+    /// is now in copy `ring`.
+    copies: usize,
+    ring: usize,
+    hist: (usize, usize), // the n-gram history's update: its layer, and its place among that layer's first runs (`take_back`)
+    /// The experts the last step's moves and the keys took out of VRAM, back into RAM once the
+    /// next run's rows are asked for (`send_back`); each with its place in `back` if the GPU
+    /// copied it there, else read from the file.
+    left: Vec<(u32, Option<usize>)>,
+    /// Memory in RAM that a step's moves have the GPU copy the experts they take out of VRAM
+    /// into, as VRAM holds them, before the ones that come take their slots: RAM gets them from
+    /// there (`Store::prefetch_from`), not from the drive, and their event says when they are
+    /// there. None with KEYHOLE_BACK=0 in the environment: they are read from the file again.
+    back: Option<Back>,
+    /// A piece of at least `long` positions computes its experts by expert on the GPU, those
+    /// of RAM that `scratch_from` positions or more picked through the scratch.
+    pub long: usize,
+    pub scratch_from: usize,
+    /// A piece of fewer positions trades no experts (TRADES; 0: every piece trades).
+    pub trades: usize,
+    grouped: Grouped, // a long piece's experts by expert (`long`)
+    pair: Option<Box<pairs::Pair>>, // KEYHOLE_PAIRS: a pair's second piece's runs and rows (pairs.rs)
+    moved_host: Buffer, // in RAM: the experts a step moves, packed for VRAM, for the GPU to copy in
+    moved_out: *mut u8,
+    moved_room: usize, // experts that memory holds
+    /// The moves' buffers as the copy engine takes them (`Gpu::dma`), where there is one: a pass's
+    /// moves are then copied on it, beside the draft steps (`Qwen4::moves_dma`).
+    copier: Option<moves::Copier>,
+    /// Copies given to the copy engine and not yet waited for: the checking run, which reads the
+    /// slots they fill, waits for them first (`Qwen4::copied`).
+    copying: Vec<crate::gpu::Copying>,
+    /// The VRAM budget Windows gives the process and what it used once loaded (`Gpu::vram`).
+    pub vram: Option<(u64, u64)>,
+    many: Vec<cpu::Many>, // the CPU's experts: a batch's that RAM holds, then each CHUNK it reads; a step's that are there, then those it waits for
+    embedding: u64,       // file offset of token_embd
+    embed_typ: u32,       // its ggml type: Q8_0, or in unsloth's files a K-quant or IQ4_NL (docs/quants.md)
+    row_reads: RowReads, // the readers of the embedding and n-gram tables' rows (`rows_ask`)
+    ngram_reads: Option<RowReads>, // the n-gram table's own, where it is in another file than the embedding (`ngram_reader`)
+    rows_waited: f64,    // seconds the last step waited for its n-gram rows, at the layer before the one that needs them
+    ngram: Ngram,
+    before: [Option<u32>; 2], // the tokens at p − 1 and p − 2
+    /// The token that stands where a picture's row is read (`Picture`).
+    pub image_token: u32,
+    pictures: Vec<Picture>, // of the sequence, by place (`see`)
+    rope: Buffer,           // the rotary table, [place][32 cosines, 32 sines]: a text's until a picture is seen (`pictured`)
+    turns: Vec<f32>,        // its frequencies
+    turned: bool,           // a picture has been seen: every run writes its places' rows of the table
+    pipes: Vec<ComputePipeline>,
+    kinds: Vec<&'static str>, // [pipeline]: what it computes, for `time_gpu`
+    labels: Vec<String>,      // [pipeline]: its constants, for `time_gpu`
+    layer: Vec<Layer>,
+    output: Vec<Job>,
+    output_all: Vec<Job>,  // the output of every position of a short run, on the run's own rows
+    logits_all: Buffer,    // [position][vocab], of a short run
+    short: usize,          // most positions of a short run: SHORT, or what the buffers hold if that is less
+    params: Buffer, // the run's `Pos`
+    h: Buffer,      // [position][d]: the token mixer's input
+    hm: Buffer,     // [position][d]: h′, the MoE's input
+    picked: Buffer, // [position][3 used]: the picks, their weights, the wanted
+    cpu_in: Buffer, // [position][d]: the RAM experts' sum the layer adds, or the embedding
+    ple_in: Buffer, // [position][d]: E, the token's n-gram rows
+    state: Vec<Buffer>, // what a sequence carries: S, the convolution windows, the n-gram history; zeroed by `reset`
+    raws: Vec<Buffer>,  // each attention layer's ring of the indexer's raw keys, `raw_ring` positions of it (k::IDX_PREP)
+    raw_ring: usize,
+    checkpoints: Vec<Checkpoint>, // of the sequence so far, by position (`keep`, `rewind`)
+    pinned: [Option<usize>; 2],   // the positions of those among them that stay whatever `leaves` says, by `Stay` (`pin`)
+    spare: Vec<Buffer>,           // the memory of checkpoints that are gone, for the next ones
+    logits_buffer: Buffer,
+    record_buffer: Buffer, // with `record`: h of every layer, [layer][RECORDED][d]
+    rows: Rows,
+    start_host: Buffer, // in RAM: the embedding and E of a step, for the GPU
+    start_out: *mut u8,
+    x_host: Buffer, // in RAM: h′ and the picks of a step's layer, for the CPU
+    x_back: *const u8,
+    cpu_host: Buffer, // in RAM: the RAM experts' sum, for the GPU
+    cpu_out: *mut u8,
+    events: Vec<[vk::Event; 2]>, // [layer]: h′ and the picks are in x_host; the CPU's sum is in cpu_host
+    warm_up: Option<WarmUp>,     // a step's read of the next layer's weights while the GPU waits for the CPU
+    split: Option<Box<Split>>,   // with the head, a pass's checking run in two half-runs
+    /// The next run's commands, every layer and its output in one command buffer, made while a
+    /// run's CPU waits for its picks (`step_inner`, `ahead_for`), and how they were made.
+    ahead: Vec<(Ahead, wgpu::CommandEncoder)>,
+    logits_staging: Buffer,
+    logits: Vec<f32>,
+    sum: Vec<f32>,
+    pub stats: Stats,
+    /// With `record`, of the last `step` or `batch`: h′ and h of every position and layer,
+    /// [position][layer][d] each.
+    pub record: bool,
+    pub inputs: Vec<f32>,
+    pub mixed: Vec<f32>,
+    /// The picks of the last `step` or `batch`: [position][layer][used], best first.
+    pub routed: Vec<u32>,
+    /// With KEYHOLE_TRACE=FILE, a line of hashes per layer of every step and batch, to find where
+    /// two runs first differ (`traced`).
+    trace: Option<io::BufWriter<File>>,
+    times: Option<Times>, // with KEYHOLE_TIMES: where a step's time goes
+    scores: Option<crate::scores::Scores>, // with KEYHOLE_SCORES: the router's best experts, written (scores.rs)
+    watch: Option<Watch>, // with KEYHOLE_BUDGET: a line a second of VRAM and of the tokens written
+}
+
+/// Experts `ids`, all in RAM, packed for VRAM one after another into `out`, as
+/// kernels::pack_expert packs one (qwen4exp's experts have no biases), a matrix per task. Of
+/// K-quants each as kquant_kernels::pack_expert lays it out, in a slot of `expert_bytes` (the
+/// largest expert of any layer), the rest of the slot zero; an expert a task.
+fn pack(store: &Store, ids: &[u32], out: &mut [u8]) {
+    assert!(out.len() >= ids.len() * store.expert_bytes(), "too little room");
+    let to = out.as_mut_ptr() as usize;
+    // Safety: `out` holds the experts one after another, `expert_bytes` each.
+    unsafe { pack_to(store, ids, &(0..ids.len()).map(|i| to + i * store.expert_bytes()).collect::<Vec<usize>>()) }
+}
+
+/// `pack`, each expert into a place of its own: `places[i]` the address of `expert_bytes` bytes.
+///
+/// Safety: every place is writable for `expert_bytes` bytes, and no two overlap.
+unsafe fn pack_to(store: &Store, ids: &[u32], places: &[usize]) {
+    assert!(places.len() == ids.len(), "a place for every expert");
+    if !store.kinds.is_empty() {
+        let (one, cols, ff) = (store.expert_bytes(), store.cols, store.ff);
+        // Each expert's matrices with their packings, and the bytes its layout takes of its slot.
+        let experts: Vec<([(&[u8], crate::kquants::Kq); 3], usize)> = ids
+            .iter()
+            .map(|&id| {
+                let kinds = store.kinds[id as usize / store.experts];
+                ([0, 1, 2].map(|part| (store.matrix(id, part), kinds[part])), crate::kquant_kernels::Layout::new(cols, ff, kinds).bytes())
+            })
+            .collect();
+        // Task i writes the i-th expert's place, and no other.
+        cpu::run(ids.len(), &|i| {
+            let (matrices, bytes) = experts[i];
+            let slot = unsafe { std::slice::from_raw_parts_mut(places[i] as *mut u8, one) };
+            crate::kquant_kernels::pack_expert(matrices, cols, ff, &mut slot[..bytes]);
+            slot[bytes..].fill(0);
+            crate::gpu::wrote_host(); // `out` is a host buffer the GPU copies from, and this task's thread wrote it
+        });
+        return;
+    }
+    pack_from(&pack_sources(store, ids), places, store.matrix_bytes(), store.format.head(), store.format.body(), None);
+}
+
+/// Where each matrix of `ids` is in RAM, for `pack_from`: gate, up and down of each, as
+/// (address, bytes).
+fn pack_sources(store: &Store, ids: &[u32]) -> Vec<(usize, usize)> {
+    ids.iter().flat_map(|&id| (0..3).map(move |part| store.matrix(id, part)).map(|m| (m.as_ptr() as usize, m.len()))).collect()
+}
+
+/// Of K-quants (`kq`): each expert's packings, in the order of the places, and the experts'
+/// width and their own (`Store::cols`, `ff`).
+type Kinds<'a> = Option<(&'a [[crate::kquants::Kq; 3]], usize, usize)>;
+
+/// `pack_to` of the experts whose matrices `sources` names (`pack_sources`), each into its
+/// place, `places[i]` the address of the i-th expert's: split into three matrices of `matrix`
+/// bytes (IQ4_NL, Q8_0), or of K-quants each by its packing at its place in the expert's layout
+/// (`kq`; kquant_kernels::pack_expert's, the rest of the slot left as it was).
+///
+/// Safety: every source is readable and stays unchanged until this returns; every place is
+/// writable for an expert's bytes, and no two overlap.
+unsafe fn pack_from(sources: &[(usize, usize)], places: &[usize], matrix: usize, head: usize, body: usize, kq: Kinds) {
+    assert!(sources.len() == 3 * places.len() && kq.is_none_or(|(kinds, ..)| kinds.len() == places.len()), "three matrices an expert");
+    // Task i writes matrix i % 3 of expert i / 3 at its place, and no other.
+    cpu::run(sources.len(), &|i| {
+        let (at, bytes) = sources[i];
+        let src = unsafe { std::slice::from_raw_parts(at as *const u8, bytes) };
+        match kq {
+            None => kernels::split(src, unsafe { std::slice::from_raw_parts_mut((places[i / 3] + i % 3 * matrix) as *mut u8, matrix) }, head, body),
+            Some((kinds, cols, ff)) => {
+                let (kind, gate) = (kinds[i / 3][i % 3], crate::kquant_kernels::Layout::new(cols, ff, kinds[i / 3]).gate);
+                let bytes = crate::kquant_kernels::vram_bytes(kind, ff, cols);
+                crate::kquant_kernels::pack(kind, src, unsafe { std::slice::from_raw_parts_mut((places[i / 3] + i % 3 * 16 * gate) as *mut u8, bytes) });
+            }
+        }
+        crate::gpu::wrote_host(); // `out` is a host buffer the GPU copies from, and this task's thread wrote it
+    });
+}
+
+/// FNV-1a over 32-bit words: equal hashes, the same bits.
+/// Layer `l`'s mask for its router into mask_host (at `mask_out`), for the GPU to copy in: the
+/// experts VRAM holds (`slot`) or RAM holds (RAM from the moment a read starts).
+fn mask_to_host(slot: &[u32], store: &Store, experts: usize, mask_out: *mut u8, l: usize) {
+    let mut words = [0u32; 16];
+    for e in 0..experts {
+        let id = l * experts + e;
+        if slot[id] != NONE || store.holds(id as u32) {
+            words[e / 32] |= 1 << (e % 32);
+        }
+    }
+    // Safety: mask_host holds MASKS bytes a layer and is mapped for the program's life; the
+    // GPU copies layer l's only after the CPU sets the event that follows this write.
+    unsafe { std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, mask_out.add(l * MASKS as usize), MASK as usize) };
+    crate::gpu::wrote_host(); // the first layer's is handed over by a submission, not an event
+}
+
+fn fnv(words: impl Iterator<Item = u32>) -> u64 {
+    words.fold(0xcbf2_9ce4_8422_2325u64, |h, w| (h ^ w as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+fn fnv_f(values: &[f32]) -> u64 {
+    fnv(values.iter().map(|v| v.to_bits()))
+}
+
+/// A layer's table of VRAM slots as the router's picks read it.
+fn slot_bytes(slots: &[u32]) -> Vec<u8> {
+    slots.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+#[cfg(test)]
+mod tests;

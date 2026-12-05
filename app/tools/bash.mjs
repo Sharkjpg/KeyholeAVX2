@@ -1,0 +1,23 @@
+// The tool Bash: a command in Git's bash, in the working folder.
+import path from "node:path";
+import { WINDOWS } from "../common.mjs";
+import { run } from "./run.mjs";
+
+export async function bash(a, env) {
+    if (!String(a.command ?? "").trim()) throw new Error("no command");
+    if (!env.bash) throw new Error("Git for Windows' bash was not found on this PC: commands cannot run");
+    const seconds = Math.min(600, Math.max(1, Math.trunc(Number(a.timeout) || 120)));
+    // A command gets the environment this program was started in, without what is the host's or a client's own,
+    // and on Windows with what Git's starter of bash would add: Git's programs on the PATH.
+    const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(KEYHOLE_|ANTHROPIC_|CLAUDE)/i.test(name)));
+    if (WINDOWS) {
+        const git = path.resolve(env.bash, "..", "..", ".."), name = Object.keys(own).find(key => key.toUpperCase() === "PATH") ?? "PATH";
+        own[name] = [path.join(git, "mingw64", "bin"), path.join(git, "usr", "bin"), own[name]].join(path.delimiter);
+        own.MSYSTEM ??= "MINGW64";
+    }
+    if (env.ceiling) own.GIT_CEILING_DIRECTORIES = [own.GIT_CEILING_DIRECTORIES, env.ceiling].filter(Boolean).join(path.delimiter); // `ceiling`
+    const done = await run(env.bash, ["-c", String(a.command)], { seconds, signal: env.signal, env: own, shell: true });
+    const text = (done.text || "(no output)") + (done.why ? `\n[${done.why}]` : done.code ? `\n[exit status ${done.code}]` : "");
+    if (done.why || done.code) throw new Error(text);
+    return text;
+}

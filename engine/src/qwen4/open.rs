@@ -1,0 +1,1372 @@
+//! The load (`Qwen4::open`): the fixed weights into VRAM, the buffers and their layout, the
+//! kernels, the experts in their tiers, the head.
+
+use super::*;
+
+/// Tensors of one type, one after another, as one buffer the kernels read: Q8_0, IQ4_NL and Q4_0
+/// split (kernels::split: the scales behind the codes), F16 widened to f32, f32 and BF16 as stored,
+/// K-quants and IQ4_XS as kquant_kernels::pack lays them out (quants.rs).
+pub(super) fn load(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String], typ: u32) -> io::Result<Buffer> {
+    let mut raw = vec![];
+    for name in names {
+        raw.extend(g.bytes(file, name, typ)?);
+    }
+    let raw = match typ {
+        gguf::Q8_0 | gguf::IQ4_NL | gguf::Q4_0 => {
+            let mut packed = vec![0; raw.len()];
+            kernels::split(&raw, &mut packed, 2, if typ == gguf::Q8_0 { 32 } else { 16 });
+            packed
+        }
+        gguf::F16 => raw.chunks_exact(2).flat_map(|h| half(u16::from_le_bytes([h[0], h[1]])).to_le_bytes()).collect(),
+        t => match crate::kquants::Kq::of(t) {
+            Some(kq) => {
+                let mut packed = vec![0; crate::kquant_kernels::vram_bytes(kq, raw.len() / kq.block_bytes(), 256)];
+                crate::kquant_kernels::pack(kq, &raw, &mut packed);
+                packed
+            }
+            None => raw,
+        },
+    };
+    Ok(gpu.weights(&raw))
+}
+
+/// A tensor's copy in IQ4_NL, `dir`/`name`.bin (KEYHOLE_IQ4), if the directory has one: `blocks`
+/// blocks of 18 bytes as a model file holds them, laid out as `load` lays out the file's own
+/// IQ4_NL. A directory may hold some layers' copies only: the others stay as the file has them.
+fn load_copy(gpu: &Gpu, dir: &Path, name: &str, blocks: usize) -> io::Result<Option<Buffer>> {
+    let path = dir.join(format!("{name}.bin"));
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read(&path).map_err(|e| io::Error::other(format!("KEYHOLE_IQ4: {}: {e}", path.display())))?;
+    if raw.len() != blocks * 18 {
+        return Err(io::Error::other(format!("KEYHOLE_IQ4: {} has {} bytes, and this tensor in IQ4_NL has {}", path.display(), raw.len(), blocks * 18)));
+    }
+    let mut packed = vec![0; raw.len()];
+    kernels::split(&raw, &mut packed, 2, 16);
+    Ok(Some(gpu.weights(&packed)))
+}
+
+/// f32 tensors one after another as bf16 (k::bf16s reads them), if every weight is a bf16 value
+/// (its low half zero): the same numbers from half the bytes. Otherwise as stored, and false.
+pub(super) fn load_halved(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String]) -> io::Result<(Buffer, bool)> {
+    let mut raw = vec![];
+    for name in names {
+        raw.extend(g.bytes(file, name, gguf::F32)?);
+    }
+    let halved = raw.chunks_exact(4).all(|w| w[0] == 0 && w[1] == 0);
+    Ok(match halved {
+        true => (gpu.weights(&raw.chunks_exact(4).flat_map(|w| [w[2], w[3]]).collect::<Vec<u8>>()), true),
+        false => (gpu.weights(&raw), false),
+    })
+}
+
+impl Qwen4 {
+    /// Loads the model (given any of its files): every fixed weight into VRAM with room for `ctx`
+    /// positions of keys and values and for batches of `batch_max` positions; then the experts
+    /// `warm` used most into VRAM, as many as its budget leaves room for beside the rest, less
+    /// MARGIN, and at most `vram_bytes` of them; and those it used last into `ram_bytes` of RAM.
+    pub fn open(path: &Path, warm: &Trace, vram_bytes: f64, ram_bytes: usize, ctx: usize, batch_max: usize) -> io::Result<Qwen4> {
+        Qwen4::open_with(path, warm, vram_bytes, ram_bytes, ctx, batch_max, None, true, None)
+    }
+
+    /// `open`, with the indexer's budget set to `budget` positions in place of the file's (2,048),
+    /// so that a short prompt exercises the sparse attention (lab/qwen4.py's --top-k); and with
+    /// `head`, the file of the head that drafts further tokens, loaded beside the model, the
+    /// most drafts a pass of `write` makes with it (`draft`), and the most it copies from the
+    /// context (lookup.rs; 0: none).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with(path: &Path, warm: &Trace, vram_bytes: f64, ram_bytes: usize, ctx: usize, batch_max: usize, budget: Option<usize>, by_worth: bool, head: Option<(&Path, usize, usize)>) -> io::Result<Qwen4> {
+        let mut g = gguf::read(path)?;
+        let t_open = Instant::now(); // with KEYHOLE_TIMES, the load says where its time went
+        // KEYHOLE_FIXED8=FILE: the tensors FILE holds, in their packing, in place of the model file's. FILE is
+        // what lab/qfixed8.py copies out of the model's 8-bit file: the 100 tensors every token uses that the
+        // 4-bit file holds in IQ4_NL (the mixers' hc_ffn_down_inject and hc_ffn_up, the output mixer's two, the
+        // n-gram layer's ple_key and ple_value), in Q8_0, 0.18 GB more of VRAM. Each is computed by the product of
+        // its packing; the experts stay as the file has them. The output moves, towards the 8-bit file's
+        // (results/qwen-mixed.md). Unset or 0, nothing here changes.
+        if let Some(file) = std::env::var_os("KEYHOLE_FIXED8").filter(|f| !f.is_empty() && f != "0") {
+            let side = gguf::read(Path::new(&file)).map_err(|e| io::Error::other(format!("KEYHOLE_FIXED8: {}: {e}", Path::new(&file).display())))?;
+            let (held, before) = (side.tensors.len(), g.tensors.len());
+            let taken = g.take(side, |name, _, _| !name.contains("_exps."));
+            assert!(taken == held && g.tensors.len() == before, "KEYHOLE_FIXED8: {} of the {held} tensors in {} are not tensors of this model but its experts", held - taken, Path::new(&file).display());
+            println!("KEYHOLE_FIXED8: {taken} tensors from {}", Path::new(&file).display());
+        }
+        // KEYHOLE_MIX with `fixed` (store.rs, `mix`): of the tensors but the experts, those that the
+        // other file of the model packs otherwise are that file's, read from it and computed by the
+        // product of its packing. For measuring; without it nothing here changes.
+        if let Some((other, true, _)) = crate::store::mix() {
+            let taken = g.take(gguf::read(&other)?, |name, own, theirs| own.typ != theirs.typ && !name.contains("_exps."));
+            println!("KEYHOLE_MIX: {taken} tensors but the experts from {}, as it packs them", other.display());
+        }
+        // KEYHOLE_LORA=FILE: a LoRA adapter, merged into the tensors it names as they load (lora.rs), each kept in
+        // its own packing: the same bytes a tensor, so that nothing after the load changes but those weights. A
+        // tensor that KEYHOLE_FIXED8 also names is the side file's, with the adapter merged into it. Refused here,
+        // before the load, is all lora.rs refuses, and a tensor read from KEYHOLE_IQ4's copies (`load_copy`), which
+        // are taken as they are. Unset or 0, nothing here changes.
+        if let Some(file) = std::env::var_os("KEYHOLE_LORA").filter(|f| !f.is_empty() && f != "0") {
+            let lora = crate::lora::Adapter::open(Path::new(&file), &g)?;
+            if let Some(dir) = std::env::var_os("KEYHOLE_IQ4").filter(|dir| !dir.is_empty() && dir != "0") {
+                if let Some(name) = lora.names().find(|name| Path::new(&dir).join(format!("{name}.bin")).exists()) {
+                    return Err(io::Error::other(format!("KEYHOLE_LORA: {}: names {name}, which KEYHOLE_IQ4 reads from its copy in {}: the adapter is not merged into those", Path::new(&file).display(), Path::new(&dir).display())));
+                }
+            }
+            g.lora = Some(lora);
+        }
+        let mut store = Store::open(path, ram_bytes, None)?;
+        // A batch's layer needs RAM for its own experts and the next layer's read ahead at once
+        // (`cpu_layer`), and what RAM keeps after a batch counts on two layers' room.
+        if store.slots < 2 * store.experts {
+            return Err(io::Error::other(format!("RAM for {} experts is too little: a batch needs room for two layers' ({}, {:.2} GB)", store.slots, 2 * store.experts, (2 * store.experts * store.expert_bytes()) as f64 / 1e9)));
+        }
+        let tensor = |name: &str| g.tensors.get(name).unwrap_or_else(|| panic!("the model file has no tensor {name}"));
+        let key = |name: &str| format!("qwen4exp.{name}");
+        let int = |name: &str| *g.ints.get(&key(name)).unwrap_or_else(|| panic!("the model file has no {}", key(name))) as usize;
+        let array = |name: &str| g.arrays.get(&key(name)).unwrap_or_else(|| panic!("the model file has no {}", key(name))).clone();
+        let float = |name: &str| *g.floats.get(&key(name)).unwrap_or_else(|| panic!("the model file has no {}", key(name)));
+        let embd = tensor("token_embd.weight");
+        let (d, vocab) = (embd.dims[0] as usize, embd.dims[1] as usize);
+        assert!(matches!(embd.typ, gguf::Q8_0 | gguf::IQ4_NL) || crate::kquants::Kq::of(embd.typ).is_some(), "the embedding table is not Q8_0, IQ4_NL or a K-quant");
+        // A file that holds its drafting head as a last layer (Qwen4-35B-A3B's: `nextn_predict_layers` 1, its layer 40)
+        // counts that layer among its blocks: it is not a layer of the model. Flash-Next's files have no such key.
+        let layers = int("block_count") - g.ints.get(&key("nextn_predict_layers")).map_or(0, |&n| n as usize);
+        assert!(layers > 0 && g.tensors.contains_key(&format!("blk.{}.ffn_gate_exps.weight", layers - 1)), "the model file's layers are not its blocks less its drafting layers");
+        let exps = &tensor("blk.0.ffn_gate_exps.weight").dims;
+        let (ff, experts, used) = (exps[1] as usize, exps[2] as usize, int("expert_used_count"));
+        let (heads, kv, dim) = (int("attention.head_count"), int("attention.head_count_kv"), int("attention.key_length"));
+        let (keys, values, dk) = (int("ssm.group_count"), int("ssm.time_step_rank"), int("ssm.state_size"));
+        let (streams, low) = (int("hyper_connection.count"), int("hyper_connection.low_rank"));
+        let eps = float("attention.layer_norm_rms_epsilon");
+        // What the kernels are written for (docs/qwen4exp.md section 3).
+        assert!(streams == 4 && d % 256 == 0 && dk == 128 && dim == 256 && int("rope.dimension_count") == 64 && int("ssm.conv_kernel") == 4, "a qwen4exp of another shape");
+        assert!(experts <= 512 && used <= SLOTS && heads % kv == 0, "the router's kernel ranks at most 512 experts, and Routed holds 12");
+        assert!((store.layers, store.experts, store.per_token, store.cols, store.ff) == (layers, experts, used, d, ff), "the store reads the experts otherwise");
+        assert!(warm.layers == layers && warm.experts == experts && warm.used == used, "the warm-up trace is from another model");
+        let ple_layer = array("ple.layers")[0] as usize;
+        let rows_table = tensor("per_layer_token_embd.weight");
+        let ngram = Ngram {
+            multipliers: array("ple.layer_multipliers"),
+            sizes: array("ple.head_vocab_sizes"),
+            offsets: array("ple.head_offsets"),
+            per: int("ple.heads_per_ngram"),
+            width: int("embedding_length_per_layer_input"),
+            reset: int("ple.eos_token_id") as u32,
+            table: rows_table.offset,
+            typ: rows_table.typ,
+        };
+        assert!(int("ple.ngram_size") == 3 && ngram.per * 2 * ngram.width == d && int("ple.conv_kernel") == 4, "an n-gram layer of another shape");
+        assert!(ngram.multipliers.len() >= 3 && ngram.sizes.len() >= 2 * ngram.per && ngram.offsets.len() >= 2 * ngram.per, "the n-gram constants are short");
+        assert!(matches!(rows_table.typ, gguf::Q4_0 | gguf::Q8_0 | gguf::IQ4_NL | gguf::Q5_1) && rows_table.dims[0] as usize == ngram.width, "the n-gram table is not rows of Q4_0, IQ4_NL, Q5_1 or Q8_0 of a head's width");
+        // The embedding's rows and the n-gram rows are read from their files: one file (Flash-Next's second), or two
+        // (Qwen4-35B-A3B's n-gram table is its second file alone), each then with readers of its own.
+        let row_reads = RowReads::new(&embd.file)?;
+        let ngram_reads = (rows_table.file != embd.file).then(|| RowReads::new(&rows_table.file)).transpose()?;
+        // The indexer (section 7): 4 query heads and a key of 128, blocks of 4 positions, of which
+        // it keeps the budget's (512 blocks); IDX_SELECT holds the scores of up to 12,288 blocks.
+        let blocks = budget.unwrap_or(int("attention.indexer.top_k")) / 4;
+        let idx = &tensor("blk.3.indexer.q_proj.weight").dims;
+        assert!(idx[..] == [d as u64, 512] && tensor("blk.3.indexer.k_proj.weight").dims[1] == 128, "an indexer of another shape");
+        if blocks == 0 {
+            return Err(io::Error::other("the indexer's budget holds no block of 4 positions: --top-k 4 at least"));
+        }
+        let mut file = File::open(&embd.file)?;
+        let mut gpu = Gpu::new().map_err(io::Error::other)?;
+        // While the model loads, buffers of 1 to 32 MiB on memory of their own (Gpu::storage): in
+        // wgpu's blocks of the next power of two this model's lost VRAM that holds experts instead.
+        gpu.own = true;
+        assert!(tensor("output.weight").bytes() as u64 <= gpu.device.limits().max_storage_buffer_binding_size as u64, "the output matrix does not fit one binding");
+
+        // Pipelines.
+        let (dd, inject) = (streams * d, streams);
+        let f = |v: usize| v as f64;
+        let (mut pipes, mut kinds, mut labels) = (vec![], vec![], vec![]);
+        let mut make = |kind: &'static str, (source, constants): (String, Vec<(&'static str, f64)>)| {
+            (pipes.push(gpu.kernel(&source, &constants)), kinds.push(kind), labels.push(format!("{constants:?}")));
+            pipes.len() - 1
+        };
+        // A product's kernels, as product() makes them: a Q8_0 row of `cols` is cols / 4 words, an IQ4_NL one cols / 8.
+        let (q8_, iq4_, small) = ("Q8_0 products", "IQ4_NL products", "norms and gates");
+        let q8 = |make: &mut _, rows: usize, cols: usize| product(make, q8_, k::q8, rows, cols, k::period(cols / 4));
+        let iq4 = |make: &mut _, rows: usize, cols: usize| product(make, iq4_, k::iq4, rows, cols, k::period(cols / 8));
+        let qkvz = (2 * keys + 2 * values) * dk; // the rows of attn_qkv_gate: q, k, v, z
+        let row = qkvz + 2 * values; // the linear attention's projection of a position: q, k, v, z, b, a
+        let channels = (2 * keys + values) * dk; // q, k and v: what the convolution takes
+        let qkv_row = 2 * heads * dim + 2 * kv * dim;
+        let first = make(small, (k::after_moe_at(d).unwrap_or_else(k::after_moe), vec![("D", f(d)), ("EPS", eps), ("FIRST", 1.0), ("GATE", f(experts))]));
+        let after_moe = make(small, (k::after_moe_at(d).unwrap_or_else(k::after_moe), vec![("D", f(d)), ("EPS", eps), ("FIRST", 0.0), ("GATE", f(experts))]));
+        let after_mixer = make(small, (k::after_mixer_at(d).unwrap_or_else(k::after_mixer), vec![("D", f(d)), ("EPS", eps)]));
+        let attn_down = q8(&mut make, low + inject, dd);
+        let attn_up = q8(&mut make, dd, low);
+        // The tensors one file of the model holds in IQ4_NL and another in Q8_0 (the mixers'
+        // hc_ffn_down_inject and hc_ffn_up, the output mixer's two, the n-gram layer's ple_key
+        // and ple_value; and the experts, store.rs): their products are of the type the file has.
+        let typ = |name: &str| tensor(name).typ;
+        let (ffn_down_t, ffn_up_t, out_down_t, ple_t) = (typ("blk.0.hc_ffn_down_inject.weight"), typ("blk.0.hc_ffn_up.weight"), typ("output_hc_down.weight"), typ(&format!("blk.{ple_layer}.ple_key.weight")));
+        // unsloth's files (docs/quants.md) hold some fixed weights in K-quants or IQ4_XS: the linear
+        // attention's attn_qkv_gate (its product then writes the row's first part, and
+        // ssm_beta_alpha's in Q8_0 the rest, as KEYHOLE_IQ4's copies do), the mixers' up products
+        // (then the three kernels the fused one stands for, for every run), the output matrix. Their
+        // products' kernels by packing (quants.rs); the other files have none.
+        let kq_of = |name: &str| super::quants::kind_of(&g, name);
+        let mut qkvz_kinds: Vec<crate::kquants::Kq> = (0..layers).filter_map(|l| kq_of(&format!("blk.{l}.attn_qkv_gate.weight"))).collect();
+        qkvz_kinds.dedup();
+        let qkvz_k: Vec<(crate::kquants::Kq, super::quants::KProduct)> = qkvz_kinds.into_iter().map(|kind| (kind, super::quants::kproduct(&mut make, kind, qkvz, d, row, 0))).collect();
+        let ba8 = (!qkvz_k.is_empty()).then(|| product(&mut make, q8_, move |r, t| k::into(k::q8(r, t), row, qkvz), row - qkvz, d, k::period(d / 4)));
+        let [attn_up_k, ffn_up_k] = ["blk.0.hc_attn_up.weight", "blk.0.hc_ffn_up.weight"].map(|name| kq_of(name).map(|kind| (kind, super::quants::kproduct(&mut make, kind, dd, low, dd, 0))));
+        let logits_k = kq_of("output.weight").map(|kind| (kind, super::quants::kproduct(&mut make, kind, vocab, d, vocab, 0)));
+        let out_up_t = typ("output_hc_up.weight");
+        assert!(out_up_t == ffn_up_t || ffn_up_k.is_some(), "output_hc_up is of another type than hc_ffn_up, and one product serves both");
+        assert!(kq_of("output_hc_up.weight").is_none(), "output_hc_up in a K-quant, whose output mixer has no fused kernel");
+        let by_type = |make: &mut _, typ: u32, rows: usize, cols: usize| match typ {
+            gguf::Q8_0 => q8(make, rows, cols),
+            gguf::IQ4_NL => iq4(make, rows, cols),
+            gguf::BF16 => product(make, "BF16 products", k::bf16s, rows, cols, 1), // unsloth's files' ple_key and ple_value (docs/quants.md)
+            t => panic!("a tensor of ggml type {t} where the engine reads IQ4_NL, Q8_0 or BF16"),
+        };
+        let ffn_down = by_type(&mut make, ffn_down_t, low + inject, dd);
+        let up_iq4 = by_type(&mut make, if ffn_up_k.is_some() { out_up_t } else { ffn_up_t }, dd, low); // hc_ffn_up and output_hc_up
+        let out_down = by_type(&mut make, out_down_t, low, dd);
+        let lowrank = make(small, (k::lowrank(), vec![("LOW", f(low)), ("INJECT", f(inject)), ("ROW", f(low + inject))]));
+        let combine = make(small, (k::combine(), vec![("D", f(d))]));
+        // A mixer's low-rank step, up product and output in one kernel for a step and a short run
+        // (k::mixer_up, `mixed` below), by the up product's format: hc_attn_up's, hc_ffn_up's, and
+        // output_hc_up's (the same format but in unsloth's files, no inject rows). A batch's piece
+        // keeps the three kernels.
+        let up_four = ffn_up_t == gguf::IQ4_NL;
+        let up_kind = if up_four { iq4_ } else { q8_ };
+        let out_four = out_up_t == gguf::IQ4_NL;
+        let [fused_attn, fused_ffn, fused_out] = [(false, q8_, inject), (up_four, up_kind, inject), (out_four, if out_four { iq4_ } else { q8_ }, 0)].map(|(four, kind, inject)| mixer_up(&mut make, kind, four, false, d, low, inject));
+        let linear_in = q8(&mut make, row, d);
+        // The recurrent layers' state in as many copies as a pass has positions to take back to (k::RING).
+        let draft = head.map_or(0, |(_, draft, _)| draft.min(SHORT - 1));
+        let copied = head.map_or(0, |(_, _, copied)| copied.min(SHORT - 1));
+        let copies = draft.max(copied) + 1;
+        let conv = make("convolution", (k::conv(), vec![("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))]));
+        let delta_constants = vec![("KEYS", f(keys)), ("VALUES", f(values)), ("EPS", eps), ("SCALE", (1.0 / (dk as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(copies))];
+        let delta = make("delta rule", (k::delta(), delta_constants.clone()));
+        // Runs of more than one position keep each column of the state in registers: the same bits.
+        let delta_runs = make("delta rule", (k::delta_runs(), delta_constants));
+        let linear_out = q8(&mut make, d, values * dk);
+        let attn_in = q8(&mut make, qkv_row, d);
+        // With KEYHOLE_IQ4=DIR in the environment the two projections into the token mixers,
+        // attn_qkv_gate and attn_q, are read from DIR's copies of them in IQ4_NL (lab/qwen4_lossy.py
+        // prep; results/qwen-lossy.md): 944 MB less in VRAM and for a token to read, and not the
+        // model's weights. Each projection is then two products into its one row (k::into): the
+        // copy's rows, and in Q8_0 the few rows of the tensors beside it (ssm_beta_alpha; attn_k
+        // and attn_v). A layer whose copy DIR does not hold keeps its projection as the file has
+        // it. Off unless asked for; no gate asks.
+        let lean = std::env::var_os("KEYHOLE_IQ4").filter(|dir| !dir.is_empty() && dir != "0").map(|dir| {
+            let mut part = |kind, source: fn(usize, usize) -> String, words: usize, rows: usize, row: usize, at: usize| product(&mut make, kind, move |r, t| k::into(source(r, t), row, at), rows, d, k::period(d / words));
+            let parts = [part(iq4_, k::iq4, 8, qkvz, row, 0), part(q8_, k::q8, 4, row - qkvz, row, qkvz), part(iq4_, k::iq4, 8, 2 * heads * dim, qkv_row, 0), part(q8_, k::q8, 4, 2 * kv * dim, qkv_row, 2 * heads * dim)];
+            (std::path::PathBuf::from(dir), parts)
+        });
+        let mut lighter = 0; // layers whose projection is DIR's copy
+        // With KEYHOLE_KV16 in the environment (and not 0) the attention's keys and values are
+        // filed as 16-bit floats (k::kv16): half their VRAM, 24.6 KB a position of the context in
+        // all, and not the bits without it. Off unless asked for; no gate and no launcher asks.
+        let kv16 = std::env::var_os("KEYHOLE_KV16").is_some_and(|v| v != "0");
+        let kv_form = |source: String| if kv16 { k::kv16(source) } else { source };
+        let kv_floats = ctx * kv * dim / if kv16 { 2 } else { 1 }; // the room of a layer's keys, and of its values
+        let prep = make("attention", (kv_form(k::prep()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("EPS", eps)]));
+        let attend_scores = make("attention", (kv_form(k::attend_scores()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]));
+        let attend = make("attention", (kv_form(k::attend()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks)), ("SHORT", f(SHORT))]));
+        let idx_in = product(&mut make, "indexer", k::bf16s, 5 * 128, d, 1); // the 4 query heads, then the key
+        // KEYHOLE_LEND=N: the batch's rows for N positions and pieces of up to N, of which the
+        // rows' part past LEND_FROM holds experts while no longer piece runs (module
+        // documentation). Only where pieces of LEND_FROM or more are asked for: a command that
+        // runs a token at a time, or short batches, is as it was. And only where all the load
+        // holds, reckoned before it makes anything (`beside`), and the shared buffers at their
+        // least length, as long as their keys, leave MARGIN of the budget: those buffers do not
+        // shrink to make room for the rows, and a load that lent beside them at 131,072
+        // positions with the head took MARGIN for it (15.42 GB used of a budget of 15.42).
+        // Otherwise the load is as without the switch, and says so (`lending`).
+        let z = Dims { d, vocab, layers, attention: (0..layers).filter(|l| g.tensors.contains_key(&format!("blk.{l}.attn_q.weight"))).count(), experts, used, ff, heads, kv, dim, keys, values, dk, low, streams, blocks };
+        // What of a file's tensors the load puts in VRAM, as stored (f16 as f32: `load`): all
+        // of a type it reads but those `skip` names.
+        let stored = |g: &gguf::Gguf, skip: &dyn Fn(&str) -> bool| -> u64 {
+            let read = [gguf::F32, gguf::Q8_0, gguf::Q4_0, gguf::IQ4_NL, gguf::F16, gguf::BF16, gguf::Q4_K, gguf::Q5_K, gguf::Q6_K, gguf::IQ4_XS];
+            g.tensors.iter().filter(|(name, t)| read.contains(&t.typ) && !skip(name.as_str())).map(|(_, t)| t.bytes() as u64 * if t.typ == gguf::F16 { 2 } else { 1 }).sum()
+        };
+        let beyond = |name: &str| name.strip_prefix("blk.").and_then(|rest| rest.split('.').next()?.parse::<usize>().ok()).is_some_and(|l| l >= layers); // a drafting layer the file holds: not loaded
+        let experts_or_cpu = |name: &str| name.ends_with("_exps.weight") || name == "token_embd.weight" || name == "per_layer_token_embd.weight" || beyond(name); // the store's, and the CPU's two tables
+        let cpu = |name: &str| name == "token_embd.weight"; // the head's experts are all in VRAM, its table in RAM
+        let asked = std::env::var("KEYHOLE_LEND").ok().and_then(|n| n.parse::<usize>().ok()).filter(|_| batch_max >= LEND_FROM).map_or(0, |n| n.min(ctx));
+        let head_file = head.map(|(path, _, _)| gguf::read(path)).transpose()?; // read once: here, and to load the head
+        let (weights, head_weights) = if asked > LEND_FROM { (stored(&g, &experts_or_cpu), head_file.as_ref().map(|hg| stored(hg, &cpu))) } else { (0, None) };
+        let (vram, keys_least) = (gpu.vram(), (2 * z.attention * kv_floats * 4) as u64);
+        let reckon = |lend_to: usize| beside(&z, weights, head_weights, copies, ctx, if lend_to > LEND_FROM { lend_to } else { batch_max.clamp(1, ctx) }, lend_to > LEND_FROM, kv16, store.expert_bytes());
+        // The budget read now is larger than the one a load that holds all this has: so it is
+        // read holding as much (`Gpu::vram_holding`), and what that took is said (`lending`).
+        // The load keeps the same spare beside the rows as beside the experts (`spare`).
+        let margin = spare();
+        let probe = (asked > LEND_FROM).then(|| {
+            let (need, t0) = (reckon(asked) + keys_least, Instant::now());
+            (gpu.vram_holding(need, margin as u64), t0.elapsed().as_secs_f64())
+        });
+        let fits = probe.is_some_and(|(holding, _)| holding.is_ok_and(|(budget, used)| used as f64 + margin <= budget as f64));
+        let lend_to = if fits { asked } else { 0 };
+        let max = if lend_to > LEND_FROM { lend_to } else { batch_max.clamp(1, ctx) };
+        let reckoned = vram.map_or(0, |(_, used)| used) + reckon(lend_to); // against what the card holds when the shared buffers are sized, with KEYHOLE_TIMES
+        // The indexer's raw keys are read once, when their block of four is pooled: a layer keeps
+        // them in a ring (k::raw_ring), 512 bytes a position of the context less in each of
+        // twelve layers. The head's layer files every position's as before.
+        let (raw_ring, head_ring) = (k::raw_ring(ctx, max), ctx.next_multiple_of(4));
+        let [idx_prep, idx_pool] = [k::idx_prep(), k::idx_pool()].map(|source| make("indexer", (source, vec![("EPS", eps), ("RAW_RING", f(raw_ring))])));
+        let [head_idx_prep, head_idx_pool] = [k::idx_prep(), k::idx_pool()].map(|source| make("indexer", (source, vec![("EPS", eps), ("RAW_RING", f(head_ring))])));
+        let score_row = k::score_row(ctx); // blocks a position's row of the indexer's scores holds
+        let idx_scores = make("indexer", (k::idx_scores(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))]));
+        let idx_select = make("indexer", (k::idx_select(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))]));
+        let attn_out = q8(&mut make, d, heads * dim);
+        // The router, with the shared expert's gate as its last row: f32 in the file, read as bf16 where every weight is one (`load_halved`).
+        let route = [k::f32s as fn(usize, usize) -> String, k::bf16s].map(|source| product(&mut make, "router", source, experts + 1, d, 1));
+        let pick = make("router's picks", (k::pick(), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts)))]));
+        let expert_constants = || vec![("COLS", f(d)), ("FF", f(ff))];
+        // The routed experts' kernels, for the packing of the file's experts (store.rs): IQ4_NL, or
+        // the 8-bit file's Q8_0, whose rows are twice the words; or each layer's packings of K-quants
+        // and IQ4_XS (unsloth's files, docs/quants.md; quants.rs).
+        let format = store.format;
+        assert!(!store.kinds.is_empty() || matches!(format, Format::Iq4nl | Format::Q8), "a qwen4exp's experts are IQ4_NL, Q8_0 or K-quants, not {format:?}");
+        let kq_experts = (!store.kinds.is_empty()).then(|| super::quants::kexperts(&mut make, &store));
+        let q8_experts = format == Format::Q8;
+        let words = |cols: usize| cols / 32 * format.body() / 4; // of a row of `cols` weights
+        let experts_in = make("VRAM experts", (if q8_experts { k::experts_in_q8() } else { k::experts_in() }, expert_constants()));
+        let experts_out = make("VRAM experts", (if q8_experts { k::experts_out_q8() } else { k::experts_out() }, expert_constants()));
+        let shared_in = q8(&mut make, 2 * ff, d);
+        let swiglu = make(small, (k::swiglu(), vec![("N", f(ff))]));
+        let shared_out = q8(&mut make, d, ff);
+        let ple_kv = by_type(&mut make, ple_t, dd + d, d);
+        let ple_c = make(small, (k::ple_c(), vec![("D", f(d)), ("EPS", eps), ("ROOT", (d as f64).sqrt() as f32 as f64)]));
+        let ple_x = make(small, (k::ple_x(), vec![("D", f(d)), ("EPS", eps)]));
+        let ple_hist = make(small, (k::ple_hist(), vec![("D", f(d))]));
+        let logits = q8(&mut make, vocab, d);
+        let many = |part: usize, rows: usize, cols: usize| (if q8_experts { k::experts_many_q8() } else { k::experts_many() }, vec![("ROWS", f(rows)), ("BLOCKS", f(cols / 32)), ("PERIOD", f(k::period(words(cols)))), ("PART", f(part)), ("MATRIX", f(store.matrix_bytes() / 4))]);
+        let by_expert = "experts by expert";
+        let grouped_kernels = [
+            make(by_expert, many(0, ff, d)),
+            make(by_expert, many(1, ff, d)),
+            make(by_expert, many(2, d, ff)),
+            make(by_expert, (k::many_act(), vec![("FF", f(ff))])),
+            make(by_expert, (k::many_sum(), vec![("D", f(d)), ("USED", f(used))])),
+        ];
+        // The head's, if it is loaded: its file is Q4_0 throughout (Flash-Next's) or Q8_0 (Qwen4-35B-A3B's), but for
+        // its norms and its indexer, its shapes the model's. The products of eh_proj's halves, the mixers' down, up and
+        // the output mixer's down, the attention's two, the shared expert's two, the output matrix; then its normed
+        // inputs and its experts' two kernels.
+        let head_typ = match &head_file {
+            Some(hg) => {
+                let l = hg.ints.get(&key("block_count")).map_or(0, |&n| n as usize).saturating_sub(1);
+                let typ = hg.tensors.get(&format!("blk.{l}.nextn.eh_proj.weight")).map(|t| t.typ);
+                match typ {
+                    Some(t @ (gguf::Q4_0 | gguf::Q8_0)) => t,
+                    _ => return Err(io::Error::other(format!("{} is not a head the engine reads: its layer {l}'s eh_proj is not Q4_0 or Q8_0", head.map_or(Path::new(""), |h| h.0).display()))),
+                }
+            }
+            None => gguf::Q4_0,
+        };
+        let head_q8 = head_typ == gguf::Q8_0;
+        // With KEYHOLE_HEAD_LIST=K, the head's logits are those of a list of tokens only: the first
+        // K of the vocabulary by number and every control and user-defined token (the chat format's,
+        // the tool calls', the thinking tags). A token outside the list is never drafted; the model
+        // checks every draft, so the text is the same. Its output matrix then holds the list's rows
+        // alone (`Head::list`). At 65,536 the code reply gains 3 to 7%, prose and the code reply with
+        // the Swift adapter do not (results/qwen.md, "The head's drafts over a list of tokens").
+        let head_list: Option<Vec<u32>> = head.and(std::env::var("KEYHOLE_HEAD_LIST").ok()).map(|k| {
+            let k: usize = k.parse().expect("KEYHOLE_HEAD_LIST takes a number of tokens");
+            (0..vocab as u32).filter(|&t| (t as usize) < k || matches!(g.token_types.get(t as usize), Some(3 | 4))).collect()
+        });
+        let head_rows = head_list.as_ref().map_or(vocab, |list| list.len());
+        let head_kernels = head.map(|_| {
+            let shapes = [(d, d), (low + inject, dd), (dd, low), (low, dd), (qkv_row, d), (d, heads * dim), (2 * ff, d), (d, ff), (head_rows, d)];
+            let products = shapes.map(|(rows, cols)| match head_q8 {
+                true => product(&mut make, q8_, k::q8, rows, cols, k::period(cols / 4)),
+                false => product(&mut make, "Q4_0 products", k::q4, rows, cols, k::period(cols / 8)),
+            });
+            let input = make(small, (k::head_in(), vec![("D", f(d)), ("EPS", eps)]));
+            // A draft step's ten most likely, found on the GPU as the CPU finds them (k::TOP10).
+            let top10 = [1.0, 0.0].map(|first| make("the ten largest logits", (k::top10().0, vec![("N", f(head_rows)), ("FIRST", first)])));
+            // The model's most likely tokens after a pass's run, for the next pass's first draft step on a
+            // guess (k::BEST), and the residual it starts from (k::COPY_ROW).
+            let best = ([1.0, 0.0].map(|first| make("the most likely token", (k::best().0, vec![("N", f(vocab)), ("FIRST", first)]))), make(small, (k::copy_row(), vec![("N", f(dd))])));
+            let (experts_in, experts_out) = match head_q8 {
+                true => (k::experts_in_q8(), k::experts_out_q8()),
+                false => (k::q4_0(k::experts_in()), k::q4_0(k::experts_out())),
+            };
+            // Its mixers' low-rank step, up product and output in one (k::mixer_up): with the inject rows, and its output mixer's without.
+            let fused = [inject, 0].map(|inject| mixer_up(&mut make, if head_q8 { q8_ } else { "Q4_0 products" }, !head_q8, !head_q8, d, low, inject));
+            (products, [input, make("VRAM experts", (experts_in, expert_constants())), make("VRAM experts", (experts_out, expert_constants()))], top10, fused, best)
+        });
+        // The buffers each bind group binds, in order, so that a pass's second half-run can bind
+        // the same on its own rows (`Split`).
+        let bound: std::cell::RefCell<std::collections::HashMap<BindGroup, Vec<Buffer>>> = Default::default();
+        let bind = |kernel: usize, buffers: &[&Buffer]| {
+            let bind = gpu.bind(&pipes[kernel], buffers);
+            bound.borrow_mut().insert(bind.clone(), buffers.iter().map(|&b| b.clone()).collect());
+            bind
+        };
+        let job = |kernel: usize, buffers: &[&Buffer], grid: [u32; 3], per: Per| Job { kernel, bind: bind(kernel, buffers), grid, per, bytes: 0, batch: None };
+        let threads = |n: usize| [n.div_ceil(64) as u32, 1, 1];
+        let streams_ = [streams as u32, 1, 1];
+
+        // Buffers every layer shares: a row for each of `max` positions, of these widths in this
+        // order. Lent (KEYHOLE_LEND), all on one block of VRAM (`lay_out`), whose slots in the
+        // rows' part for positions past LEND_FROM hold experts while no longer piece runs (`Lend`);
+        // the block's first byte is the first of its slots, and it starts zeroed, as the rows do.
+        let widths = row_widths(&z, ctx);
+        let block = (lend_to > LEND_FROM).then(|| {
+            let (at, bytes, holes) = lay_out(&widths.map(|w| w * 4), max, LEND_FROM, store.expert_bytes(), PAGE);
+            let limit = gpu.device.limits().max_storage_buffer_binding_size as u64;
+            assert!(bytes <= limit, "the batch's rows for {max} positions take {bytes} bytes of VRAM lent, and one binding holds {limit}: KEYHOLE_LEND asks for too many");
+            let memory = gpu.block(bytes);
+            let (whole, whole_raw) = gpu.alias_raw(memory, 0, bytes);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            enc.clear_buffer(&whole, 0, None);
+            gpu.barrier(&mut enc); // before anything uses a row on it
+            gpu.queue.submit([enc.finish()]);
+            (memory, at, bytes, holes, whole, whole_raw)
+        });
+        let made_rows = std::cell::Cell::new(0);
+        let row_bytes: std::cell::RefCell<Vec<(Buffer, u64)>> = Default::default(); // each, with its bytes a position (`Split`)
+        let rows_of = |count: usize| {
+            let i = made_rows.replace(made_rows.get() + 1);
+            assert_eq!(widths[i], count, "the batch's rows are made in another order than their widths are given");
+            let rows = match &block {
+                None => gpu.storage((max * count * 4) as u64),
+                Some((memory, at, ..)) => gpu.alias(*memory, at[i], (max * count * 4) as u64),
+            };
+            row_bytes.borrow_mut().push((rows.clone(), count as u64 * 4));
+            rows
+        };
+        let floats = |count: usize| gpu.storage(count as u64 * 4);
+        let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        // A product's job, y = W x, for the run `pp` tells of: the step's kernel, a short run's
+        // on the step's grid of rows, and the batch's. Runs of 5 and 6 take the kernel of runs of
+        // 2, three workgroups a row, and runs of 7 and 8 the kernel of runs of 4, two a row: the
+        // kernel of TB positions computes 8 for them. At Qwen4-35B-A3B's shapes kbench took a run
+        // of 5's layers with their experts from 14.9 to 13.95 ms and a run of 6's from 15.9 to
+        // 14.9, two runs of 7's from 16.64 and 16.75 to 16.33 and 16.68, and two runs of 8's from
+        // 17.77 and 17.40 to 17.21 and 17.14, the same bits. The output matrix (the vocabulary's rows) keeps the kernel of TB positions
+        // for runs of 5 to 8: with the run of 2's it took 1.48 ms for 1.28 in a checking run of 5
+        // on the engine, and with the run of 4's, alone in kbench, 1.44 and 1.56 ms for 1.40 and
+        // 1.47 in runs of 7 and 8 (results/qwen-kernels.md, the ninth and tenth passes).
+        let prod_on = |pp: &Buffer, p: Product, w: &Buffer, x: &Buffer, y: &Buffer| Job {
+            kernel: p.step,
+            bind: bind(p.step, &[pp, w, x, y]),
+            grid: [1, 256, p.rows.div_ceil(256) as u32],
+            per: Per::X,
+            bytes: w.size(),
+            batch: Some({
+                let (six, eight) = if p.rows < 100_000 { ((p.pair, 2), (p.quad, 4)) } else { ((p.short, k::TB), (p.short, k::TB)) };
+                [(2, p.pair, p.rows, 2), (4, p.quad, p.rows, 4), (6, six.0, p.rows, six.1), (SHORT, eight.0, p.rows, eight.1), (usize::MAX, p.batch, p.tiles, k::TB)].into_iter().map(|(most, kernel, lines, t)| (most, kernel, bind(kernel, &[pp, w, x, y]), [t as u32, 256, lines.div_ceil(256) as u32])).collect()
+            }),
+        };
+        let prod = |p: Product, w: &Buffer, x: &Buffer, y: &Buffer| prod_on(&params, p, w, x, y);
+        // The same for a product over K-quants or IQ4_XS (quants.rs `KProduct`).
+        let kjob = |p: super::quants::KProduct, w: &Buffer, x: &Buffer, y: &Buffer| Job {
+            kernel: p.step,
+            bind: bind(p.step, &[&params, w, x, y]),
+            grid: [1, p.grid[0], p.grid[1]],
+            per: Per::X,
+            bytes: w.size(),
+            batch: Some(p.runs.iter().map(|&(most, kernel, grid)| (most, kernel, bind(kernel, &[&params, w, x, y]), grid)).collect()),
+        };
+        let (moe_gpu, act_experts) = (rows_of(d), rows_of(SLOTS * ff)); // the VRAM experts' weighted sum, and their activations
+        let routed = gpu.storage((max * 112) as u64); // [position] kernels::ROUTED: written by `pick`
+        let mask = gpu.weights(&vec![0xff; layers * MASKS as usize]); // every layer's router may pick every expert: exact
+        let rule = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST); // what stands in for an expert not held: zero, the best held one
+        let (x, n, c, a, g_up) = (rows_of(dd), rows_of(dd), rows_of(low + inject), rows_of(low), rows_of(dd));
+        let (w_attn, w_ffn, h, y, hm) = (rows_of(inject), rows_of(inject), rows_of(d), rows_of(d), rows_of(d));
+        // A mixer's low-rank step, up product (weights `w`) and output into `out`, for the run
+        // `pp` tells of, in one job (k::mixer_up, `fused`): a workgroup a position and element for
+        // a step and a short run, none for a batch's piece, which takes the three jobs it stands
+        // for (`Job::long`). Its inject rows' w_s go to `inject_w`.
+        let mixed = |pp: &Buffer, fused: usize, w: &Buffer, inject_w: &Buffer, out: &Buffer| {
+            let (bind, z) = (bind(fused, &[pp, w, &c, out, &n, inject_w]), d.div_ceil(256) as u32);
+            Job { kernel: fused, bind: bind.clone(), grid: [1, 256, z], per: Per::X, bytes: w.size(), batch: Some(vec![(SHORT, fused, bind.clone(), [1, 256, z]), (usize::MAX, fused, bind, [1, 0, 0])]) }
+        };
+        let (p, u, o) = (rows_of(row), rows_of(channels), rows_of(values * dk));
+        let (qkv, q, att) = (rows_of(qkv_row), rows_of(heads * dim), rows_of(heads * dim));
+        let (iqk, iq, chosen) = (rows_of(5 * 128), rows_of(4 * 128), rows_of(blocks)); // the indexer's
+        let scores = rows_of(score_row); // and every block's score
+        let att_scores = floats(SHORT * heads * (4 * blocks + 3)); // the attention's scores, likewise (k::ATT_SCORES)
+        let score_groups = [k::attend_groups(heads, kv, blocks) as u32, 1, kv as u32];
+        let route_out = rows_of(experts + 1);
+        let (gu, act, fsh) = (rows_of(2 * ff), rows_of(ff), rows_of(d));
+        let (cpu_in, picked) = (rows_of(d), rows_of(3 * used));
+        let (ple_in, ple_out, ple_cs, ple_gates, hist) = (rows_of(d), rows_of(dd + d), rows_of(dd), rows_of(streams), floats(9 * dd));
+        let rope = gpu.weights(bytes(&rope_table(float("rope.freq_base"), 64, ctx)));
+        let (turns, image_token) = (frequencies(float("rope.freq_base"), 64), int("ple.image_token_id") as u32);
+        let (logits_buffer, record_buffer, h_out) = (floats(vocab), floats(1), floats(d)); // the record's room is made when `record` is first used (`record_room`)
+        // KEYHOLE_PAIRS (pairs.rs): the rows a pair's second piece keeps of its own (the router's
+        // outputs, w′, the picks, their table), made before the hot set is sized.
+        let pair_rows = (super::pairs::asked() && block.is_none()).then(|| [floats(max * (experts + 1)), floats(max * inject), floats(max * 3 * used), gpu.storage((max * 112) as u64)]);
+        // The output's inputs: one position's rows (`Rows::last`).
+        let last: Vec<(Buffer, Buffer, u64)> = [(&x, dd), (&fsh, d), (&route_out, experts + 1), (&moe_gpu, d), (&cpu_in, d), (&w_ffn, inject)].iter().map(|&(from, count)| (from.clone(), floats(count), count as u64 * 4)).collect();
+        let mut state = vec![hist.clone()];
+        let mut raws = vec![]; // each attention layer's ring of raw keys
+        let mut late = vec![]; // each attention layer's runs on its keys and values: the layer, their two places in its `rest`, the norms
+
+        let (mut layer, mut routers, mut hist_at) = (vec![], vec![], (0, 0));
+        let mut reads = vec![]; // [layer]: the weights its kernels up to the picks read, in their order (`WarmUp`)
+        for l in 0..layers {
+            let mut read = vec![];
+            let mut weights = |list: &[&str], typ| load(&g, &mut file, &gpu, &list.iter().map(|s| format!("blk.{l}.{s}")).collect::<Vec<_>>(), typ);
+            // Steps 1 and 2: the write-back of the MoE before (or the embedding), the n-gram
+            // update at layer 1, the first mixer.
+            let attn_norm = weights(&["hc_attn_norm.weight"], gguf::F32)?;
+            let mut mixer = vec![job(if l == 0 { first } else { after_moe }, &[&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &attn_norm, &n], streams_, Per::Y)];
+            if l == ple_layer {
+                let kv_weights = weights(&["ple_key.weight", "ple_value.weight"], ple_t)?;
+                let norms = weights(&["ple_norm_key.weight", "ple_norm_query.weight", "ple_norm_conv.weight", "hc_attn_norm.weight"], gguf::F32)?;
+                let conv_weights = weights(&["ple_conv1d.weight"], gguf::F16)?;
+                mixer.push(prod(ple_kv, &kv_weights, &ple_in, &ple_out));
+                read.push(kv_weights.clone());
+                mixer.push(job(ple_c, &[&x, &ple_out, &norms, &ple_gates, &ple_cs], streams_, Per::Y));
+                mixer.push(job(ple_x, &[&x, &ple_out, &norms, &conv_weights, &hist, &ple_gates, &ple_cs, &n], streams_, Per::Y));
+                hist_at = (l, mixer.len());
+                mixer.push(job(ple_hist, &[&params, &hist, &ple_cs], threads(dd), Per::None));
+            }
+            let (down, up) = (weights(&["hc_attn_down_inject.weight"], gguf::Q8_0)?, weights(&["hc_attn_up.weight"], attn_up_k.map_or(gguf::Q8_0, |(kind, _)| kind.typ()))?);
+            mixer.push(prod(attn_down, &down, &n, &c));
+            match attn_up_k {
+                None => {
+                    mixer.extend([job(lowrank, &[&c, &a, &w_attn], threads(low + inject), Per::Y).long(), prod(attn_up, &up, &a, &g_up).long(), job(combine, &[&n, &g_up, &h], threads(d), Per::Y).long()]);
+                    mixer.push(mixed(&params, fused_attn, &up, &w_attn, &h));
+                }
+                Some((_, p)) => mixer.extend([job(lowrank, &[&c, &a, &w_attn], threads(low + inject), Per::Y), kjob(p, &up, &a, &g_up), job(combine, &[&n, &g_up, &h], threads(d), Per::Y)]),
+            }
+            read.extend([down, up]);
+
+            // Step 3: the token mixer.
+            let mut rest = vec![];
+            if g.tensors.contains_key(&format!("blk.{l}.attn_q.weight")) {
+                let copy = match &lean {
+                    Some((dir, [.., q4, kv8])) => load_copy(&gpu, dir, &format!("blk.{l}.attn_q.weight"), 2 * heads * dim * d / 32)?.map(|copy| (copy, *q4, *kv8)),
+                    None => None,
+                };
+                let w_in = match copy {
+                    None => vec![(attn_in, weights(&["attn_q.weight", "attn_k.weight", "attn_v.weight"], gguf::Q8_0)?)],
+                    Some((copy, q4, kv8)) => vec![(q4, copy), (kv8, weights(&["attn_k.weight", "attn_v.weight"], gguf::Q8_0)?)],
+                };
+                lighter += w_in.len() - 1;
+                let (q_norm, k_norm) = (weights(&["attn_q_norm.weight"], gguf::F32)?, weights(&["attn_k_norm.weight"], gguf::F32)?);
+                let w_out = weights(&["attn_output.weight"], gguf::Q8_0)?;
+                // The indexer: its pooled keys are kept for every block, though it chooses nothing
+                // until a position sees more blocks than it keeps; its raw keys in their ring.
+                let idx_w = weights(&["indexer.q_proj.weight", "indexer.k_proj.weight"], gguf::BF16)?;
+                let (idx_qnorm, idx_knorm) = (weights(&["indexer.q_norm.weight"], gguf::F32)?, weights(&["indexer.k_norm.weight"], gguf::F32)?);
+                let (raw, pooled) = (floats(raw_ring * 128), floats(ctx.div_ceil(4) * 128));
+                raws.push(raw.clone());
+                rest.extend(w_in.iter().map(|(part, w)| prod(*part, w, &h, &qkv)));
+                // The keys and values share their buffers with the VRAM experts, which are sized
+                // once all else is loaded: the runs on them join then, at these places (below).
+                let at_prep = rest.len();
+                rest.push(prod(idx_in, &idx_w, &h, &iqk));
+                rest.push(job(idx_prep, &[&params, &iqk, &idx_qnorm, &rope, &iq, &raw], [5, 1, 1], Per::Y));
+                rest.push(job(idx_pool, &[&params, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X));
+                rest.push(job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y));
+                rest.push(job(idx_select, &[&params, &scores, &chosen], [1, 1, 1], Per::X));
+                late.push((l, at_prep, rest.len(), q_norm, k_norm));
+                rest.push(prod(attn_out, &w_out, &att, &y));
+                read.extend(w_in.into_iter().map(|(_, w)| w).chain([idx_w, w_out]));
+            } else {
+                let copy = match &lean {
+                    Some((dir, [qkvz4, ba8, ..])) => load_copy(&gpu, dir, &format!("blk.{l}.attn_qkv_gate.weight"), qkvz * d / 32)?.map(|copy| (copy, *qkvz4, *ba8)),
+                    None => None,
+                };
+                // attn_qkv_gate in a K-quant (unsloth's files): its own product, then ssm_beta_alpha's.
+                let mut kq_in = None;
+                let w_in = match (copy, kq_of(&format!("blk.{l}.attn_qkv_gate.weight"))) {
+                    (None, None) => vec![(linear_in, weights(&["attn_qkv_gate.weight", "ssm_beta_alpha.weight"], gguf::Q8_0)?)],
+                    (None, Some(kind)) => {
+                        let w = weights(&["attn_qkv_gate.weight"], kind.typ())?;
+                        let pr = qkvz_k.iter().find(|q| q.0 == kind).expect("a product for every packing of attn_qkv_gate").1;
+                        kq_in = Some((kjob(pr, &w, &h, &p), w));
+                        vec![(ba8.expect("ssm_beta_alpha's product beside attn_qkv_gate's"), weights(&["ssm_beta_alpha.weight"], gguf::Q8_0)?)]
+                    }
+                    (Some((copy, qkvz4, ba8)), _) => vec![(qkvz4, copy), (ba8, weights(&["ssm_beta_alpha.weight"], gguf::Q8_0)?)],
+                };
+                lighter += w_in.len() - 1;
+                let w_conv = weights(&["ssm_conv1d.weight"], gguf::F32)?;
+                let (a_neg, dt, norm) = (weights(&["ssm_a"], gguf::F32)?, weights(&["ssm_dt.bias"], gguf::F32)?, weights(&["ssm_norm.weight"], gguf::F32)?);
+                let w_out = weights(&["ssm_out.weight"], gguf::Q8_0)?;
+                let (window, s) = (floats(copies * 3 * channels), floats(copies * values * dk * dk));
+                let kq_w = kq_in.map(|(job, w)| {
+                    rest.push(job);
+                    w
+                });
+                rest.extend(w_in.iter().map(|(part, w)| prod(*part, w, &h, &p)));
+                rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), Per::None));
+                rest.push(job(delta, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Step));
+                rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Runs));
+                rest.push(prod(linear_out, &w_out, &o, &y));
+                state.extend([window, s]);
+                // The delta rule's state is left out: which of its copies a run reads is known only when it runs.
+                read.extend(kq_w.into_iter().chain(w_in.into_iter().map(|(_, w)| w)).chain([w_conv, w_out]));
+            }
+            // Steps 4 to 6: the token mixer's write-back, the second mixer, the router, the
+            // shared expert; the router's picks and the VRAM experts once the hot set is made
+            // (below). The routed experts' sums join at the next layer's step 1.
+            let ffn_norm = weights(&["hc_ffn_norm.weight"], gguf::F32)?;
+            let (down, up) = (weights(&["hc_ffn_down_inject.weight"], ffn_down_t)?, weights(&["hc_ffn_up.weight"], ffn_up_t)?);
+            let (shared_gu, shared_down) = (weights(&["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], gguf::Q8_0)?, weights(&["ffn_down_shexp.weight"], gguf::Q8_0)?);
+            let (router, halved) = load_halved(&g, &mut file, &gpu, &["ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"].map(|s| format!("blk.{l}.{s}")))?;
+            let route = route[halved as usize];
+            rest.push(job(after_mixer, &[&x, &y, &w_attn, &ffn_norm, &n], streams_, Per::Y));
+            rest.push(prod(ffn_down, &down, &n, &c));
+            match ffn_up_k {
+                None => {
+                    rest.extend([job(lowrank, &[&c, &a, &w_ffn], threads(low + inject), Per::Y).long(), prod(up_iq4, &up, &a, &g_up).long(), job(combine, &[&n, &g_up, &hm], threads(d), Per::Y).long()]);
+                    rest.push(mixed(&params, fused_ffn, &up, &w_ffn, &hm));
+                }
+                Some((_, p)) => rest.extend([job(lowrank, &[&c, &a, &w_ffn], threads(low + inject), Per::Y), kjob(p, &up, &a, &g_up), job(combine, &[&n, &g_up, &hm], threads(d), Per::Y)]),
+            }
+            rest.push(prod(route, &router, &hm, &route_out));
+            // The shared expert runs behind the picks, with the VRAM experts: the picks are all
+            // the CPU waits for, and its experts (and their reads) are the longer way round.
+            let shared = vec![prod(shared_in, &shared_gu, &hm, &gu), job(swiglu, &[&gu, &act], threads(ff), Per::Y), prod(shared_out, &shared_down, &act, &fsh)];
+            layer.push(Layer { mixer, rest, vram: shared, guess: vec![] });
+            read.extend([down, up, router.clone()]);
+            reads.push(read);
+            routers.push((route, router));
+        }
+        // With the head none unless asked for: its passes' checking runs gained 0.8 ms of the GPU
+        // a pass from it and lost as much to encoding it twice a layer (`WarmUp`).
+        let warm_mib = std::env::var("KEYHOLE_WARM").ok().and_then(|v| v.parse().ok()).unwrap_or(if draft > 0 { 0 } else { WARM_MIB });
+        let warm_up = WarmUp::new(&gpu, &reads, warm_mib << 20);
+        drop(reads);
+        if let Some((dir, _)) = &lean {
+            if lighter == 0 {
+                return Err(io::Error::other(format!("KEYHOLE_IQ4: {} holds no copy of a layer's attn_qkv_gate or attn_q", dir.display())));
+            }
+            println!("KEYHOLE_IQ4: attn_qkv_gate or attn_q in IQ4_NL in {lighter} of {layers} layers, from {}", dir.display());
+        }
+        let guess = rows_of(experts + 1);
+        assert_eq!(made_rows.get(), widths.len(), "a row of the batch's is given a width and not made");
+        for l in 1..layers {
+            layer[l - 1].guess.push(prod(routers[l].0, &routers[l].1, &hm, &guess));
+        }
+
+        // Section 4.3: the last MoE's write-back, the output mixer (no inject rows), the output
+        // matrix, for one position: its rows of the run's buffers are copied to `last` first.
+        let mut global = |name: &str, typ| load(&g, &mut file, &gpu, &[name.to_string()], typ);
+        let (out_norm, down, up) = (global("output_hc_norm.weight", gguf::F32)?, global("output_hc_down.weight", out_down_t)?, global("output_hc_up.weight", out_up_t)?);
+        let w_output = global("output.weight", logits_k.map_or(gguf::Q8_0, |(kind, _)| kind.typ()))?;
+        let logits_job = |x: &Buffer, y: &Buffer| logits_k.map_or_else(|| prod(logits, &w_output, x, y), |(_, p)| kjob(p, &w_output, x, y)); // of unsloth's files in a K-quant
+        if let Some(lora) = &g.lora {
+            println!("{}", lora.said()?); // every tensor is read: each the adapter names must have been merged
+        }
+        let [x1, fsh1, route1, moe1, cpu1, w1] = [0, 1, 2, 3, 4, 5].map(|i| &last[i].1);
+        let output = vec![
+            job(after_moe, &[x1, fsh1, route1, moe1, cpu1, w1, &out_norm, &n], streams_, Per::Y),
+            prod(out_down, &down, &n, &c),
+            mixed(&params, fused_out, &up, &w_attn, &h_out), // one position: no inject rows, so w_attn is not written
+            logits_job(&h_out, &logits_buffer),
+        ];
+        // The same for every position of a short run (`step_inner`), on the run's own rows: the
+        // write-back then leaves in x each position's residual after the last layer.
+        let short = SHORT.min(max);
+        let logits_all = floats(short * vocab);
+        let output_all = vec![
+            job(after_moe, &[&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &out_norm, &n], streams_, Per::Y),
+            prod(out_down, &down, &n, &c),
+            mixed(&params, fused_out, &up, &w_attn, &h), // SHORT positions at most
+            logits_job(&h, &logits_all),
+        ];
+        // The head (docs/qwen4-mtp.md section 3), on the layers' buffers: a layer of the same
+        // kernels, its input and its output mixer its own. All of it is in VRAM before the hot
+        // set is sized, which so gets what the head leaves.
+        let head = match (head, head_kernels) {
+            (Some((path, _, _)), Some((products, [input, experts_in, experts_out], top10, fused, best))) => {
+                let [eh, down, up, out_down, attn_in, attn_out, shared_in, shared_out, logits] = products;
+                let hg = head_file.expect("the head's file read with the model's");
+                let mut file = File::open(path)?;
+                let l = hg.ints.get(&key("block_count")).map_or(0, |&n| n as usize).saturating_sub(1);
+                let name = |s: &str| format!("blk.{l}.{s}");
+                let shaped = |name: &str, dims: &[usize]| hg.tensors.get(name).is_some_and(|t| t.dims.iter().map(|&n| n as usize).eq(dims.iter().copied()));
+                if !shaped("token_embd.weight", &[d, vocab]) || !shaped(&name("nextn.eh_proj.weight"), &[2 * d, d]) || !shaped(&name("ffn_gate_exps.weight"), &[d, ff, experts]) || !shaped(&name("ffn_down_exps.weight"), &[ff, d, experts]) {
+                    return Err(io::Error::other(format!("{} is not this model's head: its layer {l} has not the model's shapes", path.display())));
+                }
+                let mut weights = |list: &[&str], typ| load(&hg, &mut file, &gpu, &list.iter().map(|s| name(s)).collect::<Vec<_>>(), typ);
+                let (run, fan) = (gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST), gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST));
+                let on = |p: Product, w: &Buffer, x: &Buffer, y: &Buffer| prod_on(&run, p, w, x, y);
+                let (last, none, ones) = (floats(dd), floats(d), gpu.weights(bytes(&vec![1f32; max * streams])));
+                // The mixers, the attention with its cache, the shared expert, the output mixer: the layers' kernels on its packing.
+                let norms = weights(&["nextn.enorm.weight", "nextn.hnorm.weight"], gguf::F32)?;
+                let (attn_norm, ffn_norm, out_norm) = (weights(&["hc_attn_norm.weight"], gguf::F32)?, weights(&["hc_ffn_norm.weight"], gguf::F32)?, weights(&["nextn.hc_head_norm.weight"], gguf::F32)?);
+                let (attn_down, attn_up) = (weights(&["hc_attn_down_inject.weight"], head_typ)?, weights(&["hc_attn_up.weight"], head_typ)?);
+                let (ffn_down, ffn_up) = (weights(&["hc_ffn_down_inject.weight"], head_typ)?, weights(&["hc_ffn_up.weight"], head_typ)?);
+                let (out_down_w, out_up) = (weights(&["nextn.hc_head_down.weight"], head_typ)?, weights(&["nextn.hc_head_up.weight"], head_typ)?);
+                let (w_in, w_out) = (weights(&["attn_q.weight", "attn_k.weight", "attn_v.weight"], head_typ)?, weights(&["attn_output.weight"], head_typ)?);
+                let (q_norm, k_norm) = (weights(&["attn_q_norm.weight"], gguf::F32)?, weights(&["attn_k_norm.weight"], gguf::F32)?);
+                let idx_w = weights(&["indexer.q_proj.weight", "indexer.k_proj.weight"], gguf::BF16)?;
+                let (idx_qnorm, idx_knorm) = (weights(&["indexer.q_norm.weight"], gguf::F32)?, weights(&["indexer.k_norm.weight"], gguf::F32)?);
+                let (shared_gu, shared_down) = (weights(&["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], head_typ)?, weights(&["ffn_down_shexp.weight"], head_typ)?);
+                let (router, halved) = load_halved(&hg, &mut file, &gpu, &[name("ffn_gate_inp.weight"), name("ffn_gate_inp_shexp.weight")])?;
+                let w_logits = match &head_list {
+                    None => load(&hg, &mut file, &gpu, &["output.weight".to_string()], head_typ)?,
+                    // The list's rows, in its order, laid out as `load` lays out a whole matrix.
+                    Some(list) => {
+                        let code = if head_q8 { 32 } else { 16 }; // bytes of a block's codes
+                        let (all, row) = (hg.bytes(&mut file, "output.weight", head_typ)?, d / 32 * (2 + code));
+                        let rows: Vec<u8> = list.iter().flat_map(|&t| &all[t as usize * row..][..row]).copied().collect();
+                        let mut packed = vec![0; rows.len()];
+                        kernels::split(&rows, &mut packed, 2, code);
+                        println!("  the head's drafts over a list of {} of the {vocab} tokens (KEYHOLE_HEAD_LIST): its output matrix {:.1} MB for {:.1}", list.len(), rows.len() as f64 / 1e6, all.len() as f64 / 1e6);
+                        gpu.weights(&packed)
+                    }
+                };
+                // eh_proj's two halves, each a matrix of its own: W_eh [ê ; Ĥ_s] = W_e ê + W_h Ĥ_s, and
+                // the embedding's half is the same for the four streams.
+                let stored = hg.bytes(&mut file, &name("nextn.eh_proj.weight"), head_typ)?;
+                let body = if head_q8 { 32 } else { 16 }; // bytes of a block's codes
+                let side = d / 32 * (2 + body); // bytes of half a row
+                let [eh_e, eh_h] = [0, side].map(|from| {
+                    let rows: Vec<u8> = stored.chunks_exact(2 * side).flat_map(|row| &row[from..from + side]).copied().collect();
+                    let mut packed = vec![0; rows.len()];
+                    kernels::split(&rows, &mut packed, 2, body);
+                    gpu.weights(&packed)
+                });
+                let (cache_k, cache_v, raw, pooled) = (floats(kv_floats), floats(kv_floats), floats(head_ring * 128), floats(ctx.div_ceil(4) * 128));
+                // Its experts, all of them in VRAM, each packed as `pack` packs one: its router picks
+                // among them all, and the CPU has no part in the head.
+                let matrix = hg.tensor(&name("ffn_gate_exps.weight"), head_typ).bytes() / experts; // its own (Q4_0 or Q8_0), whatever the model's experts are
+                assert!((experts * 3 * matrix) as u64 <= gpu.device.limits().max_storage_buffer_binding_size as u64, "the head's experts do not fit one binding");
+                let hot = gpu.storage((experts * 3 * matrix) as u64);
+                let parts = ["gate", "up", "down"].map(|part| hg.tensor(&name(&format!("ffn_{part}_exps.weight")), head_typ).offset);
+                let (mut stored, mut packed) = (vec![0u8; 16 * matrix], vec![0u8; 16 * 3 * matrix]);
+                for from in (0..experts).step_by(16) {
+                    let count = 16.min(experts - from);
+                    for (part, at) in parts.iter().enumerate() {
+                        file.seek(SeekFrom::Start(at + (from * matrix) as u64))?;
+                        file.read_exact(&mut stored[..count * matrix])?;
+                        for (i, one) in stored[..count * matrix].chunks_exact(matrix).enumerate() {
+                            kernels::split(one, &mut packed[(3 * i + part) * matrix..][..matrix], 2, body);
+                        }
+                    }
+                    gpu.load(&hot, (from * 3 * matrix) as u64, &packed[..count * 3 * matrix]);
+                }
+                let slots = gpu.weights(&slot_bytes(&(0..experts as u32).collect::<Vec<u32>>()));
+                let (mask, rule) = (gpu.weights(&[0xff; MASK as usize]), gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST)); // every expert, and exact's rule
+                let first = vec![job(input, &[&run, &ple_in, &x, &last, &norms, &h, &n], [5, 1, 1], Per::Y), on(eh, &eh_e, &h, &y)];
+                let fanned = vec![prod_on(&fan, eh, &eh_h, &n, &x)];
+                let cache = vec![
+                    job(after_mixer, &[&x, &y, &ones, &attn_norm, &n], streams_, Per::Y), // x_s = W_h Ĥ_s + W_e ê
+                    on(down, &attn_down, &n, &c),
+                    job(lowrank, &[&c, &a, &w_attn], threads(low + inject), Per::Y).long(),
+                    on(up, &attn_up, &a, &g_up).long(),
+                    job(combine, &[&n, &g_up, &h], threads(d), Per::Y).long(),
+                    mixed(&run, fused[0], &attn_up, &w_attn, &h),
+                    on(attn_in, &w_in, &h, &qkv),
+                    job(prep, &[&run, &qkv, &q_norm, &k_norm, &rope, &q, &cache_k, &cache_v], [(heads + 2 * kv) as u32, 1, 1], Per::Y),
+                    on(idx_in, &idx_w, &h, &iqk),
+                    job(head_idx_prep, &[&run, &iqk, &idx_qnorm, &rope, &iq, &raw], [5, 1, 1], Per::Y),
+                    job(head_idx_pool, &[&run, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X),
+                ];
+                let rest = vec![
+                    job(idx_scores, &[&run, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y),
+                    job(idx_select, &[&run, &scores, &chosen], [1, 1, 1], Per::X),
+                    job(attend_scores, &[&run, &q, &cache_k, &chosen, &att_scores], score_groups, Per::Short),
+                    job(attend, &[&run, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &att_scores], [heads as u32, 1, 1], Per::Y),
+                    on(attn_out, &w_out, &att, &y),
+                    job(after_mixer, &[&x, &y, &w_attn, &ffn_norm, &n], streams_, Per::Y),
+                    on(down, &ffn_down, &n, &c),
+                    mixed(&run, fused[0], &ffn_up, &w_ffn, &hm), // `rest` runs for a draft step alone: one position
+                    on(route[halved as usize], &router, &hm, &route_out),
+                    job(pick, &[&route_out, &picked, &slots, &routed, &mask, &rule], [1, 1, 1], Per::X),
+                    on(shared_in, &shared_gu, &hm, &gu),
+                    job(swiglu, &[&gu, &act], threads(ff), Per::Y),
+                    on(shared_out, &shared_down, &act, &fsh),
+                    job(experts_in, &[&routed, &hot, &hm, &act_experts], [(ff / kernels::NL_ROWS) as u32, used as u32, 1], Per::Z),
+                    job(experts_out, &[&routed, &hot, &act_experts, &moe_gpu], [(d / kernels::NL_ROWS) as u32, 1, 1], Per::Y),
+                    // Its residual, left in x; then the logits through its own output mixer.
+                    job(after_moe, &[&x, &fsh, &route_out, &moe_gpu, &none, &w_ffn, &out_norm, &n], streams_, Per::Y),
+                    on(out_down, &out_down_w, &n, &c),
+                    mixed(&run, fused[1], &out_up, &w_attn, &h_out),
+                    on(logits, &w_logits, &h_out, &logits_buffer),
+                ];
+                // Its ten most likely on the GPU, into RAM that the CPU reads once an event says the
+                // step's kernels are done (`Head::top_host`). KEYHOLE_HEAD_TOP=0: the CPU finds them
+                // in the logits, 620 KB read back and scanned a draft step, as before; =map: the
+                // GPU's ten, read back through wgpu's mapping.
+                let parts = k::top10().1;
+                let (mut rest, top, top_host) = match std::env::var("KEYHOLE_HEAD_TOP").unwrap_or_default().as_str() {
+                    "0" => (rest, None, None),
+                    "map" => (rest, Some(floats(20)), None),
+                    _ => {
+                        let (top, at) = gpu.host_storage(80, true);
+                        (rest, Some(top), Some((at as *const u8, gpu.event())))
+                    }
+                };
+                if let Some(top) = &top {
+                    let tens = floats(parts * 20);
+                    rest.push(job(top10[0], &[&logits_buffer, &tens, top], [parts as u32, 1, 1], Per::None));
+                    rest.push(job(top10[1], &[&logits_buffer, &tens, top], [1, 1, 1], Per::None));
+                }
+                // The next pass's first draft step behind a pass's output, on a guess (`Guessing`),
+                // where the ten come into RAM under an event: k::BEST on either logits' buffer, a
+                // row a position, and k::COPY_ROW from the saved residuals.
+                let saved = floats(short * dd);
+                let guessing = (top_host.is_some() && draft::guessing()).then(|| {
+                    let ([first_round, second_round], copy_row) = best;
+                    let (part, row) = (floats(short * 2 * k::best().1), floats(4));
+                    let ((found, found_at), (given, given_at)) = (gpu.host_storage(short as u64 * 8, true), gpu.host(draft::GIVEN as u64 + d as u64 * 4, false));
+                    let rounds = |logits: &Buffer| [job(first_round, &[logits, &part, &found], [k::best().1 as u32, 1, 1], Per::Y), job(second_round, &[logits, &part, &found], [1, 1, 1], Per::Y)];
+                    let last_row = job(copy_row, &[&saved, &row, &last], [(dd as u32).div_ceil(256), 1, 1], Per::None);
+                    draft::Guessing { jobs: [rounds(&logits_buffer), rounds(&logits_all)], last_row, row, found: found_at as *const u32, given, given_at, events: [gpu.event(), gpu.event(), gpu.event()] }
+                });
+                let table = hg.bytes(&mut file, "token_embd.weight", head_typ)?;
+                Some(Head { table, q8: head_q8, params: run, fan, x: x.clone(), last, jobs: [first, fanned, cache, rest], state: [cache_k, cache_v, raw, pooled], top: top.map(|top| (top, gpu.staging(80))), top_host, list: head_list, ahead: None, saved, guessing })
+            }
+            _ => None,
+        };
+        drop(file); // before the experts are read: while it is open, every unbuffered read of the file is slower (store.rs)
+        gpu.wait();
+
+        // Which experts live in VRAM, and where: by the warm-up's plan (tiers::plan), but that they share
+        // their buffers with the attention's keys and values. Each attention layer's keys are
+        // one buffer and its values another, a position's from byte 0 on as the kernels file
+        // them; the same buffer holds the VRAM experts of some MoE layers in slots of an expert
+        // each, counted from byte 0 too, from slot `first` on: below it are the keys, at first
+        // those of one batch; the rest of what a full context's keys take holds experts until
+        // the context reaches it (`make_room`). The layers are dealt out by how many experts
+        // they hold, the one with most beside the one with fewest, so that the buffers come out
+        // alike and none is short of experts for the slots its keys leave free.
+        // Without a budget from the driver, 8 GB of experts. The budget can be generous until
+        // VRAM runs short and then shrink, so the buffers are made, the budget is read again,
+        // and if they came within MARGIN of it they are made again for the budget that holds then.
+        let one = store.expert_bytes();
+        let keys = kv_floats as u64 * 4; // bytes of a layer's keys, and of its values, at the full context
+        let shared = 2 * late.len(); // buffers
+        assert!(shared > 0, "a qwen4exp without an attention layer");
+        let room_x = std::env::var("KEYHOLE_ROOM_X").ok().and_then(|x| x.parse().ok()).unwrap_or(1).max(1);
+        let key_bytes = (keys / ctx as u64) as usize;
+        // The keys' room at first is a batch's; lent, the rows' own part of one (LEND_FROM), and a
+        // longer piece makes more (`make_room`).
+        let first = reach((if block.is_some() { LEND_FROM } else { max }) * room_x, ctx, key_bytes, one);
+        let mover = gpu.storage(one as u64); // an expert's room, to move one through (`make_room`)
+        let before = gpu.vram();
+        if let (Some((_, used)), true) = (before, asked > LEND_FROM && std::env::var_os("KEYHOLE_TIMES").is_some()) {
+            let gb = vram.map(|(budget, used)| format!("{:.2} GB of a budget of {:.2}", used as f64 / 1e9, budget as f64 / 1e9));
+            println!("  VRAM beside the shared buffers: {:.3} GB, reckoned before the load {:.3} GB (`beside`; the file's tensors {weights} bytes, the head's {head_weights:?}); before the load {gb:?}", used as f64 / 1e9, reckoned as f64 / 1e9);
+        }
+        let mut room = before.map_or(8e9 + (shared as u64 * keys) as f64, |(budget, used)| budget as f64 - used as f64 - margin);
+        let limit = gpu.device.limits().max_storage_buffer_binding_size as u64;
+        // Lent, the rows' block is one more home, after the shared buffers, of whole layers whose
+        // experts fit its holes (`lenders`): room that costs nothing beside the rows.
+        let holes: &[u32] = block.as_ref().map_or(&[][..], |block| &block.3[..]);
+        let (t_before, mut tries) = (t_open.elapsed().as_secs_f64(), 0);
+        // With a copy engine, and where the CPU may write VRAM (Resizable BAR), the shared buffers are
+        // made mapped (`Gpu::vram_mapped`), so that a pass's moves are packed straight into their slots
+        // and the engine copies only the ones that leave (`Qwen4::moves_dma`): not with KEYHOLE_BAR=0,
+        // nor with the rows' block lent, whose experts are on memory of its own.
+        let bar = gpu.dma.is_some() && gpu.has_mapped_vram() && block.is_none() && std::env::var_os("KEYHOLE_BAR").is_none_or(|v| v != "0");
+        let (hot, recent, slot, home, held, shared_buffers, shared_raw, shared_at) = loop {
+            tries += 1;
+            // As many experts as fit with the keys: a buffer is as long as its keys at least, and
+            // has `first` slots and `spare` more below its experts' count.
+            let size = |held: usize, spare: usize| keys.max((first + spare + held) as u64 * one as u64);
+            // The buffers are as long as their keys whatever the budget says. Where it has not
+            // even that much room, the experts still get the places the keys have not reached,
+            // which cost nothing (reckoned against the room alone, no number of experts fitted
+            // and VRAM held none: 0 for 3,816 free places at 216,000 positions).
+            let fits = room.max((shared as u64 * keys) as f64);
+            let mut n = (vram_bytes.min(fits + (holes.len() * one) as f64).max(0.0) / one as f64) as usize;
+            let (hot, recent, home, held) = loop {
+                let (hot, recent) = plan(warm, n);
+                let held: Vec<usize> = hot.chunks(experts).map(|layer| layer.iter().filter(|&&h| h).count()).collect();
+                let lent = lenders(&held, holes.len());
+                let mut order: Vec<usize> = (0..layers).filter(|&l| !lent[l]).collect();
+                order.sort_by_key(|&l| (held[l], l));
+                let mut home = vec![shared; layers]; // [layer]: the buffer its experts are in (`shared`: the rows' block)
+                if block.is_none() {
+                    for (i, &l) in order.iter().enumerate() {
+                        let i = i % (2 * shared);
+                        home[l] = if i < shared { i } else { 2 * shared - 1 - i };
+                    }
+                } else {
+                    deal_lent(&order, &held, &mut home[..], shared);
+                }
+                let held: Vec<usize> = (0..shared + block.is_some() as usize).map(|b| (0..layers).filter(|&l| home[l] == b).map(|l| held[l]).sum()).collect(); // [buffer]
+                let over = held[..shared].iter().map(|&held| size(held, 0)).sum::<u64>() as f64 - fits;
+                if over <= 0.0 || n == 0 {
+                    break (hot, recent, home, held);
+                }
+                n -= ((over / one as f64).ceil() as usize).clamp(1, n);
+            };
+            // Room that is left, where --vram-gb asks for fewer experts than fit: slots for them
+            // to move to when the keys come, as far as a full context's keys reach. So a hot
+            // set that is pinned beside a full context's keys stays the same experts throughout.
+            let spare = spare_slots(&held[..shared], first, reach(ctx, ctx, key_bytes, one).saturating_sub(first), keys, one, fits);
+            let sizes: Vec<u64> = held[..shared].iter().map(|&held| size(held, spare)).collect();
+            let mut slot = vec![NONE; layers * experts];
+            let (mut next, mut lent) = (vec![first as u32; shared], holes.iter());
+            for (id, s) in slot.iter_mut().enumerate().filter(|(id, _)| hot[*id]) {
+                match home[id / experts] {
+                    b if b < shared => {
+                        *s = next[b];
+                        next[b] += 1;
+                    }
+                    _ => *s = *lent.next().expect("a hole for every expert whose home is the rows' block"),
+                }
+            }
+            assert!(sizes.iter().all(|&bytes| bytes <= limit), "the experts and keys of a buffer do not fit one binding");
+            // In wgpu's memory, whatever their size: these are dropped below, and memory of a buffer's own would stay (Gpu::own).
+            // With a copy engine, which the moves' copies run on (`Qwen4::moves_dma`), on memory of their own
+            // made for both queues (`Gpu::vram_raw`), with their raw handles, given back below if they are made again;
+            // mapped where the CPU packs the moves into them (`bar`). Memory of their own that the card has no room
+            // for is refused (where wgpu's buffers are made past the budget): then, as past the budget, with less.
+            let usage = BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC;
+            let (mut buffers, mut handles, mut memories, mut at, mut short) = (vec![], vec![], vec![], vec![], false);
+            for &bytes in &sizes {
+                if gpu.dma.is_none() {
+                    buffers.push(gpu.buffer(bytes, usage));
+                    continue;
+                }
+                let made = match bar {
+                    true => gpu.vram_mapped(bytes).map(|(buffer, raw, memory, mapped)| (buffer, raw, memory, Some(mapped as usize))),
+                    false => gpu.vram_raw(bytes).map(|(buffer, raw, memory)| (buffer, raw, memory, None)),
+                };
+                let Some((buffer, raw, memory, mapped)) = made else {
+                    short = true;
+                    break;
+                };
+                (buffers.push(buffer), handles.push(raw), memories.push(memory), at.push(mapped));
+            }
+            let unmade: u64 = sizes[memories.len().max(buffers.len())..].iter().sum();
+            buffers.extend(block.as_ref().map(|block| block.4.clone()));
+            handles.extend(block.as_ref().map(|block| block.5));
+            let over = match (before, gpu.vram()) {
+                (Some((_, start)), Some((budget, used))) if used as f64 + margin > budget as f64 => Some(budget as f64 - start as f64 - margin),
+                _ => None,
+            };
+            let less = if short { Some(over.unwrap_or(room).min(room - unmade as f64)) } else { over };
+            match less {
+                Some(less) if less < room && !(short && tries > 8) => {
+                    room = less;
+                    drop(buffers);
+                    gpu.wait(); // frees them
+                    memories.into_iter().for_each(|memory| gpu.free(memory));
+                }
+                _ if short => panic!("VRAM has no room for the experts and the keys: {unmade} bytes of them after {tries} tries"),
+                _ => break (hot, recent, slot, home, held, buffers, handles, at),
+            }
+        };
+        let t_made = t_open.elapsed().as_secs_f64();
+        let hot_buffers: Vec<Buffer> = home.iter().map(|&b| shared_buffers[b].clone()).collect();
+        let hot_raw: Vec<vk::Buffer> = match gpu.dma.is_some() {
+            true => home.iter().map(|&b| shared_raw[b]).collect(),
+            false => vec![],
+        };
+        // Each layer's experts' buffer in the CPU's view, if every one is mapped (`moves::Copier::at`).
+        let hot_at: Vec<usize> = home.iter().map(|&b| shared_at.get(b).copied().flatten()).collect::<Option<Vec<usize>>>().unwrap_or_default();
+        // How often the warm-up used each expert (`make_room`).
+        let mut warm_uses = vec![0u32; layers * experts];
+        (0..warm.tokens).for_each(|t| (0..layers).for_each(|l| warm.ids(t, l).for_each(|id| warm_uses[id as usize] += 1)));
+        // The attention's runs on its keys and values, at their places in each layer's `rest`.
+        for (a, (l, at_prep, at_attend, q_norm, k_norm)) in late.iter().enumerate() {
+            let (cache_k, cache_v) = (&shared_buffers[2 * a], &shared_buffers[2 * a + 1]);
+            let rest = &mut layer[*l].rest;
+            rest.insert(*at_attend, job(attend, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen, &att_scores], [heads as u32, 1, 1], Per::Y));
+            rest.insert(*at_attend, job(attend_scores, &[&params, &q, cache_k, &chosen, &att_scores], score_groups, Per::Short));
+            rest.insert(*at_prep, job(prep, &[&params, &qkv, q_norm, k_norm, &rope, &q, cache_k, cache_v], [(heads + 2 * kv) as u32, 1, 1], Per::Y));
+        }
+        // Step 6's picks and the VRAM experts, now that each layer's buffer and slots exist.
+        let slots: Vec<Buffer> = (0..layers).map(|l| gpu.weights(&slot_bytes(&slot[l * experts..][..experts]))).collect();
+        for (l, jobs) in layer.iter_mut().enumerate() {
+            // The router's picks, through the layer's part of the mask.
+            let layer_mask = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mask, offset: l as u64 * MASKS, size: wgpu::BufferSize::new(MASK) });
+            let entries = [route_out.as_entire_binding(), picked.as_entire_binding(), slots[l].as_entire_binding(), routed.as_entire_binding(), layer_mask, rule.as_entire_binding()];
+            let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[pick].get_bind_group_layout(0), entries: &entries });
+            jobs.rest.push(Job { kernel: pick, bind, grid: [1, 1, 1], per: Per::X, bytes: 0, batch: None });
+            let [(k_in, in_grid), (k_out, out_grid)] = kq_experts.as_ref().map_or([(experts_in, [(ff / kernels::NL_ROWS) as u32, used as u32, 1]), (experts_out, [(d / kernels::NL_ROWS) as u32, 1, 1])], |kx| kx.run[l]);
+            jobs.vram.push(job(k_in, &[&routed, &hot_buffers[l], &hm, &act_experts], in_grid, Per::Z));
+            jobs.vram.push(job(k_out, &[&routed, &hot_buffers[l], &act_experts, &moe_gpu], out_grid, Per::Y));
+        }
+        // With the head, the second half-run of a pass's checking run (`Split`): every run of a
+        // layer again, on the same buffers, each buffer of rows bound h rows on, for every first
+        // half of h positions a pass can have; B's `Pos` for A's, and for the n-gram history the
+        // one B's first position sees. Where the card cannot bind a buffer that far on, none for h.
+        let split = (draft > 0).then(|| {
+            let (b_params, full, b_hist) = (gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST), gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC), floats(9 * dd));
+            // The router's outputs and the picks, whose rows of 513 and 30 words this card (32
+            // bytes) cannot bind from every row on: B's are in buffers of their own, from row 0.
+            let (b_route, b_picked) = (floats(short * (experts + 1)), floats(short * 3 * used));
+            let hist_job = job(ple_hist, &[&params, &b_hist, &ple_cs], threads(dd), Per::None);
+            let align = gpu.device.limits().min_storage_buffer_offset_alignment as u64;
+            let per: std::collections::HashMap<Buffer, u64> = row_bytes.borrow().iter().cloned().chain([(routed.clone(), 112)]).collect(); // routed: kernels::ROUTED, 112 bytes a position
+            let bound = bound.borrow();
+            let own = [(&params, &b_params), (&hist, &b_hist), (&route_out, &b_route), (&picked, &b_picked)];
+            fn rows_on<'a>(per: &std::collections::HashMap<Buffer, u64>, b: &'a Buffer, h: u64) -> wgpu::BindingResource<'a> {
+                match per.get(b) {
+                    Some(&bytes) => wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: b, offset: h * bytes, size: None }),
+                    None => b.as_entire_binding(),
+                }
+            }
+            let remap = |bind: &BindGroup, kernel: usize, h: u64| {
+                let buffers = bound.get(bind).expect("every run of a layer binds buffers whose list is kept");
+                let entries: Vec<_> = (buffers.iter().enumerate())
+                    .map(|(i, b)| {
+                        let resource = match own.iter().find(|(of, _)| *of == b) {
+                            Some((_, b)) => b.as_entire_binding(),
+                            None => rows_on(&per, b, h),
+                        };
+                        wgpu::BindGroupEntry { binding: i as u32, resource }
+                    })
+                    .collect();
+                gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[kernel].get_bind_group_layout(0), entries: &entries })
+            };
+            // The rows B's runs bind h rows on: of every buffer of rows its runs bind but its own,
+            // and of `routed`, which its picks bind with its own router outputs and picks.
+            let shifted: Vec<u64> = (layer.iter().flat_map(|jobs| jobs.mixer.iter().chain(&jobs.rest).chain(&jobs.vram)))
+                .flat_map(|j| bound.get(&j.bind).into_iter().flatten())
+                .filter(|b| !own.iter().any(|(of, _)| of == b))
+                .filter_map(|b| per.get(b).copied())
+                .chain([112])
+                .collect();
+            let jobs: Vec<Option<Vec<[Vec<Job>; 3]>>> = (1..=draft as u64)
+                .map(|h| {
+                    shifted.iter().all(|&bytes| h * bytes % align == 0).then(|| {
+                        (layer.iter().enumerate())
+                            .map(|(l, jobs)| {
+                                let half = |list: &[Job]| -> Vec<Job> {
+                                    (list.iter())
+                                        .map(|j| {
+                                            let bind = match j.kernel == pick {
+                                                // The router's picks, through the layer's part of the mask, as above.
+                                                true => {
+                                                    let layer_mask = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mask, offset: l as u64 * MASKS, size: wgpu::BufferSize::new(MASK) });
+                                                    let entries = [b_route.as_entire_binding(), b_picked.as_entire_binding(), slots[l].as_entire_binding(), rows_on(&per, &routed, h), layer_mask, rule.as_entire_binding()];
+                                                    let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+                                                    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[pick].get_bind_group_layout(0), entries: &entries })
+                                                }
+                                                false => remap(&j.bind, j.kernel, h),
+                                            };
+                                            // A half-run has SHORT positions at most: a product's kernel for a batch is never its.
+                                            let batch = j.batch.as_ref().map(|many| many.iter().filter(|m| m.0 <= SHORT).map(|(most, kernel, bind, grid)| (*most, *kernel, remap(bind, *kernel, h), *grid)).collect());
+                                            Job { kernel: j.kernel, bind, grid: j.grid, per: j.per, bytes: j.bytes, batch }
+                                        })
+                                        .collect()
+                                };
+                                [half(&jobs.mixer), half(&jobs.rest), half(&jobs.vram)]
+                            })
+                            .collect()
+                    })
+                })
+                .collect();
+            let half = match std::env::var("KEYHOLE_HALVES").ok().map(|v| v.parse::<usize>().expect("KEYHOLE_HALVES takes a number of positions")) {
+                Some(0) => None,
+                Some(n) => Some(n),
+                None => Some(0),
+            };
+            if std::env::var_os("KEYHOLE_TIMES").is_some() {
+                let made: Vec<String> = (1..=draft).filter(|h| jobs[h - 1].is_some()).map(|h| h.to_string()).collect();
+                let made = if made.is_empty() { "none".to_string() } else { made.join(", ") };
+                println!("  a checking run in halves: made for a first half of {made} positions (the card binds a buffer from a multiple of {align} bytes on), {}", half.map_or("not used (KEYHOLE_HALVES=0)".to_string(), |n| if n == 0 { "the nearest to half of the run's".to_string() } else { format!("{n} positions") }));
+            }
+            Box::new(Split { jobs, params: b_params, full, history: hist.clone(), hist: b_hist, hist_job, route: (route_out.clone(), b_route), picked: b_picked, events: (0..layers).map(|_| [gpu.event(), gpu.event()]).collect(), half, last: None })
+        });
+        // A long batch's experts by expert. Between a layer's router and the next layer nothing
+        // else uses the mixers' n, g_up and p, nor the VRAM experts' activations: the pairs'
+        // outputs go to n (4 max pairs of d), their gates and activations to g_up, their ups to
+        // act_experts (both hold more), and p is the scratch (at 1,354 positions 32 experts).
+        let room = 4 * max;
+        let (columns, xrow, take) = (floats(4 * room), floats(room), floats(max * used));
+        let same = gpu.weights(&slot_bytes(&(0..room as u32).collect::<Vec<u32>>())); // a pair's activations are its own row
+        // Each layer's gate, up and down by expert: of K-quants by the layer's packings (quants.rs).
+        let parts: Vec<[usize; 3]> = (0..layers).map(|l| kq_experts.as_ref().map_or([grouped_kernels[0], grouped_kernels[1], grouped_kernels[2]], |kx| kx.many[l])).collect();
+        let by = |l: usize, i: usize| &pipes[parts[l][i]];
+        let on = |l: usize, w: &Buffer| [gpu.bind(by(l, 0), &[&columns, w, &hm, &g_up, &xrow]), gpu.bind(by(l, 1), &[&columns, w, &hm, &act_experts, &xrow]), gpu.bind(by(l, 2), &[&columns, w, &g_up, &n, &same])];
+        // The scratch's experts and the pairs a round holds: lent, while the holes hold experts,
+        // what the rows' own part holds (`Lend`), and all of the rows once a long piece has them.
+        let scratch = [(LEND_FROM * row * 4 / one, 4 * LEND_FROM), ((p.size() / one as u64) as usize, room)];
+        let (slots_now, room_now) = scratch[block.is_none() as usize];
+        let grouped = Grouped {
+            kernels: grouped_kernels,
+            parts: parts.clone(),
+            hot: hot_buffers.iter().enumerate().map(|(l, w)| on(l, w)).collect(),
+            scratch: (0..layers).map(|l| on(l, &p)).collect(),
+            act: gpu.bind(&pipes[grouped_kernels[3]], &[&g_up, &act_experts]),
+            sum: gpu.bind(&pipes[grouped_kernels[4]], &[&take, &picked, &n, &moe_gpu]),
+            columns,
+            xrow,
+            take,
+            tiles: kq_experts.as_ref().map_or([[k::many_tiles(ff, k::period(words(d))) as u32, 1], [k::many_tiles(d, k::period(words(ff))) as u32, 1]], |kx| kx.tiles),
+            // A slot's first word, or of K-quants its first vec4 (kquant_kernels::experts_many).
+            unit: (store.expert_bytes() / if kq_experts.is_some() { 16 } else { 4 }) as u32,
+            column: if kq_experts.is_some() { crate::kquant_kernels::TE } else { k::TB },
+            whole: false,
+            room: room_now,
+            slots: slots_now,
+            to: p.clone(),
+            sums: moe_gpu.clone(),
+            from: [0, 1].map(|_| {
+                let (buffer, at) = gpu.host((p.size() / one as u64 * one as u64).max(256), true);
+                (buffer, at, gpu.event(), false)
+            }),
+            rounds: 0,
+        };
+        // KEYHOLE_PAIRS: a pair's second piece's runs, each bound to its own rows where it has
+        // them, its picks through the layer's part of the mask as above (`Pair`, pairs.rs). Its x
+        // and h′ live in rows no other run uses while they wait: up to the n-gram layer in the
+        // attention's (qkv and q), which no layer before the first attention layer uses; from
+        // there on in the n-gram layer's (its outputs and c_s), which no later layer uses.
+        let attending: Vec<usize> = late.iter().map(|t| t.0).collect();
+        let homes = qkv_row >= dd && heads * dim >= d && (0..=ple_layer + 1).all(|l| !attending.contains(&l));
+        let pair = pair_rows.filter(|_| homes).map(|[route2, w2, picked2, routed2]| {
+            let params2 = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+            let home = |l: usize| if l <= ple_layer { (&qkv, &q) } else { (&ple_out, &ple_cs) };
+            let bound = bound.borrow();
+            let jobs = (layer.iter().enumerate())
+                .map(|(l, jobs)| {
+                    let (x2, hm2) = home(l);
+                    let own = [(&params, &params2), (&x, x2), (&hm, hm2), (&route_out, &route2), (&w_ffn, &w2), (&picked, &picked2), (&routed, &routed2)];
+                    let layer_mask = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mask, offset: l as u64 * MASKS, size: wgpu::BufferSize::new(MASK) });
+                    let entries = [route2.as_entire_binding(), picked2.as_entire_binding(), slots[l].as_entire_binding(), routed2.as_entire_binding(), layer_mask, rule.as_entire_binding()];
+                    let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+                    let picks = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[pick].get_bind_group_layout(0), entries: &entries });
+                    let on = |list: &[Job]| -> Vec<Job> {
+                        (list.iter())
+                            .map(|j| match j.kernel == pick {
+                                true => Job { kernel: pick, bind: picks.clone(), grid: j.grid, per: j.per, bytes: j.bytes, batch: None },
+                                false => super::pairs::rebound(&gpu, &pipes, &bound, &own, std::slice::from_ref(j)).remove(0),
+                            })
+                            .collect()
+                    };
+                    Layer { mixer: on(&jobs.mixer), rest: on(&jobs.rest), vram: on(&jobs.vram), guess: on(&jobs.guess) }
+                })
+                .collect();
+            let on2 = |l: usize, w: &Buffer| {
+                let hm2 = home(l).1;
+                [gpu.bind(by(l, 0), &[&grouped.columns, w, hm2, &g_up, &grouped.xrow]), gpu.bind(by(l, 1), &[&grouped.columns, w, hm2, &act_experts, &grouped.xrow]), gpu.bind(by(l, 2), &[&grouped.columns, w, &g_up, &n, &same])]
+            };
+            let (x2, hm2) = home(layers - 1);
+            let rows = [(&x, x2, dd), (&hm, hm2, d), (&route_out, &route2, experts + 1), (&w_ffn, &w2, inject), (&picked, &picked2, 3 * used)];
+            let mut own: Vec<(Buffer, Buffer, u64)> = rows.iter().map(|&(to, from, words)| (to.clone(), from.clone(), 4 * words as u64)).collect();
+            own.push((routed.clone(), routed2.clone(), 112));
+            Box::new(super::pairs::Pair {
+                jobs,
+                params: params2,
+                hm: (0..layers).map(|l| home(l).1.clone()).collect(),
+                moved: (ple_layer, qkv.clone(), ple_out.clone(), (dd * 4) as u64),
+                picked: picked2.clone(),
+                own,
+                staging: [gpu.staging((max * 3 * used * 4) as u64), gpu.staging((max * d * 4) as u64), gpu.staging(guess.size())],
+                hot: hot_buffers.iter().enumerate().map(|(l, w)| on2(l, w)).collect(),
+                scratch: (0..layers).map(|l| on2(l, &p)).collect(),
+                sum: gpu.bind(&pipes[grouped_kernels[4]], &[&grouped.take, &picked2, &n, &moe_gpu]),
+                from: [0, 1].map(|_| {
+                    let (buffer, at) = gpu.host((p.size() / one as u64 * one as u64).max(256), true);
+                    (buffer, at, gpu.event(), false)
+                }),
+                rounds: 0,
+            })
+        });
+        // The hot set goes to VRAM through RAM, 16 experts a time; then RAM gets what a cache
+        // would hold after the warm-up, oldest first so that its own order of eviction is right.
+        let mut packed = vec![0u8; 16 * one];
+        let ids: Vec<u32> = (0..(layers * experts) as u32).filter(|&id| hot[id as usize]).collect();
+        let (mut reading, mut writing, mut into_block) = (0.0, 0.0, (0.0, 0)); // with KEYHOLE_TIMES, below
+        for chunk in ids.chunks(16) {
+            let t = Instant::now();
+            store.get(chunk)?;
+            let read = t.elapsed().as_secs_f64();
+            pack(&store, chunk, &mut packed);
+            for (&id, from) in chunk.iter().zip(packed.chunks_exact(one)) {
+                gpu.queue.write_buffer(&hot_buffers[id as usize / experts], slot[id as usize] as u64 * one as u64, from);
+            }
+            gpu.wait();
+            let written = t.elapsed().as_secs_f64() - read;
+            (reading, writing) = (reading + read, writing + written);
+            if chunk.iter().any(|&id| home[id as usize / experts] == shared) {
+                into_block = (into_block.0 + written, into_block.1 + 1);
+            }
+        }
+        let t_hot = t_open.elapsed().as_secs_f64();
+        for ids in recent[recent.len().saturating_sub(store.slots)..].chunks(16) {
+            store.get(ids)?;
+        }
+        store.loaded();
+        if std::env::var_os("KEYHOLE_TIMES").is_some() {
+            let probe = probe.map_or(String::new(), |(_, secs)| format!(", {secs:.2} s of it learning the budget"));
+            let block = if into_block.1 > 0 { format!(", {:.2} s of it the {} pieces into the rows' block", into_block.0, into_block.1) } else { String::new() };
+            let t = t_open.elapsed().as_secs_f64();
+            println!("  the load's time: {t_before:.2} s until the shared buffers are sized{probe}, {:.2} s to make them in {tries} tries, {:.2} s to fill VRAM's experts ({reading:.2} s reading, {writing:.2} s packing and writing in {} pieces{block}), {:.2} s RAM's", t_made - t_before, t_hot - t_made, ids.len().div_ceil(16), t - t_hot);
+        }
+        // From here on RAM lets go of its least worthy expert, not of the one unused the longest
+        // (store.rs): every position then ends with `store.token()`.
+        if by_worth {
+            store.keep_by_worth(400);
+        }
+
+        // The hand-off's memory, for the positions of a short run.
+        let ((x_host, x_back), (cpu_host, cpu_out)) = (gpu.host((short * (d * 4 + 12 * used)) as u64, true), gpu.host((short * d) as u64 * 4, false));
+        let (start_host, start_out) = gpu.host((short * 2 * d) as u64 * 4, false);
+        let (mask_host, mask_out) = gpu.host(layers as u64 * MASKS, false);
+        let moved_room = MOVED.max(MOVES[1] * copies);
+        let (moved_host, moved_out, moved_raw) = gpu.host_raw((moved_room * one) as u64, false);
+        // Where the moves' leavers go back into RAM from (`Back`): memory the CPU caches, as it reads it.
+        let back = match std::env::var_os("KEYHOLE_BACK").is_some_and(|v| v == "0") {
+            true => None,
+            false => {
+                let ((buffer, at, raw), event) = (gpu.host_raw((moved_room * one) as u64, true), gpu.event());
+                store.copies_from(gpu.watcher(event));
+                Some((Back { buffer, at: at as *const u8, event }, raw))
+            }
+        };
+        let (back, back_raw) = back.map_or((None, None), |(back, raw)| (Some(back), Some(raw)));
+        // With a copy engine, a pass's moves are copied on it, beside the draft steps (`Qwen4::moves_dma`).
+        let copier = gpu.dma.is_some().then(|| super::moves::Copier { hot: hot_raw, moved: moved_raw, back: back_raw, at: hot_at });
+        let rows = Rows {
+            picked_staging: gpu.staging((max * 3 * used * 4) as u64),
+            guess_staging: gpu.staging(guess.size()),
+            guess,
+            x_staging: gpu.staging((max * d * 4) as u64),
+            record_staging: gpu.staging(record_buffer.size()),
+            last,
+        };
+        // From here on a buffer is wgpu's again: what is made after the load (the record's room,
+        // whatever a later caller makes for one request) is dropped again, and memory of a
+        // buffer's own would stay.
+        gpu.own = false;
+        let m = Qwen4 {
+            head,
+            in_vram: ids.len(),
+            vram: gpu.vram(),
+            slot,
+            slots,
+            hot: hot_buffers,
+            first,
+            key_bytes,
+            home,
+            held,
+            kept_first: first,
+            warm: warm_uses,
+            mover,
+            room_x,
+            lend: block.map(|(_, at, bytes, holes, _, _)| Lend { holes, rows: at.into_iter().zip(widths.map(|w| w as u64 * 4)).collect(), buffer: shared, out: false, scratch, bytes, given: vec![], coming: vec![], since: 0 }),
+            probe,
+            still: false,
+            moves: BY_MODE,
+            recent: tiers::Recent::new(layers * experts),
+            by_worth,
+            written: vec![0; layers * experts],
+            seeded: vec![0; layers * experts],
+            written_first: std::env::var_os("KEYHOLE_WRITTEN").map_or(true, |v| v != "0"),
+            kv16,
+            turn: [0; 8],
+            drafted: [[0; SHORT]; SHORT],
+            moves_due: 0,
+            pass_step: false,
+            guess: None,
+            guess_out: false,
+            head_wait: None,
+            guessed: [[0; 2]; 2],
+            draft,
+            lookup: (copied > 0).then(lookup::Lookup::new).flatten(),
+            sure: BY_RULE,
+            sampled: None,
+            copies,
+            ring: 0,
+            hist: hist_at,
+            left: vec![],
+            back,
+            long: LONG,
+            scratch_from: SCRATCH_FROM,
+            trades: TRADES,
+            grouped,
+            pair,
+            moved_host,
+            moved_out,
+            moved_room,
+            copier,
+            copying: vec![],
+            many: vec![],
+            no_wait: false,
+            wanted: 1,
+            wants: vec![0; layers * experts],
+            read_rule: ReadRule::from_env(layers * experts)?,
+            table: vec![],
+            kept: vec![],
+            mask,
+            mask_host,
+            mask_out,
+            mask_exact: true,
+            rule,
+            stand: 0,
+            wait: 1,
+            share: 0.0,
+            batch_max: max,
+            made: max,
+            broken: false,
+            store,
+            layers,
+            vocab,
+            experts,
+            used,
+            ctx,
+            pos: 0,
+            d,
+            embedding: embd.offset,
+            embed_typ: embd.typ,
+            row_reads,
+            ngram_reads,
+            rows_waited: 0.0,
+            ngram,
+            before: [None; 2],
+            image_token,
+            pictures: vec![],
+            rope,
+            turns,
+            turned: false,
+            events: (0..layers).map(|_| [gpu.event(), gpu.event()]).collect(),
+            warm_up,
+            split,
+            logits_staging: gpu.staging((short * vocab) as u64 * 4),
+            pipes,
+            kinds,
+            labels,
+            layer,
+            output,
+            output_all,
+            logits_all,
+            short,
+            params,
+            h,
+            hm,
+            picked,
+            cpu_in,
+            ple_in,
+            state,
+            raws,
+            raw_ring,
+            checkpoints: vec![],
+            pinned: [None; 2],
+            spare: vec![],
+            logits_buffer,
+            record_buffer,
+            rows,
+            start_host,
+            start_out,
+            x_host,
+            x_back,
+            cpu_host,
+            cpu_out,
+            logits: vec![0.0; vocab],
+            sum: vec![0.0; short * d],
+            stats: Stats::default(),
+            record: false,
+            inputs: vec![],
+            mixed: vec![],
+            routed: vec![],
+            trace: std::env::var_os("KEYHOLE_TRACE").map(|path| io::BufWriter::new(File::create(path).expect("KEYHOLE_TRACE names a file that cannot be written"))),
+            times: std::env::var_os("KEYHOLE_TIMES").map(|_| Times::default()),
+            scores: crate::scores::Scores::from_env(&g, layers, experts, d, used)?,
+            watch: std::env::var_os("KEYHOLE_BUDGET").filter(|v| v != "0").map(|_| Watch { since: Instant::now(), last: Instant::now(), tokens: 0, longest: 0.0, parts: [0.0; 3], clock: [0.0; 2] }),
+            ahead: vec![],
+            gpu,
+        };
+        m.lent_right();
+        Ok(m)
+    }
+}

@@ -1,0 +1,1116 @@
+[
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is the capital of France?"
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "Name a prime number."
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "Name a prime number."
+   }
+  ],
+  "reasoning_effort": "low"
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "Name a prime number."
+   }
+  ],
+  "reasoning_effort": "xhigh"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello!"
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": " \n "
+   },
+   {
+    "role": "user",
+    "content": "Hello!"
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": ""
+   },
+   {
+    "role": "user",
+    "content": "Hello!"
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "Hello!"
+   }
+  ],
+  "reasoning_effort": "none"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hello!"
+   }
+  ],
+  "reasoning_effort": "none"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is the weather in Paris?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "What is the weather in Paris?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "Read",
+     "description": "Reads a file from the local filesystem.\n\nUsage:\n- The file_path parameter must be an absolute path, not a relative path",
+     "parameters": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+       "file_path": {
+        "description": "The absolute path to the file to read",
+        "type": "string"
+       },
+       "offset": {
+        "description": "The line number to start reading from",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "limit": {
+        "description": "The number of lines to read",
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "file_path"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "\t"
+   },
+   {
+    "role": "user",
+    "content": "Hi."
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "now",
+     "parameters": {
+      "type": "object",
+      "properties": {}
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "Ping."
+    }
+   }
+  ],
+  "reasoning_effort": "low"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi."
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "edit_files",
+     "description": "Edit several files at once: «ünïcödé» \"quoted\" \\ back\tslash <b>tags</b> & 😀.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "paths": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "ranges": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "start": {
+           "type": "integer"
+          },
+          "end": {
+           "type": "integer"
+          }
+         }
+        }
+       },
+       "dry_run": {
+        "type": "boolean",
+        "default": false
+       },
+       "ratio": {
+        "type": "number",
+        "default": 0.5
+       },
+       "target": {
+        "oneOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "integer"
+         }
+        ]
+       },
+       "meta": {
+        "type": [
+         "object",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "paths"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning_effort": "none"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi."
+   },
+   {
+    "role": "assistant",
+    "content": "Hello! How can I help?",
+    "reasoning_content": "A greeting.\nAnswer it."
+   },
+   {
+    "role": "user",
+    "content": "What is 2+2?"
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "Hi."
+   },
+   {
+    "role": "assistant",
+    "content": "  Hello!\n\n",
+    "reasoning_content": "\n  Greet back. \n"
+   },
+   {
+    "role": "user",
+    "content": "  And again?  \n"
+   },
+   {
+    "role": "assistant",
+    "content": "Hello again."
+   },
+   {
+    "role": "user",
+    "content": "Bye."
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a careful assistant. Answer in one sentence."
+   },
+   {
+    "role": "user",
+    "content": "What is the weather in Paris?"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c1",
+    "content": "{\"temperature\": 18, \"sky\": \"clear\"}"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is the weather in Paris?"
+   },
+   {
+    "role": "assistant",
+    "content": "Let me look that up.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c1",
+    "content": "18 C"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Compare the weather in Paris and in Oslo."
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "I need both cities, one call each.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c1",
+    "content": "18 C, clear"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Now Oslo.",
+    "tool_calls": [
+     {
+      "id": "c2",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"Oslo\",\"unit\":\"celsius\",\"days\":0}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c2",
+    "content": "4 C, rain"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Compare the weather in Paris and in Oslo."
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "reasoning_content": "I need both cities, one call each.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Paris\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c1",
+    "content": "18 C, clear"
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "Now Oslo.",
+    "tool_calls": [
+     {
+      "id": "c2",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"Oslo\",\"unit\":\"celsius\",\"days\":0}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c2",
+    "content": "4 C, rain"
+   },
+   {
+    "role": "assistant",
+    "content": "Paris is warmer: 18 C against 4 C.",
+    "reasoning_content": "Compare."
+   },
+   {
+    "role": "user",
+    "content": "And tomorrow?"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning_effort": "low"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Weather in Paris and Oslo?"
+   },
+   {
+    "role": "assistant",
+    "content": "Both at once.",
+    "reasoning_content": "Two calls.",
+    "tool_calls": [
+     {
+      "id": "c1",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\": \"Paris\"}"
+      }
+     },
+     {
+      "id": "c2",
+      "type": "function",
+      "function": {
+       "name": "get_weather",
+       "arguments": "{\"location\":\"Oslo\"}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c1",
+    "content": "18 C"
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "c2",
+    "content": "  4 C, rain\n"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You work on a code base.\nBe brief."
+   },
+   {
+    "role": "user",
+    "content": "Fix the typos in src."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "e1",
+      "type": "function",
+      "function": {
+       "name": "edit_files",
+       "arguments": "{\"paths\":[\"src/a.rs\",\"lab/ä b.py\"],\"ranges\":[{\"start\":1,\"end\":2}],\"dry_run\":true,\"ratio\":1e3,\"target\":\"here\",\"meta\":null,\"z\":{\"q\":\"say \\\"hi\\\"\\n\\ttab <&'> 😀\"},\"n\":-0.001}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "e1",
+    "content": "src/main.rs:12: // TODO: \"fix\" this\\that\n\tlab/x.py:3: # TODO <later> & 'soon' é 😀"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "edit_files",
+     "description": "Edit several files at once: «ünïcödé» \"quoted\" \\ back\tslash <b>tags</b> & 😀.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "paths": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "ranges": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "start": {
+           "type": "integer"
+          },
+          "end": {
+           "type": "integer"
+          }
+         }
+        }
+       },
+       "dry_run": {
+        "type": "boolean",
+        "default": false
+       },
+       "ratio": {
+        "type": "number",
+        "default": 0.5
+       },
+       "target": {
+        "oneOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "integer"
+         }
+        ]
+       },
+       "meta": {
+        "type": [
+         "object",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "paths"
+      ]
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "Read",
+     "description": "Reads a file from the local filesystem.\n\nUsage:\n- The file_path parameter must be an absolute path, not a relative path",
+     "parameters": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+       "file_path": {
+        "description": "The absolute path to the file to read",
+        "type": "string"
+       },
+       "offset": {
+        "description": "The line number to start reading from",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "limit": {
+        "description": "The number of lines to read",
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "file_path"
+      ],
+      "additionalProperties": false
+     }
+    }
+   },
+   {
+    "type": "function",
+    "function": {
+     "name": "get_weather",
+     "description": "Get the current weather in a city.",
+     "parameters": {
+      "type": "object",
+      "properties": {
+       "location": {
+        "type": "string",
+        "description": "The city, e.g. Paris"
+       },
+       "unit": {
+        "type": "string",
+        "enum": [
+         "celsius",
+         "fahrenheit"
+        ],
+        "default": "celsius"
+       },
+       "days": {
+        "type": "integer",
+        "description": "How many days ahead, 0 for today.",
+        "minimum": 0,
+        "maximum": 10.0
+       }
+      },
+      "required": [
+       "location"
+      ]
+     }
+    }
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Ping."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "p",
+      "type": "function",
+      "function": {
+       "name": "ping",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "p",
+    "content": "pong"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "Ping."
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a Claude agent.\nCWD: C:\\scratch"
+   },
+   {
+    "role": "user",
+    "content": "What is the colour of the day? It is in note.txt."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "reasoning_content": "I should read note.txt.",
+    "tool_calls": [
+     {
+      "id": "toolu_1_0",
+      "type": "function",
+      "function": {
+       "name": "Read",
+       "arguments": "{\"file_path\": \"C:/scratch/note.txt\", \"offset\": 1, \"limit\": 2000}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "toolu_1_0",
+    "content": "1\tThe colour of the day is teal.\n2\t"
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "Read",
+     "description": "Reads a file from the local filesystem.\n\nUsage:\n- The file_path parameter must be an absolute path, not a relative path",
+     "parameters": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+       "file_path": {
+        "description": "The absolute path to the file to read",
+        "type": "string"
+       },
+       "offset": {
+        "description": "The line number to start reading from",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "limit": {
+        "description": "The number of lines to read",
+        "type": "integer",
+        "exclusiveMinimum": 0,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "file_path"
+      ],
+      "additionalProperties": false
+     }
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "First part."
+     },
+     {
+      "type": "text",
+      "text": "Second part."
+     }
+    ]
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": "Ping."
+   },
+   {
+    "role": "assistant",
+    "content": null,
+    "tool_calls": [
+     {
+      "id": "p",
+      "type": "function",
+      "function": {
+       "name": "ping",
+       "arguments": "{}"
+      }
+     }
+    ]
+   },
+   {
+    "role": "tool",
+    "tool_call_id": "p",
+    "content": [
+     {
+      "type": "text",
+      "text": "po"
+     },
+     {
+      "type": "text",
+      "text": "ng"
+     }
+    ]
+   }
+  ],
+  "tools": [
+   {
+    "type": "function",
+    "function": {
+     "name": "ping",
+     "description": "Ping."
+    }
+   }
+  ]
+ },
+ {
+  "messages": [
+   {
+    "role": "tool",
+    "tool_call_id": "x",
+    "content": "18 C"
+   },
+   {
+    "role": "user",
+    "content": "Hi."
+   }
+  ],
+  "reasoning_effort": "medium"
+ },
+ {
+  "messages": [
+   {
+    "role": "user",
+    "content": " Hi\u000b \f"
+   },
+   {
+    "role": "assistant",
+    "content": "\u000bHello　",
+    "reasoning_content": " "
+   },
+   {
+    "role": "user",
+    "content": "Ok\r\n"
+   }
+  ],
+  "reasoning_effort": "low"
+ }
+]

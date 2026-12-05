@@ -1,0 +1,49 @@
+/* A picture seen whole (ui/viewer.js, ui/zoom.js): over the window on a dark ground in both looks, the picture on a
+   stage that zooms and drags it, a bar of its facts on top, a bar of tools below, the pictures before and after at
+   the sides. The bars are drawn on the ground in light colours of their own, as the ground is dark in both looks. */
+
+img.viewable { cursor: zoom-in; }
+img.viewable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.viewer { position: fixed; inset: 0; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: transparent; color: #e8e9ec; overflow: hidden; }
+.viewer[open] { display: block; }
+.viewer::backdrop { background: rgb(8 9 11 / 94%); }
+.viewer button { font-family: var(--font); }
+
+.viewer-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; }
+.viewer-stage.pannable { cursor: grab; }
+.viewer-stage.dragging { cursor: grabbing; }
+.viewer-img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; will-change: transform; user-select: none; -webkit-user-drag: none;
+    background: repeating-conic-gradient(#2a2c31 0 25%, #1f2125 0 50%) 0 0 / 16px 16px; box-shadow: 0 16px 56px rgb(0 0 0 / 55%);
+    transition: transform 0.18s cubic-bezier(0.2, 0.7, 0.3, 1); }
+.viewer-img.moving { transition: none; }
+.viewer-img.pixels { image-rendering: pixelated; }
+@media (prefers-reduced-motion: reduce) { .viewer-img { transition: none; } }
+
+.viewer-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 14px; padding: 12px 14px 32px; background: linear-gradient(rgb(8 9 11 / 88%), rgb(8 9 11 / 0%)); pointer-events: none; }
+.viewer-top > * { pointer-events: auto; }
+.viewer-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.viewer-name { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-facts, .viewer-count { color: #a4a9b2; font: var(--small) var(--mono); white-space: nowrap; }
+.viewer-note { color: #3dd68c; font-size: var(--small); white-space: nowrap; }
+.viewer-note.bad { color: #f0846a; }
+
+.viewer-tool { display: grid; place-items: center; min-width: 34px; height: 34px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent; color: #e8e9ec; cursor: pointer; }
+.viewer-tool:hover:not(:disabled) { background: rgb(255 255 255 / 10%); }
+.viewer-tool:disabled { opacity: 0.35; cursor: default; }
+.viewer-tool:focus-visible, .viewer-nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.viewer-close { border: 1px solid rgb(255 255 255 / 14%); background: rgb(255 255 255 / 5%); }
+.viewer-percent { min-width: 62px; font: 500 var(--small) var(--mono); }
+.viewer-one { font: 600 var(--small) var(--mono); }
+
+.viewer-tools { position: absolute; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; padding: 4px; border: 1px solid rgb(255 255 255 / 10%); border-radius: 12px;
+    background: rgb(22 23 27 / 88%); backdrop-filter: blur(12px); box-shadow: 0 10px 32px rgb(0 0 0 / 45%); }
+.viewer-sep { width: 1px; height: 20px; margin: 0 5px; background: rgb(255 255 255 / 12%); }
+
+.viewer-nav { position: absolute; top: 50%; display: grid; place-items: center; width: 44px; height: 44px; margin-top: -22px; border: 1px solid rgb(255 255 255 / 12%); border-radius: 50%;
+    background: rgb(22 23 27 / 72%); backdrop-filter: blur(8px); color: #e8e9ec; cursor: pointer; }
+.viewer-nav:hover:not(:disabled) { background: rgb(40 42 48 / 90%); }
+.viewer-nav:disabled { opacity: 0.3; cursor: default; }
+.viewer-nav[hidden] { display: none; }
+.viewer-nav.prev { left: 16px; }
+.viewer-nav.next { right: 16px; }

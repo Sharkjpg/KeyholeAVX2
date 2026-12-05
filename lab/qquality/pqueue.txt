@@ -1,0 +1,17 @@
+Write the file src/pqueue.mjs: an ES module of 60 to 120 lines, with no imports, that exports one class.
+
+PriorityQueue is a binary min-heap of items with numeric priorities, in which an item's priority can be changed.
+
+- new PriorityQueue() makes an empty queue.
+- push(item, priority) adds an item and returns the queue. Items are told apart as a Map tells its keys apart. It throws an Error if the item is already in the queue.
+- pop() removes and returns the item with the lowest priority, or undefined if the queue is empty. Among items of equal priority the one pushed first comes first; update does not change that order.
+- peek() returns that item without removing it, or undefined.
+- has(item) returns true or false.
+- priority(item) returns its priority, or undefined if it is not in the queue.
+- update(item, priority) changes an item's priority and returns true, or returns false if the item is not in the queue.
+- remove(item) removes an item wherever it is and returns true, or returns false if it is not in the queue.
+- size is a getter: the number of items.
+- toArray() returns the items in the order pop() would return them, and leaves the queue as it is.
+- push, pop, update and remove take O(log n) steps: keep each item's place in the heap in a Map, and never search the heap for an item.
+
+Write it with one Write call (mode "create"). Run nothing.

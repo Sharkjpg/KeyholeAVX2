@@ -1,0 +1,539 @@
+//! A token's step (`step`, `write`): a run of the layers on the GPU and the CPU, and what
+//! never waiting and recording switch on.
+
+use super::*;
+
+impl Qwen4 {
+    /// Writes a line to the trace, if one is kept.
+    pub(super) fn traced(&mut self, line: impl FnOnce(&Qwen4) -> String) {
+        if self.trace.is_some() {
+            let line = line(self);
+            let _ = writeln!(self.trace.as_mut().unwrap(), "{line}");
+        }
+    }
+
+    /// From now on a step never waits for the SSD (module documentation): `ahead` must be 0
+    /// (reading the next layer's guesses within a token is not
+    /// built), `wanted` as its field says. Setting `no_wait` alone does the same at the next
+    /// step, batch or restart.
+    pub fn never_wait(&mut self, ahead: usize, wanted: usize) -> io::Result<()> {
+        assert!(ahead == 0, "never waiting, reading ahead within a token is not built: --no-wait 0 only");
+        (self.no_wait, self.wanted) = (true, wanted);
+        self.switch_on()
+    }
+
+    /// What never waiting needs once: the embedding table in RAM (its row would wait behind the
+    /// experts on their way), and what VRAM and RAM hold
+    /// now, for `restart`.
+    pub(super) fn switch_on(&mut self) -> io::Result<()> {
+        if !self.no_wait || !self.kept.is_empty() {
+            return Ok(());
+        }
+        if self.table.is_empty() {
+            self.table = self.embed_table()?;
+        }
+        self.store.keep();
+        (self.kept, self.kept_first) = (self.slot.clone(), self.first);
+        Ok(())
+    }
+
+    /// Layer `l`'s mask for its router into mask_host, for the GPU to copy in: the experts VRAM
+    /// or RAM holds (RAM from the moment a read starts).
+    pub(super) fn mask_to_host(&self, l: usize) {
+        mask_to_host(&self.slot, &self.store, self.experts, self.mask_out, l);
+    }
+
+    /// With `record`, room for h of every layer of RECORDED positions (126 MB), made the first
+    /// time it is needed, so that VRAM holds it only for the commands that record.
+    pub(super) fn record_room(&mut self) {
+        let bytes = (self.layers * self.recorded() * self.d * 4) as u64;
+        if self.record && self.record_buffer.size() < bytes {
+            self.record_buffer = self.gpu.storage(bytes);
+            self.rows.record_staging = self.gpu.staging(bytes);
+            self.ahead.clear(); // commands made ahead copy into the buffers that were
+        }
+    }
+
+    /// Every router may pick every expert again: exact.
+    pub(super) fn exact_mask(&mut self) {
+        if !self.mask_exact {
+            self.gpu.queue.write_buffer(&self.mask, 0, &vec![0xff; self.layers * MASKS as usize]);
+            self.gpu.queue.write_buffer(&self.rule, 0, &k::rule(0, 0, 0.0));
+            self.mask_exact = true;
+        }
+    }
+
+    /// Runs one token through the model. Returns the logits of the token after it. After an
+    /// error the sequence is half done, and every step and batch refuses to run until `rewind`
+    /// or `restart` has started it over.
+    pub fn step(&mut self, token: u32) -> io::Result<&[f32]> {
+        let began = Instant::now();
+        if let Some(t) = &mut self.times {
+            t.enter();
+        }
+        self.fits(&[token])?;
+        self.lend_back()?; // the rows lent: a read is over when a token is written
+        self.begin()?;
+        let tally = self.tally();
+        self.step_inner(&[token], false, false)?;
+        self.wrote(tally);
+        self.lent_reads();
+        if let Some(lookup) = &mut self.lookup {
+            lookup.put(self.pos - 1, &[token]); // the context's tokens, for copies out of them (lookup.rs)
+        }
+        // The head, if it is loaded, keeps up: the position's entry in its cache.
+        if self.head.is_some() {
+            self.head_run(self.pos - 1, &[token], 1, false, Some(0), 1);
+        }
+        self.keep(EVERY);
+        self.broken = false;
+        if let Some(t) = &mut self.times {
+            t.left = Some(Instant::now());
+        }
+        self.watched(1, began);
+        Ok(&self.logits)
+    }
+
+    /// The picks so far by where their experts were, and those stood in for (`wrote`).
+    pub(super) fn tally(&self) -> [usize; 4] {
+        [self.stats.from_vram, self.stats.from_ram, self.stats.from_ssd, self.stats.substitutes]
+    }
+
+    /// Counts the positions whose picks `routed` holds as written: what written tokens use
+    /// keeps its place in VRAM across a prompt's pieces (`piece`), and KEYHOLE_TURNS says where
+    /// they found their experts (`tally` before their run; of a pass, the positions taken back
+    /// are among the picks, not among the tokens).
+    pub(super) fn wrote(&mut self, tally: [usize; 4]) {
+        let (layers, used, experts) = (self.layers, self.used, self.experts);
+        for (i, row) in self.routed.chunks(used).enumerate() {
+            for &e in row.iter().filter(|&&e| e != NONE) {
+                self.written[i % layers * experts + e as usize] += 1;
+            }
+        }
+        let after = self.tally();
+        self.turn[0] += self.routed.len() / (layers * used);
+        (0..4).for_each(|i| self.turn[1 + i] += after[i] - tally[i]);
+    }
+
+    /// Writes on from `token`, the last token written and not yet run: runs it and hands `pick`
+    /// the logits after it; `pick` returns the token written there and whether the reply goes
+    /// on past it. Without the head (`draft` 0) that is a step. With it, a pass
+    /// (docs/qwen4-mtp.md section 12): the head drafts the tokens it expects to follow
+    /// (`drafts`), the model runs `token` and the drafts as one short run, each position with a
+    /// step's bits while no expert moves, and `pick` is asked position by position: while its
+    /// token is the draft that was run next and the reply goes on, that draft is the text and
+    /// the logits after it follow. The first token of `pick` that is not the draft run next (or
+    /// past which the reply does not go on) is the next call's `token`, and the positions run
+    /// past it are taken back (`take_back`). So `pick` is called once for every token run that
+    /// stays, in order, as `step`'s caller would call it: a sampler draws as it does without
+    /// the head, and at temperature 0 the text is the text without it.
+    pub fn write(&mut self, token: u32, pick: &mut dyn FnMut(&[f32]) -> (u32, bool)) -> io::Result<()> {
+        self.pass(token, &mut |m: &Qwen4, at: usize| pick(&m.logits[at * m.vocab..][..m.vocab]))
+    }
+
+    /// `write` for a caller that writes the most likely token at every position, as sampling.rs's
+    /// `most_likely` finds it. `go_on` is told each token written and says whether the reply goes
+    /// on past it.
+    pub fn write_most_likely(&mut self, token: u32, go_on: &mut dyn FnMut(u32) -> bool) -> io::Result<()> {
+        self.pass(token, &mut |m: &Qwen4, at: usize| {
+            let best = most_likely(&m.logits[at * m.vocab..][..m.vocab]);
+            (best, go_on(best))
+        })
+    }
+
+    /// Before a step or batch changes the sequence: refuses if one before it failed half way,
+    /// and counts this one as failed until it is done.
+    pub(super) fn begin(&mut self) -> io::Result<()> {
+        if self.broken {
+            return Err(io::Error::other("a step or batch before failed half way through the sequence: rewind or restart it first"));
+        }
+        self.broken = true;
+        Ok(())
+    }
+
+    /// A step, or a short run: up to `short` tokens together, every layer for all of them with
+    /// the step's hand-off (module documentation), then the output for the last, or with `all`
+    /// for each, into `logits` ([position][vocab]). Each position gets what a step gives it
+    /// alone, to the bit, while no expert moves. `routed` is then [position][layer][used], and
+    /// with `record`, `inputs` and `mixed` [position][layer][d]. `checked`: a pass's checking
+    /// run (`write`), of which some positions may be taken back: every position's output is
+    /// computed on the run's own rows, which leaves its residual in x, and what only the
+    /// positions that stay may do is left to `take_back`: the n-gram history's update, the
+    /// moves, the count of tokens for what RAM keeps, the copy the recurrent state is in.
+    pub(super) fn step_inner(&mut self, tokens: &[u32], all: bool, checked: bool) -> io::Result<()> {
+        self.copied(); // the moves' copies on the copy engine fill slots this run reads
+        let (count, d, layers, used, vocab) = (tokens.len(), self.d, self.layers, self.used, self.vocab);
+        let recorded = self.recorded(); // positions a layer has in the record buffer
+        assert!(count <= self.short.min(self.rows_room()) && self.pos + count <= self.ctx, "{count} tokens at position {} do not fit a short run of {} in a context of {}", self.pos, self.short, self.ctx);
+        assert!(!self.record || count <= recorded, "a run records at most {RECORDED} positions");
+        // A pass's checking run of two positions or more goes in two halves (`Split`), its first
+        // `split` positions and the others: by rule as near half of them as the card binds them;
+        // a run that records, or keeps the router's scores, in one piece.
+        let split = self.split.as_ref().and_then(|s| {
+            let made = |h: usize| h >= 1 && h < count && s.jobs.get(h - 1).is_some_and(|jobs| jobs.is_some());
+            match s.half? {
+                0 => (1..count).filter(|&h| made(h)).min_by_key(|&h| (2 * h).abs_diff(count)),
+                n => made(n).then_some(n),
+            }
+        });
+        let split = split.filter(|_| checked && !self.record && self.scores.is_none() && self.warm_up.is_none() && self.lend.is_none());
+        if let Some(s) = &mut self.split {
+            s.last = split;
+        }
+        self.moves_made()?; // a pass's, if no draft step came after it
+        self.record_room();
+        self.make_room(self.pos + count)?;
+        (self.routed.clear(), self.inputs.clear(), self.mixed.clear());
+        self.routed.resize(count * layers * used, NONE);
+        if self.record {
+            self.inputs.resize(count * layers * d, 0.0);
+        }
+        let t0 = Instant::now();
+        // The embeddings now; the n-gram rows are on their way, and the layer that needs them is
+        // the model's second: `cpu_part` takes them where the layer before it ends. (Were the
+        // n-gram layer the first, they would be waited for here.)
+        let embeddings = self.rows_ask(tokens)?;
+        let early = if self.hist.0 == 0 { Some(self.rows_take()?) } else { None };
+        let rows_took = t0.elapsed().as_secs_f64();
+        self.stats.ssd += rows_took;
+        self.rows_waited = 0.0;
+        self.send_back()?;
+        let ahead_took = t0.elapsed().as_secs_f64() - rows_took;
+        let t0 = Instant::now();
+        // The run before is done, so its events can be cleared before this run's work goes.
+        for &e in self.events.iter().chain(self.split.iter().filter(|_| split.is_some()).flat_map(|s| s.events.iter())).flatten() {
+            self.gpu.reset(e);
+        }
+        // Safety: start_host is 2 d floats a position of a short run, mapped for the program's
+        // life: every position's embedding, then every position's n-gram rows. The GPU copies
+        // the embeddings only in this run's first submission, after this write, and the n-gram
+        // rows only behind the event that `cpu_part` sets after it has written them; the run
+        // before is done.
+        assert!(embeddings.len() == count * d && early.as_ref().map_or(true, |ngram| ngram.len() == count * d), "a row of another length");
+        unsafe { std::ptr::copy_nonoverlapping(bytes(&embeddings).as_ptr(), self.start_out, count * d * 4) };
+        if let Some(ngram) = &early {
+            unsafe { std::ptr::copy_nonoverlapping(bytes(ngram).as_ptr(), self.start_out.add(count * d * 4), count * d * 4) };
+        }
+        crate::gpu::wrote_host(); // the run's first submission copies these
+        if let Some(w) = &self.warm_up {
+            w.begin();
+        }
+        let rows = (count * d * 4) as u64; // a row of d floats for every position
+        assert!(self.has_room(self.pos + count), "a run of {count} at position {} without room for its keys: they would be written over experts", self.pos);
+        match (split, &self.split) {
+            // In halves: A's `Pos` from the run's copy of the recurrent state, B's from the copy
+            // A's last position leaves, and the whole run's for the output.
+            (Some(h), Some(s)) => {
+                self.gpu.queue.write_buffer(&self.params, 0, &k::run(self.pos, h, 0, self.ring));
+                self.gpu.queue.write_buffer(&s.params, 0, &k::run(self.pos + h, count - h, 0, k::ring(self.ring, h, h, self.copies)));
+                self.gpu.queue.write_buffer(&s.full, 0, &k::run(self.pos, count, 0, self.ring));
+            }
+            _ => self.gpu.queue.write_buffer(&self.params, 0, &k::run(self.pos, count, 0, self.ring)),
+        }
+        // Never waiting, each router picks among what VRAM and RAM hold: layer 0's mask now, each
+        // later layer's at the end of the CPU's part of the layer before (`cpu_part`).
+        match self.no_wait {
+            true => {
+                self.switch_on()?;
+                self.gpu.queue.write_buffer(&self.rule, 0, &k::rule(self.stand, self.wait, self.share));
+                self.mask_exact = false;
+                self.mask_to_host(0);
+            }
+            false => self.exact_mask(),
+        }
+        // With KEYHOLE_TIMES, the GPU's clock at three points of every layer: where it starts (3 l),
+        // where its picks are handed over (3 l + 1), where its experts are done (3 l + 2); then
+        // before and after the output. And the CPU's time outside `cpu_part`: encoding, submitting.
+        // In halves, seven a layer (`encode_split`).
+        let stamps = (if split.is_some() { 7 } else { 3 }) * layers as u32 + 2;
+        let clock = self.times.as_mut().map(|t| {
+            let pool = if split.is_some() { &mut t.split_pool } else { &mut t.pool };
+            (*pool.get_or_insert_with(|| self.gpu.stamps(stamps)), stamps)
+        });
+        let pool = clock.map(|(pool, _)| pool);
+        // A run goes to the GPU in one submission when the run before made its commands
+        // (`Qwen4::ahead`) while that run's CPU waited for its picks: the GPU then waits for each
+        // layer's CPU part inside the submission, where between two submissions it spends some
+        // 49 µs whatever the CPU does (`kbench gaps`), and a layer a submission cost a written
+        // token 40 of them. Such a run makes the next step's commands the same way (`ahead_for`),
+        // and so does a pass's checking run, for whatever position the pass leaves. One that
+        // finds none made, or made otherwise (`Ahead`), submits a layer at a time, the GPU waiting
+        // for the next layer's commands meanwhile. The commands are the same either way, so are
+        // the bits.
+        let key = |pos: Option<usize>, count: usize, checked: bool| Ahead { pos, count, checked, no_wait: self.no_wait, clock, record: self.record };
+        let found = self.ahead.iter().position(|(was, _)| *was == key(Some(self.pos), count, checked) || *was == key(None, count, checked));
+        let made = found.filter(|_| split.is_none()).map(|i| self.ahead.swap_remove(i).1);
+        // Made for runs that did not come: let go once this run's first commands are on their way. Dropping
+        // them in wgpu took the CPU some 0.15 ms a pass of Qwen4-35B-A3B (a pass's checking run finds the
+        // next step's commands made and not used), and the GPU had nothing to do meanwhile.
+        let stale = std::mem::take(&mut self.ahead);
+        let encoder = |gpu: &Gpu| gpu.device.create_command_encoder(&Default::default());
+        let one = (d * 4) as u64; // a position's row of d floats
+        // A run in halves makes none: its CPU has no time to spare for them.
+        let mut next: Vec<(Ahead, wgpu::CommandEncoder, usize)> = (self.ahead_for(count, checked).into_iter().filter(|_| split.is_none()))
+            .map(|(pos, count, checked)| {
+                let mut enc = encoder(&self.gpu);
+                self.encode_start(&mut enc, count as u64 * one, self.hist.0 == 0, clock);
+                (key(pos, count, checked), enc, 0)
+            })
+            .collect();
+        let (mut since, mut encoding, mut mark) = (t0, 0.0, Instant::now());
+        let wanted = if all { count } else { 1 };
+        // When the first layer went to the GPU, and when the last layer's CPU part ended (`Times::around`).
+        let (first_sent, mut layers_done);
+        match made {
+            Some(enc) => {
+                self.gpu.queue.submit([enc.finish()]);
+                (first_sent, layers_done) = (Some(Instant::now()), None);
+                drop(stale);
+                for l in 0..layers {
+                    encoding += mark.elapsed().as_secs_f64();
+                    self.cpu_part(l, count, &mut since)?;
+                    mark = Instant::now();
+                    layers_done = Some(mark);
+                    self.ahead_to(&mut next, l, (l + 1).min(layers - 1), clock);
+                }
+            }
+            // In halves: a thread of its own encodes and submits the run (`SplitRun`) while this
+            // one does each layer's CPU part (`CpuSplit`).
+            None if split.is_some() => {
+                let (h, s) = (split.expect("a run in halves"), self.split.as_deref().expect("a run in halves has its jobs"));
+                let run = SplitRun {
+                    gpu: &self.gpu,
+                    pipes: &self.pipes,
+                    layer: &self.layer,
+                    split: s,
+                    events: &self.events,
+                    output_all: &self.output_all,
+                    cpu_host: &self.cpu_host,
+                    cpu_in: &self.cpu_in,
+                    start_host: &self.start_host,
+                    ple_in: &self.ple_in,
+                    mask_host: &self.mask_host,
+                    mask: &self.mask,
+                    hm: &self.hm,
+                    x_host: &self.x_host,
+                    picked: &self.picked,
+                    params: &self.params,
+                    logits_all: &self.logits_all,
+                    logits_staging: &self.logits_staging,
+                    hist: self.hist,
+                    no_wait: self.no_wait,
+                    layers,
+                    d,
+                    used,
+                    experts: self.experts,
+                    vocab,
+                };
+                let mut cpu = CpuSplit {
+                    gpu: &self.gpu,
+                    store: &mut self.store,
+                    times: &mut self.times,
+                    stats: &mut self.stats,
+                    routed: &mut self.routed,
+                    read_rule: &mut self.read_rule,
+                    wants: &mut self.wants,
+                    many: &mut self.many,
+                    sum: &mut self.sum,
+                    rows_waited: &mut self.rows_waited,
+                    trace: &mut self.trace,
+                    events: &self.events,
+                    split: s,
+                    slot: &self.slot,
+                    row_reads: self.ngram_reads.as_ref().unwrap_or(&self.row_reads),
+                    x_back: self.x_back,
+                    cpu_out: self.cpu_out,
+                    start_out: self.start_out,
+                    mask_out: self.mask_out,
+                    ngram: &self.ngram,
+                    hist: self.hist,
+                    no_wait: self.no_wait,
+                    wanted: self.wanted,
+                    pos: self.pos,
+                    d,
+                    used,
+                    experts: self.experts,
+                    layers,
+                };
+                let (mut done, early) = (None, early.is_some());
+                let (sent, encoded) = std::thread::scope(|scope| {
+                    let encoding = scope.spawn(|| run.run(h, count, early, clock));
+                    let mut result = Ok(());
+                    for l in 0..layers {
+                        result = cpu.layer(l, h, count, &mut since);
+                        if result.is_err() {
+                            break;
+                        }
+                        done = Some(Instant::now());
+                    }
+                    let sent = encoding.join().expect("the thread that encodes a run in halves");
+                    result.map(|_| sent)
+                })?;
+                // The CPU's encoding of a run in halves is the other thread's, not in `Times::cpu`.
+                let _ = encoded;
+                drop(stale); // while the GPU computes the run's last layers and its output
+                (first_sent, layers_done, mark) = (Some(sent), done, Instant::now());
+            }
+            None => {
+                // In a few submissions, each of twice the layers and one more of the last (1, 2,
+                // 4, 8, ...): the first goes at once; each next one is made while the GPU runs
+                // the one before, a share of it before each of that one's CPU parts, and goes
+                // before its last. Every layer is followed by its join, the last by the output.
+                // A submission a layer, as such runs went before, cost a checking run of four
+                // 40 of the GPU's gaps of some 49 µs between two submissions (`kbench gaps`).
+                let mut ends: Vec<usize> = std::iter::successors(Some(1), |&e: &usize| Some(2 * e + 1)).take_while(|&e| e < layers).collect();
+                ends.push(layers);
+                let make = |m: &Qwen4, enc: &mut wgpu::CommandEncoder, l: usize| {
+                    m.encode_layer(enc, l, count, checked, clock);
+                    m.encode_join(enc, l, rows, clock);
+                    if l + 1 == layers {
+                        m.encode_end(enc, count, wanted, checked, clock);
+                    }
+                };
+                let mut enc = encoder(&self.gpu);
+                self.encode_start(&mut enc, rows, early.is_some(), clock);
+                (0..ends[0]).for_each(|l| make(self, &mut enc, l));
+                self.gpu.queue.submit([std::mem::replace(&mut enc, encoder(&self.gpu)).finish()]);
+                (first_sent, layers_done) = (Some(Instant::now()), None);
+                drop(stale);
+                let (mut made, mut k) = (ends[0], 1); // layers made, and the chunk being made
+                for l in 0..layers {
+                    if k < ends.len() {
+                        // The running chunk is [from, ends[k - 1]); by its layer l, this share of the next.
+                        let from = if k > 1 { ends[k - 2] } else { 0 };
+                        let share = ((l - from + 1) * (ends[k] - ends[k - 1])).div_ceil(ends[k - 1] - from);
+                        while made < (ends[k - 1] + share).min(ends[k]) {
+                            make(self, &mut enc, made);
+                            made += 1;
+                        }
+                        if l + 1 == ends[k - 1] {
+                            self.gpu.queue.submit([std::mem::replace(&mut enc, encoder(&self.gpu)).finish()]);
+                            k += 1;
+                        }
+                    }
+                    // The next runs' layer while the GPU computes this one's up to its picks.
+                    self.ahead_to(&mut next, l, l, clock);
+                    encoding += mark.elapsed().as_secs_f64();
+                    self.cpu_part(l, count, &mut since)?;
+                    mark = Instant::now();
+                    layers_done = Some(mark);
+                }
+            }
+        }
+        // What is left of them, while the GPU computes the output; one made less than half way is
+        // dropped, as finishing it would keep this run's logits waiting.
+        for (a, mut enc, done) in next.into_iter().filter(|&(_, _, done)| 2 * done >= layers) {
+            for l in done..layers {
+                self.encode_layer(&mut enc, l, a.count, a.checked, clock);
+                self.encode_join(&mut enc, l, a.count as u64 * one, clock);
+            }
+            self.encode_end(&mut enc, a.count, if a.checked { a.count } else { 1 }, a.checked, clock);
+            self.ahead.push((a, enc));
+        }
+        encoding += mark.elapsed().as_secs_f64();
+        let layers_done = layers_done.expect("a model of layers");
+        // A pass's head behind the output, while the CPU waits for the logits and picks (`behind`):
+        // a checking run's catch-up of its every position after the first, as if all stay, with
+        // the run's residuals saved for `take_back`; a run of one position's last layer written
+        // back on its rows and its residual made `Head::last`, as `pass` did after its pick. And
+        // after either, the next pass's first draft step where a pass that writes the most likely
+        // token goes on (`guess_found`, `guess_step`, `guess_given`).
+        let guessing = (checked || self.pass_step) && self.guess_found(count, checked);
+        if checked && self.head.is_some() && behind() {
+            self.head_run(self.pos + 1, &tokens[1..], 0, false, Some(ALL), 0);
+        } else if self.pass_step {
+            self.head_run(self.pos + 1, &[], 0, false, Some(0), 1);
+        }
+        if guessing {
+            self.guess_step(checked);
+        }
+        // The GPU computes the output now and the CPU has all the run's picks: the time for its
+        // moves. A checking run's wait until it is known which positions stay (`take_back`). A
+        // pass's run of one position (`behind`) leaves them to the next pass's first draft step,
+        // which runs while they are made, unless that step is already on its way behind this
+        // output (`guess_step`): then they are made here as a step makes them, their copies
+        // behind it on the queue.
+        let mut moving = 0.0;
+        if !checked {
+            match self.pass_step && !guessing {
+                true => self.moves_due = count,
+                false => {
+                    let made = self.trade(false);
+                    if made.is_err() && guessing {
+                        self.guess_given(tokens, checked); // the step waits for it on the GPU
+                    }
+                    moving = made?;
+                    (0..count).for_each(|_| self.store.token()); // each position is over, for what RAM keeps
+                }
+            }
+            self.ring = k::ring(self.ring, count, count, self.copies);
+        }
+        let waiting = Instant::now(); // the guess's part waits for the output too
+        if guessing {
+            self.guess_given(tokens, checked);
+        }
+        let mut staging = vec![&self.logits_staging];
+        if self.record {
+            staging.push(&self.rows.record_staging);
+        }
+        // With KEYHOLE_TIMES, what the cache warm-up read (`WarmUp::tally`), in the same mapping.
+        let warm_staging = self.warm_up.as_ref().and_then(|w| w.staging.as_ref()).filter(|_| pool.is_some());
+        staging.extend(warm_staging);
+        let (logits, mixed, mut warm_state) = (&mut self.logits, &mut self.mixed, vec![]);
+        logits.clear();
+        let mut mapped = None;
+        self.gpu.read(&staging, |i, back| {
+            let floats = |bytes: &[u8]| bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<f32>>();
+            mapped.get_or_insert_with(Instant::now);
+            match i {
+                // Straight into `logits`, which keeps its room from run to run: a list of the run's
+                // logits made first (4 MB for four positions) was new memory every time, and the
+                // copy out took 1.1 to 1.2 ms of a pass of four.
+                0 => logits.extend(back[..wanted * vocab * 4].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()))),
+                // [layer][recorded][d] -> [position][layer][d]
+                1 if self.record => {
+                    let words = floats(back);
+                    (0..count).for_each(|t| (0..layers).for_each(|l| mixed.extend_from_slice(&words[(l * recorded + t) * d..][..d])))
+                }
+                _ => warm_state.extend_from_slice(back),
+            }
+        });
+        let copied = Instant::now();
+        self.stats.gpu += since.elapsed().as_secs_f64() - moving;
+        if let (Some(t), Some(first), Some(mapped)) = (&mut self.times, first_sent, mapped) {
+            // The rows: asking for them, and the wait for the n-gram rows where the layer before theirs ends.
+            let parts = [0.0, rows_took + self.rows_waited, ahead_took, (first - t0).as_secs_f64(), (layers_done - first).as_secs_f64() - self.rows_waited, (mapped - waiting).as_secs_f64(), (copied - mapped).as_secs_f64()];
+            (0..7).for_each(|i| t.around[i] += parts[i]);
+        }
+        if let (Some(pool), Some(t)) = (pool, &mut self.times) {
+            let at = self.gpu.stamped(pool, stamps);
+            let between = |a: usize, b: usize| (at[b] as f64 - at[a] as f64) / 1e9;
+            let first = t.passes.len() - layers; // `cpu_part` left each layer's VRAM experts there
+            let per = if split.is_some() { 7 } else { 3 }; // places a layer
+            for l in 0..layers {
+                // In halves (`encode_split`): A's runs up to the router, A's picks, B's runs up to
+                // its picks; both halves' experts; the waits for the next layer's mask, for B's sum
+                // and for A's.
+                let b = per * l;
+                let [up, vram, idle] = match split {
+                    None => [between(b, b + 1), between(b + 1, b + 2), between(b + 2, b + 3)],
+                    Some(_) => {
+                        (0..7).for_each(|i| t.halves[i] += between(b + i, b + i + 1));
+                        [between(b, b + 1) + between(b + 2, b + 3) + between(b + 4, b + 5), between(b + 5, b + 6), between(b + 1, b + 2) + between(b + 3, b + 4) + between(b + 6, b + 7)]
+                    }
+                };
+                (t.gpu[0], t.gpu[1], t.gpu[2]) = (t.gpu[0] + up, t.gpu[1] + vram, t.gpu[2] + idle);
+                t.passes[first + l].1 = vram;
+            }
+            (t.gpu[3], t.cpu[0], t.tokens, t.moving) = (t.gpu[3] + between(per * layers, per * layers + 1), t.cpu[0] + encoding, t.tokens + count, t.moving + moving);
+            t.halves[11] += split.is_some() as usize as f64;
+            if let Some(w) = self.warm_up.as_ref().filter(|_| !warm_state.is_empty()) {
+                t.warm.iter_mut().zip(w.tally(&warm_state)).for_each(|(sum, got)| *sum += got);
+            }
+        }
+        self.traced(|m| format!("T {} logits {:016x}", m.pos, fnv_f(&m.logits)));
+        self.stats.tokens += count;
+        self.pos += count;
+        Ok(())
+    }
+}

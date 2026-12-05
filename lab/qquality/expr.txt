@@ -1,0 +1,14 @@
+Write the file src/expr.mjs: an ES module of 60 to 120 lines, with no imports, that exports one function.
+
+evaluate(text, vars = {}) evaluates an arithmetic expression given as a string and returns a number.
+
+- Numbers are digits with an optional fraction: 3, 0.5, .5 and 2. are numbers. There is no exponent form.
+- The operators are + - * / % and ^. ^ is power: it is right-associative and binds tighter than unary minus, so 2^3^2 is 512 and -2^2 is -4. Its right operand may itself begin with a unary minus: 2^-1 is 0.5. * / % bind tighter than + -, and these five are left-associative.
+- Unary minus and unary plus may repeat: --3 is 3.
+- Parentheses group.
+- A name is a letter or _ followed by letters, digits or _. A name is looked up among the own properties of vars. A name followed by ( is a call of one of the functions min and max (one or more arguments) and abs and sqrt (exactly one argument); arguments are separated by commas.
+- White space (spaces, tabs, newlines) may stand between any two tokens.
+- Throw a SyntaxError for text that is not an expression: empty text, a missing operand or parenthesis, an unknown character, input left over after the expression, a wrong number of arguments. Throw a ReferenceError for a name that is not an own property of vars and for a call of an unknown function.
+- Do not use eval or Function.
+
+Write it with one Write call (mode "create"). Run nothing.

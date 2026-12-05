@@ -1,0 +1,146 @@
+/* The conversation: its head, the column of what was said and done, and the message box with the status line over it. */
+
+.chat-head { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 24px; border-bottom: 1px solid var(--line); min-width: 0; }
+.chat-head h1 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The folder's chip keeps its name whole while the title gives way (a narrow window cut both alike, the chip's name
+   with no sign); a name longer than 45% of the head, or the whole path, is cut with an ellipsis. */
+.folder-chip { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; max-width: 45%; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-chip); background: var(--well); color: var(--second); font: var(--small) var(--mono); white-space: nowrap; cursor: pointer; }
+.folder-chip.whole { flex-shrink: 1; max-width: 100%; }
+.folder-chip svg { flex: none; }
+.folder-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.folder-chip:hover { border-color: var(--edge); color: var(--text); }
+.strip { padding: 6px 24px; background: var(--warm-soft); color: var(--text); font-size: var(--small); border-bottom: 1px solid var(--line); }
+.strip.calm { background: var(--accent-soft); }
+
+.log { flex: 1; min-height: 0; overflow-y: auto; outline: none; scroll-padding-bottom: 16px; }
+.column { width: 100%; max-width: var(--column); margin: 0 auto; padding: 22px 24px 12px; display: flex; flex-direction: column; gap: 16px; }
+
+/* What the person said. */
+.user { align-self: flex-end; max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.user-text { padding: 10px 14px; border-radius: 14px 14px 4px 14px; background: var(--mine); font-size: var(--reply); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user img { max-width: 260px; max-height: 200px; border-radius: 8px; border: 1px solid var(--line); }
+
+/* What the model wrote: Markdown, as text nodes, at the reply's size; its lines of text about 70 characters long, its
+   code and tables the column's width. */
+.reply { color: var(--prose); font-size: var(--reply); line-height: 1.6; overflow-wrap: anywhere; }
+.reply > p, .reply > ul, .reply > ol, .reply > blockquote, .reply > h3, .reply > h4, .reply > h5, .reply > h6 { max-width: 70ch; }
+.reply > * + * { margin-top: 10px; }
+.reply h3, .reply h4, .reply h5, .reply h6 { margin-top: 16px; color: var(--text); font-size: 14px; font-weight: 600; }
+.reply ul, .reply ol { padding-left: 22px; margin-bottom: 0; }
+.reply li + li { margin-top: 3px; }
+.reply code { padding: 1px 5px; border-radius: 5px; background: var(--raised); color: var(--text); font-size: 0.88em; }
+.reply hr { border: 0; border-top: 1px solid var(--line); }
+.reply blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--edge); color: var(--muted); }
+.reply .table { overflow-x: auto; }
+.reply table { border-collapse: collapse; font-size: var(--small); }
+.reply th, .reply td { padding: 5px 10px; border: 1px solid var(--line); text-align: left; }
+.reply th { background: var(--raised); }
+figure.code { margin: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--well); overflow: hidden; }
+figure.code figcaption { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 4px 12px; border-bottom: 1px solid var(--line); color: var(--faint); font: var(--tiny) var(--mono); }
+.copy { height: 22px; padding: 0 8px; border: 0; border-radius: 5px; background: none; color: var(--muted); font: var(--tiny) var(--font); cursor: pointer; }
+.copy:hover { background: var(--hover); color: var(--text); }
+figure.code pre { margin: 0; padding: 12px 14px; overflow-x: auto; }
+figure.code code, .reply pre code { padding: 0; background: none; color: var(--code); font-size: 12.5px; line-height: 1.6; }
+.hl-k { color: var(--hl-keyword); } .hl-s { color: var(--hl-string); } .hl-n { color: var(--hl-number); } .hl-c { color: var(--hl-comment); font-style: italic; }
+.odd { padding: 0 2px; border-radius: 3px; background: var(--bad-soft); color: var(--bad); font-size: var(--tiny); }
+
+/* What folds: thinking, a note on making room, a call of a tool. */
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
+details.think > summary, details.note > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: var(--small); }
+details.think > summary::before, details.note > summary::before { content: "›"; display: inline-block; transition: transform 0.15s; }
+details[open].think > summary::before, details[open].note > summary::before { transform: rotate(90deg); }
+.think-text { margin-top: 6px; padding: 8px 12px; border-left: 2px solid var(--edge); color: var(--muted); font-size: var(--small); white-space: pre-wrap; max-height: 320px; overflow-y: auto; }
+p.note { color: var(--muted); font-size: var(--small); }
+p.note.error { padding: 8px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--text); }
+p.note.stopped, p.note.cut { color: var(--faint); }
+details.note.busy > summary { color: var(--warm); }
+
+/* A call: a row of its own (what, about what, how it went); what it did folds out under it. A run of calls is one card,
+   a hairline between its rows (the column's gap and the border taken back). */
+details.tool { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); overflow: hidden; }
+details.tool + details.tool { margin-top: -17px; border-top-left-radius: 0; border-top-right-radius: 0; }
+details.tool:has(+ details.tool) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+details.tool > summary { display: flex; align-items: center; gap: 10px; padding: 9px 14px; font-size: 13px; }
+details.tool > summary::before { content: ""; flex: none; width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--faint); }
+details.tool.done > summary::before { border: 0; background: no-repeat center / 15px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233dd68c' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E"); }
+details.tool.running > summary::before, details.tool.writing > summary::before { border-color: var(--accent); border-right-color: transparent; animation: spin 0.9s linear infinite; }
+details.tool.asking > summary::before { width: 8px; height: 8px; margin: 0 3.5px; border: 0; background: var(--warm); box-shadow: 0 0 0 3px var(--warm-soft); } /* the lamp of waiting for an answer */
+details.tool.error > summary::before, details.tool.denied > summary::before { border-color: var(--bad); }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { details.tool > summary::before { animation: none !important; } }
+.verb { flex: none; min-width: 48px; color: var(--second); }
+.about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
+.went { flex: none; color: var(--faint); font-family: var(--mono); font-size: var(--small); }
+.went.done { color: var(--good); }
+.went.error, .went.denied { color: var(--bad); }
+.went.asking { color: var(--warm); }
+details.tool > :not(summary) { margin: 0 12px 10px; }
+pre.out, pre.exact, pre.live { margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--bg); color: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow-y: auto; }
+pre.out.bad { color: var(--bad); }
+pre.exact.clipped { max-height: 160px; overflow: hidden; mask-image: linear-gradient(to bottom, black 70%, transparent); }
+details.tool img { max-width: 100%; max-height: 280px; border-radius: 6px; }
+.diff { border-radius: 7px; background: var(--bg); font: 12.5px / 1.55 var(--mono); max-height: 320px; overflow: auto; }
+.diff > div { display: flex; white-space: pre; }
+.diff .gutter { flex: none; width: 44px; padding-right: 8px; text-align: right; color: var(--faint); user-select: none; }
+.diff .add { background: var(--good-soft); }
+.diff .add .gutter { color: var(--good); }
+.diff .del { background: var(--bad-soft); }
+.diff .del .gutter { color: var(--bad); }
+.ask-why { color: var(--faint); font-size: var(--small); }
+/* A write's or an edit's "Open": the file beside the chat, in the preview pane; "Shown" while the pane shows it. */
+.open-file { flex: none; height: 24px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 6px; background: transparent; color: var(--second); font: var(--small) var(--font); cursor: pointer; }
+.open-file:hover { background: var(--hover); color: var(--text); }
+.open-file[aria-current] { border-color: transparent; background: var(--here); color: var(--text); }
+
+/* A question: what the call would do, whole, and the answers. */
+.ask { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); }
+.ask.arrived { animation: arrive 0.4s ease-out; }
+@keyframes arrive { from { opacity: 0; transform: translateY(4px); } }
+.ask-title { font-weight: 600; }
+.ask-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-buttons .btn.risky { color: var(--bad); border-color: transparent; }
+.ask-buttons .apart { margin-left: auto; } /* everything, apart from the answers about this one call */
+
+/* The page before anything is said. */
+.column.blank { flex: 1; justify-content: center; }
+.empty { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 32px 0; text-align: center; }
+.empty .mark .plate { fill: var(--card); stroke: var(--edge); }
+.empty .mark .light { fill: var(--accent); }
+.empty .mark.alive .light { animation: breathe 1.8s ease-in-out infinite; }
+.empty h1 { font-size: 20px; }
+.empty p, .empty .facts { color: var(--muted); max-width: 520px; }
+.empty .facts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: var(--small); }
+.starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+.starter { padding: 8px 12px; border: 1px solid var(--edge); border-radius: 9px; background: var(--card); color: var(--second); font: var(--small) var(--font); cursor: pointer; }
+.starter:hover { color: var(--text); border-color: var(--accent); }
+
+/* The message box. */
+.composer { position: relative; padding: 0 24px 16px; }
+.composer > .column { padding: 0; gap: 6px; }
+.jump { position: absolute; top: -44px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 999px; background: var(--card); color: var(--text); font: var(--small) var(--font); box-shadow: var(--shadow); cursor: pointer; z-index: 1; }
+.status-line { display: flex; align-items: center; gap: 12px; min-height: 22px; padding: 0 4px; color: var(--faint); font-size: var(--small); }
+.status-line.live { color: var(--muted); }
+.status-line .word { color: var(--second); }
+.status-line.live .word { color: var(--text); }
+.status-line.working .word::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: var(--accent); animation: breathe 1.2s ease-in-out infinite; vertical-align: 1px; }
+.status-line .time, .status-line .tokens { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .status-line.working .word::before { animation: none; } }
+.status-line .word { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-line .esc { margin-left: auto; white-space: nowrap; }
+@media (max-width: 480px) { .status-line .esc { display: none; } }
+.claude-bar { padding: 6px 10px; border-radius: 8px; background: var(--accent-soft); font-size: var(--small); }
+.pending { display: flex; gap: 6px; flex-wrap: wrap; }
+.shot { position: relative; }
+.shot img { width: 56px; height: 56px; object-fit: cover; border-radius: 7px; border: 1px solid var(--edge); }
+.shot button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border: 1px solid var(--edge); border-radius: 50%; background: var(--card); color: var(--text); cursor: pointer; font-size: 12px; line-height: 1; }
+.entry { border: 1px solid var(--edge); border-radius: 14px; background: var(--card); padding: 10px 10px 8px 12px; }
+.entry:focus-within { border-color: var(--accent); }
+.box { display: block; width: 100%; min-height: 44px; max-height: 260px; padding: 2px 0; border: 0; border-radius: 0; background: transparent; resize: none; line-height: 20px; } /* whole pixels: the box is as tall drawn by its rows as by its text */
+.box:focus { outline: none; }
+.controls { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.controls .asks { margin-right: auto; font-size: var(--small); }
+.controls .asks.off span { color: var(--bad); }
+.action .btn { height: 34px; min-width: 64px; }
+.under { height: 17px; padding: 0 4px; overflow: hidden; color: var(--faint); font-size: var(--tiny); line-height: 17px; white-space: nowrap; text-overflow: ellipsis; }
+.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

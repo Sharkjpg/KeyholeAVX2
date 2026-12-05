@@ -1,0 +1,4 @@
+{"mcpServers": {
+  "web": {"command": "${KEYHOLE_NODE}", "args": ["${KEYHOLE_HOME}/app/claude/tools-server.mjs", "web"]},
+  "files": {"command": "${KEYHOLE_NODE}", "args": ["${KEYHOLE_HOME}/app/claude/tools-server.mjs", "files"]}
+}}

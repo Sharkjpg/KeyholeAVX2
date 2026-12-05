@@ -1,0 +1,382 @@
+// The check of the Keyhole app's screens (app/web/screens and the bars around them) in a real browser without a
+// window: this PC's Edge or Chrome, headless (browser.mjs), with the real host in app mode over a scratch copy of the
+// launch scripts and the scripted engine in the engine's place (app/tests/scratch.mjs). No model, no outside request.
+//
+//   node app/tests/app-page.mjs [--shots DIR]     with --shots, pictures of each screen in both looks go to DIR
+import assert from "node:assert";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { start } from "../host/start.mjs";
+import { store } from "../settings.mjs";
+import { gitBash } from "../tools/run.mjs";
+import { open } from "./browser.mjs";
+import { MODEL_FILES, removed, scratch, sparse } from "./scratch.mjs";
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const shots = process.argv.includes("--shots") ? path.resolve(process.argv[process.argv.indexOf("--shots") + 1]) : "";
+const box = await scratch("keyhole-app-page-");
+process.env.FAKE_LOAD_MS = "2500"; // long enough to see the shelf fill
+
+/** In the page: each text's contrast with the ground it stands on (the nearest one that is not see-through), as WCAG counts it. */
+const contrast = selectors => `(() => {
+    const light = c => { const [r, g, b] = c.map(v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const parts = s => { const n = s.match(/[\\d.]+/g).map(Number); return n.length > 3 ? n : [...n, 1]; };
+    const ground = node => { for (; node; node = node.parentElement) { const c = parts(getComputedStyle(node).backgroundColor); if (c[3] > 0.99) return c; } return [255, 255, 255, 1]; };
+    return ${JSON.stringify(selectors)}.flatMap(selector => [...document.querySelectorAll(selector)].filter(n => n.getClientRects().length).slice(0, 3).map(node => {
+        const [a, b] = [light(parts(getComputedStyle(node).color)), light(ground(node))].sort((x, y) => y - x), ratio = (a + 0.05) / (b + 0.05);
+        return ratio >= 4.5 ? "" : selector + ": " + ratio.toFixed(2);
+    })).filter(Boolean);
+})()`;
+const START = [".screen h1", ".lede", ".screen h2", ".field-row > span", "[data-name=file]", ".file-facts .muted", ".fit", ".tag", ".mode-option b", ".mode-says", ".segments button", ".hint-line",
+    ".path", ".tier-row > b", ".tier-count", ".tier-count b", ".expect", ".source", ".go-words", ".btn.primary", ".pc-sum", ".pc-sum .link", ".setting-name", ".unit", ".all-settings", ".all-settings .link", ".place", ".top-state .state"];
+const NONE = [".screen h1", ".screen h2", ".card .muted", ".path", ".btn.primary", ".pc-sum", ".pc-sum .link", ".place", ".top-state .state"];
+const SETTINGS = [".screen h1", ".lede", ".screen h2", ".setting-name", ".setting-says", ".setting select", ".setting .switch span", ".unit", ".setting .path", ".settings-count", ".settings-for", ".settings-for b", ".settings-find input", ".others summary", "mark", ".btn"];
+const SIDE = [".side h2", ".side .panel-state", ".side .running-list dt", ".side .running-list dd", ".side .speed .big", ".side .legend", ".side .mem-head", ".side .mem-under", ".side .parts dt", ".side .parts dd"];
+const SHELF = `[...document.querySelectorAll(".tier-row")].map(r => r.querySelector(".tier-count").innerText.replace(/\\s+/g, " ").trim())`;
+const PLACES = `[...document.querySelectorAll(".place")].map(b => b.querySelector(".place-name").textContent)`;
+/** The Start page's list of the files on this PC: each model's name and its files there, in the list's order. */
+const LISTED = `[...document.querySelectorAll("[data-name=file] optgroup")].map(g => [g.label, [...g.querySelectorAll("option")].map(o => o.value)])`;
+/** The chosen file's modes as the Start page offers them: each one's name, whether it is chosen, and what it does. */
+const MODES = `[...document.querySelectorAll("[data-name=mode] .mode-option")].map(o => [o.querySelector("b").textContent, o.classList.contains("chosen"), o.querySelector(".mode-says").textContent.length > 20])`;
+const field = name => `document.querySelector('[data-name=${name}]')`;
+const clickText = (selector, words) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(b => b.textContent.startsWith(${JSON.stringify(words)})).click()`;
+
+process.chdir(box.work);
+const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
+    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine } }); // no Claude Code configuration: no MCP server to choose
+const page = await open(host.url + "/", box.home, { width: 1240, height: 900 });
+const shot = async name => { if (shots) await page.shot(path.join(shots, name + ".png")); };
+const look = async which => { await page.run(`document.documentElement.dataset.theme = "${which}"`); await sleep(350); };
+const pick = (name, value) => page.run(`(() => { const n = ${field(name)}, card = n.querySelector?.('input[type=radio][value="${value}"]'); if (card) return card.click(); n.value = "${value}"; n.dispatchEvent(new Event("change")); })()`); // a card's choice (clicked, as by a person), a list's, or a number typed
+const CHOSEN = `document.querySelector("[data-name=mode] input:checked")`; // the mode's card that is chosen
+const asHost = (route, body) => page.run(`fetch(${JSON.stringify(route)}, { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify(body))} }).then(r => r.status)`);
+try {
+    if (shots) fs.mkdirSync(shots, { recursive: true });
+
+    // 1. No engine runs and no model file is on this PC: the Start page is what the window shows, its place in the left
+    // bar marked, the right bar folded away and the top bar saying so; in place of the choices, "No models detected" and
+    // a way to the Models screen; this PC in one line; no opening sentence and no Start.
+    await page.until(`document.querySelector(".screen:not([hidden]) h1")?.textContent === "Start the engine" && ${field("go-models")}`, "the Start page");
+    await page.until(`/^This PC: \\d+ of \\d+ fine/.test(document.querySelector(".pc-sum")?.textContent ?? "")`, "the look at this PC");
+    assert.deepStrictEqual(await page.run(`[${PLACES}, document.querySelector(".place[aria-current=page]").textContent, document.querySelector(".top-state .state").textContent, document.querySelector(".top-state .lamp").className,
+        document.body.classList.contains("no-side"), getComputedStyle(document.querySelector(".side")).display, [...document.querySelectorAll(".screen h2")].map(h => h.textContent), ${field("go-models")}.textContent,
+        !!${field("start")}, !!${field("file")}, document.querySelectorAll(".screen-head .lede").length, document.querySelector(".pc-sum").textContent.replace(/\\d+ of \\d+/, "N of M")]`),
+        [["Chat", "Engine", "Models", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model's weights · look again"]);
+    assert.deepStrictEqual(await page.run(contrast(NONE)), []);
+    await shot("1-start-none-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(NONE)), []);
+    await look("dark");
+    await page.run(`${field("go-models")}.click()`);
+    await page.until(`document.querySelector(".place[aria-current=page]")?.textContent === "Models" && document.querySelector(".screen h1")?.textContent === "Models"`, "the Models screen from the Start page");
+    await page.run(clickText(".place", "Engine"));
+
+    // The model files put in place (sparse files of their real sizes: no disk is taken) and their folder named in the
+    // settings: a second look finds nothing that is not fine, and the summary is one line. The Start page then lists the
+    // files on this PC under their models' names, in the catalog's order; the chosen one (the default mode's file) with
+    // its size and packing under it, and its modes, each with what it does; no speed estimate; the shelf in the records'
+    // figures for the default mode at the default context; one sentence of what the engine does with the file on this
+    // PC; and beside them what this start needs: the effort, the context, the RAM, the folder, a way to all the settings.
+    const models = path.join(box.home, "models"), ud = path.join(models, "Qwen4-35B-A3B-UD-GGUF");
+    sparse(models, MODEL_FILES);
+    assert.strictEqual(await asHost("/api/app/settings", { set: { models } }), 200);
+    await page.run(clickText(".pc-sum .link", "look again"));
+    await page.until(`/^This PC: \\d+ of \\d+ fine · look again$/.test(document.querySelector(".pc-sum")?.textContent ?? "")`, "a look with every file there");
+    await page.until(`${field("file")} && ${field("start")}`, "the files on this PC");
+    assert.deepStrictEqual(await page.run(`[${LISTED}, ${field("file")}.value, ${MODES}, ${CHOSEN}.value, document.querySelector(".file-facts .muted").textContent, document.querySelector(".segments [aria-pressed=true]").textContent,
+        /tok\\/s/.test(document.querySelector(".choose").textContent), / \\(longest exact\\)$/.test(document.querySelector("[data-name=context]").selectedOptions[0]?.textContent ?? "")]`),
+        [[["Qwen4-35B-A3B", ["Qwen4-35B-A3B-UD-IQ4_XS"]], ["Qwen3.8-Flash-Next", ["Qwen3.8-Flash-Next-IQ4_NL"]]], "Qwen3.8-Flash-Next-IQ4_NL",
+            [["Never waiting", true, true], ["Exact", false, true], ["Lighter weights", false, true], ["8-bit always-used", false, true]], "qwen", "102 GB · experts IQ4_NL, the rest Q8_0 and IQ4_NL", "medium", false, true]);
+    // The file's mark by this PC's defaults (app/fit.mjs), and the two tags of the records where it has them.
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".file-facts .fit")].every(m => /^(fits this PC|needs \\d+ GB more RAM|reads \\d+ GB from the drive)$/.test(m.textContent)), [...document.querySelectorAll(".file-facts .tag.good")].every(t => /^(fastest|nearest the 8-bit file)$/.test(t.textContent))]`), [true, true]);
+    assert.deepStrictEqual((await page.run(SHELF)).map((t, i) => (i ? /^[\d,]+ (locked|on the drive)$/.test(t) : /^[\d,]+( to [\d,]+)? at the load$/.test(t))), [true, true, true]);
+    // The RAM's row beside the list, its field set to this PC's figure at the first run (app.mjs, `settleDefaults`); no
+    // other setting on the Start page, and a link to them all.
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".form .setting")].map(r => r.dataset.key), /^\\d+$/.test(${field("ramGb")}.value), ${field("ramGb")}.closest(".setting").querySelector(".setting-name").textContent,
+        document.querySelectorAll(".screen .setting-group, .screen .settings-card").length, ${field("all-settings")}.textContent]`), [["ramGb"], true, "RAM", 0, "All settings"]);
+    // Before the first start (no load kept): one sentence of what the engine does with the chosen file on this PC.
+    assert.match(await page.run(`[...document.querySelectorAll(".screen-head .lede")].map(l => l.textContent).join("|")`),
+        /^Qwen3\.8-Flash-Next-IQ4_NL is 102 GB( and this PC's card holds \d+ GB)?: the engine keeps the experts it uses most in VRAM, (more in RAM, and reads the rest from the drive when a token picks them|the others in RAM, so no token reads the drive)\.$/);
+    // Start in view without scrolling, and every text readable, in both looks.
+    assert.ok(await page.run(`${field("start")}.getBoundingClientRect().bottom <= innerHeight`), "Start is in view");
+    assert.deepStrictEqual(await page.run(contrast(START)), []);
+    await shot("1-start-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(START)), []);
+    await shot("2-start-light");
+    await look("dark");
+    // Another file: its one mode said, with no choice to make. Back to the first, the mode of the same name is kept.
+    await pick("file", "Qwen4-35B-A3B-UD-IQ4_XS");
+    await page.until(`${field("file")}.value === "Qwen4-35B-A3B-UD-IQ4_XS" && document.querySelectorAll("[data-name=mode] .mode-option").length === 1`, "the 35B file chosen");
+    assert.deepStrictEqual(await page.run(`[${MODES}, document.querySelectorAll("[data-name=mode] input").length, document.querySelector(".file-facts .muted").textContent]`),
+        [[["Exact", true, true]], 0, "32 GB · experts IQ4_XS and Q4_K, the rest Q8_0, Q6_K and Q5_K"]);
+    await shot("2b-start-35b-dark");
+    await pick("file", "Qwen3.8-Flash-Next-IQ4_NL");
+    await page.until(`${field("file")}.value === "Qwen3.8-Flash-Next-IQ4_NL" && ${CHOSEN}`, "Flash-Next chosen again");
+    assert.strictEqual(await page.run(`${CHOSEN}.value`), "qwen-exact");
+
+    // 2. Another mode and context: the figures follow the choice, "not measured" stands where no record has one, and the
+    // Settings screen shows that mode's settings in view and folds the others'.
+    await pick("mode", "qwen-exact");
+    await pick("context", 131072);
+    assert.deepStrictEqual(await page.run(SHELF), ["2,257 at the load", /* RAM by this PC's auto */ (await page.run(SHELF))[1], (await page.run(SHELF))[2]]);
+    await page.run(`${field("all-settings")}.click()`);
+    await page.until(`document.querySelector(".settings-screen")`, "the Settings screen");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".place[aria-current=page]").textContent, [...document.querySelectorAll(".settings-screen > .setting-cards > .setting-group h2")].map(h => h.textContent),
+        document.querySelector(".settings-for b").textContent, document.querySelector(".others").open, /^\\d+ settings for other modes$/.test(document.querySelector(".others summary").textContent), /^\\d+ settings$/.test(document.querySelector(".settings-count").textContent)]`),
+        ["Settings", ["Chat", "Memory", "Making room", "Replies", "Exact mode", "Files and port", "Further switches", "Window"], "Qwen3.8-Flash-Next-IQ4_NL, exact", false, true, true]);
+    await page.run(clickText(".place", "Engine"));
+    await page.until(`${field("start")}`, "the Start page again");
+    await pick("context", 65536);
+    assert.strictEqual((await page.run(SHELF))[0], "not measured");
+    await pick("mode", "qwen-lean");
+    await pick("context", 131072);
+    assert.strictEqual((await page.run(SHELF))[0], "3,513 to 3,589 at the load");
+    const lean = `${CHOSEN}.closest("label")`;
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".hint-line").textContent.replace(/^.*?\\. /, ""), ${lean}.querySelector(".tag").textContent, ${lean}.querySelector(".mode-says").textContent.slice(0, 45), ${lean}.querySelector("b").textContent, ${lean}.classList.contains("chosen")]`),
+        ["Replies up to 32,768 tokens.", "experimental", "Never waiting, with two attention projections", "Lighter weights", true]); // a mode for experiments, marked so
+    await shot("3-start-lean-131072-dark");
+
+    // 3. Start: the scripts run, the shelf fills while the model loads, and the load's own line ends it. In the chat
+    // meanwhile the top bar and the right bar say so; when the engine answers, the chat is ready.
+    await pick("mode", "qwen");
+    await pick("context", 32768);
+    await page.run(`${field("effort-low")}.click()`);
+    process.env.FAKE_DRIVE = "3.08"; // the load says the drive gave it 3.08 GB/s: the side's line of this PC and the look's line then say so
+    await page.run(`${field("start")}.click()`);
+    await page.until(`document.querySelector(".shelf.filling") && /^Loading the model: \\d+ s; about 25 s/.test(document.querySelector(".screen-head .lede")?.textContent ?? "")`, "the shelf to fill"); // no load kept yet: the records' time
+    await shot("4-start-loading-dark");
+    await page.run(clickText(".place", "Chat"));
+    await page.until(`document.querySelector(".top-state .state").textContent === "Loading the model" && /^loading, \\d+ s$/.test(document.querySelector(".side .panel-state").textContent)`, "the bars of a load");
+    assert.deepStrictEqual(await page.run(`[document.body.classList.contains("no-side"), document.querySelector(".running-chip").textContent]`), [false, "Qwen3.8-Flash-Next-IQ4_NL·Never waiting·low·32k"]);
+    await shot("5a-chat-loading-dark");
+    await page.until(`document.querySelector(".screen").hidden && document.querySelector(".top-state .state").textContent === "Ready"`, "the chat, ready");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".place[aria-current=page]").textContent, document.querySelector(".folder-chip").textContent]`), ["Chat", path.basename(fs.realpathSync(box.work))]);
+    await page.run(`(() => { const box = document.querySelector(".box"); box.value = "Hello"; box.dispatchEvent(new Event("input")); document.querySelector(".send").click(); })()`);
+    await page.until(`document.querySelector(".reply")?.textContent.includes("(the script is over)") && document.querySelector(".send")`, "the reply");
+    // The right bar: what runs; the context window held; the memory, with where the load put the experts (the scripted
+    // engine's figures: 3,589 in VRAM and room for 8,642 in RAM, of Flash-Next's 24,576); this PC's parts, the drive's
+    // line among them; none of its values cut, none of it a control.
+    await page.until(`[...document.querySelectorAll(".side .parts dt")].some(d => d.textContent === "Drive")`, "the load's figures");
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".side .running-list > div")].filter(d => ["Mode", "Context"].includes(d.firstChild.textContent)).map(d => d.textContent), [...document.querySelectorAll(".side .mem-head > b")].map(b => b.textContent),
+        [...document.querySelectorAll(".side .mem-under")].map(d => d.textContent), document.querySelector(".side .parts > div:last-child").textContent, document.querySelector(".side .parts > div:last-child").className,
+        /^[\\d,]+ of 32,768 tokens[\\d,]+ left$/.test(document.querySelector(".side .meter + .legend").textContent), document.querySelectorAll(".side-engine :is(a, button, input, select, [tabindex])").length]`),
+        [["ModeNever waiting", "Context32k, effort low"], ["VRAM", "RAM"], ["3,589 experts", "8,642 experts, locked; 12,345 on the drive"], "Drive3.08 GB/s at this load: slow, write the file anew", "bad", true, 0]);
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".side .parts dd, .side .mem-head span, .side .running-list dd, .side .legend span")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => d.textContent)`), []);
+    assert.deepStrictEqual(await page.run(contrast(SIDE)), []);
+    await shot("5-chat-ready-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(SIDE)), []);
+    await shot("5b-chat-ready-light");
+    await look("dark");
+
+    // 4. The Engine screen while it runs: its facts, what can be done, the log's last lines. Esc goes back. Restart with
+    // other choices offers the Start page with this load's own figures; Stop stops it.
+    await page.run(clickText(".place", "Engine"));
+    await page.until(`document.querySelector(".log-tail")?.textContent.includes("serving Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002") && [...document.querySelectorAll(".facts dt")].some(d => d.textContent === "Running for")`, "the engine's screen");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".screen h1").textContent, [...document.querySelectorAll(".facts dt")].map(d => d.textContent).slice(0, 6), [...document.querySelectorAll(".screen-head .btn")].map(b => b.textContent)]`),
+        ["Engine", ["Mode", "Experts", "Running for", "Context held", "Picks by tier", "Made room"], ["Restart with other choices", "Stop"]]);
+    assert.match(await page.run(`[...document.querySelectorAll(".facts dd")][1].textContent`), /^3,589 in VRAM, 8,642 in RAM \(locked\), 12,345 on the drive, of 24,576; loaded in [\d.]+ s$/);
+    // Its memory and this PC's parts, as in the side bar.
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".screen .card h2")].map(h => h.textContent).filter(t => /^(Memory|This PC)$/.test(t))`), ["Memory", "This PC"]);
+    const ENGINE = [".screen h1", ".lede", ".kpi span", ".kpi b", ".kpi small", ".screen h2", ".fact dt", ".fact dd", ".screen .mem-head", ".screen .mem-under", ".screen .parts dd", ".log-tail", ".card-note", ".btn"];
+    assert.deepStrictEqual(await page.run(contrast(ENGINE)), []);
+    await shot("6-engine-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(ENGINE)), []);
+    await shot("6b-engine-light");
+    await look("dark");
+    await page.key("Escape");
+    assert.strictEqual(await page.run(`document.querySelector(".screen").hidden`), true);
+    await page.run(clickText(".place", "Engine"));
+    await page.click("Restart with other choices");
+    await page.until(`${field("start")}?.textContent === "Restart with these"`, "the restart's choices");
+    assert.deepStrictEqual(await page.run(SHELF), ["3,589 at the load", "8,642 locked", "12,345 on the drive"]); // this load's own line
+    // On the Engine screen the right bar folds away while the engine runs, so the middle of the window is about 1,000
+    // pixels wide: the files and the choices beside them are two columns, the choices pinned in view while the page
+    // scrolls, and the effort's last choice is in view and takes a click.
+    assert.deepStrictEqual(await page.run(`(() => {
+        const max = ${field("effort-max")};
+        max.scrollIntoView({ block: "center" });
+        const r = max.getBoundingClientRect(), there = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2), form = document.querySelector(".choose > .form");
+        return [getComputedStyle(document.querySelector(".choose")).gridTemplateColumns.split(" ").length, getComputedStyle(form).position, max.contains(there), r.right <= max.closest(".card").getBoundingClientRect().right];
+    })()`), [2, "sticky", true, true]);
+    // A field being typed in, or a list the person has open, is not drawn away while the engine's figures change.
+    await page.run(`(() => { const f = ${field("folder")}; f.focus(); f.value = "D:\\\\half typed"; })()`);
+    await sleep(1500);
+    assert.deepStrictEqual(await page.run(`[document.activeElement === ${field("folder")}, ${field("folder")}.value]`), [true, "D:\\half typed"]);
+    await page.run(`(() => { const f = ${field("folder")}; f.value = f.title; f.blur(); })()`);
+    await page.click("Cancel");
+    await page.click("Stop");
+    await page.until(`document.querySelector(".top-state .state").textContent === "Not running" && ${field("start")}?.textContent === "Start"`, "the stop");
+    // The load is kept for this PC: the next Start page shows it for the same choices, and this PC's line says the drive was slow.
+    assert.match(await page.run(`document.querySelector(".source").textContent`), /^VRAM: this PC's last load under these choices, /);
+    assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(path.dirname(box.settings), "loads.json"), "utf8"))), ["qwen 32768"]);
+    await page.until(`/not fine: the model's file/.test(document.querySelector(".pc-sum")?.textContent ?? "")`, "the line of the slow file");
+    assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".screen-head .lede").length, ${field("start")}.getBoundingClientRect().bottom <= innerHeight]`), [0, true]); // no opening sentence for a returning person; Start in view
+    await page.run(clickText(".place", "Models"));
+    // The models' screen: the drive's line over the models, Qwen3.8-Flash-Next's files all there, and its button that writes them anew.
+    await page.until(`document.querySelector(".screen .notice.warm")?.textContent.startsWith("The drive: ")`, "the models' screen");
+    // A card a model under its name, in the catalog's order, a row a file or an extra: Qwen4-35B-A3B's UD-IQ4_XS here,
+    // and Qwen3.8-Flash-Next's 4-bit file and its two extras, with what can be done to each.
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".screen .notice.warm").textContent, [...document.querySelectorAll(".model h2")].map(h => h.textContent), [...document.querySelectorAll(".model .file.here b")].map(b => b.textContent),
+        [...document.querySelector(".model .file.here .file-do").querySelectorAll(".btn")].map(b => b.textContent), document.querySelectorAll(".model .file").length]`),
+        ["The drive: reads slowly (3.08 GB/s at the last load, qwen). Write the model's files anew below.", ["Qwen4-35B-A3B", "Qwen4-35B-A3B-Uncensored", "Qwen3.8-Flash-Next"],
+            ["Qwen4-35B-A3B-UD-IQ4_XS", "Qwen3.8-Flash-Next-IQ4_NL", "the drafting head", "the vision file"], ["Check", "Write anew", "Delete"], 17]);
+    // Under an extra's row, what it gives; under a file made on this PC from another, how it is made, the command where
+    // one makes it, and the folder to run it in.
+    const q35 = path.join(fs.realpathSync.native(models), "Qwen4-35B-A3B-GGUF");
+    assert.deepStrictEqual(await page.run(`["mtp-Qwen4-35B-A3B-Q4_0", "mmproj-F16", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", "Qwen4-35B-A3B-UD-IQ4_XS"].map(id => {
+        const m = document.querySelector("[data-file='" + id + "'] .file-more");
+        return m && [m.querySelector("p").textContent.split(" ").slice(0, 4).join(" "), m.querySelectorAll("p").length, m.querySelector(".make code")?.textContent.split(" ").slice(0, 2).join(" ") ?? null, m.querySelector(".path")?.textContent ?? null];
+    })`), [["A smaller copy of", 3, "llama-quantize --allow-requantize", q35], ["Lets the model see", 1, null, null], ["Keyhole does not download", 2, "llama-quantize --allow-requantize", q35], null]);
+    // A download that came in part (a part of its first shard here): how much came, Resume and Cancel; Cancel deletes it.
+    const part = path.join(ud, "Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf.part");
+    sparse(ud, { [path.basename(part)]: 5e9 });
+    await page.run(clickText(".pc-sum .link", "look again"));
+    const Q5 = `document.querySelector("[data-file='Qwen4-35B-A3B-UD-Q5_K_M']")`;
+    await page.until(`${Q5}.querySelector(".file-state")?.textContent.startsWith("paused at")`, "the part of a download");
+    assert.deepStrictEqual(await page.run(`[${Q5}.querySelector(".file-state .muted").textContent, [...${Q5}.querySelectorAll(".file-state .btn")].map(b => b.textContent), ${Q5}.querySelector(".check-sign").className]`),
+        ["paused at 5.0 GB of 42 GB", ["Resume", "Cancel"], "check-sign some"]);
+    await page.run(`${field("cancel-Qwen4-35B-A3B-UD-Q5_K_M")}.click()`);
+    await page.until(`${field("download-Qwen4-35B-A3B-UD-Q5_K_M")}`, "the download cancelled");
+    assert.strictEqual(fs.existsSync(part), false);
+    const MODELS = [".screen h1", ".lede", ".models-folder", ".models-folder .path", ".screen h2", ".model-about", ".file-what b", ".file-quant", ".file-size", ".model .btn", ".fit", ".tag", ".file-state", ".file-more p", ".file-more .path", ".file-more .make", ".check b", ".check .says"];
+    assert.deepStrictEqual(await page.run(contrast(MODELS)), []);
+    await shot("7-models-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(MODELS)), []);
+    await shot("7b-models-light");
+    await look("dark");
+    await page.run(clickText(".place", "Engine"));
+
+    // 5. The engine ends by itself: the top bar says so with the stop's lamp, and the Start page in the log's words. (A
+    // start made from the Engine screen shows the chat once the engine answers; this one ends 0.3 s after it answers, so
+    // the window may or may not have gone to the chat by then.)
+    process.env.FAKE_END_MS = "300";
+    await page.run(`${field("start")}.click()`);
+    await page.until(`document.querySelector(".top-state .state").textContent === "Stopped by itself"`, "the engine's own end");
+    delete process.env.FAKE_END_MS;
+    if (await page.run(`document.querySelector(".screen").hidden`)) await page.run(clickText(".place", "Engine"));
+    await page.until(`document.querySelector(".notice.bad")`, "the Start page's word of the end");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".top-state .lamp").className, document.querySelector(".notice.bad").textContent]`), ["lamp stop", "The engine stopped by itself. Its log's last word: Error: the device was lost."]);
+    assert.deepStrictEqual(await page.run(contrast([".notice.bad", ".notice.bad .said-words", ".top-state .state"])), []);
+    await shot("8-start-ended-dark");
+
+    // 6. The settings: a change is kept at once, one its rule refuses is said under its row (the RAM's, on the Start
+    // page); the Settings screen finds a setting by its words (/ and Ctrl+F put the focus in its filter, Enter goes to
+    // the first one found, Esc empties it and a second Esc goes back to the chat); the look follows its setting; what a
+    // setting does is its title, and two lines under it, all of it while it holds the focus; all back to defaults takes
+    // a second click.
+    await pick("ramGb", 20);
+    await page.until(`${field("ramGb")}?.value === "20" && ${field("reset-ramGb")}`, "RAM kept at 20");
+    assert.strictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).ramGb, 20);
+    await pick("ramGb", 30);
+    await page.until(`document.querySelector(".setting-wrong")`, "the refusal");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".setting-wrong").textContent, ${field("ramGb")}.value, !!${field("ramGb")}.closest(".form")]`), ["Not changed: the RAM is a whole number from 8 to 28.", "20", true]);
+    await page.run(clickText(".place", "Settings"));
+    await page.until(`document.querySelector(".settings-screen") && document.activeElement === document.querySelector(".screen")`, "the Settings screen");
+    await page.key("/", "/");
+    assert.strictEqual(await page.run(`document.activeElement.dataset.name`), "settings-filter");
+    await page.run(`(() => { const f = ${field("settings-filter")}; f.value = "vram"; f.dispatchEvent(new Event("input")); })()`);
+    assert.deepStrictEqual(await page.run(`[/^\\d+ of \\d+ settings$/.test(document.querySelector(".settings-count").textContent), [...document.querySelectorAll(".settings-screen .setting:not([hidden])")].map(r => r.dataset.key).includes("vramGb"),
+        [...document.querySelectorAll(".settings-screen .setting:not([hidden])")].every(r => r.dataset.find.includes("vram")), document.querySelector("[data-key=vramGb] .setting-label mark")?.textContent, document.querySelectorAll(".setting-group:not([hidden])").length < 5]`),
+        [true, true, true, "VRAM", true]);
+    await shot("8b-settings-found-dark");
+    await page.key("Enter", "\r");
+    assert.strictEqual(await page.run(`document.activeElement.closest(".setting:not([hidden])")?.dataset.find.includes("vram")`), true);
+    await page.run(`${field("settings-filter")}.focus()`);
+    await page.key("Escape");
+    assert.deepStrictEqual(await page.run(`[${field("settings-filter")}.value, document.querySelector(".screen").hidden, document.querySelectorAll(".settings-screen .setting[hidden]").length, document.querySelectorAll(".settings-screen mark").length]`), ["", false, 0, 0]);
+    await page.run(`(() => { ${field("settings-filter")}.blur(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true })); })()`);
+    assert.strictEqual(await page.run(`document.activeElement.dataset.name`), "settings-filter");
+    await page.run(`(() => { const f = ${field("settings-filter")}; f.value = "no setting has these"; f.dispatchEvent(new Event("input")); })()`);
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".settings-none").hidden, document.querySelector(".settings-count").textContent.startsWith("0 of ")]`), [false, true]);
+    await page.key("Escape");
+    await page.key("Escape");
+    assert.strictEqual(await page.run(`document.querySelector(".screen").hidden`), true);
+    await page.run(clickText(".place", "Settings"));
+    await page.until(`document.querySelector(".settings-screen")`, "the Settings screen again");
+    assert.deepStrictEqual(await page.run(contrast(SETTINGS)), []);
+    await shot("8c-settings-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(SETTINGS)), []);
+    await shot("8d-settings-light");
+    await look("dark");
+    await pick("look", "light");
+    await page.until(`document.documentElement.dataset.theme === "light"`, "the light look");
+    await pick("look", "system");
+    await page.until(`!document.documentElement.dataset.theme`, "the system's look");
+    await pick("look", "dark");
+    await page.until(`document.documentElement.dataset.theme === "dark"`, "the dark look");
+    const SAYS = `document.querySelector("#says-vramGb")`;
+    // This PC's own values (app/fit.mjs): a number in the RAM's field (set at the first run), the VRAM's shown in its field
+    // and said in what the setting says.
+    assert.deepStrictEqual(await page.run(`[getComputedStyle(${SAYS}).webkitLineClamp, ${SAYS}.textContent.replace(/Auto on this PC: [\\d.]+ GB/, "Auto on this PC: N GB"), ${field("vramGb")}.getAttribute("aria-describedby"), ${field("vramGb")}.closest(".setting").title === ${SAYS}.textContent,
+        /^\\d+$/.test(${field("ramGb")}.value) && /^[\\d.]+$/.test(${field("vramGb")}.value) && ${field("vramGb")}.classList.contains("is-default")]`),
+        ["2", "A cap on the VRAM the experts may take (--vram-gb): 9 GB hold 3,255. Fewer experts in VRAM is slower; it leaves VRAM to another program. Auto on this PC: N GB; 1 to 16.", "says-vramGb", true, true]);
+    await page.run(`${field("vramGb")}.focus()`);
+    assert.strictEqual(await page.run(`getComputedStyle(${SAYS}).webkitLineClamp`), "none");
+    await page.run(`${field("vramGb")}.blur()`);
+    assert.deepStrictEqual(await page.run(`[...document.querySelector(".switch-line select").options].map(o => o.value)`), ["KEYHOLE_KV16", "KEYHOLE_WRITTEN", "KEYHOLE_SHED_PIN", "KEYHOLE_SSD_LOG"]);
+    await page.run(`${field("reset-all")}.click()`);
+    await page.until(`/^all \\d+ to their defaults\\?$/.test(${field("reset-all")}.textContent)`, "the second click's question");
+    await page.run(`${field("reset-all")}.click()`);
+    await page.until(`!${field("reset-all")}`, "the defaults");
+    assert.deepStrictEqual((({ ramGb, port, models }) => [ramGb ?? null, port, models])(JSON.parse(fs.readFileSync(box.settings, "utf8"))), [null, 8080, ""]);
+    await page.run(clickText(".place", "Engine"));
+
+    // 7. A setting the chosen mode's engine does not take is said under the mode; Qwen4-35B-A3B's figures are the records'.
+    // Its 8-bit file put in place, the list has it; chosen, the mode of the same name comes with it.
+    sparse(models, { "Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf": 38232743776, "Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf": 21760487616 });
+    assert.strictEqual(await asHost("/api/app/settings", { set: { draft: 5, models } }), 200); // the folder again: all settings went back to their defaults above
+    await page.until(`${field("file")}?.querySelector("option[value='Qwen4-35B-A3B-Q8_0']")`, "the 8-bit file in the list");
+    await pick("file", "Qwen4-35B-A3B-Q8_0");
+    await page.until(`document.querySelector(".mode-left")`, "the line of what is left out");
+    assert.deepStrictEqual(await page.run(`[${LISTED}, document.querySelector(".mode-left").textContent, ${CHOSEN}.value, ${CHOSEN}.closest("label").querySelector("b").textContent, !!document.querySelector(".expect")]`),
+        [[["Qwen4-35B-A3B", ["Qwen4-35B-A3B-Q8_0", "Qwen4-35B-A3B-UD-IQ4_XS"]], ["Qwen3.8-Flash-Next", ["Qwen3.8-Flash-Next-IQ4_NL"]]], "Left out for this mode: Drafts a pass (Exact modes only).", "qwen4-35b", "Never waiting", false]);
+    assert.deepStrictEqual((await page.run(SHELF)).map((t, i) => i ? /^[\d,]+ (locked|on the drive)$/.test(t) : t), ["2,680 at the load", true, true]); // RAM: this PC's auto
+    assert.ok(await page.run(`${field("start")}.getBoundingClientRect().bottom <= innerHeight`), "Start in view with qwen4-35b chosen");
+    await shot("9-start-35b-dark");
+    await pick("mode", "qwen4-35b-exact");
+    await page.until(`!document.querySelector(".mode-left")`, "no line for a mode that takes it");
+    assert.strictEqual(await asHost("/api/app/settings", { set: { draft: null } }), 200);
+    await pick("file", "Qwen3.8-Flash-Next-IQ4_NL");
+    await page.until(`${CHOSEN}?.value === "qwen-exact"`, "Flash-Next again");
+    await pick("mode", "qwen");
+
+    // 8. A narrow window: the left bar folds away and the middle takes the window's whole width (it had taken the left
+    // bar's column of 236 pixels while no engine ran), the page is one column, the shelf still reads, and the top bar
+    // keeps the engine's state, no link.
+    await page.resize(640, 808);
+    await sleep(300);
+    assert.deepStrictEqual(await page.run(`[getComputedStyle(document.querySelector(".rail")).display, document.querySelector(".main").getBoundingClientRect().width, document.querySelector(".shelf").getBoundingClientRect().right <= 640, document.querySelector(".top-state").textContent,
+        document.querySelector(".top-state .lamp").className, document.querySelector(".top-state").closest("a, button")]`), ["none", 640, true, "Stopped by itself", "lamp stop", null]);
+    await shot("10-start-narrow-dark");
+    // The right bar brought back by its button: its card's button keeps the focus while the page is drawn again each second.
+    await page.run(`document.querySelector(".side-toggle").click()`);
+    await page.run(`document.querySelector(".side .btn.primary").focus()`);
+    await sleep(1500);
+    assert.deepStrictEqual(await page.run(`[getComputedStyle(document.querySelector(".side")).display, document.activeElement.textContent]`), ["flex", "Start again"]);
+    await page.run(`document.querySelector(".side-toggle").click()`);
+    await page.resize(1240, 900);
+
+    // 9. Nothing was refused by the page's own rules, and when the window is gone the host ends, its engine stopped.
+    assert.deepStrictEqual(page.errors.filter(e => !/403|claim/.test(e) && !/status of 400.*\/api\/app\/settings/.test(e)), []); // the RAM of 30 GB above, refused on purpose
+    page.close();
+    assert.strictEqual(await Promise.race([host.ended.then(() => "ended"), sleep(12000).then(() => "still there")]), "ended");
+    // No engine of the scratch copy's is left (asked by its command line: a process id alone may by now be another
+    // program's), and the rig is free.
+    const left = spawnSync("powershell", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('keyhole-engine.exe') -and $_.CommandLine.Contains($env:CHECK_PORT) } | ForEach-Object { $_.ProcessId }"],
+        { encoding: "utf8", env: { ...process.env, CHECK_PORT: `--port ${box.port} ` } }).stdout.trim(); // the scratch copy's engines are started on its own port
+    assert.deepStrictEqual([left, fs.existsSync(box.lock)], ["", false], "no engine is left, and the rig is free");
+    console.log("ok" + (shots ? `: pictures in ${shots}` : ""));
+} finally {
+    page.close();
+    host.quit();
+    await Promise.race([page.exited, sleep(5000)]);
+    process.chdir(os.tmpdir());
+    await removed(box.home); // a failed removal is said, and does not undo a check that passed
+}

@@ -1,0 +1,425 @@
+// The Keyhole app's hold on the engine: the host (app/host) started with --app starts, stops and starts again the
+// engine itself, with the choices made on its page, and no shell: a mode's files and flags are app/engine/modes.mjs's
+// (as chat.sh names them for the terminal), the rig's lock app/engine/rig.mjs's (the same lock and queue as chat.sh's
+// and rig.sh's), and the engine's process app/engine/serve.mjs's.
+//
+// Who starts whom, and what ends when:
+//
+//   the host ─┬─ the window: when it is gone, the host stops the engine and ends
+//             ├─ (waits for the rig, takes its lock)
+//             └─ keyhole-engine serve ── watched by app/engine/watch.mjs, apart from the host: if the host is gone
+//                                         while the engine runs, the watcher stops it and frees the rig
+//
+// Stop asks the engine to stop (its stop file), ends it if it is still there 3 s later, and frees the rig; a stop
+// while the start waits for the rig ends the wait. What it logs is counts and seconds; why a start could not begin
+// (a file that is missing, the port taken) is shown on the page, as it is.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { engineExe } from "./common.mjs";
+import { checks, fileLine } from "./checks.mjs";
+import { fit, fits } from "./fit.mjs";
+import { MODELS, STARTS } from "./models/catalog.mjs";
+import { loadOf } from "./engine/load.mjs";
+import { WORDS, plan, served } from "./engine/modes.mjs";
+import { take } from "./engine/rig.mjs";
+import { answers, launch as launchEngine } from "./engine/serve.mjs";
+import { downloads } from "./models/download.mjs";
+import { rewriter } from "./models/rewrite.mjs";
+import { servers } from "./mcp.mjs";
+import { parts, usage as engineUsage } from "./pc.mjs";
+import { resets, wevtutil } from "./resets.mjs";
+import { AUTO, CONTEXTS, ONLY, SWITCHES, contexts, described, file as realFile, folder as real, launch, takes } from "./settings.mjs";
+
+/** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes. */
+const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, about: m.about,
+    extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", made: x.made ?? "", how: x.how ?? "", make: x.make ?? "" })),
+    files: m.files.map(f => ({ id: f.id, quant: f.quant, kind: f.kind, made: f.made ?? "", how: f.how ?? "", make: f.make ?? "", checking: !!f.checking, more: !!f.more, fit: f.fit ?? null,
+        modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) })) }));
+
+const refuse = (status, words) => Object.assign(new Error(words), { status });
+const WINDOWS = process.platform === "win32";
+
+/** The environment of a script of the launchers: this process's, with Git's programs on the PATH (as Git's own
+ *  starter of bash adds them), without what would send the scripts elsewhere or give Claude Code an MCP server that
+ *  the settings do not name, and with `more`. */
+export function shellEnv(bash, more = {}) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^KEYHOLE_(CLAUDE_IN|ENGINE|COMMAND|DRY|CLIENT|SERVED|MCP)$/i.test(name)));
+    if (WINDOWS && bash) {
+        const git = path.resolve(bash, "..", "..", ".."), name = Object.keys(env).find(key => key.toUpperCase() === "PATH") ?? "PATH";
+        env[name] = [path.join(git, "mingw64", "bin"), path.join(git, "usr", "bin"), env[name]].join(path.delimiter);
+        env.MSYSTEM ??= "MINGW64";
+    }
+    return { ...env, ...more };
+}
+
+/** Runs a short script to its end and gives its standard output and error, and its exit status. */
+function brief(program, args, options) {
+    return new Promise(resolve => {
+        const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], ...options });
+        let out = "", err = "";
+        child.stdout.setEncoding("utf8").on("data", chunk => (out += chunk));
+        child.stderr.setEncoding("utf8").on("data", chunk => (err += chunk));
+        child.on("error", () => resolve({ out, err, code: -1 }));
+        child.on("close", code => resolve({ out, err, code }));
+    });
+}
+
+/** The folder dialog of Windows, through PowerShell 7, in front of the Edge window; or, with
+ *  `file`, its dialog for a GGUF file (the LoRA adapter). Its text is fixed; the folder it opens at is given as a
+ *  variable of its environment. "" if it was cancelled. (Keyhole.exe's window opens Windows' dialogs itself:
+ *  app/host/shell.mjs.) */
+export async function pick(from, file = false) {
+    const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.Application]::SetHighDpiMode('SystemAware');"
+        + "$owner = [System.Windows.Forms.Form]@{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0; FormBorderStyle = 'None'; StartPosition = 'CenterScreen'; Size = [System.Drawing.Size]::new(1, 1) }; $owner.Show(); $owner.Activate();"
+        + (file ? "$dialog = [System.Windows.Forms.OpenFileDialog]@{ Title = 'A LoRA adapter'; Filter = 'GGUF files (*.gguf)|*.gguf|All files|*.*'; InitialDirectory = $env:KEYHOLE_PICK };"
+            + "if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.FileName) }"
+            : "$dialog = [System.Windows.Forms.FolderBrowserDialog]@{ Description = 'The folder the model works in'; UseDescriptionForTitle = $true; SelectedPath = $env:KEYHOLE_PICK };"
+            + "if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.Write($dialog.SelectedPath) }");
+    const done = await brief("pwsh", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...process.env, KEYHOLE_PICK: from || os.homedir() } });
+    if (done.code === -1) throw refuse(500, "the folder dialog needs PowerShell 7 (pwsh), which was not found");
+    return done.out.trim();
+}
+
+/** Why an engine ended, in its log's words: after a panic, the lines under it (the panic's own line names a source
+ *  file, the lines under it the cause: "wgpu error: Validation Error; In Device::create_buffer; Not enough memory
+ *  left."); else the log's last error line, as the host's reader has it (`note`). */
+export function lastWords(log, note) {
+    let text = "";
+    try { const size = fs.statSync(log).size, fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(size, 8192)); fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch {}
+    const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean), at = lines.findLastIndex(line => / panicked at /.test(line));
+    const under = at < 0 ? [] : lines.slice(at + 1).filter(line => !/^note: run with|^error: the engine has ended|^the engine was stopped|^Caused by:$/.test(line));
+    return under.length ? under.join("; ").slice(0, 400) : note;
+}
+
+/** Resolves when Windows no longer lists the process `pid`, or after 30 s; gives the milliseconds it took. Its exit
+ *  code is no sign: a killed engine had one at once, and was still listed (and held its memory) while it tore down. */
+async function vanished(pid) {
+    const t0 = Date.now();
+    for (;;) {
+        const listed = WINDOWS ? (await brief("tasklist", ["/FI", `PID eq ${pid}`, "/NH", "/FO", "CSV"], {})).out.includes(`"${pid}"`) : (() => { try { return process.kill(pid, 0); } catch { return false; } })();
+        if (!listed || Date.now() - t0 > 30000) return Date.now() - t0;
+        await new Promise(resolve => setTimeout(resolve, 150));
+    }
+}
+
+/** A terminal of its own for Claude Code: cmd's `start /wait` opens a new console (or a tab of Windows Terminal, where
+ *  that is the default) and waits for it, so this process ends when it is closed. cmd itself is not shown. */
+function terminalOf({ starter, script, effort, folder, env }) {
+    const line = `/d /s /c "start "Keyhole - Claude Code" /wait "${starter}" "${script}" --effort ${effort}"`;
+    return spawn(process.env.ComSpec || "cmd.exe", [line], { cwd: folder, env, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true });
+}
+
+/** The engine, owned. `repo`: Keyhole's folder; `bash`: Git's bash (for Claude Code's terminal only); `settings`:
+ *  the store (app/settings.mjs); `log`: the engine's log; `engine`: the engine's command (its exe, or a stand-in's
+ *  [node, script] in the checks); `hooks`: what the host does for it (`emit`, `move` to another folder, `effort`,
+ *  `started` when a new engine's log begins, `gone` when it has ended, `busy`, `abort` a turn, `wide`, `note`: the
+ *  log's last error, `say`: a line of the host's log, `settings` when they have changed); `claudeConfig`: Claude Code's
+ *  configuration, whose MCP servers the settings choose from; `dialog`: the folder and file dialog (`pick`, or the
+ *  native window's, app/host/shell.mjs); `events`: Windows' event logs as resets.mjs reads them (the checks give their own). */
+export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, engine = [engineExe(repo)], get = fetch, dialog = pick, events = wevtutil }) {
+    let phase = "idle"; // idle, waiting (for the rig), starting, loading, ready, stopping, ended
+    let child = null, winpid = 0, holder = "", why = "", since = 0, ran = null, said = [], next = null, attempt = null;
+    const modes = WORDS; // the words a start takes, and what each is
+    const contextsOf = Object.fromEntries(modes.map(m => [m.word, contexts(m.word)])); // and the contexts each takes
+    let claudeAt = "", terminal = null; // Claude Code's command, if this PC has one, and its terminal while it is open
+    // The engine's log, once a second while it runs: this engine's load (its own line of what went where), and its
+    // last lines (counts and seconds, as the engine writes them). The last load under each mode and context is kept
+    // beside the settings, so that the start screen shows this PC's own figures after its first start.
+    const kept = path.join(path.dirname(settings.file), "loads.json");
+    let loads = {}, load = null, tail = [], size = -1;
+    try { loads = JSON.parse(fs.readFileSync(kept, "utf8")); } catch {}
+    const watching = setInterval(() => {
+        if (!winpid && phase !== "ended") return;
+        const now = fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0;
+        if (now === size) return;
+        size = now;
+        let text = "";
+        try { const fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(now, 16384)); fs.readSync(fd, bytes, 0, bytes.length, now - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch { return; }
+        const lines = text.split(/\r?\n/).filter(line => line.trim());
+        tail = lines.slice(-14).map(line => line.slice(0, 300));
+        if (!load && ran) {
+            const seen = loadOf(lines); // engine/load.mjs: the lines of the load, the drive's among them
+            if (seen) {
+                load = { ...seen, when: Date.now() };
+                loads = { ...loads, [`${ran.mode} ${ran.context}`]: load };
+                try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept + ".part", JSON.stringify(loads)); fs.renameSync(kept + ".part", kept); } catch {}
+                // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
+                if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
+                measure(); // and what the loaded engine holds of RAM and VRAM, at once
+            }
+        }
+        tell();
+    }, 1000);
+    watching.unref();
+    // This PC's parts (pc.mjs), read once; and what the engine's process holds of RAM and VRAM now, every 5 s while it
+    // loads and runs (Windows' own counts: its working set, its dedicated VRAM and the card's in all), for the panels.
+    let pc = null, usage = null, measuring = false;
+    const reading = parts().then(found => { pc = found; settleDefaults(); tell(); }, () => {}); // a start waits for it: its defaults are reckoned from it
+    /** This PC's own values, once: where the settings still say "auto" (a context of 0, no RAM set; a first run, or a
+     *  setting put back to its default), the values this PC gives the chosen file (fit.mjs) become the settings
+     *  themselves, so that every field shows a number and nothing changes behind them afterwards. */
+    function settleDefaults() {
+        const s = settings.get(), file = STARTS.find(x => x.word === s.mode)?.file;
+        if (!pc || !file) return;
+        const patch = {}, auto = fit(file, pc);
+        if (s.context === AUTO && auto.context) patch.context = auto.context;
+        const ram = fit(file, pc, patch.context ?? s.context).ram;
+        if (s.ramGb == null && ram != null && takes(ONLY.served, s.mode)) patch.ramGb = ram;
+        if (Object.keys(patch).length) try { settings.set(patch); } catch {}
+    }
+    async function measure() {
+        if (measuring || !winpid) return;
+        measuring = true;
+        const pid = winpid, now = await engineUsage(pid).catch(() => null);
+        measuring = false;
+        if (pid !== winpid) return; // that engine has ended since
+        usage = now && { ...now, at: Date.now() };
+        tell();
+    }
+    setInterval(measure, 5000).unref();
+    // The GPU's resets that Windows logged (resets.mjs): looked for at each start, since the last look, and after an
+    // engine that ended by itself. Each goes into the engine's log as a line of its own, and so into the conversation's
+    // (host/chat-log.mjs), and onto the page: `reset`, those of this start or of this end. `pending`: those an end found
+    // while a new start had begun, which open that start's log.
+    const gpu = resets({ file: path.join(path.dirname(settings.file), "resets.json"), read: events });
+    let reset = null, pending = [];
+    /** After an engine that ended by itself: Windows' resets since its start, at once and again 15 s later, since a
+     *  reset's report can come after the engine it ended. Each line goes under the log's last. */
+    async function lookAfter(mine) {
+        for (const wait of [0, 15000]) {
+            await new Promise(resolve => setTimeout(resolve, wait).unref());
+            if (mine !== attempt || phase !== "ended") return;
+            const found = await gpu.look();
+            if (!found.length) continue;
+            if (mine !== attempt || phase !== "ended") { pending.push(...found); return; }
+            try { fs.appendFileSync(log, found.map(r => r.line + "\n").join("")); } catch {}
+            reset = { when: "end", list: [...(reset?.when === "end" ? reset.list : []), ...found] };
+            hooks.say(`app: Windows logged ${found.length} reset${found.length === 1 ? "" : "s"} of the GPU since the engine's start`);
+            tell();
+        }
+    }
+    // `stale`: the settings have changed since the engine running now was started with them. `mcp`: the names of the
+    // stdio servers in Claude Code's configuration, and why the chosen one cannot be used (nothing else of an entry).
+    const view = () => ({ phase, holder, why, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc, usage,
+        schema: described(), switches: SWITCHES, stale: !!ran && !!child && JSON.stringify(launch(settings.get(), ran.mode)) !== used, teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
+        mcp: servers(settings.get().mcp, claudeConfig), models: fetched.view(), catalog: SHOWN, fits: fits(pc, settings.get().context), rewrite: anew.view(), reset });
+    let used = "", teardown = 0; // teardown: how long the last engine's process was still listed after its script had ended, in ms
+    const tell = () => hooks.emit({ type: "app", app: view() });
+    // The models' files: downloads (app/models/download.mjs) into the models' folder of the settings, and writing them
+    // anew (app/models/rewrite.mjs). A finished download or rewrite looks at this PC again.
+    const modelsFolder = () => { const named = settings.get().models; return named ? (path.isAbsolute(named) ? named : path.join(repo, named)) : path.join(repo, "models"); };
+    const fetched = downloads({ folder: modelsFolder, tell: () => tell(), done: () => look(), say: line => hooks.say(line), get, running: () => !!child || starting() || phase === "stopping" });
+    const anew = rewriter({ folder: modelsFolder, root: repo, tell: () => tell(), running: () => !!child || starting() || phase === "stopping", say: line => hooks.say(line) });
+    const env = more => shellEnv(bash, more);
+    // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and
+    // when the person asks. One look at a time.
+    let checked = null;
+    // The latest load kept that said what the drive gave it, with its mode's word: the look's line of the model's file.
+    // (A load seen while a look runs is in it too: the line is made again once the look is done.)
+    const lastDrive = () => Object.entries(loads).filter(([, l]) => l.drive).map(([key, l]) => ({ word: key.split(" ")[0], when: l.when, ...l.drive })).sort((a, b) => b.when - a.when)[0] ?? null;
+    const withDrive = lines => lines.map(l => (l.what === fileLine(null).what ? fileLine(lastDrive()) : l));
+    async function look() {
+        if (checked?.busy) return;
+        checked = { ...checked, busy: true };
+        tell();
+        const given = launch(settings.get());
+        const lines = withDrive(await checks({ repo, bash, env: env(given.env), port: +(given.env.KEYHOLE_PORT ?? 8080), ours: !!child, dialogs: dialog !== pick }).catch(e => [{ what: "The look", ok: false, says: e.message, todo: "" }]));
+        checked = { lines, when: Date.now() };
+        hooks.say(`app: looked at this PC: ${lines.filter(l => l.ok === true).length} fine, ${lines.filter(l => l.ok === false).length} not fine, ${lines.filter(l => l.ok !== true && l.ok !== false).length} for some uses`);
+        tell();
+    }
+    setTimeout(look, 0); // at every opening (about 2 s), once the host holds this owner: the start screen sums it up in one line
+
+    // Claude Code on this engine: its command, if this PC has one, and the terminal it runs in while it is open.
+    brief(WINDOWS ? "where" : "which", ["claude"], {}).then(done => { claudeAt = done.code === 0 ? done.out.split(/\r?\n/)[0].trim() : ""; tell(); });
+
+    /** Opens Claude Code in a terminal of its own, in the working folder, on the engine that runs: code.sh with
+     *  KEYHOLE_SERVED=1 starts only its client half (no rig, no server; the context is the engine's own). The
+     *  terminal is a new console that cmd's `start /wait` opens and waits for, so the host knows when it is closed.
+     *  On that command line stand only Git's bash and code.sh, by their whole paths (Keyhole's own, checked to hold
+     *  no character cmd would read), and the effort's word; the folder is the process's working folder, and the
+     *  rest are variables of its environment: KEYHOLE_MCP, the setting "MCP server", gives Claude Code that server. */
+    function claudeCode() {
+        if (!claudeAt) throw refuse(409, "Claude Code's command was not found on this PC");
+        if (terminal) throw refuse(409, "Claude Code is open already");
+        if (phase !== "ready") throw refuse(409, "the engine is not ready");
+        if (hooks.busy()) throw refuse(409, "a reply is being written: stop it first");
+        const starter = path.resolve(bash, "..", "..", "..", "bin", "bash.exe"), script = path.join(repo, "code.sh"), folder = process.cwd();
+        if ([starter, script].some(p => /["%^&|<>!\r\n]/.test(p))) throw refuse(409, "Keyhole's folder or Git's has a character in its path that a terminal's command line would read: start Claude Code from a terminal with code.sh (docs/setup.md)");
+        const { effort, mcp } = settings.get(), port = launch(settings.get()).env.KEYHOLE_PORT ?? "8080";
+        const child = (opens ?? terminalOf)({ starter, script, effort, folder, env: env({ KEYHOLE_SERVED: "1", KEYHOLE_PORT: port, KEYHOLE_CLAUDE_IN: folder, KEYHOLE_NODE: process.execPath, ...(mcp && { KEYHOLE_MCP: mcp }) }) });
+        terminal = { child, folder, since: Date.now() };
+        child.on("error", () => {});
+        child.on("exit", () => { hooks.say(`app: Claude Code's terminal was closed after ${((Date.now() - terminal.since) / 1000).toFixed(0)} s`); terminal = null; for (const resolve of closed.splice(0)) resolve(); tell(); });
+        hooks.say("app: Claude Code's terminal was opened");
+        tell();
+    }
+    const closed = [];
+
+    /** What the engine's word is (the panel's state) while the app holds the engine's state, or "" where the log's state stands. */
+    const word = () => ({ idle: "Not started", waiting: "Waiting for the rig", starting: "Starting", stopping: "Stopping", ended: "The engine has stopped" })[phase] ?? (phase === "loading" && !load ? "Loading the model" : "");
+
+    /** Checks a start's choices, each by its rule; a mode must be one of the modes' words. */
+    function choose(b) {
+        const mode = String(b.mode ?? "");
+        if (!modes.some(m => m.word === mode)) throw refuse(400, "a mode is one of the launch script's words");
+        const effort = b.effort ?? settings.get().effort, context = b.context ?? settings.get().context;
+        if (!["low", "medium", "high", "xhigh", "max"].includes(effort)) throw refuse(400, "the effort is low, medium, high, xhigh or max");
+        if (context !== AUTO && !contexts(mode).includes(context)) throw refuse(400, `the context of ${mode} is one of ${contexts(mode).join(", ")}, or 0 for this PC's longest`);
+        return { mode, effort, context, folder: real(b.folder ?? settings.get().folder) };
+    }
+
+    /** A start: the rig waited for and taken, the port found free, the engine started. The choices and the settings
+     *  reach the engine as arguments and variables of its process, never as text of a command line, and each value has
+     *  passed its setting's check (app/settings.mjs, `launch`). A setting the mode's engine does not take is left out
+     *  (`only`), and kept for the modes that do. A stop while the start waits ends the wait; a start that cannot begin
+     *  says why, in words the page shows, and leaves the rig free. */
+    async function begin(choice) {
+        settings.set({ mode: choice.mode, effort: choice.effort, context: choice.context, folder: choice.folder });
+        hooks.move(choice.folder);
+        hooks.effort(choice.effort);
+        [phase, ran, why, holder, said, winpid, since, load, tail, size, usage] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, null];
+        const mine = (attempt = { abort: new AbortController() }), gone = () => mine !== attempt || mine.abort.signal.aborted;
+        tell(); // the page hears of the start before its answer comes back
+        // This PC's defaults for the file (fit.mjs): the context where the choice is "auto", the RAM to lock where no setting
+        // names one. Before this PC's parts are read (a second or so after the app opens) they wait for them, 3 s at most;
+        // without them, 32,768 and the mode's own RAM.
+        await Promise.race([reading, new Promise(resolve => setTimeout(resolve, 3000))]);
+        if (gone()) return ended(mine);
+        const auto = fit(STARTS.find(s => s.word === choice.mode)?.file, pc, choice.context === AUTO ? 0 : choice.context);
+        ran = choice = { ...choice, context: choice.context === AUTO ? auto.context ?? 32768 : choice.context };
+        if (settings.get().context === AUTO) settings.set({ context: choice.context }); // a start's own context is the setting from now on
+        settleDefaults();
+        const given = launch(settings.get(), choice.mode);
+        used = JSON.stringify(given);
+        const port = +(given.env.KEYHOLE_PORT ?? 8080);
+        hooks.port(port);
+        const vars = { ...given.env, KEYHOLE_CTX: String(choice.context), ...(given.env.KEYHOLE_RAM_GB == null && auto.ram != null && { KEYHOLE_RAM_GB: String(auto.ram) }) };
+        hooks.say(`app: a start for a context of ${choice.context}`);
+        tell();
+        const made = plan(choice.mode, vars, repo, given.flags);
+        if (made.error) return failed(mine, made.error);
+        const rig = await take(repo, { signal: mine.abort.signal, told: who => { if (!gone()) { [phase, holder] = who ? ["waiting", who] : ["starting", ""]; tell(); } } });
+        if (!rig) return ended(mine);
+        if (gone()) { rig.release(); return ended(mine); }
+        [phase, holder] = ["starting", ""];
+        tell();
+        if (await answers(port)) { rig.release(); return failed(mine, `port ${port} already answers: another server runs there (this engine in another window, or another program). Close it and start again`); }
+        const found = [...pending.splice(0), ...(await gpu.look())]; // Windows' resets of the GPU since the last look: the log's first lines
+        reset = { when: "start", since: found[0]?.since ?? null, list: found };
+        if (found.length) hooks.say(`app: Windows logged ${found.length} reset${found.length === 1 ? "" : "s"} of the GPU since the app's last look`);
+        if (gone()) { pending.unshift(...found); rig.release(); return ended(mine); }
+        const run = launchEngine({ root: repo, program: engine, args: served(made.args, vars, port), env: env({ ...vars, ...made.env }), log, rig, first: found.map(r => r.line + "\n").join("") });
+        [child, winpid, phase, since] = [run, run.child.pid ?? 0, "loading", Date.now()];
+        hooks.started();
+        tell();
+        run.ended.then(async code => {
+            rig.release();
+            if (mine !== attempt) return;
+            const asked = phase === "stopping", pid = winpid;
+            hooks.gone();
+            const words = lastWords(log, hooks.note()); // why it ended, in the log's words
+            [child, winpid, holder, usage] = [null, 0, "", null];
+            // The engine's process may still be letting go of its memory once it has ended: on the real engine it was still
+            // listed half a second later. Nothing is said to have stopped, and no next start begins, before it is gone.
+            const after = pid ? await vanished(pid) : 0;
+            teardown = after;
+            if (asked) phase = "idle";
+            else [phase, why] = ["ended", words || `the engine ended with status ${code} before it said anything`];
+            if (!asked) look(); // what this PC has, after an engine that ended by itself
+            hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${asked ? ", as asked" : ", by itself"}; its process was gone ${(after / 1000).toFixed(1)} s later`);
+            settle(asked);
+            if (!asked) lookAfter(mine); // did Windows reset the GPU?
+        });
+    }
+    /** A start that could not begin: why, in the page's words. */
+    function failed(mine, words) {
+        if (mine !== attempt) return;
+        if (phase === "stopping") return ended(mine);
+        [phase, why, holder, said] = ["ended", words, "", [words]];
+        look();
+        hooks.say("app: a start could not begin");
+        tell();
+    }
+    /** A start that was stopped before its engine ran. */
+    function ended(mine) {
+        if (mine !== attempt) return;
+        [phase, holder] = ["idle", ""];
+        settle(true);
+    }
+    /** After a stop: whoever waited for it hears, and a restart's next start begins. */
+    function settle(asked) {
+        if (asked) for (const resolve of stopped.splice(0)) resolve();
+        tell();
+        if (asked && next) { const choice = next; next = null; begin(choice); }
+    }
+    const starting = () => ["starting", "waiting"].includes(phase);
+
+    // Stop: a start that waits for the rig stops waiting; an engine that runs is asked to stop, and ended 3 s later if it
+    // is still there (app/engine/serve.mjs); the rig is freed once it is gone.
+    const stopped = [];
+    function stop() {
+        if (!child && !starting() && phase !== "stopping") return Promise.resolve();
+        const done = new Promise(resolve => stopped.push(resolve));
+        if (phase === "stopping") return done;
+        phase = "stopping";
+        hooks.abort();
+        tell();
+        if (child) child.stop(); else attempt?.abort.abort();
+        return done;
+    }
+
+    return {
+        view, word,
+        /** The engine answers: it is ready. */
+        answered() { if (phase === "loading") { phase = "ready"; tell(); } },
+        /** Whether the host should look for the engine's answer. */
+        looking: () => phase === "loading" || phase === "ready",
+        stop,
+        /** Whether Claude Code holds the engine now: then the chat sends nothing. */
+        claudeOpen: () => !!terminal,
+        /** The host's end: a Claude Code that is open keeps the engine until its terminal is closed; then it stops. */
+        async end() {
+            if (terminal) { hooks.say("app: the window is closed; the engine stays until Claude Code's terminal is closed"); await new Promise(resolve => closed.push(resolve)); }
+            return stop();
+        },
+        routes: {
+            "POST /api/app/check": () => { look(); return {}; },
+            "POST /api/app/claude": () => { claudeCode(); return {}; },
+            "POST /api/app/download": b => { fetched.start(String(b.file ?? b.model ?? "")); return {}; },
+            "POST /api/app/verify": b => { fetched.check(String(b.file ?? "")); return {}; },
+            "POST /api/app/delete": b => { fetched.remove(String(b.file ?? "")); return {}; },
+            "POST /api/app/pause": b => { fetched.pause(String(b.file ?? b.model ?? "")); return {}; },
+            "POST /api/app/cancel": b => { fetched.cancel(String(b.file ?? b.model ?? "")); return {}; },
+            "POST /api/app/rewrite": b => { anew.start(String(b.file ?? b.model ?? "")); return {}; },
+            "POST /api/app/rewrite-stop": () => { anew.stop(); return {}; },
+            "POST /api/app/start": b => {
+                if (anew.busy()) throw refuse(409, "the model's files are being written anew: wait for it, or stop it");
+                if (child || starting() || phase === "stopping") throw refuse(409, "the engine runs: stop it first, or restart it");
+                if (hooks.busy()) throw refuse(409, "a reply is being written: stop it first");
+                begin(choose(b));
+                return {};
+            },
+            "POST /api/app/stop": () => { stop(); return {}; },
+            "POST /api/app/restart": b => {
+                const choice = choose(b);
+                if (child || starting() || phase === "stopping") { next = choice; stop(); } else begin(choice);
+                return {};
+            },
+            "POST /api/app/pick": async b => {
+                if (b.file === true) {
+                    const chosen = await dialog(typeof b.from === "string" && path.isAbsolute(b.from) ? path.dirname(b.from) : "", true);
+                    return { file: chosen ? realFile(chosen) : "" };
+                }
+                const chosen = await dialog(typeof b.from === "string" && path.isAbsolute(b.from) ? b.from : "");
+                if (!chosen) return { folder: "" };
+                const dir = real(chosen);
+                return { folder: dir, wide: hooks.wide(dir) };
+            },
+            "POST /api/app/folder": b => { const dir = real(b.folder); return { folder: dir, wide: hooks.wide(dir) }; },
+            "POST /api/app/settings": b => { const now = settings.set(b.set ?? {}); hooks.settings?.(now); tell(); return { settings: now }; },
+        },
+    };
+}

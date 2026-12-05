@@ -1,0 +1,152 @@
+//! kbench: where the GPU's part of a written token of Qwen3.8-Flash-Next goes, kernel by
+//! kernel, and what this card's memory gives our kind of read (results/qwen-kernels.md).
+//!
+//! It needs no model file. The fixed weights are random numbers in the file's shapes
+//! (docs/qwen4exp.md section 3) and in the layouts qwen4.rs gives them; every kernel is
+//! qwen4_kernels.rs's, built with qwen4.rs's constants and dispatched as qwen4.rs's `dispatch`
+//! does. So the GPU does a step's work on other numbers: the same bytes, the same grids.
+//!
+//!   kbench mem                          the memory's rate: copies, sums and Q8_0 products, 100 MB to 4 GB
+//!   kbench chains                       its last part alone: 4 GB of the step's Q8_0 matrices, shape by shape
+//!   kbench gaps                         what a dispatch, a barrier and the step's hand-off cost alone
+//!   kbench step POS [COUNT] [RUNS]      every kernel of a step of COUNT positions at POS, timestamped one by one
+//!   kbench kinds POS                    each kind of kernel of a step alone, and what leaving it out of the step takes off
+//!   kbench context | ramp               why a product was slower in a step than alone (what ran before it)
+//!   kbench engine POS [COUNT] [RUNS] [CPU_US]  the step as qwen4.rs submits it, its hand-off included,
+//!                                       the CPU's part of a layer taking CPU_US: KEYHOLE_TIMES's parts
+//!   kbench rewrites [routed|attention|products|picks|select|experts|mixer]   each rewrite's bits against the kernel it replaced
+//!   kbench ram | kernel | pool          the CPU's side: this PC's RAM, the experts' kernel, a call's cost (cpu.rs)
+//!   kbench drift [SECONDS] [GB] [WINDOW] [GAP] [THREADS]   the RAM's rate and an expert's time, again and again over a sitting (cpu.rs)
+//!   kbench experts | cached MODEL       the engine's own experts' call on the model's experts, from RAM and from the cache (cpu.rs)
+//!   kbench pcie [MB] [GB]               what the GPU reads of RAM over its own link beside the CPU's reads (cpu.rs)
+//!   kbench argmax                       choosing a token from the logits: sampling.rs against the fold as it was (cpu.rs)
+//!   kbench argmax SAVED.bin             a draw as the server makes it, on the real logits of a run kept by `engine run --save`
+//!   kbench narrow | batchshape          a step's products asking ahead; a batch's product in other shapes (gpu2.rs)
+//!   kbench kq MODEL [GB] [GAP_US] [INPUTS]   a file's Q4_K and Q6_K experts on the CPU from RAM, beside a plain read of their bytes (kq.rs)
+//!   kbench kqcore MODEL                 the CPU kernels of the file's experts in the core's cache, 1 to 8 inputs (kq.rs)
+//!   kbench kqgpu MODEL                  the same file's experts on the GPU from VRAM, and the products of its dense matrices (kq.rs)
+//!   kbench kqstep | kqshort | kqlong | kqbatch | kqmany MODEL ...   the K-quant kernels' second pass: a step's,
+//!                                       a short run's, a piece's, the ceiling, the experts by expert (kq.rs)
+//!   kbench qlong [COUNT] [ROUNDS]       a piece's dense products of this model by candidate, the halving
+//!                                       spread over the threads and in blocks of workgroups, each a step's bits (qread.rs)
+//!   kbench qmany [COUNT] [ROUNDS] [EXPERTS]   a piece's VRAM experts by expert at Qwen4-35B-A3B's shapes, by
+//!                                       candidate shape of the kernel, each checked for the positions' sums (qread.rs)
+//!   kbench qshapes [COUNT] [ROUNDS] [flash]   a piece's dense products at Qwen4-35B-A3B's shapes (or Flash-Next's)
+//!                                       by rows x positions a workgroup, each checked for the step kernel's bits (qread.rs)
+//!   kbench warm [ROUNDS]                a layer's products cold, and with part of its weights read first into the card's cache (warm.rs)
+//!   kbench warmstep POS [RUNS] [CPU_US] the step as `engine` submits it, that read in the GPU's idle window before each layer (warm.rs)
+//!   kbench kvpass POS [ROUNDS]          the indexer and the attention of a run of 1 and of 4 positions at POS, 12 layers (warm.rs)
+//!   kbench hostgather [RUNS]            blocks of keys and values gathered by a kernel from RAM into VRAM (kvroom.rs)
+//!   kbench ramgpu MODEL [GB] [RUNS] [direct|gather] [PARTS]   the GPU computing a share of a layer's experts in RAM
+//!                                       over its link while the CPU computes the rest; their bits (ramgpu.rs)
+//!   kbench indexer POS [ROUNDS]         the indexer's scores and choice, their bits and time against the kernels as they were at main b758312 (idx.rs)
+//!   kbench bar [MOVES] [ROUNDS]         a pass's moves packed into RAM for the copy engine, or into VRAM through the BAR (bar.rs)
+//!   kbench outputs [ROWS] [q4]          the output matrix (or in Q4_0, the head's) for runs of 1 to 8 positions, by each short run's kernel (fuse.rs)
+//!   kbench isa KERNEL [CONSTANT=VALUE ...]   a kernel's machine code as the driver compiles it, through VK_AMD_shader_info (isa.rs)
+//!
+//! Switches for the model the step commands build (the kernels before a rewrite are kept here,
+//! verbatim, so that both can be timed in one job): KBENCH_ROUTED=old, KBENCH_ATTEND=old,
+//! KBENCH_PICK=old, KBENCH_SELECT=old (each kernel as it was before its rewrite); KBENCH_SHORT=0
+//! (a short run's products on the batch's kernel, as before main 77d4b7f); KBENCH_ATTEND=split
+//! (the attention in two kernels), KBENCH_NL=shared, KBENCH_PICK=serial|rank (parts cut out, to
+//! time them); KBENCH_ONLY=A|B (only the kernels so named, in `step`). The second pass's:
+//! KBENCH_AHEAD=1 (a step's products asking for one step of a thread's walk at a time),
+//! KBENCH_WRITE=old (the write-backs so), KBENCH_SELECT=one (the indexer's choice in one kernel),
+//! KBENCH_ATTEND=one (the attention in one kernel), each as it was before its rewrite; and
+//! gpu2.rs's cuts and trials. The ninth pass's: KBENCH_MODEL=35b or 35b-q8 (the step commands in
+//! Qwen4-35B-A3B's shapes, its experts in IQ4_NL or Q8_0; KBENCH_VRAM=N of its picks in VRAM, 7 or
+//! 6 unless set); KBENCH_EXPERTS=plain (the VRAM experts' gate and up as before they asked ahead)
+//! or a number (that many steps ahead); KBENCH_EXPERT_ROWS=N (their rows a workgroup);
+//! KBENCH_SHORTS=plain (a run of 2's products asking for one step at a time); KBENCH_SIX=short (runs
+//! of 5 and 6 by the kernel of 8 positions, as before), KBENCH_SHORT_BY=short|pair (runs of 7 and 8
+//! by the kernel of 8 or 2), KBENCH_QUAD_BY=pair (runs of 3 and 4 by the kernel of 2); and
+//! `rewrites experts` (with KBENCH_STEPS, the forms of a step's add tried). The tenth pass's: KBENCH_FUSE=0 (the
+//! mixers' low-rank step, up product and output in three kernels, as before) or two (in one kernel of two
+//! positions a workgroup); KBENCH_PICK=ac13066 (the picks as they were before
+//! it); runs of 7 and 8 by the kernel of 4 unless KBENCH_SHORT_BY says otherwise. The fourteenth pass's:
+//! KBENCH_WRITE=main (the write-backs five elements at a time, as before), KBENCH_DELTA=plain or held
+//! (DELTA, or the held delta rule of runs, for every run; by default a step's DELTA and a run's held
+//! one), fetch (the state asked for first) and cut1, cut2, cutw, cutn (parts of it cut out, to time
+//! the rest); `rewrites writes` and `rewrites delta`. The fifteenth pass's: KBENCH_PICK=fdc1dd6 (the
+//! picks by a sort of all places in every call, as before), KBENCH_DELTA=split (a step's delta rule
+//! with a head's columns among four workgroups, without its norm: wrong numbers, to time it).
+
+use gaps::{gaps, race, ramp};
+use mem::{chains, mem};
+use step::{context, engine, kinds, profile};
+use keyhole_engine::gpu::{bytes, Gpu};
+
+mod bar;
+mod cpu;
+mod fuse;
+mod gaps;
+mod gpu2;
+mod idx;
+mod isa;
+mod kq;
+mod kvroom;
+mod mem;
+mod model;
+mod qread;
+mod ramgpu;
+mod rewrites;
+mod step;
+mod warm;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let num = |i: usize, default: usize| args.get(i).map_or(default, |a| a.parse().expect("a number"));
+    let float = |i: usize, default: f64| args.get(i).map_or(default, |a| a.parse().expect("a number"));
+    match args.first().map(|s| s.as_str()) {
+        Some("mem") => mem(),
+        Some("chains") => {
+            let gpu = Gpu::new().expect("a GPU");
+            let pool = gpu.stamps(2);
+            chains(&gpu, pool)
+        }
+        Some("gaps") => gaps(),
+        Some("race") => race(num(1, 100_000), num(2, 256), args.get(3).is_some_and(|a| a == "fence")),
+        Some("step") => profile(num(1, 2000), num(2, 1), num(3, 10)),
+        Some("kinds") => kinds(num(1, 2000)),
+        Some("context") => context(),
+        Some("ramp") => ramp(),
+        Some("engine") => engine(num(1, 2000), num(2, 1), num(3, 10), args.get(4).map_or(0.0, |a| a.parse().expect("a number"))),
+        Some("rewrites") => rewrites::all(&args[1..]),
+        Some("ram") => cpu::ram(float(1, 4.0)),
+        Some("drift") => cpu::drift(float(1, 60.0), float(2, 4.0), float(3, 5.0), float(4, 0.0), num(5, 16)),
+        Some("kernel") => cpu::kernel(float(1, 4.0)),
+        Some("pool") => cpu::pool(float(1, 4.0), float(2, 250.0)),
+        Some("bits") => cpu::bits(),
+        Some("narrow") => gpu2::narrow(),
+        Some("batchshape") => gpu2::batch_shapes(),
+        Some("pcie") => cpu::pcie(num(1, 512), float(2, 4.0)),
+        Some("argmax") if args.len() > 1 => cpu::draws(std::path::Path::new(&args[1])),
+        Some("argmax") => cpu::argmax(),
+        Some("experts") => cpu::experts(std::path::Path::new(&args[1]), float(2, 8.0), float(3, 250.0), num(4, 1)),
+        Some("cached") => cpu::cached(std::path::Path::new(&args[1]), float(2, 8.0), float(3, 200.0), args.get(4).is_some_and(|a| a == "mixed")),
+        Some("kq") => kq::cpu(std::path::Path::new(&args[1]), float(2, 4.0), float(3, 250.0), num(4, 1)),
+        Some("kqcore") => kq::core(std::path::Path::new(&args[1])),
+        Some("kqgpu") => kq::gpu(std::path::Path::new(&args[1])),
+        Some("kqstep") => kq::step(std::path::Path::new(&args[1]), num(2, 15), args.get(3).map_or(true, |a| a != "experts")),
+        Some("kqbatch") => kq::batch(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
+        Some("kqshort") => kq::short(std::path::Path::new(&args[1]), num(2, 7)),
+        Some("kqlong") => kq::long(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
+        Some("kqmany") => kq::many(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
+        Some("qlong") => qread::long(num(1, 1024), num(2, 5)),
+        Some("qmany") => qread::many(num(1, 1024), num(2, 5), num(3, 136)),
+        Some("qshapes") => qread::shapes(num(1, 1024), num(2, 5), args.get(3).is_some_and(|a| a == "flash")),
+        Some("warm") => warm::warm(num(1, 7)),
+        Some("warmstep") => warm::warm_step(num(1, 2000), num(2, 10), float(3, 240.0)),
+        Some("kvpass") => warm::kv_pass(num(1, 32764), num(2, 7)),
+        Some("hostgather") => kvroom::host_gather(num(1, 9)),
+        Some("ramgpu") => ramgpu::ramgpu(std::path::Path::new(&args[1]), float(2, 4.0), num(3, 200), args.get(4).map_or("direct", |a| a.as_str()), args.get(5).map_or("1234", |a| a.as_str())),
+        Some("indexer") => idx::bench(num(1, 131_000), num(2, 7)),
+        Some("bar") => bar::bar(num(1, 26), num(2, 9)),
+        Some("outputs") => fuse::outputs(num(1, 248_320), args.get(2).is_some_and(|a| a == "q4")),
+        Some("isa") => isa::isa(&args[1..]),
+        _ => {
+            eprintln!("usage: kbench mem | gaps | step POS [COUNT] [RUNS] | engine POS [COUNT] [RUNS] [CPU_US] | rewrites [NAME] | isa KERNEL [CONSTANT=VALUE ...]");
+            std::process::exit(2);
+        }
+    }
+}

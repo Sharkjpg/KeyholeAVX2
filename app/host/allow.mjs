@@ -1,0 +1,45 @@
+// What a call of the model's needs before it may run: nothing, or the person's word.
+import path from "node:path";
+import { file, port, under } from "../common.mjs";
+import { locate, writable } from "../tools/files.mjs";
+
+/** What a call needs before it may run: nothing (null), or the person's word. A question has a kind (command,
+ *  site, read, write), the key that an answer "for the session" allows from then on, and whether that answer
+ *  is offered. What is never allowed is thrown, in the words the model reads. `s` is what the session allows:
+ *
+ *  - Read, Glob, Grep inside the working folder: free. Outside it, or through a link that leads out: asked;
+ *    for the session, that folder.
+ *  - Write, Edit inside the folder: asked once a session. Outside it, through a link out, in .git or .claude:
+ *    never, whatever is allowed (`writable`).
+ *  - Bash: every command is asked; for the session, that exact text.
+ *  - WebFetch: asked by site. Its address is where anything the model has read could be sent to. This
+ *    program's port and the engine's are never fetched. WebSearch: free.
+ *  - In a wide folder (`wide`) every read and write is asked, once at a time.
+ *  - "MCP", a tool of the MCP server (`a`: its server, its tool and the arguments), by its own name or through
+ *    call_tool: every call is asked, as a command is; for the session, that exact call (the same tool with the same
+ *    text of arguments). Its search and its descriptions call nothing and are not asked.
+ *  - `s.all`, the page's switch: nothing is asked. */
+export function decide(name, a, s) {
+    const ask = (kind, key, session = true, more) => (s.all ? null : { kind, key, session, ...more });
+    if (name === "MCP") {
+        const key = `${a.server} ${a.tool} ${JSON.stringify(a.arguments ?? {})}`;
+        return s.calls?.has(key) ? null : ask("tool", key, true, { server: a.server, tool: a.tool, text: JSON.stringify(a.arguments ?? {}, null, 2) });
+    }
+    if (name === "Bash") return s.commands.has(String(a.command ?? "")) ? null : ask("command", String(a.command ?? ""));
+    if (name === "WebFetch") {
+        if (!URL.canParse(a.url)) return null; // the tool says what is wrong with it
+        const to = new URL(a.url);
+        if (s.ports.includes(port(to))) throw new Error("local addresses are not fetched");
+        return s.sites.has(to.hostname) ? null : ask("site", to.hostname);
+    }
+    if (name === "Write" || name === "Edit") {
+        const { root } = writable(file(a));
+        return s.wide ? ask("write", file(a), false) : s.write ? null : ask("write", root);
+    }
+    if (name === "Read" || name === "Glob" || name === "Grep") {
+        const { target, inside, linked } = locate(name === "Read" ? file(a) : String(a.path ?? "."));
+        if (inside && !linked) return s.wide ? ask("read", target, false) : null;
+        return s.folders.some(f => under(target, f)) ? null : ask("read", name === "Read" ? path.dirname(target) : target);
+    }
+    return null;
+}

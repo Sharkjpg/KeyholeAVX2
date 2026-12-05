@@ -1,0 +1,1428 @@
+//! The GPU's kernels for the K-quants Q4_K, Q5_K and Q6_K and for IQ4_XS (kquants.rs), in WGSL: a
+//! dense matrix's product for a step and for a batch, and the experts in VRAM for a run of
+//! positions and, for a long batch, by expert; and how a matrix is laid out in VRAM for them.
+//!
+//! **Layout.** A Q4_K or Q5_K matrix is in VRAM as the file stores it: a block is 144 or 176
+//! bytes, 9 or 11 vec4 of words. A Q6_K block's 210 bytes are not a whole number of vec4, so a
+//! Q6_K matrix is split (`pack`): every block's 208 bytes of ql, qh and scales (13 vec4), then the
+//! blocks' fp16 d, eight to a vec4. So is an IQ4_XS one's of 136: every block's 128 bytes of codes
+//! (8 vec4), then the blocks' 8 bytes of d and scales, two to a vec4. Either way a matrix takes in
+//! VRAM the bytes it takes in the file (`vram_bytes`; the split's tail is rounded up to 16 bytes,
+//! which no matrix of the models' files needs). An expert is its gate, up and down one after
+//! another (`Layout`, `pack_expert`): Ornith-1.5-122B's 5,308,416 bytes with a Q4_K down and
+//! 6,119,424 with a Q6_K one, Ornith-1.5-35B-A3B's 1,769,472 and 2,039,808; Qwen4-35B-A3B's
+//! files of unsloth's (docs/quants.md) 1,703,936 to 2,301,952. Every size comes from the caller:
+//! rows of any multiple of 256 weights.
+//!
+//! **One skeleton, four decode steps.** A row is cut into units of 32 weights, 8 a block. The
+//! decode step (`Q4K`, `Q5K`, `Q6K`, `IQ4XS`) is what differs by format: `unit` reads what a unit's weights need
+//! (its codes and its sub-blocks' factors), `weights` gives its i-th vec4 of weights (i = 0 to
+//! 7), each the f32 value ggml's dequantize_row gives, and `place` the vec4 of the row's input it
+//! multiplies. The kernels (`PRODUCT`, `EXPERTS_IN`, `EXPERTS_OUT`) are written once and take
+//! either step as text. Each sums a row the same way: 32 threads, thread k taking units k,
+//! k + 32, ...; a unit's 8 vec4 of weights into the thread's sum by 4 fused multiply-adds each
+//! (x, y, z, w), in order; then the 32 sums by halving (16, 8, 4, 2, 1). So a row has the same
+//! bits in every kernel: a step's and a batch's products, and an expert's gate, up and down
+//! whether computed for a run of positions or by expert. Down's sum over a position's experts is
+//! a fused multiply-add per expert from zero, in the order of its picks: qwen4_kernels::many_sum's
+//! on the pairs of a long batch.
+//!
+//! The CPU's kernels (kquants.rs) keep 16 sums a row: the two agree to the rounding of the order
+//! of the sums, not to the bit, as the engine's other formats do.
+
+use crate::kernels::ROUTED;
+use crate::kquants::Kq;
+use crate::qwen4_kernels::POS;
+
+/// Rows of a matrix each workgroup of `experts_in` and of `experts_out` takes. Of 1, 2 and 4 each
+/// (`kbench kqgpu`, a step's 8 picks, the same bits in every shape), gate and up at 1 and down at
+/// 2 were the fastest for both files and both downs: 4.0 to 4.8% under both at 2.
+pub const ROWS_IN: usize = 1;
+pub const ROWS_OUT: usize = 2;
+/// Rows each half of a workgroup of a dense batch's product takes, and positions a workgroup
+/// takes. Of 1x8, 2x8, 4x8, 8x4, 2x16, 1x32 and 4x4 (`kbench kqgpu`, 64 positions, the same bits
+/// in every shape), 8x4 and 4x4 were the fastest on both files' matrices, 8x4 by 15% on the 122B's
+/// Q6_K one (results/kernels-kq.md).
+pub const RB: usize = 8;
+pub const TB: usize = 4;
+/// The shape of `product` for a short run of `count` positions (2 to 8) of a matrix of `rows` rows
+/// of `cols`: rows a half-workgroup and positions a workgroup. Measured on every product of
+/// Ornith-1.5-35B-A3B's layers and its output matrix for runs of 2, 3, 4 and 8 (kbench kqshort):
+/// a run of 2 reads the matrix at a step's pace with the step's kernel once a position (the second
+/// position's reads come from the cache); a run of 3 to 8 decodes each unit once for 4 or 8 of its
+/// positions, on as many rows a workgroup as leave the matrix enough workgroups. A token's
+/// products took 7.15, 7.52, 7.63 and 8.11 ms for these runs in the kernel of 1 row and 8 positions,
+/// and take 3.03, 3.53, 3.60 and 4.62 so: within 0.03 ms of each matrix in its fastest shape.
+pub fn run_shape(rows: usize, cols: usize, count: usize) -> (usize, usize) {
+    match count {
+        0..=2 if rows >= 65536 => (1, 2),
+        0..=2 => (1, 1),
+        3..=4 if rows >= 65536 => (8, 4),
+        3..=4 if rows >= 4096 => (4, 4),
+        3..=4 if rows >= 2048 && cols >= 2048 => (2, 2),
+        3..=4 if cols <= 512 => (1, 4),
+        3..=4 => (1, 1),
+        _ if rows >= 8192 => (4, 8),
+        _ if rows >= 2048 => (4, 4),
+        _ if rows >= 1024 && cols >= 1024 => (2, 2),
+        _ => (1, 4),
+    }
+}
+
+/// The kernel of a batch (more than 8 positions) of a matrix of rows of `cols`: rows a
+/// half-workgroup, positions a workgroup, and its workgroups in blocks of so many tiles of rows by
+/// tiles of positions (`product_blocked`). Measured on every product of Ornith-1.5-35B-A3B's
+/// layers for a piece of 1,354 positions (kbench kqlong): taken in the grid's order, 4 x 8 took
+/// the piece's products 1,032 ms and 8 x 4 545, each tile of rows reading every position's input
+/// again from the card's cache beyond its L2; in blocks, 4 x 8 took 407 ms, and 2 x 8 is faster on
+/// rows of 512 inputs (552 us for 766 on the shared expert's down).
+pub fn batch_shape(cols: usize) -> (usize, usize, usize, usize) {
+    if cols <= 512 {
+        (2, 8, 128, 16)
+    } else {
+        (4, 8, 64, 16)
+    }
+}
+
+/// The same for a long batch by expert, whose columns are of up to TE pairs: 4x4. On
+/// Qwen4-35B-A3B's experts in unsloth's packings (kbench kqmany, 1,024 positions, a layer's 8,192
+/// pairs) a layer took 9.79, 7.78 and 8.58 ms with gate and up in IQ4_XS, Q4_K and Q5_K, for 4x8's
+/// 11.63, 9.19 and 9.41 (8x4, 2x8, 2x4, 2x16 and the shapes of one row slower), the same bits.
+/// Ornith-1.5-35B-A3B's experts took 4x8, where 8x4 made twice the columns and took 27% longer.
+pub const RE: usize = 4;
+pub const TE: usize = 4;
+
+/// How a block of a split packing lies in the file: its body (what goes into the matrix's first
+/// part, `body` bytes from byte `from` of the block) and the rest, its tail (`tail` bytes: the
+/// block's bytes before `from` and after the body, in their order). Q6_K's body is its first 208
+/// bytes and its tail its d; IQ4_XS's body its 128 bytes of codes from byte 8, its tail its first 8.
+/// None for a packing VRAM holds as stored.
+fn split_of(kq: Kq) -> Option<(usize, usize, usize)> {
+    match kq {
+        Kq::Q4k | Kq::Q5k => None,
+        Kq::Q6k => Some((0, 208, 2)),
+        Kq::Iq4xs => Some((8, 128, 8)),
+    }
+}
+
+/// Bytes a matrix of `rows` rows of `cols` weights takes in VRAM: what it takes in the file,
+/// with a split packing's tails rounded up to 16 bytes.
+pub fn vram_bytes(kq: Kq, rows: usize, cols: usize) -> usize {
+    let blocks = rows * cols / 256;
+    match split_of(kq) {
+        None => blocks * kq.block_bytes(),
+        Some((_, body, tail)) => blocks * body + (blocks * tail).div_ceil(16) * 16,
+    }
+}
+
+/// A matrix as the file stores it (`src`, whole blocks) into its layout in VRAM (`dst`,
+/// `vram_bytes` long).
+pub fn pack(kq: Kq, src: &[u8], dst: &mut [u8]) {
+    let blocks = src.len() / kq.block_bytes();
+    assert!(src.len() == blocks * kq.block_bytes() && dst.len() == vram_bytes(kq, blocks, 256), "not whole blocks, or no room for them in VRAM's layout");
+    match split_of(kq) {
+        None => dst.copy_from_slice(src),
+        Some((from, body, tail)) => {
+            let (bodies, tails) = dst.split_at_mut(blocks * body);
+            for ((s, b), t) in src.chunks_exact(kq.block_bytes()).zip(bodies.chunks_exact_mut(body)).zip(tails.chunks_exact_mut(tail)) {
+                b.copy_from_slice(&s[from..from + body]);
+                t[..from].copy_from_slice(&s[..from]);
+                t[from..].copy_from_slice(&s[from + body..]);
+            }
+            tails[blocks * tail..].fill(0);
+        }
+    }
+}
+
+/// `pack` undone: a matrix in VRAM's layout (`src`) back as the file stores it (`dst`).
+pub fn unpack(kq: Kq, src: &[u8], dst: &mut [u8]) {
+    let blocks = dst.len() / kq.block_bytes();
+    assert!(dst.len() == blocks * kq.block_bytes() && src.len() == vram_bytes(kq, blocks, 256), "not whole blocks, or not their layout in VRAM");
+    unpack_blocks(kq, src, blocks, dst, 0..blocks);
+}
+
+/// Blocks `range` of a matrix of `blocks` blocks in VRAM's layout (`src`, all of it) back as the
+/// file stores them, into the same blocks of `dst` (the whole matrix as the file stores it).
+pub fn unpack_blocks(kq: Kq, src: &[u8], blocks: usize, dst: &mut [u8], range: std::ops::Range<usize>) {
+    let n = kq.block_bytes();
+    match split_of(kq) {
+        None => dst[range.start * n..range.end * n].copy_from_slice(&src[range.start * n..range.end * n]),
+        Some((from, body, tail)) => {
+            for b in range {
+                let (d, t) = (&mut dst[b * n..][..n], &src[blocks * body + b * tail..][..tail]);
+                d[from..from + body].copy_from_slice(&src[b * body..][..body]);
+                d[..from].copy_from_slice(&t[..from]);
+                d[from + body..].copy_from_slice(&t[from..]);
+            }
+        }
+    }
+}
+
+/// Where an expert's matrices are in VRAM, in vec4 (16 bytes): gate at 0, up at `gate`, down at
+/// 2 `gate`, the next expert at `expert`. Gate and up are `ff` rows of `cols`, down `cols` rows
+/// of `ff`; gate and up have the same packing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Layout {
+    pub gate: usize,
+    pub expert: usize,
+}
+
+impl Layout {
+    pub fn new(cols: usize, ff: usize, kinds: [Kq; 3]) -> Layout {
+        assert!(kinds[0] == kinds[1] && cols % 256 == 0 && ff % 256 == 0, "gate and up of one packing, and rows of whole blocks");
+        let gate = vram_bytes(kinds[0], ff, cols) / 16;
+        Layout { gate, expert: 2 * gate + vram_bytes(kinds[2], cols, ff).div_ceil(16) }
+    }
+
+    /// Bytes of an expert in VRAM.
+    pub fn bytes(&self) -> usize {
+        16 * self.expert
+    }
+
+    /// The constants of `experts_in` and `experts_out` for this layout.
+    pub fn constants(&self, cols: usize, ff: usize) -> [(&'static str, f64); 4] {
+        [("COLS", cols as f64), ("FF", ff as f64), ("GATE", self.gate as f64), ("EXPERT", self.expert as f64)]
+    }
+}
+
+/// An expert's three matrices as the file stores them, with their packings, into its place in
+/// VRAM's layout (`dst`, `Layout::bytes` long).
+pub fn pack_expert(matrices: [(&[u8], Kq); 3], cols: usize, ff: usize, dst: &mut [u8]) {
+    let layout = Layout::new(cols, ff, matrices.map(|m| m.1));
+    assert_eq!(dst.len(), layout.bytes(), "room for one expert");
+    let (gate_up, down) = dst.split_at_mut(32 * layout.gate);
+    let (gate, up) = gate_up.split_at_mut(16 * layout.gate);
+    pack(matrices[0].1, matrices[0].0, gate);
+    pack(matrices[1].1, matrices[1].0, up);
+    let used = vram_bytes(matrices[2].1, cols, ff);
+    pack(matrices[2].1, matrices[2].0, &mut down[..used]);
+    down[used..].fill(0);
+}
+
+/// `pack_expert` undone, into the three matrices as the file stores them.
+pub fn unpack_expert(src: &[u8], kinds: [Kq; 3], cols: usize, ff: usize, dst: [&mut [u8]; 3]) {
+    let layout = Layout::new(cols, ff, kinds);
+    assert_eq!(src.len(), layout.bytes(), "one expert");
+    let [gate, up, down] = dst;
+    unpack(kinds[0], &src[..16 * layout.gate], gate);
+    unpack(kinds[1], &src[16 * layout.gate..32 * layout.gate], up);
+    unpack(kinds[2], &src[32 * layout.gate..][..vram_bytes(kinds[2], cols, ff)], down);
+}
+
+/// c + a·b as four fused multiply-adds in a fixed order (qwen4_kernels's DOT4).
+const DOT4: &str = r#"
+fn dot4(a: vec4<f32>, b: vec4<f32>, c: f32) -> f32 {
+    return fma(a.w, b.w, fma(a.z, b.z, fma(a.y, b.y, fma(a.x, b.x, c))));
+}
+"#;
+
+/// Q4_K's decode step. Unit a (0 to 7) of a block is its code vec4 1 + a: chunk a / 2 of 64
+/// weights, bytes 16 (a % 2) to 16 (a % 2) + 15 of its 32; their low nibbles are weights
+/// 64 (a / 2) + 16 (a % 2) + 0..15 (sub-block 2 (a / 2)), their high nibbles the same + 32
+/// (sub-block 2 (a / 2) + 1).
+const Q4K: &str = r#"
+// Q4_K as the file stores it: a block is 9 vec4 of words, d and dmin (word 0, two fp16), the 12
+// bytes of 6-bit scales and minimums (words 1 to 3), then 128 bytes of codes (vec4 1 to 8).
+fn matrix(rows: u32, blocks: u32) -> u32 {
+    return rows * blocks * 9u;
+}
+
+struct Unit {
+    q: vec4<u32>,   // the unit's 16 bytes of codes
+    d: vec2<f32>,   // d * scale of the sub-blocks of its low and of its high nibbles
+    m: vec2<f32>,   // dmin * min of the same
+}
+
+// get_scale_min_k4 (ggml-quants.c) of sub-block j, from the block's words 1 to 3.
+fn scale_min(h: vec4<u32>, j: u32) -> vec2<u32> {
+    if (j < 4u) {
+        return vec2<u32>(extractBits(h.y, 8u * j, 6u), extractBits(h.z, 8u * j, 6u));
+    }
+    let i = 8u * (j - 4u);
+    return vec2<u32>(extractBits(h.w, i, 4u) | (extractBits(h.y, i + 6u, 2u) << 4u), extractBits(h.w, i + 4u, 4u) | (extractBits(h.z, i + 6u, 2u) << 4u));
+}
+
+// Unit u of row r of the matrix at vec4 m (`rows` rows of `blocks` blocks).
+fn unit(m: u32, rows: u32, blocks: u32, r: u32, u: u32) -> Unit {
+    let at = m + (r * blocks + u / 8u) * 9u;
+    let h = w[at];
+    let dm = unpack2x16float(h.x);
+    let s = u % 8u / 2u * 2u;
+    let lo = scale_min(h, s);
+    let hi = scale_min(h, s + 1u);
+    return Unit(w[at + 1u + u % 8u], dm.x * vec2<f32>(f32(lo.x), f32(hi.x)), dm.y * vec2<f32>(f32(lo.y), f32(hi.y)));
+}
+
+// The unit's weights 4i to 4i + 3: the low nibbles of word i for i < 4, then the high nibbles of
+// word i - 4; each (d * scale) * code - dmin * min, the product exact, so one rounding as ggml's.
+fn weights(n: Unit, i: u32) -> vec4<f32> {
+    let high = i / 4u;
+    let q = vec4<f32>(unpack4xU8((n.q[i % 4u] >> (4u * high)) & 0x0f0f0f0fu));
+    return fma(vec4<f32>(n.d[high]), q, vec4<f32>(-n.m[high]));
+}
+
+// The vec4 of the row's input that the unit's weights 4i to 4i + 3 multiply.
+fn place(u: u32, i: u32) -> u32 {
+    let a = u % 8u;
+    return u / 8u * 64u + a / 2u * 16u + a % 2u * 4u + i / 4u * 8u + i % 4u;
+}
+"#;
+
+/// Q6_K's decode step. Unit a (0 to 7) of a block is its ql vec4 a: half a / 4 of the block,
+/// ql bytes 16 (a % 4) to 16 (a % 4) + 15 of the half's 64. Their low nibbles are weights
+/// 32 q + 16 (a % 2) + 0..15 of the half (q = 0 for a % 4 < 2, else 1), their high nibbles those
+/// of quarter q + 2, and the top two bits of both are in the half's qh bytes 16 (a % 2) + 0..15,
+/// at bits 2q and 2q + 4.
+const Q6K: &str = r#"
+// Q6_K as `pack` lays it out: every block's ql (vec4 0 to 7), qh (8 to 11) and 16 signed scales
+// (12), 13 vec4 a block; then the blocks' fp16 d, eight to a vec4.
+fn matrix(rows: u32, blocks: u32) -> u32 {
+    return rows * blocks * 13u + (rows * blocks + 7u) / 8u;
+}
+
+struct Unit {
+    ql: vec4<u32>,  // the unit's 16 bytes of ql
+    qh: vec4<u32>,  // the 16 bytes of qh that hold their top bits
+    s: vec2<f32>,   // d * scale of the groups of 16 of its low and of its high nibbles
+    shift: u32,     // where the low nibbles' top bits are in a qh byte; the high nibbles' are 4 further
+}
+
+fn unit(m: u32, rows: u32, blocks: u32, r: u32, u: u32) -> Unit {
+    let b = r * blocks + u / 8u;
+    let at = m + b * 13u;
+    let a = u % 8u;
+    let q = select(1u, 0u, a % 4u < 2u);
+    let d = unpack2x16float(w[m + rows * blocks * 13u + b / 8u][b / 2u % 4u])[b % 2u];
+    let scales = w[at + 12u];
+    let g = a / 4u * 8u + 2u * q + a % 2u; // the low nibbles' group; the high nibbles' is g + 4
+    let lo = extractBits(bitcast<i32>(scales[g / 4u]), 8u * (g % 4u), 8u);
+    let hi = extractBits(bitcast<i32>(scales[g / 4u + 1u]), 8u * (g % 4u), 8u);
+    return Unit(w[at + a], w[at + 8u + a / 4u * 2u + a % 2u], d * vec2<f32>(f32(lo), f32(hi)), 2u * q);
+}
+
+// The unit's weights 4i to 4i + 3 (the low nibbles of word i for i < 4, then the high ones of
+// word i - 4): (d * scale) * (code - 32), exact.
+fn weights(n: Unit, i: u32) -> vec4<f32> {
+    let high = i / 4u;
+    let low4 = (n.ql[i % 4u] >> (4u * high)) & 0x0f0f0f0fu;
+    let top2 = ((n.qh[i % 4u] >> (n.shift + 4u * high)) & 0x03030303u) << 4u;
+    return n.s[high] * (vec4<f32>(unpack4xU8(low4 | top2)) - 32.0);
+}
+
+fn place(u: u32, i: u32) -> u32 {
+    let a = u % 8u;
+    return u / 8u * 64u + a / 4u * 32u + select(8u, 0u, a % 4u < 2u) + a % 2u * 4u + i / 4u * 16u + i % 4u;
+}
+"#;
+
+/// Q5_K's decode step: Q4_K's units, with each code's fifth bit. Unit a's 16 code bytes are
+/// bytes 16 (a % 2) to 16 (a % 2) + 15 of chunk a / 2's 32, whose fifth bits are in qh bytes
+/// 16 (a % 2) to 16 (a % 2) + 15 (qh is indexed by the byte's place in its chunk), at bit
+/// 2 (a / 2) for the low nibbles and 2 (a / 2) + 1 for the high ones.
+const Q5K: &str = r#"
+// Q5_K as the file stores it: a block is 11 vec4 of words, d and dmin (word 0, two fp16), the 12
+// bytes of 6-bit scales and minimums (words 1 to 3), the 32 bytes of the codes' fifth bits (vec4 1
+// and 2), then 128 bytes of their low four bits (vec4 3 to 10).
+fn matrix(rows: u32, blocks: u32) -> u32 {
+    return rows * blocks * 11u;
+}
+
+struct Unit {
+    q: vec4<u32>,   // the unit's 16 bytes of low four bits
+    qh: vec4<u32>,  // the 16 bytes of qh that hold their fifth bits
+    d: vec2<f32>,   // d * scale of the sub-blocks of its low and of its high nibbles
+    m: vec2<f32>,   // dmin * min of the same
+    shift: u32,     // the low nibbles' bit in a qh byte; the high nibbles' is the next
+}
+
+// get_scale_min_k4 (ggml-quants.c) of sub-block j, from the block's words 1 to 3.
+fn scale_min(h: vec4<u32>, j: u32) -> vec2<u32> {
+    if (j < 4u) {
+        return vec2<u32>(extractBits(h.y, 8u * j, 6u), extractBits(h.z, 8u * j, 6u));
+    }
+    let i = 8u * (j - 4u);
+    return vec2<u32>(extractBits(h.w, i, 4u) | (extractBits(h.y, i + 6u, 2u) << 4u), extractBits(h.w, i + 4u, 4u) | (extractBits(h.z, i + 6u, 2u) << 4u));
+}
+
+fn unit(m: u32, rows: u32, blocks: u32, r: u32, u: u32) -> Unit {
+    let at = m + (r * blocks + u / 8u) * 11u;
+    let h = w[at];
+    let dm = unpack2x16float(h.x);
+    let a = u % 8u;
+    let s = a / 2u * 2u;
+    let lo = scale_min(h, s);
+    let hi = scale_min(h, s + 1u);
+    return Unit(w[at + 3u + a], w[at + 1u + a % 2u], dm.x * vec2<f32>(f32(lo.x), f32(hi.x)), dm.y * vec2<f32>(f32(lo.y), f32(hi.y)), s);
+}
+
+// The unit's weights 4i to 4i + 3: the low nibbles of word i for i < 4, then the high nibbles of
+// word i - 4, each with 16 more where its fifth bit is set; (d * scale) * code - dmin * min, the
+// product exact, so one rounding as ggml's.
+fn weights(n: Unit, i: u32) -> vec4<f32> {
+    let high = i / 4u;
+    let low4 = (n.q[i % 4u] >> (4u * high)) & 0x0f0f0f0fu;
+    let fifth = ((n.qh[i % 4u] >> (n.shift + high)) & 0x01010101u) << 4u;
+    let q = vec4<f32>(unpack4xU8(low4 | fifth));
+    return fma(vec4<f32>(n.d[high]), q, vec4<f32>(-n.m[high]));
+}
+
+fn place(u: u32, i: u32) -> u32 {
+    let a = u % 8u;
+    return u / 8u * 64u + a / 2u * 16u + a % 2u * 4u + i / 4u * 8u + i % 4u;
+}
+"#;
+
+/// IQ4_XS's decode step. Unit a (0 to 7) of a block is its sub-block a: code vec4 a, whose low
+/// nibbles are the sub-block's weights 0 to 15 and its high nibbles 16 to 31, and the sub-block's
+/// factor d * (scale - 32).
+const IQ4XS: &str = r#"
+// IQ4_XS as `pack` lays it out: every block's 128 bytes of codes (vec4 0 to 7), then the blocks'
+// 8 bytes of d and scales_h (a word) and scales_l (a word), two blocks to a vec4.
+fn matrix(rows: u32, blocks: u32) -> u32 {
+    return rows * blocks * 8u + (rows * blocks + 1u) / 2u;
+}
+
+// ggml's kvalues_iq4nl: a code's level, to be multiplied by its sub-block's factor.
+const LEVELS = array<f32, 16>(-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0, 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0);
+
+struct Unit {
+    q: vec4<u32>,  // the sub-block's 16 bytes of codes
+    d: f32,        // d * (its scale - 32), exact
+}
+
+fn unit(m: u32, rows: u32, blocks: u32, r: u32, u: u32) -> Unit {
+    let b = r * blocks + u / 8u;
+    let s = u % 8u;
+    let tail = w[m + rows * blocks * 8u + b / 2u];
+    let h0 = tail[2u * (b % 2u)];      // d, then scales_h
+    let h1 = tail[2u * (b % 2u) + 1u]; // scales_l: sub-block s's low four bits at bit 4 s
+    let ls = extractBits(h1, 4u * s, 4u) | (extractBits(h0, 16u + 2u * s, 2u) << 4u);
+    return Unit(w[m + b * 8u + s], unpack2x16float(h0).x * (f32(ls) - 32.0));
+}
+
+// The unit's weights 4i to 4i + 3: the low nibbles of word i for i < 4, then the high nibbles of
+// word i - 4; each the factor times its level, exact.
+fn weights(n: Unit, i: u32) -> vec4<f32> {
+    let c = (n.q[i % 4u] >> (4u * (i / 4u))) & 0x0f0f0f0fu;
+    return n.d * vec4<f32>(LEVELS[c & 15u], LEVELS[(c >> 8u) & 15u], LEVELS[(c >> 16u) & 15u], LEVELS[c >> 24u]);
+}
+
+fn place(u: u32, i: u32) -> u32 {
+    return u * 8u + i;
+}
+"#;
+
+/// The products: y = W x for ROWS rows of BLOCKS blocks, for each position of the run (or, by
+/// expert, each pair of a column). A workgroup of 64 threads is two halves of 32; each half takes
+/// R rows one after another, the workgroup T positions: one and one for a step, RB and TB for a
+/// batch, which decodes each unit once for T positions and reads each input once for R rows. Each
+/// (row, position) gets the operations of the step's kernel in its order. Dispatch
+/// `product_groups`.
+const PRODUCT: &str = r#"
+override ROWS: u32;
+override BLOCKS: u32;          // blocks of 256 weights in a row
+const R = ROWS_PERu;
+const T = POSITIONS_PERu;
+
+#BINDING
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> x: array<vec4<f32>>;   // [row of x][BLOCKS * 64]
+@group(0) @binding(3) var<storage, read_write> y: array<f32>;   // [position][ROWS]
+
+var<workgroup> parts: array<f32, R * T * 64u>; // [row * T + position][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let tile = group.y + 256u * group.z;
+    if (2u * R * tile >= ROWS) {
+        return;
+    }
+    let r0 = (2u * tile + lane / 32u) * R; // this half's rows, r0 to r0 + R - 1
+    var xb: array<u32, T>; // each position's x, in vec4; one past the run is computed again, not written
+#FIRST
+    var acc: array<f32, R * T>;
+    for (var u = lane % 32u; u < BLOCKS * 8u; u += 32u) {
+        var units: array<Unit, R>;
+        for (var i = 0u; i < R; i++) {
+            units[i] = unit(m, ROWS, BLOCKS, min(r0 + i, ROWS - 1u), u); // a row past the end is computed again, not written
+        }
+        for (var v = 0u; v < 8u; v++) {
+            var xs: array<vec4<f32>, T>;
+            for (var t = 0u; t < T; t++) {
+                xs[t] = x[xb[t] + place(u, v)];
+            }
+            for (var i = 0u; i < R; i++) {
+                let wv = weights(units[i], v);
+                for (var t = 0u; t < T; t++) {
+                    acc[i * T + t] = dot4(wv, xs[t], acc[i * T + t]);
+                }
+            }
+        }
+    }
+    for (var s = 0u; s < R * T; s++) {
+        parts[s * 64u + lane] = acc[s];
+    }
+    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (lane % 32u < half) {
+            for (var s = 0u; s < R * T; s++) {
+                parts[s * 64u + lane] += parts[s * 64u + lane + half];
+            }
+        }
+    }
+    workgroupBarrier();
+    let s = lane % 32u;
+    let r = r0 + s / T;
+    if (s < R * T && r < ROWS) {
+#WRITE
+    }
+}
+"#;
+
+/// PRODUCT's parts for the positions of a run: x and y [position][...].
+const DENSE: [&str; 3] = [
+    "@group(0) @binding(0) var<uniform> pp: Pos;",
+    "    let m = 0u;\n    let first = group.x * T;\n    for (var t = 0u; t < T; t++) {\n        xb[t] = min(first + t, pp.count - 1u) * BLOCKS * 64u;\n    }",
+    "        let t = first + s % T;\n        if (t < pp.count) {\n            y[t * ROWS + r] = parts[s * 64u + lane - s];\n        }",
+];
+
+/// PRODUCT's parts by expert (qwen4_kernels::experts_many's way): a column of workgroups is not
+/// T positions of the run but up to T (position, pick) pairs of one expert. `columns[c]`: the
+/// expert's first vec4 in `w`, the column's first pair, how many pairs it has. `xrow[pair]`: the
+/// row of x the pair takes. AT: the matrix's vec4 in its expert (0 gate, `Layout::gate` up,
+/// twice that down). y is [pair][ROWS].
+const BY_EXPERT: [&str; 3] = [
+    "override AT: u32;\n@group(0) @binding(0) var<storage, read> columns: array<vec4<u32>>;\n@group(0) @binding(4) var<storage, read> xrow: array<u32>;",
+    "    let column = columns[group.x];\n    let m = column.x + AT;\n    let first = column.y;\n    for (var t = 0u; t < T; t++) {\n        xb[t] = xrow[first + min(t, column.z - 1u)] * BLOCKS * 64u;\n    }",
+    "        if (s % T < column.z) {\n            y[(first + s % T) * ROWS + r] = parts[s * 64u + lane - s];\n        }",
+];
+
+/// act[position][j] = silu(gate_j x) * (up_j x) for each position's experts in VRAM, as
+/// kernels::gate_up_iq4nl and qwen4_kernels::experts_in do it for IQ4_NL: a workgroup per (R rows,
+/// pick, position), 32 threads on the gate's rows and 32 on the up's. Dispatch (FF / ROWS_IN,
+/// used, count); a workgroup past the position's n does nothing.
+const EXPERTS_IN: &str = r#"
+override COLS: u32;     // the model's width: inputs of gate and up, outputs of down
+override FF: u32;       // outputs of gate and up, inputs of down
+override GATE: u32;     // vec4 of an expert's gate, and of its up after it
+override EXPERT: u32;   // vec4 of an expert: gate, up, down
+const R = ROWS_PERu;
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]: its experts in VRAM
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;     // the layer's experts in VRAM
+@group(0) @binding(2) var<storage, read> xin: array<vec4<f32>>;   // [position][COLS / 4]
+@group(0) @binding(3) var<storage, read_write> act: array<f32>;   // [position][12][FF]
+
+var<workgroup> parts: array<f32, 64u * R>; // [row][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.z;
+    let j = group.y;
+    let first = group.x * R;
+    if (j >= routeds[at].n) {
+        return;
+    }
+    let m = routeds[at].slot[j / 4u][j % 4u] * EXPERT + lane / 32u * GATE;
+    let xb = at * (COLS / 4u);
+    var acc: array<f32, R>;
+    for (var u = lane % 32u; u < COLS / 32u; u += 32u) {
+        for (var i = 0u; i < R; i++) {
+            let n = unit(m, FF, COLS / 256u, first + i, u);
+            for (var v = 0u; v < 8u; v++) {
+                acc[i] = dot4(weights(n, v), xin[xb + place(u, v)], acc[i]);
+            }
+        }
+    }
+    for (var i = 0u; i < R; i++) {
+        parts[i * 64u + lane] = acc[i];
+    }
+    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (lane % 32u < half) {
+            for (var i = 0u; i < R; i++) {
+                parts[i * 64u + lane] += parts[i * 64u + lane + half];
+            }
+        }
+    }
+    workgroupBarrier();
+    if (lane < R) {
+        let gate = parts[lane * 64u];
+        act[(at * 12u + j) * FF + first + lane] = gate / (1.0 + exp(-gate)) * parts[lane * 64u + 32u];
+    }
+}
+"#;
+
+/// mix[position] = the weighted sum of down_j act_j over each position's experts in VRAM: a
+/// workgroup per (R rows, position); picks 2e and 2e + 1 on the two halves, each pick's row summed
+/// as PRODUCT sums it, then the sum over the picks in their order. Dispatch (COLS / ROWS_OUT,
+/// count); with n = 0 it writes zeros. Every pick's slot is read before the first pick's weights
+/// are asked for (read in its turn, each pick waited for its slot first: a layer's 8 picks with a
+/// Q4_K down of rows of 512 took 13.0 µs, so 12.4, kbench kqstep).
+const EXPERTS_OUT: &str = r#"
+override COLS: u32;
+override FF: u32;
+override GATE: u32;
+override EXPERT: u32;
+const R = ROWS_PERu;
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> act: array<vec4<f32>>;   // [position][12][FF / 4]
+@group(0) @binding(3) var<storage, read_write> mix: array<f32>;   // [position][COLS]
+
+var<workgroup> parts: array<f32, 64u * 6u * R>; // [(pick / 2) * R + row][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.y;
+    let first = group.x * R;
+    let n = routeds[at].n;
+    var acc: array<f32, 6u * R>;
+    var ms: array<u32, 6>;
+    for (var e = 0u; e < 6u; e++) {
+        let j = 2u * e + lane / 32u;
+        ms[e] = routeds[at].slot[j / 4u][j % 4u];
+    }
+    for (var e = 0u; e < 6u; e++) {
+        let j = 2u * e + lane / 32u;
+        if (j < n) {
+            let m = ms[e] * EXPERT + 2u * GATE;
+            let xb = (at * 12u + j) * (FF / 4u);
+            for (var u = lane % 32u; u < FF / 32u; u += 32u) {
+                for (var i = 0u; i < R; i++) {
+                    let un = unit(m, COLS, FF / 256u, first + i, u);
+                    for (var v = 0u; v < 8u; v++) {
+                        acc[e * R + i] = dot4(weights(un, v), act[xb + place(u, v)], acc[e * R + i]);
+                    }
+                }
+            }
+        }
+    }
+    for (var s = 0u; s < 6u * R; s++) {
+        parts[s * 64u + lane] = acc[s];
+    }
+    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (lane % 32u < half) {
+            for (var s = 0u; s < 6u * R; s++) {
+                parts[s * 64u + lane] += parts[s * 64u + lane + half];
+            }
+        }
+    }
+    workgroupBarrier();
+    if (lane < R) {
+        var sum = 0.0;
+        for (var j = 0u; j < n; j++) {
+            sum = fma(routeds[at].weight[j / 4u][j % 4u], parts[(j / 2u * R + lane) * 64u + j % 2u * 32u], sum);
+        }
+        mix[at * COLS + first + lane] = sum;
+    }
+}
+"#;
+
+/// `text` with `from` replaced by `to`, where `from` is in it exactly once.
+fn swap(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "the kernel's source no longer has {from:?} once");
+    text.replace(from, to)
+}
+
+fn decode(kq: Kq) -> &'static str {
+    match kq {
+        Kq::Q4k => Q4K,
+        Kq::Q5k => Q5K,
+        Kq::Q6k => Q6K,
+        Kq::Iq4xs => IQ4XS,
+    }
+}
+
+fn product_of(kq: Kq, rows: usize, positions: usize, parts: [&str; 3]) -> String {
+    assert!(rows * positions <= 32, "a half of a workgroup writes its sums with one thread each");
+    let text = swap(&swap(PRODUCT, "ROWS_PER", &rows.to_string()), "POSITIONS_PER", &positions.to_string());
+    let text = swap(&swap(&swap(&text, "#BINDING", parts[0]), "#FIRST", parts[1]), "#WRITE", parts[2]);
+    [POS, DOT4, decode(kq), &text].concat()
+}
+
+/// The product of a dense matrix in `kq`, `rows` rows a half-workgroup and `positions` positions
+/// a workgroup: (1, 1) for a step, (RB, TB) for a batch. Bindings: Pos, the matrix as `pack` lays
+/// it out, x [position][cols], y [position][rows]; constants ROWS and BLOCKS (cols / 256).
+pub fn product(kq: Kq, rows: usize, positions: usize) -> String {
+    product_of(kq, rows, positions, DENSE)
+}
+
+/// PRODUCT over plain f32 rows (a unit's 8 vec4 of weights one after another, as the input's):
+/// the skeleton with no decoding, for what this card gives a product of a batch (kbench kqbatch).
+const PLAIN: &str = r#"
+struct Unit {
+    at: u32,   // the unit's first vec4 of weights
+}
+
+fn unit(m: u32, rows: u32, blocks: u32, r: u32, u: u32) -> Unit {
+    return Unit(m + r * blocks * 64u + u * 8u);
+}
+
+fn weights(n: Unit, i: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(w[n.at + i]);
+}
+
+fn place(u: u32, i: u32) -> u32 {
+    return u * 8u + i;
+}
+"#;
+
+/// PRODUCT's workgroups taken in blocks of BR tiles of rows by BP tiles of positions (a tile: the
+/// 2 R rows or the T positions a workgroup takes), so that the workgroups the card runs at once
+/// read the weights of a block's rows and the inputs of its positions over again from its L2
+/// cache, where taken in the grid's own order (positions first) each tile of rows reads every
+/// position's input once more. The grid is `product_groups`'s; each workgroup computes what it
+/// would there, only in another order.
+const BLOCKED: &str = r#"
+    let nx = groups.x;
+    let nt = (ROWS + 2u * R - 1u) / (2u * R);
+    let linear = group.x + nx * (group.y + 256u * group.z);
+    var tile = nt;
+    var ptile = 0u;
+    if (linear < nx * nt) {
+        let pb = linear / (BP * nt);
+        let wb = linear - pb * BP * nt;
+        let b = min(BP, nx - pb * BP);
+        let rb = wb / (BR * b);
+        let w2 = wb - rb * BR * b;
+        let a = min(BR, nt - rb * BR);
+        tile = rb * BR + w2 % a;
+        ptile = pb * BP + w2 / a;
+    }
+"#;
+
+/// `product(kq, rows, positions)` with its workgroups in blocks of `block_rows` tiles of rows by
+/// `block_positions` of positions (`BLOCKED`): the same bindings, dispatch and bits.
+pub fn product_blocked(kq: Kq, rows: usize, positions: usize, block_rows: usize, block_positions: usize) -> String {
+    let text = blocked(product(kq, rows, positions), block_rows, block_positions);
+    swap(&text, "    let first = group.x * T;", "    let first = ptile * T;")
+}
+
+/// The by-expert kernel with its workgroups in blocks of `block_rows` tiles of rows by
+/// `block_columns` columns (`BLOCKED`), `experts_many`'s bindings, dispatch and bits; one tile of
+/// rows a block and every column is the grid's own order. `experts_many` takes 64 by 16.
+pub fn experts_many_blocked(kq: Kq, block_rows: usize, block_columns: usize) -> String {
+    experts_many_as(kq, RE, TE, block_rows, block_columns)
+}
+
+/// `experts_many_blocked` with `rows` rows a half-workgroup and columns of up to `pairs` pairs:
+/// every shape gives a pair's row the same sums (PRODUCT), so the same bits. Dispatch
+/// `product_groups(rows of the matrix, columns, rows, 1)`.
+pub fn experts_many_as(kq: Kq, rows: usize, pairs: usize, block_rows: usize, block_columns: usize) -> String {
+    let text = blocked(product_of(kq, rows, pairs, BY_EXPERT), block_rows, block_columns);
+    swap(&text, "    let column = columns[group.x];", "    let column = columns[ptile];")
+}
+
+/// PRODUCT's text with its tile of rows and tile of positions (`ptile`) taken from the workgroup's
+/// place in blocks (`BLOCKED`).
+fn blocked(text: String, block_rows: usize, block_positions: usize) -> String {
+    let main = "fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {";
+    let text = swap(&text, main, "fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {");
+    let order = BLOCKED.replace("BR", &format!("{block_rows}u")).replace("BP", &format!("{block_positions}u"));
+    swap(&text, "    let tile = group.y + 256u * group.z;\n", &order)
+}
+
+/// The product of plain f32 rows (`PLAIN`) with `product`'s bindings, constants and dispatch.
+pub fn plain_product(rows: usize, positions: usize) -> String {
+    let text = swap(&swap(PRODUCT, "ROWS_PER", &rows.to_string()), "POSITIONS_PER", &positions.to_string());
+    let text = swap(&swap(&swap(&text, "#BINDING", DENSE[0]), "#FIRST", DENSE[1]), "#WRITE", DENSE[2]);
+    [POS, DOT4, PLAIN, &text].concat()
+}
+
+/// A long batch's experts by expert: PRODUCT with columns of up to TE pairs (`BY_EXPERT`), RE
+/// rows a half-workgroup. Bindings: columns, the layer's experts, x, y [pair][rows], xrow;
+/// constants ROWS, BLOCKS and AT. Dispatch `product_groups(rows, columns, RE, 1)`. Gate and up
+/// of a pair go through qwen4_kernels::many_act, its down's rows through many_sum. Its
+/// workgroups are taken in blocks of 64 tiles of rows by 16 columns (`experts_many_blocked`):
+/// in the grid's order, columns first, each tile of rows read its columns' inputs again from the
+/// cache beyond the L2, and a piece of 1,354 positions' 10,832 pairs took 15.78 ms a layer for
+/// gate, up, the activation, down and the sum; 11.56 so (kbench kqmany), the same sums.
+pub fn experts_many(kq: Kq) -> String {
+    experts_many_blocked(kq, 64, 16)
+}
+
+/// Workgroups of a product of `rows` rows for `count` positions (or columns), `r` rows a half
+/// and `t` positions a workgroup.
+pub fn product_groups(rows: usize, count: usize, r: usize, t: usize) -> (u32, u32, u32) {
+    let tiles = rows.div_ceil(2 * r);
+    (count.div_ceil(t) as u32, tiles.min(256) as u32, tiles.div_ceil(256) as u32)
+}
+
+/// Gate, up and their activation for a run of positions, gate and up in `kq`. Bindings: the
+/// positions' Routed (kernels::routed), the layer's experts as `pack_expert` lays them out,
+/// x [position][cols], act [position][12][ff]; constants `Layout::constants`.
+pub fn experts_in(kq: Kq) -> String {
+    experts_in_with(kq, ROWS_IN)
+}
+
+/// Down and the weighted sum for a run of positions, down in `kq`. Bindings: the positions'
+/// Routed, the layer's experts, act [position][12][ff], mix [position][cols]; constants
+/// `Layout::constants`.
+pub fn experts_out(kq: Kq) -> String {
+    experts_out_with(kq, ROWS_OUT)
+}
+
+/// The down kernel for a layer whose down is in `kq` with rows of `ff`, and the rows a workgroup
+/// of it takes (dispatch (cols / rows, count)): `experts_out(kq)`, but for Q6_K rows of 16 units
+/// (Ornith-1.5-35B-A3B's) 8 threads a row (`experts_out_as`, 8 x 1), the same bits. A layer's 8
+/// picks with a Q6_K down took 18.6 µs as built and take 17.4 so; with a Q4_K down the shape took
+/// 13.4 for 12.4 (kbench kqstep, 21 rounds in alternation).
+pub fn experts_out_sized(kq: Kq, ff: usize) -> (String, usize) {
+    match kq {
+        Kq::Q6k if ff / 32 == 16 => (experts_out_as(kq, ff, Shape { threads: 8, rows: 1 }), 1),
+        _ => (experts_out(kq), ROWS_OUT),
+    }
+}
+
+/// `experts_in` with `rows` rows a workgroup (dispatch (ff / rows, used, count)): every number of
+/// rows gives every row the same bits.
+pub fn experts_in_with(kq: Kq, rows: usize) -> String {
+    [ROUTED, DOT4, decode(kq), &swap(EXPERTS_IN, "ROWS_PER", &rows.to_string())].concat()
+}
+
+/// `experts_out` with `rows` rows a workgroup (dispatch (cols / rows, count)).
+pub fn experts_out_with(kq: Kq, rows: usize) -> String {
+    [ROUTED, DOT4, decode(kq), &swap(EXPERTS_OUT, "ROWS_PER", &rows.to_string())].concat()
+}
+
+/// How a kernel lays a row's 32 thread-sums on its threads: `threads` threads a row (1 to 32, a
+/// power of two), each taking `rows` rows. Thread k of a row's threads holds the sums k,
+/// k + threads, ..., k + 32 - threads, and each sum is the units of the row a thread of 32 would
+/// take, in its order; all 32 go into workgroup memory and are halved there as a row of 32
+/// threads halves them. So every row has the bits a row of 32 threads has, whatever the shape.
+/// (Two of a thread's own sums added in its registers do not keep them: the driver's compiler
+/// folds such an add into the fused multiply-add that made one of them.)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shape {
+    pub threads: usize,
+    pub rows: usize,
+}
+
+/// The units of a row of `units` that thread k of `threads` takes, as offsets from k: entry s is
+/// sum k + threads s, whose units are k + threads s, k + threads s + 32, ..., in that order.
+/// Rows of a multiple of 32 units, or of fewer units than 32 that `threads` divides: then the
+/// sums past the units have none, and are 0.0.
+fn partials(units: usize, threads: usize) -> Vec<Vec<usize>> {
+    assert!(threads.is_power_of_two() && threads <= 32 && (units % 32 == 0 || (units < 32 && units % threads == 0)), "{units} units a row on {threads} threads");
+    (0..32 / threads).map(|s| (0..).map(|m| threads * s + 32 * m).take_while(|&o| o < units).collect()).collect()
+}
+
+/// A unit's 8 vec4 of weights into a sum, the input at `src[xb..]`: the fused multiply-adds of
+/// every kernel here, in their order.
+const CHAIN: &str = r#"
+fn chain(n: Unit, u: u32, xb: u32, acc: f32) -> f32 {
+    var a = acc;
+    for (var v = 0u; v < 8u; v++) {
+        a = dot4(weights(n, v), src[xb + place(u, v)], a);
+    }
+    return a;
+}
+"#;
+
+/// The text of a shape's work for the thread's rows (`rows`, 0, 1, ...): its loads, every one
+/// asked for before any is used; its sums, `p{r}_{s}`; and each into `parts`, the thread's sum s
+/// of its row r at `parts[(r * S + s) * 64 + lane]` (S = 32 / threads): a column of its own, so
+/// that a wave's 64 threads write and read 64 neighbouring words. `unit(r, off)` is the call
+/// that reads a unit, `xb(r)` where the row's input starts, `guard(r)` whether the row is
+/// computed at all.
+fn shaped_sums(units: usize, shape: Shape, rows: &[usize], unit: impl Fn(usize, usize) -> String, xb: impl Fn(usize) -> String, guard: impl Fn(usize) -> Option<String>) -> String {
+    let layout = partials(units, shape.threads);
+    let mut text = String::new();
+    let open = |r: usize| guard(r).map_or(String::new(), |g| format!("    if ({g}) {{\n"));
+    let close = |r: usize| if guard(r).is_some() { "    }\n" } else { "" };
+    for &r in rows {
+        for (s, offs) in layout.iter().enumerate() {
+            for i in 0..offs.len() {
+                text += &format!("    var n{r}_{s}_{i}: Unit;\n");
+            }
+        }
+        text += &open(r);
+        for (s, offs) in layout.iter().enumerate() {
+            for (i, &off) in offs.iter().enumerate() {
+                text += &format!("        n{r}_{s}_{i} = {};\n", unit(r, off));
+            }
+        }
+        text += close(r);
+    }
+    for &r in rows {
+        for s in 0..layout.len() {
+            text += &format!("    var p{r}_{s} = 0.0;\n");
+        }
+        text += &open(r);
+        for (s, offs) in layout.iter().enumerate() {
+            for (i, &off) in offs.iter().enumerate() {
+                text += &format!("        p{r}_{s} = chain(n{r}_{s}_{i}, k + {off}u, {}, p{r}_{s});\n", xb(r));
+            }
+        }
+        text += close(r);
+        for s in 0..layout.len() {
+            text += &format!("    parts[({r}u * S + {s}u) * 64u + lane] = p{r}_{s};\n");
+        }
+    }
+    text
+}
+
+/// The halving of each of the thread's `rows` rows of 32 sums in `parts` (`shaped_sums`'s
+/// places), as 32 threads halve them: every level a barrier, then sum j += sum j + half for each
+/// j < half. While half is P or more both are the thread's own (its sums s and s + half / P), then
+/// thread k's and thread k + half's. A row's total is then at `parts[r * S * 64 + g * P]`.
+fn halving(rows: usize) -> String {
+    format!(
+        "    for (var half = 16u; half > 0u; half >>= 1u) {{
+        workgroupBarrier();
+        if (half >= P) {{
+            for (var s = 0u; s < half / P; s++) {{
+                for (var r = 0u; r < {rows}u; r++) {{
+                    let at = (r * S + s) * 64u + lane;
+                    parts[at] += parts[at + half / P * 64u];
+                }}
+            }}
+        }} else if (k < half) {{
+            for (var r = 0u; r < {rows}u; r++) {{
+                let at = r * S * 64u + lane;
+                parts[at] += parts[at + half];
+            }}
+        }}
+    }}
+    workgroupBarrier();
+"
+    )
+}
+
+/// EXPERTS_IN in a shape: a workgroup of 64 threads is 64 / threads groups of `threads`, the
+/// first half on gate's rows and the second on up's, each group `rows` rows one after another;
+/// so a workgroup takes 32 / threads * rows rows of gate and of up of one pick of one position.
+/// Dispatch (FF / that, used, count).
+const EXPERTS_IN_SHAPED: &str = r#"
+override COLS: u32;
+override FF: u32;
+override GATE: u32;
+override EXPERT: u32;
+const P = THREADSu;   // threads a row
+const S = 32u / P;    // sums a thread holds of a row
+const G = 64u / P;    // groups of P threads
+const Q = ROWSu;      // rows a group
+const R = G / 2u * Q; // rows of gate and of up a workgroup
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]: its experts in VRAM
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;     // the layer's experts in VRAM
+@group(0) @binding(2) var<storage, read> src: array<vec4<f32>>;   // [position][COLS / 4]
+@group(0) @binding(3) var<storage, read_write> act: array<f32>;   // [position][12][FF]
+
+var<workgroup> parts: array<f32, 64u * S * Q>; // [row of the group * S + sum of the thread][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.z;
+    let j = group.y;
+    if (j >= routeds[at].n) {
+        return;
+    }
+    let g = lane / P;
+    let k = lane % P;
+    let m = routeds[at].slot[j / 4u][j % 4u] * EXPERT + g / (G / 2u) * GATE;
+    let row = group.x * R + g % (G / 2u) * Q;
+    let xb = at * (COLS / 4u);
+#SUMS
+#HALVING
+    if (lane < R) {
+        let at_row = lane % Q * S * 64u + lane / Q * P;
+        let gate = parts[at_row];
+        act[(at * 12u + j) * FF + group.x * R + lane] = gate / (1.0 + exp(-gate)) * parts[at_row + G / 2u * P];
+    }
+}
+"#;
+
+/// EXPERTS_OUT in a shape: a workgroup of 64 threads takes `rows` rows of down for every pick of
+/// one position; its 64 / threads groups take picks g, g + groups, ... (up to 12), each all the
+/// rows. Dispatch (COLS / rows, count).
+const EXPERTS_OUT_SHAPED: &str = r#"
+override COLS: u32;
+override FF: u32;
+override GATE: u32;
+override EXPERT: u32;
+const P = THREADSu;      // threads a row
+const S = 32u / P;       // sums a thread holds of a row
+const G = 64u / P;       // groups of P threads
+const R = ROWSu;         // rows a workgroup
+const I = (11u + G) / G; // picks a group
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> src: array<vec4<f32>>;   // act [position][12][FF / 4]
+@group(0) @binding(3) var<storage, read_write> mix: array<f32>;   // [position][COLS]
+
+var<workgroup> parts: array<f32, 64u * S * I * R>; // [(pick of the group * R + row) * S + sum of the thread][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.y;
+    let first = group.x * R;
+    let n = routeds[at].n;
+    let g = lane / P;
+    let k = lane % P;
+#PICKS
+#SUMS
+#HALVING
+    if (lane < R) {
+        var sum = 0.0;
+        for (var j = 0u; j < n; j++) {
+            sum = fma(routeds[at].weight[j / 4u][j % 4u], parts[(j / G * R + lane) * S * 64u + j % G * P], sum);
+        }
+        mix[at * COLS + first + lane] = sum;
+    }
+}
+"#;
+
+/// A step's dense product in a shape: 64 / threads groups of `threads`, each `rows` rows one
+/// after another, one position a workgroup (x). Dispatch `groups_of(rows, count, 64 / threads *
+/// rows)`.
+const PRODUCT_SHAPED: &str = r#"
+override ROWS: u32;
+override BLOCKS: u32;
+const P = THREADSu;
+const S = 32u / P;
+const G = 64u / P;
+const Q = ROWSu;
+
+@group(0) @binding(0) var<uniform> pp: Pos;
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> src: array<vec4<f32>>; // [position][BLOCKS * 64]
+@group(0) @binding(3) var<storage, read_write> y: array<f32>;   // [position][ROWS]
+
+var<workgroup> parts: array<f32, 64u * S * Q>; // [row of the group * S + sum of the thread][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let tile = group.y + 256u * group.z;
+    if (tile * G * Q >= ROWS) {
+        return;
+    }
+    let g = lane / P;
+    let k = lane % P;
+    let row = (tile * G + g) * Q;
+    let m = 0u;
+    let xb = min(group.x, pp.count - 1u) * BLOCKS * 64u;
+#SUMS
+#HALVING
+    let r = tile * G * Q + lane;
+    if (lane < G * Q && r < ROWS && group.x < pp.count) {
+        y[group.x * ROWS + r] = parts[lane % Q * S * 64u + lane / Q * P];
+    }
+}
+"#;
+
+fn shaped(text: &str, shape: Shape) -> String {
+    swap(&swap(text, "THREADSu", &format!("{}u", shape.threads)), "ROWSu", &format!("{}u", shape.rows))
+}
+
+/// Gate, up and their activation in `shape`, gate and up in `kq` of rows of `cols`: what
+/// `experts_in` gives, to the bit. Dispatch (ff / (32 / threads * rows), used, count).
+pub fn experts_in_as(kq: Kq, cols: usize, shape: Shape) -> String {
+    let rows: Vec<usize> = (0..shape.rows).collect();
+    let sums = shaped_sums(cols / 32, shape, &rows, |r, off| format!("unit(m, FF, COLS / 256u, row + {r}u, k + {off}u)"), |_| "xb".into(), |_| None);
+    let text = swap(&shaped(EXPERTS_IN_SHAPED, shape), "#SUMS", &sums);
+    [ROUTED, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(shape.rows))].concat()
+}
+
+/// Rows of gate and of up a workgroup of `experts_in_as` takes in `shape`.
+pub fn rows_in(shape: Shape) -> usize {
+    32 / shape.threads * shape.rows
+}
+
+/// Down and the weighted sum in `shape`, down in `kq` of rows of `ff`: what `experts_out`
+/// gives, to the bit. Dispatch (cols / rows, count).
+pub fn experts_out_as(kq: Kq, ff: usize, shape: Shape) -> String {
+    let groups = 64 / shape.threads;
+    let picks = 12usize.div_ceil(groups);
+    let mut text = String::new();
+    for i in 0..picks {
+        text += &format!("    let j{i} = g + {}u;\n    var m{i} = 0u;\n    if (j{i} < n) {{\n        m{i} = routeds[at].slot[j{i} / 4u][j{i} % 4u] * EXPERT + 2u * GATE;\n    }}\n", groups * i);
+    }
+    // A row here is the pair (pick of the group, row): r = i * rows + row.
+    let all: Vec<usize> = (0..picks * shape.rows).collect();
+    let sums = shaped_sums(
+        ff / 32,
+        shape,
+        &all,
+        |r, off| format!("unit(m{}, COLS, FF / 256u, first + {}u, k + {off}u)", r / shape.rows, r % shape.rows),
+        |r| format!("(at * 12u + j{}) * (FF / 4u)", r / shape.rows),
+        |r| Some(format!("j{} < n", r / shape.rows)),
+    );
+    let text = swap(&swap(&shaped(EXPERTS_OUT_SHAPED, shape), "#PICKS", &text), "#SUMS", &sums);
+    [ROUTED, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(picks * shape.rows))].concat()
+}
+
+/// A step's product of a dense matrix in `kq` of rows of `cols` in `shape`: what `product(kq,
+/// 1, 1)` gives, to the bit. Bindings and constants as `product`'s; dispatch `groups_of(rows,
+/// count, rows_a_group(shape))`.
+pub fn step_as(kq: Kq, cols: usize, shape: Shape) -> String {
+    let rows: Vec<usize> = (0..shape.rows).collect();
+    let sums = shaped_sums(cols / 32, shape, &rows, |r, off| format!("unit(m, ROWS, BLOCKS, min(row + {r}u, ROWS - 1u), k + {off}u)"), |_| "xb".into(), |_| None);
+    let text = swap(&shaped(PRODUCT_SHAPED, shape), "#SUMS", &sums);
+    [POS, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(shape.rows))].concat()
+}
+
+/// Rows a workgroup of `step_as` takes in `shape`.
+pub fn rows_a_group(shape: Shape) -> usize {
+    64 / shape.threads * shape.rows
+}
+
+/// Workgroups of a product of `rows` rows for `count` positions, `per` rows a workgroup.
+pub fn groups_of(rows: usize, count: usize, per: usize) -> (u32, u32, u32) {
+    let tiles = rows.div_ceil(per);
+    (count as u32, tiles.min(256) as u32, tiles.div_ceil(256) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gpu::{bytes, Gpu};
+    use crate::kquants::tests::{input, random_blocks};
+    use crate::kquants::Kq::*;
+    use wgpu::Buffer;
+
+    /// Kernel runs one after another in one pass, then `out` read back.
+    fn run(gpu: &Gpu, steps: &[(&wgpu::ComputePipeline, &[&Buffer], (u32, u32, u32))], out: &Buffer, len: usize) -> Vec<f32> {
+        let binds: Vec<_> = steps.iter().map(|(k, b, _)| gpu.bind(k, b)).collect();
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            for ((kernel, _, groups), bind) in steps.iter().zip(&binds) {
+                pass.set_pipeline(kernel);
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+            }
+        }
+        let mut got = vec![0f32; len];
+        gpu.finish(enc, out, &gpu.staging(len as u64 * 4), &mut got);
+        got
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|v| v.to_bits()).collect()
+    }
+
+    fn words(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    fn near(want: &[f32], got: &[f32], what: &str) {
+        let scale = want.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let worst = want.iter().zip(got).map(|(w, g)| (w - g).abs()).fold(0f32, f32::max);
+        assert!(scale > 0.0 && worst <= 1e-5 * scale, "{what}: off by {worst} of {scale}");
+    }
+
+    #[test]
+    fn the_layout_in_vram_gives_the_file_back() {
+        for (kq, blocks) in [(Q4k, 12), (Q5k, 12), (Q6k, 12), (Q6k, 13), (Iq4xs, 12), (Iq4xs, 13)] {
+            let file = random_blocks(kq, blocks, 3);
+            let mut packed = vec![0xaa; vram_bytes(kq, blocks, 256)];
+            pack(kq, &file, &mut packed);
+            let mut back = vec![0; file.len()];
+            unpack(kq, &packed, &mut back);
+            assert_eq!(back, file, "{kq:?}");
+            // And in two pieces, as a copy back from VRAM goes (store.rs `copy_kq`).
+            let mut pieces = vec![0; file.len()];
+            unpack_blocks(kq, &packed, blocks, &mut pieces, 5..blocks);
+            unpack_blocks(kq, &packed, blocks, &mut pieces, 0..5);
+            assert_eq!(pieces, file, "{kq:?} in pieces");
+        }
+        // An expert takes its bytes in the file: Ornith-1.5-122B's 3,072 wide with experts of 1,024,
+        // Ornith-1.5-35B-A3B's 2,048 wide with experts of 512, and Qwen4-35B-A3B's of the same
+        // shape in unsloth's files' packings (docs/quants.md).
+        let shapes = [
+            (3072, 1024, Q4k, Q4k, 5_308_416),
+            (3072, 1024, Q4k, Q6k, 6_119_424),
+            (2048, 512, Q4k, Q4k, 1_769_472),
+            (2048, 512, Q4k, Q6k, 2_039_808),
+            (2048, 512, Iq4xs, Q4k, 1_703_936),
+            (2048, 512, Iq4xs, Q5k, 1_835_008),
+            (2048, 512, Q4k, Q5k, 1_900_544),
+            (2048, 512, Q5k, Q6k, 2_301_952),
+            (2048, 512, Q6k, Q6k, 2_580_480),
+        ];
+        for (cols, ff, gate, down, bytes) in shapes {
+            let layout = Layout::new(cols, ff, [gate, gate, down]);
+            assert_eq!((layout.bytes(), 2 * gate.row_bytes(cols) * ff + down.row_bytes(ff) * cols), (bytes, bytes), "{cols} {ff} {gate:?} {down:?}");
+        }
+        let (cols, ff) = (512, 256);
+        for (gate, down) in [(Q4k, Q6k), (Iq4xs, Q5k), (Q5k, Q6k)] {
+            let m: Vec<Vec<u8>> = [gate, gate, down].iter().zip([5, 6, 7]).map(|(&kq, s)| random_blocks(kq, cols * ff / 256, s)).collect();
+            let mut expert = vec![0; Layout::new(cols, ff, [gate, gate, down]).bytes()];
+            pack_expert([(&m[0], gate), (&m[1], gate), (&m[2], down)], cols, ff, &mut expert);
+            let mut back: Vec<Vec<u8>> = m.iter().map(|m| vec![0; m.len()]).collect();
+            let [a, b, c] = &mut back[..] else { unreachable!() };
+            unpack_expert(&expert, [gate, gate, down], cols, ff, [a, b, c]);
+            assert_eq!(back, m, "{gate:?} {down:?}");
+        }
+    }
+
+    #[test]
+    fn every_kernel_compiles() {
+        let gpu = Gpu::new().unwrap();
+        for kq in Kq::ALL {
+            let layout = Layout::new(3072, 1024, [kq, kq, kq]);
+            let (rows, cols) = (3072.0, 12.0);
+            let (r, t, br, bp) = batch_shape(3072);
+            let (r1, t1, br1, bp1) = batch_shape(1024);
+            let mut all = vec![
+                (product(kq, 1, 1), vec![("ROWS", rows), ("BLOCKS", cols)]),
+                (product(kq, RB, TB), vec![("ROWS", rows), ("BLOCKS", cols)]),
+                (product_blocked(kq, r, t, br, bp), vec![("ROWS", rows), ("BLOCKS", cols)]),
+                (product_blocked(kq, r1, t1, br1, bp1), vec![("ROWS", rows), ("BLOCKS", 4.0)]),
+                (step_as(kq, 3072, Shape { threads: 16, rows: 2 }), vec![("ROWS", rows), ("BLOCKS", cols)]),
+                (experts_many(kq), vec![("ROWS", rows), ("BLOCKS", 4.0), ("AT", 2.0 * layout.gate as f64)]),
+                (experts_in(kq), layout.constants(3072, 1024).to_vec()),
+                (experts_in_with(kq, 4), layout.constants(3072, 1024).to_vec()),
+                (experts_in_as(kq, 3072, Shape { threads: 16, rows: 2 }), layout.constants(3072, 1024).to_vec()),
+                (experts_out(kq), layout.constants(3072, 1024).to_vec()),
+                (experts_out_with(kq, 4), layout.constants(3072, 1024).to_vec()),
+                (experts_out_sized(kq, 1024).0, layout.constants(3072, 1024).to_vec()),
+                (experts_out_as(kq, 1024, Shape { threads: 8, rows: 1 }), layout.constants(3072, 1024).to_vec()),
+            ];
+            // Every shape a run of the 122B's products takes.
+            for count in [2, 3, 4, 8] {
+                for rows in [512, 1024, 3072, 8192, 12288, 16384, 248320] {
+                    let (r, t) = run_shape(rows, 3072, count);
+                    all.push((product(kq, r, t), vec![("ROWS", rows as f64), ("BLOCKS", cols)]));
+                }
+            }
+            for (source, constants) in all {
+                gpu.kernel(&source, &constants);
+            }
+        }
+        gpu.wait();
+    }
+
+    /// Every shape `run_shape` gives a run is one `dense_products_of_a_step_and_of_a_batch` holds to
+    /// the step's bits.
+    #[test]
+    fn a_short_run_takes_a_shape_that_is_tested() {
+        for rows in [32, 512, 1024, 2048, 4096, 8192, 65536, 248320] {
+            for cols in [512, 1024, 2048, 3072, 4096, 8192] {
+                for count in 2..=8 {
+                    let shape = run_shape(rows, cols, count);
+                    assert!(SHAPES_TESTED.contains(&shape), "{rows} x {cols}, a run of {count}: {shape:?} is not tested");
+                }
+            }
+        }
+    }
+
+    /// The shapes of `product` the tests hold to the step's bits: a batch's in the engine and
+    /// kbench's, and every one a short run takes.
+    const SHAPES_TESTED: [(usize, usize); 9] = [(RB, TB), (4, 8), (1, 1), (1, 2), (2, 2), (1, 4), (4, 4), (8, 4), (1, 8)];
+
+    /// The same for `product_blocked`: every shape and blocks `batch_shape` gives, and blocks small
+    /// enough that a matrix of 37 rows for 11 positions has blocks cut by its edges.
+    const BLOCKED_TESTED: [(usize, usize, usize, usize); 5] = [(4, 8, 64, 16), (2, 8, 128, 16), (4, 8, 2, 3), (2, 8, 3, 1), (4, 4, 1, 2)];
+
+    #[test]
+    fn a_batch_takes_blocks_that_are_tested() {
+        for cols in [256, 512, 768, 1024, 2048, 3072, 4096, 8192] {
+            assert!(BLOCKED_TESTED.contains(&batch_shape(cols)), "rows of {cols}: {:?} is not tested", batch_shape(cols));
+        }
+    }
+
+    /// A dense matrix of 37 rows for 11 positions: the step's kernel and the batch's give the same
+    /// bits, and both what the CPU's kernel gives within the rounding of the order of the sums.
+    /// So do the kernels of every shape a run takes and of a batch's blocks of workgroups, for runs
+    /// of 2, 3, 4, 8 and 11.
+    #[test]
+    fn dense_products_of_a_step_and_of_a_batch() {
+        let gpu = Gpu::new().unwrap();
+        let (rows, count) = (37usize, 11usize);
+        for (kq, cols) in [(Q4k, 1024usize), (Q6k, 1024), (Q4k, 512), (Q6k, 768), (Q5k, 1024), (Q5k, 512), (Iq4xs, 1024), (Iq4xs, 768)] {
+            let file = random_blocks(kq, rows * cols / 256, 30);
+            let mut packed = vec![0; vram_bytes(kq, rows, cols)];
+            pack(kq, &file, &mut packed);
+            let x: Vec<f32> = (0..count as u64).flat_map(|t| input(cols, 31 + t)).collect();
+            let mut want = vec![0f32; count * rows];
+            for t in 0..count {
+                kq.gemv(&file, &x[t * cols..][..cols], &mut want[t * rows..][..rows]);
+            }
+            let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, count));
+            let (w, xb, y) = (gpu.weights(&packed), gpu.weights(bytes(&x)), gpu.storage((count * rows * 4) as u64));
+            let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64)];
+            let step = run(&gpu, &[(&gpu.kernel(&product(kq, 1, 1), &constants), &[&pos, &w, &xb, &y], product_groups(rows, count, 1, 1))], &y, count * rows);
+            near(&want, &step, &format!("{kq:?} {cols}"));
+            let shapes = SHAPES_TESTED.iter().map(|&(r, t)| (r, t, product(kq, r, t))).chain(BLOCKED_TESTED.iter().map(|&(r, t, br, bp)| (r, t, product_blocked(kq, r, t, br, bp))));
+            for (r, t, source) in shapes {
+                let kernel = gpu.kernel(&source, &constants);
+                for n in [2, 3, 4, 8, count] {
+                    gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, n));
+                    let got = run(&gpu, &[(&kernel, &[&pos, &w, &xb, &y], product_groups(rows, n, r, t))], &y, n * rows);
+                    assert_eq!(bits(&got), bits(&step[..n * rows]), "{kq:?} {cols}: {r} x {t}, a run of {n}: not a step's bits");
+                }
+            }
+            gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, count));
+        }
+    }
+
+    /// Three experts of each kind (gate and up in one packing, down in its own, as the models'
+    /// files have them) for three positions that pick 3, 2 and 1 of them: what the CPU's kernels
+    /// give (gate and up, silu, down, the weighted sum), within the rounding of the order of the
+    /// sums; each position alone the bits of the run; and by expert, as a long batch computes
+    /// them, the same bits as for the run. Each expert in a slot of `slot` vec4, more than its
+    /// layout takes where the slot is that of a larger expert (EXPERT, `Layout::constants`).
+    #[test]
+    fn experts_for_a_run_alone_and_by_expert() {
+        let gpu = Gpu::new().unwrap();
+        let (cols, ff, count) = (1024usize, 512usize, 3usize);
+        let picks: [&[u32]; 3] = [&[2, 0, 1], &[1, 2], &[0]];
+        let weights: [&[f32]; 3] = [&[0.5, 0.3, 0.2], &[0.7, 0.3], &[1.0]];
+        let x: Vec<f32> = (0..count as u64).flat_map(|t| input(cols, 60 + t)).collect();
+        for (gk, down, more) in [(Q4k, Q4k, 0), (Q4k, Q6k, 0), (Iq4xs, Q5k, 0), (Q5k, Q6k, 0), (Iq4xs, Q4k, 0), (Q4k, Q5k, 37), (Q6k, Q6k, 0)] {
+            let kinds = [gk, gk, down];
+            let mut layout = Layout::new(cols, ff, kinds);
+            layout.expert += more;
+            let experts: Vec<[Vec<u8>; 3]> = (0..3u64).map(|e| [random_blocks(gk, ff * cols / 256, 70 + 3 * e), random_blocks(gk, ff * cols / 256, 71 + 3 * e), random_blocks(down, cols * ff / 256, 72 + 3 * e)]).collect();
+            let mut layer = vec![0u8; 3 * layout.bytes()];
+            let own = Layout::new(cols, ff, kinds).bytes();
+            for (e, m) in experts.iter().enumerate() {
+                pack_expert([(&m[0], gk), (&m[1], gk), (&m[2], down)], cols, ff, &mut layer[e * layout.bytes()..][..own]);
+            }
+            // The CPU's numbers.
+            let mut want = vec![0f32; count * cols];
+            for t in 0..count {
+                for (&e, &weight) in picks[t].iter().zip(weights[t]) {
+                    let m = &experts[e as usize];
+                    let (mut g, mut u, mut out) = (vec![0f32; ff], vec![0f32; ff], vec![0f32; cols]);
+                    gk.gemv(&m[0], &x[t * cols..][..cols], &mut g);
+                    gk.gemv(&m[1], &x[t * cols..][..cols], &mut u);
+                    let act: Vec<f32> = g.iter().zip(&u).map(|(g, u)| g / (1.0 + (-g).exp()) * u).collect();
+                    down.gemv(&m[2], &act, &mut out);
+                    want[t * cols..][..cols].iter_mut().zip(&out).for_each(|(w, o)| *w += weight * o);
+                }
+            }
+            let constants = layout.constants(cols, ff);
+            let hot = gpu.weights(&layer);
+            // The run's kernels with `rows_in` and `rows_out` rows a workgroup.
+            let run_with = |positions: &[usize], (gate_up, rows_in): (String, usize), (out, rows_out): (String, usize)| -> (Vec<f32>, Vec<f32>) {
+                let (k_in, k_out) = (gpu.kernel(&gate_up, &constants), gpu.kernel(&out, &constants));
+                let routed: Vec<u8> = positions.iter().flat_map(|&t| crate::kernels::routed(picks[t], weights[t])).collect();
+                let xs: Vec<f32> = positions.iter().flat_map(|&t| x[t * cols..][..cols].to_vec()).collect();
+                let n = positions.len();
+                let (routeds, xin) = (gpu.weights(&routed), gpu.weights(bytes(&xs)));
+                let (act, mix) = (gpu.storage((n * 12 * ff * 4) as u64), gpu.storage((n * cols * 4) as u64));
+                let mix_got = run(&gpu, &[(&k_in, &[&routeds, &hot, &xin, &act], ((ff / rows_in) as u32, 3, n as u32)), (&k_out, &[&routeds, &hot, &act, &mix], ((cols / rows_out) as u32, n as u32, 1))], &mix, n * cols);
+                let act_got = run(&gpu, &[], &act, n * 12 * ff);
+                (mix_got, act_got)
+            };
+            let run_of = |positions: &[usize], rows_in: usize, out: (String, usize)| run_with(positions, (experts_in_with(gk, rows_in), rows_in), out);
+            let (mix, act) = run_of(&[0, 1, 2], ROWS_IN, (experts_out(down), ROWS_OUT));
+            near(&want, &mix, &format!("{gk:?} and {down:?}"));
+            for t in 0..count {
+                let (alone, _) = run_of(&[t], ROWS_IN, (experts_out(down), ROWS_OUT));
+                assert_eq!(bits(&alone), bits(&mix[t * cols..][..cols]), "{gk:?} and {down:?}: position {t} alone");
+            }
+            for (rows_in, rows_out) in [(2, 2), (4, 1), (2, 4)] {
+                let (other, other_act) = run_of(&[0, 1, 2], rows_in, (experts_out_with(down, rows_out), rows_out));
+                assert!(bits(&other) == bits(&mix) && bits(&other_act) == bits(&act), "{gk:?} and {down:?}: {rows_in} and {rows_out} rows a workgroup: not the bits of {ROWS_IN} and {ROWS_OUT}");
+            }
+            // The down the load takes for these rows of 16 units, and the shaped kernels of 8 and 16 threads a row.
+            let shaped = |threads: usize, rows: usize| (experts_out_as(down, ff, Shape { threads, rows }), rows);
+            for (what, out) in [("experts_out_sized", experts_out_sized(down, ff)), ("8 x 1", shaped(8, 1)), ("16 x 2", shaped(16, 2))] {
+                let (other, _) = run_of(&[0, 1, 2], ROWS_IN, out);
+                assert_eq!(bits(&other), bits(&mix), "{gk:?} and {down:?}, {what}: not the bits of experts_out");
+            }
+            // Gate and up shaped: 16 and 8 threads a row, one and two rows a group.
+            for (threads, rows) in [(16, 1), (16, 2), (8, 1)] {
+                let shape = Shape { threads, rows };
+                let (other, other_act) = run_with(&[0, 1, 2], (experts_in_as(gk, cols, shape), rows_in(shape)), (experts_out(down), ROWS_OUT));
+                assert!(bits(&other) == bits(&mix) && bits(&other_act) == bits(&act), "{gk:?} and {down:?}: gate and up at {threads} x {rows}: not the bits of experts_in");
+            }
+            // By expert: each expert's pairs in one column, gate and up, the activation, down, the sum.
+            let mut columns: Vec<u32> = vec![];
+            let (mut xrow, mut take) = (vec![], vec![u32::MAX; count * 3]);
+            for e in 0..3u32 {
+                let first = xrow.len() as u32;
+                for t in 0..count {
+                    if let Some(j) = picks[t].iter().position(|&p| p == e) {
+                        take[t * 3 + j] = xrow.len() as u32;
+                        xrow.push(t as u32);
+                    }
+                }
+                columns.extend([e * layout.expert as u32, first, xrow.len() as u32 - first, 0]);
+            }
+            let pairs = xrow.len();
+            let mut picked = vec![0u32; count * 9];
+            for t in 0..count {
+                for (j, w) in weights[t].iter().enumerate() {
+                    picked[(3 * t + 1) * 3 + j] = w.to_bits();
+                }
+            }
+            let own: Vec<u32> = (0..pairs as u32).collect();
+            let (cols_b, xrow_b, own_b) = (gpu.weights(&words(&columns)), gpu.weights(&words(&xrow)), gpu.weights(&words(&own)));
+            let (take_b, picked_b, xin) = (gpu.weights(&words(&take)), gpu.weights(&words(&picked)), gpu.weights(bytes(&x)));
+            let (gate, up, out) = (gpu.storage((pairs * ff * 4) as u64), gpu.storage((pairs * ff * 4) as u64), gpu.storage((pairs * cols * 4) as u64));
+            let (k_act, k_sum) = (gpu.kernel(&crate::qwen4_kernels::many_act(), &[("FF", ff as f64)]), gpu.kernel(&crate::qwen4_kernels::many_sum(), &[("D", cols as f64), ("USED", 3.0)]));
+            // The kernel (its workgroups in blocks), the same in the grid's own order (one tile of
+            // rows a block, every column), and in blocks cut by the grid's edges.
+            let sources: [fn(Kq) -> String; 3] = [experts_many, |kq| experts_many_blocked(kq, 1, 1 << 20), |kq| experts_many_blocked(kq, 3, 2)];
+            for source in sources {
+                let many = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&source(kq), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
+                let (k_gate, k_up, k_down) = (many(gk, ff, cols / 256, 0), many(gk, ff, cols / 256, layout.gate), many(down, cols, ff / 256, 2 * layout.gate));
+                let mix2 = gpu.storage((count * cols * 4) as u64);
+                let by_expert = run(
+                    &gpu,
+                    &[
+                        (&k_gate, &[&cols_b, &hot, &xin, &gate, &xrow_b], product_groups(ff, 3, RE, 1)),
+                        (&k_up, &[&cols_b, &hot, &xin, &up, &xrow_b], product_groups(ff, 3, RE, 1)),
+                        (&k_act, &[&gate, &up], ((ff / 64) as u32, pairs as u32, 1)),
+                        (&k_down, &[&cols_b, &hot, &gate, &out, &own_b], product_groups(cols, 3, RE, 1)),
+                        (&k_sum, &[&take_b, &picked_b, &out, &mix2], ((cols / 64) as u32, count as u32, 1)),
+                    ],
+                    &mix2,
+                    count * cols,
+                );
+                assert_eq!(bits(&by_expert), bits(&mix), "{gk:?} and {down:?}: by expert, the run's bits");
+            }
+            // And the activations themselves.
+            let acts = run(&gpu, &[], &gate, pairs * ff);
+            for t in 0..count {
+                for (j, &e) in picks[t].iter().enumerate() {
+                    let pair = take[t * 3 + j] as usize;
+                    assert_eq!(bits(&acts[pair * ff..][..ff]), bits(&act[(t * 12 + j) * ff..][..ff]), "{down:?}: position {t}'s pick of expert {e}");
+                }
+            }
+        }
+    }
+
+    /// The fixture's real blocks (kquants.rs's `real_blocks_of_the_file`) through the step's
+    /// product on the GPU, against the CPU's kernel and the lab's f64 product.
+    #[test]
+    fn real_blocks_on_the_gpu() {
+        let Some(path) = std::env::var_os("KEYHOLE_KQ_FIXTURE") else {
+            println!("real_blocks_on_the_gpu: KEYHOLE_KQ_FIXTURE is not set; nothing checked");
+            return;
+        };
+        let gpu = Gpu::new().unwrap();
+        let data = std::fs::read(&path).expect("the fixture");
+        let (fixture, mut at) = (crate::kquants::tests::Fixture(&data), 0);
+        let count = fixture.word(&mut at);
+        for _ in 0..count {
+            let (typ, rows, cols) = (fixture.word(&mut at) as u32, fixture.word(&mut at), fixture.word(&mut at));
+            let kq = Kq::of(typ).expect("a K-quant");
+            let file = fixture.take(&mut at, rows * kq.row_bytes(cols)).to_vec();
+            let x = crate::gguf::f32s(fixture.take(&mut at, cols * 4));
+            fixture.take(&mut at, rows * cols * 4);
+            let lab: Vec<f32> = fixture.take(&mut at, rows * 8).chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap()) as f32).collect();
+            let mut packed = vec![0; vram_bytes(kq, rows, cols)];
+            pack(kq, &file, &mut packed);
+            let mut cpu = vec![0f32; rows];
+            kq.gemv(&file, &x, &mut cpu);
+            let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, 1));
+            let (w, xb, y) = (gpu.weights(&packed), gpu.weights(bytes(&x)), gpu.storage((rows * 4) as u64));
+            let got = run(&gpu, &[(&gpu.kernel(&product(kq, 1, 1), &[("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64)]), &[&pos, &w, &xb, &y], product_groups(rows, 1, 1, 1))], &y, rows);
+            near(&cpu, &got, &format!("{kq:?} {rows} x {cols} against the CPU"));
+            near(&lab, &got, &format!("{kq:?} {rows} x {cols} against the lab"));
+        }
+        println!("real_blocks_on_the_gpu: {count} matrices of the file, within 1e-5 of the CPU and of the lab");
+    }
+}

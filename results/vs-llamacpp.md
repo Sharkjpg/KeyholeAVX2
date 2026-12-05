@@ -1,0 +1,111 @@
+# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05)
+
+Both engines on the reference PC (`rig.json`) in one sitting, one run each, on the two models'
+files that the app offers first: Qwen4-35B-A3B's UD-IQ4_XS (unsloth's, 32 GB) and
+Qwen3.8-Flash-Next's IQ4_NL (102 GB). The prompt is the code prompt (`engine/fixtures/qwen-code-prompt.bin`,
+1,354 tokens), and the reply is the most likely token each time (temperature 0). Keyhole is `main` at
+`bc029ff`, as the app starts each file; llama.cpp is build b12977 (`1579b0254`), its prebuilt Vulkan
+release for Windows (`tools/llama.cpp/b12977-vulkan`, as in `qwen4-35b.md`, "On llama.cpp"), on the
+same AMD driver (Vulkan, with cooperative matrices). llama.cpp was given the placements it offers:
+its automatic fit, and experts kept on the CPU layer by layer (`-ncmoe`) over a sweep; the table
+gives its best of each.
+
+## The numbers
+
+| Model, file | What | Keyhole | llama.cpp, its best here | Keyhole / llama.cpp |
+|---|---|---|---|---|
+| Qwen4-35B-A3B, UD-IQ4_XS | writing 250 tokens | **145.04 tok/s** exact, with the drafting head; 103.68 exact without it | **45.53** (`-ngl 99 -ncmoe 18`); with its own drafting head 32.43 | **3.2x** (2.3x without the head) |
+| Qwen4-35B-A3B, UD-IQ4_XS | reading the 1,354-token prompt | 636.96 and 670.88 tok/s | **674.49** (its automatic fit) | about 1x |
+| Qwen3.8-Flash-Next, IQ4_NL | writing 250 tokens | **69.74 tok/s** never waiting (the default), with the head; **36.99** exact, with the head | **5.28** (every expert on the CPU: `-ngl 99 -ncmoe 48`); 4.32 with its automatic fit | **13.2x** never waiting; **7.0x** exact |
+| Qwen3.8-Flash-Next, IQ4_NL | reading the 1,354-token prompt | 175.71 and 182.82 tok/s | **21.52** (its automatic fit) | **8.2 to 8.5x** |
+
+llama.cpp computes every expert a token picks, as Keyhole's exact mode does; Keyhole's default mode
+on Flash-Next stands in for the experts neither VRAM nor RAM holds ([docs/modes.md](../docs/modes.md)).
+
+## Keyhole
+
+The app's settings for each file (`app/engine/modes.mjs`): for UD-IQ4_XS exact mode, 16 GB of RAM,
+the 4-bit copy of the drafting head; for Flash-Next 24 GB of RAM, never waiting by default.
+
+```
+E=engine/target/release/keyhole-engine.exe
+P=engine/fixtures/qwen-code-prompt.bin
+# Qwen4-35B-A3B, UD-IQ4_XS (one rig job)
+KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 \
+  $E run $MAIN/models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf $C/qwen4-35b/warm-wiki-1200.bin $P \
+  --tokens 250 --ctx 32768 --ram-gb 16 [--head $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf]
+# Qwen3.8-Flash-Next, IQ4_NL (one rig job)
+$E run $MFLASH $WARMQ $P --tokens 250 --ctx 32768 --ram-gb 24 [--no-wait 0] --head $MAIN/models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_0.gguf
+```
+
+| Run | the prompt | written |
+|---|---|---|
+| UD-IQ4_XS, exact, with the head | 1,354 tokens in 2.1 s = 636.96 tok/s | 250 tokens in 1.7 s = 145.04 tok/s |
+| UD-IQ4_XS, exact, without the head | 1,354 in 2.0 s = 670.88 | 250 in 2.4 s = 103.68 |
+| Flash-Next, never waiting, with the head | 1,354 in 7.7 s = 175.71 | 250 in 3.6 s = 69.74 |
+| Flash-Next, exact, with the head | 1,354 in 7.4 s = 182.82 | 250 in 6.8 s = 36.99 |
+
+The two UD-IQ4_XS runs wrote the same tokens (exact mode: the head drafts, the model decides). VRAM
+held 97.1 to 98.8% of the 35B's picks over the first tokens. On Flash-Next the drive read 5.31 and
+5.33 GB/s at the loads.
+
+## llama.cpp
+
+`L=tools/llama.cpp/b12977-vulkan`. `llama-bench` times the prompt (`pp`) and the writing (`tg`) as
+separate tests, the writing from an empty context; Keyhole's writing follows the prompt.
+
+```
+# Qwen4-35B-A3B, UD-IQ4_XS: its automatic fit, then experts on the CPU for 10 to 32 of the 40 layers (three rig jobs)
+$L/llama-bench.exe -m MUX -fitt 1024 -p 1354 -n 250 -r 1
+$L/llama-bench.exe -m MUX -ngl 99 -ncmoe 10,14,18 -p 1354 -n 250 -r 1
+$L/llama-bench.exe -m MUX -ngl 99 -ncmoe 22,26,32 -p 1354 -n 250 -r 1
+# Qwen3.8-Flash-Next, IQ4_NL: the prompt, then the writing (two rig jobs; shorter replies, to fit a job)
+$L/llama-bench.exe -m MFLASH -fitt 1024 -p 1354 -n 0 -r 1 --no-warmup
+$L/llama-bench.exe -m MFLASH -fitt 1024 -p 0 -n 128 -r 1 --no-warmup
+$L/llama-bench.exe -m MFLASH -ngl 99 -ncmoe 48 -p 0 -n 64 -r 1 --no-warmup
+```
+
+| llama.cpp, UD-IQ4_XS | the prompt, tok/s | written, tok/s |
+|---|---|---|
+| `-fitt 1024` (its automatic fit) | **674.49** | 28.74 |
+| `-ngl 99 -ncmoe 10` | 626.07 | 32.29 |
+| `-ncmoe 14` | 535.99 | 38.27 |
+| `-ncmoe 18` | 470.17 | **45.53** |
+| `-ncmoe 22` | 472.53 | 39.77 |
+| `-ncmoe 26` | 439.14 | 36.37 |
+| `-ncmoe 32` | 388.27 | 33.66 |
+
+Fewer layers' experts on the CPU wrote slower, not faster: the GPU's memory past its 16 GB was not
+looked into (Windows lends a card system memory, read over PCIe).
+
+| llama.cpp, Flash-Next IQ4_NL | tok/s |
+|---|---|
+| `-fitt 1024`, the prompt of 1,354 tokens | 21.52 |
+| `-fitt 1024`, 128 tokens written | 4.32 |
+| `-ngl 99 -ncmoe 48` (every expert on the CPU), 64 tokens written | **5.28** |
+
+**With llama.cpp's drafting head.** `llama-bench` does not draft; its server does. The same tokens
+sent to `/completion` (`{"prompt": [the 1,354 tokens], "n_predict": 250, "temperature": 0,
+"cache_prompt": false}`), the server started with its best placement above:
+
+```
+$L/llama-server.exe -m MUX -ngl 99 -ncmoe 18 -c 4096 -np 1 --port 8097 [-md $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf -ngld 99 --spec-type draft-mtp]
+```
+
+| llama-server, UD-IQ4_XS, `-ncmoe 18` | the prompt, tok/s | written, tok/s |
+|---|---|---|
+| without a head | 283.29 | 43.86 |
+| with the 4-bit head (`draft-mtp`: 154 of 283 drafts kept) | 205.43 | 32.43 |
+
+Its head made it slower here, so the table above gives it without. Its reply and Keyhole's agree
+for their first six tokens and then part: llama.cpp's sums are not the 32-bit reference's
+([benchmarks.md](../docs/benchmarks.md) has how far llama.cpp is from it on Flash-Next).
+
+## Not tried
+
+- llama.cpp's ROCm build (`tools/llama.cpp/b12675-rocm-10.0`), batch sizes other than its defaults,
+  and its `--load-mode` choices.
+- A longer reply on llama.cpp for Flash-Next (64 and 128 tokens, to fit a rig job), and llama.cpp's
+  drafting head on Flash-Next.
+- Repeats: one run each, so the numbers carry a run's noise (a few per cent between runs of the
+  same build elsewhere in these records).

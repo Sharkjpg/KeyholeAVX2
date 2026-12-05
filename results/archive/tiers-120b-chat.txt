@@ -1,0 +1,32 @@
+gpt-oss-120b-MXFP4.gguf: 4608 experts of 13.25 MB, 144 read per token (1.909 GB)
+measured on 7689 tokens of chat20b-on-120b.npz, placement and warm-up from 8192 tokens of wiki-120b.npz
+routing weight by rank, mean: 0.362 0.254 0.206 0.178   last / first: median 0.526
+share of expert reads that go to the most-used experts (ranked on these tokens | ranked beforehand, on the warm-up):
+  top  10% of experts: 0.343 | 0.176   (uniform use: 0.100)
+  top  25% of experts: 0.620 | 0.378   (uniform use: 0.250)
+  top  50% of experts: 0.860 | 0.624   (uniform use: 0.500)
+  top  75% of experts: 0.968 | 0.823   (uniform use: 0.750)
+
+one cache of experts in fast memory (VRAM + RAM); the SSD supplies 5.55 GB/s
+      fast memory   share of expert reads that miss to SSD        SSD-bound tok/s     
+% of pool      GB    uniform    static       LRU     floor    static     LRU   floor
+      50%    30.5      0.500     0.376     0.064     0.026       7.7    45.4   110.7
+
+this PC: 11.3 GB of VRAM holds 852 experts, 20.0 GB of RAM 1509: 51.2% of the pool
+speeds in GB/s: VRAM 140.1, RAM 60.6, upload 19.1, SSD 5.55; 1.686 GB of fixed weights in VRAM; 36 GPU-to-CPU hand-offs of 203 us
+           design    expert reads from      GB per token from                       ms per token                      tok/s
+                      VRAM    RAM    SSD     VRAM    RAM    SSD    fixed   VRAM    RAM    SSD   move   sync    all
+  CPU, static RAM    0.299  0.332  0.369    0.571  0.634  0.704     12.0    4.1   10.5  138.4    0.0    7.3  172.3     5.80
+     CPU, LRU RAM    0.299  0.635  0.066    0.571  1.211  0.127     12.0    4.1   20.0   24.9    0.0    7.3   68.3    14.64
+   CPU, floor RAM    0.299  0.672  0.029    0.571  1.282  0.056     12.0    4.1   21.2   10.9    0.0    7.3   55.5    18.02
+      upload, LRU    0.717  0.222  0.061    1.369  0.423  0.116     12.0    9.8   25.1   27.8    0.0    7.3   82.1    12.19
+ promote at use 2    0.708  0.232  0.060    1.351  0.442  0.115     12.0    9.6    7.3   22.7   26.2    7.3   85.1    11.75
+ promote at use 4    0.686  0.254  0.060    1.309  0.484  0.115     12.0    9.3    8.0   22.7   12.1    7.3   71.5    13.99
+ promote at use 8    0.647  0.292  0.060    1.236  0.558  0.115     12.0    8.8    9.2   22.6    5.6    7.3   65.5    15.26
+promote at use 16    0.594  0.346  0.060    1.133  0.660  0.115     12.0    8.1   10.9   22.7    2.5    7.3   63.5    15.75
+promote at use 32    0.545  0.394  0.061    1.040  0.753  0.116     12.0    7.4   12.4   22.8    0.9    7.3   62.9    15.90
+
+prompts: what the first tokens of a chat touch when they pass each layer together, mean of 16 chats
+           first 32 tokens:  1582 experts (34.3% of the pool),   592 of them not in fast memory =  7.85 GB,  1.4 s from the SSD
+          first 128 tokens:  2927 experts (63.5% of the pool),  1148 of them not in fast memory = 15.22 GB,  2.7 s from the SSD
+    whole chat, 480 tokens:  3597 experts (78.1% of the pool),  1492 of them not in fast memory = 19.78 GB,  3.6 s from the SSD

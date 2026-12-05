@@ -1,0 +1,101 @@
+/* Graphite: the app's colours, type and sizes, in one place. Dark is the app's own look; light follows the same
+   roles. The page sets data-theme on <html> when the person chose one; without it, the system's choice decides. */
+
+/* The type: Inter and JetBrains Mono, carried in app/web/fonts (both under the SIL Open Font License, beside them),
+   so the page reads the same on every PC and with no network. Windows' own faces stand in for anything they lack. */
+@font-face { font-family: "Inter"; src: url("../fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Inter"; src: url("../fonts/InterVariable-Italic.woff2") format("woff2"); font-weight: 100 900; font-style: italic; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/JetBrainsMono-Regular.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/JetBrainsMono-Medium.woff2") format("woff2"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/JetBrainsMono-SemiBold.woff2") format("woff2"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("../fonts/JetBrainsMono-Bold.woff2") format("woff2"); font-weight: 700; font-display: swap; }
+
+:root {
+    --font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+    /* One scale of type: 11 section names, 12 what a figure is, 13 the app's controls and lists, 15 a reply's text,
+       18 a screen's title, 26 a figure the eye goes to first. Corners: 6 chips, 8 controls, 12 cards. */
+    --size: 13px;
+    --small: 12px;
+    --tiny: 11px;
+    --reply: 15px;
+    --title: 18px;
+    --figure: 26px;
+    --r-chip: 6px;
+    --r-control: 8px;
+    --radius: 12px;
+    --top: 44px;     /* the top bar */
+    --rail: 236px;   /* the left bar: conversations and screens */
+    --side: 312px;   /* the right bar: the engine */
+    --column: 820px; /* the conversation's measure */
+
+    /* Dark, the default: grounds a step lighter than near-black (each text keeps 4.6:1 or more on all of them). */
+    --bg: #18191e;
+    --bar: #1c1d22;
+    --card: #1c1d22;
+    --well: #1f2025;
+    --chip: #282a31;
+    --raised: #25262c;
+    --hover: #24262c;
+    --here: #2b2d34;
+    --mine: #2c2f39;
+    --line: #2e3037;
+    --edge: #3b3e46;
+    --text: #eef0f3;
+    --prose: #dde0e5;
+    --code: #d1d5dc;
+    --second: #c3c7ce;
+    --muted: #b4b9c2;
+    --faint: #9399a4;
+    --accent: #8b97ff;
+    --on-accent: #111216;
+    --link: #aeb6ff;
+    --link-hover: #d3d8ff;
+    --good: #3dd68c;
+    --warm: #f5b54a;
+    --bad: #f0846a;
+    --cool: #5ec2d6;
+    --good-soft: rgb(61 214 140 / 12%);
+    --warm-soft: rgb(245 181 74 / 12%);
+    --bad-soft: rgb(240 132 106 / 12%);
+    --cool-soft: rgb(94 194 214 / 14%);
+    --accent-soft: rgb(139 151 255 / 14%);
+    --danger: #422529;
+    --on-danger: #ffb4a8;
+    --hl-keyword: #c792ea;
+    --hl-string: #9fe29b;
+    --hl-number: #f5b54a;
+    --hl-comment: #9399a4;
+    /* A file's mark by its kind, in the Files list and the preview pane's tabs. */
+    --k-html: #f0a35e; --k-css: #8bd5ff; --k-js: #f5d76e; --k-json: #9fe29b; --k-md: #c3c7ce; --k-image: #c792ea; --k-code: #8bd5ff;
+    --shadow: 0 8px 28px rgb(0 0 0 / 45%);
+    color-scheme: dark;
+}
+
+/* Light: the same roles on white. */
+@media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+        --bg: #f6f6f7; --bar: #ffffff; --card: #ffffff; --well: #f3f3f5; --chip: #eeeff2; --raised: #f0f1f3; --hover: #f0f1f3;
+        --here: #e9eaee; --mine: #e8eaf8; --line: #e3e4e8; --edge: #d4d6dc; --text: #16181d; --prose: #24272e; --code: #2b2f37;
+        --second: #464a53; --muted: #4f545e; --faint: #5f656e; --accent: #5560e8; --on-accent: #ffffff; --link: #4650d8;
+        --link-hover: #2f38b8; --good: #0e7a4b; --warm: #8f5a00; --bad: #b03d25; --cool: #1c8ba0;
+        --good-soft: rgb(19 138 85 / 10%); --warm-soft: rgb(168 106 0 / 10%); --bad-soft: rgb(196 73 47 / 10%); --cool-soft: rgb(28 139 160 / 10%); --accent-soft: rgb(85 96 232 / 10%);
+        --danger: rgb(196 73 47 / 10%); --on-danger: #b03d25;
+        --hl-keyword: #8a3cc4; --hl-string: #2f7d32; --hl-number: #8f5a00; --hl-comment: #5f656e;
+        --k-html: #b4570f; --k-css: #1f6fa8; --k-js: #8a6d00; --k-json: #2f7d32; --k-md: #4f545e; --k-image: #8a3cc4; --k-code: #1f6fa8;
+        --shadow: 0 8px 28px rgb(20 24 32 / 14%);
+        color-scheme: light;
+    }
+}
+:root[data-theme="light"] {
+    --bg: #f6f6f7; --bar: #ffffff; --card: #ffffff; --well: #f3f3f5; --chip: #eeeff2; --raised: #f0f1f3; --hover: #f0f1f3;
+    --here: #e9eaee; --mine: #e8eaf8; --line: #e3e4e8; --edge: #d4d6dc; --text: #16181d; --prose: #24272e; --code: #2b2f37;
+    --second: #464a53; --muted: #4f545e; --faint: #5f656e; --accent: #5560e8; --on-accent: #ffffff; --link: #4650d8;
+    --link-hover: #2f38b8; --good: #0e7a4b; --warm: #8f5a00; --bad: #b03d25; --cool: #1c8ba0;
+    --good-soft: rgb(19 138 85 / 10%); --warm-soft: rgb(168 106 0 / 10%); --bad-soft: rgb(196 73 47 / 10%); --cool-soft: rgb(28 139 160 / 10%); --accent-soft: rgb(85 96 232 / 10%);
+        --danger: rgb(196 73 47 / 10%); --on-danger: #b03d25;
+    --hl-keyword: #8a3cc4; --hl-string: #2f7d32; --hl-number: #8f5a00; --hl-comment: #5f656e;
+    --k-html: #b4570f; --k-css: #1f6fa8; --k-js: #8a6d00; --k-json: #2f7d32; --k-md: #4f545e; --k-image: #8a3cc4; --k-code: #1f6fa8;
+    --shadow: 0 8px 28px rgb(20 24 32 / 14%);
+    color-scheme: light;
+}

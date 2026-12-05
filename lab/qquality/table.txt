@@ -1,0 +1,13 @@
+Write the file src/table.mjs: an ES module of 60 to 120 lines, with no imports, that exports one function.
+
+formatTable(rows, options = {}) formats an array of objects as a text table and returns one string: its lines joined by "\n", with no newline at the end.
+
+- The columns are options.columns if it is given (an array of keys); otherwise every key of the rows, in the order in which the keys first appear going through the rows.
+- The first line is the header: each column's key in upper case. The second line is a rule: for each column as many "-" as the column is wide. Then comes one line for each row.
+- A cell's text: a number that is an integer is written as String writes it, any other number with exactly two decimals (toFixed(2)); null, undefined and a key the row does not have are the empty text; true is "yes" and false is "no"; anything else is written as String writes it, with every run of white space (newlines too) made one space and the ends trimmed.
+- A column is as wide as the longest of its header and its cells, counted in characters, but never wider than options.maxWidth, which is 20 if not given, and counts as 4 if it is less than 4. A text longer than the column is cut to the column's width less one and ends with "…" (U+2026) instead; that holds for the header too.
+- A cell that is a number stands at the right of its column, every other cell and the header at the left; the rest of the column is filled with spaces.
+- The columns of a line are joined by two spaces, and then the spaces at the line's end are removed.
+- No rows and no options.columns give the empty string. No rows with options.columns give the header and the rule.
+
+Write it with one Write call (mode "create"). Run nothing.

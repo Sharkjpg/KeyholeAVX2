@@ -1,0 +1,225 @@
+/* The preview pane (pane/pane.js): the frame with the pane open, the left bar folded to its signs and the right bar to a
+   strip, the divider, the files' tabs, the bar of views, and the views themselves: Code (read, and edited) and Changes.
+   While a screen of the app is shown the pane steps aside and the frame is as it was. */
+
+/* The frame with the pane open: the left bar's signs, the chat, the divider, the pane, the strip. The parts are placed
+   by column, so that a bar brought over the rest (position: fixed) leaves its column as it was. */
+.pane, .pane-divider, .side-strip { display: none; }
+body.pane-open:not(.on-screen) .frame { grid-template-columns: 56px minmax(0, 1fr) 9px var(--pane-w, 620px) 48px; }
+body.pane-open:not(.on-screen) .rail { grid-column: 1; grid-row: 1; }
+body.pane-open:not(.on-screen) .main { grid-column: 2; grid-row: 1; }
+body.pane-open:not(.on-screen) .pane-divider { display: flex; grid-column: 3; grid-row: 1; }
+body.pane-open:not(.on-screen) .pane { display: flex; grid-column: 4; grid-row: 1; }
+body.pane-open:not(.on-screen) .side-strip { display: flex; grid-column: 5; grid-row: 1; }
+body.pane-open:not(.on-screen) .side { display: none; }
+body.pane-open:not(.on-screen).show-side .side { display: flex; position: fixed; top: var(--top); right: 0; bottom: 0; width: var(--side); z-index: 6; box-shadow: var(--shadow); }
+@media (max-width: 1100px) {
+    body.pane-open:not(.on-screen) .frame { grid-template-columns: 56px minmax(0, 1fr) 9px var(--pane-w, 620px); }
+    body.pane-open:not(.on-screen) .side-strip { display: none; }
+}
+/* Too narrow for both side by side: the pane over the chat, which keeps its place under it. */
+@media (max-width: 900px) {
+    body.pane-open:not(.on-screen) .frame { grid-template-columns: 56px minmax(0, 1fr); }
+    body.pane-open:not(.on-screen) .pane-divider { display: none; }
+    body.pane-open:not(.on-screen) .pane { grid-column: 2; z-index: 3; }
+}
+@media (max-width: 760px) {
+    body.pane-open:not(.on-screen) .frame { grid-template-columns: minmax(0, 1fr); }
+    body.pane-open:not(.on-screen) .main, body.pane-open:not(.on-screen) .pane { grid-column: 1; }
+}
+
+/* The left bar folded: the places' signs, New chat's sign, and at its foot the button that brings the whole bar back
+   over the pane. */
+.place-sign, .rail .unfold { display: none; }
+@media (min-width: 761px) {
+    body.pane-open:not(.on-screen):not(.show-rail) .rail { align-items: center; gap: 8px; padding: 12px 0; }
+    body.pane-open:not(.on-screen):not(.show-rail) .places { display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; }
+    body.pane-open:not(.on-screen):not(.show-rail) .place { position: relative; width: 40px; height: 36px; padding: 0; }
+    body.pane-open:not(.on-screen):not(.show-rail) .place-sign { display: inline-flex; }
+    body.pane-open:not(.on-screen):not(.show-rail) .place .lamp { position: absolute; top: 6px; right: 6px; }
+    body.pane-open:not(.on-screen):not(.show-rail) :is(.place-name, .new-words) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    body.pane-open:not(.on-screen):not(.show-rail) .new { width: 40px; height: 36px; padding: 0; }
+    body.pane-open:not(.on-screen):not(.show-rail) :is(.rail .search, .rail .chats) { display: none; }
+    body.pane-open:not(.on-screen) .rail .unfold { display: inline-flex; margin-top: auto; }
+    body.pane-open:not(.on-screen).show-rail .rail { position: fixed; top: var(--top); left: 0; bottom: 0; width: var(--rail); z-index: 6; box-shadow: var(--shadow); }
+    body.pane-open:not(.on-screen).show-rail .rail .unfold svg { transform: scaleX(-1); }
+}
+
+/* The right bar folded: the engine's lamp and speed, and the Files with their count. */
+.side-strip { flex-direction: column; align-items: center; gap: 6px; padding: 10px 0; background: var(--bar); border-left: 1px solid var(--line); }
+.side-strip button { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 36px; min-height: 34px; padding: 6px 0; border: 0; border-radius: 8px; background: none; color: var(--second); cursor: pointer; }
+.side-strip button:hover { background: var(--hover); color: var(--text); }
+.strip-rate { font-size: 10px; line-height: 1; }
+.strip-rate:empty { display: none; }
+.strip-badge { position: absolute; top: 1px; right: 1px; display: flex; align-items: center; justify-content: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--accent); color: var(--on-accent); font-size: 9px; font-weight: 600; }
+.strip-badge:empty { display: none; }
+body.show-side .strip-engine, body.show-side .strip-files { background: var(--here); }
+
+/* The divider: a handle in a column of its own, to drag or to move by the arrow keys. */
+.pane-divider { align-items: center; justify-content: center; background: var(--bg); border-left: 1px solid var(--line); cursor: col-resize; touch-action: none; outline-offset: -3px; }
+.pane-divider span { width: 3px; height: 36px; border-radius: 2px; background: var(--edge); }
+.pane-divider:hover span, .pane-divider.dragging span, .pane-divider:focus-visible span { background: var(--accent); }
+body:has(.pane-divider.dragging) { cursor: col-resize; user-select: none; }
+
+/* The pane. */
+.pane { flex-direction: column; min-width: 0; min-height: 0; background: var(--bar); }
+.pane .grow { flex: 1; }
+.pane-head { display: flex; align-items: flex-end; gap: 2px; min-height: 39px; padding: 6px 6px 0 8px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.pane-head .icon-btn { width: 30px; height: 30px; margin-bottom: 4px; }
+.pane-files { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.pane-file { display: flex; align-items: center; flex: none; height: 32px; border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0; }
+.pane-file.here { height: 33px; margin-bottom: -1px; border-color: var(--line); background: var(--bar); }
+.pane-file-tab { display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 4px 0 12px; border: 0; border-radius: 8px 0 0 0; background: none; color: var(--muted); font: var(--small) var(--mono); white-space: nowrap; cursor: pointer; outline-offset: -2px; }
+.pane-file-tab:hover, .pane-file.here .pane-file-tab { color: var(--text); }
+.pane-file-close { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: 6px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; visibility: hidden; }
+.pane-file.here .pane-file-close, .pane-file:hover .pane-file-close { visibility: visible; }
+.pane-file-close:hover { background: var(--hover); color: var(--text); }
+.dot-changed { width: 6px; height: 6px; border-radius: 50%; background: var(--warm); }
+.spinner { flex: none; width: 11px; height: 11px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+/* A file's mark, by its kind. */
+.kind { display: inline-flex; flex: none; color: var(--faint); }
+.kind-html, .kind-svg, .kind-xml { color: var(--k-html); }
+.kind-css { color: var(--k-css); }
+.kind-js { color: var(--k-js); }
+.kind-json, .kind-data { color: var(--k-json); }
+.kind-md, .kind-text { color: var(--k-md); }
+.kind-image { color: var(--k-image); }
+.kind-py, .kind-rs, .kind-c, .kind-sh { color: var(--k-code); }
+
+/* The bar: how the file is shown, what goes on (being written, being edited), and the view's buttons. */
+.pane-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.pane-views { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.pane-view { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: var(--size) var(--font); cursor: pointer; }
+.pane-view:hover { color: var(--text); }
+.pane-view[aria-selected="true"] { background: var(--here); color: var(--text); font-weight: 500; }
+.view-count { font-size: var(--tiny); color: var(--second); }
+.pane-status { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--second); }
+.pane-status:empty { display: none; }
+.pane-status .lamp { width: 7px; height: 7px; box-shadow: none; }
+.badge.editing { padding: 2px 9px; border-radius: 10px; background: var(--accent-soft); color: var(--text); font-size: var(--tiny); font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; }
+.unsaved { color: var(--warm); font-size: var(--small); }
+.pane-flash { color: var(--muted); font-size: var(--small); }
+.pane-tools { display: flex; align-items: center; gap: 6px; }
+.pane .btn[aria-pressed="true"] { background: var(--here); border-color: var(--edge); }
+.pane .btn.risky { color: var(--bad); }
+
+/* A question of the pane's, and a file that changed under an edit: over the view, on a warm ground. */
+.pane-ask-slot { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--warm-soft); }
+.pane-ask, .pane-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pane-ask p, .pane-conflict p { flex: 1 1 260px; color: var(--text); }
+.pane-ask-buttons, .pane-conflict-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.pane-conflict { flex: none; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--warm-soft); }
+
+.pane-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+.pane-note { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; max-width: 560px; padding: 24px; color: var(--muted); }
+.pane-empty { padding: 4px 14px; color: var(--faint); font-family: var(--font); }
+.pane-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 36px; padding: 6px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: var(--small); }
+.pane-foot:empty { display: none; }
+.foot-says { min-width: 0; }
+
+/* Code: the lines, their numbers in a gutter (a counter, so a copy takes the text alone), wrapped or not. */
+.code-view { flex: 1; min-height: 0; overflow: auto; background: var(--well); color: var(--code); font: 12.5px / 21px var(--mono); tab-size: 4; outline-offset: -2px; }
+.code-lines { --gutter: calc(var(--digits, 2) * 1ch + 26px); counter-reset: line; width: max-content; min-width: 100%; padding: 10px 0;
+    background: linear-gradient(to right, var(--bar) 0 var(--gutter), var(--line) var(--gutter) calc(var(--gutter) + 1px), transparent 0); }
+.code-view.wrap .code-lines { width: auto; }
+.ln { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); counter-increment: line; }
+.ln::before { content: counter(line); padding-right: 12px; color: var(--faint); text-align: right; user-select: none; }
+.ln .t { padding: 0 16px 0 14px; white-space: pre; }
+.code-view.wrap .ln .t { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The face's joined signs off, as everywhere on the page: "=>" stays two characters (the font shorthand above resets it). */
+.code-view, .diff-scroll, .code-gutter { font-variant-ligatures: none; }
+
+/* Code, edited: the field's own text unseen over the same text coloured, both in one face and size, so that the caret
+   and the selection fall on the coloured letters; the numbers beside them move with the field. */
+.code-edit { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.code-box { display: grid; flex: 1; grid-template-columns: auto minmax(0, 1fr); min-height: 0; overflow: hidden; background: var(--well); }
+.code-gutter { min-width: calc(4ch + 26px); padding: 10px 12px; border-right: 1px solid var(--line); background: var(--bar); color: var(--faint); font: 12.5px / 21px var(--mono); text-align: right; white-space: pre; user-select: none; }
+.code-stage { position: relative; min-width: 0; overflow: hidden; }
+.code-under, .code-input { position: absolute; inset: 0; margin: 0; padding: 10px 14px; border: 0; font: 12.5px / 21px var(--mono); font-variant-ligatures: none; tab-size: 4; white-space: pre; letter-spacing: 0; }
+.code-under { overflow: visible; color: var(--code); pointer-events: none; }
+.code-under code { font: inherit; }
+.code-input { width: 100%; height: 100%; overflow: auto; resize: none; border-radius: 0; background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text); outline: none; }
+.code-input:focus { outline: none; }
+.code-input::selection { background: var(--accent-soft); -webkit-text-fill-color: transparent; }
+.code-stage.plain .code-under { display: none; }
+.code-stage.plain .code-input { color: var(--code); -webkit-text-fill-color: var(--code); }
+
+/* Preview: the address with what the page may do, the stage with the page at its width (or Markdown, or a picture), and
+   the page's console under it, folded. A page has its own ground, white unless it says otherwise. */
+.preview-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.preview-address { display: flex; flex: none; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--line); background: var(--well); color: var(--faint); }
+.preview-path { flex: 1; min-width: 0; overflow: hidden; color: var(--second); font: var(--small) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.preview-badge { display: inline-flex; flex: none; align-items: center; height: 20px; padding: 0 8px; border-radius: 10px; background: var(--chip); color: var(--second); font-size: var(--tiny); cursor: default; }
+.preview-stage { display: flex; flex: 1; justify-content: center; min-height: 0; padding: 14px; overflow: hidden; background: var(--bg); }
+.preview-device { position: relative; flex: 1; overflow: hidden; border-radius: 8px; background: #ffffff; box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / 30%); }
+.preview-device.sized { flex: none; }
+.preview-frame { display: block; width: 100%; height: 100%; border: 0; background: #ffffff; transform-origin: 0 0; }
+.preview-stage.pictures { align-items: center; overflow: auto; background: repeating-conic-gradient(var(--chip) 0 25%, var(--well) 0 50%) 0 0 / 16px 16px; }
+.preview-picture { max-width: 100%; max-height: 100%; object-fit: contain; }
+.preview-scroll { flex: 1; min-height: 0; overflow: auto; background: var(--card); outline-offset: -2px; }
+.md-preview { max-width: 76ch; margin: 0 auto; padding: 22px 28px 32px; }
+.devices { display: flex; gap: 2px; }
+.devices .icon-btn { width: 30px; height: 28px; }
+.devices .icon-btn[aria-pressed="true"] { background: var(--here); color: var(--text); }
+.pane-tools .icon-btn { width: 30px; height: 28px; }
+.preview-console { flex: none; max-height: 168px; margin: 0; padding: 6px 12px; overflow: auto; border-top: 1px solid var(--line); background: var(--well); list-style: none; font: var(--small) var(--mono); }
+.console-line { display: flex; gap: 10px; padding: 2px 0; }
+.console-kind { flex: none; width: 60px; color: var(--bad); }
+.console-line.warn .console-kind { color: var(--warm); }
+.console-text { min-width: 0; color: var(--code); overflow-wrap: anywhere; }
+.console-none { color: var(--muted); font-family: var(--font); }
+/* The network's switch, a badge with a lamp: lit while the page may reach the internet. */
+button.preview-badge { gap: 6px; border: 0; font-family: var(--font); cursor: pointer; }
+button.preview-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--good); }
+button.preview-badge.off::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+button.preview-badge:hover { color: var(--text); }
+.network-slot { display: contents; }
+/* JSON, pretty-printed; CSV and TSV as a table, its head kept in view; a PDF in the browser's viewer. */
+.json-view { margin: 0; padding: 12px 16px; color: var(--code); font: 12.5px / 1.65 var(--mono); font-variant-ligatures: none; white-space: pre; tab-size: 2; }
+.json-wrong { border-radius: 0; }
+.csv-table { min-width: 100%; border-collapse: collapse; font-size: var(--small); }
+.csv-table th, .csv-table td { max-width: 360px; padding: 5px 10px; overflow: hidden; border: 1px solid var(--line); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.csv-table th { position: sticky; top: 0; background: var(--raised); color: var(--text); font-weight: 600; }
+.csv-table td { color: var(--prose); }
+.csv-table tbody tr:nth-child(even) td { background: var(--well); }
+.csv-table .num-cell { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+.preview-pdf { display: block; width: 100%; height: 100%; border: 0; background: #ffffff; }
+/* A reply's code block: Preview beside Copy. */
+figure.code figcaption .code-acts { display: inline-flex; gap: 2px; }
+.console-count .good { color: var(--good); }
+.console-count .warm { color: var(--warm); }
+.console-count .bad { color: var(--bad); }
+
+/* Changes: the changes as a row of choices, then the chosen one's lines. */
+.changes-view { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.change-list { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.change-chip { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--second); font: var(--size) var(--font); cursor: pointer; }
+.change-chip:hover { color: var(--text); background: var(--hover); }
+.change-chip[aria-pressed="true"] { border-color: var(--accent); background: var(--hover); color: var(--text); }
+.change-chip b { font-weight: 600; }
+.change-chip .num { font-size: var(--small); }
+.change-chip.undone b { text-decoration: line-through; }
+.undone-word { color: var(--faint); font-size: var(--small); }
+.counts .add, .fl-meta .add { color: var(--good); }
+.counts .del, .fl-meta .del { color: var(--bad); }
+.diff-scroll { flex: 1; min-height: 0; overflow: auto; background: var(--well); color: var(--code); font: 12.5px / 21px var(--mono); tab-size: 4; outline-offset: -2px; }
+.diff-table { width: max-content; min-width: 100%; padding: 4px 0; }
+.diff-table.split { width: auto; }
+.d-row { display: grid; grid-template-columns: 44px 44px 22px minmax(0, 1fr); }
+.diff-table.split .d-row { grid-template-columns: 44px minmax(0, 1fr) 44px minmax(0, 1fr); }
+.d-hunk > .d-span, .d-skip > .d-span { grid-column: 1 / -1; padding: 1px 14px; }
+.d-hunk { background: var(--raised); color: var(--muted); }
+.d-skip { color: var(--faint); font-family: var(--font); font-size: var(--small); }
+.d-n { padding-right: 8px; color: var(--faint); text-align: right; user-select: none; }
+.d-sign { text-align: center; user-select: none; }
+.d-t { padding: 0 14px 0 4px; white-space: pre; }
+.diff-table.split .d-t { padding-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-table.split .d-n { border-left: 1px solid var(--line); }
+.diff-table.split .d-n:first-child { border-left: 0; }
+.d-add, .d-t.d-add { background: var(--good-soft); }
+.d-del, .d-t.d-del { background: var(--bad-soft); }
+.d-add > .d-n, .d-add > .d-sign { color: var(--good); }
+.d-del > .d-n, .d-del > .d-sign { color: var(--bad); }
+.d-none { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--line) 6px 7px); }

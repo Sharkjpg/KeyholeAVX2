@@ -1,0 +1,176 @@
+[
+ {
+  "name": "Read",
+  "description": "Read a file: text with line numbers, 400 lines a call (offset: the first line; limit: how many); a picture (png, jpg, gif, bmp); or a PDF's pages as pictures (pages: \"1-4\").",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "file_path": {
+     "type": "string"
+    },
+    "offset": {
+     "type": "integer"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "pages": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file_path"
+   ]
+  }
+ },
+ {
+  "name": "Write",
+  "description": "Write a text file in the working folder. Use this, not a shell command, to create a file, and to write a long file in parts (create, then append). Give file_path and mode before content.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "file_path": {
+     "type": "string"
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "create",
+      "append",
+      "replace"
+     ],
+     "description": "create: a new file; append: add to a file's end; replace: overwrite a file. With no mode: create, or the next part of the file your last call wrote"
+    },
+    "content": {
+     "type": "string"
+    },
+    "cut_by_limit": {
+     "type": "string",
+     "description": "set by the server, never by you"
+    }
+   },
+   "required": [
+    "file_path"
+   ]
+  }
+ },
+ {
+  "name": "Edit",
+  "description": "Change a file: replace old_string, copied exactly from the file and found there once, by new_string. replace_all changes every place it is found.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "file_path": {
+     "type": "string"
+    },
+    "old_string": {
+     "type": "string"
+    },
+    "new_string": {
+     "type": "string"
+    },
+    "replace_all": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "file_path",
+    "old_string",
+    "new_string"
+   ]
+  }
+ },
+ {
+  "name": "Bash",
+  "description": "Run a command in Git Bash, in the working folder. The user sees the command first and may refuse it. timeout: seconds, 120 unless given.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "command": {
+     "type": "string"
+    },
+    "timeout": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "command"
+   ]
+  }
+ },
+ {
+  "name": "Glob",
+  "description": "List files by a pattern such as **/*.js or src/*.{ts,tsx}, newest first. path: the folder to look in.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "pattern": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "pattern"
+   ]
+  }
+ },
+ {
+  "name": "Grep",
+  "description": "Search the text of files by a regular expression: gives file:line: text. path: a file or a folder; glob: which files (*.rs).",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "pattern": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    },
+    "glob": {
+     "type": "string"
+    },
+    "ignore_case": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "pattern"
+   ]
+  }
+ },
+ {
+  "name": "WebSearch",
+  "description": "Search the web. Gives the titles, addresses and snippets of the first results.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "name": "WebFetch",
+  "description": "Read a web page as text, 6000 characters a call (start: where a later part begins). The user is asked before a site is read.",
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "start": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  }
+ }
+]

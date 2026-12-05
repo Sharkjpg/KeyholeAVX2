@@ -1,0 +1,253 @@
+//! The GGUF header: where each tensor's bytes are in the file, the settings, the vocabulary.
+//!
+//! A model split into several files (`NAME-00001-of-00002.gguf`, ...; llama.cpp's gguf-split)
+//! reads as one: given any of them, `read` reads them all, and each tensor knows its file.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// ggml tensor types the engine reads.
+pub const F32: u32 = 0;
+pub const F16: u32 = 1;
+pub const Q4_0: u32 = 2;
+pub const Q8_0: u32 = 8;
+pub const IQ4_NL: u32 = 20;
+pub const BF16: u32 = 30;
+pub const MXFP4: u32 = 39;
+
+pub struct Tensor {
+    pub dims: Vec<u64>, // innermost first, as stored
+    pub typ: u32,
+    pub offset: u64,   // of its first byte in its file
+    pub file: PathBuf, // the file it is in
+}
+
+impl Tensor {
+    pub fn bytes(&self) -> usize {
+        let per32 = match self.typ {
+            F32 => 128,
+            Q8_0 => 34,
+            MXFP4 => 17,
+            Q4_0 | IQ4_NL => 18,
+            F16 | BF16 => 64,
+            t => panic!("ggml tensor type {t} is not one the engine reads"),
+        };
+        self.dims.iter().product::<u64>() as usize * per32 / 32
+    }
+}
+
+pub struct Gguf {
+    pub ints: HashMap<String, u64>,       // every integer-valued setting
+    pub floats: HashMap<String, f64>,     // every float-valued setting
+    pub strings: HashMap<String, String>, // every string-valued setting (general.architecture, tokenizer.ggml.pre, ...)
+    pub arrays: HashMap<String, Vec<u64>>, // every array of integers but the token types
+    pub tokens: Vec<String>,          // the vocabulary, as stored
+    pub merges: Vec<String>,          // byte-pair merges, best first, each "left right"
+    pub token_types: Vec<u32>,        // per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 6 byte, ...
+    pub tensors: HashMap<String, Tensor>,
+}
+
+impl Gguf {
+    /// The integer setting whose key ends with `suffix`, e.g. ".block_count".
+    pub fn int(&self, suffix: &str) -> u64 {
+        let found = self.ints.iter().find(|(key, _)| key.ends_with(suffix));
+        *found.unwrap_or_else(|| panic!("the model file has no {suffix} setting")).1
+    }
+
+    pub fn float(&self, suffix: &str) -> f64 {
+        let found = self.floats.iter().find(|(key, _)| key.ends_with(suffix));
+        *found.unwrap_or_else(|| panic!("the model file has no {suffix} setting")).1
+    }
+
+    pub fn tensor(&self, name: &str, typ: u32) -> &Tensor {
+        let t = self.tensors.get(name).unwrap_or_else(|| panic!("the model file has no tensor {name}"));
+        assert_eq!(t.typ, typ, "{name} is stored as ggml type {}, expected {typ}", t.typ);
+        t
+    }
+
+    /// A whole tensor, packed as stored.
+    pub fn bytes(&self, file: &mut File, name: &str, typ: u32) -> io::Result<Vec<u8>> {
+        let t = self.tensor(name, typ);
+        let mut bytes = vec![0; t.bytes()];
+        file.seek(SeekFrom::Start(t.offset))?;
+        file.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn f32s(&self, file: &mut File, name: &str) -> io::Result<Vec<f32>> {
+        Ok(f32s(&self.bytes(file, name, F32)?))
+    }
+}
+
+/// Tokens -> text. The vocabulary is stored GPT-2 style: one character per byte, with the
+/// bytes that do not print (space, newline, ...) moved up to U+0100 and beyond.
+pub fn text(vocab: &[String], ids: &[u32]) -> String {
+    String::from_utf8_lossy(&bytes(vocab, ids)).into_owned()
+}
+
+/// The bytes of the tokens' text. A character can span two tokens, so one token's bytes may be half a character.
+pub fn bytes(vocab: &[String], ids: &[u32]) -> Vec<u8> {
+    let mut bytes = vec![];
+    for &id in ids {
+        for c in vocab[id as usize].chars().map(|c| c as u32) {
+            bytes.push(match c {
+                0..=255 => c,
+                256..=288 => c - 256,       // bytes 0..=32
+                289..=322 => c - 289 + 127, // bytes 127..=160
+                323 => 173,
+                _ => b'?' as u32,
+            } as u8);
+        }
+    }
+    bytes
+}
+
+pub fn f32s(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect()
+}
+
+fn invalid(what: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+fn u32le(r: &mut impl Read) -> io::Result<u32> {
+    let mut b = [0; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn u64le(r: &mut impl Read) -> io::Result<u64> {
+    let mut b = [0; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn string(r: &mut impl Read) -> io::Result<String> {
+    let mut b = vec![0; u64le(r)? as usize];
+    r.read_exact(&mut b)?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
+}
+
+enum Value {
+    Int(u64),
+    Float(f64),
+    Str(String),
+    Strings(Vec<String>),
+    Ints(Vec<u64>), // an array of integers of any width
+    Other,
+}
+
+/// Consumes one value of GGUF type `t`.
+fn value<R: Read>(r: &mut R, t: u32) -> io::Result<Value> {
+    let size = match t {
+        0 | 1 | 7 => 1,
+        2 | 3 => 2,
+        4..=6 => 4,
+        10..=12 => 8,
+        8 => return Ok(Value::Str(string(r)?)),
+        9 => {
+            let (of, n) = (u32le(r)?, u64le(r)?);
+            if of == 8 {
+                return Ok(Value::Strings((0..n).map(|_| string(r)).collect::<io::Result<_>>()?));
+            }
+            let mut ints = vec![];
+            for _ in 0..n {
+                if let Value::Int(v) = value(r, of)? {
+                    ints.push(v);
+                }
+            }
+            return Ok(if matches!(of, 0..=5 | 10 | 11) { Value::Ints(ints) } else { Value::Other });
+        }
+        _ => return Err(invalid(format!("unknown GGUF value type {t}"))),
+    };
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b[..size])?;
+    Ok(match t {
+        6 => Value::Float(f32::from_le_bytes(b[..4].try_into().unwrap()) as f64),
+        12 => Value::Float(f64::from_le_bytes(b)),
+        7 => Value::Other,
+        _ => Value::Int(u64::from_le_bytes(b)),
+    })
+}
+
+/// The header of a model: of this file, or if it is one of several (`split.count`), of all of them.
+pub fn read(path: &Path) -> io::Result<Gguf> {
+    let mut g = read_one(path)?;
+    let count = g.ints.get("split.count").copied().unwrap_or(1);
+    if count > 1 {
+        // llama.cpp's names: NAME-00001-of-00002.gguf, ...
+        let name = path.to_string_lossy();
+        let end = format!("-of-{count:05}.gguf");
+        let stem = name.strip_suffix(&end).and_then(|s| s.get(..s.len().saturating_sub(6))).ok_or_else(|| invalid(format!("{name} is one of {count} files but not named as such")))?;
+        for i in 1..=count {
+            let other = PathBuf::from(format!("{stem}-{i:05}{end}"));
+            if other.as_path() == path {
+                continue;
+            }
+            let o = read_one(&other)?;
+            g.tensors.extend(o.tensors);
+            // A setting in several files (split.no) keeps the value it has in `path`.
+            o.ints.into_iter().for_each(|(k, v)| _ = g.ints.entry(k).or_insert(v));
+            o.floats.into_iter().for_each(|(k, v)| _ = g.floats.entry(k).or_insert(v));
+            o.strings.into_iter().for_each(|(k, v)| _ = g.strings.entry(k).or_insert(v));
+            o.arrays.into_iter().for_each(|(k, v)| _ = g.arrays.entry(k).or_insert(v));
+            for (mine, theirs) in [(&mut g.tokens, o.tokens), (&mut g.merges, o.merges)] {
+                if mine.is_empty() {
+                    *mine = theirs;
+                }
+            }
+            if g.token_types.is_empty() {
+                g.token_types = o.token_types;
+            }
+        }
+        let total = g.ints.get("split.tensors.count").copied();
+        if total.is_some_and(|t| t != g.tensors.len() as u64) {
+            return Err(invalid(format!("{name}: its {count} files hold {} tensors, not {total:?}", g.tensors.len())));
+        }
+    }
+    Ok(g)
+}
+
+fn read_one(path: &Path) -> io::Result<Gguf> {
+    let mut r = BufReader::with_capacity(1 << 20, File::open(path)?);
+    let mut magic = [0; 4];
+    r.read_exact(&mut magic)?;
+    if &magic != b"GGUF" {
+        return Err(invalid(format!("{} is not a GGUF file", path.display())));
+    }
+    let _version = u32le(&mut r)?;
+    let (n_tensors, n_settings) = (u64le(&mut r)?, u64le(&mut r)?);
+    let (mut ints, mut floats, mut strings, mut tokens) = (HashMap::new(), HashMap::new(), HashMap::new(), vec![]);
+    let (mut merges, mut token_types, mut arrays) = (vec![], vec![], HashMap::new());
+    for _ in 0..n_settings {
+        let key = string(&mut r)?;
+        let t = u32le(&mut r)?;
+        match value(&mut r, t)? {
+            Value::Int(v) => drop(ints.insert(key, v)),
+            Value::Float(v) => drop(floats.insert(key, v)),
+            Value::Str(v) => drop(strings.insert(key, v)),
+            Value::Strings(v) if key == "tokenizer.ggml.tokens" => tokens = v,
+            Value::Strings(v) if key == "tokenizer.ggml.merges" => merges = v,
+            Value::Ints(v) if key == "tokenizer.ggml.token_type" => token_types = v.iter().map(|&t| t as u32).collect(),
+            Value::Ints(v) => drop(arrays.insert(key, v)),
+            _ => {}
+        }
+    }
+    let mut tensors = Vec::new();
+    for _ in 0..n_tensors {
+        let name = string(&mut r)?;
+        let n_dims = u32le(&mut r)?;
+        let dims = (0..n_dims).map(|_| u64le(&mut r)).collect::<io::Result<Vec<_>>>()?;
+        let (typ, offset) = (u32le(&mut r)?, u64le(&mut r)?);
+        tensors.push((name, Tensor { dims, typ, offset, file: path.to_path_buf() }));
+    }
+    // Offsets in the header count from the start of the data, which is aligned.
+    let align = ints.get("general.alignment").copied().unwrap_or(32);
+    let data = r.stream_position()?.div_ceil(align) * align;
+    for (_, t) in &mut tensors {
+        t.offset += data;
+    }
+    Ok(Gguf { ints, floats, strings, arrays, tokens, merges, token_types, tensors: tensors.into_iter().collect() })
+}

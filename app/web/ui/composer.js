@@ -1,0 +1,100 @@
+// The message box: what the person writes, the pictures they add (pasted, dropped or picked), whether the model asks
+// first, and Send, which is Stop while a reply is written. Enter sends; Shift+Enter starts a new line; Esc stops.
+import { el, fill, sign } from "./dom.js";
+import { follow, jump } from "./log.js";
+import { statusLine } from "./line.js";
+import { page, post, redraw } from "./page.js";
+import { viewable, viewing } from "./viewer.js";
+
+const pending = []; // pictures waiting to be sent
+let added = 0, drawnAdded = -1; // a count of the changes to `pending`, and the one its thumbnails were drawn at
+const box = el("textarea", { class: "box", rows: 2, placeholder: "Ask Keyhole to change, explain or run something…", "aria-label": "Your message",
+    oninput: () => { tall(); drawComposer(); }, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } });
+const waiting = el("div", { class: "pending" }), action = el("span", { class: "action" });
+const picker = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: e => { attach(e.target.files); e.target.value = ""; } });
+const more = el("button", { type: "button", class: "icon-btn", "aria-label": "Add a picture",
+    onclick: () => (page.state.status.sees ? picker.click() : ((page.hint = "This model does not see pictures."), drawComposer())) }, sign("attach"));
+const asks = el("input", { type: "checkbox", checked: true, onchange: e => post("/api/allow", { all: !e.target.checked }) }), asksWords = el("span");
+const asksSwitch = el("label", { class: "switch asks" }, asks, asksWords);
+const under = el("p", { class: "under" });
+const claudeBar = el("p", { class: "claude-bar", role: "status", hidden: true });
+export const composer = el("footer", { class: "composer" }, jump, el("div", { class: "column" }, claudeBar, statusLine, waiting,
+    el("div", { class: "entry" }, box, el("div", { class: "controls" }, more, picker, asksSwitch, action)), under));
+export const focusBox = () => box.focus();
+
+function tall() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 260) + "px"; }
+
+export function drawComposer() {
+    const state = page.state, s = state.status, can = s.ready && !state.busy && (box.value.trim() || pending.length);
+    // The thumbnails are built again only when the pictures have changed, not at each of the engine's figures: a remove
+    // button keeps its focus, and the pictures are not decoded again many times a second.
+    if (drawnAdded !== added) {
+        drawnAdded = added;
+        fill(waiting, pending.map((p, i) => el("span", { class: "shot" }, viewable(`data:${p.media_type};base64,${p.data}`, `Picture ${i + 1} to send`),
+            el("button", { type: "button", "aria-label": `Remove picture ${i + 1}`, onclick: () => { pending.splice(i, 1); added++; drawComposer(); } }, "×"))));
+        waiting.hidden = !pending.length;
+    }
+    const now = state.busy ? "stop" : "send";
+    if (action.dataset.now !== now) { // only when it changes: a button that is being pressed is not replaced under the pointer
+        action.dataset.now = now;
+        fill(action, state.busy ? el("button", { type: "button", class: "btn danger stop", onclick: () => post("/api/stop") }, sign("stop", 14), "Stop")
+            : el("button", { type: "button", class: "btn primary send", "aria-label": "Send", onclick: send }, sign("send", 15)));
+    }
+    if (!state.busy) action.firstChild.disabled = !can;
+    more.classList.toggle("off", !s.sees);
+    more.title = s.sees ? "Add a picture (or paste one, or drop it on the window)" : "This model does not see pictures";
+    asks.checked = !state.allow;
+    asksWords.textContent = state.allow ? "Asks nothing" : "Ask first"; // what each means is in the switch's title
+    asksSwitch.title = state.allow ? "Commands run at once, and a command can do whatever you can do on this PC" : "Asks before commands, new sites and files outside this folder";
+    asksSwitch.classList.toggle("off", !!state.allow);
+    const claude = state.app?.claude?.open;
+    claudeBar.hidden = !claude;
+    claudeBar.textContent = claude ? "Claude Code is using the engine in its terminal. The chat waits until that terminal is closed." : "";
+    under.textContent = page.hint || (!s.ready ? "Send waits for the model." : state.busy ? "" : "Enter sends, Shift+Enter starts a new line."); // while a turn runs, the status line says that Esc stops it
+}
+redraw.composer = drawComposer;
+/** A starter's words put in the box, ready to send. */
+redraw.write = words => { box.value = words; tall(); drawComposer(); box.focus(); };
+
+let sending = false; // a message on its way: a second Enter or click before the host has answered sends nothing more
+async function send() {
+    const state = page.state;
+    if (sending || !state.status.ready || state.busy || (!box.value.trim() && !pending.length)) return;
+    sending = true;
+    const answer = await post("/api/send", { text: box.value, images: pending });
+    sending = false;
+    page.hint = answer.status === 200 ? "" : `Not sent: ${answer.error}.`;
+    if (answer.status === 200) { box.value = ""; pending.length = 0; added++; tall(); follow(); }
+    drawComposer();
+}
+
+/** A picture pasted, dropped or picked, made no larger than the model looks at anyway, as a PNG. */
+async function attach(files) {
+    for (const picture of [...files].filter(f => f.type.startsWith("image/"))) {
+        if (!page.state.status.sees) { page.hint = "This model does not see pictures."; break; }
+        if (pending.length === 8) { page.hint = "Eight pictures a message at most."; break; }
+        const bitmap = await createImageBitmap(picture).catch(() => null);
+        if (!bitmap) { page.hint = `Not added: ${picture.name || "a picture"} is of a kind this window cannot read.`; continue; }
+        const scale = Math.min(1, 1568 / Math.max(bitmap.width, bitmap.height));
+        const canvas = el("canvas", { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        pending.push({ media_type: "image/png", data: canvas.toDataURL("image/png").split(",")[1] });
+        added++;
+        page.hint = "";
+    }
+    drawComposer();
+}
+box.addEventListener("paste", e => { if ([...e.clipboardData.files].some(f => f.type.startsWith("image/"))) { e.preventDefault(); attach(e.clipboardData.files); } });
+// Only files from outside the page are added: a drag that began in the page (a picture of the conversation, text)
+// is not one, and nothing is added while a picture is open whole (viewer.js). Text dropped into the message box goes
+// in as the browser puts it; whatever else is dropped is kept from the browser, which would open it in the window.
+let inside = false;
+document.addEventListener("dragstart", () => { inside = true; });
+document.addEventListener("dragend", () => { inside = false; });
+document.addEventListener("dragover", e => e.preventDefault());
+document.addEventListener("drop", e => {
+    if (e.target.closest?.("textarea, input") && !e.dataTransfer.types.includes("Files")) return void (inside = false);
+    e.preventDefault();
+    if (!inside && !viewing()) attach(e.dataTransfer.files);
+    inside = false;
+});

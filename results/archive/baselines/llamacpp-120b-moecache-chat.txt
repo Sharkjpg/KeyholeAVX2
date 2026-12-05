@@ -1,0 +1,1 @@
+prompt  1:   94 tokens in at     2.2 tok/s,  400 out at    1.65 tok/s

@@ -1,0 +1,5 @@
+prompt  1:   94 tokens in at     3.3 tok/s,  400 out at    6.15 tok/s
+prompt  2:   87 tokens in at     2.5 tok/s,  400 out at    6.26 tok/s
+prompt  3:  112 tokens in at     3.0 tok/s,  400 out at    6.64 tok/s
+prompt  4:   91 tokens in at     2.6 tok/s,  308 out at    7.81 tok/s
+generation: 1508 tokens in 228.0 s = 6.61 tok/s over 4 prompts

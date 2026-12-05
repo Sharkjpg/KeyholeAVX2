@@ -1,0 +1,40 @@
+//! Keyhole engine.
+//!
+//! - `gguf`: where each tensor sits in the model's file or files
+//! - `lora`: with KEYHOLE_LORA, a LoRA adapter merged into the tensors it names as they load
+//! - `mxfp4`: the CPU kernels that turn packed IQ4_NL and Q8_0 experts into dot products, and the layout the GPU reads packed weights in
+//! - `kquants`: ggml's K-quants Q4_K and Q6_K and their products on the CPU; their GPU kernels and VRAM layout in `kquant_kernels`
+//! - `store`: experts in RAM, backed by the model file on the SSD
+//! - `cpu`: the CPU's share of a layer
+//! - `gpu`: the Vulkan device
+//! - `kernels`: the GPU kernels of the experts in VRAM, and the layout of packed weights in VRAM
+//! - `sampling`: the next token from the logits, from a seeded generator
+//! - `tokenizer`: text to tokens
+//! - `tiers`: which experts start in VRAM and in RAM, and which trade places later
+//! - `qwen4`: Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`): a token's step, a prompt's batch, the head; its GPU kernels in `qwen4_kernels`
+//! - `qwen4_vision`: its vision encoder, a picture to the rows the text model reads
+//! - `scores`: with KEYHOLE_SCORES, the router's best experts and their logits, written for a study
+//! - `json`: JSON read and written
+//! - `qwen`: the chat format, a conversation with tools into tokens and the model's reply out of them
+//! - `server`: the OpenAI chat-completions API over HTTP, and Anthropic's Messages API (`server/messages.rs`)
+
+pub mod cpu;
+pub mod gguf;
+pub mod gpu;
+pub mod json;
+pub mod kernels;
+pub mod kquant_kernels;
+pub mod kquants;
+pub mod lora;
+pub mod mxfp4;
+pub mod qwen;
+pub mod qwen4;
+pub mod qwen4_kernels;
+pub mod qwen4_vision;
+pub mod sampling;
+pub mod scores;
+pub mod server;
+pub mod simd;
+pub mod store;
+pub mod tokenizer;
+pub mod tiers;

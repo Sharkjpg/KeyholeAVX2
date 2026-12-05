@@ -1,0 +1,9 @@
+/models/
+/tools/
+/.venv/
+/.venv-rocm/
+/.claude/
+target/
+__pycache__/
+/results/cache/
+/Keyhole-sessions/

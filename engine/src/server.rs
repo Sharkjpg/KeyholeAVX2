@@ -1,0 +1,293 @@
+//! `engine serve`: OpenAI's chat-completions API over HTTP/1.1, on 127.0.0.1 only, one request at a time;
+//! beside it Anthropic's Messages API, for Claude Code (`server/messages.rs`).
+//!
+//!   POST /v1/chat/completions   messages (roles system, developer, user, assistant with tool_calls, tool
+//!                               with tool_call_id), tools, tool_choice, stream, max_tokens or
+//!                               max_completion_tokens, temperature, top_p, top_k, seed, reasoning_effort
+//!   GET  /v1/models              the model, with `keyhole`: {context: the context's tokens, pictures: whether
+//!                               pictures are seen}
+//!   POST /v1/messages, /v1/messages/count_tokens   (messages.rs)
+//!
+//! The answer has the model's reasoning in `reasoning_content` (llama.cpp's server's name for it), its
+//! answer in `content`, its calls in `tool_calls`; with `stream`, server-sent events carry the same as
+//! deltas, then `data: [DONE]`. The server runs no tools and reads no files but the model's own: it reports
+//! the model's calls, and the client runs them and sends the results back as messages.
+//!
+//! Programs on this PC only, never a web page. The listener is 127.0.0.1's, but a page open in a browser on
+//! this PC can send to that address too: answered, it could take the model and the kept context from the
+//! program that uses them, and under a name made to point at this PC (DNS rebinding) read the answers and,
+//! in `cached_tokens`, how far a guess agrees with the conversation the context holds. So a request with an
+//! `Origin` header (a browser sends one with every POST to another site) or with a `Host` that is not
+//! 127.0.0.1, localhost or [::1] is refused with 403 (`foreign`). Programs send no `Origin` and name the
+//! address they connect to. Both attacks and the check of `Host` are known from other local servers
+//! (docs/prior-art.md).
+//!
+//! The model's context keeps the tokens of the last request. A new request is rendered whole, and only
+//! what follows the longest start it shares with them is run (`Qwen4::rewind`), so a client that sends
+//! the whole conversation every time pays for its new messages alone. `usage.prompt_tokens_details.
+//! cached_tokens` and the log line of each request (standard error) say how many were kept. Qwen3.8-Flash-
+//! Next's context goes back to a checkpoint: its recurrent layers' state sums up every position before, and
+//! the engine keeps a few copies of it (`Qwen4::keep`: where each reply starts, and every 1,024 positions).
+//! A prompt that differs from the context before the context's end is run from the latest of them at or
+//! before the difference (`Qwen4::rewind`), which is what "kept" then counts; the log also says where the
+//! two first differ.
+//!
+//! The start of every conversation is kept. A client starts each of its conversations with the same system
+//! turn: its system text and the tools it declares, more than a thousand tokens for the chat window and for
+//! Claude Code alike. Where that turn ends (`system_end`) the server has Qwen keep a checkpoint that stays
+//! (`Qwen4::pin`, `Stay::Start`; the prompt is cut there as it is read), so that a new conversation in the
+//! same engine (the chat window's "New conversation", Claude Code after its own summary or `/clear`, the
+//! first shed of a conversation) is read from there, and not from zero, where the engine's own checkpoints
+//! have come to by then: measured, a second conversation's first request of 1,526 tokens read 19 in 0.8 s
+//! where it read all of them in 17.3 s (results/client.md). It stays while the engine runs and its prompts
+//! start so; a prompt with another system text or other tools leaves the context before it, the checkpoint
+//! goes with the positions it was of, and one stays at the new start's end. The log says so when one is
+//! kept (`msg_N: the system text and the tools end at token T, ...`). It is one of the engine's eight, and
+//! the edge's (below) another.
+//!
+//! The log (what `serve` writes to stderr) has one line of record a request, `msg_N: ... prompt tokens, ...
+//! kept, ... run in ... s; ... written in ... s; finish_reason ...`, and while a request is served lines that
+//! begin with `now`: what is read (`now msg_N: reading R of P prompt tokens`, then `read D of R in S s` after
+//! each piece of the prompt) and how far the reply is (`written W in S s`, about once a second). Counts and
+//! seconds only, never text: the app reads them (app/host/status.mjs). After a request's line of
+//! record, indented: at how many of its tokens of thinking, of answers and of calls the token written was the
+//! most likely one (what a head that drafts the most likely tokens could have had accepted at this sampling); and,
+//! for a reply whose calls were anything but the template's own form, what they came to (`msg_N: call markup:
+//! ...`, `markup`): how many blocks gave no call, how much went out as text or as a call a client cannot run, and
+//! which other shapes were read as calls, each as a count.
+//!
+//! What the model wrote is the best rendering of what it wrote. For Qwen the server remembers each turn
+//! the model wrote that the context still holds (`Turn`): its tokens, and the reply read from them. An
+//! assistant's message of a later request that is that reply as the client sends it back (`same`), at the
+//! place of the prompt where the context holds the turn, is rendered as those tokens, not as the template
+//! renders the message (`own`): the model's `False` the client returns as false, a number written 1.0, a
+//! reply cut off whose last newline the reader held back, would otherwise each leave the context and run
+//! the whole prompt again. A turn the client changed is rendered by the template, as before. A turn's
+//! tokens are followed by the template's `<|im_end|>\n` whether the model ended it or was cut off: a model
+//! that had stopped there would have written `<|im_end|>`.
+//!
+//! Stale parts of a conversation's history leave (`serve --shed MARK [--shed-whole K] [--shed-whole-tokens T]`;
+//! without the flag, or with a mark of 0, nothing of this paragraph happens, and a request renders to the tokens it
+//! always did). A coding session's
+//! context is what the model wrote and what its calls gave back: of two real sessions that filled 131,072
+//! tokens, the system text, the tools and the first message were 1.1 and 1.5%, the thinking 30 and 35%, the
+//! calls (mostly files' text as arguments) 54 and 33%, their results 14 and 31% (results/client.md). A step
+//! is one message of the assistant's with the results that answer its calls. When the prompt a request renders
+//! to would hold MARK tokens or more, all but the newest steps are rendered in a short form from then on: K of
+//! them stay whole at most (`WHOLE`), and of those only as many as leave T tokens or fewer out of their short
+//! form (`WHOLE_TOKENS`; 0: no such bound), the newest one however long (`keep`). Every shed reads the steps it
+//! leaves whole again, and a step can be thousands of tokens of reasoning and a long result: in a session of 149
+//! requests in the app four steps whole held 27,640 tokens at a shed that freed 7,053 (results/client.md). The short form
+//! (`shorten`): the step's reasoning goes; a call keeps its name and its short arguments, a string among
+//! them of more than `LONG_ARGUMENT` characters becomes `…` (`PLACE`), and the result that answers the call
+//! begins with a line that says what `…` stands for and how many characters (`placed_line`; the note in the
+//! call itself, as it was, with `KEYHOLE_SHED_NOTE=0`: the model copied it into new calls as their command);
+//! a result of more than `LONG_RESULT` characters keeps its first and last lines around a line that says how
+//! many characters are no longer shown; a picture in a result becomes a line. A call the model writes that
+//! holds `…` as a whole string or a note of these is never sent (`Server::generate`): the model writes on after
+//! a short answer of the server's, in the same reply. The person's messages and the model's answers stay
+//! whole, and every call stays with its result, in order. The short form of a step is made from that step
+//! alone, so it is the same tokens in every later request, and the prompt's start stays as the context holds
+//! it. The server remembers how many steps are short and what the conversation up to there is (`Edge`: a hash
+//! of it as rendered); a request that does not start so is another conversation, and the edge is forgotten, as it
+//! is for one with fewer steps after the edge than its shed left whole (a client took steps back): its newest
+//! steps stay whole.
+//! Within a conversation the edge only moves forward, and the next shed comes when the prompt again holds
+//! MARK or more and a quarter of MARK more than the last shed left: a history whose short form and steps left
+//! whole are most of MARK would otherwise be shed at every request. A shed
+//! changes the prompt where its old edge was, far from the context's end, where Qwen keeps few checkpoints:
+//! the server has the engine keep one at the edge (`Qwen4::pin`; the prompt is cut there as it is read), so
+//! the next shed reads again what follows its old edge and no more. After a shed the steps left whole are the
+//! template's rendering, not the model's own tokens (`own`): their place in the prompt has changed. The log
+//! has a line of record for each shed (`msg_N: shed S steps ...`: steps, tokens before and after, tokens read
+//! again, seconds), and the reply to that request has `keyhole_shed`: {steps, from, to} in its `usage`
+//! (messages.rs: in the stream's first event too, and beside `input_tokens` in a count, which changes
+//! nothing), from which a client can say that room was made. The short form is made of the conversation
+//! before the template renders it. For measuring what the checkpoint at the edge saves, `KEYHOLE_SHED_PIN=0`
+//! leaves it out.
+//!
+//! Pictures. Qwen3.8-Flash-Next sees them when `serve` is given its vision part (`--vision MMPROJ.gguf`:
+//! `Server::sees`, `Eyes`): a picture in a user's message or in a tool's result (the Messages API's `image`
+//! block with a base64 source, which is how Claude Code sends a Read of a picture file; chat completions'
+//! `image_url` with a `data:` URL) stands in the prompt as the template writes it, `<|vision_start|>`, an
+//! `<|image_pad|>` for each of its tokens, `<|vision_end|>`, and the model reads the vision encoder's rows at
+//! those places (qwen4_vision.rs, docs/qwen4-vision.md; `Qwen4::see`). The server reads no file for it: the
+//! picture is the request's bytes, decoded in memory (`look`), resized to `PICTURE_TOKENS` at most (or
+//! `--picture-tokens N`). The vision part's weights are read when a picture comes that the server has no rows
+//! of, and let go when that request's pictures are encoded: a session without pictures holds none of them,
+//! and one with pictures holds them for the two or three seconds a new picture takes. Rows are kept by the
+//! hash of the picture's bytes for as long as the conversation sends the picture. What the context keeps of
+//! a prompt counts a picture by that hash, since every picture of one size is the same tokens (`until`). A
+//! picture's tokens are tokens of the prompt in `usage`, in the limits and in the refusals. The log says how
+//! many pictures a prompt holds, how many of its tokens they are, and the seconds and VRAM a new one cost.
+//! Without the vision part a picture is a line of text in the prompt (`PICTURE`), as is one
+//! that cannot be read (`UNREAD`): a request is never refused for a picture.
+//!
+//! Choices of this server: tool_choice "none" declares no tools to the model (llama.cpp declares them and
+//! drops the calls the model then makes), and a call the model writes all the same ends the reply;
+//! "required" and a named function are taken as "auto". Temperature, top_p and top_k not given are the
+//! model file's (`general.sampling.*`: Qwen3.8-Flash-Next's 1, 0.95 and 20),
+//! and where it has none 1, 1 and no top_k (the APIs' defaults); top_k 0 is no top_k;
+//! the seed is the clock's. A conversation that does not leave room for a
+//! token in the context (--ctx) is refused with the API's `context_length_exceeded`; a reply that
+//! reaches the end of the context stops there with finish_reason "length". Not understood: `n`, `stop`,
+//! `response_format`, `logprobs`, parts of content that are neither text nor pictures, and a conversation that ends with
+//! an assistant message (llama.cpp continues that message; here it is a finished message like any other).
+//!
+//! The chat format is the model's: Qwen3.8-Flash-Next's ChatML with tags (`qwen.rs`), or the same format with
+//! Qwen4-35B-A3B's template, which its file's template text selects (`format.rs`, `qwen::qwen4exp`). Above it
+//! both APIs are the same. For Flash-Next, reasoning_effort xhigh, medium and low are the template's own, high
+//! and max are taken as xhigh, minimal as low, none turns the reasoning off, and none given is the template's
+//! default, xhigh. Qwen4-35B-A3B's template takes xhigh, high and low (`qwen::effort_in`).
+//!
+//! The effort's word also bounds how long a Qwen reply thinks (`qwen::thinking`: low 1,024 tokens, medium 2,048,
+//! high and none given 4,096, xhigh 8,192, max 16,384, though the template is told xhigh for the last three alike),
+//! as llama.cpp's `--reasoning-budget` and vLLM's `thinking_token_budget` do (docs/prior-art.md): a reply that has
+//! thought that long without `</think>` gets the template's close (`qwen::CLOSE`) from the server, as if the model
+//! had written it, and the model goes on to its answer and its calls. The client is
+//! sent those tokens as any others, the context and the turn the server remembers hold them, and the log says
+//! so as it happens (`msg_N: the thinking reached its cap ...`). Left alone, the model was seen to think for
+//! all the 8,192 tokens Claude Code asked for and do nothing (results/client.md). The cap is never more than
+//! half of the reply's room either, so that a reply with little room still has some left to act. For measuring:
+//! `KEYHOLE_THINK=N` puts the cap at N tokens at every effort (0: none), and `KEYHOLE_THINK_CLOSE=TEXT` writes
+//! TEXT in place of the close (`</think>` in it is the token).
+//!
+//! A reply's limit (`max_tokens`, or the context's end) may fall inside a call. A call cut there has half a value,
+//! the client refuses it, and what the model wrote is lost: once a whole file, 16,384 tokens in 498 s
+//! (results/client.md). A tool may say that it takes such a call by declaring the parameter `qwen::CUT`
+//! (code-tools.mjs's `write` does). Where the limit would cut a string value of a Qwen reply's call to such a tool,
+//! the server ends the call instead (`ending`), as the template would have written the rest: the value's end, that
+//! parameter set to the name of the one that was cut, the call's end and the turn's. These tokens are written as the
+//! thinking's close is, so the client, the context and the turn the server remembers hold the same. They are the
+//! last tokens of the reply's own room (24 in Qwen's vocabulary: the model's text ends that much sooner), so the
+//! reply stays within `max_tokens` and within the context. The reply then ends as a call (finish_reason tool_calls),
+//! and the log says so (`msg_N: the limit would cut a call ...`). A call to any other tool is cut as before.
+//!
+//! A reply that only repeats itself is ended (`Repeats`). A model can fall into a loop and write the same passage
+//! again and again, to its thinking's cap and then on until the reply's room is full: at a large context that is tens
+//! of thousands of tokens, and minutes. While a reply is written the server counts, for every period p up to 400
+//! tokens, how many of its last tokens in a row are each the token p before them. Where 600 are, with a period of 200
+//! or less, in Qwen's thinking (`LOOP_THINKING`), the server closes the thinking as at its cap, and the reply goes on:
+//! thinking is not output, and the model then answers. Where 2,000 are, with a period of 400 or less, anywhere else
+//! (`LOOP_REPLY`: an answer or a call), the reply ends as at its
+//! limit, with finish_reason "length" (the Messages API's "max_tokens"). The token after them is not written, as at
+//! the limit. A loop is thus four copies of a passage back to back in thinking, and six anywhere else, so text that
+//! writes a passage twice or three times (a draft and its final form) never trips it, however long the passage; what
+//! trips it is a passage at least that many times over, or 600 and 2,000 tokens of one short cycle and nothing else (an
+//! array of zeros written out to hundreds of them). The longest such run in the tokenizer's fixture (329 texts, 71,157
+//! tokens of code, docs and Wikipedia) is 32 tokens. The log says so (`msg_N: the thinking repeats itself ...`,
+//! `msg_N: the reply repeats itself ...`), with counts only. A token costs a comparison a period: 0.24 us where
+//! nothing repeats (the test `a_loop_is_told_by_its_period_and_its_length`), where the model's token takes 8 to 25 ms.
+//! `KEYHOLE_LOOP_GUARD=0` turns the guard off.
+//!
+//! A field of our own, for a client whose replies must repeat (`lab/agent.py`): `keyhole_restart: true`. Never
+//! waiting for the SSD, a reply also depends on what RAM and VRAM hold, which every request before has changed;
+//! with it the server forgets its context and puts them back to what they held after the warm-up
+//! (`Qwen4::restart`), and runs the prompt whole; in both
+//! modes the request is rendered without the turns the server remembers. Exact, the field does nothing
+//! else: the reply's tokens depend on its request and the turns of the model's it carries back, and with
+//! `--still` its every bit.
+
+use crate::gguf::Gguf;
+use crate::json::{object, Json};
+use crate::qwen4::Qwen4;
+use crate::tokenizer::Tokenizer;
+use std::io;
+use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
+
+pub mod conversation;
+mod format;
+mod generate;
+mod http;
+mod messages;
+mod pictures;
+mod repeats;
+mod request;
+mod shed;
+#[cfg(test)]
+mod tests;
+
+pub use format::Format;
+pub use pictures::PICTURE_TOKENS;
+pub use request::{prompt, prompt_seen, sampling, Own};
+pub use shed::{Cut, Rendered, Shed, WHOLE, WHOLE_TOKENS};
+use http::{error, read_request, reply};
+use pictures::{Eyes, Look};
+use repeats::{own, Turn};
+use request::{request, Render, Request};
+use shed::Edge;
+
+pub struct Server {
+    m: Qwen4,
+    tok: Tokenizer,
+    format: Format,
+    sampling: (f64, f64, Option<usize>), // temperature, top_p and top_k when a request gives none: the file's
+    vocab: Vec<String>,
+    name: String,   // the model, as /v1/models names it
+    held: Vec<u32>, // the tokens the model's context holds
+    turns: Vec<Turn>, // the model's turns among them (Qwen)
+    eyes: Option<Eyes>, // what pictures are seen with (`sees`); without, a picture is a line of text
+    pictured: Vec<(usize, u64)>, // the pictures the context holds: each one's first place among `held`, and its hash
+    shed: Option<Shed>, // when stale parts of a history leave (`sheds`); without, none do
+    edge: Edge,         // how far the conversation the server holds is shed
+    served: usize,
+}
+
+impl Server {
+    pub fn new(m: Qwen4, g: &Gguf, format: Format, name: String) -> Server {
+        Server { m, tok: Tokenizer::new(g), format, sampling: sampling(g), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0 }
+    }
+
+    /// A request read under the server's rule for shedding and what it remembers of the conversation it holds
+    /// (`request`, `rendered`); the model's own turns are those the context holds.
+    fn read(&self, body: &Json, prompt: Render) -> Result<Request, String> {
+        request(&self.tok, self.format, self.sampling, body, prompt, &mut |before, m| own(&self.turns, &self.held, before, m), (self.shed, self.edge))
+    }
+
+    /// The request is served: the server remembers how far its conversation is shed, and the pictures that
+    /// the short form no longer shows are not among those the prompt holds (`see`).
+    fn accept(&mut self, r: &Request, looks: Vec<Look>) -> Vec<Look> {
+        self.edge = r.edge;
+        looks.into_iter().enumerate().filter(|(k, _)| !r.unseen.contains(k)).map(|(_, look)| look).collect()
+    }
+
+    /// Answers requests on `listener` until the process is stopped.
+    pub fn run(&mut self, listener: TcpListener) -> io::Result<()> {
+        let (t, p, k) = self.sampling;
+        eprintln!("serving {} on http://{}/v1, a context of {} tokens; unless a request says otherwise, temperature {t}, top_p {p:.2}, top_k {k:?}", self.name, listener.local_addr()?, self.m.ctx);
+        for s in listener.incoming() {
+            let Ok(s) = s else { continue };
+            let _ = s.set_nodelay(true);
+            let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+            if let Err(e) = self.handle(&s) {
+                eprintln!("a request failed: {e}"); // the client's connection, most often: the server goes on
+            }
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, s: &TcpStream) -> io::Result<()> {
+        let (method, path, body) = match read_request(s) {
+            Ok(r) => r,
+            Err((403, message)) => {
+                eprintln!("a request refused: it came from a web page, or under a name that is not this PC's");
+                return reply(s, 403, &error(&message, "permission_error", None));
+            }
+            Err((status, message)) => return reply(s, status, &error(&message, "invalid_request_error", None)),
+        };
+        let route = path.split('?').next().unwrap();
+        match (method.as_str(), route.strip_prefix("/v1").unwrap_or(route)) {
+            ("GET", "/models") => {
+                // `keyhole` is this server's own: what a client must know to plan a conversation, and cannot ask the model.
+                let own = object([("context", self.m.ctx.into()), ("pictures", Json::Bool(self.eyes.is_some()))]);
+                let model = object([("id", self.name.as_str().into()), ("object", "model".into()), ("created", 0usize.into()), ("owned_by", "keyhole".into()), ("keyhole", own)]);
+                reply(s, 200, &object([("object", "list".into()), ("data", Json::Array(vec![model]))]).to_string())
+            }
+            ("POST", "/chat/completions") => self.chat(s, &body),
+            ("POST", "/messages") => self.messages(s, &body),
+            ("POST", "/messages/count_tokens") => self.count_tokens(s, &body),
+            _ => reply(s, 404, &error(&format!("no such request: {method} {path}"), "invalid_request_error", None)),
+        }
+    }
+}

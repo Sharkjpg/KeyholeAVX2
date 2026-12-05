@@ -1,0 +1,157 @@
+// An engine that says what a script says, for the checks of the chat window that need no model: the host's
+// self-check (app/tests/host.mjs) and the page's (app/tests/page.mjs). It speaks the part of the engine's Messages
+// API that the host uses, on 127.0.0.1.
+import http from "node:http";
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/** Starts it. A reply in `script` is its blocks ({thinking}, {text}, or a call: {name, input}, or {name, json} for
+ *  arguments as written), with `stop` if that is not the usual one, `slow` (ms before each block and between the
+ *  pieces of a text), `tokens` (what its usage says it wrote, 10 unless it is set) or `refuse` (the words of a
+ *  refusal). A request for a summary is answered with `summary`, a reply of the same kind ("THE SUMMARY" unless
+ *  it is set). A reply's stream carries the id `msg_N`, N the number of requests served so far, as the engine's
+ *  does and as its log names the request. A check that must see a state for as long as it looks holds it with a
+ *  promise: a reply's `wait` before its first block (the prompt still being read), a block's `hold` before the
+ *  block ends (a thinking, a call, a text still being written).
+ *  `says` is what it tells of itself (its context, whether it sees pictures), as the engine does. It counts a
+ *  prompt as a quarter of its characters, keeps every request it was sent (`seen`), and refuses what the real
+ *  engine refuses: a request that names an Origin, or comes under another Host.
+ *  `shed`, set to { mark, to }, is the engine started with `--shed MARK`: a prompt that holds `mark` tokens or
+ *  more, and a quarter of `mark` more than the last shed left, is taken as the share `to` of its tokens from
+ *  then on, and the count and the reply's usage say so (`keyhole_shed`: steps, from, to). A count changes
+ *  nothing; a request that is served does. */
+export async function engine(at = 0) {
+    const script = [], seen = [], says = { context: 32768, pictures: false };
+    let edge = { head: "", cut: 0, left: 0 }; // of the conversation last served: how many tokens its sheds took, and what the last one left
+    const server = http.createServer((req, res) => {
+        let raw = "";
+        req.on("data", chunk => (raw += chunk)).on("end", async () => {
+            if (req.headers.origin || req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end();
+            if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: [{ id: "scripted", object: "model", created: 0, owned_by: "keyhole", keyhole: says }] }));
+            const body = JSON.parse(raw), whole = Math.ceil(JSON.stringify([body.system, body.tools, body.messages]).length / 4);
+            const head = JSON.stringify(body.messages[0]), held = head === edge.head ? edge : { head, cut: 0, left: 0 }; // another start: nothing of it is in a short form
+            let tokens = whole - held.cut, made;
+            if (api.shed && tokens >= api.shed.mark && tokens >= held.left + api.shed.mark / 4) {
+                made = { steps: body.messages.length >> 1, from: tokens, to: Math.round(tokens * api.shed.to) };
+                tokens = made.to;
+            }
+            const usage = { input_tokens: tokens, cache_read_input_tokens: 0, ...(made && { keyhole_shed: made }) };
+            if (req.url === "/v1/messages/count_tokens") return res.end(JSON.stringify({ input_tokens: tokens, ...(made && { keyhole_shed: made }) }));
+            edge = { head, cut: whole - tokens, left: made ? made.to : held.left };
+            seen.push(body);
+            const asked = body.messages.at(-1).content.at(-1).text ?? "";
+            const reply = asked.includes("replaced by your summary") ? api.summary : script.shift() ?? { blocks: [{ text: "(the script is over)" }] };
+            if (reply.refuse) return res.writeHead(400).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: reply.refuse } }));
+            res.writeHead(200, { "content-type": "text/event-stream" });
+            const say = e => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+            const pieces = text => (reply.slow ? text.match(/[^]{1,12}/g) ?? [""] : [text.slice(0, text.length >> 1), text.slice(text.length >> 1)]); // as a stream brings them
+            const block = async (index, content_block, deltas, last, hold) => {
+                say({ type: "content_block_start", index, content_block });
+                for (const delta of deltas) {
+                    say({ type: "content_block_delta", index, delta });
+                    if (reply.slow && deltas.length > 2) await sleep(reply.slow / 8);
+                }
+                await hold;
+                if (last) say({ type: "content_block_delta", index, delta: last });
+                say({ type: "content_block_stop", index });
+            };
+            say({ type: "message_start", message: { id: `msg_${seen.length}`, usage: { ...usage, output_tokens: 0 } } });
+            await reply.wait;
+            for (const [index, b] of reply.blocks.entries()) {
+                if (reply.slow) await sleep(reply.slow);
+                if (b.thinking !== undefined) await block(index, { type: "thinking", thinking: "", signature: "" }, pieces(b.thinking).map(thinking => ({ type: "thinking_delta", thinking })), { type: "signature_delta", signature: "keyhole" }, b.hold);
+                else if (b.text !== undefined) await block(index, { type: "text", text: "" }, pieces(b.text).map(text => ({ type: "text_delta", text })), undefined, b.hold);
+                else await block(index, { type: "tool_use", id: `toolu_${seen.length}_${index}`, name: b.name, input: {} }, pieces(b.json ?? JSON.stringify(b.input)).map(partial_json => ({ type: "input_json_delta", partial_json })), undefined, b.hold);
+            }
+            say({ type: "message_delta", delta: { stop_reason: reply.stop ?? (reply.blocks.some(b => b.name) ? "tool_use" : "end_turn") }, usage: { ...usage, output_tokens: reply.tokens ?? 10 } });
+            say({ type: "message_stop" });
+            res.end();
+        });
+    });
+    await new Promise((resolve, reject) => server.once("error", reject).listen(at, "127.0.0.1", resolve));
+    const api = { script, seen, says, shed: null, summary: { blocks: [{ text: "THE SUMMARY" }] }, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+    return api;
+}
+
+/** FAKE_DEMO, for the page's pictures (app/tests/preview.mjs): a session's history in the log, as the engine writes it
+ *  (24 requests, with the head's passes and the tiers of their picks), and one task's replies, which read a file, edit
+ *  another and run a command in the working folder. The figures are made up, near the records' (results/now.md). */
+function demo(api) {
+    const lines = [];
+    for (let i = 1; i <= 24; i++) {
+        const prompt = 3000 + i * 1900, written = 180 + ((i * 137) % 900), rate = 43 + ((i * 7) % 11) + (i % 5) * 0.7, seconds = written / rate, passes = Math.round(written / 3.1);
+        lines.push(`msg_${i}: ${prompt} prompt tokens, ${prompt - 40} kept, 40 run in 0.40 s = 100.0 tok/s; ${written} written in ${seconds.toFixed(2)} s = ${rate.toFixed(1)} tok/s; finish_reason end_turn`,
+            `  the ${written} tokens written before this prompt: VRAM ${(58 - i * 0.5).toFixed(1)}%, RAM ${(41.6 + i * 0.5).toFixed(1)}%, SSD 0.4% of their picks; ${(4.1 + i * 0.12).toFixed(1)}% stood in for; `
+                + `${passes} passes, ${Math.round(passes * 2.7)} drafts made, ${Math.round(passes * 2.7 * 0.79)} kept`);
+    }
+    console.log(lines.join("\n"));
+    api.script.push(
+        { tokens: 86, blocks: [{ thinking: "The settings page needs a three-way switch. I should read settings.html first to see where Appearance is." }, { text: "I'll add a three-way switch (System, Light, Dark) under Appearance, and save the pick." },
+            { name: "Read", input: { file_path: "settings.html" } }] },
+        { tokens: 64, blocks: [{ name: "Write", input: { file_path: "theme.js", content: THEME } },
+            { name: "Edit", input: { file_path: "app.css", old_string: ":root {\n  --bg: #fff;\n}", new_string: ":root {\n  --bg: #fff;\n}\n:root[data-theme=\"dark\"] {\n  --bg: #0b0c0e;\n  --text: #e8e9ec;\n}" } }] },
+        { tokens: 22, blocks: [{ name: "Bash", input: { command: "echo '24 passed'" } }] },
+        { tokens: 240, blocks: [{ text: "Done. The switch sits under Appearance; the page follows the system's theme until a choice is saved:\n\n```js\nconst pick = localStorage.getItem(\"theme\") ?? \"system\";\n"
+            + "applyTheme(pick);\ntoggle.addEventListener(\"change\", e => {\n  localStorage.setItem(\"theme\", e.target.value);\n  applyTheme(e.target.value);\n});\n```\n\nI did not check it in a browser." }] },
+        // The next task: an edit of the file the pictures show being edited in the preview pane (app/tests/preview.mjs).
+        { tokens: 30, blocks: [{ name: "Edit", input: { file_path: "theme.js", old_string: "?? \"system\"", new_string: "|| \"system\"" } }] },
+        { tokens: 18, blocks: [{ text: "An empty choice now counts as none, so the page follows the system's theme." }] },
+        // The third task: a badge for the shop as code blocks of a reply, which the pictures preview from it; and the shop's
+        // data shown as what it is, one Show a reply.
+        { tokens: 160, blocks: [{ text: "Here is the badge, and a page that shows it with the app's styles:\n\n```svg\n" + BADGE + "\n```\n\n```html\n" + BADGE_PAGE + "\n```\n\nNeither is saved yet: say so and I write them to files." }] },
+        { tokens: 12, blocks: [{ name: "Show", input: { path: "orders.csv" } }] },
+        { tokens: 12, blocks: [{ name: "Show", input: { path: "stock.json" } }] },
+        { tokens: 12, blocks: [{ name: "Show", input: { path: "invoice.pdf" } }] },
+        { tokens: 20, blocks: [{ text: "The orders, the stock and the invoice are beside the chat." }] });
+}
+const BADGE = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"220\" height=\"64\" viewBox=\"0 0 220 64\">\n  <rect width=\"220\" height=\"64\" rx=\"14\" fill=\"#0f766e\"/>\n"
+    + "  <circle cx=\"34\" cy=\"32\" r=\"14\" fill=\"#ccfbf1\"/>\n  <text x=\"60\" y=\"40\" font-family=\"system-ui\" font-size=\"22\" fill=\"#ffffff\">Teal Shop</text>\n</svg>";
+const BADGE_PAGE = "<!doctype html>\n<link rel=\"stylesheet\" href=\"app.css\">\n<style>body { margin: 0; display: grid; place-items: center; height: 100vh; font: 15px system-ui; }</style>\n"
+    + "<main>\n  <p>Our badge:</p>\n  " + BADGE.replaceAll("\n", "") + "\n</main>";
+
+/** A PDF of one page with `words` on it, made by hand: the shortest file a PDF viewer shows, for the checks' previews. */
+export function pdfOf(words) {
+    const stream = `BT /F1 20 Tf 28 110 Td (${words}) Tj ET`;
+    const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+    let text = "%PDF-1.4\n";
+    const at = objects.map((object, i) => { const here = text.length; text += `${i + 1} 0 obj\n${object}\nendobj\n`; return here; });
+    const xref = text.length;
+    text += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map(n => `${String(n).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return Buffer.from(text, "latin1");
+}
+const THEME = "// The page's look: the system's until someone picks one, then theirs, kept in localStorage.\nconst KEY = \"theme\";\nconst root = document.documentElement;\n\n"
+    + "export function applyTheme(pick) {\n  if (pick === \"system\") delete root.dataset.theme;\n  else root.dataset.theme = pick;\n}\n\n"
+    + "export function savedTheme() {\n  return localStorage.getItem(KEY) ?? \"system\";\n}\n\n"
+    + "export function watchToggle(toggle) {\n  toggle.value = savedTheme();\n  toggle.addEventListener(\"change\", e => {\n    localStorage.setItem(KEY, e.target.value);\n    applyTheme(e.target.value);\n  });\n}\n\napplyTheme(savedTheme());\n";
+
+// Run as a program, it stands in for `engine serve` in the app's check (app/tests/app.mjs), where a scratch copy of
+// the launch scripts finds it in the engine's place: `serve MODEL WARM [flags]`. It writes the engine's lines of a
+// load to its standard output, answers on --port with a context of --ctx, and keeps the arguments and the
+// environment's KEYHOLE_ switches it was started with in the file FAKE_SEEN names, one JSON line a start, for the
+// check to read. FAKE_LOAD_MS: how long its load takes (300); FAKE_END_MS: it ends by itself that long after it
+// answers, with an error line, as an engine that fails does.
+if (process.argv[2] === "serve") {
+    const args = process.argv.slice(3), flag = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("KEYHOLE_")));
+    if (process.env.FAKE_SEEN) (await import("node:fs")).appendFileSync(process.env.FAKE_SEEN, JSON.stringify({ args, env, pid: process.pid }) + "\n");
+    const load = +(process.env.FAKE_LOAD_MS ?? 300);
+    await sleep(load);
+    const api = await engine(+flag("--port", 8080));
+    api.says.context = +flag("--ctx", 4096);
+    // FAKE_STORY: a file whose text is the reply to every message, streamed in pieces of 12 characters, 5 ms apart.
+    if (process.env.FAKE_STORY) for (let i = 0; i < 50; i++) api.script.push({ slow: 40, blocks: [{ text: (await import("node:fs")).readFileSync(process.env.FAKE_STORY, "utf8") }] });
+    api.says.pictures = args.includes("--vision");
+    // FAKE_DRIVE: the rate the drive gave the load, said as the engine says it before its "loaded in" (store.rs, `loaded`).
+    if (process.env.FAKE_DRIVE) console.log(`  the drive: 28.91 GB read from the model's file of 102.04 GB in ${(28.91 / +process.env.FAKE_DRIVE).toFixed(2)} s of reading: ${(+process.env.FAKE_DRIVE).toFixed(2)} GB/s`);
+    console.log(`loaded in ${(load / 1000).toFixed(1)} s: 3589 experts in VRAM, room for 8642 in RAM (locked)${args.includes("--no-wait") ? "; a reply never waits for the SSD but for a layer's 1 heaviest missing experts" : ""}`);
+    console.log(`  VRAM: 15.06 GB used of a budget of 15.55 GB, keys and values for ${api.says.context} positions, batches of up to 1024`);
+    if (args.includes("--head")) console.log("  writing with the head: at most 3 drafts a pass, while its confidence in them stays at 0.3 or above");
+    console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
+    if (process.env.FAKE_DEMO) demo(api);
+    if (process.env.FAKE_END_MS) setTimeout(() => { console.log("Error: the device was lost"); process.exit(1); }, +process.env.FAKE_END_MS);
+    // A stop asked as the engine takes it (engine/src/gpu.rs, `stop`): the file KEYHOLE_STOP names appears.
+    const { existsSync } = await import("node:fs"), stop = process.env.KEYHOLE_STOP;
+    if (stop) setInterval(() => { if (existsSync(stop)) { console.error("the engine stops as asked, in 0 ms: nothing of the GPU's was left waiting"); process.exit(0); } }, 50);
+}

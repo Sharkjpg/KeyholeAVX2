@@ -1,0 +1,18 @@
+[
+  "Write a Python function that parses an ISO 8601 date string without using the datetime module, and explain how it handles time zones.",
+  "Explain how a B-tree differs from a binary search tree, and why databases use B-trees.",
+  "A train leaves at 9:40 and travels 210 km at 84 km/h, then waits 25 minutes, then travels 96 km at 64 km/h. When does it arrive? Show your work.",
+  "Translate into French, then into German: 'The meeting has been moved to Thursday afternoon because the client's flight was delayed.'",
+  "Summarize the causes of the First World War in about 150 words.",
+  "Write a short story of about 200 words about a lighthouse keeper who finds a message in a bottle.",
+  "Find the bug in this C code and fix it:\n\nint sum(int *a, int n) {\n    int s;\n    for (int i = 0; i <= n; i++) s += a[i];\n    return s;\n}",
+  "What is the difference between a virus and a bacterium? Answer for a twelve-year-old.",
+  "Write a SQL query that returns the three customers with the highest total order value in 2024, given tables customers(id, name) and orders(id, customer_id, total, created_at).",
+  "Explain the proof that the square root of 2 is irrational.",
+  "Draft a polite email declining a job offer while keeping the door open for future roles.",
+  "Compare Rust and Go for writing a network proxy. Give a recommendation.",
+  "Explain how HTTPS protects a password as it travels from a browser to a server.",
+  "Give a week-long meal plan for a vegetarian athlete, with rough protein amounts.",
+  "Rewrite this sentence in five different tones: 'Your package will arrive late.'",
+  "What are the trade-offs between solar and nuclear power for a country near the equator?"
+]

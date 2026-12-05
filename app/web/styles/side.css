@@ -1,0 +1,97 @@
+/* The right bar: the engine, by its own figures. Dense, small type, numbers in the code face. */
+
+
+.panel { display: flex; flex-direction: column; gap: 6px; }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.panel-aside { color: var(--faint); font-size: var(--tiny); white-space: nowrap; }
+.panel-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--tiny); }
+.side .card { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.card-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.card-title { font-size: 14px; font-weight: 600; }
+.side .muted { font-size: var(--small); }
+
+/* Now: the state in a full-size word, then the speed big. */
+.now { gap: 8px; }
+.now .panel-state { font-size: var(--size); color: var(--text); }
+/* What runs, a fact a line. */
+.running-list { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.running-list > div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 10px; }
+.running-list dt { color: var(--faint); }
+.running-list dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+
+.speed { display: flex; align-items: center; gap: 8px; }
+.speed .big { font-size: var(--figure); font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
+.spark { flex: 1; min-width: 0; height: 32px; }
+.spark polyline { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.facts-line { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); }
+.facts-line b { color: var(--text); font-weight: 500; }
+
+.bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--line); }
+.bar i { display: block; height: 100%; }
+.bar .vram, .key.vram { background: var(--good); }
+.bar .ram, .key.ram { background: var(--warm); }
+.bar .ssd, .key.ssd { background: var(--bad); }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); }
+.legend b { color: var(--text); font-weight: 500; }
+.legend .faint { margin-left: auto; }
+.meter .used { background: var(--accent); transition: width 0.4s ease-out; }
+.meter.high .used { background: var(--warm); }
+.meter.full .used { background: var(--bad); }
+.key { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 2px; }
+
+/* The memory (ui/memory.js), here and on the Engine screen: a row a memory, its figure over a bar of the engine's part
+   and the other programs', what each part is, then a line on the experts it holds. */
+.mem { display: flex; flex-direction: column; gap: 4px; }
+.mem + .mem { margin-top: 6px; }
+.mem-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--muted); }
+.mem-head > b { color: var(--second); font-weight: 600; }
+.mem-head .num { color: var(--text); font-weight: 600; }
+.mem-under { color: var(--muted); font-size: var(--tiny); }
+.mem-under .bad { color: var(--bad); }
+.bar .engine, .key.engine { background: var(--accent); }
+.bar .others, .key.others { background: var(--faint); opacity: 0.55; }
+
+/* This PC's parts, a line each: the name, then the part. */
+.parts { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.parts > div { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 8px; }
+.parts dt { color: var(--faint); }
+.parts dd { margin: 0; color: var(--second); min-width: 0; overflow-wrap: anywhere; }
+.parts .bad dd { color: var(--bad); }
+.plain { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.bad-line b { color: var(--bad); font-weight: 600; }
+.said-words { font-family: var(--mono); font-size: var(--small); overflow-wrap: anywhere; }
+
+/* The switch on top: Engine, with its lamp, and Files, with how many the conversation changed. */
+.side-switch { display: grid; flex: none; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+.side-tab { display: flex; align-items: center; justify-content: center; gap: 6px; height: 28px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: var(--size) var(--font); cursor: pointer; }
+.side-tab:hover { color: var(--text); }
+.side-tab[aria-selected="true"] { background: var(--here); color: var(--text); font-weight: 500; }
+.side-tab .lamp { width: 6px; height: 6px; box-shadow: none; }
+.side-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 600; }
+.side-badge:empty { display: none; }
+.side-engine { display: flex; flex-direction: column; gap: 14px; outline: none; }
+
+/* The Files: the folder, the files changed (a row each: its mark, its name and what happened, its two buttons), the files
+   only read, folded, and a word on what opens where. */
+.side-files { display: flex; flex: 1; flex-direction: column; gap: 10px; outline: none; font-size: var(--size); }
+.files-head { display: flex; align-items: center; gap: 8px; color: var(--faint); }
+.files-folder { flex: 1; min-width: 0; overflow: hidden; color: var(--second); font: var(--small) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.side-files h2 { margin-bottom: -4px; }
+.fl-list { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.fl-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 4px 4px 8px; border-radius: 8px; }
+.fl-row:hover, .fl-row.here { background: var(--hover); }
+.fl-row.gone .fl-name { text-decoration: line-through; color: var(--muted); }
+.fl-open { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; padding: 3px 0; border: 0; background: none; color: var(--text); font: var(--size) var(--font); text-align: left; cursor: pointer; }
+.fl-open:disabled { cursor: default; }
+.fl-name { max-width: 100%; overflow: hidden; font: 12.5px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.fl-meta { color: var(--muted); font-size: var(--small); }
+.fl-acts { display: flex; gap: 2px; }
+.fl-act { width: 28px; height: 28px; color: var(--second); }
+.files-none { font-size: var(--small); }
+.files-read { padding-top: 10px; border-top: 1px solid var(--line); }
+.files-read > summary { display: inline-flex; align-items: center; gap: 6px; color: var(--second); }
+.files-read > summary::before { content: "›"; display: inline-block; transition: transform 0.15s; }
+.files-read[open] > summary::before { transform: rotate(90deg); }
+.fl-list.read { margin-top: 6px; }
+.fl-row.read { grid-template-columns: 18px minmax(0, 1fr); padding: 2px 8px; }
+.files-foot { margin-top: auto; padding-top: 8px; color: var(--muted); font-size: var(--small); }

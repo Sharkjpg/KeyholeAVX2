@@ -1,0 +1,111 @@
+//! unsloth's files of Qwen4-35B-A3B (docs/quants.md): tensors in ggml's K-quants Q4_K, Q5_K and
+//! Q6_K and in IQ4_XS (kquants.rs on the CPU, kquant_kernels.rs on the GPU), whose packing differs
+//! by tensor and by layer. The routed experts' gate and up are of one packing and their down of
+//! another, by layer (`Store::kinds`); some files hold fixed weights and the output matrix in them
+//! too. What the load (`open.rs`) needs of them is here: the experts' kernels by layer
+//! (`KExperts`) and the kernels of a fixed weight's product (`KProduct`); `load` lays such a
+//! matrix out in VRAM. Everything after the load is as for the other packings: the store keeps each
+//! layer's packings and sizes (store.rs), the CPU computes RAM's experts by them (cpu.rs), and the
+//! moves pack and unpack them (`pack_to`, store.rs `copy_kq`).
+
+use super::*;
+use crate::kquant_kernels as kk;
+use crate::kquants::Kq;
+
+/// What the time of a product of `kind` is filed under (`time_gpu`).
+fn products_of(kind: Kq) -> &'static str {
+    match kind {
+        Kq::Q4k => "Q4_K products",
+        Kq::Q5k => "Q5_K products",
+        Kq::Q6k => "Q6_K products",
+        Kq::Iq4xs => "IQ4_XS products",
+    }
+}
+
+/// A product's kernels over a matrix of these packings (kquant_kernels.rs PRODUCT), as the load's
+/// other products have theirs (`Product`, open.rs `prod_on`): a step's, a row a half-workgroup and a
+/// position a workgroup, with its workgroups for all the rows (y and z, kquant_kernels::
+/// product_groups); and for runs of more than one position, each with the most positions it serves
+/// and its grid, x the positions a workgroup takes: runs of up to 2, 4 and SHORT positions in the
+/// shapes kquant_kernels::run_shape gives the matrix, then a batch's in the shape and blocks
+/// kquant_kernels::batch_shape gives it. Each gives a row and a position the step's bits
+/// (kquant_kernels.rs, the test `dense_products_of_a_step_and_of_a_batch`), so a batch gives a
+/// step's numbers here as with the other packings.
+#[derive(Clone, Copy)]
+pub(super) struct KProduct {
+    pub(super) step: usize,
+    pub(super) grid: [u32; 2],
+    pub(super) runs: [(usize, usize, [u32; 3]); 4],
+}
+
+/// The kernels of a product of `rows` rows of `cols` weights in `kind`, writing its rows from
+/// element `at` on of a position's row of `row` elements (`row` equal to `rows`: the whole row).
+pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, kind: Kq, rows: usize, cols: usize, row: usize, at: usize) -> KProduct {
+    let name = products_of(kind);
+    let constants = vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64)];
+    let placed = |source: String| if row == rows { source } else { k::into(source, row, at) };
+    let step = make(name, (placed(kk::product(kind, 1, 1)), constants.clone()));
+    let (_, y, z) = kk::product_groups(rows, 1, 1, 1);
+    let runs = [2, 4, SHORT, usize::MAX].map(|most| {
+        let ((r, t), source) = match most > SHORT {
+            true => {
+                let (r, t, br, bp) = kk::batch_shape(cols);
+                ((r, t), kk::product_blocked(kind, r, t, br, bp))
+            }
+            false => {
+                let (r, t) = kk::run_shape(rows, cols, most);
+                ((r, t), kk::product(kind, r, t))
+            }
+        };
+        let (_, y, z) = kk::product_groups(rows, 1, r, t);
+        (most, make(name, (placed(source), constants.clone())), [t as u32, y, z])
+    });
+    KProduct { step, grid: [y, z], runs }
+}
+
+/// The packing of a tensor of the model's file, if it is one of these. Such a tensor loads as
+/// kquant_kernels::pack lays it out (open.rs `load`).
+pub(super) fn kind_of(g: &Gguf, name: &str) -> Option<Kq> {
+    g.tensors.get(name).and_then(|t| Kq::of(t.typ))
+}
+
+/// The VRAM experts' kernels of a store of these packings, each layer's by its own
+/// (`Store::kinds`): for a run of positions, gate and up with their activation
+/// (kquant_kernels::experts_in) and down with the weighted sum (experts_out_sized), each with its
+/// grid, whose y (`experts_out`) or z (`experts_in`) is the positions; and for a long piece by
+/// expert, the gate's, the up's and the down's (experts_many), on their grids for all the rows
+/// (`tiles`, of gate and up, of down). Layers of the same packings share their kernels. An
+/// expert's slot is `one` bytes in VRAM, that of the largest of any layer (Store::expert_bytes),
+/// so the kernels step `one / 16` vec4 from an expert to the next (EXPERT), and an expert of a
+/// smaller layer leaves the rest of its slot unused.
+pub(super) struct KExperts {
+    pub(super) run: Vec<[(usize, [u32; 3]); 2]>,
+    pub(super) many: Vec<[usize; 3]>,
+    pub(super) tiles: [[u32; 2]; 2],
+}
+
+pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, store: &Store) -> KExperts {
+    let (d, ff, one, used) = (store.cols, store.ff, store.expert_bytes(), store.per_token);
+    assert!(one % 16 == 0, "an expert's slot is not a whole number of vec4");
+    let mut made: Vec<([Kq; 3], [(usize, [u32; 3]); 2], [usize; 3])> = vec![];
+    let (mut run, mut many) = (vec![], vec![]);
+    for kinds in &store.kinds {
+        if !made.iter().any(|m| m.0 == *kinds) {
+            let layout = kk::Layout::new(d, ff, *kinds);
+            let constants = vec![("COLS", d as f64), ("FF", ff as f64), ("GATE", layout.gate as f64), ("EXPERT", (one / 16) as f64)];
+            let experts_in = make("VRAM experts", (kk::experts_in(kinds[0]), constants.clone()));
+            let (out, rows_out) = kk::experts_out_sized(kinds[2], ff);
+            let experts_out = make("VRAM experts", (out, constants));
+            let mut by = |kind: Kq, rows: usize, cols: usize, at: usize| make("experts by expert", (kk::experts_many(kind), vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64), ("AT", at as f64)]));
+            let parts = [by(kinds[0], ff, d, 0), by(kinds[1], ff, d, layout.gate), by(kinds[2], d, ff, 2 * layout.gate)];
+            made.push((*kinds, [(experts_in, [(ff / kk::ROWS_IN) as u32, used as u32, 1]), (experts_out, [(d / rows_out) as u32, 1, 1])], parts));
+        }
+        let m = made.iter().find(|m| m.0 == *kinds).expect("made above");
+        (run.push(m.1), many.push(m.2));
+    }
+    let tiles = |rows: usize| {
+        let (_, y, z) = kk::product_groups(rows, 1, kk::RE, 1);
+        [y, z]
+    };
+    KExperts { run, many, tiles: [tiles(ff), tiles(d)] }
+}

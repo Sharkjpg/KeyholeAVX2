@@ -1,0 +1,107 @@
+Engine tiers: 852 experts in VRAM, 1511 in RAM; per layer 0.686 ms + 0.284 ms per expert from RAM;
+an SSD read 3.05 ms (4.3 GB/s, as the engine measured) unless a row says otherwise; ms are per token.
+
+1. Chats 0-2 (the engine's 3 chats). Hot set, RAM's first content and every parameter chosen on chats 3-15 or on Wikipedia.
+                                                 VRAM    RAM    SSD miss/t    CPU    SSD    all  tok/s
+  hot set and RAM from Wikipedia, LRU (today)   22.3%  70.3%  7.38%  10.63   31.8   32.4   90.4  11.06
+  hot set and RAM from chats 3-15, LRU          39.0%  54.3%  6.75%   9.72   25.0   29.6   80.8  12.37
+  from Wikipedia and chats 3-15, LRU            29.2%  63.7%  7.07%  10.18   29.0   31.1   86.2  11.60
+  from chats 3-15, RAM filled by use count      39.0%  54.4%  6.66%   9.59   25.0   29.3   80.4  12.43
+  from chats 3-15, ARC                          39.0%  54.3%  6.77%   9.74   25.0   29.7   80.9  12.36
+  from chats 3-15, 2Q                           39.0%  53.6%  7.44%  10.71   25.0   32.7   83.8  11.93
+  from chats 3-15, LRFU, counts halve every 2 tokens  39.0%  54.3%  6.74%   9.71   25.0   29.6   80.8  12.38
+  from chats 3-15, LRFU, counts halve every 8 tokens  39.0%  54.3%  6.72%   9.68   25.0   29.5   80.7  12.39
+  from chats 3-15, LRFU, counts halve every 32 tokens  39.0%  54.2%  6.78%   9.76   25.0   29.8   80.9  12.36
+  from chats 3-15, LRFU, counts halve every 128 tokens  39.0%  48.0% 13.03%  18.77   25.0   57.2  108.4   9.22
+  best possible RAM cache (knows the future, first fill free), hot set from chats 3-15: 2.87% of reads miss, 4.13 per token
+  promote at use   8 (VRAM an LRU, no fixed set): VRAM 63.4%, SSD 6.32%, 4.03 moves per token = 5.6 ms; all 74.5 ms = 13.41 tok/s
+  promote at use  32 (VRAM an LRU, no fixed set): VRAM 52.1%, SSD 6.36%, 0.75 moves per token = 1.0 ms; all 74.8 ms = 13.38 tok/s
+  promote at use 128 (VRAM an LRU, no fixed set): VRAM 20.1%, SSD 11.03%, 0.07 moves per token = 0.1 ms; all 107.4 ms = 9.31 tok/s
+
+2. All 16 chats, 4 folds (counted on 4 chats, chosen on the other 12), summed.
+                                                 VRAM    RAM    SSD miss/t    CPU    SSD    all  tok/s
+  hot set and RAM from Wikipedia, LRU           29.9%  63.5%  6.60%   9.50   28.7   29.0   83.9  11.92
+  hot set and RAM from the other 12 chats, LRU  47.2%  46.5%  6.27%   9.03   21.6   27.6   75.4  13.27
+
+3. Reading ahead from routing alone: layer l+1's experts ranked by how often they followed layer l's in chats 3-15; chats 0-2.
+                                                 VRAM    RAM    SSD miss/t    CPU    SSD    all  tok/s   ahead  used  waited
+  5.58 GB/s, first 0 of 1 layer ahead           39.0%  54.3%  6.75%   9.72   25.0   23.1   74.3  13.47
+                                                                                            0.00  0.00   9.72
+  5.58 GB/s, first 1 of 1 layer ahead           39.0%  54.3%  6.71%   9.66   25.0   23.2   75.6  13.22
+                                                                                            0.51  0.28   9.83
+  5.58 GB/s, first 2 of 1 layer ahead           39.0%  54.4%  6.63%   9.54   25.0   23.2   75.7  13.21
+                                                                                            1.26  0.72   9.93
+  5.58 GB/s, first 4 of 1 layer ahead           39.0%  54.6%  6.37%   9.18   25.0   23.2   75.7  13.22
+                                                                                            3.06  1.72  10.01
+
+4. Reading ahead: each layer reads the uncached experts among the first k that routers l+1..l+depth rank highest on its input.
+  chats [3, 4, 5]: router l+1 on layer l's input has 84.0% of layer l+1's picks in its first 4
+  chats [3, 4, 5]: router l+1 on layer l's input has 96.6% of layer l+1's picks in its first 8
+  chats [3, 4, 5]: router l+2 on layer l's input has 77.0% of layer l+2's picks in its first 4
+  chats [3, 4, 5]: router l+2 on layer l's input has 91.9% of layer l+2's picks in its first 8
+  chats [0, 1, 2]: router l+1 on layer l's input has 82.4% of layer l+1's picks in its first 4
+  chats [0, 1, 2]: router l+1 on layer l's input has 95.5% of layer l+1's picks in its first 8
+  chats [0, 1, 2]: router l+2 on layer l's input has 74.4% of layer l+2's picks in its first 4
+  chats [0, 1, 2]: router l+2 on layer l's input has 89.8% of layer l+2's picks in its first 8
+
+  chats [3, 4, 5], hot set and RAM from chats [6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+                                                 VRAM    RAM    SSD miss/t    CPU    SSD    all  tok/s   ahead  used  waited
+  4.3 GB/s (engine), no reading ahead           51.9%  43.2%  4.87%   7.01   19.7   21.4   67.2  14.87
+                                                                                            0.00  0.00   7.01
+  4.3 GB/s (engine), first 1 of 1 layer(s) ahead  51.9%  43.9%  4.15%   5.98   19.7   20.0   67.1  14.89
+                                                                                            1.07  1.05   7.01
+  4.3 GB/s (engine), first 2 of 1 layer(s) ahead  51.9%  44.7%  3.40%   4.90   19.7   18.6   65.8  15.20
+                                                                                            2.36  2.22   6.97
+  4.3 GB/s (engine), first 4 of 1 layer(s) ahead  51.9%  45.8%  2.25%   3.24   19.7   17.1   64.2  15.57
+                                                                                            5.82  4.67   6.76
+  4.3 GB/s (engine), first 8 of 1 layer(s) ahead  51.9%  42.7%  5.37%   7.74   19.7   33.5   80.7  12.40
+                                                                                           15.99  4.91   8.18
+  4.3 GB/s (engine), first 2 of 2 layer(s) ahead  51.9%  44.9%  3.17%   4.56   19.7   16.8   65.3  15.31
+                                                                                            3.10  2.74   6.27
+  4.3 GB/s (engine), first 4 of 2 layer(s) ahead  51.9%  45.6%  2.48%   3.58   19.7   16.9   65.3  15.30
+                                                                                            7.71  5.31   6.50
+  5.58 GB/s (replay), no reading ahead          51.9%  43.2%  4.87%   7.01   19.7   16.6   62.5  16.00
+                                                                                            0.00  0.00   7.01
+  5.58 GB/s (replay), first 1 of 1 layer(s) ahead  51.9%  43.9%  4.15%   5.98   19.7   15.2   62.4  16.03
+                                                                                            1.07  1.05   7.01
+  5.58 GB/s (replay), first 2 of 1 layer(s) ahead  51.9%  44.7%  3.40%   4.89   19.7   13.8   61.0  16.40
+                                                                                            2.37  2.23   6.97
+  5.58 GB/s (replay), first 4 of 1 layer(s) ahead  51.9%  45.9%  2.15%   3.10   19.7   11.8   59.0  16.96
+                                                                                            5.96  4.81   6.76
+  5.58 GB/s (replay), first 8 of 1 layer(s) ahead  51.9%  43.5%  4.59%   6.61   19.7   22.1   69.3  14.43
+                                                                                           17.11  6.04   7.49
+  5.58 GB/s (replay), first 2 of 2 layer(s) ahead  51.9%  44.9%  3.13%   4.51   19.7   12.3   60.7  16.46
+                                                                                            3.15  2.79   5.77
+  5.58 GB/s (replay), first 4 of 2 layer(s) ahead  51.9%  45.8%  2.24%   3.22   19.7   11.1   59.6  16.79
+                                                                                            8.06  5.66   5.82
+
+  chats [0, 1, 2], hot set and RAM from chats [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+                                                 VRAM    RAM    SSD miss/t    CPU    SSD    all  tok/s   ahead  used  waited
+  4.3 GB/s (engine), no reading ahead           39.0%  54.3%  6.75%   9.72   25.0   29.6   80.8  12.37
+                                                                                            0.00  0.00   9.72
+  4.3 GB/s (engine), first 1 of 1 layer(s) ahead  39.0%  55.2%  5.80%   8.35   25.0   27.7   80.1  12.48
+                                                                                            1.44  1.40   9.72
+  4.3 GB/s (engine), first 2 of 1 layer(s) ahead  39.0%  56.2%  4.81%   6.92   25.0   25.8   78.3  12.77
+                                                                                            3.23  3.01   9.74
+  4.3 GB/s (engine), first 4 of 1 layer(s) ahead  39.0%  57.6%  3.38%   4.87   25.0   24.5   77.0  12.99
+                                                                                            8.28  6.43   9.74
+  4.3 GB/s (engine), first 8 of 1 layer(s) ahead  39.0%  52.1%  8.88%  12.79   25.0   54.5  107.0   9.35
+                                                                                           22.14  5.51  12.86
+  4.3 GB/s (engine), first 2 of 2 layer(s) ahead  39.0%  56.5%  4.52%   6.50   25.0   23.8   77.6  12.89
+                                                                                            4.31  3.74   8.61
+  4.3 GB/s (engine), first 4 of 2 layer(s) ahead  39.0%  57.2%  3.86%   5.56   25.0   25.6   79.4  12.60
+                                                                                           11.34  7.35   9.35
+  5.58 GB/s (replay), no reading ahead          39.0%  54.3%  6.75%   9.72   25.0   23.1   74.3  13.47
+                                                                                            0.00  0.00   9.72
+  5.58 GB/s (replay), first 1 of 1 layer(s) ahead  39.0%  55.2%  5.80%   8.35   25.0   21.1   73.5  13.60
+                                                                                            1.44  1.40   9.72
+  5.58 GB/s (replay), first 2 of 1 layer(s) ahead  39.0%  56.2%  4.80%   6.91   25.0   19.1   71.6  13.97
+                                                                                            3.24  3.02   9.74
+  5.58 GB/s (replay), first 4 of 1 layer(s) ahead  39.0%  57.8%  3.26%   4.69   25.0   16.8   69.3  14.43
+                                                                                            8.46  6.61   9.74
+  5.58 GB/s (replay), first 8 of 1 layer(s) ahead  39.0%  53.5%  7.53%  10.84   25.0   35.3   87.7  11.40
+                                                                                           24.09  7.47  11.46
+  5.58 GB/s (replay), first 2 of 2 layer(s) ahead  39.0%  56.5%  4.47%   6.44   25.0   17.4   71.2  14.05
+                                                                                            4.38  3.81   8.03
+  5.58 GB/s (replay), first 4 of 2 layer(s) ahead  39.0%  57.5%  3.49%   5.03   25.0   16.9   70.6  14.15
+                                                                                           11.87  7.88   8.50

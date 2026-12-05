@@ -1,0 +1,148 @@
+// Where a path leads from the working folder, whether a tool may write there, and the tool Write.
+import fs from "node:fs";
+import path from "node:path";
+import { WINDOWS, fold } from "../common.mjs";
+
+// The content of the last call that was refused (a create over a file, a replace that would drop most of one) or
+// that the reply's limit cut off before its path: { target, text, frag, replace }. The model wrote it at 30 tokens a
+// second, so it is not asked for again: a call for that file with no content, or with the same, writes it.
+let kept = null;
+// The refusal names the call to answer with: left to its habit, the model sends the content again (results/client.md).
+// `over`: the content starts as the file does, so it is the whole file again and not a next part: the call named replaces.
+const confirm = (given, over) => {
+    const [append, replace] = [`add it to the file's end`, `replace the file with it`];
+    return `Do not send the content again, it is remembered. Reply with exactly this call to ${over ? replace : append}: path "${given}", mode "${over ? "replace" : "append"}", `
+        + `and no content parameter (mode "${over ? "append" : "replace"}" would ${over ? append : replace} instead)`;
+};
+const first = text => text.trimStart().split("\n", 1)[0].trim(); // a text's first line that is not blank
+// After a call cut inside its content: { target, text }, the unfinished last line that was held back, for the next part.
+let tail = null;
+// The file the last call wrote: the one the model is in the middle of, if any.
+let last = null;
+// The files that a write of this process made, or wrote whole: the model's own, which it may write anew.
+const made = new Set();
+/** What the model is told of `write`'s modes, where the tool is declared (here, and by the chat window's host). */
+export const MODES = "create: a new file (a file you wrote earlier is written anew); append: add to a file's end; replace: overwrite a file. With no mode: create, or the next part of the file your last call wrote";
+
+/** Where `given` leads from the working folder (the process's; Git Bash's /c/... is C:/...): the folder as it
+ *  really is, the file's whole path, whether that path is inside the folder by its name, and, if it is, whether
+ *  a link on the way leads out of it all the same. */
+export function locate(given) {
+    const root = fs.realpathSync(process.cwd());
+    const within = p => fold(p) === fold(root) || fold(p).startsWith(fold(root) + path.sep);
+    const target = path.resolve(root, WINDOWS ? given.replace(/^\/([a-z])\//i, "$1:/") : given);
+    const inside = within(target);
+    let folder = fold(target) === fold(root) ? root : path.dirname(target); // the nearest folder that exists, as it really is
+    while (inside && !fs.existsSync(folder)) folder = path.dirname(folder);
+    const linked = inside && (!within(fs.realpathSync(folder)) || !!fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink());
+    return { root, target, inside, linked };
+}
+
+/** The whole path of the file `given` if a tool may write it, with the working folder: a file inside the folder,
+ *  not through a link out of it, not in .git or .claude (what is written there can run as code or change what
+ *  the model is allowed). Otherwise the refusal, as an error the model reads. */
+export function writable(given) {
+    const { root, target, inside, linked } = locate(given);
+    if (!given || !inside || fold(target) === fold(root)) throw new Error(`${given || "no path"}: give a file inside the working folder ${root}`);
+    if (path.relative(root, target).split(path.sep).some(part => /^\.(git|claude)$/i.test(part))) throw new Error("nothing is written into .git or .claude");
+    if (linked) throw new Error(`${given}: a link leads out of the working folder`);
+    return { root, target };
+}
+
+/** Writes `content` to the file `given` inside the working folder: mode "create" (the file must not exist yet,
+ *  unless a write of this process made it: then it is written anew), "append" or "replace". Nothing outside the
+ *  folder, through a link out of it, or in .git or .claude (`writable`). A replace by less than half of what
+ *  the file holds is done only when confirmed: a next part sent with the wrong mode would lose the file's first
+ *  part. A refused call's content is kept for its confirmation (`kept`); any other call forgets it. `cut`: the
+ *  member inside which the reply's limit cut the call off (the server ended the call there and names the member,
+ *  server.rs). Inside the path or the mode, nothing is written. Inside the content, what came is written up to
+ *  its last whole line, and the answer says which line is unfinished and where it stops. That line is held back
+ *  (`tail`) because the model goes on in one of two ways (both seen, results/client.md): from where its text
+ *  stopped, and then what was held back is put before the next part; or with that line written again, whole.
+ *  Says what the file then holds. */
+export function write(given, content, mode = "create", cut = "") {
+    if (cut && cut !== "content") throw new Error(`the reply's length limit cut this call off inside its ${cut}: nothing is written. Send the call again`);
+    const unsaid = mode === ""; // a tool's call that named no mode
+    if (unsaid) mode = "create";
+    const flags = { create: "wx", append: "a", replace: "w" };
+    if (!flags[mode]) throw new Error("mode is create, append or replace");
+    let frag = null; // of a call that was cut: its unfinished last line, held back
+    if (cut) {
+        frag = content.slice(content.lastIndexOf("\n") + 1);
+        if (frag.length === content.length || frag.length > 400) frag = ""; // no whole line before it, or too long to say again: written as it came
+        content = content.slice(0, content.length - frag.length);
+    }
+    if (cut && !given) {
+        kept = { text: content, frag };
+        throw new Error(`the reply's length limit cut this call off before its path, so nothing was written. Do not send the content again, it is remembered (${content.length} characters). Reply with a call that has the path, the mode, and no content parameter`);
+    }
+    let place;
+    try {
+        place = writable(given);
+    } catch (e) {
+        // A path that leads out of the folder. One was seen with a single folder's name wrong in a whole path, and the
+        // file's 14,938 characters were written again (two minutes): the text is kept as it is for a refused mode, and
+        // the answer names the path that the wrong one's last parts make under the folder, where its folder is there.
+        if (!/give a file inside the working folder/.test(e.message) || !given || !content) throw e;
+        kept = { text: content, frag };
+        const parts = given.split(/[\\/]+/).filter(part => part && part !== "." && part !== ".." && !/^[a-z]:$/i.test(part)), here = fs.realpathSync(process.cwd());
+        const right = parts.map((part, i) => parts.slice(i).join("/")).find(rest => fs.existsSync(path.dirname(path.join(here, rest))));
+        throw new Error(`${e.message}, by its path from there${right ? ` (as "${right}")` : ""}. Do not send the content again, it is remembered (${content.length} characters). `
+            + `Reply with a call that has ${right ? `the path "${right}"` : "a path inside the working folder"}, the mode, and no content parameter`);
+    }
+    const { root, target } = place;
+    // The kept content confirmed: a call for its file (any file, if its call had no path yet) without content, or with it again.
+    const again = kept && !cut && (kept.target ?? fold(target)) === fold(target) && (content === "" || content === kept.text) ? kept : null;
+    kept = null;
+    if (again) [content, frag] = [again.text, again.frag];
+    const keep = replace => (kept = { target: fold(target), text: content, frag, replace });
+    const there = !!fs.statSync(target, { throwIfNoEntry: false })?.isFile(), held = there ? fs.readFileSync(target, "utf8") : "";
+    const same = first(content) !== "" && first(content) === first(held); // it starts as the file does: the whole file again, not a next part
+    // A call that named no mode, for the file the last call wrote: that file's next part, unless the content starts as
+    // the file does. The model left the mode out in 6 of 22 calls of one session, each the next part of the file it
+    // was writing (results/client.md). A file from before that exists is asked about, as a create over it is: content
+    // added by mistake to a file from before would have to be written again.
+    const next = unsaid && last === fold(target) && there && !same;
+    if (next) mode = "append";
+    // A file that a write of this process made is the model's to write anew, by "create" as by "replace": refused, it
+    // wrote the same text under another name (twice in one session, and the kept text was asked for in neither case:
+    // results/client.md). In the records a next part with the wrong mode came with no mode at all (8 of 8), and a
+    // "create" over a file that exists held the whole file (3 of 3). So a mode has to be named, or the content has to
+    // start as the file does: a call with no mode and another start, for a file that the last call did not write, is
+    // asked about as before, since it may be a next part.
+    const own = there && made.has(fold(target)), named = mode;
+    if (own && mode === "create" && (!unsaid || same)) mode = "replace";
+    // A replace that would drop more than half of what the file holds is done only when confirmed: a next part sent with
+    // the wrong mode would lose the file's first part. For the model's own file that is asked only where the content
+    // looks like a next part: under half as long, and beginning otherwise than the file does.
+    if (mode === "replace" && !again?.replace && content.length < held.length / 2 && !(own && same)) {
+        keep(true);
+        throw new Error(`${given} holds ${held.length} characters and this content ${content.length}: mode "${named}" would ${named === "create" ? "write the file anew and " : ""}drop the rest, so nothing was written. ${confirm(given, own)}`);
+    }
+    // The next part after a cut call. It starts the unfinished line again (with that line; after blank space only, with
+    // blank space of its own), or it goes on from where the model's text stopped: then what was held back comes first.
+    const lead = mode === "append" && tail?.target === fold(target) ? tail.text : "";
+    if (lead && !(lead.trim() ? content.replace(/^\n+/, "").startsWith(lead) : /^\s/.test(content))) content = lead + content;
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    try {
+        fs.writeFileSync(target, content, { flag: flags[mode] });
+    } catch (e) {
+        if (e.code !== "EEXIST") throw e;
+        keep(false);
+        throw new Error(`${given} exists (${fs.statSync(target).size} bytes) and ${own ? "this call named no mode" : 'mode "create" never overwrites'}, so nothing was written. ${confirm(given, same)}`);
+    }
+    if (tail?.target === fold(target)) tail = null;
+    last = fold(target);
+    if (!there || mode === "replace") made.add(last); // made by this call, or written whole by it: the model's own from now on
+    const now = fs.readFileSync(target, "utf8");
+    const holds = `${path.relative(root, target)} now holds ${now.length} characters in ${now.split("\n").length - now.endsWith("\n")} lines`;
+    if (frag === null) return `${mode === "append" ? "appended" : "wrote"} ${content.length} characters: ${holds}`
+        + (next ? ` (the call named no mode and the file exists, so the content went to its end; mode "replace" writes a file anew)` : "")
+        + (own && named === "create" ? " (the file was written earlier in this session: it is written anew)" : "");
+    if (frag) tail = { target: fold(target), text: frag };
+    // The answer asks for what the model does by itself more often than not: to go on from where its text stopped.
+    return `the reply's length limit cut this call off: ${holds}`
+        + (frag.trim() ? `. The content stopped inside this line:\n${frag}\nGo on from exactly where it stops`
+            : ` and ends with the line:\n${now.trimEnd().split("\n").pop().slice(-200)}\nGo on from ${now.endsWith("\n") ? "the line after it" : "exactly there"}`)
+        + `, in a call with mode "append"; do not write again what the file holds`;
+}

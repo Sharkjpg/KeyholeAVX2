@@ -1,0 +1,290 @@
+//! A request read: its conversation, its prompt in the model's format, its sampling and limits; and how a
+//! prompt goes through the model and what the server writes into a reply of its own.
+
+use super::conversation::{Call, Message, Role, Tool};
+use super::format::Format;
+use super::pictures::{look, Eyes, GRID};
+use super::shed::{after, rendered, shorten, Edge, Made, Rendered, Shed};
+use crate::gguf::{self, Gguf};
+use crate::json::Json;
+use crate::qwen;
+use crate::qwen4::{Picture, Qwen4, Stay};
+use crate::sampling::Sampler;
+use crate::tokenizer::Tokenizer;
+use std::io;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// What a prompt holds where a message had a picture and the server sees none: the model's vision part is
+/// given to `serve` or not (`Server::sees`). Refusing the request instead ended a
+/// real session: Claude Code sends the picture again with every request after.
+pub(super) const PICTURE: &str = "[a picture was here; this engine cannot see pictures yet]";
+
+/// And where the server sees pictures and could not read this one (`look`).
+pub(super) const UNREAD: &str = "[a picture was here; it could not be read]";
+
+/// And where a message had a part that is neither text nor a picture (a document: Claude Code's Read of a
+/// PDF gives one). Said in a line and not refused, for the reason `PICTURE` gives: the client sends the part
+/// again with every request after, so one refusal ends the session.
+pub(super) const OTHER: &str = "[an attachment was here that this engine cannot read: a document or another kind of file]";
+
+/// The grid of tokens `look` wrote into a picture's part.
+pub(super) fn grid(part: &Json) -> Option<[usize; 2]> {
+    match part.get(GRID) {
+        Some(Json::Array(g)) if g.len() == 2 => Some([g[0].number()? as usize, g[1].number()? as usize]),
+        _ => None,
+    }
+}
+
+/// A message's content: its text, a string or text parts joined by `sep` (Qwen's template takes the parts
+/// of a chat-completions message and writes one after the other; the Messages API's blocks are joined by a
+/// newline, `messages/convert.rs`), and the pictures the
+/// model is to see, those `look` gave a grid: where in the text each stands (nothing is joined to a picture,
+/// as the template writes it) and its grid. Any other picture is a line of text, `PICTURE` or `UNREAD`.
+pub(super) fn content(v: Option<&Json>, sep: &str) -> Result<(String, Vec<(usize, [usize; 2])>), String> {
+    match v {
+        None | Some(Json::Null) => Ok(Default::default()),
+        Some(Json::String(s)) => Ok((s.clone(), vec![])),
+        Some(Json::Array(parts)) => {
+            let (mut text, mut pictures, mut joins) = (String::new(), vec![], false); // joins: a text part is the last
+            for p in parts {
+                let piece = match (p.get("type").and_then(Json::str), p.get("text").and_then(Json::str)) {
+                    (Some("text"), Some(t)) => t,
+                    (Some("image" | "image_url"), _) => match grid(p) {
+                        None => PICTURE,
+                        Some([0, _] | [_, 0]) => UNREAD,
+                        Some(seen) => {
+                            pictures.push((text.len(), seen));
+                            joins = false;
+                            continue;
+                        }
+                    },
+                    _ => OTHER,
+                };
+                text += if joins { sep } else { "" };
+                text += piece;
+                joins = true;
+            }
+            Ok((text, pictures))
+        }
+        Some(_) => Err("a message's content is a string or a list of parts".into()),
+    }
+}
+
+/// A content that holds no picture for the model (a system message, an assistant's): its text.
+pub(super) fn text(v: Option<&Json>, sep: &str) -> Result<String, String> {
+    content(v, sep).map(|(text, _)| text)
+}
+
+/// The request's messages and tools, as `qwen` takes them; text parts joined by nothing, as the template
+/// writes them.
+fn conversation(body: &Json) -> Result<(Vec<Message>, Vec<Tool>), String> {
+    let sep = "";
+    let Some(Json::Array(list)) = body.get("messages").filter(|m| m.truthy()) else { return Err("\"messages\" must be a list of at least one message".into()) };
+    let mut messages = vec![];
+    for m in list {
+        let role = match m.get("role").and_then(Json::str) {
+            Some("system") => Role::System,
+            Some("developer") => Role::Developer,
+            Some("user") => Role::User,
+            Some("assistant") => Role::Assistant,
+            Some("tool") => Role::Tool,
+            other => return Err(format!("a message's role is system, developer, user, assistant or tool, not {}", other.unwrap_or("missing"))),
+        };
+        let mut calls = vec![];
+        match m.get("tool_calls") {
+            None | Some(Json::Null) => {}
+            Some(Json::Array(list)) => {
+                for c in list {
+                    let f = c.get("function");
+                    let name = f.and_then(|f| f.get("name")).and_then(Json::str).ok_or("a tool call needs function.name")?;
+                    let arguments = match f.and_then(|f| f.get("arguments")) {
+                        Some(Json::String(a)) => a.clone(),
+                        None | Some(Json::Null) => "{}".into(),
+                        Some(a) => a.to_string(), // an object instead of its JSON text
+                    };
+                    calls.push(Call { name: name.into(), arguments });
+                }
+            }
+            Some(_) => return Err("tool_calls must be a list".into()),
+        }
+        let reasoning = text(m.get("reasoning_content").or(m.get("reasoning")), sep)?;
+        let (content, pictures) = content(m.get("content"), sep)?;
+        messages.push(Message { role, content, reasoning, calls, pictures });
+    }
+    let mut tools = vec![];
+    match body.get("tools") {
+        _ if body.get("tool_choice").and_then(Json::str) == Some("none") => {}
+        None | Some(Json::Null) => {}
+        Some(Json::Array(list)) => {
+            for t in list {
+                let f = t.get("function").ok_or("a tool needs a function")?;
+                let name = f.get("name").and_then(Json::str).ok_or("a tool's function needs a name")?;
+                let description = f.get("description").and_then(Json::str).unwrap_or("").into();
+                tools.push(Tool { name: name.into(), description, parameters: f.get("parameters").cloned().unwrap_or(Json::Null) });
+            }
+        }
+        Some(_) => return Err("tools must be a list".into()),
+    }
+    Ok((messages, tools))
+}
+
+/// The model's own tokens for an assistant's message, given the prompt's tokens before it (`own`, `qwen::render`).
+pub type Own<'a> = &'a mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>;
+
+/// The prompt of a chat-completions request in tokens, with the turns `own` gives, and the tools it
+/// declares. Its first `short` steps are in the short form (`shorten`; 0: the conversation as it was sent),
+/// and `Cut` says what that made of it.
+pub fn prompt(tok: &Tokenizer, format: Format, body: &Json, own: Own, short: usize) -> Result<Rendered, String> {
+    let (mut messages, tools) = conversation(body)?;
+    let effort = body.get("reasoning_effort").and_then(Json::str);
+    let mut cut = shorten(&mut messages, short);
+    let template = format.template();
+    let prompt = qwen::render(tok, template, &messages, &tools, qwen::effort_in(template, effort)?, &mut after(own, short, &mut cut.at))?;
+    Ok((prompt, tools, cut))
+}
+
+/// The prompt of a chat-completions request as `serve --vision` renders it before any picture is encoded:
+/// each picture of a user's message or a tool's result looked at as `look` looks at it (decoded, sized at
+/// most `cap` tokens), and its tokens where the template writes it. For `engine servecheck`, whose fixtures
+/// of pictures llama.cpp's server renders with the model's vision part (lab/qwenfixture.py `pictures`).
+pub fn prompt_seen(tok: &Tokenizer, format: Format, body: &Json, cap: usize) -> Result<Vec<u32>, String> {
+    let (mut body, eyes) = (body.clone(), Eyes { file: PathBuf::new(), cap, seen: vec![] });
+    look(Some(&eyes), &mut body);
+    prompt(tok, format, &body, &mut |_, _| None, 0).map(|(tokens, _, _)| tokens)
+}
+
+/// A request's prompt, rendered by an API with so many of its first steps short: the tokens, the tools
+/// declared, and what the short form made of the conversation.
+pub(super) type Render = fn(&Tokenizer, Format, &Json, Own, usize) -> Result<Rendered, String>;
+
+/// A request, read: what the reply is written from, whichever API asked.
+pub(super) struct Request {
+    pub(super) prompt: Vec<u32>,
+    pub(super) pictures: Vec<Picture>,    // the prompt's pictures, each at its place with its rows (`Server::see`)
+    pub(super) marks: Vec<(usize, u64)>,  // and each one's place and hash, for what the context keeps of the prompt
+    pub(super) tools: Vec<Tool>, // as declared: a call's arguments are typed by them
+    pub(super) sampler: Sampler,
+    pub(super) limit: usize, // tokens to write at most
+    pub(super) think: usize, // tokens of thinking at most, after which the server closes it (Qwen)
+    pub(super) stream: bool,
+    pub(super) no_tools: bool, // tool_choice "none" ({"type": "none"} in Anthropic's API)
+    pub(super) restart: bool,  // keyhole_restart
+    pub(super) edge: Edge,           // how far the conversation is shed in this prompt: the server's to remember once it serves the request
+    pub(super) at: usize,            // the prompt's tokens before the first step left whole, where a checkpoint is to stay (0: nowhere)
+    pub(super) made: Option<Made>,   // what this request shed
+    pub(super) unseen: Vec<usize>,   // the request's pictures that the short form no longer shows (`Cut::unseen`)
+}
+
+/// Temperature, top_p and top_k as the model file sets them (`general.sampling.*`), or 1, 1 and none.
+pub fn sampling(g: &Gguf) -> (f64, f64, Option<usize>) {
+    (g.floats.get("general.sampling.temp").copied().unwrap_or(1.0), g.floats.get("general.sampling.top_p").copied().unwrap_or(1.0), g.ints.get("general.sampling.top_k").map(|&k| k as usize))
+}
+
+/// A request's body as JSON, or what to refuse it with.
+pub(super) fn parse(body: &[u8]) -> Result<Json, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "the body is not UTF-8".to_string())?;
+    Json::parse(text).map_err(|e| format!("the body is not JSON: {e}"))
+}
+
+/// The request in `body`, its prompt rendered by `prompt` (the API's) with the model's turns `own` gives
+/// (none with keyhole_restart), or what to refuse it with (an invalid_request_error). `sampling`:
+/// temperature, top_p and top_k where the request gives none. Whether the prompt fits the context is the
+/// caller's to check. `shed`: when stale parts of the history leave and how far the conversation the server
+/// holds is shed (`rendered`); None: never.
+pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Option<usize>), body: &Json, prompt: Render, own: Own, shed: (Option<Shed>, Edge)) -> Result<Request, String> {
+    let restart = body.get("keyhole_restart") == Some(&Json::Bool(true));
+    let none = &mut |_: &[u32], _: &Message| None;
+    let own: Own = if restart { none } else { own };
+    let ((prompt, tools, cut), edge, made) = rendered(shed.0, shed.1, &mut |short| prompt(tok, format, body, &mut *own, short))?;
+    let number = |key: &str| match body.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.number().map(Some).ok_or(format!("{key} must be a number")),
+    };
+    let (temperature, top_p) = (number("temperature")?.unwrap_or(sampling.0), number("top_p")?.unwrap_or(sampling.1));
+    let top_k = number("top_k")?.map_or(sampling.2, |k| (k >= 1.0).then_some(k as usize));
+    let limit = number("max_completion_tokens")?.or(number("max_tokens")?);
+    if temperature < 0.0 || !(top_p > 0.0 && top_p <= 1.0) || limit.is_some_and(|l| l < 1.0) {
+        return Err("temperature must be at least 0, top_p above 0 and at most 1, max_tokens at least 1".into());
+    }
+    let seed = number("seed")?.map_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64, |s| s as u64);
+    // The effort in either API's word (chat completions', the Messages API's), which the prompt has checked.
+    let effort = body.get("reasoning_effort").or_else(|| body.get("output_config")?.get("effort")).and_then(Json::str);
+    Ok(Request {
+        prompt,
+        pictures: vec![],
+        marks: vec![],
+        tools,
+        sampler: Sampler::new(Some(temperature), Some(top_p), top_k, seed),
+        limit: limit.map_or(usize::MAX, |l| l as usize),
+        think: qwen::thinking(effort),
+        stream: body.get("stream") == Some(&Json::Bool(true)),
+        no_tools: body.get("tool_choice").map(|c| c.get("type").unwrap_or(c)).and_then(Json::str) == Some("none"),
+        restart,
+        edge,
+        at: cut.at,
+        made,
+        unseen: cut.unseen,
+    })
+}
+
+/// Runs `tokens` through the model, `batch_max` at a time (qwen4/batch.rs), and gives the logits after the
+/// last, calling `moment` after each piece. The one place a prompt goes through the model. The pieces go one
+/// call each (two where they go in pairs, `Qwen4::call_size`), cut as its `batch` cuts them (`made` is
+/// `batch_max`), so the engine computes the same. At each place of `stays` (not 0, and fewer than the
+/// tokens) a piece ends after so many of them and the engine keeps that place (`Qwen4::pin`): where the
+/// system text and the tools end, from which a new conversation is read, and the edge of what the server has
+/// shed, where its next shed will leave the context.
+pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 2], moment: &mut dyn FnMut(usize)) -> io::Result<Vec<f32>> {
+    assert!(!tokens.is_empty(), "at least the prompt's last token is run");
+    let size = m.call_size(); // two pieces where they go in pairs (KEYHOLE_PAIRS)
+    let mut cuts: Vec<(usize, Option<Stay>)> = stays.into_iter().filter(|&(at, _)| 0 < at && at < tokens.len()).map(|(at, stay)| (at, Some(stay))).collect();
+    cuts.sort_by_key(|&(at, _)| at);
+    cuts.push((tokens.len(), None));
+    let (mut logits, mut done) = (vec![], 0);
+    for (to, stay) in cuts {
+        for piece in tokens[done..to].chunks(size) {
+            logits = m.batch(piece, false)?;
+            done += piece.len();
+            moment(done); // with the tokens run so far
+        }
+        if let Some(stay) = stay {
+            m.pin(stay);
+        }
+    }
+    Ok(logits)
+}
+
+/// Where the system turn of a Qwen prompt ends, the system text and the tools that every conversation of a
+/// client starts with: the place of the next turn's `<|im_start|>`, a token the template writes and no text
+/// of a message becomes (qwen.rs). 0 if the prompt has no system turn.
+pub(super) fn system_end(prompt: &[u32], vocab: &[String], im_start: u32) -> usize {
+    match prompt.iter().skip(1).position(|&t| t == im_start) {
+        Some(next) if prompt[0] == im_start && gguf::bytes(vocab, &prompt[1..(next + 1).min(8)]).starts_with(b"system\n") => next + 1,
+        _ => 0,
+    }
+}
+
+/// The tokens with which the server closes a reply's thinking (`close`: `qwen::CLOSE`) if `reader` is in it after the
+/// reply's first `written` tokens, the last of them `last`, and they reach the cap `think`; else none. The close's
+/// first newline is left out after a token that ends in one.
+pub(super) fn closing(tok: &Tokenizer, vocab: &[String], reader: &qwen::Reader, written: usize, think: usize, last: u32, close: &str) -> Vec<u32> {
+    // A reply begins in its reasoning: while it is in it, every token written so far is of it.
+    if written >= think && reader.thinking() {
+        let newline = gguf::bytes(vocab, &[last]).ends_with(b"\n");
+        tok.encode(close.strip_prefix('\n').filter(|_| newline).unwrap_or(close))
+    } else {
+        vec![]
+    }
+}
+
+/// The tokens with which the server ends a call that the reply's limit is about to cut, if `reader` is where one can be
+/// ended (`qwen::Reader::cut`) after the reply's first `written` tokens and this is the place for it: with them the
+/// reply is `room` tokens at most, the one that ends the turn counted, and a token later they might no longer fit
+/// (the end may then be a token longer). Else none.
+pub(super) fn ending(tok: &Tokenizer, reader: &qwen::Reader, written: usize, room: usize) -> Vec<u32> {
+    // A token is a byte at least: while the end's bytes leave room, so do its tokens, and nothing is encoded.
+    let Some(end) = reader.cut().filter(|end| written + end.len() + 2 > room) else { return vec![] };
+    let end = tok.encode(&end);
+    if written + end.len() <= room && written + end.len() + 2 > room { end } else { vec![] }
+}

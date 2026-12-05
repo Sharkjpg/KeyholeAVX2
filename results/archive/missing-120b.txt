@@ -1,0 +1,17 @@
+LRU cache of 2376 experts (51.6% of the pool): 6.1% of exact inference's expert reads miss
+ran exact
+ran exact, run again
+ran drop
+ran drop, renorm
+ran swap
+ran random
+
+7189 positions of 15 chats, against exact gpt-oss-120b in the same implementation
+                             reads skipped  KL from exact  same top token  perplexity
+exact                                 0.0%         0.0000          100.0%       7.875
+exact, run again                      0.0%         0.0000          100.0%       7.875
+drop                                  6.2%         0.1434           89.2%       8.918
+drop, renorm                          6.3%         0.1458           89.1%       8.189
+swap                                  0.0%         0.1185           89.9%       8.193
+random                                6.1%         0.1106           89.3%       7.655
+gpt-oss-20b (the control)                          0.7544           69.0%       4.308

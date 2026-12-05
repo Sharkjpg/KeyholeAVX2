@@ -1,0 +1,2 @@
+# Line feeds everywhere, also on Windows: rig.sh does not run with carriage returns.
+* text=auto eol=lf

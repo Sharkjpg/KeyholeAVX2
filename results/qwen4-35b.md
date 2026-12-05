@@ -1,0 +1,589 @@
+# Qwen4-35B-A3B on the engine: the gate and the first speeds
+
+**Status:** measured on 2026-12-04, one rig job at a time on the PC of `rig.json`, on the files of
+[docs/qwen4-35b.md](../docs/qwen4-35b.md) section 1. The engine runs the model exactly against the
+lab's reference, with and without its drafting head, and never waiting. The speeds are first
+measurements of each mode, not a speed of record; no control was run.
+
+The model is Flash-Next's architecture smaller ([docs/qwen4-35b.md](../docs/qwen4-35b.md)). Variables
+as in [README.md](README.md), and:
+
+```
+MQ4=$MAIN/models/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
+HEAD4=$MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf
+C4=$C/qwen4-35b
+```
+
+## The files the gate reads
+
+Made by the lab's reference (`lab/qwen4.py`, which reads every size from the header) on the CPU in
+32 bits. A pass of the 46-token prose prompt took 17 s, one of the 1,200 tokens of the warm-up's
+article 67 s (a rig job each).
+
+| file in `$C4` | bytes | SHA-256 | what |
+|---|---|---|---|
+| `model-check-prose.bin` | 75,867,088 | `6489764190888fc8fac96a3462959290238c032d6a09d8e70cd2a8a87b7a0e9e` | the pass over the 46-token prose prompt of Flash-Next's gate (`$F/qwen-ref-prose-tokens.json`) |
+| `model-check-prose-written.bin` | 155,032,720 | `4184c22e7c311b85982dbb6d596dd7ebd85ed1a6810f6d9e4b62ab37042ee748` | the same prompt and the 48 tokens the engine wrote after it, exact (94 positions) |
+| `model-check-qa-k8.bin` | 80,814,940 | `3c42be2d54c4f1dbf56ee1f655163e7fb283536142be8d6dfcbedb6a5dcdbd85` | the 49-token question of Flash-Next's indexer gate with a budget of 8 positions (`--top-k 8`), so that the indexer chooses |
+| `expert-check.bin` | 16,392 | `3638f84c772f9952bdde849efb22eba3d194a6b39316259cd564e7ba2de0adcc` | expert 7 of layer 5 on the input sin(0.1 i) |
+| `mtp-check-prose.bin` | 16,970,040 | `c9b361e5584ee336413a8aafba11cb00d548b3deae9252965aafca5125e3a27b` | the head's check file over the 94 positions (`lab/qwen4_mtp.py check`) |
+| `warm-wiki-300.bin` | 96,016 | `11542464084d5a31bd615887de2d3e9c4be51535c0134d624bf96c28b0db3293` | the experts the article's first 300 tokens use (one byte a pick: 256 experts) |
+| `warm-wiki-1200.bin` | 384,016 | `adfcf0ea03c0bcfbfaeb02670a9eab96f3aa161df7c22448946abde7f46a19d7` | the same for its 1,200 tokens; tracked as `engine/fixtures/qwen4-35b-warm-wiki-1200.bin` |
+
+```
+$PYCPU -I lab/qwen4.py run $MQ4 $F/qwen-ref-prose-tokens.json $C4/prose-exact 160          # 17 s
+$PYCPU -I lab/qwen4.py model-check $C4/prose-exact $C4/model-check-prose.bin
+$PYCPU -I lab/qwen4.py run $MQ4 $C4/qa-tokens.json $C4/qa-k8 160 --top-k 8                  # the question's 49 tokens, from $C/qwen-engine/model-check-qa-k8.bin
+$PYCPU -I lab/qwen4.py model-check $C4/qa-k8 $C4/model-check-qa-k8.bin
+$PYCPU -I lab/qwen4.py run $MQ4 $C4/wiki-1200-tokens.json $C4/wiki-exact 160               # the first 1,200 tokens of $C/qwen-engine/wiki-tokens.bin; 67 s
+$PYCPU -I lab/qwen4.py warm $C4/wiki-exact $C4/warm-wiki-300.bin 300
+$PYCPU -I lab/qwen4.py warm $C4/wiki-exact $C4/warm-wiki-1200.bin
+$PYCPU -I lab/qwen4.py expert-check $MQ4 $C4/expert-check.bin
+$E run $MQ4 $C4/warm-wiki-1200.bin $F/qwen-ref-prose-tokens.bin --tokens 48 --ctx 4096      # the 48 tokens: " 1889. Locally nicknamed ..."
+$PYCPU -I lab/qwen4.py run $MQ4 $C4/prose-written-tokens.json $C4/prose-written 160        # the prompt and those 48
+$PYCPU -I lab/qwen4.py model-check $C4/prose-written $C4/model-check-prose-written.bin
+$PYCPU -I lab/qwen4_mtp.py check $MQ4 $HEAD4 $C4/prose-written $C4/prose-written-head.pt $C4/mtp-check-prose.bin 46
+```
+
+(The expert's check here was made by the same code reading the first file alone, while the second
+was still on its way: `Qwen4(MQ4, tensors_path=MQ4)`, then `expert-check`'s lines.)
+
+## The gate
+
+Each line one rig job; every one held.
+
+```
+$E check $MQ4 $C4/expert-check.bin
+$E verify $MQ4 $C4/warm-wiki-300.bin $C4/model-check-prose.bin --vram-gb 9 --still [--batch N]
+$E verify $MQ4 $C4/warm-wiki-300.bin $C4/model-check-qa-k8.bin --vram-gb 9 --top-k 8 --still [--batch 49]
+$E verify $MQ4 $C4/warm-wiki-300.bin $C4/model-check-prose-written.bin --vram-gb 9 --still [--batch 94]
+$E mtp $MQ4 $C4/warm-wiki-300.bin $HEAD4 $C4/mtp-check-prose.bin --vram-gb 9 --ram-gb 10
+$E back $MQ4 $C4/warm-wiki-300.bin $F/qwen-ref-code-tokens.bin --vram-gb 9 --still --batch 4 --tokens 8 --at 40 [--head $HEAD4]
+```
+
+| check | result | hash |
+|---|---|---|
+| the expert | 5.1e-7 of the largest output from the lab's | |
+| the prose prompt, 46 positions, one at a time and in batches of 2, 3, 4, 5, 6, 7, 8 and 46 | all 1,840 picks of 8 the lab's; the same most likely token at 46 of 46; KL −1.2e-9 on average; the experts' input within 1.6e-6 of its size; VRAM, RAM and the drive 65, 24 to 31 and 4 to 11% of the picks | `c01cb1a95f03ab1d` at every batch size |
+| the same without `--still` (experts move between VRAM and RAM as they run) | the same picks, tokens and KL | `29eeef05169b0f04` |
+| the same, `--batch 46 --trades 0` | the same | `15ee193a62a6592b` |
+| the indexer at a budget of 8, 49 positions, step and `--batch 49` | all 1,960 picks; 49 of 49; KL −2.7e-9; within 3.0e-6 | `ab9d8fa397960c8b` both |
+| the prose prompt and the engine's exact reply, 94 positions, step and `--batch 94` | all 3,760 picks; 94 of 94; KL −7.2e-10; within 4.5e-6. The 48 tokens the engine wrote are the lab's most likely at each of the 48 positions (the first leads the second by 1.02 nats at least) | `46df262d3e0cafc5` both, and with `--ram-gb 4` (7% of the picks from the drive) |
+| the same at `--vram-gb 4 --ram-gb 4 --batch 94` (26% of the picks from the drive) | the same | `0de40592d5e2ce7e` |
+| the head on its check file, 94 rows of 3 steps | every draft, every list of ten in order and every set of experts the lab's at every step; log-probabilities within 5.2e-5; the GPU's ten best the CPU's at 282 of 282 steps; its cache the same bits filled by the chains and in runs of 8 | cache `eed15236e4922751` |
+| going back to position 40 of the code prompt, without and with the head | the same picks and the same bits of the reply's logits as from zero | `ef9e70d34fde17a3` both |
+
+A wrong engine looks different: the indexer's file read without `--top-k 8` (a budget of 2,048,
+so every position is read where the lab's pass read 8) gives 1,172 of 1,960 picks other than the lab's,
+the first at token 11, layer 4, and KL 0.14.
+
+**Flash-Next's gates** print the hashes `CONTRIBUTING.md` lists, on the same commit (that section's
+commands): the loader's changes do not reach its files (its main file has no
+`nextn_predict_layers`, its n-gram table is Q4_0 in the embedding's file, its head Q4_0, its template
+Flash-Next's).
+
+## Speeds
+
+`$E run` writes 250 tokens after a prompt, the most likely each time, as chat.sh's words start the
+engine: a context of 32,768, 24 GB of RAM for experts, 1.2 GB of VRAM left to other programs, and the
+experts' VRAM buffers not mapped for the CPU (`KEYHOLE_BAR=0`, next section):
+
+```
+KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_TIMES=1 $E run $MQ4 $C4/warm-wiki-1200.bin PROMPT --tokens 250 --ctx 32768 --ram-gb 24 [--no-wait 0] [--head $HEAD4]
+```
+
+The code reply three rounds, the four modes in turn (the second round in the other order); the
+prose reply two:
+
+| mode | the code reply (`$F/qwen-code-prompt.bin`, 1,354 tokens) | the prose reply (`$F/qwen-ref-prose-tokens.bin`, 46) |
+|---|---|---|
+| exact | 71.6, 72.4, 71.9 tok/s | 67.6, 69.5 |
+| exact, with the head | 80.2, 80.3, 77.8 (2.14 tokens a pass, 133 of 146 drafts kept) | 70.3, 72.5 (2.00 a pass) |
+| never waiting (`--no-wait 0`) | 73.8, 73.0, 72.8 | 73.8, 74.1 |
+| never waiting, with the head | 77.0, 76.9, 73.1 (2.55 tokens a pass, 152 of 209 to 217 kept) | 73.9, 74.4 (2.36 a pass) |
+
+The code prompt was read at 387 to 452 tok/s. At the load VRAM held 3,225 experts without the head
+and 2,680 with it, RAM 7,154: 9,834 to 10,379 of the 10,240, so a written token read 0.0 to 0.7
+experts a token from the drive, and never waiting has almost nothing to stand in for. It gains 2%
+without the head on the code reply and 8% on the prose one; with the head it drafts more (up to
+three a pass where exact mode drafts fewer) and is no faster than exact mode with the head on the code
+reply.
+
+**The tokens.** Exact mode wrote the same 250 tokens in every round of the code reply and of the
+prose reply. With the head it wrote them in two rounds of three on the code reply and in both of the
+prose reply; in the third it parted from them at written token 162 (10027 for 75). The VRAM held
+other experts in that run (the moves follow the reads), and an expert computed by the GPU and by
+the CPU differ in their last bits; with the VRAM pinned (`--vram-gb 8`, one run each) the reply with
+the head and without it are the same 250 tokens. Never waiting without the head wrote exact mode's
+code reply three times and another prose reply; with the head another reply each time.
+
+**Where a token's time goes**, exact, the code reply, round 1 (`KEYHOLE_TIMES=1`): on the GPU's
+clock 12.6 ms a token: the layers up to their picks 5.65, the shared and VRAM experts 4.27 (14.1 us a
+VRAM expert), idle until the CPU's sums 1.71, the output 1.00; on the CPU's, 51.6 us an expert of RAM.
+
+## VRAM the CPU writes
+
+Where the GPU has a copy engine and the CPU may write VRAM, the engine makes the experts' buffers
+mapped so that a move is packed straight into its slot (`Qwen4::moves_dma`, results/qwen.md, "The
+moves packed straight into VRAM"). For this model, past about 2,900 experts in VRAM (9.7 GB) the
+mapped buffers make the GPU's experts slow: exact, the code reply, VRAM as full as the budget allows
+(`--vram-gb 15`, 0.5 GB spare, 3,404 to 3,435 experts), two rounds each:
+
+| | tok/s | the GPU's shared and VRAM experts, ms a token |
+|---|---|---|
+| mapped | 52.68, 52.71 | 9.34 (107 to 112 us a layer, 16.7 to 17.5 us a VRAM expert) |
+| not mapped (`KEYHOLE_BAR=0`) | 72.90, 73.42 | 4.31, 4.33 (5 us a layer, 14.1 to 14.2 us a VRAM expert) |
+
+With the buffers mapped, one run each at a VRAM pin (`--vram-gb G`, 0.5 GB spare): without the head
+2 GB 55.2, 4 GB 65.9, 6 GB 69.7, 7 GB 70.5, 8 GB 71.3 and 71.5, 9 GB 72.1, 10 GB 52.9, all 52.8 tok/s;
+with it 6 GB 77.9, 7 GB 78.9, 8 GB 80.6, 9 GB 71.6, all (2,890 experts) 68.8. Never waiting with
+the head at chat.sh's spare: not mapped 77.2 and 78.0 tok/s, mapped at 8 GB 75.5 and 75.3. So
+`chat.sh`'s words for this model start the engine with `KEYHOLE_BAR=0`. Why a mapped buffer of
+this size is slow was not looked into; Flash-Next's experts in VRAM take about 9.8 GB, near the
+same size, and were not measured here.
+
+## Two sessions in the app, exact mode: 75.5 and 67.4 tok/s (2026-12-04)
+
+Two real sessions in the Keyhole app's own chat window, both in the mode `qwen4-35b-exact` (exact,
+with the drafting head; `KEYHOLE_BAR=0`). The app's record of its loads names the mode and the
+context of each; the engine's line "never waiting, the reads behind the token by ..." is printed in
+every mode and says nothing of it (an exact session's lines of picks have no "stood in for"). Their
+engine logs are kept as `results/cache/code-2026-12-04-app.log` and `code-2026-12-04-app2.log` (not
+shipped) and read by `python -I lab/logparts.py`.
+
+| | the first session | the second session |
+|---|---|---|
+| the engine as built at | `a58e47f` | `1a621e0` |
+| context; experts in VRAM at the load | 98,304; 2,614 | 131,072; 2,531 |
+| requests; tokens written | 20; 25,062 | 109; 81,097 |
+| **written, tok/s** | **75.53** | **67.35** |
+| at prompts under 16k, 16k to 32k, 32k to 48k | 78.16, 70.95, none | 70.67, 66.06, 66.85 |
+| the longest prompt; sheds | 26,896; none | 49,014; 3 |
+| passes; tokens a pass; drafts kept | 11,487; 2.12; 87.1% | 47,286; 1.71; 87.6% |
+| the CPU's experts, us an expert | 56.1 | 55.0 |
+| read | 2,556 tokens in 11.9 s | 73,400 tokens in 255.2 s (three re-reads after sheds) |
+
+The second session is slower in the same bands by 7 to 10%: its larger context leaves 83 fewer experts
+in VRAM at the load and takes more of them back as it fills, and it went deeper. Both are one mode, so
+they say nothing of exact against never waiting.
+
+**By the positions a pass checked**, ms a pass (the head drafts while its confidence stays at 0.7 or
+above, so a pass checks one position when it drafts nothing):
+
+| the first session | passes | tokens a pass | ms a pass | ms a token | drafting | the layers up to their picks | the GPU's experts | the GPU idle for the CPU's sums | the output |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 position | 2,818 | 1.00 | 18.6 | 18.6 | 1.76 | 6.71 | 3.71 | 3.65 | 1.02 |
+| 2 positions | 4,055 | 1.96 | 26.6 | 13.6 | 3.44 | 8.26 | 6.35 | 5.69 | 1.05 |
+| 3 positions | 3,138 | 2.75 | 33.5 | 12.2 | 5.04 | 12.17 | 8.96 | 3.46 | 1.10 |
+| 4 positions | 1,476 | 3.36 | 37.6 | 11.2 | 5.06 | 13.60 | 11.06 | 3.74 | 1.17 |
+
+| the second session | passes | tokens a pass | ms a pass | ms a token | drafting | the layers up to their picks | the GPU's experts | the GPU idle for the CPU's sums | the output |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 position | 20,705 | 1.00 | 18.0 | 18.0 | 1.77 | 6.79 | 3.90 | 2.91 | 1.02 |
+| 2 positions | 16,883 | 1.94 | 27.4 | 14.1 | 3.47 | 8.35 | 6.29 | 6.32 | 1.05 |
+| 3 positions | 7,551 | 2.70 | 36.3 | 13.4 | 5.12 | 12.36 | 8.37 | 6.51 | 1.10 |
+| 4 positions | 2,147 | 3.27 | 42.7 | 13.1 | 5.09 | 13.83 | 9.91 | 9.64 | 1.18 |
+
+- **Most passes are short.** 60% of the first session's passes and 80% of the second's checked one or
+  two positions. A pass of one position takes 18.0 to 18.6 ms where a step without the head takes
+  about 13.9 (72 tok/s on the code reply, above): the head's one step that drafts nothing (1.8 ms),
+  and the path of a short run, on which the CPU encodes and submits the run's commands while it runs
+  (3.3 to 3.6 ms a pass of one position, 6.2 to 6.4 of two, none in a run in halves).
+- **A further position costs most of a step.** 8.0 to 9.4 ms for the second, 6.9 to 8.9 for the third,
+  4.1 to 6.4 for the fourth: its experts are its own (8 of 256 a layer), a third of them computed
+  by the CPU from RAM at 55 us each.
+- **In the long passes both sides are busy.** A run in halves of the second session: the GPU 21.1 ms
+  of work (the two halves' layers 12.4, their experts 8.7) and the CPU 20.8 (the experts RAM holds).
+
+## The experts in 4 bits, and what a pass needs: 98 to 120 tok/s (2026-12-04)
+
+The two sessions above say where a token's time goes on the 8-bit file: the CPU computes a third of a
+token's experts from RAM at 55 us each (5 ms a token, the RAM's rate), and most passes are short.
+What follows was measured with `engine run`, one run each, a rig job each; no control was run.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 [SWITCHES] $E run MODEL engine/fixtures/qwen4-35b-warm-wiki-1200.bin PROMPT \
+    --tokens 600 --ctx 131072 --ram-gb 24 --batch 1024 [--head $HEAD4] [--temperature 1 --top-p 0.95 --top-k 20 --seed 1]
+```
+
+PROMPT is `$C/qwen-keep/chat.bin` (10,000 tokens of a session in the chat format: a system prompt
+with tools, questions, calls, results, answers) or `$C/qwen-engine/code.bin` (the code prompt, 1,354
+tokens). Without the sampling flags a run writes the most likely token.
+
+**The file.** `MQ4E`, the 8-bit file with its routed experts in IQ4_NL and every other tensor as it
+was, made by llama.cpp's own tool (b12977) in 445 s:
+
+```
+llama-quantize --allow-requantize --keep-split --tensor-type ffn_gate_exps=iq4_nl --tensor-type ffn_up_exps=iq4_nl \
+    --tensor-type ffn_down_exps=iq4_nl $MQ4 $D/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL Q8_0 16
+```
+
+| file | bytes | SHA-256 |
+|---|---|---|
+| `Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf` | 21,723,963,232 (38,232,743,776 in 8 bits) | `216a378946c5bd49c14f0da25df02e9c0d517d7b6b2e49779d7366453b8ad145` |
+| `...-00002-of-00002.gguf`, the n-gram table | 21,760,487,616 | `537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e`, the 8-bit file's own second part |
+
+Its dry run converts the 123 tensors of the experts (41 blocks of three, the drafting block's
+among them) and nothing else; the engine loads it with no change (it reads IQ4_NL experts as
+Flash-Next's). An expert is 1.77 MB for 3.34.
+
+**The gate**, against the lab's pass over the same file (`lab/qwen4.py run MQ4E
+$F/qwen-ref-prose-tokens.json`, 16 s; `model-check`): `verify MQ4E $C4/warm-wiki-300.bin
+$C4/iq4/model-check-prose.bin --vram-gb 9 --still` gives all 1,840 picks, the same most likely
+token at 46 of 46, KL 1.3e-9, hash `7b1ae35bde8da98a`.
+
+**How far from the 8-bit file.** The 8-bit file's exact run kept (`--save`, 250 tokens after the
+code prompt and after the prose prompt, the most likely token, no head, `--ctx 32768`) and followed
+by this file (`--follow`): the same most likely token at 241 of 249 positions (96.8%) with a mean KL
+of 1.68e-2 on code, and at 243 of 249 (97.6%) with 3.86e-2 on prose. For scale, Flash-Next never
+waiting against its exact mode: 97.2% and 94.8%, KL 1.35e-2 to 1.76e-2 (`results/qwen.md`). The
+experts were requantized from the 8-bit file with no importance matrix; from the BF16 original, or
+with one, was not tried.
+
+**Speed.** The most likely token, 600 tokens, a context of 131,072 (the passes' costs are of one
+position, two, three, four):
+
+| after the session-like prompt | tok/s | experts in VRAM | picks from VRAM | ms a pass |
+|---|---|---|---|---|
+| 8 bits, no head | 72.67 | 3,202 | 77.3% | |
+| 8 bits, the head as the launchers had it (halves, no warm-up) | 66.54 | 2,519 | 61.7% | 19.9, 27.6, 33.7, 38.6 |
+| 8 bits, the head, `KEYHOLE_WARM=64 KEYHOLE_HEAD_LIST=65536` | **77.28** | 2,638 | 70.8% | 16.9, 23.6, 29.0, 35.4 |
+| 4-bit experts, no head | 87.52 | 6,047 | 92.1% | |
+| 4-bit experts, the head (halves) | 94.36 | 4,758 | 85.6% | 13.9, 18.7, 25.8, 28.6 |
+| 4-bit experts, the head, `KEYHOLE_HALVES=0` | 98.46 | 4,758 | | 14.0, 18.6, 22.1, 24.0 |
+| the same with `KEYHOLE_WARM=64` | 98.35 | 4,757 | | 14.0, 18.7, 21.8, 23.4 |
+| 4-bit experts, the head, one piece, `KEYHOLE_HEAD_LIST=65536` | **101.61** | 4,982 | | 13.3, 17.0, 19.6, 21.0 |
+
+| after the code prompt | tok/s | experts in VRAM | picks from VRAM | ms a pass |
+|---|---|---|---|---|
+| 4-bit experts, no head | 88.73 | 6,047 | 92.5% | |
+| 4-bit experts, the head, `KEYHOLE_HALVES=0` | 110.81 | 4,758 | 88.0% | 14.7, 18.2, 22.0, 24.7 |
+| the same with `KEYHOLE_HEAD_LIST=65536` | **120.30** | 4,982 | 88.9% | 13.9, 16.6, 19.6, 22.4 |
+| the same as the first with the experts' VRAM mapped (`KEYHOLE_BAR=1`) | 107.56 | 4,758 | | 15.6, 18.7, 22.5, 25.2 |
+
+Drawn as the server draws (seed 1), after the session-like prompt: 8 bits with the head 63.45
+tok/s and without it 66.20; 4-bit experts without the head 91.02, with it 112.63, with
+`KEYHOLE_HEAD_LIST=65536` 109.32 and with 32,768 104.33. Drawn texts part from run to run (a run's
+sums follow where its experts sit, and a draw near a boundary falls the other way), and with the
+text how often the head drafts: 15 to 49% of these runs' passes checked one position. So the
+drawn runs are compared by what a pass of each length costs, not by their tok/s.
+
+- **The experts in 4 bits take the CPU out of the way.** VRAM holds 4,758 to 6,047 of the 10,240
+  experts for 2,519 to 3,202 and serves 86 to 93% of the picks for 62 to 77%; the CPU's experts fall
+  from 6.0 to 6.9 ms a pass of one position to 0.7 to 2.3. Without the head 87.5 tok/s for 72.7.
+- **Then a run in halves loses.** With little left for the CPU to compute, the second half's read
+  of the layers' weights is paid for nothing: a pass of three 25.8 ms in halves for 22.1 in one
+  piece, of four 28.6 for 24.0. On the 8-bit file the halves and the piece are level (33.5 to 36.3
+  ms a pass of three either way).
+- **The head's drafts over 65,536 tokens** (`KEYHOLE_HEAD_LIST`): a draft step 0.9 to 1.0 ms for
+  1.7 (its 508 MB output matrix is most of a step), 224 experts more in VRAM. On code the drafts
+  are kept as before (1.93 tokens a pass of two for 1.94) and the reply gains 8.6%; after the
+  session-like prompt a pass of two keeps 1.78 for 1.93 and the reply gains 3.2%.
+- **The cache warm-up with the head** (`KEYHOLE_WARM=64`, which also puts a checking run in one
+  piece): on the 8-bit file, where the GPU waits for the CPU in every layer, with the list a pass
+  3 to 4 ms shorter and the reply 16% faster; on the 4-bit one, where it has no such wait, nothing.
+- **Mapped VRAM** costs this file 3% as well (0.5 to 0.9 ms a pass).
+
+**The head in 4 bits too** (`mtp-Qwen4-35B-A3B-Q4_0.gguf`, 1,069,870,560 bytes for 2,006,805,984:
+`llama-quantize --allow-requantize --output-tensor-type q4_0 --token-embedding-type q4_0 ... Q4_0`,
+3.5 s; the engine reads a Q4_0 head as Flash-Next's). With the 4-bit experts, one piece, the most
+likely token: after the code prompt 115.00 tok/s for the 8-bit head's 110.81 (a pass 14.1, 17.1,
+20.0 and 22.4 ms; a draft step 1.0 to 1.2 ms for 1.7; 5,143 experts in VRAM for 4,758), and with
+the list 121.49 for 120.30 (13.6, 16.5, 19.3, 21.4 ms; 5,262 experts); after the session-like prompt
+with the list 103.35 for 101.61 (12.9, 16.4, 19.5, 20.6 ms). Its drafts are kept about as often (a
+pass of two wrote 1.91 to 1.95 tokens on code, 1.82 after the session-like prompt). Not checked:
+this head against the lab's (`engine mtp` needs the lab's file for it); a wrong draft costs time,
+not text.
+
+So the launchers' and the app's words: `qwen4-35b-q4` (this file, with the head's 4-bit copy where it
+is there, exact, the head,
+`KEYHOLE_HALVES=0`, `KEYHOLE_HEAD_LIST=65536`, 16 GB of RAM, which hold every expert VRAM does not),
+and for the 8-bit words `KEYHOLE_WARM=64` and `KEYHOLE_HEAD_LIST=65536`. With the 4-bit word's
+settings and a context of 32,768 the engine loads 5,400 experts into VRAM.
+
+**Where a token's time goes now** (4-bit experts, the head, one piece, the list; the most likely
+token after the session-like prompt; 9.82 ms a token, 1.62 tokens a pass): the layers up to their
+picks 4.33, the GPU's experts 2.11, drafting 0.96, the GPU idle for the CPU 0.92, the output 0.64,
+the rest 0.87. Weighted by the second session's passes (44% of one position, 36% of two, 16% of
+three, 4.5% of four), the costs of a pass without the list give 10.2 ms a token and with it 8.9;
+by the first session's (25, 35, 27 and 13%), 9.0 and 7.9.
+
+Not measured: a session with these settings; the files' answers on tasks; the never-waiting word
+with the new switches.
+
+## A session on the 4-bit word: 115.8 tok/s (2026-12-04)
+
+A real session through the Keyhole app on `qwen4-35b-q4` at `eb49ac6` (the experts in 4 bits, the
+head's 4-bit copy, one piece, the head's list; a context of 32,768), drawn as the server draws. Its
+engine log, kept as `results/cache/code-2026-12-04-app3.log` (not shipped), read by `python -I
+lab/logparts.py`: 5,502 experts in VRAM at the load; 20 requests wrote 31,096 tokens at **115.84
+tok/s**, 8.63 ms a token (117.89 at prompts under 16k tokens, 113.46 from 16k to 32k; one shed). Per
+token on the GPU's clock: the layers up to their picks 3.81, the experts 1.88, idle for the CPU 0.28,
+the output 0.48. The CPU's experts 28.6 us each. The head: 15,250 passes, 2.00 tokens a pass, 85% of
+its drafts kept. Prompts: 8,276 tokens read in 18.9 s.
+
+| positions a pass checked | passes | tokens a pass | ms a pass | ms a token | drafting | layers | experts | idle | output |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 3,949 | 1.00 | 13.1 | 13.1 | 0.89 | 6.70 | 2.67 | 0.47 | 1.01 |
+| 2 | 6,010 | 1.93 | 17.1 | 8.9 | 1.48 | 8.36 | 4.00 | 0.52 | 1.03 |
+| 3 | 4,025 | 2.68 | 20.1 | 7.5 | 2.15 | 9.22 | 5.03 | 0.75 | 1.08 |
+| 4 | 1,266 | 3.22 | 21.9 | 6.8 | 2.16 | 9.87 | 5.79 | 1.00 | 1.14 |
+
+A further position cost 4.0, 3.0 and 1.8 ms and wrote 0.93, 0.75 and 0.54 tokens more: 3.3 to 4.3 ms a
+token gained, against the session's 8.63. So drafting deeper should pay on this file, where the
+floor the head must keep (0.7, set for Flash-Next's exact mode, whose further positions read the
+drive) stops most passes at one or two.
+
+It does not: the later drafts are kept too rarely. The 4-bit word's settings, 600 tokens after the
+code prompt, the most likely token, `--sure P` (one floor at every depth) and `--draft K`, one run
+each (a context of 65,536):
+
+| drafts, floor | tok/s | tokens a pass | ms a pass by the positions it checked (1, 2, 3, 4, 5) |
+|---|---|---|---|
+| 3, 0.7 (the word's) | 121.87 | 2.01 | 13.4, 16.2, 18.7, 21.1 |
+| 3, 0.5 | 121.66 | 2.17 | 13.9, 16.5, 19.3, 20.7 |
+| 3, 0.35 | 120.83 | 2.23 | 14.9, 16.2, 19.1, 20.5 |
+| 3, 0.2 | 119.64 | 2.33 | 18.7, 16.1, 19.1, 20.5 |
+| 5, 0.3 | 121.09 | 2.36 | 15.1, 16.3, 19.4, 21.5, 25.9 |
+| 7, 0.3 | 119.76 | 2.36 | 16.1, 16.5, 19.6, 21.6, 26.1 |
+| 7, 0.15 | 114.68 | 2.45 | (2) 17.0, 19.3, 21.6, 25.2 |
+
+At a floor of 0.2, 55 to 57% of the drafts were kept; llama.cpp, which always drafts three with the
+same head, kept 52% on the code reply's first 250 tokens (above: 2.57 tokens a pass). So the head's
+acceptance is its own, not a different way of chaining its steps (llama.cpp's graph feeds a further
+step the block's own hc-wide residual, as the engine does).
+
+## After the ninth kernel pass and drafts copied from the context: 7.70 ms a token on code (2026-12-04)
+
+`main` at `ac13066`: the kernels' ninth pass ([qwen-kernels.md](qwen-kernels.md)) and drafts copied
+from the context ([qwen.md](qwen.md), "Drafts copied from the context"), both on by default. The
+4-bit word's settings (exact, the head's 4-bit copy, one piece, the head's list, `--ram-gb 16`,
+`--ctx 65536`), 600 tokens, the most likely token, one run each:
+
+| prompt | tok/s | ms a token | tokens a pass | experts in VRAM |
+|---|---|---|---|---|
+| the code prompt (two runs) | 129.86, 129.89 | 7.70, 7.72 | 2.10 | 5,370 |
+| the session-like prompt | 108.24 | 9.26 | 1.59 | 5,370 |
+| the same, `KEYHOLE_LOOKUP=0` | 108.46 | 9.23 | 1.59 | 5,369 |
+| `engine/fixtures/qwen4-35b-copy-again.bin` (a file written again) | 267.94 | 3.74 | 7.31 | 5,369 |
+| `engine/fixtures/qwen4-35b-copy-edit.bin` (an edit's old lines) | 255.04 | 3.92 | 7.14 | 5,369 |
+
+The code prompt meets the target of 7.7 ms a token; the session-like prompt, where little repeats
+and the head's drafts are kept less, does not. There a pass of two positions costs 15.2 ms, of which
+drafting is 1.32, the GPU's idle wait for the CPU's sums 1.00 (the CPU's experts are at RAM's rate,
+some 29 us each), and the CPU's own steps between two runs (the rows, the first submission, the
+picks, taking back) some 0.6.
+
+**A scripted Claude Code session** (`lab/session.py session`: eight requests as Claude Code sends
+them, its tools, fixed results, temperature 0, replies of 384 tokens at most), the 4-bit word's
+settings with the embedding table in RAM (`a1cd186`, which also lets go of unused commands after a
+run's first submission), against the engine before the night's merges (`9a12c15`), the same 1,018
+tokens written:
+
+```
+KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_BAR=0 KEYHOLE_SPARE_GB=1.2 python -I lab/session.py session ENGINE OUT     $D/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf engine/fixtures/qwen4-35b-warm-wiki-1200.bin --ctx 32768 --ram-gb 16 --head $D/mtp-Qwen4-35B-A3B-Q4_0.gguf
+```
+
+| engine | written | the eight replies, tok/s |
+|---|---|---|
+| `9a12c15` | **123.8 tok/s** (8.2 s) | 101.6, 124.5, 115.8, 131.2, 135.7, 139.9, 130.6, 113.2 |
+| `a1cd186` | **152.2 tok/s** (6.7 s, 6.57 ms a token) | 95.4, 156.4, 139.7, 166.3, 190.0, 215.1, 146.9, 120.0 |
+
+Its replies are calls, edits of a file it has read among them, where copied drafts pay most.
+
+At `4d5c1ad` (with the tenth kernel pass and the prompt's read of the same night), the same
+session: 14.5 s in all where `9a12c15` took 17.9; reading 7.7 s for 9.6, and the 1,018 tokens
+written at **154.2 tok/s** (6.48 ms a token). The same build on 600 tokens, the most likely token:
+the code prompt 131.12 tok/s (7.63 ms a token by the passes), the session-like prompt 109.73 (9.11
+ms); the session-like prompt's 10,000 tokens read at 679.26 tok/s, the code prompt's 1,354 at
+571.92.
+
+**The 8-bit word** (`qwen4-35b-exact`'s settings: `KEYHOLE_WARM=64 KEYHOLE_HEAD_LIST=65536
+KEYHOLE_TABLE=1`, the 8-bit head, `--ram-gb 24`, `--ctx 65536`), the same build, 600 tokens, the
+most likely token: the code prompt 103.73 tok/s, the session-like one 81.36 (2,695 experts in VRAM;
+VRAM served 71.5 and 66.7% of the picks). The evening's runs of the same word wrote 66.5 to 77.3.
+
+Flash-Next in exact mode with its head (the code prompt, 250 tokens, the most likely token): copied
+drafts on, 32.75 tok/s; off, 33.14. Their further copies of the recurrent state take 170 experts of
+VRAM there (2,205 to 2,035), and this prompt has nothing to copy.
+
+## On llama.cpp
+
+The same prompt and length on llama.cpp's server, one run each (2026-12-04), with llama.cpp's own
+placement (`-fitt 1024`: it fits what it can into VRAM with 1,024 MiB spare and maps the rest of
+the experts from the file), the code prompt's 1,354 tokens sent as tokens, 250 written at
+temperature 0:
+
+```
+llama-server -m $MQ4 -fitt 1024 -c 4096 -np 1 --port 8091 [-md $HEAD4 --spec-type draft-mtp]
+POST /completion {"prompt": [the 1,354 tokens], "n_predict": 250, "temperature": 0, "cache_prompt": false}
+```
+
+| llama.cpp | the prompt, tok/s | written, tok/s |
+|---|---|---|
+| b12675, with `--override-kv tokenizer.ggml.pre=str:qwen35` (it does not know the pre-tokenizer `qwen4`) | 31.5 | 14.9 |
+| b12977 | 35.4 | 13.8 |
+| b12977 with the head (`--spec-type draft-mtp`: 52% of its drafts kept, 2.57 tokens a pass) | 30.0 | 19.0 |
+
+The engine on the same prompt (above) reads it at 387 to 452 tok/s and writes at 72 tok/s exact and
+78 to 80 exact with the head. llama.cpp leaves the drafting block in the main file unused
+("unused tensor blk.40.nextn...") and takes the head from its own file with `-md`. Not run: other
+placements by hand (`--n-cpu-moe N`), or `--load-mode none`, which its log suggests but which would
+load the 22 GB n-gram table into RAM.
+
+## Not checked
+
+- The model's answers: no task was given to it here, and the chat window, the server and Claude
+  Code were not run with it (the launchers were edited, not run).
+- Sessions: every speed here is of one prompt and a 250-token reply; a long context was not
+  measured (its keys take VRAM from the experts, and then never waiting may matter more).
+- How near the never-waiting replies are to exact mode's in KL; only whether the tokens are the same.
+- The lab's lead of 10027 over 75 at the code reply's token 162, where two exact runs parted.
+
+## A LoRA adapter on the 4-bit-experts file (2026-12-04)
+
+`UnderTides/Qwen4-35B-A3B-Heretic-LoRA` at revision `5890aaed`, its file
+`Qwen4-35B-A3B-Heretic-LoRA-f16.gguf` (2,101,024 bytes, SHA-256 `1a57b0cc…5664da4`): llama.cpp's
+adapter format, architecture `qwen4exp`, rank 3, alpha 3, F16; 80 pairs on layers 0 to 39, for
+`attn_output` (10), `ssm_out` (30) and `ffn_down_shexp` (40). None is a routed expert's, so every pair
+merges into a tensor the GPU holds in Q8_0.
+
+```
+MODEL=Qwen4-35B-A3B-Q8_0-experts-IQ4_NL HEAD=mtp-Qwen4-35B-A3B-Q4_0.gguf RAM=16 CTX=32768 GREEDY=1 \
+  run.sh heretic-q4 code 200 KEYHOLE_LORA=models/Qwen4-35B-A3B-Heretic-LoRA/Qwen4-35B-A3B-Heretic-LoRA-f16.gguf \
+  KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1
+KEYHOLE_LORA: 80 tensors merged from ...: rank 3, scale 1 (alpha 3), in 0.2 s
+loaded in 10.8 s: 5212 experts in VRAM, room for 8979 in RAM (locked)
+written: 200 tokens in 1.5 s = 132.58 tok/s
+```
+
+One run, the code prompt, the most likely token: as fast as without the adapter. Not checked: what it
+changes in the replies, and how many of the head's drafts are kept over a session with it.
+
+## An uncensored copy in the 4-bit-experts layout: 138.5 and 139.9 tok/s (2026-12-04)
+
+OpenUncensored's `Qwen4-35B-A3B-Uncensored-Q8_0.gguf` (revision `81a0b3d8`, 59,402,710,592 bytes, SHA-256
+`5bfd1e957ebb901c1737ba6253f1fa1aa4bf1047355a06c4903d48028eb3580f`, as its page gives it and as computed
+here in 130 s), made into the layout of `qwen4-35b-q4` by the two commands of
+[docs/qwen4-35b.md](../docs/qwen4-35b.md), section 10: `lab/gguf_retype.py` retyped 193 of 882
+tensors in 90 s, and `llama-quantize` (b12977) put the 120 expert tensors (40 layers of three; the
+file has no drafting block) in IQ4_NL in 434 s. Its quantization summary: 56,330.73 MiB (8.51 bits a
+weight) to 40,970.73 MiB (6.19).
+
+| file | bytes | SHA-256 |
+|---|---|---|
+| `Qwen4-35B-A3B-Uncensored-Q8_0-experts-IQ4_NL.gguf` | 42,971,934,272 | `2272e6c6eff61aaab005379e8b380002aa876e73b1a5b20cb8548f32aebbb602` |
+
+**Against the stock file in the same layout**, tensor by tensor (the stock file's two parts against
+this one; a script that reads both headers and compares each tensor's bytes, 43 s): the 882 tensors
+all have the stock file's names, shapes and types (the stock file has 30 more, the drafting block
+`blk.40.*`). 793 are the stock file's bytes. The ones that are not:
+
+| tensor | layers that differ | identical |
+|---|---|---|
+| `attn_output.weight` | 6: 11, 15, 19, 23, 27, 31 (the attention layers of 8 to 33) | 4 |
+| `ssm_out.weight` | 20, in 8 to 33 (the linear attention's layers there) | 10 |
+| `ffn_down_shexp.weight` | 26: 8 to 33 | 14 |
+| `ffn_down_exps.weight` | 26: 8 to 33 | 14 |
+| `ssm_a` | 11, from 0 to 36 | 19 |
+
+The first four are the edit as its maker describes it: every weight that writes to the residual
+stream in layers 8 to 33, and no other. The routed experts' gate and up matrices, which the edit
+leaves alone, came out of `llama-quantize` as the stock file's IQ4_NL bytes in all 40 layers. `ssm_a`
+(32 values a layer, F32) differs by one unit in the last place in one to three of its values in 11
+layers: a rounding of the converter that made the copy, a relative difference under 1.1e-7.
+
+**Speed**, the code prompt, the most likely token, 600 tokens, back to back in one sitting (the
+command of this page's other 4-bit runs: `--ctx 65536 --ram-gb 16 --batch 1024 --head mtp-Qwen4-35B-A3B-Q4_0.gguf`,
+`KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0`):
+
+| file | loaded | experts in VRAM | prompt | written | the head's drafts kept |
+|---|---|---|---|---|---|
+| uncensored | 14.9 s | 5,207 | 518.9 tok/s | 138.48 tok/s | 310 of 346, 2.07 tokens a pass |
+| stock | 10.9 s | 5,210 | 519.4 tok/s | 129.37 tok/s | 307 of 351, 2.05 tokens a pass |
+| uncensored again | 10.2 s | 5,207 | 530.8 tok/s | 139.93 tok/s | 310 of 346, 2.07 tokens a pass |
+
+The two runs of the uncensored file wrote the same 600 tokens. Its reply is another one than the
+stock file's from the seventh token on, so the difference in speed is the replies', not the files':
+the two files cost the same a token. The stock model's head keeps as many of its drafts on the edited
+model as on the stock one. Not checked: refusals (the maker's figures are not repeated here), the
+copy's quality on any benchmark, a session in the app.
+
+## 16-bit keys and values at 120,000 positions: 95.2% the same most likely token, KL 8.3e-3 (2026-12-05)
+
+The app's Qwen4-35B-A3B modes take a context of 262,144 only with `KEYHOLE_KV16=1`: 32-bit keys and
+values there would take 10.7 GB of VRAM. How far 16 bits move the output, at a context both take:
+the 4-bit-experts file, a prompt of the first 120,000 tokens of this repository's text (its docs and
+the engine's source, put into tokens with `$E tokens MQ4E @FILE OUT`), a context of 131,072, 250
+tokens written, the most likely token, no head:
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_TABLE=1 \
+  $E run MQ4E engine/fixtures/qwen4-35b-warm-wiki-1200.bin p120k.bin --tokens 250 --ctx 131072 --ram-gb 16 --batch 1024 --save kv32.save
+KEYHOLE_KV16=1 (the same) --follow kv32.save
+```
+
+| keys and values | loaded | VRAM used | the prompt | written | against 32 bits |
+|---|---|---|---|---|---|
+| 32 bits | 10.1 s, 6,100 experts in VRAM | 14.31 of 15.51 GB | 708.7 tok/s | 80.06 tok/s | |
+| 16 bits | 10.5 s, 6,250 experts in VRAM | 14.54 of 15.74 GB | 714.1 tok/s | 89.47 tok/s | the same most likely token at 237 of 249 (95.2%), KL 8.31e-3 |
+
+The KL is about half what the 4-bit experts cost against the 8-bit file on this page (1.68e-2 and
+3.86e-2), and above Flash-Next's 16-bit keys at short contexts (5.2e-3 on code, 3.7e-3 on prose:
+`results/qwen-lossy.md`). Written, 16 bits are 12% faster at this length, and not by the attention's
+reads: the GPU's layers up to their picks took 5.88 ms a token with 32-bit keys and 6.13 with 16-bit
+(`KEYHOLE_TIMES`). The difference is the experts. A load gives the keys of a full context the VRAM of
+experts that leave as the context fills: 3,000 of the 32-bit load's 6,100, 1,500 of the 16-bit load's
+6,250. At 120,000 positions VRAM served 87.9% of the written picks with 32-bit keys and 95.1% with
+16-bit, the CPU's experts took 2.7 and 1.0 ms a token, and the GPU waited for them 2.08 and 0.69 ms.
+One run each. Not checked: positions past 131,072, where 32 bits do not fit; prose or a conversation
+in the chat format as the prompt.
+
+The same runs' timings give the GPU's longest work at this length: a layer of a piece of 1,024
+positions took at most 75.8 ms from its start to the next layer's (a pair of pieces 3.09 s for all 40
+layers), and each layer's work is submitted on its own, as the CPU reads each layer's picks before
+the next. Windows resets a GPU engine whose work runs past 2 s (TDR): the engine's reading of a long
+prompt stays far under it, which makes the engine's own work an unlikely cause of the resets seen on
+this PC on 2026-12-04, some of which came with no engine running.
+
+## What a long context costs a token: the experts the keys push out of VRAM (2026-12-05)
+
+A real session of Claude Code on the engine: the 4-bit-experts word with its head, a context of
+262,144 with 16-bit keys, no shed; 262 requests, 269,694 tokens written at 119.43 tok/s, prompts of
+up to 253,611 tokens. Its load: 4,934 experts in VRAM, "3020 of the experts in VRAM are where a full
+context's keys and values go: they leave as it fills, a buffer's one every 1728 positions, and 1914
+stay". By the prompt's length (`python -I lab/logparts.py LOG`; ms a token):
+
+| prompt | under 16k | 16k to 32k | 32k to 48k | 48k to 100k | 100k and more |
+|---|---|---|---|---|---|
+| requests | 9 | 34 | 24 | 55 | 140 |
+| written, tok/s | 130.60 | 121.59 | 116.40 | 126.09 | 115.22 |
+| GPU: the layers up to their picks | 3.40 | 3.72 | 3.93 | 3.48 | 3.59 |
+| GPU: idle until the CPU's sums | 0.53 | 0.44 | 0.41 | 0.62 | 1.34 |
+| CPU: the experts that are there | 0.76 | 0.92 | 0.91 | 1.13 | 1.95 |
+
+The 42 requests with prompts of 200,000 tokens or more wrote 108.6 tok/s. The GPU's own layers grew
+by 0.19 ms a token from the shortest prompts to the longest; the GPU's wait for the CPU's experts
+grew by 0.81, and the CPU's experts by 1.19, as the keys took the room of experts that VRAM had
+served (the middle columns mix replies of other kinds: code is written faster than prose).
+
+The kernels that grow with the context, alone (kbench, random weights in this model's shapes, a step
+of one position with a timestamp after every kernel, 32-bit keys; `KBENCH_MODEL=35b kbench step POS 1
+5`), ms for all ten sparse-attention layers:
+
+| position | 1,000 | 131,072 | 250,000 |
+|---|---|---|---|
+| the indexer's scores | 0.055 | 0.427 | 0.695 |
+| the indexer's choice | 0.056 | 0.272 | 0.270 |
+| the attention's scores | 0.184 | 0.282 | 0.247 |
+| the attention's sums | 0.283 | 0.535 | 0.485 |
+
+The indexer reads every block's pooled key, 167.8 MB at 131,072 and 320 MB at 250,000 (393 and 461
+GB/s); past 2,050 positions the attention reads its 2,048 chosen positions however long the context.
+At 250,000 the step's other kernels were slower too (32.5 ms in all against 15.7 at 131,072): keys
+and values for 250,065 positions in 32 bits do not fit the card beside the weights, so that total is
+not a figure of the engine.
+
+A kernel reads blocks of keys and values from RAM over the card's link at 25 to 28 GB/s for lists of
+64 blocks of 16 KB or more, 5 us for a single block, and copies them exactly (`kbench hostgather`, 0
+of 8,388,608 words different): the rate a context's old positions kept in RAM would be fetched at.

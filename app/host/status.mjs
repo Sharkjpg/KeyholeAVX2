@@ -1,0 +1,100 @@
+// The engine's log, read as the page shows it.
+import fs from "node:fs";
+import { loadOf } from "../engine/load.mjs";
+
+/** What the engine's log says: the engine writes a line of
+ *  record for every finished request and, while it works, lines that begin with "now". Counts and seconds
+ *  only. `poll` reads what the log has gained; `view` is what the page shows; `live` is the request the
+ *  latest "now" line is about, by the id its reply's stream carries (`msg_N`): the prompt's tokens it reads,
+ *  or the tokens it has written so far (the engine says so about once a second). The load's lines (engine/load.mjs)
+ *  are in `view().load` from the moment the engine has said them, before its server answers. `take`, if given, gets every
+ *  whole line `poll` reads, in order, as one text a poll (chat-log.mjs keeps them with the conversations). */
+export function reader(log, effort, take = null) {
+    const s = { model: "", mode: "", head: "", state: "", now: "", speed: "", used: 0, last: "", note: "" };
+    const n = { requests: 0, run: 0, kept: 0, read: 0, written: 0, wrote: 0, caps: 0, told: 0, tiers: [0, 0, 0, 0], stands: false, lean: false, lora: "", prompt: 0,
+        passes: 0, drafted: 0, made: 0, held: 0, bands: {}, rates: [], last: null, peakWrite: 0, peakRead: 0 };
+    let live = { id: "", reading: 0, written: 0 };
+    const num = x => Math.round(+x).toLocaleString("en-US"), rate = (count, seconds, digits = 0) => (count / Math.max(+seconds, 0.01)).toFixed(digits);
+    const rules = [
+        [/^now (msg_\d+): (?:reading (\d+) of \d+ prompt tokens|read \d+ of (\d+) in|written (\d+) in)/, m => { live = { id: m[1], reading: +(m[2] ?? m[3] ?? 0), written: +(m[4] ?? 0) }; }],
+        [/^(msg_\d+): \d+ prompt tokens/, m => { if (live.id === m[1]) live = { id: "", reading: 0, written: 0 }; }],
+        [/^loaded in [\d.]+ s: \d+ experts in VRAM/, (m, line) => {
+            Object.assign(s, { state: "Starting", mode: line.includes("never waits") ? "Never waits for the SSD" : "Exact", head: "off" });
+            if (line.includes("NOT locked")) s.note = "RAM is not locked: Windows may page experts out, and replies slow down";
+        }],
+        [/writing with the head: at most (\d+) drafts a pass/, m => { s.head = `on, up to ${m[1]} drafts a pass`; }],
+        [/^\s*KEYHOLE_IQ4:/, () => { n.lean = true; }],
+        [/^KEYHOLE_LORA: \d+ tensors merged from (.+?): ranks? /, m => { n.lora = m[1].split(/[\\/]/).pop().replace(/\.gguf$/i, ""); }],
+        [/^serving (\S+) on .*a context of \d+ tokens/, m => { Object.assign(s, { state: "Ready", model: m[1].replace(/-\d+-of-\d+$/, "").replace(/-(IQ4_NL|Q8_0|MXFP4)$/, " ($1)") }); }],
+        [/^msg_\d+: the thinking reached its cap/, () => { n.caps++; }],
+        [/^now msg_\d+: reading (\d+) of (\d+) prompt tokens/, m => { Object.assign(s, { state: "Reading", used: (n.prompt = +m[2]), now: `${num(m[1])} new tokens of a prompt of ${num(m[2])}`, speed: "" }); }],
+        [/^now msg_\d+: read (\d+) of (\d+) in ([\d.]+) s/, m => { Object.assign(s, { state: "Reading", now: `${num(m[1])} of ${num(m[2])} tokens`, speed: `${rate(m[1], m[3])} tok/s` }); }],
+        [/^now msg_\d+: written (\d+) in ([\d.]+) s/, m => { Object.assign(s, { state: "Writing", used: n.prompt + +m[1], now: `${num(m[1])} tokens`, speed: `${rate(m[1], m[2], 1)} tok/s` }); }],
+        [/^msg_\d+: (\d+) prompt tokens, (\d+) kept, (\d+) run in ([\d.]+) s = [\d.]+ tok\/s; (\d+) written in ([\d.]+) s = ([\d.]+) tok\/s; finish_reason (\w+)/, m => {
+            n.requests++; n.kept += +m[2]; n.run += +m[3]; n.read += +m[4]; n.written += +m[5]; n.wrote += +m[6];
+            // By the context the request held: a band of 16,384 tokens. Its tiers come with the next request's lines.
+            const band = Math.floor(+m[1] / 16384), b = (n.bands[band] ??= { requests: 0, written: 0, seconds: 0, told: 0, vram: 0, stood: 0 });
+            Object.assign(b, { requests: b.requests + 1, written: b.written + +m[5], seconds: b.seconds + +m[6] });
+            n.last = { band, written: +m[5] };
+            // A prompt of a few new tokens, or a reply of a few tokens, says nothing of the speed: neither counts here.
+            if (+m[3] >= 64) n.peakRead = Math.max(n.peakRead, (s.readRate = m[3] / Math.max(+m[4], 0.01)));
+            if (+m[5] >= 16) [n.rates, n.peakWrite] = [[...n.rates, +m[7]].slice(-60), Math.max(n.peakWrite, +m[7])];
+            const end = { length: ", cut at its limit", gone: ", interrupted" }[m[8]] ?? "";
+            Object.assign(s, { state: "Idle", now: "", speed: `${m[7]} tok/s`, used: +m[1] + +m[5], wrote: +m[5], rate: +m[7], last: `wrote ${num(m[5])} at ${m[7]} tok/s, read ${num(m[3])} at ${rate(m[3], m[4])} tok/s${end}` });
+        }],
+        [/^\s*the (\d+) tokens written before this prompt: VRAM ([\d.]+)%, RAM ([\d.]+)%, SSD ([\d.]+)% of their picks(?:; ([\d.]+)% stood in for)?/, (m, line) => {
+            n.told += +m[1];
+            for (const i of [0, 1, 2]) n.tiers[i] += m[1] * m[2 + i];
+            const b = n.last?.written === +m[1] ? n.bands[n.last.band] : null;
+            if (b) Object.assign(b, { told: b.told + +m[1], vram: b.vram + m[1] * m[2], stood: b.stood + m[1] * (+m[5] || 0) });
+            // With the head: its passes, the drafts it made and how many were kept.
+            const pass = /; (\d+) passes, (\d+) drafts made, (\d+) kept/.exec(line);
+            if (pass) {
+                Object.assign(n, { passes: n.passes + +pass[1], drafted: n.drafted + +m[1], made: n.made + +pass[2], held: n.held + +pass[3] });
+                s.pass = { perPass: m[1] / Math.max(1, +pass[1]), kept: +pass[2] ? pass[3] / pass[2] : null };
+            }
+            if (m[5]) [n.stands, n.tiers[3]] = [true, n.tiers[3] + m[1] * m[5]];
+        }],
+        [/^error: the engine has ended/, () => { s.ended = true; s.note ||= before; }], // code.sh's line, written when the engine's process is gone: what the log said last is why
+        [/panicked|^error(?!: the engine has ended)|^Error/, (m, line) => { s.note = line.trim(); }],
+    ];
+    let at = 0, held = "", before = ""; // how far the log is read, its last line if unfinished, and the line before the one at hand
+    const early = []; // the lines before the server's first, where the load's are
+    let served = false;
+    return {
+        poll() {
+            const size = log ? fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0 : 0;
+            if (size <= at) return;
+            const fd = fs.openSync(log, "r"), bytes = Buffer.alloc(size - at);
+            try { fs.readSync(fd, bytes, 0, bytes.length, at); } finally { fs.closeSync(fd); }
+            at = size;
+            const lines = (held + bytes.toString("utf8")).split(/\r?\n/);
+            held = lines.pop();
+            let grew = false;
+            for (const line of lines) {
+                for (const [rule, act] of rules) { const m = rule.exec(line); if (m) act(m, line); }
+                if (line.trim()) before = line.trim();
+                if (!served) { early.push(line); served = /^serving /.test(line) || early.length >= 400; grew = true; }
+            }
+            if (grew) s.load = loadOf(early) ?? undefined;
+            if (take && lines.length) take(lines.join("\n") + "\n");
+        },
+        view() {
+            const share = i => Math.round(n.tiers[i] / n.told);
+            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && `MTP ${s.head}`, `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
+            // counts: the rows' figures as numbers, for the side bar's panel to say them short
+            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean,
+                head: s.head, lora: n.lora, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, rates: n.rates,
+                session: n.wrote ? n.written / n.wrote : null, read: n.read ? n.run / n.read : null, lastRead: s.readRate ?? null, peakRead: n.peakRead || null, peakWrite: n.peakWrite || null, perPass: n.passes ? n.drafted / n.passes : null, keptShare: n.made ? n.held / n.made : null,
+                bands: Object.entries(n.bands).map(([band, b]) => ({ from: band * 16384, ...b })) };
+            const load = s.load, memory = load && `${num(load.vram)} experts in VRAM, room for ${num(load.ram)} in RAM${load.used ? `, VRAM ${load.used.toFixed(1)} of ${load.budget.toFixed(1)} GB` : ""}`;
+            return { model: s.model, state: s.state, now: s.now, speed: s.speed, used: s.used, note: s.note, ended: !!s.ended, started: at > 0, load: load ?? null, tiers: n.told ? [share(0), share(1), share(2)] : null, counts, rows: [
+                ["Model", s.model], ["Mode", how.filter(Boolean).join(", ")], ["Memory", memory], ["Last reply", s.last],
+                ["Session", n.requests && `${n.requests} ${n.requests === 1 ? "request" : "requests"}: wrote ${num(n.written)} at ${rate(n.written, n.wrote, 1)} tok/s, read ${num(n.run)} at ${rate(n.run, n.read)} tok/s`],
+                ["Kept", n.requests && `${Math.round(100 * n.kept / Math.max(n.kept + n.run, 1))}% of prompts from the context`],
+                ["Experts", n.told && `${share(0)}% VRAM, ${share(1)}% RAM, ${share(2)}% SSD${n.stands ? `, ${share(3)}% stand-ins` : ""}`],
+            ].filter(([, value]) => value) };
+        },
+        live: () => ({ ...live }),
+    };
+}

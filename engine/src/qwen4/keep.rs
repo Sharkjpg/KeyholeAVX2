@@ -1,0 +1,213 @@
+//! The context kept and taken back: checkpoints of the recurrent layers' state, `rewind` and
+//! `restart`.
+
+use super::*;
+
+/// What a sequence carries at `pos` that is not filed by position (`Qwen4::carried`), kept so
+/// that `rewind` can go back there.
+pub(super) struct Checkpoint {
+    pub(super) pos: usize,
+    before: [Option<u32>; 2], // the n-gram layer's two tokens
+    state: Buffer,            // in RAM (`Gpu::host`): one copy of each buffer of `carried`, end to end
+}
+
+/// Where a step's moves have the GPU copy the experts they take out of VRAM (`Qwen4::back`):
+/// memory in RAM the CPU reads (`Gpu::host`), an expert's room for each move a call of `trade`
+/// can make, as VRAM holds them (kernels::pack_expert); and the event the GPU sets once a
+/// call's copies are all there, which the store asks (`Store::copies_from`).
+pub(super) struct Back {
+    pub(super) buffer: Buffer,
+    pub(super) at: *const u8,
+    pub(super) event: vk::Event,
+}
+
+/// A checkpoint that stays whatever `leaves` says (`Qwen4::pin`), for a caller that knows where
+/// its next prompts will differ far from the context's end: one of each kind at a time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stay {
+    /// Where the system text and the tools end, which every conversation of a client starts
+    /// with (server.rs): a new conversation is read from there.
+    Start = 0,
+    /// The edge of what a server has shed of a conversation's history (server.rs): the next
+    /// shed is read from there.
+    Edge = 1,
+}
+
+impl Qwen4 {
+    /// Forgets the context: the next token is at position 0, and the state is zero.
+    pub fn reset(&mut self) {
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        // The head's residual before position 0 is zero too; its cache is written before it is read.
+        for buffer in self.state.iter().chain(self.head.as_ref().map(|head| &head.last)) {
+            enc.clear_buffer(buffer, 0, None);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.wait();
+        (self.pos, self.before, self.broken, self.ring, self.guess) = (0, [None; 2], false, 0, None);
+        if let Some(lookup) = &mut self.lookup {
+            lookup.cut(0);
+        }
+        self.written.copy_from_slice(&self.seeded);
+        self.spare.extend(self.checkpoints.drain(..).map(|c| c.state));
+        self.pinned = [None; 2];
+    }
+
+    /// The buffers that hold what a sequence at `pos` carries beside what is filed by position,
+    /// each with the bytes of one copy of it, where in the buffer that copy is, and where
+    /// `rewind` puts it back: the n-gram layer's history; every linear-attention layer's window
+    /// and S (the ring's copy, and back to the first: k::RING); the head's residual of the
+    /// position before; and of every attention layer the four raw keys of the block `pos` is
+    /// in, which the indexer has not pooled yet and whose places in their ring the positions
+    /// after them take (k::IDX_PREP): the same places going back.
+    pub(super) fn carried(&self, pos: usize) -> impl Iterator<Item = (&Buffer, u64, u64, u64)> {
+        let (copies, ring) = (self.copies as u64, self.ring as u64);
+        let state = self.state.iter().enumerate().map(move |(i, buffer)| {
+            let once = i == 0; // the n-gram history, kept once
+            let one = buffer.size() / if once { 1 } else { copies };
+            (buffer, one, if once { 0 } else { ring * one }, 0)
+        });
+        let block = ((pos / 4 * 4) % self.raw_ring) as u64 * RAW_KEY;
+        let raws = self.raws.iter().map(move |raw| (raw, 4 * RAW_KEY, block, block));
+        state.chain(self.head.iter().map(|head| (&head.last, head.last.size(), 0, 0))).chain(raws)
+    }
+
+    /// Keeps a checkpoint of the sequence where it is, for `rewind`, unless the last one is
+    /// fewer than `apart` positions back (or at this very position): the GPU copies what the
+    /// sequence carries into RAM, behind all that is submitted and waited for by nobody. Of
+    /// more than CHECKPOINTS one leaves (`leaves`), and its memory holds the new one.
+    pub(super) fn keep(&mut self, apart: usize) {
+        if self.pos < self.checkpoints.last().map_or(0, |c| c.pos) + apart.max(1) {
+            return;
+        }
+        let at: Vec<usize> = self.checkpoints.iter().map(|c| c.pos).chain([self.pos]).collect();
+        let state = match at.len() > CHECKPOINTS {
+            true => self.checkpoints.remove(leaves(&at, &self.pinned)).state,
+            false => self.spare.pop().unwrap_or_else(|| self.gpu.host(self.carried(0).map(|(_, one, _, _)| one).sum(), false).0),
+        };
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        let mut filled = 0;
+        for (buffer, one, from, _) in self.carried(self.pos) {
+            enc.copy_buffer_to_buffer(buffer, from, &state, filled, one);
+            filled += one;
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        self.checkpoints.push(Checkpoint { pos: self.pos, before: self.before, state });
+    }
+
+    /// Keeps a checkpoint where the sequence is, and from now on that one stays, in place of
+    /// the one of the same kind that stayed before, until the next call of that kind or until
+    /// the context goes back before it. For a caller that knows where its next prompts will
+    /// differ, far from the context's end, where `leaves` keeps few (`Stay`): the server's end
+    /// of the system text and the tools, from which a new conversation is then read, and its
+    /// edge of what it has shed of a conversation, from which the next shed is; not from an
+    /// earlier checkpoint or from zero. They are among the CHECKPOINTS, so while both stay the
+    /// others are six (`the_start_and_the_edge_stay`).
+    pub fn pin(&mut self, stay: Stay) {
+        self.keep(0);
+        self.pinned[stay as usize] = self.checkpoints.last().map(|c| c.pos).filter(|&pos| pos == self.pos);
+    }
+
+    /// Goes back to position `pos`, or before it, and returns where the next token now is;
+    /// the caller runs the tokens from there again. The state of the
+    /// linear-attention layers and of the n-gram layer sums up every position before, so it
+    /// goes back to the latest checkpoint at or before `pos` (`keep`; the later ones are gone
+    /// with the positions they were of), or with none starts over (`reset`) and returns 0.
+    /// After a step or batch that failed half way likewise: a checkpoint is all that reset
+    /// zeroes, as it was at its position. A position past the current one is already gone back
+    /// to.
+    pub fn rewind(&mut self, pos: usize) -> usize {
+        if pos < self.pos || self.broken {
+            while self.checkpoints.last().is_some_and(|c| c.pos > pos) {
+                self.spare.extend(self.checkpoints.pop().map(|c| c.state));
+            }
+            self.pinned = self.pinned.map(|stays| stays.filter(|&p| p <= pos)); // gone with the positions they were of
+            let Some(c) = self.checkpoints.last() else {
+                self.reset();
+                return 0;
+            };
+            // Each buffer's first copy gets the checkpoint's: the ring starts from there. The raw
+            // keys of the checkpoint's block go where they were.
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            let mut from = 0;
+            for (buffer, one, _, to) in self.carried(c.pos) {
+                enc.copy_buffer_to_buffer(&c.state, from, buffer, to, one);
+                from += one;
+            }
+            self.gpu.queue.submit([enc.finish()]);
+            (self.pos, self.before, self.broken, self.ring, self.guess) = (c.pos, c.before, false, 0, None);
+            if let Some(lookup) = &mut self.lookup {
+                lookup.cut(c.pos);
+            }
+        }
+        self.pos
+    }
+
+    /// Forgets the context. Exact, nothing else depends on the tokens
+    /// before, so no expert is read back: returns 0. Never waiting, it also puts VRAM's and
+    /// RAM's experts back to what they held when the mode was switched on, and forgets what was
+    /// wanted (what was written, `reset` forgets in both modes), so that what follows depends
+    /// on no token before it. Returns how many experts it read for that.
+    pub fn restart(&mut self) -> io::Result<usize> {
+        self.rewind(0);
+        if !self.no_wait {
+            return Ok(0);
+        }
+        self.switch_on()?;
+        self.wants.fill(0);
+        if let Some(rule) = &mut self.read_rule {
+            rule.seen.fill(0);
+        }
+        self.left.clear();
+        self.recent = tiers::Recent::new(self.slot.len());
+        // Each VRAM slot that holds another expert than it held then gets that one back, through
+        // RAM. First no expert is taken to be in those slots, or in VRAM at all if it is to go
+        // to another; then each comes in, 16 at a time, the tables written after each 16: so
+        // that a read that fails leaves the CPU's and the GPU's tables true, if not complete.
+        // The context is empty, so the keys' room is what it was then too, and the experts
+        // that left for it (`make_room`) come back with the others. The rows lent, if a long
+        // piece had their whole room: their holes get back what they held then, after the rows'
+        // last use of them (`lend_back`).
+        self.first = self.kept_first;
+        if let Some(lend) = self.lend.as_mut().filter(|lend| lend.out) {
+            lend.out = false;
+            let g = &mut self.grouped;
+            (g.slots, g.room) = lend.scratch[0];
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            self.gpu.barrier(&mut enc);
+            self.gpu.queue.submit([enc.finish()]);
+        }
+        if let Some(lend) = self.lend.as_mut() {
+            (lend.given, lend.coming) = (vec![], vec![]); // RAM goes back to what it held then (`Store::restore`)
+        }
+        let (experts, one) = (self.experts, self.store.expert_bytes());
+        let wrong: Vec<(u32, u32)> = (0..self.slot.len()).filter(|&id| self.kept[id] != NONE && self.slot[id] != self.kept[id]).map(|id| (id as u32, self.kept[id])).collect();
+        // A slot is one of its buffer's, which two layers share (`home`).
+        let to_fill: std::collections::HashSet<(usize, u32)> = wrong.iter().map(|&(id, s)| (self.home[id as usize / experts], s)).collect();
+        for id in 0..self.slot.len() {
+            if self.slot[id] != NONE && (self.kept[id] != self.slot[id] || to_fill.contains(&(self.home[id / experts], self.slot[id]))) {
+                self.slot[id] = NONE;
+            }
+        }
+        let tables = |m: &Qwen4, layers: &mut dyn Iterator<Item = usize>| layers.for_each(|l| m.gpu.queue.write_buffer(&m.slots[l], 0, &slot_bytes(&m.slot[l * experts..][..experts])));
+        tables(self, &mut (0..self.layers));
+        let (mut read, mut packed) = (0, vec![0u8; 16.min(wrong.len()) * one]);
+        for chunk in wrong.chunks(16) {
+            let ids: Vec<u32> = chunk.iter().map(|&(id, _)| id).collect();
+            read += self.store.get(&ids)?;
+            pack(&self.store, &ids, &mut packed);
+            for (k, &(id, s)) in chunk.iter().enumerate() {
+                self.gpu.queue.write_buffer(&self.hot[id as usize / experts], s as u64 * one as u64, &packed[k * one..][..one]);
+                self.slot[id as usize] = s;
+            }
+            let mut layers: Vec<usize> = chunk.iter().map(|&(id, _)| id as usize / experts).collect();
+            layers.dedup();
+            tables(self, &mut layers.into_iter());
+            self.gpu.wait();
+        }
+        self.in_vram = self.slot.iter().filter(|&&slot| slot != NONE).count();
+        let lent = self.lend.as_ref().map(|lend| lend.buffer); // the rows' block, which holds no keys
+        assert!(self.slot.iter().enumerate().all(|(id, &slot)| slot == NONE || slot as usize >= self.first || Some(self.home[id / experts]) == lent), "an expert is back where the keys go");
+        self.lent_right();
+        Ok(read + self.store.restore()?)
+    }
+}

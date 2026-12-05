@@ -1,0 +1,29 @@
+/* The banners' common ground: the app's own type (app/web/fonts) and Graphite's dark colours (app/web/styles/tokens.css).
+   Each banner is drawn at the window's size: 1280 by 640 (GitHub's link preview) or 1280 by 320 (the README's strip),
+   the strip by the rules under `.strip`. */
+@font-face { font-family: "Inter"; src: url("../../../../app/web/fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "JetBrains Mono"; src: url("../../../../app/web/fonts/JetBrainsMono-Medium.woff2") format("woff2"); font-weight: 500; }
+
+:root {
+    --bg: #18191e;
+    --card: #1c1d22;
+    --line: #2e3037;
+    --text: #eef0f3;
+    --second: #c3c7ce;
+    --muted: #b4b9c2;
+    --faint: #9399a4;
+    --accent: #8b97ff;
+    --good: #3dd68c;
+    --warm: #f5b54a;
+    --bad: #f0846a;
+}
+html, body { margin: 0; width: 100vw; height: 100vh; overflow: hidden; }
+body { background: var(--bg); color: var(--text); font-family: "Inter", "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+/* Text on a layer of its own, which is not opaque: the browser smooths its edges in grey, as a picture needs, and not
+   in a screen's coloured subpixels. */
+h1, p, .tier { will-change: transform; }
+/* The name's "o" as the keyhole itself, in the accent: its head the height of the other small letters, its stem
+   going under the line as far as the y's tail. */
+.hole { display: inline-block; width: 0.592em; height: 0.75em; margin: 0 0.025em 0 0.035em; vertical-align: -0.2em; }
+.name { margin: 0; font-weight: 650; letter-spacing: -0.035em; line-height: 1; }
+.tagline { margin: 0; color: var(--muted); font-weight: 450; letter-spacing: -0.01em; line-height: 1.25; }

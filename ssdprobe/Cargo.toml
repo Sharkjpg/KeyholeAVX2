@@ -1,0 +1,12 @@
+[package]
+name = "ssdprobe"
+version = "0.1.0"
+edition = "2021"
+description = "Measures a drive for Keyhole: reads of experts as the engine's store makes them"
+license = "Apache-2.0"
+authors = ["iTroy0"]
+publish = false
+
+# No dependencies: the engine's store, CPU experts and GGUF reader are compiled in from
+# engine/src (they use std only), so this builds in seconds, without wgpu.
+[dependencies]

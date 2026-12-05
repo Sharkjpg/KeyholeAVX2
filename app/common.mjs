@@ -1,0 +1,27 @@
+// Small things the app's parts share: where the app and Keyhole are, paths as Windows compares them, the file a
+// tool's call names, an error the HTTP server answers with its status, and a file's digest.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The app's folder (app/), and Keyhole's own: the one app/ is in (the repository, or the unpacked release). */
+export const APP = path.dirname(fileURLToPath(import.meta.url));
+export const KEYHOLE = path.dirname(APP);
+
+export const WINDOWS = process.platform === "win32";
+export const fold = p => (WINDOWS ? p.toLowerCase() : p);
+export const under = (p, dir) => fold(p) === fold(dir) || fold(p).startsWith(fold(dir).replace(/[\\/]$/, "") + path.sep);
+export const slash = p => p.replaceAll("\\", "/");
+export const file = a => String(a.file_path ?? a.path ?? ""); // the model names a file's path both ways (results/client.md)
+export const port = url => +(url.port || (url.protocol === "https:" ? 443 : 80));
+
+/** The engine's program: bin\keyhole-engine.exe in a release, else a clone's build of it. */
+export const engineExe = (root = KEYHOLE) => [path.join(root, "bin", "keyhole-engine.exe"), path.join(root, "engine", "target", "release", "keyhole-engine.exe")].find(f => fs.existsSync(f))
+    ?? path.join(root, "engine", "target", "release", "keyhole-engine.exe");
+
+/** An error that the HTTP server answers with `status`, in these words. */
+export const fail = (status, message) => Object.assign(new Error(message), { status });
+
+/** The SHA-256 of these bytes, in hex. */
+export const sum = bytes => crypto.createHash("sha256").update(bytes).digest("hex");

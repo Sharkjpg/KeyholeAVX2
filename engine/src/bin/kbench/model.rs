@@ -1,0 +1,635 @@
+//! The model the step commands build: the file's shapes, random numbers in them (`filled`), and
+//! the GPU's side of the model as qwen4.rs's `open` makes it (`build`): its buffers, and the jobs
+//! a step dispatches (`dispatch`).
+
+use crate::gpu2;
+use crate::rewrites;
+use ash::vk;
+use keyhole_engine::gpu::{bytes, Gpu};
+use keyhole_engine::{kernels, qwen4_kernels as k};
+use std::time::Instant;
+use wgpu::{BindGroup, Buffer, BufferUsages, ComputePipeline};
+
+// Flash-Next's shapes (docs/qwen4exp.md section 3), for the commands that build no model; the
+// step commands build theirs in `shape()`'s.
+pub const D: usize = 2560;
+const INJECT: usize = 4;
+const DK: usize = 128;
+pub const HEADS: usize = 24;
+pub const KV: usize = 2;
+pub const DIM: usize = 256;
+pub const VOCAB: usize = 248_320;
+const PLE_LAYER: usize = 1;
+pub const BLOCKS: usize = 512; // the indexer keeps 2,048 positions, 512 blocks of 4
+const EPS: f64 = 1e-6;
+const NONE: u32 = u32::MAX;
+
+/// The shapes the step commands build a model in: Flash-Next's (docs/qwen4exp.md section 3), or
+/// with KBENCH_MODEL=35b Qwen4-35B-A3B's (docs/qwen4-35b.md section 2) as its file with the
+/// experts in IQ4_NL has them, every other matrix in Q8_0 (results/qwen4-35b.md), and with
+/// KBENCH_MODEL=35b-q8 as its 8-bit file has them, the experts in Q8_0 too.
+pub struct Shape {
+    pub name: &'static str,
+    pub d: usize,
+    pub low: usize,
+    pub keys: usize,
+    pub values: usize,
+    pub heads: usize,
+    pub experts: usize,
+    pub used: usize,
+    pub ff: usize,
+    pub layers: usize,
+    /// The mixers' hc_ffn products, the output mixer's and the n-gram layer's in Q8_0 (Flash-Next's file: IQ4_NL).
+    pub q8_mixers: bool,
+    /// The routed experts in Q8_0 (else IQ4_NL).
+    pub q8_experts: bool,
+    /// Of a token's picks, how many the VRAM experts compute (KBENCH_VRAM sets it).
+    pub in_vram: usize,
+}
+
+impl Shape {
+    pub fn dd(&self) -> usize {
+        4 * self.d // the four streams
+    }
+    pub fn expert_bytes(&self) -> usize {
+        match self.q8_experts {
+            true => 3 * q8_bytes(self.ff, self.d),
+            false => 3 * iq4_bytes(self.ff, self.d),
+        }
+    }
+}
+
+pub fn shape() -> &'static Shape {
+    static SHAPE: std::sync::OnceLock<Shape> = std::sync::OnceLock::new();
+    SHAPE.get_or_init(|| {
+        let flash = Shape { name: "Flash-Next", d: 2560, low: 320, keys: 16, values: 48, heads: 24, experts: 512, used: 10, ff: 640, layers: 48, q8_mixers: false, q8_experts: false, in_vram: 6 };
+        let small = Shape { name: "Qwen4-35B-A3B, experts in IQ4_NL", d: 2048, low: 256, keys: 16, values: 32, heads: 16, experts: 256, used: 8, ff: 512, layers: 40, q8_mixers: true, q8_experts: false, in_vram: 7 };
+        let mut s = match std::env::var("KBENCH_MODEL").as_deref() {
+            Ok("35b") => small,
+            Ok("35b-q8") => Shape { name: "Qwen4-35B-A3B, experts in Q8_0", q8_experts: true, in_vram: 6, ..small },
+            Ok(other) if !other.is_empty() => panic!("KBENCH_MODEL is 35b or 35b-q8, not {other}"),
+            _ => flash,
+        };
+        if let Some(n) = std::env::var("KBENCH_VRAM").ok().and_then(|v| v.parse().ok()) {
+            s.in_vram = n;
+        }
+        s
+    })
+}
+
+pub fn q8_bytes(rows: usize, cols: usize) -> usize {
+    rows * cols / 32 * 34
+}
+pub fn iq4_bytes(rows: usize, cols: usize) -> usize {
+    rows * cols / 32 * 18
+}
+
+/// A fixed sequence of pseudo-random words (xorshift).
+pub struct Rng(pub u64);
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    /// In [0, 1).
+    pub fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+/// What a buffer of weights or state is filled with: numbers whose results stay finite.
+#[derive(Clone, Copy)]
+pub enum Fill {
+    /// Quantized blocks: every 16-bit half an fp16 of 2^-7 to 2^-6 (the scales, wherever they
+    /// are), its low byte random (the codes).
+    Quant,
+    /// bf16 weights of ±2^-7 to 2^-6.
+    Bf16,
+    /// f32 numbers from lo to hi.
+    Floats(f32, f32),
+}
+
+pub fn filled(gpu: &Gpu, len: usize, fill: Fill, seed: u64) -> Buffer {
+    let mut r = Rng::new(seed);
+    let mut data = vec![0u8; len.div_ceil(8) * 8];
+    for c in data.chunks_exact_mut(8) {
+        let v = r.next();
+        match fill {
+            Fill::Quant | Fill::Bf16 => {
+                for i in 0..4 {
+                    let bits = (v >> (16 * i)) as u16;
+                    let half = match fill {
+                        Fill::Quant => 0x2000 | (bits & 0x3ff),
+                        _ => (bits & 0x8000) | 0x3c00 | (bits & 0x7f),
+                    };
+                    c[2 * i..2 * i + 2].copy_from_slice(&half.to_le_bytes());
+                }
+            }
+            Fill::Floats(lo, hi) => {
+                let a = lo + (hi - lo) * ((v >> 40) as f32 / (1u64 << 24) as f32);
+                let b = lo + (hi - lo) * (((v >> 8) & 0xff_ffff) as f32 / (1u64 << 24) as f32);
+                c[..4].copy_from_slice(&a.to_le_bytes());
+                c[4..].copy_from_slice(&b.to_le_bytes());
+            }
+        }
+    }
+    data.truncate(len);
+    gpu.weights(&data)
+}
+
+/// cos and sin of position × each rotary frequency, as qwen4.rs's rope_table.
+fn rope_table(base: f64, rot: usize, ctx: usize) -> Vec<f32> {
+    let inv: Vec<f32> = (0..rot / 2).map(|i| 1.0 / (base as f32).powf((2 * i) as f32 / rot as f32)).collect();
+    let mut table = Vec::with_capacity(ctx * rot);
+    for pos in 0..ctx {
+        table.extend(inv.iter().map(|f| (pos as f32 * f).cos()));
+        table.extend(inv.iter().map(|f| (pos as f32 * f).sin()));
+    }
+    table
+}
+
+/// How a run's number of positions enters a kernel's grid (qwen4.rs's Per).
+#[derive(Clone, Copy)]
+enum Per {
+    None,
+    X,
+    Y,
+    Z,
+    Short,
+}
+
+/// One kernel run, as qwen4.rs's Job, with a name for the profile and the bytes it must read
+/// or write at least (a product's weights; for the rest, what it touches once).
+pub struct Job {
+    pub name: String,
+    kernel: usize,
+    bind: BindGroup,
+    grid: [u32; 3],
+    per: Per,
+    pub bytes: u64,
+    /// A product's kernels for runs of up to 2, 4, 6, SHORT and any positions, as qwen4.rs's: the
+    /// most positions, the kernel, its bindings, its grid (x: positions a workgroup).
+    pub batch: Option<[(usize, usize, BindGroup, [u32; 3]); 5]>,
+}
+
+/// Most positions of a short run (qwen4.rs's SHORT).
+pub const SHORT: usize = 8;
+
+/// One job in a compute pass of its own, as qwen4.rs's `dispatch` runs it.
+pub fn dispatch(pass: &mut wgpu::ComputePass, pipes: &[ComputePipeline], j: &Job, count: usize) {
+    let (kernel, bind, [x, y, z]) = match &j.batch {
+        Some(many) if count > 1 => {
+            let (_, kernel, bind, [t, y, z]) = many.iter().find(|m| count <= m.0).expect("a product's kernel for every length of run");
+            (*kernel, bind, [count.div_ceil(*t as usize) as u32, *y, *z])
+        }
+        _ => {
+            let mut g = j.grid;
+            match j.per {
+                Per::None => {}
+                Per::X => g[0] = count as u32,
+                Per::Y => g[1] = count as u32,
+                Per::Z => g[2] = count as u32,
+                Per::Short => g[1] = if count <= SHORT { count as u32 } else { 0 },
+            }
+            (j.kernel, &j.bind, g)
+        }
+    };
+    if y == 0 {
+        return; // Per::Short: not for a run of this length
+    }
+    pass.set_pipeline(&pipes[kernel]);
+    pass.set_bind_group(0, bind, &[]);
+    pass.dispatch_workgroups(x, y, z);
+}
+
+#[derive(Clone, Copy)]
+struct Product {
+    step: usize,
+    pair: usize,
+    quad: usize,
+    short: usize,
+    batch: usize,
+    rows: usize,
+    tiles: usize,
+}
+
+struct Pipes(Vec<ComputePipeline>);
+impl Pipes {
+    fn make(&mut self, gpu: &Gpu, source: &str, constants: &[(&str, f64)]) -> usize {
+        self.0.push(gpu.kernel(source, constants));
+        self.0.len() - 1
+    }
+    fn product(&mut self, gpu: &Gpu, source: fn(usize, usize) -> String, rows: usize, cols: usize, period: usize) -> Product {
+        let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64)];
+        let step = self.make(gpu, &gpu2::step_product(source(1, 1)), &constants);
+        let batch = self.make(gpu, &k::batch(source(k::RB, k::TB), rows, cols), &[constants[0], constants[1], ("PERIOD", period as f64)]);
+        // A short run takes one row and TB positions a workgroup, as qwen4.rs since 77d4b7f; with
+        // KBENCH_SHORT=0, the batch's kernel, as before.
+        let short = match std::env::var("KBENCH_SHORT").is_ok_and(|v| v == "0") {
+            true => batch,
+            false => self.make(gpu, &source(1, k::TB), &constants),
+        };
+        // Runs of 2 and of 4: one row and 2 or 4 positions a workgroup, as qwen4.rs's `product`;
+        // with KBENCH_SHORTS=plain, each thread's walk asking for one step at a time, as a run of
+        // 2's did before it asked ahead (the short run's kernel for 8 positions made for 2 or 4).
+        let run_of = |n: usize| match std::env::var("KBENCH_SHORTS").is_ok_and(|v| v == "plain") {
+            true => source(1, k::TB).replacen(&format!("const T = {}u;", k::TB), &format!("const T = {n}u;"), 1),
+            false => source(1, n),
+        };
+        let (pair, quad) = (self.make(gpu, &run_of(2), &constants), self.make(gpu, &run_of(4), &constants));
+        Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period) }
+    }
+}
+
+/// The GPU's side of the model as qwen4.rs's `open` makes it for a step and a short run.
+pub struct Model {
+    pub gpu: Gpu,
+    pub pipes: Vec<ComputePipeline>,
+    pub layers: Vec<[Vec<Job>; 3]>, // mixer, rest (up to the picks), vram (the shared expert, the VRAM experts)
+    pub output: Vec<Job>,
+    pub last: Vec<(Buffer, Buffer, u64)>,
+    pub params: Buffer,
+    pub hm: Buffer,
+    pub picked: Buffer,
+    pub cpu_in: Buffer,
+    pub ple_in: Buffer,
+    pub x_host: Buffer,
+    pub cpu_host: Buffer,
+    pub start_host: Buffer,
+    pub logits_buffer: Buffer,
+    pub logits_staging: Buffer,
+    pub events: Vec<[vk::Event; 2]>,
+    /// Each layer's fixed weights (and the delta rule's state) up to its picks, in the order its kernels read them.
+    pub reads: Vec<Vec<Buffer>>,
+}
+
+pub fn build(ctx: usize, max: usize) -> Model {
+    let gpu = Gpu::new().expect("a GPU");
+    let t0 = Instant::now();
+    let s = shape();
+    let in_vram = s.in_vram;
+    let (expert_kind, hc_ffn) = (if s.q8_experts { "Q8_0" } else { "IQ4_NL" }, s.low + INJECT);
+    let f = |v: usize| v as f64;
+    let row = (2 * s.keys + 2 * s.values) * DK + 2 * s.values;
+    let channels = (2 * s.keys + s.values) * DK;
+    let qkv_row = 2 * s.heads * DIM + 2 * KV * DIM;
+    let mut p = Pipes(vec![]);
+    // The write-backs written out as the engine has them (qwen4_kernels after_moe_at); with
+    // KBENCH_WRITE=main, the kernels of five elements at a time as before.
+    let written = |at: Option<String>, main: String| at.filter(|_| !std::env::var("KBENCH_WRITE").is_ok_and(|v| v == "main")).unwrap_or(main);
+    let first = p.make(&gpu, &gpu2::write_back(written(k::after_moe_at(s.d), k::after_moe()), gpu2::OLD_AFTER_MOE), &[("D", f(s.d)), ("EPS", EPS), ("FIRST", 1.0), ("GATE", f(s.experts))]);
+    let after_moe = p.make(&gpu, &gpu2::write_back(written(k::after_moe_at(s.d), k::after_moe()), gpu2::OLD_AFTER_MOE), &[("D", f(s.d)), ("EPS", EPS), ("FIRST", 0.0), ("GATE", f(s.experts))]);
+    let after_mixer = p.make(&gpu, &gpu2::write_back(written(k::after_mixer_at(s.d), k::after_mixer()), gpu2::OLD_AFTER_MIXER), &[("D", f(s.d)), ("EPS", EPS)]);
+    let q8 = |p: &mut Pipes, rows: usize, cols: usize| p.product(&gpu, k::q8, rows, cols, k::period(cols / 4));
+    // With KBENCH_NL=shared, every IQ4_NL kernel keeps its levels in workgroup memory (rewrites::nl_shared).
+    let shared_nl = std::env::var("KBENCH_NL").is_ok_and(|v| v == "shared");
+    fn iq4_shared(r: usize, t: usize) -> String {
+        rewrites::nl_shared(&k::iq4(r, t))
+    }
+    let iq4_source: fn(usize, usize) -> String = if shared_nl { iq4_shared } else { k::iq4 };
+    let nl = |s: String| if shared_nl { rewrites::nl_shared(&s) } else { s };
+    let iq4 = |p: &mut Pipes, rows: usize, cols: usize| p.product(&gpu, iq4_source, rows, cols, k::period(cols / 8));
+    // The tensors one file holds in IQ4_NL and another in Q8_0 (qwen4/open.rs `by_type`).
+    let mixed = |p: &mut Pipes, rows: usize, cols: usize| if s.q8_mixers { q8(p, rows, cols) } else { iq4(p, rows, cols) };
+    let (mixed_name, mixed_bytes) = if s.q8_mixers { ("Q8_0", q8_bytes as fn(usize, usize) -> usize) } else { ("IQ4_NL", iq4_bytes as fn(usize, usize) -> usize) };
+    let attn_down = q8(&mut p, s.low + INJECT, s.dd());
+    let attn_up = q8(&mut p, s.dd(), s.low);
+    let ffn_down = mixed(&mut p, s.low + INJECT, s.dd());
+    let up_iq4 = mixed(&mut p, s.dd(), s.low);
+    let out_down = mixed(&mut p, s.low, s.dd());
+    let lowrank = p.make(&gpu, &k::lowrank(), &[("LOW", f(s.low)), ("INJECT", f(INJECT)), ("ROW", f(s.low + INJECT))]);
+    let lowrank_out = p.make(&gpu, &k::lowrank(), &[("LOW", f(s.low)), ("INJECT", 0.0), ("ROW", f(s.low))]);
+    let combine = p.make(&gpu, &k::combine(), &[("D", f(s.d))]);
+    // The mixers' low-rank step, up product and output in one kernel (k::mixer_up), as qwen4/open.rs
+    // has them for a step and a short run: one position a workgroup. With KBENCH_FUSE=0, the three
+    // kernels it stands for, as before; with KBENCH_FUSE=two, a short run by its kernel of two
+    // positions a workgroup.
+    let fuse = !std::env::var("KBENCH_FUSE").is_ok_and(|v| v == "0");
+    let fused = |p: &mut Pipes, four: bool, inject: usize| -> [usize; 2] {
+        let constants = [("ROWS", f(s.dd())), ("BLOCKS", f(s.low / 32)), ("PERIOD", f(s.d)), ("D", f(s.d)), ("CROW", f(s.low + inject)), ("INJECT", f(inject))];
+        [1, 2].map(|t| p.make(&gpu, &k::mixer_up(four, t), &constants))
+    };
+    let [fused_attn, fused_ffn, fused_out] = [(false, INJECT), (!s.q8_mixers, INJECT), (!s.q8_mixers, 0)].map(|(four, inject)| fused(&mut p, four, inject));
+    let linear_in = q8(&mut p, row, s.d);
+    let conv = p.make(&gpu, &k::conv(), &[("CHANNELS", f(channels)), ("ROW", f(row))]);
+    // The delta rule as the engine has it: a step's DELTA, a run's k::delta_runs (built here for
+    // runs of up to `max`); KBENCH_DELTA=plain or held, either for all.
+    let delta = p.make(&gpu, &match std::env::var("KBENCH_DELTA").as_deref() { Ok("fetch") => gpu2::delta_fetch(&k::delta()), Ok("split") => gpu2::delta_split(), Ok("held") => k::delta_runs(), Ok("plain") => k::delta(), Err(_) if max > 1 => k::delta_runs(), Ok(cut) if cut.starts_with("cut") => gpu2::delta_cut(&k::delta(), cut), _ => gpu2::switched("KBENCH_DELTA", k::delta(), |s| gpu2::delta_ahead(s, 8)) }, &[("KEYS", f(s.keys)), ("VALUES", f(s.values)), ("EPS", EPS), ("SCALE", (1.0 / (DK as f64).sqrt()) as f32 as f64), ("ROW", f(row))]);
+    let linear_out = q8(&mut p, s.d, s.values * DK);
+    let attn_in = q8(&mut p, qkv_row, s.d);
+    let prep = p.make(&gpu, &k::prep(), &[("HEADS", f(s.heads)), ("KV", f(KV)), ("EPS", EPS)]);
+    // The attention: its scores in a kernel of their own for a step and a short run (ATT_SCORES), as
+    // qwen4.rs has it. With KBENCH_ATTEND=one, in one kernel as before that (main 0ad1a24, kept
+    // verbatim), and with old, as before the first pass; KBENCH_ATTEND2's cuts and trials are of the one kernel.
+    let one_attend = match (std::env::var("KBENCH_ATTEND").as_deref(), std::env::var("KBENCH_ATTEND2").is_ok()) {
+        (Ok("old"), _) => Some(rewrites::OLD_ATTEND.to_string()),
+        (Ok("one"), _) | (Err(_), true) => Some(gpu2::ONE_ATTEND.to_string()),
+        _ => None,
+    };
+    let attend_constants = [("HEADS", f(s.heads)), ("KV", f(KV)), ("BUDGET", f(BLOCKS)), ("SHORT", f(SHORT))];
+    let attend = match &one_attend {
+        Some(source) => p.make(&gpu, &gpu2::attend_variant(source.clone()), &attend_constants[..3]),
+        None => p.make(&gpu, &k::attend(), &attend_constants),
+    };
+    let attend_scores = p.make(&gpu, &k::attend_scores(), &attend_constants[..3]);
+    // With KBENCH_ATTEND=split, the attention in two kernels (rewrites::attend_scores, attend_split).
+    let split = std::env::var("KBENCH_ATTEND").is_ok_and(|v| v == "split").then(|| {
+        let constants = [("HEADS", f(s.heads)), ("KV", f(KV)), ("BUDGET", f(BLOCKS)), ("SHORT", 8.0)];
+        (p.make(&gpu, &rewrites::attend_scores(), &constants), p.make(&gpu, &rewrites::attend_split(), &constants))
+    });
+    // KBENCH_ATTEND=keyed or split2: the scores in a kernel of their own (gpu2::keyed_scores, a
+    // key a workgroup; rewrites::attend_scores, a thread a score), then ATTEND as it is, its
+    // scores taken from there.
+    let scored = match std::env::var("KBENCH_ATTEND").as_deref() {
+        Ok("keyed") => Some((gpu2::keyed_scores(), [(4 * BLOCKS + 3) as u32, KV as u32, 1])),
+        Ok("staged") => Some((gpu2::staged_scores(), gpu2::staged_groups(s.heads, KV, BLOCKS, 1))),
+        Ok("split2") => Some((rewrites::attend_scores(), rewrites::scores_groups(s.heads, KV, BLOCKS, 1))),
+        Ok(v) if v.starts_with("split2a") => Some((gpu2::scores_ahead(&rewrites::attend_scores(), v[7..].parse().expect("split2aN")), rewrites::scores_groups(s.heads, KV, BLOCKS, 1))),
+        _ => None,
+    }
+    .map(|(source, grid)| {
+        let constants = [("HEADS", f(s.heads)), ("KV", f(KV)), ("BUDGET", f(BLOCKS)), ("SHORT", 8.0)];
+        (p.make(&gpu, &source, &constants), p.make(&gpu, &gpu2::attend_from_scores(gpu2::ONE_ATTEND), &constants), grid)
+    });
+    let touch = std::env::var("KBENCH_ATTEND2").is_ok_and(|v| v == "touch").then(|| p.make(&gpu, &gpu2::touch(), &[("KV", f(KV)), ("BUDGET", f(BLOCKS))]));
+    let idx_in = p.product(&gpu, k::bf16s, 5 * 128, s.d, 1);
+    // The raw keys in a ring that holds every position (qwen4.rs keeps a run's and a few more: the same work a step).
+    let raw_ring = ctx.next_multiple_of(4);
+    let idx_prep = p.make(&gpu, &k::idx_prep(), &[("EPS", EPS), ("RAW_RING", f(raw_ring))]);
+    let idx_pool = p.make(&gpu, &k::idx_pool(), &[("EPS", EPS), ("RAW_RING", f(raw_ring))]);
+    // The indexer's choice: its scores in a kernel of their own (IDX_SCORES); with
+    // KBENCH_SELECT=one, in one kernel as before that (main 0ad1a24, kept verbatim, which holds
+    // 12,288 blocks' scores: positions up to 49,152), and with old, as before the first pass.
+    let one_select = match std::env::var("KBENCH_SELECT").as_deref() {
+        Ok("old") => Some(rewrites::OLD_SELECT),
+        Ok("one") => Some(rewrites::ONE_SELECT),
+        _ => None,
+    };
+    let score_row = k::score_row(ctx);
+    let idx_scores = p.make(&gpu, &k::idx_scores(), &[("BUDGET", f(BLOCKS)), ("ROW", f(score_row))]);
+    let idx_select = match one_select {
+        Some(source) => p.make(&gpu, source, &[("BUDGET", f(BLOCKS))]),
+        None => p.make(&gpu, &k::idx_select(), &[("BUDGET", f(BLOCKS)), ("ROW", f(score_row))]),
+    };
+    let attn_out = q8(&mut p, s.d, s.heads * DIM);
+    let route = p.product(&gpu, k::bf16s, s.experts + 1, s.d, 1);
+    // KBENCH_PICK=slots: rewrites::pick_slots; serial or rank: rewrites::pick_cut; ac13066: as it
+    // was before the tenth pass (all 512 places sorted, the first thread's list of picks).
+    let pick_source = match std::env::var("KBENCH_PICK") {
+        Ok(v) if v == "slots" => rewrites::pick_slots(&k::pick()),
+        Ok(v) if v == "old" => rewrites::OLD_PICK.to_string(),
+        Ok(v) if v == "ac13066" => rewrites::PICK_AC13066.to_string(),
+        Ok(v) if v == "fdc1dd6" => rewrites::PICK_FDC1DD6.to_string(),
+        Ok(v) if v == "sort" => rewrites::new_pick(),
+        Ok(v) => rewrites::pick_cut(&k::pick(), &v),
+        _ => k::pick(),
+    };
+    let pick_constants = [("EXPERTS", f(s.experts)), ("USED", f(s.used)), ("SIZE", f(k::pick_size(s.experts)))];
+    let pick = p.make(&gpu, &pick_source, &pick_constants[..if pick_source.contains("override SIZE") { 3 } else { 2 }]);
+    // With KBENCH_ROUTED=old, the VRAM experts as they were at 4dce6f9, each position's Routed copied into a private variable.
+    let old = std::env::var("KBENCH_ROUTED").is_ok_and(|v| v == "old");
+    let (e_in, e_out) = match (old, s.q8_experts) {
+        (true, _) => (rewrites::old_experts_in(), rewrites::old_experts_out()),
+        (false, false) => (k::experts_in(), k::experts_out()),
+        (false, true) => (k::experts_in_q8(), k::experts_out_q8()),
+    };
+    // KBENCH_EXPERTS=plain: the gate and up as before they asked ahead (main e3a246e); a number: asking that many
+    // steps ahead; KBENCH_EXPERT_ROWS=N: N rows a workgroup (FF / N workgroups an expert).
+    let expert_rows = std::env::var("KBENCH_EXPERT_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(kernels::NL_ROWS);
+    let e_in = match std::env::var("KBENCH_EXPERTS").as_deref() {
+        Ok("plain") => rewrites::plain_experts_in(s.q8_experts),
+        Ok(n) if n.parse::<usize>().is_ok() => k::gate_up(s.q8_experts, n.parse().unwrap(), expert_rows),
+        _ if expert_rows != kernels::NL_ROWS => k::gate_up(s.q8_experts, 8, expert_rows),
+        _ => e_in,
+    };
+    let experts_in = p.make(&gpu, &nl(e_in), &[("COLS", f(s.d)), ("FF", f(s.ff))]);
+    let experts_out = p.make(&gpu, &nl(e_out), &[("COLS", f(s.d)), ("FF", f(s.ff))]);
+    let shared_in = q8(&mut p, 2 * s.ff, s.d);
+    let swiglu = p.make(&gpu, &k::swiglu(), &[("N", f(s.ff))]);
+    let shared_out = q8(&mut p, s.d, s.ff);
+    let ple_kv = mixed(&mut p, s.dd() + s.d, s.d);
+    let ple_c = p.make(&gpu, &k::ple_c(), &[("D", f(s.d)), ("EPS", EPS), ("ROOT", (s.d as f64).sqrt() as f32 as f64)]);
+    let ple_x = p.make(&gpu, &k::ple_x(), &[("D", f(s.d)), ("EPS", EPS)]);
+    let ple_hist = p.make(&gpu, &k::ple_hist(), &[("D", f(s.d))]);
+    let logits = q8(&mut p, VOCAB, s.d);
+    let pipes = p.0;
+
+    let mut seed = 100u64;
+    let mut next = || {
+        seed += 1;
+        seed
+    };
+    let rows_of = |n: usize| gpu.storage((max * n * 4) as u64);
+    let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    let job = |name: &str, kernel: usize, buffers: &[&Buffer], grid: [u32; 3], per: Per, bytes: usize| Job { name: name.to_string(), kernel, bind: gpu.bind(&pipes[kernel], buffers), grid, per, bytes: bytes as u64, batch: None };
+    // A product's kernel by the length of a run, as qwen4/open.rs has it: runs of 5 and 6 by the kernel
+    // of runs of 2, three workgroups a row, and runs of 7 and 8 by the kernel of runs of 4, two a row.
+    // With KBENCH_SIX=short, runs of 5 and 6 by the kernel of TB positions, as before; KBENCH_SHORT_BY=short
+    // or pair: runs of 7 and 8 by the kernel of TB positions, as before, or of runs of 2;
+    // KBENCH_QUAD_BY=pair: runs of 3 and 4 by the kernel of runs of 2.
+    let choose = |name: &str, base: (fn(&Product) -> usize, usize)| -> (fn(&Product) -> usize, usize) {
+        match std::env::var(name).as_deref() {
+            Ok("quad") => (|p: &Product| p.quad, 4),
+            Ok("pair") => (|p: &Product| p.pair, 2),
+            Ok("short") => (|p: &Product| p.short, k::TB),
+            _ => base,
+        }
+    };
+    let (six_of, six_t) = choose("KBENCH_SIX", (|p: &Product| p.pair, 2));
+    let (short_of, short_t) = choose("KBENCH_SHORT_BY", (|p: &Product| p.quad, 4));
+    let (quad_of, quad_t) = choose("KBENCH_QUAD_BY", (|p: &Product| p.quad, 4));
+    let prod = |name: &str, p: Product, w: &Buffer, x: &Buffer, y: &Buffer| Job {
+        name: name.to_string(),
+        kernel: p.step,
+        bind: gpu.bind(&pipes[p.step], &[&params, w, x, y]),
+        grid: [1, 256, p.rows.div_ceil(256) as u32],
+        per: Per::X,
+        bytes: w.size(),
+        batch: Some([(2, p.pair, p.rows, 2), (4, quad_of(&p), p.rows, quad_t), (6, six_of(&p), p.rows, six_t), (SHORT, short_of(&p), p.rows, short_t), (usize::MAX, p.batch, p.tiles, k::TB)].map(|(most, kernel, lines, t)| (most, kernel, gpu.bind(&pipes[kernel], &[&params, w, x, y]), [t as u32, 256, lines.div_ceil(256) as u32]))),
+    };
+    let threads = |n: usize| [n.div_ceil(64) as u32, 1, 1];
+    let streams = [4, 1, 1];
+    // A mixer's three jobs, low-rank step, up product (weights `w`) and output into `out`, or with
+    // `fuse` one job of `kernels` (k::mixer_up): of one position a workgroup for a step, of two for a short run.
+    #[allow(clippy::too_many_arguments)]
+    let mixer_jobs = |kernels: [usize; 2], name: &str, up_kernel: Product, low_kernel: usize, inject: usize, w: &Buffer, c: &Buffer, a: &Buffer, inject_w: &Buffer, g_up: &Buffer, n: &Buffer, out: &Buffer| -> Vec<Job> {
+        if !fuse {
+            return vec![
+                job(&format!("{name}lowrank"), low_kernel, &[c, a, inject_w], threads(s.low + inject), Per::Y, 3 * (s.low + inject) * 4),
+                prod(&format!("{name}hc up {mixed_name} {}x{}", s.dd(), s.low), up_kernel, w, a, g_up),
+                job(&format!("{name}combine"), combine, &[n, g_up, out], threads(s.d), Per::Y, 9 * s.d * 4),
+            ];
+        }
+        let (buffers, z) = ([&params, w, c, out, n, inject_w], s.d.div_ceil(256) as u32);
+        let bind = |kernel: usize| gpu.bind(&pipes[kernel], &buffers);
+        let t = std::env::var("KBENCH_FUSE").is_ok_and(|v| v == "two") as usize;
+        let two = |most: usize| (most, kernels[t], bind(kernels[t]), [t as u32 + 1, 256, z]);
+        vec![Job { name: format!("{name}mixer: low-rank, hc up, output"), kernel: kernels[0], bind: bind(kernels[0]), grid: [1, 256, z], per: Per::X, bytes: w.size(), batch: Some([two(2), two(4), two(6), two(SHORT), two(usize::MAX)]) }]
+    };
+
+    let (moe_gpu, act_experts) = (rows_of(s.d), rows_of(12 * s.ff));
+    let routed = gpu.storage((max * 112) as u64);
+    // The VRAM experts read a fixed `Routed` (in_vram of the ten picks), not the one `pick` writes.
+    let slots: Vec<u32> = (0..in_vram as u32).collect();
+    let routed_fixed = gpu.weights(&(0..max).flat_map(|_| kernels::routed(&slots, &vec![0.1; in_vram])).collect::<Vec<u8>>());
+    let mask = gpu.weights(&vec![0xff; s.layers * 256]);
+    let rule = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&rule, 0, &k::rule(0, 0, 0.0));
+    let x = filled(&gpu, max * s.dd() * 4, Fill::Floats(-1.0, 1.0), 1);
+    let (n, c, a, g_up) = (rows_of(s.dd()), rows_of(s.low + INJECT), rows_of(s.low), rows_of(s.dd()));
+    let (w_attn, w_ffn, h, y, hm) = (rows_of(INJECT), rows_of(INJECT), rows_of(s.d), rows_of(s.d), rows_of(s.d));
+    let (pp, u, o) = (rows_of(row), rows_of(channels), rows_of(s.values * DK));
+    let (qkv, q, att) = (rows_of(qkv_row), rows_of(s.heads * DIM), rows_of(s.heads * DIM));
+    let (iqk, iq, chosen) = (rows_of(5 * 128), rows_of(4 * 128), rows_of(BLOCKS));
+    let scores = gpu.storage((8 * s.heads * (4 * BLOCKS + 3) * 4) as u64); // attend_scores's, for runs of up to 8
+    let idx_scored = gpu.storage((max * score_row * 4) as u64); // IDX_SCORES's
+    let route_out = rows_of(s.experts + 1);
+    let (gu, act, fsh) = (rows_of(2 * s.ff), rows_of(s.ff), rows_of(s.d));
+    let cpu_in = filled(&gpu, max * s.d * 4, Fill::Floats(-1.0, 1.0), 2);
+    let picked = rows_of(3 * s.used);
+    let ple_in = filled(&gpu, max * s.d * 4, Fill::Floats(-1.0, 1.0), 3);
+    let (ple_out, ple_cs, ple_gates) = (rows_of(s.dd() + s.d), rows_of(s.dd()), rows_of(4));
+    let hist = filled(&gpu, 9 * s.dd() * 4, Fill::Floats(-1.0, 1.0), 4);
+    let rope = gpu.weights(bytes(&rope_table(1e7, 64, ctx)));
+    let floats = |n: usize, lo: f32, hi: f32, s: u64| filled(&gpu, n * 4, Fill::Floats(lo, hi), s);
+    let quant = |len: usize, s: u64| filled(&gpu, len, Fill::Quant, s);
+
+    let x_bytes = 4 * s.dd() * 4 + 3 * s.d * 4; // a write-back: x read twice and written, n written; three rows of d
+    let (mut layers, mut reads) = (vec![], vec![]);
+    for l in 0..s.layers {
+        let mut read: Vec<Buffer> = vec![];
+        let attn_norm = floats(s.dd(), 0.5, 1.5, next());
+        let mut mixer = vec![job(if l == 0 { "first: the embedding, the norm" } else { "after_moe: write-back, norm" }, if l == 0 { first } else { after_moe }, &[&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &attn_norm, &n], streams, Per::Y, x_bytes)];
+        if l == PLE_LAYER {
+            let kv_w = quant(mixed_bytes(s.dd() + s.d, s.d), next());
+            let norms = floats(4 * s.dd(), 0.5, 1.5, next());
+            let conv_w = floats(4 * s.dd(), -0.5, 0.5, next());
+            mixer.push(prod(&format!("n-gram: ple_kv {mixed_name} {}x{}", s.dd() + s.d, s.d), ple_kv, &kv_w, &ple_in, &ple_out));
+            read.push(kv_w.clone());
+            mixer.push(job("n-gram: ple_c", ple_c, &[&x, &ple_out, &norms, &ple_gates, &ple_cs], streams, Per::Y, 6 * s.dd() * 4));
+            mixer.push(job("n-gram: ple_x", ple_x, &[&x, &ple_out, &norms, &conv_w, &hist, &ple_gates, &ple_cs, &n], streams, Per::Y, 16 * s.dd() * 4));
+            mixer.push(job("n-gram: ple_hist", ple_hist, &[&params, &hist, &ple_cs], threads(s.dd()), Per::None, 19 * s.dd() * 4));
+        }
+        let (down, up) = (quant(q8_bytes(s.low + INJECT, s.dd()), next()), quant(q8_bytes(s.dd(), s.low), next()));
+        mixer.push(prod(&format!("hc_attn_down Q8_0 {hc_ffn}x{}", s.dd()), attn_down, &down, &n, &c));
+        mixer.extend(mixer_jobs(fused_attn, "attn ", attn_up, lowrank, INJECT, &up, &c, &a, &w_attn, &g_up, &n, &h));
+        read.extend([down.clone(), up.clone()]);
+
+        let mut rest = vec![];
+        if l % 4 == 3 {
+            let w_in = quant(q8_bytes(qkv_row, s.d), next());
+            let (q_norm, k_norm) = (floats(DIM, 0.5, 1.5, next()), floats(DIM, 0.5, 1.5, next()));
+            let w_out = quant(q8_bytes(s.d, s.heads * DIM), next());
+            let (cache_k, cache_v) = (floats(ctx * KV * DIM, -1.0, 1.0, next()), floats(ctx * KV * DIM, -1.0, 1.0, next()));
+            let idx_w = filled(&gpu, 5 * 128 * s.d * 2, Fill::Bf16, next());
+            let (idx_qnorm, idx_knorm) = (floats(128, 0.5, 1.5, next()), floats(128, 0.5, 1.5, next()));
+            let (raw, pooled) = (floats(raw_ring * 128, -1.0, 1.0, next()), floats(ctx.div_ceil(4) * 128, -1.0, 1.0, next()));
+            rest.push(prod(&format!("attention: q, k, v Q8_0 {qkv_row}x{}", s.d), attn_in, &w_in, &h, &qkv));
+            rest.push(job("attention: prep (norms, RoPE, cache)", prep, &[&params, &qkv, &q_norm, &k_norm, &rope, &q, &cache_k, &cache_v], [(s.heads + 2 * KV) as u32, 1, 1], Per::Y, 3 * qkv_row * 4));
+            rest.push(prod(&format!("indexer: q, k bf16 640x{}", s.d), idx_in, &idx_w, &h, &iqk));
+            rest.push(job("indexer: prep", idx_prep, &[&params, &iqk, &idx_qnorm, &rope, &iq, &raw], [5, 1, 1], Per::Y, 3 * 640 * 4));
+            rest.push(job("indexer: pool", idx_pool, &[&params, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X, 5 * 128 * 4));
+            // Their bytes: from the position (`position_bytes`).
+            match one_select {
+                Some(_) => rest.push(job("indexer: select", idx_select, &[&params, &iq, &pooled, &chosen], [1, 1, 1], Per::X, 0)),
+                None => {
+                    rest.push(job("indexer: scores", idx_scores, &[&params, &iq, &pooled, &idx_scored], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y, 0));
+                    rest.push(job("indexer: select", idx_select, &[&params, &idx_scored, &chosen], [1, 1, 1], Per::X, 0));
+                }
+            }
+            match (split, scored) {
+                (Some((scores_k, split_k)), _) => {
+                    rest.push(job("attention: scores", scores_k, &[&params, &q, &cache_k, &chosen, &scores], rewrites::scores_groups(s.heads, KV, BLOCKS, 1), Per::Z, 0));
+                    rest.push(job("attention: attend", split_k, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], Per::Y, 0));
+                }
+                (_, Some((scores_k, attend_k, grid))) => {
+                    rest.push(job("attention: scores", scores_k, &[&params, &q, &cache_k, &chosen, &scores], grid, Per::Z, 0));
+                    rest.push(job("attention: attend", attend_k, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], Per::Y, 0));
+                }
+                _ if one_attend.is_none() => {
+                    rest.push(job("attention: scores", attend_scores, &[&params, &q, &cache_k, &chosen, &scores], [k::attend_groups(s.heads, KV, BLOCKS) as u32, 1, KV as u32], Per::Short, 0));
+                    rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], Per::Y, 0));
+                }
+                _ => {
+                    // KBENCH_ATTEND2=touch: the keys and values read once by many threads first (gpu2::touch).
+                    if let Some(touch) = touch {
+                        rest.push(job("attention: touch", touch, &[&params, &cache_k, &cache_v, &chosen, &scores], [(4 * BLOCKS + 3) as u32, KV as u32, 1], Per::Z, 0));
+                    }
+                    rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen], [s.heads as u32, 1, 1], Per::Y, 0));
+                    // KBENCH_ATTEND2=twice: the same again at once, its keys and values just read: what the card's cache is worth to it.
+                    if std::env::var("KBENCH_ATTEND2").is_ok_and(|v| v == "twice") {
+                        rest.push(job("attention: attend again", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen], [s.heads as u32, 1, 1], Per::Y, 0));
+                    }
+                }
+            }
+            rest.push(prod(&format!("attention: out Q8_0 {}x{}", s.d, s.heads * DIM), attn_out, &w_out, &att, &y));
+            read.extend([w_in, idx_w, w_out]);
+        } else {
+            let w_in = quant(q8_bytes(row, s.d), next());
+            let w_conv = floats(channels * 4, -0.5, 0.5, next());
+            let (a_neg, dt, norm) = (floats(s.values, -1.5, -0.5, next()), floats(s.values, -0.5, 0.5, next()), floats(DK, 0.5, 1.5, next()));
+            let w_out = quant(q8_bytes(s.d, s.values * DK), next());
+            let (window, state) = (floats(3 * channels, -1.0, 1.0, next()), floats(s.values * DK * DK, -0.01, 0.01, next()));
+            rest.push(prod(&format!("linear: q, k, v, z, b, a Q8_0 {row}x{}", s.d), linear_in, &w_in, &h, &pp));
+            rest.push(job("linear: convolution", conv, &[&params, &pp, &w_conv, &window, &u], threads(channels), Per::None, 10 * channels * 4));
+            rest.push(job("linear: delta rule", delta, &[&params, &u, &pp, &a_neg, &dt, &norm, &state, &o], [s.values as u32 * if std::env::var("KBENCH_DELTA").is_ok_and(|v| v == "split") { 4 } else { 1 }, 1, 1], Per::None, 2 * s.values * DK * DK * 4));
+            rest.push(prod(&format!("linear: out Q8_0 {}x{}", s.d, s.values * DK), linear_out, &w_out, &o, &y));
+            read.extend([w_in, w_conv, state, w_out]);
+        }
+        let ffn_norm = floats(s.dd(), 0.5, 1.5, next());
+        let (down, up) = (quant(mixed_bytes(hc_ffn, s.dd()), next()), quant(mixed_bytes(s.dd(), s.low), next()));
+        let (shared_gu, shared_down) = (quant(q8_bytes(2 * s.ff, s.d), next()), quant(q8_bytes(s.d, s.ff), next()));
+        let router = filled(&gpu, (s.experts + 1) * s.d * 2, Fill::Bf16, next());
+        rest.push(job("after_mixer: write-back, norm", after_mixer, &[&x, &y, &w_attn, &ffn_norm, &n], streams, Per::Y, x_bytes));
+        rest.push(prod(&format!("hc_ffn_down {mixed_name} {hc_ffn}x{}", s.dd()), ffn_down, &down, &n, &c));
+        rest.extend(mixer_jobs(fused_ffn, "ffn ", up_iq4, lowrank, INJECT, &up, &c, &a, &w_ffn, &g_up, &n, &hm));
+        rest.push(prod(&format!("router bf16 {}x{}", s.experts + 1, s.d), route, &router, &hm, &route_out));
+        // The router's picks through the layer's part of the mask, as qwen4.rs binds them.
+        let slot: Vec<u32> = (0..s.experts as u32).map(|e| if e % 5 < 3 { e % 10 } else { NONE }).collect();
+        let slots = gpu.weights(&slot.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>());
+        let layer_mask = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mask, offset: l as u64 * 256, size: wgpu::BufferSize::new(64) });
+        let entries = [route_out.as_entire_binding(), picked.as_entire_binding(), slots.as_entire_binding(), routed.as_entire_binding(), layer_mask, rule.as_entire_binding()];
+        let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[pick].get_bind_group_layout(0), entries: &entries });
+        rest.push(Job { name: "router: picks".into(), kernel: pick, bind, grid: [1, 1, 1], per: Per::X, bytes: (4 * (2 * s.experts + 1)) as u64, batch: None });
+        read.extend([down, up, router]);
+        reads.push(read);
+        let hot = quant(in_vram.max(1) * s.expert_bytes(), next());
+        let vram = vec![
+            prod(&format!("shared: gate, up Q8_0 {}x{}", 2 * s.ff, s.d), shared_in, &shared_gu, &hm, &gu),
+            job("shared: swiglu", swiglu, &[&gu, &act], threads(s.ff), Per::Y, 3 * s.ff * 4),
+            prod(&format!("shared: down Q8_0 {}x{}", s.d, s.ff), shared_out, &shared_down, &act, &fsh),
+            job(&format!("VRAM experts: gate, up {expert_kind}"), experts_in, &[&routed_fixed, &hot, &hm, &act_experts], [(s.ff / expert_rows) as u32, s.used as u32, 1], Per::Z, in_vram * s.expert_bytes() * 2 / 3),
+            job(&format!("VRAM experts: down {expert_kind}"), experts_out, &[&routed_fixed, &hot, &act_experts, &moe_gpu], [(s.d / kernels::NL_ROWS) as u32, 1, 1], Per::Y, in_vram * s.expert_bytes() / 3),
+        ];
+        layers.push([mixer, rest, vram]);
+    }
+    let out_norm = floats(s.dd(), 0.5, 1.5, next());
+    let (odown, oup) = (quant(mixed_bytes(s.low, s.dd()), next()), quant(mixed_bytes(s.dd(), s.low), next()));
+    let w_output = quant(q8_bytes(VOCAB, s.d), next());
+    let (logits_buffer, h_out) = (gpu.storage(VOCAB as u64 * 4), gpu.storage(s.d as u64 * 4));
+    let last: Vec<(Buffer, Buffer, u64)> = [(&x, s.dd()), (&fsh, s.d), (&route_out, s.experts + 1), (&moe_gpu, s.d), (&cpu_in, s.d), (&w_ffn, INJECT)].iter().map(|&(from, count)| (from.clone(), gpu.storage(count as u64 * 4), count as u64 * 4)).collect();
+    let [x1, fsh1, route1, moe1, cpu1, w1] = [0, 1, 2, 3, 4, 5].map(|i| &last[i].1);
+    let output = [
+        vec![job("output: write-back, norm", after_moe, &[x1, fsh1, route1, moe1, cpu1, w1, &out_norm, &n], streams, Per::Y, x_bytes), prod(&format!("output: hc down {mixed_name} {}x{}", s.low, s.dd()), out_down, &odown, &n, &c)],
+        mixer_jobs(fused_out, "output: ", up_iq4, lowrank_out, 0, &oup, &c, &a, &w_attn, &g_up, &n, &h_out),
+        vec![prod(&format!("output: logits Q8_0 {VOCAB}x{}", s.d), logits, &w_output, &h_out, &logits_buffer)],
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<Job>>();
+    let (x_host, _) = gpu.host((max * (s.d * 4 + 12 * s.used)) as u64, true);
+    let (cpu_host, _) = gpu.host((max * s.d * 4) as u64, false);
+    let (start_host, _) = gpu.host((max * 2 * s.d * 4) as u64, false);
+    let logits_staging = gpu.staging(VOCAB as u64 * 4);
+    let events = (0..s.layers).map(|_| [gpu.event(), gpu.event()]).collect();
+    gpu.wait();
+    eprintln!("built in {:.1} s: random weights in {}'s shapes, keys and values for {ctx} positions, runs of up to {max}, {in_vram} of the {} picks in VRAM", t0.elapsed().as_secs_f64(), s.name, s.used);
+    drop(next);
+    Model { gpu, pipes, layers, output, last, params, hm, picked, cpu_in, ple_in, x_host, cpu_host, start_host, logits_buffer, logits_staging, events, reads }
+}

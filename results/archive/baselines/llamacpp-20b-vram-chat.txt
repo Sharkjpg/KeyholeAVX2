@@ -1,0 +1,17 @@
+prompt  1:   94 tokens in at   114.0 tok/s,  400 out at  146.88 tok/s
+prompt  2:   87 tokens in at  1254.2 tok/s,  400 out at  147.10 tok/s
+prompt  3:  112 tokens in at  1514.3 tok/s,  400 out at  147.11 tok/s
+prompt  4:   91 tokens in at  1325.0 tok/s,  400 out at  147.16 tok/s
+prompt  5:   83 tokens in at  1292.0 tok/s,  288 out at  147.33 tok/s
+prompt  6:   88 tokens in at  1238.5 tok/s,  400 out at  147.05 tok/s
+prompt  7:  117 tokens in at  1608.5 tok/s,  400 out at  146.83 tok/s
+prompt  8:   86 tokens in at  1263.5 tok/s,  400 out at  147.41 tok/s
+prompt  9:  106 tokens in at  1480.8 tok/s,  400 out at  147.19 tok/s
+prompt 10:   80 tokens in at  1105.0 tok/s,  400 out at  147.16 tok/s
+prompt 11:   84 tokens in at  1300.9 tok/s,  359 out at  146.87 tok/s
+prompt 12:   81 tokens in at  1198.2 tok/s,  400 out at  146.73 tok/s
+prompt 13:   83 tokens in at  1281.8 tok/s,  400 out at  146.90 tok/s
+prompt 14:   83 tokens in at  1286.6 tok/s,  400 out at  146.87 tok/s
+prompt 15:   82 tokens in at  1238.1 tok/s,  400 out at  146.78 tok/s
+prompt 16:   85 tokens in at  1236.9 tok/s,  400 out at  146.79 tok/s
+generation: 6247 tokens in 42.4 s = 147.38 tok/s over 16 prompts

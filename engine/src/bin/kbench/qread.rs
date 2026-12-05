@@ -1,0 +1,362 @@
+//! kbench's side of Qwen3.8-Flash-Next's reading of a prompt (results/qwen-kernels.md, the seventh
+//! pass): a piece's dense products in the file's shapes and formats (Q8_0, the 4-bit file's
+//! IQ4_NL, the routers' and the indexer's bf16), random weights in qwen4.rs's layouts, the batch
+//! kernel as built against the same kernel with its halving spread over its threads
+//! (`qwen4_kernels::spread`) and with its workgroups taken in blocks (`blocked`), each checked for
+//! the step kernel's bits at every position of the piece. kq.rs's kqlong is the twin for the
+//! K-quants.
+//!
+//!   kbench qlong [COUNT] [ROUNDS]    every product of a piece of COUNT positions (1,024: a batch's
+//!                                    size) by candidate: us a matrix and T multiply-adds a second,
+//!                                    and the piece's products in ms; then a layer's products in one
+//!                                    pass, as built and each in its fastest form, the card warmed up
+//!                                    by the same pass and after it idled 100 ms
+
+use crate::kq::{alternation, pass, read_back};
+use crate::model::{filled, Fill};
+use keyhole_engine::gpu::Gpu;
+use keyhole_engine::qwen4_kernels as k;
+use wgpu::{BindGroup, Buffer, BufferUsages, ComputePipeline};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Format {
+    Q8,
+    Iq4,
+    Bf16,
+}
+
+impl Format {
+    fn source(self, r: usize, t: usize) -> String {
+        match self {
+            Format::Q8 => k::q8(r, t),
+            Format::Iq4 => k::iq4(r, t),
+            Format::Bf16 => k::bf16s(r, t),
+        }
+    }
+
+    fn bytes(self, rows: usize, cols: usize) -> usize {
+        match self {
+            Format::Q8 => rows * cols / 32 * 34,
+            Format::Iq4 => rows * cols / 32 * 18,
+            Format::Bf16 => rows * cols * 2,
+        }
+    }
+
+    /// PRODUCT's PERIOD, as qwen4.rs gives it: a Q8_0 row of `cols` is cols / 4 words, an IQ4_NL
+    /// one cols / 8; a bf16 row walks from its start.
+    fn period(self, cols: usize) -> usize {
+        match self {
+            Format::Q8 => k::period(cols / 4),
+            Format::Iq4 => k::period(cols / 8),
+            Format::Bf16 => 1,
+        }
+    }
+}
+
+/// The products of a piece's 48 layers (qwen4.rs `open`) in the 4-bit file's formats: name,
+/// format, rows, columns, runs a piece (36 linear-attention layers, 12 attention layers, the
+/// n-gram layer; the routers 48 and the next layer's guess 47). Not the output matrix: a piece
+/// computes it for its last position alone.
+const PRODUCTS: [(&str, Format, usize, usize, usize); 13] = [
+    ("hc_attn_down", Format::Q8, 324, 10240, 48),
+    ("hc_attn_up", Format::Q8, 10240, 320, 48),
+    ("linear: q,k,v,z,b,a", Format::Q8, 16480, 2560, 36),
+    ("linear: out", Format::Q8, 2560, 6144, 36),
+    ("attention: q,k,v", Format::Q8, 13312, 2560, 12),
+    ("attention: out", Format::Q8, 2560, 6144, 12),
+    ("indexer: q,k", Format::Bf16, 640, 2560, 12),
+    ("hc_ffn_down", Format::Iq4, 324, 10240, 48),
+    ("hc_ffn_up", Format::Iq4, 10240, 320, 48),
+    ("router, and the next layer's on h'", Format::Bf16, 513, 2560, 95),
+    ("shared: gate, up", Format::Q8, 1280, 2560, 48),
+    ("shared: down", Format::Q8, 2560, 640, 48),
+    ("n-gram: key, value", Format::Iq4, 12800, 2560, 1),
+];
+
+/// The products of a linear-attention layer of a piece, in the order it runs them (indices into
+/// PRODUCTS): its mixer's two, the token mixer's two, the second mixer's two, the router, the
+/// shared expert's two, the next layer's router.
+const LAYER: [usize; 10] = [0, 1, 2, 3, 7, 8, 9, 10, 11, 9];
+
+type Make = Box<dyn Fn(String) -> String>;
+
+/// The candidates: a name, and the batch kernel's text made from the product's (RB rows and TB
+/// positions a workgroup).
+fn candidates() -> Vec<(String, Make)> {
+    let mut all: Vec<(String, Make)> = vec![("as built".into(), Box::new(|s| s)), ("spread".into(), Box::new(k::spread))];
+    for (br, bp) in [(64, 16), (32, 16), (16, 16), (128, 8), (32, 32)] {
+        all.push((format!("in blocks of {br}x{bp}"), Box::new(move |s| k::blocked(s, br, bp))));
+    }
+    for (br, bp) in [(64, 16), (32, 32), (16, 16)] {
+        all.push((format!("spread, in blocks of {br}x{bp}"), Box::new(move |s| k::blocked(k::spread(s), br, bp))));
+    }
+    all
+}
+
+/// A product's buffers and its kernels by candidate.
+struct One {
+    kernels: Vec<ComputePipeline>,
+    binds: Vec<BindGroup>,
+    grid: (u32, u32, u32),
+    _buffers: [Buffer; 3],
+}
+
+pub fn long(count: usize, rounds: usize) {
+    let gpu = Gpu::new().expect("a GPU");
+    let stamps = gpu.stamps(2);
+    let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&params, 0, &k::pos(0, count));
+    let candidates = candidates();
+    println!("a piece of {count} positions, each product's batch kernel: us at the median of {rounds} rounds in alternation (each the best of 3 runs, after the same work untimed) and T multiply-adds a second; every candidate checked for the step kernel's bits at every position");
+    let (mut piece, mut fastest_piece) = (vec![0f64; candidates.len()], 0.0);
+    let mut ones = vec![];
+    let mut fastest = vec![];
+    for (seed, &(name, format, rows, cols, runs)) in PRODUCTS.iter().enumerate() {
+        let w = filled(&gpu, format.bytes(rows, cols), if format == Format::Bf16 { Fill::Bf16 } else { Fill::Quant }, 700 + seed as u64);
+        let x = filled(&gpu, count * cols * 4, Fill::Floats(-1.0, 1.0), 800 + seed as u64);
+        let y = gpu.storage((count * rows * 4) as u64);
+        let period = format.period(cols);
+        let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64), ("PERIOD", period as f64)];
+        let step = gpu.kernel(&format.source(1, 1), &constants[..2]);
+        let step_bind = gpu.bind(&step, &[&params, &w, &x, &y]);
+        let want = read_back(&gpu, &[(&step, &step_bind, (count as u32, 256, rows.div_ceil(256) as u32))], &y, count * rows);
+        assert!(want.iter().any(|&v| v != 0), "the step kernel wrote nothing");
+        let kernels: Vec<ComputePipeline> = candidates.iter().map(|(_, make)| gpu.kernel(&make(format.source(k::RB, k::TB)), &constants)).collect();
+        let binds: Vec<BindGroup> = kernels.iter().map(|kernel| gpu.bind(kernel, &[&params, &w, &x, &y])).collect();
+        let grid = (count.div_ceil(k::TB) as u32, 256, k::tiles(rows, period).div_ceil(256) as u32);
+        let same: Vec<bool> = (0..candidates.len()).map(|i| read_back(&gpu, &[(&kernels[i], &binds[i], grid)], &y, count * rows) == want).collect();
+        let t = alternation(&gpu, stamps, rounds, candidates.len(), |enc, i| pass(enc, &[(&kernels[i], &binds[i], grid)]), |enc, i| pass(enc, &[(&kernels[i], &binds[i], grid)]));
+        let us: Vec<f64> = t.iter().map(|(m, _)| m * 1e6).collect();
+        let macs = (rows * cols * count) as f64;
+        let best = (0..candidates.len()).filter(|&i| same[i]).min_by(|&a, &b| us[a].total_cmp(&us[b])).unwrap_or(0);
+        let parts: Vec<String> = candidates.iter().zip(&us).zip(&same).map(|(((n, _), u), s)| format!("{n} {u:.0} ({:.2}){}", macs / u / 1e6, if *s { "" } else { " NOT THE BITS" })).collect();
+        println!("  {name}, {format:?} {rows} x {cols}, {runs} a piece: {}; fastest {}", parts.join("; "), candidates[best].0);
+        for i in 0..candidates.len() {
+            piece[i] += runs as f64 * us[i];
+        }
+        fastest_piece += runs as f64 * us[best];
+        fastest.push(best);
+        ones.push(One { kernels, binds, grid, _buffers: [w, x, y] });
+    }
+    let parts: Vec<String> = candidates.iter().zip(&piece).map(|((n, _), u)| format!("{n} {:.1}", u / 1e3)).collect();
+    println!("the piece's products, ms: {}; each matrix in its fastest {:.1}", parts.join("; "), fastest_piece / 1e3);
+
+    // A linear-attention layer's products in one pass, as built and each in its fastest form:
+    // after the same pass in the same submission, and alone after the card idled 100 ms.
+    let layer = |enc: &mut wgpu::CommandEncoder, which: usize| {
+        let steps: Vec<(&ComputePipeline, &BindGroup, (u32, u32, u32))> = LAYER.iter().map(|&p| {
+            let i = if which == 0 { 0 } else { fastest[p] };
+            (&ones[p].kernels[i], &ones[p].binds[i], ones[p].grid)
+        }).collect();
+        pass(enc, &steps);
+    };
+    let warm = alternation(&gpu, stamps, rounds, 2, layer, layer);
+    let mut idle = [vec![], vec![]];
+    for _ in 0..rounds {
+        for (which, times) in idle.iter_mut().enumerate() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            gpu.stamp(&mut enc, stamps, 0, Some(2));
+            layer(&mut enc, which);
+            gpu.stamp(&mut enc, stamps, 1, None);
+            gpu.queue.submit([enc.finish()]);
+            gpu.wait();
+            let at = gpu.stamped(stamps, 2);
+            times.push((at[1] - at[0]) as f64 / 1e9);
+        }
+    }
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let [mut a, mut b] = idle;
+    println!("a linear-attention layer's products in one pass, ms: as built {:.2} warm, {:.2} after 100 ms idle; each in its fastest form {:.2} warm, {:.2} after 100 ms idle", warm[0].0 * 1e3, median(&mut a) * 1e3, warm[1].0 * 1e3, median(&mut b) * 1e3);
+}
+
+/// The dense products of a piece of Qwen4-35B-A3B's 40 layers (docs/qwen4-35b.md section 2), all
+/// Q8_0 in its 4-bit-experts file but for the routers (bf16): name, format, rows, columns, runs a
+/// piece, as `engine timing` lists them.
+const PRODUCTS_35B: [(&str, Format, usize, usize, usize); 9] = [
+    ("hc_attn_down, hc_ffn_down", Format::Q8, 260, 8192, 80),
+    ("hc_attn_up, hc_ffn_up", Format::Q8, 8192, 256, 80),
+    ("linear: q,k,v,z,b,a", Format::Q8, 12352, 2048, 30),
+    ("linear: out", Format::Q8, 2048, 4096, 30),
+    ("attention: q,k,v", Format::Q8, 9216, 2048, 10),
+    ("attention: out", Format::Q8, 2048, 4096, 10),
+    ("shared: gate, up", Format::Q8, 1024, 2048, 40),
+    ("shared: down", Format::Q8, 2048, 512, 40),
+    ("router, and the next layer's on h'", Format::Bf16, 257, 2048, 79),
+];
+
+/// kbench qshapes [COUNT] [ROUNDS] [flash]: every dense product of a piece of COUNT positions at
+/// Qwen4-35B-A3B's shapes (or with `flash` Flash-Next's, as `long`), its batch kernel as qwen4.rs
+/// makes it (`qwen4_kernels::batch`: in blocks, its halving spread where the matrix is narrow)
+/// from the product's source for R rows and T
+/// positions a workgroup, by (R, T): us a matrix at the median of ROUNDS rounds in alternation, each
+/// checked for the step kernel's bits at every position; then the piece's products in ms.
+pub fn shapes(count: usize, rounds: usize, flash: bool) {
+    let gpu = Gpu::new().expect("a GPU");
+    let stamps = gpu.stamps(2);
+    let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&params, 0, &k::pos(0, count));
+    let shapes = [(8, 8), (4, 8), (8, 4), (4, 4), (2, 8), (4, 16)];
+    println!("a piece of {count} positions, each product's batch kernel by rows x positions a workgroup: us at the median of {rounds} rounds in alternation and T multiply-adds a second");
+    let (mut piece, mut fastest_piece) = (vec![0f64; shapes.len()], 0.0);
+    for (seed, &(name, format, rows, cols, runs)) in (if flash { &PRODUCTS[..] } else { &PRODUCTS_35B[..] }).iter().enumerate() {
+        let w = filled(&gpu, format.bytes(rows, cols), if format == Format::Bf16 { Fill::Bf16 } else { Fill::Quant }, 700 + seed as u64);
+        let x = filled(&gpu, count * cols * 4, Fill::Floats(-1.0, 1.0), 800 + seed as u64);
+        let y = gpu.storage((count * rows * 4) as u64);
+        let period = format.period(cols);
+        let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64), ("PERIOD", period as f64)];
+        let step = gpu.kernel(&format.source(1, 1), &constants[..2]);
+        let step_bind = gpu.bind(&step, &[&params, &w, &x, &y]);
+        let want = read_back(&gpu, &[(&step, &step_bind, (count as u32, 256, rows.div_ceil(256) as u32))], &y, count * rows);
+        let kernels: Vec<ComputePipeline> = shapes.iter().map(|&(r, t)| gpu.kernel(&k::batch(format.source(r, t), rows, cols), &constants)).collect();
+        let binds: Vec<BindGroup> = kernels.iter().map(|kernel| gpu.bind(kernel, &[&params, &w, &x, &y])).collect();
+        let grids: Vec<(u32, u32, u32)> = shapes.iter().map(|&(r, t)| (count.div_ceil(t) as u32, 256, (period * rows.div_ceil(period).div_ceil(r)).div_ceil(256) as u32)).collect();
+        let same: Vec<bool> = (0..shapes.len()).map(|i| read_back(&gpu, &[(&kernels[i], &binds[i], grids[i])], &y, count * rows) == want).collect();
+        let t = alternation(&gpu, stamps, rounds, shapes.len(), |enc, i| pass(enc, &[(&kernels[i], &binds[i], grids[i])]), |enc, i| pass(enc, &[(&kernels[i], &binds[i], grids[i])]));
+        let us: Vec<f64> = t.iter().map(|(m, _)| m * 1e6).collect();
+        let macs = (rows * cols * count) as f64;
+        let best = (0..shapes.len()).filter(|&i| same[i]).min_by(|&a, &b| us[a].total_cmp(&us[b])).unwrap_or(0);
+        let parts: Vec<String> = shapes.iter().zip(&us).zip(&same).map(|((&(r, t), u), s)| format!("{r}x{t} {u:.0} ({:.2}){}", macs / u / 1e6, if *s { "" } else { " NOT THE BITS" })).collect();
+        println!("  {name}, {format:?} {rows} x {cols}, {runs} a piece: {}", parts.join("; "));
+        for i in 0..shapes.len() {
+            piece[i] += runs as f64 * us[i];
+        }
+        fastest_piece += runs as f64 * us[best];
+    }
+    let parts: Vec<String> = shapes.iter().zip(&piece).map(|(&(r, t), u)| format!("{r}x{t} {:.1}", u / 1e3)).collect();
+    println!("the piece's products, ms: {}; each matrix in its fastest {:.1}", parts.join("; "), fastest_piece / 1e3);
+}
+
+/// A candidate of `many`: its name, rows and pairs a workgroup, its halving spread or not, its
+/// workgroups in blocks of rows by columns or in the grid's order.
+type Shape = (String, usize, usize, bool, Option<(usize, usize)>);
+
+/// kbench qmany [COUNT] [ROUNDS] [EXPERTS]: a long piece's VRAM experts by expert
+/// (qwen4_kernels::experts_many) at Qwen4-35B-A3B's shapes, its experts in IQ4_NL: COUNT positions
+/// of 8 picks each at random among EXPERTS experts (136: about what VRAM holds of a layer when a
+/// piece of 1,024 starts; their pairs some 60 an expert), random weights in the engine's layout
+/// (an expert's gate, up and down one after the other); gate, up, the activation, down and the
+/// sum in the engine's order, one round of all the pairs. Each candidate is the kernel with R rows
+/// and T pairs a workgroup (a column: up to T of an expert's pairs), with its halving spread or
+/// not, its workgroups in the grid's order or in blocks; each is checked for the positions' sums
+/// against the kernel as built, and timed whole and kernel by kernel, ms at the median of ROUNDS
+/// rounds in alternation (each the best of 3 runs).
+pub fn many(count: usize, rounds: usize, experts: usize) {
+    const D: usize = 2048;
+    const FF: usize = 512;
+    const USED: usize = 8;
+    let gpu = Gpu::new().expect("a GPU");
+    let stamps = gpu.stamps(2);
+    let matrix = FF * D / 32 * 18; // bytes of each of an expert's three matrices
+    let w = filled(&gpu, experts * 3 * matrix, Fill::Quant, 900);
+    let mut r = crate::model::Rng::new(17);
+    let picks: Vec<Vec<u32>> = (0..count)
+        .map(|_| {
+            let mut p: Vec<u32> = vec![];
+            while p.len() < USED {
+                let e = (r.next() % experts as u64) as u32;
+                if !p.contains(&e) {
+                    p.push(e);
+                }
+            }
+            p
+        })
+        .collect();
+    // The pairs by expert, then by position, as `grouped` orders them.
+    let (mut xrow, mut take, mut starts) = (vec![], vec![u32::MAX; count * USED], vec![]);
+    for e in 0..experts as u32 {
+        let start = xrow.len();
+        for (t, p) in picks.iter().enumerate() {
+            if let Some(j) = p.iter().position(|&q| q == e) {
+                take[t * USED + j] = xrow.len() as u32;
+                xrow.push(t as u32);
+            }
+        }
+        starts.push((e, start, xrow.len()));
+    }
+    let pairs = xrow.len();
+    let columns = |t: usize| {
+        let mut c = vec![];
+        for &(e, start, end) in &starts {
+            for first in (start..end).step_by(t) {
+                c.extend([e * (3 * matrix / 4) as u32, first as u32, (end - first).min(t) as u32, 0]);
+            }
+        }
+        c
+    };
+    let mut picked = vec![0u32; count * 3 * USED];
+    for t in 0..count {
+        for j in 0..USED {
+            picked[(3 * t + 1) * USED + j] = (0.05f32 + 0.1 * j as f32).to_bits();
+        }
+    }
+    let words = |v: &[u32]| gpu.weights(&v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+    let own: Vec<u32> = (0..pairs as u32).collect();
+    let (xrow_b, own_b, take_b, picked_b) = (words(&xrow), words(&own), words(&take), words(&picked));
+    let x = filled(&gpu, count * D * 4, Fill::Floats(-1.0, 1.0), 901);
+    let (gate, up, out, mix) = (gpu.storage((pairs * FF * 4) as u64), gpu.storage((pairs * FF * 4) as u64), gpu.storage((pairs * D * 4) as u64), gpu.storage((count * D * 4) as u64));
+    let (k_act, k_sum) = (gpu.kernel(&k::many_act(), &[("FF", FF as f64)]), gpu.kernel(&k::many_sum(), &[("D", D as f64), ("USED", USED as f64)]));
+    let (b_act, b_sum) = (gpu.bind(&k_act, &[&gate, &up]), gpu.bind(&k_sum, &[&take_b, &picked_b, &out, &mix]));
+    let mut candidates: Vec<Shape> = vec![("as built (8x8)".into(), 8, 8, false, None), ("8x8 spread".into(), 8, 8, true, None), ("8x8 in blocks of 64x16".into(), 8, 8, false, Some((64, 16)))];
+    for (rr, tt, br, bp) in [(8, 8, 64, 16), (8, 8, 32, 16), (4, 16, 64, 16), (16, 4, 64, 16), (4, 8, 64, 16), (4, 8, 128, 16), (2, 8, 64, 16), (2, 8, 128, 16), (8, 4, 64, 16), (4, 4, 64, 16), (2, 4, 128, 16)] {
+        candidates.push((format!("{rr}x{tt} spread, in blocks of {br}x{bp}"), rr, tt, true, Some((br, bp))));
+    }
+    let words_of = |cols: usize| cols / 8; // an IQ4_NL row's words
+    let tiles = |rows: usize, cols: usize, rr: usize| {
+        let period = k::period(words_of(cols));
+        period * rows.div_ceil(period).div_ceil(rr)
+    };
+    struct Made {
+        kernels: [ComputePipeline; 3],
+        binds: [BindGroup; 3],
+        grids: [(u32, u32, u32); 2],
+        _columns: Buffer,
+    }
+    let made: Vec<Made> = candidates
+        .iter()
+        .map(|(_, rr, tt, spread, blocks)| {
+            let source = k::experts_many_of(*rr, *tt, false);
+            let source = if *spread { k::spread(source) } else { source };
+            let source = match blocks {
+                Some((br, bp)) => k::blocked(source, *br, *bp),
+                None => source,
+            };
+            let make = |part: usize, rows: usize, cols: usize| gpu.kernel(&source, &[("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64), ("PERIOD", k::period(words_of(cols)) as f64), ("PART", part as f64), ("MATRIX", (matrix / 4) as f64)]);
+            let kernels = [make(0, FF, D), make(1, FF, D), make(2, D, FF)];
+            let c = columns(*tt);
+            let n = (c.len() / 4) as u32;
+            let columns = words(&c);
+            let binds = [gpu.bind(&kernels[0], &[&columns, &w, &x, &gate, &xrow_b]), gpu.bind(&kernels[1], &[&columns, &w, &x, &up, &xrow_b]), gpu.bind(&kernels[2], &[&columns, &w, &gate, &out, &own_b])];
+            Made { kernels, binds, grids: [(n, tiles(FF, D, *rr) as u32, 1), (n, tiles(D, FF, *rr) as u32, 1)], _columns: columns }
+        })
+        .collect();
+    let act = (&k_act, &b_act, ((FF / 64) as u32, pairs as u32, 1));
+    let sum = (&k_sum, &b_sum, ((D / 64) as u32, count as u32, 1));
+    let run = |c: usize| {
+        let m = &made[c];
+        vec![(&m.kernels[0], &m.binds[0], m.grids[0]), (&m.kernels[1], &m.binds[1], m.grids[0]), act, (&m.kernels[2], &m.binds[2], m.grids[1]), sum]
+    };
+    let sums = |c: usize| {
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.clear_buffer(&mix, 0, None);
+        pass(&mut enc, &run(c));
+        let mut got = vec![0f32; count * D];
+        gpu.finish(enc, &mix, &gpu.staging((count * D * 4) as u64), &mut got);
+        got.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()
+    };
+    let want = sums(0);
+    let same: Vec<bool> = (0..candidates.len()).map(|c| sums(c) == want).collect();
+    let n = candidates.len();
+    let whole = alternation(&gpu, stamps, rounds, n, |enc, c| pass(enc, &run(c)), |enc, c| pass(enc, &run(c)));
+    let part = |i: usize| alternation(&gpu, stamps, rounds, n, |enc, c| pass(enc, &run(c)), |enc, c| pass(enc, &run(c)[i..i + 1]));
+    let (g, u, dn) = (part(0), part(1), part(3));
+    let rest = alternation(&gpu, stamps, rounds, 1, |enc, _| pass(enc, &run(0)), |enc, _| pass(enc, &[act, sum]));
+    let macs = (3 * pairs * FF * D) as f64;
+    println!("a piece of {count} positions, 8 picks each among {experts} experts in VRAM: {pairs} pairs; the activation and the sum together {:.3} ms", rest[0].0 * 1e3);
+    for (c, (name, ..)) in candidates.iter().enumerate() {
+        println!("  {name}: {:.3} ms, {:.2} us a pair, {:.2} T multiply-adds a second; gate {:.3}, up {:.3}, down {:.3}{}", whole[c].0 * 1e3, whole[c].0 * 1e6 / pairs as f64, macs / whole[c].0 / 1e12, g[c].0 * 1e3, u[c].0 * 1e3, dn[c].0 * 1e3, if same[c] { "" } else { " NOT THE BITS" });
+    }
+}

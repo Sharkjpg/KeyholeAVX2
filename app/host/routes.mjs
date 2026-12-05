@@ -1,0 +1,84 @@
+// The host's calls, as the page makes them: each by its method and path. Every one but the claim needs the token
+// (server.mjs); the app's own calls (app.mjs: start, stop, restart, a folder, the settings) are added to them.
+import { fail } from "../common.mjs";
+import { PICTURES } from "../tools/read.mjs";
+import { fresh } from "./chats.mjs";
+import { HEADERS } from "./server.mjs";
+import { shellClose } from "./shell.mjs";
+
+/** The calls of the host's state `h` (start.mjs), with its parts: the page's events, the conversations' files, the turns
+ *  and the record of what the calls did to files. */
+export function routes(h, { tell, chats, turns, changes }) {
+    const idle = () => { if (h.busy) throw fail(409, "a reply is being written: stop it first"); };
+    // A turn is a conversation's: with another conversation the status line starts quiet.
+    const begin = chat => { Object.assign(h, { chat, used: 0, notes: [], tally: null }); tell.emit(tell.snapshot()); };
+    const api = {
+        // The token is handed to the window's page once after each start, and to nobody after that: it is in no
+        // address and no command line, where a command the person allows could read it from the list of processes.
+        "POST /api/claim": () => {
+            if (!h.unclaimed) throw fail(403, "this window's key was already taken");
+            h.unclaimed = false;
+            return { token: h.token };
+        },
+        "GET /api/events": (b, req, res) => {
+            res.writeHead(200, { ...HEADERS, "content-type": "application/x-ndjson" });
+            res.write(JSON.stringify(tell.snapshot()) + "\n");
+            h.pages.add(res);
+            clearTimeout(h.leaving);
+            // The window is gone when its page's stream has been gone for some seconds (a reload comes back sooner).
+            req.on("close", () => { h.pages.delete(res); if (!h.pages.size && h.opts.window) h.leaving = setTimeout(h.quit, 5000); });
+        },
+        "POST /api/send": b => {
+            idle();
+            const app = h.app;
+            if (!tell.view().ready) throw fail(409, app && !app.looking() ? "the engine is not running: start it first" : h.status.view().ended ? "the engine has stopped" : "the engine is still loading the model");
+            if (app?.claudeOpen()) throw fail(409, "Claude Code is using the engine: close its terminal first"); // one client at a time on one context
+            const words = String(b.text ?? "").slice(0, 1e6), images = Array.isArray(b.images) ? b.images.slice(0, 8) : [];
+            if (!words.trim() && !images.length) throw fail(400, "nothing to send");
+            if (images.some(i => !Object.values(PICTURES).includes(i?.media_type) || typeof i.data !== "string" || !/^[A-Za-z0-9+/]*=*$/.test(i.data))) throw fail(400, "a picture is png, jpeg, gif or bmp, in base64");
+            if (images.length && !h.env.sees) throw fail(400, "this model does not see pictures");
+            const pictures = images.map(i => ({ media_type: i.media_type, data: i.data }));
+            h.chat.title ||= (words.trim().replace(/\s+/g, " ") || "A picture").slice(0, 60);
+            tell.add({ t: "user", text: words, ...(pictures.length && { pictures }) });
+            turns.push("user", [...h.notes.map(note => ({ type: "text", text: note })), ...pictures.map(source => ({ type: "image", source: { type: "base64", ...source } })),
+                ...(words.trim() ? [{ type: "text", text: words }] : [])]);
+            h.notes = [];
+            chats.save();
+            turns.turn().catch(() => h.log("a turn ended with a failure of the host's own"));
+            return {};
+        },
+        "POST /api/stop": () => { h.abort?.abort(); return {}; },
+        // A file's text, its changes, a save of the person's, an undo (of a call's row, or of a change in the pane), and
+        // the folder in Explorer: changes.mjs.
+        ...changes.routes,
+        "POST /api/quit": () => { setTimeout(h.quit, 50); return {}; }, // for a scripted client, which has no window to close
+        // A reply's code block, to be previewed in the same sandbox as the folder's pages (preview.mjs): its address there.
+        "POST /api/snippet": b => {
+            const text = String(b.text ?? ""), kind = b.kind === "svg" ? "svg" : "html";
+            if (!h.preview || Buffer.byteLength(text) > 1e6) throw fail(400, "a code block of at most 1 MB is previewed");
+            return { address: h.preview.base + h.preview.snippet(text, kind) };
+        },
+        // The preview's network: off, a page loads and sends nothing beyond the preview's server (preview.mjs, CLOSED).
+        "POST /api/preview-network": b => { h.previewNetwork = b.on !== false; tell.emit({ type: "network", network: h.previewNetwork }); return {}; },
+        // Keyhole.exe's window may close: the page has asked about an edit not saved (app/web/main.js, `keyholeClosing`).
+        "POST /api/close": b => ({ closed: shellClose(b.asking === true) }),
+        "POST /api/answer": b => {
+            if (!["once", "session", "all", "deny"].includes(b.choice) || !h.asks.has(b.id)) throw fail(400, "no such question");
+            h.asks.get(b.id)(b.choice);
+            return {};
+        },
+        "POST /api/allow": b => { turns.allow(b.all === true); return {}; },
+        "POST /api/new": () => { idle(); begin(fresh(h.root)); return {}; },
+        "POST /api/open": b => { idle(); begin(chats.load(String(b.id))); return {}; },
+        "POST /api/delete": b => {
+            if (b.id === h.chat.id) {
+                idle();
+                Object.assign(h, { chat: fresh(h.root), used: 0, notes: [], tally: null }); // an undo's note was about the conversation that is gone
+            }
+            chats.remove(b.id);
+            tell.emit(tell.snapshot());
+            return {};
+        },
+    };
+    return h.app ? { ...api, ...h.app.routes } : api;
+}
