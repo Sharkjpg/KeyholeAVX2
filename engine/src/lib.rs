@@ -17,6 +17,7 @@
 //! - `json`: JSON read and written
 //! - `qwen`: the chat format, a conversation with tools into tokens and the model's reply out of them
 //! - `server`: the OpenAI chat-completions API over HTTP, and Anthropic's Messages API (`server/messages.rs`)
+//! - `make`: the model files the app makes on this PC, written as llama.cpp's llama-quantize wrote them
 
 pub mod cpu;
 pub mod gguf;
@@ -26,6 +27,7 @@ pub mod kernels;
 pub mod kquant_kernels;
 pub mod kquants;
 pub mod lora;
+pub mod make;
 pub mod mxfp4;
 pub mod qwen;
 pub mod qwen4;

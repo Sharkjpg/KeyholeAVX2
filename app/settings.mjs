@@ -51,9 +51,8 @@ export const PLAIN = {
  *  models`): the note the screens show beside the setting, and the rule `launch` follows. A setting or a further switch
  *  with `only` is given to a start of one of these words and to no other, and stays as it was set for them. Given to
  *  another, the engine would stop at its load (a LoRA adapter is made for one model's tensors: `lora` for Flash-Next's,
- *  `lora35` for Qwen4-35B-A3B's), or take it where it was not meant (every Flash-Next word reads KEYHOLE_IQ4's lighter weights, not
- *  qwen-lean alone), or nothing would read it (the words with a head have it on unless it is switched off, the exact
- *  ones by one switch and the never-waiting ones by another). */
+ *  `lora35` for Qwen4-35B-A3B's), or nothing would read it (the words with a head have it on unless it is switched off,
+ *  the exact ones by one switch and the never-waiting ones by another). */
 // The words by the catalog (app/models/catalog.mjs): Flash-Next's, Qwen4-35B-A3B's (its uncensored copy's too), the exact
 // modes with a head (the 8-bit Flash-Next file has none), the never-waiting ones and those of them with the head's switch.
 const wordsOf = test => STARTS.filter(test).map(s => s.word);
@@ -64,8 +63,7 @@ export const ONLY = {
     served: { says: "Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: [...FLASH, ...Q35] },
     head: { says: "Exact modes only.", words: wordsOf(s => s.mode.name === "Exact" && s.file.kind !== "flash-q8") },
     qwen: { says: "qwen and qwen4-35b only.", words: wordsOf(s => s.mode.name === "Never waiting") },
-    never: { says: "The never-waiting modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: wordsOf(s => s.mode.name === "Never waiting" || ["qwen-lean", "qwen-fixed8"].includes(s.word)) },
-    lean: { says: "qwen-lean only.", words: ["qwen-lean"] },
+    never: { says: "The never-waiting modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: wordsOf(s => s.mode.name === "Never waiting") },
 };
 /** Whether a start of `word` takes what `only` limits (no `only`, or no word: every start does). */
 export const takes = (only, word) => !only || !word || only.words.includes(word);
@@ -77,7 +75,7 @@ const between = (low, high, step, what) => v => { if (typeof v !== "number" || !
  *  control of their own here. Only these names are taken, and a value of plain characters only: nothing of the
  *  system's (PATH, NODE_OPTIONS, a loader's variables) and nothing the controls above set. */
 export const SWITCHES = [
-    { name: "KEYHOLE_KV16", only: ONLY.flash, says: "1: the attention's keys and values in 16 bits (qwen-lean sets it): half the bytes a position, a little further from exact" },
+    { name: "KEYHOLE_KV16", only: ONLY.flash, says: "1: the attention's keys and values in 16 bits: half the bytes a position, a little further from exact" },
     { name: "KEYHOLE_WRITTEN", only: ONLY.served, says: "0: a prompt's batch trades experts between RAM and VRAM by its own counts alone, as the engine did before" },
     { name: "KEYHOLE_SHED_PIN", only: ONLY.served, says: "0: a shed keeps no checkpoint at its edge (for measuring what the checkpoint saves)" },
     { name: "KEYHOLE_SSD_LOG", says: "a file: every expert read from the SSD is written to it, for ssdprobe/ssdlog.py" },
@@ -126,8 +124,6 @@ export const ADVANCED = {
         says: "Where the engine answers, on 127.0.0.1 only. Another program on the port stops a start." },
     models: { group: "Files and port", label: "Model files", kind: "folder", by: "models beside the scripts", restart: true, check: v => (v === "" ? v : folder(v)),
         says: "The folder that holds the model folders (Qwen3.8-Flash-Next-GGUF and the others)." },
-    lighter: { group: "Files and port", label: "Lighter weights", kind: "folder", by: "results/cache/qwen-lossy/iq4-finer", only: ONLY.lean, restart: true, check: v => (v === "" ? v : folder(v)),
-        says: "Where qwen-lean's 4-bit copies are (docs/setup.md, step 6)." },
     lora: { group: "Files and port", label: "LoRA adapter", kind: "file", by: "none", only: ONLY.flash, restart: true, check: v => (v === "" ? v : file(v)),
         says: "One LoRA adapter in llama.cpp's GGUF format, merged into the model's weights as the engine loads (KEYHOLE_LORA): each tensor it names stays in its own packing, so the engine runs as fast as without it, and the output is the adapted model's. The engine refuses to start on an adapter it cannot merge, and says why." },
     lora35: { group: "Files and port", label: "LoRA adapter, Qwen4-35B-A3B", kind: "file", by: "none", only: ONLY.q35, restart: true, check: v => (v === "" ? v : file(v)),
@@ -154,7 +150,6 @@ export function launch(set, word) {
     if (s.vision === false) env.KEYHOLE_VISION = "0";
     if (s.port != null) env.KEYHOLE_PORT = String(s.port);
     if (s.models) env.KEYHOLE_MODELS = s.models;
-    if (s.lighter) env.KEYHOLE_IQ4 = s.lighter;
     if (s.lora) env.KEYHOLE_LORA = s.lora;
     if (s.lora35) env.KEYHOLE_LORA = s.lora35; // the two never reach one start (ONLY)
     for (const sw of s.switches ?? []) env[sw.name] = sw.value;

@@ -102,14 +102,14 @@ try {
 
     // 1. Nothing runs before a start; the scripts' words are the modes; every call of the app's needs the token.
     await until(s => s.app?.modes, "the launch script's modes");
-    assert.deepStrictEqual([state.app.phase, state.status.state, state.status.ready, state.app.modes.map(m => m.word)], ["idle", "Not started", false, ["qwen4-35b-exact", "qwen4-35b", "qwen4-35b-q5km", "qwen4-35b-q4km", "qwen4-35b-q4", "qwen4-35b-iq4xs", "qwen4-35b-q4kxl", "qwen4-35b-q5kxl", "qwen4-35b-q6kxl", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen", "qwen-exact", "qwen-lean", "qwen-fixed8", "qwen-q8"]]);
+    assert.deepStrictEqual([state.app.phase, state.status.state, state.status.ready, state.app.modes.map(m => m.word)], ["idle", "Not started", false, ["qwen4-35b-exact", "qwen4-35b", "qwen4-35b-q5km", "qwen4-35b-q4km", "qwen4-35b-q4", "qwen4-35b-iq4xs", "qwen4-35b-q4kxl", "qwen4-35b-q5kxl", "qwen4-35b-q6kxl", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen", "qwen-exact", "qwen-q8"]]);
     // A start is a file and a mode, each pair a word: a kept word (the settings' mode) is the same file and mode. The UD
     // files run as the 4-bit-experts file does (results/quants.md); the files being checked have no start yet.
     assert.deepStrictEqual([wordOf({ file: "Qwen4-35B-A3B-UD-Q5_K_M", mode: "Exact" }), wordOf({ file: "Qwen4-35B-A3B-Q8_0", mode: "Never waiting" }), wordOf("qwen4-35b-q4"), STARTS.find(s => s.word === "qwen4-35b-q4").file.id,
         STARTS.some(s => s.file.checking), plan("qwen4-35b-q6kxl", {}, repo).args.slice(2, 6).join(" ")], ["qwen4-35b-q5km", "qwen4-35b", "qwen4-35b-q4", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", false, "--ctx 32768 --ram-gb 17"]);
     // The side bar's File of each start: the catalog's name of the file after its model's, unsloth's files included.
     assert.deepStrictEqual(state.app.modes.map(m => typeOf(m)), ["Q8_0", "Q8_0", "UD-Q5_K_M", "UD-Q4_K_M", "Q8_0-experts-IQ4_NL", "UD-IQ4_XS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL",
-        "Q8_0", "Q8_0-experts-IQ4_NL", "IQ4_NL", "IQ4_NL", "IQ4_NL", "IQ4_NL", "Q8_0"]);
+        "Q8_0", "Q8_0-experts-IQ4_NL", "IQ4_NL", "IQ4_NL", "Q8_0"]);
     const ud = plan({ file: "Qwen4-35B-A3B-UD-IQ4_XS", mode: "Exact" }, { KEYHOLE_CTX: "262144" }, repo);
     assert.deepStrictEqual([ud.args[0].replaceAll("\\", "/"), ud.args.slice(2).join(" "), ud.env.KEYHOLE_HALVES, ud.env.KEYHOLE_KV16, ud.env.KEYHOLE_WARM],
         ["models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "--ctx 262144 --ram-gb 16", "0", "1", undefined]);
@@ -185,11 +185,21 @@ try {
     // 5. A restart with another mode: the first engine is stopped before the second starts, with the exact mode's head.
     await post("/api/app/start", { mode: "qwen", context: 32768, folder: other });
     await until(s => s.app.phase === "ready" && s.status.ready, "the engine to answer");
+    // Exact mode without its drafting head's file starts without it (the same text, slower) and names it as lacking;
+    // with the file there, it drafts with it.
+    const headFile = path.join(repo, "models", "Qwen3.8-Flash-Next-GGUF", "mtp-Qwen3.8-Flash-Next-Q4_0.gguf");
+    assert.deepStrictEqual(["args", "used", "without"].map(key => { const p = plan("qwen-exact", {}, repo); return key === "args" ? p.args.includes("--head") : p[key]; }),
+        [false, [], ["mtp-Qwen3.8-Flash-Next-Q4_0", "mmproj-Qwen3.8-Flash-Next-Q8_0"]]);
+    fs.mkdirSync(path.dirname(headFile), { recursive: true });
+    fs.writeFileSync(headFile, "");
+    assert.deepStrictEqual(state.app.starts["qwen-exact"].without, ["mtp-Qwen3.8-Flash-Next-Q4_0", "mmproj-Qwen3.8-Flash-Next-Q8_0"]); // as the page was last told
     t0 = Date.now();
     await post("/api/app/restart", { mode: "qwen-exact", context: 32768, folder: other });
     await until(s => s.app.phase === "ready" && s.app.ran.mode === "qwen-exact" && s.status.ready, "the restarted engine to answer");
     const restarted = Date.now() - t0, [, second, third] = starts();
-    assert.deepStrictEqual([alive(second.pid), alive(third.pid), third.args.includes("--no-wait"), third.args[third.args.indexOf("--head") + 1].endsWith("mtp-Qwen3.8-Flash-Next-Q4_0.gguf")], [false, true, false, true]);
+    assert.deepStrictEqual([alive(second.pid), alive(third.pid), third.args.includes("--no-wait"), third.args[third.args.indexOf("--head") + 1].endsWith("mtp-Qwen3.8-Flash-Next-Q4_0.gguf"), state.app.starts["qwen-exact"].without],
+        [false, true, false, true, ["mmproj-Qwen3.8-Flash-Next-Q8_0"]]);
+    fs.rmSync(headFile);
     // 5b. Another model's mode, qwen4-35b-exact: its own 8-bit file and warm-up's twin, exact (no never-waiting flag; no
     // head here, where its file is not), the experts' VRAM not mapped for the CPU, with the context, the RAM and the shed
     // mark the Qwen words have.
@@ -222,10 +232,10 @@ try {
         ["Error: the device was lost", "The engine has stopped", false, false, ["error: the engine has ended", resetLine], resetAt]);
     const chatLog = path.join(home, "chats", state.chat.id + ".log");
     await until(() => fs.existsSync(chatLog) && fs.readFileSync(chatLog, "utf8").trim().split("\n").at(-1) === resetLine, "the line in the conversation's log");
-    // A start that fails before the engine: the scripts' own words.
-    await post("/api/app/start", { mode: "qwen-lean", folder: other });
-    await until(s => s.app.phase === "ended" && /qwen-lean/.test(s.app.why), "the failed start");
-    assert.match(state.app.why, /^qwen-lean needs the 4-bit copies in results\/cache\/qwen-lossy\/iq4-finer/);
+    // A start that fails before the engine: a file made on this PC that is not here yet, with the way to make it.
+    await post("/api/app/start", { mode: "qwen4-35b-q4", folder: other });
+    await until(s => s.app.phase === "ended" && /qwen4-35b-q4/.test(s.app.why), "the failed start");
+    assert.match(state.app.why, /^qwen4-35b-q4 needs \S+Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002\.gguf, made on this PC from the 8-bit file: the Models page makes it/);
     assert.strictEqual(starts().length, 5);
 
     // 7. The rig held by another job: the start waits and says who holds it; a stop ends the wait, and its place in the
@@ -253,17 +263,15 @@ try {
     assert.deepStrictEqual([state.app.settings.switches, state.app.settings.ramGb, fs.existsSync(mark)], [[], JSON.parse(before).ramGb, false]); // the RAM as the first run settled it
     // Each reaches the engine through the scripts: as a variable of its process, or as a flag after the mode's own; and
     // only at a start of a mode whose engine takes it (app/settings.mjs, `only`). Every such setting set at once here.
-    const models = path.join(home, "models"), lighter = path.join(home, "lighter");
+    const models = path.join(home, "models");
     fs.mkdirSync(path.join(models, "Qwen3.8-Flash-Next-GGUF"), { recursive: true });
     fs.writeFileSync(path.join(models, "Qwen3.8-Flash-Next-GGUF", "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf"), "");
-    fs.mkdirSync(lighter);
-    fs.writeFileSync(path.join(lighter, "blk.3.attn_q.weight.bin"), ""); // what chat.sh looks for before qwen-lean starts
     const adapter = path.join(models, "an-adapter.gguf");
     fs.writeFileSync(adapter, "");
     const every = [{ name: "KEYHOLE_KV16", value: "1" }, { name: "KEYHOLE_WRITTEN", value: "0" }, { name: "KEYHOLE_SHED_PIN", value: "0" }, { name: "KEYHOLE_SSD_LOG", value: "ssd.log" }];
-    assert.strictEqual((await post("/api/app/settings", { set: { models, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, head: false, vision: false, draft: 4, waitHeaviest: 2, waitShare: 0.16, shed: 8192, shedWhole: 3, lighter, lora: adapter, switches: every } })).status, 200);
+    assert.strictEqual((await post("/api/app/settings", { set: { models, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, head: false, vision: false, draft: 4, waitHeaviest: 2, waitShare: 0.16, shed: 8192, shedWhole: 3, lora: adapter, switches: every } })).status, 200);
     // A start's flags after the model and its warm-up, and which of the settings' variables its engine's process had.
-    const NAMES = ["KEYHOLE_RAM_GB", "KEYHOLE_THINK", "KEYHOLE_HEAD", "KEYHOLE_VISION", "KEYHOLE_SHED", "KEYHOLE_SHED_WHOLE", "KEYHOLE_IQ4", "KEYHOLE_LORA", ...every.map(sw => sw.name)];
+    const NAMES = ["KEYHOLE_RAM_GB", "KEYHOLE_THINK", "KEYHOLE_HEAD", "KEYHOLE_VISION", "KEYHOLE_SHED", "KEYHOLE_SHED_WHOLE", "KEYHOLE_LORA", ...every.map(sw => sw.name)];
     const given = start => [start.args.slice(2).join(" ").replace(/--vision \S*mmproj-Qwen3\.8-Flash-Next-Q8_0\.gguf/, "--vision MMPROJ"), NAMES.filter(name => name in start.env)];
     const but = (...names) => NAMES.filter(name => !names.includes(name));
     const between = Date.now(); // and a reset of the GPU while no engine ran, said at this start: its line opens the engine's log
@@ -275,30 +283,28 @@ try {
         [`app: Windows reset the GPU at ${local(between)}: a GPU engine stopped answering (LiveKernelEvent 141)`, "start", [["a-reset-between-starts"]]]);
     let set = starts().at(-1);
     assert.deepStrictEqual([...given(set), set.env.KEYHOLE_THINK, set.env.KEYHOLE_WRITTEN, set.env.KEYHOLE_SPARE_GB, set.env.KEYHOLE_LORA, set.args[0].startsWith(models)],
-        [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_IQ4"), "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag, not qwen-lean's lighter weights
+        [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, NAMES, "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag
     assert.strictEqual(state.app.stale, false);
     await post("/api/app/settings", { set: { ramGb: null, vision: null } }); // changed while it runs: said to take effect at the next start
     await until(s => s.app.stale === true, "the settings to be said changed since the start");
     await post("/api/app/restart", { mode: "qwen", folder: other });
     await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.mode === "qwen", "the restart");
     assert.deepStrictEqual(given(starts().at(-1)), [`--ctx 32768 --ram-gb ${autoRam("qwen", 32768)} --no-wait 0 --vision MMPROJ --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`,
-        but("KEYHOLE_VISION", "KEYHOLE_HEAD", "KEYHOLE_IQ4")]); // RAM back to this PC's own (auto, app/fit.mjs) and the pictures to their default; no head, no drafts, no lighter weights
+        but("KEYHOLE_VISION", "KEYHOLE_HEAD")]); // RAM back to this PC's own (auto, app/fit.mjs) and the pictures to their default; no head, no drafts
     // A setting this mode's engine does not take, changed while it runs, changes nothing of it.
     await post("/api/app/settings", { set: { draft: 5 } });
     await until(s => s.app.settings.draft === 5, "the setting");
     assert.strictEqual(state.app.stale, false);
     await post("/api/app/settings", { set: { draft: 4, ramGb: 20, vision: false } });
-    // One start of each family more, every such setting set: what each mode's engine refuses or would not read is left out.
+    // A start of the other family, every such setting set: what its engine refuses or would not read is left out.
     for (const [mode, line, names] of [
-        ["qwen-lean", `--ctx 32768 --ram-gb 20 --no-wait 0 --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_HEAD")],
-        ["qwen4-35b", `--ctx 32768 --ram-gb 20 --no-wait 0 --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_HEAD", "KEYHOLE_IQ4", "KEYHOLE_LORA", "KEYHOLE_KV16")]]) {
+        ["qwen4-35b", `--ctx 32768 --ram-gb 20 --no-wait 0 --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_HEAD", "KEYHOLE_LORA", "KEYHOLE_KV16")]]) {
         await post("/api/app/restart", { mode, folder: other });
         await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.mode === mode, `${mode} to answer`);
         set = starts().at(-1);
         assert.deepStrictEqual(given(set), [line, names], mode);
     }
     assert.strictEqual(set.env.KEYHOLE_SPARE_GB, "2"); // what every engine takes
-    assert.strictEqual(starts().at(-2).env.KEYHOLE_IQ4, fs.realpathSync.native(lighter)); // qwen-lean's own
     await post("/api/app/stop");
     await until(s => s.app.phase === "idle", "the stop");
     // All advanced settings back to their defaults, at once.
@@ -311,17 +317,17 @@ try {
     // what to do. Here the scratch copy has the engine's place filled and no model files.
     await until(s => s.app.checks?.lines && !s.app.checks.busy, "the look at this PC");
     const named = Object.fromEntries(state.app.checks.lines.map(l => [l.what, l]));
-    assert.deepStrictEqual([named["Node.js"].ok, named["Git for Windows"].ok, named["The engine"].ok, named["The model's weights"].ok, named["The lighter weights"].ok, typeof named["RAM"].ok !== "undefined"], [true, true, true, false, "optional", true]);
-    assert.strictEqual(named["The model's weights"].says, "both parts are missing");
+    assert.deepStrictEqual([named["Node.js"].ok, named["Git for Windows"].ok, named["The engine"].ok, named["The model files"].ok, named["The model files"].files, typeof named["RAM"].ok !== "undefined"], [true, true, true, false, true, true]);
+    assert.match(named["The model files"].says, /^none to start in .+[\\/]models$/); // the scratch copy's folder, whose name has a space
     if (process.platform === "win32") assert.match(named["GPU timeouts"].says, /^(none logged by Windows|\d+ logged by Windows|Windows' log could not)/);
-    assert.match(named["The model's weights"].todo, /docs\/setup\.md, step 4/);
+    assert.strictEqual(named["The model files"].todo, "Download one on the Models page, or choose there the folder your model files are in.");
     // The model's file: no load has said what the drive gave it yet (the scripted engine says it only with FAKE_DRIVE);
     // then a load at a fast rate and one at a slow rate, each line made from the engine's log as the load is seen, and
     // kept for the next look.
     assert.deepStrictEqual([named["The model's file"].ok, named["The model's file"].says], ["optional", "no load seen yet: each load says the rate the drive gave it, and this line then says whether the file reads slowly"]);
     const fileLine = () => state.app.checks.lines.find(l => l.what === "The model's file");
-    for (const [rate, want] of [["5.6", { what: "The model's file", ok: true, says: "reads at 5.60 GB/s at the last load, qwen", todo: "" }],
-        ["3.08", { what: "The model's file", ok: false, says: "reads slowly (3.08 GB/s at the last load, qwen)", todo: "bash refresh.sh qwen writes it anew in order, about 5 minutes, the same bytes (docs/setup.md, step 4, \"Write the large file anew, in order\")." }]]) {
+    for (const [rate, want] of [["5.6", { what: "The model's file", ok: true, says: "reads at 5.60 GB/s at the last load, qwen", todo: "", files: true }],
+        ["3.08", { what: "The model's file", ok: false, says: "reads slowly (3.08 GB/s at the last load, qwen)", todo: "Write it anew on the Models page, about 5 minutes: the same bytes, read at the drive's full rate again.", files: true }]]) {
         process.env.FAKE_DRIVE = rate;
         await post("/api/app/start", { mode: "qwen", folder: other });
         await until(s => s.app.phase === "ready" && s.status.ready && s.app.load?.drive && fileLine().ok === want.ok, `the line of a load at ${rate} GB/s`);

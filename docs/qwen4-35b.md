@@ -243,6 +243,13 @@ llama-quantize --allow-requantize --output-tensor-type q4_0 --token-embedding-ty
  With `--dry-run` it says what
 it would change: the 123 tensors of the experts and nothing else.
 
+The engine makes the same two files itself, byte for byte, and the app's **Make** runs it (no llama.cpp
+needed): `keyhole-engine make experts-iq4nl $D/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf OUT` (33 s here;
+its second part is the 8-bit file's own, which the app links) and `keyhole-engine make head-q4
+$D/mtp-Qwen4-35B-A3B-Q8_0.gguf OUT` (under a second). Its IQ4_NL and Q4_0 follow ggml's own C code step for
+step, and each file was compared whole with llama-quantize's
+([results/made-files.md](../results/made-files.md)).
+
 What it changes for the engine: nothing in the code (it reads IQ4_NL experts as Flash-Next's), and
 where the experts are. An expert is 1.77 MB for 3.34, so VRAM holds about 5,000 of the 10,240 where
 it held 2,600, and serves 86 to 93% of a token's picks for 62 to 77%; RAM holds every other expert in
@@ -292,7 +299,9 @@ llama-quantize --allow-requantize --tensor-type ffn_gate_exps=iq4_nl --tensor-ty
 ```
 
 The two take about 9 minutes and leave a file of 42,971,934,272 bytes; `retyped.gguf` (59 GB) may
-be deleted then. A tensor the edit leaves alone comes out as the stock file's byte for byte: of the
+be deleted then. The engine does both in one pass, with no file between them, and writes the same bytes:
+`keyhole-engine make uncensored-iq4nl $D/Qwen4-35B-A3B-Uncensored-Q8_0.gguf OUT`, 49 s here, which the
+app's **Make** runs ([results/made-files.md](../results/made-files.md)). A tensor the edit leaves alone comes out as the stock file's byte for byte: of the
 882 tensors, 793 are the stock 4-bit file's bytes, and the others are the edit's (the attention's,
 the linear attention's and the shared and routed experts' down projections, in layers 8 to 33 only)
 and `ssm_a`, one unit in the last place apart in a few of its values. The word uses the stock

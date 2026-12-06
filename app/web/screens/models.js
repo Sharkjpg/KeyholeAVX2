@@ -1,11 +1,12 @@
 // The Models screen: the folder the model files are in, and each model's files by their published names, its extras
-// under them with what each gives, and what can be done to one (screens/files.js): download it, pause, resume or cancel,
-// check it by its SHA-256, write its large shards anew where the drive has slowed on them, delete it. A file made on
-// this PC from another says how it is made, with the command where one makes it. Under them, what this PC has besides,
-// as the host's look found it.
+// under them with what each gives, and what can be done to one (screens/files.js): download it (one at a time, the
+// others queued), pause, resume or cancel, check it by its SHA-256, write its large shards anew where the drive has
+// slowed on them, delete it; a file made on this PC from another, Make. A model with a file here or coming says which of
+// the extras its starts use are not here, with a button that downloads them (the uncensored copy's are the stock
+// model's: it says so). Under them, what this PC has besides, as the host's look found it.
 import { el } from "../ui/dom.js";
 import { page, post, redraw } from "../ui/page.js";
-import { fileState, fitMark, gb, tagsOf } from "./files.js";
+import { coming, fileState, fitMark, gb, itemOf, madeState, making, tagsOf } from "./files.js";
 import { card, checkRows, checkSummary, drawn, head, isFile } from "./parts.js";
 
 let drawnFor = "", said = "", sure = "";
@@ -15,34 +16,54 @@ const act = async (route, body) => { const answer = await post(route, body); aga
 
 /** A file's or an extra's row: whether it is here, what it is, its packing, its size, its state and what can be done. */
 function row(app, entry, extra) {
-    const item = (app.models ?? []).find(i => i.id === entry.id), job = item?.job, running = ["waiting", "starting", "loading", "ready", "stopping"].includes(app.phase);
-    const anew = app.rewrite?.id === entry.id ? app.rewrite : null, busy = job && ["starting", "downloading", "checking"].includes(job.state);
-    const tools = item?.here && !busy && [
-        !entry.made && el("button", { type: "button", class: "btn small quiet", title: "Read each shard and compare its SHA-256 with the repository's", onclick: () => act("/api/app/verify", { file: entry.id }) }, "Check"),
-        !entry.made && item.size > 1e9 && el("button", { type: "button", class: "btn small quiet", disabled: running, title: running ? "Stop the engine first: it reads these files" : `On some drives a model's file reads at half speed after some days; written anew in order it reads at its full rate again (about ${minutes((item.size / 1e9) * 2.5)})`,
+    const item = itemOf(app, entry.id), job = item?.job, running = ["waiting", "starting", "loading", "ready", "stopping"].includes(app.phase);
+    const anew = app.rewrite?.id === entry.id ? app.rewrite : null, busy = job && ["queued", "starting", "downloading", "checking"].includes(job.state);
+    const made = app.make?.id === entry.id ? app.make : null, inMake = !!made && making(app);
+    const tools = item?.here && !busy && !inMake && [
+        entry.sums && el("button", { type: "button", class: "btn small quiet", title: "Read each shard and compare its SHA-256 with the catalog's", onclick: () => act("/api/app/verify", { file: entry.id }) }, "Check"),
+        entry.sums && item.size > 1e9 && el("button", { type: "button", class: "btn small quiet", disabled: running, title: running ? "Stop the engine first: it reads these files" : `On some drives a model's file reads at half speed after some days; written anew in order it reads at its full rate again (about ${minutes((item.size / 1e9) * 2.5)})`,
             onclick: () => act("/api/app/rewrite", { file: entry.id }) }, "Write anew"),
         el("button", { type: "button", class: "btn small quiet", disabled: running, title: running ? "Stop the engine first" : "Delete the file's shards from this PC", "data-name": "delete-" + entry.id,
             onclick: () => { if (sure !== entry.id) { sure = entry.id; again(said); return setTimeout(() => { if (sure === entry.id) { sure = ""; again(said); } }, 3000); } sure = ""; act("/api/app/delete", { file: entry.id }); } }, sure === entry.id ? "Delete it?" : "Delete")];
     const words = anew && ["waiting", "copying", "checking"].includes(anew.state) ? `${anew.state === "waiting" ? "waiting for the rig" : anew.state === "copying" ? `copying ${anew.file} in order` : `checking the copy: ${Math.round((100 * anew.got) / Math.max(anew.of, 1))}%`}`
-        : anew?.state === "done" ? "written anew: the next load says how fast the drive reads it" : anew?.state === "error" ? anew.error : job?.state === "error" ? job.error : "";
-    // What an extra gives, and how a file made on this PC is made while it is not here: its words, then its command
-    // and the folder to run it in.
-    const how = entry.made && !item?.here && entry.how && [el("p", {}, entry.how),
-        entry.make && [el("p", { class: "muted" }, "With it there, run this in ", el("code", { class: "path" }, item?.folder ?? ""), ":"), el("pre", { class: "make" }, el("code", {}, entry.make))]];
-    const more = (extra && entry.about) || how ? el("div", { class: "file-more small" }, extra && entry.about && el("p", { class: "muted" }, entry.about), how) : null;
+        : anew?.state === "done" ? "written anew: the next load says how fast the drive reads it" : anew?.state === "error" ? anew.error : job?.state === "error" ? job.error : made?.state === "error" ? made.error : "";
+    const bad = job?.state === "error" || anew?.state === "error" || made?.state === "error";
+    // What an extra gives, and how a file made on this PC is made while it is not here.
+    const more = (extra && entry.about) || (entry.made && !item?.here && entry.how)
+        ? el("div", { class: "file-more small" }, extra && entry.about && el("p", { class: "muted" }, entry.about), entry.made && !item?.here && entry.how && el("p", {}, entry.how)) : null;
     return el("li", { class: "file" + (item?.here ? " here" : "") + (entry.checking ? " checking" : ""), "data-file": entry.id },
         el("span", { class: "check-sign " + (item?.here ? "fine" : item?.got ? "some" : "none"), title: item?.here ? "on this PC" : item?.got ? "partly downloaded" : "not on this PC" }),
         el("span", { class: "file-what" }, el("b", {}, extra ? entry.what : entry.id), !extra && el("span", { class: "file-quant" }, ` · ${entry.quant}`), !extra && [" ", tagsOf(app.fits, entry.id)]),
         el("span", { class: "file-size num" }, gb(item?.size ?? 0)),
-        el("span", { class: "file-do" }, !extra && fitMark(app.fits?.byFile?.[entry.id]), item?.here && !busy ? null : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools,
+        el("span", { class: "file-do" }, !extra && fitMark(app.fits?.byFile?.[entry.id]), item?.here && !busy ? null : entry.made && !busy ? madeState(app, entry, again) : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools,
             anew && ["waiting", "copying", "checking"].includes(anew.state) && el("button", { type: "button", class: "btn small", onclick: () => act("/api/app/rewrite-stop") }, "Stop")),
         more,
-        words && el("span", { class: "file-said small " + (job?.state === "error" || anew?.state === "error" ? "bad-words" : "muted") }, words));
+        words && el("span", { class: "file-said small " + (bad ? "bad-words" : "muted") }, words));
+}
+
+/** A model's extras that its starts use and that are not here, while one of its files is here or coming: a line that
+ *  says what a start lacks without them, with a button that downloads those not coming already. The uncensored copy's
+ *  extras are the stock model's (`uses`): its line names them as that model's, here or not. */
+function extrasLine(app, m) {
+    const owner = m.uses ? (app.catalog ?? []).find(o => o.id === m.uses) : m;
+    const wanted = (owner?.extras ?? []).filter(x => !x.made && x.lack), missing = wanted.filter(x => !itemOf(app, x.id)?.here);
+    const mine = m.files.some(f => itemOf(app, f.id)?.here || coming(itemOf(app, f.id)));
+    if (!mine && !m.uses) return null;
+    const whose = m.uses ? `${owner.name}'s ` : "", list = xs => xs.map(x => x.what.replace(/^the /, "")).join(" and ");
+    const named = x => (whose ? `${whose}${x.what.replace(/^the /, "")}` : x.what);
+    if (!missing.length) return m.uses ? el("p", { class: "model-extras small muted" }, `Its starts use ${whose}${list(wanted)}, above: here.`) : null;
+    if (!mine) return el("p", { class: "model-extras small muted" }, `Its starts use ${whose}${list(wanted)}, above.`);
+    const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + (itemOf(app, x.id)?.size ?? 0), 0);
+    return el("p", { class: "model-extras small notice warm" },
+        `Without ${missing.map(x => `${named(x)}, ${x.lack}`).join("; without ")}. `,
+        fetch.length ? el("button", { type: "button", class: "btn small", "data-name": `extras-${m.id}`, onclick: async () => { for (const x of fetch) { const answer = await post("/api/app/download", { file: x.id }); if (answer.status !== 200) return again(`${answer.error}.`); } again(""); } },
+            `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}`) : el("span", { class: "muted" }, "Coming."));
 }
 
 export function drawModels(root) {
     const app = page.state.app, s = app.settings, lines = app.checks?.lines ?? [];
-    const key = [JSON.stringify(app.checks), s.models, app.phase, JSON.stringify(app.models), JSON.stringify(app.fits), JSON.stringify(app.rewrite), said, sure, app.rewrite?.state === "copying" && Math.floor(Date.now() / 1000)].join("|");
+    const key = [JSON.stringify(app.checks), s.models, app.phase, JSON.stringify(app.models), JSON.stringify(app.fits), JSON.stringify(app.rewrite), JSON.stringify(app.make), said, sure,
+        (app.rewrite?.state === "copying" || app.make?.state === "making") && Math.floor(Date.now() / 1000)].join("|");
     if (key === drawnFor && root.dataset.screen === "models") return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [key, "models"];
     const rest = lines.filter(l => !isFile(l)), drive = lines.find(l => l.what === "The model's file");
@@ -61,6 +82,7 @@ export function drawModels(root) {
         (app.catalog ?? []).map(m => el("section", { class: "card model", "aria-label": m.name },
             el("div", { class: "card-head" }, el("h2", {}, m.name), el("span", { class: "card-note" }, `${m.files.length} files`)),
             el("p", { class: "model-about" }, m.about),
+            extrasLine(app, m),
             el("ul", { class: "files" }, m.files.map(f => row(app, f, false)), m.extras.map(x => row(app, x, true))))),
         card("This PC", null, checkSummary(app), rest.length > 0 && checkRows(rest)));
 }

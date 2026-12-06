@@ -79,6 +79,11 @@ resizes:
   `quantize_row_q8_0_ref` and `quantize_row_iq4_nl_impl`; `lab/qwen4_finer.py` searches a block's
   scale the same way; and `lab/qwen4.py`'s `q8` rounds a product's input as ggml-cpu's
   `quantize_row_q8_0` does.
+- The engine's `make` (`engine/src/make.rs`, `make/quants.rs`, `make/header.rs`) writes the files the app
+  makes on this PC as llama.cpp's **llama-quantize** wrote them: its Q4_0 and IQ4_NL roundings follow
+  `quantize_row_q4_0_ref` and `quantize_row_iq4_nl_impl` with `best_index_iq4nl` step for step, its header
+  follows gguf.cpp's `gguf_write_to_buf`, and its order of keys and tensors `llama_model_quantize_impl`;
+  the bytes are the same as llama-quantize's (`results/made-files.md`).
 
 A search of the repository for copyright lines, license headers and notes that name another
 project's function found nothing else. The 16 levels of IQ4_NL and the values of MXFP4's FP4 are

@@ -1,6 +1,44 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.1 (2026-12-06)
+
+### The engine (`engine/`)
+
+- `keyhole-engine make RECIPE IN OUT`: the files the Models page lists as made on this PC, made by the engine
+  from their sources: the drafting head's 4-bit copy (`head-q4`), Qwen4-35B-A3B's file with its experts in IQ4_NL
+  (`experts-iq4nl`) and the uncensored copy's (`uncensored-iq4nl`, OpenUncensored's BF16 tensors written as the
+  stock file has them in the same pass). Each is the same file, byte for byte, as llama.cpp's `llama-quantize`
+  (b12977) made on the project's PC (`results/made-files.md`): Q4_0 and IQ4_NL rounded as ggml's own code rounds,
+  the file laid out as llama-quantize lays it out. No existing command changed.
+
+### The app (`app/`)
+
+- **Make** on the Models page: the app runs the engine's `make` for a file made on this PC once its source is here
+  and while no engine runs, holding the rig, with its progress and **Stop**; the file takes its name once its SHA-256
+  is the one in the catalog, so a made file is checked and written anew like a download. The 4-bit-experts file's
+  second part is the 8-bit file's own, linked to it. Before, the page gave llama-quantize's command, a tool the
+  release does not include.
+- Downloads go one at a time: a file asked for meanwhile is queued, with **Pause** (it leaves the queue) and
+  **Cancel**, so that a part two files share comes once. The drive's room is checked when a download is asked for,
+  for what is still to come of it and of the downloads before it; before, it was checked shard by shard, so a
+  two-part file could stop after its first part.
+- A model with a file here says which of its drafting head and vision file are missing and what each gives, with
+  **Download them**. The uncensored copy's card says that its starts use the stock model's head and vision file.
+- The Start page says what the chosen start would go without (the drafting head: replies come slower; the vision
+  file: the model does not see pictures), with a button that downloads them, and offers to make the head's 4-bit copy
+  where it would draft faster.
+- Flash-Next's exact mode starts without its drafting head where the head's file is not there, as never waiting
+  does: the same text, written slower. It stopped at its load before; `chat.sh`'s `qwen-exact` does the same now.
+- This PC's look takes the model files from the catalog: the line "The model files" says which files a start can
+  run, and a line for each model with one says whether its head and vision file are here. A PC with Qwen4-35B-A3B's
+  files alone was told before that "the model's weights" were missing.
+- **Write anew** of a part that two files share, linked, links the copy for both; before, the other file kept the
+  old copy, read slowly.
+- The modes "Lighter weights" (`qwen-lean`) and "8-bit always-used" (`qwen-fixed8`), and the setting for the
+  lighter weights' folder, are no longer in the app: each needed a file made with the lab's tools. The launchers
+  keep both words.
+
+## 0.1.0 (2026-12-05)
 
 The first release: an engine and one reference setup, measured on one PC
 (`docs/benchmarks.md`).

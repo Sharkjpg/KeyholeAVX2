@@ -63,7 +63,7 @@ try {
     assert.deepStrictEqual(await page.run(`[${PLACES}, document.querySelector(".place[aria-current=page]").textContent, document.querySelector(".top-state .state").textContent, document.querySelector(".top-state .lamp").className,
         document.body.classList.contains("no-side"), getComputedStyle(document.querySelector(".side")).display, [...document.querySelectorAll(".screen h2")].map(h => h.textContent), ${field("go-models")}.textContent,
         !!${field("start")}, !!${field("file")}, document.querySelectorAll(".screen-head .lede").length, document.querySelector(".pc-sum").textContent.replace(/\\d+ of \\d+/, "N of M")]`),
-        [["Chat", "Engine", "Models", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model's weights · look again"]);
+        [["Chat", "Engine", "Models", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model files · look again"]);
     assert.deepStrictEqual(await page.run(contrast(NONE)), []);
     await shot("1-start-none-dark");
     await look("light");
@@ -88,7 +88,7 @@ try {
     assert.deepStrictEqual(await page.run(`[${LISTED}, ${field("file")}.value, ${MODES}, ${CHOSEN}.value, document.querySelector(".file-facts .muted").textContent, document.querySelector(".segments [aria-pressed=true]").textContent,
         /tok\\/s/.test(document.querySelector(".choose").textContent), / \\(longest exact\\)$/.test(document.querySelector("[data-name=context]").selectedOptions[0]?.textContent ?? "")]`),
         [[["Qwen4-35B-A3B", ["Qwen4-35B-A3B-UD-IQ4_XS"]], ["Qwen3.8-Flash-Next", ["Qwen3.8-Flash-Next-IQ4_NL"]]], "Qwen3.8-Flash-Next-IQ4_NL",
-            [["Never waiting", true, true], ["Exact", false, true], ["Lighter weights", false, true], ["8-bit always-used", false, true]], "qwen", "102 GB · experts IQ4_NL, the rest Q8_0 and IQ4_NL", "medium", false, true]);
+            [["Never waiting", true, true], ["Exact", false, true]], "qwen", "102 GB · experts IQ4_NL, the rest Q8_0 and IQ4_NL", "medium", false, true]);
     // The file's mark by this PC's defaults (app/fit.mjs), and the two tags of the records where it has them.
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".file-facts .fit")].every(m => /^(fits this PC|needs \\d+ GB more RAM|reads \\d+ GB from the drive)$/.test(m.textContent)), [...document.querySelectorAll(".file-facts .tag.good")].every(t => /^(fastest|nearest the 8-bit file)$/.test(t.textContent))]`), [true, true]);
     assert.deepStrictEqual((await page.run(SHELF)).map((t, i) => (i ? /^[\d,]+ (locked|on the drive)$/.test(t) : /^[\d,]+( to [\d,]+)? at the load$/.test(t))), [true, true, true]);
@@ -112,6 +112,11 @@ try {
     await page.until(`${field("file")}.value === "Qwen4-35B-A3B-UD-IQ4_XS" && document.querySelectorAll("[data-name=mode] .mode-option").length === 1`, "the 35B file chosen");
     assert.deepStrictEqual(await page.run(`[${MODES}, document.querySelectorAll("[data-name=mode] input").length, document.querySelector(".file-facts .muted").textContent]`),
         [[["Exact", true, true]], 0, "32 GB · experts IQ4_XS and Q4_K, the rest Q8_0, Q6_K and Q5_K"]);
+    // Its start would go without the drafting head and the vision file, which this PC does not have: a line says what
+    // that costs, with a button that downloads them; Start stays in view.
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".start-lacks").textContent, ${field("get-extras")}.textContent, ${field("start")}.getBoundingClientRect().bottom <= innerHeight]`),
+        ["Starts without the drafting head (replies come slower) or the vision file (the model does not see pictures). Download them, 2.9 GB", "Download them, 2.9 GB", true]);
+    assert.deepStrictEqual(await page.run(contrast([".start-lacks", ".start-lacks .link"])), []);
     await shot("2b-start-35b-dark");
     await pick("file", "Qwen3.8-Flash-Next-IQ4_NL");
     await page.until(`${field("file")}.value === "Qwen3.8-Flash-Next-IQ4_NL" && ${CHOSEN}`, "Flash-Next chosen again");
@@ -131,13 +136,10 @@ try {
     await page.until(`${field("start")}`, "the Start page again");
     await pick("context", 65536);
     assert.strictEqual((await page.run(SHELF))[0], "not measured");
-    await pick("mode", "qwen-lean");
+    await pick("mode", "qwen");
     await pick("context", 131072);
-    assert.strictEqual((await page.run(SHELF))[0], "3,513 to 3,589 at the load");
-    const lean = `${CHOSEN}.closest("label")`;
-    assert.deepStrictEqual(await page.run(`[document.querySelector(".hint-line").textContent.replace(/^.*?\\. /, ""), ${lean}.querySelector(".tag").textContent, ${lean}.querySelector(".mode-says").textContent.slice(0, 45), ${lean}.querySelector("b").textContent, ${lean}.classList.contains("chosen")]`),
-        ["Replies up to 32,768 tokens.", "experimental", "Never waiting, with two attention projections", "Lighter weights", true]); // a mode for experiments, marked so
-    await shot("3-start-lean-131072-dark");
+    assert.strictEqual((await page.run(SHELF))[0], "3,258 at the load"); // the records' load of never waiting at this context
+    await shot("3-start-131072-dark");
 
     // 3. Start: the scripts run, the shelf fills while the model loads, and the load's own line ends it. In the chat
     // meanwhile the top bar and the right bar say so; when the engine answers, the chat is ready.
@@ -225,13 +227,16 @@ try {
         [...document.querySelector(".model .file.here .file-do").querySelectorAll(".btn")].map(b => b.textContent), document.querySelectorAll(".model .file").length]`),
         ["The drive: reads slowly (3.08 GB/s at the last load, qwen). Write the model's files anew below.", ["Qwen4-35B-A3B", "Qwen4-35B-A3B-Uncensored", "Qwen3.8-Flash-Next"],
             ["Qwen4-35B-A3B-UD-IQ4_XS", "Qwen3.8-Flash-Next-IQ4_NL", "the drafting head", "the vision file"], ["Check", "Write anew", "Delete"], 17]);
-    // Under an extra's row, what it gives; under a file made on this PC from another, how it is made, the command where
-    // one makes it, and the folder to run it in.
-    const q35 = path.join(fs.realpathSync.native(models), "Qwen4-35B-A3B-GGUF");
+    // Under an extra's row, what it gives; under a file made on this PC from another, how it is made, and in its row what
+    // it is made from while that is not here. A model with a file here says which extras its starts would go without,
+    // with a button that downloads them; the uncensored copy's card names the stock model's.
     assert.deepStrictEqual(await page.run(`["mtp-Qwen4-35B-A3B-Q4_0", "mmproj-F16", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", "Qwen4-35B-A3B-UD-IQ4_XS"].map(id => {
         const m = document.querySelector("[data-file='" + id + "'] .file-more");
-        return m && [m.querySelector("p").textContent.split(" ").slice(0, 4).join(" "), m.querySelectorAll("p").length, m.querySelector(".make code")?.textContent.split(" ").slice(0, 2).join(" ") ?? null, m.querySelector(".path")?.textContent ?? null];
-    })`), [["A smaller copy of", 3, "llama-quantize --allow-requantize", q35], ["Lets the model see", 1, null, null], ["Keyhole does not download", 2, "llama-quantize --allow-requantize", q35], null]);
+        return m && [m.querySelector("p").textContent.split(" ").slice(0, 4).join(" "), m.querySelectorAll("p").length];
+    })`), [["A smaller copy of", 2], ["Lets the model see", 1], ["Not downloaded: Keyhole makes", 1], null]);
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".model-extras")].map(p => p.textContent), ["mtp-Qwen4-35B-A3B-Q4_0", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL"].map(id => document.querySelector("[data-file='" + id + "'] .file-state").textContent)]`),
+        [["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", "Its starts use Qwen4-35B-A3B's drafting head and vision file, above."],
+            ["needs the drafting head first", "needs Qwen4-35B-A3B-Q8_0 first"]]);
     // A download that came in part (a part of its first shard here): how much came, Resume and Cancel; Cancel deletes it.
     const part = path.join(ud, "Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf.part");
     sparse(ud, { [path.basename(part)]: 5e9 });
@@ -243,7 +248,7 @@ try {
     await page.run(`${field("cancel-Qwen4-35B-A3B-UD-Q5_K_M")}.click()`);
     await page.until(`${field("download-Qwen4-35B-A3B-UD-Q5_K_M")}`, "the download cancelled");
     assert.strictEqual(fs.existsSync(part), false);
-    const MODELS = [".screen h1", ".lede", ".models-folder", ".models-folder .path", ".screen h2", ".model-about", ".file-what b", ".file-quant", ".file-size", ".model .btn", ".fit", ".tag", ".file-state", ".file-more p", ".file-more .path", ".file-more .make", ".check b", ".check .says"];
+    const MODELS = [".screen h1", ".lede", ".models-folder", ".models-folder .path", ".screen h2", ".model-about", ".file-what b", ".file-quant", ".file-size", ".model .btn", ".fit", ".tag", ".file-state", ".file-more p", ".model-extras", ".model-extras .btn", ".check b", ".check .says"];
     assert.deepStrictEqual(await page.run(contrast(MODELS)), []);
     await shot("7-models-dark");
     await look("light");

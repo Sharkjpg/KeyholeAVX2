@@ -1,19 +1,15 @@
 // What this PC has of what Keyhole needs (docs/setup.md), as one list for the app's page: each line says whether it
 // is fine, and if not, what to do. Asked for before the first start, after a start that failed, and whenever the
-// person asks. It reads and starts nothing of the model: the model files are the ones chat.sh would name (its dry
-// line, KEYHOLE_DRY), checked by their sizes as docs/setup.md gives them.
+// person asks. It reads and starts nothing of the model: the model files are the catalog's (app/models/catalog.mjs),
+// each here at its size, and the extras each start would use are those app/engine/modes.mjs names.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { engineExe } from "./common.mjs";
 import { plan } from "./engine/modes.mjs";
-
-/** docs/setup.md, step 4: the files of Qwen3.8-Flash-Next and their sizes, and Qwen4-35B-A3B's (the words qwen4-35b and
- *  qwen4-35b-exact; app/models/catalog.mjs). */
-const SIZES = { "Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf": 10945568, "Qwen3.8-Flash-Next-IQ4_NL-00002-of-00002.gguf": 102037963584, "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf": 616703104, "mtp-Qwen3.8-Flash-Next-Q4_0.gguf": 2199652640,
-    "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf": 38232743776, "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf": 21760487616, "mtp-Qwen4-35B-A3B-Q8_0.gguf": 2006805984,
-    "mmproj-F16.gguf": 899283200 };
+import { FILES, ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
+import { present } from "./models/download.mjs";
 
 /** The rate in GB/s, as a load's line says it, below which the model's file is said to read slowly. Loads on the
  *  drive of record, in the same figure (the bytes over the time a read was in flight; results/qwen-read.md, "The
@@ -27,10 +23,10 @@ const FILE = "The model's file";
  *  its launcher word, its rate, the file's GB), or null before any. The minutes are this PC's: 3.2 s a GB (a copy of
  *  102 GB took 80 s, its compare 239). */
 export function fileLine(last) {
-    if (!last) return { what: FILE, ok: "optional", says: "no load seen yet: each load says the rate the drive gave it, and this line then says whether the file reads slowly", todo: "" };
+    if (!last) return { what: FILE, ok: "optional", says: "no load seen yet: each load says the rate the drive gave it, and this line then says whether the file reads slowly", todo: "", files: true };
     const at = `${last.rate.toFixed(2)} GB/s at the last load, ${last.word}`;
-    if (last.rate >= SLOW) return { what: FILE, ok: true, says: `reads at ${at}`, todo: "" };
-    return { what: FILE, ok: false, says: `reads slowly (${at})`, todo: `bash refresh.sh ${last.word} writes it anew in order, about ${Math.max(1, Math.round((last.file * 3.2) / 60))} minutes, the same bytes (docs/setup.md, step 4, "Write the large file anew, in order").` };
+    if (last.rate >= SLOW) return { what: FILE, ok: true, says: `reads at ${at}`, todo: "", files: true };
+    return { what: FILE, ok: false, says: `reads slowly (${at})`, todo: `Write it anew on the Models page, about ${Math.max(1, Math.round((last.file * 3.2) / 60))} minutes: the same bytes, read at the drive's full rate again.`, files: true };
 }
 
 function run(program, args, options = {}) {
@@ -46,12 +42,14 @@ function run(program, args, options = {}) {
 }
 
 /** The list. `repo`: where the launch scripts are; `bash`: Git's bash ("" if none); `env`: the scripts' environment
- *  with the settings' switches (the models' folder, the lighter weights'); `port`: the engine's; `ours`: the app's
- *  engine runs now (then RAM and the GPU are its own, and the port answers for it); `last`: the latest load's figure of
- *  the drive (`fileLine`); `dialogs`: the window opens Windows' dialogs itself (Keyhole.exe's), so PowerShell 7 is not
- *  needed for them. Each line: { what, ok, says, todo }, ok being true, false, or "optional" for what only some uses need. */
-export async function checks({ repo, bash, env, port, ours, last = null, dialogs = false }) {
-    const lines = [], line = (what, ok, says, todo = "") => lines.push({ what, ok, says, todo });
+ *  with the settings' switches (the models' folder among them); `starts`: what each start's word would use and lack
+ *  (app/engine/modes.mjs's `plan` under the settings that word takes; by default under `env`); `port`: the engine's;
+ *  `ours`: the app's engine runs now (then RAM and the GPU are its own, and the port answers for it); `last`: the
+ *  latest load's figure of the drive (`fileLine`); `dialogs`: the window opens Windows' dialogs itself (Keyhole.exe's),
+ *  so PowerShell 7 is not needed for them. Each line: { what, ok, says, todo }, ok being true, false, or "optional"
+ *  for what only some uses need; the lines about the model files have `files` too. */
+export async function checks({ repo, bash, env, port, ours, last = null, dialogs = false, starts = Object.fromEntries(STARTS.map(s => [s.word, plan(s.word, env, repo)])) }) {
+    const lines = [], line = (what, ok, says, todo = "", files = false) => lines.push({ what, ok, says, todo, ...(files && { files }) });
     const [major, minor] = process.versions.node.split(".").map(Number);
     line("Node.js", major > 18 || (major === 18 && minor >= 17), `version ${process.versions.node}`, "Node.js 18.17 or newer (26.13 was the one tried): docs/setup.md, step 1.");
     line("Git for Windows", bash ? true : "optional", bash ? "its bash runs the model's commands" : "not found beside git.exe on the PATH: the model cannot run commands, and Claude Code needs it",
@@ -59,44 +57,27 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
     const exe = engineExe(repo);
     line("The engine", fs.existsSync(exe), fs.existsSync(exe) ? "there" : "not built", "Build it: cargo build --release --manifest-path engine/Cargo.toml (docs/setup.md, step 5).");
 
-    // The model files, as a start of each mode would name them (app/engine/modes.mjs).
+    // The model files in the models' folder of the settings: those a start can run, each whole at its size; and for each
+    // model with one, the extras its starts use, or go without (app/engine/modes.mjs: `used`, `without`, `faster`).
     {
-        const dry = word => { const made = plan(word, { ...env, KEYHOLE_VISION: "1" }, repo); return { args: made.args ?? [], err: made.error ?? "", code: made.error ? 1 : 0 }; };
-        const [plain, exact, lean, q35] = ["qwen", "qwen-exact", "qwen-lean", "qwen4-35b-exact"].map(dry);
-        const named = made => made.args.filter(a => a.endsWith(".gguf")).map(f => (path.isAbsolute(f) ? f : path.join(repo, f)));
-        const files = [...new Set([...named(plain), ...named(exact), ...named(q35)])];
-        const first = files.find(f => /Qwen3\.8-Flash-Next-IQ4_NL-00001-of-00002\.gguf$/.test(f));
-        if (first) files.push(first.replace("00001-of-00002", "00002-of-00002"), path.join(path.dirname(first), "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf"));
-        const q35first = named(q35)[0]; // its second part and its head, which a start names only where the head is there
-        if (q35first) files.push(q35first.replace("00001-of-00002", "00002-of-00002"), ...["mtp-Qwen4-35B-A3B-Q8_0.gguf", "mmproj-F16.gguf"].map(name => path.join(path.dirname(q35first), name)));
-        const look = f => { const size = fs.statSync(f, { throwIfNoEntry: false })?.size; const want = SIZES[path.basename(f)]; return { f, size, fine: size !== undefined && (!want || size === want), want }; };
-        const seen = [...new Set(files)].map(look), of = name => seen.find(s => path.basename(s.f) === name);
-        const weights = ["Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf", "Qwen3.8-Flash-Next-IQ4_NL-00002-of-00002.gguf"].map(of).filter(Boolean);
-        const where = first ? path.dirname(first) : path.join(repo, "models");
-        const wrong = s => (s.size === undefined ? `${path.basename(s.f)} is missing` : `${path.basename(s.f)} has ${s.size.toLocaleString("en-US")} bytes, not ${s.want.toLocaleString("en-US")}`);
-        const part = s => `part ${/00001-of/.test(s.f) ? 1 : 2} of 2 ${s.size === undefined ? "is missing" : `has ${s.size.toLocaleString("en-US")} bytes, not ${s.want.toLocaleString("en-US")}`}`;
-        line("The model's weights", weights.length === 2 && weights.every(s => s.fine), weights.length === 2 && weights.every(s => s.fine) ? `both parts, ${(weights.reduce((sum, s) => sum + s.size, 0) / 1e9).toFixed(1)} GB`
-            : weights.length === 2 && weights.every(s => s.size === undefined) ? "both parts are missing" : weights.filter(s => !s.fine).map(part).join("; ") || "chat.sh named no model file",
-            `Download them into ${where} (docs/setup.md, step 4), or name their folder under Settings, Model files.`);
-        const head = of("mtp-Qwen3.8-Flash-Next-Q4_0.gguf");
-        line("The drafting head", head?.fine ? true : "optional", head?.fine ? "for qwen and qwen-exact" : `${head ? wrong(head) : "not named"}: qwen starts without it, slower, and qwen-exact does not start without it unless the head is turned off under Settings`, "Download it with the weights (docs/setup.md, step 4).");
-        const eyes = of("mmproj-Qwen3.8-Flash-Next-Q8_0.gguf");
-        line("The vision file", eyes?.fine ? true : "optional", eyes?.fine ? "the model sees pictures" : `${eyes ? wrong(eyes) : "not named"}: the model does not see pictures without it`, "Download it with the weights (docs/setup.md, step 4).");
-        const leanSays = lean.err.trim().split("\n").at(-1) ?? "";
-        line("The lighter weights", lean.code === 0 ? true : "optional", lean.code === 0 ? "for qwen-lean" : `${leanSays || "not there"}: only qwen-lean needs them`, "Make them once (docs/setup.md, step 6: about 200 s), or name their folder under Settings.");
-        const q4 = ["Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf", "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf"].map(of).filter(Boolean), q4head = of("mtp-Qwen4-35B-A3B-Q8_0.gguf"), q4eyes = of("mmproj-F16.gguf");
-        const q4fine = q4.length === 2 && q4.every(s => s.fine);
-        line("Qwen4-35B-A3B", q4fine ? true : "optional", q4fine ? `for qwen4-35b-exact and qwen4-35b, ${(q4.reduce((sum, s) => sum + s.size, 0) / 1e9).toFixed(1)} GB; ${q4head?.fine ? "its drafting head too" : "without its drafting head it writes slower"}; ${q4eyes?.fine ? "its vision file too" : "without its vision file it does not see pictures"}`
-            : `${q4.filter(s => !s.fine).map(wrong).join("; ") || "not named"}: only qwen4-35b-exact and qwen4-35b need it`,
-            "Download it under Models and downloads, into the folder of the other models.");
-        // The file made from it with the experts in 4 bits (the word qwen4-35b-q4): not downloaded, made on this PC.
-        const q4bit = q35first && fs.statSync(q35first.replace("Qwen4-35B-A3B-Q8_0-00001", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001"), { throwIfNoEntry: false })?.size;
-        line("Qwen4-35B-A3B, 4-bit experts", q4bit ? true : "optional", q4bit ? `for qwen4-35b-q4, ${(q4bit / 1e9).toFixed(1)} GB beside its n-gram table` : "not made: only qwen4-35b-q4 needs it",
-            "Make it once from the 8-bit file: docs/qwen4-35b.md, \"The experts in 4 bits\" (7 minutes).");
-        // The uncensored copy (the word qwen4-35b-unc), made on this PC from OpenUncensored's 8-bit file.
-        const unc = q35first && fs.statSync(path.join(path.dirname(path.dirname(q35first)), "Qwen4-35B-A3B-Uncensored-GGUF", "Qwen4-35B-A3B-Uncensored-Q8_0-experts-IQ4_NL.gguf"), { throwIfNoEntry: false })?.size;
-        line("Qwen4-35B-A3B uncensored, 4-bit experts", unc ? true : "optional", unc ? `for qwen4-35b-unc, ${(unc / 1e9).toFixed(1)} GB with its n-gram table` : "not made: only qwen4-35b-unc needs it",
-            "Make it once from OpenUncensored's 8-bit file: docs/qwen4-35b.md, \"An uncensored copy\".");
+        const models = env.KEYHOLE_MODELS ? path.resolve(repo, env.KEYHOLE_MODELS) : path.join(repo, "models");
+        const runs = FILES.filter(f => !f.checking && f.modes.length && f.shards.every(s => present(models, f, s)));
+        line("The model files", runs.length > 0, runs.length ? `${runs.length} to start: ${runs.map(f => f.id).join(", ")}` : `none to start in ${models}`,
+            "Download one on the Models page, or choose there the folder your model files are in.", true);
+        const extra = id => ITEMS.find(i => i.id === id), named = ids => [...new Set(ids)].map(extra).filter(Boolean);
+        const KINDS = { head: "drafting head", vision: "vision file" };
+        for (const m of MODELS) {
+            const mine = runs.filter(f => f.model === m.id);
+            if (!mine.length) continue;
+            const of = key => named(mine.flatMap(f => f.modes.flatMap(x => starts[x.word]?.[key] ?? [])));
+            const [used, lacks, faster] = ["used", "without", "faster"].map(of);
+            // Another model's extras by that model's name (the uncensored copy's are the stock model's), its own as "its".
+            const files = mine.map(f => f.id.slice(m.name.length + 1)).join(", "), whose = m.uses ? `${MODELS.find(u => u.id === m.uses)?.name}'s` : "";
+            const kinds = [...new Set(used.map(x => KINDS[x.kind]).filter(Boolean))];
+            const says = lacks.length ? `${files}; without ${lacks.map(x => `${whose ? `${whose} ${x.what.replace(/^the /, "")}` : x.what} (${x.lack})`).join(" or ")}`
+                : `${files}${kinds.length ? `; ${whose || "its"} ${kinds.join(" and ")} here` : ""}${faster.length ? `; ${faster.map(x => x.what).join(" and ")}, made on the Models page, would draft faster` : ""}`;
+            line(m.name, lacks.length ? "optional" : true, says, `Download ${lacks.length === 1 ? "it" : "them"} on the Models page.`, true);
+        }
     }
     // The rate the drive gave the last load: on some drives a model's file reads at half the drive's rate after some days.
     lines.push(fileLine(last));

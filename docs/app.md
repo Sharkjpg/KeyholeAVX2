@@ -180,10 +180,16 @@ With no engine running, this is the Start page:
   "reads 4 GB from the drive" where not every expert fits VRAM and RAM: it runs, and exact mode waits for those
   experts; "needs N GB more RAM" only where this PC leaves the engine too little to load at all), and the two tags
   where it has one: **fastest** and **nearest the 8-bit file** (below). Then **Mode**: each mode the file has, with
-  a line of what it does (**Exact**, **Never waiting**, and Flash-Next's two modes for experiments, marked so); a
-  file with one mode shows it, with nothing to choose. A start is a file and one of its modes; another file chosen
-  keeps the mode of the same name where it has one. A mode chosen before whose file is not on this PC gives way to
-  the first file in the list. No speed is given here: the Engine screen shows the speeds this PC gets.
+  a line of what it does (**Exact** and **Never waiting**; a file for experiments, such as Flash-Next's 8-bit file,
+  is marked so); a file with one mode shows it, with nothing to choose. A start is a file and one of its modes;
+  another file chosen keeps the mode of the same name where it has one. A mode chosen before whose file is not on
+  this PC gives way to the first file in the list. No speed is given here: the Engine screen shows the speeds this
+  PC gets. Under the modes, a line where the start would lack something: the extras it would go without (the
+  drafting head: replies come slower; the vision file: the model does not see pictures) with **Download them**; else,
+  for Qwen4-35B-A3B's files with 4- and 5-bit experts, that the head's 4-bit copy would draft faster, with **Make
+  it** while no engine runs (a few seconds). A start that cannot run (a file made on this PC that is gone) says why,
+  and **Start** waits for it. Flash-Next's exact mode starts without its head where the head's file is not there, as
+  never waiting does: the same text, written slower.
 - **No models detected**, in place of the choices, when no model file the engine can start is on this PC: the
   models' folder it looked in, and **Go to Models**, where files are downloaded and the folder is chosen.
 - **Beside the list**, where the window is wide enough for both (under it where it is not): the effort (how long a
@@ -263,31 +269,47 @@ PC of the records Windows 11 wrote no 4101 for its resets, only the reports.
 Every file the app knows, a card a model (Qwen4-35B-A3B, Qwen4-35B-A3B-Uncensored, Qwen3.8-Flash-Next): each file
 and each extra (the drafting head, its 4-bit copy, the vision file) a row with a dot for whether this PC has it (a
 ring where part of it came), its name and packing, the tags **fastest** and **nearest the 8-bit file** where it has
-one, its size, whether it fits, and what can be done: **Download**; while it comes, its progress, **Pause** and
-**Cancel**; paused or failed, how much came, **Resume** or **Retry**, and **Cancel**; on this PC, **Check** (each
-shard read and compared with its SHA-256; one that differs is named, not deleted), **Write anew** (below) and
-**Delete** (a second click confirms; not while the engine runs). Under an extra's row, a line of what it gives. The
-folder the files go to is under the title, with how many are there, and **Change folder…** beside it. A file is one
-entry however many shards it has. A download takes each missing shard from the file's repository at the revision
-Keyhole was built with, into `NAME.part`; **Pause** keeps what came and **Resume** goes on from there; **Cancel**
-deletes what came of the file, its shards that came whole included. A shard is checked by its SHA-256 before it
-takes its name: one that differs is deleted and never used. A shard whose bytes another file already has here (two
-files' second parts that are one n-gram table, such as UD-Q4_K_M's and UD-IQ4_XS's) is a hard link to it, not
-fetched again. The drive's free room is checked first. A file made on this PC from another (Qwen4-35B-A3B's
-IQ4_NL-experts files, the head's 4-bit copy) is not downloaded: until it is here its row says how it is made, and
-where one command of llama.cpp's `llama-quantize` makes it, the command and the folder to run it in. The head's
-4-bit copy is optional: the files with 4- and 5-bit experts use it in place of the 8-bit head when it is there (a
-draft step 1.0 to 1.2 ms for 1.7, and 385 experts more in VRAM; the text is the same, the model checking every
-draft).
+one, its size, whether it fits, and what can be done: **Download**; queued, its place, **Pause** (it leaves the
+queue) and **Cancel**; while it comes, its progress, **Pause** and **Cancel**; paused or failed, how much came,
+**Resume** or **Retry**, and **Cancel**; on this PC, **Check** (each shard read and compared with its SHA-256; one
+that differs is named, not deleted), **Write anew** (below) and **Delete** (a second click confirms; not while the
+engine runs). Under an extra's row, a line of what it gives. The folder the files go to is under the title, with how
+many are there, and **Change folder…** beside it. A file is one entry however many shards it has. A download takes
+each missing shard from the file's repository at the revision Keyhole was built with, into `NAME.part`; **Pause**
+keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file, its shards that came
+whole included. A shard is checked by its SHA-256 before it takes its name: one that differs is deleted and never
+used. A shard whose bytes another file already has here (two files' second parts that are one n-gram table, such as
+UD-Q4_K_M's and UD-IQ4_XS's) is a hard link to it, not fetched again. One file downloads at a time: a file asked for
+meanwhile waits its turn, in the order asked, so that a part two files share comes once. When a download is asked
+for, the drive must have room for what is still to come of it and of the downloads before it, and 2 GB to spare; a
+file it has no room for is refused at once, with the figures.
+
+A model with a file here or coming whose starts would go without its drafting head or its vision file says so over
+its files, with what each gives and **Download them**. The uncensored copy's starts use the stock model's head and
+vision file: its card says so, and whether they are here.
+
+**Made on this PC.** Qwen4-35B-A3B's IQ4_NL-experts files and the head's 4-bit copy are not downloaded: **Make**
+makes one with the engine (`keyhole-engine make`) from its source, once that is here and while no engine runs,
+holding the rig as a start does. The engine writes the same file, byte for byte, as llama.cpp's `llama-quantize`
+(b12977) made on the project's PC ([qwen4-35b.md](qwen4-35b.md), sections 9 and 10;
+[results/made-files.md](../results/made-files.md)); the app checks it by its SHA-256, as a download, before it takes
+its name, so a made file can be checked and written anew like a download. The 4-bit-experts file's second part is
+the 8-bit file's own, linked to it. While it is made, its row shows the engine's progress and **Stop** (nothing of
+it is kept). The head's 4-bit copy is optional: the files with 4- and 5-bit experts use it in place of the 8-bit head
+when it is there (a draft step 1.0 to 1.2 ms for 1.7, and 385 experts more in VRAM; the text is the same, the model
+checking every draft).
 
 **Write it anew**: on some drives a model's file reads at half the drive's rate after some days; a copy
 written in one go reads at its full rate again ([setup.md](setup.md), "Write the large file anew, in order"). The app copies each large file in
-order (robocopy's unbuffered copy), checks the copy by its SHA-256, and gives it the file's name. Not while
-the engine runs. When the last load read slowly, the screen says so over the models.
+order (robocopy's unbuffered copy), checks the copy by its SHA-256, and gives it the file's name; a part another file
+shares, linked, is linked to the copy for both. Not while the engine runs. When the last load read slowly, the screen
+says so over the models.
 
 Under the models, **This PC**: every line of the app's look (Node.js, Git for Windows, the engine, RAM, the
 GPU and what holds its memory, the GPU's timeouts, the rig, the engine's port, Claude Code, poppler,
-PowerShell 7), each fine, not fine with what to do, or needed only for some uses.
+PowerShell 7), each fine, not fine with what to do, or needed only for some uses. Its lines about the model files
+(those a start can run, and for each model with one whether its extras are here) count in its sum on the Start
+page and in the right bar.
 
 ## Settings
 
@@ -324,7 +346,6 @@ context is "auto" or 32,768, 49,152, 65,536, 98,304, 131,072, or 262,144 for Qwe
 | Least weight waited for (never waiting) | 0 | 0 to 1, steps of 0.01 | `--wait-share` |
 | The engine's port | 8080 | 1024 to 65535 | where the engine answers, on 127.0.0.1 only (`KEYHOLE_PORT`) |
 | Model files | `models` beside the scripts | a folder | the folder that holds the model folders (`KEYHOLE_MODELS`) |
-| Lighter weights (`qwen-lean`) | `results/cache/qwen-lossy/iq4-finer` | a folder | where its 4-bit copies are (`KEYHOLE_IQ4`) |
 | LoRA adapter (Flash-Next), and one for Qwen4-35B-A3B | none | a GGUF file | merged into the weights at the load (`KEYHOLE_LORA`); each model has its own |
 | Further switches | none | `KEYHOLE_KV16`, `KEYHOLE_WRITTEN`, `KEYHOLE_SHED_PIN`, `KEYHOLE_SSD_LOG` | variables of the engine's process with no control of their own |
 | Look | dark | dark, light, or the system's | changes at once |
@@ -665,7 +686,7 @@ session" allowed is kept nowhere: it ends with the window.
 ```
 node app/tests/host.mjs          # the host: tools, questions, the server's refusals, compaction, an MCP server; a scripted engine, no model
 node app/tests/app.mjs           # the app's hold on the engine: starts, stops, restarts, the rig, the settings' rules, Claude Code's terminal, the GPU's resets
-node app/tests/models.mjs        # downloads by file (a pause and the range that goes on, a shared shard linked, a file that differs, a cancel), a check, a delete, writing anew
+node app/tests/models.mjs        # downloads by file (a pause and the range that goes on, a shared shard linked, a file that differs, a cancel, the queue of one at a time, the room refused), a check, a delete, writing anew (a shared shard linked to the copy), a file made by a stand-in of the engine (its check, its link, a stop)
 node app/tests/claude-tools.mjs  # the tools for Claude Code: the web (with a server of its own), the file writer
 node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome without a window, both looks, narrow; tags in what is written stay text
 node app/tests/app-page.mjs      # the app's screens the same way: Start, the Settings screen and its filter, the Engine screen, the models, a stop, an engine that ends
@@ -688,4 +709,6 @@ as one job of `rig.sh`.
 Not checked: a screen reader; Chrome (Edge ran); another PC; with the real model, the web tools, a PDF, a
 Write cut by a reply's limit, undo, a stop in the middle of a reply; a download from Hugging Face itself (the
 checks use a server of their own); writing a model's file anew on the real drive from the app (`refresh.sh`
-did it, with the same robocopy copy).
+did it, with the same robocopy copy). Making a file from the app with the real engine ran once outside these
+checks (2026-12-06: the head's 4-bit copy in 2 s and the 4-bit-experts file in 50 s, each check of its SHA-256
+included, the second part linked), into a scratch folder; not with the uncensored copy.

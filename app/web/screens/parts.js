@@ -17,9 +17,8 @@ export function drawn(root, ...children) {
     if (focused) root.querySelector(`[data-name="${focused}"]`)?.focus();
 }
 
-// The lines of the look that are about the models' files, and those about this PC.
-const FILES = ["The model's weights", "The drafting head", "The vision file", "The lighter weights", "Qwen4-35B-A3B", "The model's file"];
-export const isFile = line => FILES.includes(line.what);
+// The lines of the look that are about the models' files (app/checks.mjs marks them), and those about this PC.
+export const isFile = line => !!line.files;
 
 const signOf = l => el("span", { class: "check-sign " + (l.ok === true ? "fine" : l.ok === false ? "bad" : "some"), "aria-hidden": "true" });
 /** The look's lines as rows: a sign, what, what was found, and what to do where it is not fine. */

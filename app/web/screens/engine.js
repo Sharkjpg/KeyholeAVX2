@@ -9,7 +9,7 @@ import * as F from "../figures.js";
 import { el, number } from "../ui/dom.js";
 import { memoryRows, memorySource, partsList } from "../ui/memory.js";
 import { page, post, redraw } from "../ui/page.js";
-import { fitMark, gb, tagsOf } from "./files.js";
+import { coming, fitMark, gb, itemOf, making, tagsOf } from "./files.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
 import { changed, scope, settingRow, settingsVersion, takes } from "./setting-row.js";
 
@@ -44,8 +44,6 @@ function lede(app) {
 const SAYS = {
     Exact: "Every expert a token picks is computed: the text is the file's own, the same at every run.",
     "Never waiting": "A wanted expert that neither VRAM nor RAM holds is stood in for by the best one held, so no token waits for the drive: faster where the drive is read, and the text is a little different from exact.",
-    "Lighter weights": "Never waiting, with two attention projections in 4 bits and 16-bit keys: a little further from exact. Needs the 4-bit copies (docs/setup.md, step 6).",
-    "8-bit always-used": "Never waiting, with the 100 tensors every token uses in 8 bits as the model's 8-bit file has them: nearer that file's output. Needs that file's copy (docs/setup.md, step 6).",
 };
 const when = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 /** The GPU's resets that Windows logged (app/resets.mjs), each with its time to the second. */
@@ -162,7 +160,32 @@ function picker(app, files, set) {
             ? el("div", { class: "mode-list", role: "radiogroup", "aria-label": "Mode", "data-name": "mode", onchange: e => set("mode", e.target.value) },
                 file.modes.map(m => el("label", { class: "mode-option" + (m.word === draft.mode ? " chosen" : "") },
                     el("input", { type: "radio", name: "start", value: m.word, checked: m.word === draft.mode }), el("span", {}, says(m)))))
-            : el("div", { class: "mode-list", "data-name": "mode" }, el("p", { class: "mode-option chosen" }, el("span", {}, says(file.modes[0]))))));
+            : el("div", { class: "mode-list", "data-name": "mode" }, el("p", { class: "mode-option chosen" }, el("span", {}, says(file.modes[0]))))),
+        file && lacks(app, draft.mode));
+}
+
+/** What a start of `word` lacks now, by the host's plan of it (app.starts; app/engine/modes.mjs): why it cannot start;
+ *  else the extras it would go without, with a button that downloads them; else an extra made on this PC that would
+ *  make it faster, with a button that makes it while no engine runs. One line at most. */
+function lacks(app, word) {
+    const st = app.starts?.[word], extra = id => (app.catalog ?? []).flatMap(m => m.extras).find(x => x.id === id);
+    if (!st) return null;
+    if (st.error) return el("p", { class: "start-lacks notice bad" }, `${st.error}.`);
+    const missing = st.without.map(extra).filter(Boolean), quicker = st.faster.map(extra).filter(Boolean);
+    const told = answer => { said = answer.status === 200 ? "" : `${answer.error}.`; again(); };
+    if (missing.length) {
+        const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + (itemOf(app, x.id)?.size ?? 0), 0);
+        return el("p", { class: "start-lacks notice warm" }, `Starts without ${missing.map(x => `${x.what} (${x.lack})`).join(" or ")}. `,
+            fetch.length ? el("button", { type: "button", class: "link", "data-name": "get-extras", onclick: async () => {
+                for (const x of fetch) { const answer = await post("/api/app/download", { file: x.id }); if (answer.status !== 200) return told(answer); }
+                told({ status: 200 });
+            } }, `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}`) : el("span", { class: "muted" }, "Downloading: see Models."));
+    }
+    const x = quicker[0];
+    if (!x || running(app)) return null;
+    return el("p", { class: "start-lacks muted small" }, `${x.what.replace(/^t/, "T")} would draft faster. `,
+        making(app) ? el("span", {}, app.make.id === x.id ? "Being made…" : "")
+            : el("button", { type: "button", class: "link", "data-name": "make-extra", onclick: async () => told(await post("/api/app/make", { file: x.id })) }, "Make it, a few seconds"));
 }
 
 /** What to start, and Start; with no model file on this PC, the way to the Models screen in their place. */
@@ -197,7 +220,7 @@ function choices(app) {
             el("p", { class: "all-settings small" }, el("button", { type: "button", class: "link", "data-name": "all-settings", onclick: () => redraw.go("settings") }, "All settings"),
                 el("span", { class: "muted" }, altered > 0 ? ` · ${altered} changed from their defaults` : ": memory, replies, the chat, the window")))),
         el("div", { class: "go" },
-            el("button", { type: "button", class: "btn primary big", "data-name": "start", disabled: app.phase === "stopping", onclick: () => start(app) },
+            el("button", { type: "button", class: "btn primary big", "data-name": "start", disabled: app.phase === "stopping" || making(app) || !!app.starts?.[draft.mode]?.error, onclick: () => start(app) },
                 running(app) ? "Restart with these" : app.phase === "stopping" ? "Stopping…" : "Start"),
             choosing && el("button", { type: "button", class: "btn", onclick: () => { choosing = false; again(); } }, "Cancel"),
             el("span", { class: "go-words", "aria-live": "polite" }, said || (["loading", "starting", "waiting"].includes(app.phase) ? progress(app) : ""))));
@@ -251,7 +274,7 @@ export function drawEngine(root) {
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
         JSON.stringify(settings), app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits)].join("|");
-    const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
+    const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
     if (root.dataset.screen === "engine" && chosen === drawnFor[0] && (moving === drawnFor[1] || typing)) return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [[chosen, moving], "engine"];

@@ -25,8 +25,11 @@ export function wordOf(choice) {
 /** What a start runs: the engine's arguments after `serve` (the file, its warm-up, the mode's flags, then `extra`, then
  *  the server's), and the variables its process gets besides the caller's. `choice` is a word, or { file, mode }; `env`
  *  is the settings' (the KEYHOLE_ variables app/settings.mjs makes), `root` Keyhole's folder. A start whose file is one
- *  made on this PC, or that needs a file of the lab's, and finds it missing gives `error`; a downloaded file that is
- *  missing is the engine's to say. */
+ *  made on this PC and finds it missing gives `error`; a downloaded file that is missing is the engine's to say.
+ *  `used`: the ids of the catalog's extras this start uses (its drafting head, its vision file); `without`: those it
+ *  would use and does not find, so that it starts without them; one switched off (KEYHOLE_HEAD=0, KEYHOLE_VISION=0) is
+ *  not wanted, so in neither. `faster`: an extra made on this PC that this start would take in place of one it has (the
+ *  drafting head's 4-bit copy, for the files with 4- and 5-bit experts). */
 export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
     const word = wordOf(choice), start = STARTS.find(s => s.word === word);
     if (!start) return { error: `${typeof choice === "string" ? choice : JSON.stringify(choice)} is not a start: ${WORDS.map(w => w.word).join(", ")}` };
@@ -35,26 +38,22 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
     const models = env.KEYHOLE_MODELS || "models";
     const vars = { KEYHOLE_SPARE_GB: env.KEYHOLE_SPARE_GB ?? "1.2" }; // chat.sh's: the engine's own is 0.5, and why 1.2 is there
     const ctx = String(env.KEYHOLE_CTX ?? 32768), ram = gb => String(env.KEYHOLE_RAM_GB ?? gb);
-    const sees = f => (there(f) && env.KEYHOLE_VISION !== "0" ? ["--vision", f] : []); // served, the model sees pictures, unless KEYHOLE_VISION=0
+    const used = [], without = [], faster = [];
+    const wanted = (f, id) => { const found = there(f); (found ? used : without).push(id); return found; };
+    // Served, the model sees pictures through its vision file where it is there, unless KEYHOLE_VISION=0.
+    const sees = (f, id) => (env.KEYHOLE_VISION !== "0" && wanted(f, id) ? ["--vision", f] : []);
     const warmOf = (cache, fixture) => (there(cache) ? cache : fixture);
     const model = path.join(models, file.folder, file.shards[0].name);
     let args;
     if (file.kind === "flash" || file.kind === "flash-q8") {
+        // Both modes of the 4-bit file draft with the head where its file is (KEYHOLE_HEAD=0: without). Exact mode's text
+        // is the same with it and without it, written slower without; the 8-bit file has no head of its own.
         const head = path.join(models, FLASH, "mtp-Qwen3.8-Flash-Next-Q4_0.gguf");
-        let fast = [];
-        if (word === "qwen") fast = ["--no-wait", "0", ...(env.KEYHOLE_HEAD !== "0" && there(head) ? ["--head", head] : [])];
-        else if (word === "qwen-lean") {
-            fast = ["--no-wait", "0"];
-            Object.assign(vars, { KEYHOLE_IQ4: env.KEYHOLE_IQ4 || "results/cache/qwen-lossy/iq4-finer", KEYHOLE_KV16: "1" });
-            if (!there(path.join(vars.KEYHOLE_IQ4, "blk.3.attn_q.weight.bin"))) return { error: `qwen-lean needs the 4-bit copies in ${vars.KEYHOLE_IQ4} (results/qwen-lossy.md, "Closer to exact", says how they are made)` };
-        } else if (word === "qwen-fixed8") {
-            fast = ["--no-wait", "0"];
-            vars.KEYHOLE_FIXED8 = env.KEYHOLE_FIXED8 || "results/cache/qwen-fixed8/Qwen3.8-Flash-Next-fixed-Q8_0.gguf";
-            if (!there(vars.KEYHOLE_FIXED8)) return { error: `qwen-fixed8 needs the 8-bit file's always-used tensors in ${vars.KEYHOLE_FIXED8} (docs/setup.md says how they are made)` };
-        } else if (word === "qwen-exact") fast = env.KEYHOLE_HEAD === "0" ? [] : ["--head", head]; // KEYHOLE_HEAD=0: exact without its head
+        const drafts = file.kind === "flash" && env.KEYHOLE_HEAD !== "0" && wanted(head, "mtp-Qwen3.8-Flash-Next-Q4_0") ? ["--head", head] : [];
+        const fast = word === "qwen" ? ["--no-wait", "0", ...drafts] : drafts;
         if (file.kind === "flash-q8" && !there(path.join(models, file.folder, file.shards[1].name))) return { error: `qwen-q8 needs the model's 8-bit file, both parts, in ${path.join(models, FLASH)} (docs/setup.md)` };
         const warm = warmOf("results/cache/qwen-engine/warm-wiki-1200.bin", "engine/fixtures/qwen-warm-wiki-1200.bin");
-        args = [model, warm, "--ctx", ctx, "--ram-gb", ram(24), ...fast, ...sees(path.join(models, FLASH, "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf")), ...extra];
+        args = [model, warm, "--ctx", ctx, "--ram-gb", ram(24), ...fast, ...sees(path.join(models, FLASH, "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf"), "mmproj-Qwen3.8-Flash-Next-Q8_0"), ...extra];
     } else {
         // Qwen4-35B-A3B and its uncensored copy, as chat.sh's qwen4-35b words. The 8-bit files: the GPU's cache warm-up
         // with the head (KEYHOLE_WARM=64) and 24 GB of RAM. The files whose experts are in 4 or 5 bits (the one made
@@ -68,23 +67,24 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         // pictures through the stock model's vision part where it is there; a LoRA adapter of its own (settings.mjs,
         // lora35), never Flash-Next's. The stock model's head and vision part serve the uncensored copy too.
         const q4 = file.kind === "q35-4bit", dir = path.join(models, Q35), small = path.join(dir, "mtp-Qwen4-35B-A3B-Q4_0.gguf");
-        if (file.made && !there(model)) {
-            return { error: word === "qwen4-35b-q4" ? `qwen4-35b-q4 needs the file with the experts in 4 bits, ${model}: docs/qwen4-35b.md, "The experts in 4 bits", says how it is made from the 8-bit file (7 minutes)`
-                : word === "qwen4-35b-unc" ? `qwen4-35b-unc needs ${model}: docs/qwen4-35b.md, "An uncensored copy", says how it is made from OpenUncensored's 8-bit file`
-                    : `${word} needs ${model}, ${file.made}` };
-        }
-        const head = q4 && there(small) ? small : path.join(dir, "mtp-Qwen4-35B-A3B-Q8_0.gguf");
+        if (file.made && !there(model)) return { error: `${word} needs ${model}, ${file.made}: the Models page makes it` };
+        const big = path.join(dir, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), head = q4 && there(small) ? small : big;
         const warm = warmOf("results/cache/qwen4-35b/warm-wiki-1200.bin", "engine/fixtures/qwen4-35b-warm-wiki-1200.bin");
-        const fast = [...(exact ? [] : ["--no-wait", "0"]), ...(env.KEYHOLE_HEAD !== "0" && there(head) ? ["--head", head] : [])];
+        let drafts = [];
+        if (env.KEYHOLE_HEAD !== "0" && wanted(head, head === small ? "mtp-Qwen4-35B-A3B-Q4_0" : "mtp-Qwen4-35B-A3B-Q8_0")) {
+            drafts = ["--head", head];
+            if (q4 && head === big) faster.push("mtp-Qwen4-35B-A3B-Q4_0"); // its 4-bit copy, made from it, drafts faster
+        }
+        const fast = [...(exact ? [] : ["--no-wait", "0"]), ...drafts];
         vars.KEYHOLE_BAR = env.KEYHOLE_BAR ?? "0";
         if ((env.KEYHOLE_HEAD_LIST ?? "65536") !== "0") vars.KEYHOLE_HEAD_LIST = env.KEYHOLE_HEAD_LIST ?? "65536";
         vars.KEYHOLE_TABLE = env.KEYHOLE_TABLE ?? "1";
         if (+ctx > 131072) vars.KEYHOLE_KV16 = env.KEYHOLE_KV16 ?? "1";
         if (q4) vars.KEYHOLE_HALVES = env.KEYHOLE_HALVES ?? "0";
         else vars.KEYHOLE_WARM = env.KEYHOLE_WARM ?? "64";
-        args = [model, warm, "--ctx", ctx, "--ram-gb", ram(file.ram ?? (q4 ? 16 : 24)), ...fast, ...sees(path.join(dir, "mmproj-F16.gguf")), ...extra];
+        args = [model, warm, "--ctx", ctx, "--ram-gb", ram(file.ram ?? (q4 ? 16 : 24)), ...fast, ...sees(path.join(dir, "mmproj-F16.gguf"), "mmproj-F16"), ...extra];
     }
-    return { args, env: vars };
+    return { args, env: vars, used, without, faster };
 }
 
 /** The server's flags after the mode's, as code.sh adds them: the context (the flags' --ctx, else 16,384), and for

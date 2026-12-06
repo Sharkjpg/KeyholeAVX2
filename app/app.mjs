@@ -26,16 +26,18 @@ import { WORDS, plan, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
 import { answers, launch as launchEngine } from "./engine/serve.mjs";
 import { downloads } from "./models/download.mjs";
+import { maker } from "./models/make.mjs";
 import { rewriter } from "./models/rewrite.mjs";
 import { servers } from "./mcp.mjs";
 import { parts, usage as engineUsage } from "./pc.mjs";
 import { resets, wevtutil } from "./resets.mjs";
 import { AUTO, CONTEXTS, ONLY, SWITCHES, contexts, described, file as realFile, folder as real, launch, takes } from "./settings.mjs";
 
-/** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes. */
-const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, about: m.about,
-    extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", made: x.made ?? "", how: x.how ?? "", make: x.make ?? "" })),
-    files: m.files.map(f => ({ id: f.id, quant: f.quant, kind: f.kind, made: f.made ?? "", how: f.how ?? "", make: f.make ?? "", checking: !!f.checking, more: !!f.more, fit: f.fit ?? null,
+/** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes
+ *  (`sums`: whether every shard has one, so that it can be checked and written anew). */
+const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, about: m.about, uses: m.uses ?? "",
+    extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", lack: x.lack ?? "", made: x.made ?? "", from: x.from ?? "", how: x.how ?? "", sums: x.shards.every(s => !!s.sha256) })),
+    files: m.files.map(f => ({ id: f.id, quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, fit: f.fit ?? null,
         modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) })) }));
 
 const refuse = (status, words) => Object.assign(new Error(words), { status });
@@ -204,7 +206,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
     // stdio servers in Claude Code's configuration, and why the chosen one cannot be used (nothing else of an entry).
     const view = () => ({ phase, holder, why, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc, usage,
         schema: described(), switches: SWITCHES, stale: !!ran && !!child && JSON.stringify(launch(settings.get(), ran.mode)) !== used, teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
-        mcp: servers(settings.get().mcp, claudeConfig), models: fetched.view(), catalog: SHOWN, fits: fits(pc, settings.get().context), rewrite: anew.view(), reset });
+        mcp: servers(settings.get().mcp, claudeConfig), models: fetched.view(), catalog: SHOWN, fits: fits(pc, settings.get().context), rewrite: anew.view(), make: makes.view(), starts: startsNow(), reset });
     let used = "", teardown = 0; // teardown: how long the last engine's process was still listed after its script had ended, in ms
     const tell = () => hooks.emit({ type: "app", app: view() });
     // The models' files: downloads (app/models/download.mjs) into the models' folder of the settings, and writing them
@@ -212,6 +214,13 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
     const modelsFolder = () => { const named = settings.get().models; return named ? (path.isAbsolute(named) ? named : path.join(repo, named)) : path.join(repo, "models"); };
     const fetched = downloads({ folder: modelsFolder, tell: () => tell(), done: () => look(), say: line => hooks.say(line), get, running: () => !!child || starting() || phase === "stopping" });
     const anew = rewriter({ folder: modelsFolder, root: repo, tell: () => tell(), running: () => !!child || starting() || phase === "stopping", say: line => hooks.say(line) });
+    const makes = maker({ folder: modelsFolder, root: repo, engine, tell: () => tell(), running: () => !!child || starting() || phase === "stopping", done: () => look(), say: line => hooks.say(line) });
+    /** Each start's word with what a start of it would lack now (app/engine/modes.mjs): why it cannot start, the extras
+     *  it would go without, and the ones made on this PC that would make it faster. */
+    const startsNow = () => Object.fromEntries(STARTS.map(s => {
+        const p = plan(s.word, launch(settings.get(), s.word).env, repo);
+        return [s.word, { error: p.error ?? "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [] }];
+    }));
     const env = more => shellEnv(bash, more);
     // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and
     // when the person asks. One look at a time.
@@ -225,7 +234,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
         checked = { ...checked, busy: true };
         tell();
         const given = launch(settings.get());
-        const lines = withDrive(await checks({ repo, bash, env: env(given.env), port: +(given.env.KEYHOLE_PORT ?? 8080), ours: !!child, dialogs: dialog !== pick }).catch(e => [{ what: "The look", ok: false, says: e.message, todo: "" }]));
+        const lines = withDrive(await checks({ repo, bash, env: env(given.env), starts: startsNow(), port: +(given.env.KEYHOLE_PORT ?? 8080), ours: !!child, dialogs: dialog !== pick }).catch(e => [{ what: "The look", ok: false, says: e.message, todo: "" }]));
         checked = { lines, when: Date.now() };
         hooks.say(`app: looked at this PC: ${lines.filter(l => l.ok === true).length} fine, ${lines.filter(l => l.ok === false).length} not fine, ${lines.filter(l => l.ok !== true && l.ok !== false).length} for some uses`);
         tell();
@@ -382,6 +391,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
         claudeOpen: () => !!terminal,
         /** The host's end: a Claude Code that is open keeps the engine until its terminal is closed; then it stops. */
         async end() {
+            await makes.stop(); // a file being made is not left half written, nor the engine making it running
             if (terminal) { hooks.say("app: the window is closed; the engine stays until Claude Code's terminal is closed"); await new Promise(resolve => closed.push(resolve)); }
             return stop();
         },
@@ -390,13 +400,20 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
             "POST /api/app/claude": () => { claudeCode(); return {}; },
             "POST /api/app/download": b => { fetched.start(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/verify": b => { fetched.check(String(b.file ?? "")); return {}; },
-            "POST /api/app/delete": b => { fetched.remove(String(b.file ?? "")); return {}; },
+            "POST /api/app/delete": b => {
+                if (makes.uses(String(b.file ?? ""))) throw refuse(409, "a file is being made from it or into it: wait for it, or stop it");
+                fetched.remove(String(b.file ?? ""));
+                return {};
+            },
             "POST /api/app/pause": b => { fetched.pause(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/cancel": b => { fetched.cancel(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/rewrite": b => { anew.start(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/rewrite-stop": () => { anew.stop(); return {}; },
+            "POST /api/app/make": b => { makes.start(String(b.file ?? "")); return {}; },
+            "POST /api/app/make-stop": () => { makes.stop(); return {}; },
             "POST /api/app/start": b => {
                 if (anew.busy()) throw refuse(409, "the model's files are being written anew: wait for it, or stop it");
+                if (makes.busy()) throw refuse(409, "a model file is being made: wait for it, or stop it");
                 if (child || starting() || phase === "stopping") throw refuse(409, "the engine runs: stop it first, or restart it");
                 if (hooks.busy()) throw refuse(409, "a reply is being written: stop it first");
                 begin(choose(b));
@@ -404,6 +421,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
             },
             "POST /api/app/stop": () => { stop(); return {}; },
             "POST /api/app/restart": b => {
+                if (makes.busy()) throw refuse(409, "a model file is being made: wait for it, or stop it");
                 const choice = choose(b);
                 if (child || starting() || phase === "stopping") { next = choice; stop(); } else begin(choice);
                 return {};

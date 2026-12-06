@@ -1,8 +1,9 @@
 // A model's large files written anew, in order, as refresh.sh does: on some drives a file reads at half the drive's
 // rate after some days, and a copy written in one go reads at its full rate again (docs/setup.md, step 4, "Write the
 // large file anew, in order"). Each file over 1 GB is copied with robocopy's unbuffered copy (/J) into a folder beside
-// it, the copy is checked by its SHA-256 against the catalog's, and then takes the file's name. The engine must not run
-// meanwhile, and the rig is held: nothing else reads the drive.
+// it, the copy is checked by its SHA-256 against the catalog's, and then takes the file's name. A file another of the
+// catalog shares, linked (download.mjs), has its other names linked to the copy too, so that each reads the new bytes.
+// The engine must not run meanwhile, and the rig is held: nothing else reads the drive.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -46,6 +47,10 @@ export function rewriter({ folder, root, tell, running, say = () => {}, catalog 
             for (const file of files) {
                 const target = path.join(dir, file.name), tmp = path.join(dir, "rewrite-tmp"), copy = path.join(tmp, file.name);
                 if (free(dir) < file.size + MARGIN) throw new Error(`${dir} has ${(free(dir) / 1e9).toFixed(1)} GB free; a copy of ${file.name} needs its ${(file.size / 1e9).toFixed(1)} GB and 8 GB to spare`);
+                // The other names of the same bytes: another file's shard with this SHA-256 that is a link to this one.
+                const ino = fs.statSync(target, { bigint: true }).ino;
+                const others = catalog.flatMap(item => item.shards.filter(s => s !== file && s.sha256 === file.sha256).map(s => path.join(where(folder(), item), s.name)))
+                    .filter(p => fs.statSync(p, { bigint: true, throwIfNoEntry: false })?.ino === ino);
                 fs.mkdirSync(tmp, { recursive: true });
                 fs.rmSync(copy, { force: true });
                 Object.assign(job, { state: "copying", file: file.name, got: 0, of: file.size, since: Date.now() });
@@ -59,6 +64,13 @@ export function rewriter({ folder, root, tell, running, say = () => {}, catalog 
                 if (hash !== file.sha256) throw new Error(`the copy of ${file.name} is not the same bytes, so it was deleted; the file is as it was`);
                 fs.renameSync(copy, target); // the copy takes the name; the file as it was is gone with it
                 fs.rmSync(tmp, { recursive: true, force: true });
+                for (const other of others) {
+                    const link = other + ".relink";
+                    try { fs.rmSync(link, { force: true }); fs.linkSync(target, link); fs.renameSync(link, other); } catch (e) {
+                        fs.rmSync(link, { force: true });
+                        say(`models: ${path.basename(other)} keeps the bytes as they were (${e.code ?? e.message}): write its own file anew`);
+                    }
+                }
                 say(`models: ${file.name} written anew in ${((Date.now() - job.since) / 1000).toFixed(0)} s`);
             }
             job = { id, state: "done", file: "", got: 0, of: 0, since: Date.now(), error: "" };

@@ -105,11 +105,12 @@ Cost: 0.98 GB on disk. Check (no model needed, a second or two):
 **In the app.** Its **Models** screen lists every file the engine runs (the catalog, `app/models/catalog.mjs`),
 with a **Download** for each. A download takes each shard from its repository at the revision the catalog pins,
 into `NAME.part`; **Pause** and **Resume** keep what came, **Cancel** deletes it, **Retry** goes on after a failure.
-A shard takes its name only when its SHA-256 equals the hub's (one that differs is deleted and never used), the
-drive's free room is checked first, and a second part that two files share (an n-gram table) is fetched once and
-linked. **Check** reads the files on this PC against their SHA-256 again. Files made on this PC from another (below)
-are not downloaded: the screen says how each is made. The folder is `models/` beside the scripts unless you change it
-there ([app.md](app.md), "Models"). The list below is the same set by hand.
+One file comes at a time, the others queued. A shard takes its name only when its SHA-256 equals the hub's (one that
+differs is deleted and never used), the drive's room is checked when a download is asked for, and a second part
+that two files share (an n-gram table) is fetched once and linked. **Check** reads the files on this PC against their
+SHA-256 again. Files made on this PC from another (below) are not downloaded: **Make** has the engine make each one.
+The folder is `models/` beside the scripts unless you change it there ([app.md](app.md), "Models"). The list below is
+the same set by hand.
 
 **By hand**, Qwen3.8-Flash-Next: the files come from `ggml-org/Qwen3.8-Flash-Next-GGUF` into the clone's `models/`
 folder. The command is the one in `results/models.md`:
@@ -225,12 +226,22 @@ file is in the repository (`engine/fixtures/qwen4-35b-warm-wiki-1200.bin`).
 | `Qwen4-35B-A3B-GGUF/` | `Qwen4-35B-A3B-Q8_0-experts-IQ4_NL` (43.5 GB), made on this PC from the 8-bit file, and the head's 4-bit copy `mtp-Qwen4-35B-A3B-Q4_0.gguf`, made from the 8-bit head | not downloaded | `qwen4-35b-q4` |
 | `Qwen4-35B-A3B-Uncensored-GGUF/` | `Qwen4-35B-A3B-Uncensored-Q8_0` (59.4 GB, OpenUncensored's), and `...-Q8_0-experts-IQ4_NL` (43.0), made on this PC | `OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF`, revision `81a0b3d826fc` | `qwen4-35b-unc-q8`, `qwen4-35b-unc` |
 
-The files made on this PC need `llama-quantize`, a tool of llama.cpp that Keyhole does not include: the experts
-in IQ4_NL from the 8-bit file take about 7 minutes (`llama-quantize --allow-requantize --keep-split --tensor-type
-ffn_gate_exps=iq4_nl --tensor-type ffn_up_exps=iq4_nl --tensor-type ffn_down_exps=iq4_nl FIRST-PART-OF-THE-8-BIT-FILE
-OUT-NAME Q8_0 16`, run in the file's folder), the head's 4-bit copy about 3 seconds ([qwen4-35b.md](qwen4-35b.md),
-sections 9 and 10, give the commands as they were run; the app's Models screen shows the same ones). The head's 4-bit copy is optional: the 4-bit and 5-bit words use it where it is
-there (a draft step takes 1.0 to 1.2 ms for 1.7, and VRAM holds 385 experts more).
+The files made on this PC are made by the engine from the files above them: the app's **Make**, or from a
+terminal, each command in its files' folder,
+
+```
+keyhole-engine make head-q4 mtp-Qwen4-35B-A3B-Q8_0.gguf mtp-Qwen4-35B-A3B-Q4_0.gguf
+keyhole-engine make experts-iq4nl Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf
+keyhole-engine make uncensored-iq4nl Qwen4-35B-A3B-Uncensored-Q8_0.gguf Qwen4-35B-A3B-Uncensored-Q8_0-experts-IQ4_NL.gguf
+```
+
+(`engine/target/release/keyhole-engine.exe` in a clone, `bin/keyhole-engine.exe` in the release). Each writes the
+same bytes as llama.cpp's `llama-quantize` (b12977) made from the same file on the project's PC, whose commands
+[qwen4-35b.md](qwen4-35b.md), sections 9 and 10, give ([results/made-files.md](../results/made-files.md)): under a
+second for the head's 4-bit copy, 33 s for the experts in IQ4_NL, 49 s for the uncensored copy there. The
+4-bit-experts file's second part is the 8-bit file's second part, byte for byte: the app links it; by hand, link it
+(`mklink /H`) or copy it under its name. The head's 4-bit copy is optional: the 4-bit and 5-bit words use it where it
+is there (a draft step takes 1.0 to 1.2 ms for 1.7, and VRAM holds 385 experts more).
 
 ## 5. The engine
 
@@ -296,8 +307,8 @@ Then `iq4-finer`, the set the launcher uses: `attn_q` of every attention layer, 
 - Without it, `qwen-lean` stops at once with `qwen-lean needs the 4-bit copies in
   results/cache/qwen-lossy/iq4-finer (...)`. `qwen` and `qwen-exact` run as before.
 - When `qwen-lean` runs, the engine's log says `KEYHOLE_IQ4: attn_qkv_gate or attn_q in
-  IQ4_NL in 33 of 48 layers, from results/cache/qwen-lossy/iq4-finer`. The app names the mode
-  "Lighter weights", experimental.
+  IQ4_NL in 33 of 48 layers, from results/cache/qwen-lossy/iq4-finer`. It is a word of the
+  launchers only: the app does not offer it, nor `qwen-fixed8` below.
 
 ### The 8-bit file's always-used tensors for `qwen-fixed8`: `results/cache/qwen-fixed8/`
 
@@ -580,7 +591,8 @@ at 26.3 tok/s where the records have 30.8, and its prompts took 51 s to read whe
 took 43. Close what holds RAM and launch again.
 
 **`qwen4-35b-q4 needs the file with the experts in 4 bits, ...` or `qwen4-35b-unc needs ...`.** Those files are made on
-this PC (step 4, "Qwen4-35B-A3B"); make them, or pick a word whose file is downloaded.
+this PC (step 4, "Qwen4-35B-A3B"): make them on the app's Models screen or with `keyhole-engine make`, or pick a word
+whose file is downloaded.
 
 **The app's Start page says "No models detected".** No file the engine can start is in the folder it looked in (named
 on the page). Download one on the Models screen, or change the folder there to the one that holds them.

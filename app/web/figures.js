@@ -33,24 +33,11 @@ export const MODES = {
         more: "A wanted expert that neither VRAM nor RAM holds is stood in for by the best one held, and the drafting head writes ahead: 61 to 64 tok/s on a code reply, and text a little different from exact.",
         session: [53.8], // a Claude Code session with the head, 2026-12-04 (results/now.md)
     },
-    "qwen-lean": {
-        name: "Lighter weights",
-        tag: "experimental",
-        tps: "33.5 to 36.8 tok/s",
-        more: "Never waiting, with two attention projections in 4 bits and 16-bit keys: 46.8 to 47.3 tok/s on a short reply, a little further from exact. Needs the 4-bit copies (docs/setup.md, step 6).",
-        session: [33.5, 36.8],
-    },
     "qwen-exact": {
         name: "Exact",
         tps: "about 23 tok/s",
         more: "Every expert a token picks is computed, waiting for the SSD when one is not in memory. Its drafting head takes 2.3 GB of VRAM, 847 experts' room.",
         session: [22.6, 22.7],
-    },
-    "qwen-fixed8": {
-        name: "8-bit always-used",
-        tag: "experimental",
-        tps: "qwen's speed",
-        more: "Never waiting, with the 100 tensors every token uses in 8 bits as the model's 8-bit file has them: 36 to 39 tok/s on a short reply where qwen wrote 37 to 40 in the same jobs, and nearer the 8-bit file's output (KL 3.5e-2 on a code reply, where exact on the 4-bit file is 8.2e-2). Needs that file's copy (docs/setup.md, step 6; results/qwen-mixed.md).",
     },
     "qwen-q8": {
         name: "8-bit file",
@@ -107,9 +94,7 @@ export const MODES = {
  *  users too, so each figure stays with its context. */
 export const LOADS = {
     qwen: { 32768: { n: [3323, 3382, 3403, 3408, 3570], from: "five loads: results/client.md, \"Stale parts of a history leave\" and \"The Keyhole app\"; results/qwen-check.md" }, 131072: { n: [3258], from: "results/client.md, \"The same job again after the changes\"" } },
-    "qwen-lean": { 32768: { n: [3800], from: "results/qwen-check.md" }, 65536: { n: [3766], from: "results/client.md, S7" }, 131072: { n: [3513, 3589], from: "results/client.md, S8 and the session before the changes" } },
     "qwen-exact": { 32768: { n: [2439, 2527, 2561], from: "three loads: results/client.md, \"The Keyhole app\" (the drafting head is in VRAM)" }, 131072: { n: [2257], from: "results/client.md, \"The same job again after the changes\" (the drafting head is in VRAM)" } },
-    "qwen-fixed8": { 32768: { n: [3313, 3629], from: "results/qwen-mixed.md" } },
     "qwen-q8": { 32768: { n: [1715, 1876], from: "results/qwen-q8.md" } },
     "qwen4-35b-q4": { 32768: { n: [5400], from: "results/qwen4-35b.md, The experts in 4 bits (the drafting head is in VRAM)" }, 131072: { n: [4982], from: "results/qwen4-35b.md, The experts in 4 bits (the drafting head is in VRAM)" },
         262144: { n: [4626, 4674], from: "two loads with 16-bit keys: docs/modes.md, Context (the drafting head is in VRAM)" } },
@@ -123,7 +108,6 @@ export const LOADS = {
  *  default (docs/modes.md, "Context": the whole room taken at the load; one run each). */
 export const FULL = {
     qwen: { 32768: [2748, 0], 49152: [2426, 2], 65536: [2129, 5], 98304: [1510, 11], 131072: [893, 21] },
-    "qwen-lean": { 131072: [2068, null] },
 };
 
 /** Each effort's cap on a reply's thinking, where the engine closes it (engine/src/qwen.rs, `thinking`; docs/modes.md,

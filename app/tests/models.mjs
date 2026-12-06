@@ -7,7 +7,8 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { downloads } from "../models/download.mjs";
+import { downloads, free } from "../models/download.mjs";
+import { maker } from "../models/make.mjs";
 import { rewriter } from "../models/rewrite.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -107,15 +108,94 @@ try {
     assert.deepStrictEqual(fs.readdirSync(dir), []);
     await d.start("m");
 
-    // 5. Writing anew: refused while the engine runs; done, the files are the same bytes and nothing else is left.
+    // 5. Writing anew: refused while the engine runs; done, the files are the same bytes and nothing else is left. The
+    // second file's shard that is a link to the first's is linked to the copy too: both names are one file again.
+    await d.start("n");
+    const ino = file => fs.statSync(file, { bigint: true }).ino, shared = path.join(dir, "mmproj-a.gguf");
+    assert.strictEqual(ino(linked), ino(shared));
+    const before = ino(shared);
     let running = true;
     const r = rewriter({ folder: () => models, root, tell: () => {}, running: () => running, catalog, big: 1 });
     assert.throws(() => r.start("m"), /the engine reads these files: stop it first/);
     running = false;
     r.start("m");
     await until(() => !r.busy(), "the files written anew");
-    assert.deepStrictEqual([r.view().state, fs.readdirSync(dir).sort(), fs.readFileSync(path.join(dir, "a.gguf")).equals(big), fs.readFileSync(path.join(dir, "mmproj-a.gguf")).equals(small),
+    assert.deepStrictEqual([r.view().state, fs.readdirSync(dir).sort(), fs.readFileSync(path.join(dir, "a.gguf")).equals(big), fs.readFileSync(shared).equals(small),
         fs.existsSync(path.join(root, "results", "cache", "rig.lock"))], ["done", ["a.gguf", "mmproj-a.gguf"], true, true, false]);
+    assert.deepStrictEqual([ino(shared) !== before, ino(linked) === ino(shared), fs.statSync(shared).nlink, fs.readdirSync(path.join(models, "B-GGUF")).sort()], [true, true, 2, ["b-2.gguf", "b.gguf"]]);
+
+    // 6. One download at a time: a file asked for while another downloads is queued, and comes after it, its shared
+    // shard linked to the first's, not fetched; one that leaves the queue (a pause) does not come. A download the drive
+    // has no room for is refused at once, counting what is still to come of the downloads before it.
+    fs.rmSync(models, { recursive: true, force: true });
+    [slow, asked.length] = [20, 0];
+    let one = d.start("m");
+    await until(() => state().job?.state === "downloading", "the first download");
+    d.start("n");
+    assert.deepStrictEqual([d.view()[1].job.state, d.view()[1].job.place, d.busy()], ["queued", 1, true]);
+    slow = 0;
+    await one;
+    await until(() => d.view()[1].here, "the queued file");
+    assert.deepStrictEqual([asked.map(([name]) => name), fs.statSync(linked).nlink, d.busy()], [["a.gguf", "mmproj-a.gguf", "b.gguf"], 2, false]);
+    fs.rmSync(models, { recursive: true, force: true });
+    slow = 20;
+    one = d.start("m");
+    await until(() => state().job?.state === "downloading", "the first download");
+    d.start("n");
+    d.pause("n");
+    assert.strictEqual(d.view()[1].job ?? null, null);
+    slow = 0;
+    await one;
+    await sleep(100);
+    assert.deepStrictEqual([state().here, d.view()[1].here, d.view()[1].job ?? null, d.busy()], [true, false, null, false]);
+    const has = free(models);
+    if (Number.isFinite(has) && has > 20e9) {
+        const huge = id => ({ id, folder: `${id}-GGUF`, repo: "someone/X-GGUF", revision: "abc", shards: [{ name: `${id}.gguf`, size: Math.floor(has * 0.6), sha256: (id === "x" ? "1" : "2").repeat(64) }] });
+        const roomy = downloads({ folder: () => models, tell: () => {}, get, catalog: [huge("x"), huge("y")] });
+        const x = roomy.start("x"); // under way until the stand-in answers that it has no such file
+        assert.throws(() => roomy.start("y"), e => e.status === 507 && /^y needs [\d.]+ GB more on the drive, with the downloads before it, and 2 GB to spare; the drive has [\d.]+ GB free$/.test(e.message));
+        await x;
+        assert.match(roomy.view()[0].job.error, /the server answered 404 for x\.gguf/);
+    }
+
+    // 7. A file made on this PC: the engine (here a stand-in that writes its input backwards) writes its first shard
+    // into a .part, which takes its name once its SHA-256 is the catalog's; the second shard is the source's own,
+    // linked. Refused while the engine runs, and without its source; a make whose bytes are not the catalog's leaves
+    // nothing; a stop ends the engine's make and leaves nothing either.
+    const src = path.join(models, "S-GGUF"), made = path.join(models, "T-GGUF"), tail = bytes(150 << 10), first2 = bytes(400 << 10);
+    const backwards = Buffer.from(first2).reverse();
+    const script = path.join(home, "engine.mjs");
+    fs.writeFileSync(script, `import fs from "node:fs";
+const [, , , recipe, input, output] = process.argv;
+if (recipe === "slow") await new Promise(resolve => setTimeout(resolve, 60000));
+const data = Buffer.from(fs.readFileSync(input)).reverse();
+console.log("[1/2] first"); console.log("[2/2] second");
+fs.writeFileSync(output, recipe === "wrong" ? Buffer.concat([data, Buffer.from("x")]) : data);
+console.log("made 2 tensors, " + data.length + " bytes");
+`);
+    const makes = [{ id: "s", folder: "S-GGUF", shards: [{ name: "s-1.gguf", size: first2.length, sha256: sha(first2) }, { name: "s-2.gguf", size: tail.length, sha256: sha(tail) }] },
+        ...["t", "wrong", "slow"].map(recipe => ({ id: recipe, folder: "T-GGUF", made: "made here", from: "s", recipe, shards: [{ name: `${recipe}-1.gguf`, size: backwards.length, sha256: sha(backwards) }, { name: `${recipe}-2.gguf`, size: tail.length, sha256: sha(tail) }] }))];
+    let serving = true, madeOne = "";
+    const mk = maker({ folder: () => models, root, engine: [process.execPath, script], tell: () => {}, running: () => serving, done: id => (madeOne = id), catalog: makes });
+    assert.throws(() => mk.start("t"), /the engine is running: stop it first/);
+    serving = false;
+    assert.throws(() => mk.start("t"), /t is made from s: download that first/);
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(src, "s-1.gguf"), first2);
+    fs.writeFileSync(path.join(src, "s-2.gguf"), tail);
+    mk.start("t");
+    assert.throws(() => mk.start("wrong"), /t is being made: one file at a time/);
+    await until(() => !mk.busy(), "the file made");
+    assert.deepStrictEqual([mk.view().state, madeOne, fs.readdirSync(made).sort(), fs.readFileSync(path.join(made, "t-1.gguf")).equals(backwards), ino(path.join(made, "t-2.gguf")) === ino(path.join(src, "s-2.gguf")),
+        fs.existsSync(path.join(root, "results", "cache", "rig.lock"))], ["done", "t", ["t-1.gguf", "t-2.gguf"], true, true, false]);
+    mk.start("wrong");
+    await until(() => !mk.busy(), "the make that is not the bytes expected");
+    assert.deepStrictEqual([mk.view().state, /^the file made is not the bytes expected \(its SHA-256 differs\), so it was deleted/.test(mk.view().error), fs.readdirSync(made).sort()], ["error", true, ["t-1.gguf", "t-2.gguf"]]);
+    mk.start("slow");
+    await until(() => mk.view().state === "making", "the slow make");
+    await mk.stop();
+    assert.deepStrictEqual([mk.view().state, mk.view().error, fs.readdirSync(made).sort(), fs.existsSync(path.join(root, "results", "cache", "rig.lock"))],
+        ["error", "stopped: nothing of it was kept", ["t-1.gguf", "t-2.gguf"], false]);
     console.log("ok");
 } finally {
     server.close();

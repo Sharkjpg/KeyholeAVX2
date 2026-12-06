@@ -98,8 +98,10 @@ case "$word" in
             # an expert is 5.2 MB for 2.8, so VRAM and RAM hold about half as many and a token reads more from the
             # SSD. Without the head: its file is the 4-bit file's companion, and it was not checked with this one.
             qwen-q8) fast=() ;;
-            *) fast=(--head "$head")
-               [ "${KEYHOLE_HEAD:-1}" = 0 ] && fast=() ;; # KEYHOLE_HEAD=0: exact without its head (2.2 GB of VRAM to experts)
+            # qwen-exact: with its head where the head's file is. KEYHOLE_HEAD=0, or no file: exact without its head, the
+            # same text written slower (and 2.2 GB of VRAM to experts).
+            *) fast=()
+               [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && fast=(--head "$head") ;;
         esac
         model=$models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf
         if [ "$word" = qwen-q8 ]; then

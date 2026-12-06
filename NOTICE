@@ -45,6 +45,15 @@ functions step for step, or hold its declarations, and are covered by llama.cpp'
   `quantize_row_q8_0_ref` and `quantize_row_iq4_nl_impl`; lab/qwen4_finer.py's `scales` does the
   same search for a block's scale.
 - lab/qwen4.py: `q8`, the rounding of a product's input after ggml-cpu's `quantize_row_q8_0`.
+- engine/src/make/quants.rs: `q4_0`, `iq4_nl` (and its AVX-512 and AVX2 forms) and `best_index`, after
+  llama.cpp's `quantize_row_q4_0_ref`, `quantize_iq4_nl` with `quantize_row_iq4_nl_impl` and
+  `best_index_iq4nl` (ggml/src/ggml-quants.c, tag b12675), and `q8_0_weights` and `f16_to_f32`, after
+  `dequantize_row_q8_0` and ggml-impl.h's `ggml_compute_fp16_to_fp32`; engine/src/make/header.rs
+  writes a header as gguf.cpp's `gguf_write_to_buf` does, with `ggml_n_dims`; engine/src/make.rs
+  orders the key-value pairs and the tensors as src/llama-quant.cpp's `llama_model_quantize_impl`
+  leaves them. Each is written to give llama-quantize's bytes.
+- engine/src/lora.rs: `f16_bits`, after ggml-impl.h's `ggml_compute_fp32_to_fp16`, and the Q8_0 rounding
+  of its merge, after `quantize_row_q8_0_ref`.
 
 llama.cpp's license, from its LICENSE file at tag b12675:
 
