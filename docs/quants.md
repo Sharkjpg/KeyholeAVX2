@@ -103,7 +103,11 @@ At 16 GB of RAM every expert of each file is in VRAM or RAM (UD-Q4_K_M: 4,372 in
 UD-Q5_K_XL and UD-Q6_K_XL, whose largest experts take 2.58 MB, some 180 of the 10,240 are left to the
 drive, which `--ram-gb 17` holds too (3,885 in VRAM and 6,556 in RAM; the code reply was as fast
 either way, the drive serving 0.2 to 0.3% of its picks). All of UD-Q6_K_XL's experts in RAM alone
-would take 26.4 GB. The
+would take 26.4 GB. Past a context of 131,072 a full context's keys take the VRAM of experts: of
+UD-Q4_K_M and UD-Q4_K_XL 1,666 and 1,642 then stay in VRAM, 16 GB of RAM leave some 1,660 and 1,690
+to the drive, and the launcher locks 21 GB for these two, which hold them all with the room the
+moves need ([results/quants.md](../results/quants.md), "A context of 262,144 with 16-bit keys":
+UD-Q4_K_XL wrote 74.1 tok/s for 70.6, the IQ4_NL-experts file 88.4 at 16 GB). The
 drafting head is the model's own file (`mtp-Qwen4-35B-A3B-Q8_0.gguf` or its 4-bit copy), which
 these downloads do not hold; the drafting layer in each first part is left on the drive.
 

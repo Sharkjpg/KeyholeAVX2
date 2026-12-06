@@ -139,13 +139,48 @@ fn a_spare_slot_below_the_keys_end_costs_nothing() {
     // buffers. At an expert each the room bought 66, and all 180 left.
     let (keys, full) = (131072 * 2048, reach(131072, 131072, 2048, one));
     let held = [vec![7; 12], vec![8; 12]].concat();
-    assert_eq!(spare_slots(&held, 1, full - 1, keys, one, 10.85e9), 97);
+    let (first, ones) = ([1; 24], [one; 24]);
+    assert_eq!(spare_slots(&held, &first, full - 1, keys, &ones, 10.85e9), 97);
     // No more room than the keys' own bytes: the slots below their end, of which the fullest buffer has 97 less its own 9.
-    assert_eq!(spare_slots(&held, 1, full - 1, keys, one, 24.0 * keys as f64), 88);
+    assert_eq!(spare_slots(&held, &first, full - 1, keys, &ones, 24.0 * keys as f64), 88);
     // Buffers longer than their keys (65,536 positions, 110 experts each): a spare slot is an expert's bytes in each.
     let (held, taken) = (vec![110; 24], 24 * 111 * one);
-    assert_eq!(spare_slots(&held, 1, 48, 65536 * 2048, one, (taken + 24 * 10 * one + one - 1) as f64), 10);
-    assert_eq!(spare_slots(&held, 1, 48, 65536 * 2048, one, (taken - 1) as f64), 0); // no room for the experts themselves: none to spare
+    assert_eq!(spare_slots(&held, &first, 48, 65536 * 2048, &ones, (taken + 24 * 10 * one + one - 1) as f64), 10);
+    assert_eq!(spare_slots(&held, &first, 48, 65536 * 2048, &ones, (taken - 1) as f64), 0); // no room for the experts themselves: none to spare
+}
+
+/// Slots of each layer's size (`slot_sizes`): where layers differ and each size fills whole
+/// buffers, each layer gets its own; otherwise every layer the largest. And each buffer then
+/// holds layers of one size, the one with most experts beside the one with fewest, as when all
+/// are of one size (`deal_by_size`).
+#[test]
+fn slots_by_layer_where_each_size_fills_whole_buffers() {
+    use super::{below, deal_by_size, slot_sizes};
+    // UD-Q4_K_M's experts: 8 layers of 1,835,008 bytes, 24 of 1,900,544, 8 of 2,301,952; 20 buffers.
+    let (a, b, c) = (1_835_008, 1_900_544, 2_301_952);
+    let own: Vec<usize> = (0..40).map(|l| if l < 8 { a } else if l < 32 { b } else { c }).collect();
+    assert_eq!(slot_sizes(&own, c, 20, false), own);
+    assert_eq!(slot_sizes(&own, c, 20, true), vec![c; 40]); // the rows lent
+    assert_eq!(slot_sizes(&vec![c; 40], c, 20, false), vec![c; 40]); // one size
+    let odd: Vec<usize> = (0..40).map(|l| if l < 7 { a } else { c }).collect();
+    assert_eq!(slot_sizes(&odd, c, 20, false), vec![c; 40]); // a buffer would hold two sizes
+    // Dealt: the layers by their counts, the fewest first (here the layer's number backwards).
+    let order: Vec<usize> = (0..40).rev().collect();
+    let mut home = vec![0; 40];
+    deal_by_size(&order, &own, &mut home, 20);
+    for buffer in 0..20 {
+        let layers: Vec<usize> = (0..40).filter(|&l| home[l] == buffer).collect();
+        assert_eq!(layers.len(), 2);
+        assert_eq!(own[layers[0]], own[layers[1]], "buffer {buffer} holds two sizes");
+    }
+    // Within a size, the fewest beside the most: layers 7 and 0 (the most and the fewest of the first eight).
+    assert_eq!((home[7], home[0]), (0, 0));
+    // With one size, the dealing of the slots of one size: buffer b holds order[b] and order[39 - b].
+    let mut same = vec![0; 40];
+    deal_by_size(&order, &[c; 40], &mut same, 20);
+    assert!((0..20).all(|b| same[order[b]] == b && same[order[39 - b]] == b));
+    // The keys' room of 2 slots of the largest: 3 of the smallest, 2 of the largest.
+    assert_eq!((below(2, c, a), below(2, c, c), below(0, c, a)), (3, 2, 0));
 }
 
 /// A walk of pseudo-random numbers below `n`, the same on every run (the review's tests).

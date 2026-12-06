@@ -80,11 +80,24 @@ impl Format {
     }
 
     /// ys[i] = W xs[i] for every i, each the same to the bit as `gemv`'s, with W read once for
-    /// every 8 vectors.
+    /// every 8 vectors; of IQ4_NL with AVX-512 where the rows are wide (the experts' gate and up),
+    /// once for every 4, the columns in tiles (`tiled_avx512`, `TILES`).
     pub fn gemv_many(self, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
         match self {
+            Format::Iq4nl if simd() == Simd::Avx512 && tiles_on() && xs.first().is_some_and(|x| x.len() >= TILES.0) => gemv_tiled::<Nl>(w, xs, ys, TILES.1),
             Format::Iq4nl => gemv_many::<Nl>(w, xs, ys),
             Format::Q8 => q8_many(w, xs, ys),
+        }
+    }
+
+    /// `gemv_many` of IQ4_NL with AVX-512 by a plan, for kbench: None, the kernel that passes
+    /// over all of every vector for each row (8 vectors a decode); Some(plan), the columns in
+    /// tiles (`Tiles`). Other formats, or a CPU without AVX-512, as `gemv_many`.
+    pub fn gemv_many_by(self, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], plan: Option<Tiles>) {
+        match (self, plan) {
+            (Format::Iq4nl, Some(plan)) if simd() == Simd::Avx512 => gemv_tiled::<Nl>(w, xs, ys, plan),
+            (Format::Iq4nl, None) => gemv_many::<Nl>(w, xs, ys),
+            _ => self.gemv_many(w, xs, ys),
         }
     }
 
@@ -229,6 +242,127 @@ unsafe fn many_avx512<B: Block, const G: usize>(w: &[u8], xs: &[&[f32]], ys: &mu
         }
     }
 }
+
+/// `by_count` up to 16.
+macro_rules! by_sixteen {
+    ($n:expr, $g:ident => $call:expr) => {
+        match $n {
+            1 => { const $g: usize = 1; $call }
+            2 => { const $g: usize = 2; $call }
+            3 => { const $g: usize = 3; $call }
+            4 => { const $g: usize = 4; $call }
+            5 => { const $g: usize = 5; $call }
+            6 => { const $g: usize = 6; $call }
+            7 => { const $g: usize = 7; $call }
+            8 => { const $g: usize = 8; $call }
+            9 => { const $g: usize = 9; $call }
+            10 => { const $g: usize = 10; $call }
+            11 => { const $g: usize = 11; $call }
+            12 => { const $g: usize = 12; $call }
+            13 => { const $g: usize = 13; $call }
+            14 => { const $g: usize = 14; $call }
+            15 => { const $g: usize = 15; $call }
+            _ => { const $g: usize = 16; $call }
+        }
+    };
+}
+
+/// `many_avx512`'s operations for a group of rows at a time over tiles of the columns: for each
+/// tile, each row of the group, each block of the tile in ascending order, each vector, the three
+/// operations as there, a row and vector's accumulator kept from tile to tile. So for a row and a
+/// vector the blocks come in the same order into the same operations, and every result is
+/// `many_avx512`'s to the bit (the test `tiles_give_the_kernel_s_bits`). `many_avx512` passes over
+/// all of every vector for each row: 8 vectors of 2,048 floats are 64 KB, twice a core's
+/// first-level cache, and its block and vector cost a third more at 8 vectors than at 4 (0.94 ns
+/// for 0.70 in the cache of a 7800X3D, `kbench kqcore`). Here a tile of the vectors stays in that
+/// cache while the group's rows use it. `gemv_many` gives it 4 vectors a decode (`TILES`): with
+/// 11 or 16 a decode the accumulators leave the registers (1.5 and 2.9 ns a block and vector for
+/// 0.68 at 4, `kbench qtiles`). `tile`: blocks a tile; `group`: rows, at most GROUP_MOST.
+#[target_feature(enable = "avx512f,avx512bw,f16c")]
+unsafe fn tiled_avx512<B: Block, const G: usize>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], group: usize, tile: usize) {
+    use std::arch::x86_64::*;
+    let levels = _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128(B::TABLE.as_ptr() as *const __m128i)));
+    let (cols, step) = (xs[0].len(), B::HEAD + 16);
+    let (blocks, group, tile) = (cols / 32, group.clamp(1, GROUP_MOST), tile.max(1));
+    let row_bytes = blocks * step;
+    let rows = w.len() / row_bytes;
+    let x: [*const f32; G] = std::array::from_fn(|i| xs[i].as_ptr());
+    let mut acc = [[_mm512_setzero_ps(); G]; GROUP_MOST];
+    for first in (0..rows).step_by(group) {
+        let n = group.min(rows - first);
+        acc[..n].iter_mut().for_each(|a| *a = [_mm512_setzero_ps(); G]);
+        for t in (0..blocks).step_by(tile) {
+            for (r, kept) in acc[..n].iter_mut().enumerate() {
+                let row = w.as_ptr().add((first + r) * row_bytes);
+                let mut a = *kept;
+                for b in t..(t + tile).min(blocks) {
+                    let p = row.add(step * b);
+                    let q = _mm512_cvtepu8_epi32(_mm_loadu_si128(p.add(B::HEAD) as *const __m128i));
+                    let (lo, hi) = (_mm512_permutexvar_ps(q, levels), _mm512_permutexvar_ps(_mm512_srli_epi32(q, 4), levels));
+                    let scale = _mm512_set1_ps(B::scale_fast(p));
+                    for i in 0..G {
+                        let xp = x[i].add(32 * b);
+                        let dot = _mm512_fmadd_ps(lo, _mm512_loadu_ps(xp), _mm512_mul_ps(hi, _mm512_loadu_ps(xp.add(16))));
+                        a[i] = _mm512_fmadd_ps(dot, scale, a[i]);
+                    }
+                }
+                *kept = a;
+            }
+        }
+        for (r, a) in acc[..n].iter().enumerate() {
+            for i in 0..G {
+                ys[i][first + r] = _mm512_reduce_add_ps(a[i]);
+            }
+        }
+    }
+}
+
+/// Rows `tiled_avx512` takes at a time at most.
+const GROUP_MOST: usize = 16;
+
+/// How the columns go in tiles (`gemv_tiled`): rows a group, about how many bytes of the vectors
+/// a tile holds, the vectors a decode, and the least vectors that go so (fewer go through
+/// `many_avx512`, but for one alone).
+#[derive(Clone, Copy, Debug)]
+pub struct Tiles {
+    pub group: usize,
+    pub bytes: usize,
+    pub per: usize,
+    pub least: usize,
+}
+
+/// The least row (columns) `gemv_many` puts in tiles, and the plan: sized by `kbench qtiles` on
+/// 32 rows of Qwen4-35B-A3B's IQ4_NL gate (2,048 columns), in a core's cache, ns a block and
+/// vector, as built against 4 a decode in tiles of 8 KB for 16 rows: 1 vector 1.389 and 1.240, 2
+/// 0.857 and 0.897, 3 0.831 and 0.901, 4 0.945 and 0.846, 8 1.057 and 0.677, 11 0.953 and 0.684,
+/// 16 1.037 and 0.670. On the down (512 columns) the two were within 2% from 8 vectors and the
+/// tiles slower at 3 and 4 (0.888 and 0.922 for 0.835 and 0.784): it keeps the kernel as built.
+const TILES: (usize, Tiles) = (2048, Tiles { group: 16, bytes: 8 << 10, per: 4, least: 4 });
+
+/// Whether IQ4_NL's products of several vectors take `tiled_avx512`: yes unless KEYHOLE_TILES=0.
+fn tiles_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KEYHOLE_TILES").map_or(true, |v| v != "0"))
+}
+
+/// ys[i] = W xs[i]: `plan.per` vectors at a time by `tiled_avx512`, each tile of about
+/// `plan.bytes` of them, where they are at least `plan.least` or one alone; else by
+/// `many_avx512`. Every result is the same to the bit either way.
+fn gemv_tiled<B: Block>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], plan: Tiles) {
+    assert!(xs.len() == ys.len(), "as many outputs as inputs");
+    for (x, y) in xs.iter().zip(ys.iter()) {
+        assert!(x.len() % 32 == 0 && x.len() == xs[0].len() && w.len() == y.len() * x.len() / 32 * (B::HEAD + 16), "packed matrix and vectors do not fit");
+    }
+    xs.chunks(plan.per.clamp(1, 16)).zip(ys.chunks_mut(plan.per.clamp(1, 16))).for_each(|(xs, ys)| match xs.len() >= plan.least || xs.len() == 1 {
+        true => {
+            let tile = plan.bytes / (128 * xs.len()); // a block is 128 bytes of a vector
+            // Safety: the CPU has AVX-512 (the caller asked `simd`), and the sizes were checked above.
+            unsafe { by_sixteen!(xs.len(), G => tiled_avx512::<B, G>(w, xs, ys, plan.group, tile)) }
+        }
+        false => gemv_many::<B>(w, xs, ys),
+    });
+}
+
 
 /// The 16 lanes of an AVX-512 accumulator, held as two halves of 8 (lanes 0 to 7, 8 to 15),
 /// added as `_mm512_reduce_add_ps` adds them (core::arch): lane i and i + 8, then those i and
@@ -841,6 +975,38 @@ mod tests {
                 let mut want = vec![0f32; rows];
                 format.gemv(&w, x, &mut want);
                 assert_eq!(bits(&want), bits(got), "{format:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tiles_give_the_kernel_s_bits() {
+        // The tiled kernel against `many_avx512` as it is, to the bit: 1 to 16 vectors, row groups
+        // and tiles that divide neither the rows nor the blocks, a tile of the whole row, one block.
+        if !(is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("f16c")) {
+            eprintln!("no AVX-512 on this CPU: the tiled kernel not checked");
+            return;
+        }
+        let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        for (rows, cols) in [(37, 2048), (13, 512), (9, 2560)] {
+            let (w, _) = rows_and_input(Iq4nl, rows, cols, 17);
+            let xs: Vec<Vec<f32>> = (0..16).map(|i| rows_and_input(Iq4nl, 1, cols, 60 + i).1).collect();
+            for g in 1..=16 {
+                let refs: Vec<&[f32]> = xs[..g].iter().map(|x| x.as_slice()).collect();
+                let mut want = vec![vec![0f32; rows]; g];
+                for (xs, ys) in refs.chunks(8).zip(want.chunks_mut(8)) {
+                    let mut outs: Vec<&mut [f32]> = ys.iter_mut().map(|y| y.as_mut_slice()).collect();
+                    unsafe { by_count!(xs.len(), G => many_avx512::<Nl, G>(&w, xs, &mut outs)) }
+                }
+                let plans = [(8, 16 << 10, 16, 1), (5, 3000, 4, 1), (1, 1 << 20, 16, 1), (16, 128, 3, 2), (3, 7 << 10, 4, 4), (TILES.1.group, TILES.1.bytes, TILES.1.per, TILES.1.least)];
+                for (group, bytes, per, least) in plans {
+                    let mut got = vec![vec![0f32; rows]; g];
+                    let mut outs: Vec<&mut [f32]> = got.iter_mut().map(|y| y.as_mut_slice()).collect();
+                    gemv_tiled::<Nl>(&w, &refs, &mut outs, Tiles { group, bytes, per, least });
+                    for i in 0..g {
+                        assert_eq!(bits(&want[i]), bits(&got[i]), "{rows} x {cols}, vector {i} of {g}, group {group}, {bytes} bytes a tile, {per} a decode from {least}");
+                    }
+                }
             }
         }
     }

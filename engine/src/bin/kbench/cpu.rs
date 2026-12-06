@@ -1081,6 +1081,10 @@ pub fn draws(saved: &std::path::Path) {
         let mut s = Sampler::new(Some(1.0), Some(0.95), None, i as u64);
         whole.push(best(&mut || s.pick(black_box(l))));
     }
+    // The tokens the top-k draw takes, one draw a position from its own seed: the same with either
+    // way of finding what it weighs (sampling.rs, KEYHOLE_PICK).
+    let picks: u64 = logits.chunks_exact(v).enumerate().map(|(i, l)| (i as u64 + 1) * Sampler::new(Some(1.0), Some(0.95), Some(20), i as u64).pick(l) as u64).sum();
+    println!("the top-k draws' tokens, summed by position: {picks}");
     let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
     let most = |x: &[f64]| x.iter().copied().fold(0.0, f64::max);
     println!("{} positions of {v} logits; within 25 of the best: {} to {}, {:.0} on average", within.len(), within.iter().min().unwrap(), within.iter().max().unwrap(), within.iter().sum::<usize>() as f64 / within.len() as f64);

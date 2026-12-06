@@ -256,6 +256,138 @@ pub fn attend_groups(heads: usize, kv: usize, budget: usize) -> usize {
     (4 * budget + 3).div_ceil(64 / (heads / kv))
 }
 
+/// ATTEND for a run of more than SHORT positions (a batch's piece), a workgroup for one position
+/// and the G query heads that read one key head (`attend_group`): each key and value it loads
+/// serves the G heads. In ATTEND each (head, position) has a workgroup that loads its key head's
+/// keys and values itself, G times over for the G heads of a key head: at Qwen4-35B-A3B's shapes,
+/// in a piece of 1,024 positions past the indexer's budget, 4 MB a workgroup and 67 GB a layer
+/// from the card's caches, and 216 ms of the piece's 820 up to its picks (kbench). Every head's
+/// numbers are ATTEND's: a thread takes the positions ATTEND's thread of its lane takes, and for
+/// each head adds its scores (by ATT_SCORE's sum, the key read once for the G heads), the
+/// exponentials, the folds and the values in ATTEND's order; the folds of the G heads go through
+/// FOLD's tree side by side. A thread's scores are held in registers (SLOTS a head), where ATTEND
+/// keeps them in workgroup memory, written and read by the same thread; the position's G queries
+/// are read once into workgroup memory. Every word of the output is ATTEND's (`kbench rewrites
+/// group`: 16 and 24 heads over 2, keys and values in 32 and 16 bits, runs dense, sparse and across
+/// the budget's edge). Dispatch (KV, count).
+const ATTEND_GROUP: &str = r#"
+override HEADS: u32;
+override KV: u32;
+override BUDGET: u32;   // complete blocks of 4 the indexer keeps
+const D4 = 64u;   // a head's 256 dims, four at a time
+const G = GROUPu;       // query heads a key head serves
+const WIDE = 256u;
+
+@group(0) @binding(0) var<uniform> pp: Pos;
+@group(0) @binding(1) var<storage, read> q: array<vec4<f32>>;          // [position][HEADS][DIM]
+@group(0) @binding(2) var<storage, read> keys: array<vec4<f32>>;       // [position in the context][KV][DIM]
+@group(0) @binding(3) var<storage, read> values: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> qkv: array<vec4<f32>>;        // [position][HEADS][query DIM, gate DIM], ...: for the gates
+@group(0) @binding(5) var<storage, read_write> att: array<vec4<f32>>;  // [position][HEADS][DIM]
+@group(0) @binding(6) var<storage, read> chosen: array<u32>;           // [position][BUDGET]: the blocks IDX_SELECT chose, in order
+
+var<workgroup> sums: array<vec4<f32>, 256>;
+var<workgroup> numer: array<f32, G * 256u>;   // [head of the group][i]
+var<workgroup> whence: array<u32, 256>;       // the numerators' places in the context
+var<workgroup> folds: array<f32, G * 256u>;   // [head of the group][lane]: FOLD's `wide` of each head
+var<workgroup> qs: array<vec4<f32>, G * D4>;  // [head of the group][D4]: the position's queries
+
+// FOLD's fold of each of the group's heads, side by side: afterwards folds[h * 256] holds head h's
+// sum, or with `biggest` its maximum, of what the threads left in folds[h * 256..].
+fn fold_group(lane: u32, biggest: bool) {
+    workgroupBarrier();
+    for (var half = WIDE / 2u; half > 0u; half >>= 1u) {
+        if (lane < half) {
+            for (var h = 0u; h < G; h++) {
+                let a = folds[h * 256u + lane];
+                let b = folds[h * 256u + lane + half];
+                folds[h * 256u + lane] = select(a + b, max(a, b), biggest);
+            }
+        }
+        workgroupBarrier();
+    }
+}
+
+// A key's four dims k at position i of the key head from kv on, as ATT_SCORE's sum reads them.
+fn key4(kv: u32, i: u32, k: u32) -> vec4<f32> {
+    return keys[kv + i * KV * D4 + k];
+}
+
+THE_PLACE
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let g = group.x; // the key head
+    let at = group.y;
+    let p = pp.pos + at;
+    let blocks = (p + 1u) / 4u; // complete blocks the position sees
+    let sparse = blocks > BUDGET;
+    let n = select(p + 1u, 4u * BUDGET + (p + 1u) % 4u, sparse);
+    let kv = g * D4; // the heads' key and value at position 0
+    // The G heads' queries of the position, read once into workgroup memory.
+    for (var e = lane; e < G * D4; e += WIDE) {
+        qs[e] = q[(at * HEADS + g * G) * D4 + e];
+    }
+    workgroupBarrier();
+SCORES
+    // Every head's maximum, then every head's sum, as ATTEND's fold makes each.
+TOPS
+    fold_group(lane, true);
+READ_TOPS
+    workgroupBarrier(); // all have read the maxima before they are written again
+SUMS
+    fold_group(lane, false);
+
+    let d = lane % D4;
+    let s = WIDE / D4; // a thread adds every s-th position
+ACCS
+CHUNKS
+    // Each head's sums over the thread's classes, as ATTEND's, and its output.
+OUTPUTS
+}
+"#;
+
+/// ATTEND_GROUP's source for key heads that G query heads read and positions that read MOST
+/// positions at most (4 BUDGET + 3), with each thread's scores in SLOTS = MOST / 256 (rounded up)
+/// registers a head, written out (`attend_group`'s parts below).
+pub fn attend_group(g: usize, most: usize) -> String {
+    let slots = most.div_ceil(256);
+    let heads = |each: &dyn Fn(usize) -> String| (0..g).map(each).collect::<String>();
+    let both = |each: &dyn Fn(usize, usize) -> String| (0..slots).flat_map(|j| (0..g).map(move |h| (j, h))).map(|(j, h)| each(h, j)).collect::<String>();
+    // The scores: for each of the thread's positions, ATT_SCORE's sum for each head, the key's four dims read once.
+    let mut scores = heads(&|h| format!("    var top{h} = -3.0e38;\n"));
+    scores += &both(&|h, j| format!("    var k{h}_{j} = 0.0;\n"));
+    for j in 0..slots {
+        scores += &format!("    if (lane + {j}u * WIDE < n) {{\n        let i = place(at, lane + {j}u * WIDE, sparse, blocks);\n{}        for (var k = 0u; k < D4; k++) {{\n            let key = key4(kv, i, k);\n{}        }}\n{}    }}\n", heads(&|h| format!("        var acc{h} = 0.0;\n")), heads(&|h| format!("            acc{h} += dot(qs[{h}u * D4 + k], key);\n")), heads(&|h| format!("        k{h}_{j} = acc{h} / 16.0;\n        top{h} = max(top{h}, k{h}_{j});\n")));
+    }
+    let tops = heads(&|h| format!("    folds[{h}u * 256u + lane] = top{h};\n"));
+    let read_tops = heads(&|h| format!("    top{h} = folds[{h}u * 256u];\n"));
+    let mut sums = heads(&|h| format!("    var sum{h} = 0.0;\n"));
+    for j in 0..slots {
+        sums += &format!("    if (lane + {j}u * WIDE < n) {{\n{}    }}\n", heads(&|h| format!("        sum{h} += exp(k{h}_{j} - top{h});\n")));
+    }
+    sums += &heads(&|h| format!("    folds[{h}u * 256u + lane] = sum{h};\n"));
+    let accs = heads(&|h| format!("    var acc{h} = vec4<f32>(0.0);\n"));
+    // The values, a chunk of WIDE positions at a time as ATTEND adds them: eight loaded, then each head's adds.
+    let mut chunks = String::new();
+    for j in 0..slots {
+        let adds = |v: &str, at: &str| heads(&|h| format!("                acc{h} += numer[{h}u * 256u + {at}] * {v};\n"));
+        let eight: String = (0..8).map(|e| format!("                let v{e} = values[kv + whence[i + {e}u * s] * KV * D4 + d];\n")).collect::<String>() + &(0..8).map(|e| adds(&format!("v{e}"), &format!("i + {e}u * s"))).collect::<String>();
+        chunks += &format!(
+            "    if ({j}u * WIDE < n) {{\n        let c = {j}u * WIDE;\n        workgroupBarrier(); // the numerators before are used up\n        if (c + lane < n) {{\n{}            whence[lane] = place(at, c + lane, sparse, blocks);\n        }}\n        workgroupBarrier();\n        let m = min(WIDE, n - c);\n        var i = lane / D4;\n        for (; i + 7u * s < m; i += 8u * s) {{\n{eight}        }}\n        for (; i < m; i += s) {{\n            let v = values[kv + whence[i] * KV * D4 + d];\n{}        }}\n    }}\n",
+            heads(&|h| format!("            numer[{h}u * 256u + lane] = exp(k{h}_{j} - top{h});\n")),
+            adds("v", "i").replace("                acc", "            acc")
+        );
+    }
+    let outputs = heads(&|h| {
+        format!("    workgroupBarrier(); // the head before has read its sums\n    sums[lane] = acc{h};\n    for (var half = WIDE / 2u; half >= D4; half >>= 1u) {{\n        workgroupBarrier();\n        if (lane < half) {{\n            sums[lane] += sums[lane + half];\n        }}\n    }}\n    if (lane < D4) {{\n        let head = g * G + {h}u;\n        let gate = qkv[at * (HEADS + KV) * 2u * D4 + (2u * head + 1u) * D4 + lane];\n        att[(at * HEADS + head) * D4 + lane] = sums[lane] / folds[{h}u * 256u] * (1.0 / (1.0 + exp(-gate)));\n    }}\n")
+    });
+    let place = ATT_SCORE.split("// q of the head").next().expect("ATT_SCORE's place before its score");
+    // READ_TOPS before TOPS, which it ends with.
+    let parts = [("GROUPu", format!("{g}u")), ("THE_PLACE", place.to_string()), ("SCORES\n", scores), ("READ_TOPS\n", read_tops), ("TOPS\n", tops), ("SUMS\n", sums), ("ACCS\n", accs), ("CHUNKS\n", chunks), ("OUTPUTS\n", outputs)];
+    let source = parts.iter().fold(ATTEND_GROUP.to_string(), |source, (from, to)| swap(&source, from, to));
+    [POS, &source].concat()
+}
+
 /// A kernel of the attention (PREP, ATT_SCORES or ATTEND) with the keys and values it files or
 /// reads as 16-bit floats, two to a word: half the VRAM a position's keys and values take.
 /// **Not the bits of the kernel as it is**: a key's and a value's 24 bits of mantissa become

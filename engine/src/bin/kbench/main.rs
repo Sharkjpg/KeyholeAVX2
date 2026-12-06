@@ -14,11 +14,12 @@
 //!   kbench context | ramp               why a product was slower in a step than alone (what ran before it)
 //!   kbench engine POS [COUNT] [RUNS] [CPU_US]  the step as qwen4.rs submits it, its hand-off included,
 //!                                       the CPU's part of a layer taking CPU_US: KEYHOLE_TIMES's parts
-//!   kbench rewrites [routed|attention|products|picks|select|experts|mixer]   each rewrite's bits against the kernel it replaced
+//!   kbench rewrites [routed|attention|products|picks|select|experts|mixer|delta|writes|nl]   each rewrite's bits against the kernel it replaced
 //!   kbench ram | kernel | pool          the CPU's side: this PC's RAM, the experts' kernel, a call's cost (cpu.rs)
 //!   kbench drift [SECONDS] [GB] [WINDOW] [GAP] [THREADS]   the RAM's rate and an expert's time, again and again over a sitting (cpu.rs)
 //!   kbench experts | cached MODEL       the engine's own experts' call on the model's experts, from RAM and from the cache (cpu.rs)
 //!   kbench pcie [MB] [GB]               what the GPU reads of RAM over its own link beside the CPU's reads (cpu.rs)
+//!   kbench request MODEL SOURCES [MB]   what a served request costs before its read: a conversation of MB parsed, rendered, encoded, its kept prefix (request.rs)
 //!   kbench argmax                       choosing a token from the logits: sampling.rs against the fold as it was (cpu.rs)
 //!   kbench argmax SAVED.bin             a draw as the server makes it, on the real logits of a run kept by `engine run --save`
 //!   kbench narrow | batchshape          a step's products asking ahead; a batch's product in other shapes (gpu2.rs)
@@ -33,6 +34,10 @@
 //!                                       candidate shape of the kernel, each checked for the positions' sums (qread.rs)
 //!   kbench qshapes [COUNT] [ROUNDS] [flash]   a piece's dense products at Qwen4-35B-A3B's shapes (or Flash-Next's)
 //!                                       by rows x positions a workgroup, each checked for the step kernel's bits (qread.rs)
+//!   kbench qtiles MODEL                 an IQ4_NL expert's gate on the CPU for 4 to 16 vectors: the kernel that
+//!                                       passes over every vector a row, against the columns in tiles (qread.rs)
+//!   kbench pages FILE [READS] [THREADS...]   random reads of a row of the n-gram table, unbuffered, by threads
+//!                                       each a read at a time and through a completion port: the drive's reads a second (qread.rs)
 //!   kbench warm [ROUNDS]                a layer's products cold, and with part of its weights read first into the card's cache (warm.rs)
 //!   kbench warmstep POS [RUNS] [CPU_US] the step as `engine` submits it, that read in the GPU's idle window before each layer (warm.rs)
 //!   kbench kvpass POS [ROUNDS]          the indexer and the attention of a run of 1 and of 4 positions at POS, 12 layers (warm.rs)
@@ -69,7 +74,22 @@
 //! one), fetch (the state asked for first) and cut1, cut2, cutw, cutn (parts of it cut out, to time
 //! the rest); `rewrites writes` and `rewrites delta`. The fifteenth pass's: KBENCH_PICK=fdc1dd6 (the
 //! picks by a sort of all places in every call, as before), KBENCH_DELTA=split (a step's delta rule
-//! with a head's columns among four workgroups, without its norm: wrong numbers, to time it).
+//! with a head's columns among four workgroups, without its norm: wrong numbers, to time it). The
+//! sixteenth pass's: KBENCH_NL=const (the VRAM experts' IQ4_NL levels in a constant array, as before
+//! they took them from workgroup memory), lds, poly or cut (rewrites::nl_form; cut: wrong numbers);
+//! KBENCH_COPIES=N (the recurrent layers' state in N copies, as the engine with a head of N - 1
+//! drafts keeps it); KBENCH_DELTA=nowrite (the delta rule without its writes of the state: wrong
+//! numbers, to time them); KBENCH_AHEAD=all or allN (a step's Q8_0 products asking for a thread's
+//! whole walk at once, at most N steps); `rewrites nl`; `isa` of experts_in, experts_out, their
+//! _plain forms, NAME:FORM, q8, q8_pair, q8_quad and delta_runs_nowrite. The seventeenth pass's:
+//! a batch's mixers by their three kernels and its attention by key head (k::attend_group), as the
+//! engine runs a piece; KBENCH_GROUP=0 (ATTEND for every run, as before); KBENCH_DELTA=heldcutn (the
+//! delta rule of runs without its norms' sums: wrong numbers, to time them); `rewrites group`;
+//! `isa attend` and `attend_group`. The eighteenth pass's: `qforms` (a piece's Q8_0 products by the
+//! batch kernel's form, `qwen4_kernels::batch_form`); KEYHOLE_TRADE=0 (the halving spread as before,
+//! read by `qwen4_kernels::batch`, so for `engine` and `step` too); KEYHOLE_NORMS=0 (a piece's delta
+//! rule with its norms inside the walk, as a short run's); `rewrites delta` with `delta_pieces` and
+//! runs of 9 and 300; `isa q8_batch`, `q8_batch_trade`, `q8_batch_up` and `q8_batch_up_trade`.
 
 use gaps::{gaps, race, ramp};
 use mem::{chains, mem};
@@ -89,6 +109,7 @@ mod mem;
 mod model;
 mod qread;
 mod ramgpu;
+mod request;
 mod rewrites;
 mod step;
 mod warm;
@@ -120,6 +141,7 @@ fn main() {
         Some("narrow") => gpu2::narrow(),
         Some("batchshape") => gpu2::batch_shapes(),
         Some("pcie") => cpu::pcie(num(1, 512), float(2, 4.0)),
+        Some("request") => request::request(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), float(3, 1.0)),
         Some("argmax") if args.len() > 1 => cpu::draws(std::path::Path::new(&args[1])),
         Some("argmax") => cpu::argmax(),
         Some("experts") => cpu::experts(std::path::Path::new(&args[1]), float(2, 8.0), float(3, 250.0), num(4, 1)),
@@ -135,6 +157,9 @@ fn main() {
         Some("qlong") => qread::long(num(1, 1024), num(2, 5)),
         Some("qmany") => qread::many(num(1, 1024), num(2, 5), num(3, 136)),
         Some("qshapes") => qread::shapes(num(1, 1024), num(2, 5), args.get(3).is_some_and(|a| a == "flash")),
+        Some("qforms") => qread::forms(num(1, 1024), num(2, 5)),
+        Some("qtiles") => qread::tiles(std::path::Path::new(&args[1])),
+        Some("pages") => qread::pages(std::path::Path::new(&args[1]), num(2, 32_768), &args.get(3..).filter(|a| !a.is_empty()).map_or(vec![16, 64, 128, 256], |a| a.iter().map(|n| n.parse().expect("a number of threads")).collect())),
         Some("warm") => warm::warm(num(1, 7)),
         Some("warmstep") => warm::warm_step(num(1, 2000), num(2, 10), float(3, 240.0)),
         Some("kvpass") => warm::kv_pass(num(1, 32764), num(2, 7)),

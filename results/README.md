@@ -144,8 +144,8 @@ $PYCPU -I lab/qwen4.py selfcheck                                                
 | `back` | "the same bits at 9 of 9 rows", `2ccb92608d152a86` (at `--vram-gb 5`: `44fb1d4e934ae8fc`) | going back to a checkpoint of the recurrent state gives the bits of a read from zero |
 | `check`, `tokcheck`, `servecheck` | one expert against the lab; every text cut into llama.cpp's tokens; every request rendered as llama.cpp renders it | the CPU's expert, the tokenizer and the chat format |
 | Qwen4-35B-A3B's `verify ... model-check-prose.bin --vram-gb 9 --still` (also `--batch 2` to `8` and `46`) | all 1,840 picks the same as the lab's f32 reference, KL −1.2e-9, the hash `c01cb1a95f03ab1d`; the budget-of-8 file `ab9d8fa397960c8b`; the prompt with the engine's reply `46df262d3e0cafc5`; its head's `mtp` every draft the lab's, cache `eed15236e4922751` | Flash-Next's architecture at this model's sizes is the lab's model, with its n-gram table in its own file and Q8_0 experts and head (`results/qwen4-35b.md`, "The gate") |
-| the 4-bit-experts file of Qwen4-35B-A3B, `verify $MQ4E ... $C4/iq4/model-check-prose.bin --vram-gb 9 --still` (also `--batch 46`, and with `KEYHOLE_SIMD=avx2`) | all 1,840 picks the same as the lab's f32 reference of that file, the same most likely token at 46 of 46, KL 1.3e-9, the hash `7b1ae35bde8da98a` | the file made on this PC from the 8-bit one is exact as any file (`results/qwen4-35b.md`, "The experts in 4 bits"; `results/avx2.md`) |
-| unsloth's files of Qwen4-35B-A3B, `verify $MU4 ... $CQ/q4km/model-check-prose.bin --vram-gb 9 --still` (also `--batch 46`; `$MU5` with `q5km`, `$MUX` with `iq4xs`) | all 1,840 picks the same as the lab's f32 reference of each file's weights, KL about 1e-9, the hashes `60a33d67c58763ac`, `bca5f6ec7b18dfa3` and `ccedd55e2892fec9` with 3,909, 3,909 and 5,281 experts in VRAM; UD-Q4_K_M with experts moving `21dc5e3f7572de96`; the XL files UD-Q4_K_XL `381635b3faf68f69`, UD-Q5_K_XL `5cf04e8ebdc5db2d`, UD-Q6_K_XL `0327825f23a1ce3d` (3,909, 3,487 and 3,487); each the same with `KEYHOLE_SIMD=avx2`, the CPU's K-quant kernels on AVX2 | the experts by layer in Q4_K, Q5_K, Q6_K and IQ4_XS, attn_qkv_gate, the mixers' up products and the output in K-quants, the embedding in Q5_K, ple_key and ple_value in BF16, the n-gram table in IQ4_NL and Q5_1 (`results/quants.md`, "The gate") |
+| the 4-bit-experts file of Qwen4-35B-A3B, `verify $MQ4E ... $C4/iq4/model-check-prose.bin --vram-gb 9 --still` (also `--batch 46`, and with `KEYHOLE_SIMD=avx2`) | all 1,840 picks the same as the lab's f32 reference of that file, the same most likely token at 46 of 46, KL 1.3e-9, the hash `7b1ae35bde8da98a`; without `--still` the same picks and KL and `8186ed5c33755dce` (217 moves; with `KEYHOLE_LATE=0` `ff090eeae4de6577`, 87 moves) | the file made on this PC from the 8-bit one is exact as any file (`results/qwen4-35b.md`, "The experts in 4 bits"; `results/avx2.md`) |
+| unsloth's files of Qwen4-35B-A3B, `verify $MU4 ... $CQ/q4km/model-check-prose.bin --vram-gb 9 --still` (also `--batch 46`; `$MU5` with `q5km`, `$MUX` with `iq4xs`) | all 1,840 picks the same as the lab's f32 reference of each file's weights, KL about 1e-9, the hashes `60a33d67c58763ac`, `bca5f6ec7b18dfa3` and `ccedd55e2892fec9` with 3,909, 3,909 and 5,281 experts in VRAM; UD-Q4_K_M with experts moving `1473da52e9df4fdb` (306 moves; `21dc5e3f7572de96` and 88 moves until 2026-12-06 and with `KEYHOLE_LATE=0`: the moves that arrive late, `results/qwen4-35b.md`); the XL files UD-Q4_K_XL `381635b3faf68f69`, UD-Q5_K_XL `5cf04e8ebdc5db2d`, UD-Q6_K_XL `0327825f23a1ce3d` (3,909, 3,487 and 3,487); each the same with `KEYHOLE_SIMD=avx2`, the CPU's K-quant kernels on AVX2 | the experts by layer in Q4_K, Q5_K, Q6_K and IQ4_XS, attn_qkv_gate, the mixers' up products and the output in K-quants, the embedding in Q5_K, ple_key and ple_value in BF16, the n-gram table in IQ4_NL and Q5_1 (`results/quants.md`, "The gate") |
 | `vision` against the lab's rows (`--against`, its first file is the gate) | under 1e-4 relative: Flash-Next's file 7.8e-6 to 2.8e-5, on the four pictures | the encoder computes what the lab's f32 reference computes, in the file's formats and width (`docs/qwen4-vision.md`) |
 | the tests named `kquant`, with `KEYHOLE_KQ_FIXTURE` | 13 passed; with the two fixtures "real_blocks_of_the_file: 10 matrices, 384 rows" and "336 rows, the same bits as the reference and the lab's weights" on the CPU, and the GPU's "within 1e-5 of the CPU and of the lab" (`results/quants.md`, "The gate" and "The AVX2 path") | the K-quant kernels: each weight ggml's, the CPU's fast kernel its reference's bits; on the GPU a run's and a batch's every shape and block a step's bits, a long batch by expert a run's, the VRAM experts' every shape the same bits (`results/kernels-kq.md`) |
 | the 8-bit file's `verify $MQ8 ... --vram-gb 9 --still` (also `--batch 46`) | all 2,208 picks the same as the lab's f32 reference on that file, KL 1.0e-9, the hash `c275fb8359f772a7` with 1,723 experts in VRAM, a token at a time and as a batch | the 8-bit file runs as the lab's model too, its experts in Q8_0 on the GPU and the CPU (`results/qwen-q8.md`) |
@@ -184,6 +184,38 @@ apart on one; two exact implementations are 7e-12 apart).
 - A simulated number (`lab/sim.py`, `results/archive/sim.md`) is what is worth building, never a result.
 - "No control was run": Rule 2's control (the small model that fits in VRAM) was paused on
   2026-11-26; a record says so where a result would have needed it.
+
+## The drawn runs' budget: a fault until 2026-12-06
+
+`engine run` knows `--top-k K` in two meanings. To the checks it is the indexer's budget: the
+sparse attention keeps K positions in place of the file's 2,048 (the budget-of-8 gate gives
+`--top-k 8` on purpose). Since `run` draws its tokens as the server does, it is also the
+sampler's top-k. Until 2026-12-06 `run` took it both ways at once: a run drawn with
+`--temperature 1 --top-p 0.95 --top-k 20 --seed 1` kept 20 positions of its attention's budget,
+so it computed a cheaper model than the file's, and another text. Measured on Qwen4-35B-A3B's
+4-bit-experts file after the 10,000-token prompt (the command of `qwen4-35b.md`, "The experts
+in 4 bits", with `--ctx 65536 --ram-gb 16`, the head's 4-bit copy and
+`KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1`; two runs each, one text a pair):
+
+| the attention's budget | the prompt read | the layers up to their picks, a pass of one position | written | passes; tokens a pass |
+|---|---|---|---|---|
+| 20 positions (the fault) | 936.4 and 937.5 tok/s | 5.65 ms | 120.25 and 118.23 tok/s | 392; 1.53 |
+| the file's 2,048 | 797.6 and 799.5 tok/s | 6.13 and 6.14 ms | 131.52 and 135.37 tok/s | 261; 2.30 |
+
+With the fault the prompt read 17% faster than the model allows, and the reply was a text the head
+drafted less of. `run` now opens the model with the file's budget whatever its `--top-k`
+(`open_budget` in `engine/src/qwen4/commands.rs`).
+
+- **What it touched:** the runs drawn with `engine run`, in `qwen4-35b.md` ("The experts in 4
+  bits", the paragraph "Drawn as the server draws"), `qwen.md` ("Drafts copied from the context",
+  the two drawn rows), `qwen-kernels.md` (the drawn paragraphs of "Built: a pass's work behind its
+  output" and of "Main against the branch" after it) and `docs/qwen4-mtp.md` section 14 (the two
+  replies drawn with `run`). Each says so where it stands. Each compared two runs under the same
+  fault, so what it concluded about a change stands; the tok/s and the counts of kept drafts are
+  not the model's.
+- **What it did not touch:** every run that writes the most likely token (it gives no `--top-k`);
+  the gates; the server, `chat` and the app, which never took the sampler's top-k for a budget
+  (`open_qwen` in `engine/src/cli/chat.rs`), so no session and no served measurement.
 
 ## Names in the records
 

@@ -241,9 +241,16 @@ pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 2], mom
     let mut cuts: Vec<(usize, Option<Stay>)> = stays.into_iter().filter(|&(at, _)| 0 < at && at < tokens.len()).map(|(at, stay)| (at, Some(stay))).collect();
     cuts.sort_by_key(|&(at, _)| at);
     cuts.push((tokens.len(), None));
+    // The call after the one that ends at `end`: up to `size` tokens, never past a cut. The engine
+    // reads its n-gram rows while it runs this one (`Qwen4::batch_next`).
+    let ends: Vec<usize> = cuts.iter().map(|&(at, _)| at).collect();
+    let after = |end: usize| ends.iter().find(|&&to| to > end).map(|&to| &tokens[end..to.min(end + size)]);
     let (mut logits, mut done) = (vec![], 0);
     for (to, stay) in cuts {
         for piece in tokens[done..to].chunks(size) {
+            if let Some(next) = after(done + piece.len()) {
+                m.batch_next(next);
+            }
             logits = m.batch(piece, false)?;
             done += piece.len();
             moment(done); // with the tokens run so far

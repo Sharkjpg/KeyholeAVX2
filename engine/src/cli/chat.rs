@@ -158,6 +158,7 @@ pub fn chat(model: &Path, warm: &Path, vram_gb: f64, ram_gb: f64, ctx: usize, ef
         // runs the tokens picked after it too while they are the head's drafts.
         let mut ended = said(next, written, &mut answer);
         while ended.is_none() {
+            m.draws = sampler.draws(); // the pass's guess of the next token is then the draw (`Qwen4::draws`)
             m.write(next, &mut |logits| {
                 held.push(next);
                 written += 1;

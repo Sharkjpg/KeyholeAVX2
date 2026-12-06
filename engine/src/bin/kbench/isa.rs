@@ -9,11 +9,29 @@ use ash::vk;
 use keyhole_engine::qwen4_kernels as k;
 use std::collections::HashMap;
 
-/// The kernels by name, or a file of WGSL.
+/// The kernels by name, or a file of WGSL; NAME:FORM an IQ4_NL kernel with its levels found
+/// another way (rewrites::nl_form).
 fn source(name: &str) -> String {
+    if let Some((name, form)) = name.split_once(':') {
+        return crate::rewrites::nl_form(&source(name), form);
+    }
+    // many_KQ@RxT: a K-quant's experts by expert with R rows a half-workgroup and T pairs a column.
+    if let Some((name, shape)) = name.split_once('@') {
+        use keyhole_engine::kquants::Kq;
+        let kq = match name {
+            "many_q4k" => Kq::Q4k,
+            "many_q5k" => Kq::Q5k,
+            "many_q6k" => Kq::Q6k,
+            "many_iq4xs" => Kq::Iq4xs,
+            _ => panic!("{name}: no K-quant's experts by expert of that name"),
+        };
+        let (r, t) = shape.split_once('x').expect("a shape RxT");
+        return keyhole_engine::kquant_kernels::experts_many_as(kq, r.parse().expect("rows"), t.parse().expect("pairs"), 64, 16);
+    }
     match name {
         "delta" => k::delta(),
         "delta_runs" => k::delta_runs(),
+        "delta_runs_nowrite" => (0..128).fold(k::delta_runs(), |s, r| s.replace(&format!("            state[s1 + {r}u * DK] = c{r};\n"), "")),
         "conv" => k::conv(),
         "swiglu" => k::swiglu(),
         "after_moe" => k::after_moe(),
@@ -21,7 +39,27 @@ fn source(name: &str) -> String {
         "after_moe_2048" => k::after_moe_at(2048).expect("written out at 2,048"),
         "after_mixer_2048" => k::after_mixer_at(2048).expect("written out at 2,048"),
         "pick" => k::pick(),
-        path => std::fs::read_to_string(path).unwrap_or_else(|_| panic!("{path}: no kernel of that name and no such file")),
+        "experts_in" => k::experts_in(),
+        "experts_out" => k::experts_out(),
+        "experts_in_plain" => k::experts_in_plain(),
+        "experts_out_plain" => k::experts_out_plain(),
+        "attend" => k::attend(),
+        "attend_group" => k::attend_group(8, 2051),
+        "q8" => k::q8(1, 1),
+        "q8_batch" => k::batch(k::q8(k::RB, k::TB), 12352, 2048), // the linear layers' input product of a piece, as qwen4.rs makes it
+        "q8_batch_trade" => k::batch_form(k::q8(k::RB, k::TB), 12352, 2048, true), // with its halving by pairs of threads
+        "q8_batch_up" => k::batch_form(k::q8(k::RB, k::TB), 8192, 256, false), // the mixers' up product of a piece, as it was
+        "q8_batch_up_trade" => k::batch_form(k::q8(k::RB, k::TB), 8192, 256, true), // and as qwen4.rs makes it now
+        "q8_pair" => k::q8(1, 2),
+        "q8_quad" => k::q8(1, 4),
+        // A long piece's experts by expert: IQ4_NL's (constants ROWS, BLOCKS, PERIOD, PART, MATRIX)
+        // and of each K-quant (kquant_kernels::experts_many; ROWS, BLOCKS, AT).
+        "many" => k::experts_many(),
+        "many_q4k" => keyhole_engine::kquant_kernels::experts_many(keyhole_engine::kquants::Kq::Q4k),
+        "many_q5k" => keyhole_engine::kquant_kernels::experts_many(keyhole_engine::kquants::Kq::Q5k),
+        "many_q6k" => keyhole_engine::kquant_kernels::experts_many(keyhole_engine::kquants::Kq::Q6k),
+        "many_iq4xs" => keyhole_engine::kquant_kernels::experts_many(keyhole_engine::kquants::Kq::Iq4xs),
+        path =>std::fs::read_to_string(path).unwrap_or_else(|_| panic!("{path}: no kernel of that name and no such file")),
     }
 }
 

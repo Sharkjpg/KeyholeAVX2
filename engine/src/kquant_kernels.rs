@@ -89,8 +89,17 @@ pub fn batch_shape(cols: usize) -> (usize, usize, usize, usize) {
 /// pairs) a layer took 9.79, 7.78 and 8.58 ms with gate and up in IQ4_XS, Q4_K and Q5_K, for 4x8's
 /// 11.63, 9.19 and 9.41 (8x4, 2x8, 2x4, 2x16 and the shapes of one row slower), the same bits.
 /// Ornith-1.5-35B-A3B's experts took 4x8, where 8x4 made twice the columns and took 27% longer.
+/// With the loop over a unit's vec4 written out (`unrolled`), which the driver did by itself at 4
+/// pairs and not at 6 or 8, 4x6 is the fastest: 8.93, 7.56 and 8.43 ms a layer for 4x4's 10.44,
+/// 8.28 and 8.83 in the same run, 4x8 9.34, 8.91 and 8.98 (218 registers), the same bits; a read
+/// of an expert's bytes then serves 6 pairs where it served 4. `te`: 4 with KEYHOLE_KQ_UNROLL=0.
 pub const RE: usize = 4;
-pub const TE: usize = 4;
+pub const TE: usize = 6;
+
+/// Pairs a column of the experts by expert: TE, or 4 with the loop as before (KEYHOLE_KQ_UNROLL=0).
+pub fn te() -> usize {
+    if std::env::var_os("KEYHOLE_KQ_UNROLL").is_some_and(|v| v == "0") { 4 } else { TE }
+}
 
 /// How a block of a split packing lies in the file: its body (what goes into the matrix's first
 /// part, `body` bytes from byte `from` of the block) and the rest, its tail (`tail` bytes: the
@@ -382,7 +391,8 @@ fn matrix(rows: u32, blocks: u32) -> u32 {
     return rows * blocks * 8u + (rows * blocks + 1u) / 2u;
 }
 
-// ggml's kvalues_iq4nl: a code's level, to be multiplied by its sub-block's factor.
+// ggml's kvalues_iq4nl: a code's level, to be multiplied by its sub-block's factor (`shared`
+// puts them in workgroup memory).
 const LEVELS = array<f32, 16>(-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0, 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0);
 
 struct Unit {
@@ -627,6 +637,28 @@ fn swap(text: &str, from: &str, to: &str) -> String {
     text.replace(from, to)
 }
 
+/// IQ4_XS's levels (`LEVELS`) in a table of workgroup memory that the first thread fills before
+/// anything else, in place of a constant array the kernel indexes by codes it reads. This card's
+/// driver makes each such index a load from memory, counted with the weights' loads, which come
+/// back in order: a thread then waits for every weight it asked for before it can use a level. A
+/// load from workgroup memory is counted apart (qwen4_kernels/products.rs `levels_shared`, the
+/// same for IQ4_NL). The same levels, so the same bits. Every kernel's main names its thread
+/// `lane` and starts in uniform control flow. KEYHOLE_XS_LEVELS=0: the constant array, as before
+/// (to compare). A kernel of another packing is returned as it is.
+fn shared(text: String) -> String {
+    const LEVELS: &str = "const LEVELS = array<f32, 16>(";
+    let Some(start) = text.find(LEVELS) else { return text };
+    if std::env::var_os("KEYHOLE_XS_LEVELS").is_some_and(|v| v == "0") {
+        return text;
+    }
+    let end = start + text[start..].find(';').expect("LEVELS' declaration ends") + 1;
+    let levels = text[start + "const LEVELS = ".len()..end - 1].to_string();
+    let text = format!("{}var<workgroup> LEVELS: array<f32, 16>;{}", &text[..start], &text[end..]);
+    let main = text.find("fn main(").expect("a kernel with a main");
+    let body = main + text[main..].find(") {\n").expect("main's body") + ") {\n".len();
+    format!("{}    if (lane == 0u) {{\n        LEVELS = {levels};\n    }}\n    workgroupBarrier();\n{}", &text[..body], &text[body..])
+}
+
 fn decode(kq: Kq) -> &'static str {
     match kq {
         Kq::Q4k => Q4K,
@@ -640,7 +672,7 @@ fn product_of(kq: Kq, rows: usize, positions: usize, parts: [&str; 3]) -> String
     assert!(rows * positions <= 32, "a half of a workgroup writes its sums with one thread each");
     let text = swap(&swap(PRODUCT, "ROWS_PER", &rows.to_string()), "POSITIONS_PER", &positions.to_string());
     let text = swap(&swap(&swap(&text, "#BINDING", parts[0]), "#FIRST", parts[1]), "#WRITE", parts[2]);
-    [POS, DOT4, decode(kq), &text].concat()
+    shared([POS, DOT4, decode(kq), &text].concat())
 }
 
 /// The product of a dense matrix in `kq`, `rows` rows a half-workgroup and `positions` positions
@@ -705,15 +737,42 @@ pub fn product_blocked(kq: Kq, rows: usize, positions: usize, block_rows: usize,
 /// `block_columns` columns (`BLOCKED`), `experts_many`'s bindings, dispatch and bits; one tile of
 /// rows a block and every column is the grid's own order. `experts_many` takes 64 by 16.
 pub fn experts_many_blocked(kq: Kq, block_rows: usize, block_columns: usize) -> String {
-    experts_many_as(kq, RE, TE, block_rows, block_columns)
+    experts_many_as(kq, RE, te(), block_rows, block_columns)
 }
 
 /// `experts_many_blocked` with `rows` rows a half-workgroup and columns of up to `pairs` pairs:
 /// every shape gives a pair's row the same sums (PRODUCT), so the same bits. Dispatch
 /// `product_groups(rows of the matrix, columns, rows, 1)`.
 pub fn experts_many_as(kq: Kq, rows: usize, pairs: usize, block_rows: usize, block_columns: usize) -> String {
-    let text = blocked(product_of(kq, rows, pairs, BY_EXPERT), block_rows, block_columns);
+    let text = blocked(unrolled(product_of(kq, rows, pairs, BY_EXPERT)), block_rows, block_columns);
     swap(&text, "    let column = columns[group.x];", "    let column = columns[ptile];")
+}
+
+/// PRODUCT's loop over a unit's 8 vec4 written out 8 times, each with its vec4's number a
+/// constant. The driver writes it out by itself for 4 pairs a column and not for 8 (`kbench isa
+/// many_q4k@4x8`): it then picks a unit's words by a run-time index (20 `v_cndmask` a vec4) and
+/// waits for each vec4's 8 inputs before it uses them (12 `s_waitcnt` a vec4). The same operations
+/// in the same order, so the same bits. KEYHOLE_KQ_UNROLL=0: the loop, as before (to compare).
+fn unrolled(text: String) -> String {
+    if std::env::var_os("KEYHOLE_KQ_UNROLL").is_some_and(|v| v == "0") {
+        return text;
+    }
+    const LOOP: &str = "        for (var v = 0u; v < 8u; v++) {
+            var xs: array<vec4<f32>, T>;
+            for (var t = 0u; t < T; t++) {
+                xs[t] = x[xb[t] + place(u, v)];
+            }
+            for (var i = 0u; i < R; i++) {
+                let wv = weights(units[i], v);
+                for (var t = 0u; t < T; t++) {
+                    acc[i * T + t] = dot4(wv, xs[t], acc[i * T + t]);
+                }
+            }
+        }
+";
+    let body = &LOOP[LOOP.find("{\n").unwrap() + 2..LOOP.rfind("        }\n").unwrap()];
+    let copies: String = (0..8).map(|v| format!("        {{\n            let v = {v}u;\n{body}        }}\n")).collect();
+    swap(&text, LOOP, &copies)
 }
 
 /// PRODUCT's text with its tile of rows and tile of positions (`ptile`) taken from the workgroup's
@@ -780,12 +839,12 @@ pub fn experts_out_sized(kq: Kq, ff: usize) -> (String, usize) {
 /// `experts_in` with `rows` rows a workgroup (dispatch (ff / rows, used, count)): every number of
 /// rows gives every row the same bits.
 pub fn experts_in_with(kq: Kq, rows: usize) -> String {
-    [ROUTED, DOT4, decode(kq), &swap(EXPERTS_IN, "ROWS_PER", &rows.to_string())].concat()
+    shared([ROUTED, DOT4, decode(kq), &swap(EXPERTS_IN, "ROWS_PER", &rows.to_string())].concat())
 }
 
 /// `experts_out` with `rows` rows a workgroup (dispatch (cols / rows, count)).
 pub fn experts_out_with(kq: Kq, rows: usize) -> String {
-    [ROUTED, DOT4, decode(kq), &swap(EXPERTS_OUT, "ROWS_PER", &rows.to_string())].concat()
+    shared([ROUTED, DOT4, decode(kq), &swap(EXPERTS_OUT, "ROWS_PER", &rows.to_string())].concat())
 }
 
 /// How a kernel lays a row's 32 thread-sums on its threads: `threads` threads a row (1 to 32, a
@@ -1025,7 +1084,7 @@ pub fn experts_in_as(kq: Kq, cols: usize, shape: Shape) -> String {
     let rows: Vec<usize> = (0..shape.rows).collect();
     let sums = shaped_sums(cols / 32, shape, &rows, |r, off| format!("unit(m, FF, COLS / 256u, row + {r}u, k + {off}u)"), |_| "xb".into(), |_| None);
     let text = swap(&shaped(EXPERTS_IN_SHAPED, shape), "#SUMS", &sums);
-    [ROUTED, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(shape.rows))].concat()
+    shared([ROUTED, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(shape.rows))].concat())
 }
 
 /// Rows of gate and of up a workgroup of `experts_in_as` takes in `shape`.
@@ -1053,7 +1112,7 @@ pub fn experts_out_as(kq: Kq, ff: usize, shape: Shape) -> String {
         |r| Some(format!("j{} < n", r / shape.rows)),
     );
     let text = swap(&swap(&shaped(EXPERTS_OUT_SHAPED, shape), "#PICKS", &text), "#SUMS", &sums);
-    [ROUTED, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(picks * shape.rows))].concat()
+    shared([ROUTED, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(picks * shape.rows))].concat())
 }
 
 /// A step's product of a dense matrix in `kq` of rows of `cols` in `shape`: what `product(kq,
@@ -1063,7 +1122,7 @@ pub fn step_as(kq: Kq, cols: usize, shape: Shape) -> String {
     let rows: Vec<usize> = (0..shape.rows).collect();
     let sums = shaped_sums(cols / 32, shape, &rows, |r, off| format!("unit(m, ROWS, BLOCKS, min(row + {r}u, ROWS - 1u), k + {off}u)"), |_| "xb".into(), |_| None);
     let text = swap(&shaped(PRODUCT_SHAPED, shape), "#SUMS", &sums);
-    [POS, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(shape.rows))].concat()
+    shared([POS, DOT4, decode(kq), CHAIN, &swap(&text, "#HALVING", &halving(shape.rows))].concat())
 }
 
 /// Rows a workgroup of `step_as` takes in `shape`.

@@ -8,6 +8,8 @@ use super::*;
 /// 320 to 520 ms for them before its first layer with 16.
 const ROW_READS: usize = 64;
 pub(super) const PAGE: usize = 4096;
+/// Threads that decode a run's n-gram rows where they are many (`rows_take`).
+const ROW_DECODERS: usize = 8;
 const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
 
 /// A page of the file, aligned as unbuffered reads need.
@@ -19,76 +21,138 @@ struct Page([u8; PAGE]);
 /// synchronous handle). `start` returns at once and `finish` waits for the last of them: a
 /// step's n-gram rows are on their way while its first layer runs, and they are not on the
 /// experts' pool, which that layer needs.
+///
+/// A thread takes its next read by an atomic count and puts what it read straight into its
+/// place, so that reads started ahead and not wanted can be dropped at once (`cancel`). That
+/// is not what sets their pace: in a read of Qwen4-35B-A3B, 64 threads gave some 105,000 reads
+/// a second with a lock around each taking and each putting and as many without (16, 128 and
+/// 256 threads no more), where the drive gives 250,000 to 268,000 to 64 threads alone (`kbench
+/// pages`; in a read it also reads experts, which was not measured apart). So a pair's rows,
+/// 32,768 asked for, kept its first layer waiting 146 to 190 ms, and the next run's are read
+/// ahead (`Qwen4::rows_ahead`).
 pub(super) struct RowReads {
-    line: std::sync::Arc<(std::sync::Mutex<RowLine>, std::sync::Condvar, std::sync::Condvar)>, // the line; a wake for the readers; one for `finish`
+    line: std::sync::Arc<RowLine>,
+    /// The reads in flight were started ahead (`Qwen4::rows_ahead`): for these tokens, after these
+    /// two (the n-gram context); `rows_ask` takes them where it is asked for the same.
+    ahead: std::sync::Mutex<Option<(Vec<u32>, [Option<u32>; 2])>>,
+    /// The tokens the caller's next call of `batch` starts with (`Qwen4::batch_next`).
+    next: std::sync::Mutex<Vec<u32>>,
+    path: std::path::PathBuf, // the file
+    /// A span of the file being read by a thread of its own (`span_ahead`): where, and the thread.
+    span: std::sync::Mutex<Option<(u64, std::thread::JoinHandle<io::Result<Vec<u8>>>)>>,
 }
 
-/// The reads no thread has taken yet (where in the file, bytes, where in `got`), what was read
-/// so far, the rows asked for again (where in `got` the first is, where this one goes, bytes),
-/// how many reads are not done, the first error, and whether the model is gone.
-#[derive(Default)]
+/// What the threads share: the reads started last (`Batch`) and their number, whether the model
+/// is gone, a wake for the threads, and one for `finish`.
 struct RowLine {
-    waiting: Vec<(u64, usize, usize)>,
-    got: Vec<u8>,
-    again: Vec<(usize, usize, usize)>,
-    left: usize,
-    failed: Option<io::Error>,
-    closed: bool,
+    now: std::sync::Mutex<(u64, Option<std::sync::Arc<Batch>>, bool)>,
+    wake: std::sync::Condvar,
+    done: (std::sync::Mutex<()>, std::sync::Condvar),
+    last: std::sync::Mutex<(usize, usize, f64)>, // of the reads `finish` took last: how many were read, asked for, and the seconds they took
 }
+
+/// One start's reads: each (where in the file, bytes, where in `got`), the next to take, how
+/// many are not done, what they read, the rows asked for again (where in `got` the first is,
+/// where this one goes, bytes), and the first error.
+struct Batch {
+    reads: Vec<(u64, usize, usize)>,
+    next: std::sync::atomic::AtomicUsize,
+    left: std::sync::atomic::AtomicUsize,
+    got: std::cell::UnsafeCell<Vec<u8>>,
+    at: *mut u8, // where `got`'s bytes are
+    again: Vec<(usize, usize, usize)>,
+    failed: std::sync::Mutex<Option<io::Error>>,
+    began: Instant, // when `start` asked for them
+    ended: std::sync::Mutex<Option<Instant>>, // when the last was done
+}
+
+// Safety: `got` is written only at the places of reads, each taken by one thread once (`next`),
+// and read only by `finish` once `left` says every read is done.
+unsafe impl Sync for Batch {}
+unsafe impl Send for Batch {}
 
 impl RowReads {
     pub(super) fn new(path: &Path) -> io::Result<RowReads> {
-        let line = std::sync::Arc::new((std::sync::Mutex::new(RowLine::default()), std::sync::Condvar::new(), std::sync::Condvar::new()));
-        for _ in 0..ROW_READS {
+        use std::sync::atomic::Ordering;
+        let line = std::sync::Arc::new(RowLine { now: std::sync::Mutex::new((0, None, false)), wake: std::sync::Condvar::new(), done: (std::sync::Mutex::new(()), std::sync::Condvar::new()), last: std::sync::Mutex::new((0, 0, 0.0)) });
+        // KEYHOLE_ROW_READS=N: N threads instead (to compare).
+        let threads = std::env::var("KEYHOLE_ROW_READS").ok().and_then(|v| v.parse().ok()).unwrap_or(ROW_READS);
+        for _ in 0..threads {
             let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(path)?;
             let line = line.clone();
             std::thread::spawn(move || {
                 let mut pages: Vec<Page> = (0..2).map(|_| Page([0; PAGE])).collect(); // a row spans at most two
                 // Safety: the pages are one allocation of plain bytes, aligned as unbuffered reads need.
                 let buffer = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, 2 * PAGE) };
-                let (lock, wake, done) = &*line;
+                let mut seen = 0;
                 loop {
-                    let (at, n, to) = {
-                        let mut line = lock.lock().unwrap();
-                        loop {
-                            if let Some(read) = line.waiting.pop() {
-                                break read;
-                            }
-                            if line.closed {
-                                return;
-                            }
-                            line = wake.wait(line).unwrap();
+                    let batch = {
+                        let mut now = line.now.lock().unwrap();
+                        while now.0 == seen && !now.2 {
+                            now = line.wake.wait(now).unwrap();
+                        }
+                        if now.2 {
+                            return;
+                        }
+                        seen = now.0;
+                        match now.1.clone() {
+                            Some(batch) => batch,
+                            None => continue, // finished before this thread woke: every read was taken
                         }
                     };
-                    let skew = (at % PAGE as u64) as usize;
-                    let read = file.seek_read(&mut buffer[..(skew + n).div_ceil(PAGE) * PAGE], at - skew as u64);
-                    let mut line = lock.lock().unwrap();
-                    match read {
-                        Ok(got) if got >= skew + n => line.got[to..to + n].copy_from_slice(&buffer[skew..skew + n]),
-                        Ok(got) => line.failed = Some(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} bytes at {at}"))),
-                        Err(e) => line.failed = Some(e),
-                    }
-                    line.left -= 1;
-                    if line.left == 0 {
-                        done.notify_all();
+                    loop {
+                        let i = batch.next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(at, n, to)) = batch.reads.get(i) else { break };
+                        let skew = (at % PAGE as u64) as usize;
+                        match file.seek_read(&mut buffer[..(skew + n).div_ceil(PAGE) * PAGE], at - skew as u64) {
+                            // Safety: these n bytes at `to` are this read's alone (`Batch`).
+                            Ok(got) if got >= skew + n => unsafe { std::ptr::copy_nonoverlapping(buffer[skew..].as_ptr(), batch.at.add(to), n) },
+                            Ok(got) => *batch.failed.lock().unwrap() = Some(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} bytes at {at}"))),
+                            Err(e) => *batch.failed.lock().unwrap() = Some(e),
+                        }
+                        if batch.left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                            *batch.ended.lock().unwrap() = Some(Instant::now());
+                            let _done = line.done.0.lock().unwrap();
+                            line.done.1.notify_all();
+                        }
                     }
                 }
             });
         }
-        Ok(RowReads { line })
+        Ok(RowReads { line, ahead: std::sync::Mutex::new(None), next: std::sync::Mutex::new(vec![]), path: path.to_path_buf(), span: std::sync::Mutex::new(None) })
     }
 
-    /// Starts these reads (where in the file, bytes). Reads that a run which failed half way
-    /// left untaken are waited for first and dropped.
-    fn start(&self, reads: &[(u64, usize)]) {
-        let (lock, wake, done) = &*self.line;
-        let mut line = lock.lock().unwrap();
-        while line.left > 0 {
-            line = done.wait(line).unwrap();
+    /// The reads started last, once every one of them is done (none if none were started).
+    fn wait(&self) -> Option<std::sync::Arc<Batch>> {
+        let batch = self.line.now.lock().unwrap().1.clone()?;
+        let mut done = self.line.done.0.lock().unwrap();
+        while batch.left.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            done = self.line.done.1.wait(done).unwrap();
         }
-        line.failed = None;
+        Some(batch)
+    }
+
+    /// Drops the reads started last that no thread has taken yet (those of a run that failed half
+    /// way, or read ahead for tokens that did not come), and waits for the ones being read.
+    fn cancel(&self) {
+        use std::sync::atomic::Ordering;
+        if let Some(batch) = self.line.now.lock().unwrap().1.clone() {
+            let len = batch.reads.len();
+            let untaken = len - batch.next.swap(len, Ordering::AcqRel).min(len);
+            if untaken > 0 && batch.left.fetch_sub(untaken, Ordering::AcqRel) == untaken {
+                let _done = self.line.done.0.lock().unwrap();
+                self.line.done.1.notify_all();
+            }
+        }
+        self.wait();
+        *self.ahead.lock().unwrap() = None;
+    }
+
+    /// Starts these reads (where in the file, bytes), dropping those started before and not
+    /// taken (`cancel`).
+    fn start(&self, reads: &[(u64, usize)]) {
+        self.cancel();
         let starts: Vec<usize> = reads.iter().scan(0, |at, &(_, n)| Some(std::mem::replace(at, *at + n))).collect();
-        line.got = vec![0; reads.iter().map(|r| r.1).sum()];
         // A row asked for again (an n-gram the text repeats: 28 to 40% of a chat's rows in
         // pieces of 2,048) is read once, and copied where the others go once it is (`finish`).
         let mut first: std::collections::HashMap<(u64, usize), usize> = std::collections::HashMap::new();
@@ -102,36 +166,89 @@ impl RowReads {
                 }
             }
         }
-        line.left = waiting.len();
-        (line.waiting, line.again) = (waiting, again);
-        drop(line);
-        wake.notify_all();
+        let left = std::sync::atomic::AtomicUsize::new(waiting.len());
+        let mut got = vec![0; reads.iter().map(|r| r.1).sum()];
+        let at = got.as_mut_ptr(); // the heap memory stays where it is when the vector moves
+        let batch = Batch { reads: waiting, next: std::sync::atomic::AtomicUsize::new(0), left, got: std::cell::UnsafeCell::new(got), at, again, failed: std::sync::Mutex::new(None), began: Instant::now(), ended: std::sync::Mutex::new(None) };
+        let mut now = self.line.now.lock().unwrap();
+        (now.0, now.1) = (now.0 + 1, Some(std::sync::Arc::new(batch)));
+        drop(now);
+        self.line.wake.notify_all();
     }
 
     /// What the reads started last read, end to end in their order, once all are done.
     pub(super) fn finish(&self) -> io::Result<Vec<u8>> {
-        let (lock, _, done) = &*self.line;
-        let mut line = lock.lock().unwrap();
-        while line.left > 0 {
-            line = done.wait(line).unwrap();
+        let Some(batch) = self.wait() else { return Ok(vec![]) };
+        self.line.now.lock().unwrap().1 = None; // the threads that still hold it have no read left in it
+        *self.ahead.lock().unwrap() = None;
+        let ended = batch.ended.lock().unwrap().unwrap_or(batch.began);
+        *self.line.last.lock().unwrap() = (batch.reads.len(), batch.reads.len() + batch.again.len(), (ended - batch.began).as_secs_f64());
+        if let Some(e) = batch.failed.lock().unwrap().take() {
+            return Err(e);
         }
-        match line.failed.take() {
-            Some(e) => Err(e),
-            None => {
-                let mut got = std::mem::take(&mut line.got);
-                for (from, to, n) in std::mem::take(&mut line.again) {
-                    got.copy_within(from..from + n, to);
+        // Safety: every read is done (`wait`), so nothing writes `got` any more.
+        let mut got = std::mem::take(unsafe { &mut *batch.got.get() });
+        for &(from, to, n) in &batch.again {
+            got.copy_within(from..from + n, to);
+        }
+        Ok(got)
+    }
+
+    /// Of the reads `finish` took last: how many were read, how many asked for, and the seconds
+    /// from their start to the last of them.
+    pub(super) fn last(&self) -> (usize, usize, f64) {
+        *self.line.last.lock().unwrap()
+    }
+
+    /// Whether every read started has been taken by `finish`: nothing is in flight.
+    fn idle(&self) -> bool {
+        self.line.now.lock().unwrap().1.is_none()
+    }
+
+    /// Notes the tokens the caller's next call of `batch` starts with (`Qwen4::batch_next`).
+    pub(super) fn hint(&self, tokens: &[u32]) {
+        *self.next.lock().unwrap() = tokens.to_vec();
+    }
+
+    /// The tokens `hint` noted, once.
+    pub(super) fn hinted(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.next.lock().unwrap())
+    }
+
+    /// Starts reading `len` bytes of the file at `at` on a thread of its own, in parts of 64 MiB,
+    /// for `span_taken`: the embedding table read while the model loads (`Qwen4::open`, with
+    /// KEYHOLE_TABLE=1), where the first prompt read it before its first layer, some 210 ms of a
+    /// process's first request.
+    pub(super) fn span_ahead(&self, at: u64, len: usize) {
+        let path = self.path.clone();
+        let thread = std::thread::spawn(move || {
+            let file = File::open(&path)?;
+            let mut span = vec![0; len];
+            let mut done = 0;
+            while done < len {
+                let got = file.seek_read(&mut span[done..(done + (1 << 26)).min(len)], at + done as u64)?;
+                if got == 0 {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{len} bytes at {at}: the file ends after {done}")));
                 }
-                Ok(got)
+                done += got;
             }
-        }
+            Ok(span)
+        });
+        *self.span.lock().unwrap() = Some((at, thread));
+    }
+
+    /// The span `span_ahead` read, once it is read, if it started at `at` and is `len` bytes.
+    pub(super) fn span_taken(&self, at: u64, len: usize) -> Option<io::Result<Vec<u8>>> {
+        let (from, thread) = self.span.lock().unwrap().take()?;
+        let span = thread.join().unwrap_or_else(|_| Err(io::Error::other("the thread reading a span ended in a panic")));
+        (from == at && span.as_ref().map_or(true, |span| span.len() == len)).then_some(span)
     }
 }
 
 impl Drop for RowReads {
     fn drop(&mut self) {
-        self.line.0.lock().unwrap().closed = true;
-        self.line.1.notify_all();
+        self.line.now.lock().unwrap().2 = true;
+        self.line.wake.notify_all();
     }
 }
 
@@ -191,8 +308,8 @@ impl Qwen4 {
     /// n-gram layer is the model's second: a step asks here and takes the rows only where its
     /// first layer's CPU part ends (`cpu_part`), so they are read while that layer runs.
     pub(super) fn rows_ask(&mut self, tokens: &[u32]) -> io::Result<Vec<f32>> {
-        let (d, ng) = (self.d, &self.ngram);
-        let (len, ngram_len) = (self.embed_len(), ng.row_bytes());
+        let d = self.d;
+        let len = self.embed_len();
         if let Some(token) = tokens.iter().find(|&&t| t as usize >= self.vocab) {
             panic!("token {token} is not in the vocabulary");
         }
@@ -209,28 +326,71 @@ impl Qwen4 {
         } else {
             tokens.iter().for_each(|&t| embeddings.extend(self.embed_row(&self.table[t as usize * len..][..len])));
         }
+        // The n-gram rows: read ahead already (`rows_ahead`) for these tokens after this context,
+        // or asked for now.
+        let reader = self.ngram_reader();
+        let mut ahead = reader.ahead.lock().unwrap();
+        if ahead.as_ref().is_some_and(|(those, after)| those == tokens && *after == self.before) {
+            *ahead = None;
+            drop(ahead);
+            self.before = tokens.iter().fold(self.before, |b, &t| [Some(t), b[0]]);
+        } else {
+            drop(ahead);
+            let (reads, before) = self.ngram_reads(tokens);
+            self.ngram_reader().start(&reads);
+            self.before = before;
+        }
+        self.pictured(tokens, &mut embeddings)?; // a picture's places read its rows
+        Ok(embeddings)
+    }
+
+    /// The reads of these tokens' n-gram rows after the current context (where in the file,
+    /// bytes), and the context after them.
+    fn ngram_reads(&self, tokens: &[u32]) -> (Vec<(u64, usize)>, [Option<u32>; 2]) {
+        let (ng, mut before) = (&self.ngram, self.before);
         let mut reads: Vec<(u64, usize)> = vec![]; // (where in the file, bytes)
         for &token in tokens {
             // The context: what is before position 0 reads as the reset token, and a reset token
             // cuts what is before it; the token's own does not.
-            let c1 = self.before[0].unwrap_or(ng.reset);
-            let c2 = if c1 == ng.reset { ng.reset } else { self.before[1].unwrap_or(ng.reset) };
+            let c1 = before[0].unwrap_or(ng.reset);
+            let c2 = if c1 == ng.reset { ng.reset } else { before[1].unwrap_or(ng.reset) };
             let m = &ng.multipliers;
             let h2 = (token as u64).wrapping_mul(m[0]) ^ (c1 as u64).wrapping_mul(m[1]);
             let h3 = h2 ^ (c2 as u64).wrapping_mul(m[2]);
             for head in 0..2 * ng.per {
                 let hash = if head < ng.per { h2 } else { h3 };
-                reads.push((ng.table + (hash % ng.sizes[head] + ng.offsets[head]) * ngram_len as u64, ngram_len));
+                reads.push((ng.table + (hash % ng.sizes[head] + ng.offsets[head]) * ng.row_bytes() as u64, ng.row_bytes()));
             }
-            self.before = [Some(token), self.before[0]];
+            before = [Some(token), before[0]];
         }
-        self.ngram_reader().start(&reads);
-        self.pictured(tokens, &mut embeddings)?; // a picture's places read its rows
-        Ok(embeddings)
+        (reads, before)
+    }
+
+    /// Starts the reads of the n-gram rows of `tokens`, the ones the next run will ask for
+    /// (`rows_ask`), after the current context, while this run's layers go on: a pair of
+    /// Qwen4-35B-A3B's pieces of 1,024 waited 146 to 190 ms for its 32,768 rows after its first
+    /// layer, some 6% of the pair, the drive giving some 100,000 reads a second beside the
+    /// experts it reads meanwhile. Only once this run's rows are taken, and only where the
+    /// embedding is not read through the same threads. Off with KEYHOLE_ROWS_AHEAD=0.
+    pub(super) fn rows_ahead(&mut self, tokens: &[u32]) {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var("KEYHOLE_ROWS_AHEAD").map_or(true, |v| v != "0"));
+        let shared = self.ngram_reads.is_none() && self.table.is_empty();
+        if !on || tokens.is_empty() || shared || !self.ngram_reader().idle() {
+            return;
+        }
+        let (reads, _) = self.ngram_reads(tokens);
+        let reader = self.ngram_reader();
+        reader.start(&reads);
+        *reader.ahead.lock().unwrap() = Some((tokens.to_vec(), self.before));
     }
 
     /// The whole embedding table as the file stores it, read from the file.
     pub(super) fn embed_table(&self) -> io::Result<Vec<u8>> {
+        // Read during the load already (`RowReads::span_ahead`), where KEYHOLE_TABLE=1 asked for it.
+        if let Some(table) = self.row_reads.span_taken(self.embedding, self.vocab * self.embed_len()) {
+            return table;
+        }
         let mut table = vec![0; self.vocab * self.embed_len()];
         for (i, part) in table.chunks_mut(1 << 26).enumerate() {
             self.store.read(self.embedding + (i << 26) as u64, part)?;
@@ -263,7 +423,23 @@ impl Qwen4 {
 
     /// The n-gram rows E that `rows_ask` asked for, [token][d], once they are all read.
     pub(super) fn rows_take(&self) -> io::Result<Vec<f32>> {
-        Ok(self.ngram_reader().finish()?.chunks_exact(self.ngram.row_bytes()).flat_map(|row| self.ngram.decode(row)).collect())
+        let got = self.ngram_reader().finish()?;
+        let (ng, bytes) = (&self.ngram, self.ngram.row_bytes());
+        let rows = got.len() / bytes;
+        let mut weights = vec![0f32; rows * ng.width];
+        // Many rows are decoded over threads, each row as alone: a pair's 32,768 rows took the
+        // main thread some 17 ms where they were read ahead (`rows_ahead`), the GPU idle.
+        let decode = |from: &[u8], to: &mut [f32]| from.chunks_exact(bytes).zip(to.chunks_exact_mut(ng.width)).for_each(|(row, to)| to.copy_from_slice(&ng.decode(row)));
+        match rows >= 4096 {
+            true => std::thread::scope(|s| {
+                let per = rows.div_ceil(ROW_DECODERS);
+                for (from, to) in got.chunks(per * bytes).zip(weights.chunks_mut(per * ng.width)) {
+                    s.spawn(move || decode(from, to));
+                }
+            }),
+            false => decode(&got, &mut weights), // a step's: no thread to start
+        }
+        Ok(weights)
     }
 
     /// The readers of the n-gram rows: those of the embedding, where the table is in its file.

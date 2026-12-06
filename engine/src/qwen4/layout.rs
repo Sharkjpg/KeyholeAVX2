@@ -21,14 +21,73 @@ pub(super) fn reach(positions: usize, ctx: usize, key_bytes: usize, one: usize) 
     (positions.min(ctx) * key_bytes).div_ceil(one)
 }
 
+/// The first slot of `own` bytes in a shared buffer that lies past the keys' room of `first`
+/// slots of `one` bytes (`Qwen4::first`, which counts in slots of the largest expert, `one`):
+/// where a buffer whose slots are smaller (`slot_sizes`) has its first expert.
+pub(super) fn below(first: usize, one: usize, own: usize) -> usize {
+    (first * one).div_ceil(own)
+}
+
+/// The bytes of a slot of VRAM for each layer's experts (`Qwen4::ones`), from `own`, each layer's
+/// expert as VRAM lays it out, and `one`, the largest of any layer's (`Store::expert_bytes`):
+/// each layer's own size where layers differ (unsloth's K-quant files: UD-Q4_K_M's 1.84, 1.90 and
+/// 2.30 MB), so that VRAM holds more of the smaller ones in the same bytes; `one` for every layer
+/// otherwise. A shared buffer holds `layers / shared` layers, in slots of one size (`deal_by_size`),
+/// so only where each size has a whole number of buffers' layers; and not with the batch's rows
+/// lent (`lent`, KEYHOLE_LEND), whose holes are slots of `one`. KEYHOLE_SLOTS=0: `one` for every
+/// layer, as before (to compare). The kernels step from an expert to the next by its layer's slot
+/// (quants.rs `kexperts`).
+pub(super) fn slot_sizes(own: &[usize], one: usize, shared: usize, lent: bool) -> Vec<usize> {
+    let off = std::env::var_os("KEYHOLE_SLOTS").is_some_and(|v| v == "0");
+    let layers = own.len();
+    let per = if shared > 0 && layers % shared == 0 { layers / shared } else { 0 };
+    let whole = per > 0 && own.iter().all(|&size| own.iter().filter(|&&other| other == size).count() % per == 0);
+    match !off && !lent && whole && own.iter().any(|&size| size != one) {
+        true => {
+            assert!(own.iter().all(|&size| size <= one && size % 16 == 0), "a layer's expert larger than the largest, or not of whole vec4");
+            own.to_vec()
+        }
+        false => vec![one; layers],
+    }
+}
+
+/// The shared buffers' layers where their slots differ in size (`slot_sizes`): each buffer gets
+/// `layers / shared` layers of one size, so that its slots are of that size. `order`: the layers
+/// by how many experts they hold, the fewest first. Within each size, the layer with most goes
+/// beside the one with fewest, as without slots by layer (`open_with`), so that the buffers come
+/// out alike; sizes in order, the smallest first. (With one size and two layers a buffer, this
+/// is that dealing exactly.)
+pub(super) fn deal_by_size(order: &[usize], ones: &[usize], home: &mut [usize], shared: usize) {
+    let per = order.len() / shared;
+    let mut sizes: Vec<usize> = ones.to_vec();
+    (sizes.sort(), sizes.dedup());
+    let mut dealt = vec![];
+    for size in sizes {
+        let class: Vec<usize> = order.iter().copied().filter(|&l| ones[l] == size).collect();
+        let (mut low, mut high) = (0, class.len());
+        while low < high {
+            dealt.push(class[low]);
+            low += 1;
+            if low < high {
+                high -= 1;
+                dealt.push(class[high]);
+            }
+        }
+    }
+    for (i, &l) in dealt.iter().enumerate() {
+        home[l] = i / per;
+    }
+}
+
 /// The spare slots every shared buffer gets beside its experts (`open_with`), for them to
 /// move to when the keys come: the most, up to `most`, at which the buffers together still
 /// take no more than `fits` bytes. `held`: each buffer's experts; a buffer has `first` slots
-/// below them and is as long as its `keys` at least, so a slot below the keys' end costs
-/// nothing. (Priced at an expert each, a pinned hot set smaller than a full context's keys
-/// got too few and left VRAM while it had room: at 131,072 positions all of 180, with 4 GB free.)
-pub(super) fn spare_slots(held: &[usize], first: usize, most: usize, keys: u64, one: usize, fits: f64) -> usize {
-    let bytes = |spare: usize| held.iter().map(|&held| keys.max((first + spare + held) as u64 * one as u64)).sum::<u64>() as f64;
+/// below them, of `one` bytes each (each buffer's own: `slot_sizes`), and is as long as its
+/// `keys` at least, so a slot below the keys' end costs nothing. (Priced at an expert each, a
+/// pinned hot set smaller than a full context's keys got too few and left VRAM while it had
+/// room: at 131,072 positions all of 180, with 4 GB free.)
+pub(super) fn spare_slots(held: &[usize], first: &[usize], most: usize, keys: u64, one: &[usize], fits: f64) -> usize {
+    let bytes = |spare: usize| held.iter().zip(first).zip(one).map(|((&held, &first), &one)| keys.max((first + spare + held) as u64 * one as u64)).sum::<u64>() as f64;
     (0..=most).rev().find(|&spare| bytes(spare) <= fits).unwrap_or(0)
 }
 

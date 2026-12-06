@@ -103,12 +103,96 @@ impl ReadRule {
     }
 }
 
+/// What the CPU's part of a layer of a run in one piece uses of the model (`CpuPart::layer`),
+/// borrowed apart from what a run's commands are made of (`Enc`), so that another thread can make
+/// commands meanwhile (`step_inner`).
+pub(super) struct CpuPart<'a> {
+    pub(super) gpu: &'a Gpu,
+    pub(super) store: &'a mut Store,
+    pub(super) times: &'a mut Option<Times>,
+    pub(super) stats: &'a mut Stats,
+    pub(super) routed: &'a mut Vec<u32>,
+    pub(super) inputs: &'a mut Vec<f32>,
+    pub(super) read_rule: &'a mut Option<ReadRule>,
+    pub(super) wants: &'a mut Vec<u32>,
+    pub(super) many: &'a mut Vec<cpu::Many>,
+    pub(super) sum: &'a mut Vec<f32>,
+    pub(super) rows_waited: &'a mut f64,
+    pub(super) trace: &'a mut Option<io::BufWriter<File>>,
+    pub(super) scores: &'a mut Option<crate::scores::Scores>,
+    pub(super) events: &'a [[vk::Event; 2]],
+    pub(super) slot: &'a [u32],
+    pub(super) row_reads: &'a RowReads, // the n-gram rows' (`Qwen4::ngram_reader`)
+    pub(super) ngram: &'a Ngram,        // how a token's n-gram rows are stored (`rows_take`)
+    pub(super) warm_up: Option<&'a WarmUp>,
+    pub(super) x_back: *const u8,
+    pub(super) cpu_out: *mut u8,
+    pub(super) start_out: *mut u8,
+    pub(super) mask_out: *mut u8,
+    pub(super) hist: (usize, usize),
+    pub(super) no_wait: bool,
+    pub(super) record: bool,
+    pub(super) wanted: usize,
+    pub(super) pos: usize,
+    pub(super) d: usize,
+    pub(super) used: usize,
+    pub(super) experts: usize,
+    pub(super) layers: usize,
+}
+
+/// `CpuPart` of a model (`$m`, a `Qwen4` or `self`), each field borrowed on its own.
+macro_rules! cpu_view {
+    ($m:expr) => {
+        CpuPart {
+            gpu: &$m.gpu,
+            store: &mut $m.store,
+            times: &mut $m.times,
+            stats: &mut $m.stats,
+            routed: &mut $m.routed,
+            inputs: &mut $m.inputs,
+            read_rule: &mut $m.read_rule,
+            wants: &mut $m.wants,
+            many: &mut $m.many,
+            sum: &mut $m.sum,
+            rows_waited: &mut $m.rows_waited,
+            trace: &mut $m.trace,
+            scores: &mut $m.scores,
+            events: &$m.events,
+            slot: &$m.slot,
+            row_reads: $m.ngram_reads.as_ref().unwrap_or(&$m.row_reads),
+            ngram: &$m.ngram,
+            warm_up: $m.warm_up.as_ref(),
+            x_back: $m.x_back,
+            cpu_out: $m.cpu_out,
+            start_out: $m.start_out,
+            mask_out: $m.mask_out,
+            hist: $m.hist,
+            no_wait: $m.no_wait,
+            record: $m.record,
+            wanted: $m.wanted,
+            pos: $m.pos,
+            d: $m.d,
+            used: $m.used,
+            experts: $m.experts,
+            layers: $m.layers,
+        }
+    };
+}
+pub(super) use cpu_view;
+
 impl Qwen4 {
+    /// The CPU's part of layer `l` of a step or short run of `count` positions (`CpuPart::layer`).
+    pub(super) fn cpu_part(&mut self, l: usize, count: usize, since: &mut Instant) -> io::Result<()> {
+        cpu_view!(self).layer(l, count, since)
+    }
+}
+
+impl CpuPart<'_> {
     /// The CPU's part of layer `l` of a step or short run of `count` positions: waits for their
     /// h′ and picks, computes the picked experts VRAM does not hold, each read from RAM once for
     /// all the positions that picked it (reading those RAM lacks from the SSD, and waiting for
     /// them), and hands each position's weighted sum, in the order of its picks, to the GPU.
-    pub(super) fn cpu_part(&mut self, l: usize, count: usize, since: &mut Instant) -> io::Result<()> {
+    pub(super) fn layer(&mut self, l: usize, count: usize, since: &mut Instant) -> io::Result<()> {
         let [to_cpu, to_gpu] = self.events[l];
         let (d, used, experts, layers) = (self.d, self.used, self.experts, self.layers);
         let (t0, late_for_it) = (Instant::now(), self.times.is_some() && self.gpu.is_set(to_cpu));
@@ -230,27 +314,27 @@ impl Qwen4 {
         .map_err(&release)?;
         let t7 = Instant::now();
         if self.no_wait && l + 1 < self.layers {
-            self.mask_to_host(l + 1); // copied in by the GPU after the event below, before the next router
+            mask_to_host(self.slot, self.store, self.experts, self.mask_out, l + 1); // copied in by the GPU after the event below, before the next router
         }
         let t8 = Instant::now();
         // The run's n-gram rows, if the next layer is the one that reads them: asked for when the
         // run began (`rows_ask`) and read while this layer ran; waited for here.
         let mut waited = std::time::Duration::ZERO;
         if l + 1 == self.hist.0 {
-            let ngram = self.rows_take().map_err(&release)?;
+            let ngram: Vec<f32> = self.row_reads.finish().map_err(&release)?.chunks_exact(self.ngram.row_bytes()).flat_map(|row| self.ngram.decode(row)).collect();
             assert_eq!(ngram.len(), count * d, "the n-gram rows are another run's");
             // Safety: start_host's second half holds a short run's n-gram rows; the GPU copies
             // it only after the event set below, and the next run writes it after this one.
             unsafe { std::ptr::copy_nonoverlapping(bytes(&ngram).as_ptr(), self.start_out.add(count * d * 4), count * d * 4) };
             waited = t8.elapsed();
-            self.rows_waited = waited.as_secs_f64();
+            *self.rows_waited = waited.as_secs_f64();
         }
         let rows_done = Instant::now();
         // Safety: cpu_host is a short run's rows of d floats, mapped for the program's life. The
         // GPU copies it only after the event set below, and the CPU writes it again only after
         // the GPU has set an event behind that copy.
         unsafe { std::ptr::copy_nonoverlapping(bytes(&self.sum).as_ptr(), self.cpu_out, count * d * 4) };
-        if let Some(w) = &self.warm_up {
+        if let Some(w) = self.warm_up {
             w.done(l); // the warm-up's read of this layer's wait stops
         }
         self.gpu.set(to_gpu);
@@ -263,7 +347,10 @@ impl Qwen4 {
             // rest of the layer's picks and weights are the same to the digits shown.
             let (xh, n) = (fnv(words.iter().copied()), ids.len());
             let chosen: Vec<String> = words[count * d..].chunks(3 * used).flat_map(|row| row[..used].iter().zip(&row[used..]).map(|(e, w)| format!("{e}:{:.6}", f32::from_bits(*w)))).collect();
-            self.traced(|m| format!("S {} {l} x {xh:016x} sum {:016x} cpu {n} read {fetched} picks {}", m.pos, fnv_f(&m.sum[..count * d]), chosen.join(",")));
+            let line = format!("S {} {l} x {xh:016x} sum {:016x} cpu {n} read {fetched} picks {}", self.pos, fnv_f(&self.sum[..count * d]), chosen.join(","));
+            if let Some(trace) = self.trace.as_mut() {
+                let _ = writeln!(trace, "{line}");
+            }
         }
         if let Some(t) = &mut self.times {
             let parts = [t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4.elapsed() - waited]; // the wait for the n-gram rows is `around`'s
@@ -277,6 +364,9 @@ impl Qwen4 {
             if !groups[0].is_empty() {
                 t.calls.push((groups[0].len() as f64, (t3 - t2).as_secs_f64()));
             }
+            let (arrive, seen, set) = (t.at(t0), t.at(t1), t.at(t9));
+            let experts = ((t3 - t2) + (t5 - t4)).as_secs_f64();
+            t.hand.push(Hand { count, ram: ids.len(), pairs: pairs.len(), late: late_for_it, arrive, seen, set, experts, gpu: [0.0; 4] });
         }
         let s = &mut self.stats;
         s.gpu += (t1 - *since).as_secs_f64();

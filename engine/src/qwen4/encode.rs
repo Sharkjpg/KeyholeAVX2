@@ -45,35 +45,174 @@ pub(super) fn dispatch(pass: &mut wgpu::ComputePass, pipes: &[ComputePipeline], 
     }
 }
 
-impl Qwen4 {
-    /// What a run of `count` positions (`checked`: a pass's checking run) makes the commands of
-    /// while its CPU waits for its picks (`Qwen4::ahead`): the next step's, for the position
-    /// after its own, which a checking run does not know (any position, `Ahead`). A prompt's runs
-    /// of several positions make none. A checking run's commands are not made ahead: made so for
-    /// each length a pass may have, they cost the CPU more than their one submission saved
-    /// (results/archive/ornith-draft.md, "Built").
-    pub(super) fn ahead_for(&self, count: usize, checked: bool) -> Vec<(Option<usize>, usize, bool)> {
-        match count > 1 && !checked {
-            true => vec![],
-            false => vec![((!checked).then_some(self.pos + count), 1, false)],
+/// A run's commands made ahead (`Qwen4::ahead`): what for, its layers as far as they are made
+/// (`done` of them), and once all are, the last layer's join and the output in a command buffer
+/// of their own (`tail`, unless KEYHOLE_TAIL=0). Submitted after the layers', the tail lets a
+/// submission or poll while the GPU computes the output let go of the layers' command buffer,
+/// which wgpu does once it sees it done: in one command buffer with the output, that took the
+/// first poll after the output some 0.25 ms of the CPU before the logits were mapped.
+pub(super) struct Made {
+    pub(super) of: Ahead,
+    pub(super) enc: wgpu::CommandEncoder,
+    pub(super) done: usize,
+    pub(super) tail: Option<wgpu::CommandEncoder>,
+}
+
+/// The longest pass's checking run whose commands are kept made ahead, or 1 for none of them
+/// (KEYHOLE_MADE_RUNS, to compare). A checking run that finds its commands made goes to the GPU
+/// in one submission, and its CPU does nothing but its parts of the layers: made as it runs, in
+/// six submissions, the GPU lost some 70 us at each of the five later ones and the CPU came late
+/// for its picks, by some 150 us, at 10 to 15% of a checking run's layers.
+/// Whether a run made ahead has its tail apart (`Made`); KEYHOLE_TAIL=0: in its layers' command buffer.
+fn tail_apart() -> bool {
+    static APART: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *APART.get_or_init(|| std::env::var_os("KEYHOLE_TAIL").map_or(true, |v| v != "0"))
+}
+
+fn made_runs() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("KEYHOLE_MADE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
+}
+
+/// What a run's commands are made of beside the model's weights (`Qwen4::enc`), borrowed apart from
+/// what the CPU's part of a layer changes (`CpuPart`), so that one thread can make commands while
+/// another does the CPU's parts (`step_inner`).
+pub(super) struct Enc<'a> {
+    pub(super) gpu: &'a Gpu,
+    pub(super) pipes: &'a [ComputePipeline],
+    pub(super) layer: &'a [Layer],
+    pub(super) output: &'a [Job],
+    pub(super) output_all: &'a [Job],
+    pub(super) events: &'a [[vk::Event; 2]],
+    pub(super) warm_up: Option<&'a WarmUp>,
+    pub(super) start_host: &'a Buffer,
+    pub(super) cpu_in: &'a Buffer,
+    pub(super) ple_in: &'a Buffer,
+    pub(super) mask_host: &'a Buffer,
+    pub(super) mask: &'a Buffer,
+    pub(super) h: &'a Buffer,
+    pub(super) record_buffer: &'a Buffer,
+    pub(super) record_staging: &'a Buffer,
+    pub(super) hm: &'a Buffer,
+    pub(super) x_host: &'a Buffer,
+    pub(super) picked: &'a Buffer,
+    pub(super) cpu_host: &'a Buffer,
+    pub(super) logits_buffer: &'a Buffer,
+    pub(super) logits_staging: &'a Buffer,
+    pub(super) logits_all: &'a Buffer,
+    pub(super) rows_last: &'a [(Buffer, Buffer, u64)],
+    pub(super) hist: (usize, usize),
+    pub(super) no_wait: bool,
+    pub(super) record: bool,
+    pub(super) recorded: usize,
+    pub(super) layers: usize,
+    pub(super) d: usize,
+    pub(super) used: usize,
+    pub(super) vocab: usize,
+}
+
+/// `Enc` of a model (`$m`, a `Qwen4` or `self`), each field borrowed on its own.
+macro_rules! enc {
+    ($m:expr) => {
+        Enc {
+            recorded: $m.recorded(),
+            gpu: &$m.gpu,
+            pipes: &$m.pipes,
+            layer: &$m.layer,
+            output: &$m.output,
+            output_all: &$m.output_all,
+            events: &$m.events,
+            warm_up: $m.warm_up.as_ref(),
+            start_host: &$m.start_host,
+            cpu_in: &$m.cpu_in,
+            ple_in: &$m.ple_in,
+            mask_host: &$m.mask_host,
+            mask: &$m.mask,
+            h: &$m.h,
+            record_buffer: &$m.record_buffer,
+            record_staging: &$m.rows.record_staging,
+            hm: &$m.hm,
+            x_host: &$m.x_host,
+            picked: &$m.picked,
+            cpu_host: &$m.cpu_host,
+            logits_buffer: &$m.logits_buffer,
+            logits_staging: &$m.logits_staging,
+            logits_all: &$m.logits_all,
+            rows_last: &$m.rows.last,
+            hist: $m.hist,
+            no_wait: $m.no_wait,
+            record: $m.record,
+            layers: $m.layers,
+            d: $m.d,
+            used: $m.used,
+            vocab: $m.vocab,
         }
+    };
+}
+pub(super) use enc;
+
+impl Qwen4 {
+    /// The runs whose commands are kept made (`Qwen4::ahead`), the likeliest first: the next
+    /// step's, for any position (a checking run's next position follows how many of its drafts
+    /// stay, `Ahead`), and with the head a pass's checking runs of two positions and more, up to
+    /// `made_runs`. Each is made a layer at a time while the CPU would wait for its picks, and
+    /// kept, as far as it was made, until a run of its kind uses it; one used is made again. On Ornith-1.5-35B-A3B, every length made anew in every run, the CPU making them
+    /// whenever it could, cost the CPU more than their one submission saved
+    /// (results/archive/ornith-draft.md, "Built").
+    pub(super) fn ahead_for(&self) -> Vec<(Option<usize>, usize, bool)> {
+        // A checking run in halves (`Split`) makes its own, on a thread of its own.
+        let halves = self.split.as_ref().is_some_and(|s| s.half.is_some());
+        let most = if self.head.is_some() && self.draft > 0 && !halves { made_runs().min(self.short.min(self.rows_room())) } else { 1 };
+        std::iter::once((None, 1, false)).chain((2..=most).map(|count| (None, count, true))).collect()
     }
 
-    /// The next runs' commands (`ahead_for`) up to layer `l`: the first always, as a step made
-    /// the next step's before, the others only while layer `ready`'s picks are not yet there for
-    /// the CPU, so that its part of that layer never waits for them; what they lack is made at
-    /// the run's end.
-    pub(super) fn ahead_to(&self, next: &mut [(Ahead, wgpu::CommandEncoder, usize)], l: usize, ready: usize, clock: Option<(vk::QueryPool, u32)>) {
-        for (i, (a, enc, done)) in next.iter_mut().enumerate() {
-            if i > 0 && self.gpu.is_set(self.events[ready][0]) {
-                break;
-            }
-            while *done <= l {
-                self.encode_layer(enc, *done, a.count, a.checked, clock);
-                self.encode_join(enc, *done, (a.count * self.d * 4) as u64, clock);
-                *done += 1;
-            }
+    /// What a run's commands are made of (`Enc`), borrowed from the model.
+    pub(super) fn enc(&self) -> Enc<'_> {
+        enc!(self)
+    }
+
+    pub(super) fn ahead_one(&self, next: &mut [Made], clock: Option<(vk::QueryPool, u32)>) -> bool {
+        self.enc().ahead_one(next, clock)
+    }
+
+    pub(super) fn encode_start(&self, enc: &mut wgpu::CommandEncoder, rows: u64, early: bool, clock: Option<(vk::QueryPool, u32)>) {
+        self.enc().encode_start(enc, rows, early, clock)
+    }
+
+    pub(super) fn encode_layer(&self, enc: &mut wgpu::CommandEncoder, l: usize, count: usize, checked: bool, clock: Option<(vk::QueryPool, u32)>) {
+        self.enc().encode_layer(enc, l, count, checked, clock)
+    }
+
+    pub(super) fn encode_join(&self, enc: &mut wgpu::CommandEncoder, l: usize, rows: u64, clock: Option<(vk::QueryPool, u32)>) {
+        self.enc().encode_join(enc, l, rows, clock)
+    }
+
+    pub(super) fn encode_end(&self, enc: &mut wgpu::CommandEncoder, count: usize, wanted: usize, checked: bool, clock: Option<(vk::QueryPool, u32)>) {
+        self.enc().encode_end(enc, count, wanted, checked, clock)
+    }
+
+    pub(super) fn output(&self, enc: &mut wgpu::CommandEncoder, at: usize) {
+        self.enc().output(enc, at)
+    }
+}
+
+impl Enc<'_> {
+    /// A layer of the first of the next runs' commands not made to their end, and after its
+    /// last layer its tail (`Made`); false where all are made.
+    pub(super) fn ahead_one(&self, next: &mut [Made], clock: Option<(vk::QueryPool, u32)>) -> bool {
+        let Some(m) = next.iter_mut().find(|m| m.done < self.layers) else { return false };
+        let (a, l) = (m.of, m.done);
+        self.encode_layer(&mut m.enc, l, a.count, a.checked, clock);
+        m.done += 1;
+        let enc = match m.done == self.layers && tail_apart() {
+            true => m.tail.insert(self.gpu.device.create_command_encoder(&Default::default())),
+            false => &mut m.enc,
+        };
+        self.encode_join(enc, l, (a.count * self.d * 4) as u64, clock);
+        if m.done == self.layers {
+            self.encode_end(enc, a.count, if a.checked { a.count } else { 1 }, a.checked, clock);
         }
+        true
     }
 
     /// With KEYHOLE_TIMES (`clock`: the pool and its places), the GPU's clock into place `index`
@@ -95,7 +234,7 @@ impl Qwen4 {
         if self.no_wait {
             enc.copy_buffer_to_buffer(&self.mask_host, 0, &self.mask, 0, MASK);
         }
-        if let Some(w) = &self.warm_up {
+        if let Some(w) = self.warm_up {
             w.encode_start(enc);
         }
         self.stamp(enc, clock, 0);
@@ -106,7 +245,7 @@ impl Qwen4 {
     /// the CPU's event), then the shared expert and the picked experts VRAM holds, and the cache
     /// warm-up's read of the next layer's weights (`WarmUp`) while the CPU's sum is not there.
     pub(super) fn encode_layer(&self, enc: &mut wgpu::CommandEncoder, l: usize, count: usize, checked: bool, clock: Option<(vk::QueryPool, u32)>) {
-        let (d, rows, recorded) = (self.d, (count * self.d * 4) as u64, self.recorded());
+        let (d, rows, recorded) = (self.d, (count * self.d * 4) as u64, self.recorded);
         {
             // A checking run leaves the n-gram history as it found it (`take_back` moves it on).
             let (mixer, mut pass) = (&self.layer[l].mixer, enc.begin_compute_pass(&Default::default()));
@@ -124,7 +263,7 @@ impl Qwen4 {
         self.gpu.signal_cpu(enc, self.events[l][0]);
         dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &self.layer[l].vram, count);
         self.stamp(enc, clock, 3 * l + 2);
-        if let Some(w) = &self.warm_up {
+        if let Some(w) = self.warm_up {
             w.encode(enc, l);
         }
     }
@@ -153,12 +292,14 @@ impl Qwen4 {
         match wanted == 1 && !checked {
             true => {
                 self.output(enc, count - 1);
+                self.stamp_kernels(enc, clock);
                 enc.copy_buffer_to_buffer(&self.logits_buffer, 0, &self.logits_staging, 0, vocab as u64 * 4);
             }
             false => {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 dispatch(&mut pass, &self.pipes, &self.output_all, count);
                 drop(pass);
+                self.stamp_kernels(enc, clock);
                 enc.copy_buffer_to_buffer(&self.logits_all, 0, &self.logits_staging, 0, (count * vocab * 4) as u64);
             }
         }
@@ -166,17 +307,25 @@ impl Qwen4 {
             self.stamp(enc, clock, places as usize - 1); // the clock's last place
         }
         if self.record {
-            enc.copy_buffer_to_buffer(&self.record_buffer, 0, &self.rows.record_staging, 0, self.record_buffer.size());
+            enc.copy_buffer_to_buffer(self.record_buffer, 0, self.record_staging, 0, self.record_buffer.size());
         }
-        if let (Some(WarmUp { state, staging: Some(staging), .. }), Some(_)) = (&self.warm_up, clock) {
+        if let (Some(WarmUp { state, staging: Some(staging), .. }), Some(_)) = (self.warm_up, clock) {
             enc.copy_buffer_to_buffer(state, 0, staging, 0, state.size()); // what the warm-up read (`WarmUp::tally`)
+        }
+    }
+
+    /// With KEYHOLE_TIMES, the clock's place before the last: the output's kernels done, before the
+    /// logits are copied into RAM.
+    fn stamp_kernels(&self, enc: &mut wgpu::CommandEncoder, clock: Option<(vk::QueryPool, u32)>) {
+        if let Some((_, places)) = clock {
+            self.stamp(enc, clock, places as usize - 2);
         }
     }
 
     /// Encodes the output (section 4.3) for position `at` of the run: its rows of the run's
     /// buffers copied to the output's own, then the output mixer and the output matrix.
     pub(super) fn output(&self, enc: &mut wgpu::CommandEncoder, at: usize) {
-        for (from, to, size) in &self.rows.last {
+        for (from, to, size) in self.rows_last {
             enc.copy_buffer_to_buffer(from, at as u64 * size, to, 0, *size);
         }
         dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &self.output, 1);

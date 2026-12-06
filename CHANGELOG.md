@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.2 (2026-12-07)
+
+Qwen4-35B-A3B reads and writes faster on the same PC. Its 4-bit-experts file, one kept reply followed by both
+builds in one sitting: a prompt of 10,000 tokens read at 1,029 tok/s for 768 with 0.1.1's engine, the reply
+written at 110 tok/s for 102 (`results/qwen4-35b.md`, "A round on reading and writing" and "A second round on
+reading and writing"). Every change keeps the model's sums and their order: with experts held still each gate
+prints the hash it printed; with experts moving, a move now arrives a run later, so where an expert is computed,
+and with it the last bits, can differ, every pick and the KL as before (those gates' new hashes are in
+`results/README.md` and `results/quants.md`).
+
+### The engine (`engine/`)
+
+- A prompt's read: the attention takes a workgroup a position and key head, so each key and value is read once
+  for the query heads that use it (the read +14%); the CPU's product of an expert goes over tiles of its columns
+  that stay in a core's first-level cache (+12% where VRAM holds few experts); the delta rule's norms eight
+  positions at a time and a short row's sums halved by pairs of threads (+2.4%); the next piece's n-gram rows and
+  RAM's room no longer hold the read up; a prompt's moves arrive late, off its path; a short read goes as a pair
+  of its halves. A prompt of 100,000 tokens reads in 101 s.
+- A written pass: the checking runs' commands made ahead on a thread of their own, a drawn token picked in one
+  pass over the logits, the next pass's guess taken from the caller's own draw, a step's planning only over the
+  layers with a move to come, and moves that arrive late rather than hold the pass.
+- unsloth's files: each layer's slots of their own size, so VRAM holds more of a K-quant file's experts (UD-Q4_K_M
+  writes 5 to 6% faster, UD-Q4_K_XL 9%); IQ4_XS's levels from workgroup memory; a K-quant expert's read in a
+  prompt serves 6 positions where it served 4.
+- The server: a request's conversation takes the tokens of the texts the request before it encoded, so a long
+  conversation is not encoded again with each request (79 ms a request at 250,000 tokens, now 5).
+- `run --top-k K` is the sampler's alone: it was the attention's budget too, so a drawn `run` kept 20 positions
+  of 2,048. The server and the app never had it.
+
+### The launchers
+
+- `chat.sh` locks 21 GB of RAM for UD-Q4_K_M and UD-Q4_K_XL past a context of 131,072: at 16 GB a full context
+  left some 1,700 of their experts to the drive.
+
+The app is as in 0.1.1, with this engine.
+
 ## 0.1.1 (2026-12-06)
 
 ### The engine (`engine/`)

@@ -159,6 +159,10 @@ pub fn trades(recent: &Recent, up: &[u32], down: &[u32], experts: usize, most: u
         }
     }
     for &id in down {
+        // Only a layer with one to come needs its least used: the others' are not weighed.
+        if best[id as usize / experts].is_none() {
+            continue;
+        }
         let (s, w) = (recent.of(id), &mut worst[id as usize / experts]);
         if w.map_or(true, |(t, other)| s < t || (s == t && id < other)) {
             *w = Some((s, id));

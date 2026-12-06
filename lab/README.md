@@ -61,6 +61,7 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | `qstart.py` | what a reply finds in memory when it starts, and what could be put there |
 | `qdrive.py` | what never waiting reads from the drive behind a written token, how much of it is wasted, and what a faster token leaves the drive |
 | `qcache.py` | the processor's cache as a tier: how well a guess names the experts the CPU will compute |
+| `qcachetrace.py` | the same question on a run's recorded routing (`engine run --learn`), with the engine's rule for what VRAM holds replayed: the layer's lately used RAM experts as the guess |
 | `qlookup.py` | drafts copied from the context: what a checking pass would have accepted |
 | `qparts.py` | where two traces of the engine (`KEYHOLE_TRACE`) first part in their picks, and whether it is a tie |
 | `tiersim.py` | a routing trace replayed through this PC's tiers, for gpt-oss (whose engine is gone: kept as it was, a text the Qwen sessions read) |
@@ -77,6 +78,8 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | `serve.py` | talks to `engine serve` as another program would, through chat completions |
 | `pagecheck.mjs`, `pageprobe.mjs` | a page a session wrote, opened in this PC's Edge without a window: its console, its controls worked one by one, frames a second, pictures; and whether its canvas answers a drag and its own buttons, pixel by pixel over time |
 | `session_log.py` | what a session's context was made of, from the server's log alone: by request, by kind of token, by the context held; and what taking stale parts out of the history would have cost (arithmetic, not a run) |
+| `logparts.py` | where a served session's written tokens went, from the engine's log: the milliseconds a token by part, by the context held and by the session's thirds |
+| `logpasses.py` | a served session's passes by the positions they checked, its drafts made and kept, and its reads by the tokens run, from the same log |
 | `agent.py`, `agent.sh` | a yardstick of what a coding agent needs, asked through `engine serve` |
 | `tasks.py` | a yardstick of questions whose answers are known by construction, made from a seed (`check`: its self-check) |
 | `serve-tasks.sh` | sends yardstick tasks to `engine serve` in short jobs |

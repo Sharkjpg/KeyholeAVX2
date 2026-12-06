@@ -230,6 +230,46 @@ pub fn shapes(count: usize, rounds: usize, flash: bool) {
     println!("the piece's products, ms: {}; each matrix in its fastest {:.1}", parts.join("; "), fastest_piece / 1e3);
 }
 
+/// kbench qforms [COUNT] [ROUNDS]: Qwen4-35B-A3B's dense Q8_0 products of a piece of COUNT
+/// positions, the batch's kernel by its form (`qwen4_kernels::batch_form`): as built, with its
+/// halving by pairs of threads (`trade`), and with it where a row has 512 weights or fewer
+/// (`batch`'s choice); us a matrix at the median of ROUNDS rounds in alternation, each
+/// form checked for the step kernel's bits at every position; then the piece's products in ms.
+pub fn forms(count: usize, rounds: usize) {
+    let gpu = Gpu::new().expect("a GPU");
+    let stamps = gpu.stamps(2);
+    let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&params, 0, &k::pos(0, count));
+    let forms = [("as built", false), ("by pairs", true), ("kept", false)];
+    println!("a piece of {count} positions, each Q8_0 product's batch kernel by form: us at the median of {rounds} rounds in alternation and T multiply-adds a second");
+    let mut piece = vec![0f64; forms.len()];
+    for (seed, &(name, format, rows, cols, runs)) in PRODUCTS_35B.iter().enumerate().filter(|(_, p)| p.1 == Format::Q8) {
+        let w = filled(&gpu, format.bytes(rows, cols), Fill::Quant, 700 + seed as u64);
+        let x = filled(&gpu, count * cols * 4, Fill::Floats(-1.0, 1.0), 800 + seed as u64);
+        let y = gpu.storage((count * rows * 4) as u64);
+        let period = format.period(cols);
+        let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64), ("PERIOD", period as f64)];
+        let step = gpu.kernel(&format.source(1, 1), &constants[..2]);
+        let step_bind = gpu.bind(&step, &[&params, &w, &x, &y]);
+        let want = read_back(&gpu, &[(&step, &step_bind, (count as u32, 256, rows.div_ceil(256) as u32))], &y, count * rows);
+        // "kept": `batch` as the engine makes it, its halving by pairs where a row has 512 weights or fewer.
+        let kernels: Vec<ComputePipeline> = forms.iter().map(|&(f, by_pairs)| gpu.kernel(&k::batch_form(format.source(k::RB, k::TB), rows, cols, by_pairs || (f == "kept" && cols <= 512)), &constants)).collect();
+        let binds: Vec<BindGroup> = kernels.iter().map(|kernel| gpu.bind(kernel, &[&params, &w, &x, &y])).collect();
+        let grid = (count.div_ceil(k::TB) as u32, 256, k::tiles(rows, period).div_ceil(256) as u32);
+        let same: Vec<bool> = (0..forms.len()).map(|i| read_back(&gpu, &[(&kernels[i], &binds[i], grid)], &y, count * rows) == want).collect();
+        let t = alternation(&gpu, stamps, rounds, forms.len(), |enc, i| pass(enc, &[(&kernels[i], &binds[i], grid)]), |enc, i| pass(enc, &[(&kernels[i], &binds[i], grid)]));
+        let us: Vec<f64> = t.iter().map(|(m, _)| m * 1e6).collect();
+        let macs = (rows * cols * count) as f64;
+        let parts: Vec<String> = forms.iter().zip(&us).zip(&same).map(|((f, u), s)| format!("{} {u:.0} ({:.2}){}", f.0, macs / u / 1e6, if *s { "" } else { " NOT THE BITS" })).collect();
+        println!("  {name}, {rows} x {cols}, {runs} a piece: {}", parts.join("; "));
+        for i in 0..forms.len() {
+            piece[i] += runs as f64 * us[i];
+        }
+    }
+    let parts: Vec<String> = forms.iter().zip(&piece).map(|(f, u)| format!("{} {:.1}", f.0, u / 1e3)).collect();
+    println!("the piece's Q8_0 products, ms: {}", parts.join("; "));
+}
+
 /// A candidate of `many`: its name, rows and pairs a workgroup, its halving spread or not, its
 /// workgroups in blocks of rows by columns or in the grid's order.
 type Shape = (String, usize, usize, bool, Option<(usize, usize)>);
@@ -358,5 +398,177 @@ pub fn many(count: usize, rounds: usize, experts: usize) {
     println!("a piece of {count} positions, 8 picks each among {experts} experts in VRAM: {pairs} pairs; the activation and the sum together {:.3} ms", rest[0].0 * 1e3);
     for (c, (name, ..)) in candidates.iter().enumerate() {
         println!("  {name}: {:.3} ms, {:.2} us a pair, {:.2} T multiply-adds a second; gate {:.3}, up {:.3}, down {:.3}{}", whole[c].0 * 1e3, whole[c].0 * 1e6 / pairs as f64, macs / whole[c].0 / 1e12, g[c].0 * 1e3, u[c].0 * 1e3, dn[c].0 * 1e3, if same[c] { "" } else { " NOT THE BITS" });
+    }
+}
+
+/// kbench pages FILE [READS] [THREADS...]: how fast the drive gives the n-gram rows' kind of read
+/// (qwen4/rows.rs): READS reads (32,768 unless given: a pair's rows) of one row of 136 bytes at a
+/// random place of FILE, each the one or two whole pages around it, unbuffered. First as the
+/// engine reads them, by THREADS threads (16, 64, 128 and 256 unless given) each with a handle of
+/// its own and one read at a time; then by one thread through one overlapped handle and a
+/// completion port, with as many reads in flight.
+pub fn pages(file: &std::path::Path, reads: usize, threads: &[usize]) {
+    use std::os::windows::fs::{FileExt, OpenOptionsExt};
+    const PAGE: u64 = 4096;
+    const ROW: u64 = 136;
+    let len = std::fs::metadata(file).expect("the file").len();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut places = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let at = seed % (len / ROW - 1) * ROW;
+        let first = at / PAGE * PAGE;
+        (first, ((at + ROW).div_ceil(PAGE) * PAGE - first) as usize)
+    };
+    for &n in threads {
+        let list: Vec<(u64, usize)> = (0..reads).map(|_| places()).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let t0 = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..n {
+                let handle = std::fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(file).expect("the file, unbuffered");
+                let (list, next) = (&list, &next);
+                scope.spawn(move || {
+                    let mut pages = vec![0u8; 3 * PAGE as usize];
+                    let skew = pages.as_ptr() as usize % PAGE as usize;
+                    let buffer = &mut pages[(PAGE as usize - skew) % PAGE as usize..][..2 * PAGE as usize];
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(at, n)) = list.get(i) else { break };
+                        handle.seek_read(&mut buffer[..n], at).expect("a read");
+                    }
+                });
+            }
+        });
+        let s = t0.elapsed().as_secs_f64();
+        println!("  {n} threads, a read each at a time: {reads} reads in {:.1} ms, {:.0} thousand a second", s * 1e3, reads as f64 / s / 1e3);
+    }
+    for &depth in threads {
+        let list: Vec<(u64, usize)> = (0..reads).map(|_| places()).collect();
+        let s = overlapped(file, &list, depth);
+        println!("  one thread, {depth} reads in flight through a completion port: {reads} reads in {:.1} ms, {:.0} thousand a second", s * 1e3, reads as f64 / s / 1e3);
+    }
+}
+
+/// The reads of `list` through one overlapped unbuffered handle and a completion port, `depth`
+/// at a time; seconds.
+fn overlapped(file: &std::path::Path, list: &[(u64, usize)], depth: usize) -> f64 {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: isize,
+    }
+    extern "system" {
+        fn CreateIoCompletionPort(file: isize, port: isize, key: usize, threads: u32) -> isize;
+        fn ReadFile(file: isize, buffer: *mut u8, bytes: u32, read: *mut u32, overlapped: *mut Overlapped) -> i32;
+        fn GetQueuedCompletionStatus(port: isize, bytes: *mut u32, key: *mut usize, overlapped: *mut *mut Overlapped, ms: u32) -> i32;
+        fn GetLastError() -> u32;
+    }
+    const PAGE: usize = 4096;
+    let handle = std::fs::OpenOptions::new().read(true).custom_flags(0x2000_0000 | 0x4000_0000).open(file).expect("the file, overlapped");
+    let raw = handle.as_raw_handle() as isize;
+    // Safety: plain Win32 calls on a handle this function owns; every OVERLAPPED and buffer below
+    // lives until its read has completed (the loop waits for every one before returning).
+    unsafe {
+        let port = CreateIoCompletionPort(raw, 0, 0, 1);
+        assert!(port != 0, "a completion port");
+        let mut memory = vec![0u8; (depth * 2 + 1) * PAGE];
+        let skew = (PAGE - memory.as_ptr() as usize % PAGE) % PAGE;
+        let base = memory.as_mut_ptr().add(skew);
+        let mut slots: Vec<Overlapped> = (0..depth).map(|_| Overlapped { internal: 0, internal_high: 0, offset: 0, offset_high: 0, event: 0 }).collect();
+        let first = slots.as_mut_ptr();
+        let start = |slot: usize, (at, n): (u64, usize)| {
+            let o = first.add(slot);
+            *o = Overlapped { internal: 0, internal_high: 0, offset: at as u32, offset_high: (at >> 32) as u32, event: 0 };
+            let ok = ReadFile(raw, base.add(slot * 2 * PAGE), n as u32, std::ptr::null_mut(), o);
+            assert!(ok != 0 || GetLastError() == 997, "a read started");
+        };
+        let t0 = std::time::Instant::now();
+        let mut next = 0;
+        while next < depth.min(list.len()) {
+            start(next, list[next]);
+            next += 1;
+        }
+        let mut done = 0;
+        while done < list.len() {
+            let (mut bytes, mut key, mut o) = (0u32, 0usize, std::ptr::null_mut());
+            let ok = GetQueuedCompletionStatus(port, &mut bytes, &mut key, &mut o, u32::MAX);
+            assert!(ok != 0, "a read done");
+            done += 1;
+            if next < list.len() {
+                start((o as usize - first as usize) / std::mem::size_of::<Overlapped>(), list[next]);
+                next += 1;
+            }
+        }
+        drop(slots);
+        t0.elapsed().as_secs_f64()
+    }
+}
+
+/// kbench qtiles MODEL: the CPU's product of an IQ4_NL expert for several vectors, as `kbench
+/// kqcore` times it (a task of the engine's experts: 32 rows of layer 0's gate, 128 of its down;
+/// in the core's cache; the best of 5 runs of 2,000 products on one core's first thread): the
+/// kernel that passes over all of every vector for each row (8 vectors a decode), against the
+/// columns in tiles for a group of rows, 4 vectors a decode, by rows a group and KB a tile. ns a
+/// block and vector, and whether every result has the first kernel's bits.
+pub fn tiles(path: &std::path::Path) {
+    for (part, rows) in [("gate", 32), ("down", 128)] {
+        tiles_of(path, part, rows);
+    }
+}
+
+fn tiles_of(path: &std::path::Path, part: &str, rows: usize) {
+    use keyhole_engine::gguf;
+    use keyhole_engine::mxfp4::{Format, Tiles};
+    use std::io::{Read, Seek, SeekFrom};
+    const REPS: usize = 2000;
+    let g = gguf::read(path).expect("the model file's header");
+    let t = &g.tensors[&format!("blk.0.ffn_{part}_exps.weight")];
+    assert!(t.typ == gguf::IQ4_NL, "IQ4_NL experts");
+    let cols = t.dims[0] as usize;
+    let mut w = vec![0u8; rows * cols / 32 * 18];
+    let mut file = std::fs::File::open(path).expect("the model file");
+    file.seek(SeekFrom::Start(t.offset)).expect("a seek");
+    file.read_exact(&mut w).expect("a read");
+    let fours = |group: usize, bytes: usize| Some(Tiles { group, bytes, per: 4, least: 1 });
+    let plans: [Option<Tiles>; 4] = [None, fours(8, 8 << 10), fours(16, 8 << 10), fours(8, 16 << 10)];
+    println!("IQ4_NL {part}, {rows} x {cols}: ns a block and vector (the first kernel; then 4 vectors a decode in tiles, by rows a group and KB a tile)");
+    for n in [1, 2, 3, 4, 8, 11, 16] {
+        let x = crate::cpu::floats(n * cols, 7);
+        let xs: Vec<&[f32]> = x.chunks(cols).collect();
+        let mut first = vec![];
+        let parts: Vec<String> = plans
+            .iter()
+            .map(|&plan| {
+                let mut y = vec![0f32; n * rows];
+                let run = || {
+                    crate::cpu::team(1, Some(&[0]), &|_| {
+                        let mut y = vec![0f32; n * rows];
+                        for _ in 0..REPS {
+                            let mut ys: Vec<&mut [f32]> = y.chunks_mut(rows).collect();
+                            Format::Iq4nl.gemv_many_by(&w, &xs, &mut ys, plan);
+                        }
+                        std::hint::black_box(&y);
+                    })
+                };
+                let best = (0..5).map(|_| run()).fold(f64::MAX, f64::min);
+                let mut ys: Vec<&mut [f32]> = y.chunks_mut(rows).collect();
+                Format::Iq4nl.gemv_many_by(&w, &xs, &mut ys, plan);
+                let bits: Vec<u32> = y.iter().map(|v| v.to_bits()).collect();
+                let same = if plan.is_none() { first = bits; "" } else if bits == first { "" } else { " NOT THE BITS" };
+                let ns = best * 1e9 / (REPS * n * rows * cols / 32) as f64;
+                match plan {
+                    None => format!("as built {ns:.3}"),
+                    Some(p) => format!("{} rows {} KB {ns:.3}{same}", p.group, p.bytes >> 10),
+                }
+            })
+            .collect();
+        println!("  {n} vectors: {}", parts.join("; "));
     }
 }

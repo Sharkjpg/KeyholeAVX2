@@ -25,14 +25,14 @@ mod router; // the router's picks
 mod experts; // the routed experts in VRAM, the shared one's activation
 mod ple; // the n-gram update
 
-pub use products::{q8, iq4, q4_0, q4, mixer_up};
+pub use products::{q8, iq4, q4_0, q4, mixer_up, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
 pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, lowrank, combine};
-pub use delta::{conv, delta, delta_held, delta_runs};
-pub use attention::{prep, attend, attend_scores, attend_groups, kv16};
+pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces};
+pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, kv16};
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
 pub use router::{pick, pick_size, rule};
-pub use experts::{gate_up, experts_in, experts_in_q8, experts_out, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
+pub use experts::{gate_up, experts_in, experts_in_plain, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
 pub use ple::{ple_c, ple_x, ple_hist};
 
 /// What every kernel of a run is told: the position of its first token, and how many follow.
@@ -192,9 +192,70 @@ pub fn blocked(source: String, block_rows: usize, block_positions: usize) -> Str
 /// q, k, v (13,312 rows of 2,560) took 7.4 ms for 16.1; spread, the products of rows of 320 and
 /// 640 weights half their time, and the three largest (16,480 and 13,312 rows of 2,560, and
 /// 2,560 of 6,144) 2 to 11% more than in blocks alone.
+///
+/// Where a row has 512 weights or fewer, its halving is done by pairs of threads (`trade`;
+/// `KEYHOLE_TRADE=0`: spread as before): a thread of such a product walks one or two words of a
+/// row and then halves 32 sums, which `spread` does with 63 dependent reads and writes of
+/// workgroup memory on one thread, and 8.5 KB of it (`kbench isa q8_batch_up`: 129 instructions on
+/// workgroup memory; by pairs 24, and 4 KB). At Qwen4-35B-A3B's shapes (kbench qforms, a piece of
+/// 1,024) the mixers' up products, 8,192 rows of 256, took 806 us for 1,155, the shared expert's
+/// down product, 2,048 rows of 512, 284 for 341; and the piece's layers up to their picks (kbench
+/// engine, at 8,192) 647.23 and 649.01 ms for 662.15 and 661.97, a piece of 300 183.43 and 182.55
+/// for 187.76 and 187.13. By pairs, the products of longer rows were 2 to 7% slower (the linear
+/// layers' input product 5,861 us for 5,689, the mixers' down products 592 for 552).
 pub fn batch(source: String, rows: usize, cols: usize) -> String {
-    let source = if rows < 2560 || cols < 2560 { spread(source) } else { source };
+    let by_pairs = cols <= 512 && std::env::var_os("KEYHOLE_TRADE").is_none_or(|v| v != "0");
+    batch_form(source, rows, cols, by_pairs)
+}
+
+/// `batch` with its halving by pairs of threads (`trade`), or as before.
+pub fn batch_form(source: String, rows: usize, cols: usize, by_pairs: bool) -> String {
+    let source = if by_pairs { trade(source) } else if rows < 2560 || cols < 2560 { spread(source) } else { source };
     blocked(source, 64, 16)
+}
+
+/// A batch's product (PRODUCT with RB rows and TB positions a workgroup, 32 sums a thread) with
+/// its halving done by pairs of threads: at the halving's step of `d` (32, 16, ..., 1), threads
+/// l and l ^ d each keep half of the sums they hold and give the other half to the other, through
+/// workgroup memory, and each adds what it is given to what it kept. Each add is the halving's
+/// (the sums of threads k and k + d of a (row, position), in either order, which an add does not
+/// see), so every output keeps its bits; thread 2 s ends with (row, position) s. Where PRODUCT
+/// and `spread` add each of the 32 (row, position)s' 63 pairs on one thread each, reading both
+/// sums from workgroup memory and writing the sum back, here each thread adds 31 or 32 and reads
+/// half of them, four to a load: 4 KB of workgroup memory where they hold 8 KB. Each sum a thread
+/// keeps is passed through an exclusive or with zero that the compiler cannot see is zero, so
+/// that it cannot order a thread's chain of adds otherwise (`spread`).
+pub fn trade(source: String) -> String {
+    let n = RB * TB;
+    assert_eq!(n, 32, "the halving by pairs is written for 32 sums a thread");
+    let mut text = String::from("    // The halving by pairs of threads (`trade`); zero is 0 for any count of positions.\n    let zero = pp.count >> 31u;\n");
+    for s in 0..n {
+        text += &format!("    var h{s} = acc[{s}u];\n");
+    }
+    let (mut m, mut d) = (n, 32);
+    while m > 1 {
+        let half = m / 2;
+        text += &format!("    let up{d} = (lane & {d}u) != 0u; // this thread keeps the upper half\n");
+        for j in 0..half.div_ceil(4) {
+            let given: Vec<String> = (4 * j..4 * j + 4).map(|i| if i < half { format!("select(h{}, h{i}, up{d})", half + i) } else { "0.0".into() }).collect();
+            text += &format!("    trade[{j}u * 64u + lane] = vec4<f32>({});\n", given.join(", "));
+        }
+        text += "    workgroupBarrier();\n";
+        for j in 0..half.div_ceil(4) {
+            text += &format!("    let g{d}_{j} = trade[{j}u * 64u + (lane ^ {d}u)];\n");
+        }
+        for i in 0..half {
+            text += &format!("    h{i} = bitcast<f32>(bitcast<u32>(select(h{i}, h{}, up{d}) + g{d}_{}[{}u]) ^ zero);\n", half + i, i / 4, i % 4);
+        }
+        text += "    workgroupBarrier();\n";
+        (m, d) = (half, d / 2);
+    }
+    text += "    trade[lane] = vec4<f32>(h0, 0.0, 0.0, 0.0);\n    workgroupBarrier();\n    let last = h0 + trade[lane ^ 1u].x;\n";
+    text += "    if ((lane & 1u) == 0u) {\n        let r = r0 + PERIOD * ((lane >> 1u) / T);\n        let t = first + (lane >> 1u) % T;\n";
+    let source = swap(&source, "var<workgroup> parts: array<f32, R * T * 64>; // [row * T + position][thread]\n", "var<workgroup> trade: array<vec4<f32>, 256>; // what a thread gives its pair: [vec4][thread]\n");
+    let tail = "    for (var s = 0u; s < R * T; s++) {\n        parts[s * 64u + lane] = acc[s];\n    }\n    for (var half = 32u; half > 0u; half >>= 1u) {\n        workgroupBarrier();\n        if (lane < half) {\n            for (var s = 0u; s < R * T; s++) {\n                parts[s * 64u + lane] += parts[s * 64u + lane + half];\n            }\n        }\n    }\n    workgroupBarrier();\n    if (lane < R * T) {\n        let r = r0 + PERIOD * (lane / T);\n        let t = first + lane % T;\n";
+    let source = swap(&source, tail, &text);
+    swap(&source, "= parts[lane * 64u];", "= last;")
 }
 
 /// How many rows apart the walks of rows of `words` words start at the same word (PRODUCT).

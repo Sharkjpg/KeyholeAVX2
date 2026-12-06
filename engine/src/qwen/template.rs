@@ -99,7 +99,7 @@ struct Prompt<'a> {
 
 impl Prompt<'_> {
     fn flush(&mut self) {
-        self.ids.extend(self.tok.encode_text(&self.text));
+        self.ids.extend(self.tok.encode_text_kept(&self.text));
         self.text.clear();
     }
 
@@ -168,6 +168,7 @@ fn declare(t: &Tool) -> String {
 /// turn from its `<|im_start|>` on: they stand in for the template's rendering of the message, and the template's
 /// `<|im_end|>\n` follows them (server.rs). An error is what the template's `raise_exception` says.
 pub fn render(tok: &Tokenizer, template: Template, messages: &[Message], tools: &[Tool], effort: Option<&str>, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
+    tok.render_begins(); // a conversation's texts are most often those of the render before (`encode_text_kept`)
     if template == Template::Qwen4 {
         return render_qwen4(tok, messages, tools, effort, own);
     }

@@ -206,6 +206,30 @@
 //! 233 and 233 of 249, 2.64e-2 and 2.71e-2, 5.6 and 5.6%. Two runs with 8 moves give the same
 //! trace.
 //!
+//! The moves that arrive late (moves.rs `Late`; KEYHOLE_LATE=0: as above). Where RAM holds every
+//! expert VRAM lacks (Qwen4-35B-A3B's 4-bit-experts file at 16 GB), a pass waited for its moves:
+//! for the packer and the copy engine before its checking run, and in a pass of one position
+//! for the packing behind its output (on the chat prompt of 10,000 tokens, 600 written: 0.3 to
+//! 0.5 ms a pass at 2 moves a step, about a millisecond at 8). Now a call of `trade` settles its
+//! moves where it did, the one that leaves VRAM leaves at once, and the one that comes stays
+//! RAM's, pinned there, while a thread of its own packs it over the pool once the next run's
+//! layers are done (while the GPU computes the output and the head drafts the next pass, when
+//! the CPU's experts do not run) and the copy engine copies it into the slot the other left. It
+//! becomes VRAM's at the start of the second run of the model after the run whose picks moved
+//! it, one run later than before and whatever the copies took: a run waits there for a copy that
+//! is late, so the hot set at each token follows from the tokens alone. A step then moves up to
+//! LATE_MOVES (8) in exact mode too: with RAM holding every expert, none that leaves is read
+//! from the drive again. Elsewhere (Flash-Next, the 8-bit file, a small RAM) the moves are as
+//! above. Replayed (the passes' sizes as the engine wrote them), arriving a pass later costs
+//! VRAM 0.2 to 1.0 points of the written picks. Measured on the chat prompt (600 tokens written,
+//! the head, one run each beside main's build in the same job): the most likely token, 5,388
+//! experts in VRAM 112.90 tok/s for 107.84 (RAM computed 8.0% of the picks for 11.9%), 3,955
+//! 100.30 for 92.44 (13.4% for 20.1%), 2,825 104.98 for 94.67 (18.0% for 27.4%); drawn as the
+//! server draws, 5,388 141.94 for 142.05 (11.0% for 11.7%: that reply gains little from moves),
+//! 3,955 107.30 for 99.38 (13.5% for 23.4%). A pass of one position drafts 0.08 to 0.10 ms for
+//! 0.36 to 0.47 and spends 1.06 to 1.10 ms after its layers for 1.42 to 1.51. Where an expert
+//! is computed moves the last bits and no pick (the gates without `--still`).
+//!
 //! A batch's moves and reads (results/archive/engine.md sections 11
 //! and 14). Once a layer's picks are known for every position, the experts the batch picked
 //! most that VRAM lacks trade places with the ones of the layer VRAM holds that it picked
@@ -219,6 +243,16 @@
 //! ahead. The CPU computes what RAM holds while the SSD reads what it lacks, then those CHUNK
 //! at a time as they arrive; behind them the SSD reads ahead the next layer's first guess of
 //! each position (the next layer's router on this layer's h′, on the GPU).
+//!
+//! Where the moves arrive late (moves.rs `Late`), those made once the layer is computed by a
+//! piece alone or by a pair's second piece arrive late too (`move_up_late`;
+//! KEYHOLE_LATE_PROMPTS=0: as above): the one that leaves VRAM leaves the tables then, the one
+//! that comes stays RAM's, pinned, and the moves' thread packs it once the GPU is done with the
+//! layer (two layers on) and the copy engine copies it into its slot, not the main thread over
+//! the pool and wgpu's queue. No piece uses the layer before the next one begins, and they
+//! arrive before it (or before the next run of the model, or the next step's moves are
+//! settled): every use of the layer finds VRAM holding what it held, so the read and the reply
+//! keep their bits. A pair's first piece makes them at once, as its second uses the layer next.
 //!
 //! What a prompt's piece may take from VRAM: a piece trades by its own counts, and what the
 //! model then writes is of another kind than what it just read (a tool's result, a file), so a
@@ -463,10 +497,10 @@ mod picture; // pictures and their places
 mod times; // where the time goes
 mod commands; // the engine's commands
 
-use layout::{spare, reach, spare_slots, vacate, returning, Dims, row_widths, beside, lay_out, clear_of};
-use encode::{Ahead, dispatch};
+use layout::{spare, reach, below, slot_sizes, deal_by_size, spare_slots, vacate, returning, Dims, row_widths, beside, lay_out, clear_of};
+use encode::{enc, Ahead, Enc, Made, dispatch};
 use warm::{WarmUp, WARM_MIB};
-use cpu_part::{CpuSplit, ReadRule};
+use cpu_part::{cpu_view, CpuPart, CpuSplit, ReadRule};
 pub use draft::head_flags;
 use draft::{behind, Head, Split, SplitRun, ALL};
 use room::{Lend, leaves, lenders, deal_lent};
@@ -476,7 +510,7 @@ pub use keep::Stay;
 use keep::{Checkpoint, Back};
 pub use picture::Picture;
 use picture::{frequencies, rope_table};
-use times::{Times, Watch};
+use times::{Couple, Hand, RunLog, Times, Watch};
 pub use commands::{is, runs, command};
 use commands::most_likely;
 #[cfg(test)]
@@ -522,6 +556,10 @@ const AGAIN: usize = 25;
 /// the memory they go through (`Qwen4::moved_room`: MOVED, or with the head what a pass's
 /// positions move at 8 each).
 const MOVES: [usize; 2] = [2, 8];
+/// The same where the moves arrive late (moves.rs `Late`), in either mode: they no longer hold
+/// a pass up, and with RAM holding every expert VRAM lacks none that leaves is read back from
+/// the drive (module documentation, "The moves that arrive late").
+const LATE_MOVES: usize = 8;
 const MOVED: usize = 16;
 /// `Qwen4::moves` until something sets it: MOVES, by the mode the step writes in.
 pub const BY_MODE: usize = usize::MAX;
@@ -710,6 +748,9 @@ struct Layer {
 }
 
 pub struct Qwen4 {
+    /// The moves that arrive late and the thread that packs them (`moves::Late`). First, so that
+    /// it is dropped first: its thread is done with the buffers below before they go.
+    late: moves::Late,
     gpu: Gpu,
     store: Store, // the experts in RAM, and the file's reads
     head: Option<Head>,
@@ -764,7 +805,12 @@ pub struct Qwen4 {
     /// from byte 0 on, `key_bytes` a position, and from slot `first` on the VRAM experts of the
     /// layers whose `home` it is. `first` is the slots the context's positions have reached
     /// (`make_room`): the experts have what the context has not, and leave as it fills.
+    /// `first` counts slots of the largest expert (`Store::expert_bytes`); a buffer whose slots
+    /// are smaller (`ones`) has its first expert at `below(first, ..)`.
     first: usize,
+    /// [layer]: the bytes of a slot of its experts' buffer (layout.rs `slot_sizes`): each layer's
+    /// own size in a file whose layers' experts differ in size, the largest otherwise.
+    ones: Vec<usize>,
     key_bytes: usize,
     home: Vec<usize>,
     held: Vec<usize>,  // [shared buffer]: the experts the load put in it: as many are in it again when a context starts again (`come_back`)
@@ -822,6 +868,11 @@ pub struct Qwen4 {
     /// What the caller says of the passes that follow, for `floor`: None, it takes the most
     /// likely token; Some(calls), it draws, and what is being written is a call or is not.
     pub sampled: Option<bool>,
+    /// What the caller's next draws will be, where it draws one number a token and knows it
+    /// (`sampling::Draws`): set before each pass, None where a token is not drawn so (the most
+    /// likely, a forced token).
+    pub draws: Option<crate::sampling::Draws>,
+    head_ten: Vec<(u32, f32)>, // the last draft step's ten most likely tokens and their logits (`head_top`)
     /// The recurrent layers' state has `copies` copies, the most drafts and one (k::RING), and
     /// is now in copy `ring`.
     copies: usize,
@@ -901,9 +952,9 @@ pub struct Qwen4 {
     events: Vec<[vk::Event; 2]>, // [layer]: h′ and the picks are in x_host; the CPU's sum is in cpu_host
     warm_up: Option<WarmUp>,     // a step's read of the next layer's weights while the GPU waits for the CPU
     split: Option<Box<Split>>,   // with the head, a pass's checking run in two half-runs
-    /// The next run's commands, every layer and its output in one command buffer, made while a
-    /// run's CPU waits for its picks (`step_inner`, `ahead_for`), and how they were made.
-    ahead: Vec<(Ahead, wgpu::CommandEncoder)>,
+    /// The next runs' commands, made while a run's CPU waits for its picks (`step_inner`,
+    /// `ahead_for`), each as far as it is made.
+    ahead: Vec<Made>,
     logits_staging: Buffer,
     logits: Vec<f32>,
     sum: Vec<f32>,
@@ -931,16 +982,18 @@ fn pack(store: &Store, ids: &[u32], out: &mut [u8]) {
     assert!(out.len() >= ids.len() * store.expert_bytes(), "too little room");
     let to = out.as_mut_ptr() as usize;
     // Safety: `out` holds the experts one after another, `expert_bytes` each.
-    unsafe { pack_to(store, ids, &(0..ids.len()).map(|i| to + i * store.expert_bytes()).collect::<Vec<usize>>()) }
+    unsafe { pack_to(store, ids, &(0..ids.len()).map(|i| to + i * store.expert_bytes()).collect::<Vec<usize>>(), store.expert_bytes()) }
 }
 
-/// `pack`, each expert into a place of its own: `places[i]` the address of `expert_bytes` bytes.
+/// `pack`, each expert into a place of its own: `places[i]` the address of `room` bytes, at least
+/// what the expert takes: `expert_bytes`, or of K-quants its layer's slot in VRAM (`Qwen4::ones`),
+/// the rest of which is made zero.
 ///
-/// Safety: every place is writable for `expert_bytes` bytes, and no two overlap.
-unsafe fn pack_to(store: &Store, ids: &[u32], places: &[usize]) {
+/// Safety: every place is writable for `room` bytes, and no two overlap.
+unsafe fn pack_to(store: &Store, ids: &[u32], places: &[usize], room: usize) {
     assert!(places.len() == ids.len(), "a place for every expert");
     if !store.kinds.is_empty() {
-        let (one, cols, ff) = (store.expert_bytes(), store.cols, store.ff);
+        let (one, cols, ff) = (room, store.cols, store.ff);
         // Each expert's matrices with their packings, and the bytes its layout takes of its slot.
         let experts: Vec<([(&[u8], crate::kquants::Kq); 3], usize)> = ids
             .iter()
@@ -981,20 +1034,34 @@ type Kinds<'a> = Option<(&'a [[crate::kquants::Kq; 3]], usize, usize)>;
 /// writable for an expert's bytes, and no two overlap.
 unsafe fn pack_from(sources: &[(usize, usize)], places: &[usize], matrix: usize, head: usize, body: usize, kq: Kinds) {
     assert!(sources.len() == 3 * places.len() && kq.is_none_or(|(kinds, ..)| kinds.len() == places.len()), "three matrices an expert");
-    // Task i writes matrix i % 3 of expert i / 3 at its place, and no other.
-    cpu::run(sources.len(), &|i| {
-        let (at, bytes) = sources[i];
-        let src = unsafe { std::slice::from_raw_parts(at as *const u8, bytes) };
-        match kq {
-            None => kernels::split(src, unsafe { std::slice::from_raw_parts_mut((places[i / 3] + i % 3 * matrix) as *mut u8, matrix) }, head, body),
-            Some((kinds, cols, ff)) => {
-                let (kind, gate) = (kinds[i / 3][i % 3], crate::kquant_kernels::Layout::new(cols, ff, kinds[i / 3]).gate);
-                let bytes = crate::kquant_kernels::vram_bytes(kind, ff, cols);
-                crate::kquant_kernels::pack(kind, src, unsafe { std::slice::from_raw_parts_mut((places[i / 3] + i % 3 * 16 * gate) as *mut u8, bytes) });
-            }
+    cpu::run(sources.len(), &|i| unsafe { pack_task(i, sources, places, matrix, head, body, kq) });
+}
+
+/// `pack_from` on the calling thread alone, one task after another: for the thread that packs a
+/// prompt's moves that arrive late (`moves::Mover`) while the pool computes the CPU's experts.
+/// Through the pool, which takes one call at a time, a layer's experts would wait for it.
+///
+/// Safety: as `pack_from`'s.
+unsafe fn pack_alone(sources: &[(usize, usize)], places: &[usize], matrix: usize, head: usize, body: usize, kq: Kinds) {
+    assert!(sources.len() == 3 * places.len() && kq.is_none_or(|(kinds, ..)| kinds.len() == places.len()), "three matrices an expert");
+    (0..sources.len()).for_each(|i| unsafe { pack_task(i, sources, places, matrix, head, body, kq) });
+}
+
+/// Task i of `pack_from`: matrix i % 3 of expert i / 3 at its place, and no other.
+///
+/// Safety: as `pack_from`'s.
+unsafe fn pack_task(i: usize, sources: &[(usize, usize)], places: &[usize], matrix: usize, head: usize, body: usize, kq: Kinds) {
+    let (at, bytes) = sources[i];
+    let src = unsafe { std::slice::from_raw_parts(at as *const u8, bytes) };
+    match kq {
+        None => kernels::split(src, unsafe { std::slice::from_raw_parts_mut((places[i / 3] + i % 3 * matrix) as *mut u8, matrix) }, head, body),
+        Some((kinds, cols, ff)) => {
+            let (kind, gate) = (kinds[i / 3][i % 3], crate::kquant_kernels::Layout::new(cols, ff, kinds[i / 3]).gate);
+            let bytes = crate::kquant_kernels::vram_bytes(kind, ff, cols);
+            crate::kquant_kernels::pack(kind, src, unsafe { std::slice::from_raw_parts_mut((places[i / 3] + i % 3 * 16 * gate) as *mut u8, bytes) });
         }
-        crate::gpu::wrote_host(); // `out` is a host buffer the GPU copies from, and this task's thread wrote it
-    });
+    }
+    crate::gpu::wrote_host(); // `out` is a host buffer the GPU copies from, and this task's thread wrote it
 }
 
 /// FNV-1a over 32-bit words: equal hashes, the same bits.

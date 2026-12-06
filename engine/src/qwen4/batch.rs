@@ -14,6 +14,43 @@ const CHUNK: usize = 16;
 const GUESSES: usize = 1;
 const LONG_GUESSES: usize = 10;
 
+/// With KEYHOLE_TIMELINE=L (and KEYHOLE_TIMES), the moments of layer L and of the next layer's
+/// first submission of every piece or pair on the CPU's clock (`moment`), which `piece_times`
+/// prints beside the GPU's stamps of that layer: who waits for whom inside a layer.
+fn timeline() -> Option<usize> {
+    static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| std::env::var("KEYHOLE_TIMELINE").ok().and_then(|v| v.parse().ok()))
+}
+
+thread_local! {
+    static LINE: std::cell::RefCell<Vec<(usize, usize, &'static str, Instant)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// Notes the moment `what` of run `who`'s layer `l` (`timeline`).
+fn moment(l: usize, who: usize, what: &'static str) {
+    if timeline().is_some() {
+        LINE.with(|line| line.borrow_mut().push((who, l, what, Instant::now())));
+    }
+}
+
+/// The GPU's moments of a piece or pair (`gpu_moment`): their places on the GPU's clock, and
+/// each one's run, layer and name.
+const GPU_MOMENTS: u32 = 4096;
+thread_local! {
+    static GPU_LINE: std::cell::RefCell<(Option<vk::QueryPool>, Vec<(usize, usize, &'static str)>)> = const { std::cell::RefCell::new((None, vec![])) };
+    /// With KEYHOLE_TIMELINE, of each run of a piece or pair, summed over its layers: the experts
+    /// its CPU computed and their (expert, position) pairs, those its scratch took and theirs.
+    static COUNTED: std::cell::RefCell<[[usize; 4]; 2]> = const { std::cell::RefCell::new([[0; 4]; 2]) };
+}
+
+/// The first `to.len()` 4-byte words of `back` into `to`, bytes as they are (a GPU's buffer and
+/// this machine are both little-endian: what `from_le_bytes` gives).
+fn copy_words<T: Copy>(back: &[u8], to: &mut [T]) {
+    assert!(std::mem::size_of::<T>() == 4 && back.len() >= 4 * to.len(), "4-byte words, as many as asked");
+    // Safety: `to` is `to.len()` words of plain 4 bytes (u32 or f32), `back` has at least as many bytes.
+    unsafe { std::ptr::copy_nonoverlapping(back.as_ptr(), to.as_mut_ptr() as *mut u8, 4 * to.len()) }
+}
+
 /// What a long batch's experts on the GPU need (`grouped`): the kernels (k::experts_many for
 /// gate, up and down, many_act, many_sum), their runs on a layer's VRAM experts and on the
 /// scratch, their tables, and how much fits. The scratch and the pairs' results are in buffers
@@ -29,7 +66,8 @@ pub(super) struct Grouped {
     pub(super) xrow: Buffer,         // [pair]: its position
     pub(super) take: Buffer,         // [position][used]: the pair of that pick, or NONE
     pub(super) tiles: [[u32; 2]; 2], // a product's workgroups for all the rows in y and z: of gate and up, of down
-    pub(super) unit: u32,            // a slot's first word (IQ4_NL, Q8_0) or vec4 (K-quants, kquant_kernels::experts_many) in its buffer
+    pub(super) unit: u32,            // a slot's first word (IQ4_NL, Q8_0) or vec4 (K-quants, kquant_kernels::experts_many) in the scratch
+    pub(super) units: Vec<u32>,      // [layer]: the same in its VRAM buffer, whose slots are its own (`Qwen4::ones`)
     pub(super) column: usize,        // most pairs a column of workgroups takes
     /// A round of pairs holds every pair of its positions, so that a position's experts are
     /// added in the order of its picks in one run of the sum, as a step adds them (K-quants'
@@ -84,6 +122,29 @@ pub(super) enum Settle {
     Second(FirstUsed),
 }
 
+/// A run's layer whose experts are computed and whose RAM's room is still to be made
+/// (`layer_settle`): the layer, how many moves it made before its experts, those left for after
+/// them, the experts its CPU computed, those its scratch took, how many positions picked each
+/// expert, how its room is made, what it read ahead for the next layer, and whether it is long.
+pub(super) struct Settling {
+    l: usize,
+    moved: usize,
+    later: Vec<(usize, usize)>,
+    ids: Vec<u32>,
+    sent: Vec<bool>,
+    uses: Vec<usize>,
+    with: Settle,
+    ahead: Vec<u32>,
+    long: bool,
+}
+
+/// Whether RAM's room after a layer is made before the next layer is submitted, as it was
+/// (KEYHOLE_SETTLE_FIRST=1, to compare), rather than after it (`layer_settle`).
+pub(super) fn settle_first() -> bool {
+    static FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FIRST.get_or_init(|| std::env::var("KEYHOLE_SETTLE_FIRST").is_ok_and(|v| v == "1"))
+}
+
 /// What a pair's first piece used of a layer: how many of its positions picked each expert,
 /// the experts its CPU computed, those its scratch took, those its moves sent back to RAM, and
 /// what was read ahead for it.
@@ -96,6 +157,32 @@ pub(super) struct FirstUsed {
 }
 
 impl Qwen4 {
+    /// With KEYHOLE_TIMELINE, the GPU writes its clock at this point of `enc` once all before it
+    /// is done (`timeline`): the moment `what` of run `who`'s layer `l`.
+    fn gpu_moment(&self, enc: &mut wgpu::CommandEncoder, l: usize, who: usize, what: &'static str) {
+        if timeline().is_none() || self.times.is_none() {
+            return;
+        }
+        GPU_LINE.with(|line| {
+            let mut line = line.borrow_mut();
+            let pool = *line.0.get_or_insert_with(|| self.gpu.stamps(GPU_MOMENTS));
+            let index = line.1.len() as u32;
+            if index < GPU_MOMENTS {
+                self.gpu.stamp(enc, pool, index, (index == 0).then_some(GPU_MOMENTS));
+                line.1.push((who, l, what));
+            }
+        });
+    }
+
+    /// `gpu_moment` in a submission of its own.
+    fn gpu_moment_alone(&self, l: usize, who: usize, what: &'static str) {
+        if timeline().is_some() && self.times.is_some() {
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            self.gpu_moment(&mut enc, l, who, what);
+            self.gpu.queue.submit([enc.finish()]);
+        }
+    }
+
     /// Runs `tokens` through the model from the current position on, `batch_max` at a time
     /// (module documentation), and returns the logits after the last, or with `all` after every
     /// one ([position][vocab]): the server's call for a prompt. `routed` is then
@@ -144,17 +231,31 @@ impl Qwen4 {
         // Pieces as long as the buffers hold, and with `record` as the record buffer holds. A
         // short one goes as a step does (`step_inner`): a piece pays some 24 ms of hand-offs
         // that a step does not (48 round trips of a layer).
-        let most = self.batch_max.clamp(1, if self.record { RECORDED.min(self.made) } else { self.made });
+        let most = self.most();
         let runs: Vec<&[u32]> = tokens.chunks(most).collect();
-        let mut next = 0;
+        // The tokens the caller's next call starts with (`batch_next`), whose n-gram rows this
+        // call's last piece reads ahead.
+        let hinted = self.ngram_reader().hinted();
+        let (mut next, mut taken) = (0, 0);
         while next < runs.len() {
-            // Two pieces as a pair (`pair`, KEYHOLE_PAIRS) where both are long; the head's run
-            // below is then the second's, the first's having been made inside `pair`.
+            // Two pieces as a pair (`pair`, KEYHOLE_PAIRS) where both are long, or a piece's two
+            // halves where it is short (`halves`); the head's run below is then the second's,
+            // the first's having been made inside `pair`.
             let paired = runs.get(next + 1).copied().filter(|&b| self.pairs_with(runs[next], b));
-            let run = paired.unwrap_or(runs[next]);
+            let (first, run) = match (paired, self.halves(runs[next])) {
+                (Some(b), _) => (Some(runs[next]), b),
+                (None, Some(at)) => (Some(&runs[next][..at]), &runs[next][at..]),
+                (None, None) => (None, runs[next]),
+            };
             next += 1 + paired.is_some() as usize;
-            let out = match (paired, run.len() <= self.short) {
-                (Some(b), _) => self.pair(runs[next - 2], b, all)?,
+            taken += first.map_or(0, |a| a.len()) + run.len();
+            // What the next piece or pair will ask the n-gram rows of (`rows_ahead`).
+            let following = match taken < tokens.len() {
+                true => &tokens[taken..][..self.first_rows(&tokens[taken..])],
+                false => &hinted[..],
+            };
+            let out = match (first, run.len() <= self.short) {
+                (Some(a), _) => self.pair(a, run, all, following)?,
                 (None, true) => {
                     // A prompt is routed exactly, never waiting too.
                     let never = std::mem::replace(&mut self.no_wait, false);
@@ -164,7 +265,7 @@ impl Qwen4 {
                     done?;
                     self.logits.clone()
                 }
-                (None, false) => self.piece(run, all)?,
+                (None, false) => self.piece(run, all, following)?,
             };
             // The head, if it is loaded, keeps up with the run: its positions' entries in its
             // cache. Only a short run with every output has written the last layer back on its rows.
@@ -193,6 +294,32 @@ impl Qwen4 {
         Ok(logits)
     }
 
+    /// Positions a piece of `batch` takes at most: as the buffers hold, and with `record` as the
+    /// record buffer holds.
+    fn most(&self) -> usize {
+        self.batch_max.clamp(1, if self.record { RECORDED.min(self.made) } else { self.made })
+    }
+
+    /// How many of `tokens` a call of `batch` with them takes into its first piece, or its first
+    /// pair: the tokens whose n-gram rows it asks for first.
+    fn first_rows(&self, tokens: &[u32]) -> usize {
+        let mut runs = tokens.chunks(self.most());
+        match (runs.next(), runs.next()) {
+            (Some(a), Some(b)) if self.pairs_with(a, b) => a.len() + b.len(),
+            (Some(a), _) => a.len(),
+            _ => 0,
+        }
+    }
+
+    /// Says what the next call of `batch` will start with, `tokens` from the position where this
+    /// call ends (a server's prompt goes in calls of `call_size`): this call's last piece reads
+    /// their n-gram rows while its layers run (`rows_ahead`). Taken by the next call of `batch`,
+    /// whatever it is given; rows read for other tokens are dropped.
+    pub fn batch_next(&mut self, tokens: &[u32]) {
+        let first = self.first_rows(tokens);
+        self.ngram_reader().hint(&tokens[..first]);
+    }
+
     /// Whether these tokens can go on from the current position: in the vocabulary, and room in
     /// the context.
     pub(super) fn fits(&self, tokens: &[u32]) -> io::Result<()> {
@@ -206,17 +333,27 @@ impl Qwen4 {
     }
 
     /// One piece of a batch, at most `batch_max` tokens: every layer for all of them, then the
-    /// output for the last (or with `all` for each).
-    fn piece(&mut self, tokens: &[u32], all: bool) -> io::Result<Vec<f32>> {
+    /// output for the last (or with `all` for each). `following`: the tokens the next piece or
+    /// pair starts with, whose n-gram rows are read once this piece's are taken (`rows_ahead`).
+    fn piece(&mut self, tokens: &[u32], all: bool, following: &[u32]) -> io::Result<Vec<f32>> {
         let mut parts = self.pieces_begin(&[tokens])?;
         let p = &mut parts[0];
+        self.rows_at(&mut [&mut *p], 0, following)?;
+        self.layer_up(p, 0);
         for l in 0..self.layers {
-            if l == self.hist.0 {
-                self.rows_due(&mut [&mut *p])?;
-            }
-            self.layer_up(p, l);
             let (ahead, uses) = self.layer_picks(p, l)?;
-            self.layer_experts(p, l, ahead, &uses, Settle::Alone)?;
+            // RAM's room once the next layer is submitted (`layer_settle`).
+            let mut settling = Some(self.layer_experts(p, l, ahead, &uses, Settle::Alone)?);
+            if settle_first() {
+                self.layer_settle(p, settling.take().expect("the layer"))?;
+            }
+            if l + 1 < self.layers {
+                self.rows_at(&mut [&mut *p], l + 1, following)?;
+                self.layer_up(p, l + 1);
+            }
+            if let Some(settling) = settling {
+                self.layer_settle(p, settling)?;
+            }
         }
         self.pieces_touch(p.count);
         self.piece_times(p, &format!("a piece of {}", p.count));
@@ -239,6 +376,7 @@ impl Qwen4 {
         let recorded = self.recorded(); // positions a layer has in the record buffer
         assert!(!self.record || count <= recorded, "a batch records at most {recorded} positions");
         self.moves_made()?; // a pass's, if no draft step came after it
+        self.copied(); // and a short piece's that arrive late (moves.rs `Late`): VRAM's before this piece trades
         self.record_room();
         self.make_room(self.pos + count)?;
         self.lend_out(count)?; // the rows lent: before their next writes, which this piece's are
@@ -303,7 +441,8 @@ impl Qwen4 {
         }
         self.stats.ssd += t0.elapsed().as_secs_f64();
         if self.times.is_some() {
-            println!("  waited for the n-gram layer's rows {:.1} ms, after the layers before it", 1e3 * t0.elapsed().as_secs_f64());
+            let (read, asked, took) = self.ngram_reader().last();
+            println!("  waited for the n-gram layer's rows {:.1} ms, after the layers before it; they were {read} reads for {asked} rows, done {:.1} ms after they were asked for", 1e3 * t0.elapsed().as_secs_f64(), 1e3 * took);
         }
         Ok(())
     }
@@ -353,6 +492,7 @@ impl Qwen4 {
         if let Some(pool) = clock {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32, (l == 0).then_some(4 * layers as u32));
         }
+        self.gpu_moment(&mut enc, l, p.who, "up begins");
         dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &jobs.mixer, count);
         if self.record {
             enc.copy_buffer_to_buffer(&self.h, 0, &self.record_buffer, ((l * self.recorded() + p.first) * d * 4) as u64, (count * d * 4) as u64);
@@ -365,6 +505,7 @@ impl Qwen4 {
         if let Some(pool) = clock {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 1, None);
         }
+        self.gpu_moment(&mut enc, l, p.who, "picks done");
         // A pair's second piece's x, to where it waits after the n-gram layer (`Pair::moved`).
         if let Some((_, from, to, bytes)) = self.pair.as_ref().map(|pair| &pair.moved).filter(|moved| p.who > 0 && moved.0 == l) {
             enc.copy_buffer_to_buffer(from, 0, to, 0, count as u64 * bytes);
@@ -375,7 +516,9 @@ impl Qwen4 {
         if !jobs.guess.is_empty() {
             enc.copy_buffer_to_buffer(&self.rows.guess, 0, staging[2], 0, (count * (experts + 1) * 4) as u64);
         }
+        self.gpu_moment(&mut enc, l, p.who, "picks copied back");
         self.gpu.queue.submit([enc.finish()]);
+        moment(l, p.who, "up to the picks submitted");
     }
 
     /// The picks of a run's layer `l`, h′ and the guesses, read back once the GPU has them: what
@@ -390,28 +533,49 @@ impl Qwen4 {
             }
         };
         let guessing = !self.layer[l].guess.is_empty();
-        let (picks, x, mut guess) = (&mut p.picks, &mut p.x, vec![]);
-        self.gpu.read(&staging[..2 + guessing as usize], |i, back| {
-            let words = back.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-            match i {
-                0 => picks.iter_mut().zip(words).for_each(|(o, w)| *o = w),
-                1 => x.iter_mut().zip(words).for_each(|(o, w)| *o = f32::from_bits(w)),
-                _ => guess.extend(words.take(count * (experts + 1)).map(f32::from_bits)),
+        let who = p.who;
+        let (picks, x, mut guess) = (&mut p.picks, &mut p.x, vec![0f32; if guessing { count * (experts + 1) } else { 0 }]);
+        moment(l, who, "waits for the picks");
+        // Each copied as it is: 4-byte words of this machine's order (h′ alone 8 MB at 1,024
+        // positions, which a word at a time took some 0.4 ms).
+        self.gpu.read(&staging[..2 + guessing as usize], |i, back| match i {
+            0 => {
+                moment(l, who, "picks mapped");
+                copy_words(back, picks)
             }
+            1 => copy_words(back, x),
+            _ => copy_words(back, &mut guess),
         });
+        moment(l, who, "picks read back");
         // What to read ahead: of every position, the first GUESSES experts the next layer's
         // router picks on this layer's h′ (a guess, computed by the GPU).
         let guesses = if count >= self.long { LONG_GUESSES } else { GUESSES };
+        // Each position's first, over the pool's threads where they are many (1,024 positions'
+        // took the main thread some 0.5 ms), each as alone; then taken in the positions' order.
+        let rows = guess.len() / (experts + 1);
+        let mut best = vec![0u32; rows * guesses];
+        let tasks = if rows >= 128 { 16 } else { 1 };
+        let (per, to) = (rows.div_ceil(tasks).max(1), best.as_mut_ptr() as usize);
+        let first = |task: usize| {
+            let mut order: Vec<usize> = Vec::with_capacity(experts);
+            for r in (task * per..(task * per + per).min(rows)).filter(|_| guesses > 0) {
+                let row = &guess[r * (experts + 1)..][..experts + 1];
+                (order.clear(), order.extend(0..experts));
+                order.select_nth_unstable_by(guesses - 1, |&a, &b| row[b].total_cmp(&row[a]));
+                // Safety: row r's `guesses` places of `best` are this task's alone.
+                order[..guesses].iter().enumerate().for_each(|(i, &e)| unsafe { *(to as *mut u32).add(r * guesses + i) = e as u32 });
+            }
+        };
+        match tasks {
+            1 => first(0),
+            _ => cpu::run(tasks, &first),
+        }
         let mut ahead = vec![];
         let mut seen = vec![false; experts];
-        for row in guess.chunks_exact(experts + 1) {
-            let mut best: Vec<usize> = (0..experts).collect();
-            best.select_nth_unstable_by(guesses - 1, |&a, &b| row[b].total_cmp(&row[a]));
-            for &e in &best[..guesses] {
-                let id = ((l + 1) * experts + e) as u32;
-                if self.slot[id as usize] == NONE && !std::mem::replace(&mut seen[e], true) && !self.store.holds(id) {
-                    ahead.push(id);
-                }
+        for &e in &best {
+            let (e, id) = (e as usize, ((l + 1) * experts + e as usize) as u32);
+            if self.slot[id as usize] == NONE && !std::mem::replace(&mut seen[e], true) && !self.store.holds(id) {
+                ahead.push(id);
             }
         }
         let mut uses = vec![0; experts]; // how many positions picked each of the layer's experts
@@ -428,15 +592,15 @@ impl Qwen4 {
         }
         self.stats.gpu += p.since.elapsed().as_secs_f64();
         p.laps[0] += p.since.elapsed().as_secs_f64();
+        moment(l, who, "picks used");
         Ok((ahead, uses))
     }
 
     /// The experts of a run's layer `l`, once its picks are in hand: the moves, the GPU's
     /// experts (the shared one and VRAM's; a long piece's by expert, with RAM's most picked
-    /// through the scratch), the CPU's, then RAM's room as `with` says, and the CPU's sum where
-    /// the next layer takes it. A pair's first piece returns what it used of the layer, for its
-    /// second's `settle`.
-    pub(super) fn layer_experts(&mut self, p: &mut Part, l: usize, ahead: Vec<u32>, uses: &[usize], with: Settle) -> io::Result<Option<FirstUsed>> {
+    /// through the scratch), the CPU's, and the CPU's sum where the next layer takes it. Returns
+    /// what RAM's room after the layer needs (`layer_settle`).
+    pub(super) fn layer_experts(&mut self, p: &mut Part, l: usize, ahead: Vec<u32>, uses: &[usize], with: Settle) -> io::Result<Settling> {
         let (count, d, experts) = (p.count, self.d, self.experts);
         let clock = if p.who == 0 { self.times.as_ref().and_then(|t| t.piece_pool) } else { None };
         let mark = Instant::now();
@@ -451,6 +615,7 @@ impl Qwen4 {
             }
         };
         self.move_up(l, &now)?;
+        moment(l, p.who, "moves made");
         // The GPU's experts, while the CPU computes its own. A long piece's by expert, and
         // with them the most picked of RAM's (`long_experts`): no longer a step's bits.
         let since = Instant::now();
@@ -459,6 +624,7 @@ impl Qwen4 {
         if let Some(pool) = clock {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 2, None);
         }
+        self.gpu_moment(&mut enc, l, p.who, "experts begin");
         if long {
             enc.clear_buffer(&self.grouped.sums, 0, Some((count * d * 4) as u64));
         }
@@ -478,13 +644,16 @@ impl Qwen4 {
         if let Some(pool) = clock {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 3, None);
         }
+        self.gpu_moment(&mut enc, l, p.who, "shared and VRAM experts done");
         self.gpu.queue.submit([enc.finish()]);
         self.stats.gpu += since.elapsed().as_secs_f64();
         p.laps[1] += mark.elapsed().as_secs_f64();
         let (sent, late) = if long { self.long_experts(p.who, l, count, &p.picks, uses, &mut p.laps)? } else { (vec![], vec![]) };
-        let (mark, drive) = (Instant::now(), self.stats.ssd);
-        let ids = self.cpu_layer(l, &p.x, &p.picks, count, &ahead, &sent, &mut p.sums)?;
-        p.laps[6] += mark.elapsed().as_secs_f64();
+        moment(l, p.who, "the GPU's experts submitted");
+        let (since, drive) = (Instant::now(), self.stats.ssd);
+        let ids = self.cpu_layer(p.who, l, &p.x, &p.picks, count, &ahead, &sent, &mut p.sums)?;
+        p.laps[6] += since.elapsed().as_secs_f64();
+        moment(l, p.who, "the CPU's experts done");
         p.split[0] += self.stats.ssd - drive;
         // Those of the scratch's experts that were still to be read, now that the CPU's are
         // done; their picks were the drive's (`cpu_layer` counted all the scratch's as RAM's).
@@ -495,10 +664,23 @@ impl Qwen4 {
         p.laps[7] += mark.elapsed().as_secs_f64();
         let read: usize = late.iter().map(|&e| uses[e]).sum();
         (self.stats.from_ram, self.stats.from_ssd) = (self.stats.from_ram - read, self.stats.from_ssd + read);
+        self.gpu.queue.write_buffer(&self.cpu_in, 0, bytes(&p.sums));
+        moment(l, p.who, "the CPU's sum written");
+        Ok(Settling { l, moved: now.len(), later, ids, sent, uses: uses.to_vec(), with, ahead, long })
+    }
+
+    /// RAM's room after a run's layer (`layer_experts`), as `with` says: once the next layer is
+    /// submitted, so that the GPU need not wait for it. Nothing in between asks the store or
+    /// moves an expert (the next layer's submission, the n-gram rows), so RAM and VRAM end as
+    /// they would have. Off with KEYHOLE_SETTLE_FIRST=1 (`settle_first`). A pair's first piece
+    /// returns what it used of the layer, for its second's `settle`.
+    pub(super) fn layer_settle(&mut self, p: &mut Part, s: Settling) -> io::Result<Option<FirstUsed>> {
+        let Settling { l, moved, later, ids, sent, uses, with, ahead, long } = s;
+        let experts = self.experts;
         let mark = Instant::now();
         let first = match with {
             Settle::Alone => {
-                self.settle(l, uses, &later, &ids, &sent, true)?;
+                self.settle(l, &uses, &later, &ids, &sent, true)?;
                 (p.laps[6], p.split[1]) = (p.laps[6] + mark.elapsed().as_secs_f64(), p.split[1] + mark.elapsed().as_secs_f64());
                 // A long piece guesses ten a position: what it read for nothing makes room first.
                 if long {
@@ -509,13 +691,13 @@ impl Qwen4 {
             // A pair's first piece makes its moves; RAM makes room once the second is done with
             // the layer too, which needs most of the same experts.
             Settle::First => {
-                self.settle(l, uses, &later, &ids, &sent, false)?;
+                self.settle(l, &uses, &later, &ids, &sent, false)?;
                 (p.laps[6], p.split[1]) = (p.laps[6] + mark.elapsed().as_secs_f64(), p.split[1] + mark.elapsed().as_secs_f64());
                 let left = later.iter().map(|&(_, down)| (l * experts + down) as u32).collect();
-                Some(FirstUsed { uses: uses.to_vec(), ids, sent, left, guessed: std::mem::take(&mut p.guessed) })
+                Some(FirstUsed { uses, ids, sent, left, guessed: std::mem::take(&mut p.guessed) })
             }
             Settle::Second(first) => {
-                let uses: Vec<usize> = first.uses.iter().zip(uses).map(|(a, b)| a + b).collect();
+                let uses: Vec<usize> = first.uses.iter().zip(&uses).map(|(a, b)| a + b).collect();
                 let sent: Vec<bool> = match (first.sent.is_empty(), sent.is_empty()) {
                     (false, false) => first.sent.iter().zip(&sent).map(|(a, b)| *a || *b).collect(),
                     (true, _) => sent,
@@ -533,16 +715,26 @@ impl Qwen4 {
             }
         };
         p.guessed = ahead;
+        moment(l, p.who, "RAM's room made");
         if self.trace.is_some() {
-            let (moved, xh, ph, sh, pos) = ((now.len(), later.len()), fnv_f(&p.x), fnv(p.picks.iter().copied()), fnv_f(&p.sums), p.pos);
+            let (moved, xh, ph, sh, pos) = ((moved, later.len()), fnv_f(&p.x), fnv(p.picks.iter().copied()), fnv_f(&p.sums), p.pos);
             self.traced(|m| {
                 let (slot, ram) = (fnv(m.slot[l * experts..][..experts].iter().copied()), fnv((0..experts).map(|e| m.store.holds((l * experts + e) as u32) as u32)));
                 format!("B {pos} {l} x {xh:016x} picks {ph:016x} sums {sh:016x} slot {slot:016x} ram {ram:016x} moves {moved:?}")
             });
         }
-        self.gpu.queue.write_buffer(&self.cpu_in, 0, bytes(&p.sums));
         p.since = Instant::now();
         Ok(first)
+    }
+
+    /// The layer's n-gram rows where layer `l` is the one that takes them (`rows_due`), and
+    /// then the next run's read ahead (`rows_ahead`).
+    pub(super) fn rows_at(&mut self, parts: &mut [&mut Part], l: usize, following: &[u32]) -> io::Result<()> {
+        if l == self.hist.0 {
+            self.rows_due(parts)?;
+            self.rows_ahead(following);
+        }
+        Ok(())
     }
 
     /// With KEYHOLE_TIMES, where a run's layers spent their time (`name` says which run).
@@ -577,6 +769,73 @@ impl Qwen4 {
                     }
                     let [up, before, shared, tables, by_expert, after] = parts.map(|s| 1e3 * s / (layers - 1) as f64);
                     println!("  on the GPU's clock, ms from a layer's start to the next's: up to the picks {up:.1}, until the shared expert {before:.1} (copies, and a pair's second piece's experts and layer), the shared and VRAM experts {shared:.1}, until the experts by expert {tables:.1}, those {by_expert:.1}, until the next layer {after:.1}: {:.1}", up + before + shared + tables + by_expert + after);
+                }
+            } else if let Some(piece) = t.piece_pool {
+                // A piece that is not long: the same parts without the experts by expert.
+                let s = self.gpu.stamped(piece, 4 * layers as u32);
+                let mut parts = [0.0f64; 4];
+                for l in 0..layers - 1 {
+                    s[4 * l..][..5].windows(2).zip(parts.iter_mut()).for_each(|(w, part)| *part += w[1].saturating_sub(w[0]) as f64 / 1e9);
+                }
+                let [up, before, experts, after] = parts.map(|s| 1e3 * s / (layers - 1) as f64);
+                println!("  on the GPU's clock, ms from a layer's start to the next's: up to the picks {up:.2}, until the shared and VRAM experts {before:.2}, those {experts:.2}, until the next layer {after:.2}: {:.2}", up + before + experts + after);
+            }
+            // KEYHOLE_TIMELINE: the layer's moments on the CPU's clock from the first, and its
+            // stamps on the GPU's from its start.
+            if let (Some(at), Some(piece)) = (timeline().filter(|&at| at + 1 < layers), t.piece_pool) {
+                let s = self.gpu.stamped(piece, 4 * layers as u32);
+                let gpu: Vec<String> = ["the picks done", "the shared and VRAM experts begin", "they end", "the next layer begins"].iter().enumerate().map(|(i, what)| format!("{what} {:.2}", s[4 * at + 1 + i].saturating_sub(s[4 * at]) as f64 / 1e6)).collect();
+                println!("  layer {at} on the GPU's clock, ms from its start: {}", gpu.join(", "));
+                let line = LINE.with(|line| std::mem::take(&mut *line.borrow_mut()));
+                let shown: Vec<_> = line.iter().filter(|m| m.1 == at || m.1 == at + 1).collect();
+                if let Some(&&(_, _, _, first)) = shown.first() {
+                    let cpu: Vec<String> = shown.iter().map(|(who, l, what, when)| format!("{} {}{what} {:.2}", ["A", "B"][*who], if *l == at { String::new() } else { format!("layer {l}: ") }, 1e3 * (*when - first).as_secs_f64())).collect();
+                    println!("  layer {at} on the CPU's clock, ms from its first moment: {}", cpu.join("; "));
+                }
+                // Every layer's: the CPU's time from each moment to the next of the same run and
+                // layer, by the later one's name, ms a layer.
+                for who in 0..2 {
+                    let mut sums: Vec<(&str, f64)> = vec![];
+                    let mine: Vec<_> = line.iter().filter(|m| m.0 == who).collect();
+                    for w in mine.windows(2).filter(|w| w[0].1 == w[1].1) {
+                        let seconds = (w[1].3 - w[0].3).as_secs_f64();
+                        match sums.iter_mut().find(|(what, _)| *what == w[1].2) {
+                            Some(sum) => sum.1 += seconds,
+                            None => sums.push((w[1].2, seconds)),
+                        }
+                    }
+                    if !sums.is_empty() {
+                        let parts: Vec<String> = sums.iter().map(|(what, s)| format!("until {what} {:.2}", 1e3 * s / layers as f64)).collect();
+                        println!("  {} on the CPU's clock, ms a layer: {}", ["A", "B"][who], parts.join(", "));
+                        let [experts, pairs, sent, sent_pairs] = COUNTED.with(|c| std::mem::take(&mut c.borrow_mut()[who])).map(|n| n as f64 / layers as f64);
+                        println!("  {} a layer: the CPU's experts {experts:.1}, their (expert, position) pairs {pairs:.0}; the scratch's {sent:.1}, theirs {sent_pairs:.0}", ["A", "B"][who]);
+                    }
+                }
+                // The GPU's moments in the order it wrote them (one queue): layer `at`'s from
+                // its first, then every layer's time from each moment to the next, by the later
+                // one's run and name, ms a layer.
+                let (pool, names) = GPU_LINE.with(|line| {
+                    let mut line = line.borrow_mut();
+                    (line.0, std::mem::take(&mut line.1))
+                });
+                if let Some(pool) = pool.filter(|_| !names.is_empty()) {
+                    self.gpu.wait();
+                    let s = self.gpu.stamped(pool, names.len() as u32);
+                    if let Some(first) = names.iter().position(|m| m.1 == at) {
+                        let shown: Vec<String> = (first..names.len()).filter(|&i| names[i].1 == at || names[i].1 == at + 1).map(|i| format!("{} {}{} {:.2}", ["A", "B"][names[i].0], if names[i].1 == at { String::new() } else { format!("layer {}: ", names[i].1) }, names[i].2, s[i].saturating_sub(s[first]) as f64 / 1e6)).collect();
+                        println!("  layer {at} on the GPU's clock, ms from its first moment: {}", shown.join("; "));
+                    }
+                    let mut sums: Vec<(usize, &str, f64)> = vec![];
+                    for i in 1..names.len() {
+                        let seconds = s[i].saturating_sub(s[i - 1]) as f64 / 1e9;
+                        let (who, _, what) = names[i];
+                        match sums.iter_mut().find(|m| m.0 == who && m.1 == what) {
+                            Some(sum) => sum.2 += seconds,
+                            None => sums.push((who, what, seconds)),
+                        }
+                    }
+                    let parts: Vec<String> = sums.iter().map(|(who, what, s)| format!("until {} {what} {:.2}", ["A", "B"][*who], 1e3 * s / layers as f64)).collect();
+                    println!("  on the GPU's clock in its order, ms a layer: {}", parts.join(", "));
                 }
             }
         }
@@ -634,8 +893,10 @@ impl Qwen4 {
             }
         };
         stamp(self, 2 * l);
+        self.gpu_moment_alone(l, who, "by expert begin");
         laps[8] += self.grouped(who, l, count, picks, &hot, false) as f64;
         stamp(self, 2 * l + 1);
+        self.gpu_moment_alone(l, who, "by expert done");
         self.stats.gpu += since.elapsed().as_secs_f64();
         laps[2] += since.elapsed().as_secs_f64();
         let mut sent = vec![false; experts];
@@ -645,6 +906,10 @@ impl Qwen4 {
         let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= self.scratch_from.max(1) && self.slot[l * experts + e] == NONE).collect();
         rest.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
         rest.iter().for_each(|&e| sent[e] = true);
+        if timeline().is_some() {
+            let n = [rest.len(), rest.iter().map(|&e| uses[e]).sum::<usize>()];
+            COUNTED.with(|c| c.borrow_mut()[who.min(1)][2..].iter_mut().zip(n).for_each(|(a, b)| *a += b));
+        }
         // By what RAM holds, a read on its way too, not by what has arrived: that follows from the
         // calls alone, and so do the order of a position's sum and its bits.
         let (there, late): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&e| self.store.holds((l * experts + e) as u32));
@@ -757,7 +1022,7 @@ impl Qwen4 {
             let (mut columns, mut take, mut first) = (vec![], vec![NONE; count * used], 0);
             for expert in chunk.chunk_by(|a, b| a.0 == b.0) {
                 for start in (0..expert.len()).step_by(g.column) {
-                    columns.extend([expert[0].0 * g.unit, (first + start) as u32, (expert.len() - start).min(g.column) as u32, 0]);
+                    columns.extend([expert[0].0 * if scratch { g.unit } else { g.units[l] }, (first + start) as u32, (expert.len() - start).min(g.column) as u32, 0]);
                 }
                 first += expert.len();
             }
@@ -793,7 +1058,7 @@ impl Qwen4 {
     /// and then `ahead` (the next layer's), then the others CHUNK at a time as they arrive.
     /// Returns the experts it computed, for `settle`.
     #[allow(clippy::too_many_arguments)]
-    fn cpu_layer(&mut self, l: usize, x: &[f32], picks: &[u32], count: usize, ahead: &[u32], sent: &[bool], sums: &mut [f32]) -> io::Result<Vec<u32>> {
+    fn cpu_layer(&mut self, who: usize, l: usize, x: &[f32], picks: &[u32], count: usize, ahead: &[u32], sent: &[bool], sums: &mut [f32]) -> io::Result<Vec<u32>> {
         let (d, used, experts) = (self.d, self.used, self.experts);
         let t1 = Instant::now();
         // The experts, those RAM holds and then those it lacks, each in the order first picked,
@@ -836,6 +1101,7 @@ impl Qwen4 {
         self.store.prefetch(&ids[held..])?;
         self.store.prefetch(ahead)?;
         let mut waited = ssd.elapsed();
+        moment(l, who, "the CPU's experts asked for");
         let groups: Vec<std::ops::Range<usize>> = std::iter::once(0..held).chain((held..ids.len()).step_by(CHUNK).map(|s| s..(s + CHUNK).min(ids.len()))).collect();
         if self.many.len() < groups.len() {
             self.many.resize_with(groups.len(), Default::default);
@@ -848,6 +1114,7 @@ impl Qwen4 {
             }
             cpu::experts_many(&self.store, &jobs[range.clone()], x, &mut self.many[g]);
         }
+        moment(l, who, "the CPU's experts computed");
         // Each position's sum in the order of its picks, as a step adds them: a pair's output is
         // in its group's results, after those of the group's experts before its own.
         let mut place = vec![(0, 0); jobs.len()];
@@ -857,19 +1124,41 @@ impl Qwen4 {
                 at + jobs[k].1.len()
             });
         }
-        sums.fill(0.0);
-        for &(t, k, i, w) in &pairs {
-            let (g, first) = place[k];
-            let out = &self.many[g].out[(first + i) * d..][..d];
-            for (sum, o) in sums[t * d..][..d].iter_mut().zip(out) {
-                *sum += w * o;
+        // Over the pool's threads by positions where the pairs are many (some 0.7 ms on the main
+        // thread for a piece of 1,024 at a full context's experts): `pairs` go in the positions'
+        // order, so each task adds its positions' pairs as the main thread would, in that order.
+        let tasks = if pairs.len() >= 512 { 16 } else { 1 };
+        let per = count.div_ceil(tasks).max(1);
+        let (many, to) = (&self.many, sums.as_mut_ptr() as usize);
+        let add = |task: usize| {
+            let positions = task * per..(task * per + per).min(count);
+            if positions.is_empty() {
+                return;
             }
+            // Safety: these positions' rows of `sums` are this task's alone.
+            let rows = unsafe { std::slice::from_raw_parts_mut((to as *mut f32).add(positions.start * d), positions.len() * d) };
+            rows.fill(0.0);
+            let from = pairs.partition_point(|pair| pair.0 < positions.start);
+            for &(t, k, i, w) in pairs[from..].iter().take_while(|pair| pair.0 < positions.end) {
+                let (g, first) = place[k];
+                let out = &many[g].out[(first + i) * d..][..d];
+                for (sum, o) in rows[(t - positions.start) * d..][..d].iter_mut().zip(out) {
+                    *sum += w * o;
+                }
+            }
+        };
+        match tasks {
+            1 => add(0),
+            _ => cpu::run(tasks, &add),
         }
         let s = &mut self.stats;
         s.ssd += waited.as_secs_f64();
         s.cpu_experts += (t1.elapsed() - waited).as_secs_f64();
         s.from_ram += pairs.iter().filter(|p| p.1 < held).count();
         s.from_ssd += pairs.iter().filter(|p| p.1 >= held).count();
+        if timeline().is_some() {
+            COUNTED.with(|c| c.borrow_mut()[who.min(1)][..2].iter_mut().zip([ids.len(), pairs.len()]).for_each(|(a, b)| *a += b));
+        }
         s.late += self.store.late - late;
         Ok(ids)
     }

@@ -155,6 +155,34 @@ pub(super) const BF16_WALK: &str = r#"
 /// A 4-bit code -> its level (ggml's kvalues_iq4nl), to be multiplied by the block's scale.
 pub(super) const NL: &str = "const NL = array<f32, 16>(-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0, 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0);\n";
 
+/// The levels NL holds, as its source spells them (`q4_0` puts Q4_0's in their place).
+const NL_LEVELS: &str = "array<f32, 16>(-127.0, -104.0, -83.0, -65.0, -49.0, -35.0, -22.0, -10.0, 1.0, 13.0, 25.0, 38.0, 53.0, 69.0, 89.0, 113.0)";
+
+/// A kernel over IQ4_NL (or Q4_0) weights with its table of levels in workgroup memory, which its
+/// first thread fills before anything else, in place of NL, a constant array the kernel indexes
+/// by codes it reads. The driver makes each such index a load from memory (in the VRAM experts'
+/// gate and up at Qwen4-35B-A3B's shapes, 128 of a thread's 176 loads; `kbench isa experts_in`),
+/// and loads from memory are counted together and come back in order: to use a level, a thread
+/// waits for every weight it asked for before it, so the levels' loads stood between the
+/// weights' and the adds. A load from workgroup memory is counted apart: a thread asks for all
+/// its weights, then takes each word's levels as its weights come. The same levels, so the same
+/// bits (`kbench rewrites nl`). At Qwen4-35B-A3B's shapes kbench took the shared and VRAM experts
+/// from 2.28 and 2.27 ms to 2.01 and 2.04 a step, and from 3.65 and 3.69 to 3.12 and 3.13 a run of
+/// 4 (the table written by 16 threads at once: 2.05 and 2.02, 3.08 and 3.01; in another job a run
+/// of 2 2.62 to 2.37 and 2.38). On the engine the passes took as long: there the GPU waits for the
+/// CPU's sums after these kernels (results/qwen-kernels.md). (Without a table, each level computed
+/// from its code, the driver asked for the weights a few at a time and the kernel was no faster.)
+/// The kernel's main must be declared as the products' and the experts' kernels declare it, with
+/// 64 threads or more.
+pub fn levels_shared(source: &str) -> String {
+    let main = "fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {";
+    let start = source.find("const NL = ").expect("an IQ4_NL or Q4_0 kernel with its levels in NL");
+    let end = start + source[start..].find(';').expect("NL's declaration ends") + 1;
+    let levels = &source[start + "const NL = ".len()..end - 1];
+    let source = format!("{}var<workgroup> NL: array<f32, 16>;{}", &source[..start], &source[end..]);
+    swap(&source, main, &format!("{main}\n    if (lane == 0u) {{\n        NL = {levels};\n    }}\n    workgroupBarrier();"))
+}
+
 /// Steps of a thread's walk that a step's product asks the memory for before it uses any
 /// (`step_walk`).
 const AHEAD: usize = 4;
@@ -284,9 +312,10 @@ pub fn mixer_up(iq4: bool, positions: usize) -> String {
 
 /// A kernel over IQ4_NL weights as one over Q4_0, the format of the head's file (qwen4.rs
 /// `Head`): a block is stored the same way, and a code's level is the code less 8
-/// (ggml-quants.c, dequantize_row_q4_0).
+/// (ggml-quants.c, dequantize_row_q4_0). The levels are swapped where the kernel spells them, in
+/// NL or in the table it fills (`levels_shared`).
 pub fn q4_0(source: String) -> String {
-    swap(&source, NL.trim_end(), "const NL = array<f32, 16>(-8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);")
+    swap(&source, NL_LEVELS, "array<f32, 16>(-8.0, -7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)")
 }
 
 pub fn q4(rows: usize, positions: usize) -> String {

@@ -21,6 +21,191 @@ pub(super) struct TradePlan {
     kinds: Vec<[crate::kquants::Kq; 3]>, // of K-quants, each one's packings (`pack_from`); empty otherwise
     cols: usize,
     ff: usize,
+    /// Moves that arrive late (`Late`): each one that comes, with the slot it comes into once it
+    /// arrives; empty where each is VRAM's at once.
+    arrive: Vec<(u32, u32)>,
+}
+
+/// Whether a step's moves may arrive late (`Late`): KEYHOLE_LATE=0 in the environment makes
+/// each one VRAM's for the next run of the model, as before.
+fn late_wanted() -> bool {
+    static LATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LATE.get_or_init(|| std::env::var_os("KEYHOLE_LATE").map_or(true, |v| v != "0"))
+}
+
+/// A call of `trade` whose experts arrive late: each one that comes with the slot it comes
+/// into, the runs of the model begun when its job was given (`Late::runs`), the job's number,
+/// and whether the CPU packed it straight into VRAM (`Copier::at`). `batch`: a prompt's
+/// (`move_up_late`), which arrives at the next piece or run of the model, whichever is first.
+struct Coming {
+    ups: Vec<(u32, u32)>,
+    at: u64,
+    job: u64,
+    into_vram: bool,
+    batch: bool,
+    settles: u64, // a prompt's: the settles after which the GPU is done with its layer (`Job::settles`)
+}
+
+/// The moves that arrive late (qwen4.rs, "The moves that arrive late"). A call of `trade` settles
+/// which experts trade places, and the one that leaves VRAM leaves at once, as before: the CPU
+/// computes it from then on, from the copy the GPU makes of it into `back`. The one that comes
+/// stays RAM's, pinned there, and the CPU computes it from there as before, while a thread of
+/// its own (`Mover`) packs it and the copy engine copies it into the slot the other left, which
+/// no run reads. It becomes VRAM's at the start of the second run of the model after the run
+/// whose picks moved it (`arrive`), one run later than before: a fixed point, whatever the
+/// copies took, so that which experts VRAM holds at each token follows from the tokens alone;
+/// a run waits there for a copy that is late. Before, a pass waited for the packing and the
+/// copies of its moves every time (the packer, the copy engine, the moves in a pass of one
+/// position: some 0.3 to 0.5 ms a pass at 2 moves a step, about a millisecond at 8). Before
+/// anything else that reads or changes which slot an expert is in, every such move is made
+/// VRAM's (`copied`). Only where RAM has room for every expert VRAM lacks and for the ones that
+/// leave while the others still hold their places (`late_on`): there RAM gives up nothing for
+/// them, and holds what it held before.
+#[derive(Default)]
+pub(super) struct Late {
+    coming: Vec<Coming>,
+    runs: u64, // runs of the model begun (`arrive`)
+    jobs: u64, // jobs given to the mover
+    mover: Option<Mover>,
+    /// The runs whose layers are done (`Qwen4::layered`), and the last job to be done at once,
+    /// whatever the runs (`settle_late`): what the mover waits for before it packs a job.
+    layered: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    hurry: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// A run's layers are under way (`arrive` to `Qwen4::layered`): for KEYHOLE_TIMES, the jobs
+    /// the mover packed beside them (`Mover::drop`).
+    in_layers: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A batch's layers settled (`settle`): a prompt's job waits for two more (`move_up_late`).
+    settles: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// For KEYHOLE_TIMES (printed when the model goes), seconds of the main thread: planning
+    /// (`trade_plan`), giving a job to the mover (`late_send`), settling what arrives
+    /// (`settle_late`) and of that the wait for the mover; of the planning, the last moves'
+    /// leavers put into RAM (`copy_all`), choosing the pairs and writing the tables; of the
+    /// waits, those for a prompt's moves.
+    spent: [f64; 8],
+}
+
+/// The thread that packs the moves that arrive late into `moved_host` and gives their copies
+/// to the copy engine: a job at a time, in the order given, each one's copies waited for before
+/// it packs the next, so that `moved_host` holds one job at a time. It packs a job once the
+/// layers of the run after its planning are done (`Job::go`), while the GPU computes the output
+/// and the head drafts the next pass, over the pool: then the CPU's experts do not run, and
+/// neither they nor a run's rows share RAM's bus or the pool with the packing. Packed at once
+/// on this thread alone, a first version, they did: a pass of one position waited 0.32 ms for
+/// its rows for 0.14. `done`: the jobs it has finished.
+struct Mover {
+    jobs: Option<std::sync::mpsc::Sender<Job>>,
+    done: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// For KEYHOLE_TIMES: the jobs packed while a run's layers were under way, and the
+    /// microseconds of packing and of copying (from the first chunk packed to the last copy done).
+    tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 3]>,
+    hurry: std::sync::Arc<std::sync::atomic::AtomicU64>, // `Late::hurry`
+}
+
+/// A call of `trade`'s packing and copies, for the mover: the plan, its chunks (`moves_dma`) and
+/// the copies out of VRAM already given to the copy engine; its number, and the runs whose
+/// layers must be done before it is packed (`Late::layered`, `Qwen4::layered`). A prompt's
+/// (`move_up_late`) is packed at once on the mover's thread alone (`alone`), the pool being the
+/// CPU's experts', and its chunks go round `moved_host`: at most `ring` of their copies on their
+/// way at a time, a chunk's places free again once the copy `ring` chunks before it is done.
+struct Job {
+    plan: TradePlan,
+    chunks: Vec<Chunk>,
+    outs: Vec<crate::gpu::Copying>,
+    id: u64,
+    go: u64,
+    settles: u64,
+    alone: bool,
+    ring: usize,
+}
+
+impl Mover {
+    fn new(dma: crate::gpu::Dma, late: &Late) -> Mover {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+        let (jobs, given) = std::sync::mpsc::channel::<Job>();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 3]> = std::sync::Arc::new(Default::default());
+        let (finished, counts, layered, hurry, in_layers) = (done.clone(), tally.clone(), late.layered.clone(), late.hurry.clone(), late.in_layers.clone());
+        let (hurried, settles) = (hurry.clone(), late.settles.clone());
+        let work = move || {
+            for job in given {
+                while (layered.load(Acquire) < job.go || settles.load(Acquire) < job.settles) && hurry.load(Acquire) < job.id {
+                    std::thread::park_timeout(std::time::Duration::from_millis(1)); // `Qwen4::layered`, `settle` and `settle_late` wake it
+                }
+                // A job that is waited for (`settle_late`) is packed over the pool: the main thread waits for it.
+                let alone = job.alone && hurry.load(Acquire) < job.id;
+                let began = std::time::Instant::now();
+                counts[0].fetch_add(in_layers.load(Relaxed) as u64, Relaxed);
+                let mut copying = std::collections::VecDeque::new();
+                for chunk in job.chunks {
+                    // Safety: as `moves_dma` says; the ones that come stay pinned in RAM until
+                    // they arrive (`trade_plan`, `move_up_late`), which waits for this job. A
+                    // chunk's places in `moved_host` are free once the copy `ring` before it is done.
+                    unsafe {
+                        if let Some(out) = chunk.out {
+                            dma.wait(out);
+                        }
+                        if !chunk.places.is_empty() {
+                            match alone {
+                                true => job.plan.pack_into_alone(chunk.moves.clone(), &chunk.places),
+                                false => job.plan.pack_into(chunk.moves.clone(), &chunk.places),
+                            }
+                            continue;
+                        }
+                        if copying.len() == job.ring {
+                            dma.wait(copying.pop_front().expect("a copy on its way"));
+                        }
+                        match alone {
+                            true => job.plan.pack_part_alone(chunk.moves.clone()),
+                            false => job.plan.pack_part(chunk.moves.clone()),
+                        }
+                        copying.push_back(dma.copy(&chunk.regions, None));
+                    }
+                }
+                counts[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+                job.outs.into_iter().chain(copying).for_each(|work| dma.wait(work));
+                counts[2].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+                finished.store(job.id, Release);
+            }
+        };
+        let thread = std::thread::Builder::new().name("moves".into()).spawn(work).expect("a thread for the moves");
+        Mover { jobs: Some(jobs), done, thread: Some(thread), tally, hurry: hurried }
+    }
+
+    fn wake(&self) {
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
+impl Drop for Late {
+    /// With KEYHOLE_TIMES, what the moves cost the main thread, ms a run of the model.
+    fn drop(&mut self) {
+        if std::env::var_os("KEYHOLE_TIMES").is_some() && self.runs > 0 {
+            let [plan, give, settle, wait, back, choose, tables, prompt] = self.spent.map(|s| 1e3 * s / self.runs as f64);
+            println!("the moves on the main thread, ms a run of the model: planning {plan:.3} (of it choosing {choose:.3}, the tables {tables:.3}, the last moves' leavers put into RAM {back:.3}), giving the mover its jobs {give:.3}, settling what arrives {settle:.3} (of it waiting for the mover {wait:.3}, {prompt:.3} of that for a prompt's); {} runs", self.runs);
+        }
+    }
+}
+
+impl Drop for Mover {
+    /// Waits until the thread has done what it was given: its copies write into buffers that go
+    /// with the model. A job whose run will not come (the model's last) is done at once: waiting
+    /// for that run kept a program from ending.
+    fn drop(&mut self) {
+        self.hurry.store(u64::MAX, std::sync::atomic::Ordering::Release);
+        self.jobs.take();
+        self.wake();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        if std::env::var_os("KEYHOLE_TIMES").is_some() {
+            let [beside, packing, copied] = [0, 1, 2].map(|i| self.tally[i].load(std::sync::atomic::Ordering::Relaxed));
+            let jobs = self.done.load(std::sync::atomic::Ordering::Relaxed).max(1);
+            println!("the moves that arrive late: {jobs} jobs, {beside} of them packed while a run's layers were under way; {:.3} ms a job packing, {:.3} until its copies were done", packing as f64 / 1e3 / jobs as f64, copied as f64 / 1e3 / jobs as f64);
+        }
+    }
 }
 
 /// The moves' buffers as the copy engine takes them (`Gpu::dma`): each layer's experts in VRAM
@@ -86,19 +271,40 @@ impl TradePlan {
     pub(super) unsafe fn pack_into(&self, moves: std::ops::Range<usize>, places: &[usize]) {
         pack_from(&self.sources[3 * moves.start..3 * moves.end], places, self.matrix, self.head, self.body, self.kq(moves));
     }
+
+    /// `pack_part` on the calling thread alone (`pack_alone`): a prompt's moves, on the mover's.
+    ///
+    /// Safety: as the type says.
+    unsafe fn pack_part_alone(&self, moves: std::ops::Range<usize>) {
+        pack_alone(&self.sources[3 * moves.start..3 * moves.end], &self.places[moves.clone()], self.matrix, self.head, self.body, self.kq(moves));
+    }
+
+    /// `pack_into` on the calling thread alone (`pack_alone`).
+    ///
+    /// Safety: as `pack_into`'s.
+    unsafe fn pack_into_alone(&self, moves: std::ops::Range<usize>, places: &[usize]) {
+        pack_alone(&self.sources[3 * moves.start..3 * moves.end], places, self.matrix, self.head, self.body, self.kq(moves));
+    }
 }
 
 impl Qwen4 {
     /// `moves_made`, its packing left to the caller and its GPU part to `moves_apply`: for a
     /// pass's first draft step, while a thread of its own packs them (`drafts`). None if no
-    /// moves are due.
+    /// moves are due, or if they arrive late (`Late`): then the mover has them already.
     pub(super) fn moves_planned(&mut self) -> io::Result<Option<TradePlan>> {
         if self.moves_due == 0 {
             return Ok(None);
         }
-        let kept = std::mem::take(&mut self.moves_due);
-        let plan = self.trade_plan(true)?;
+        let (kept, late) = (std::mem::take(&mut self.moves_due), self.late_on());
+        let plan = self.trade_plan(true, late)?;
         (0..kept).for_each(|_| self.store.token());
+        if late {
+            let moving = self.late_send(plan);
+            if let Some(t) = &mut self.times {
+                t.moving += moving;
+            }
+            return Ok(None);
+        }
         Ok(Some(plan))
     }
 
@@ -121,6 +327,16 @@ impl Qwen4 {
             return Ok(());
         }
         let kept = std::mem::take(&mut self.moves_due);
+        if self.late_on() {
+            // Settled here, packed and copied by the mover (`Late`).
+            let plan = self.trade_plan(true, true)?;
+            (0..kept).for_each(|_| self.store.token());
+            let moving = self.late_send(plan);
+            if let Some(t) = &mut self.times {
+                t.moving += moving;
+            }
+            return Ok(());
+        }
         let moving = self.trade(true)?;
         (0..kept).for_each(|_| self.store.token());
         if let Some(t) = &mut self.times {
@@ -153,7 +369,7 @@ impl Qwen4 {
     /// one after another, by its own picks, so that a pass of four tokens moves what four steps
     /// move. Returns the seconds it took, counted as the CPU's.
     pub(super) fn trade(&mut self, each: bool) -> io::Result<f64> {
-        let plan = self.trade_plan(each)?;
+        let plan = self.trade_plan(each, false)?;
         let t0 = Instant::now();
         // Safety: as `TradePlan` says.
         unsafe { plan.pack() };
@@ -169,30 +385,58 @@ impl Qwen4 {
     /// Their bytes stay in their slots of RAM until RAM is next filled (`send_back`), which comes
     /// after `trade_apply`. Of K-quants too: each by its packings (`pack_from`). Packed here, as
     /// they were before, a pass's moves of UD-Q4_K_M (docs/quants.md) took its drafting 0.1 to 0.6 ms
-    /// a pass more than the IQ4_NL-experts file's.
-    pub(super) fn trade_plan(&mut self, each: bool) -> io::Result<TradePlan> {
+    /// a pass more than the IQ4_NL-experts file's. With `late` the ones that come arrive late
+    /// (`Late`): only the ones that leave are out of the tables, and the ones that come stay
+    /// pinned in RAM until they arrive (`TradePlan::arrive`); none of them comes again meanwhile.
+    pub(super) fn trade_plan(&mut self, each: bool, late: bool) -> io::Result<TradePlan> {
+        // Moves that arrive late are VRAM's before any is made at once; a prompt's before a step's
+        // are settled, as they were in VRAM when the step's were settled before (`move_up_late`).
+        match late {
+            false => self.settle_late(|_| true),
+            true => self.settle_late(|c| c.batch),
+        }
         let t0 = Instant::now();
         let (experts, layers) = (self.experts, self.layers);
         // [position][layer][used] -> each position's experts, by their numbers among all layers'.
         let picks: Vec<Vec<u32>> = self.routed.chunks(layers * self.used).map(|token| token.chunks(self.used).enumerate().flat_map(|(l, row)| row.iter().filter(|&&e| e != NONE).map(move |&e| (l * experts) as u32 + e)).collect()).collect();
-        let moves = if self.moves == BY_MODE { MOVES[self.no_wait as usize] } else { self.moves };
+        let moves = match (self.moves == BY_MODE, late) {
+            (true, true) => LATE_MOVES.max(MOVES[self.no_wait as usize]),
+            (true, false) => MOVES[self.no_wait as usize],
+            (false, _) => self.moves,
+        };
         let (matrix, head, body) = (self.store.matrix_bytes(), self.store.format.head(), self.store.format.body());
-        let mut plan = TradePlan { sources: vec![], places: vec![], copies: vec![], counts: !self.still && moves != 0, took: 0.0, matrix, head, body, kinds: vec![], cols: self.store.cols, ff: self.store.ff };
+        let mut plan = TradePlan { sources: vec![], places: vec![], copies: vec![], counts: !self.still && moves != 0, took: 0.0, matrix, head, body, kinds: vec![], cols: self.store.cols, ff: self.store.ff, arrive: vec![] };
         let mut moved = 0; // by this call: each mover has a place of its own in the memory they go through
         for group in picks.chunks(if each { 1 } else { picks.len().max(1) }) {
             group.iter().for_each(|token| self.recent.token(token.iter().copied()));
             if self.still || moves == 0 {
                 continue;
             }
-            let picks = group.concat();
-            let up: Vec<u32> = picks.iter().copied().filter(|&id| self.slot[id as usize] == NONE && self.store.holds(id)).collect();
-            let down: Vec<u32> = (0..self.slot.len() as u32).filter(|&id| self.slot[id as usize] != NONE).collect();
+            let (picks, choosing) = (group.concat(), Instant::now());
+            // One that is on its way into VRAM (`Late`) is not a candidate again.
+            let coming = |id: u32| plan.arrive.iter().chain(self.late.coming.iter().flat_map(|c| &c.ups)).any(|&(up, _)| up == id);
+            let up: Vec<u32> = picks.iter().copied().filter(|&id| self.slot[id as usize] == NONE && self.store.holds(id) && !coming(id)).collect();
+            // VRAM's experts of the layers that have one to come, and of no other: `trades` weighs
+            // none of another layer's, so it chooses the same pairs from these as from all of them,
+            // where scanning every slot was most of a step's planning (KEYHOLE_TIMES: 0.06 to 0.08
+            // ms of a pass's 0.10).
+            let mut layers_up: Vec<usize> = up.iter().map(|&id| id as usize / experts).collect();
+            (layers_up.sort_unstable(), layers_up.dedup());
+            let down: Vec<u32> = layers_up.iter().flat_map(|&l| (l * experts..(l + 1) * experts).filter(|&id| self.slot[id] != NONE).map(|id| id as u32)).collect();
             let pairs = tiers::trades(&self.recent, &up, &down, experts, moves.min(self.moved_room - moved));
+            self.late.spent[5] += choosing.elapsed().as_secs_f64();
             if !pairs.is_empty() {
                 // Each one that comes is packed from RAM straight into memory the GPU copies from, and
                 // copied into the slot of the one that leaves behind the output, between two tokens.
                 let (one, ups) = (self.store.expert_bytes(), pairs.iter().map(|&(up, _)| up).collect::<Vec<u32>>());
                 self.store.get(&ups)?; // all are in RAM (a read on its way is waited for); past this nothing fails
+                if late {
+                    // Their bytes stay where they are until they arrive: the CPU computes them from
+                    // there meanwhile, and the mover packs them from there.
+                    for &id in &ups {
+                        self.store.pin(id)?;
+                    }
+                }
                 let places: Vec<usize> = (0..ups.len()).map(|k| self.moved_out as usize + (moved + k) * one).collect();
                 // Where each one's matrices are in RAM, while RAM still has them, and of K-quants their packings.
                 (plan.sources.extend(pack_sources(&self.store, &ups)), plan.places.extend(places));
@@ -201,18 +445,28 @@ impl Qwen4 {
                 }
                 // `back` is free once the copies the moves before made are in RAM, and its event says when these are.
                 if let Some(back) = self.back.as_ref().filter(|_| moved == 0) {
+                    let c = Instant::now();
                     self.store.copy_all();
+                    self.late.spent[4] += c.elapsed().as_secs_f64();
                     self.gpu.reset(back.event);
                 }
+                let tables = Instant::now();
                 for (k, &(up, down)) in pairs.iter().enumerate() {
                     let (l, slot) = (up as usize / experts, self.slot[down as usize]);
                     plan.copies.push((l, slot, moved + k));
-                    (self.slot[up as usize], self.slot[down as usize]) = (slot, NONE);
-                    // Not pinned, as `give` would have it: no call since `get` could hand its slot to another,
-                    // and none fills it before `send_back`.
-                    self.store.give(up);
+                    self.slot[down as usize] = NONE;
+                    match late {
+                        true => plan.arrive.push((up, slot)), // VRAM's once it arrives (`arrive`); RAM's till then
+                        false => {
+                            self.slot[up as usize] = slot;
+                            // Not pinned, as `give` would have it: no call since `get` could hand its slot to another,
+                            // and none fills it before `send_back`.
+                            self.store.give(up);
+                        }
+                    }
                     self.gpu.queue.write_buffer(&self.slots[l], 0, &slot_bytes(&self.slot[l * experts..][..experts]));
                 }
+                self.late.spent[6] += tables.elapsed().as_secs_f64();
                 // The ones that left VRAM go back into the places in RAM the others left, not
                 // waited for: left out of memory, each came back as a read waited for often enough to
                 // cost more than the moves gain (the SSD's share of a 500-token reply 6.3% for 6.1%).
@@ -228,6 +482,7 @@ impl Qwen4 {
             }
         }
         plan.took = t0.elapsed().as_secs_f64();
+        self.late.spent[0] += plan.took;
         Ok(plan)
     }
 
@@ -239,13 +494,15 @@ impl Qwen4 {
         if plan.copies.is_empty() {
             return None;
         }
+        // `moved_host` and `back` hold an expert in every `one` bytes; a slot of VRAM is its layer's (`ones`).
         let one = self.store.expert_bytes() as u64;
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         for &(l, slot, k) in &plan.copies {
+            let own = self.ones[l] as u64;
             if let Some(back) = &self.back {
-                enc.copy_buffer_to_buffer(&self.hot[l], slot as u64 * one, &back.buffer, k as u64 * one, one);
+                enc.copy_buffer_to_buffer(&self.hot[l], slot as u64 * own, &back.buffer, k as u64 * one, own);
             }
-            enc.copy_buffer_to_buffer(&self.moved_host, k as u64 * one, &self.hot[l], slot as u64 * one, one);
+            enc.copy_buffer_to_buffer(&self.moved_host, k as u64 * one, &self.hot[l], slot as u64 * own, own);
         }
         if let Some(back) = &self.back {
             self.gpu.signal_cpu(&mut enc, back.event);
@@ -270,17 +527,17 @@ impl Qwen4 {
         if plan.copies.is_empty() {
             return None;
         }
-        let (one, count) = (self.store.expert_bytes() as u64, plan.copies.len());
+        let (one, count, ones) = (self.store.expert_bytes() as u64, plan.copies.len(), &self.ones);
         let chunks: Vec<std::ops::Range<usize>> = (0..count).step_by(CHUNK).map(|a| a..(a + CHUNK).min(count)).collect();
         let back = copier.back.zip(self.back.as_ref().map(|b| b.event));
-        let out = |moves: std::ops::Range<usize>, back: vk::Buffer| -> Regions { plan.copies[moves].iter().map(|&(l, slot, k)| (copier.hot[l], slot as u64 * one, back, k as u64 * one, one)).collect() };
+        let out = |moves: std::ops::Range<usize>, back: vk::Buffer| -> Regions { plan.copies[moves].iter().map(|&(l, slot, k)| (copier.hot[l], slot as u64 * ones[l] as u64, back, k as u64 * one, ones[l] as u64)).collect() };
         // Into VRAM where the caller packs them (`plan.sources`).
         if !copier.at.is_empty() && !plan.sources.is_empty() {
             let last = chunks.len() - 1;
             let chunk = |(c, moves): (usize, std::ops::Range<usize>)| Chunk {
                 // Safety: as this function says; `back`'s places are free (`trade_plan`).
                 out: back.map(|(back, event)| unsafe { dma.copy(&out(moves.clone(), back), (c == last).then_some(event)) }),
-                places: plan.copies[moves.clone()].iter().map(|&(l, slot, _)| copier.at[l] + slot as usize * one as usize).collect(),
+                places: plan.copies[moves.clone()].iter().map(|&(l, slot, _)| copier.at[l] + slot as usize * ones[l]).collect(),
                 regions: vec![],
                 moves,
             };
@@ -291,7 +548,7 @@ impl Qwen4 {
             self.copying.push(unsafe { dma.copy(&out(0..count, back), Some(event)) });
         }
         let chunk = |moves: std::ops::Range<usize>| Chunk {
-            regions: plan.copies[moves.clone()].iter().map(|&(l, slot, k)| (copier.moved, k as u64 * one, copier.hot[l], slot as u64 * one, one)).collect(),
+            regions: plan.copies[moves.clone()].iter().map(|&(l, slot, k)| (copier.moved, k as u64 * one, copier.hot[l], slot as u64 * ones[l] as u64, ones[l] as u64)).collect(),
             places: vec![],
             out: None,
             moves,
@@ -300,8 +557,143 @@ impl Qwen4 {
     }
 
     /// Waits for the copies given to the copy engine (`moves_dma`), and has what they wrote seen by
-    /// all that wgpu's queue runs after: before a run reads the slots they fill.
+    /// all that wgpu's queue runs after; and makes every move that arrives late VRAM's now
+    /// (`Late`): before a batch, and before anything else that reads or changes which slot an
+    /// expert is in (`make_room`, `lend_back`, `restart`'s hot set).
     pub(super) fn copied(&mut self) {
+        self.copies_done();
+        self.settle_late(|_| true);
+    }
+
+    /// At the start of a run of the model (`step_inner`): the copies of the moves made at once
+    /// (`copies_done`), and the moves that arrive late whose job was given before the run
+    /// before this one began, and a prompt's (`move_up_late`), VRAM's from this run on (`Late`).
+    /// Then this run counts as begun.
+    pub(super) fn arrive(&mut self) {
+        self.copies_done();
+        let runs = self.late.runs;
+        self.settle_late(|c| c.batch || c.at < runs);
+        self.late.runs += 1;
+        self.late.in_layers.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the moves of a call of `trade` made now arrive late (`Late`): not with KEYHOLE_LATE=0,
+    /// nor without the copy engine, nor where RAM lacks the room for every expert VRAM does not
+    /// hold and for the ones that leave while the others are on their way. RAM then gives up no
+    /// expert for them, and the experts it holds are the ones it held before.
+    pub(super) fn late_on(&self) -> bool {
+        let lacking = (self.layers * self.experts).saturating_sub(self.in_vram);
+        late_wanted() && !self.still && self.copier.is_some() && self.gpu.dma.is_some() && self.store.slots >= lacking + 2 * self.moved_room
+    }
+
+    /// A call of `trade` settled with `late` (`trade_plan`), given to the mover to pack and copy:
+    /// its copies out of VRAM go to the copy engine now (`moves_dma`), the rest on the mover's
+    /// thread. Counted as the CPU's time, its plan alone: returns its seconds (`trade_counted`).
+    fn late_send(&mut self, plan: TradePlan) -> f64 {
+        let t0 = Instant::now();
+        let moving = self.late_give(plan);
+        self.late.spent[1] += t0.elapsed().as_secs_f64();
+        moving
+    }
+
+    /// `late_send` but for its clock.
+    fn late_give(&mut self, plan: TradePlan) -> f64 {
+        let moving = self.trade_counted(&plan, 0.0);
+        if plan.copies.is_empty() {
+            return moving;
+        }
+        let before = self.copying.len();
+        let chunks = self.moves_dma(&plan).expect("moves that arrive late have the copy engine (`late_on`)");
+        let outs = self.copying.split_off(before);
+        let into_vram = chunks.iter().any(|chunk| !chunk.places.is_empty());
+        if self.late.mover.is_none() {
+            let dma = self.gpu.dma.clone().expect("the copy engine (`late_on`)");
+            self.late.mover = Some(Mover::new(dma, &self.late));
+        }
+        let late = &mut self.late;
+        late.jobs += 1;
+        late.coming.push(Coming { ups: plan.arrive.clone(), at: late.runs, job: late.jobs, into_vram, batch: false, settles: 0 });
+        // Packed once the next run's layers are done: the run that begins next, or that has
+        // begun and not yet counted (`moves_made` comes before `arrive`).
+        let job = Job { plan, chunks, outs, id: late.jobs, go: late.runs + 1, settles: 0, alone: false, ring: usize::MAX };
+        let mover = late.mover.as_ref().expect("made above");
+        mover.jobs.as_ref().expect("the mover takes jobs until it is dropped").send(job).expect("the moves' thread");
+        moving
+    }
+
+    /// A run of `count` positions that all stay (`step_inner`, not a checking run), its moves
+    /// settled while the GPU computes its output, to arrive late (`Late`), as `trade` settles a
+    /// step's; each position is over for what RAM keeps. Returns the seconds of the plan,
+    /// counted as the CPU's.
+    pub(super) fn moves_late(&mut self, count: usize) -> io::Result<f64> {
+        let plan = self.trade_plan(false, true)?;
+        (0..count).for_each(|_| self.store.token());
+        Ok(self.late_send(plan))
+    }
+
+    /// A run's layers are done (`step_inner`): the mover may pack what waited for them (`Mover`).
+    pub(super) fn layered(&mut self) {
+        self.late.in_layers.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.late.layered.store(self.late.runs, std::sync::atomic::Ordering::Release);
+        if let Some(mover) = self.late.mover.as_ref().filter(|_| !self.late.coming.is_empty()) {
+            mover.wake();
+        }
+    }
+
+    /// The moves that arrive late of which `due` says so, VRAM's now: their jobs waited for
+    /// (each one's copies done), what they wrote seen by what wgpu's queue runs next, and each
+    /// one that came in its slot, out of RAM.
+    fn settle_late(&mut self, due: impl Fn(&Coming) -> bool) {
+        if !self.late.coming.iter().any(&due) {
+            return;
+        }
+        let t0 = Instant::now();
+        let (now, later): (Vec<Coming>, Vec<Coming>) = std::mem::take(&mut self.late.coming).into_iter().partition(|c| due(c));
+        self.late.coming = later;
+        let last = now.iter().map(|c| c.job).max().expect("one is due");
+        // A prompt's moves of a layer the GPU may still be computing (the piece's last two) are
+        // copied into its slots only once it is done with all it was given.
+        let (settled, waiting) = (self.late.settles.load(std::sync::atomic::Ordering::Acquire), Instant::now());
+        if now.iter().any(|c| c.batch && c.settles > settled) {
+            self.gpu.wait();
+        }
+        let mover = self.late.mover.as_ref().expect("a job was given");
+        if self.late.hurry.fetch_max(last, std::sync::atomic::Ordering::AcqRel) < last {
+            mover.wake(); // a job whose run's layers are not done is packed now
+        }
+        while mover.done.load(std::sync::atomic::Ordering::Acquire) < last {
+            std::thread::yield_now();
+        }
+        self.late.spent[3] += waiting.elapsed().as_secs_f64();
+        if now.iter().any(|c| c.batch) {
+            self.late.spent[7] += waiting.elapsed().as_secs_f64();
+        }
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.gpu.barrier(&mut enc);
+        if now.iter().any(|c| c.into_vram) {
+            self.gpu.host_barrier(&mut enc);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        if let Some(t) = &mut self.times {
+            t.drafting[5] += t0.elapsed().as_secs_f64();
+        }
+        let experts = self.experts;
+        let mut layers = vec![];
+        for (up, slot) in now.into_iter().flat_map(|c| c.ups) {
+            self.slot[up as usize] = slot;
+            self.store.give(up); // pinned since `trade_plan`
+            layers.push(up as usize / experts);
+        }
+        (layers.sort(), layers.dedup());
+        for l in layers {
+            self.gpu.queue.write_buffer(&self.slots[l], 0, &slot_bytes(&self.slot[l * experts..][..experts]));
+        }
+        self.late.spent[2] += t0.elapsed().as_secs_f64();
+    }
+
+    /// The copies given to the copy engine for moves made at once (`moves_dma`), waited for, and
+    /// what they wrote seen by all that wgpu's queue runs after: before a run reads the slots they fill.
+    fn copies_done(&mut self) {
         if self.copying.is_empty() {
             return;
         }
@@ -335,6 +727,12 @@ impl Qwen4 {
     /// just took into VRAM is done with RAM.
     pub(super) fn settle(&mut self, l: usize, uses: &[usize], later: &[(usize, usize)], ids: &[u32], sent: &[bool], room: bool) -> io::Result<()> {
         let (experts, layers) = (self.experts, self.layers);
+        // A piece's layer before this one is done on the GPU: the mover may copy into the slots
+        // its moves left (`move_up_late`).
+        self.late.settles.fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(mover) = self.late.mover.as_ref().filter(|_| self.late.coming.iter().any(|c| c.batch)) {
+            mover.wake();
+        }
         if !later.is_empty() {
             // The layer's VRAM experts read the slots these moves fill, and nothing waits for them
             // here: the moves are written through the queue (`move_up`, `write_buffer_with`), after
@@ -342,15 +740,28 @@ impl Qwen4 {
             // copies. So the GPU still runs the layer while the CPU packs the moves and submits what
             // comes next, where waiting for it left the card idle until the next layer was submitted
             // (a pair of the 35B's pieces of 1,024: 108.7 ms a layer, of which the GPU's clock
-            // counted some 83).
-            self.move_up(l, later)?;
+            // counted some 83). Where moves arrive late, those of a piece alone and of a pair's
+            // second go by the mover and the copy engine (`move_up_late`): the next piece is the
+            // first to use the layer again, and they arrive before it. A pair's first piece
+            // makes its moves at once: its second uses the layer next. Replayed on the chat
+            // prompt, the first's arriving after the pair would have the CPU compute 11.68% of
+            // the prompt's (expert, position) pairs for 9.17% (5,388 experts in VRAM). Nor do a
+            // piece's last two layers' go late: the mover may copy into a layer's slots only two
+            // layers on (`move_up_late`), and theirs had the next piece wait for the GPU and the
+            // mover at its start (KEYHOLE_TIMES: 12 ms at each of the chat prompt's pairs).
+            match room && l + 2 < layers && self.late_on() && self.late_room(later.len()) && late_prompts() {
+                true => self.move_up_late(l, later)?,
+                false => self.move_up(l, later)?,
+            }
         }
         if !room {
             return Ok(()); // a pair's first piece: RAM makes room once its second is done with the layer (pairs.rs)
         }
         let left = later.iter().map(|&(_, down)| (l * experts + down) as u32);
         let through = (0..experts).filter(|&e| sent.get(e).is_some_and(|&s| s)).map(|e| (l * experts + e) as u32);
-        let mut done: Vec<u32> = ids.iter().copied().chain(left).chain(through).filter(|&id| self.slot[id as usize] == NONE).collect();
+        // One on its way into VRAM (`move_up_late`) counts as VRAM's, as it would have been at once.
+        let coming: std::collections::HashSet<u32> = self.late.coming.iter().filter(|c| c.batch).flat_map(|c| c.ups.iter().map(|&(up, _)| up)).collect();
+        let mut done: Vec<u32> = ids.iter().copied().chain(left).chain(through).filter(|&id| self.slot[id as usize] == NONE && !coming.contains(&id)).collect();
         done.sort_by_key(|&id| (std::cmp::Reverse(uses[id as usize % experts]), id));
         done.dedup(); // a pair's: an expert both pieces used comes once
         let keep = (self.store.slots.saturating_sub(2 * experts) / layers).min(done.len());
@@ -369,8 +780,11 @@ impl Qwen4 {
         if pairs.is_empty() {
             return Ok(());
         }
-        let (experts, one) = (self.experts, self.store.expert_bytes());
+        let (experts, one) = (self.experts, self.ones[l]); // the layer's slot (`ones`)
         let ups: Vec<u32> = pairs.iter().map(|&(up, _)| (l * experts + up) as u32).collect();
+        // A layer's moves that arrive late have arrived before a piece trades in it again
+        // (`move_up_late`): its slots and the tables would disagree otherwise.
+        assert!(!self.late.coming.iter().flat_map(|c| &c.ups).any(|&(up, _)| up as usize / experts == l), "a layer trades with its moves still on their way");
         // Every read first: past it nothing fails, so that the CPU's table of where experts are
         // and the GPU's cannot come to disagree. (At most the layer's VRAM experts, and RAM
         // holds two layers'.)
@@ -390,7 +804,7 @@ impl Qwen4 {
                 .collect();
             let places: Vec<usize> = views.iter_mut().map(|view| view.as_mut_ptr() as usize).collect();
             // Safety: each view is `one` bytes of memory of its own, kept until the packing is done.
-            unsafe { pack_to(&self.store, ups, &places) };
+            unsafe { pack_to(&self.store, ups, &places, one) };
             drop(views);
             for &(up, down) in pairs {
                 let (up, down) = (l * experts + up, l * experts + down);
@@ -404,4 +818,96 @@ impl Qwen4 {
         self.stats.moves += pairs.len();
         Ok(())
     }
+
+    /// `move_up` of the moves that wait for their layer (`settle`'s `later`), arriving late
+    /// (`Late`): they serve the pieces that follow and the reply, not the piece that made them.
+    /// The one that leaves VRAM leaves the tables now, as `move_up` has it leave; the one that
+    /// comes stays RAM's, pinned, until it arrives. The mover packs them on its own thread (the
+    /// pool computes the CPU's experts meanwhile) once the GPU is done with the layer, which a
+    /// settle two layers on says (`Late::settles`: the next layer's picks of this piece, or of a
+    /// pair's other piece, are in hand), and the copy engine copies them into their slots; not
+    /// the main thread over the pool, nor wgpu's queue, as before. They arrive at the next piece
+    /// or run of the model, whichever is first (`Coming::batch`; `copied`, `arrive`), packed then
+    /// over the pool if they are still on their way.
+    fn move_up_late(&mut self, l: usize, pairs: &[(usize, usize)]) -> io::Result<()> {
+        let (experts, one, own) = (self.experts, self.store.expert_bytes(), self.ones[l]);
+        let ups: Vec<u32> = pairs.iter().map(|&(up, _)| (l * experts + up) as u32).collect();
+        // Every read first, as `move_up`'s: past it nothing fails.
+        let t0 = Instant::now();
+        self.store.get(&ups)?;
+        for &id in &ups {
+            self.store.pin(id)?;
+        }
+        let t1 = Instant::now();
+        // `moved_host` taken round in chunks (`Job::ring`).
+        let ring = (self.moved_room / CHUNK).max(1);
+        let kinds = match self.store.kinds.is_empty() {
+            true => vec![],
+            false => ups.iter().map(|&id| self.store.kinds[id as usize / experts]).collect(),
+        };
+        let (matrix, head, body) = (self.store.matrix_bytes(), self.store.format.head(), self.store.format.body());
+        let mut plan = TradePlan { sources: pack_sources(&self.store, &ups), places: vec![], copies: vec![], counts: true, took: 0.0, matrix, head, body, kinds, cols: self.store.cols, ff: self.store.ff, arrive: vec![] };
+        for (m, (&up, &(_, down))) in ups.iter().zip(pairs).enumerate() {
+            let (down, k) = (l * experts + down, m % (ring * CHUNK));
+            let slot = self.slot[down];
+            plan.places.push(self.moved_out as usize + k * one);
+            plan.copies.push((l, slot, k));
+            plan.arrive.push((up, slot));
+            self.slot[down] = NONE;
+        }
+        self.gpu.queue.write_buffer(&self.slots[l], 0, &slot_bytes(&self.slot[l * experts..][..experts]));
+        let copier = self.copier.as_ref().expect("moves that arrive late have the copy engine (`late_on`)");
+        let into_vram = !copier.at.is_empty();
+        let count = pairs.len();
+        let chunks: Vec<Chunk> = (0..count)
+            .step_by(CHUNK)
+            .map(|a| {
+                let moves = a..(a + CHUNK).min(count);
+                let copies = &plan.copies[moves.clone()];
+                Chunk {
+                    regions: match into_vram {
+                        true => vec![],
+                        false => copies.iter().map(|&(l, slot, k)| (copier.moved, (k * one) as u64, copier.hot[l], slot as u64 * own as u64, own as u64)).collect(),
+                    },
+                    places: match into_vram {
+                        true => copies.iter().map(|&(l, slot, _)| copier.at[l] + slot as usize * own).collect(),
+                        false => vec![],
+                    },
+                    out: None,
+                    moves,
+                }
+            })
+            .collect();
+        if self.late.mover.is_none() {
+            let dma = self.gpu.dma.clone().expect("the copy engine (`late_on`)");
+            self.late.mover = Some(Mover::new(dma, &self.late));
+        }
+        let late = &mut self.late;
+        late.jobs += 1;
+        let settles = late.settles.load(std::sync::atomic::Ordering::Relaxed) + 2;
+        late.coming.push(Coming { ups: plan.arrive.clone(), at: late.runs, job: late.jobs, into_vram, batch: true, settles });
+        let job = Job { plan, chunks, outs: vec![], id: late.jobs, go: 0, settles, alone: true, ring };
+        let mover = late.mover.as_ref().expect("made above");
+        mover.jobs.as_ref().expect("the mover takes jobs until it is dropped").send(job).expect("the moves' thread");
+        self.stats.ssd += (t1 - t0).as_secs_f64();
+        self.stats.cpu_experts += t1.elapsed().as_secs_f64();
+        self.stats.moves += count;
+        Ok(())
+    }
+
+    /// Whether RAM has the room for `more` experts that come late beside those on their way
+    /// (`Late`): each holds its place in RAM until it arrives.
+    fn late_room(&self, more: usize) -> bool {
+        let lacking = (self.layers * self.experts).saturating_sub(self.in_vram);
+        let coming: usize = self.late.coming.iter().map(|c| c.ups.len()).sum();
+        self.store.slots >= lacking + coming + more + 2 * self.moved_room
+    }
+
+}
+
+/// Whether a prompt's moves that wait for their layer arrive late (`move_up_late`) where the
+/// moves do (`late_on`); KEYHOLE_LATE_PROMPTS=0 in the environment: they are made as before.
+fn late_prompts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_LATE_PROMPTS").map_or(true, |v| v != "0"))
 }

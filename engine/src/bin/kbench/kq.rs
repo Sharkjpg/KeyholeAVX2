@@ -582,8 +582,8 @@ pub fn many(path: &Path, count: usize, rounds: usize) {
         let (k_act, k_sum) = (gpu.kernel(&keyhole_engine::qwen4_kernels::many_act(), &[("FF", ff as f64)]), gpu.kernel(&keyhole_engine::qwen4_kernels::many_sum(), &[("D", cols as f64), ("USED", USED as f64)]));
         let (b_act, b_sum) = (gpu.bind(&k_act, &[&gate, &up]), gpu.bind(&k_sum, &[&take_b, &picked_b, &out, &mix]));
         // (name, rows a half-workgroup, pairs a column, blocks of tiles of rows by columns)
-        let mut shapes: Vec<(String, usize, usize, usize, usize)> = vec![("in the grid's order".into(), kk::RE, kk::TE, 1, 1 << 20), ("experts_many: 4x8 in blocks of 64x16".into(), kk::RE, kk::TE, 64, 16)];
-        for (r, t) in [(2, 8), (1, 8), (4, 4), (2, 4), (8, 4), (2, 16), (1, 16), (1, 32)] {
+        let mut shapes: Vec<(String, usize, usize, usize, usize)> = vec![("in the grid's order".into(), kk::RE, kk::TE, 1, 1 << 20), (format!("experts_many: {}x{} in blocks of 64x16", kk::RE, kk::TE), kk::RE, kk::TE, 64, 16)];
+        for (r, t) in [(4, 8), (2, 8), (1, 8), (4, 6), (2, 4), (8, 4), (2, 16)] {
             shapes.push((format!("{r}x{t} in blocks of 64x16"), r, t, 64, 16));
         }
         let kernels: Vec<[ComputePipeline; 3]> = shapes

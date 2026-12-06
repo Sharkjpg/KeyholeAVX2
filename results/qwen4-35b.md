@@ -268,6 +268,14 @@ sums follow where its experts sit, and a draw near a boundary falls the other wa
 text how often the head drafts: 15 to 49% of these runs' passes checked one position. So the
 drawn runs are compared by what a pass of each length costs, not by their tok/s.
 
+**A fault in these drawn runs, found on 2026-12-06.** `run` read the sampler's `--top-k 20` as the
+attention's budget too, so they kept 20 positions of its 2,048 (`results/README.md`, "The drawn
+runs' budget"): their tok/s are not the model's. With the file's budget, the 4-bit experts, the
+head's 4-bit copy and its list of 65,536, at `--ctx 65536 --ram-gb 16` with `KEYHOLE_TABLE=1`:
+131.52 and 135.37 tok/s after the session-like prompt, 261 passes of 2.30 tokens (44 of one
+position, 112 of two, 73 of three), the same text both times with 5,388 and 5,387 experts in VRAM.
+Two drawn runs of one build did not part here; the six above were not measured again.
+
 - **The experts in 4 bits take the CPU out of the way.** VRAM holds 4,758 to 6,047 of the 10,240
   experts for 2,519 to 3,202 and serves 86 to 93% of the picks for 62 to 77%; the CPU's experts fall
   from 6.0 to 6.9 ms a pass of one position to 0.7 to 2.3. Without the head 87.5 tok/s for 72.7.
@@ -587,3 +595,569 @@ not a figure of the engine.
 A kernel reads blocks of keys and values from RAM over the card's link at 25 to 28 GB/s for lists of
 64 blocks of 16 KB or more, 5 us for a single block, and copies them exactly (`kbench hostgather`, 0
 of 8,388,608 words different): the rate a context's old positions kept in RAM would be fetched at.
+
+## A round on reading and writing: 848 tok/s read, 5% more written, like for like (2026-12-06)
+
+Five changes went in together, each with its own section or record: a prompt's read no longer
+waits for the next piece's n-gram rows nor for RAM's room (`results/qwen-read.md`, "Qwen4-35B-A3B's
+read by length, and where a layer waits"); the moves that arrive late (the next section); a
+checking run's commands made ahead (the section after it); the VRAM experts' IQ4_NL levels from
+workgroup memory (`results/qwen-kernels.md`, "The sixteenth pass"); and for unsloth's files the
+slots of each layer's size (`results/quants.md`). This section is all of them measured at once:
+the build before them (`1563cf3`, which has the slots) against the build with all (`97ceee3`). No
+control was run.
+
+**How two builds are compared here: both follow one kept text.** A written text depends on which
+experts VRAM holds: where an expert is computed moves the last bits, and now and then a near tie
+among a router's picks falls the other way. What VRAM holds depends on the GPU memory that is free
+at the load, even with `--vram-gb` set, because the room the context's keys move experts into
+differs: two runs of one build with the same 5,312 experts in VRAM at the load wrote two texts (at
+the keys' fifth slot one had 20 experts leave VRAM and the other none), and the texts drawn from
+this one prompt ran from 106 to 147 tok/s on one build, by how many of their passes carry drafts.
+The late moves change what VRAM holds at every token, so the two builds never write the same text
+of themselves. So one run keeps its text (`--save`) and every run compared writes that text
+(`--follow`, with the drawn flags, so that the head's floor is the drawn one): the passes are then
+the same passes. Keeping every token's logits costs each run alike. Two such runs of one build
+differ by 0.3%. Both executables are run from the same folder: one run from a git worktree's own
+target folder read prompts 3% slower than the same code run from elsewhere (cause not found).
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 \
+  $E run $MQ4E engine/fixtures/qwen4-35b-warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 600 --ctx 65536 --ram-gb 16 --batch 1024 \
+  --head $HEAD4Q --temperature 1 --top-p 0.95 --top-k 20 --seed 1 --follow KEPT.bin [--vram-gb 7]
+# KEPT.bin: the new build's run of the same command with --save KEPT.bin in place of --follow
+```
+
+The two builds in turn in one rig job, the session-like prompt of 10,000 tokens, 600 tokens:
+
+| build | experts in VRAM | written, tok/s | read, tok/s | RAM's share of the written picks | ms a pass of 1, 2, 3, 4 positions | the GPU idle for the CPU's sums, ms a token |
+|---|---|---|---|---|---|---|
+| before | 5,410 | 102.27, 102.58 | 799.29, 800.03 | 9.5% | 11.8, 15.5, 17.6, 18.4 | 0.68, 0.67 |
+| after | 5,410 | **107.51** (106.70 in the run that kept the text) | **848.05** (824.68) | 7.1% | 11.3, 14.5, 16.8, 18.5 | 0.60 |
+| before, `--vram-gb 7` | 3,955 | 97.16, 97.20 | 784.93, 785.56 | 17.1% | 12.2, 16.4, 18.9, 20.4 | 1.19, 1.19 |
+| after, `--vram-gb 7` | 3,955 | **102.37, 102.50** | **827.82, 827.84** | 12.4% | 11.8, 15.3, 18.0, 19.3 | 0.96, 0.96 |
+
+- Written 5.0% faster with VRAM's usual share and 5.4% with 3,955 experts in VRAM, which is where a
+  long context leaves it ("What a long context costs a token"); the read 6.0% and 5.4%.
+- The kept text is one with few drafts: 427 passes of 1.41 tokens (247 of one position, 123 of two,
+  41 of three, 11 of four). A drawn text of the same prompt with more (273 passes of 2.20 tokens)
+  was written at 131.28 tok/s by the build before and at 139.11 and 137.55 by a build with all but
+  the late moves (`5f26ffd`), the same text in those three runs: its passes of one, two, three and
+  four positions 13.3, 15.6, 17.9 and 20.0 ms before and 13.0, 14.6, 17.0 and 19.7 after.
+- A pass of the new build on the kept text, ms (the GPU's clock, then what is around the layers on
+  the CPU's):
+
+| positions | passes | drafting | the layers up to their picks | shared and VRAM experts | idle for the CPU's sums | the output | the rows, the read-ahead, to the first submission, the moves, until the logits are in RAM, copying them |
+|---|---|---|---|---|---|---|---|
+| 1 | 247 | 0.29 | 6.13 | 1.95 | 0.75 | 1.04 | 0.14, 0.08, 0.19, 0.12, 0.55, 0.05 |
+| 2 | 123 | 0.82 | 6.67 | 2.65 | 1.08 | 1.06 | 0.15, 0.08, 0.21, 0.08, 0.60, 0.09 |
+| 3 | 41 | 1.37 | 7.76 | 3.28 | 1.66 | 1.11 | 0.16, 0.10, 0.25, 0.11, 0.54, 0.14 |
+| 4 | 11 | 1.23 | 8.45 | 3.98 | 1.99 | 1.16 | 0.25, 0.09, 0.14, 0.04, 0.94, 0.22 |
+
+  A pass's first position costs 11.3 ms and each further one 2 to 3: the tokens a pass writes are
+  what multiplies. The CPU's experts took 25 us a call and 27.5 us an expert (RAM's rate), and
+  after its picks a pass waits for them in every layer where the token picked one of RAM's
+  or more: a run of one position idled 0.75 ms, of it 0.39 where the CPU's part was longer than the
+  GPU's experts, 0.15 where the CPU came late for its picks, and 0.22 the hand-off itself.
+
+**A scripted session against the server** (`lab/session.py`'s eight requests of Claude Code's
+shape, temperature 0, a context of 32,768, the same eight replies from both builds):
+
+```
+KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 \
+  bash rig.sh WHO 170 $PYCPU -I lab/session.py session $E OUT $MQ4E engine/fixtures/qwen4-35b-warm-wiki-1200.bin \
+  --ctx 32768 --ram-gb 16 --head $HEAD4Q
+```
+
+| build | the session | reading | writing | written |
+|---|---|---|---|---|
+| before | 13.6 s | 7.0 s | 6.5 s | 1,018 tokens at 157.3 tok/s |
+| after | 13.0 s | 6.6 s | 6.3 s | 1,018 tokens at 161.8 tok/s |
+
+Its reads are 1,241 tokens from zero (2.49 to 2.31 s), 2,103 (2.65 to 2.61 s), 630 (1.34 to 1.14 s),
+153 (0.30 and 0.34 s) and four of 15 to 28 tokens (0.04 to 0.07 s each): a session reads pieces of
+tens to two thousand tokens, at 450 to 800 tok/s, and reading takes as long as writing.
+
+**The gates on `97ceee3`**, one run each unless said (`results/README.md`, "The gates"): the unit
+tests 168 passed; the 8-bit file `c01cb1a95f03ab1d` a token at a time, `--batch 4` and `--batch
+46`, its head's cache `eed15236e4922751`, the budget of 8 `ab9d8fa397960c8b`, the prompt with the
+engine's reply `46df262d3e0cafc5`; the 4-bit-experts file `7b1ae35bde8da98a` (also `--batch 46`);
+UD-IQ4_XS `ccedd55e2892fec9`; UD-Q5_K_M `bca5f6ec7b18dfa3`; UD-Q4_K_M `60a33d67c58763ac` (also
+`--batch 46`) and `df8e07a8ebf5956c` with `--batch 46 --long 1 --scratch-from 1`; UD-Q4_K_XL
+`381635b3faf68f69` and UD-Q5_K_XL `5cf04e8ebdc5db2d` (both also `--batch 46`), UD-Q6_K_XL
+`0327825f23a1ce3d`; Flash-Next `f6619eb5c28cdb77` (also `--batch 46`), with experts moving
+`17824bbef4fa73ec`, `--batch 46 --trades 0` `af0aea7703ac6ea4`, `back` `2ccb92608d152a86`, the
+budget of 8 `0887f49479e0968f`. With experts moving, the 35B's two files print the late moves'
+hashes, twice each the same (the next section).
+
+**Not checked:** unsloth's files on this build; a real session at a long context; Flash-Next's
+speed (its gates hold, and its moves are as they were); the drawn profile of a served session.
+
+## The moves that arrive late (2026-12-06)
+
+A written token's moves held its pass up. Before a checking run the pass waited for the packer and
+the copy engine; a pass of one position packed its moves behind its output, on the CPU's path to
+the logits. On the chat prompt (10,000 tokens, 600 written, the head, the 4-bit word's settings)
+that was 0.3 to 0.5 ms a pass at 2 moves a step, and about a millisecond at 8.
+
+Where RAM holds every expert VRAM lacks (this file at 16 GB of RAM: 8,979 slots for 4,852 to 7,415
+lacking), a call of `trade` now settles its moves where it did, by the same rule. The expert that
+leaves VRAM leaves the tables at once, as before. The one that comes stays RAM's, pinned there, and
+the CPU computes it from RAM meanwhile. A thread of its own packs it over the pool once the next
+run's layers are done (while the GPU computes the output and the head drafts the next pass, when
+the CPU's experts do not run), and the copy engine copies it into the slot the other left, which
+no run reads. It becomes VRAM's at the start of the second run of the model after the run whose
+picks moved it: one run later than before, at a fixed point whatever the copies took, so that
+which experts VRAM holds at each token follows from the tokens alone. A run waits there for a copy
+that is late. Before anything else that reads or changes which slot an expert is in (a batch and
+each of its pieces, the keys' room, the rows lent back, a restart), every move on its way is made
+VRAM's at once. With RAM holding every expert, none that leaves is read from the drive again, so a
+step moves up to 8 in exact mode too (`LATE_MOVES`). Elsewhere (Flash-Next, the 8-bit file, a small
+RAM) the moves are as before. `KEYHOLE_LATE=0` gives the old timing everywhere
+(`engine/src/qwen4/moves.rs`, `Late`).
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 \
+  $E run $MQ4E engine/fixtures/qwen4-35b-warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 600 --ctx 65536 --ram-gb 16 --batch 1024 \
+  --head $HEAD4Q [--temperature 1 --top-p 0.95 --top-k 20 --seed 1] [--vram-gb G] [--moves N] [--follow KEPT.bin]
+```
+
+**Like for like on one kept drawn text** (`--follow`, both builds run from the same folder, in turn
+in one rig job; the build before against the build with the late moves, as merged with the
+session's other changes of the day):
+
+| experts in VRAM | written, tok/s | read, tok/s | RAM's share of the written picks | a pass of 1, 2, 3 positions, ms |
+|---|---|---|---|---|
+| 5,410, before | 102.27, 102.58 | 799.3, 800.0 | 9.5% | 11.8, 15.5, 17.6 |
+| 5,410, after | 107.51 (106.70 keeping the text) | 848.1 | 7.1% | 11.3, 14.5, 16.8 |
+| 3,955, before | 97.16, 97.20 | 784.9, 785.6 | 17.1% | 12.2, 16.4, 18.9 |
+| 3,955, after | 102.37, 102.50 | 827.8, 827.8 | 12.4% | 11.8, 15.3, 18.0 |
+
+(The read and part of the written speed come from the other changes merged beside this one; RAM's
+share of the written picks is this change's.)
+
+**The late moves alone**, one run each beside the build before in the same job, the most likely
+token (each run its own text, so read the shares and the passes' parts before the tok/s):
+
+| experts in VRAM | 2 a step at once | 8 a step, late | 16 a step, late |
+|---|---|---|---|
+| 5,388 | 107.84 tok/s, RAM 11.9% of the picks | 112.90, 8.0% | 114.53, 7.7% |
+| 3,955 | 92.44, 20.1% | 100.30, 13.4% | |
+| 2,825 | 94.67, 27.4% | 104.98, 18.0% | 101.72, 16.5% |
+
+Drawn as the server draws: 3,955 experts 107.30 tok/s (13.5%) against 99.38 (23.4%); 5,388 141.94
+(11.0%) against 142.05 (11.7%), a reply that gains little from any move. With 8 a step on both
+sides (3,955): the late moves 104.86 tok/s against 99.48, a pass of 1, 2, 3 positions 11.7, 15.1,
+18.0 ms against 12.4, 15.9, 19.0; the pass waited 0.00 ms for the packer and 0.05 for the copy
+engine against 0.49 and 0.16.
+
+- **A pass of one position** drafts in 0.08 to 0.10 ms where it took 0.36 to 0.47, and spends 1.06
+  to 1.10 ms after its layers where it spent 1.42 to 1.51.
+- **The packing stays out of the CPU's experts' way.** KEYHOLE_TIMES counts the thread's jobs
+  packed while a run's layers were under way: 1 of 249 to 404 in every run. A job packed in 0.5 to
+  1.1 ms and its copies were done 1.0 to 1.7 ms after it began; a run waited 0.04 to 0.06 ms a pass
+  for one that was late (0.11 at 16 a step).
+- **What arriving a run later costs**, replayed through a copy of the rule on recorded routing (the
+  passes' sizes as the engine wrote them): 0.2 to 0.6 points of the written picks on the most likely
+  token's text, 0.3 to 1.0 on a drawn one. The replay's 8.21% at 5,388 experts against the engine's
+  8.0%.
+- **Exact.** Where an expert is computed moves the last bits and no pick. The `--still` gates print
+  their hashes. With experts moving, UD-Q4_K_M prints `1473da52e9df4fdb` (306 moves; `KEYHOLE_LATE=0`
+  `21dc5e3f7572de96`, 88 moves) and the 4-bit-experts file `8186ed5c33755dce` (217 moves;
+  `KEYHOLE_LATE=0` `ff090eeae4de6577`, 87 moves), each twice, every one of the 1,840 picks the lab's
+  and the KL as without moves (-6.7e-10, 1.3e-9). Going back with moves on their way (`back $MQ4E
+  ... --vram-gb 9 --batch 4 --tokens 8 --at 40` without `--still`): all 600 and all 1,600 picks the
+  same, KL 3.7e-13, `caaf998d712c834d` twice (before: `8fa68682b17d37be`). The keys' room with experts
+  moving (`KEYHOLE_ROOM_X=100 verify $MQ4E ... --vram-gb 9 --ctx 32768`): all 1,840 picks, KL 1.3e-9,
+  `1d6181e634248dc2` twice (the room's steps make the moves on their way VRAM's at once, so the hash is
+  not the gate's; with 1,000: `f5cf17a022b9b4db`). Flash-Next's gates with experts moving are
+  unchanged (`17824bbef4fa73ec`, `af0aea7703ac6ea4`): RAM lacks the room there. A scripted session of
+  Claude Code against `engine serve` ran.
+- **Not measured:** a session at a long context, where the gain is largest (the keys take VRAM's
+  room); the K-quant files' speed; the moves packed straight into VRAM (`KEYHOLE_BAR=1`).
+
+## A checking run's commands made ahead, and the logits no longer held up (2026-12-06)
+
+KEYHOLE_TIMES now prints where the GPU's wait for the CPU's sums goes, layer by layer (`Times::hand_report`:
+by the positions of the run and the experts the CPU computed in the layer). On the 4-bit word's settings, the
+session-like prompt, 600 tokens, the most likely token, main `8c85b42`:
+
+| run | the GPU idle for the CPU, ms a run | of it: the CPU's experts longer than the GPU's | the CPU late for picks already there | the rest (the event there and back) |
+|---|---|---|---|---|
+| one position (its commands made ahead, one submission) | 0.80 to 1.06 | 0.59 to 0.83 | 0.035 to 0.04 | 0.17 to 0.20 |
+| a checking run of two (made as it ran, in six submissions) | 1.82 to 2.24 | 0.92 to 1.25 | 0.69 to 0.75 | 0.21 to 0.25 |
+| of three | 1.19 to 1.42 | 0.60 to 0.77 | 0.34 to 0.40 | 0.25 |
+
+- The event there and back cost 9.4 to 11 us a layer where the GPU waited.
+- A checking run's CPU came late at the layer before each of its own submissions was due: layers 2, 6 and 14
+  were late in 78, 75 and 75 of 97 runs of two, where the CPU spent 275 us between two of its parts (the rest of
+  the next submission's layers, and the submission) for the GPU's 156.
+- Each of the five later submissions cost the GPU some 70 us: up to the picks at layers 1, 3, 7, 15 and 31, a
+  run of two took 79 to 81 us more than a run of one position at the same layer (12.4 more at the other layers),
+  a run of three 106 to 115 (36 elsewhere): 0.34 to 0.37 ms a checking run.
+- The CPU's experts, one position: 41.3 us for one expert, 64.2 for two, 91.1 for three, 117.8 for four, 145.3
+  for five, where the GPU's shared and VRAM experts take some 51 us a layer: the CPU's part is longer at the
+  layers where two or more of the picks are in RAM.
+- After a run of one position the output ended 1.03 ms after the CPU's last sum, the guess's part was done at
+  1.14 and the logits were mapped at 1.32: the first poll of the device after the run let go of its finished
+  command buffer of 40 layers (wgpu does so once it sees a submission done), some 0.2 to 0.25 ms of the CPU.
+
+Built (main `97ceee3`):
+
+- The next step's commands and those of a pass's checking runs of two and three positions are kept made ahead,
+  for any position, a layer of them after each of a run's CPU parts; each run uses one at most and makes it again
+  meanwhile (`KEYHOLE_MADE_RUNS=1`: the next step's only, as before). A checking run that finds its commands made
+  goes to the GPU in one submission, and its CPU does nothing but its parts of the layers: 96 of 97 runs of two
+  and 64 of 65 of three found them.
+- A run made ahead has its last layer's join and its output in a command buffer of their own, submitted after its
+  layers' (`KEYHOLE_TAIL=0`: in one), so that a submission while the GPU computes the output lets go of the
+  layers' buffer, not the read of the logits after it.
+- The logits are asked for before the guess's part, whose wait for the GPU's most likely token now polls the
+  device.
+
+The same commands in the same order: every gate prints its hash.
+
+Main (`8c85b42` with the `run --top-k` fix) against the build, in turn in one job, the same written tokens:
+
+| | tok/s | ms a pass of one, two, three positions | layers up to the picks, runs of two and three | ms from the layers to the logits in RAM, one, two, three |
+|---|---|---|---|---|
+| main | 108.04, 108.04 | 12.1, 15.9, 17.5; 12.2, 16.1, 17.0 | 6.94, 7.92; 6.91, 7.92 | 0.80, 0.93, 1.00 |
+| the build | 111.00, 108.05 | 12.0, 15.0, 16.8; 12.0, 16.2, 17.4 | 6.61, 7.61 | 0.42, 0.67 to 0.69, 0.80 |
+
+On the code prompt 133.08 and 129.64 tok/s against 130.94 and 134.94. The CPU's experts moved by up to 1.4 ms a
+pass between runs of one job that day, so pairs of tok/s differ by up to 5%. Following one kept drawn text
+(`--follow`) with every change of that night merged, a pass of two positions went from 15.5 to 14.5 ms (one 11.8
+to 11.3, three 17.6 to 16.8), the reply from 102.3 and 102.6 tok/s to 107.5.
+
+What the build costs: the next pass's first draft step, which starts once the GPU has found the most likely token
+behind the output, is now waited for (0.00 to 0.07 ms a pass to 0.09 to 0.12), and the tail's own submission
+starts the output 0.035 ms later where the GPU did not wait for the last sum anyway. What is left: a layer of the
+next runs' commands takes the CPU a median 52 to 66 us, but over 150 us at 2 to 2.3% of them (the longest 1 to
+1.5 ms), and the CPU is then late for its picks; a run made ahead was still late 0.07 to 0.67 ms.
+
+Not checked: the server's sessions, the never-waiting word, Flash-Next's speed (its gates pass).
+
+## The head's drafts against the sampler's draws: the head is the limit (2026-12-06, evening)
+
+Where the tokens are drawn, a sampler that takes one number a token from a known state says ahead which number
+the k-th next token will be drawn with (`Sampler::draws`, `Draws::pick`: over a whole vocabulary the sampler's
+own token, a unit test). `engine run` gives the engine those numbers before each pass, from the seed, also where
+it follows a kept text (whose tokens were drawn with the same numbers: drawn again from a follow run's logits,
+599 of 600 are the kept tokens), and with KEYHOLE_TIMES every draft step of the head is set against the token
+then written (`Times::couple_report`).
+
+The kept drawn reply of the session-like prompt (600 tokens, temperature 1, top-p 0.95, top-k 20, seed 1),
+followed on main `97ceee3` with this account, the head's floor where tokens are drawn (0.8):
+
+| the pass's first draft step | steps | the head's most likely was written | the token the draw takes from the head's ten was written |
+|---|---|---|---|
+| a draft made (the head at 0.8 or more) | 179 | 68.2% | 68.7% |
+| none made | 247 | 12.1% | 13.0% |
+| all | 426 | 35.7% | 36.4% |
+
+At the second step, where a draft was made: 78.7% and 72.3% (47 steps). By the head's probability of its most
+likely token among its ten: under 0.3, 2%; 0.3 to 0.5, 8.5% and 9.2%; 0.5 to 0.8, 25.8% and 21.4%; 0.8 to 0.95,
+48.1% both; 0.95 or more, 86.8% both. The model's own ten most likely tokens at each position, as a drafter whose
+distribution were the model's: its most likely was written at 460 of 600, the draw's token from its ten at 549,
+from its twenty at 599. So the draw's number would make a perfect drafter's drafts nearly always stay, but this
+head's distribution is too far from the model's where it is unsure for the number to help: its most likely is
+written at 12% of those steps where the model's own is written at 77% of all. A draft there costs a pass's second
+position (3.7 ms) and saves a pass (11.5 ms) where it stays, so it pays from some 32% kept. Not built.
+
+## What a drawn pass spends around its layers: three fixed costs down (2026-12-06, night)
+
+A served session of 262 requests at a context of 262,144 with 16-bit keys, drawn as the server draws, made
+131,664 passes for 269,308 tokens: 2.05 tokens a pass, and a pass's first position costs four of its further
+ones, so 0.1 ms off every pass is 0.6% of its writing. Three of a pass's fixed costs were taken down, each with a
+switch that turns it off. The kept drawn reply of the session-like prompt (600 tokens, temperature 1, top-p 0.95,
+top-k 20, seed 1) followed with `--follow`, main `97ceee3` and the build in turn in one job, both with 5,407
+experts in VRAM; and the same prompt drawn at seed 1 without following, where both builds wrote the same text
+(md5 `940f362a2fa9`).
+
+- **The next runs' commands on a thread of their own** (`KEYHOLE_MAKER=0`: between the run's CPU parts, as
+  before). Made a layer at a time between a run's CPU parts, they took the CPU over 150 us at 2.5% of layers
+  (99th percentile 322 us, the longest 1.05 ms), and the CPU then came late for its picks: 0.16 ms a run of one
+  position, 0.29 of two, 0.52 of three, 0.89 of four. A thread of its own makes them now, the encoders and the
+  CPU's part borrowing the model's fields apart (`Enc`, `CpuPart`); the run's own thread does nothing but its
+  CPU parts. Late 0.06, 0.16, 0.38 and 0.26 ms a run; the GPU's wait for the CPU's sums 1.11, 1.55, 2.20, 2.56 to
+  0.91, 1.35, 2.19, 1.58 ms; a pass 11.7, 15.2, 17.4, 19.4 to 11.5, 15.0, 17.4, 18.4 ms; 103.41 to 104.52 tok/s.
+- **A drawn token's pick in one pass over the logits** (`KEYHOLE_PICK=0`: three, as before). `pick_and_best`
+  went over the 248,320 logits three times (the most likely, the k-th largest, the ones it weighs); one pass finds
+  all three (`drawn_in_one_pass`): a run of 64 logits below the floor so far is passed over at once, and the floor
+  only rises. The same places, weights, order and number, so the same token (a unit test against the three passes
+  on logits with ties at the top and at the k-th place, zeros of both signs, infinities and NaN; NaN logits take
+  the three passes). `kbench argmax` on the 600 positions of the kept run: 26 to 27 us a draw for 66 to 68, the
+  most 54 to 55 for 152 to 159, the same tokens. In the engine the caller's picks went from 0.09, 0.15, 0.21, 0.30
+  ms a pass of one to four positions to 0.04, 0.07, 0.09, 0.11.
+- **A pass's guess drawn** (`KEYHOLE_GUESS_DRAWN=0`: the most likely token, as before). The next pass's first
+  draft step runs behind the output on a guess of the token the pass will end on (`KEYHOLE_GUESS`), which was the
+  GPU's most likely token: where tokens are drawn the draw is another at 13 to 33% of passes, and the step then
+  ran again. A caller that draws one number a token says which numbers its next draws will take
+  (`Sampler::draws`; `run`, `chat` and the server where no token is forced), and the guess is now the caller's own
+  draw from the run's logits once they are read (`Draws::pick_logits`). On the kept text it held at 425 of 427
+  passes for 286, drawn at 267 of 268 for 233; the wait for the first draft step went from 0.18 to 0.04 ms a pass,
+  drafting in a pass of one position from 0.28 to 0.10 ms; a pass of one to four positions 11.5, 14.9, 17.6, 20.8
+  to 11.2, 14.9, 17.2, 18.9 ms; 104.24 to 106.14 tok/s.
+
+**The thread of its own, on and off in turn** (`KEYHOLE_MAKER=1` and `0`, one build with all three, each run
+following the kept text, one job a load): at the default load 105.91 and 104.16 tok/s on, 104.89 and 106.88 off
+(a pass of one to four positions 11.2, 15.4, 16.9, 18.5 and 11.6, 15.0, 17.4, 18.6 ms on; 11.4, 15.1, 17.3, 18.8
+and 11.2, 14.7, 17.1, 19.6 off); with the 1,899 experts a full context of 262,144 leaves VRAM (`KEYHOLE_KV16=1
+--ctx 262144 --vram-gb 3.361`) 87.24 and 89.63 on, 87.59 and 87.96 off (13.3, 18.4, 22.5, 24.3 and 13.0, 18.0,
+21.3, 24.1 ms on; 13.1, 18.7, 21.8, 25.2 and 13.2, 18.2, 22.2, 24.9 off). The run's own thread no longer makes
+commands (0.3 to 0.9 ms a pass on the CPU's clock for 2.9 to 4.8) and is late for its picks less often, but the
+reply's speed does not show it beyond what two runs of one setting differ by (1 to 2.5%): with the pair above,
++1.1%, +1.0% and -2.5%, and -0.4% and +1.9% at a full context. It stays on.
+
+Where "until the logits are in RAM" goes on this build, a drawn run made ahead (ms after the CPU's last sum, a run
+of one, two and four positions): the output starts at 0.09, 0.10 and 0.06 (its own submission), its kernels end at
+1.12, 1.13 and 1.12, the logits' copy into RAM (1 MB a position) is done at 1.13, 1.15 and 1.21, and the CPU has
+them at 1.26, 1.32 and 1.38, after the GPU's most likely token and the guess's part. The copy is 0.01 to 0.08 ms:
+bringing back fewer bytes would gain little.
+
+Not checked: Flash-Next's speed with these (its gates pass), the never-waiting mode.
+
+## A prompt's moves off the read's critical path (2026-12-06)
+
+A prompt's piece trades experts between RAM and VRAM in each layer (module documentation of
+`engine/src/qwen4.rs`, "A batch's moves and reads"). Those made once the layer is computed (the
+newcomer does not lead the leaver by more than AGAIN picks) were packed by the main thread over the
+pool and copied by wgpu's queue, which is the one that computes the layers. Replayed on the chat
+prompt's routing, these are 6,225 of the 10,013 trades (5,388 experts in VRAM), and the next piece
+is the first to use the layer again.
+
+Where moves arrive late (RAM holds every expert VRAM lacks), those of a piece alone and of a pair's
+second piece now arrive late too (`move_up_late`; KEYHOLE_LATE_PROMPTS=0: as before):
+
+- The leaver leaves the tables at once.
+- The newcomer stays RAM's, pinned there.
+- The moves' thread packs it on its own thread once the GPU is done with the layer (two layers
+  on), and the copy engine copies it into its slot.
+- It arrives before the next piece, the next run of the model, or the next settling of a step's
+  moves, whichever comes first.
+
+No piece uses the layer in between, so every use of it finds VRAM holding what it held before, and
+the read and the reply keep their bits.
+
+A pair's first piece still makes these moves at once, because its second piece uses the layer next.
+Replayed with the first piece's moves arriving only after the pair, the CPU would compute 11.68% of
+the prompt's (expert, position) pairs instead of 9.17% at 5,388 experts in VRAM, and 19.27% instead
+of 16.67% at 3,955.
+
+**Exact, to the byte.** At `--vram-gb 9` (5,086 experts in VRAM, both builds), the chat prompt read
+and 20 tokens written with `--save` give the same bytes as the build before (19,905,692 bytes, md5
+`2fe90cc09dd787fcc23a3be3ae59ebbd`: the two runs' `--save` files, byte for byte). On the gate prompt as one piece with every
+piece trading (`verify $MQ4E ... --vram-gb 9 --batch 46 --trades 0`), both builds give all 1,840
+picks, KL 1.3e-9 and `401d9f82e94733f6`. Flash-Next's `--batch 46 --trades 0` still gives
+`af0aea7703ac6ea4` (its moves are made as before). With the chat prompt followed by the kept drawn
+reply, both builds wrote the same text.
+
+**Speed, one sitting, both executables from the same folder, in turn** (the chat prompt, 10,000
+tokens in five pairs of pieces of 1,024; the kept drawn reply followed):
+
+| | read, tok/s | a pair's layer, ms (pairs 1 to 5) | written, tok/s |
+|---|---|---|---|
+| the build before | 842.62, 829.68 | 64.8 58.3 58.8 59.5 53.3; 67.4 60.6 58.7 59.5 53.2 | 103.65, 103.62 |
+| moves late | 856.72, 813.73 | 62.9 57.5 58.0 58.9 52.5; 77.8 57.4 58.2 59.3 52.6 | 105.32, 102.60 |
+
+- **Pairs 2 to 5 are 0.1 to 3.2 ms a layer shorter in all 8 comparisons.** That is about 1% of the
+  read.
+- **The first pair varies by more than that** (62.9 to 77.8 ms a layer), so the read's tok/s does
+  not separate the two builds in two runs.
+- **Here only a pair's second piece's moves leave the critical path.** In a session, where the
+  prompt pieces come alone (28 to 2,100 tokens), every move made after its layer does.
+- **The thread packed 200 prompt jobs** beside the written tokens' 389, at 7.1 ms a job on its own
+  thread. None of them was packed while a written token's layers ran.
+- **Not measured:**
+  - a session's prompts (pieces alone);
+  - `KEYHOLE_BAR=1`, where the moves are packed straight into VRAM;
+  - the K-quant files' prompts.
+
+## What the moves cost a written pass, and a cheaper planning (2026-12-06)
+
+With KEYHOLE_TIMES the engine now prints, when the model goes, what the moves cost the main thread
+in ms a run of the model: planning (with its parts), giving the moves' thread its jobs, and
+settling what arrives (with the wait for the thread, and the part of that wait spent on a prompt's
+moves).
+
+The measurement: the chat prompt, then a kept drawn reply of 600 tokens followed (`--follow`), at
+the default load (5,407 experts in VRAM) and at a full context's room (`KEYHOLE_KV16=1 --ctx 262144
+--vram-gb 3.361`: 1,899 experts, where a step's 8 moves are all used).
+
+The build before:
+
+| | planning | of it choosing the pairs | the tables | giving the jobs | settling | of it waiting | of that for a prompt's |
+|---|---|---|---|---|---|---|---|
+| 5,407 experts | 0.108 | 0.083 | 0.010 | 0.024 | 0.204 | 0.151 | 0.145 |
+| 1,899 experts | 0.097 | 0.059 | 0.019 | 0.029 | 0.270 | 0.201 | 0.179 |
+
+So a written pass's own wait for its moves was 0.006 to 0.022 ms. Most of the wait was a prompt's:
+a piece's last two layers' moves, which the moves' thread may copy only two layers on, were waited
+for at the next piece's start and at the reply's (62 ms over the chat prompt's read).
+
+Two changes, each keeping the same moves and the same bits:
+
+- **A step's choosing weighs only the layers that have one to come.** It reads VRAM's experts of
+  those layers alone, instead of scanning all 10,240 slots. `tiers::trades` weighs no other layer,
+  so it chooses the same pairs.
+- **A piece's last two layers make their moves at once**, as before the prompts' moves arrived late.
+
+After them, in the same sitting as the build before (ms a run of the model):
+
+| | planning | of it choosing | settling | of it waiting | of that for a prompt's |
+|---|---|---|---|---|---|
+| 5,407 experts | 0.067 | 0.042 | 0.060 | 0.007 | 0.000 |
+| 1,899 experts | 0.098 | 0.057 | 0.091 | 0.020 | 0.000 |
+
+At a full context nearly every layer has an expert to come, so choosing costs what it did.
+
+- **The read:** 993.70 tok/s against 976.99 at 5,407 experts, and 727.38 against 716.93 at 1,899.
+  The pairs of pieces took the same or less time a layer.
+- **The written passes:** level within one pair. A pass of 1, 2, 3, 4 positions took 11.7, 15.1,
+  17.4, 18.2 ms against 11.4, 14.7, 17.4, 17.8 at 5,407 experts. That run's CPU experts were slower
+  (42 us a call against 29), and the GPU waited 1.10 ms for them in a pass of one position against
+  0.76. At 1,899 experts: 13.3, 18.7, 22.2, 26.5 against 13.5, 18.6, 22.2, 25.2.
+- **Written tok/s:** 103.82 against 106.34, and 86.58 against 86.10.
+- **"The moves"** in a pass of one position: 0.08 ms against 0.13.
+- **The checking run's wait** for the copy engine and the moves: 0.05 and 0.07 ms a pass against
+  0.19 and 0.25.
+
+**Exact:**
+
+- The chat prompt read and 20 tokens written at `--vram-gb 9` (5,086 experts in VRAM): the same
+  19,905,692 bytes as the build before (md5 `2fe90cc09dd787fcc23a3be3ae59ebbd`).
+- The moving gates print their hashes: UD-Q4_K_M `1473da52e9df4fdb` (306 moves), the 4-bit-experts
+  file `8186ed5c33755dce` (217 moves).
+- The unit tests: 169 passed.
+
+## What a served request costs before its read: 79 ms at 250,000 tokens, 5 with the last render's tokens kept (2026-12-06, night)
+
+A served session of 262 requests at a context of 262,144 sent prompts that sum to 30.8 million tokens, 117,000 a
+request, and the server parses, renders and encodes each request's whole conversation before it finds the prefix
+the context keeps. `kbench request MODEL SOURCES MB` measures that without the model's weights (its file's header
+only): a conversation of Claude Code's shape in OpenAI's chat-completions form (a system message, a dozen tools,
+a task, then turns of a call and its result, 3 KB of this repository's sources each) through the server's own
+functions. At 1 MB of body (299 turns, rendered to 973,160 bytes and 320,741 tokens), the best of three, ms:
+
+| part | ms | at 250,000 tokens |
+|---|---|---|
+| the body parsed (`Json::parse`) | 1.7 | 1.3 |
+| the conversation rendered and encoded (`server::prompt`) | 101.2 | 78.9 |
+| the same, with the context checked at each assistant turn (`repeats::own`) | 103.9 | 81.0 |
+| the rendered text encoded whole with `Tokenizer::encode`, for scale | 168.6 | 131.4 |
+| the kept prefix found | 0.09 | 0.07 |
+
+At 0.3 MB (97,683 tokens) the same per token: 1.3, 73.1, 74.8, 131.0 and 0.06 ms at 250,000 tokens. Nearly all of it
+is the encoding: the rendering encodes the text between two of the template's special tokens with `encode_text`,
+and most of that text is the request before's.
+
+Built: the tokenizer keeps the texts of 256 bytes or more that a render encoded, with their tokens, and the next
+render takes the tokens of the texts it finds there (`Tokenizer::encode_text_kept`; `KEYHOLE_KEPT_TOKENS=0`: every
+text encoded again). A kept text's tokens are what `encode_text` gave that same text, so the prompt's tokens are the
+same: a unit test against `encode_text` over renders of edited, shortened, prefixed and repeated texts, and
+`kbench request` asserts that the tokens of a render after another are those of a render from nothing. What it
+holds: the texts of the last render and their tokens, about a megabyte of text and a megabyte and a quarter of
+tokens at 320,000 tokens. At 1 MB, after the render of the conversation without its last turn: a turn more 6.4 ms
+(101.2 from nothing), an edit inside the system message 6.3, a conversation one turn shorter 5.4; at 0.3 MB 1.8,
+2.4 and 1.5. So some 75 ms of a request at 250,000 tokens, before its first token.
+
+With KEYHOLE_TIMES the server now prints each request's parts before its read (Anthropic's Messages API): "msg_N:
+before its read, ms: the body parsed P, the conversation rendered into T tokens R, K of them kept S". A scripted
+Claude Code session of eight requests (a context of about 5,000 tokens) wrote the same 1,018 tokens with the texts
+kept and without them, every request's prompt and kept tokens the same; the rendering took 1.8 to 2.2 ms a request
+without and 0.2 to 0.3 with, from the third request on.
+
+Not checked: a long served session with it; the chat-completions API's requests (`/chat/completions`) have no such
+line, though they render through the same code.
+
+## A second round on reading and writing: 1,029 tok/s read, 2% more written, like for like (2026-12-06, night)
+
+What a served session spends its time on set the round's aims (`python -I lab/logpasses.py LOG`, on the log of a
+session of 262 requests at a context of 262,144 with 16-bit keys): 131,664 passes wrote 269,308 tokens, 2.05 a
+pass, 30.7% of the passes with no draft and 39.3% with one, so a pass's fixed cost is what writing is made of
+(0.1 ms a pass is 0.6% of the writing); reading was 20.6% of that session's time and 35 to 39% of two others',
+77 to 86% of it in reads of 1,024 tokens or more; and at a full context the keys leave VRAM 1,899 of the
+4-bit-experts file's 4,919 experts.
+
+What went in, each with its own section or record, every one keeping the sums and their order:
+
+- **The read's kernels**: a piece's attention by a workgroup a position and key head, the halving of a
+  product's sums by pairs of threads where a row has 512 weights or fewer, the delta rule's norms eight
+  positions at a time (`results/qwen-kernels.md`, the seventeenth and eighteenth passes).
+- **The read's CPU side**: a short piece as a pair of its halves, the embedding table read during the load, a
+  piece's picks copied back as they are and its guesses and sums over the pool, and the CPU's product of an
+  expert's gate and up over its columns in tiles, 4 vectors a decode (`results/qwen-read.md`, "What a session
+  reads", "A read where VRAM holds few experts", "The CPU's product of an expert over its columns in tiles").
+- **The moves**: a prompt's moves that arrive late, a step's planning by the layers with an expert to come
+  (above, "A prompt's moves off the read's critical path", "What the moves cost a written pass").
+- **A pass's fixed costs**: the next runs' commands on a thread of their own, a drawn token's pick in one pass
+  over the logits, the pass's guess by the caller's own draw (above, "What a drawn pass spends around its
+  layers").
+- **The server**: a request's conversation takes the tokens of the texts the render before encoded (above,
+  "What a served request costs before its read").
+- **unsloth's files**: IQ4_XS's levels from workgroup memory, a K-quant expert's read serving 6 pairs of a
+  piece (`results/quants.md`, "The files after the round on reading and writing, and at a full context").
+
+What was measured and not built is in `docs/negative-results.md`: the head's drafts coupled to the sampler's
+draw, the processor's cache as a tier by a layer's lately used experts, a piece's moves in chunks, the scratch
+where VRAM holds few experts, all of an expert's vectors in one decode, and the kernels' rewrites that did not
+pay.
+
+**Like for like.** The build before the first round (`1563cf3`), the first round's (`97ceee3`) and this
+round's (`4963b5f`), each from the same folder, in turn in one rig job a row, every run following the kept
+drawn reply of 600 tokens to the session-like prompt of 10,000 (the command of "A round on reading and
+writing", above; a context of 65,536 unless the row says otherwise). No control was run.
+
+| load | build | written, tok/s | read, tok/s | ms a pass of 1, 2, 3, 4 positions |
+|---|---|---|---|---|
+| the word's (5,404 experts in VRAM) | `1563cf3` | 102.44 | 767.73 | 11.8, 15.5, 17.8, 18.3 |
+| | `97ceee3` | 106.99, 107.48 | 846.67, 845.24 | 11.3, 14.5 to 14.7, 16.7 to 16.8, 18.3 to 18.5 |
+| | `4963b5f` | **109.81, 109.66, 109.97** | **1,028.95, 1,029.94, 1,026.11** | 10.9 to 11.0, 14.3 to 14.4, 16.5 to 16.6, 18.0 |
+| `--vram-gb 7` (3,955) | `97ceee3` | 101.89, 102.84 | 805.25, 823.88 | 11.7, 15.2 to 15.4, 17.8 to 18.4 |
+| | `4963b5f` | **104.01, 104.97** | **975.96, 1,015.42** | 11.4 to 11.6, 14.9 to 15.1, 17.7 to 17.8 |
+| a full context's experts (`KEYHOLE_KV16=1 --ctx 262144 --vram-gb 3.361`: 1,899) | `97ceee3` | 90.28, 91.03 | 666.31, 658.10 | 12.8 to 12.9, 17.8, 20.9 to 21.1 |
+| | `4963b5f` | **91.83, 92.61** | **823.13, 838.99** | 12.6 to 12.7, 17.4, 20.9 |
+
+- **The read**: 21.6% faster at the word's load, 22% at 3,955 experts, 25.5% where a full context leaves 1,899;
+  against the build before the first round, 34% at the word's load.
+- **The written reply**: 2.4% faster at the word's load, 2.1% at 3,955 experts, 1.7% at a full context's;
+  against the build before the first round, 7.2%. A pass of one position takes 11.0 ms for 11.3.
+- **A prompt of 100,000 tokens** (this repository's text, a context of 131,072, the word's load, one run each):
+  100.8 s, 992.00 tok/s, for 122.8 s, 814.36 tok/s on `97ceee3`; a pair's layer 53.3, 51.2 and 55.1 ms at the
+  first, the 25th and the 48th pair for 63.9, 62.7 and 65.7.
+- **A scripted session** of eight requests against `engine serve` (`lab/session.py session`, the two builds in
+  turn, twice): 11.8 and 11.7 s (reading 5.5 and 5.4, writing 6.2) for 13.1 and 13.0 (reading 6.7, writing
+  6.3), the same 1,018 tokens.
+- **unsloth's files at what a full context leaves them** (`--ctx 262144`, 16-bit keys, the same kept text,
+  `97ceee3` then `4963b5f`): UD-IQ4_XS with 2,222 experts in VRAM (`--vram-gb 3.787`) wrote 88.35 then 90.04
+  and 89.54 tok/s and read at 700.74 then 786.12 and 797.69; UD-Q4_K_XL with 1,642 (`--vram-gb 3.78`, 21 GB of
+  RAM) wrote 78.16 then 79.48 and read at 580.09 then 640.28. The 4-bit-experts file is the fastest of the
+  three there (92 tok/s written, 830 read).
+
+**What a full context still costs**: against the word's load the reply is written 16% slower (92 tok/s for
+110) and the prompt read 19% slower (831 for 1,029). The GPU waits 2.1 ms a written token for the CPU's sums
+(0.5 at the word's load): the CPU computes 30% of the picks there, at RAM's rate, 2.9 ms a pass of one position
+for 111 experts of 1.77 MB. Kernels do not reach that; holding more of the experts in VRAM at a full context
+would (old positions' keys and values in RAM, `docs/negative-results.md`, "A long context's old keys and
+values in RAM", measured before these rounds).
+
+**The bits.** The 10,000-token read with its moves and 20 tokens written with the most likely token, kept
+with `--save`, on `97ceee3` and on `4963b5f`: the same 19,905,692 bytes with 5,086 experts pinned (`--vram-gb
+9`; md5 `2fe90cc09dd787fcc23a3be3ae59ebbd`), read at 847.22 and 1,030.56 tok/s; and the same 19,905,692 bytes
+at a full context's 1,899 experts (md5 `dada4b5741d0965d2893ca48e996d45c`), read at 664.80 and 850.40.
+
+**The gates on `4963b5f`**, each recorded hash: the 8-bit file `c01cb1a95f03ab1d` a token at a time, with
+`--batch 4` and `--batch 46`, its head's cache `eed15236e4922751` both ways, the budget of 8
+`ab9d8fa397960c8b`, the reply `46df262d3e0cafc5`, with experts moving `29eeef05169b0f04`; the 4-bit-experts file
+`7b1ae35bde8da98a` (also `--batch 46`), with experts moving `8186ed5c33755dce` twice (`KEYHOLE_LATE=0`
+`ff090eeae4de6577`), `--batch 46 --trades 0` `401d9f82e94733f6`; UD-IQ4_XS `ccedd55e2892fec9` (also `--batch
+46`), by expert `891f4e9347a00485`; UD-Q5_K_M `bca5f6ec7b18dfa3`; UD-Q4_K_M `60a33d67c58763ac` (also `--batch
+46`), with experts moving `1473da52e9df4fdb` three times (`KEYHOLE_LATE=0` `21dc5e3f7572de96`), by expert
+`df8e07a8ebf5956c`; UD-Q4_K_XL `381635b3faf68f69` (also `--batch 46`), by expert `c09200d20c5c058d`; UD-Q5_K_XL
+`5cf04e8ebdc5db2d` (also `--batch 46`); UD-Q6_K_XL `0327825f23a1ce3d`; Flash-Next `f6619eb5c28cdb77` (also
+`--batch 46`), with experts moving `17824bbef4fa73ec` and `af0aea7703ac6ea4`, `back` `2ccb92608d152a86`, the
+budget of 8 `0887f49479e0968f`; every pick the lab's in each `verify`. `cargo test`: 172 passed.
+
+**Not checked:** a served session at a full context with this build (the full context's rows above hold VRAM
+to what a full context leaves, they do not read 262,144 positions); Flash-Next's speed (its gates pass); the
+never-waiting word; UD-Q5_K_M's, UD-Q5_K_XL's and UD-Q6_K_XL's speed on this build.

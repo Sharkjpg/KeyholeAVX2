@@ -161,6 +161,25 @@ enum Per {
     Y,
     Z,
     Short,
+    /// In y, for a run of more than SHORT positions alone (qwen4.rs's Per::Long: a batch's piece's own kernel).
+    Long,
+}
+
+impl Job {
+    /// The job for a batch's pieces alone, as qwen4.rs's `Job::long`: a product's kernels for runs of
+    /// SHORT positions or fewer, and another job's grid for them, hold no workgroups.
+    fn long(mut self) -> Job {
+        match &mut self.batch {
+            Some(many) => {
+                self.grid[1] = 0;
+                for m in many.iter_mut().filter(|m| m.0 <= SHORT) {
+                    m.3[1] = 0;
+                }
+            }
+            None => self.per = Per::Long,
+        }
+        self
+    }
 }
 
 /// One kernel run, as qwen4.rs's Job, with a name for the profile and the bytes it must read
@@ -195,6 +214,7 @@ pub fn dispatch(pass: &mut wgpu::ComputePass, pipes: &[ComputePipeline], j: &Job
                 Per::Y => g[1] = count as u32,
                 Per::Z => g[2] = count as u32,
                 Per::Short => g[1] = if count <= SHORT { count as u32 } else { 0 },
+                Per::Long => g[1] = if count > SHORT { count as u32 } else { 0 },
             }
             (j.kernel, &j.bind, g)
         }
@@ -226,7 +246,19 @@ impl Pipes {
     }
     fn product(&mut self, gpu: &Gpu, source: fn(usize, usize) -> String, rows: usize, cols: usize, period: usize) -> Product {
         let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64)];
-        let step = self.make(gpu, &gpu2::step_product(source(1, 1)), &constants);
+        // KBENCH_AHEAD=all: a Q8_0 step product asks for a thread's whole walk at once (its words of
+        // a row, cols / 256, at most MOST), where KBENCH_AHEAD=N asks for N at a time in every shape.
+        let one = source(1, 1);
+        let step = match std::env::var("KBENCH_AHEAD").as_deref() {
+            Ok(v) if v.starts_with("all") && one.contains("unpack4xI8") => {
+                let most = v[3..].parse::<usize>().unwrap_or(32);
+                let ahead = (cols / 256).clamp(1, most);
+                gpu2::product_ahead(&one, false, ahead)
+            }
+            Ok(v) if v.starts_with("all") => one,
+            _ => gpu2::step_product(one),
+        };
+        let step = self.make(gpu, &step, &constants);
         let batch = self.make(gpu, &k::batch(source(k::RB, k::TB), rows, cols), &[constants[0], constants[1], ("PERIOD", period as f64)]);
         // A short run takes one row and TB positions a workgroup, as qwen4.rs since 77d4b7f; with
         // KBENCH_SHORT=0, the batch's kernel, as before.
@@ -286,13 +318,21 @@ pub fn build(ctx: usize, max: usize) -> Model {
     let after_moe = p.make(&gpu, &gpu2::write_back(written(k::after_moe_at(s.d), k::after_moe()), gpu2::OLD_AFTER_MOE), &[("D", f(s.d)), ("EPS", EPS), ("FIRST", 0.0), ("GATE", f(s.experts))]);
     let after_mixer = p.make(&gpu, &gpu2::write_back(written(k::after_mixer_at(s.d), k::after_mixer()), gpu2::OLD_AFTER_MIXER), &[("D", f(s.d)), ("EPS", EPS)]);
     let q8 = |p: &mut Pipes, rows: usize, cols: usize| p.product(&gpu, k::q8, rows, cols, k::period(cols / 4));
-    // With KBENCH_NL=shared, every IQ4_NL kernel keeps its levels in workgroup memory (rewrites::nl_shared).
-    let shared_nl = std::env::var("KBENCH_NL").is_ok_and(|v| v == "shared");
+    // With KBENCH_NL=shared, every IQ4_NL kernel keeps its levels in workgroup memory (rewrites::nl_shared);
+    // the VRAM experts' kernels take theirs from a table in workgroup memory as the engine's do
+    // (k::levels_shared), with KBENCH_NL=const from a constant array as before, with lds, poly or cut
+    // as rewrites::nl_form finds them.
+    let nl_kind = std::env::var("KBENCH_NL").ok();
+    let shared_nl = nl_kind.as_deref() == Some("shared");
     fn iq4_shared(r: usize, t: usize) -> String {
         rewrites::nl_shared(&k::iq4(r, t))
     }
     let iq4_source: fn(usize, usize) -> String = if shared_nl { iq4_shared } else { k::iq4 };
-    let nl = |s: String| if shared_nl { rewrites::nl_shared(&s) } else { s };
+    let experts_iq4 = || match nl_kind.as_deref() {
+        None => (k::experts_in(), k::experts_out()),
+        Some("const") => (k::experts_in_plain(), k::experts_out_plain()),
+        Some(form) => (rewrites::nl_form(&k::experts_in_plain(), form), rewrites::nl_form(&k::experts_out_plain(), form)),
+    };
     let iq4 = |p: &mut Pipes, rows: usize, cols: usize| p.product(&gpu, iq4_source, rows, cols, k::period(cols / 8));
     // The tensors one file holds in IQ4_NL and another in Q8_0 (qwen4/open.rs `by_type`).
     let mixed = |p: &mut Pipes, rows: usize, cols: usize| if s.q8_mixers { q8(p, rows, cols) } else { iq4(p, rows, cols) };
@@ -316,10 +356,17 @@ pub fn build(ctx: usize, max: usize) -> Model {
     };
     let [fused_attn, fused_ffn, fused_out] = [(false, INJECT), (!s.q8_mixers, INJECT), (!s.q8_mixers, 0)].map(|(four, inject)| fused(&mut p, four, inject));
     let linear_in = q8(&mut p, row, s.d);
-    let conv = p.make(&gpu, &k::conv(), &[("CHANNELS", f(channels)), ("ROW", f(row))]);
+    // The recurrent layers' state in KBENCH_COPIES copies (1 unless set; the engine with a head of 3
+    // drafts has 4), as the engine's ring keeps them for a pass's checking run to be taken back.
+    let copies = std::env::var("KBENCH_COPIES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
+    let conv = p.make(&gpu, &k::conv(), &[("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))]);
     // The delta rule as the engine has it: a step's DELTA, a run's k::delta_runs (built here for
-    // runs of up to `max`); KBENCH_DELTA=plain or held, either for all.
-    let delta = p.make(&gpu, &match std::env::var("KBENCH_DELTA").as_deref() { Ok("fetch") => gpu2::delta_fetch(&k::delta()), Ok("split") => gpu2::delta_split(), Ok("held") => k::delta_runs(), Ok("plain") => k::delta(), Err(_) if max > 1 => k::delta_runs(), Ok(cut) if cut.starts_with("cut") => gpu2::delta_cut(&k::delta(), cut), _ => gpu2::switched("KBENCH_DELTA", k::delta(), |s| gpu2::delta_ahead(s, 8)) }, &[("KEYS", f(s.keys)), ("VALUES", f(s.values)), ("EPS", EPS), ("SCALE", (1.0 / (DK as f64).sqrt()) as f32 as f64), ("ROW", f(row))]);
+    // runs of up to `max`); KBENCH_DELTA=plain or held, either for all; nowrite, the kernel the
+    // engine runs with its writes of the state left out (wrong state, to time what they cost).
+    let unwritten = || (0..128).fold(k::delta_runs(), |s, r| s.replace(&format!("            state[s1 + {r}u * DK] = c{r};\n"), ""));
+    let delta_source = match std::env::var("KBENCH_DELTA").as_deref() { Ok("fetch") => gpu2::delta_fetch(&k::delta()), Ok("split") => gpu2::delta_split(), Ok("held") => k::delta_runs(), Ok("plain") => k::delta(), Ok("heldcutn") => gpu2::delta_cut(&k::delta_runs(), "n"), Err(_) if max > 1 => if std::env::var_os("KEYHOLE_NORMS").is_none_or(|v| v != "0") { k::delta_pieces() } else { k::delta_runs() }, Ok("nowrite") if max > 1 => unwritten(), Ok("nowrite") => gpu2::delta_cut(&k::delta(), "w"), Ok(cut) if cut.starts_with("cut") => gpu2::delta_cut(&k::delta(), cut), _ => gpu2::switched("KBENCH_DELTA", k::delta(), |s| gpu2::delta_ahead(s, 8)) };
+    let delta_constants = [("KEYS", f(s.keys)), ("VALUES", f(s.values)), ("EPS", EPS), ("SCALE", (1.0 / (DK as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(copies))];
+    let delta = p.make(&gpu, &delta_source, &delta_constants[..if delta_source.contains("override COPIES") { 6 } else { 5 }]);
     let linear_out = q8(&mut p, s.d, s.values * DK);
     let attn_in = q8(&mut p, qkv_row, s.d);
     let prep = p.make(&gpu, &k::prep(), &[("HEADS", f(s.heads)), ("KV", f(KV)), ("EPS", EPS)]);
@@ -337,6 +384,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
         None => p.make(&gpu, &k::attend(), &attend_constants),
     };
     let attend_scores = p.make(&gpu, &k::attend_scores(), &attend_constants[..3]);
+    let attend_group = p.make(&gpu, &k::attend_group(s.heads / KV, 4 * BLOCKS + 3), &attend_constants[..3]);
     // With KBENCH_ATTEND=split, the attention in two kernels (rewrites::attend_scores, attend_split).
     let split = std::env::var("KBENCH_ATTEND").is_ok_and(|v| v == "split").then(|| {
         let constants = [("HEADS", f(s.heads)), ("KV", f(KV)), ("BUDGET", f(BLOCKS)), ("SHORT", 8.0)];
@@ -395,7 +443,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
     let old = std::env::var("KBENCH_ROUTED").is_ok_and(|v| v == "old");
     let (e_in, e_out) = match (old, s.q8_experts) {
         (true, _) => (rewrites::old_experts_in(), rewrites::old_experts_out()),
-        (false, false) => (k::experts_in(), k::experts_out()),
+        (false, false) => experts_iq4(),
         (false, true) => (k::experts_in_q8(), k::experts_out_q8()),
     };
     // KBENCH_EXPERTS=plain: the gate and up as before they asked ahead (main e3a246e); a number: asking that many
@@ -407,8 +455,8 @@ pub fn build(ctx: usize, max: usize) -> Model {
         _ if expert_rows != kernels::NL_ROWS => k::gate_up(s.q8_experts, 8, expert_rows),
         _ => e_in,
     };
-    let experts_in = p.make(&gpu, &nl(e_in), &[("COLS", f(s.d)), ("FF", f(s.ff))]);
-    let experts_out = p.make(&gpu, &nl(e_out), &[("COLS", f(s.d)), ("FF", f(s.ff))]);
+    let experts_in = p.make(&gpu, &e_in, &[("COLS", f(s.d)), ("FF", f(s.ff))]);
+    let experts_out = p.make(&gpu, &e_out, &[("COLS", f(s.d)), ("FF", f(s.ff))]);
     let shared_in = q8(&mut p, 2 * s.ff, s.d);
     let swiglu = p.make(&gpu, &k::swiglu(), &[("N", f(s.ff))]);
     let shared_out = q8(&mut p, s.d, s.ff);
@@ -469,7 +517,16 @@ pub fn build(ctx: usize, max: usize) -> Model {
         let bind = |kernel: usize| gpu.bind(&pipes[kernel], &buffers);
         let t = std::env::var("KBENCH_FUSE").is_ok_and(|v| v == "two") as usize;
         let two = |most: usize| (most, kernels[t], bind(kernels[t]), [t as u32 + 1, 256, z]);
-        vec![Job { name: format!("{name}mixer: low-rank, hc up, output"), kernel: kernels[0], bind: bind(kernels[0]), grid: [1, 256, z], per: Per::X, bytes: w.size(), batch: Some([two(2), two(4), two(6), two(SHORT), two(usize::MAX)]) }]
+        // A batch's piece takes the three kernels the fused one stands for, as qwen4/open.rs has it
+        // (`Job::long`): the fused kernel holds no workgroups for it.
+        let mut long = two(usize::MAX);
+        long.3[1] = 0;
+        vec![
+            job(&format!("{name}lowrank"), low_kernel, &[c, a, inject_w], threads(s.low + inject), Per::Y, 3 * (s.low + inject) * 4).long(),
+            prod(&format!("{name}hc up {mixed_name} {}x{}", s.dd(), s.low), up_kernel, w, a, g_up).long(),
+            job(&format!("{name}combine"), combine, &[n, g_up, out], threads(s.d), Per::Y, 9 * s.d * 4).long(),
+            Job { name: format!("{name}mixer: low-rank, hc up, output"), kernel: kernels[0], bind: bind(kernels[0]), grid: [1, 256, z], per: Per::X, bytes: w.size(), batch: Some([two(2), two(4), two(6), two(SHORT), long]) },
+        ]
     };
 
     let (moe_gpu, act_experts) = (rows_of(s.d), rows_of(12 * s.ff));
@@ -552,8 +609,14 @@ pub fn build(ctx: usize, max: usize) -> Model {
                     rest.push(job("attention: attend", attend_k, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], Per::Y, 0));
                 }
                 _ if one_attend.is_none() => {
+                    // A batch's piece by a workgroup a position and key head (k::attend_group), as the engine
+                    // has it; with KBENCH_GROUP=0 by ATTEND computing its own scores, as before.
+                    let grouped = !std::env::var("KBENCH_GROUP").is_ok_and(|v| v == "0");
                     rest.push(job("attention: scores", attend_scores, &[&params, &q, &cache_k, &chosen, &scores], [k::attend_groups(s.heads, KV, BLOCKS) as u32, 1, KV as u32], Per::Short, 0));
-                    rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], Per::Y, 0));
+                    rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }, 0));
+                    if grouped {
+                        rest.push(job("attention: attend by key head", attend_group, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen], [KV as u32, 1, 1], Per::Long, 0));
+                    }
                 }
                 _ => {
                     // KBENCH_ATTEND2=touch: the keys and values read once by many threads first (gpu2::touch).
@@ -574,7 +637,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
             let w_conv = floats(channels * 4, -0.5, 0.5, next());
             let (a_neg, dt, norm) = (floats(s.values, -1.5, -0.5, next()), floats(s.values, -0.5, 0.5, next()), floats(DK, 0.5, 1.5, next()));
             let w_out = quant(q8_bytes(s.d, s.values * DK), next());
-            let (window, state) = (floats(3 * channels, -1.0, 1.0, next()), floats(s.values * DK * DK, -0.01, 0.01, next()));
+            let (window, state) = (floats(copies * 3 * channels, -1.0, 1.0, next()), floats(copies * s.values * DK * DK, -0.01, 0.01, next()));
             rest.push(prod(&format!("linear: q, k, v, z, b, a Q8_0 {row}x{}", s.d), linear_in, &w_in, &h, &pp));
             rest.push(job("linear: convolution", conv, &[&params, &pp, &w_conv, &window, &u], threads(channels), Per::None, 10 * channels * 4));
             rest.push(job("linear: delta rule", delta, &[&params, &u, &pp, &a_neg, &dt, &norm, &state, &o], [s.values as u32 * if std::env::var("KBENCH_DELTA").is_ok_and(|v| v == "split") { 4 } else { 1 }, 1, 1], Per::None, 2 * s.values * DK * DK * 4));

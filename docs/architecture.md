@@ -137,6 +137,18 @@ piece's layer up to its picks while the CPU computes the other's experts, and RA
 layer once both are done with it; a 12,500-token prompt reads in a quarter less time
 (`engine/src/qwen4/pairs.rs`; `results/qwen-read.md`, "Two pieces a layer at a time").
 
+Since 2026-12-06, each keeping the sums and their order (`results/qwen4-35b.md`, "A second round on
+reading and writing"): a piece of 32 positions or more that trades nothing and computes its VRAM
+experts by position goes as a pair of its halves (`pairs.rs`, `halves`); a run of more than 8
+positions takes its attention a workgroup a position and key head, each key and value read once for
+the query heads that use it (`engine/src/qwen4_kernels/attention.rs`, `attend_group`), and its delta
+rule's norms eight positions at a time; the CPU computes an IQ4_NL expert's gate and up for four
+positions at a time over tiles of its columns that stay in a core's first-level cache
+(`engine/src/mxfp4.rs`, `tiled_avx512`); and where RAM holds every expert VRAM lacks, the moves a
+piece makes once a layer is computed arrive late, packed by a thread of their own
+(`engine/src/qwen4/moves.rs`, `move_up_late`). On Qwen4-35B-A3B's 4-bit-experts file a prompt of
+100,000 tokens is read at 992 tok/s.
+
 ## How VRAM's hot set changes while a session runs
 
 What the model reads (a tool's result, a file) and what it writes (thinking, code, calls) use
@@ -281,7 +293,11 @@ under a `Host` that is not this PC's, gets 403 ([SECURITY.md](../SECURITY.md)).
 - **Only what is new is read.** Each request is rendered whole in the model's chat format
   (`engine/src/qwen.rs`) and cut into tokens
   (`engine/src/tokenizer.rs`); only what follows the longest start it shares with the context is
-  run, or what follows the latest checkpoint before a difference.
+  run, or what follows the latest checkpoint before a difference. The tokenizer keeps the texts of 256 bytes
+  or more that the render before encoded, with their tokens, and a render takes them from there
+  (`encode_text_kept`), so a long conversation is not encoded again with every request: 79 ms a
+  request at 250,000 tokens became 5 (`results/qwen4-35b.md`, "What a served request costs before
+  its read").
 - **The file's template picks the format.** A `qwen4exp` file is rendered with Qwen3.8-Flash-Next's
   template, or with Qwen4-35B-A3B's where the file's template is that text (`qwen::qwen4exp`,
   `engine/src/server/format.rs`): the same vocabulary, the same form of a call and the same reader.

@@ -77,6 +77,137 @@ fn kth(logits: &[f32], least: f32, k: usize) -> Option<f32> {
     (most.len() == k).then(|| most[k - 1])
 }
 
+/// What a draw with top-k needs of the logits, in one pass over them where `most_likely`, `kth` and
+/// `at_least` took three: the most likely token and its logit (`most_likely`'s, of equal ones the
+/// last, by the same key), and the places of the logits it weighs, in order (`at_least` at 25
+/// temperatures `t` below the best, raised to `margin` below the `k`-th largest at least that floor
+/// where there are k). A logit below `bar` is below the last floor too, since the floor only rises
+/// as the best and the k largest so far do; so a run of 64 with none at `bar` or above is passed over
+/// at once. None where a logit is NaN, which `most_likely` orders and a comparison does not: the
+/// three passes then.
+fn drawn_in_one_pass(logits: &[f32], t: f64, k: usize, margin: f64) -> Option<(u32, f32, Vec<u32>)> {
+    let mut most: Vec<f32> = Vec::with_capacity(k + 1); // the largest so far, largest first
+    let (mut places, mut bar, mut best, mut top) = (vec![], f32::NEG_INFINITY, i64::MIN, f32::NEG_INFINITY);
+    for (run, some) in logits.chunks(64).enumerate() {
+        if !some.iter().fold(false, |any, &l| any | (l >= bar) | l.is_nan()) {
+            continue;
+        }
+        for (i, &l) in some.iter().enumerate() {
+            if l.is_nan() {
+                return None;
+            }
+            if l < bar {
+                continue;
+            }
+            let at = run * 64 + i;
+            // `most_likely`'s key: the logit's bits as an integer that sorts as `total_cmp`, above its place.
+            let bits = l.to_bits() as i32;
+            let key = (((bits ^ (((bits >> 31) as u32) >> 1) as i32) as i64) << 32) | at as i64;
+            if key > best {
+                (best, top) = (key, l);
+            }
+            if most.len() < k || l > most[k - 1] {
+                most.insert(most.partition_point(|&m| m >= l), l);
+                most.truncate(k);
+            }
+            let kth = if most.len() == k { most[k - 1] as f64 - margin } else { f64::NEG_INFINITY };
+            bar = least((top as f64 - 25.0 * t).max(kth));
+            places.push(at as u32);
+        }
+    }
+    if best == i64::MIN {
+        return None;
+    }
+    let floor0 = top as f64 - 25.0 * t;
+    let floor = if most.len() == k { floor0.max(most[k - 1] as f64 - margin) } else { floor0 };
+    let least = least(floor);
+    places.retain(|&i| logits[i as usize] >= least);
+    Some(((best & 0xffff_ffff) as u32, top, places))
+}
+
+/// Whether a draw with top-k finds what it needs in one pass (`drawn_in_one_pass`); KEYHOLE_PICK=0:
+/// in three (`most_likely`, `kth`, `at_least`), as before. The same token either way.
+fn one_pass() -> bool {
+    static ONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONE.get_or_init(|| std::env::var_os("KEYHOLE_PICK").map_or(true, |v| v != "0"))
+}
+
+/// splitmix64's step: the state moves on by this before each number.
+const GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// splitmix64's number of a state, in [0, 1).
+fn number(state: u64) -> f64 {
+    let mut z = state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A sampler's draws ahead of them (`Sampler::draws`): its settings, and the state its next
+/// numbers come from. A drafter that knows the number a token will be drawn with can propose the
+/// token its own distribution gives that number, in the sampler's way (`pick`): where its
+/// distribution is the model's, that is the token drawn.
+#[derive(Clone, Copy, Debug)]
+pub struct Draws {
+    temperature: f64,
+    top_p: f64,
+    top_k: usize,
+    state: u64,
+}
+
+impl Draws {
+    /// The same after `n` draws.
+    pub fn skip(mut self, n: usize) -> Draws {
+        self.state = self.state.wrapping_add((n as u64).wrapping_mul(GAMMA));
+        self
+    }
+
+    /// The token the `k`-th next draw (from 1) takes from a vocabulary's `logits`: the sampler's own
+    /// draw, `k` - 1 draws on.
+    pub fn pick_logits(&self, k: usize, logits: &[f32]) -> u32 {
+        let state = self.state.wrapping_add((k as u64 - 1).wrapping_mul(GAMMA));
+        Sampler { temperature: self.temperature, top_p: self.top_p, top_k: self.top_k, state }.pick(logits)
+    }
+
+    /// The token the `k`-th next draw (from 1) takes among `candidates` (token, logit), done as
+    /// `Sampler::pick_and_best` does over a vocabulary, with the same number; and how far that
+    /// number lies from the nearer edge of the token's share of the drawn mass, as a share of it.
+    pub fn pick(&self, k: usize, candidates: &[(u32, f32)]) -> (u32, f64) {
+        let u = number(self.state.wrapping_add((k as u64).wrapping_mul(GAMMA)));
+        let top = candidates.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        let mut floor = top as f64 - 25.0 * self.temperature;
+        if self.top_k > 0 && candidates.len() >= self.top_k {
+            let mut logits: Vec<f32> = candidates.iter().map(|c| c.1).filter(|&l| l >= least(floor)).collect();
+            logits.sort_by(|a, b| b.total_cmp(a));
+            if let Some(&kth) = logits.get(self.top_k - 1) {
+                floor = floor.max(kth as f64 - 1e-4 * self.temperature);
+            }
+        }
+        let least = least(floor);
+        let mut kept: Vec<(u32, f64)> = candidates.iter().filter(|c| c.1 >= least).map(|&(id, l)| (id, ((l - top) as f64 / self.temperature).exp())).collect();
+        kept.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        if self.top_k > 0 {
+            kept.truncate(self.top_k);
+        }
+        let total: f64 = kept.iter().map(|k| k.1).sum();
+        let (mut mass, mut n) = (0.0, 0);
+        while n < kept.len() && (n == 0 || mass < self.top_p * total) {
+            mass += kept[n].1;
+            n += 1;
+        }
+        let at = u * mass;
+        let (mut draw, mut below) = (at, 0.0);
+        for &(id, w) in &kept[..n] {
+            draw -= w;
+            if draw < 0.0 {
+                return (id, (at - below).min(below + w - at) / mass);
+            }
+            below += w;
+        }
+        (kept[n - 1].0, 0.0)
+    }
+}
+
 pub struct Sampler {
     temperature: f64,
     top_p: f64,
@@ -100,11 +231,14 @@ impl Sampler {
 
     /// A number in [0, 1).
     fn uniform(&mut self) -> f64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        self.state = self.state.wrapping_add(GAMMA);
+        number(self.state)
+    }
+
+    /// What its next draws will be (`Draws`), where it draws. It takes one number a token
+    /// (`pick_and_best`), so the k-th next token is drawn with the k-th next number.
+    pub fn draws(&self) -> Option<Draws> {
+        (!self.greedy()).then_some(Draws { temperature: self.temperature, top_p: self.top_p, top_k: self.top_k, state: self.state })
     }
 
     pub fn pick(&mut self, logits: &[f32]) -> u32 {
@@ -114,6 +248,11 @@ impl Sampler {
     /// `pick`, and the most likely token, which it finds on the way: a caller that counts how often the
     /// draw was the most likely token need not go through the logits again (a vocabulary of 248,320).
     pub fn pick_and_best(&mut self, logits: &[f32]) -> (u32, u32) {
+        if self.temperature != 0.0 && self.top_k > 0 && one_pass() {
+            if let Some((best, top, places)) = drawn_in_one_pass(logits, self.temperature, self.top_k, 1e-4 * self.temperature) {
+                return (self.draw(logits, top, places), best);
+            }
+        }
         let (best, top) = most_likely(logits);
         if self.temperature == 0.0 {
             return (best, best);
@@ -130,7 +269,12 @@ impl Sampler {
         if let Some(kth) = (self.top_k > 0).then(|| kth(logits, least(floor), self.top_k)).flatten() {
             floor = floor.max(kth as f64 - 1e-4 * self.temperature);
         }
-        let mut kept: Vec<(u32, f64)> = at_least(logits, floor).into_iter().map(|i| (i, ((logits[i as usize] - top) as f64 / self.temperature).exp())).collect();
+        (self.draw(logits, top, at_least(logits, floor)), best)
+    }
+
+    /// The draw among the logits at `places` (`pick_and_best`), the best of them `top`.
+    fn draw(&mut self, logits: &[f32], top: f32, places: Vec<u32>) -> u32 {
+        let mut kept: Vec<(u32, f64)> = places.into_iter().map(|i| (i, ((logits[i as usize] - top) as f64 / self.temperature).exp())).collect();
         kept.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         if self.top_k > 0 {
             kept.truncate(self.top_k); // top-k: the k most likely tokens, before top-p, as llama.cpp's chain has them
@@ -146,10 +290,10 @@ impl Sampler {
         for &(id, w) in &kept[..n] {
             draw -= w;
             if draw < 0.0 {
-                return (id, best);
+                return id;
             }
         }
-        (kept[n - 1].0, best)
+        kept[n - 1].0
     }
 }
 
@@ -281,6 +425,70 @@ mod tests {
         let mut s = Sampler::new(Some(1.0), None, Some(2), 3);
         let picks: Vec<u32> = (0..400).map(|_| s.pick(&logits)).collect();
         assert!(picks.iter().all(|&p| p == 1 || p == 3) && picks.contains(&1) && picks.contains(&3), "only the two most likely");
+    }
+
+    /// `drawn_in_one_pass` gives `most_likely`'s token and logit and `kth` then `at_least`'s places: on
+    /// logits of few values (ties at the k-th place and at the top), with zeros of both signs and
+    /// infinities, at several temperatures and k; None where a logit is NaN.
+    #[test]
+    fn one_pass_finds_what_three_did() {
+        let mut state = 13u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        for round in 0..400 {
+            let n = 1 + next() as usize % 5000;
+            let mut logits: Vec<f32> = match round % 3 {
+                0 => (0..n).map(|_| (next() % 41) as f32 * 0.25 - 5.0).collect(), // few values: ties everywhere
+                1 => (0..n).map(|_| (next() % 100_000) as f32 * 1e-4 - 5.0).collect(),
+                _ => (0..n).map(|_| (next() % 4001) as f32 * 0.005 - 10.0 + if next() % 50 == 0 { 8.0 } else { 0.0 }).collect(),
+            };
+            for special in [f32::INFINITY, f32::NEG_INFINITY, -0.0, 0.0, 1e-45].iter().take(round % 6) {
+                let at = next() as usize % logits.len();
+                logits[at] = *special;
+            }
+            let nan = round % 7 == 3;
+            if nan {
+                let at = next() as usize % logits.len();
+                logits[at] = if round % 2 == 0 { f32::NAN } else { -f32::NAN };
+            }
+            let t = [1.0, 0.6, 0.3, 1e-3][round % 4];
+            let k = [1, 2, 20, 40, 64, 5000][round % 6];
+            let (best, top) = most_likely(&logits);
+            let mut floor = top as f64 - 25.0 * t;
+            if let Some(kth) = kth(&logits, least(floor), k) {
+                floor = floor.max(kth as f64 - 1e-4 * t);
+            }
+            match drawn_in_one_pass(&logits, t, k, 1e-4 * t) {
+                Some((one, at, places)) => {
+                    assert!(!nan, "round {round}: a NaN passed");
+                    assert_eq!((one, at.to_bits(), places), (best, top.to_bits(), at_least(&logits, floor)), "round {round}");
+                }
+                None => assert!(nan, "round {round}"),
+            }
+        }
+    }
+
+    /// `Draws::pick` over all of a vocabulary's tokens is the sampler's own draw, with its number
+    /// k draws ahead, at every setting the callers use.
+    #[test]
+    fn draws_ahead_are_the_draws() {
+        let mut state = 5u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        for (round, (t, p, k)) in [(1.0, 0.95, Some(20)), (0.6, 0.9, None), (1.0, 1.0, Some(5)), (0.3, 0.5, Some(40))].into_iter().cycle().take(40).enumerate() {
+            let logits: Vec<f32> = (0..3000).map(|_| (next() % 4001) as f32 * 0.005 - 10.0 + if next() % 50 == 0 { 8.0 } else { 0.0 }).collect();
+            let candidates: Vec<(u32, f32)> = logits.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
+            let mut s = Sampler::new(Some(t), Some(p), k, round as u64);
+            let ahead = s.draws().expect("it draws");
+            for k in 1..=4 {
+                assert_eq!(ahead.pick(k, &candidates).0, s.pick(&logits), "round {round}, draw {k}");
+            }
+            assert_eq!(ahead.skip(4).pick(1, &candidates).0, s.pick(&logits), "round {round}, after four");
+        }
     }
 
     #[test]

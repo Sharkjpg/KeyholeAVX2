@@ -50,6 +50,69 @@ pub(super) struct Times {
     /// The cache warm-up's reads (`WarmUp::tally`): MiB read, reads the CPU's word stopped,
     /// reads, the watcher's looks at the word, MiB the stopped ones read.
     pub(super) warm: [f64; 5],
+    /// Every layer of every run in one piece (`cpu_part`) and every such run (`step_inner`), each
+    /// moment on the CPU's clock (seconds from `epoch`) and on the GPU's (seconds of its counter),
+    /// for `report`'s account of the hand-off (`hand_report`).
+    pub(super) epoch: Option<Instant>,
+    pub(super) hand: Vec<Hand>,
+    pub(super) runs: Vec<RunLog>,
+    pub(super) makes: Vec<f64>, // seconds of each layer of the next runs' commands made in a run made ahead (`Qwen4::ahead_one`)
+    /// The head's draft steps where the caller says what its draws will be (`Qwen4::couple_note`):
+    /// those of the pass under way, and all of them once its tokens are written.
+    pub(super) steps_now: Vec<Couple>,
+    pub(super) steps: Vec<Couple>,
+}
+
+/// A draft step of the head where the caller's draws are known ahead (`Qwen4::couple_note`): the
+/// pass's first position, the step's depth (1: the pass's first draft), whether a draft was made
+/// there, the head's probability of its most likely token among its ten and its confidence in the
+/// drafts up to here, that token, the token the caller's draw would take from the head's ten
+/// (`Draws::pick`) and the number's margin to the edges of that token's share, and the token then
+/// written there, where the pass got that far.
+#[derive(Clone, Copy)]
+pub(super) struct Couple {
+    pub(super) pos: usize,
+    pub(super) depth: usize,
+    pub(super) made: bool,
+    pub(super) p: f64,
+    pub(super) sure: f64,
+    pub(super) best: u32,
+    pub(super) coupled: u32,
+    pub(super) margin: f64,
+    pub(super) written: Option<u32>,
+}
+
+/// One layer of a run in one piece, for `hand_report`: on the CPU's clock when `cpu_part` began
+/// to look for the picks, when it saw them and when it set the GPU's event; on the GPU's, where
+/// the layer started (the join before it), where its picks were handed over, where its shared and
+/// VRAM experts were done and where its join was done.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Hand {
+    pub(super) count: usize,
+    pub(super) ram: usize,   // experts the CPU computed
+    pub(super) pairs: usize, // their (expert, position) pairs
+    pub(super) late: bool,   // the picks were there before the CPU looked
+    pub(super) arrive: f64,
+    pub(super) seen: f64,
+    pub(super) set: f64,
+    pub(super) experts: f64, // of set - seen, the seconds of the experts' calls
+    pub(super) gpu: [f64; 4],
+}
+
+/// One run in one piece, for `hand_report`: its positions, whether its commands were made
+/// ahead (one submission); on the CPU's clock the end of its last
+/// layer's part, the start of the wait for its logits, the end of the guess's part
+/// (`guess_given`, which waits for the GPU's most likely token behind the output) and when the
+/// logits were mapped; on the GPU's, the output's start and end.
+#[derive(Clone, Copy, Default)]
+pub(super) struct RunLog {
+    pub(super) count: usize,
+    pub(super) made: bool,
+    pub(super) done: f64,
+    pub(super) waiting: f64,
+    pub(super) given: f64,
+    pub(super) mapped: f64,
+    pub(super) out: [f64; 3], // the output's start, its kernels' end, and the end of the logits' copy into RAM
 }
 
 /// The passes whose checking run had as many positions, in sums: how many, the tokens they
@@ -109,6 +172,176 @@ impl Times {
             let ([up, vram, idle, output], [encode, wait, ask, there, reads, rest]) = (lap.gpu.map(ms), lap.cpu.map(ms));
             println!("  {} passes that checked {positions} positions wrote {:.2} tokens a pass in {:.1} ms: drafting {:.2} ({:.2} steps of the head, {:.2} ms a step on the GPU's clock); on the GPU's clock the layers up to their picks {up:.2}, their shared and VRAM experts {vram:.2}, idle until the CPU's sums {idle:.2}, the output {output:.2}; on the CPU's, encoding and submitting {encode:.2}, idle until the picks {wait:.2}, asking the store {ask:.2}, the experts that are there {there:.2}, waiting for reads {reads:.2}, the rest {rest:.2}", lap.passes, lap.kept as f64 / lap.passes as f64, ms(lap.whole), ms(lap.drafting), lap.head[1] / lap.passes as f64, 1e3 * lap.head[0] / lap.head[1].max(1.0));
             println!("    around its layers, ms a pass: {}; the caller's picks {:.2}, taking back and the moves {:.2}", around(lap.around.map(ms), ms(lap.moving)), ms(lap.picking), ms(lap.back));
+        }
+        self.hand_report();
+        self.couple_report();
+    }
+
+    /// The head's draft steps against the tokens then written (`Couple`): how often the head's most
+    /// likely token was the token written, and how often the token the caller's draw takes from the
+    /// head's ten with its own number was; by depth and whether a draft was made, by the head's
+    /// probability, by the number's margin. Then every step, for a replay.
+    fn couple_report(&self) {
+        let known: Vec<&Couple> = self.steps.iter().filter(|s| s.written.is_some()).collect();
+        if known.is_empty() {
+            return;
+        }
+        let rates = |these: &[&Couple]| {
+            let n = these.len().max(1) as f64;
+            let same = |f: &dyn Fn(&Couple) -> u32| these.iter().filter(|s| Some(f(s)) == s.written).count() as f64 / n;
+            format!("{} steps: the head's most likely {:.1}%, the draw's token {:.1}%", these.len(), 1e2 * same(&|s| s.best), 1e2 * same(&|s| s.coupled))
+        };
+        println!("  the head's draft steps against the tokens written (KEYHOLE_TIMES, a caller whose draws are known): {} of {} steps reached by the pass", known.len(), self.steps.len());
+        for depth in 1..=3 {
+            for made in [true, false] {
+                let these: Vec<&Couple> = known.iter().copied().filter(|s| s.depth.min(3) == depth && s.made == made).collect();
+                if !these.is_empty() {
+                    println!("    depth {depth}{}, a draft {}: {}", if depth == 3 { "+" } else { "" }, if made { "made" } else { "not made" }, rates(&these));
+                }
+            }
+        }
+        for (from, to) in [(0.0, 0.3), (0.3, 0.5), (0.5, 0.8), (0.8, 0.95), (0.95, 1.01)] {
+            let these: Vec<&Couple> = known.iter().copied().filter(|s| s.p >= from && s.p < to).collect();
+            println!("    the head's probability {from:.2} to {:.2}: {}", f64::min(to, 1.0), rates(&these));
+        }
+        for (from, to) in [(0.0, 0.01), (0.01, 0.03), (0.03, 0.1), (0.1, 0.2), (0.2, 1.0)] {
+            let these: Vec<&Couple> = known.iter().copied().filter(|s| s.margin >= from && s.margin < to).collect();
+            println!("    the number's margin {from:.2} to {to:.2}: {}", rates(&these));
+        }
+        for s in &self.steps {
+            println!("    step {} {} {} {:.4} {:.4} {} {} {:.4} {}", s.pos, s.depth, s.made as u8, s.p, s.sure, s.best, s.coupled, s.margin, s.written.map_or(-1, |w| w as i64));
+        }
+    }
+
+    /// Seconds on the CPU's clock from `epoch` (set the first time) to `at`.
+    pub(super) fn at(&mut self, at: Instant) -> f64 {
+        let epoch = *self.epoch.get_or_insert(at);
+        at.saturating_duration_since(epoch).as_secs_f64()
+    }
+
+    /// The hand-off of every layer of the runs in one piece (`Hand`, `RunLog`): where the GPU's
+    /// wait for the CPU's sums goes, and what lies between a run's output and its logits in RAM.
+    /// The two clocks are put side by side in each run by the smallest time from one of its layers'
+    /// picks on the GPU to the CPU's seeing them, over layers whose picks the CPU waited for (over
+    /// a whole reply the two clocks part by tens of microseconds): a layer's way there is counted
+    /// from that smallest one, so the way there and back together is exact and the way there alone
+    /// may be short by that smallest one, some microseconds.
+    fn hand_report(&self) {
+        let layers = self.hand.len() / self.runs.len().max(1);
+        if self.hand.is_empty() || layers * self.runs.len() != self.hand.len() || self.hand.iter().any(|h| h.gpu[3] == 0.0) {
+            return;
+        }
+        let offs: Vec<f64> = self.hand.chunks(layers).map(|run| run.iter().filter(|h| !h.late).map(|h| h.seen - h.gpu[1]).fold(f64::INFINITY, f64::min)).collect();
+        let off = |i: usize| if offs[i / layers].is_finite() { offs[i / layers] } else { offs.iter().copied().filter(|o| o.is_finite()).fold(f64::INFINITY, f64::min) };
+        let us = |s: f64| s * 1e6;
+        let runs = |count: usize| self.runs.iter().filter(|r| r.count == count).count().max(1) as f64;
+        println!("  the hand-off by the positions a run had and the experts the CPU computed in a layer (KEYHOLE_TIMES), us a layer:");
+        for count in 1..=SHORT {
+            let these: Vec<(usize, &Hand)> = self.hand.iter().enumerate().filter(|(_, h)| h.count == count).collect();
+            if these.is_empty() {
+                continue;
+            }
+            // The GPU's idle, split: the CPU's part longer than the GPU's shared and VRAM experts;
+            // then the CPU late for picks that were there; the rest, the way there and back.
+            let (mut longer, mut late, mut rest) = (0.0, 0.0, 0.0);
+            for &(i, h) in &these {
+                let idle = h.gpu[3] - h.gpu[2];
+                let a = idle.min((h.set - h.seen - (h.gpu[2] - h.gpu[1])).max(0.0));
+                let b = (idle - a).min(if h.late { (h.arrive - h.gpu[1] - off(i)).max(0.0) } else { 0.0 });
+                (longer, late, rest) = (longer + a, late + b, rest + idle - a - b);
+            }
+            let n = runs(count);
+            println!("    runs of {count} ({n:.0}): the GPU idle {:.3} ms a run, of it the CPU's part longer than the GPU's experts {:.3}, the CPU late for its picks {:.3}, the rest {:.3}", 1e3 * (longer + late + rest) / n, 1e3 * longer / n, 1e3 * late / n, 1e3 * rest / n);
+            for ram in 0..=6 {
+                let row: Vec<(usize, &Hand)> = these.iter().filter(|(_, h)| h.ram.min(6) == ram).copied().collect();
+                if row.is_empty() {
+                    continue;
+                }
+                let k = row.len() as f64;
+                let mean = |f: &dyn Fn(&Hand) -> f64| row.iter().map(|(_, h)| f(h)).sum::<f64>() / k;
+                let waited: Vec<&Hand> = row.iter().map(|(_, h)| *h).filter(|h| h.gpu[3] - h.gpu[2] > 3e-6 && !h.late).collect();
+                let there_back = waited.iter().map(|h| (h.gpu[3] - h.gpu[1]) - (h.set - h.seen)).sum::<f64>() / waited.len().max(1) as f64;
+                let on_time: Vec<f64> = row.iter().filter(|(_, h)| !h.late).map(|&(i, h)| h.seen - h.gpu[1] - off(i)).collect();
+                let lates: Vec<f64> = row.iter().filter(|(_, h)| h.late).map(|&(i, h)| h.arrive - h.gpu[1] - off(i)).collect();
+                println!(
+                    "      {ram}{} experts: {:.1} layers a run, {:.1} pairs; up to the picks {:.1}, the GPU's experts {:.1}, the CPU's part {:.1} (its experts {:.1}), the GPU idle {:.1}; the way there {:.1}, there and back where the GPU waited {:.1} ({} layers); late {:.1}% by {:.1}",
+                    if ram == 6 { "+" } else { "" },
+                    k / n,
+                    mean(&|h| h.pairs as f64),
+                    us(mean(&|h| h.gpu[1] - h.gpu[0])),
+                    us(mean(&|h| h.gpu[2] - h.gpu[1])),
+                    us(mean(&|h| h.set - h.seen)),
+                    us(mean(&|h| h.experts)),
+                    us(mean(&|h| h.gpu[3] - h.gpu[2])),
+                    us(on_time.iter().sum::<f64>() / on_time.len().max(1) as f64),
+                    us(there_back),
+                    waited.len(),
+                    1e2 * lates.len() as f64 / k,
+                    us(lates.iter().sum::<f64>() / lates.len().max(1) as f64)
+                );
+            }
+        }
+        // The layers up to their picks by the positions of the run, against a run of one position's
+        // same layer (an attention layer is longer than a recurrent one): where a submission begins
+        // in a run that makes its own commands (1, 3, 7, 15, 31), and at the others.
+        let firsts = [1usize, 3, 7, 15, 31];
+        let up = |count: usize, l: usize| {
+            let ups: Vec<f64> = self.hand.chunks(layers).filter(|run| run[0].count == count).map(|run| run[l].gpu[1] - run[l].gpu[0]).collect();
+            ups.iter().sum::<f64>() / ups.len().max(1) as f64
+        };
+        for count in 2..=SHORT {
+            if !self.runs.iter().any(|r| r.count == count) {
+                continue;
+            }
+            let more: Vec<(bool, f64)> = (1..layers).map(|l| (firsts.contains(&l), up(count, l) - up(1, l))).collect();
+            let mean = |first: bool| us(more.iter().filter(|m| m.0 == first).map(|m| m.1).sum::<f64>() / more.iter().filter(|m| m.0 == first).count().max(1) as f64);
+            println!("    runs of {count}: up to the picks, us a layer more than a run of one position's: at layers 1, 3, 7, 15, 31 {:.1}, at the others {:.1}", mean(true), mean(false));
+        }
+        // Where the CPU came late: by layer, and the CPU's time from its part of the layer before to
+        // this one's (encoding) against the GPU's from the join before to these picks.
+        for count in 1..=SHORT {
+            let late: Vec<(usize, f64, f64)> = self
+                .hand
+                .chunks(layers)
+                .filter(|run| run[0].count == count)
+                .flat_map(|run| (1..layers).filter(|&l| run[l].late).map(|l| (l, run[l].arrive - run[l - 1].set, run[l].gpu[1] - run[l - 1].gpu[3])).collect::<Vec<_>>())
+                .collect();
+            if late.is_empty() {
+                continue;
+            }
+            let k = late.len() as f64;
+            let mut by: Vec<(usize, usize)> = (1..layers).map(|l| (late.iter().filter(|x| x.0 == l).count(), l)).filter(|x| x.0 > 0).collect();
+            by.sort_by(|a, b| b.cmp(a));
+            let most: Vec<String> = by.iter().take(8).map(|(n, l)| format!("{l}: {n}")).collect();
+            println!("    runs of {count}: {} late layers; the CPU from its part before to this one {:.1} us, the GPU from its join before to these picks {:.1}; by layer {}", late.len(), us(late.iter().map(|x| x.1).sum::<f64>() / k), us(late.iter().map(|x| x.2).sum::<f64>() / k), most.join(", "));
+        }
+        // The next runs' commands, a layer at a time between two CPU parts of a run made ahead.
+        if !self.makes.is_empty() {
+            let mut m = self.makes.clone();
+            m.sort_by(f64::total_cmp);
+            let at = |q: f64| us(m[((m.len() - 1) as f64 * q) as usize]);
+            println!("    the next runs' commands in runs made ahead: {} layers, {:.1} a run; us a layer at the median {:.1}, 90% {:.1}, 99% {:.1}, the longest {:.1}; over 150 us {}", m.len(), m.len() as f64 / self.runs.iter().filter(|r| r.made).count().max(1) as f64, at(0.5), at(0.9), at(0.99), at(1.0), m.iter().filter(|&&s| s > 150e-6).count());
+        }
+        // From a run's last layer to its logits in RAM.
+        for count in 1..=SHORT {
+            for made in [true, false] {
+                let these: Vec<(usize, &RunLog)> = self.runs.iter().enumerate().filter(|(_, r)| r.count == count && r.made == made).collect();
+                if these.is_empty() {
+                    continue;
+                }
+                let k = these.len() as f64;
+                let mean = |f: &dyn Fn(f64, &RunLog) -> f64| 1e3 * these.iter().map(|&(r, run)| f(off(r * layers), run)).sum::<f64>() / k;
+                println!(
+                    "    runs of {count}{} ({k:.0}), ms from the CPU's last sum: the output's start {:.3}, its kernels' end {:.3}, the logits copied into RAM {:.3}; the CPU waits for the logits from {:.3}, the guess's part done {:.3}, the logits mapped {:.3}",
+                    if made { ", made ahead" } else { "" },
+                    mean(&|o, r| r.out[0] + o - r.done),
+                    mean(&|o, r| r.out[1] + o - r.done),
+                    mean(&|o, r| r.out[2] + o - r.done),
+                    mean(&|_, r| r.waiting - r.done),
+                    mean(&|_, r| r.given - r.done),
+                    mean(&|_, r| r.mapped - r.done)
+                );
+            }
         }
     }
 

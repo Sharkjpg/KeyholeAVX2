@@ -261,6 +261,9 @@ impl Server {
             while finish.is_none() {
                 let (began, before) = (kind, written);
                 self.m.sampled = (!greedy).then_some(began == 2); // how sure the head must be follows what is drawn
+                // The draws ahead, where every token of the pass is drawn (none is forced): the
+                // pass's guess of the next one is then the draw itself (`Qwen4::draws`).
+                self.m.draws = if forced.is_empty() { sampler.draws() } else { None };
                 self.m.write(next, &mut |logits| {
                     self.held.push(next);
                     written += 1;

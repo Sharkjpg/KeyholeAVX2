@@ -8,6 +8,7 @@
 
 use crate::gguf::Gguf;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 mod letters;
 
@@ -19,6 +20,25 @@ pub struct Tokenizer {
     /// A piece that is a token of the vocabulary as a whole is that token, whatever the merges would make of it:
     /// llama.cpp's `ignore_merges`, which it sets for the pre-tokenizer `qwen4` (the regex of `qwen35`).
     whole: bool,
+    kept: Mutex<Kept>, // the texts a render encoded, with their tokens (`encode_text_kept`)
+}
+
+/// The texts of at least KEPT_FROM bytes that the last render and this one encoded, each with its tokens
+/// (`Tokenizer::encode_text_kept`): what a render begun now may take instead of encoding again.
+#[derive(Default)]
+struct Kept {
+    last: HashMap<String, Vec<u32>>,
+    now: HashMap<String, Vec<u32>>,
+}
+
+/// Texts shorter than this are encoded again: they cost less than finding them.
+const KEPT_FROM: usize = 256;
+
+/// Whether a render takes the tokens of the texts the render before it encoded (`encode_text_kept`);
+/// KEYHOLE_KEPT_TOKENS=0: every text is encoded again, as before.
+fn keeps() -> bool {
+    static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEPS.get_or_init(|| std::env::var_os("KEYHOLE_KEPT_TOKENS").map_or(true, |v| v != "0"))
 }
 
 /// The byte a GPT-2 style vocabulary character stands for: the inverse of `gguf::text`.
@@ -120,7 +140,40 @@ impl Tokenizer {
             Some("qwen4") => (qwen_pieces as fn(&str) -> Vec<String>, true),
             other => panic!("the model file's pre-tokenizer {other:?} is not one the engine knows (qwen35, qwen4)"),
         };
-        Tokenizer { ids, ranks, special, pre, whole }
+        Tokenizer { ids, ranks, special, pre, whole, kept: Mutex::new(Kept::default()) }
+    }
+
+    /// A render begins (`qwen::render`): the texts the one before encoded are what it may take, and those
+    /// before that are let go. The server renders a request's whole conversation, most of it the last
+    /// request's: a megabyte of text took some 100 ms to encode again.
+    pub fn render_begins(&self) {
+        let mut kept = self.kept.lock().unwrap();
+        if !kept.now.is_empty() {
+            kept.last = std::mem::take(&mut kept.now);
+        }
+    }
+
+    /// Lets go of every text kept (`encode_text_kept`).
+    pub fn forget(&self) {
+        *self.kept.lock().unwrap() = Kept::default();
+    }
+
+    /// `encode_text`, of a text the last render or this one encoded, its tokens then: the same tokens,
+    /// since they are what `encode_text` gave that same text.
+    pub fn encode_text_kept(&self, text: &str) -> Vec<u32> {
+        if text.len() < KEPT_FROM || !keeps() {
+            return self.encode_text(text);
+        }
+        let mut kept = self.kept.lock().unwrap();
+        let (key, tokens) = match kept.last.remove_entry(text) {
+            Some(found) => found,
+            None => match kept.now.get(text) {
+                Some(tokens) => return tokens.clone(),
+                None => (text.to_string(), self.encode_text(text)),
+            },
+        };
+        kept.now.insert(key, tokens.clone());
+        tokens
     }
 
     /// The number of the token written `<|im_start|>`, `<|im_end|>` ...
@@ -229,6 +282,52 @@ mod tests {
         assert_eq!(cut("e\u{301}t\u{e9} नमस्ते"), ["e\u{301}t\u{e9}", " नमस्ते"]); // marks belong to the word
         assert_eq!(cut("Ⅻ½"), ["Ⅻ", "½"]); // letter numbers and fractions are numbers
         assert_eq!(cut("\u{2ebf0}\u{3000}x"), ["\u{2ebf0}", "\u{3000}x"]); // a letter of Unicode 15.1; an ideographic space
+    }
+
+    /// `encode_text_kept` gives what `encode_text` gives, over renders of texts that share most of their
+    /// pieces with the render before: the same, edited inside, cut shorter, a prefix of another, repeated.
+    #[test]
+    fn kept_texts_are_encoded_as_anew() {
+        let mut ids: HashMap<String, u32> = (0..=255u8).map(|b| (byte_char(b).to_string(), b as u32)).collect();
+        let mut ranks = HashMap::new();
+        for (r, (a, b)) in [("a", "b"), ("ab", "c"), ("Ġ", "a"), ("x", "y"), ("Ġ", "x")].into_iter().enumerate() {
+            ranks.insert(format!("{a} {b}"), r as u32);
+            let n = ids.len() as u32;
+            ids.entry(format!("{a}{b}")).or_insert(n);
+        }
+        let tok = Tokenizer { ids, ranks, special: vec![], pre: qwen_pieces, whole: true, kept: Mutex::new(Kept::default()) };
+        let mut state = 3u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let letters = ['a', 'b', 'c', 'x', 'y', ' ', '\n', 'é', '1'];
+        let mut text = |n: usize| -> String { (0..n).map(|_| letters[next() % letters.len()]).collect() };
+        let mut texts: Vec<String> = (0..40).map(|i| text(if i % 3 == 0 { 50 } else { 300 + i * 7 })).collect();
+        for round in 0..30 {
+            match round % 5 {
+                0 => {
+                    let k = round % texts.len();
+                    let half = (texts[k].len() / 2..).find(|&i| texts[k].is_char_boundary(i)).unwrap();
+                    texts[k].insert_str(half, "xy"); // an edit inside a text
+                }
+                1 => texts.truncate(texts.len() - 3), // a conversation shorter than the last
+                2 => {
+                    let k = round % texts.len();
+                    let cut = (texts[k].len() / 3..).find(|&i| texts[k].is_char_boundary(i)).unwrap();
+                    texts[k].truncate(cut); // a text that is a prefix of the one before
+                }
+                3 => {
+                    let first = texts[0].clone();
+                    texts.push(first); // the same text twice in one render
+                }
+                _ => texts.extend((0..4).map(|_| text(400))),
+            }
+            tok.render_begins();
+            for t in &texts {
+                assert_eq!(tok.encode_text_kept(t), tok.encode_text(t), "round {round}");
+            }
+        }
     }
 
     #[test]

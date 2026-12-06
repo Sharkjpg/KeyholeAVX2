@@ -20,9 +20,14 @@ fn per_position(source: String, which: &str) -> String {
 /// [position][12][FF]: kernels::gate_up_iq4nl's sums (a workgroup per NL_ROWS rows and expert,
 /// 32 threads on the gate's rows and 32 on the up's, each on every 32nd word, then the halving)
 /// for each position, its operations in its order, with each thread asking the memory for
-/// EXPERT_AHEAD steps of its walk before it uses the first (`gate_up`).
-/// Dispatch (FF / kernels::NL_ROWS, used, count).
+/// EXPERT_AHEAD steps of its walk before it uses the first (`gate_up`), its levels from a table
+/// in workgroup memory (`levels_shared`). Dispatch (FF / kernels::NL_ROWS, used, count).
 pub fn experts_in() -> String {
+    products::levels_shared(&experts_in_plain())
+}
+
+/// `experts_in` with its levels in a constant array (NL), as it was before `levels_shared`.
+pub fn experts_in_plain() -> String {
     gate_up(false, EXPERT_AHEAD, kernels::NL_ROWS)
 }
 
@@ -148,8 +153,15 @@ pub fn gate_up(q8: bool, ahead: usize, rows: usize) -> String {
 }
 
 /// mix[position] = the weighted sum of each position's experts in VRAM: kernels::down_iq4nl with
-/// act and mix per position. Dispatch (COLS / kernels::NL_ROWS, count).
+/// act and mix per position, its levels from a table in workgroup memory (`levels_shared`).
+/// Dispatch (COLS / kernels::NL_ROWS, count).
 pub fn experts_out() -> String {
+    products::levels_shared(&experts_out_plain())
+}
+
+/// `experts_out` with its levels in kernels::IQ4NL's constant array, as it was before
+/// `levels_shared` (kbench compares the two).
+pub fn experts_out_plain() -> String {
     experts_out_of(kernels::down_iq4nl())
 }
 

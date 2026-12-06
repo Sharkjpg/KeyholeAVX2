@@ -21,11 +21,20 @@ pub(super) fn most_likely(logits: &[f32]) -> u32 {
 /// at most --vram-gb of experts in VRAM (default: what its budget leaves) and --ram-gb in RAM
 /// (default 20), room for `ctx` positions and for batches of --batch (default `batch`); with
 /// --head FILE, the head that drafts further tokens beside it (`head_flags`). Says what
-/// went where.
+/// went where. With --top-k K the indexer keeps K positions in place of the file's 2,048 (the
+/// budget-of-8 gate's flag): the checks' meaning of it, not `run`'s.
 fn open(args: &[String], warm: &Path, ctx: usize, batch: usize) -> io::Result<Qwen4> {
+    let budget = args.iter().position(|a| a == "--top-k").map(|i| args[i + 1].parse::<f64>().unwrap_or_else(|_| panic!("--top-k needs a number")) as usize);
+    open_budget(args, warm, ctx, batch, budget)
+}
+
+/// `open` with the indexer's budget given (`None`: the file's). `run` opens with `None`: its
+/// --top-k is the sampler's, as `chat`'s and the server's is. Until 2026-12-06 `run` read it as
+/// the budget too, so a run drawn with --top-k 20 kept 20 positions of its sparse attention's
+/// 2,048 and was faster and other than the model (results/README.md, "The drawn runs' budget").
+fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: Option<usize>) -> io::Result<Qwen4> {
     let number = |name: &str, default: f64| args.iter().position(|a| a == name).map_or(default, |i| args[i + 1].parse().unwrap_or_else(|_| panic!("{name} needs a number")));
     let t0 = Instant::now();
-    let budget = args.iter().position(|a| a == "--top-k").map(|_| number("--top-k", 0.0) as usize);
     let lru = args.windows(2).any(|pair| pair[0] == "--keep" && pair[1] == "lru");
     let (head, sure) = head_flags(args);
     let mut m = Qwen4::open_with(Path::new(&args[1]), &Trace::read(warm)?, number("--vram-gb", f64::INFINITY) * 1e9, (number("--ram-gb", 20.0) * 1e9) as usize, ctx, number("--batch", batch as f64) as usize, budget, !lru, head.as_ref().map(|(file, draft, copied)| (file.as_path(), *draft, *copied)))?;
@@ -578,7 +587,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     let keep = follow.is_some() || file("--save").is_some(); // every token's logits
     let number = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].parse::<f64>().unwrap_or_else(|_| panic!("{name} needs a number")));
     let mut sampler = crate::sampling::Sampler::new(number("--temperature"), number("--top-p"), number("--top-k").map(|k| k as usize), number("--seed").map_or(1, |s| s as u64));
-    let mut m = open(args, warm, ctx.max(prompt.len() + tokens), prompt.len().min(MAX))?; // room for the prompt in one batch
+    let mut m = open_budget(args, warm, ctx.max(prompt.len() + tokens), prompt.len().min(MAX), None)?; // room for the prompt in one batch
     m.sampled = (!sampler.greedy()).then_some(false); // the head's floor where the tokens are drawn (`floor`): not a call
     if !sampler.greedy() {
         let floor = if m.draft > 0 { format!("; the head drafts while its confidence stays at {} or above", m.floor(0)) } else { String::new() };
@@ -595,6 +604,9 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     let (mut written, mut all, mut run) = (vec![], vec![], 0);
     // The most likely token, and no logits kept: the GPU finds it (`write_most_likely`), as `pick` would.
     let greedy = sampler.greedy() && !keep;
+    // The draws ahead (`Qwen4::draws`): one number a token, from the seed, also where a kept run's
+    // tokens are followed (they were drawn with the same numbers, and the sampler does not draw here).
+    let draws = sampler.draws();
     let mut choose = |logits: &[f32], written: &mut Vec<u32>| {
         written.push(follow.as_ref().map_or_else(|| sampler.pick(logits), |f| f.written[written.len()]));
         if keep {
@@ -619,6 +631,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
                 run < tokens
             })?;
         } else {
+            m.draws = draws.map(|d| d.skip(written.len()));
             m.write(token, &mut |logits| {
                 run += 1;
                 if run < tokens {
@@ -648,6 +661,29 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
         }
         let n = tokens.saturating_sub(1).max(1);
         println!("against the kept run, on the {} tokens it wrote after the first: same most likely token at {same} ({:.1}%), KL {:.2e} on average", tokens.saturating_sub(1), 100.0 * same as f64 / n as f64, sum / n as f64);
+        if draws.is_some() {
+            // Drawn again from these logits with the seed's numbers, one a token in order: the
+            // kept run's tokens where it drew them so and these logits are its own.
+            let mut again = crate::sampling::Sampler::new(number("--temperature"), number("--top-p"), number("--top-k").map(|k| k as usize), number("--seed").map_or(1, |s| s as u64));
+            let same = (0..tokens).filter(|&t| again.pick(&all[t * m.vocab..][..m.vocab]) == f.written[t]).count();
+            println!("  the kept tokens drawn again from these logits with the seed's numbers: the same at {same} of {tokens}");
+            // What a drafter whose distribution were the model's would make of it, with its ten or
+            // twenty most likely tokens only: the most likely of them, and the draw's (`Draws::pick`).
+            let ahead = draws.expect("drawn");
+            for most in [10, 20] {
+                let (mut best, mut drawn) = (0, 0);
+                for t in 0..tokens {
+                    let logits = &all[t * m.vocab..][..m.vocab];
+                    let mut top: Vec<(u32, f32)> = logits.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
+                    top.select_nth_unstable_by(most, |a, b| b.1.total_cmp(&a.1));
+                    top.truncate(most);
+                    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    best += (top[0].0 == f.written[t]) as usize;
+                    drawn += (ahead.skip(t).pick(1, &top).0 == f.written[t]) as usize;
+                }
+                println!("  the model's own {most} most likely as a draft: its most likely the token written at {best} of {tokens}, the draw's token at {drawn}");
+            }
+        }
     }
     let vocab = gguf::read(Path::new(&args[1]))?.tokens;
     println!("--- prompt\n{}\n--- written\n{}\n---", gguf::text(&vocab, &prompt), gguf::text(&vocab, &written));

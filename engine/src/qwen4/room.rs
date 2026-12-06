@@ -96,7 +96,13 @@ impl Qwen4 {
         // VRAM, and the room stays as it is.
         let batch = if self.lend.is_some() { LEND_FROM } else { self.made };
         let start = need.max(reach(batch * self.room_x, self.ctx, self.key_bytes, one));
-        if self.pos == 0 && start < self.first && !self.still {
+        let coming_back = self.pos == 0 && start < self.first && !self.still;
+        if coming_back || need > self.first {
+            // The moves that arrive late are VRAM's before slots change hands (moves.rs `Late`):
+            // a slot one of them is to come into holds no expert until then.
+            self.copied();
+        }
+        if coming_back {
             self.come_back(start)?;
         }
         if need <= self.first {
@@ -111,14 +117,16 @@ impl Qwen4 {
         }
         let (mut left, mut moved) = (0, 0);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        for held in held.iter_mut().filter(|held| held.iter().any(|&(_, slot)| (slot as usize) < need)) {
+        // A buffer's own slots (`ones`): the keys' reach in them, `below` it.
+        let own = |held: &[(u32, u32)]| self.ones[held[0].0 as usize / experts];
+        for held in held.iter_mut().filter(|held| held.iter().any(|&(_, slot)| (slot as usize) < below(need, one, own(held)))) {
             held.sort_by(|a, b| self.recent.of(b.0).total_cmp(&self.recent.of(a.0)).then(self.warm[b.0 as usize].cmp(&self.warm[a.0 as usize])).then(a.0.cmp(&b.0)));
-            let buffer = &self.hot[held[0].0 as usize / experts];
-            let (stay, moves) = vacate(held, need as u32, (buffer.size() / one as u64) as u32);
+            let (buffer, size) = (&self.hot[held[0].0 as usize / experts], own(held));
+            let (stay, moves) = vacate(held, below(need, one, size) as u32, (buffer.size() / size as u64) as u32);
             for &(i, to) in &moves {
                 let (id, from) = held[i];
-                enc.copy_buffer_to_buffer(buffer, from as u64 * one as u64, &self.mover, 0, one as u64);
-                enc.copy_buffer_to_buffer(&self.mover, 0, buffer, to as u64 * one as u64, one as u64);
+                enc.copy_buffer_to_buffer(buffer, from as u64 * size as u64, &self.mover, 0, size as u64);
+                enc.copy_buffer_to_buffer(&self.mover, 0, buffer, to as u64 * size as u64, size as u64);
                 self.slot[id as usize] = to;
             }
             for &(id, _) in &held[stay..] {
@@ -133,7 +141,7 @@ impl Qwen4 {
         }
         (self.first, self.in_vram) = (need, self.in_vram - left);
         // The kernels check no index: an expert below the keys' reach would be written over in silence.
-        assert!(self.slot.iter().enumerate().all(|(id, &slot)| slot == NONE || slot as usize >= need || Some(self.home[id / experts]) == lent), "an expert is left where the keys go");
+        assert!(self.slot.iter().enumerate().all(|(id, &slot)| slot == NONE || slot as usize >= below(need, one, self.ones[id / experts]) || Some(self.home[id / experts]) == lent), "an expert is left where the keys go");
         let line = |ms: f64| format!("  the context's keys reach slot {need} of their buffers: {left} experts left VRAM, {moved} moved to other slots, in {ms:.1} ms");
         if std::env::var_os("KEYHOLE_TIMES").is_some() {
             self.gpu.wait();
@@ -167,7 +175,8 @@ impl Qwen4 {
         for b in (0..self.held.len()).filter(|&b| Some(b) != lent) {
             let layers: Vec<usize> = (0..self.layers).filter(|&l| self.home[l] == b).collect();
             let Some(&l) = layers.first() else { continue };
-            let slots = (self.hot[l].size() / one as u64) as usize;
+            let (size, slots) = (self.ones[l], (self.hot[l].size() / self.ones[l] as u64) as usize); // its own slots (`ones`)
+            let first = below(first, one, size);
             let ids: Vec<u32> = layers.iter().flat_map(|&l| (l * experts) as u32..((l + 1) * experts) as u32).collect();
             let taken: Vec<u32> = ids.iter().map(|&id| self.slot[id as usize]).filter(|&slot| slot != NONE).collect();
             let mut ram: Vec<u32> = ids.iter().copied().filter(|&id| self.slot[id as usize] == NONE && self.store.holds(id)).collect();
@@ -184,7 +193,8 @@ impl Qwen4 {
             self.store.get(&ids)?; // RAM holds them all, so it reads nothing and lets nothing go
             pack(&self.store, &ids, &mut packed);
             for (k, &(id, slot)) in chunk.iter().enumerate() {
-                self.gpu.queue.write_buffer(&self.hot[id as usize / experts], slot as u64 * one as u64, &packed[k * one..][..one]);
+                let size = self.ones[id as usize / experts];
+                self.gpu.queue.write_buffer(&self.hot[id as usize / experts], slot as u64 * size as u64, &packed[k * one..][..size]);
                 self.slot[id as usize] = slot;
                 // Not pinned, as `give` would have it: no call since `get` could hand its slot to another.
                 self.store.give(id);
@@ -298,6 +308,10 @@ impl Qwen4 {
     /// comes first: the rows' last writes and reads are done before experts come where they were.
     pub(super) fn lend_back(&mut self) -> io::Result<()> {
         let (experts, one, t0) = (self.experts, self.store.expert_bytes(), Instant::now());
+        if !self.lend.as_ref().is_some_and(|lend| lend.out) {
+            return Ok(());
+        }
+        self.copied(); // the moves that arrive late are VRAM's first (moves.rs `Late`): one of them may be of these layers
         let Some(lend) = self.lend.as_mut().filter(|lend| lend.out) else { return Ok(()) };
         let (b, holes, scratch) = (lend.buffer, lend.holes.clone(), lend.scratch[0]);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -319,6 +333,7 @@ impl Qwen4 {
             self.store.get(&ids)?; // RAM holds them all, so it reads nothing and lets nothing go
             pack(&self.store, &ids, &mut packed);
             for (k, &(id, slot)) in chunk.iter().enumerate() {
+                // The rows' block is lent only where every slot is the largest (`slot_sizes`).
                 self.gpu.queue.write_buffer(&self.hot[id as usize / experts], slot as u64 * one as u64, &packed[k * one..][..one]);
                 self.slot[id as usize] = slot;
                 // Not pinned, as `give` would have it: no call since `get` could hand its slot to another.
@@ -396,15 +411,17 @@ impl Qwen4 {
         let lent = self.lend.as_ref().map(|lend| lend.buffer); // the rows' block, which holds no keys
         let keyed: Vec<usize> = (0..self.slot.len()).filter(|&id| self.slot[id] != NONE && Some(self.home[id / experts]) != lent).collect();
         let mut held = vec![(0, 0); self.home.iter().max().map_or(0, |&b| b + 1)]; // [buffer]: its experts, its slots
+        let mut size = vec![one; held.len()]; // [buffer]: its slots' bytes (`ones`)
         for &id in &keyed {
             let b = self.home[id / experts];
-            held[b] = (held[b].0 + 1, (self.hot[id / experts].size() / one as u64) as usize);
+            size[b] = self.ones[id / experts];
+            held[b] = (held[b].0 + 1, (self.hot[id / experts].size() / size[b] as u64) as usize);
         }
-        let stay: usize = held.iter().map(|&(count, slots)| count.min(slots.saturating_sub(full))).sum();
-        let below = keyed.iter().filter(|&&id| (self.slot[id] as usize) < full).count();
+        let stay: usize = held.iter().zip(&size).map(|(&(count, slots), &size)| count.min(slots.saturating_sub(below(full, one, size)))).sum();
+        let under = keyed.iter().filter(|&&id| (self.slot[id] as usize) < below(full, one, self.ones[id / experts])).count();
         match stay < keyed.len() {
             true => Some(format!("  {} of the experts in VRAM are where a full context's keys and values go: they leave as it fills, a buffer's one every {} positions, and {stay} stay", keyed.len() - stay, one / self.key_bytes)),
-            false if below > 0 => Some(format!("  {below} of the experts in VRAM are where a full context's keys and values go: each has a slot to move to as it fills, and all {stay} stay")),
+            false if under > 0 => Some(format!("  {under} of the experts in VRAM are where a full context's keys and values go: each has a slot to move to as it fills, and all {stay} stay")),
             false => None,
         }
     }

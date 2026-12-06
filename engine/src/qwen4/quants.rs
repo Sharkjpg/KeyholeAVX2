@@ -74,23 +74,24 @@ pub(super) fn kind_of(g: &Gguf, name: &str) -> Option<Kq> {
 /// (kquant_kernels::experts_in) and down with the weighted sum (experts_out_sized), each with its
 /// grid, whose y (`experts_out`) or z (`experts_in`) is the positions; and for a long piece by
 /// expert, the gate's, the up's and the down's (experts_many), on their grids for all the rows
-/// (`tiles`, of gate and up, of down). Layers of the same packings share their kernels. An
-/// expert's slot is `one` bytes in VRAM, that of the largest of any layer (Store::expert_bytes),
-/// so the kernels step `one / 16` vec4 from an expert to the next (EXPERT), and an expert of a
-/// smaller layer leaves the rest of its slot unused.
+/// (`tiles`, of gate and up, of down). Layers of the same packings and slots share their
+/// kernels. An expert's slot is `ones[l]` bytes in VRAM (layout.rs `slot_sizes`): its layer's own
+/// size where the layers' experts differ, else that of the largest of any layer
+/// (Store::expert_bytes); the kernels step `ones[l] / 16` vec4 from an expert to the next
+/// (EXPERT), and an expert smaller than its slot leaves the rest of it unused.
 pub(super) struct KExperts {
     pub(super) run: Vec<[(usize, [u32; 3]); 2]>,
     pub(super) many: Vec<[usize; 3]>,
     pub(super) tiles: [[u32; 2]; 2],
 }
 
-pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, store: &Store) -> KExperts {
-    let (d, ff, one, used) = (store.cols, store.ff, store.expert_bytes(), store.per_token);
-    assert!(one % 16 == 0, "an expert's slot is not a whole number of vec4");
-    let mut made: Vec<([Kq; 3], [(usize, [u32; 3]); 2], [usize; 3])> = vec![];
+pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, store: &Store, ones: &[usize]) -> KExperts {
+    let (d, ff, used) = (store.cols, store.ff, store.per_token);
+    assert!(ones.iter().all(|&one| one % 16 == 0), "an expert's slot is not a whole number of vec4");
+    let mut made: Vec<(([Kq; 3], usize), [(usize, [u32; 3]); 2], [usize; 3])> = vec![];
     let (mut run, mut many) = (vec![], vec![]);
-    for kinds in &store.kinds {
-        if !made.iter().any(|m| m.0 == *kinds) {
+    for (kinds, &one) in store.kinds.iter().zip(ones) {
+        if !made.iter().any(|m| m.0 == (*kinds, one)) {
             let layout = kk::Layout::new(d, ff, *kinds);
             let constants = vec![("COLS", d as f64), ("FF", ff as f64), ("GATE", layout.gate as f64), ("EXPERT", (one / 16) as f64)];
             let experts_in = make("VRAM experts", (kk::experts_in(kinds[0]), constants.clone()));
@@ -98,9 +99,9 @@ pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
             let experts_out = make("VRAM experts", (out, constants));
             let mut by = |kind: Kq, rows: usize, cols: usize, at: usize| make("experts by expert", (kk::experts_many(kind), vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64), ("AT", at as f64)]));
             let parts = [by(kinds[0], ff, d, 0), by(kinds[1], ff, d, layout.gate), by(kinds[2], d, ff, 2 * layout.gate)];
-            made.push((*kinds, [(experts_in, [(ff / kk::ROWS_IN) as u32, used as u32, 1]), (experts_out, [(d / rows_out) as u32, 1, 1])], parts));
+            made.push(((*kinds, one), [(experts_in, [(ff / kk::ROWS_IN) as u32, used as u32, 1]), (experts_out, [(d / rows_out) as u32, 1, 1])], parts));
         }
-        let m = made.iter().find(|m| m.0 == *kinds).expect("made above");
+        let m = made.iter().find(|m| m.0 == (*kinds, one)).expect("made above");
         (run.push(m.1), many.push(m.2));
     }
     let tiles = |rows: usize| {

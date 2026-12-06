@@ -972,6 +972,13 @@ KEYHOLE_SAMPLE=1 KEYHOLE_TURNS=1 bash lab/session.sh qwen-exact short OUT ENGINE
 KEYHOLE_TIMES=1 $E run ...                                                (where a pass's time goes, below)
 ```
 
+**A fault in the two replies drawn with `run`, found on 2026-12-06.** `run` read the sampler's
+`--top-k 20` as the indexer's budget as well, so those runs kept 20 positions of the sparse
+attention's 2,048 ([results/README.md](../results/README.md), "The drawn runs' budget"). The two
+sessions went through the server and did not have it. Each pair of replies ran with it on both
+sides, so the head against no head stands as a comparison; the share of drafts kept and the tok/s
+of the two replies are of a model with that budget, and were not measured again.
+
 **Where the head's VRAM goes**, from the file's table of tensors (§2) and the buffers the
 engine makes for the head (`Qwen4::open_with`), at a context of 32,768 and three drafts at most;
 an expert is 2,764,800 bytes:

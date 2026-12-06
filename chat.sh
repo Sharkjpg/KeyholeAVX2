@@ -196,6 +196,12 @@ case "$word" in
             # on the drive (results/quants.md, "The XL files").
             ram=16
             case ${word#qwen4-35b-} in q5km) ud=UD-Q5_K_M ;; q4km) ud=UD-Q4_K_M ;; iq4xs) ud=UD-IQ4_XS ;; q4kxl) ud=UD-Q4_K_XL ;; q5kxl) ud=UD-Q5_K_XL ram=17 ;; q6kxl) ud=UD-Q6_K_XL ram=17 ;; esac
+            # Past 131,072 positions a full context's keys take the VRAM of experts, and 16 GB of RAM no longer hold
+            # every expert of UD-Q4_K_M and UD-Q4_K_XL that VRAM then lacks: at a full context of 262,144, 1,661 and
+            # 1,685 of them were left to the drive and the moves no longer arrived late. 21 GB hold them all with the
+            # moves' room (UD-Q4_K_XL wrote 74.1 tok/s for 70.6: results/quants.md, "A context of 262,144 with
+            # 16-bit keys"). The files with larger experts were not measured there and keep their amount.
+            [ "${KEYHOLE_CTX:-32768}" -gt 131072 ] && case $ud in UD-Q4_K_M | UD-Q4_K_XL) ram=21 ;; esac
             model=$models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-$ud-00001-of-00002.gguf
             export KEYHOLE_HALVES=${KEYHOLE_HALVES:-0}
         else

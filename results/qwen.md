@@ -1875,6 +1875,10 @@ made by `$E tokens $MQ4E @TEXT OUT.bin`. The prompts of record that repeat littl
 | drawn: the session-like prompt | 105.28 (9.50); 1.56 | 102.61 (9.75); 1.47 | 13, 9 (4, 0) |
 | the 8-bit file (`KEYHOLE_WARM=64`), the code prompt | 84.32 (11.86); 2.23 | **88.90 (11.25); 2.44** | 100, 80 (16, 14) |
 
+(The two drawn rows had a fault found on 2026-12-06: `run` read the sampler's `--top-k 20` as the
+attention's budget too, 20 positions for 2,048; `results/README.md`, "The drawn runs' budget". Both
+columns had it, so with the copies against without stands; the tok/s are not the model's.)
+
 - **Where the reply repeats, nearly twice as fast.** Of the passes on keep.rs written again, 72
   checked 8 positions and kept 7.90 tokens a pass, at 31.1 ms a pass where a pass of 4 cost 24.0
   without the copies: past the fourth, a position costs 1.8 ms. The edit's 73 passes of 8 kept 7.95

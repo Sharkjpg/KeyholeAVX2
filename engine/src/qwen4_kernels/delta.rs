@@ -176,3 +176,88 @@ pub fn delta_held(kv: &str, update: &str, o: &str) -> String {
 pub fn delta_runs() -> String {
     delta_held("kv = fma(cR * decay, ks[R], kv);", "cR = fma(ks[R] * (u[ub + (2u * KEYS + j) * DK + t] - kv), beta, cR * decay);", "o = fma(cR, qs[R], o);")
 }
+
+/// `delta_runs` for a prompt's pieces: a run of more than 8 positions (qwen4.rs SHORT) takes its
+/// positions eight at a time, and takes the eight positions' q̂ and k̂ before its walk down them
+/// and their outputs' norms after it, where `delta_runs` takes each of the three sums across the
+/// workgroup inside the walk, one position after another, each with its eight barriers. Each sum
+/// is `total`'s, by the same tree on the same squares, a chunk's sixteen (or eight) side by side,
+/// and each q̂, k̂ and ô the same expression of it, so every word of the output and of each copy
+/// of the state is DELTA's (`kbench rewrites delta`: runs of 1, 2, 3, 5, 8, 9, 64 and 300, one copy
+/// and eight). A run of 8 positions or fewer walks as `delta_runs` does. At Qwen4-35B-A3B's shapes
+/// (kbench engine, a piece at 8,192, the layers up to their picks) a piece of 1,024 took 624.04
+/// and 626.84 ms for 644.06 and 647.40, a piece of 300 178.94 and 178.65 for 184.29 and 184.07.
+pub fn delta_pieces() -> String {
+    let source = delta_runs();
+    let head = "    for (var at = 0u; at < pp.count; at++) {\n";
+    let end = "        out[(at * VALUES + j) * DK + t] = normed * (1.0 / (1.0 + exp(-p[pb + z + j * DK + t])));\n    }\n";
+    let (a, b) = (source.find(head).expect("delta_runs' walk"), source.find(end).expect("delta_runs' output") + end.len());
+    let walk = &source[a..b];
+    let chunked = swap(walk, head, CHUNK_HEAD);
+    let chunked = swap(&chunked, "        let q = u[ub + i * DK + t];\n        let k = u[ub + (KEYS + i) * DK + t];\n        qs[t] = q * inverseSqrt(total(t, q * q) + EPS);\n        ks[t] = k * inverseSqrt(total(t, k * k) + EPS);\n", "");
+    let chunked = swap(&chunked, "        workgroupBarrier(); // every thread's qs and ks are there\n", "");
+    assert_eq!((chunked.matches("ks[").count(), chunked.matches("qs[").count()), (256, 128), "delta_runs' rows");
+    let chunked = chunked.replace("ks[", "ksc[e * DK + ").replace("qs[", "qsc[e * DK + ");
+    let chunked = swap(&chunked, "        o = o * SCALE;\n        let normed = o * inverseSqrt(total(t, o * o) / f32(DK) + EPS) * gamma[t];\n        out[(at * VALUES + j) * DK + t] = normed * (1.0 / (1.0 + exp(-p[pb + z + j * DK + t])));\n    }\n", CHUNK_TAIL);
+    let body = format!("    if (pp.count <= 8u) {{\n{walk}    }} else {{\n{chunked}    }}\n");
+    let source = format!("{}{body}{}", &source[..a], &source[b..]);
+    swap(&source, "var<workgroup> red: array<f32, 128>;\n", "var<workgroup> red: array<f32, 128>;\nvar<workgroup> qsc: array<f32, 1024>; // a chunk's q̂: [position][DK]\nvar<workgroup> ksc: array<f32, 1024>; // its k̂\nvar<workgroup> osc: array<f32, 1024>; // its outputs before their norms\nvar<workgroup> sq: array<f32, 2048>;  // the squares and their sums: [16][DK]\n")
+}
+
+/// `delta_pieces`' start of a chunk: its eight positions' q and k, their sixteen norms' sums by
+/// `total`'s tree side by side, q̂ and k̂; then the walk down the chunk's positions.
+const CHUNK_HEAD: &str = r#"    for (var at0 = 0u; at0 < pp.count; at0 += 8u) {
+        let n = min(8u, pp.count - at0);
+        for (var e = 0u; e < 8u; e++) {
+            let ae = min(at0 + e, pp.count - 1u) * channels;
+            let qe = u[ae + i * DK + t];
+            let ke = u[ae + (KEYS + i) * DK + t];
+            qsc[e * DK + t] = qe;
+            ksc[e * DK + t] = ke;
+            sq[2u * e * DK + t] = qe * qe;
+            sq[(2u * e + 1u) * DK + t] = ke * ke;
+        }
+        for (var half = 64u; half > 0u; half >>= 1u) {
+            workgroupBarrier();
+            if (t < half) {
+                for (var r = 0u; r < 16u; r++) {
+                    sq[r * DK + t] += sq[r * DK + t + half];
+                }
+            }
+        }
+        workgroupBarrier();
+        for (var e = 0u; e < 8u; e++) {
+            qsc[e * DK + t] = qsc[e * DK + t] * inverseSqrt(sq[2u * e * DK] + EPS);
+            ksc[e * DK + t] = ksc[e * DK + t] * inverseSqrt(sq[(2u * e + 1u) * DK] + EPS);
+        }
+        workgroupBarrier();
+        for (var e = 0u; e < n; e++) {
+        let at = at0 + e;
+"#;
+
+/// `delta_pieces`' end of a chunk: each position's output kept before its norm, then the chunk's
+/// eight norms' sums by `total`'s tree side by side, and the outputs.
+const CHUNK_TAIL: &str = r#"        o = o * SCALE;
+        osc[e * DK + t] = o;
+        }
+        for (var e = 0u; e < 8u; e++) {
+            sq[e * DK + t] = osc[e * DK + t] * osc[e * DK + t];
+        }
+        for (var half = 64u; half > 0u; half >>= 1u) {
+            workgroupBarrier();
+            if (t < half) {
+                for (var r = 0u; r < 8u; r++) {
+                    sq[r * DK + t] += sq[r * DK + t + half];
+                }
+            }
+        }
+        workgroupBarrier();
+        for (var e = 0u; e < n; e++) {
+            let at = at0 + e;
+            let o = osc[e * DK + t];
+            let normed = o * inverseSqrt(sq[e * DK] / f32(DK) + EPS) * gamma[t];
+            out[(at * VALUES + j) * DK + t] = normed * (1.0 / (1.0 + exp(-p[at * ROW + z + j * DK + t])));
+        }
+        workgroupBarrier();
+    }
+"#;

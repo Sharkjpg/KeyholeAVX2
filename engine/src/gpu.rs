@@ -868,7 +868,15 @@ impl Gpu {
 
     /// Waits until the GPU has filled the `staging` buffers (copied into by work already
     /// submitted), then hands each one's bytes to `take`, with its index.
-    pub fn read(&self, staging: &[&wgpu::Buffer], mut take: impl FnMut(usize, &[u8])) {
+    pub fn read(&self, staging: &[&wgpu::Buffer], take: impl FnMut(usize, &[u8])) {
+        let asked = self.read_ask(staging);
+        self.read_take(staging, asked, take);
+    }
+
+    /// `read`'s first half: asks for the `staging` buffers to be mapped once the GPU has filled
+    /// them; any poll of the device from then on maps them (`wait_polling`). Returns how many are
+    /// not mapped yet, for `read_take`.
+    pub fn read_ask(&self, staging: &[&wgpu::Buffer]) -> Arc<AtomicUsize> {
         let left = Arc::new(AtomicUsize::new(staging.len()));
         for buffer in staging {
             let left = left.clone();
@@ -877,6 +885,12 @@ impl Gpu {
                 left.fetch_sub(1, Ordering::Release);
             });
         }
+        left
+    }
+
+    /// `read`'s second half: waits until the buffers `read_ask` asked for are mapped, then hands
+    /// each one's bytes to `take`, with its index.
+    pub fn read_take(&self, staging: &[&wgpu::Buffer], left: Arc<AtomicUsize>, mut take: impl FnMut(usize, &[u8])) {
         // Spinning: Maintain::Wait would also wait for work submitted after these copies.
         while left.load(Ordering::Acquire) > 0 {
             self.device.poll(wgpu::Maintain::Poll);
@@ -885,6 +899,17 @@ impl Gpu {
             take(i, &buffer.slice(..).get_mapped_range());
             buffer.unmap();
         }
+    }
+
+    /// Waits, spinning, until the GPU sets `event`, polling the device meanwhile: the first poll
+    /// after a submission is done lets go of what wgpu kept of it (on Qwen4-35B-A3B's run of 40
+    /// layers in one command buffer, some 0.2 ms of the CPU) and maps what `read_ask` asked for,
+    /// which would otherwise wait for the next poll or submission.
+    pub fn wait_polling(&self, event: vk::Event) {
+        while !self.is_set(event) {
+            self.device.poll(wgpu::Maintain::Poll);
+        }
+        self.wait_for_gpu(event); // as it does once the process is stopping
     }
 
     /// Blocks until the GPU has finished everything submitted so far.

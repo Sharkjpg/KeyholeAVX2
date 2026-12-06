@@ -147,7 +147,7 @@ export async function connect(server, { cwd = process.cwd(), seconds = START } =
         return exited.then(() => clearTimeout(timer));
     };
     try {
-        const hello = await request("initialize", { protocolVersion: ASKED, capabilities: {}, clientInfo: { name: "keyhole", version: "0.1.1" } });
+        const hello = await request("initialize", { protocolVersion: ASKED, capabilities: {}, clientInfo: { name: "keyhole", version: "0.1.2" } });
         if (!SPOKEN.includes(hello?.protocolVersion)) throw new Error(`it speaks the protocol's version ${String(hello?.protocolVersion).slice(0, 40)}, and this client ${SPOKEN.join(", ")}`);
         send({ method: "notifications/initialized" });
         const tools = [], names = new Set();
@@ -296,7 +296,7 @@ function serve(name, file) {
     const answer = async (method, params, id) => {
         if (method === "initialize") {
             const offered = await kept.ready();
-            return { protocolVersion: SPOKEN.includes(params?.protocolVersion) ? params.protocolVersion : ASKED, capabilities: { tools: {} }, serverInfo: { name: "keyhole-mcp", version: "0.1.1" }, instructions: offered.instructions };
+            return { protocolVersion: SPOKEN.includes(params?.protocolVersion) ? params.protocolVersion : ASKED, capabilities: { tools: {} }, serverInfo: { name: "keyhole-mcp", version: "0.1.2" }, instructions: offered.instructions };
         }
         if (method === "ping") return {};
         if (method === "tools/list") return { tools: (await kept.ready()).tools };

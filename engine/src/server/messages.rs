@@ -131,6 +131,7 @@ impl Server {
             reply(s, 400, &refusal(message))
         };
         let bytes = body.len();
+        let t0 = std::time::Instant::now(); // with KEYHOLE_TIMES, what the request costs before its read
         let (body, looks) = match self.looked(body) {
             Ok(looked) => looked,
             Err(message) => return refuse(Refused::Body { bytes }, &message),
@@ -141,6 +142,7 @@ impl Server {
         };
         // A picture's tokens are the prompt's like any others: a conversation with more of them than the
         // context has room for is refused in the same words, before any picture is encoded.
+        let t1 = std::time::Instant::now();
         let mut r = match self.read(&body, prompt) {
             Ok(r) => match fits(r.prompt.len(), r.limit, ctx) {
                 Ok(()) => r,
@@ -150,6 +152,12 @@ impl Server {
         };
         self.served += 1;
         let (id, served, stream, size, made) = (format!("msg_{}", self.served), self.served, r.stream, r.prompt.len(), r.made);
+        if std::env::var_os("KEYHOLE_TIMES").is_some() {
+            let (parsed, read) = (t1.duration_since(t0).as_secs_f64(), t1.elapsed().as_secs_f64());
+            let t2 = std::time::Instant::now();
+            let kept = self.kept(&r.prompt, &r.marks);
+            eprintln!("{id}: before its read, ms: the body parsed {:.1}, the conversation rendered into {size} tokens {:.1}, {kept} of them kept {:.2}", 1e3 * parsed, 1e3 * read, 1e3 * t2.elapsed().as_secs_f64());
+        }
         let looks = self.accept(&r, looks);
         let pictures = looks.len();
         match self.see(&id, looks, &r.prompt) {

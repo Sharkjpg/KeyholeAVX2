@@ -152,6 +152,7 @@ impl Qwen4 {
         if !self.no_wait {
             return Ok(0);
         }
+        self.copied(); // the moves that arrive late are VRAM's before the hot set is put back (moves.rs `Late`)
         self.switch_on()?;
         self.wants.fill(0);
         if let Some(rule) = &mut self.read_rule {
@@ -196,7 +197,8 @@ impl Qwen4 {
             read += self.store.get(&ids)?;
             pack(&self.store, &ids, &mut packed);
             for (k, &(id, s)) in chunk.iter().enumerate() {
-                self.gpu.queue.write_buffer(&self.hot[id as usize / experts], s as u64 * one as u64, &packed[k * one..][..one]);
+                let size = self.ones[id as usize / experts]; // its layer's slot (`ones`)
+                self.gpu.queue.write_buffer(&self.hot[id as usize / experts], s as u64 * size as u64, &packed[k * one..][..size]);
                 self.slot[id as usize] = s;
             }
             let mut layers: Vec<usize> = chunk.iter().map(|&(id, _)| id as usize / experts).collect();
@@ -206,7 +208,7 @@ impl Qwen4 {
         }
         self.in_vram = self.slot.iter().filter(|&&slot| slot != NONE).count();
         let lent = self.lend.as_ref().map(|lend| lend.buffer); // the rows' block, which holds no keys
-        assert!(self.slot.iter().enumerate().all(|(id, &slot)| slot == NONE || slot as usize >= self.first || Some(self.home[id / experts]) == lent), "an expert is back where the keys go");
+        assert!(self.slot.iter().enumerate().all(|(id, &slot)| slot == NONE || slot as usize >= below(self.first, one, self.ones[id / experts]) || Some(self.home[id / experts]) == lent), "an expert is back where the keys go");
         self.lent_right();
         Ok(read + self.store.restore()?)
     }

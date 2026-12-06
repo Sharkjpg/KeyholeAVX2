@@ -263,6 +263,7 @@ impl Qwen4 {
         let (t0, tally, before, first) = (Instant::now(), self.tally(), self.before, self.pos);
         let mut run = vec![token];
         run.extend(self.drafts(token)?);
+        let mut picked = vec![]; // the tokens written after each of the run's positions, for `couple_note`'s account
         let drafting = t0.elapsed().as_secs_f64();
         self.stats.gpu += drafting; // the head is the GPU's
         self.traced(|m| format!("D {}{}", m.pos, run[1..].iter().map(|t| format!(" {t}")).collect::<String>()));
@@ -275,7 +276,7 @@ impl Qwen4 {
             self.pass_step = false;
             done?;
             let picking = Instant::now();
-            pick(self, 0);
+            picked.push(pick(self, 0).0);
             let (picking, back) = (picking.elapsed().as_secs_f64(), Instant::now());
             if !behind() {
                 self.head_run(self.pos, &[], 0, false, Some(0), 1);
@@ -285,6 +286,7 @@ impl Qwen4 {
             self.step_inner(&run, true, true)?;
             let (mut kept, picking) = (1, Instant::now());
             while let (next, true) = pick(self, kept - 1) {
+                picked.push(next);
                 if kept == run.len() || run[kept] != next {
                     break;
                 }
@@ -308,6 +310,12 @@ impl Qwen4 {
         self.drafted[run.len() - 1][kept - 1] += 1;
         if let Some(p) = profile().lock().unwrap().as_mut() {
             p.single = run.len() == 1; // the next pass's first step comes after a step
+        }
+        if let Some(t) = &mut self.times {
+            for mut step in t.steps_now.drain(..) {
+                (step.made, step.written) = (step.depth < run.len(), picked.get(step.depth - 1).copied());
+                t.steps.push(step);
+            }
         }
         if let (Some(t), Some((gpu, cpu, head, around, moving))) = (&mut self.times, sums) {
             let lap = &mut t.laps[run.len()];
@@ -372,6 +380,7 @@ impl Qwen4 {
                 self.head_run(self.pos + drafts.len(), &[token], drafts.is_empty() as usize, true, None, 0);
                 self.moves_made()?; // the last pass's, while the GPU drafts
                 let (best, p) = self.head_top();
+                self.couple_note(drafts.len() + 1, best, p, sure * p);
                 sure *= p;
                 if sure < floor_at(drafts.len()) {
                     break;
@@ -439,6 +448,7 @@ impl Qwen4 {
                 clock = Instant::now();
                 let (best, p) = self.head_top();
                 lap(&mut parts, 1 + drafts.len().min(2), &mut clock);
+                self.couple_note(drafts.len() + 1, best, p, sure * p);
                 sure *= p;
                 let made = drafts.len();
                 live = live.filter(|c| self.copy_next(c, first, &drafts) == best);
@@ -492,6 +502,17 @@ impl Qwen4 {
             self.moves_counted(plan, waited);
         }
         Ok(drafts)
+    }
+
+    /// With KEYHOLE_TIMES and a caller that says what its draws will be (`draws`): what the head's
+    /// draft step at `depth` (1: the pass's first) gives, its most likely token `best` of
+    /// probability `p` among its ten, the head's confidence `sure` in the drafts up to it, and the
+    /// token the caller's draw at that position would take from the head's ten with the number it
+    /// will draw with (`Draws::pick`), for `Times::couple_report`.
+    fn couple_note(&mut self, depth: usize, best: u32, p: f64, sure: f64) {
+        let (Some(t), Some(draws)) = (self.times.as_mut(), self.draws) else { return };
+        let (coupled, margin) = draws.pick(depth, &self.head_ten);
+        t.steps_now.push(Couple { pos: self.pos, depth, made: false, p, sure, best, coupled, margin, written: None });
     }
 
     /// The confidence the head must keep for a further draft when `made` are made: `sure`, or the
@@ -626,8 +647,10 @@ impl Qwen4 {
             }
         }
         if let Some(list) = self.head.as_ref().and_then(|head| head.list.as_ref()) {
-            top[0].1 = list[top[0].1 as usize]; // a place in the list: its token
+            top.iter_mut().for_each(|t| t.1 = list[t.1 as usize]); // a place in the list: its token
         }
+        self.head_ten.clear();
+        self.head_ten.extend(top.iter().map(|&(logit, token)| (token, logit)));
         (top[0].1, 1.0 / top.iter().map(|&(logit, _)| ((logit - top[0].0) as f64).exp()).sum::<f64>())
     }
 
@@ -780,17 +803,47 @@ impl Qwen4 {
     /// embedding, decoded as `head_run` decodes it; then the event. Called whatever happens after
     /// `guess_step`, so that the GPU never waits for it in vain.
     pub(super) fn guess_given(&mut self, tokens: &[u32], checked: bool) {
-        let d = self.d;
         let head = self.head.as_ref().expect("guess_found found the head");
         let g = head.guessing.as_ref().expect("guess_found found it");
-        self.gpu.wait_for_gpu(g.events[0]);
+        self.gpu.wait_polling(g.events[0]); // the run's command buffers let go meanwhile (`step_inner`)
         // Safety: words of mapped RAM that k::BEST wrote before the event was set.
         let best = |at: usize| unsafe { std::ptr::read_volatile(g.found.add(2 * at)) };
         let mut kept = 1;
         while kept < tokens.len() && best(kept - 1) == tokens[kept] {
             kept += 1;
         }
-        let (pos, token) = (self.pos + kept, best(kept - 1));
+        let token = best(kept - 1);
+        self.guess_set(token, kept, checked);
+    }
+
+    /// `guess_given` where the caller's draws are known (`Qwen4::draws`): the positions of the run's
+    /// `tokens` the caller will keep and the token it will draw after them, from the run's logits
+    /// (`logits`, read before this) with the numbers its draws will take, one a position in order
+    /// (`Draws::pick_logits`): the caller's own picks where it draws so, where the GPU's most likely
+    /// token is what a draw takes at some 87% of passes.
+    pub(super) fn guess_drawn(&mut self, tokens: &[u32], checked: bool, draws: crate::sampling::Draws) {
+        let vocab = self.vocab;
+        let mut kept = 1;
+        let mut token = draws.pick_logits(1, &self.logits[..vocab]);
+        while kept < tokens.len() && token == tokens[kept] && (kept + 1) * vocab <= self.logits.len() {
+            kept += 1;
+            token = draws.pick_logits(kept, &self.logits[(kept - 1) * vocab..][..vocab]);
+        }
+        if kept < tokens.len() && token == tokens[kept] {
+            // The run's logits stop short of its positions: the most likely token's guess.
+            return self.guess_given(tokens, checked);
+        }
+        self.guess_set(token, kept, checked);
+    }
+
+    /// The rest of the guess's part (`guess_given`, `guess_drawn`): the step's `Pos` at the position
+    /// after the run's first `kept`, the row of `Head::saved` of the last of them, `token`'s row of the
+    /// head's embedding; then the event.
+    fn guess_set(&mut self, token: u32, kept: usize, checked: bool) {
+        let d = self.d;
+        let head = self.head.as_ref().expect("guess_found found the head");
+        let g = head.guessing.as_ref().expect("guess_found found it");
+        let pos = self.pos + kept;
         let len = d / 32 * if head.q8 { 34 } else { 18 };
         let decode = if head.q8 { cpu::q8_row } else { cpu::q4_row };
         let embedding = decode(&head.table[token as usize * len..][..len]);

@@ -2,8 +2,9 @@
 
 The current numbers in one place, each with where it was measured. The records around this page
 say how each came to be; when a newer measurement replaces one here, this page changes with it.
-Last brought up to date: on 2026-12-05, from the records and nothing re-measured, the section on
-Qwen4-35B-A3B (below) and the defaults; the Qwen3.8-Flash-Next sections were not re-checked that day:
+Last brought up to date: on 2026-12-06, Qwen4-35B-A3B's reading and writing, measured that night on
+`4963b5f` (below, "Reading and writing after the second round"); the rest of its section and the defaults on
+2026-12-05, from the records and nothing re-measured; the Qwen3.8-Flash-Next sections were not re-checked:
 their sessions are of 2026-12-04, the code reply with the head and the moves of 2026-12-02 and 2026-12-04
 (the ninth and tenth kernel passes), the rest of 2026-11-30, `main` at `9890c66`. The engine runs two
 families: Qwen4-35B-A3B and Qwen3.8-Flash-Next. The records of the models it no longer runs
@@ -44,6 +45,58 @@ KL from the 8-bit file on the code reply:
 
 The K-quant files lose to the IQ4_NL file for two reasons the record gives: VRAM holds fewer and larger
 experts, and the CPU's experts take 2.4 to 3.2 ms a written token for its 1.4.
+
+Since 2026-12-06 a slot of VRAM is as large as its layer's expert, not the file's largest: UD-Q4_K_M,
+UD-Q4_K_XL and UD-Q5_K_XL, whose experts differ in size by layer, hold more of them. After the
+session-like prompt at a context of 65,536, following one kept text: UD-Q4_K_M 4,838 experts in VRAM
+for 4,143 and 95.18 and 97.07 tok/s for 89.70 and 92.14; UD-Q4_K_XL 4,635 for 4,197 and 99.94 for 91.66
+([quants.md](quants.md), "Slots of each layer's size"). The table above was measured before it.
+
+**Reading and writing after the round of 2026-12-06** (the 4-bit-experts file; the build before against
+the build after, in turn, both following one kept drawn text of 600 tokens after the session-like prompt
+of 10,000, a context of 65,536; [qwen4-35b.md](qwen4-35b.md), "A round on reading and writing"):
+
+| | Written, tok/s | Read, tok/s | RAM's share of the written picks |
+|---|---|---|---|
+| before, 5,410 experts in VRAM | 102.27, 102.58 | 799.29, 800.03 | 9.5% |
+| after | 107.51 | 848.05 | 7.1% |
+| before, 3,955 experts in VRAM (`--vram-gb 7`, as a long context leaves it) | 97.16, 97.20 | 784.93, 785.56 | 17.1% |
+| after | 102.37, 102.50 | 827.82, 827.84 | 12.4% |
+
+What went in: a prompt's read no longer waits for the next piece's n-gram rows nor for RAM's room; an
+expert's move no longer holds a pass up, and a step moves up to 8; a checking run's commands are made
+ahead; the VRAM experts' kernels take their levels from workgroup memory. The kept text has few drafts
+(1.41 tokens a pass); a drawn text with more (2.20 a pass) was written at 131.28 tok/s before and 139.11
+and 137.55 after all but the moves. A scripted session of eight requests against the server took 13.0 s
+for 13.6 (6.6 s of it reading, 6.3 writing). What limits a written token now: a pass's first position
+costs 11.3 ms and each further one 2 to 3, and after its picks a pass waits for the CPU's experts at
+RAM's rate. Comparing two builds' writing needs one text followed by both: a text depends on which
+experts VRAM holds, and that on the GPU memory free at the load.
+
+**Reading and writing after the second round of 2026-12-06** (the same file, the first round's build
+`97ceee3` against `4963b5f`, in turn, the same kept text followed; [qwen4-35b.md](qwen4-35b.md), "A second
+round on reading and writing"; every change keeps the sums and their order, and every gate its hash):
+
+| | Written, tok/s | Read, tok/s |
+|---|---|---|
+| the first round's build, 5,404 experts in VRAM | 106.99, 107.48 | 846.67, 845.24 |
+| the second round's | 109.81, 109.66, 109.97 | 1,028.95, 1,029.94, 1,026.11 |
+| the first round's, 3,955 experts (`--vram-gb 7`) | 101.89, 102.84 | 805.25, 823.88 |
+| the second round's | 104.01, 104.97 | 975.96, 1,015.42 |
+| the first round's, the 1,899 experts a full context of 262,144 leaves VRAM (16-bit keys) | 90.28, 91.03 | 666.31, 658.10 |
+| the second round's | 91.83, 92.61 | 823.13, 838.99 |
+
+A prompt of 100,000 tokens is read in 100.8 s, 992 tok/s, for 122.8 s, 814; a scripted session of eight
+requests takes 11.7 to 11.8 s for 13.0 to 13.1 (reading 5.4 to 5.5 s for 6.7). What went in: a piece's
+attention by key head and two more of its kernels, the CPU's product of an expert in tiles of the first-level
+cache, a prompt's moves off the read's path, three of a pass's fixed costs, and a served request's
+conversation no longer encoded whole (79 ms a request at 250,000 tokens, now 5). The read went 22 to 26%
+faster and the written reply 2%: a written token is bound by its pass's layers on the GPU (6.1 ms of a pass
+of one position's 11.0) and, at a full context, by the CPU's experts at RAM's rate (the reply 16% slower
+there than at the word's load, the read 19%). Of unsloth's files at a full context UD-IQ4_XS wrote 90 tok/s
+and read at 792, UD-Q4_K_XL (with 21 GB of RAM, which the launcher now locks for it and UD-Q4_K_M past a
+context of 131,072) 79 and 640; the 4-bit-experts file 92 and 831
+([quants.md](quants.md), "A context of 262,144 with 16-bit keys").
 
 **Longer replies on the 4-bit and 8-bit files** (600 tokens, the head; [qwen4-35b.md](qwen4-35b.md),
 "After the ninth kernel pass and drafts copied from the context", on `4d5c1ad`, a context of 65,536):
