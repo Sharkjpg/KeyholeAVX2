@@ -6,7 +6,9 @@ Qwen3.8-Flash-Next's IQ4_NL (102 GB). The prompt is the code prompt (`engine/fix
 1,354 tokens), and the reply is the most likely token each time (temperature 0). Keyhole is `main` at
 `bc029ff`, as the app starts each file; llama.cpp is build b12977 (`1579b0254`), its prebuilt Vulkan
 release for Windows (`tools/llama.cpp/b12977-vulkan`, as in `qwen4-35b.md`, "On llama.cpp"), on the
-same AMD driver (Vulkan, with cooperative matrices). llama.cpp was given the placements it offers:
+same AMD driver (Vulkan, with cooperative matrices). Keyhole has changed since: 0.1.2 reads
+Qwen4-35B-A3B's prompts a third faster and writes 7% faster than 0.1.1's engine (`qwen4-35b.md`, "A
+second round on reading and writing"); this sitting was not run again. llama.cpp was given the placements it offers:
 its automatic fit, and experts kept on the CPU layer by layer (`-ncmoe`) over a sweep; the table
 gives its best of each.
 

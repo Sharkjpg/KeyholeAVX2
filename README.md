@@ -8,9 +8,9 @@
 
 Keyhole is an inference engine written from scratch in Rust for one job: running mixture-of-experts
 models far bigger than the GPU, fast, with output you can trust. On a 16 GB Radeon and 32 GB of RAM
-it writes **145 tok/s** on Qwen4-35B-A3B and **70 tok/s** on the 125-billion-weight
-Qwen3.8-Flash-Next, a 102 GB file. It comes with an app that downloads the model, starts the engine
-and lets the model work in your folder.
+it writes **145 tok/s** on Qwen4-35B-A3B and reads a 10,000-token prompt into it at **1,029 tok/s**,
+and it writes **70 tok/s** on the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file. It comes
+with an app that downloads the model, starts the engine and lets the model work in your folder.
 
 - **3.2x llama.cpp on Qwen4-35B-A3B, 13x on Qwen3.8-Flash-Next** (7x in its exact mode): same PC, same
   files, same prompt.
@@ -24,7 +24,7 @@ and lets the model work in your folder.
 
 ## Speed against llama.cpp
 
-One sitting on one PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11),
+One sitting on one PC on 2026-12-05 (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11),
 the same model files, the same 1,354-token code prompt, the most likely token each time. llama.cpp
 is build b12977 on Vulkan, at the best of the placements it offers that we tried: its automatic fit,
 and experts kept on the CPU layer by layer.
@@ -41,6 +41,13 @@ Every Keyhole number here is exact output except Flash-Next's default mode, whic
 experts that only the SSD holds (below). llama.cpp's own drafting head made it slower on
 Qwen4-35B-A3B (32.4 tok/s), so its number is without it. Every command, setting and raw output:
 [results/vs-llamacpp.md](results/vs-llamacpp.md).
+
+**Since that sitting**, 0.1.2 reads Qwen4-35B-A3B's prompts a third faster and writes 7% faster, the
+model's arithmetic unchanged. On its 4-bit-experts file, 0.1.1's engine and 0.1.2's in one sitting,
+each writing the same kept reply: a 10,000-token prompt read at **1,029 tok/s** for 768, the reply
+written at **110 tok/s** for 102. A 100,000-token prompt reads in 101 s, and a scripted Claude Code
+session writes at 164 tok/s. llama.cpp was not measured again
+([results/qwen4-35b.md](results/qwen4-35b.md), "A second round on reading and writing").
 
 ## How a token gets cheap
 
