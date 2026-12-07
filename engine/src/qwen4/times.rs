@@ -25,6 +25,7 @@ pub(super) struct Times {
     pub(super) moving: f64,             // seconds of the CPU making the steps' moves (`trade`)
     pub(super) passes: Vec<(f64, f64)>, // every layer of every token: its VRAM experts, the seconds of its shared and VRAM experts
     pub(super) calls: Vec<(f64, f64)>,  // the same on the CPU: the experts that were there, the seconds computing them
+    fits: [Fit; 2],                     // `passes` and `calls` of the replies a server has reported (`forget_runs`)
     /// Seconds on the CPU around a run's layers: outside the engine (the caller, between one
     /// `step` or `write` and the next); the tokens' rows from the SSD (asking for them, and the
     /// wait for the n-gram rows where the layer before theirs ends); the read-ahead; from
@@ -64,18 +65,15 @@ pub(super) struct Times {
 }
 
 /// A draft step of the head where the caller's draws are known ahead (`Qwen4::couple_note`): the
-/// pass's first position, the step's depth (1: the pass's first draft), whether a draft was made
-/// there, the head's probability of its most likely token among its ten and its confidence in the
-/// drafts up to here, that token, the token the caller's draw would take from the head's ten
-/// (`Draws::pick`) and the number's margin to the edges of that token's share, and the token then
-/// written there, where the pass got that far.
+/// step's depth (1: the pass's first draft), whether a draft was made there, the head's
+/// probability of its most likely token among its ten, that token, the token the caller's draw
+/// would take from the head's ten (`Draws::pick`) and the number's margin to the edges of that
+/// token's share, and the token then written there, where the pass got that far.
 #[derive(Clone, Copy)]
 pub(super) struct Couple {
-    pub(super) pos: usize,
     pub(super) depth: usize,
     pub(super) made: bool,
     pub(super) p: f64,
-    pub(super) sure: f64,
     pub(super) best: u32,
     pub(super) coupled: u32,
     pub(super) margin: f64,
@@ -133,19 +131,39 @@ pub(super) struct Lap {
     pub(super) moving: f64,
 }
 
-impl Times {
-    /// y = a + b x by least squares, as (a, b).
-    fn fit(samples: &[(f64, f64)]) -> (f64, f64) {
-        let n = samples.len().max(1) as f64;
-        let (sx, sy) = samples.iter().fold((0.0, 0.0), |(sx, sy), &(x, y)| (sx + x, sy + y));
-        let (sxx, sxy) = samples.iter().fold((0.0, 0.0), |(sxx, sxy), &(x, y)| (sxx + (x - sx / n) * (x - sx / n), sxy + (x - sx / n) * (y - sy / n)));
-        let b = if sxx > 0.0 { sxy / sxx } else { 0.0 };
-        (sy / n - b * sx / n, b)
+/// y = a + b x by least squares over samples taken one at a time: their count, their means, and
+/// the sums of squares and of products about the means (Welford's), so that no sample is kept.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Fit {
+    n: f64,
+    x: f64,
+    y: f64,
+    xx: f64,
+    xy: f64,
+}
+
+impl Fit {
+    fn add(&mut self, (x, y): (f64, f64)) {
+        self.n += 1.0;
+        let dx = x - self.x;
+        self.x += dx / self.n;
+        self.y += (y - self.y) / self.n;
+        self.xx += dx * (x - self.x);
+        self.xy += dx * (y - self.y);
     }
 
+    /// The fit with the samples `more` too, as (a, b).
+    fn line(mut self, more: &[(f64, f64)]) -> (f64, f64) {
+        more.iter().for_each(|&sample| self.add(sample));
+        let b = if self.xx > 0.0 { self.xy / self.xx } else { 0.0 };
+        (self.y - b * self.x, b)
+    }
+}
+
+impl Times {
     pub(super) fn report(&self, layers: usize) {
         let ms = |s: f64| 1e3 * s / self.tokens.max(1) as f64;
-        let ((pass, expert), (call, cpu_expert)) = (Times::fit(&self.passes), Times::fit(&self.calls));
+        let ((pass, expert), (call, cpu_expert)) = (self.fits[0].line(&self.passes), self.fits[1].line(&self.calls));
         let [up, vram, idle, output] = self.gpu.map(ms);
         println!("  on the GPU's clock, ms a token: the layers up to their picks {up:.2}, their shared and VRAM experts {vram:.2} ({:.0} us a layer and {:.1} us a VRAM expert), idle until the CPU's sums {idle:.2}, the output {output:.2}: {:.2}", pass * 1e6, expert * 1e6, up + vram + idle + output);
         let [mib, stopped, reads, looks, stopped_mib] = self.warm;
@@ -177,10 +195,10 @@ impl Times {
         self.couple_report();
     }
 
-    /// The head's draft steps against the tokens then written (`Couple`): how often the head's most
-    /// likely token was the token written, and how often the token the caller's draw takes from the
-    /// head's ten with its own number was; by depth and whether a draft was made, by the head's
-    /// probability, by the number's margin. Then every step, for a replay.
+    /// The head's draft steps since the last prompt against the tokens then written (`Couple`): how
+    /// often the head's most likely token was the token written, and how often the token the
+    /// caller's draw takes from the head's ten with its own number was; by depth and whether a
+    /// draft was made, by the head's probability, by the number's margin.
     fn couple_report(&self) {
         let known: Vec<&Couple> = self.steps.iter().filter(|s| s.written.is_some()).collect();
         if known.is_empty() {
@@ -191,7 +209,7 @@ impl Times {
             let same = |f: &dyn Fn(&Couple) -> u32| these.iter().filter(|s| Some(f(s)) == s.written).count() as f64 / n;
             format!("{} steps: the head's most likely {:.1}%, the draw's token {:.1}%", these.len(), 1e2 * same(&|s| s.best), 1e2 * same(&|s| s.coupled))
         };
-        println!("  the head's draft steps against the tokens written (KEYHOLE_TIMES, a caller whose draws are known): {} of {} steps reached by the pass", known.len(), self.steps.len());
+        println!("  the head's draft steps since the last prompt against the tokens written (KEYHOLE_TIMES, a caller whose draws are known): {} of {} steps reached by the pass", known.len(), self.steps.len());
         for depth in 1..=3 {
             for made in [true, false] {
                 let these: Vec<&Couple> = known.iter().copied().filter(|s| s.depth.min(3) == depth && s.made == made).collect();
@@ -208,9 +226,6 @@ impl Times {
             let these: Vec<&Couple> = known.iter().copied().filter(|s| s.margin >= from && s.margin < to).collect();
             println!("    the number's margin {from:.2} to {to:.2}: {}", rates(&these));
         }
-        for s in &self.steps {
-            println!("    step {} {} {} {:.4} {:.4} {} {} {:.4} {}", s.pos, s.depth, s.made as u8, s.p, s.sure, s.best, s.coupled, s.margin, s.written.map_or(-1, |w| w as i64));
-        }
     }
 
     /// Seconds on the CPU's clock from `epoch` (set the first time) to `at`.
@@ -219,13 +234,14 @@ impl Times {
         at.saturating_duration_since(epoch).as_secs_f64()
     }
 
-    /// The hand-off of every layer of the runs in one piece (`Hand`, `RunLog`): where the GPU's
-    /// wait for the CPU's sums goes, and what lies between a run's output and its logits in RAM.
-    /// The two clocks are put side by side in each run by the smallest time from one of its layers'
-    /// picks on the GPU to the CPU's seeing them, over layers whose picks the CPU waited for (over
-    /// a whole reply the two clocks part by tens of microseconds): a layer's way there is counted
-    /// from that smallest one, so the way there and back together is exact and the way there alone
-    /// may be short by that smallest one, some microseconds.
+    /// The hand-off of every layer of the runs in one piece since the last prompt (`Hand`,
+    /// `RunLog`): where the GPU's wait for the CPU's sums goes, and what lies between a run's
+    /// output and its logits in RAM. The two clocks are put side by side in each run by the
+    /// smallest time from one of its layers' picks on the GPU to the CPU's seeing them, over layers
+    /// whose picks the CPU waited for (over a whole reply the two clocks part by tens of
+    /// microseconds): a layer's way there is counted from that smallest one, so the way there and
+    /// back together is exact and the way there alone may be short by that smallest one, some
+    /// microseconds.
     fn hand_report(&self) {
         let layers = self.hand.len() / self.runs.len().max(1);
         if self.hand.is_empty() || layers * self.runs.len() != self.hand.len() || self.hand.iter().any(|h| h.gpu[3] == 0.0) {
@@ -235,7 +251,7 @@ impl Times {
         let off = |i: usize| if offs[i / layers].is_finite() { offs[i / layers] } else { offs.iter().copied().filter(|o| o.is_finite()).fold(f64::INFINITY, f64::min) };
         let us = |s: f64| s * 1e6;
         let runs = |count: usize| self.runs.iter().filter(|r| r.count == count).count().max(1) as f64;
-        println!("  the hand-off by the positions a run had and the experts the CPU computed in a layer (KEYHOLE_TIMES), us a layer:");
+        println!("  the hand-off since the last prompt by the positions a run had and the experts the CPU computed in a layer (KEYHOLE_TIMES), us a layer:");
         for count in 1..=SHORT {
             let these: Vec<(usize, &Hand)> = self.hand.iter().enumerate().filter(|(_, h)| h.count == count).collect();
             if these.is_empty() {
@@ -345,6 +361,20 @@ impl Times {
         }
     }
 
+    /// A server's account of its runs goes reply by reply (`batch`, after the report before each
+    /// prompt after the first): the runs' samples are folded into the fits, and the hand-off's and
+    /// the draft steps' records of the reply just reported are let go. The running sums go on.
+    /// Kept for a whole session, the samples and the records grew by some 5.5 KB a pass, and every
+    /// report went over all of them before the next prompt's read, the draft steps a line each:
+    /// 3.5 million lines in a session of 70 requests (`results/qwen4-35b.md`, "A served session's
+    /// account of its runs").
+    pub(super) fn forget_runs(&mut self) {
+        let [passes, calls] = &mut self.fits;
+        self.passes.drain(..).for_each(|sample| passes.add(sample));
+        self.calls.drain(..).for_each(|sample| calls.add(sample));
+        (self.hand.clear(), self.runs.clear(), self.makes.clear(), self.steps.clear(), self.steps_now.clear());
+    }
+
     /// The engine is entered from its caller: the time since it last returned was the caller's.
     pub(super) fn enter(&mut self) {
         if let Some(left) = self.left.take() {
@@ -450,5 +480,28 @@ impl Qwen4 {
             let (t, bytes) = (time(&these), these.iter().map(|j| j.bytes).sum::<u64>() as f64);
             println!("    {} {}: {} runs, {:.3} ms, {:.0} GB/s", self.kinds[p], self.labels[p], these.len(), t * 1e3, bytes / t / 1e9);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fit;
+
+    /// A fit taken a sample at a time, in two parts as a server folds them, is the least squares'
+    /// line of all the samples; samples of one x give no slope, and no samples give (0, 0).
+    #[test]
+    fn a_fit_a_sample_at_a_time_is_the_least_squares_line() {
+        let samples: Vec<(f64, f64)> = (0..100).map(|i| (f64::from(i % 13), 2.0 + 3.0 * f64::from(i % 13) + if i % 2 == 0 { 0.01 } else { -0.01 })).collect();
+        let mut folded = Fit::default();
+        samples[..60].iter().for_each(|&sample| folded.add(sample));
+        let (a, b) = folded.line(&samples[60..]);
+        let n = samples.len() as f64;
+        let (mx, my) = (samples.iter().map(|s| s.0).sum::<f64>() / n, samples.iter().map(|s| s.1).sum::<f64>() / n);
+        let sxx: f64 = samples.iter().map(|s| (s.0 - mx) * (s.0 - mx)).sum();
+        let sxy: f64 = samples.iter().map(|s| (s.0 - mx) * (s.1 - my)).sum();
+        let (b0, a0) = (sxy / sxx, my - sxy / sxx * mx);
+        assert!((a - a0).abs() < 1e-9 && (b - b0).abs() < 1e-9, "({a}, {b}) for ({a0}, {b0})");
+        assert_eq!(Fit::default().line(&[(5.0, 1.0), (5.0, 2.0)]), (1.5, 0.0));
+        assert_eq!(Fit::default().line(&[]), (0.0, 0.0));
     }
 }

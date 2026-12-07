@@ -219,9 +219,11 @@ impl Qwen4 {
             eprintln!("  the {written} tokens written before this prompt: VRAM {:.1}%, RAM {:.1}%, SSD {:.1}% of their picks{stood}{drafted}", share(vram), share(ram), share(ssd));
         }
         // With KEYHOLE_TIMES, where all the tokens written so far spent their time: `run` says
-        // it at its end, a server here, before each prompt after the first.
+        // it at its end, a server here, before each prompt after the first. The runs' own records
+        // (the hand-off's, the draft steps') are of the reply just written, and go after it.
         if let Some(times) = self.times.as_mut().filter(|times| times.tokens > 0) {
             times.report(self.layers);
+            times.forget_runs();
             times.left = None; // a prompt is not the caller's time between two written tokens
         }
         self.switch_on()?; // never waiting, what `restart` goes back to is what the mode found

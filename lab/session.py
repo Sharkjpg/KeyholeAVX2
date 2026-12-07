@@ -289,7 +289,8 @@ def run(what, engine, out, model, warm, *flags):
             # The first page as the only message, no system and no tools, at the launchers' effort: the prompt is
             # "<|im_start|>user\n" PAGE "<|im_end|>\n<|im_start|>assistant\n<think>\n", which `engine run` can be given.
             # At temperature 0, then drawn as for Claude Code from the same start; a third request of one token makes
-            # the server print KEYHOLE_TIMES for what was written (before each prompt, summed over the replies so far).
+            # the server print KEYHOLE_TIMES for what was written (before each prompt: the running sums over the
+            # replies so far, and the hand-off's and the draft steps' accounts of the reply just written).
             body = {"model": "keyhole", "max_tokens": LONG, "stream": True, "messages": [{"role": "user", "content": PAGES[0]}], "output_config": {"effort": "medium"}}
             for extra in ({"temperature": 0}, {"keyhole_restart": True}, {"max_tokens": 1}):
                 rows.append(ask(body | extra, deadline, log))

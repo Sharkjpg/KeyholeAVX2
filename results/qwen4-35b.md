@@ -1161,3 +1161,51 @@ budget of 8 `0887f49479e0968f`; every pick the lab's in each `verify`. `cargo te
 **Not checked:** a served session at a full context with this build (the full context's rows above hold VRAM
 to what a full context leaves, they do not read 262,144 positions); Flash-Next's speed (its gates pass); the
 never-waiting word; UD-Q5_K_M's, UD-Q5_K_XL's and UD-Q6_K_XL's speed on this build.
+
+## A served session's account of its runs, reply by reply (2026-12-07)
+
+With KEYHOLE_TIMES, which the app and `code.sh` set for every served session, a server prints where the written
+tokens' time went before each prompt's read after the first (`batch`). Two sessions served through the app on
+0.1.2's engine as first drafted, at a context of 262,144 with 16-bit keys:
+
+- The 4-bit-experts file, 70 requests, 80,165 tokens written: a log of 3,532,488 lines and 186,559,233 bytes,
+  3,520,903 of the lines draft steps (`wc`, `grep -c '^    step '`; the next start emptied the log before its
+  reads were counted). Its last request read 170 tokens in 0.81 s, 0.34 s of it the pair of pieces.
+- UD-Q4_K_XL with 20 GB of RAM, 32 requests, 61,282 tokens written: 1,116,044 lines, 1,111,086 of them draft
+  steps. `python -I lab/logreads.py LOG`: a read of some 40 tokens took 0.14 s at the 4th request, 6,323 lines of
+  draft steps printed inside it, its pair 0.10 s; 0.30 to 0.49 s from the 17th on, 42,000 to 55,000 lines inside
+  each, its pair 0.09 to 0.14 s. The rest grew with the lines, some 5 to 7 us a line. The 32nd read 109 tokens
+  in 0.63 s, 0.18 s of it its pair, 61,439 lines inside it.
+
+The cause: `Times::couple_report` (the head's drafts against the sampler's draws, above) printed every draft step
+since the load at each report, a line a step, so the lines grew with the square of the requests; and the records
+behind the hand-off's account (`Hand`, `RunLog`, the next runs' commands) and the two fits' samples (`passes`,
+`calls`) were kept from the load on, by their sizes some 5.5 KB a pass (not measured), each report going over
+all of them. 0.1.1, before the hand-off's records, kept the fits' samples alone, some 1.3 KB a pass.
+
+Now a server's account keeps the reply's own runs (`Times::forget_runs`, after each report): the fits' samples
+are folded into running sums (Welford's; a unit test against the closed form), so the two fits stay the
+session's, as the running sums of the other lines do, which `lab/logparts.py` and `lab/logpasses.py` read; the
+hand-off's and the draft steps' records go, and their lines say "since the last prompt". No line a draft step
+is printed.
+
+The check: the scripted session of eight requests (`lab/session.py session`, the command of "A second round on
+reading and writing" with KEYHOLE_TIMES=1 and KEYHOLE_TURNS=1 as the app sets them), the build before
+(`4963b5f`) then this one, in one rig job for each kind of reply (`python -I lab/logreads.py` on the server's
+logs):
+
+| the replies | build | draft-step lines | lines inside a read, the 2nd to the 8th | the log, bytes |
+|---|---|---|---|---|
+| drawn (KEYHOLE_SAMPLE=1: the engine knows the draws) | `4963b5f` | 3,003 (132 inside the 2nd read, 677 inside the 8th) | 218 to 806 | 364,678 |
+| | this build | none | 84 to 123 | 160,240 |
+| the most likely token | `4963b5f` | none | 96 to 137 | 202,273 |
+| | this build | none | 72 to 93 | 150,997 |
+
+The most likely token's sessions wrote the same 1,018 tokens in 11.9 s each; the drawn ones drew apart (no seed is
+given) and are not set side by side. Eight requests are too few for the reads' time to show the difference: the
+rest of each read but the 3rd (a whole piece, which prints no pair line) was 0.01 to 0.08 s either way. The gates
+on this build: the 8-bit file `c01cb1a95f03ab1d` a token at a time, with `--batch 4` and with `--batch 46`, its
+head's cache `eed15236e4922751` both ways; `cargo test`: 173 passed.
+
+**Not checked:** the memory the records took (the sizes above are the structures', not a measurement); a long
+served session on this build.

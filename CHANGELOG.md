@@ -25,7 +25,10 @@ and with it the last bits, can differ, every pick and the KL as before (those ga
   writes 5 to 6% faster, UD-Q4_K_XL 9%); IQ4_XS's levels from workgroup memory; a K-quant expert's read in a
   prompt serves 6 positions where it served 4.
 - The server: a request's conversation takes the tokens of the texts the request before it encoded, so a long
-  conversation is not encoded again with each request (79 ms a request at 250,000 tokens, now 5).
+  conversation is not encoded again with each request (79 ms a request at 250,000 tokens, now 5). Its account of
+  where a reply's time went (KEYHOLE_TIMES, which the app and `code.sh` set) keeps the reply's own runs and no
+  more: 0.1.1's kept every pass's samples from the load on, some 1.3 KB a pass, and went over all of them before
+  each prompt's read.
 - `run --top-k K` is the sampler's alone: it was the attention's budget too, so a drawn `run` kept 20 positions
   of 2,048. The server and the app never had it.
 

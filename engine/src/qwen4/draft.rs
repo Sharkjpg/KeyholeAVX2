@@ -380,7 +380,7 @@ impl Qwen4 {
                 self.head_run(self.pos + drafts.len(), &[token], drafts.is_empty() as usize, true, None, 0);
                 self.moves_made()?; // the last pass's, while the GPU drafts
                 let (best, p) = self.head_top();
-                self.couple_note(drafts.len() + 1, best, p, sure * p);
+                self.couple_note(drafts.len() + 1, best, p);
                 sure *= p;
                 if sure < floor_at(drafts.len()) {
                     break;
@@ -448,7 +448,7 @@ impl Qwen4 {
                 clock = Instant::now();
                 let (best, p) = self.head_top();
                 lap(&mut parts, 1 + drafts.len().min(2), &mut clock);
-                self.couple_note(drafts.len() + 1, best, p, sure * p);
+                self.couple_note(drafts.len() + 1, best, p);
                 sure *= p;
                 let made = drafts.len();
                 live = live.filter(|c| self.copy_next(c, first, &drafts) == best);
@@ -506,13 +506,13 @@ impl Qwen4 {
 
     /// With KEYHOLE_TIMES and a caller that says what its draws will be (`draws`): what the head's
     /// draft step at `depth` (1: the pass's first) gives, its most likely token `best` of
-    /// probability `p` among its ten, the head's confidence `sure` in the drafts up to it, and the
-    /// token the caller's draw at that position would take from the head's ten with the number it
-    /// will draw with (`Draws::pick`), for `Times::couple_report`.
-    fn couple_note(&mut self, depth: usize, best: u32, p: f64, sure: f64) {
+    /// probability `p` among its ten, and the token the caller's draw at that position would take
+    /// from the head's ten with the number it will draw with (`Draws::pick`), for
+    /// `Times::couple_report`.
+    fn couple_note(&mut self, depth: usize, best: u32, p: f64) {
         let (Some(t), Some(draws)) = (self.times.as_mut(), self.draws) else { return };
         let (coupled, margin) = draws.pick(depth, &self.head_ten);
-        t.steps_now.push(Couple { pos: self.pos, depth, made: false, p, sure, best, coupled, margin, written: None });
+        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, written: None });
     }
 
     /// The confidence the head must keep for a further draft when `made` are made: `sure`, or the
