@@ -4,5 +4,6 @@
 
 pub mod chat;
 pub mod checks;
+pub mod job;
 pub mod serve;
 pub mod tools;

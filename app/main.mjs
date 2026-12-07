@@ -25,7 +25,7 @@ import { start } from "./host/start.mjs";
 import { show } from "./host/window.mjs";
 import { store } from "./settings.mjs";
 import { gitBash } from "./tools/run.mjs";
-import { THINK } from "./web/figures.js";
+import { EFFORTS } from "./web/figures.js";
 
 const args = process.argv.slice(2), value = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
 const data = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"), "Keyhole");
@@ -38,7 +38,7 @@ if (args.includes("--app") && args.includes("--detach")) {
     process.exit(0);
 }
 const effort = value("--effort", "medium"), ctx = Math.trunc(+value("--ctx", 0)); // no --ctx: the engine's own
-if (!Object.keys(THINK).includes(effort) || !(ctx === 0 || ctx >= 4096)) {
+if (!EFFORTS.includes(effort) || !(ctx === 0 || ctx >= 4096)) {
     console.error("usage: node app/main.mjs [--engine http://127.0.0.1:8080] [--ctx N (4096 at least)] [--effort low|medium|high|xhigh|max] [--log FILE] [--bash FILE] [--chats DIR] [--no-window]\n"
         + "       node app/main.mjs --app [--detach] [--settings FILE] [--chats DIR] [--no-window | --shell]");
     process.exit(2);

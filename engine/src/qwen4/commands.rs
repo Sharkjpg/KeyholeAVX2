@@ -45,7 +45,9 @@ fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: O
         m.written_from(&Trace::read(warm)?);
     }
     m.long = number("--long", m.long as f64) as usize;
-    m.scratch_from = number("--scratch-from", m.scratch_from as f64) as usize;
+    if args.iter().any(|a| a == "--scratch-from") {
+        m.scratch_from = Some(number("--scratch-from", SCRATCH_FROM as f64) as usize);
+    }
     m.trades = number("--trades", m.trades as f64) as usize;
     if args.iter().any(|a| a == "--no-wait") {
         m.never_wait(number("--no-wait", 0.0) as usize, number("--wanted", 1.0) as usize)?;

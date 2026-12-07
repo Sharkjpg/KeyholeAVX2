@@ -376,8 +376,13 @@ impl Qwen4 {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let on = *ON.get_or_init(|| std::env::var("KEYHOLE_ROWS_AHEAD").map_or(true, |v| v != "0"));
         let shared = self.ngram_reads.is_none() && self.table.is_empty();
-        if !on || tokens.is_empty() || shared || !self.ngram_reader().idle() {
+        // Reads started ahead for other tokens are dropped for these (`RowReads::start`); a run's own are not.
+        let ahead = self.ngram_reader().ahead.lock().unwrap().clone();
+        if !on || tokens.is_empty() || shared || !(self.ngram_reader().idle() || ahead.is_some()) {
             return;
+        }
+        if ahead.is_some_and(|(those, after)| those == tokens && after == self.before) {
+            return; // asked for already
         }
         let (reads, _) = self.ngram_reads(tokens);
         let reader = self.ngram_reader();

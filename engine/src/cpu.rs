@@ -156,7 +156,14 @@ fn take() {
 
 /// f(0), ..., f(tasks - 1) over the workers and the calling thread, taken in that order.
 pub(crate) fn run(tasks: usize, f: &(dyn Fn(usize) + Sync)) {
+    run_then(tasks, f, &|| {})
+}
+
+/// `run`, and `taken()` on the calling thread once every task is taken: what is left of the call
+/// is then the tasks under way, a task's time at most.
+pub(crate) fn run_then(tasks: usize, f: &(dyn Fn(usize) + Sync), taken: &dyn Fn()) {
     if tasks == 0 {
+        taken();
         return;
     }
     let threads = thread::available_parallelism().map_or(1, |n| n.get());
@@ -176,6 +183,7 @@ pub(crate) fn run(tasks: usize, f: &(dyn Fn(usize) + Sync)) {
         w.unpark();
     }
     take();
+    taken();
     while DONE.load(Acquire) < tasks {
         spin_loop();
     }
@@ -291,12 +299,19 @@ pub struct Many {
 /// of K-quants has its experts computed by kquants::experts_many, the same list of tasks on that
 /// file's packings, whose activation is this one's Act::Silu.
 pub fn experts_many(store: &Store, jobs: &[(u32, Vec<usize>)], x: &[f32], work: &mut Many) {
+    experts_many_then(store, jobs, x, work, &|| {})
+}
+
+/// `experts_many`, and `taken()` once every task of the call is taken (`run_then`; a store of
+/// K-quants: once the call is done).
+pub(crate) fn experts_many_then(store: &Store, jobs: &[(u32, Vec<usize>)], x: &[f32], work: &mut Many, taken: &dyn Fn()) {
     if !store.kinds.is_empty() {
         assert!(store.act == Act::Silu, "K-quant experts combine gate and up by silu");
         let kinds = |id: u32| store.kinds[id as usize / store.experts];
         let experts: Vec<crate::kquants::Expert> = jobs.iter().map(|(id, rows)| crate::kquants::Expert { matrices: [0, 1, 2].map(|part| (store.matrix(*id, part), kinds(*id)[part])), rows: rows.clone() }).collect();
         crate::kquants::experts_many(store.cols, store.ff, &experts, x, &mut work.kq);
         std::mem::swap(&mut work.out, &mut work.kq.out);
+        taken();
         return;
     }
     let (n, ff, format, kind) = (store.cols, store.ff, store.format, store.act);
@@ -314,7 +329,7 @@ pub fn experts_many(store: &Store, jobs: &[(u32, Vec<usize>)], x: &[f32], work: 
     let (act, up, out) = (work.act.as_mut_ptr() as usize, work.up.as_mut_ptr() as usize, work.out.as_mut_ptr() as usize);
     let ready: Vec<AtomicUsize> = jobs.iter().map(|_| AtomicUsize::new(0)).collect(); // chunks of each expert's activations done
     let half = jobs.len() * chunks_in;
-    run(half + jobs.len() * chunks_out, &|task| {
+    run_then(half + jobs.len() * chunks_out, &|task| {
         let (e, c) = if task < half { (task / chunks_in, task % chunks_in) } else { ((task - half) / chunks_out, (task - half) % chunks_out) };
         let (rows, len) = if task < half { (c * ROWS..(c * ROWS + ROWS).min(ff), ff) } else { (c * rows_out..(c * rows_out + rows_out).min(n), n) };
         let w = |part: usize| &matrix[e][part][rows.start * row[part]..rows.end * row[part]];
@@ -341,7 +356,7 @@ pub fn experts_many(store: &Store, jobs: &[(u32, Vec<usize>)], x: &[f32], work: 
             let mut ys = mine(out);
             gemv_many(format, levels[e][2], w(2), &acts, &mut ys);
         }
-    });
+    }, taken);
 }
 
 #[cfg(test)]

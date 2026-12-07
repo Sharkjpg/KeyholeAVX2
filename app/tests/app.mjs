@@ -112,7 +112,7 @@ try {
         "Q8_0", "Q8_0-experts-IQ4_NL", "IQ4_NL", "IQ4_NL", "Q8_0"]);
     const ud = plan({ file: "Qwen4-35B-A3B-UD-IQ4_XS", mode: "Exact" }, { KEYHOLE_CTX: "262144" }, repo);
     assert.deepStrictEqual([ud.args[0].replaceAll("\\", "/"), ud.args.slice(2).join(" "), ud.env.KEYHOLE_HALVES, ud.env.KEYHOLE_KV16, ud.env.KEYHOLE_WARM],
-        ["models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "--ctx 262144 --ram-gb 16", "0", "1", undefined]);
+        ["models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "--ctx 262144 --ram-gb 16", "0", "1", "share"]);
     // This PC's defaults (app/fit.mjs): what a start that names no RAM locks, and the recommended file.
     await until(s => s.app.pc, "this PC's parts");
     const autoRam = (word, ctx = 0) => fit(STARTS.find(s => s.word === word).file, state.app.pc, ctx).ram;

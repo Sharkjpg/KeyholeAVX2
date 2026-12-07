@@ -284,6 +284,33 @@ pub fn pick() -> String {
     [kernels::ROUTED, PICK].concat()
 }
 
+/// PICK for a step's or short run's hand-off (qwen4/encode.rs `encode_layer`): its position's
+/// picks also go straight into the hand-off's memory in RAM (`host`, bound as storage), and its h′
+/// too where the CPU computes one of its picks (VRAM lacks one), laid out as the hand-off's two
+/// copies laid them out before: the run's rows of D words, then its rows of picks. Each word is
+/// copied as it is. Where VRAM holds all of a position's picks, the CPU reads none of its h′,
+/// and none goes over the card's link. Dispatch (count, 1).
+pub fn pick_host() -> String {
+    let source = [POS, kernels::ROUTED, PICK].concat();
+    let source = swap(
+        &source,
+        "@group(0) @binding(5) var<uniform> rule: Rule;\n",
+        "@group(0) @binding(5) var<uniform> rule: Rule;\n@group(0) @binding(6) var<uniform> pp: Pos;\n@group(0) @binding(7) var<storage, read> hm: array<u32>;             // [position][D]: h′\n@group(0) @binding(8) var<storage, read_write> host: array<u32>;     // in RAM: [count][D] h′, then [count][3 USED] the picks\n\noverride D: u32;\n",
+    );
+    let source = swap(
+        &source,
+        "        picked[row + 2u * USED + j] = order[j];\n",
+        "        picked[row + 2u * USED + j] = order[j];\n        let to = pp.count * D + row;\n        host[to + j] = e;\n        host[to + USED + j] = bitcast<u32>(w);\n        host[to + 2u * USED + j] = order[j];\n",
+    );
+    // After the picks: h′ where VRAM lacks one of them (of a pick left out, the check may find
+    // one more, and h′ goes all the same).
+    swap(
+        &source,
+        "            routed[at].n = n + select(0u, 1u, vram);\n        }\n    }\n}\n",
+        "            routed[at].n = n + select(0u, 1u, vram);\n        }\n    }\n    var cpu = false;\n    for (var j = 0u; j < USED; j++) {\n        cpu = cpu || slot_of[best[min(j, 15u)] % 512u] == NONE;\n    }\n    if (cpu) {\n        for (var i = lane; i < D; i += 256u) {\n            host[at * D + i] = hm[at * D + i];\n        }\n    }\n}\n",
+    )
+}
+
 /// The places PICK sorts for `experts` experts: SIZE.
 pub fn pick_size(experts: usize) -> usize {
     experts.next_power_of_two().max(2)

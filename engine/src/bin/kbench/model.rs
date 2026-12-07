@@ -236,6 +236,8 @@ struct Product {
     batch: usize,
     rows: usize,
     tiles: usize,
+    pair_lines: usize,
+    quad_lines: usize,
 }
 
 struct Pipes(Vec<ComputePipeline>);
@@ -249,6 +251,7 @@ impl Pipes {
         // KBENCH_AHEAD=all: a Q8_0 step product asks for a thread's whole walk at once (its words of
         // a row, cols / 256, at most MOST), where KBENCH_AHEAD=N asks for N at a time in every shape.
         let one = source(1, 1);
+        let is_q8 = one.contains("unpack4xI8");
         let step = match std::env::var("KBENCH_AHEAD").as_deref() {
             Ok(v) if v.starts_with("all") && one.contains("unpack4xI8") => {
                 let most = v[3..].parse::<usize>().unwrap_or(32);
@@ -273,8 +276,28 @@ impl Pipes {
             true => source(1, k::TB).replacen(&format!("const T = {}u;", k::TB), &format!("const T = {n}u;"), 1),
             false => source(1, n),
         };
-        let (pair, quad) = (self.make(gpu, &run_of(2), &constants), self.make(gpu, &run_of(4), &constants));
-        Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period) }
+        // KBENCH_PAIR_ROWS=R, KBENCH_QUAD_ROWS=R: runs of 2 and of 4 with R rows `period` apart a
+        // workgroup (PRODUCT's R), so that a workgroup reads each position's inputs once for R rows.
+        let rows_of = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
+        let lines = |r: usize| if r == 1 { rows } else { period * rows.div_ceil(period).div_ceil(r) };
+        let mut by_rows = |n: usize, r: usize| match r {
+            1 => self.make(gpu, &run_of(n), &constants),
+            r => self.make(gpu, &source(r, n), &[constants[0], constants[1], ("PERIOD", period as f64)]),
+        };
+        let (pr, qr) = (rows_of("KBENCH_PAIR_ROWS"), rows_of("KBENCH_QUAD_ROWS"));
+        let (pair, mut quad) = (by_rows(2, pr), by_rows(4, qr));
+        // As qwen4.rs's `product`: a Q8_0 product of 300 rows or fewer takes runs of 3 and 4 with
+        // its walk asking ahead (k::ahead), as a run of 2's does (KEYHOLE_QUAD_AHEAD=0: none);
+        // KBENCH_QUAD_AHEAD=N: those of N rows or fewer.
+        let ahead = match std::env::var("KBENCH_QUAD_AHEAD") {
+            Ok(v) => v.parse::<usize>().unwrap_or(0),
+            Err(_) if std::env::var_os("KEYHOLE_QUAD_AHEAD").is_some_and(|v| v == "0") => 0,
+            Err(_) => 300,
+        };
+        if rows <= ahead && is_q8 && qr == 1 {
+            quad = self.make(gpu, &k::ahead(&source(1, 4), 4).expect("a Q8_0 walk"), &constants);
+        }
+        Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period), pair_lines: lines(pr), quad_lines: lines(qr) }
     }
 }
 
@@ -360,11 +383,13 @@ pub fn build(ctx: usize, max: usize) -> Model {
     // drafts has 4), as the engine's ring keeps them for a pass's checking run to be taken back.
     let copies = std::env::var("KBENCH_COPIES").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
     let conv = p.make(&gpu, &k::conv(), &[("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))]);
-    // The delta rule as the engine has it: a step's DELTA, a run's k::delta_runs (built here for
-    // runs of up to `max`); KBENCH_DELTA=plain or held, either for all; nowrite, the kernel the
-    // engine runs with its writes of the state left out (wrong state, to time what they cost).
+    // The delta rule as the engine has it: a step's and a run of up to 4's k::delta_relay
+    // (KEYHOLE_RELAY=0: a step's DELTA), a longer run's k::delta_runs (built here for runs of up to
+    // `max`); KBENCH_DELTA=plain or held, either for all; relay, relay2, relay8 (k::delta_relay of 4,
+    // 2 or 8 threads a column) for all; nowrite, the kernel the engine runs with its writes of the
+    // state left out (wrong state, to time what they cost).
     let unwritten = || (0..128).fold(k::delta_runs(), |s, r| s.replace(&format!("            state[s1 + {r}u * DK] = c{r};\n"), ""));
-    let delta_source = match std::env::var("KBENCH_DELTA").as_deref() { Ok("fetch") => gpu2::delta_fetch(&k::delta()), Ok("split") => gpu2::delta_split(), Ok("held") => k::delta_runs(), Ok("plain") => k::delta(), Ok("heldcutn") => gpu2::delta_cut(&k::delta_runs(), "n"), Err(_) if max > 1 => if std::env::var_os("KEYHOLE_NORMS").is_none_or(|v| v != "0") { k::delta_pieces() } else { k::delta_runs() }, Ok("nowrite") if max > 1 => unwritten(), Ok("nowrite") => gpu2::delta_cut(&k::delta(), "w"), Ok(cut) if cut.starts_with("cut") => gpu2::delta_cut(&k::delta(), cut), _ => gpu2::switched("KBENCH_DELTA", k::delta(), |s| gpu2::delta_ahead(s, 8)) };
+    let delta_source = match std::env::var("KBENCH_DELTA").as_deref() { Ok("each") => k::delta_relay_each(4), Ok("fetch") => gpu2::delta_fetch(&k::delta()), Ok("split") => gpu2::delta_split(), Ok("held") => k::delta_runs(), Ok("plain") => k::delta(), Ok("heldcutn") => gpu2::delta_cut(&k::delta_runs(), "n"), Err(_) if max <= 4 && std::env::var_os("KEYHOLE_RELAY").is_none_or(|v| v != "0") => k::delta_relay(4), Err(_) if max > 1 => if std::env::var_os("KEYHOLE_NORMS").is_none_or(|v| v != "0") { k::delta_pieces() } else { k::delta_runs() }, Ok("nowrite") if max > 1 => unwritten(), Ok("nowrite") => gpu2::delta_cut(&k::delta(), "w"), Ok(cut) if cut.starts_with("cut") => gpu2::delta_cut(&k::delta(), cut), Ok("relaynowrite") => (0..32).fold(k::delta_relay(4), |s, r| s.replace(&format!("            state[s1 + (b + {r}u) * DK] = c{r};\n"), "")), Ok(r) if r.starts_with("relay") => k::delta_relay(r[5..].parse().unwrap_or(4)), _ => gpu2::switched("KBENCH_DELTA", k::delta(), |s| gpu2::delta_ahead(s, 8)) };
     let delta_constants = [("KEYS", f(s.keys)), ("VALUES", f(s.values)), ("EPS", EPS), ("SCALE", (1.0 / (DK as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(copies))];
     let delta = p.make(&gpu, &delta_source, &delta_constants[..if delta_source.contains("override COPIES") { 6 } else { 5 }]);
     let linear_out = q8(&mut p, s.d, s.values * DK);
@@ -385,6 +410,12 @@ pub fn build(ctx: usize, max: usize) -> Model {
     };
     let attend_scores = p.make(&gpu, &k::attend_scores(), &attend_constants[..3]);
     let attend_group = p.make(&gpu, &k::attend_group(s.heads / KV, 4 * BLOCKS + 3), &attend_constants[..3]);
+    // A step's and a short run's attention by class (k::attend_class with KBENCH_AHEAD_CLASS values
+    // asked for at once, 32 unless set, then k::attend_join), as the engine has it; KEYHOLE_CLASS=0:
+    // by ATTEND, as before.
+    let by_class = std::env::var_os("KEYHOLE_CLASS").is_none_or(|v| v != "0");
+    let class_ahead = std::env::var("KBENCH_AHEAD_CLASS").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let (attend_class, attend_join) = (p.make(&gpu, &k::attend_class(BLOCKS, class_ahead), &attend_constants[..3]), p.make(&gpu, &k::attend_join(), &attend_constants[..2]));
     // With KBENCH_ATTEND=split, the attention in two kernels (rewrites::attend_scores, attend_split).
     let split = std::env::var("KBENCH_ATTEND").is_ok_and(|v| v == "split").then(|| {
         let constants = [("HEADS", f(s.heads)), ("KV", f(KV)), ("BUDGET", f(BLOCKS)), ("SHORT", 8.0)];
@@ -498,7 +529,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
         grid: [1, 256, p.rows.div_ceil(256) as u32],
         per: Per::X,
         bytes: w.size(),
-        batch: Some([(2, p.pair, p.rows, 2), (4, quad_of(&p), p.rows, quad_t), (6, six_of(&p), p.rows, six_t), (SHORT, short_of(&p), p.rows, short_t), (usize::MAX, p.batch, p.tiles, k::TB)].map(|(most, kernel, lines, t)| (most, kernel, gpu.bind(&pipes[kernel], &[&params, w, x, y]), [t as u32, 256, lines.div_ceil(256) as u32]))),
+        batch: Some([(2, p.pair, p.pair_lines, 2), (4, quad_of(&p), if quad_t == 4 { p.quad_lines } else { p.pair_lines }, quad_t), (6, six_of(&p), p.rows, six_t), (SHORT, short_of(&p), p.rows, short_t), (usize::MAX, p.batch, p.tiles, k::TB)].map(|(most, kernel, lines, t)| (most, kernel, gpu.bind(&pipes[kernel], &[&params, w, x, y]), [t as u32, 256, lines.div_ceil(256) as u32]))),
     };
     let threads = |n: usize| [n.div_ceil(64) as u32, 1, 1];
     let streams = [4, 1, 1];
@@ -544,6 +575,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
     let (qkv, q, att) = (rows_of(qkv_row), rows_of(s.heads * DIM), rows_of(s.heads * DIM));
     let (iqk, iq, chosen) = (rows_of(5 * 128), rows_of(4 * 128), rows_of(BLOCKS));
     let scores = gpu.storage((8 * s.heads * (4 * BLOCKS + 3) * 4) as u64); // attend_scores's, for runs of up to 8
+    let (att_parts, att_sums) = (gpu.storage((8 * s.heads * 4 * DIM * 4) as u64), gpu.storage((8 * s.heads * 4) as u64)); // attend_class's
     let idx_scored = gpu.storage((max * score_row * 4) as u64); // IDX_SCORES's
     let route_out = rows_of(s.experts + 1);
     let (gu, act, fsh) = (rows_of(2 * s.ff), rows_of(s.ff), rows_of(s.d));
@@ -613,7 +645,12 @@ pub fn build(ctx: usize, max: usize) -> Model {
                     // has it; with KBENCH_GROUP=0 by ATTEND computing its own scores, as before.
                     let grouped = !std::env::var("KBENCH_GROUP").is_ok_and(|v| v == "0");
                     rest.push(job("attention: scores", attend_scores, &[&params, &q, &cache_k, &chosen, &scores], [k::attend_groups(s.heads, KV, BLOCKS) as u32, 1, KV as u32], Per::Short, 0));
-                    rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }, 0));
+                    if grouped && by_class {
+                        rest.push(job("attention: attend by class", attend_class, &[&params, &cache_v, &chosen, &scores, &att_parts, &att_sums], [4 * s.heads as u32, 1, 1], Per::Short, 0));
+                        rest.push(job("attention: classes joined", attend_join, &[&att_parts, &att_sums, &qkv, &att], [s.heads as u32, 1, 1], Per::Short, 0));
+                    } else {
+                        rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }, 0));
+                    }
                     if grouped {
                         rest.push(job("attention: attend by key head", attend_group, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen], [KV as u32, 1, 1], Per::Long, 0));
                     }

@@ -112,8 +112,48 @@ extern "system" {
     fn VirtualAlloc(address: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualFree(address: *mut u8, size: usize, kind: u32) -> i32;
     fn VirtualLock(address: *mut u8, size: usize) -> i32;
+    fn VirtualUnlock(address: *mut u8, size: usize) -> i32;
     fn GetCurrentProcess() -> isize;
     fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
+}
+
+/// The store's RAM as its lock and the GPU's driver keep it in place (`Store::holder`): a thread of
+/// its own may own it, and it is used only while the store's RAM lives (qwen4/direct.rs waits for
+/// that thread before the store goes).
+pub struct Holder {
+    ram: usize, // the store's first byte
+    all: usize, // its bytes
+    locked: bool,
+}
+
+impl Holder {
+    /// The store's first `bytes` of RAM kept in place by the GPU's driver (`Gpu::import`) and the
+    /// rest by the store's lock, where the driver kept its first `before`: the lock is let go of,
+    /// or taken again, for the bytes between the two. RAM the driver takes as its own it keeps in
+    /// place, as a lock does, and counts against the same quota a second time: with both, the
+    /// driver refused a piece after some GB of a 24 GB store and a later submission failed. The
+    /// working set's least that the lock needed (`open`) keeps that much RAM for the process alone,
+    /// so it follows the bytes the lock keeps, or those are held twice too. Returns whether it did as
+    /// asked; a store that is not locked has nothing to do. The store's `locked` still says that
+    /// the RAM is kept in place: by the lock, or by the driver.
+    pub fn holds(&self, before: usize, bytes: usize) -> bool {
+        if !self.locked {
+            return true;
+        }
+        let (all, ram) = (self.all, self.ram as *mut u8);
+        let (before, bytes) = (before.min(all), bytes.min(all));
+        // Only the working set's least moves: its most stays where `open` set it. Lowered with the
+        // least, Windows took the process's other pages from it while a read ran beside the
+        // driver's taking, and the read lost 6.4% (results/qwen4-35b.md, "The scratch's RAM taken
+        // when a read first needs it").
+        let set = |locked: usize| unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), locked + (1 << 30), all + (2 << 30)) != 0 };
+        // Safety: inside the store's own allocation, which lives while this is used.
+        match bytes.cmp(&before) {
+            std::cmp::Ordering::Greater => (unsafe { VirtualUnlock(ram.add(before), bytes - before) != 0 }) && set(all - bytes),
+            std::cmp::Ordering::Less => set(all - bytes) && unsafe { VirtualLock(ram.add(bytes), before - bytes) != 0 },
+            std::cmp::Ordering::Equal => true,
+        }
+    }
 }
 
 pub struct Store {
@@ -164,6 +204,9 @@ pub struct Store {
     /// first started first; and the caller's check of whether that memory holds them yet.
     copies: VecDeque<Copy>,
     copied: Option<Box<dyn Fn() -> bool>>,
+    /// slot -> the GPU may still read its bytes (`gpu_reading`); and how to wait until it has.
+    gpu_reads: Vec<bool>,
+    gpu_read: Option<Box<dyn Fn()>>,
     /// Experts put in RAM from such memory, not read from the file.
     pub from_vram: usize,
     t0: Instant,
@@ -328,6 +371,8 @@ impl Store {
             kept: (vec![], vec![], 0, None),
             copies: VecDeque::new(),
             copied: None,
+            gpu_reads: vec![false; slots],
+            gpu_read: None,
             from_vram: 0,
             t0,
             log: match std::env::var_os("KEYHOLE_SSD_LOG") {
@@ -371,6 +416,38 @@ impl Store {
     /// Bytes of matrix `part` (0 gate, 1 up, 2 down) of an expert of layer `l` in the file.
     pub fn layer_bytes(&self, l: usize, part: usize) -> usize {
         self.sizes.get(l).map_or(self.stored, |s| s[part])
+    }
+
+    /// The RAM that holds the experts, in pieces of whole slots of at most `most` bytes, in
+    /// order: where each starts and its bytes, for the GPU to take as memory of its own
+    /// (`Gpu::import`), so that a kernel reads an expert from its slot itself. Each piece starts
+    /// on a page. None where RAM does not hold the experts as the file has them in blocks that
+    /// come in pairs of whole words (only IQ4_NL: not K-quants, the 3-bit form, Q8_0, or experts
+    /// from another file).
+    pub fn ram_pieces(&self, most: usize) -> Option<Vec<(*mut u8, usize)>> {
+        let plain = self.kinds.is_empty() && !self.small() && self.mix.is_none();
+        let per = most / self.slot_bytes();
+        if !plain || self.format != Format::Iq4nl || self.matrix % 36 != 0 || per == 0 {
+            return None;
+        }
+        // Safety: every piece is inside the allocation, `slots` slots of `slot_bytes` from its start.
+        Some((0..self.slots).step_by(per).map(|first| (unsafe { self.ram.add(first * self.slot_bytes()) }, (self.slots - first).min(per) * self.slot_bytes())).collect())
+    }
+
+    /// What moves the store's lock off RAM the GPU's driver takes (`Holder::holds`), for the
+    /// thread that has the driver take it (qwen4/direct.rs).
+    pub fn holder(&self) -> Holder {
+        Holder { ram: self.ram as usize, all: self.slots * self.slot_bytes(), locked: self.locked }
+    }
+
+    /// Bytes a slot takes in RAM: its three matrices' regions.
+    pub fn slot_bytes(&self) -> usize {
+        self.regions.iter().sum::<usize>()
+    }
+
+    /// Where matrix `part` of `id`, which RAM holds, starts: bytes from the first byte of the store's RAM.
+    pub fn ram_at(&self, id: u32, part: usize) -> usize {
+        self.matrix(id, part).as_ptr() as usize - self.ram as usize
     }
 
     /// Where in RAM matrix `part` of slot `slot` starts its region.

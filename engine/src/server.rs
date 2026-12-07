@@ -140,17 +140,18 @@
 //! and max are taken as xhigh, minimal as low, none turns the reasoning off, and none given is the template's
 //! default, xhigh. Qwen4-35B-A3B's template takes xhigh, high and low (`qwen::effort_in`).
 //!
-//! The effort's word also bounds how long a Qwen reply thinks (`qwen::thinking`: low 1,024 tokens, medium 2,048,
-//! high and none given 4,096, xhigh 8,192, max 16,384, though the template is told xhigh for the last three alike),
-//! as llama.cpp's `--reasoning-budget` and vLLM's `thinking_token_budget` do (docs/prior-art.md): a reply that has
-//! thought that long without `</think>` gets the template's close (`qwen::CLOSE`) from the server, as if the model
-//! had written it, and the model goes on to its answer and its calls. The client is
-//! sent those tokens as any others, the context and the turn the server remembers hold them, and the log says
-//! so as it happens (`msg_N: the thinking reached its cap ...`). Left alone, the model was seen to think for
-//! all the 8,192 tokens Claude Code asked for and do nothing (results/client.md). The cap is never more than
-//! half of the reply's room either, so that a reply with little room still has some left to act. For measuring:
-//! `KEYHOLE_THINK=N` puts the cap at N tokens at every effort (0: none), and `KEYHOLE_THINK_CLOSE=TEXT` writes
-//! TEXT in place of the close (`</think>` in it is the token).
+//! The effort's word is the template's instruction alone: the models' makers set no cap on thinking (Qwen4-35B-A3B's
+//! card: up to 262,144 tokens of reasoning), and the effort's own caps of before (1,024 tokens at low to 16,384 at
+//! max) closed the thinking of a tenth of the replies of a long session. A Qwen reply thinks up to half of its room
+//! (`request::think_cap`: its max_tokens, or the context left where that is less), so that a reply with little room
+//! still has some left to act: one that has thought that long without `</think>` gets the template's close
+//! (`qwen::CLOSE`) from the server, as if the model had written it, and the model goes on to its answer and its
+//! calls. Thinking that only repeats itself is closed as soon as it is seen to (`repeats.rs`). The client is sent
+//! those tokens as any others, the context and the turn the server remembers hold them, and the log says so as it
+//! happens (`msg_N: the thinking reached its cap ...`). Left with no cap at all, a model was once seen to think for
+//! all the 8,192 tokens Claude Code asked for and do nothing (results/client.md). For measuring: `KEYHOLE_THINK=N`
+//! puts the cap at N tokens (0: none), and `KEYHOLE_THINK_CLOSE=TEXT` writes TEXT in place of the close (`</think>`
+//! in it is the token).
 //!
 //! A reply's limit (`max_tokens`, or the context's end) may fall inside a call. A call cut there has half a value,
 //! the client refuses it, and what the model wrote is lost: once a whole file, 16,384 tokens in 498 s
@@ -209,7 +210,7 @@ mod shed;
 mod tests;
 
 pub use format::Format;
-pub use pictures::PICTURE_TOKENS;
+pub use pictures::{picture_costs, PICTURE_TOKENS};
 pub use request::{prompt, prompt_seen, sampling, Own};
 pub use shed::{Cut, Rendered, Shed, WHOLE, WHOLE_TOKENS};
 use http::{error, read_request, reply};

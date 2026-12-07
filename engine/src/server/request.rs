@@ -149,7 +149,7 @@ pub fn prompt(tok: &Tokenizer, format: Format, body: &Json, own: Own, short: usi
 /// most `cap` tokens), and its tokens where the template writes it. For `engine servecheck`, whose fixtures
 /// of pictures llama.cpp's server renders with the model's vision part (lab/qwenfixture.py `pictures`).
 pub fn prompt_seen(tok: &Tokenizer, format: Format, body: &Json, cap: usize) -> Result<Vec<u32>, String> {
-    let (mut body, eyes) = (body.clone(), Eyes { file: PathBuf::new(), cap, seen: vec![] });
+    let (mut body, eyes) = (body.clone(), Eyes::new(PathBuf::new(), cap));
     look(Some(&eyes), &mut body);
     prompt(tok, format, &body, &mut |_, _| None, 0).map(|(tokens, _, _)| tokens)
 }
@@ -166,7 +166,6 @@ pub(super) struct Request {
     pub(super) tools: Vec<Tool>, // as declared: a call's arguments are typed by them
     pub(super) sampler: Sampler,
     pub(super) limit: usize, // tokens to write at most
-    pub(super) think: usize, // tokens of thinking at most, after which the server closes it (Qwen)
     pub(super) stream: bool,
     pub(super) no_tools: bool, // tool_choice "none" ({"type": "none"} in Anthropic's API)
     pub(super) restart: bool,  // keyhole_restart
@@ -208,8 +207,6 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
         return Err("temperature must be at least 0, top_p above 0 and at most 1, max_tokens at least 1".into());
     }
     let seed = number("seed")?.map_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64, |s| s as u64);
-    // The effort in either API's word (chat completions', the Messages API's), which the prompt has checked.
-    let effort = body.get("reasoning_effort").or_else(|| body.get("output_config")?.get("effort")).and_then(Json::str);
     Ok(Request {
         prompt,
         pictures: vec![],
@@ -217,7 +214,6 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
         tools,
         sampler: Sampler::new(Some(temperature), Some(top_p), top_k, seed),
         limit: limit.map_or(usize::MAX, |l| l as usize),
-        think: qwen::thinking(effort),
         stream: body.get("stream") == Some(&Json::Bool(true)),
         no_tools: body.get("tool_choice").map(|c| c.get("type").unwrap_or(c)).and_then(Json::str) == Some("none"),
         restart,
@@ -269,6 +265,18 @@ pub(super) fn system_end(prompt: &[u32], vocab: &[String], im_start: u32) -> usi
     match prompt.iter().skip(1).position(|&t| t == im_start) {
         Some(next) if prompt[0] == im_start && gguf::bytes(vocab, &prompt[1..(next + 1).min(8)]).starts_with(b"system\n") => next + 1,
         _ => 0,
+    }
+}
+
+/// How many tokens a Qwen reply may think before the server closes its thinking: half of the reply's room (`limit`,
+/// or the context `left` where that is less), so that the other half is left to act. The models' makers set no cap of
+/// their own (Qwen4-35B-A3B's card: up to 262,144 tokens of reasoning), so the effort's word is only the template's
+/// instruction (`qwen::effort_in`). `set`: KEYHOLE_THINK, a cap in its place (0: none).
+pub(super) fn think_cap(limit: usize, left: usize, set: Option<usize>) -> usize {
+    match set {
+        Some(0) => usize::MAX,
+        Some(n) => n,
+        None => limit.min(left) / 2,
     }
 }
 

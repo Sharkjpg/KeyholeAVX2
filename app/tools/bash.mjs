@@ -16,7 +16,7 @@ export async function bash(a, env) {
         own.MSYSTEM ??= "MINGW64";
     }
     if (env.ceiling) own.GIT_CEILING_DIRECTORIES = [own.GIT_CEILING_DIRECTORIES, env.ceiling].filter(Boolean).join(path.delimiter); // `ceiling`
-    const done = await run(env.bash, ["-c", String(a.command)], { seconds, signal: env.signal, env: own, shell: true });
+    const done = await run(env.bash, ["-c", String(a.command)], { seconds, signal: env.signal, env: own, shell: true, job: env.job });
     const text = (done.text || "(no output)") + (done.why ? `\n[${done.why}]` : done.code ? `\n[exit status ${done.code}]` : "");
     if (done.why || done.code) throw new Error(text);
     return text;

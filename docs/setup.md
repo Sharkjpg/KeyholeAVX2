@@ -411,7 +411,7 @@ choices, and a terminal can set them too.
 | `KEYHOLE_ENGINE` | `chat.sh` | the program it runs (`code.sh` sets it to `bash`, to run itself under the rig) | `engine/target/release/keyhole-engine.exe` |
 | `KEYHOLE_COMMAND` | `chat.sh` | the engine's command: `chat`, or `serve` (`serve.sh`), or `code.sh` | `chat` |
 | `KEYHOLE_DRY` | `chat.sh`, `code.sh`, `refresh.sh` | anything set: print what would run, take no rig, read no model | the command runs |
-| `KEYHOLE_BAR`, `KEYHOLE_HALVES`, `KEYHOLE_WARM`, `KEYHOLE_TABLE`, `KEYHOLE_HEAD_LIST` | `chat.sh`, Qwen4-35B-A3B's words | the settings those words start the engine with: the experts' VRAM not mapped for the CPU (`KEYHOLE_BAR=0`), a checking run in one piece (`KEYHOLE_HALVES=0`, the 4-bit and 5-bit files) or the GPU's cache warm-up (`KEYHOLE_WARM=64`, the 8-bit files), the embedding table in RAM (`KEYHOLE_TABLE=1`), and the head drafting over the first 65,536 tokens of the vocabulary (`KEYHOLE_HEAD_LIST=65536`, `0`: all of it); each can be set to another value | as given here |
+| `KEYHOLE_BAR`, `KEYHOLE_HALVES`, `KEYHOLE_WARM`, `KEYHOLE_TABLE`, `KEYHOLE_HEAD_LIST` | `chat.sh`, Qwen4-35B-A3B's words | the settings those words start the engine with: the experts' VRAM not mapped for the CPU (`KEYHOLE_BAR=0`), a checking run in one piece (`KEYHOLE_HALVES=0`, the 4-bit and 5-bit files), the GPU's cache warm-up (`KEYHOLE_WARM=64`, the 8-bit files; `KEYHOLE_WARM=share`, the 4-bit and 5-bit files: only in the runs where the CPU computes a fifth of the picks or more, as a long context leaves it), the embedding table in RAM (`KEYHOLE_TABLE=1`), and the head drafting over the first 65,536 tokens of the vocabulary (`KEYHOLE_HEAD_LIST=65536`, `0`: all of it); each can be set to another value | as given here |
 | `KEYHOLE_KV16` | `chat.sh`, `qwen-lean` | `1`: the attention's keys and values in 16 bits, half the bytes a position, a little further from exact | set by `qwen-lean`, and by the Qwen4-35B-A3B words past a context of 131,072 |
 | `KEYHOLE_SPARE_GB` | `chat.sh`, `code.sh` | the GPU memory the engine leaves free for other programs when it loads, in GB (the app's "Room left on the GPU for other programs"); `0.5` is the engine's own default, which the gates use | 1.2 |
 | `KEYHOLE_CLIENT` | `code.sh` | `chat`: Keyhole's chat window; `none`: no client, the engine alone while the caller keeps the script's standard input open (the app) | Claude Code |
@@ -428,6 +428,16 @@ pieces of up to N positions whose rows lend their VRAM to experts), which no lau
 setting of the app sets: the reply after such a read was slower ([modes.md](modes.md), under
 exact). `KEYHOLE_LOOP_GUARD=0` turns off the server's guard against a reply that only repeats
 itself, which is on otherwise ([architecture.md](architecture.md), "The server and its two APIs").
+`KEYHOLE_SCRATCH_RAM=0` turns off what is on otherwise, since 2026-12-07: the
+GPU taking the store's RAM as its own, so that a long read's scratch is copied from RAM by the card's
+copy engine and not packed by the CPU, where VRAM holds less than a third of the experts: Qwen4-35B-A3B's
+4-bit-experts file only, with 16 GB of RAM or more. Its output is the same to the bit. Nothing is
+taken at the load, which is as fast as without it: the first long read where VRAM holds that few
+experts has a thread of its own take 13.9 GB of the store's RAM for the GPU, in some 5 s beside the
+read, and 198 MB of VRAM's spare go to the copy engine's rooms then; that read's pairs of pieces,
+and a reply written while the thread still runs, are some 5% slower, and the pieces after it some
+7% faster than without it ([results/qwen4-35b.md](../results/qwen4-35b.md), "The scratch's RAM taken when a read first
+needs it").
 
 Why the scripts leave 1.2 GB of the GPU's memory free, where the engine alone leaves 0.5: a
 browser's first seconds with a video page take 1.2 GB, and beside an engine that left 0.5 GB

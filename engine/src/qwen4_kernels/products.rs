@@ -233,7 +233,9 @@ const IQ4_SHORT: [&str; 3] = [
 /// step's bits (`kbench rewrites products`). Used for runs of 2: at Qwen4-35B-A3B's shapes kbench
 /// took a run of 2's layers up to their picks from 8.02 to 7.62 ms. A run of 4 so took 9.52 for
 /// 9.09 and its shared expert 4.06 for 3.74 (results/qwen-kernels.md, "Qwen4-35B-A3B's shapes"),
-/// so runs of 4 keep Q8_WALK and IQ4_WALK.
+/// so runs of 4 keep Q8_WALK and IQ4_WALK, but for the products of few rows (`ahead`, qwen4.rs
+/// AHEAD_ROWS: the mixers' down products of 260 rows, where a run of 4's layers up to their picks
+/// took 8.49 and 8.38 ms for 8.65 and 8.64; the twentieth pass).
 fn short_walk(words: usize, step: [&str; 3], positions: usize) -> String {
     let steps = |n: usize| {
         let (mut ask, mut add) = (String::new(), String::new());
@@ -261,6 +263,14 @@ pub fn q8(rows: usize, positions: usize) -> String {
         (1, 2) => product(&short_walk(8, Q8_SHORT, positions), rows, positions),
         _ => product(Q8_WALK, rows, positions),
     }
+}
+
+/// A Q8_0 product's kernel of one row and `positions` positions a workgroup (`source`, as `q8`
+/// makes it, through `into` or not) with `short_walk`'s walk in place of Q8_WALK, so that a thread
+/// asks for AHEAD steps at once, as a run of 2's does: the same fused multiply-adds in the same
+/// order. None for a kernel without Q8_WALK.
+pub fn ahead(source: &str, positions: usize) -> Option<String> {
+    source.contains(Q8_WALK).then(|| source.replacen(Q8_WALK, &short_walk(8, Q8_SHORT, positions), 1))
 }
 
 pub fn iq4(rows: usize, positions: usize) -> String {

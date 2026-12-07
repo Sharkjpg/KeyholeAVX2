@@ -161,9 +161,9 @@ macro_rules! cpu_view {
             slot: &$m.slot,
             row_reads: $m.ngram_reads.as_ref().unwrap_or(&$m.row_reads),
             ngram: &$m.ngram,
-            warm_up: $m.warm_up.as_ref(),
+            warm_up: $m.warm_up.as_ref().filter(|_| $m.warm_now),
             x_back: $m.x_back,
-            cpu_out: $m.cpu_out,
+            cpu_out: $m.cpu_bar.unwrap_or($m.cpu_out),
             start_out: $m.start_out,
             mask_out: $m.mask_out,
             hist: $m.hist,
@@ -289,12 +289,21 @@ impl CpuPart<'_> {
         if self.many.len() < 2 {
             self.many.resize_with(2, Default::default);
         }
+        // The cache warm-up's read of the next layer's weights (`WarmUp`) stops once the last call's
+        // tasks are all taken: it stops some 5 us after the word, which is then about when the
+        // CPU's sum is there, where the word written with the sum held the GPU's join that long.
+        let (warm, last) = (self.warm_up, if groups[1].is_empty() { 0 } else { 1 });
+        let stop = |group: usize| move || {
+            if let Some(w) = warm.filter(|_| group == last) {
+                w.done(l);
+            }
+        };
         let t2 = Instant::now();
-        cpu::experts_many(&self.store, &groups[0], &x, &mut self.many[0]);
+        cpu::experts_many_then(&self.store, &groups[0], &x, &mut self.many[0], &stop(0));
         let t3 = Instant::now();
         self.store.wait(&rest).map_err(&release)?; // it starts no read: what the store gave stays valid
         let t4 = Instant::now();
-        cpu::experts_many(&self.store, &groups[1], &x, &mut self.many[1]);
+        cpu::experts_many_then(&self.store, &groups[1], &x, &mut self.many[1], &stop(1));
         let t5 = Instant::now();
         // Each position's sum in the order of its picks, whichever group an expert was computed in.
         self.sum[..count * d].fill(0.0);
@@ -332,7 +341,10 @@ impl CpuPart<'_> {
         let rows_done = Instant::now();
         // Safety: cpu_host is a short run's rows of d floats, mapped for the program's life. The
         // GPU copies it only after the event set below, and the CPU writes it again only after
-        // the GPU has set an event behind that copy.
+        // the GPU has set an event behind that copy. Or it is cpu_in itself, in VRAM the CPU writes
+        // (`Qwen4::cpu_bar`), which the next layer's first kernel reads only after the event set
+        // below, and the CPU writes again only once the GPU has set the next layer's to_cpu, behind
+        // that kernel.
         unsafe { std::ptr::copy_nonoverlapping(bytes(&self.sum).as_ptr(), self.cpu_out, count * d * 4) };
         if let Some(w) = self.warm_up {
             w.done(l); // the warm-up's read of this layer's wait stops

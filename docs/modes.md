@@ -267,32 +267,36 @@ setting for each model and gives only that model's to a start; `chat.sh` leaves 
 Flash-Next on a Qwen4-35B-A3B word. On Qwen4-35B-A3B's 4-bit-experts file one adapter of rank 3 merged 80 tensors
 in 0.2 s (`results/qwen4-35b.md`, "A LoRA adapter on the 4-bit-experts file"; [app.md](app.md), "Settings").
 
-## Effort: how long a reply may think
+## Effort: how hard a reply thinks
 
-The model thinks before it answers or calls a tool. The server closes the thinking at a cap set by
-the effort, and never later than half of the reply's room. At the cap the server writes the end of
-thinking as if the model had, and the model goes on to its answer or its call (`engine/src/server.rs`;
-`results/client.md`, "A cap on how long a reply thinks").
+The model thinks before it answers or calls a tool. The effort is what the model's template tells it:
+Qwen4-35B-A3B's takes low ("keep your thinking brief"), high (its default) and xhigh ("think carefully
+through the task, validate key assumptions"); medium is high there, max is xhigh. Flash-Next's takes low,
+medium and xhigh, high and max being xhigh. None turns thinking off. The models' makers set no cap on
+thinking: Qwen4-35B-A3B's card recommends thinking for coding and agentic work and allows up to 262,144
+tokens of reasoning. So the server closes the thinking only where it reaches half of the reply's room
+(its `max_tokens`, or the context left), leaving the other half to act, or where it only repeats itself.
+At that point the server writes the end of thinking as if the model had, and the model goes on to its
+answer or its call (`engine/src/server.rs`; `results/client.md`, "A cap on how long a reply thinks").
+Claude Code's room is a quarter of the context (`code.sh`), so its replies think up to an eighth of it:
+4,096 tokens at 32,768, 32,768 at 262,144. The app gives a reply a quarter of the context, at xhigh and
+max at least 16,384 and 32,768 tokens, up to half of the context ([app.md](app.md)).
+
+Until 0.1.2 each effort also had a cap of its own, below:
 
 | Effort | Thinking capped at | What was seen |
 |---|---|---|
 | low | 1,024 tokens | S7, a session of 57 requests (`qwen-lean`, context 65,536): the cap closed 16 replies' thinking; of those replies' calls 5 of 14 failed, of the others' 6 of 41 (the capped replies were also the long ones, so the two causes are not apart); thinking was 27% of the tokens written |
-| medium (the launchers' default) | 2,048 tokens | S8, a session of 110 requests (`qwen-lean`, context 131,072): the cap closed 3 replies' thinking; thinking was 51% of the tokens written; 1 of 110 tool calls failed |
+| medium (the launchers' default) | 2,048 tokens | S8, a session of 110 requests (`qwen-lean`, context 131,072): the cap closed 3 replies' thinking; thinking was 51% of the tokens written; 1 of 110 tool calls failed. A session of 262 requests on Qwen4-35B-A3B at 262,144: 26 replies closed |
 | high | 4,096 tokens | S5, a session of 36 requests (`qwen`, context 65,536): 4 of 34 replies thought past 1,024 tokens and 2 reached the cap |
 | xhigh | 8,192 tokens | not measured: no session or task has run at it |
 | max | 16,384 tokens | not measured: no session or task has run at it |
 
-(`results/client.md`, "Real sessions of Claude Code on the engine".) The three sessions differ in mode,
-context and task as well as in effort, so the table shows what each cap did, not how the efforts
-compare. Without any cap, a first reply once
-thought for all of the 8,192 tokens it was given (269 s) and did nothing. On five small tasks, the
+(`results/client.md`, "Real sessions of Claude Code on the engine", and "The effort's caps taken out".)
+The sessions differ in mode, context and task as well as in effort, so the table shows what each cap
+did, not how the efforts compare. With no cap at all, a first reply once thought for all of the 8,192
+tokens it was given (269 s) and did nothing; half of the room is the cap now. On five small tasks, the
 effort made little difference: all solved at every effort (`results/qwen.md`, "Tasks answered").
-The APIs' efforts map onto the model's three: high, xhigh and max are taken as its highest, minimal
-as low, and none turns thinking off; the cap follows the API's word, and a request that names none
-has high's 4,096 (`engine/src/server.rs`). A cap is reached only where the reply's room is twice as
-large: Claude Code's room is a quarter of the context (`code.sh`), so its xhigh is cut at 8,192 from
-a context of 65,536 on, its max at 16,384 only at 131,072, and both at 4,096 at 32,768. The app gives
-a reply at xhigh and max twice the cap, up to half of the context ([app.md](app.md)).
 
 ## Context: how much it holds, and what that costs
 

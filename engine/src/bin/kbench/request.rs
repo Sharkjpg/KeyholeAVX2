@@ -95,3 +95,35 @@ pub fn request(model: &Path, sources: &Path, mb: f64) {
     let per = |ms: f64| ms * 250_000.0 / render.1 as f64;
     println!("ms (at 250,000 tokens): parsing the body {:.1} ({:.1}), rendering and encoding {:.1} ({:.1}), the same with the context checked at each assistant turn {:.1} ({:.1}), the rendered text encoded whole {:.1} ({:.1}), the kept prefix {:.2} ({:.2})", parse.0, per(parse.0), render.0, per(render.0), owned.0, per(owned.0), encode.0, per(encode.0), kept.0, per(kept.0));
 }
+
+/// kbench pictures N PNG...: a request of the Messages API's shape whose conversation holds N pictures (the
+/// files given, in turn, each a tool's result with a line of text, each picture's base64 text its own), and what it costs before its read where the
+/// server holds rows of them all (`server::picture_costs`): the body parsed, the pictures looked at by their
+/// bytes, and by their base64 texts.
+pub fn pictures(n: usize, files: &[String]) {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let encode = |bytes: &[u8]| -> String {
+        let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+        for c in bytes.chunks(3) {
+            let w = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                out.push(if i <= c.len() { B64[(w >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        out
+    };
+    let texts: Vec<String> = files.iter().map(|f| encode(&std::fs::read(f).expect("a picture's file"))).collect();
+    let mut messages = vec![object([("role", "user".into()), ("content", "Look at the screen after each step.".into())])];
+    for k in 0..n {
+        let call = object([("type", "tool_use".into()), ("id", format!("t{k}").as_str().into()), ("name", "Screenshot".into()), ("input", object([]))]);
+        messages.push(object([("role", "assistant".into()), ("content", Json::Array(vec![call]))]));
+        // Each picture its own text, as a session's are: line ends after the base64, which its decoding skips.
+        let text = texts[k % texts.len()].clone() + &"\n".repeat(k / texts.len());
+        let picture = object([("type", "image".into()), ("source", object([("type", "base64".into()), ("media_type", "image/png".into()), ("data", text.as_str().into())]))]);
+        let result = object([("type", "tool_result".into()), ("tool_use_id", format!("t{k}").as_str().into()), ("content", Json::Array(vec![object([("type", "text".into()), ("text", "The screen now:".into())]), picture]))]);
+        messages.push(object([("role", "user".into()), ("content", Json::Array(vec![result]))]));
+    }
+    let body = object([("model", "x".into()), ("max_tokens", 1000usize.into()), ("messages", Json::Array(messages))]).to_string();
+    let [parsed, bytes, texts] = keyhole_engine::server::picture_costs(body.as_bytes());
+    println!("a body of {:.2} MB with {n} pictures ({} files), ms, the best of three: parsed {parsed:.2}; its pictures looked at by their bytes {bytes:.2}, by their texts {texts:.2}", body.len() as f64 / 1e6, files.len());
+}

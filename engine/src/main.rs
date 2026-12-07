@@ -70,6 +70,10 @@
 //!   engine make RECIPE IN OUT [--threads N]   (or RECIPE IN --against REF [--tensors FROM..TO])
 //!       A model file made from another, byte for byte as llama.cpp's llama-quantize made it (make.rs).
 //!
+//!   engine job keep NAME | engine job run NAME PROGRAM [ARGS...]
+//!       The Keyhole app's tools run their programs in Windows jobs, so that what they leave running ends
+//!       with the app (cli/job.rs).
+//!
 //! WARM.bin is recorded routing: the experts it used most start in VRAM, those it used last start in
 //! RAM. Experts take what VRAM's budget leaves free beside the rest of the model; --vram-gb G caps
 //! that. run, chat and serve take --no-wait K [--wanted W]: a reply never waits for the SSD
@@ -78,6 +82,7 @@
 
 use cli::chat::chat;
 use cli::checks::{check, kernel_checks, servecheck, tokcheck};
+use cli::job::job;
 use cli::serve::serve;
 use cli::tools::{keep, tokens};
 use std::io;
@@ -116,6 +121,7 @@ fn main() -> io::Result<()> {
         Some("kernels") if args.len() == 2 => kernel_checks(Path::new(&args[1])),
         Some("vision") => keyhole_engine::qwen4_vision::command(&args),
         Some("make") => keyhole_engine::make::command(&args),
+        Some("job") => job(&args),
         Some("servecheck") if args.len() == 4 => servecheck(Path::new(&args[1]), Path::new(&args[2]), Path::new(&args[3])),
         Some("serve") if args.len() >= 3 => serve(
             Path::new(&args[1]),
@@ -149,6 +155,7 @@ fn main() -> io::Result<()> {
             eprintln!("       engine serve MODEL.gguf WARM.bin [--port N] [--ctx N] [--vram-gb G] [--ram-gb G] [--vision MMPROJ.gguf [--picture-tokens N]] [--shed MARK [--shed-whole K] [--shed-whole-tokens T]]");
             eprintln!("       engine servecheck MODEL.gguf REQUESTS.json TOKENS.bin");
             eprintln!("       engine make head-q4|experts-iq4nl|uncensored-iq4nl IN OUT [--threads N]   (or IN --against REF [--tensors FROM..TO]: make.rs)");
+            eprintln!("       engine job keep NAME | engine job run NAME PROGRAM [ARGS...]   (the app's tools: cli/job.rs)");
             eprintln!("       run, chat and serve also take --no-wait K [--wanted W]: never wait for the SSD; --still: experts stay where they start;");
             eprintln!("       --head HEAD.gguf [--draft K] [--sure P]: write with the head that drafts further tokens (qwen4.rs); --batch N: a prompt N tokens at a time");
             std::process::exit(2);

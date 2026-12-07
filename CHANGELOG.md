@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- **Thinking as the models' makers have it.** The effort no longer caps how long a reply thinks: the caps (1,024
+  tokens at low to 16,384 at max, 2,048 at the default medium) closed the thinking of a tenth of the replies of a long
+  session, where the makers set none. The effort is the template's instruction to the model (on Qwen4-35B-A3B low,
+  high or xhigh; medium is high), and a reply thinks up to half of its room, the rest left to act. The sampling was
+  already the makers' (temperature 1.0, top_p 0.95, top_k 20, from the model files) (`results/client.md`, "The
+  effort's caps taken out").
+- **Qwen4-35B-A3B writes 10.6% faster deep in a long context, 3.6% faster otherwise.** Where a long context leaves
+  VRAM few experts, the GPU reads the next layer's weights into its cache while it waits for the CPU's
+  (`KEYHOLE_WARM=share`, set by the 4-bit and 5-bit words: UD-IQ4_XS +5%, UD-Q4_K_XL +9% there too); a pass's CPU side
+  between two runs is shorter (the clock's places no longer read from the driver, the logits under an event); the
+  delta rule's and a step's attention kernels ask for their memory at once. Every bit as before (36 gates).
+- **Reading:** a tool result of 256 to 1,024 tokens reads 28 to 35% faster at a long context's load (as two halves
+  with the whole's choices, the card kept busy while it waits for the CPU); a request with pictures spends 2.4 ms
+  before its read where it spent 26.9. A long read's RAM experts are copied to the GPU without the CPU's packing where VRAM
+  holds less than a third of the experts: some 7% faster at a full context, once the first such read has had the GPU
+  take the store's RAM (some 5 s beside it, its pieces 5% slower meanwhile); nothing more at the load.
+  `KEYHOLE_SCRATCH_RAM=0` turns it off.
+- **What the model's commands leave running ends with the app.** A server or a browser a command started in the
+  background ran on after the app had closed (a session's browser automation left 11 processes, 900 MB). The
+  commands now run in one Windows job that ends with the app (`engine job`, `app/tools/job.mjs`), and a command
+  killed at its time limit or by a stop takes all it started with it. The engine is not in it.
+- **A conversation with many pictures no longer stops the engine's answers.** Every request sends all of its
+  pictures: one with 36 screenshots was 34.4 MB, past the server's limit of 32 MB, and the refusal reached the app as
+  "The engine does not answer". The limit is 512 MB, and a request past it is told why.
+- **The vision part stays loaded after the first picture.** It was read again for each request with a new picture
+  (0.33 to 0.61 s) and let go after; it now holds 834 MB of RAM and some 95 MB of VRAM from the first picture on.
+
 ## 0.1.2 (2026-12-07)
 
 Qwen4-35B-A3B reads and writes faster on the same PC. Its 4-bit-experts file, one kept reply followed by both

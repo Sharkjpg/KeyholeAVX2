@@ -336,6 +336,9 @@ impl Parser<'_> {
         let mut out = String::new();
         let mut run = self.at;
         loop {
+            if words() {
+                self.at = plain(self.s, self.at);
+            }
             let Some(&c) = self.s.get(self.at) else { return Err(self.error("a string is not closed")) };
             match c {
                 b'"' | b'\\' => {
@@ -382,9 +385,54 @@ impl Parser<'_> {
     }
 }
 
+/// Whether a string's text is passed over eight bytes at a time (`plain`): yes unless
+/// KEYHOLE_JSON_WORDS is 0 (a byte at a time, as before).
+fn words() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KEYHOLE_JSON_WORDS").map_or(true, |v| v != "0"))
+}
+
+/// The first byte of `s` from `at` on that a string's text does not take as it is (a quote, a
+/// backslash, a control character), or where `s` ends: eight bytes at a time, as a request's
+/// pictures are megabytes of base64 in one string (`kbench pictures 9`: a body of 4.33 MB parsed in
+/// 1.65 ms, 4.51 a byte at a time; a megabyte of text in 1.5 for 1.6). Each word's test is exact: a byte is zero where
+/// the word less one in each byte borrows into a byte whose top bit was clear (no byte at or above
+/// 0x80 is any of these).
+fn plain(s: &[u8], mut at: usize) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const TOPS: u64 = 0x8080_8080_8080_8080;
+    let below = |w: u64, n: u64| w.wrapping_sub(ONES * n) & !w & TOPS; // some byte below n (n at most 0x80)
+    while let Some(word) = s.get(at..at + 8) {
+        let w = u64::from_le_bytes(word.try_into().expect("eight bytes"));
+        if below(w ^ (ONES * b'"' as u64), 1) | below(w ^ (ONES * b'\\' as u64), 1) | below(w, 0x20) != 0 {
+            break;
+        }
+        at += 8;
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_stops_where_the_bytes_do() {
+        // Every special byte at every place of a long run, among bytes on both sides of each test's edges.
+        let fill: Vec<u8> = (0..40).map(|i| [b'A', b'z', b'!', b'#', 0x7f, 0xc3, 0xa9, b'[', b']', b' '][i % 10]).collect();
+        for special in [b'"', b'\\', 0u8, 0x1f, b'\n'] {
+            for place in 0..fill.len() {
+                let mut s = fill.clone();
+                s[place] = special;
+                let stop = plain(&s, 0);
+                assert!(stop <= place && s[stop..place].iter().all(|&c| c >= 0x20 && c != b'"' && c != b'\\'), "{special} at {place}: stopped at {stop}");
+            }
+        }
+        assert_eq!(plain(&fill, 3), fill.len() - (fill.len() - 3) % 8);
+        let long = format!("\"{}\"", "QUJD+/9z".repeat(1000));
+        assert_eq!(Json::parse(&long).unwrap().str().map(str::len), Some(8000));
+        assert!(Json::parse(&format!("\"{}\u{1}\"", "a".repeat(20))).is_err());
+    }
 
     fn round(text: &str) -> String {
         Json::parse(text).unwrap().to_string()

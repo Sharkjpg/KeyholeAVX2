@@ -2844,6 +2844,27 @@ runs it, and not written on: no such call was seen. Whether the model works bett
 the real request it read a file back in 9 of 27 replies where it did in 22 of 28 before, and what its commands then
 did was not followed (one request, no session). No control was run.
 
+## The effort's caps taken out (2026-12-07)
+
+The models' makers set no cap on thinking. Qwen4-35B-A3B's card (huggingface.co/Qwen/Qwen4-35B-A3B, "Best
+Practices", read on 2026-12-07) gives for thinking mode temperature 1.0, top_p 0.95, top_k 20, min_p 0, presence and
+repetition penalties off; the model files' `general.sampling.*` hold the first three, and the server takes them where
+a request gives none, as the app and Claude Code do. The card has thinking on by default at the effort high,
+recommends it for coding and agentic work, and allows up to 262,144 tokens of reasoning; for thinking off it gives
+temperature 0.7, top_p 0.8 and a presence penalty of 1.5, which the server does not have (only the app's summaries
+turn thinking off).
+
+The caps by effort of "A cap on how long a reply thinks" (above) closed the thinking of 26 of the 262 replies of a
+session of Claude Code on Qwen4-35B-A3B at a context of 262,144 (its effort medium: 2,048 tokens), of 2 of 168 and 2 of
+61 in two app sessions at 65,536 and 131,072, and of 1 of 32 in an app session on UD-Q4_K_XL at 262,144 (`grep -c
+"reached its cap" LOG` and the requests' lines of each log). They are out (`qwen::thinking` is gone): a reply thinks
+up to half of its room, its `max_tokens` or the context left where that is less (`request::think_cap`, a unit test),
+so that the other half is left to act, and thinking that only repeats itself is closed as before (`repeats.rs`).
+The effort is the template's instruction alone. KEYHOLE_THINK still sets a cap of its own.
+
+Not measured: what it does to the replies' quality, and how much longer the replies that thought past the old caps
+now take.
+
 ## What follows
 
 1. **A longer context** (built the same day for gpt-oss-120b: 16,384 tokens,

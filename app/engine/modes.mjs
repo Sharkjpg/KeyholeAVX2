@@ -58,7 +58,8 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         // Qwen4-35B-A3B and its uncensored copy, as chat.sh's qwen4-35b words. The 8-bit files: the GPU's cache warm-up
         // with the head (KEYHOLE_WARM=64) and 24 GB of RAM. The files whose experts are in 4 or 5 bits (the one made
         // from the 8-bit file, unsloth's UD files, results/quants.md): the head's 4-bit copy where it has been made, a
-        // checking run in one piece (KEYHOLE_HALVES=0) and 16 GB of RAM, which hold every expert VRAM does not. All:
+        // checking run in one piece (KEYHOLE_HALVES=0), the cache warm-up only while the CPU computes a fifth of the picks
+        // or more, as a long context leaves it (KEYHOLE_WARM=share), and 16 GB of RAM, which hold every expert VRAM does not. All:
         // the drafting head where its file is (KEYHOLE_HEAD=0: without), drafting over the vocabulary's first 65,536
         // tokens (KEYHOLE_HEAD_LIST); the experts' VRAM not mapped for the CPU (KEYHOLE_BAR=0: mapped, past about 2,900
         // of the 8-bit experts it wrote 28% slower; results/qwen4-35b.md); the embedding table in RAM (KEYHOLE_TABLE);
@@ -81,7 +82,7 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         vars.KEYHOLE_TABLE = env.KEYHOLE_TABLE ?? "1";
         if (+ctx > 131072) vars.KEYHOLE_KV16 = env.KEYHOLE_KV16 ?? "1";
         if (q4) vars.KEYHOLE_HALVES = env.KEYHOLE_HALVES ?? "0";
-        else vars.KEYHOLE_WARM = env.KEYHOLE_WARM ?? "64";
+        vars.KEYHOLE_WARM = env.KEYHOLE_WARM ?? (q4 ? "share" : "64");
         args = [model, warm, "--ctx", ctx, "--ram-gb", ram(file.ram ?? (q4 ? 16 : 24)), ...fast, ...sees(path.join(dir, "mmproj-F16.gguf"), "mmproj-F16"), ...extra];
     }
     return { args, env: vars, used, without, faster };

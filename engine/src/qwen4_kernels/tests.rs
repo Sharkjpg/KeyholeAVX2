@@ -39,7 +39,7 @@ fn uniform(gpu: &Gpu, at: usize, count: usize) -> Buffer {
 #[test]
 fn every_kernel_compiles() {
     let gpu = Gpu::new().unwrap();
-    let sources: [(String, &[(&str, f64)]); 42] = [
+    let sources: [(String, &[(&str, f64)]); 47] = [
         (batch(q8(RB, TB), 16480, 2560), &[("ROWS", 16480.0), ("BLOCKS", 80.0), ("PERIOD", 10.0)]),
         (batch(iq4(RB, TB), 10240, 320), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 5.0)]),
         (experts_in_q8(), &[("COLS", 2560.0), ("FF", 640.0)]),
@@ -71,9 +71,14 @@ fn every_kernel_compiles() {
         (conv(), &[("CHANNELS", 10240.0), ("ROW", 16480.0)]),
         (delta(), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
         (delta_runs(), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
+        (delta_relay(4), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
+        (delta_relay_each(4), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
+        (ahead(&q8(1, 4), 4).unwrap(), &[("ROWS", 260.0), ("BLOCKS", 256.0)]),
         (prep(), &[("HEADS", 24.0), ("KV", 2.0), ("EPS", 1e-6)]),
         (attend_scores(), &[("HEADS", 24.0), ("KV", 2.0), ("BUDGET", 512.0)]),
         (attend(), &[("HEADS", 24.0), ("KV", 2.0), ("BUDGET", 512.0), ("SHORT", 8.0)]),
+        (attend_class(512, 32), &[("HEADS", 24.0), ("KV", 2.0), ("BUDGET", 512.0)]),
+        (attend_join(), &[("HEADS", 24.0), ("KV", 2.0)]),
         (pick(), &[("EXPERTS", 512.0), ("USED", 10.0), ("SIZE", 512.0)]),
         (mixer_up(false, 1), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 2560.0), ("D", 2560.0), ("CROW", 324.0), ("INJECT", 4.0)]),
         (mixer_up(true, 1), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 2560.0), ("D", 2560.0), ("CROW", 320.0), ("INJECT", 0.0)]),

@@ -400,12 +400,16 @@ of this section proposed, and where it was built otherwise:
   free, so a higher cap would need experts' room; 16-pixel text is read right at it (two rows
   of a 28-row ledger asked for); its 1,008 tokens are read with the prompt at 110 to 118
   tok/s and are 3% of a context of 32,768.
-- **The weights are read when a picture comes that the server has no rows of, and let go**
-  once that request's pictures are encoded: 1.1 to 2.1 s to read and prepare them (834 MB of
-  RAM for that long), then 0.11 s to encode 64 tokens, 0.14 s for 100, 0.90 s for 1,008. The
+- **The weights are read when the first picture comes that the server has no rows of, and kept**
+  from then on (since 2026-12-07; before, they were let go once that request's pictures were
+  encoded, and read again for each request with a new picture, 0.33 to 0.61 s when the file was
+  in the system's cache): 1.1 to 2.1 s to read and prepare them (834 MB of
+  RAM), then 0.11 s to encode 64 tokens, 0.14 s for 100, 0.90 s for 1,008. The
   hot set and the experts' RAM are never smaller for it, and a session without pictures holds
-  nothing of the encoder. Ten new pictures in ten requests: 15.42 GB of VRAM in use before
-  each, the first as the tenth.
+  nothing of the encoder. Ten new pictures in ten requests, when the part was let go after each:
+  15.42 GB of VRAM in use before each, the first as the tenth. Kept, the part holds some 95 MB of
+  VRAM between pictures (a block's buffers, the patch embedding and the merger's two matrices), out
+  of the 1.2 GB the app leaves free; not measured since.
 - **Proof from end to end** (`lab/vision_proof.py`, one rig job, Messages requests shaped as
   Claude Code's after a Read of a picture file): `ocr.png` in a tool's result, "What does the
   text in the picture say?": "Seven red boxes ship on Tuesday at 4:15." (414 prompt tokens);
@@ -777,7 +781,7 @@ $E verify $MORN35 $C/ornith-35b/warm-wiki-300.bin CHECK.bin --vram-gb 9 --still 
 **Served.** `engine serve` opens the 35B as `open_qwen` opens Flash-Next, and `Server::sees` takes
 these files as they are (the encoder reads them, and the rows' width is held to the model's, so
 another model's vision part is refused at the start); the vision part is read when the first picture
-comes and let go after, and a picture is at most `--picture-tokens` tokens, 1,024 unless told, which
+comes and kept from then on, and a picture is at most `--picture-tokens` tokens, 1,024 unless told, which
 the contexts of 32,768 and more that the launchers give leave room for. The launcher word `ornith`
 gives `$VORN35` with `--vision`. From end to end on the served 35B, the OCR picture read right at a
 prompt's start and after some 4,950 tokens of text, its places past 2,048, and the chat window's

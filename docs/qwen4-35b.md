@@ -270,7 +270,10 @@ nothing) and, as the 8-bit words do, `KEYHOLE_HEAD_LIST=65536` (the head's draft
 vocabulary's first 65,536 tokens and the special ones: a draft step reads a quarter of its output
 matrix; the model checks every draft, so the text is the same). The 8-bit words set `KEYHOLE_WARM=64`
 in place of the first: there the GPU waits for the CPU in every layer and reads the next layer's
-weights into its cache meanwhile.
+weights into its cache meanwhile. The files in 4 and 5 bits set `KEYHOLE_WARM=share`: the same
+warm-up, but only in the runs where the CPU computes a fifth of the picks or more, which is where a
+long context's keys have taken most of the experts' VRAM (`results/qwen4-35b.md`, "The cache warm-up
+where VRAM holds few experts"); it changes no bit.
 
 ## 10. An uncensored copy
 

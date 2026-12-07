@@ -202,7 +202,7 @@ function choices(app) {
         picker(app, files, set),
         el("div", { class: "form" },
             el("div", { class: "field-row" }, el("span", {}, "Effort"), el("div", { class: "segments", role: "group", "aria-label": "Effort" },
-                Object.keys(F.THINK).map(e => el("button", { type: "button", "data-name": "effort-" + e, "aria-pressed": String(draft.effort === e), onclick: () => set("effort", e) }, e)))),
+                F.EFFORTS.map(e => el("button", { type: "button", "data-name": "effort-" + e, "aria-pressed": String(draft.effort === e), onclick: () => set("effort", e) }, e)))),
             el("label", { class: "field-row" }, el("span", {}, "Context"), el("select", { "data-name": "context", onchange: e => set("context", Number(e.target.value)) },
                 // A context of 0 is this PC's own, until the app has read this PC and made it the setting (app.mjs, `settleDefaults`).
                 !draft.context && el("option", { value: "0", selected: true }, `${(auto.context ?? 32768) / 1024}k tokens (longest exact)`),

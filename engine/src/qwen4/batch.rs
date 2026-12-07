@@ -60,6 +60,15 @@ pub(super) struct Grouped {
     pub(super) parts: Vec<[usize; 3]>,       // [layer]: its gate's, up's and down's kernels (of K-quants by the layer's packings)
     pub(super) hot: Vec<[BindGroup; 3]>,     // [layer]: gate, up and down on the layer's VRAM experts
     pub(super) scratch: Vec<[BindGroup; 3]>, // [layer]: the same on the experts sent to the scratch
+    /// [layer]: the same on the indexer's scores (`big`), where the GPU lays a long piece's
+    /// scratch out from RAM all at once (`scratch_plan`).
+    pub(super) scratch_big: Vec<[BindGroup; 3]>,
+    /// The indexer's scores, and the experts they hold: a layer's attention writes them before it
+    /// reads them, and nothing else uses them, so between a run's picks and its next layer they
+    /// hold its scratch's experts, every round of them in places of their own (`scratch_plan`).
+    /// Of their rows only the batch's own part (LEND_FROM positions), whatever lends the rest.
+    pub(super) big: Buffer,
+    pub(super) big_slots: usize,
     pub(super) act: BindGroup,
     pub(super) sum: BindGroup,
     pub(super) columns: Buffer,      // [column of workgroups]: its expert's first word (or vec4, `unit`), its first pair, its pairs, 0
@@ -82,6 +91,27 @@ pub(super) struct Grouped {
     /// has copied one, and whether that copy was ever asked for.
     pub(super) from: [(Buffer, *mut u8, vk::Event, bool); 2],
     pub(super) rounds: usize, // how many times the scratch was filled
+    /// Of a piece's first half (`Joint`), the layer's rounds of the scratch: their experts and the
+    /// memory of `from` each was packed into, which its second half copies from where it is intact.
+    pub(super) packed: Vec<(Vec<u32>, usize)>,
+}
+
+/// Where `grouped` finds the weights of the experts it computes: the layer's VRAM buffer, the
+/// scratch, or the indexer's scores (`Grouped::big`).
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    Hot,
+    Scratch,
+    Big,
+}
+
+/// A long piece's scratch for a layer, laid out by the GPU from RAM before the layer's VRAM
+/// experts (`scratch_plan`): the experts RAM holds, the most picked first, each in its round's
+/// place among the indexer's scores; those still to be read; and which go through the scratch.
+pub(super) struct Plan {
+    there: Vec<usize>,
+    late: Vec<usize>,
+    sent: Vec<bool>,
 }
 
 /// What an expert's place in VRAM is worth to a batch's piece of `positions` (`piece`'s trades,
@@ -101,16 +131,51 @@ pub(super) struct Part {
     pub(super) pos: usize,   // its first position
     pub(super) count: usize, // its positions
     pub(super) first: usize, // its first position among the call's, in `routed`, `inputs` and the record
+    /// The positions of the piece whose choices it makes: its own, or of a piece that goes as a
+    /// pair of its halves and trades (`Joint`), the whole's.
+    pub(super) whole: usize,
     embedding: Vec<f32>,     // its rows for the first layer, and for the n-gram layer (E)
     ngram: Vec<f32>,
     rows_due: bool,      // its n-gram rows are still on their way (`rows_due`)
     x: Vec<f32>,         // [position][d]: h′ of the layer
-    picks: Vec<u32>,     // [position][3 used]: the layer's picks, their weights, the wanted
+    pub(super) picks: Vec<u32>, // [position][3 used]: the layer's picks, their weights, the wanted
     sums: Vec<f32>,      // [position][d]: the CPU's experts' sum
     guessed: Vec<u32>,   // what the layer before read ahead for this one
     laps: [f64; 10],     // with KEYHOLE_TIMES: where its layers spend their time, and the VRAM experts' pairs
     split: [f64; 2],     // of the CPU's experts (laps[6]): its waits for the drive, and `settle`
     since: Instant,      // when its layer before was done
+}
+
+/// A piece that trades and goes as a pair of its halves (`Qwen4::halves`): a layer's choices are
+/// made once, by the whole piece's picks, as the piece alone makes them. Both halves' picks are in
+/// hand before the first half's experts; the first half chooses (the moves before the experts and
+/// after them, the experts the scratch takes, those of them still to be read) and the second takes
+/// its choices; a long piece's VRAM experts and scratch go in the whole piece's rounds, each half
+/// its own pairs of each (`grouped`). So every position's experts are computed where the piece
+/// alone computes them and added in the same order, and the moves after the layer are made once
+/// the second half is done with it, as the piece's are once it is.
+pub(super) struct Joint {
+    pub(super) uses: Vec<usize>, // how many of the whole's positions picked each expert
+    pub(super) picks: Vec<u32>,  // the whole's picks, [position][3 used]: the first half's, then the second's
+    pub(super) split: usize,     // the second half's first position in the whole
+    pub(super) made: Option<Made>,
+}
+
+/// What a piece's first half chose of a layer for both (`Joint`): whether experts moved before its
+/// experts, the moves left for after the layer, the experts the scratch takes, and those of them
+/// that were still to be read.
+pub(super) struct Made {
+    moved: bool,
+    later: Vec<(usize, usize)>,
+    sent: Vec<bool>,
+    late: Vec<usize>,
+}
+
+/// Whether a piece that trades goes as a pair of its halves (`Joint`): yes unless
+/// KEYHOLE_TRADING_HALVES is 0 (alone, as before).
+pub(super) fn trading_halves() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KEYHOLE_TRADING_HALVES").map_or(true, |v| v != "0"))
 }
 
 /// How a run's layer makes RAM's room once its experts are computed (`layer_experts`).
@@ -154,6 +219,7 @@ pub(super) struct FirstUsed {
     sent: Vec<bool>,
     left: Vec<u32>,
     guessed: Vec<u32>,
+    joint: bool, // the first half of a piece that trades (`Joint`)
 }
 
 impl Qwen4 {
@@ -193,6 +259,7 @@ impl Qwen4 {
         }
         // What a caller can send wrong is refused before anything changes.
         self.fits(tokens)?;
+        (self.scratch_read(0), self.scratch_read(1)); // what the GPU has read of the batch before frees its slots
         // The moves a pass left to the next one's first draft step (`moves_made`), by its own picks,
         // before a piece's picks take their place in `routed`.
         self.moves_made()?;
@@ -241,13 +308,13 @@ impl Qwen4 {
         let (mut next, mut taken) = (0, 0);
         while next < runs.len() {
             // Two pieces as a pair (`pair`, KEYHOLE_PAIRS) where both are long, or a piece's two
-            // halves where it is short (`halves`); the head's run below is then the second's,
-            // the first's having been made inside `pair`.
+            // halves where it is short or trades (`halves`); the head's run below is then the
+            // second's, the first's having been made inside `pair`.
             let paired = runs.get(next + 1).copied().filter(|&b| self.pairs_with(runs[next], b));
-            let (first, run) = match (paired, self.halves(runs[next])) {
-                (Some(b), _) => (Some(runs[next]), b),
-                (None, Some(at)) => (Some(&runs[next][..at]), &runs[next][at..]),
-                (None, None) => (None, runs[next]),
+            let (first, run, joint) = match (paired, self.halves(runs[next])) {
+                (Some(b), _) => (Some(runs[next]), b, false),
+                (None, Some((at, joint))) => (Some(&runs[next][..at]), &runs[next][at..], joint),
+                (None, None) => (None, runs[next], false),
             };
             next += 1 + paired.is_some() as usize;
             taken += first.map_or(0, |a| a.len()) + run.len();
@@ -257,7 +324,7 @@ impl Qwen4 {
                 false => &hinted[..],
             };
             let out = match (first, run.len() <= self.short) {
-                (Some(a), _) => self.pair(a, run, all, following)?,
+                (Some(a), _) => self.pair(a, run, all, following, joint)?,
                 (None, true) => {
                     // A prompt is routed exactly, never waiting too.
                     let never = std::mem::replace(&mut self.no_wait, false);
@@ -345,7 +412,7 @@ impl Qwen4 {
         for l in 0..self.layers {
             let (ahead, uses) = self.layer_picks(p, l)?;
             // RAM's room once the next layer is submitted (`layer_settle`).
-            let mut settling = Some(self.layer_experts(p, l, ahead, &uses, Settle::Alone)?);
+            let mut settling = Some(self.layer_experts(p, l, ahead, &uses, Settle::Alone, None)?);
             if settle_first() {
                 self.layer_settle(p, settling.take().expect("the layer"))?;
             }
@@ -381,6 +448,7 @@ impl Qwen4 {
         self.copied(); // and a short piece's that arrive late (moves.rs `Late`): VRAM's before this piece trades
         self.record_room();
         self.make_room(self.pos + count)?;
+        self.scratch_take(count); // the scratch's experts from RAM (direct.rs): once VRAM is made room in
         self.lend_out(count)?; // the rows lent: before their next writes, which this piece's are
         assert!(runs.iter().all(|run| run.len() <= self.rows_room()), "a piece of {count} where the batch's rows have room for {}: they would be written over experts", self.rows_room());
         self.exact_mask(); // never waiting too, a batch routes exactly and waits for what it reads
@@ -421,7 +489,7 @@ impl Qwen4 {
             self.gpu.queue.write_buffer(params, 0, &k::run(self.pos + first, n, 0, ring));
             let rows = |all: &[f32]| if all.is_empty() { vec![] } else { all[first * d..][..n * d].to_vec() };
             let (embedding, ngram) = (rows(&embedding), rows(&ngram));
-            parts.push(Part { who, pos: self.pos + first, count: n, first, embedding, ngram, rows_due: due, x: vec![0.0; n * d], picks: vec![0; n * 3 * used], sums: vec![0.0; n * d], guessed: vec![], laps: [0.0; 10], split: [0.0; 2], since });
+            parts.push(Part { who, pos: self.pos + first, count: n, first, whole: n, embedding, ngram, rows_due: due, x: vec![0.0; n * d], picks: vec![0; n * 3 * used], sums: vec![0.0; n * d], guessed: vec![], laps: [0.0; 10], split: [0.0; 2], since });
             ring = k::ring(ring, n, n, self.copies);
             first += n;
         }
@@ -551,7 +619,7 @@ impl Qwen4 {
         moment(l, who, "picks read back");
         // What to read ahead: of every position, the first GUESSES experts the next layer's
         // router picks on this layer's h′ (a guess, computed by the GPU).
-        let guesses = if count >= self.long { LONG_GUESSES } else { GUESSES };
+        let guesses = if p.whole >= self.long { LONG_GUESSES } else { GUESSES };
         // Each position's first, over the pool's threads where they are many (1,024 positions'
         // took the main thread some 0.5 ms), each as alone; then taken in the positions' order.
         let rows = guess.len() / (experts + 1);
@@ -601,27 +669,42 @@ impl Qwen4 {
     /// The experts of a run's layer `l`, once its picks are in hand: the moves, the GPU's
     /// experts (the shared one and VRAM's; a long piece's by expert, with RAM's most picked
     /// through the scratch), the CPU's, and the CPU's sum where the next layer takes it. Returns
-    /// what RAM's room after the layer needs (`layer_settle`).
-    pub(super) fn layer_experts(&mut self, p: &mut Part, l: usize, ahead: Vec<u32>, uses: &[usize], with: Settle) -> io::Result<Settling> {
-        let (count, d, experts) = (p.count, self.d, self.experts);
+    /// what RAM's room after the layer needs (`layer_settle`). With `joint`, a half of a piece
+    /// that trades: the layer's choices are the whole's (`Joint`).
+    pub(super) fn layer_experts(&mut self, p: &mut Part, l: usize, ahead: Vec<u32>, uses: &[usize], with: Settle, joint: Option<&mut Joint>) -> io::Result<Settling> {
+        let (count, d, experts, n) = (p.count, self.d, self.experts, p.whole);
         let clock = if p.who == 0 { self.times.as_ref().and_then(|t| t.piece_pool) } else { None };
         let mark = Instant::now();
+        // A half of a piece that trades: the whole's counts and picks, and what the first half chose.
+        let (all, whole, mut made, choice) = match joint {
+            Some(j) => {
+                let at = if p.who == 0 { 0 } else { j.split };
+                (&j.uses[..], Some((&j.picks[..], at)), j.made.take(), Some(&mut j.made))
+            }
+            None => (uses, None, None, None),
+        };
         // The moves (module documentation): now, or once the layer is computed.
-        let (now, later): (Vec<_>, Vec<_>) = match self.still || count < self.trades {
-            true => (vec![], vec![]),
-            false => {
+        let (now, mut later): (Vec<_>, Vec<_>) = match (&mut made, self.still || n < self.trades) {
+            (Some(m), _) => (vec![], std::mem::take(&mut m.later)),
+            (None, true) => (vec![], vec![]),
+            (None, false) => {
                 let vram: Vec<bool> = (0..experts).map(|e| self.slot[l * experts + e] != NONE).collect();
                 let written = |e: usize| if self.written_first { self.written[l * experts + e] } else { 0 };
-                let score: Vec<usize> = (0..experts).map(|e| standing(written(e), uses[e], count)).collect();
-                tiers::bulk(&score, &vram).into_iter().partition(|&(up, down)| uses[down] == 0 || uses[up] > uses[down] + AGAIN)
+                let score: Vec<usize> = (0..experts).map(|e| standing(written(e), all[e], n)).collect();
+                tiers::bulk(&score, &vram).into_iter().partition(|&(up, down)| all[down] == 0 || all[up] > all[down] + AGAIN)
             }
         };
+        let moved = made.as_ref().map_or(!now.is_empty(), |m| m.moved);
         self.move_up(l, &now)?;
         moment(l, p.who, "moves made");
         // The GPU's experts, while the CPU computes its own. A long piece's by expert, and
-        // with them the most picked of RAM's (`long_experts`): no longer a step's bits.
-        let since = Instant::now();
-        let long = count >= self.long;
+        // with them the most picked of RAM's (`long_experts`): no longer a step's bits. The
+        // GPU lays those out from RAM first, where it can (`scratch_plan`).
+        let long = n >= self.long;
+        let planning = Instant::now();
+        let chosen = made.as_ref().map(|m| (m.sent.clone(), m.late.clone()));
+        let plan = if long { self.scratch_plan(p.who, l, all, whole.is_some(), chosen.as_ref(), &mut p.laps)? } else { None };
+        let (since, planning) = (Instant::now(), planning.elapsed().as_secs_f64()); // the plan's time is the scratch's (laps 3 to 5)
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         if let Some(pool) = clock {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 2, None);
@@ -637,7 +720,7 @@ impl Qwen4 {
                 _ => &self.pair.as_ref().expect("a pair's second piece").jobs[l],
             };
             let jobs = &layer.vram; // the shared expert's, then the VRAM experts' two
-            if !now.is_empty() && !long {
+            if moved && !long {
                 // The same picks again, with the experts that came among the GPU's.
                 dispatch(&mut pass, &self.pipes, &layer.rest[layer.rest.len() - 1..], count);
             }
@@ -649,11 +732,22 @@ impl Qwen4 {
         self.gpu_moment(&mut enc, l, p.who, "shared and VRAM experts done");
         self.gpu.queue.submit([enc.finish()]);
         self.stats.gpu += since.elapsed().as_secs_f64();
-        p.laps[1] += mark.elapsed().as_secs_f64();
-        let (sent, late) = if long { self.long_experts(p.who, l, count, &p.picks, uses, &mut p.laps)? } else { (vec![], vec![]) };
+        p.laps[1] += mark.elapsed().as_secs_f64() - planning;
+        let (sent, late) = if long { self.long_experts(p.who, l, count, &p.picks, all, &mut p.laps, whole, chosen, plan)? } else { (vec![], vec![]) };
+        // A piece's first half leaves its choices to the second, and with them the moves after the
+        // layer, which the piece makes once the second is done with it.
+        if let Some(choice) = choice.filter(|_| made.is_none()) {
+            *choice = Some(Made { moved, later: std::mem::take(&mut later), sent: sent.clone(), late: late.clone() });
+        }
         moment(l, p.who, "the GPU's experts submitted");
+        // The card kept busy until the CPU's experts are done, where its wait is long (`Busy`).
+        if n >= busy::BUSY_FROM {
+            self.busy_begin();
+        }
         let (since, drive) = (Instant::now(), self.stats.ssd);
-        let ids = self.cpu_layer(p.who, l, &p.x, &p.picks, count, &ahead, &sent, &mut p.sums)?;
+        let ids = self.cpu_layer(p.who, l, &p.x, &p.picks, count, &ahead, &sent, &mut p.sums);
+        self.busy_end();
+        let ids = ids?;
         p.laps[6] += since.elapsed().as_secs_f64();
         moment(l, p.who, "the CPU's experts done");
         p.split[0] += self.stats.ssd - drive;
@@ -662,7 +756,7 @@ impl Qwen4 {
         // Before the moves that waited for the layer: a move takes its expert out of RAM, and
         // one of these moved first would be read a second time.
         let mark = Instant::now();
-        self.through_scratch(p.who, l, count, &p.picks, &late, &mut p.laps)?;
+        self.through_scratch(p.who, l, count, &p.picks, &late, &mut p.laps, whole)?;
         p.laps[7] += mark.elapsed().as_secs_f64();
         let read: usize = late.iter().map(|&e| uses[e]).sum();
         (self.stats.from_ram, self.stats.from_ssd) = (self.stats.from_ram - read, self.stats.from_ssd + read);
@@ -680,6 +774,8 @@ impl Qwen4 {
         let Settling { l, moved, later, ids, sent, uses, with, ahead, long } = s;
         let experts = self.experts;
         let mark = Instant::now();
+        // What the GPU has read from RAM for the scratch frees its slots for the writes below.
+        self.scratch_read(p.who);
         let first = match with {
             Settle::Alone => {
                 self.settle(l, &uses, &later, &ids, &sent, true)?;
@@ -696,7 +792,7 @@ impl Qwen4 {
                 self.settle(l, &uses, &later, &ids, &sent, false)?;
                 (p.laps[6], p.split[1]) = (p.laps[6] + mark.elapsed().as_secs_f64(), p.split[1] + mark.elapsed().as_secs_f64());
                 let left = later.iter().map(|&(_, down)| (l * experts + down) as u32).collect();
-                Some(FirstUsed { uses, ids, sent, left, guessed: std::mem::take(&mut p.guessed) })
+                Some(FirstUsed { uses, ids, sent, left, guessed: std::mem::take(&mut p.guessed), joint: p.whole > p.count })
             }
             Settle::Second(first) => {
                 let uses: Vec<usize> = first.uses.iter().zip(&uses).map(|(a, b)| a + b).collect();
@@ -710,7 +806,14 @@ impl Qwen4 {
                 (p.laps[6], p.split[1]) = (p.laps[6] + mark.elapsed().as_secs_f64(), p.split[1] + mark.elapsed().as_secs_f64());
                 if long {
                     let mut idle: Vec<u32> = first.guessed.iter().chain(&p.guessed).copied().filter(|&id| uses[id as usize % experts] == 0).collect();
-                    (idle.sort_unstable(), idle.dedup());
+                    match first.joint {
+                        // A piece's halves: in the order the piece alone reads them ahead.
+                        true => {
+                            let mut seen = std::collections::HashSet::new();
+                            idle.retain(|&id| seen.insert(id));
+                        }
+                        false => (idle.sort_unstable(), idle.dedup()).1,
+                    }
                     self.store.age(&idle);
                 }
                 None
@@ -879,14 +982,21 @@ impl Qwen4 {
     /// holds, then through the scratch those of RAM and the SSD that `scratch_from` positions or
     /// more picked, the most picked first. The ones RAM lacks are asked for and left for later.
     /// Returns which of the layer's experts go through the scratch (the CPU computes the
-    /// others, `cpu_layer`), and of those the ones that are left. `who`: as `Part`'s.
-    fn long_experts(&mut self, who: usize, l: usize, count: usize, picks: &[u32], uses: &[usize], laps: &mut [f64; 10]) -> io::Result<(Vec<bool>, Vec<usize>)> {
+    /// others, `cpu_layer`), and of those the ones that are left. `who`: as `Part`'s. A half of a
+    /// piece that trades (`Joint`): `uses` are the whole's, `whole` its picks and the half's first
+    /// position there, and `chosen` the first half's scratch and its experts that were still to be
+    /// read, which the second half takes as they are. With a `plan`, the GPU has those RAM holds
+    /// laid out already (`scratch_plan`), and computes them in the rounds the scratch would have
+    /// taken them in, so in the same order.
+    #[allow(clippy::too_many_arguments)]
+    fn long_experts(&mut self, who: usize, l: usize, count: usize, picks: &[u32], uses: &[usize], laps: &mut [f64; 10], whole: Option<(&[u32], usize)>, chosen: Option<(Vec<bool>, Vec<usize>)>, plan: Option<Plan>) -> io::Result<(Vec<bool>, Vec<usize>)> {
         let experts = self.experts;
         let since = Instant::now();
         let hot: Vec<(usize, u32)> = (0..experts).filter(|&e| uses[e] > 0 && self.slot[l * experts + e] != NONE).map(|e| (e, self.slot[l * experts + e])).collect();
         // With KEYHOLE_TIMES, the GPU's clock before and after the VRAM experts (2 l, 2 l + 1),
         // of a piece or a pair's first.
-        let pool = self.times.as_mut().filter(|_| who == 0).map(|t| *t.pool.get_or_insert_with(|| self.gpu.stamps(3 * self.layers as u32 + 2)));
+        // The pool a step's run uses after the prompt (`step_inner`): of its size, its places copied into RAM.
+        let pool = self.times.as_mut().filter(|_| who == 0).map(|t| *t.pool.get_or_insert_with(|| self.gpu.stamps_in_ram(3 * self.layers as u32 + 3)));
         let stamp = |m: &Qwen4, index: usize| {
             if let Some(pool) = pool {
                 let mut enc = m.gpu.device.create_command_encoder(&Default::default());
@@ -896,16 +1006,30 @@ impl Qwen4 {
         };
         stamp(self, 2 * l);
         self.gpu_moment_alone(l, who, "by expert begin");
-        laps[8] += self.grouped(who, l, count, picks, &hot, false) as f64;
+        laps[8] += self.grouped(who, l, count, picks, &hot, On::Hot, whole) as f64;
         stamp(self, 2 * l + 1);
         self.gpu_moment_alone(l, who, "by expert done");
         self.stats.gpu += since.elapsed().as_secs_f64();
         laps[2] += since.elapsed().as_secs_f64();
+        if let Some(Plan { there, late, sent }) = plan {
+            let (t0, slots) = (Instant::now(), self.grouped.slots);
+            for (r, round) in there.chunks(slots).enumerate() {
+                let places: Vec<(usize, u32)> = round.iter().enumerate().map(|(i, &e)| (e, (r * slots + i) as u32)).collect();
+                self.grouped(who, l, count, picks, &places, On::Big, whole);
+            }
+            self.stats.cpu_experts += t0.elapsed().as_secs_f64();
+            laps[5] += t0.elapsed().as_secs_f64();
+            return Ok((sent, late));
+        }
         let mut sent = vec![false; experts];
         if self.grouped.slots == 0 {
             return Ok((sent, vec![]));
         }
-        let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= self.scratch_from.max(1) && self.slot[l * experts + e] == NONE).collect();
+        if whole.is_some() && who == 0 {
+            self.grouped.packed.clear(); // a piece's first half: the layer's rounds to come (`Grouped::packed`)
+        }
+        let from = self.scratch_threshold();
+        let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= from && self.slot[l * experts + e] == NONE).collect();
         rest.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
         rest.iter().for_each(|&e| sent[e] = true);
         if timeline().is_some() {
@@ -913,45 +1037,92 @@ impl Qwen4 {
             COUNTED.with(|c| c.borrow_mut()[who.min(1)][2..].iter_mut().zip(n).for_each(|(a, b)| *a += b));
         }
         // By what RAM holds, a read on its way too, not by what has arrived: that follows from the
-        // calls alone, and so do the order of a position's sum and its bits.
-        let (there, late): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&e| self.store.holds((l * experts + e) as u32));
-        self.store.prefetch(&late.iter().map(|&e| (l * experts + e) as u32).collect::<Vec<u32>>())?;
-        self.through_scratch(who, l, count, picks, &there, laps)?;
+        // calls alone, and so do the order of a position's sum and its bits. A piece's second half
+        // takes the first's (`Joint`), as the piece alone has them.
+        let (there, late): (Vec<usize>, Vec<usize>) = match chosen {
+            Some((was, late)) => {
+                debug_assert_eq!(was, sent, "a piece's halves send the same experts to the scratch");
+                (rest.into_iter().filter(|e| !late.contains(e)).collect(), late)
+            }
+            None => {
+                let (there, late): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&e| self.store.holds((l * experts + e) as u32));
+                self.store.prefetch(&late.iter().map(|&e| (l * experts + e) as u32).collect::<Vec<u32>>())?;
+                (there, late)
+            }
+        };
+        self.through_scratch(who, l, count, picks, &there, laps, whole)?;
         Ok((sent, late))
     }
 
-    /// `these` experts of layer `l` of a long piece through the scratch, as many at a time as it
-    /// holds: read if RAM lacks them (waited for), packed into memory the GPU copies from, and
-    /// computed there for the positions that picked them (`grouped`). A pair's second piece
-    /// packs into memory of its own (`Pair::from`), so that neither waits for the other's copies.
-    fn through_scratch(&mut self, who: usize, l: usize, count: usize, picks: &[u32], these: &[usize], laps: &mut [f64; 10]) -> io::Result<()> {
-        if these.is_empty() {
-            return Ok(()); // a piece that is not long, or a layer with none
+    /// Where the GPU takes RAM's experts itself (direct.rs): the experts of layer `l` of a long piece
+    /// that go through the scratch (`long_experts`), those RAM holds laid out from RAM among the
+    /// indexer's scores (`Grouped::big`) before the layer's VRAM experts, each round's in places of
+    /// their own, so that the GPU reads them within some milliseconds of the picks, and RAM's slots
+    /// are free again long before the run's room needs them (`Store::gpu_reading`). An expert in RAM
+    /// the GPU did not take is packed and copied there. The same calls of the store as
+    /// `long_experts` and `through_scratch` make, in the same order, and the same bytes in each
+    /// expert's place: `long_experts` computes them in the same rounds. `uses`, `whole` and `chosen`:
+    /// as `long_experts`'s (a half of a piece that trades, `Joint`). None where the GPU took no RAM,
+    /// the piece has no scratch, the scores hold too few, or VRAM holds a third of the experts or more
+    /// (`scratch_copied`): there the GPU is what a pair waits on, and the scratch is packed as before.
+    fn scratch_plan(&mut self, who: usize, l: usize, uses: &[usize], whole: bool, chosen: Option<&(Vec<bool>, Vec<usize>)>, laps: &mut [f64; 10]) -> io::Result<Option<Plan>> {
+        let (experts, one, slots) = (self.experts, self.store.expert_bytes(), self.grouped.slots);
+        if !self.scratch_copied() || slots == 0 {
+            return Ok(None);
         }
-        let (experts, one) = (self.experts, self.store.expert_bytes());
-        for round in these.chunks(self.grouped.slots.max(1)) {
-            let ids: Vec<u32> = round.iter().map(|&e| (l * experts + e) as u32).collect();
-            let t0 = Instant::now();
-            self.store.get(&ids)?;
-            let t1 = Instant::now();
+        let from = self.scratch_threshold();
+        let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= from && self.slot[l * experts + e] == NONE).collect();
+        rest.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
+        // By what RAM holds, a read on its way too (`long_experts`); a piece's second half takes the
+        // first's (`Joint`).
+        let (there, late): (Vec<usize>, Vec<usize>) = match chosen {
+            Some((_, late)) => (rest.iter().copied().filter(|e| !late.contains(e)).collect(), late.clone()),
+            None => rest.iter().partition(|&&e| self.store.holds((l * experts + e) as u32)),
+        };
+        if there.len() > self.grouped.big_slots {
+            return Ok(None);
+        }
+        if whole && who == 0 {
+            self.grouped.packed.clear(); // a piece's first half: the layer's rounds to come (`Grouped::packed`)
+        }
+        let mut sent = vec![false; experts];
+        rest.iter().for_each(|&e| sent[e] = true);
+        if timeline().is_some() {
+            let n = [rest.len(), rest.iter().map(|&e| uses[e]).sum::<usize>()];
+            COUNTED.with(|c| c.borrow_mut()[who.min(1)][2..].iter_mut().zip(n).for_each(|(a, b)| *a += b));
+        }
+        if chosen.is_none() {
+            self.store.prefetch(&late.iter().map(|&e| (l * experts + e) as u32).collect::<Vec<u32>>())?;
+        }
+        // Every round's reads, in their order, as `through_scratch` makes them.
+        let t0 = Instant::now();
+        let ids: Vec<u32> = there.iter().map(|&e| (l * experts + e) as u32).collect();
+        for round in ids.chunks(slots) {
+            self.store.get(round)?;
+        }
+        let t1 = Instant::now();
+        // Each expert's place among the scores is its place in `there`: round after round of `slots`.
+        let (direct, packed): (Vec<usize>, Vec<usize>) = (0..ids.len()).partition(|&k| self.direct.as_ref().is_some_and(|d| d.reaches(self.store.ram_at(ids[k], 0))));
+        let mut waited = 0.0;
+        for chunk in packed.chunks(slots) {
             let (rounds, from) = match who {
                 0 => (self.grouped.rounds, &self.grouped.from),
                 _ => self.pair.as_ref().map(|pair| (pair.rounds, &pair.from)).expect("a pair's second piece"),
             };
             let turn = rounds % 2;
             let (from, at, copied, asked) = from[turn].clone();
-            // The memory is free once the GPU has copied what it held the time before.
+            let t = Instant::now();
             if asked {
-                self.gpu.wait_for_gpu(copied);
+                self.gpu.wait_for_gpu(copied); // its memory is free once the GPU has copied what it held
             }
             self.gpu.reset(copied);
-            let (waited, t1) = (t1.elapsed().as_secs_f64(), Instant::now());
-            // Safety: `from` holds as many experts as the scratch, is mapped for the program's
-            // life, and the GPU reads it only in the copy below, waited for before the next use.
-            pack(&self.store, &ids, unsafe { std::slice::from_raw_parts_mut(at, ids.len() * one) });
-            let t2 = Instant::now();
+            waited += t.elapsed().as_secs_f64();
+            let these: Vec<u32> = chunk.iter().map(|&k| ids[k]).collect();
+            // Safety: `from` holds as many experts as the scratch, is mapped for the program's life,
+            // and the GPU reads it only in the copies below, waited for before the next use.
+            pack(&self.store, &these, unsafe { std::slice::from_raw_parts_mut(at, these.len() * one) });
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(&from, 0, &self.grouped.to, 0, (ids.len() * one) as u64);
+            chunk.iter().enumerate().for_each(|(j, &k)| enc.copy_buffer_to_buffer(&from, (j * one) as u64, &self.grouped.big, (k * one) as u64, one as u64));
             self.gpu.signal_cpu(&mut enc, copied);
             self.gpu.queue.submit([enc.finish()]);
             match who {
@@ -964,8 +1135,130 @@ impl Qwen4 {
                     (pair.from[turn].3, pair.rounds) = (true, pair.rounds + 1);
                 }
             }
+        }
+        if !direct.is_empty() {
+            // The most picked through the copy engine's room, where there is one (direct.rs `Staged`);
+            // the others laid out from RAM. Nothing is written into their slots until the GPU has
+            // read them (`Store::gpu_reading`).
+            let (d, store, gpu) = (self.direct.as_mut().expect("RAM the GPU took"), &mut self.store, &self.gpu);
+            let (staged, other) = direct.split_at(d.staged().min(direct.len()));
+            let place = |k: usize| ([0, 1, 2].map(|part| store.ram_at(ids[k], part)), (k * one) as u64);
+            let (staged_at, other_at): (Vec<([usize; 3], u64)>, Vec<([usize; 3], u64)>) = (staged.iter().map(|&k| place(k)).collect(), other.iter().map(|&k| place(k)).collect());
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            if !staged.is_empty() {
+                let done = d.encode_staged(gpu, &mut enc, who, &staged_at);
+                d.reading_staged(gpu, store, who, &staged.iter().map(|&k| ids[k]).collect::<Vec<u32>>(), done);
+            }
+            if !other.is_empty() {
+                let event = d.reading(gpu, store, who, &other.iter().map(|&k| ids[k]).collect::<Vec<u32>>());
+                d.encode(gpu, &mut enc, 1, staged.len(), &other_at);
+                gpu.kernels_done(&mut enc, event);
+            }
+            gpu.queue.submit([enc.finish()]);
+        }
+        let read = (t1 - t0).as_secs_f64();
+        (self.stats.ssd, self.stats.gpu, self.stats.cpu_experts) = (self.stats.ssd + read, self.stats.gpu + waited, self.stats.cpu_experts + t1.elapsed().as_secs_f64() - waited);
+        (laps[3], laps[9], laps[4]) = (laps[3] + read, laps[9] + waited, laps[4] + t1.elapsed().as_secs_f64() - waited);
+        Ok(Some(Plan { there, late, sent }))
+    }
+
+    /// `these` experts of layer `l` of a long piece through the scratch, as many at a time as it
+    /// holds: read if RAM lacks them (waited for), laid out in the scratch by the GPU from RAM
+    /// where it took the RAM that holds them and VRAM holds few experts (direct.rs,
+    /// `scratch_copied`), or else packed into memory the GPU copies from, and computed there for the
+    /// positions that picked them (`grouped`). Either way an expert's place in the scratch holds the
+    /// same bytes. A pair's second piece packs into memory of its own (`Pair::from`), so that neither
+    /// waits for the other's copies. `whole`: as `grouped`'s.
+    #[allow(clippy::too_many_arguments)]
+    fn through_scratch(&mut self, who: usize, l: usize, count: usize, picks: &[u32], these: &[usize], laps: &mut [f64; 10], whole: Option<(&[u32], usize)>) -> io::Result<()> {
+        if these.is_empty() {
+            return Ok(()); // a piece that is not long, or a layer with none
+        }
+        let (experts, one) = (self.experts, self.store.expert_bytes());
+        let copied = self.scratch_copied();
+        for round in these.chunks(self.grouped.slots.max(1)) {
+            let ids: Vec<u32> = round.iter().map(|&e| (l * experts + e) as u32).collect();
             let places: Vec<(usize, u32)> = round.iter().enumerate().map(|(i, &e)| (e, i as u32)).collect();
-            self.grouped(who, l, count, picks, &places, true);
+            // A piece's second half copies a round its first half packed (the same experts, chosen
+            // once by the whole piece, `Joint`), from the memory it was packed into, where no later
+            // round of the first half's packed over it. That memory is not packed into again before
+            // the first half's next layer, whose experts come after the second half's next layer up
+            // to its picks, so after this copy.
+            let intact = |packed: &[(Vec<u32>, usize)]| {
+                let at = packed.iter().rposition(|(of, _)| *of == ids)?;
+                let turn = packed[at].1;
+                packed[at + 1..].iter().all(|&(_, t)| t != turn).then_some(turn)
+            };
+            if let Some(turn) = intact(&self.grouped.packed).filter(|_| who > 0 && whole.is_some()) {
+                let t0 = Instant::now();
+                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+                enc.copy_buffer_to_buffer(&self.grouped.from[turn].0, 0, &self.grouped.to, 0, (ids.len() * one) as u64);
+                self.gpu.queue.submit([enc.finish()]);
+                self.grouped(who, l, count, picks, &places, On::Scratch, whole);
+                self.stats.cpu_experts += t0.elapsed().as_secs_f64();
+                laps[5] += t0.elapsed().as_secs_f64();
+                continue;
+            }
+            let t0 = Instant::now();
+            self.store.get(&ids)?;
+            let t1 = Instant::now();
+            // Each expert's place in the scratch is its place in the round: those the GPU reaches in
+            // RAM it lays out there itself, the others are packed and copied there. A round the
+            // first half of a piece packs whole is the second half's to copy (`Grouped::packed`).
+            let (direct, packed): (Vec<usize>, Vec<usize>) = (0..ids.len()).partition(|&k| copied && self.direct.as_ref().is_some_and(|d| d.reaches(self.store.ram_at(ids[k], 0))));
+            let mut waited = 0.0;
+            if !packed.is_empty() {
+                let (rounds, from) = match who {
+                    0 => (self.grouped.rounds, &self.grouped.from),
+                    _ => self.pair.as_ref().map(|pair| (pair.rounds, &pair.from)).expect("a pair's second piece"),
+                };
+                let turn = rounds % 2;
+                let (from, at, copied, asked) = from[turn].clone();
+                // The memory is free once the GPU has copied what it held the time before.
+                if asked {
+                    self.gpu.wait_for_gpu(copied);
+                }
+                self.gpu.reset(copied);
+                waited = t1.elapsed().as_secs_f64();
+                let these: Vec<u32> = packed.iter().map(|&k| ids[k]).collect();
+                // Safety: `from` holds as many experts as the scratch, is mapped for the program's
+                // life, and the GPU reads it only in the copies below, waited for before the next use.
+                pack(&self.store, &these, unsafe { std::slice::from_raw_parts_mut(at, these.len() * one) });
+                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+                match packed.len() == round.len() {
+                    true => enc.copy_buffer_to_buffer(&from, 0, &self.grouped.to, 0, (these.len() * one) as u64),
+                    false => packed.iter().enumerate().for_each(|(j, &k)| enc.copy_buffer_to_buffer(&from, (j * one) as u64, &self.grouped.to, (k * one) as u64, one as u64)),
+                }
+                self.gpu.signal_cpu(&mut enc, copied);
+                self.gpu.queue.submit([enc.finish()]);
+                match who {
+                    0 => {
+                        let g = &mut self.grouped;
+                        (g.from[turn].3, g.rounds) = (true, g.rounds + 1);
+                        // A round packed in part is no round's to copy, but its memory was packed into.
+                        if whole.is_some() {
+                            g.packed.push((if packed.len() == round.len() { ids.clone() } else { vec![] }, turn));
+                        }
+                    }
+                    _ => {
+                        let pair = self.pair.as_mut().expect("a pair's second piece");
+                        (pair.from[turn].3, pair.rounds) = (true, pair.rounds + 1);
+                    }
+                }
+            }
+            let t1 = t1 + std::time::Duration::from_secs_f64(waited);
+            if !direct.is_empty() {
+                // Nothing is written into their slots until the GPU has read them (`Store::gpu_reading`).
+                let (d, store, gpu) = (self.direct.as_mut().expect("RAM the GPU took"), &mut self.store, &self.gpu);
+                let event = d.reading(gpu, store, who, &direct.iter().map(|&k| ids[k]).collect::<Vec<u32>>());
+                let places: Vec<([usize; 3], u64)> = direct.iter().map(|&k| ([0, 1, 2].map(|part| store.ram_at(ids[k], part)), (k * one) as u64)).collect();
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                d.encode(gpu, &mut enc, 0, 0, &places);
+                gpu.kernels_done(&mut enc, event);
+                gpu.queue.submit([enc.finish()]);
+            }
+            let t2 = Instant::now();
+            self.grouped(who, l, count, picks, &places, On::Scratch, whole);
             self.stats.ssd += (t1 - t0).as_secs_f64() - waited;
             self.stats.gpu += waited;
             self.stats.cpu_experts += t1.elapsed().as_secs_f64();
@@ -982,20 +1275,26 @@ impl Qwen4 {
     /// numbers are its own, however the pairs are grouped; a position's sum still follows which
     /// of its experts the GPU computes, and in which of these calls, unless its pairs are all in
     /// one (`whole`): then VRAM's experts give a position by expert the bits they give it by
-    /// position (kquant_kernels.rs, the test `experts_for_a_run_alone_and_by_expert`).
-    fn grouped(&self, who: usize, l: usize, count: usize, picks: &[u32], these: &[(usize, u32)], scratch: bool) -> usize {
+    /// position (kquant_kernels.rs, the test `experts_for_a_run_alone_and_by_expert`). With `whole`
+    /// (a half of a piece that trades, `Joint`: the whole's picks and the half's first position
+    /// there), the rounds are the whole piece's, each with the half's own pairs: a position's sum
+    /// takes its experts in the order the piece alone gives it (k::many_sum leaves a position
+    /// without pairs in a round as it was).
+    #[allow(clippy::too_many_arguments)]
+    fn grouped(&self, who: usize, l: usize, count: usize, picks: &[u32], these: &[(usize, u32)], on: On, whole: Option<(&[u32], usize)>) -> usize {
+        let scratch = on != On::Hot;
         let (used, g) = (self.used, &self.grouped);
         let mut place = vec![NONE; self.experts];
         these.iter().for_each(|&(e, at)| place[e] = at);
+        let (all, at) = whole.unwrap_or((picks, 0));
         // Every pair of theirs: (where its expert is, its position, which of the position's picks),
         // in rounds of at most `room`, each by expert, then by position: of `room` pairs whatever
         // their positions, or with `whole` of whole positions, in their order.
         let mut pairs: Vec<(u32, usize, usize)> = vec![];
-        for t in 0..count {
-            let row = &picks[t * 3 * used..][..used];
+        for t in 0..all.len() / (3 * used) {
+            let row = &all[t * 3 * used..][..used];
             pairs.extend((0..used).filter(|&j| row[j] != NONE && place[row[j] as usize] != NONE).map(|j| (place[row[j] as usize], t, j)));
         }
-        let total = pairs.len();
         let rounds: Vec<Vec<(u32, usize, usize)>> = match g.whole {
             true => {
                 let (mut rounds, mut start) = (vec![], 0);
@@ -1015,11 +1314,21 @@ impl Qwen4 {
                 pairs.chunks(g.room).map(|chunk| chunk.to_vec()).collect()
             }
         };
+        // A half's own pairs of each of the whole's rounds, at its positions.
+        let rounds: Vec<Vec<(u32, usize, usize)>> = match whole {
+            None => rounds,
+            Some(_) => (rounds.into_iter())
+                .map(|round| round.into_iter().filter(|pair| (at..at + count).contains(&pair.1)).map(|(e, t, j)| (e, t - at, j)).collect::<Vec<_>>())
+                .filter(|round| !round.is_empty())
+                .collect(),
+        };
+        let total = rounds.iter().map(|round| round.len()).sum();
         // A pair's second piece's own: its h′ and its picks' weights.
         let (binds, sum) = match (who, self.pair.as_ref()) {
-            (0, _) | (_, None) => (if scratch { &g.scratch[l] } else { &g.hot[l] }, &g.sum),
-            (_, Some(pair)) => (if scratch { &pair.scratch[l] } else { &pair.hot[l] }, &pair.sum),
+            (0, _) | (_, None) => ([&g.hot[l], &g.scratch[l], &g.scratch_big[l]], &g.sum),
+            (_, Some(pair)) => ([&pair.hot[l], &pair.scratch[l], &pair.scratch_big[l]], &pair.sum),
         };
+        let binds = binds[on as usize];
         for chunk in &rounds {
             let (mut columns, mut take, mut first) = (vec![], vec![NONE; count * used], 0);
             for expert in chunk.chunk_by(|a, b| a.0 == b.0) {

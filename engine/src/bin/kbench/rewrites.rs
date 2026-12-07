@@ -660,6 +660,97 @@ fn group_bits(gpu: &Gpu) -> bool {
     all_same
 }
 
+/// A step's and a short run's attention by class (k::attend_class, then k::attend_join) against
+/// ATTEND, both on ATT_SCORES's scores: 16 and 24 query heads over 2 key heads, keys and values in
+/// 32 and in 16 bits, runs of 1 to 8 positions dense, across the budget's edge and sparse: every
+/// word of the output, and the time of each, one submission (KBENCH_AHEAD_CLASS: values asked for
+/// at once, 32 unless set).
+fn class_bits(gpu: &Gpu) -> bool {
+    let (kv, budget, ctx) = (2usize, 512usize, 10_400usize);
+    let ahead = std::env::var("KBENCH_AHEAD_CLASS").ok().and_then(|v| v.parse().ok()).unwrap_or(32);
+    let mut all_same = true;
+    for heads in [16usize, 24] {
+        for half in [false, true] {
+            let form = |source: String| if half { k::kv16(source) } else { source };
+            let constants = [("HEADS", heads as f64), ("KV", kv as f64), ("BUDGET", budget as f64)];
+            let with_short = [constants[0], constants[1], constants[2], ("SHORT", 8.0)];
+            let attend = gpu.kernel(&form(k::attend()), &with_short);
+            let scores_k = gpu.kernel(&form(k::attend_scores()), &constants);
+            let (class, join) = (gpu.kernel(&form(k::attend_class(budget, ahead)), &constants), gpu.kernel(&k::attend_join(), &constants[..2]));
+            let kv_buffer = |seed: u64| match half {
+                false => filled(gpu, ctx * kv * 256 * 4, Fill::Floats(-1.0, 1.0), seed),
+                true => {
+                    let mut r = Rng::new(seed);
+                    let bits: Vec<u8> = (0..ctx * kv * 256).flat_map(|_| ((((r.next() >> 20) & 1) << 15 | (9 + (r.next() >> 30) % 5) << 10 | (r.next() >> 40) & 0x3ff) as u16).to_le_bytes()).collect();
+                    gpu.weights(&bits)
+                }
+            };
+            let (keys, values) = (kv_buffer(800 + heads as u64), kv_buffer(801 + heads as u64));
+            let params = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            for (pos, count) in [(100usize, 1usize), (100, 8), (1990, 3), (2040, 8), (2047, 4), (8000, 1), (9100, 4), (10300, 2), (10391, 1)] {
+                gpu.queue.write_buffer(&params, 0, &k::pos(pos, count));
+                let q = filled(gpu, count * heads * 256 * 4, Fill::Floats(-0.6, 0.6), 802 + pos as u64);
+                let qkv = filled(gpu, count * (2 * heads + 2 * kv) * 256 * 4, Fill::Floats(-2.0, 2.0), 803 + pos as u64);
+                let mut r = Rng::new(804 + pos as u64);
+                let chosen: Vec<u8> = (0..count)
+                    .flat_map(|t| {
+                        let blocks = (pos + t + 1) / 4;
+                        let mut list: Vec<u32> = (0..blocks as u32).collect();
+                        if blocks > budget {
+                            for i in 0..budget {
+                                list.swap(i, i + (r.next() % (blocks - i) as u64) as usize);
+                            }
+                        }
+                        let mut take: Vec<u32> = list[..budget.min(blocks)].to_vec();
+                        take.sort();
+                        take.resize(budget, 0);
+                        take.into_iter().flat_map(|b| b.to_le_bytes())
+                    })
+                    .collect();
+                let chosen = gpu.weights(&chosen);
+                let scores = gpu.storage((8 * heads * (4 * budget + 3) * 4) as u64);
+                let (parts, sums) = (gpu.storage((8 * heads * 4 * 256 * 4) as u64), gpu.storage((8 * heads * 4) as u64));
+                let run = |by_class: bool| {
+                    let att = gpu.storage((count * heads * 256 * 4) as u64);
+                    let t0 = std::time::Instant::now();
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        let b = gpu.bind(&scores_k, &[&params, &q, &keys, &chosen, &scores]);
+                        pass.set_pipeline(&scores_k);
+                        pass.set_bind_group(0, &b, &[]);
+                        pass.dispatch_workgroups(k::attend_groups(heads, kv, budget) as u32, count as u32, kv as u32);
+                        if by_class {
+                            let b = gpu.bind(&class, &[&params, &values, &chosen, &scores, &parts, &sums]);
+                            pass.set_pipeline(&class);
+                            pass.set_bind_group(0, &b, &[]);
+                            pass.dispatch_workgroups(4 * heads as u32, count as u32, 1);
+                            let b = gpu.bind(&join, &[&parts, &sums, &qkv, &att]);
+                            pass.set_pipeline(&join);
+                            pass.set_bind_group(0, &b, &[]);
+                            pass.dispatch_workgroups(heads as u32, count as u32, 1);
+                        } else {
+                            let b = gpu.bind(&attend, &[&params, &q, &keys, &values, &qkv, &att, &chosen, &scores]);
+                            pass.set_pipeline(&attend);
+                            pass.set_bind_group(0, &b, &[]);
+                            pass.dispatch_workgroups(heads as u32, count as u32, 1);
+                        }
+                    }
+                    gpu.queue.submit([enc.finish()]);
+                    gpu.wait();
+                    (words(gpu, &att), t0.elapsed().as_secs_f64() * 1e3)
+                };
+                let ((a, ta), (b, tb)) = (run(false), run(true));
+                let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+                let finite = b.iter().filter(|&&w| f32::from_bits(w).is_finite()).count();
+                println!("attention of a short run by class, {heads} heads over {kv}, keys in {} bits, {count} positions at {pos}: {differ} of {} words differ ({finite} finite); {ta:.2} ms ATTEND, {tb:.2} by class", if half { 16 } else { 32 }, a.len());
+                all_same &= differ == 0 && finite == b.len();
+            }
+        }
+    }
+    all_same
+}
+
 /// ATTEND's whole source (Pos, kernels::FOLD, ATTEND) as qwen4_kernels.rs had it before it kept
 /// its scores, for `attention_bits` to compare the rewrite with.
 pub const OLD_ATTEND: &str = include_str!("attend_301183b.wgsl");
@@ -982,7 +1073,7 @@ fn delta_bits(gpu: &Gpu) -> bool {
             };
             let (want_out, want_state, ms) = run(&k::delta());
             print!("delta rule, {count} positions, {copies} copies: DELTA {ms:.2} ms");
-            for (name, source) in [("held (delta_runs)", k::delta_runs()), ("by chunks of 8 (delta_pieces)", k::delta_pieces()), ("the state asked for first", crate::gpu2::delta_fetch(&k::delta()))] {
+            for (name, source) in [("held (delta_runs)", k::delta_runs()), ("by chunks of 8 (delta_pieces)", k::delta_pieces()), ("the state asked for first", crate::gpu2::delta_fetch(&k::delta())), ("relay of 4, a position at a time", k::delta_relay_each(4)), ("relay of 2", k::delta_relay_hoisted(2)), ("relay of 4", k::delta_relay_hoisted(4)), ("relay of 8", k::delta_relay_hoisted(8))] {
                 let (out, state, ms) = run(&source);
                 let (differ_out, differ_state) = (out.iter().zip(&want_out).filter(|(a, b)| a != b).count(), state.iter().zip(&want_state).filter(|(a, b)| a != b).count());
                 print!("; {name} {ms:.2} ms, {differ_out} of {} words of the output and {differ_state} of {} of the state differ", want_out.len(), want_state.len());
@@ -1095,6 +1186,9 @@ pub fn all(args: &[String]) {
     }
     if which == "all" || which == "group" {
         same &= group_bits(&gpu);
+    }
+    if which == "all" || which == "class" {
+        same &= class_bits(&gpu);
     }
     println!("{}", if same { "the same bits" } else { "THE BITS DIFFER" });
 }

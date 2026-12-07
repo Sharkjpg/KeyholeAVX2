@@ -14,12 +14,13 @@
 //!   kbench context | ramp               why a product was slower in a step than alone (what ran before it)
 //!   kbench engine POS [COUNT] [RUNS] [CPU_US]  the step as qwen4.rs submits it, its hand-off included,
 //!                                       the CPU's part of a layer taking CPU_US: KEYHOLE_TIMES's parts
-//!   kbench rewrites [routed|attention|products|picks|select|experts|mixer|delta|writes|nl]   each rewrite's bits against the kernel it replaced
+//!   kbench rewrites [routed|attention|products|picks|select|experts|mixer|delta|writes|nl|group|class]   each rewrite's bits against the kernel it replaced
 //!   kbench ram | kernel | pool          the CPU's side: this PC's RAM, the experts' kernel, a call's cost (cpu.rs)
 //!   kbench drift [SECONDS] [GB] [WINDOW] [GAP] [THREADS]   the RAM's rate and an expert's time, again and again over a sitting (cpu.rs)
 //!   kbench experts | cached MODEL       the engine's own experts' call on the model's experts, from RAM and from the cache (cpu.rs)
 //!   kbench pcie [MB] [GB]               what the GPU reads of RAM over its own link beside the CPU's reads (cpu.rs)
 //!   kbench request MODEL SOURCES [MB]   what a served request costs before its read: a conversation of MB parsed, rendered, encoded, its kept prefix (request.rs)
+//!   kbench pictures N PNG...            a request holding N pictures: parsed, its pictures looked at by bytes and by text (request.rs)
 //!   kbench argmax                       choosing a token from the logits: sampling.rs against the fold as it was (cpu.rs)
 //!   kbench argmax SAVED.bin             a draw as the server makes it, on the real logits of a run kept by `engine run --save`
 //!   kbench narrow | batchshape          a step's products asking ahead; a batch's product in other shapes (gpu2.rs)
@@ -89,7 +90,20 @@
 //! batch kernel's form, `qwen4_kernels::batch_form`); KEYHOLE_TRADE=0 (the halving spread as before,
 //! read by `qwen4_kernels::batch`, so for `engine` and `step` too); KEYHOLE_NORMS=0 (a piece's delta
 //! rule with its norms inside the walk, as a short run's); `rewrites delta` with `delta_pieces` and
-//! runs of 9 and 300; `isa q8_batch`, `q8_batch_trade`, `q8_batch_up` and `q8_batch_up_trade`.
+//! runs of 9 and 300; `isa q8_batch`, `q8_batch_trade`, `q8_batch_up` and `q8_batch_up_trade`. The
+//! nineteenth pass's: a step's and a run of up to 4's delta rule by a relay down a head's rows, and a
+//! step's and a short run's attention by class, as the engine has them; KEYHOLE_RELAY=0 (DELTA or
+//! delta_runs, as before), KBENCH_DELTA=relay, relay2 or relay8 (the relay of 4, 2 or 8 threads a
+//! column, for every run), relaynowrite (the relay of 4 without its writes of the state: wrong
+//! numbers, to time them); KEYHOLE_CLASS=0 (ATTEND, as before), KBENCH_AHEAD_CLASS=N (values a
+//! thread of the attention by class asks for at once, 32 unless set); `rewrites delta` with the
+//! relays and `rewrites class`; `isa delta_relay`, `attend_class` and `attend_join`. The twentieth
+//! pass's: a run of 3 and 4's Q8_0 products of 300 rows or fewer asking ahead, as the engine has them
+//! (KEYHOLE_QUAD_AHEAD=0: none, as before; KBENCH_QUAD_AHEAD=N: those of N rows or fewer);
+//! KBENCH_PAIR_ROWS=R and KBENCH_QUAD_ROWS=R (a run of 2's and of 3 and 4's products with R rows a
+//! workgroup); the relay with a run's norms and inputs outside its walk, as the engine has it
+//! (KEYHOLE_HOIST=0 or KBENCH_DELTA=each: a position at a time, as before); `rewrites delta` with
+//! both; `isa attend_scores`.
 
 use gaps::{gaps, race, ramp};
 use mem::{chains, mem};
@@ -141,6 +155,7 @@ fn main() {
         Some("narrow") => gpu2::narrow(),
         Some("batchshape") => gpu2::batch_shapes(),
         Some("pcie") => cpu::pcie(num(1, 512), float(2, 4.0)),
+        Some("pictures") => request::pictures(num(1, 9), &args[2..]),
         Some("request") => request::request(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), float(3, 1.0)),
         Some("argmax") if args.len() > 1 => cpu::draws(std::path::Path::new(&args[1])),
         Some("argmax") => cpu::argmax(),

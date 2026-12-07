@@ -16,8 +16,9 @@ import { ceiling, instructions, wide } from "../host/folder.mjs";
 import { start } from "../host/start.mjs";
 import { TOOLS } from "../tools/index.mjs";
 import { gitBash } from "../tools/run.mjs";
+import { toolJob } from "../tools/job.mjs";
 import { SAID, SMALL, connect, entry, failure, keep, said as mcpSaid, servers } from "../mcp.mjs";
-import { THINK, reply } from "../web/figures.js";
+import { EFFORTS, reply } from "../web/figures.js";
 import { apply, call, empty, listen } from "../web/state.js";
 import { difference, inline, paint, parse, partial, visible } from "../web/text.js";
 
@@ -158,6 +159,22 @@ try {
     t0 = Date.now();
     assert.strictEqual(await run("Bash", { command: "(sleep 6) & echo started" }), "started\n");
     assert.ok(Date.now() - t0 < 3000, `a command that left a job in the background came back in ${Date.now() - t0} ms`);
+    // The same in the host's job (tools/job.mjs, engine/src/cli/job.rs), where the engine's program is built: a command
+    // killed takes what it started in the background with it, and what a command leaves running ends with the job.
+    const job = toolJob();
+    if (job) {
+        const jobbed = { ...env, job }, wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+        await assert.rejects(run("Bash", { command: "(sleep 2; echo leak > leak-1.txt) & sleep 20", timeout: 1 }, jobbed), /\[killed after 1 s: it took too long\]/);
+        const halt = new AbortController();
+        setTimeout(() => halt.abort(), 300);
+        await assert.rejects(run("Bash", { command: "(sleep 2; echo leak > leak-2.txt) & sleep 20" }, { ...jobbed, signal: halt.signal }), /\[stopped by the user\]/);
+        t0 = Date.now();
+        assert.strictEqual(await run("Bash", { command: "(sleep 2; echo late > late.txt) & echo started" }, jobbed), "started\n");
+        assert.ok(Date.now() - t0 < 3000, `in the job, a command that left a job in the background came back in ${Date.now() - t0} ms`);
+        job.end(); // the host's end
+        await wait(3500);
+        assert.deepStrictEqual(["leak-1.txt", "leak-2.txt", "late.txt"].filter(f => fs.existsSync(f)), [], "what the commands started ended with them, or with the job");
+    }
     await assert.rejects(run("Bash", { command: "echo hi" }, { bash: "" }), /bash was not found/);
     // git's ceiling. A work folder inside Keyhole's own folder has no .git, so a `git` command there would act on Keyhole's
     // repository. With the ceiling a command's git stops below it: here a scratch repository stands for Keyhole's folder,
@@ -288,7 +305,7 @@ try {
     const [first, second] = fake.seen;
     assert.deepStrictEqual([first.max_tokens, first.output_config, first.stream, first.tools.map(t => t.name)], [8192, { effort: "medium" }, true, ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch", "Show"]]);
     // A reply's room by the effort, low to max: at xhigh and max twice the effort's cap, never more than half of the context.
-    assert.deepStrictEqual([32768, 65536, 131072].map(c => Object.keys(THINK).map(e => reply(c, e))), [[8192, 8192, 8192, 16384, 16384], [16384, 16384, 16384, 16384, 32768], [32768, 32768, 32768, 32768, 32768]]);
+    assert.deepStrictEqual([32768, 65536, 131072].map(c => EFFORTS.map(e => reply(c, e))), [[8192, 8192, 8192, 16384, 16384], [16384, 16384, 16384, 16384, 32768], [32768, 32768, 32768, 32768, 32768]]);
     assert.deepStrictEqual(Object.keys(first.tools[1].input_schema.properties), ["file_path", "mode", "content", "cut_by_limit"]); // the path and the mode before the content; the engine's mark declared
     assert.ok(first.system.includes(`Your working folder is ${root} `) && /Today is \d{4}-\d\d-\d\d\.\n/.test(first.system));
     assert.strictEqual(first.system, instructions(root, /Today is (\S+)\.\n/.exec(first.system)[1])); // nothing in it but the folder and the day

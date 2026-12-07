@@ -47,8 +47,15 @@ impl Store {
         Ok(())
     }
 
-    /// Waits for the reads into `slot`, then makes it hold no expert.
+    /// Waits for the reads into `slot`, and for the GPU if it may still read the slot's bytes
+    /// (`reading`), then makes it hold no expert: whatever goes into it next is written after.
     fn empty(&mut self, slot: usize) -> io::Result<()> {
+        if self.gpu_reads[slot] {
+            if let Some(wait) = self.gpu_read.as_ref() {
+                wait(); // every read the GPU was given is done: none of the marks holds any more
+            }
+            self.gpu_reads.fill(false);
+        }
         self.wait_for(&[slot as u32])?;
         if self.owner[slot] != NONE {
             self.slot_of[self.owner[slot] as usize] = NONE;
@@ -392,6 +399,26 @@ impl Store {
 
     pub fn unpin(&mut self, id: u32) {
         self.pinned[self.slot_of[id as usize] as usize] = false;
+    }
+
+    /// The GPU reads the bytes of `ids`, which RAM holds, in work given to it (qwen4/direct.rs): no
+    /// expert's bytes are written into their slots until `wait`, given before (`gpu_reads_from`),
+    /// says that it has, whichever expert a call puts there. Which slot a call takes is as it was:
+    /// only the writing waits. Returns the slots, for `gpu_read`.
+    pub fn gpu_reading(&mut self, ids: &[u32]) -> Vec<u32> {
+        let slots: Vec<u32> = ids.iter().map(|&id| self.slot_of[id as usize]).collect();
+        slots.iter().for_each(|&s| self.gpu_reads[s as usize] = true);
+        slots
+    }
+
+    /// The GPU has read the bytes of `slots` (`gpu_reading`).
+    pub fn gpu_read(&mut self, slots: &[u32]) {
+        slots.iter().for_each(|&s| self.gpu_reads[s as usize] = false);
+    }
+
+    /// How to wait until the GPU has read every slot `gpu_reading` named.
+    pub fn gpu_reads_from(&mut self, wait: Box<dyn Fn()>) {
+        self.gpu_read = Some(wait);
     }
 
     /// `id`, pinned, leaves RAM: its slot is left empty, to be filled before any other.

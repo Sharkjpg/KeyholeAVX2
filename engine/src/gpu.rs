@@ -91,10 +91,17 @@ pub struct Gpu {
     /// The copy engine, where the device has a queue family that only copies (AMD's DMA engine) and
     /// KEYHOLE_DMA is not 0: copies on it run beside the queue wgpu runs (`dma`).
     pub dma: Option<Dma>,
+    /// The device can take RAM the process allocated itself as memory of its own
+    /// (VK_EXT_external_memory_host), which `import` makes buffers of.
+    pub imports: bool,
     /// `storage` gives a buffer of 1 to 32 MiB memory of its own (`own`). Qwen4 sets it while it
     /// loads, for the buffers that live as long as the model, and clears it again.
     pub own: bool,
     events: Arc<std::sync::Mutex<Vec<vk::Event>>>, // every event made (`event`), for a stop to set
+    /// The pools of `stamps_in_ram`, each with the buffer in RAM its places are copied into, where
+    /// that buffer is mapped (an address), and the event the GPU sets once they are there.
+    rooms: std::sync::Mutex<Vec<(vk::QueryPool, vk::Buffer, usize, vk::Event)>>,
+    period: f64, // nanoseconds a tick of the GPU's clock
 }
 
 /// How the process ends without leaving the GPU waiting on it. A submission of the engine's waits,
@@ -235,13 +242,18 @@ impl Gpu {
         // with VK_AMD_device_coherent_memory beside: RAM the GPU does not cache, for a word the
         // CPU writes while a kernel reads it (`host_word`). It changes no other memory.
         let coherent = ash::amd::device_coherent_memory::NAME;
+        let host = ash::ext::external_memory_host::NAME;
         let opened = unsafe {
             adapter.as_hal::<Vulkan, _, _>(|a| {
                 let a = a?;
                 let uncached = a.physical_device_capabilities().supports_extension(coherent);
+                let imports = a.physical_device_capabilities().supports_extension(host);
                 let mut extensions = a.required_device_extensions(descriptor.required_features);
                 if uncached {
                     extensions.push(coherent);
+                }
+                if imports {
+                    extensions.push(host);
                 }
                 let mut features = a.physical_device_features(&extensions, descriptor.required_features);
                 // A queue of the family that only copies, if there is one, beside wgpu's: the copy engine (`Dma`).
@@ -260,12 +272,12 @@ impl Gpu {
                 let info = features.add_to_device_create(info);
                 let raw = a.shared_instance().raw_instance().create_device(a.raw_physical_device(), &info, None).ok()?;
                 let open = a.device_from_raw(raw, None, &extensions, descriptor.required_features, &descriptor.memory_hints, 0, 0).ok()?;
-                Some((open, uncached, copier))
+                Some((open, uncached, copier, imports))
             })
         };
-        let ((device, queue), uncached, copier) = match opened {
-            Some((open, uncached, copier)) => (unsafe { adapter.create_device_from_hal(open, &descriptor, None) }.map_err(|e| e.to_string())?, uncached, copier),
-            None => (pollster::block_on(adapter.request_device(&descriptor, None)).map_err(|e| e.to_string())?, false, None),
+        let ((device, queue), uncached, copier, imports) = match opened {
+            Some((open, uncached, copier, imports)) => (unsafe { adapter.create_device_from_hal(open, &descriptor, None) }.map_err(|e| e.to_string())?, uncached, copier, imports),
+            None => (pollster::block_on(adapter.request_device(&descriptor, None)).map_err(|e| e.to_string())?, false, None, false),
         };
         let (raw, memory, instance, physical) = unsafe {
             device.as_hal::<Vulkan, _, _>(|d| {
@@ -288,9 +300,95 @@ impl Gpu {
             let pool = raw.create_command_pool(&info, None).ok()?;
             Some(Dma { families: [0, family], raw: raw.clone(), queue: raw.get_device_queue(family, 0), pool: Arc::new(std::sync::Mutex::new(pool)) })
         });
-        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, own: false, events })
+        let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
+        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, own: false, events, rooms: Default::default(), period })
     }
 
+    /// Vulkan's device under wgpu's, for what is freed outside `Gpu` (`free`'s call, where no `Gpu` is at hand).
+    pub fn raw(&self) -> ash::Device {
+        self.raw.clone()
+    }
+
+    /// What `Importer::import` needs of the device, for a thread of the load's own: None where the
+    /// device cannot take RAM the process allocated (VK_EXT_external_memory_host).
+    pub fn importer(&self) -> Option<Importer> {
+        let families = self.dma.as_ref().map(|d| d.families);
+        self.imports.then(|| Importer { device: self.device.clone(), raw: self.raw.clone(), instance: self.instance.clone(), memory: self.memory, families })
+    }
+}
+
+/// The device as `Importer::import` needs it (`Gpu::importer`), which a thread of its own may own:
+/// the driver took 0.6 s a GB of RAM on this PC, and the engine goes on meanwhile.
+pub struct Importer {
+    device: wgpu::Device,
+    raw: ash::Device,
+    instance: ash::Instance,
+    memory: vk::PhysicalDeviceMemoryProperties,
+    families: Option<[u32; 2]>, // wgpu's and the copy engine's, where there is one: buffers for both
+}
+
+impl Importer {
+    /// Pieces of RAM this process allocated, each `(at, bytes)`, as buffers the GPU copies from
+    /// and kernels bind (VK_EXT_external_memory_host): the CPU goes on reading and writing them
+    /// as before, cached, and the GPU reaches the same bytes over its link with no copy through
+    /// other memory. The driver keeps what it takes in place, as a lock does. `at` and `bytes`
+    /// are multiples of the device's alignment for this (4 KiB on this PC's driver). Takes the
+    /// pieces in order until the driver refuses one, and returns those it took, each with its
+    /// raw buffer and memory (`Gpu::free` gives the memory back once wgpu has dropped the buffer
+    /// and the GPU is done with it).
+    ///
+    /// Safety: the memory stays allocated, at the same place, for as long as the buffers are used.
+    pub unsafe fn import(&self, pieces: &[(usize, usize)]) -> Vec<(wgpu::Buffer, vk::Buffer, vk::DeviceMemory)> {
+        let mut made = vec![];
+        for &(at, bytes) in pieces {
+            let Some((buffer, memory)) = self.import_one(at as *mut u8, bytes as u64) else { break };
+            let desc = wgpu::BufferDescriptor { label: None, size: bytes as u64, usage: U::STORAGE | U::COPY_SRC | U::COPY_DST, mapped_at_creation: false };
+            made.push((self.device.create_buffer_from_hal::<Vulkan>(wgpu::hal::vulkan::Device::buffer_from_raw(buffer), &desc), buffer, memory));
+        }
+        made
+    }
+
+    /// `import` of one piece: its buffer and memory; None where the driver refuses it.
+    unsafe fn import_one(&self, at: *mut u8, bytes: u64) -> Option<(vk::Buffer, vk::DeviceMemory)> {
+        use vk::ExternalMemoryHandleTypeFlags as H;
+        let ext = ash::ext::external_memory_host::Device::new(&self.instance, &self.raw);
+        let mut props = vk::MemoryHostPointerPropertiesEXT::default();
+        if (ext.fp().get_memory_host_pointer_properties_ext)(self.raw.handle(), H::HOST_ALLOCATION_EXT, at as *const _, &mut props) != vk::Result::SUCCESS {
+            return None;
+        }
+        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(H::HOST_ALLOCATION_EXT);
+        let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        let info = vk::BufferCreateInfo::default().size(bytes).usage(usage).push_next(&mut external);
+        let info = match &self.families {
+            Some(families) => info.sharing_mode(vk::SharingMode::CONCURRENT).queue_family_indices(families),
+            None => info,
+        };
+        let buffer = self.raw.create_buffer(&info, None).ok()?;
+        let need = self.raw.get_buffer_memory_requirements(buffer);
+        let types = &self.memory.memory_types[..self.memory.memory_type_count as usize];
+        // Of the kinds the driver allows for this RAM, one the CPU caches if there is one.
+        let index = (0..types.len()).filter(|&i| need.memory_type_bits & props.memory_type_bits & 1 << i != 0).max_by_key(|&i| types[i].property_flags.contains(vk::MemoryPropertyFlags::HOST_CACHED));
+        let made = index.filter(|_| need.size <= bytes).and_then(|index| {
+            let mut import = vk::ImportMemoryHostPointerInfoEXT::default().handle_type(H::HOST_ALLOCATION_EXT).host_pointer(at as *mut _);
+            let info = vk::MemoryAllocateInfo::default().allocation_size(bytes).memory_type_index(index as u32).push_next(&mut import);
+            let memory = self.raw.allocate_memory(&info, None).ok()?;
+            if self.raw.bind_buffer_memory(buffer, memory, 0).is_err() {
+                self.raw.free_memory(memory, None);
+                return None;
+            }
+            Some(memory)
+        });
+        match made {
+            Some(memory) => Some((buffer, memory)),
+            None => {
+                self.raw.destroy_buffer(buffer, None);
+                None
+            }
+        }
+    }
+}
+
+impl Gpu {
     /// A raw buffer's making: of `bytes` for `usage`, and for both queues where there is a copy engine.
     fn made(&self, bytes: u64, usage: vk::BufferUsageFlags) -> vk::BufferCreateInfo<'_> {
         let info = vk::BufferCreateInfo::default().size(bytes).usage(usage);
@@ -750,6 +848,27 @@ impl Gpu {
         });
     }
 
+    /// From this point of `encoder` on, the GPU waits until the CPU sets `event`, which it does once
+    /// copies of the copy engine (`Dma::copy`) are done: what they wrote is seen by all that follows,
+    /// as after `barrier`.
+    pub fn wait_for_copies(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
+        let all = vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE;
+        let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::HOST_WRITE | vk::AccessFlags::MEMORY_WRITE).dst_access_mask(all);
+        self.record(encoder, |raw, commands| unsafe {
+            raw.cmd_wait_events(commands, &[event], vk::PipelineStageFlags::HOST, vk::PipelineStageFlags::ALL_COMMANDS, &[barrier], &[], &[]);
+        });
+    }
+
+    /// `wait_for_cpu` where kernels after it, and not only copies, read what the CPU wrote before
+    /// setting `event` (into VRAM it writes, `vram_mapped`, or into host buffers).
+    pub fn wait_for_cpu_kernels(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
+        let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::HOST_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::SHADER_READ);
+        let to = vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::COMPUTE_SHADER;
+        self.record(encoder, |raw, commands| unsafe {
+            raw.cmd_wait_events(commands, &[event], vk::PipelineStageFlags::HOST, to, &[barrier], &[], &[]);
+        });
+    }
+
     /// At this point of `encoder` the GPU sets `event` once all before it is done, with what
     /// copies wrote into host buffers visible to the CPU.
     pub fn signal_cpu(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
@@ -757,6 +876,17 @@ impl Gpu {
         self.record(encoder, |raw, commands| unsafe {
             let (transfer, host) = (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST);
             raw.cmd_pipeline_barrier(commands, transfer, host, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+            raw.cmd_set_event(commands, event, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
+        });
+    }
+
+    /// `signal_cpu` where kernels as well as copies wrote into host buffers (`host_storage`): the
+    /// event is set once all before it is done, with what either wrote visible to the CPU.
+    pub fn signal_cpu_written(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
+        let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+        self.record(encoder, |raw, commands| unsafe {
+            let (from, host) = (vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST);
+            raw.cmd_pipeline_barrier(commands, from, host, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
             raw.cmd_set_event(commands, event, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
         });
     }
@@ -800,10 +930,43 @@ impl Gpu {
 
     /// The first `count` places of `pool` in nanoseconds, all of them written by work that is done.
     pub fn stamped(&self, pool: vk::QueryPool, count: u32) -> Vec<u64> {
-        let period = unsafe { self.instance.get_physical_device_properties(self.physical) }.limits.timestamp_period as f64;
         let mut ticks = vec![0u64; count as usize];
         unsafe { self.raw.get_query_pool_results(pool, 0, &mut ticks, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT) }.expect("reading timestamps");
-        ticks.iter().map(|&t| (t as f64 * period) as u64).collect()
+        ticks.iter().map(|&t| (t as f64 * self.period) as u64).collect()
+    }
+
+    /// `stamps`, with room in RAM for its `count` places, which `copy_stamps` fills on the GPU and
+    /// `stamped_in_ram` reads. Reading a run's 123 places from the driver (`stamped`) took the CPU
+    /// some 0.34 ms after each run of Qwen4-35B-A3B, between its logits and its picks.
+    pub fn stamps_in_ram(&self, count: u32) -> vk::QueryPool {
+        let pool = self.stamps(count);
+        let (buffer, at, raw) = self.host_raw(count as u64 * 8, true);
+        std::mem::forget(buffer); // never freed, like the pool
+        let event = self.event();
+        self.rooms.lock().unwrap().push((pool, raw, at as usize, event));
+        pool
+    }
+
+    /// At this point of `encoder`, once the places before it are written, the first `count` places
+    /// of a pool of `stamps_in_ram` copied into its room in RAM, and its event set behind them.
+    /// Nothing for another pool.
+    pub fn copy_stamps(&self, encoder: &mut wgpu::CommandEncoder, pool: vk::QueryPool, count: u32) {
+        let Some(&(_, room, _, event)) = self.rooms.lock().unwrap().iter().find(|r| r.0 == pool) else { return };
+        self.record(encoder, |raw, commands| unsafe {
+            raw.cmd_copy_query_pool_results(commands, pool, 0, count, room, 0, 8, vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT);
+        });
+        self.signal_cpu(encoder, event);
+    }
+
+    /// `stamped` from the room in RAM that `copy_stamps` filled, once its event is set (and the
+    /// event reset for the next copy); None for a pool of `stamps`.
+    pub fn stamped_in_ram(&self, pool: vk::QueryPool, count: u32) -> Option<Vec<u64>> {
+        let (at, event) = self.rooms.lock().unwrap().iter().find(|r| r.0 == pool).map(|r| (r.2 as *const u64, r.3))?;
+        self.wait_for_gpu(event);
+        // Safety: `count` words of mapped RAM, written by the GPU before the event.
+        let at: Vec<u64> = (0..count as usize).map(|i| (unsafe { std::ptr::read_volatile(at.add(i)) } as f64 * self.period) as u64).collect();
+        self.reset(event);
+        Some(at)
     }
 
     /// Records raw Vulkan commands at this point of `encoder`.

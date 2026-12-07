@@ -2,8 +2,8 @@
 
 The current numbers in one place, each with where it was measured. The records around this page
 say how each came to be; when a newer measurement replaces one here, this page changes with it.
-Last brought up to date: on 2026-12-06, Qwen4-35B-A3B's reading and writing, measured that night on
-`4963b5f` (below, "Reading and writing after the second round"); the rest of its section and the defaults on
+Last brought up to date: on 2026-12-07, Qwen4-35B-A3B's reading and writing, measured that morning on
+`2442db6` (below, "Reading and writing after the fourth round"); the rest of its section and the defaults on
 2026-12-05, from the records and nothing re-measured; the Qwen3.8-Flash-Next sections were not re-checked:
 their sessions are of 2026-12-04, the code reply with the head and the moves of 2026-12-02 and 2026-12-04
 (the ninth and tenth kernel passes), the rest of 2026-11-30, `main` at `9890c66`. The engine runs two
@@ -73,6 +73,20 @@ costs 11.3 ms and each further one 2 to 3, and after its picks a pass waits for 
 RAM's rate. Comparing two builds' writing needs one text followed by both: a text depends on which
 experts VRAM holds, and that on the GPU memory free at the load.
 
+**Reading and writing after the fourth round of 2026-12-07** (the same file and text; the round's start `8b63c8f`
+against `2442db6`, A B A in one job a load; [qwen4-35b.md](qwen4-35b.md), "A fourth round on reading and writing";
+every gate holds its hash):
+
+| | Written, tok/s | Read, tok/s |
+|---|---|---|
+| `8b63c8f`, 5,356 experts in VRAM | 110.72 | 1,030.07 |
+| `2442db6` | 114.73, 114.72 | 1,028.06, 1,026.98 |
+| `8b63c8f`, the 1,899 experts a full context of 262,144 leaves VRAM (16-bit keys) | 92.02 | 897.97 |
+| `2442db6` | 102.21, 101.64 | 898.80, 898.42 |
+
+A tool result of 256 to 1,024 tokens reads 28 to 35% faster at a full context's load; a long read there is 7.6% faster
+once the GPU has taken the store's RAM, some 5 s into the first such read (`KEYHOLE_SCRATCH_RAM=0` turns it off).
+
 **Reading and writing after the second round of 2026-12-06** (the same file, the first round's build
 `97ceee3` against `4963b5f`, in turn, the same kept text followed; [qwen4-35b.md](qwen4-35b.md), "A second
 round on reading and writing"; every change keeps the sums and their order, and every gate its hash):
@@ -123,7 +137,11 @@ a token"). With 16-bit keys at 120,000 positions: 89.47 tok/s for 80.06 with 32-
 likely token at 237 of 249 and KL 8.31e-3 ("16-bit keys and values at 120,000 positions"); the engine
 holds them in 16 bits past a context of 131,072 (`KEYHOLE_KV16`, set by the app and by `chat.sh`). Keeping
 the old keys in RAM was exact and gained nothing on balance
-([negative-results.md](../docs/negative-results.md), "A long context's old keys and values in RAM").
+([negative-results.md](../docs/negative-results.md), "A long context's old keys and values in RAM"). Where VRAM
+holds a full context's 1,899 experts, the GPU's cache warm-up now reads the next layer's weights while it waits for
+the CPU's experts, in the runs where the CPU computes a fifth of the picks or more (`KEYHOLE_WARM=share`, which the
+4-bit and 5-bit words set): 4.4 and 5.5% more written there in two jobs, no loss at the word's load
+([qwen4-35b.md](qwen4-35b.md), "The cache warm-up where VRAM holds few experts").
 
 **Where its experts sit.** In the 4-bit word VRAM holds about 5,000 of the 10,240 experts (5,400 at a context of
 32,768 with the word's settings) and serves 86 to 93% of a token's picks, and 16 GB of RAM holds every other expert, so no token
@@ -199,7 +217,8 @@ GPU memory left for other programs, and the drive's read rule `c2count2rank5`
 variable.
 
 `chat.sh qwen4-35b-q4` (Qwen4-35B-A3B's 4-bit-experts file, exact): the head, with its 4-bit copy where
-that is there, a checking run in one piece (`KEYHOLE_HALVES=0`), the head's list (`KEYHOLE_HEAD_LIST=65536`),
+that is there, a checking run in one piece (`KEYHOLE_HALVES=0`), the cache warm-up by the CPU's share
+(`KEYHOLE_WARM=share`), the head's list (`KEYHOLE_HEAD_LIST=65536`),
 16 GB of RAM for experts, which hold every expert VRAM does not ([qwen4-35b.md](qwen4-35b.md), "The experts in
 4 bits"); the 8-bit words set `KEYHOLE_WARM=64` and the list, with 24 GB. Past a context of 131,072 the
 keys and values are held in 16 bits (`KEYHOLE_KV16=1`).

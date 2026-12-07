@@ -26,13 +26,19 @@ export function gitBash(given) {
 /** Runs a program to its end and gives its output (standard output and error as they came, the first HEAD and
  *  the last TAIL characters, up to AFTER_MS after the program itself ended: what it left running in the
  *  background runs on, unwaited for), its exit status, and why it was killed if it was: after `seconds`, or when
- *  `signal` says stop. It is killed by its process id, with everything it started. `shell`: the program is
- *  Git's bash. What that starts, Windows does not know as its children (a program of Git's replaces the shell's
- *  copy that started it, and the trace of whose child it was goes with that copy), so `taskkill /T` alone left
- *  a `sleep` running; Git's own `ps` knows them: all in the shell's process group, and their children. */
-export function run(program, args, { seconds, signal, env, shell }) {
+ *  `signal` says stop. It is killed by its process id, with everything it started. `job` (job.mjs): on Windows the
+ *  program runs through the engine's `job run`, in the host's job and in one of its own, so that killing that
+ *  runner ends the program with all it started, and what it leaves running ends with the host. Without a job,
+ *  `shell`: the program is Git's bash. What that starts, Windows does not know as its children (a program of Git's
+ *  replaces the shell's copy that started it, and the trace of whose child it was goes with that copy), so
+ *  `taskkill /T` alone left a `sleep` running; Git's own `ps` knows them: all in the shell's process group, and
+ *  their children. */
+export function run(program, args, { seconds, signal, env, shell, job }) {
     return new Promise(resolve => {
-        const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env, detached: !WINDOWS });
+        const jobbed = WINDOWS && !!job;
+        const child = jobbed
+            ? spawn(job.exe, ["job", "run", job.name, program, ...args], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env })
+            : spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env, detached: !WINDOWS });
         let head = "", tail = "", left = 0, why = "";
         const take = text => {
             const room = HEAD - head.length;
@@ -45,7 +51,7 @@ export function run(program, args, { seconds, signal, env, shell }) {
             if (why || !child.pid) return;
             why = reason;
             if (!WINDOWS) try { return process.kill(-child.pid, "SIGKILL"); } catch { return; }
-            if (!shell) return end([child.pid]);
+            if (jobbed || !shell) return end([child.pid]); // the runner's own job ends all the program started
             let listed = "";
             const ps = spawn(program, ["-c", "ps -e"], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env });
             ps.stdout.on("data", chunk => (listed += chunk));

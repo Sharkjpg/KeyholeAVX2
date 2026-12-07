@@ -29,7 +29,9 @@ use super::*;
 /// the code reply ran 53.9 tok/s with it and 54.5 without: a pass's checking run of 4 gained
 /// 0.8 ms of the GPU, and the CPU spent 1.8 ms more encoding, as its pass is encoded for the run
 /// and again for the step made after it (`ahead_for`). So a model with the head has none unless
-/// KEYHOLE_WARM asks for it.
+/// KEYHOLE_WARM asks for it. With KEYHOLE_WARM=share, a run has it only while the CPU computes SHARE
+/// of the picks or more (`Qwen4::warming`): where VRAM holds few experts, as a long context leaves
+/// Qwen4-35B-A3B's (results/qwen4-35b.md, "The cache warm-up where VRAM holds few experts").
 pub(super) struct WarmUp {
     pipes: Vec<ComputePipeline>,     // by how many buffers a layer's read binds (`warm_kernel`)
     binds: Vec<(usize, BindGroup)>,  // [layer l]: the read in layer l's wait, of layer l + 1's weights
@@ -128,6 +130,11 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups
 ";
     s
 }
+
+// Safety: `word` is written only by `begin` and `done`, which the run's own thread calls; the thread
+// that makes the next runs' commands meanwhile (`Qwen4::step_inner`) only records them (`encode_start`,
+// `encode`), which reads the pipelines and bind groups alone.
+unsafe impl Sync for WarmUp {}
 
 impl WarmUp {
     /// The warm-up of a model whose layers' kernels up to the picks read `reads` ([layer]: its

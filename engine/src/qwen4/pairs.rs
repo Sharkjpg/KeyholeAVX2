@@ -34,7 +34,7 @@
 //! between any two reads of the same text (qwen4.rs, "The context goes back"). The picks are
 //! the ones the model makes.
 
-use super::batch::{settle_first, Settle};
+use super::batch::{settle_first, trading_halves, Joint, Settle};
 use super::*;
 
 /// The least piece that goes as a pair of its halves (`Qwen4::halves`).
@@ -55,6 +55,7 @@ pub(super) struct Pair {
     pub(super) staging: [Buffer; 3], // its picks, h′ and guesses read back, as `Rows`
     pub(super) hot: Vec<[BindGroup; 3]>,     // as `Grouped`'s, on B's h′
     pub(super) scratch: Vec<[BindGroup; 3]>, // [layer]: likewise
+    pub(super) scratch_big: Vec<[BindGroup; 3]>, // [layer]: likewise
     pub(super) sum: BindGroup,
     /// The scratch's way in for B, as `Grouped::from`: two buffers of its own, so that A's and
     /// B's packing wait each for its own copies only.
@@ -116,22 +117,36 @@ impl Qwen4 {
     /// 210 positions deep in a context), whose GPU waited for the CPU's experts 20 to 38% of a
     /// layer: in a pair one half's CPU experts run under the other's layer. KEYHOLE_HALVES_FROM=N
     /// sets the least piece (0: none).
-    pub(super) fn halves(&self, run: &[u32]) -> Option<usize> {
+    ///
+    /// A piece that trades, of any length a piece has, goes as its halves too (`Joint`; true
+    /// beside the place it is cut): its layer's choices are made once, by the whole's picks, so
+    /// that each position is computed where the piece alone computes it and in the same order, and
+    /// it leaves RAM and VRAM as the piece alone leaves them. Both halves' picks are waited for
+    /// before the first half's experts; the second half's CPU experts still run under the first's
+    /// next layer. Served sessions' lone pieces of 256 to 1,024 positions (a picture's 757, a
+    /// file's few hundred) were 31 to 70% of their reading, their GPU idle 25 to 50% of a layer for
+    /// the CPU's experts. KEYHOLE_TRADING_HALVES=0: such a piece goes alone, as before.
+    pub(super) fn halves(&self, run: &[u32]) -> Option<(usize, bool)> {
         static FROM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let from = *FROM.get_or_init(|| std::env::var("KEYHOLE_HALVES_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(HALVES_FROM));
         let (n, at) = (run.len(), run.len() / 2);
         let quiet = n < self.trades || self.still;
-        (self.pair.is_some() && from > 0 && n >= from && n < self.long && quiet && at > self.short && (!self.record || n <= self.recorded())).then_some(at)
+        let fits = (quiet && n < self.long) || (!quiet && trading_halves());
+        (self.pair.is_some() && from > 0 && n >= from && fits && at > self.short && (!self.record || n <= self.recorded())).then_some((at, !quiet))
     }
 
     /// Two pieces of a batch as a pair (module documentation): the logits after the last of
     /// `b`, or with `all` after each of both. The head's run on `a` is made here, between A's
     /// last layer and B's last experts; the caller makes B's, as a piece's. `following`: as
-    /// `piece`'s.
-    pub(super) fn pair(&mut self, a: &[u32], b: &[u32], all: bool, following: &[u32]) -> io::Result<Vec<f32>> {
+    /// `piece`'s. With `joint`, the two are a piece's halves that make its choices together
+    /// (`Joint`).
+    pub(super) fn pair(&mut self, a: &[u32], b: &[u32], all: bool, following: &[u32], joint: bool) -> io::Result<Vec<f32>> {
         let (t0, start, layers) = (Instant::now(), self.ring, self.layers);
         let mut parts = self.pieces_begin(&[a, b])?;
         let (mut second, mut first) = (parts.pop().expect("B"), parts.pop().expect("A"));
+        if joint {
+            (first.whole, second.whole) = (a.len() + b.len(), a.len() + b.len());
+        }
         if self.hist.0 == 0 {
             self.rows_ahead(following); // the rows were taken before the first layer
         }
@@ -143,7 +158,15 @@ impl Qwen4 {
             // Each piece's RAM's room once its next layer is submitted (`layer_settle`), the
             // first's before the second's experts of the layer, as it was.
             let (ahead, uses) = self.layer_picks(&mut first, l)?;
-            let mut settling = Some(self.layer_experts(&mut first, l, ahead, &uses, Settle::First)?);
+            // A piece's halves: B's picks too before A's experts, the layer's choices the whole's.
+            let (mut together, mut theirs) = (None, None);
+            if joint {
+                let (ahead, more) = self.layer_picks(&mut second, l)?;
+                let uses = uses.iter().zip(&more).map(|(a, b)| a + b).collect();
+                together = Some(Joint { uses, picks: [&first.picks[..], &second.picks[..]].concat(), split: first.count, made: None });
+                theirs = Some((ahead, more));
+            }
+            let mut settling = Some(self.layer_experts(&mut first, l, ahead, &uses, Settle::First, together.as_mut())?);
             let mut used = None;
             if settle_first() || l + 1 == layers {
                 used = self.layer_settle(&mut first, settling.take().expect("A's layer"))?;
@@ -165,8 +188,11 @@ impl Qwen4 {
                 used = self.layer_settle(&mut first, settling)?;
             }
             let used = used.expect("what A used of the layer");
-            let (ahead, uses) = self.layer_picks(&mut second, l)?;
-            let mut settling = Some(self.layer_experts(&mut second, l, ahead, &uses, Settle::Second(used))?);
+            let (ahead, uses) = match theirs {
+                Some(picked) => picked,
+                None => self.layer_picks(&mut second, l)?,
+            };
+            let mut settling = Some(self.layer_experts(&mut second, l, ahead, &uses, Settle::Second(used), together.as_mut())?);
             if settle_first() {
                 self.layer_settle(&mut second, settling.take().expect("B's layer"))?;
             }

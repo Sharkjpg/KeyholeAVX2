@@ -203,6 +203,12 @@ pub(super) struct Split {
     /// half of the run's, of two the fewer; Some(n), n (KEYHOLE_HALVES=n); None, the run goes in
     /// one piece (KEYHOLE_HALVES=0).
     pub(super) half: Option<usize>,
+    /// With `half`, only while the CPU computes a share of the picks of SHARE or more
+    /// (`Qwen4::halving`, KEYHOLE_HALVES=share): where VRAM holds few of the experts, as a long
+    /// context leaves it, the halves overlap the CPU's experts with the GPU's part; where it holds
+    /// most, the GPU is the one waited for, and the halves' second pass over the layer's weights
+    /// costs more than they hide (results/qwen4-35b.md, "The experts in 4 bits, and what a pass needs").
+    pub(super) by_share: bool,
     pub(super) last: Option<usize>, // the first half of the checking run last made, for `take_back`
 }
 
@@ -354,6 +360,13 @@ impl Qwen4 {
         let mut floors: Vec<f64> = (0..self.draft.min(self.short - 1).min(self.ctx - self.pos - 1)).map(|made| self.floor(made)).collect();
         floors.truncate(floors.iter().position(|&floor| floor > 1.0).unwrap_or(floors.len()));
         let (most, floor_at) = (floors.len(), |made: usize| floors[made]);
+        // The n-gram rows of the run the pass would check if drafting stopped here, read while the
+        // CPU waits for the draft step (`rows_ahead`; again with each draft): the checking run
+        // finds them asked for. Asked for at the run's start they took the CPU some 0.1 to 0.14 ms
+        // before its first submission.
+        if super::encode::between() {
+            self.rows_ahead(&[token]);
+        }
         let (first, copy) = (token, self.copy_found(token));
         if let Some(lookup) = &mut self.lookup {
             lookup.pending.clear();
@@ -470,6 +483,9 @@ impl Qwen4 {
                         break;
                     }
                     self.head_run(self.pos + drafts.len(), &[token], 0, true, None, 0);
+                    if super::encode::between() {
+                        self.rows_ahead(&[&[first][..], &drafts].concat()); // while the step runs, as above
+                    }
                     continue;
                 }
                 if sure < floor_at(made) {
@@ -482,6 +498,9 @@ impl Qwen4 {
                     break;
                 }
                 self.head_run(self.pos + drafts.len(), &[token], 0, true, None, 0);
+                if super::encode::between() {
+                    self.rows_ahead(&[&[first][..], &drafts].concat()); // while the step runs, as above
+                }
             }
             let t0 = Instant::now();
             let copying = packer.map_or(vec![], |h| h.join().expect("packing the moves"));
@@ -819,15 +838,16 @@ impl Qwen4 {
     /// `guess_given` where the caller's draws are known (`Qwen4::draws`): the positions of the run's
     /// `tokens` the caller will keep and the token it will draw after them, from the run's logits
     /// (`logits`, read before this) with the numbers its draws will take, one a position in order
-    /// (`Draws::pick_logits`): the caller's own picks where it draws so, where the GPU's most likely
-    /// token is what a draw takes at some 87% of passes.
-    pub(super) fn guess_drawn(&mut self, tokens: &[u32], checked: bool, draws: crate::sampling::Draws) {
+    /// (`Draws::pick_logits`) from `logits`, the run's as `step_inner` reads them: the caller's own
+    /// picks where it draws so, where the GPU's most likely token is what a draw takes at some 87% of
+    /// passes.
+    pub(super) fn guess_drawn(&mut self, tokens: &[u32], checked: bool, draws: crate::sampling::Draws, logits: &[f32]) {
         let vocab = self.vocab;
         let mut kept = 1;
-        let mut token = draws.pick_logits(1, &self.logits[..vocab]);
-        while kept < tokens.len() && token == tokens[kept] && (kept + 1) * vocab <= self.logits.len() {
+        let mut token = draws.pick_logits(1, &logits[..vocab]);
+        while kept < tokens.len() && token == tokens[kept] && (kept + 1) * vocab <= logits.len() {
             kept += 1;
-            token = draws.pick_logits(kept, &self.logits[(kept - 1) * vocab..][..vocab]);
+            token = draws.pick_logits(kept, &logits[(kept - 1) * vocab..][..vocab]);
         }
         if kept < tokens.len() && token == tokens[kept] {
             // The run's logits stop short of its positions: the most likely token's guess.

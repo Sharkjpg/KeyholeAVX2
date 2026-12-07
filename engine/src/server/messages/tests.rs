@@ -126,7 +126,7 @@ fn a_picture_the_server_sees_is_its_tokens() {
                      {{"role": "assistant", "content": [{{"type": "tool_use", "id": "t", "name": "Read", "input": {{"file_path": "shot.png"}}}}]}},
                      {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "t", "content": [{{"type": "image", "keyhole_grid": [40, 40], "source": {{"type": "base64", "media_type": "image/png", "data": "{data}"}}}}]}},
                                                   {{"type": "text", "text": "And now?"}}]}}]}}"#)).unwrap();
-    let eyes = Eyes { file: Default::default(), cap: 1024, seen: vec![] };
+    let eyes = Eyes::new(Default::default(), 1024);
     let mut body = request(DOT);
     let looks = look(Some(&eyes), &mut body);
     assert_eq!(looks.iter().map(|l| (l.grid, l.pixels.as_ref().map(|p| (p.0, p.1)))).collect::<Vec<_>>(), [([3, 3], Some((1, 1))); 2]);
@@ -299,20 +299,16 @@ fn read(reader: &mut qwen::Reader, vocab: &[String], ids: &[u32], end: u32, said
 
 #[test]
 fn thinking_closed_at_its_cap() {
-    use super::super::{request::closing, Render};
+    use super::super::request::{closing, think_cap};
     let (tok, vocab) = bytes_and_tags();
-    // The cap follows the effort, in the Messages API's word and in chat completions'.
-    let cap = |text: &str, render: Render| super::super::request(&tok, Format::Qwen, (1.0, 1.0, None), &Json::parse(text).unwrap(), render, &mut |_: &[u32], _: &Message| None, (None, Default::default())).unwrap().think;
+    // The cap is half of the reply's room, whatever the effort: its max_tokens, or the context left where that is
+    // less; KEYHOLE_THINK in its place, 0 for none.
+    assert_eq!(think_cap(8192, 200_000, None), 4096);
+    assert_eq!(think_cap(65536, 200_000, None), 32768);
+    assert_eq!(think_cap(usize::MAX, 30_000, None), 15_000);
+    assert_eq!(think_cap(8192, 200_000, Some(512)), 512);
+    assert_eq!(think_cap(8192, 200_000, Some(0)), usize::MAX);
     let ask = r#""messages": [{"role": "user", "content": "Make a page."}]"#;
-    assert_eq!(cap(&format!(r#"{{{ask}, "output_config": {{"effort": "low"}}}}"#), super::prompt), 1024);
-    assert_eq!(cap(&format!(r#"{{{ask}, "output_config": {{"effort": "high"}}}}"#), super::prompt), 4096);
-    assert_eq!(cap(&format!(r#"{{{ask}, "output_config": {{"effort": "xhigh"}}}}"#), super::prompt), 8192);
-    assert_eq!(cap(&format!(r#"{{{ask}, "output_config": {{"effort": "max"}}}}"#), super::prompt), 16384);
-    assert_eq!(cap(&format!("{{{ask}}}"), super::prompt), 4096);
-    assert_eq!(cap(&format!(r#"{{{ask}, "reasoning_effort": "medium"}}"#), super::super::prompt), 2048);
-    assert_eq!(cap(&format!(r#"{{{ask}, "reasoning_effort": "minimal"}}"#), super::super::prompt), 1024);
-    assert_eq!(cap(&format!(r#"{{{ask}, "reasoning_effort": "xhigh"}}"#), super::super::prompt), 8192);
-    assert_eq!(cap(&format!(r#"{{{ask}, "reasoning_effort": "max"}}"#), super::super::prompt), 16384);
 
     // The model thinks on; at a cap of 8 tokens the server writes the close, and the model's call follows it.
     let body = |extra: &str| Json::parse(&format!(r#"{{{ask}, "tools": [{{"name": "Read", "input_schema": {{"type": "object", "properties": {{"file_path": {{"type": "string"}}}}}}}}]{extra}}}"#)).unwrap();
@@ -922,7 +918,7 @@ fn short_forms() {
                      {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "t", "content": [{{"type": "text", "text": "shot.png:"}}, {image}]}}]}},
                      {{"role": "assistant", "content": [{{"type": "tool_use", "id": "u", "name": "Read", "input": {{"file_path": "shot.png"}}}}]}},
                      {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "u", "content": [{image}]}}]}}]}}"#)).unwrap();
-    let eyes = Eyes { file: Default::default(), cap: 1024, seen: vec![] };
+    let eyes = Eyes::new(Default::default(), 1024);
     let looks = look(Some(&eyes), &mut body);
     let (ids, _, cut) = super::prompt(&tok, Format::Qwen, &body, &mut *none, 1).unwrap();
     assert_eq!((looks.len(), &cut.unseen[..]), (3, &[1][..]));

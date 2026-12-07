@@ -3,7 +3,7 @@
 use super::conversation::{Call, Event};
 use super::http::{error, event, gone, now, reply};
 use super::repeats::{markup, Repeats, Turn, LOOP_REPLY, LOOP_THINKING};
-use super::request::{closing, ending, feed, prompt, system_end, Request};
+use super::request::{closing, ending, feed, prompt, system_end, think_cap, Request};
 use super::shed::{mark, noted, Made, HELD, HELD_LINE};
 use super::Server;
 use crate::gguf;
@@ -91,18 +91,12 @@ impl Server {
     /// times; the client sees only what follows. Else, and after the last try, the reply ends without the call,
     /// with a line that says so (`HELD_LINE`).
     pub(super) fn generate(&mut self, s: &TcpStream, r: Request, id: &str, say: &mut dyn FnMut(Option<&Event>, usize) -> bool) -> io::Result<Reply> {
-        let Request { prompt, pictures, marks, tools, mut sampler, limit, think, no_tools, restart, at, made, .. } = r;
+        let Request { prompt, pictures, marks, tools, mut sampler, limit, no_tools, restart, at, made, .. } = r;
         let ctx = self.m.ctx;
-        // For measuring (the module's documentation): another cap at every effort, another close. Else the
-        // effort's cap, and never more than half of the reply's room: a client that leaves little (Claude Code
-        // asks for less as the context fills, down to 3,000 tokens) would get a reply that thinks to its cap and
-        // has no room left to act. The usual 8,192 and 16,384 tokens leave the caps up to high as they are; xhigh's
-        // needs 16,384, max's 32,768.
-        let think = match std::env::var("KEYHOLE_THINK").ok().and_then(|v| v.parse().ok()) {
-            Some(0) => usize::MAX,
-            Some(n) => n,
-            None => think.min(limit.min(ctx.saturating_sub(prompt.len())) / 2),
-        };
+        // Thinking up to half of the reply's room (`think_cap`): a client that leaves little (Claude Code asks for less
+        // as the context fills, down to 3,000 tokens) would else get a reply that thinks to its end and has no room
+        // left to act. For measuring (the module's documentation): another cap, another close.
+        let think = think_cap(limit, ctx.saturating_sub(prompt.len()), std::env::var("KEYHOLE_THINK").ok().and_then(|v| v.parse().ok()));
         let close = std::env::var("KEYHOLE_THINK_CLOSE").unwrap_or_else(|_| qwen::CLOSE.into());
         let t0 = Instant::now();
         let restarted = if restart && self.m.no_wait {

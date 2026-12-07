@@ -256,6 +256,189 @@ pub fn attend_groups(heads: usize, kv: usize, budget: usize) -> usize {
     (4 * budget + 3).div_ceil(64 / (heads / kv))
 }
 
+/// ATTEND of a step or a short run in two kernels, its sums by four workgroups a head and position
+/// where ATTEND has one. ATTEND's 256 threads are four classes of 64 (lane / 64): the thread of
+/// class r and dims d adds the values of the positions the query reads whose index is r mod 4, in
+/// order, and the classes are added at the end (r 0 and 2, 1 and 3, then the two). In
+/// ATTEND_CLASS a workgroup of 64 threads takes one class of one head and position: thread d adds
+/// what ATTEND's thread of lane 64 r + d adds, in its order, AHEAD values asked for at once, into
+/// `parts`. Each class's workgroup takes the scores' maximum (exact in any order) and their
+/// exponentials' sum (each of ATTEND's 256 lanes' own sum by ATTEND's loop, then FOLD's tree) for
+/// itself, a thread asking for its SLOTS scores at once and keeping them in workgroup memory as
+/// ATTEND keeps them. ATTEND_JOIN adds a head's four classes as ATTEND's tree does, each step
+/// through workgroup memory, then divides and gates as ATTEND does. So every word is ATTEND's
+/// (`kbench rewrites class`), and a head's values are read by four compute units, where ATTEND
+/// reads them by one, eight at a time a thread: at Qwen4-35B-A3B's shapes at position 10,300
+/// (`kbench kinds`, ten layers) ATTEND took 0.298 and 0.312 ms in the step, the two kernels with
+/// AHEAD 32 0.214 and 0.214 (with 16, 0.274 and 0.255). Dispatch (4 HEADS, count) and (HEADS, count).
+const ATTEND_CLASS: &str = r#"
+override HEADS: u32;
+override KV: u32;
+override BUDGET: u32;   // complete blocks of 4 the indexer keeps
+const D4 = 64u;   // a head's 256 dims, four at a time
+const SLOTS = SLOTS_N;   // scores a thread holds: (4 BUDGET + 3) / 64, rounded up
+const CLASS = CLASS_N;   // positions of a class at most: (4 BUDGET + 3) / 4, rounded up
+override MOST: u32 = 4u * BUDGET + 3u;    // positions a query reads at most
+
+@group(0) @binding(0) var<uniform> pp: Pos;
+@group(0) @binding(1) var<storage, read> values: array<vec4<f32>>;     // [position in the context][KV][DIM]
+@group(0) @binding(2) var<storage, read> chosen: array<u32>;           // [position][BUDGET]: the blocks IDX_SELECT chose, in order
+@group(0) @binding(3) var<storage, read> scores: array<f32>;           // [position < SHORT][HEADS][MOST]: ATT_SCORES's
+@group(0) @binding(4) var<storage, read_write> parts: array<vec4<f32>>; // [position < SHORT][HEADS][4 classes][D4]
+@group(0) @binding(5) var<storage, read_write> sums: array<f32>;       // [position < SHORT][HEADS]: the exponentials' sum
+
+var<workgroup> red: array<f32, 256>;        // FOLD's `wide`: the maxima, then the 256 lanes' sums
+var<workgroup> numer: array<f32, CLASS>;    // the class's numerators
+var<workgroup> whence: array<u32, CLASS>;   // their places in the context
+var<workgroup> kept: array<f32, MOST>;      // the scores, as ATTEND keeps them
+
+// The context position of the i-th position the query reads: i itself while dense; past the
+// budget, the chosen blocks' positions and then those of the tail, which starts at 4 blocks.
+fn place(at: u32, i: u32, sparse: bool, blocks: u32) -> u32 {
+    if (!sparse) {
+        return i;
+    }
+    if (i < 4u * BUDGET) {
+        return 4u * chosen[at * BUDGET + i / 4u] + i % 4u;
+    }
+    return 4u * blocks + i - 4u * BUDGET;
+}
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) d: u32) {
+    let head = group.x / 4u;
+    let r = group.x % 4u;
+    let at = group.y;
+    let p = pp.pos + at;
+    let blocks = (p + 1u) / 4u; // complete blocks the position sees
+    let sparse = blocks > BUDGET;
+    let n = select(p + 1u, 4u * BUDGET + (p + 1u) % 4u, sparse);
+    let sb = (at * HEADS + head) * MOST;
+    let kv = (head / (HEADS / KV)) * D4; // the head's key and value at position 0
+    // The thread's scores, d + 64 j, all asked for at once, kept as ATTEND keeps them; the maximum.
+    var top = -3.0e38;
+    for (var j = 0u; j < SLOTS; j++) {
+        let i = d + 64u * j;
+        let s = select(-3.0e38, scores[sb + min(i, n - 1u)], i < n);
+        if (i < n) {
+            kept[i] = s;
+        }
+        top = max(top, s);
+    }
+    red[d] = top;
+    for (var half = 32u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (d < half) {
+            red[d] = max(red[d], red[d + half]);
+        }
+    }
+    workgroupBarrier();
+    top = red[0];
+    workgroupBarrier(); // all have read red[0] before it is written again
+    // ATTEND's lane d + 64 m adds the exponentials of its scores d + 64 m + 256 k, k in order: the
+    // thread's four lanes side by side, each its own sum.
+    var sum0 = 0.0;
+    var sum1 = 0.0;
+    var sum2 = 0.0;
+    var sum3 = 0.0;
+    for (var i = d; i < n; i += 256u) {
+        sum0 += exp(kept[i] - top);
+        if (i + 64u < n) {
+            sum1 += exp(kept[i + 64u] - top);
+        }
+        if (i + 128u < n) {
+            sum2 += exp(kept[i + 128u] - top);
+        }
+        if (i + 192u < n) {
+            sum3 += exp(kept[i + 192u] - top);
+        }
+    }
+    red[d] = sum0;
+    red[d + 64u] = sum1;
+    red[d + 128u] = sum2;
+    red[d + 192u] = sum3;
+    for (var half = 128u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (d < half) {
+            red[d] = red[d] + red[d + half];
+        }
+        if (d + 64u < half) {
+            red[d + 64u] = red[d + 64u] + red[d + 64u + half];
+        }
+    }
+    workgroupBarrier();
+    if (r == 0u && d == 0u) {
+        sums[at * HEADS + head] = red[0];
+    }
+    // The class's positions r + 4 k: their numerators and places.
+    for (var k = d; k < CLASS; k += 64u) {
+        let g = r + 4u * k;
+        if (g < n) {
+            numer[k] = exp(kept[g] - top);
+            whence[k] = place(at, g, sparse, blocks);
+        }
+    }
+    workgroupBarrier();
+    let count = (n + 3u - r) / 4u;
+    var acc = vec4<f32>(0.0);
+    var k = 0u;
+    for (; k + AHEAD_N <= count; k += AHEAD_N) {
+        // LOADS
+        // ADDS
+    }
+    for (; k < count; k++) {
+        acc += numer[k] * values[kv + whence[k] * KV * D4 + d];
+    }
+    parts[((at * HEADS + head) * 4u + r) * D4 + d] = acc;
+}
+"#;
+
+/// ATTEND_CLASS's source for a budget of `budget` blocks, `ahead` values asked for at once.
+pub fn attend_class(budget: usize, ahead: usize) -> String {
+    let most = 4 * budget + 3;
+    let loads = (0..ahead).map(|e| format!("        let v{e} = values[kv + whence[k + {e}u] * KV * D4 + d];\n")).collect::<String>();
+    let adds = (0..ahead).map(|e| format!("        acc += numer[k + {e}u] * v{e};\n")).collect::<String>();
+    let source = ATTEND_CLASS
+        .replace("SLOTS_N", &format!("{}u", most.div_ceil(64)))
+        .replace("CLASS_N", &format!("{}u", most.div_ceil(4)))
+        .replace("AHEAD_N", &format!("{ahead}u"))
+        .replace("        // LOADS\n", &loads)
+        .replace("        // ADDS\n", &adds);
+    [POS, &source].concat()
+}
+
+const ATTEND_JOIN: &str = r#"
+override HEADS: u32;
+override KV: u32;
+const D4 = 64u;
+
+@group(0) @binding(0) var<storage, read> parts: array<vec4<f32>>;     // [position][HEADS][4 classes][D4]: ATTEND_CLASS's
+@group(0) @binding(1) var<storage, read> sums: array<f32>;            // [position][HEADS]
+@group(0) @binding(2) var<storage, read> qkv: array<vec4<f32>>;       // [position][HEADS][query DIM, gate DIM], ...: for the gates
+@group(0) @binding(3) var<storage, read_write> att: array<vec4<f32>>; // [position][HEADS][DIM]
+
+var<workgroup> halves: array<vec4<f32>, 128>;   // classes 0 and 2 added, then 1 and 3
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) d: u32) {
+    let head = group.x;
+    let at = group.y;
+    let b = (at * HEADS + head) * 4u * D4 + d;
+    // ATTEND's tree in its steps, each through workgroup memory as ATTEND's: the driver adds a
+    // sum of four held in registers in an order of its own.
+    halves[d] = parts[b] + parts[b + 2u * D4];
+    halves[D4 + d] = parts[b + D4] + parts[b + 3u * D4];
+    workgroupBarrier();
+    let s = halves[d] + halves[D4 + d];
+    let gate = qkv[at * (HEADS + KV) * 2u * D4 + (2u * head + 1u) * D4 + d];
+    att[(at * HEADS + head) * D4 + d] = s / sums[at * HEADS + head] * (1.0 / (1.0 + exp(-gate)));
+}
+"#;
+
+pub fn attend_join() -> String {
+    ATTEND_JOIN.to_string()
+}
+
 /// ATTEND for a run of more than SHORT positions (a batch's piece), a workgroup for one position
 /// and the G query heads that read one key head (`attend_group`): each key and value it loads
 /// serves the G heads. In ATTEND each (head, position) has a workgroup that loads its key head's
@@ -421,6 +604,6 @@ pub fn kv16(source: String) -> String {
     }
     // Each read of a value ends so; its `half4(` was opened above.
     let out = if out.contains("half4(values[") { out.replace("] * KV * D4 + d]", "] * KV * D4 + d])") } else { out };
-    assert!(!out.contains("keys: array<vec4<f32>>") && !out.contains("keys: array<f32>") && (out.contains("pack2x16float") || out.contains("half4(keys[")), "not a kernel of the attention's keys and values, or no longer as kv16 expects it");
+    assert!(!out.contains("keys: array<vec4<f32>>") && !out.contains("keys: array<f32>") && (out.contains("pack2x16float") || out.contains("half4(keys[") || out.contains("half4(values[")), "not a kernel of the attention's keys and values, or no longer as kv16 expects it");
     out
 }

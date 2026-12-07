@@ -337,7 +337,7 @@ context is "auto" or 32,768, 49,152, 65,536, 98,304, 131,072, or 262,144 for Qwe
 | Room left on the GPU for other programs | 1.2 GB | 0.5 to 4 GB, steps of 0.1 | the GPU memory left free at a start (`KEYHOLE_SPARE_GB`) |
 | Stale steps leave from | 0 (off) | 0 to 262,144 tokens, steps of 1,024 | where the engine holds a session's older steps in a short form (`KEYHOLE_SHED`) |
 | Steps left whole | 2 (4 from a context of 131,072) | 1 to 16 | how many of the last steps a shed leaves whole at most (`KEYHOLE_SHED_WHOLE`) |
-| Thinking cap | the effort's own | 0 (none) to 32,768 tokens, steps of 256 | one cap on a reply's thinking at every effort (`KEYHOLE_THINK`) |
+| Thinking cap | half of a reply's room | 0 (none) to 32,768 tokens, steps of 256 | a cap on a reply's thinking at every effort (`KEYHOLE_THINK`) |
 | Drafting head (exact modes, and the never-waiting modes by a switch of their own) | on | on or off | the model's own head drafts tokens for the model to check (`KEYHOLE_HEAD`) |
 | Drafts a pass (exact modes) | 3 | 1 to 8 | what the head proposes a pass (`--draft`) |
 | Pictures | on | on or off | the vision file, read when the first picture comes (`KEYHOLE_VISION`) |
@@ -370,7 +370,7 @@ for Windows, as Claude Code itself does.
 | Read | a file's text with line numbers; a picture (png, jpg, gif, bmp); a PDF's pages as pictures | 400 lines or 16,000 characters a call; a picture up to 8 MB; 4 pages a call, and only where poppler's `pdftoppm` is on the PATH (`tools/poppler`, `docs/setup.md`) |
 | Write | creates a file, appends to one, or replaces one | inside the working folder only; a create never overwrites a file from before (a file this session wrote is written anew); a replace by less than half of the file asks the model again |
 | Edit | replaces a text in a file by another | the old text must be in the file exactly once, unless it says "all" |
-| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters |
+| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running (a server, a browser) runs until the app closes, then ends with it |
 | Glob, Grep | lists files by a pattern; finds lines by a regular expression | 200 files, 100 lines; `.git`, `node_modules`, `target` and the like are passed over; no link is followed |
 | WebSearch | a search's first 8 results (DuckDuckGo's HTML page) | may be refused by the search engine |
 | WebFetch | a web page as text | 6,000 characters a call; http and https only |

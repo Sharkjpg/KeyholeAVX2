@@ -25,13 +25,13 @@ mod router; // the router's picks
 mod experts; // the routed experts in VRAM, the shared one's activation
 mod ple; // the n-gram update
 
-pub use products::{q8, iq4, q4_0, q4, mixer_up, levels_shared};
+pub use products::{q8, ahead, iq4, q4_0, q4, mixer_up, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
 pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, lowrank, combine};
-pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces};
-pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, kv16};
+pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces, delta_relay, delta_relay_each, delta_relay_hoisted};
+pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, attend_class, attend_join, kv16};
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
-pub use router::{pick, pick_size, rule};
+pub use router::{pick, pick_host, pick_size, rule};
 pub use experts::{gate_up, experts_in, experts_in_plain, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
 pub use ple::{ple_c, ple_x, ple_hist};
 

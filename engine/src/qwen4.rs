@@ -115,8 +115,10 @@
 //!
 //! The kernels take a run of positions. `step` runs one token: the GPU computes a layer up to
 //! the picks, then the picked experts it holds; the CPU, meanwhile, those it does not. The
-//! hand-off: RAM that both keep mapped and two events per layer, the whole step in
-//! one submission that waits for each layer's CPU part on the GPU (above). The two sums meet in
+//! hand-off: memory that both keep mapped and two events per layer, the whole step in
+//! one submission that waits for each layer's CPU part on the GPU (above): the picks' kernel
+//! writes into RAM (`Layer::hand`), the CPU into VRAM where the card lets it (`cpu_bar`), and
+//! neither way is copied by the GPU (qwen4/encode.rs `encode_layer`, `encode_join`). The two sums meet in
 //! the next layer's first kernel. `batch` runs the tokens of a prompt
 //! layer by layer, all positions at once: the fixed weights are read once
 //! for all of them, the linear attention walks them in order inside its kernels, and each expert
@@ -483,12 +485,14 @@ mod layout; // VRAM's layout: dimensions, rows, slots
 mod step; // a token's step
 mod encode; // a run's GPU commands
 mod warm; // the card's cache warmed in a wait
+mod busy; // the card kept busy in a piece's wait
 mod cpu_part; // a layer's experts on the CPU, the read rule
 mod draft; // the head's drafts and their checking run
 mod lookup; // drafts copied from the context
 mod room; // room for the keys, rows lent
 mod moves; // experts that trade places
 mod batch; // a prompt in batches
+mod direct; // the scratch's experts laid out by the GPU from RAM
 mod pairs; // a prompt's pieces two at a time
 mod rows; // embedding and n-gram rows
 mod quants; // unsloth's files: K-quants and IQ4_XS at the load
@@ -541,6 +545,15 @@ const SHORT: usize = 8;
 /// RAM for it to go through the scratch (--scratch-from).
 const LONG: usize = 512;
 const SCRATCH_FROM: usize = 32;
+/// The same where the copy engine copies the scratch's experts from RAM and the CPU packs none
+/// (qwen4/direct.rs, unless KEYHOLE_SCRATCH_RAM=0), while VRAM holds less than a third of the model's
+/// experts (`scratch_threshold`): 32, so that every output is as without it. From 24 the GPU takes
+/// the experts that 24 to 31 positions picked for less than the CPU spends on them: at a full
+/// context's experts (1,899 of 10,240 in VRAM) the chat prompt read at 971.80 tok/s from 24
+/// positions, 894.17 from 32, 855.08 without the copy engine; but a piece's sums then follow another
+/// split between the GPU and the CPU, and a long read's last bits are other ones (results/qwen4-35b.md,
+/// "The scratch's experts from RAM without the CPU's packing").
+const SCRATCH_FROM_COPIED: usize = 32;
 /// A batch's piece of fewer positions than this trades no experts between RAM and VRAM
 /// (module documentation; --trades N): a quarter of a batch, 2,560 picks a layer over its
 /// 512 experts, where a tail of 19 has 190.
@@ -599,6 +612,10 @@ const DRAFT: usize = 3;
 /// at every depth it was not settled (results/qwen.md).
 const DEEP: f64 = 0.7;
 const DEEP_FROM: usize = 3;
+/// With KEYHOLE_HALVES=share, a pass's checking run goes in halves while the CPU computes at least
+/// this share of the picks of the runs before (`Qwen4::cpu_share`), and in one piece below it; with
+/// KEYHOLE_WARM=share, a run has the cache warm-up (`WarmUp`) likewise.
+const SHARE: f64 = 0.2;
 /// Checkpoints of a sequence (`Qwen4::keep`, `rewind`): at most this many, each 118 MB of RAM
 /// (43 experts' worth) and none of VRAM; and behind a written token one is kept once this many
 /// positions have passed since the last. Eight, by the counts of a session of Claude Code that
@@ -628,11 +645,12 @@ enum Per {
     /// In y, and for a run of SHORT positions or fewer not run at all: a batch's piece's own
     /// kernel, where a step and a short run have another (`Job::long`).
     Long,
-    /// As None, for a step alone: a kernel that runs of more positions have another for (the
-    /// delta rule's, `k::delta_runs`).
-    Step,
-    /// As None, for runs of more than one position alone.
-    Runs,
+    /// As None, for runs of up to so many positions alone: a kernel that longer runs have another
+    /// for (the delta rule's: `k::delta_relay` for a step and runs of up to 4, `k::delta_runs`
+    /// past them).
+    Upto(usize),
+    /// As None, for runs of more than so many positions alone.
+    Past(usize),
 }
 
 /// One kernel run: which pipeline, on which buffers, how many workgroups; the bytes of its
@@ -677,10 +695,27 @@ fn product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>
     let constants = vec![("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64)];
     let step = make(kind, (source(1, 1), constants.clone()));
     let pair = make(kind, (source(1, 2), constants.clone()));
-    let quad = make(kind, (source(1, 4), constants.clone()));
+    let quad = source(1, 4);
+    let quad = match rows <= AHEAD_ROWS && quad_ahead() {
+        true => k::ahead(&quad, 4).unwrap_or(quad),
+        false => quad,
+    };
+    let quad = make(kind, (quad, constants.clone()));
     let short = make(kind, (source(1, k::TB), constants.clone()));
     let batch = make(kind, (k::batch(source(k::RB, k::TB), rows, cols), [constants, vec![("PERIOD", period as f64)]].concat()));
     Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period) }
+}
+
+/// A product of this many rows or fewer (the mixers' down products, 260 rows of 8,192 at
+/// Qwen4-35B-A3B's shapes) takes a run of 3 and 4 with its walk asking for 4 steps at once
+/// (k::ahead), as a run of 2's does: with few rows and long ones, each thread's walk is long and
+/// there are too few threads for one's wait to hide behind the others'. The same sums in the same
+/// order, so the same bits. Larger products keep the walk of one step at a time, which was faster
+/// there (results/qwen-kernels.md, the ninth pass). KEYHOLE_QUAD_AHEAD=0: none, as before.
+const AHEAD_ROWS: usize = 300;
+
+fn quad_ahead() -> bool {
+    std::env::var_os("KEYHOLE_QUAD_AHEAD").is_none_or(|v| v != "0")
 }
 
 /// Makes the kernel of a mixer's low-rank step, up product and output in one (k::mixer_up), for
@@ -709,8 +744,8 @@ impl Job {
             Per::Z => g[2] = count as u32,
             Per::Short => g[1] = if count <= SHORT { count as u32 } else { 0 },
             Per::Long => g[1] = if count > SHORT { count as u32 } else { 0 },
-            Per::Step => g[1] = if count == 1 { g[1] } else { 0 },
-            Per::Runs => g[1] = if count > 1 { g[1] } else { 0 },
+            Per::Upto(most) => g[1] = if count <= most { g[1] } else { 0 },
+            Per::Past(most) => g[1] = if count > most { g[1] } else { 0 },
         }
         g
     }
@@ -739,18 +774,26 @@ impl Job {
 /// A layer's runs: up to the token mixer's input h (section 4.2, steps 1 and 2); then the rest,
 /// up to the router's picks (steps 3 to 6), which are handed to the CPU; then the shared expert
 /// and the picked experts VRAM holds. And for a batch, the next layer's router on this layer's
-/// h′: a guess at what it picks, to read ahead (none for the last layer).
+/// h′: a guess at what it picks, to read ahead (none for the last layer). And for a step's or
+/// short run's hand-off in one piece, the picks that also write themselves, and h′ where the CPU
+/// computes one of a position's picks, into its memory in RAM (k::pick_host), in place of the last
+/// of `rest` and the hand-off's two copies (`Enc::encode_layer`; KEYHOLE_HAND=0: none, the copies
+/// as before).
 struct Layer {
     mixer: Vec<Job>,
     rest: Vec<Job>,
     vram: Vec<Job>,
     guess: Vec<Job>,
+    hand: Option<Job>,
 }
 
 pub struct Qwen4 {
     /// The moves that arrive late and the thread that packs them (`moves::Late`). First, so that
     /// it is dropped first: its thread is done with the buffers below before they go.
     late: moves::Late,
+    /// The store's RAM as the GPU's own, for the scratch (`direct::Direct`); its memory is given
+    /// back before the store's RAM goes (`Drop`).
+    direct: Option<direct::Direct>,
     gpu: Gpu,
     store: Store, // the experts in RAM, and the file's reads
     head: Option<Head>,
@@ -888,9 +931,10 @@ pub struct Qwen4 {
     /// there. None with KEYHOLE_BACK=0 in the environment: they are read from the file again.
     back: Option<Back>,
     /// A piece of at least `long` positions computes its experts by expert on the GPU, those
-    /// of RAM that `scratch_from` positions or more picked through the scratch.
+    /// of RAM that `scratch_from` positions or more picked through the scratch (--scratch-from N);
+    /// None: as `scratch_threshold` says.
     pub long: usize,
-    pub scratch_from: usize,
+    pub scratch_from: Option<usize>,
     /// A piece of fewer positions trades no experts (TRADES; 0: every piece trades).
     pub trades: usize,
     grouped: Grouped, // a long piece's experts by expert (`long`)
@@ -949,13 +993,23 @@ pub struct Qwen4 {
     x_back: *const u8,
     cpu_host: Buffer, // in RAM: the RAM experts' sum, for the GPU
     cpu_out: *mut u8,
+    cpu_bar: Option<*mut u8>, // cpu_in where it is in VRAM the CPU writes: a run in one piece's CPU part writes its sums there (encode.rs `join_bar`)
     events: Vec<[vk::Event; 2]>, // [layer]: h′ and the picks are in x_host; the CPU's sum is in cpu_host
     warm_up: Option<WarmUp>,     // a step's read of the next layer's weights while the GPU waits for the CPU
+    busy: Option<busy::Busy>,    // a piece's card kept busy while it waits for the CPU's experts
+    warm_share: bool,            // the warm-up only while the CPU computes SHARE of the picks or more (KEYHOLE_WARM=share)
+    warm_now: bool,              // the run under way has the warm-up (`Qwen4::warming`)
     split: Option<Box<Split>>,   // with the head, a pass's checking run in two half-runs
+    cpu_share: f64,              // of the runs' picks, the share the CPU computed: a running mean, a run's weighing 1/32 (`step_inner`)
     /// The next runs' commands, made while a run's CPU waits for its picks (`step_inner`,
     /// `ahead_for`), each as far as it is made.
     ahead: Vec<Made>,
     logits_staging: Buffer,
+    /// Where a run in one piece leaves its logits in RAM, where it is mapped, and the event the GPU
+    /// sets behind them (`Enc::encode_end`, `step_inner`). Through `logits_staging` and wgpu's
+    /// mapping, a run of one position's logits were in the CPU's hands some 0.1 ms after their copy
+    /// into RAM was done. None with KEYHOLE_BETWEEN=0 (`encode::between`): through `logits_staging`.
+    logits_ram: Option<(Buffer, *const u8, vk::Event)>,
     logits: Vec<f32>,
     sum: Vec<f32>,
     pub stats: Stats,

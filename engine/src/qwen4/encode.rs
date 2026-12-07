@@ -23,6 +23,7 @@ pub(super) struct Ahead {
     pub(super) no_wait: bool,
     pub(super) clock: Option<(vk::QueryPool, u32)>,
     pub(super) record: bool,
+    pub(super) warm: bool, // with the cache warm-up (`Qwen4::warming`)
 }
 
 /// Runs jobs for `count` positions inside a compute pass: for more than one, a product's
@@ -69,6 +70,33 @@ fn tail_apart() -> bool {
     *APART.get_or_init(|| std::env::var_os("KEYHOLE_TAIL").map_or(true, |v| v != "0"))
 }
 
+/// Whether a pass's CPU work between its run's last layer and the next run's first submission
+/// goes as results/qwen4-35b.md, "A pass's CPU side between two runs", has it: a run in one piece
+/// leaves its logits in RAM under an event (`Qwen4::logits_ram`), and the next run's n-gram rows
+/// are read while the CPU waits for a draft step (`Qwen4::drafts`). KEYHOLE_BETWEEN=0: the
+/// logits through the staging buffer and wgpu's mapping, and the rows asked for at the run's
+/// start, as before.
+pub(super) fn between() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_BETWEEN").map_or(true, |v| v != "0"))
+}
+
+/// Whether a step's or short run's CPU part in one piece writes its sum straight into the next
+/// layer's input in VRAM (`Qwen4::cpu_bar`, VRAM the CPU writes), so that the join copies nothing
+/// (`Enc::encode_join`). KEYHOLE_JOIN=0: into RAM, and the join copies it in, as before.
+pub(super) fn join_bar() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_JOIN").map_or(true, |v| v != "0"))
+}
+
+/// Whether a step's or short run's hand-off in one piece has its picks write h′ and themselves
+/// straight into the hand-off's memory in RAM (k::pick_host, `Layer::hand`). KEYHOLE_HAND=0: the
+/// picks into VRAM and two copies into RAM behind them, as before.
+pub(super) fn hand() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_HAND").map_or(true, |v| v != "0"))
+}
+
 fn made_runs() -> usize {
     static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| std::env::var("KEYHOLE_MADE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
@@ -99,11 +127,14 @@ pub(super) struct Enc<'a> {
     pub(super) cpu_host: &'a Buffer,
     pub(super) logits_buffer: &'a Buffer,
     pub(super) logits_staging: &'a Buffer,
+    pub(super) logits_ram: Option<(&'a Buffer, vk::Event)>,
     pub(super) logits_all: &'a Buffer,
     pub(super) rows_last: &'a [(Buffer, Buffer, u64)],
     pub(super) hist: (usize, usize),
     pub(super) no_wait: bool,
+    pub(super) bar: bool, // the CPU's sums written into cpu_in by the CPU (`Qwen4::cpu_bar`)
     pub(super) record: bool,
+    pub(super) whole: bool, // every layer's h′ to RAM, whatever the picks: `record`, the router's scores, the trace
     pub(super) recorded: usize,
     pub(super) layers: usize,
     pub(super) d: usize,
@@ -122,7 +153,7 @@ macro_rules! enc {
             output: &$m.output,
             output_all: &$m.output_all,
             events: &$m.events,
-            warm_up: $m.warm_up.as_ref(),
+            warm_up: $m.warm_up.as_ref().filter(|_| $m.warm_now),
             start_host: &$m.start_host,
             cpu_in: &$m.cpu_in,
             ple_in: &$m.ple_in,
@@ -137,11 +168,14 @@ macro_rules! enc {
             cpu_host: &$m.cpu_host,
             logits_buffer: &$m.logits_buffer,
             logits_staging: &$m.logits_staging,
+            logits_ram: $m.logits_ram.as_ref().map(|(buffer, _, event)| (buffer, *event)),
             logits_all: &$m.logits_all,
             rows_last: &$m.rows.last,
             hist: $m.hist,
             no_wait: $m.no_wait,
+            bar: $m.cpu_bar.is_some(),
             record: $m.record,
+            whole: $m.record || $m.scores.is_some() || $m.trace.is_some(),
             layers: $m.layers,
             d: $m.d,
             used: $m.used,
@@ -161,7 +195,7 @@ impl Qwen4 {
     /// (results/archive/ornith-draft.md, "Built").
     pub(super) fn ahead_for(&self) -> Vec<(Option<usize>, usize, bool)> {
         // A checking run in halves (`Split`) makes its own, on a thread of its own.
-        let halves = self.split.as_ref().is_some_and(|s| s.half.is_some());
+        let halves = self.halving();
         let most = if self.head.is_some() && self.draft > 0 && !halves { made_runs().min(self.short.min(self.rows_room())) } else { 1 };
         std::iter::once((None, 1, false)).chain((2..=most).map(|count| (None, count, true))).collect()
     }
@@ -244,6 +278,8 @@ impl Enc<'_> {
     /// to the picks, the hand-off (every position's h′, then every position's picks, to RAM, and
     /// the CPU's event), then the shared expert and the picked experts VRAM holds, and the cache
     /// warm-up's read of the next layer's weights (`WarmUp`) while the CPU's sum is not there.
+    /// Where the layer has them (`Layer::hand`), the picks write h′ and themselves into RAM: the
+    /// two copies, and the barriers around them, are not made.
     pub(super) fn encode_layer(&self, enc: &mut wgpu::CommandEncoder, l: usize, count: usize, checked: bool, clock: Option<(vk::QueryPool, u32)>) {
         let (d, rows, recorded) = (self.d, (count * self.d * 4) as u64, self.recorded);
         {
@@ -256,11 +292,24 @@ impl Enc<'_> {
         if self.record {
             enc.copy_buffer_to_buffer(&self.h, 0, &self.record_buffer, (l * recorded * d * 4) as u64, rows);
         }
-        dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &self.layer[l].rest, count);
-        enc.copy_buffer_to_buffer(&self.hm, 0, &self.x_host, 0, rows);
-        enc.copy_buffer_to_buffer(&self.picked, 0, &self.x_host, rows, (count * 12 * self.used) as u64);
+        let (rest, hand) = (&self.layer[l].rest, self.layer[l].hand.as_ref().filter(|_| !self.whole));
+        match hand {
+            Some(hand) => {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                dispatch(&mut pass, &self.pipes, &rest[..rest.len() - 1], count);
+                dispatch(&mut pass, &self.pipes, std::slice::from_ref(hand), count);
+            }
+            None => {
+                dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, rest, count);
+                enc.copy_buffer_to_buffer(&self.hm, 0, &self.x_host, 0, rows);
+                enc.copy_buffer_to_buffer(&self.picked, 0, &self.x_host, rows, (count * 12 * self.used) as u64);
+            }
+        }
         self.stamp(enc, clock, 3 * l + 1);
-        self.gpu.signal_cpu(enc, self.events[l][0]);
+        match hand {
+            Some(_) => self.gpu.signal_cpu_written(enc, self.events[l][0]),
+            None => self.gpu.signal_cpu(enc, self.events[l][0]),
+        }
         dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &self.layer[l].vram, count);
         self.stamp(enc, clock, 3 * l + 2);
         if let Some(w) = self.warm_up {
@@ -271,9 +320,15 @@ impl Enc<'_> {
     /// The join of layer `l`: the GPU waits for the CPU's sum and copies its `rows` bytes in for
     /// the next layer's first kernel; behind the same event, the n-gram rows where the next layer
     /// is the n-gram one (`cpu_part` wrote them before it), and never waiting the next router's mask.
+    /// Where the CPU wrote its sum into VRAM itself (`bar`), there is nothing to copy.
     pub(super) fn encode_join(&self, enc: &mut wgpu::CommandEncoder, l: usize, rows: u64, clock: Option<(vk::QueryPool, u32)>) {
-        self.gpu.wait_for_cpu(enc, self.events[l][1]);
-        enc.copy_buffer_to_buffer(&self.cpu_host, 0, &self.cpu_in, 0, rows);
+        match self.bar {
+            true => self.gpu.wait_for_cpu_kernels(enc, self.events[l][1]),
+            false => {
+                self.gpu.wait_for_cpu(enc, self.events[l][1]);
+                enc.copy_buffer_to_buffer(&self.cpu_host, 0, &self.cpu_in, 0, rows);
+            }
+        }
         if l + 1 == self.hist.0 {
             enc.copy_buffer_to_buffer(&self.start_host, rows, &self.ple_in, 0, rows);
         }
@@ -289,22 +344,28 @@ impl Enc<'_> {
     /// own rows, a checking run's on its rows whatever its length; then into RAM.
     pub(super) fn encode_end(&self, enc: &mut wgpu::CommandEncoder, count: usize, wanted: usize, checked: bool, clock: Option<(vk::QueryPool, u32)>) {
         let vocab = self.vocab;
+        let into = self.logits_ram.map_or(self.logits_staging, |(buffer, _)| buffer);
         match wanted == 1 && !checked {
             true => {
                 self.output(enc, count - 1);
                 self.stamp_kernels(enc, clock);
-                enc.copy_buffer_to_buffer(&self.logits_buffer, 0, &self.logits_staging, 0, vocab as u64 * 4);
+                enc.copy_buffer_to_buffer(&self.logits_buffer, 0, into, 0, vocab as u64 * 4);
             }
             false => {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 dispatch(&mut pass, &self.pipes, &self.output_all, count);
                 drop(pass);
                 self.stamp_kernels(enc, clock);
-                enc.copy_buffer_to_buffer(&self.logits_all, 0, &self.logits_staging, 0, (count * vocab * 4) as u64);
+                enc.copy_buffer_to_buffer(&self.logits_all, 0, into, 0, (count * vocab * 4) as u64);
             }
         }
-        if let Some((_, places)) = clock {
+        // The logits in RAM, for the CPU behind this event (`step_inner`).
+        if let Some((_, event)) = self.logits_ram {
+            self.gpu.signal_cpu(enc, event);
+        }
+        if let Some((pool, places)) = clock {
             self.stamp(enc, clock, places as usize - 1); // the clock's last place
+            self.gpu.copy_stamps(enc, pool, places); // the places into RAM (`Gpu::stamps_in_ram`)
         }
         if self.record {
             enc.copy_buffer_to_buffer(self.record_buffer, 0, self.record_staging, 0, self.record_buffer.size());

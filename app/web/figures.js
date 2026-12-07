@@ -110,17 +110,17 @@ export const FULL = {
     qwen: { 32768: [2748, 0], 49152: [2426, 2], 65536: [2129, 5], 98304: [1510, 11], 131072: [893, 21] },
 };
 
-/** Each effort's cap on a reply's thinking, where the engine closes it (engine/src/qwen.rs, `thinking`; docs/modes.md,
- *  "Effort"), in the order the start screen offers them. */
-export const THINK = { low: 1024, medium: 2048, high: 4096, xhigh: 8192, max: 16384 };
+/** The efforts, in the order the start screen offers them: the model's template tells it how hard to think (docs/modes.md,
+ *  "Effort"); none caps the thinking, which the engine lets run up to half of the reply's room. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
-/** The room the app gives a reply, in tokens (app/host): a quarter of the context; at xhigh and max twice the
- *  effort's cap, since the engine lets a reply think at most half of its room; and never more than half of the
- *  context, so that a reply that long still fits beside a summary after a compaction. */
-export const reply = (context, effort) => Math.min(Math.max(context >> 2, effort === "xhigh" || effort === "max" ? 2 * THINK[effort] : 0), context >> 1);
+/** The room the app gives a reply, in tokens (app/host): a quarter of the context; at xhigh and max at least 16,384 and
+ *  32,768 tokens, so that they may think longer; and never more than half of the context, so that a reply that long
+ *  still fits beside a summary after a compaction. */
+export const reply = (context, effort) => Math.min(Math.max(context >> 2, { xhigh: 16384, max: 32768 }[effort] ?? 0), context >> 1);
 
-/** An effort's cap as one short line: the cap, or half of the reply's room where that is less. */
-export const effort = (e, context) => `Thinking cut at ${Math.min(THINK[e], reply(context, e) / 2).toLocaleString("en-US")} tokens`
+/** An effort as one short line: how long a reply may think, half of its room, where the engine closes the thinking. */
+export const effort = (e, context) => `Thinking up to ${(reply(context, e) / 2).toLocaleString("en-US")} tokens`
     + ({ low: ": fastest", high: ": slower", xhigh: ": slower still", max: ": slowest" }[e] ?? "");
 
 /** A context's longest reply at an effort (`reply`); a larger context costs speed only as it fills (docs/modes.md): by

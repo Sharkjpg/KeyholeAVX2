@@ -27,6 +27,7 @@ import { reader } from "./status.mjs";
 import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
 import { watcher } from "./watch.mjs";
+import { toolJob } from "../tools/job.mjs";
 
 /** Starts the host in the working folder (the process's). Gives its address, its token, `quit`, and `ended`,
  *  which resolves when it has quit: asked to, or because the window is gone. */
@@ -43,7 +44,7 @@ export async function start(opts) {
         opts, root, engine, ctx, allowed, token: crypto.randomBytes(32).toString("hex"),
         system: instructions(root),
         status: null, // the engine's log as the page shows it, read anew from its start for each engine the app starts (below)
-        pages: new Set(), asks: new Map(), env: { bash: opts.bash, ports: allowed.ports, sees: false, signal: null, ceiling: ceiling(root) },
+        pages: new Set(), asks: new Map(), env: { bash: opts.bash, ports: allowed.ports, sees: false, signal: null, ceiling: ceiling(root), job: opts.job === undefined ? toolJob() : opts.job },
         notes: [], // what the model is told with the person's next message: a change of its own that was undone
         chat: fresh(root), chats: kept(opts.chats), busy: false, abort: null, ready: false, used: 0, shown: "", settle: null, tally: null, flying: null, toldTurn: "",
         leaving: null, mcp: null, app: null,
@@ -139,6 +140,7 @@ export async function start(opts) {
         server.closeAllConnections();
         h.preview.close();
         watch.stop();
+        h.env.job?.end(); // what the commands left running ends now (tools/job.mjs)
         // The app's engine is stopped and the rig free before the host ends (after Claude Code's terminal, if one is open),
         // and the MCP server has ended.
         Promise.all([h.app?.end(), h.mcp?.kept.close()]).then(() => ended());

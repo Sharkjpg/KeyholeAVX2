@@ -211,6 +211,10 @@ case "$word" in
             # with which a checking run goes in one piece): a pass 3 to 4 ms shorter.
             export KEYHOLE_WARM=${KEYHOLE_WARM:-64}
         fi
+        # The files in 4 and 5 bits: the GPU's cache warm-up only in the runs where the CPU computes a fifth of the picks
+        # or more, as a long context leaves it (KEYHOLE_WARM=share; results/qwen4-35b.md, "The cache warm-up where VRAM
+        # holds few experts"). The 8-bit files have theirs set above.
+        export KEYHOLE_WARM=${KEYHOLE_WARM:-share}
         # A LoRA adapter made for Flash-Next (KEYHOLE_LORA, such as the Swift adapter) does not fit this model's
         # tensors, which are 2,048 wide where Flash-Next's are 2,560; the engine would refuse to load. It is left out.
         case "${KEYHOLE_LORA:-}" in *Flash-Next*) echo "KEYHOLE_LORA names an adapter for Flash-Next: not used with Qwen4-35B-A3B" >&2; unset KEYHOLE_LORA ;; esac

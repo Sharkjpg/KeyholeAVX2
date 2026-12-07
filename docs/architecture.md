@@ -98,9 +98,11 @@ lets two runs of the default mode write the same text.
   also reads each token's embedding row and its 16 n-gram rows. Files: `engine/src/cpu.rs`,
   `engine/src/store.rs`.
 - **The hand-off.** A written token's GPU work is one submission, made during the token before. The
-  two meet through RAM that both keep mapped and two Vulkan events a layer: the GPU waits inside the
+  two meet through memory that both keep mapped and two Vulkan events a layer: the GPU waits inside the
   submission for each layer's CPU sum, so nothing is read back and nothing submitted between layers
-  (`engine/src/qwen4.rs` header and `engine/src/qwen4/step.rs`, `step_inner`). Between two submissions this
+  (`engine/src/qwen4.rs` header and `engine/src/qwen4/step.rs`, `step_inner`). The picks' kernel
+  writes the picks, and h′ where the CPU computes one of them, into RAM; the CPU writes its sum into
+  VRAM where the card lets it (`engine/src/qwen4/encode.rs`, `encode_layer` and `encode_join`). Between two submissions this
   GPU spends some 49 µs whatever the CPU does (`kbench gaps`), so a token sent a layer at a time, as a
   run that was not made ahead still is (the first token after a prompt, a run of several positions),
   pays it at every layer (measured on a model the engine no longer runs: `results/archive/ornith.md`, "One
@@ -120,7 +122,18 @@ lets two runs of the default mode write the same text.
 A prompt is read in pieces of up to 1,024 positions, layer by layer: the fixed weights are read
 once for all positions of a piece, and each expert once for all positions that picked it. A piece of
 512 positions or more computes the experts on the GPU by expert: VRAM's, and through a scratch
-buffer those of RAM that 32 positions or more picked; the rest stay on the CPU. A piece through the
+buffer those of RAM that 32 positions or more picked; the rest stay on the CPU. Where RAM holds most of
+the experts (`KEYHOLE_SCRATCH_RAM=0` turns this off), the GPU takes the store's RAM as memory of its own
+(VK_EXT_external_memory_host; IQ4_NL experts as the file has them), and while VRAM holds less than a
+third of the experts the CPU packs none of the scratch's: the copy engine copies the most picked
+from RAM into VRAM, a kernel lays them out as VRAM holds experts and the others from RAM itself,
+among the indexer's scores, which a layer writes before it reads them; the same bytes as packed, so
+the same sums. Nothing of it is taken at the load: the first piece of 512 positions or more that
+meets VRAM holding less than a third of the experts starts a thread that has the driver take the
+RAM, some 5 s, while the read packs the scratch as before (its pairs then 4 to 5% slower); the
+pieces after the thread is done take the copy path, and a long read there is some 7% faster
+(`engine/src/qwen4/direct.rs`, `results/qwen4-35b.md`, "The scratch's RAM taken when a read first
+needs it"). A piece through the
 scratch does not repeat to the bit, since its sums are added in an order that follows what RAM
 holds; its picks do (`results/qwen.md`, "A long prompt" and "The context goes back"). A piece of 1,024 takes 111 to 165 ms a layer, 5.3 to 7.9 s,
 and the drive is busy 73 to 97% of it: it reads 6,600 to 12,800 experts, because 1,024 positions
@@ -148,6 +161,13 @@ positions at a time over tiles of its columns that stay in a core's first-level 
 piece makes once a layer is computed arrive late, packed by a thread of their own
 (`engine/src/qwen4/moves.rs`, `move_up_late`). On Qwen4-35B-A3B's 4-bit-experts file a prompt of
 100,000 tokens is read at 992 tok/s.
+
+Since 2026-12-07 (`results/qwen4-35b.md`, "A lone piece of a prompt as its halves"): a piece that trades
+goes as a pair of its halves too, both halves' picks in hand before the first half's experts, so that the
+layer's choices (the moves, the scratch, the rounds of its experts by expert) are made once by the whole
+piece's picks and every position keeps the bits it has in the piece alone (`batch.rs`, `Joint`); and while a
+piece of 128 positions or more waits for its CPU experts, one workgroup keeps the card busy until the CPU
+writes a word in RAM, where an idle card would slow its clock for the next layer (`busy.rs`).
 
 ## How VRAM's hot set changes while a session runs
 
@@ -269,8 +289,9 @@ back changed, a retry, an interrupted turn), the engine goes back to a copy of t
 
 ## Pictures
 
-With `--vision` the server reads the vision encoder's file (617 MB) when a picture comes that it has
-not seen, and lets it go after: 834 MB of RAM for a second or two, 0.11 to 0.90 s to encode. A
+With `--vision` the server reads the vision encoder's file (617 MB) when the first picture comes that
+it has not seen, and keeps it from then on: 834 MB of RAM and some 95 MB of VRAM, 0.11 to 0.90 s to
+encode a picture. A
 picture is at most 1,024 tokens of the context, and its rows are kept by the hash of its bytes while
 the conversation sends it again. The encoder works in the 0.5 GB of VRAM that the hot set leaves free
 (`results/client.md`, "A picture reaches the model"). Files: `engine/src/qwen4_vision.rs`,
@@ -304,9 +325,10 @@ under a `Host` that is not this PC's, gets 403 ([SECURITY.md](../SECURITY.md)).
 - **The model's own turns are kept as written.** The server remembers the tokens of each reply, and
   a reply the client sends back unchanged in meaning is rendered as those tokens, so a `false` the
   client writes for the model's `False` does not send the whole prompt through again.
-- **Thinking has a cap by effort**: 1,024 tokens at low, 2,048 at medium, 4,096 at high, 8,192 at
-  xhigh, 16,384 at max, and never more than half of the reply's room. At the cap the server writes
-  the end of thinking as if the model had, and the model goes on to act.
+- **Thinking runs up to half of the reply's room**, whatever the effort (the effort is the template's
+  instruction to the model; its makers set no cap), and thinking that only repeats itself is closed
+  when it is seen to. At the cap the server writes the end of thinking as if the model had, and the
+  model goes on to act.
 - **A call the limit would cut** is ended by the server, for a tool that declares it takes such a
   call (`app/claude/tools-server.mjs`'s `write` does), so the client gets whole JSON.
 - **A reply that only repeats itself is stopped.** The server counts, as each token is written, how
@@ -410,7 +432,7 @@ is renamed. One line a source file of `engine/`:
 | `engine/src/cli/` | the commands: `checks.rs` (`check`, `kernels`, `tokcheck`, `servecheck`), `tools.rs` (`keep`, `tokens`), `chat.rs` (`chat`), `serve.rs` (`serve`) |
 | `engine/src/lib.rs` | the list of the engine's modules |
 | `engine/src/qwen4.rs` | Qwen3.8-Flash-Next: the model's type and the header that explains the whole path (read it first) |
-| `engine/src/qwen4/` | the parts of that model, a file each: `open.rs` (the load: fixed weights, buffers, kernels, the experts in their tiers, the head), `step.rs` (a token's step, never waiting), `encode.rs` (a run's GPU commands, made ahead), `batch.rs` (a prompt in pieces), `cpu_part.rs` (the CPU's experts, the checking run's halves, which experts never waiting reads), `draft.rs` (the drafting head and its checking run), `lookup.rs` (drafts copied from the context), `moves.rs` (experts trading places between RAM and VRAM), `room.rs` and `layout.rs` (VRAM's layout and the room a context takes), `keep.rs` (checkpoints, `rewind`), `rows.rs` (embeddings and n-gram rows from the file), `quants.rs` (the load of unsloth's files in K-quants and IQ4_XS), `picture.rs` (pictures in the context), `warm.rs` (the cache warm-up), `times.rs` (`KEYHOLE_TIMES`), `commands.rs` (`verify`, `mtp`, `against`, `back`, `run` and the rest); `tests.rs` |
+| `engine/src/qwen4/` | the parts of that model, a file each: `open.rs` (the load: fixed weights, buffers, kernels, the experts in their tiers, the head), `step.rs` (a token's step, never waiting), `encode.rs` (a run's GPU commands, made ahead), `batch.rs` (a prompt in pieces), `cpu_part.rs` (the CPU's experts, the checking run's halves, which experts never waiting reads), `draft.rs` (the drafting head and its checking run), `lookup.rs` (drafts copied from the context), `moves.rs` (experts trading places between RAM and VRAM), `room.rs` and `layout.rs` (VRAM's layout and the room a context takes), `keep.rs` (checkpoints, `rewind`), `rows.rs` (embeddings and n-gram rows from the file), `quants.rs` (the load of unsloth's files in K-quants and IQ4_XS), `picture.rs` (pictures in the context), `warm.rs` (the cache warm-up), `busy.rs` (the card kept busy while a piece waits for the CPU), `times.rs` (`KEYHOLE_TIMES`), `commands.rs` (`verify`, `mtp`, `against`, `back`, `run` and the rest); `tests.rs` |
 | `engine/src/qwen4_kernels.rs` and `qwen4_kernels/` | Qwen3.8-Flash-Next's GPU kernels, in WGSL: `attention.rs`, `delta.rs` (the linear attention), `indexer.rs`, `experts.rs`, `router.rs` (the picks), `mixer.rs`, `ple.rs` (the n-gram update), `products.rs` (matrix products); `tests.rs` |
 | `engine/src/qwen4_vision.rs` | Qwen3.8-Flash-Next's vision encoder: a picture to the rows the text model reads |
 | `engine/src/qwen.rs` and `qwen/` | Qwen3.8-Flash-Next's chat format: `template.rs` renders a conversation (Qwen4-35B-A3B's template beside Flash-Next's), `reader.rs` reads a reply into thinking, text and calls, `markup.rs` holds the call shapes the model drifts into; the cap on thinking is in `qwen.rs` |

@@ -5,9 +5,11 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The largest request body taken, in bytes: far more than a context of the model holds in text, and what
-/// Anthropic's API takes at most (32 MB), since a conversation's pictures come with every request, whole.
-const MAX_BODY: usize = 32 << 20;
+/// The largest request body taken, in bytes. A conversation's pictures come with every request, whole: a session
+/// in the app with 36 screenshots sent 34.4 MB, 33.8 MB of it the pictures, past the 32 MB of before (Anthropic's
+/// API's own limit), and every request after was refused. A context of 262,144 tokens holds 256 pictures at their
+/// 1,024 tokens, some 1 MB each as base64, so 512 MB leaves that room twice.
+const MAX_BODY: usize = 512 << 20;
 
 /// Seconds since 1970.
 pub(super) fn now() -> usize {
@@ -87,7 +89,10 @@ pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (
     if header("expect").as_deref() == Some("100-continue") {
         let _ = (&mut &*s).write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
-    let too_large = || (413, format!("the request's body is larger than {MAX_BODY} bytes"));
+    // A body past MAX_BODY is read to its end and dropped before the refusal: a connection closed on unread bytes is
+    // reset, and the client would see that in place of the refusal (the app said "The engine does not answer").
+    let mut over = false;
+    let skip = |r: &mut BufReader<&TcpStream>, n: usize| io::copy(&mut r.take(n as u64), &mut io::sink()).map_err(bad);
     let mut body = vec![];
     if header("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
         loop {
@@ -97,21 +102,28 @@ pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (
             if n == 0 {
                 break; // trailers, if any, are not read: the connection closes after the answer
             }
-            if n > MAX_BODY - body.len() {
-                return Err(too_large());
+            if over || n > MAX_BODY - body.len() {
+                over = true;
+                skip(&mut r, n)?;
+            } else {
+                let at = body.len();
+                body.resize(at + n, 0);
+                r.read_exact(&mut body[at..]).map_err(bad)?;
             }
-            let at = body.len();
-            body.resize(at + n, 0);
-            r.read_exact(&mut body[at..]).map_err(bad)?;
             r.read_exact(&mut [0; 2]).map_err(bad)?; // the chunk's CRLF
         }
     } else if let Some(n) = header("content-length") {
         let n: usize = n.parse().map_err(|_| (400, format!("Content-Length is not a number: {n}")))?;
         if n > MAX_BODY {
-            return Err(too_large());
+            over = true;
+            skip(&mut r, n)?;
+        } else {
+            body.resize(n, 0);
+            r.read_exact(&mut body).map_err(bad)?;
         }
-        body.resize(n, 0);
-        r.read_exact(&mut body).map_err(bad)?;
+    }
+    if over {
+        return Err((413, format!("the request's body is larger than {MAX_BODY} bytes: a conversation's pictures are sent whole with every request")));
     }
     // Refused once its body is read, though nothing looks at it: a connection closed on unread bytes is reset,
     // and the client would see that in place of the refusal.

@@ -19,16 +19,23 @@ use std::time::Instant;
 /// prompt like any other, read at some 100 a second, and 1,024 are 3% of a context of 32,768.
 pub const PICTURE_TOKENS: usize = 1024;
 
-/// What the server sees pictures with (`Server::sees`): the model's vision part, which is read when a
-/// picture comes that the server has no rows of and let go once that request's pictures are encoded (834 MB
-/// of RAM and 0.15 GB of VRAM that a session's other minutes need for experts); and the rows of the last
-/// request's pictures, by the hash of their bytes. A client sends the whole conversation every time, so a
-/// picture is encoded once for as long as the conversation holds it. A token's row is 10 KB: 10 MB for a
+/// What the server sees pictures with (`Server::sees`): the model's vision part, read when the first
+/// picture comes that the server has no rows of and kept from then on (834 MB of RAM, and some 95 MB of VRAM
+/// beside the 1.2 GB the app leaves free; reading it again took 0.33 to 0.61 s a new picture); and the rows of
+/// the last request's pictures, by the hash of their bytes. A client sends the whole conversation every time,
+/// so a picture is encoded once for as long as the conversation holds it. A token's row is 10 KB: 10 MB for a
 /// picture at the cap.
 pub(super) struct Eyes {
     pub(super) file: PathBuf,
     pub(super) cap: usize, // tokens a picture is at most
     pub(super) seen: Vec<(u64, Picture)>,
+    pub(super) vision: Option<Vision>, // once a picture has needed it
+}
+
+impl Eyes {
+    pub(super) fn new(file: PathBuf, cap: usize) -> Eyes {
+        Eyes { file, cap, seen: vec![], vision: None }
+    }
 }
 
 /// A picture of a request, looked at (`look`): the hash of its bytes, its grid of tokens (nx, ny), and its
@@ -74,16 +81,62 @@ pub(super) fn member<'a>(v: &'a mut Json, key: &str) -> Option<&'a mut Json> {
     }
 }
 
-/// The bytes a picture's part of a request holds: the Messages API's `source` of type base64, or chat
-/// completions' `image_url` when it is a `data:` URL. Any other URL is not fetched: the server reads what
-/// a request holds and nothing else.
-fn picture_bytes(part: &Json) -> Option<Vec<u8>> {
+/// The base64 text of a picture's part of a request, whose bytes are the picture: the Messages API's
+/// `source` of type base64, or chat completions' `image_url` when it is a `data:` URL. Any other URL is
+/// not fetched: the server reads what a request holds and nothing else.
+fn picture_text(part: &Json) -> Option<&str> {
     let source = part.get("source").filter(|s| s.get("type").and_then(Json::str) == Some("base64")).and_then(|s| s.get("data"));
     let url = part.get("image_url").map(|u| u.get("url").unwrap_or(u)).and_then(Json::str);
     match (source.and_then(Json::str), url) {
-        (Some(data), _) => base64(data),
-        (None, Some(url)) => base64(url.strip_prefix("data:")?.split_once(";base64,")?.1),
+        (Some(data), _) => Some(data),
+        (None, Some(url)) => Some(url.strip_prefix("data:")?.split_once(";base64,")?.1),
         _ => None,
+    }
+}
+
+/// The hash of a picture's bytes (`Look::hash`, FNV-1a), of the base64 texts whose bytes the server
+/// decoded lately: a conversation sends every picture it holds again with each request (sessions of 102
+/// and 122 requests that held up to nine spent 26 and 44 ms on the mean before each read). `kbench
+/// pictures 9` (three of the README's screenshots, a body of 4.33 MB): its pictures looked at by their
+/// bytes 22.3 ms, by their texts 0.71. A text is known by its length and a hash of its words
+/// (`quick`): the same text gives the same hash it gave before; another text could be taken for it only
+/// where both 64-bit hashes and the lengths agree, as two pictures could where their bytes' hashes do.
+/// The KNOWN last ones are kept. KEYHOLE_PICTURE_TEXTS=0: every picture decoded and hashed again.
+static TEXTS: std::sync::Mutex<Vec<(usize, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+const KNOWN: usize = 256;
+
+/// A hash of `text`'s bytes eight at a time (`TEXTS`).
+fn quick(text: &str) -> u64 {
+    let mut words = text.as_bytes().chunks_exact(8);
+    let mut h = 0x9e37_79b9_7f4a_7c15u64;
+    for w in &mut words {
+        h = (h ^ u64::from_le_bytes(w.try_into().expect("eight bytes"))).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29);
+    }
+    for &b in words.remainder() {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(29);
+    }
+    h
+}
+
+/// The hash of the picture whose base64 text is `text`, if the server has decoded that text lately.
+fn known(text: &str) -> Option<u64> {
+    if std::env::var("KEYHOLE_PICTURE_TEXTS").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let key = (text.len(), quick(text));
+    let texts = TEXTS.lock().ok()?;
+    texts.iter().rev().find(|&&(n, q, _)| (n, q) == key).map(|&(_, _, hash)| hash)
+}
+
+/// `text`'s bytes hashed to `hash`, for the requests to come (`known`).
+fn remember(text: &str, hash: u64) {
+    if let Ok(mut texts) = TEXTS.lock() {
+        let key = (text.len(), quick(text));
+        texts.retain(|&(n, q, _)| (n, q) != key);
+        if texts.len() >= KNOWN {
+            texts.remove(0);
+        }
+        texts.push((key.0, key.1, hash));
     }
 }
 
@@ -120,8 +173,14 @@ pub(super) fn look(eyes: Option<&Eyes>, body: &mut Json) -> Vec<Look> {
         let Some(content) = member(m, "content") else { continue };
         pictures_in(content, &mut |part| {
             let read = sees.and_then(|eyes| {
-                let bytes = picture_bytes(part)?;
+                let text = picture_text(part)?;
+                // A picture the server holds rows of, by its text where it has decoded that text before (`TEXTS`).
+                if let Some((hash, p)) = known(text).and_then(|hash| eyes.seen.iter().find(|(h, _)| *h == hash)) {
+                    return Some(Look { hash: *hash, grid: [p.nx, p.ny], pixels: None });
+                }
+                let bytes = base64(text)?;
                 let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)); // FNV-1a
+                remember(text, hash);
                 if let Some((_, p)) = eyes.seen.iter().find(|(h, _)| *h == hash) {
                     return Some(Look { hash, grid: [p.nx, p.ny], pixels: None });
                 }
@@ -172,29 +231,30 @@ impl Server {
             return Err(io::Error::other(format!("{}: its rows are {width} wide and the model's are {}: the vision part of another model", file.display(), m.d)));
         }
         assert!(self.tok.special("<|image_pad|>") == m.image_token, "the picture's token is not the tokenizer's <|image_pad|>");
-        self.eyes = Some(Eyes { file: file.to_path_buf(), cap, seen: vec![] });
+        self.eyes = Some(Eyes::new(file.to_path_buf(), cap));
         Ok(())
     }
 
     /// The pictures of a request as the model takes them (`Qwen4::see`), each at its place in `prompt`, and
-    /// their places and hashes. A picture the server has no rows of is encoded now: the vision part is
-    /// read (834 MB of RAM), runs on the model's GPU between two of its runs, and is let go. The rows kept
+    /// their places and hashes. A picture the server has no rows of is encoded now, by the vision part (read
+    /// the first time, 834 MB of RAM, and kept), on the model's GPU between two of its runs. The rows kept
     /// from then on are this request's. The log says how many pictures the prompt holds and how many of its
     /// tokens they are, and what the new ones cost: counts and seconds.
     pub(super) fn see(&mut self, id: &str, looks: Vec<Look>, prompt: &[u32]) -> Result<(Vec<Picture>, Vec<(usize, u64)>), String> {
         let (Some(eyes), m) = (&mut self.eyes, &self.m) else { return Ok(Default::default()) };
         let at = places(prompt, m.image_token, &looks)?;
         let (gpu, t0, new) = (m.gpu(), Instant::now(), looks.iter().filter(|l| l.pixels.is_some()).count());
-        let (mut opened, mut peak, before) = (None, None, gpu.vram());
+        let (mut read_s, mut peak, before) = (None, None, gpu.vram());
         let mut pictures = vec![];
         for (l, &at) in looks.iter().zip(&at) {
             let rows = match (&l.pixels, eyes.seen.iter().find(|(h, _)| *h == l.hash)) {
                 (None, Some((_, p))) => p.rows.clone(),
                 (Some((w, h, rgb)), _) => {
-                    if opened.is_none() {
-                        opened = Some((Vision::open(&eyes.file, gpu).map_err(|e| format!("the vision part could not be read: {e}"))?, t0.elapsed().as_secs_f64()));
+                    if eyes.vision.is_none() {
+                        eyes.vision = Some(Vision::open(&eyes.file, gpu).map_err(|e| format!("the vision part could not be read: {e}"))?);
+                        read_s = Some(t0.elapsed().as_secs_f64());
                     }
-                    let (rows, report) = opened.as_ref().unwrap().0.encode(gpu, rgb, *w, *h, eyes.cap);
+                    let (rows, report) = eyes.vision.as_ref().expect("read above").encode(gpu, rgb, *w, *h, eyes.cap);
                     assert!([rows.nx, rows.ny] == l.grid, "the encoder sized a picture otherwise than the prompt has it");
                     peak = peak.max(report.peak_vram);
                     Rc::new(rows.rows)
@@ -205,14 +265,14 @@ impl Server {
         }
         eyes.seen = looks.iter().zip(&pictures).map(|(l, p)| (l.hash, p.clone())).collect();
         let marks: Vec<(usize, u64)> = looks.iter().zip(&at).map(|(l, &at)| (at, l.hash)).collect();
-        if let Some((vision, read_s)) = opened {
-            drop(vision);
-            gpu.wait(); // its VRAM is the experts' again before the prompt runs
+        if new > 0 {
+            gpu.wait(); // the encoder's working VRAM is the experts' again before the prompt runs
             let vram = match (peak, before) {
                 (Some(peak), Some((budget, before))) => format!("; VRAM in use {:.2} GB before, {:.2} at the most, of a budget of {:.2}", before as f64 / 1e9, peak as f64 / 1e9, budget as f64 / 1e9),
                 _ => String::new(),
             };
-            eprintln!("{id}: pictures new to the server: {new}; the vision part read in {read_s:.2} s, they were encoded in {:.2} s{vram}", t0.elapsed().as_secs_f64() - read_s);
+            let read = read_s.map_or("kept from before".to_string(), |s| format!("read in {s:.2} s"));
+            eprintln!("{id}: pictures new to the server: {new}; the vision part {read}, they were encoded in {:.2} s{vram}", t0.elapsed().as_secs_f64() - read_s.unwrap_or(0.0));
         }
         if !pictures.is_empty() {
             eprintln!("{id}: pictures in the prompt: {}, {} of its {} tokens", pictures.len(), pictures.iter().map(|p| p.nx * p.ny).sum::<usize>(), prompt.len());
@@ -226,4 +286,30 @@ impl Server {
         let looks = look(self.eyes.as_ref(), &mut body);
         Ok((body, looks))
     }
+}
+
+/// What a request's pictures cost before its read where the server holds rows of them all (`kbench pictures`),
+/// ms, the best of three: the body parsed, its pictures looked at by their bytes (each decoded from base64 and
+/// hashed, as before `TEXTS`), and looked at by their texts (`TEXTS`). The same looks both ways.
+pub fn picture_costs(body: &[u8]) -> [f64; 3] {
+    let json = parse(body).expect("the body");
+    // Each of three runs on a copy of the body made before its clock starts; the least.
+    let best = |f: &mut dyn FnMut(Json)| (0..3).map(|_| {
+        let copy = json.clone();
+        let t = Instant::now();
+        f(copy);
+        1e3 * t.elapsed().as_secs_f64()
+    }).fold(f64::INFINITY, f64::min);
+    let parsed = best(&mut |_| drop(std::hint::black_box(parse(body).expect("the body"))));
+    let mut eyes = Eyes::new(PathBuf::new(), PICTURE_TOKENS);
+    let first = look(Some(&eyes), &mut json.clone());
+    eyes.seen = first.iter().map(|l| (l.hash, Picture { at: 0, nx: l.grid[0], ny: l.grid[1], rows: Default::default() })).collect();
+    let bytes = best(&mut |mut copy| {
+        TEXTS.lock().expect("the texts").clear();
+        std::hint::black_box(look(Some(&eyes), &mut copy));
+    });
+    let texts = best(&mut |mut copy| drop(std::hint::black_box(look(Some(&eyes), &mut copy))));
+    let again: Vec<u64> = look(Some(&eyes), &mut json.clone()).iter().map(|l| l.hash).collect();
+    assert_eq!(again, first.iter().map(|l| l.hash).collect::<Vec<u64>>(), "the same pictures by their texts");
+    [parsed, bytes, texts]
 }

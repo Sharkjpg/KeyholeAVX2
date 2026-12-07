@@ -60,24 +60,6 @@ pub fn effort_in(template: Template, word: Option<&str>) -> Result<Option<&'stat
     }
 }
 
-/// The most tokens a reply may think at an API's effort `word` before the server closes its thinking (server.rs,
-/// `CLOSE`): low (and minimal) 1,024, medium 2,048, high and no word 4,096, xhigh 8,192, max 16,384. The template's
-/// own effort is xhigh for the last three alike (`effort`). In real sessions of Claude Code a step thought 9 to 548
-/// tokens at low (29 replies) and 21 to 3,791 at the template's xhigh (13), and a first request at low for all the
-/// 8,192 tokens it was given (results/client.md). At high 4,096 leaves every reply seen alone, and room in Claude
-/// Code's 8,192 for the longest call seen after thinking (3,209 tokens). Medium has not been seen. xhigh and max let a
-/// reply think twice and four times as long; the server holds every cap to half of the reply's room. None (no
-/// reasoning): nothing to close.
-pub fn thinking(word: Option<&str>) -> usize {
-    match word {
-        Some("low" | "minimal") => 1024,
-        Some("medium") => 2048,
-        Some("xhigh") => 8192,
-        Some("max") => 16384,
-        _ => 4096,
-    }
-}
-
 /// What the server writes to close a reply's thinking at its cap, as the template closes reasoning: a newline (left out
 /// when the reasoning ends in one), `</think>`, and the blank line after it.
 pub const CLOSE: &str = "\n</think>\n\n";

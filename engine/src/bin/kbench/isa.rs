@@ -45,6 +45,10 @@ fn source(name: &str) -> String {
         "experts_out_plain" => k::experts_out_plain(),
         "attend" => k::attend(),
         "attend_group" => k::attend_group(8, 2051),
+        "attend_class" => k::attend_class(512, 16),
+        "attend_join" => k::attend_join(),
+        "attend_scores" => k::attend_scores(),
+        "delta_relay" => k::delta_relay(4),
         "q8" => k::q8(1, 1),
         "q8_batch" => k::batch(k::q8(k::RB, k::TB), 12352, 2048), // the linear layers' input product of a piece, as qwen4.rs makes it
         "q8_batch_trade" => k::batch_form(k::q8(k::RB, k::TB), 12352, 2048, true), // with its halving by pairs of threads

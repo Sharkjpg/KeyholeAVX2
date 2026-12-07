@@ -7,8 +7,10 @@
 //
 //   the host ─┬─ the window: when it is gone, the host stops the engine and ends
 //             ├─ (waits for the rig, takes its lock)
-//             └─ keyhole-engine serve ── watched by app/engine/watch.mjs, apart from the host: if the host is gone
-//                                         while the engine runs, the watcher stops it and frees the rig
+//             ├─ keyhole-engine serve ── watched by app/engine/watch.mjs, apart from the host: if the host is gone
+//             │                           while the engine runs, the watcher stops it and frees the rig
+//             └─ keyhole-engine job keep ── the tools' commands and all they start, in one Windows job that ends
+//                                            with the host (app/tools/job.mjs)
 //
 // Stop asks the engine to stop (its stop file), ends it if it is still there 3 s later, and frees the rig; a stop
 // while the start waits for the rig ends the wait. What it logs is counts and seconds; why a start could not begin

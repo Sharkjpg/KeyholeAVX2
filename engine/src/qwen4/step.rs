@@ -20,11 +20,22 @@ fn maker() -> bool {
 /// `Enc` given to the thread that makes the next runs' commands (`step_inner`).
 struct Making<'a>(Enc<'a>);
 
-// Safety: every field of `Enc` is Sync but the cache warm-up's (its word in RAM is a raw pointer),
-// and a `Making` is made only where the model has no warm-up.
+// Safety: every field of `Enc` is Sync, the cache warm-up's too (`WarmUp`).
 unsafe impl Send for Making<'_> {}
 
 impl Qwen4 {
+    /// Whether a pass's checking run may go in halves (`Split::half`, `Split::by_share`), where the
+    /// run has no cache warm-up (`step_inner`).
+    pub(super) fn halving(&self) -> bool {
+        self.split.as_ref().is_some_and(|s| s.half.is_some() && (!s.by_share || self.cpu_share >= SHARE))
+    }
+
+    /// Whether the next run has the cache warm-up (`WarmUp`; with KEYHOLE_WARM=share only while the
+    /// CPU computes SHARE of the picks or more, `cpu_share`).
+    pub(super) fn warming(&self) -> bool {
+        self.warm_up.is_some() && (!self.warm_share || self.cpu_share >= SHARE)
+    }
+
     /// Writes a line to the trace, if one is kept.
     pub(super) fn traced(&mut self, line: impl FnOnce(&Qwen4) -> String) {
         if self.trace.is_some() {
@@ -197,10 +208,12 @@ impl Qwen4 {
                 n => made(n).then_some(n),
             }
         });
-        let split = split.filter(|_| checked && !self.record && self.scores.is_none() && self.warm_up.is_none() && self.lend.is_none());
+        self.warm_now = self.warming();
+        let split = split.filter(|_| checked && self.halving() && !self.record && self.scores.is_none() && !self.warm_now && self.lend.is_none());
         if let Some(s) = &mut self.split {
             s.last = split;
         }
+        let picks_before = [self.stats.from_vram, self.stats.from_ram + self.stats.from_ssd];
         self.moves_made()?; // a pass's, if no draft step came after it
         self.arrive(); // the moves' copies on the copy engine fill slots this run reads; those that arrive late, when due
         self.record_room();
@@ -226,6 +239,9 @@ impl Qwen4 {
         for &e in self.events.iter().chain(self.split.iter().filter(|_| split.is_some()).flat_map(|s| s.events.iter())).flatten() {
             self.gpu.reset(e);
         }
+        if let Some((_, _, event)) = &self.logits_ram {
+            self.gpu.reset(*event); // also where a run before failed after its logits and before they were read
+        }
         // Safety: start_host is 2 d floats a position of a short run, mapped for the program's
         // life: every position's embedding, then every position's n-gram rows. The GPU copies
         // the embeddings only in this run's first submission, after this write, and the n-gram
@@ -237,7 +253,7 @@ impl Qwen4 {
             unsafe { std::ptr::copy_nonoverlapping(bytes(ngram).as_ptr(), self.start_out.add(count * d * 4), count * d * 4) };
         }
         crate::gpu::wrote_host(); // the run's first submission copies these
-        if let Some(w) = &self.warm_up {
+        if let Some(w) = self.warm_up.as_ref().filter(|_| self.warm_now) {
             w.begin();
         }
         let rows = (count * d * 4) as u64; // a row of d floats for every position
@@ -270,8 +286,11 @@ impl Qwen4 {
         // In one piece, a place more: between the output's kernels and the logits' copy into RAM.
         let stamps = if split.is_some() { 7 * layers as u32 + 2 } else { 3 * layers as u32 + 3 };
         let clock = self.times.as_mut().map(|t| {
-            let pool = if split.is_some() { &mut t.split_pool } else { &mut t.pool };
-            (*pool.get_or_insert_with(|| self.gpu.stamps(stamps)), stamps)
+            // A run in one piece copies its places into RAM behind its last (`Enc::encode_end`).
+            match split {
+                Some(_) => (*t.split_pool.get_or_insert_with(|| self.gpu.stamps(stamps)), stamps),
+                None => (*t.pool.get_or_insert_with(|| self.gpu.stamps_in_ram(stamps)), stamps),
+            }
         });
         let pool = clock.map(|(pool, _)| pool);
         // A run goes to the GPU in one submission when the run before made its commands
@@ -283,7 +302,7 @@ impl Qwen4 {
         // finds none made, or made otherwise (`Ahead`), submits a layer at a time, the GPU waiting
         // for the next layer's commands meanwhile. The commands are the same either way, so are
         // the bits.
-        let key = |pos: Option<usize>, count: usize, checked: bool| Ahead { pos, count, checked, no_wait: self.no_wait, clock, record: self.record };
+        let key = |pos: Option<usize>, count: usize, checked: bool| Ahead { pos, count, checked, no_wait: self.no_wait, clock, record: self.record, warm: self.warm_now };
         let found = self.ahead.iter().position(|m| m.done == layers && (m.of == key(Some(self.pos), count, checked) || m.of == key(None, count, checked)));
         let made = found.filter(|_| split.is_none()).map(|i| self.ahead.swap_remove(i));
         let one_submission = made.is_some();
@@ -314,7 +333,10 @@ impl Qwen4 {
                 self.gpu.queue.submit(tail.map(|tail| tail.finish()));
                 (first_sent, layers_done) = (Some(Instant::now()), None);
                 drop(stale);
-                match maker() && self.warm_up.is_none() {
+                // With the warm-up in every run (KEYHOLE_WARM=64, the 8-bit words) the commands are made
+                // between the CPU parts, as they were before the warm-up could be chosen by share: with the
+                // thread of their own there it was not measured.
+                match maker() && (!self.warm_now || self.warm_share) {
                     // A thread of its own makes the next runs' commands while this one does the
                     // CPU's parts of the layers. Made between those parts, a layer's commands took
                     // the CPU over 150 us at 2.5% of layers, and it came late for its picks: 0.16 ms
@@ -560,12 +582,15 @@ impl Qwen4 {
         let waiting = Instant::now(); // the guess's part waits for the output too
         // The logits, and the record's rows; with KEYHOLE_TIMES, what the cache warm-up read
         // (`WarmUp::tally`), in the same mapping.
+        // A run in one piece leaves its logits in RAM under an event (`Qwen4::logits_ram`); one in
+        // halves in `logits_staging`, mapped as the rest.
+        let ram = self.logits_ram.as_ref().filter(|_| split.is_none()).map(|(_, at, event)| (*at, *event));
         let staged = |m: &Qwen4| -> Vec<wgpu::Buffer> {
-            let mut staging = vec![m.logits_staging.clone()];
+            let mut staging = if ram.is_some() { vec![] } else { vec![m.logits_staging.clone()] };
             if m.record {
                 staging.push(m.rows.record_staging.clone());
             }
-            staging.extend(m.warm_up.as_ref().and_then(|w| w.staging.clone()).filter(|_| pool.is_some()));
+            staging.extend(m.warm_up.as_ref().filter(|_| m.warm_now).and_then(|w| w.staging.clone()).filter(|_| pool.is_some()));
             staging
         };
         let staged = staged(self);
@@ -582,13 +607,36 @@ impl Qwen4 {
             self.guess_given(tokens, checked);
         }
         let mut given = Instant::now();
-        let (logits, mixed, mut warm_state) = (&mut self.logits, &mut self.mixed, vec![]);
-        logits.clear();
         let mut mapped = None;
+        if let Some((at, event)) = ram {
+            // One poll of the device while the GPU computes the output lets go of the run's layers'
+            // command buffer, which is done (some 0.2 ms of the CPU, `Made`); then the event alone,
+            // with no poll that could hold the CPU when the logits arrive. The guess's draw before
+            // the logits are copied out, so that the next pass's first draft step starts as soon as
+            // they are there.
+            self.gpu.device.poll(wgpu::Maintain::Poll);
+            self.gpu.wait_for_gpu(event);
+            mapped = Some(Instant::now());
+            // Safety: `wanted` rows of the vocabulary's floats in mapped RAM, written by the run's
+            // last copy before the event; the next run writes them only after this one's are read.
+            let back = unsafe { std::slice::from_raw_parts(at as *const f32, wanted * vocab) };
+            if let Some(draws) = drawn {
+                self.guess_drawn(tokens, checked, draws, back);
+                given = Instant::now();
+            }
+            self.logits.clear();
+            self.logits.extend_from_slice(back);
+            self.gpu.reset(event);
+        }
+        let (logits, mixed, mut warm_state) = (&mut self.logits, &mut self.mixed, vec![]);
+        if ram.is_none() {
+            logits.clear();
+        }
+        let first = ram.is_some() as usize; // the logits' place among `staging`
         self.gpu.read_take(&staging, asked, |i, back| {
             let floats = |bytes: &[u8]| bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<f32>>();
             mapped.get_or_insert_with(Instant::now);
-            match i {
+            match i + first {
                 // Straight into `logits`, which keeps its room from run to run: a list of the run's
                 // logits made first (4 MB for four positions) was new memory every time, and the
                 // copy out took 1.1 to 1.2 ms of a pass of four.
@@ -601,8 +649,10 @@ impl Qwen4 {
                 _ => warm_state.extend_from_slice(back),
             }
         });
-        if let Some(draws) = drawn {
-            self.guess_drawn(tokens, checked, draws);
+        if let Some(draws) = drawn.filter(|_| ram.is_none()) {
+            let logits = std::mem::take(&mut self.logits);
+            self.guess_drawn(tokens, checked, draws, &logits);
+            self.logits = logits;
             given = Instant::now();
         }
         let copied = Instant::now();
@@ -613,7 +663,7 @@ impl Qwen4 {
             (0..7).for_each(|i| t.around[i] += parts[i]);
         }
         if let (Some(pool), Some(t)) = (pool, &mut self.times) {
-            let at = self.gpu.stamped(pool, stamps);
+            let at = self.gpu.stamped_in_ram(pool, stamps).unwrap_or_else(|| self.gpu.stamped(pool, stamps));
             let between = |a: usize, b: usize| (at[b] as f64 - at[a] as f64) / 1e9;
             let first = t.passes.len() - layers; // `cpu_part` left each layer's VRAM experts there
             let per = if split.is_some() { 7 } else { 3 }; // places a layer
@@ -642,11 +692,15 @@ impl Qwen4 {
                 let (done, waiting, given, mapped) = (t.at(layers_done), t.at(waiting), t.at(given), mapped.map_or(0.0, |m| t.at(m)));
                 t.runs.push(RunLog { count, made: one_submission, done, waiting, given, mapped, out: [s(3 * layers), s(3 * layers + 1), s(3 * layers + 2)] });
             }
-            if let Some(w) = self.warm_up.as_ref().filter(|_| !warm_state.is_empty()) {
+            if let Some(w) = self.warm_up.as_ref().filter(|_| self.warm_now && !warm_state.is_empty()) {
                 t.warm.iter_mut().zip(w.tally(&warm_state)).for_each(|(sum, got)| *sum += got);
             }
         }
         self.traced(|m| format!("T {} logits {:016x}", m.pos, fnv_f(&m.logits)));
+        let (vram, cpu) = (self.stats.from_vram - picks_before[0], self.stats.from_ram + self.stats.from_ssd - picks_before[1]);
+        if vram + cpu > 0 {
+            self.cpu_share += (cpu as f64 / (vram + cpu) as f64 - self.cpu_share) / 32.0;
+        }
         self.stats.tokens += count;
         self.pos += count;
         Ok(())
