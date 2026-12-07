@@ -13,6 +13,10 @@ const SUMMARISE = (words, kept = 0) => `The context is nearly full, and this con
     + "what is unfinished, and the next step. Facts, not a story. Call no tool."
     + (kept ? ` The last ${kept} ${kept === 1 ? "message stays" : "messages stay"} word for word after your summary: give your words to what comes before ${kept === 1 ? "it" : "them"}.` : "");
 
+/** The share of the size at which a conversation is compacted at which the person is told so (`full`), and the share
+ *  below which a conversation may be told again. */
+const FULL = 0.9, CLEAR = 0.8;
+
 /** The turns of the host's state `h` (start.mjs), with the page's events (`tell`), the conversations' files
  *  (`chats`), the engine's calls (`link`), the MCP server (`mcp`), the conversations' logs (`keep`, where the
  *  engine has a log) and the record of what the calls did to files (`changes`). */
@@ -103,6 +107,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         for (let again = false; ; again = true) {
             const { held, made } = await link.count(signal), room = Math.min(REPLY, h.ctx - held - SUMMARY - 256);
             h.used = held;
+            full(held);
             if (again && h.settle) tell.patch(h.settle.n, { to: held });
             if (room >= LEAST || (again && room >= 256)) {
                 if (made) making(made); // this request is the one sent next
@@ -110,6 +115,21 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
             }
             if (again) throw new Error("The last turns alone fill the context. Start a new conversation.");
             await compact(signal, held);
+        }
+    }
+
+    /** Tells the person once that the conversation is near the size at which it is compacted (`fit`): FULL of it. A new
+     *  conversation started then keeps what a summary would not. Told again only after the conversation has come down
+     *  below CLEAR of it (a compaction). The note is the page's alone: the model is not sent it. */
+    function full(held) {
+        const { SUMMARY, LEAST } = plan(), at = h.ctx - SUMMARY - 256 - LEAST, c = h.chat;
+        if (held < CLEAR * at) c.full = false;
+        else if (held >= FULL * at && !c.full) {
+            c.full = true;
+            const num = x => x.toLocaleString("en-US");
+            tell.note("full", `This conversation holds ${num(held)} tokens. At about ${num(at)} of the context's ${num(h.ctx)}, its older part is replaced by `
+                + "the model's summary of it, which keeps less than the conversation does. To keep it all, start a new conversation now and begin it "
+                + "with a short account of where the work stands.");
         }
     }
 
@@ -196,7 +216,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 const done = await offered.run(own, call.input, { signal });
                 if (done.error) return failed(done.text);
                 out = done.text;
-            } else out = await TOOLS[call.name].run(call.input, { ...h.env, signal });
+            } else out = await TOOLS[call.name].run(call.input, { ...h.env, signal, chat: h.chat.id });
             const { text: words, pictures = [], diff, show } = typeof out === "string" ? { text: out } : out;
             const undo = !!kept && changes.after(call, kept);
             if (show) { reply.shown = true; tell.emit({ type: "show", show }); } // the page opens it beside the chat, without taking the focus

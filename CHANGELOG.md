@@ -23,6 +23,14 @@
   background ran on after the app had closed (a session's browser automation left 11 processes, 900 MB). The
   commands now run in one Windows job that ends with the app (`engine job`, `app/tools/job.mjs`), and a command
   killed at its time limit or by a stop takes all it started with it. The engine is not in it.
+- **The model is told what its commands left listening.** A command's result says what began or stopped listening
+  on a port since the conversation was last told, with the program and its command line (`app/tools/listening.mjs`).
+  In one session the model started a second dev server on a port the first still held; the second failed, a check
+  of the port found the first one answering, and when that one ended the model took the refused connections for a
+  fault of its page.
+- **A note when a conversation nears its compaction.** At nine tenths of the size at which the older part is
+  replaced by a summary, the page says so once, with the count, so that a new conversation can be begun before
+  anything is lost. The model is not sent the note.
 - **A conversation with many pictures no longer stops the engine's answers.** Every request sends all of its
   pictures: one with 36 screenshots was 34.4 MB, past the server's limit of 32 MB, and the refusal reached the app as
   "The engine does not answer". The limit is 512 MB, and a request past it is told why.

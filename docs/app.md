@@ -370,7 +370,7 @@ for Windows, as Claude Code itself does.
 | Read | a file's text with line numbers; a picture (png, jpg, gif, bmp); a PDF's pages as pictures | 400 lines or 16,000 characters a call; a picture up to 8 MB; 4 pages a call, and only where poppler's `pdftoppm` is on the PATH (`tools/poppler`, `docs/setup.md`) |
 | Write | creates a file, appends to one, or replaces one | inside the working folder only; a create never overwrites a file from before (a file this session wrote is written anew); a replace by less than half of the file asks the model again |
 | Edit | replaces a text in a file by another | the old text must be in the file exactly once, unless it says "all" |
-| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running (a server, a browser) runs until the app closes, then ends with it |
+| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running (a server, a browser) runs until the app closes, then ends with it; on Windows its result also says what began or stopped listening on a port since the conversation was last told, with the program and its command line, so that the model does not start a second server on a port the first still holds |
 | Glob, Grep | lists files by a pattern; finds lines by a regular expression | 200 files, 100 lines; `.git`, `node_modules`, `target` and the like are passed over; no link is followed |
 | WebSearch | a search's first 8 results (DuckDuckGo's HTML page) | may be refused by the search engine |
 | WebFetch | a web page as text | 6,000 characters a call; http and https only |
@@ -534,7 +534,10 @@ summary of the older part, keeps the last turns word for word (up to an eighth o
 8,192 tokens at most), and goes on with the summary in place of the older part. Room for the
 summary is kept free from the start, so that it is never cut off for lack of it. The page keeps
 showing the whole conversation; the model from then on knows the older part by its summary
-only, so details of it can be lost.
+only, so details of it can be lost. At nine tenths of the size at which that comes (about 228,000
+tokens at a context of 262,144), a note in the conversation says so once, for you alone: a new
+conversation begun then with a short account of where the work stands keeps what a summary would
+not.
 
 It takes time, and nothing else happens meanwhile: the summary is written at the model's speed,
 and the shortened conversation is read again. While it goes on, a note in the conversation

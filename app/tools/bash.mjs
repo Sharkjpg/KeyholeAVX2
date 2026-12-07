@@ -17,7 +17,8 @@ export async function bash(a, env) {
     }
     if (env.ceiling) own.GIT_CEILING_DIRECTORIES = [own.GIT_CEILING_DIRECTORIES, env.ceiling].filter(Boolean).join(path.delimiter); // `ceiling`
     const done = await run(env.bash, ["-c", String(a.command)], { seconds, signal: env.signal, env: own, shell: true, job: env.job });
-    const text = (done.text || "(no output)") + (done.why ? `\n[${done.why}]` : done.code ? `\n[exit status ${done.code}]` : "");
+    const ports = env.listening ? await env.listening(env.chat ?? "") : ""; // what began or stopped listening (listening.mjs)
+    const text = (done.text || "(no output)") + (done.why ? `\n[${done.why}]` : done.code ? `\n[exit status ${done.code}]` : "") + (ports ? "\n" + ports : "");
     if (done.why || done.code) throw new Error(text);
     return text;
 }

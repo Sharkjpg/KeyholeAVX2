@@ -28,6 +28,7 @@ import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
 import { watcher } from "./watch.mjs";
 import { toolJob } from "../tools/job.mjs";
+import { listening } from "../tools/listening.mjs";
 
 /** Starts the host in the working folder (the process's). Gives its address, its token, `quit`, and `ended`,
  *  which resolves when it has quit: asked to, or because the window is gone. */
@@ -44,7 +45,8 @@ export async function start(opts) {
         opts, root, engine, ctx, allowed, token: crypto.randomBytes(32).toString("hex"),
         system: instructions(root),
         status: null, // the engine's log as the page shows it, read anew from its start for each engine the app starts (below)
-        pages: new Set(), asks: new Map(), env: { bash: opts.bash, ports: allowed.ports, sees: false, signal: null, ceiling: ceiling(root), job: opts.job === undefined ? toolJob() : opts.job },
+        pages: new Set(), asks: new Map(), env: { bash: opts.bash, ports: allowed.ports, sees: false, signal: null, ceiling: ceiling(root), job: opts.job === undefined ? toolJob() : opts.job,
+            listening: opts.listening === undefined ? listening(allowed.ports) : opts.listening },
         notes: [], // what the model is told with the person's next message: a change of its own that was undone
         chat: fresh(root), chats: kept(opts.chats), busy: false, abort: null, ready: false, used: 0, shown: "", settle: null, tally: null, flying: null, toldTurn: "",
         leaving: null, mcp: null, app: null,

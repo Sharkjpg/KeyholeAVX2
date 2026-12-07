@@ -17,6 +17,7 @@ import { start } from "../host/start.mjs";
 import { TOOLS } from "../tools/index.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { toolJob } from "../tools/job.mjs";
+import { listening, listeners, told as portLine } from "../tools/listening.mjs";
 import { SAID, SMALL, connect, entry, failure, keep, said as mcpSaid, servers } from "../mcp.mjs";
 import { EFFORTS, reply } from "../web/figures.js";
 import { apply, call, empty, listen } from "../web/state.js";
@@ -58,7 +59,7 @@ for (const dir of [folder, outside, path.join(folder, "sub")]) fs.mkdirSync(dir)
 process.chdir(folder);
 const root = fs.realpathSync(folder);
 const fake = await engine(), hosts = [];
-const begin = async more => { const host = await start({ engine: fake.url, ctx: 32768, effort: "medium", log: "", bash: gitBash(), chats, quiet: true, ...more }); hosts.push(host); return host; };
+const begin = async more => { const host = await start({ engine: fake.url, ctx: 32768, effort: "medium", log: "", bash: gitBash(), chats, quiet: true, listening: null, ...more }); hosts.push(host); return host; };
 try {
     fs.writeFileSync("note.txt", "The colour of the day is teal.\n");
     fs.writeFileSync("lines.txt", Array.from({ length: 1000 }, (x, i) => `line ${i + 1}\n`).join(""));
@@ -174,6 +175,30 @@ try {
         job.end(); // the host's end
         await wait(3500);
         assert.deepStrictEqual(["leak-1.txt", "leak-2.txt", "late.txt"].filter(f => fs.existsSync(f)), [], "what the commands started ended with them, or with the job");
+    }
+    // What a command leaves listening on a port is told in a later result, once to each conversation, and so is its end
+    // (tools/listening.mjs): a listening line is known by its remote address, whatever the word for its state.
+    assert.deepStrictEqual([...listeners("  TCP    0.0.0.0:5179   0.0.0.0:0   LISTENING   1234\r\n  TCP    [::1]:5179   [::]:0   ABHÖREN   1234\r\n"
+        + "  TCP    127.0.0.1:50000   127.0.0.1:5179   ESTABLISHED   99\r\n  UDP    0.0.0.0:5353   *:*   77\r\n").values()], [{ port: 5179, pid: 1234 }]);
+    assert.strictEqual(portLine([], []), "");
+    assert.strictEqual(portLine([{ port: 1, pid: 2, name: "node.exe", cmd: "x".repeat(300) }], [{ port: 3, pid: 4 }]),
+        `[listening since the app started, as it changed: port 1 now by node.exe (pid 2): ${"x".repeat(200)}…; port 3 no longer (pid 4)]`);
+    const ports = listening([]);
+    if (ports) {
+        const free = await new Promise(resolve => { const s = http.createServer().listen(0, "127.0.0.1", () => { const n = s.address().port; s.close(() => resolve(n)); }); });
+        const watched = { listening: ports, chat: "one" }, mine = new RegExp(`port ${free} now by node\\.exe \\(pid (\\d+)\\): .*node`);
+        assert.ok(!(await run("Bash", { command: "echo before" }, watched)).includes(`port ${free}`));
+        const said = await run("Bash", { command: `node -e "require('http').createServer().listen(${free}, '127.0.0.1')" > /dev/null 2>&1 & sleep 1; echo started` }, watched);
+        const pid = +(mine.exec(said)?.[1] ?? 0);
+        try {
+            assert.ok(said.startsWith("started\n") && pid > 0, said);
+            assert.ok(!(await run("Bash", { command: "echo again" }, watched)).includes(`port ${free}`), "a listening port was told twice");
+            assert.match(await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }), mine); // another conversation is told of it too
+        } finally {
+            if (pid) process.kill(pid);
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+        assert.match(await run("Bash", { command: "echo after" }, watched), new RegExp(`port ${free} no longer \\(pid ${pid}\\)`));
     }
     await assert.rejects(run("Bash", { command: "echo hi" }, { bash: "" }), /bash was not found/);
     // git's ceiling. A work folder inside Keyhole's own folder has no .git, so a `git` command there would act on Keyhole's
@@ -560,6 +585,12 @@ try {
     for (const message of next.messages) for (const b of message.content) if (b.type === "tool_use") made.add(b.id); else if (b.type === "tool_result") assert.ok(made.has(b.tool_use_id), "a result was parted from its call");
     const said = r.items().find(item => item.kind === "compact");
     assert.deepStrictEqual([said.state, said.text, said.to < said.from, typeof said.ms, typeof said.read_ms], ["done", "THE SUMMARY", true, "number", "number"]);
+    // Before it, the page alone was told once that the conversation neared that size (turn.mjs, `full`): 2,816 tokens of
+    // 4,096, less the summary's 512, a reply's least 512 and 256.
+    const nearly = r.items().filter(item => item.kind === "full");
+    assert.ok(nearly.length === 1 && r.items().indexOf(nearly[0]) < r.items().indexOf(said), "one note that the conversation is nearly full, before the summary");
+    assert.match(nearly[0].text, /^This conversation holds [\d,]+ tokens\. At about 2,816 of the context's 4,096, its older part is replaced/);
+    assert.ok(requests.every(body => !JSON.stringify(body.messages).includes("This conversation holds")), "the model was sent the note");
     assert.ok(r.items().filter(item => item.t === "user").length >= 3 && r.items()[0].text === "question 1"); // the page keeps the whole conversation
     r.close();
 

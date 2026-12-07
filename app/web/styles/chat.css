@@ -54,6 +54,7 @@ details[open].think > summary::before, details[open].note > summary::before { tr
 p.note { color: var(--muted); font-size: var(--small); }
 p.note.error { padding: 8px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--text); }
 p.note.stopped, p.note.cut { color: var(--faint); }
+p.note.full { padding: 8px 12px; border-radius: 8px; background: var(--warm-soft); color: var(--text); }
 details.note.busy > summary { color: var(--warm); }
 
 /* A call: a row of its own (what, about what, how it went); what it did folds out under it. A run of calls is one card,
