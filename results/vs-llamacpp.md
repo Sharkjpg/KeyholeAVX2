@@ -46,6 +46,32 @@ head, 2.8% and 5.8%. The new head itself is most of the change from 0.1.3's tabl
 with the head before it (the next section) and 209.4 with the new one, on the same prompt. The 100,000-token reads are
 0.1.3's (831.50 and 987.54) within a run's spread, on another text. llama.cpp's numbers are the sitting's below.
 
+**Flash-Next on the two engines, later the same day.** The README's Flash-Next rows stay 0.1.3's, measured hours after
+the file was written anew, when the drive read it at 6.21 GB/s. By the evening it read 5.52 to 5.70 GB/s
+(`results/qwen-read.md`, "The file written anew": the drive ages a file), and both releases' engines were run on it
+in one sitting, each as its app starts the file (0.1.4 leaves 0.6 GB of VRAM to other programs, 0.1.3 the engine's
+own 0.5), the same prompt, 3,000 tokens, one run a rig job:
+
+```
+KEYHOLE_SPARE_GB=S $E run $MFLASH $WARMQ $P --tokens 3000 --ctx 32768 --ram-gb 24 [--no-wait 0] --head $MAIN/models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_0.gguf
+```
+
+| Run, in the order run | loaded | the prompt | written |
+|---|---|---|---|
+| 0.1.4, never waiting | 2,323 experts in VRAM; the drive 5.68 GB/s | 197.18 tok/s | 3,000 in 43.1 s = 69.60 tok/s |
+| 0.1.4, exact | 2,153; 5.68 | 195.32 | 3,000 in 94.7 s = 31.69 |
+| 0.1.3, exact | 2,284; 5.70 | 198.22 | 3,000 in 97.4 s = 30.80 |
+| 0.1.3, never waiting | 2,455; 5.70 | 194.93 | 3,000 in 56.3 s = 53.28 |
+| 0.1.3, never waiting | 2,454; 5.70 | 185.73 | 3,000 in 54.5 s = 55.06 |
+| 0.1.4, never waiting | 2,322; 5.52 | 189.45 | 3,000 in 53.4 s = 56.23 |
+
+Exact, 0.1.4 writes 2.9% faster than 0.1.3 in this sitting, and both write slower than on the README's day (36.00):
+exact mode waits for the drive, which read 8% slower. Never waiting, 0.1.4 wrote 69.60 and 56.23 tok/s and 0.1.3
+53.28 and 55.06: 0.1.4 ahead in both pairs, by 2% in the pair run last and by 31% in the first, and two runs of one
+engine 24% apart, so these runs give no figure for the README. Why 0.1.4's first run was that much faster was not
+looked into; a never-waiting run's text is its own (which experts are stood in for depends on the reads' timing), so
+the two engines did not write the same tokens.
+
 ## Keyhole 0.1.3, writing 3,000 tokens (2026-12-08)
 
 The 0.1.3 release's engine (`results/cache/release/target`, built as `app/release/pack.mjs` says), as the app starts
