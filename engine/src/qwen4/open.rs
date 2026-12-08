@@ -225,13 +225,20 @@ impl Qwen4 {
         let (dd, inject) = (streams * d, streams);
         let f = |v: usize| v as f64;
         let (mut pipes, mut kinds, mut labels) = (vec![], vec![], vec![]);
+        let matrix_units = gpu.mma;
         let mut make = |kind: &'static str, (source, constants): (String, Vec<(&'static str, f64)>)| {
-            (pipes.push(gpu.kernel(&source, &constants)), kinds.push(kind), labels.push(format!("{constants:?}")));
+            // A kernel the engine writes as SPIR-V for the card's matrix units comes as its marker (mma::marker).
+            let pipe = match crate::mma::from_marker(&source) {
+                Some(words) => gpu.spirv_kernel(&words, &[true, false, false, false]),
+                None => gpu.kernel(&source, &constants),
+            };
+            (pipes.push(pipe), kinds.push(kind), labels.push(format!("{constants:?}")));
             pipes.len() - 1
         };
         // A product's kernels, as product() makes them: a Q8_0 row of `cols` is cols / 4 words, an IQ4_NL one cols / 8.
         let (q8_, iq4_, small) = ("Q8_0 products", "IQ4_NL products", "norms and gates");
-        let q8 = |make: &mut _, rows: usize, cols: usize| product(make, q8_, k::q8, rows, cols, k::period(cols / 4));
+        // With the card's matrix units, a Q8_0 product has a long piece's kernel on them as well (crate::mma).
+        let q8 = |make: &mut _, rows: usize, cols: usize| q8_product(make, matrix_units, rows, cols);
         let iq4 = |make: &mut _, rows: usize, cols: usize| product(make, iq4_, k::iq4, rows, cols, k::period(cols / 8));
         let qkvz = (2 * keys + 2 * values) * dk; // the rows of attn_qkv_gate: q, k, v, z
         let row = qkvz + 2 * values; // the linear attention's projection of a position: q, k, v, z, b, a
@@ -586,7 +593,12 @@ impl Qwen4 {
             bytes: w.size(),
             batch: Some({
                 let (six, eight) = if p.rows < 100_000 { ((p.pair, 2), (p.quad, 4)) } else { ((p.short, k::TB), (p.short, k::TB)) };
-                [(2, p.pair, p.rows, 2), (4, p.quad, p.rows, 4), (6, six.0, p.rows, six.1), (SHORT, eight.0, p.rows, eight.1), (usize::MAX, p.batch, p.tiles, k::TB)].into_iter().map(|(most, kernel, lines, t)| (most, kernel, bind(kernel, &[pp, w, x, y]), [t as u32, 256, lines.div_ceil(256) as u32])).collect()
+                // Runs of mma::from() positions or more on the matrix units, where the product has a kernel there.
+                let long = match p.mma {
+                    Some(m) => vec![(crate::mma::from() - 1, p.batch, p.tiles, k::TB), (usize::MAX, m, p.rows.div_ceil(crate::mma::SHAPE.rt as usize), crate::mma::SHAPE.pt as usize)],
+                    None => vec![(usize::MAX, p.batch, p.tiles, k::TB)],
+                };
+                [(2, p.pair, p.rows, 2), (4, p.quad, p.rows, 4), (6, six.0, p.rows, six.1), (SHORT, eight.0, p.rows, eight.1)].into_iter().chain(long).map(|(most, kernel, lines, t)| (most, kernel, bind(kernel, &[pp, w, x, y]), [t as u32, 256, lines.div_ceil(256) as u32])).collect()
             }),
         };
         let prod = |p: Product, w: &Buffer, x: &Buffer, y: &Buffer| prod_on(&params, p, w, x, y);

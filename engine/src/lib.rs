@@ -7,6 +7,7 @@
 //! - `store`: experts in RAM, backed by the model file on the SSD
 //! - `cpu`: the CPU's share of a layer
 //! - `gpu`: the Vulkan device
+//! - `mma`: kernels on the card's matrix units, written as SPIR-V by the engine itself, for a long piece's products
 //! - `kernels`: the GPU kernels of the experts in VRAM, and the layout of packed weights in VRAM
 //! - `sampling`: the next token from the logits, from a seeded generator
 //! - `tokenizer`: text to tokens
@@ -28,6 +29,7 @@ pub mod kquant_kernels;
 pub mod kquants;
 pub mod lora;
 pub mod make;
+pub mod mma;
 pub mod mxfp4;
 pub mod qwen;
 pub mod qwen4;

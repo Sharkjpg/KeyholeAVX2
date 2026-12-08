@@ -5,6 +5,7 @@
 //! few calls go to wgpu's own Vulkan device through ash: events, and buffers in RAM that
 //! stay mapped.
 
+use crate::mma;
 use ash::vk;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -94,6 +95,9 @@ pub struct Gpu {
     /// The device can take RAM the process allocated itself as memory of its own
     /// (VK_EXT_external_memory_host), which `import` makes buffers of.
     pub imports: bool,
+    /// The device has its matrix units enabled for kernels the engine writes as SPIR-V
+    /// (VK_KHR_cooperative_matrix, 16-bit floats, `spirv_kernel`): `crate::mma`.
+    pub mma: bool,
     /// `storage` gives a buffer of 1 to 32 MiB memory of its own (`own`). Qwen4 sets it while it
     /// loads, for the buffers that live as long as the model, and clears it again.
     pub own: bool,
@@ -236,15 +240,20 @@ impl Gpu {
                 Some((instance, adapter))
             })
             .ok_or("no Vulkan adapter found")?;
+        // The matrix units (crate::mma) need kernels written as SPIR-V by the engine itself, which
+        // wgpu takes only with SPIRV_SHADER_PASSTHROUGH; KEYHOLE_MMA=0 asks for nothing of them.
+        let passthrough = mma::wanted() && adapter.features().contains(wgpu::Features::SPIRV_SHADER_PASSTHROUGH);
         let descriptor = wgpu::DeviceDescriptor {
             label: None,
-            required_features: wgpu::Features::empty(),
+            required_features: if passthrough { wgpu::Features::SPIRV_SHADER_PASSTHROUGH } else { wgpu::Features::empty() },
             required_limits: adapter.limits(), // the defaults stop at 128 MiB per binding; the output matrix is 587 MiB
             memory_hints: wgpu::MemoryHints::Performance,
         };
         // The device as wgpu opens it (wgpu-hal's vulkan Adapter::open), and where the GPU has it
         // with VK_AMD_device_coherent_memory beside: RAM the GPU does not cache, for a word the
-        // CPU writes while a kernel reads it (`host_word`). It changes no other memory.
+        // CPU writes while a kernel reads it (`host_word`). It changes no other memory. Likewise
+        // VK_KHR_cooperative_matrix with 16-bit floats in kernels, for the matrix units (`mma`):
+        // they enable what a kernel may use and change none that does not use them.
         let coherent = ash::amd::device_coherent_memory::NAME;
         let host = ash::ext::external_memory_host::NAME;
         let opened = unsafe {
@@ -252,12 +261,16 @@ impl Gpu {
                 let a = a?;
                 let uncached = a.physical_device_capabilities().supports_extension(coherent);
                 let imports = a.physical_device_capabilities().supports_extension(host);
+                let mma = passthrough && mma::offered(a.shared_instance().entry(), a.shared_instance().raw_instance(), a.raw_physical_device());
                 let mut extensions = a.required_device_extensions(descriptor.required_features);
                 if uncached {
                     extensions.push(coherent);
                 }
                 if imports {
                     extensions.push(host);
+                }
+                if mma {
+                    extensions.push(ash::khr::cooperative_matrix::NAME);
                 }
                 let mut features = a.physical_device_features(&extensions, descriptor.required_features);
                 // A queue of the family that only copies, if there is one, beside wgpu's: the copy engine (`Dma`).
@@ -269,19 +282,24 @@ impl Gpu {
                 families.extend(copier.map(|f| vk::DeviceQueueCreateInfo::default().queue_family_index(f).queue_priorities(&[1.0])));
                 let names: Vec<_> = extensions.iter().map(|e| e.as_ptr()).collect();
                 let mut on = vk::PhysicalDeviceCoherentMemoryFeaturesAMD::default().device_coherent_memory(true);
+                let mut matrices = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
+                let mut halves = vk::PhysicalDeviceShaderFloat16Int8Features::default().shader_float16(true).shader_int8(true);
                 let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&families).enabled_extension_names(&names);
                 if uncached {
                     info = info.push_next(&mut on);
                 }
+                if mma {
+                    info = info.push_next(&mut matrices).push_next(&mut halves);
+                }
                 let info = features.add_to_device_create(info);
                 let raw = a.shared_instance().raw_instance().create_device(a.raw_physical_device(), &info, None).ok()?;
                 let open = a.device_from_raw(raw, None, &extensions, descriptor.required_features, &descriptor.memory_hints, 0, 0).ok()?;
-                Some((open, uncached, copier, imports))
+                Some((open, uncached, copier, imports, mma))
             })
         };
-        let ((device, queue), uncached, copier, imports) = match opened {
-            Some((open, uncached, copier, imports)) => (unsafe { adapter.create_device_from_hal(open, &descriptor, None) }.map_err(|e| e.to_string())?, uncached, copier, imports),
-            None => (pollster::block_on(adapter.request_device(&descriptor, None)).map_err(|e| e.to_string())?, false, None, false),
+        let ((device, queue), uncached, copier, imports, mma) = match opened {
+            Some((open, uncached, copier, imports, mma)) => (unsafe { adapter.create_device_from_hal(open, &descriptor, None) }.map_err(|e| e.to_string())?, uncached, copier, imports, mma),
+            None => (pollster::block_on(adapter.request_device(&descriptor, None)).map_err(|e| e.to_string())?, false, None, false, false),
         };
         let (raw, memory, instance, physical) = unsafe {
             device.as_hal::<Vulkan, _, _>(|d| {
@@ -306,7 +324,36 @@ impl Gpu {
         });
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
-        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() })
+        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, mma, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() })
+    }
+
+    /// A compute kernel from SPIR-V words the engine wrote itself (`crate::mma`), with its
+    /// bindings 0, 1, 2, ... of group 0 in order: a uniform buffer where `uniform[i]`, else a
+    /// storage buffer (read and written). Its entry point is `main`. wgpu checks nothing of such a
+    /// module: the words must be right for the device.
+    pub fn spirv_kernel(&self, words: &[u32], uniform: &[bool]) -> wgpu::ComputePipeline {
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = uniform
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| wgpu::BindGroupLayoutEntry {
+                binding: i as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer { ty: if u { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: false } }, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            })
+            .collect();
+        let group = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&group], push_constant_ranges: &[] });
+        // Safety: the words are a module for this device (`mma`), as the caller promises.
+        let module = unsafe { self.device.create_shader_module_spirv(&wgpu::ShaderModuleDescriptorSpirV { label: None, source: std::borrow::Cow::Borrowed(words) }) };
+        self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        })
     }
 
     /// Vulkan's device under wgpu's, for what is freed outside `Gpu` (`free`'s call, where no `Gpu` is at hand).

@@ -1,0 +1,1265 @@
+//! The card's matrix units (VK_KHR_cooperative_matrix) for a long piece's products.
+//!
+//! wgpu's shader language cannot express a cooperative matrix, and no shader compiler is part of
+//! the engine, so the kernels here are written as SPIR-V words by the engine's own code (`Spv`,
+//! a small emitter of the few instructions they use) and handed to the device as they are
+//! (`Gpu::spirv_kernel`, wgpu's SPIR-V passthrough). The device enables the extension, its
+//! feature and 16-bit floats in kernels where it offers them (`offered`) and KEYHOLE_MMA is not 0
+//! (`wanted`); then `Gpu::mma` is set.
+
+use ash::vk;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+/// KEYHOLE_MMA=0: the device enables nothing of the matrix units, and every product takes the
+/// kernels it took before them.
+pub fn wanted() -> bool {
+    std::env::var_os("KEYHOLE_MMA").is_none_or(|v| v != "0")
+}
+
+static SHAPES: OnceLock<Vec<String>> = OnceLock::new();
+
+/// The products the device's matrix units offer, as the driver lists them (`offered` keeps them):
+/// M x N x K, the types of A, B, C and the result, and the scope.
+pub fn shapes() -> &'static [String] {
+    SHAPES.get().map_or(&[], |v| v)
+}
+
+/// Whether the device offers what the kernels here use: VK_KHR_cooperative_matrix and its
+/// feature, 16-bit floats in kernels, and products of 16 x 16 x 16 at a subgroup's scope of f16
+/// into f32 and of int8 into int32.
+pub fn offered(entry: &ash::Entry, instance: &ash::Instance, physical: vk::PhysicalDevice) -> bool {
+    unsafe {
+        let names = instance.enumerate_device_extension_properties(physical).unwrap_or_default();
+        if !names.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::khr::cooperative_matrix::NAME)) {
+            return false;
+        }
+        let mut matrices = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+        let mut halves = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+        {
+            let mut all = vk::PhysicalDeviceFeatures2::default().push_next(&mut matrices).push_next(&mut halves);
+            instance.get_physical_device_features2(physical, &mut all);
+        }
+        if matrices.cooperative_matrix == 0 || halves.shader_float16 == 0 || halves.shader_int8 == 0 {
+            return false;
+        }
+        let matrix_fns = ash::khr::cooperative_matrix::Instance::new(entry, instance);
+        let listed = matrix_fns.get_physical_device_cooperative_matrix_properties(physical).unwrap_or_default();
+        let name = |t: vk::ComponentTypeKHR| match t {
+            vk::ComponentTypeKHR::FLOAT16 => "f16",
+            vk::ComponentTypeKHR::FLOAT32 => "f32",
+            vk::ComponentTypeKHR::SINT8 => "i8",
+            vk::ComponentTypeKHR::UINT8 => "u8",
+            vk::ComponentTypeKHR::SINT32 => "i32",
+            vk::ComponentTypeKHR::UINT32 => "u32",
+            _ => "other",
+        };
+        let _ = SHAPES.set(
+            listed
+                .iter()
+                .map(|p| format!("{}x{}x{} {} x {} + {} -> {}{} scope {}", p.m_size, p.n_size, p.k_size, name(p.a_type), name(p.b_type), name(p.c_type), name(p.result_type), if p.saturating_accumulation != 0 { " saturating" } else { "" }, p.scope.as_raw()))
+                .collect(),
+        );
+        let has = |a: vk::ComponentTypeKHR, c: vk::ComponentTypeKHR| listed.iter().any(|p| (p.m_size, p.n_size, p.k_size) == (16, 16, 16) && p.a_type == a && p.b_type == a && p.c_type == c && p.result_type == c && p.scope == vk::ScopeKHR::SUBGROUP);
+        has(vk::ComponentTypeKHR::FLOAT16, vk::ComponentTypeKHR::FLOAT32) && has(vk::ComponentTypeKHR::SINT8, vk::ComponentTypeKHR::SINT32)
+    }
+}
+
+/// SPIR-V's numbers for what the emitter writes (the SPIR-V specification, unified, and
+/// SPV_KHR_cooperative_matrix).
+#[allow(dead_code)]
+pub mod op {
+    pub const EXTENSION: u32 = 10;
+    pub const EXT_INST_IMPORT: u32 = 11;
+    pub const EXT_INST: u32 = 12;
+    pub const MEMORY_MODEL: u32 = 14;
+    pub const ENTRY_POINT: u32 = 15;
+    pub const EXECUTION_MODE: u32 = 16;
+    pub const CAPABILITY: u32 = 17;
+    pub const TYPE_VOID: u32 = 19;
+    pub const TYPE_BOOL: u32 = 20;
+    pub const TYPE_INT: u32 = 21;
+    pub const TYPE_FLOAT: u32 = 22;
+    pub const TYPE_VECTOR: u32 = 23;
+    pub const TYPE_ARRAY: u32 = 28;
+    pub const TYPE_RUNTIME_ARRAY: u32 = 29;
+    pub const TYPE_STRUCT: u32 = 30;
+    pub const TYPE_POINTER: u32 = 32;
+    pub const TYPE_FUNCTION: u32 = 33;
+    pub const CONSTANT: u32 = 43;
+    pub const CONSTANT_COMPOSITE: u32 = 44;
+    pub const FUNCTION: u32 = 54;
+    pub const FUNCTION_END: u32 = 56;
+    pub const VARIABLE: u32 = 59;
+    pub const LOAD: u32 = 61;
+    pub const STORE: u32 = 62;
+    pub const ACCESS_CHAIN: u32 = 65;
+    pub const DECORATE: u32 = 71;
+    pub const MEMBER_DECORATE: u32 = 72;
+    pub const COMPOSITE_CONSTRUCT: u32 = 80;
+    pub const COMPOSITE_EXTRACT: u32 = 81;
+    pub const CONVERT_F_TO_S: u32 = 110;
+    pub const CONVERT_S_TO_F: u32 = 111;
+    pub const CONVERT_U_TO_F: u32 = 112;
+    pub const U_CONVERT: u32 = 113;
+    pub const S_CONVERT: u32 = 114;
+    pub const F_CONVERT: u32 = 115;
+    pub const BITCAST: u32 = 124;
+    pub const I_ADD: u32 = 128;
+    pub const F_ADD: u32 = 129;
+    pub const I_SUB: u32 = 130;
+    pub const F_SUB: u32 = 131;
+    pub const I_MUL: u32 = 132;
+    pub const F_MUL: u32 = 133;
+    pub const U_DIV: u32 = 134;
+    pub const U_MOD: u32 = 137;
+    pub const MATRIX_TIMES_SCALAR: u32 = 143;
+    pub const LOGICAL_AND: u32 = 167;
+    pub const SELECT: u32 = 169;
+    pub const I_EQUAL: u32 = 170;
+    pub const I_NOT_EQUAL: u32 = 171;
+    pub const U_GREATER_THAN: u32 = 172;
+    pub const S_GREATER_THAN: u32 = 173;
+    pub const U_LESS_THAN: u32 = 176;
+    pub const S_LESS_THAN: u32 = 177;
+    pub const SHIFT_RIGHT_LOGICAL: u32 = 194;
+    pub const SHIFT_RIGHT_ARITHMETIC: u32 = 195;
+    pub const SHIFT_LEFT_LOGICAL: u32 = 196;
+    pub const BITWISE_OR: u32 = 197;
+    pub const BITWISE_AND: u32 = 199;
+    pub const BIT_FIELD_S_EXTRACT: u32 = 202;
+    pub const BIT_FIELD_U_EXTRACT: u32 = 203;
+    pub const CONTROL_BARRIER: u32 = 224;
+    pub const LOOP_MERGE: u32 = 246;
+    pub const SELECTION_MERGE: u32 = 247;
+    pub const LABEL: u32 = 248;
+    pub const BRANCH: u32 = 249;
+    pub const BRANCH_CONDITIONAL: u32 = 250;
+    pub const RETURN: u32 = 253;
+    pub const TYPE_COOPERATIVE_MATRIX: u32 = 4456;
+    pub const COOPERATIVE_MATRIX_LOAD: u32 = 4457;
+    pub const COOPERATIVE_MATRIX_STORE: u32 = 4458;
+    pub const COOPERATIVE_MATRIX_MUL_ADD: u32 = 4459;
+    pub const COOPERATIVE_MATRIX_LENGTH: u32 = 4460;
+    pub const GROUP_NON_UNIFORM_U_MAX: u32 = 357;
+    pub const S_GREATER_THAN_EQUAL: u32 = 175;
+    pub const LOGICAL_OR: u32 = 166;
+
+    // GLSL.std.450's instructions.
+    pub const GLSL_FMA: u32 = 50;
+    pub const GLSL_U_MIN: u32 = 38;
+    pub const GLSL_U_MAX: u32 = 41;
+    pub const GLSL_S_MIN: u32 = 39;
+
+    // Capabilities.
+    pub const SHADER: u32 = 1;
+    pub const FLOAT16: u32 = 9;
+    pub const INT8: u32 = 39;
+    pub const GROUP_NON_UNIFORM: u32 = 61;
+    pub const GROUP_NON_UNIFORM_ARITHMETIC: u32 = 63;
+    pub const GROUP_NON_UNIFORM_CLUSTERED: u32 = 67;
+    pub const COOPERATIVE_MATRIX: u32 = 6022;
+
+    // Storage classes.
+    pub const INPUT: u32 = 1;
+    pub const UNIFORM: u32 = 2;
+    pub const WORKGROUP: u32 = 4;
+    pub const FUNCTION_CLASS: u32 = 7;
+    pub const STORAGE_BUFFER: u32 = 12;
+
+    // Decorations and built-ins.
+    pub const BLOCK: u32 = 2;
+    pub const ARRAY_STRIDE: u32 = 6;
+    pub const BUILT_IN: u32 = 11;
+    pub const BINDING: u32 = 33;
+    pub const DESCRIPTOR_SET: u32 = 34;
+    pub const OFFSET: u32 = 35;
+    pub const WORKGROUP_ID: u32 = 26;
+    pub const LOCAL_INVOCATION_INDEX: u32 = 29;
+    pub const SUBGROUP_SIZE: u32 = 36;
+    pub const NUM_SUBGROUPS: u32 = 38;
+    pub const SUBGROUP_ID: u32 = 40;
+    pub const SUBGROUP_LOCAL_INVOCATION_ID: u32 = 41;
+
+    // Cooperative matrices: a use, a layout, and the operands of a product of integers.
+    pub const USE_A: u32 = 0;
+    pub const USE_B: u32 = 1;
+    pub const USE_ACC: u32 = 2;
+    pub const ROW_MAJOR: u32 = 0;
+    pub const COLUMN_MAJOR: u32 = 1;
+    pub const ALL_SIGNED: u32 = 0xf; // A, B, C and the result's components signed
+}
+
+/// A SPIR-V module of one compute kernel, written word by word: its types and constants made
+/// once each, its function's variables at the start of its first block, its control flow as
+/// SPIR-V's structured blocks (`when`, `repeat`).
+pub struct Spv {
+    bound: u32,
+    caps: Vec<u32>,
+    exts: Vec<u32>,
+    imports: Vec<u32>,
+    notes: Vec<u32>,
+    globals: Vec<u32>,
+    locals: Vec<u32>,
+    body: Vec<u32>,
+    made: HashMap<Vec<u32>, u32>,
+    inputs: Vec<u32>,
+    main: u32,
+    size: [u32; 3],
+}
+
+fn put(out: &mut Vec<u32>, op: u32, args: &[u32]) {
+    out.push(((args.len() as u32 + 1) << 16) | op);
+    out.extend_from_slice(args);
+}
+
+fn text(s: &str) -> Vec<u32> {
+    let mut bytes = s.as_bytes().to_vec();
+    bytes.push(0);
+    while bytes.len() % 4 != 0 {
+        bytes.push(0);
+    }
+    bytes.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
+impl Spv {
+    /// A kernel of `size` threads a workgroup, with the capabilities `caps` beyond Shader.
+    pub fn new(size: [u32; 3], caps: &[u32], extensions: &[&str]) -> Spv {
+        let mut s = Spv { bound: 1, caps: vec![], exts: vec![], imports: vec![], notes: vec![], globals: vec![], locals: vec![], body: vec![], made: HashMap::new(), inputs: vec![], main: 0, size };
+        for &c in [op::SHADER].iter().chain(caps) {
+            put(&mut s.caps, op::CAPABILITY, &[c]);
+        }
+        for e in extensions {
+            put(&mut s.exts, op::EXTENSION, &text(e));
+        }
+        s.main = s.id();
+        s
+    }
+
+    pub fn id(&mut self) -> u32 {
+        self.bound += 1;
+        self.bound - 1
+    }
+
+    /// A type: `args` are its operands after its result.
+    pub fn ty(&mut self, op: u32, args: &[u32]) -> u32 {
+        let key = [&[op], args].concat();
+        if let Some(&id) = self.made.get(&key) {
+            return id;
+        }
+        let id = self.id();
+        put(&mut self.globals, op, &[&[id], args].concat());
+        self.made.insert(key, id);
+        id
+    }
+
+    /// A constant of type `ty`: `args` are its operands after its result.
+    pub fn konst(&mut self, op: u32, ty: u32, args: &[u32]) -> u32 {
+        let key = [&[op | 0x8000_0000, ty], args].concat();
+        if let Some(&id) = self.made.get(&key) {
+            return id;
+        }
+        let id = self.id();
+        put(&mut self.globals, op, &[&[ty, id], args].concat());
+        self.made.insert(key, id);
+        id
+    }
+
+    pub fn decorate(&mut self, target: u32, args: &[u32]) {
+        put(&mut self.notes, op::DECORATE, &[&[target], args].concat());
+    }
+
+    pub fn void(&mut self) -> u32 {
+        self.ty(op::TYPE_VOID, &[])
+    }
+    pub fn boolean(&mut self) -> u32 {
+        self.ty(op::TYPE_BOOL, &[])
+    }
+    pub fn u32t(&mut self) -> u32 {
+        self.ty(op::TYPE_INT, &[32, 0])
+    }
+    pub fn i32t(&mut self) -> u32 {
+        self.ty(op::TYPE_INT, &[32, 1])
+    }
+    pub fn i8t(&mut self) -> u32 {
+        self.ty(op::TYPE_INT, &[8, 1])
+    }
+    pub fn f32t(&mut self) -> u32 {
+        self.ty(op::TYPE_FLOAT, &[32])
+    }
+    pub fn f16t(&mut self) -> u32 {
+        self.ty(op::TYPE_FLOAT, &[16])
+    }
+    pub fn ptr(&mut self, class: u32, ty: u32) -> u32 {
+        self.ty(op::TYPE_POINTER, &[class, ty])
+    }
+    pub fn cu(&mut self, v: u32) -> u32 {
+        let t = self.u32t();
+        self.konst(op::CONSTANT, t, &[v])
+    }
+    pub fn ci(&mut self, v: i32) -> u32 {
+        let t = self.i32t();
+        self.konst(op::CONSTANT, t, &[v as u32])
+    }
+    pub fn cf(&mut self, v: f32) -> u32 {
+        let t = self.f32t();
+        self.konst(op::CONSTANT, t, &[v.to_bits()])
+    }
+
+    /// The 16 x 16 cooperative matrix of `component` for `usage` (op::USE_A, USE_B, USE_ACC), at a
+    /// subgroup's scope.
+    pub fn mat(&mut self, component: u32, usage: u32) -> u32 {
+        let (scope, n, u) = (self.cu(3), self.cu(16), self.cu(usage));
+        self.ty(op::TYPE_COOPERATIVE_MATRIX, &[component, scope, n, n, u])
+    }
+
+    /// A matrix of type `mat` with every component `value` (a constant of its component type).
+    pub fn fill(&mut self, mat: u32, value: u32) -> u32 {
+        self.konst(op::CONSTANT_COMPOSITE, mat, &[value])
+    }
+
+    /// A built-in input of type `ty`.
+    pub fn builtin(&mut self, ty: u32, which: u32) -> u32 {
+        let p = self.ptr(op::INPUT, ty);
+        let v = self.id();
+        put(&mut self.globals, op::VARIABLE, &[p, v, op::INPUT]);
+        self.decorate(v, &[op::BUILT_IN, which]);
+        self.inputs.push(v);
+        let ty_ = ty;
+        self.load(ty_, v)
+    }
+
+    /// A storage buffer at `binding` of group 0: a run of `elem` (of `stride` bytes). Elements are
+    /// reached with `at`.
+    pub fn storage(&mut self, binding: u32, elem: u32, stride: u32) -> u32 {
+        let arr = self.ty(op::TYPE_RUNTIME_ARRAY, &[elem]);
+        let block = self.ty(op::TYPE_STRUCT, &[arr]);
+        if !self.notes_has(arr) {
+            self.decorate(arr, &[op::ARRAY_STRIDE, stride]);
+            self.decorate(block, &[op::BLOCK]);
+            put(&mut self.notes, op::MEMBER_DECORATE, &[block, 0, op::OFFSET, 0]);
+        }
+        let p = self.ptr(op::STORAGE_BUFFER, block);
+        let v = self.id();
+        put(&mut self.globals, op::VARIABLE, &[p, v, op::STORAGE_BUFFER]);
+        self.decorate(v, &[op::DESCRIPTOR_SET, 0]);
+        self.decorate(v, &[op::BINDING, binding]);
+        v
+    }
+
+    fn notes_has(&self, target: u32) -> bool {
+        let mut i = 0;
+        while i < self.notes.len() {
+            let n = (self.notes[i] >> 16) as usize;
+            if self.notes[i] & 0xffff == op::DECORATE && self.notes[i + 1] == target {
+                return true;
+            }
+            i += n.max(1);
+        }
+        false
+    }
+
+    /// The uniform buffer at `binding` of group 0 holding four u32 (the engine's `Pos`): a pointer
+    /// to each is `field`.
+    pub fn uniform4(&mut self, binding: u32) -> u32 {
+        let u = self.u32t();
+        let block = self.ty(op::TYPE_STRUCT, &[u, u, u, u]);
+        self.decorate(block, &[op::BLOCK]);
+        for i in 0..4 {
+            put(&mut self.notes, op::MEMBER_DECORATE, &[block, i, op::OFFSET, 4 * i]);
+        }
+        let p = self.ptr(op::UNIFORM, block);
+        let v = self.id();
+        put(&mut self.globals, op::VARIABLE, &[p, v, op::UNIFORM]);
+        self.decorate(v, &[op::DESCRIPTOR_SET, 0]);
+        self.decorate(v, &[op::BINDING, binding]);
+        v
+    }
+
+    /// Field `i` of the uniform `v` of `uniform4`, loaded.
+    pub fn field(&mut self, v: u32, i: u32) -> u32 {
+        let u = self.u32t();
+        let p = self.ptr(op::UNIFORM, u);
+        let i = self.cu(i);
+        let at = self.op(op::ACCESS_CHAIN, p, &[v, i]);
+        self.load(u, at)
+    }
+
+    /// An array of `count` `elem` in workgroup memory.
+    pub fn shared(&mut self, elem: u32, count: u32) -> u32 {
+        let n = self.cu(count);
+        let arr = self.ty(op::TYPE_ARRAY, &[elem, n]);
+        let p = self.ptr(op::WORKGROUP, arr);
+        let v = self.id();
+        put(&mut self.globals, op::VARIABLE, &[p, v, op::WORKGROUP]);
+        v
+    }
+
+    /// A variable of the function, of type `ty`.
+    pub fn local(&mut self, ty: u32) -> u32 {
+        let p = self.ptr(op::FUNCTION_CLASS, ty);
+        let v = self.id();
+        put(&mut self.locals, op::VARIABLE, &[p, v, op::FUNCTION_CLASS]);
+        v
+    }
+
+    /// An instruction of the function with a result of type `ty`.
+    pub fn op(&mut self, op: u32, ty: u32, args: &[u32]) -> u32 {
+        let id = self.id();
+        put(&mut self.body, op, &[&[ty, id], args].concat());
+        id
+    }
+
+    /// An instruction of the function without a result.
+    pub fn act(&mut self, op: u32, args: &[u32]) {
+        put(&mut self.body, op, args);
+    }
+
+    pub fn load(&mut self, ty: u32, ptr: u32) -> u32 {
+        self.op(op::LOAD, ty, &[ptr])
+    }
+    pub fn store(&mut self, ptr: u32, value: u32) {
+        self.act(op::STORE, &[ptr, value]);
+    }
+
+    /// A pointer to element `index` of the array `var` in `class` (a buffer of `storage`: its
+    /// struct's member 0 first), whose elements are `elem`.
+    pub fn at(&mut self, class: u32, elem: u32, var: u32, index: u32) -> u32 {
+        let p = self.ptr(class, elem);
+        if class == op::STORAGE_BUFFER {
+            let zero = self.cu(0);
+            self.op(op::ACCESS_CHAIN, p, &[var, zero, index])
+        } else {
+            self.op(op::ACCESS_CHAIN, p, &[var, index])
+        }
+    }
+
+    pub fn iadd(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.u32t();
+        self.op(op::I_ADD, t, &[a, b])
+    }
+    pub fn imul(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.u32t();
+        self.op(op::I_MUL, t, &[a, b])
+    }
+    pub fn udiv(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.u32t();
+        self.op(op::U_DIV, t, &[a, b])
+    }
+    pub fn umod(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.u32t();
+        self.op(op::U_MOD, t, &[a, b])
+    }
+    pub fn ult(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.boolean();
+        self.op(op::U_LESS_THAN, t, &[a, b])
+    }
+    pub fn ieq(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.boolean();
+        self.op(op::I_EQUAL, t, &[a, b])
+    }
+    pub fn fadd(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.f32t();
+        self.op(op::F_ADD, t, &[a, b])
+    }
+    pub fn fsub(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.f32t();
+        self.op(op::F_SUB, t, &[a, b])
+    }
+    pub fn fmul(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.f32t();
+        self.op(op::F_MUL, t, &[a, b])
+    }
+    pub fn bitcast(&mut self, ty: u32, v: u32) -> u32 {
+        self.op(op::BITCAST, ty, &[v])
+    }
+
+    /// GLSL.std.450's instruction `which` with a result of type `ty`.
+    pub fn glsl(&mut self, which: u32, ty: u32, args: &[u32]) -> u32 {
+        let key = vec![op::EXT_INST_IMPORT];
+        let set = match self.made.get(&key) {
+            Some(&id) => id,
+            None => {
+                let id = self.id();
+                put(&mut self.imports, op::EXT_INST_IMPORT, &[&[id][..], &text("GLSL.std.450")].concat());
+                self.made.insert(key, id);
+                id
+            }
+        };
+        self.op(op::EXT_INST, ty, &[&[set, which][..], args].concat())
+    }
+
+    /// a b + c in f32, rounded once.
+    pub fn fma(&mut self, a: u32, b: u32, c: u32) -> u32 {
+        let t = self.f32t();
+        self.glsl(op::GLSL_FMA, t, &[a, b, c])
+    }
+
+    pub fn umin(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.u32t();
+        self.glsl(op::GLSL_U_MIN, t, &[a, b])
+    }
+
+    pub fn umax(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.u32t();
+        self.glsl(op::GLSL_U_MAX, t, &[a, b])
+    }
+
+    pub fn select(&mut self, ty: u32, cond: u32, yes: u32, no: u32) -> u32 {
+        self.op(op::SELECT, ty, &[cond, yes, no])
+    }
+
+    pub fn and(&mut self, a: u32, b: u32) -> u32 {
+        let t = self.boolean();
+        self.op(op::LOGICAL_AND, t, &[a, b])
+    }
+
+    /// Bits `offset` to `offset + 8` of the u32 `v`, as a u32.
+    pub fn byte(&mut self, v: u32, offset: u32) -> u32 {
+        let (u, o, n) = (self.u32t(), self.cu(offset), self.cu(8));
+        self.op(op::BIT_FIELD_U_EXTRACT, u, &[v, o, n])
+    }
+
+    /// A barrier of the workgroup's threads and its workgroup memory.
+    pub fn barrier(&mut self) {
+        let (wg, sem) = (self.cu(2), self.cu(0x108)); // Workgroup; AcquireRelease | WorkgroupMemory
+        self.act(op::CONTROL_BARRIER, &[wg, wg, sem]);
+    }
+
+    fn label(&mut self, id: u32) {
+        put(&mut self.body, op::LABEL, &[id]);
+    }
+
+    /// `then` where `cond` holds.
+    pub fn when(&mut self, cond: u32, then: impl FnOnce(&mut Spv)) {
+        let (yes, merge) = (self.id(), self.id());
+        self.act(op::SELECTION_MERGE, &[merge, 0]);
+        self.act(op::BRANCH_CONDITIONAL, &[cond, yes, merge]);
+        self.label(yes);
+        then(self);
+        self.act(op::BRANCH, &[merge]);
+        self.label(merge);
+    }
+
+    /// A loop: `check` gives the condition to go on, `body` the work, `next` the step.
+    pub fn repeat(&mut self, check: impl FnOnce(&mut Spv) -> u32, body: impl FnOnce(&mut Spv), next: impl FnOnce(&mut Spv)) {
+        let (head, test, work, step, merge) = (self.id(), self.id(), self.id(), self.id(), self.id());
+        self.act(op::BRANCH, &[head]);
+        self.label(head);
+        self.act(op::LOOP_MERGE, &[merge, step, 0]);
+        self.act(op::BRANCH, &[test]);
+        self.label(test);
+        let c = check(self);
+        self.act(op::BRANCH_CONDITIONAL, &[c, work, merge]);
+        self.label(work);
+        body(self);
+        self.act(op::BRANCH, &[step]);
+        self.label(step);
+        next(self);
+        self.act(op::BRANCH, &[head]);
+        self.label(merge);
+    }
+
+    /// A loop of `i` from `from` to below `to` by `by` (u32 values), `i` given to `body` loaded.
+    pub fn range(&mut self, from: u32, to: u32, by: u32, body: impl FnOnce(&mut Spv, u32)) {
+        let u = self.u32t();
+        let i = self.local(u);
+        self.store(i, from);
+        self.repeat(
+            |s| {
+                let v = s.load(u, i);
+                s.ult(v, to)
+            },
+            |s| {
+                let v = s.load(u, i);
+                body(s, v)
+            },
+            |s| {
+                let v = s.load(u, i);
+                let w = s.iadd(v, by);
+                s.store(i, w)
+            },
+        );
+    }
+
+    /// A cooperative matrix of type `mat` from `ptr` (into an array), in `layout` with `stride`
+    /// (a u32 value) elements between rows or columns.
+    pub fn mload(&mut self, mat: u32, ptr: u32, layout: u32, stride: u32) -> u32 {
+        let l = self.cu(layout);
+        self.op(op::COOPERATIVE_MATRIX_LOAD, mat, &[ptr, l, stride])
+    }
+
+    pub fn mstore(&mut self, ptr: u32, m: u32, layout: u32, stride: u32) {
+        let l = self.cu(layout);
+        self.act(op::COOPERATIVE_MATRIX_STORE, &[ptr, m, l, stride]);
+    }
+
+    /// a b + c, with `operands` (op::ALL_SIGNED for integers, 0 for floats).
+    pub fn mma(&mut self, result: u32, a: u32, b: u32, c: u32, operands: u32) -> u32 {
+        if operands == 0 {
+            self.op(op::COOPERATIVE_MATRIX_MUL_ADD, result, &[a, b, c])
+        } else {
+            self.op(op::COOPERATIVE_MATRIX_MUL_ADD, result, &[a, b, c, operands])
+        }
+    }
+
+    /// The module's words: the header, then its sections in SPIR-V's order.
+    pub fn finish(mut self) -> Vec<u32> {
+        let void = self.void();
+        let fty = self.ty(op::TYPE_FUNCTION, &[void]);
+        let entry_label = self.id();
+        let mut w = vec![0x0723_0203, 0x0001_0300, 0, 0, 0];
+        w.extend(&self.caps);
+        w.extend(&self.exts);
+        w.extend(&self.imports);
+        put(&mut w, op::MEMORY_MODEL, &[0, 1]); // Logical, GLSL450
+        put(&mut w, op::ENTRY_POINT, &[&[5, self.main][..], &text("main"), &self.inputs].concat()); // GLCompute
+        put(&mut w, op::EXECUTION_MODE, &[self.main, 17, self.size[0], self.size[1], self.size[2]]); // LocalSize
+        w.extend(&self.notes);
+        w.extend(&self.globals);
+        put(&mut w, op::FUNCTION, &[void, self.main, 0, fty]);
+        put(&mut w, op::LABEL, &[entry_label]);
+        w.extend(&self.locals);
+        w.extend(&self.body);
+        put(&mut w, op::RETURN, &[]);
+        put(&mut w, op::FUNCTION_END, &[]);
+        w[3] = self.bound;
+        w
+    }
+}
+
+/// kbench's check that the device's matrix units run kernels of these words (`kbench mma probe`):
+/// one workgroup of 64 threads, from `inp` (u32 words) and into `out` (f32):
+/// - out[0..256]: A B for f16 A and B, A as `inp[0..256]` row by row and B as `inp[256..512]`
+///   column by column (f32, made f16), into f32;
+/// - out[256..512]: the same of int8 A and B (`inp[512..768]`, `inp[768..1024]`, i32 values),
+///   into int32, made f32;
+/// - out[512..768]: (A B) d e + (A B) / 2 of the f16 product, d of a row (`inp[1024..1040]`,
+///   loaded with a stride of 0 by columns) and e of a column (`inp[1040..1056]`, by rows):
+///   whether a component-wise product of matrices and a load with a stride of 0 are taken;
+/// - out[768..1024]: thread t's first four components of a matrix whose component (r, c) is
+///   16 r + c, at 768 + 4 t;
+/// - out[1024..1027]: the components a thread holds of an f32 matrix, the subgroup's size and
+///   the workgroup's subgroups.
+pub fn probe() -> Vec<u32> {
+    let mut s = Spv::new([64, 1, 1], &[op::FLOAT16, op::INT8, op::GROUP_NON_UNIFORM, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
+    let (u, f, h, i8t, i32t) = (s.u32t(), s.f32t(), s.f16t(), s.i8t(), s.i32t());
+    let out = s.storage(0, f, 4);
+    let inp = s.storage(1, u, 4);
+    let lane = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
+    let width = s.builtin(u, op::SUBGROUP_SIZE);
+    let groups = s.builtin(u, op::NUM_SUBGROUPS);
+    let (ah, bh) = (s.shared(h, 256), s.shared(h, 256));
+    let (ai, bi) = (s.shared(i8t, 256), s.shared(i8t, 256));
+    let (idx, dv, ev) = (s.shared(f, 256), s.shared(f, 16), s.shared(f, 16));
+    // Each thread fills four of each table.
+    for part in 0..4u32 {
+        let off = s.cu(64 * part);
+        let e = s.iadd(lane, off);
+        let word = |s: &mut Spv, base: u32| {
+            let b = s.cu(base);
+            let k = s.iadd(e, b);
+            let p = s.at(op::STORAGE_BUFFER, u, inp, k);
+            s.load(u, p)
+        };
+        let wa = word(&mut s, 0);
+        let fa = s.bitcast(f, wa);
+        let ha = s.op(op::F_CONVERT, h, &[fa]);
+        let p = s.at(op::WORKGROUP, h, ah, e);
+        s.store(p, ha);
+        let wb = word(&mut s, 256);
+        let fb = s.bitcast(f, wb);
+        let hb = s.op(op::F_CONVERT, h, &[fb]);
+        let p = s.at(op::WORKGROUP, h, bh, e);
+        s.store(p, hb);
+        let wi = word(&mut s, 512);
+        let ia = s.op(op::S_CONVERT, i8t, &[wi]);
+        let p = s.at(op::WORKGROUP, i8t, ai, e);
+        s.store(p, ia);
+        let wj = word(&mut s, 768);
+        let ib = s.op(op::S_CONVERT, i8t, &[wj]);
+        let p = s.at(op::WORKGROUP, i8t, bi, e);
+        s.store(p, ib);
+        let fe = s.op(op::CONVERT_U_TO_F, f, &[e]);
+        let p = s.at(op::WORKGROUP, f, idx, e);
+        s.store(p, fe);
+    }
+    let c16 = s.cu(16);
+    let small = s.ult(lane, c16);
+    s.when(small, |s| {
+        for (base, table) in [(1024u32, dv), (1040, ev)] {
+            let b = s.cu(base);
+            let k = s.iadd(lane, b);
+            let p = s.at(op::STORAGE_BUFFER, u, inp, k);
+            let w = s.load(u, p);
+            let v = s.bitcast(f, w);
+            let p = s.at(op::WORKGROUP, f, table, lane);
+            s.store(p, v);
+        }
+    });
+    s.barrier();
+    let (ma, mb, mc) = (s.mat(h, op::USE_A), s.mat(h, op::USE_B), s.mat(f, op::USE_ACC));
+    let (mai, mbi, mci) = (s.mat(i8t, op::USE_A), s.mat(i8t, op::USE_B), s.mat(i32t, op::USE_ACC));
+    let (zero, zeroi) = (s.cf(0.0), s.ci(0));
+    let (cz, cizero) = (s.fill(mc, zero), s.fill(mci, zeroi));
+    let (c0, c256, c512, c768) = (s.cu(0), s.cu(256), s.cu(512), s.cu(768));
+    // The f16 product.
+    let pa = s.at(op::WORKGROUP, h, ah, c0);
+    let a = s.mload(ma, pa, op::ROW_MAJOR, c16);
+    let pb = s.at(op::WORKGROUP, h, bh, c0);
+    let b = s.mload(mb, pb, op::COLUMN_MAJOR, c16);
+    let prod = s.mma(mc, a, b, cz, 0);
+    let po = s.at(op::STORAGE_BUFFER, f, out, c0);
+    s.mstore(po, prod, op::ROW_MAJOR, c16);
+    // The int8 product.
+    let pa = s.at(op::WORKGROUP, i8t, ai, c0);
+    let a = s.mload(mai, pa, op::ROW_MAJOR, c16);
+    let pb = s.at(op::WORKGROUP, i8t, bi, c0);
+    let b = s.mload(mbi, pb, op::COLUMN_MAJOR, c16);
+    let prodi = s.mma(mci, a, b, cizero, op::ALL_SIGNED);
+    let prodf = s.op(op::CONVERT_S_TO_F, mc, &[prodi]);
+    let po = s.at(op::STORAGE_BUFFER, f, out, c256);
+    s.mstore(po, prodf, op::ROW_MAJOR, c16);
+    // Scales by row and by column, loaded with a stride of 0, and products component by component.
+    let pd = s.at(op::WORKGROUP, f, dv, c0);
+    let d = s.mload(mc, pd, op::COLUMN_MAJOR, c0);
+    let pe = s.at(op::WORKGROUP, f, ev, c0);
+    let e = s.mload(mc, pe, op::ROW_MAJOR, c0);
+    let pd = s.op(op::F_MUL, mc, &[prod, d]);
+    let pde = s.op(op::F_MUL, mc, &[pd, e]);
+    let half = s.cf(0.5);
+    let ph = s.op(op::MATRIX_TIMES_SCALAR, mc, &[prod, half]);
+    let g = s.op(op::F_ADD, mc, &[pde, ph]);
+    let po = s.at(op::STORAGE_BUFFER, f, out, c512);
+    s.mstore(po, g, op::ROW_MAJOR, c16);
+    // Which components a thread holds.
+    let pi = s.at(op::WORKGROUP, f, idx, c0);
+    let m = s.mload(mc, pi, op::ROW_MAJOR, c16);
+    let four = s.cu(4);
+    let base = s.imul(lane, four);
+    let base = s.iadd(base, c768);
+    for j in 0..4u32 {
+        let v = s.op(op::COMPOSITE_EXTRACT, f, &[m, j]);
+        let cj = s.cu(j);
+        let k = s.iadd(base, cj);
+        let p = s.at(op::STORAGE_BUFFER, f, out, k);
+        s.store(p, v);
+    }
+    let first = s.ieq(lane, c0);
+    s.when(first, |s| {
+        let len = s.op(op::COOPERATIVE_MATRIX_LENGTH, u, &[mc]);
+        for (slot, v) in [(1024u32, len), (1025, width), (1026, groups)] {
+            let fv = s.op(op::CONVERT_U_TO_F, f, &[v]);
+            let k = s.cu(slot);
+            let p = s.at(op::STORAGE_BUFFER, f, out, k);
+            s.store(p, fv);
+        }
+    });
+    s.finish()
+}
+
+/// The subgroup's size the kernels are written for, and the components of a 16 x 16 matrix of
+/// 32-bit numbers that each of its threads holds: what this PC's driver gives a kernel of these
+/// (`kbench mma probe`). A kernel that finds another number writes NaN for every output.
+pub const WAVE: u32 = 64;
+pub const HELD: u32 = 4;
+/// Threads a workgroup.
+pub const THREADS: u32 = 256;
+
+/// How a long piece's product is cut (`q8`): a workgroup takes `rt` rows and `pt` positions, and
+/// each of its subgroups tiles of 16 x 16, `tr` along the rows and `tp` along the positions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub rt: u32,
+    pub pt: u32,
+    pub tr: u32,
+    pub tp: u32,
+}
+
+/// Runs of this many positions or more take the matrix units' kernels: 512, a prompt's long
+/// pieces; steps, short runs and shorter pieces keep the kernels they had. KEYHOLE_MMA_FROM=N: N
+/// (at least 9, past a short run), to check their arithmetic on a short prompt.
+pub fn from() -> usize {
+    static FROM: OnceLock<usize> = OnceLock::new();
+    *FROM.get_or_init(|| std::env::var("KEYHOLE_MMA_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(512).max(9))
+}
+
+/// The source the engine's kernel maker (qwen4/open.rs `make`) takes for the matrix units' Q8_0
+/// product of `rows` rows of `cols` (`from_marker`).
+pub fn marker(rows: usize, cols: usize) -> String {
+    format!("mma q8 {rows} {}", cols / 32)
+}
+
+/// The SPIR-V words of a `marker`'s kernel, None for any other source.
+pub fn from_marker(source: &str) -> Option<Vec<u32>> {
+    let (rows, blocks) = source.strip_prefix("mma q8 ")?.split_once(' ')?;
+    Some(q8(rows.parse().ok()?, blocks.parse().ok()?, SHAPE))
+}
+
+/// The shape the engine takes.
+pub const SHAPE: Shape = Shape { rt: 64, pt: 64, tr: 2, tp: 2 };
+
+impl Shape {
+    /// The workgroups for `rows` rows and `count` positions, as the engine dispatches a product's
+    /// batch kernel: the positions in x, the rows' tiles in y and z, 256 a row of the grid.
+    pub fn grid(&self, rows: usize, count: usize) -> [u32; 3] {
+        let tiles = rows.div_ceil(self.rt as usize);
+        [count.div_ceil(self.pt as usize) as u32, 256, tiles.div_ceil(256) as u32]
+    }
+}
+
+/// The product y = W x of a long piece on the matrix units, for `rows` rows of `blocks` blocks of
+/// 32 Q8_0 weights in the engine's layout (the quants of every row, then the blocks' fp16 scales
+/// two to a word), x [position][blocks * 32] and y [position][rows] in f32, the run's length in
+/// the uniform's second word: the bindings and grid of the batch's kernel (`Shape::grid`).
+///
+/// The arithmetic: a weight is its block's scale d times an integer q of int8. A position's 32
+/// numbers x of a block share one power of two: with E the largest exponent among them,
+/// m = x 2^S, S = 157 - E (at most 126), is made an int32 (toward zero), so that |m| < 2^31: every
+/// number within 2^-7 of the block's largest keeps all of its 24 bits, and a smaller one is cut at
+/// 2^-31 of the largest. m's four bytes are four limbs, the top one signed: m = l3 2^24 + l2 2^16
+/// + l1 2^8 + l0. The matrix units sum q l over the block's 32 weights in int32, exactly and in
+/// any order: s1 first, then 2^8 s1 + s0 in the same sum, and likewise 2^8 s3 + s2 (each below
+/// 2^31). Then each output adds, block after block, in this order:
+///   t = fma(f32(2^8 s3 + s2), 2^16, f32(2^8 s1 + s0))
+///   y = fma(d, t 2^-S, y)
+/// The same numbers in the same order whatever the tile, the workgroup or the number of
+/// positions: a position's output has the same bits however many positions are computed with it.
+/// Each block's numbers are asked of the memory while the block before is multiplied.
+pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
+    let waves = THREADS / WAVE;
+    let (wr, wp) = (sh.rt / (16 * sh.tr), sh.pt / (16 * sh.tp));
+    assert!(wr * wp == waves && wr * 16 * sh.tr == sh.rt && wp * 16 * sh.tp == sh.pt, "a shape of four subgroups");
+    let per = THREADS / sh.pt; // threads a position takes while its limbs are made
+    let vals = 32 / per; // numbers of the block each of them takes
+    assert!(per * sh.pt == THREADS && vals % 4 == 0 && sh.rt * 8 % THREADS == 0 && sh.rt <= THREADS);
+    let (ast, lst) = (32u32, 32u32); // bytes between rows of the weights, between positions of a limb
+    let mut s = Spv::new([THREADS, 1, 1], &[op::FLOAT16, op::INT8, op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_ARITHMETIC, op::GROUP_NON_UNIFORM_CLUSTERED, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
+    let (u, i, f, h) = (s.u32t(), s.i32t(), s.f32t(), s.f16t());
+    let (i8t, u8t) = (s.i8t(), s.ty(op::TYPE_INT, &[8, 0]));
+    let v4 = s.ty(op::TYPE_VECTOR, &[f, 4]);
+    let h2 = s.ty(op::TYPE_VECTOR, &[h, 2]);
+    let u3 = s.ty(op::TYPE_VECTOR, &[u, 3]);
+    let pp = s.uniform4(0);
+    let w = s.storage(1, u, 4);
+    let x = s.storage(2, v4, 16);
+    let y = s.storage(3, f, 4);
+    let group = s.builtin(u3, op::WORKGROUP_ID);
+    let tid = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
+    let wave = s.builtin(u, op::SUBGROUP_ID);
+    let aq = s.shared(i8t, sh.rt * ast);
+    let limbs = [s.shared(u8t, sh.pt * lst), s.shared(u8t, sh.pt * lst), s.shared(u8t, sh.pt * lst), s.shared(i8t, sh.pt * lst)];
+    let dl = s.shared(f, sh.rt);
+    let el = s.shared(f, sh.pt);
+    let ix = s.shared(i, 256);
+    let (ma, mbu, mbi, mc) = (s.mat(i8t, op::USE_A), s.mat(u8t, op::USE_B), s.mat(i8t, op::USE_B), s.mat(i, op::USE_ACC));
+    let zero_i = s.ci(0);
+    let zc = s.fill(mc, zero_i);
+    let k256 = s.ci(256);
+    let m256 = s.fill(mc, k256);
+    let zero_f = s.cf(0.0);
+    let nan = s.cf(f32::NAN);
+    let (c0, c1, c8, c16) = (s.cu(0), s.cu(1), s.cu(8), s.cu(16));
+    let gx = s.op(op::COMPOSITE_EXTRACT, u, &[group, 0]);
+    let gy = s.op(op::COMPOSITE_EXTRACT, u, &[group, 1]);
+    let gz = s.op(op::COMPOSITE_EXTRACT, u, &[group, 2]);
+    let c256 = s.cu(256);
+    let gz256 = s.imul(gz, c256);
+    let tile = s.iadd(gy, gz256);
+    let tiles = s.cu(rows.div_ceil(sh.rt));
+    let live = s.ult(tile, tiles);
+    // Variables of the function: each tile's outputs, and the next block's words as they come.
+    let tw = (sh.tr * sh.tp) as usize;
+    let tot: Vec<Vec<u32>> = (0..tw).map(|_| (0..HELD).map(|_| s.local(f)).collect()).collect();
+    let wn = sh.rt * 8 / THREADS; // weight words a thread
+    let next_w: Vec<u32> = (0..wn).map(|_| s.local(u)).collect();
+    let next_d = s.local(u);
+    let next_x: Vec<u32> = (0..vals / 4).map(|_| s.local(v4)).collect();
+    s.when(live, |s| {
+        let count = s.field(pp, 1);
+        let rt_c = s.cu(sh.rt);
+        let rbase = s.imul(tile, rt_c);
+        let pt_c = s.cu(sh.pt);
+        let first = s.imul(gx, pt_c);
+        let wr_c = s.cu(wr);
+        let wrow = s.umod(wave, wr_c);
+        let wpos = s.udiv(wave, wr_c);
+        // Where each component a thread holds sits in its tile, from a matrix whose component (r, c) is 16 r + c.
+        let it = s.bitcast(i, tid);
+        let p_ix = s.at(op::WORKGROUP, i, ix, tid);
+        s.store(p_ix, it);
+        s.barrier();
+        let p0 = s.at(op::WORKGROUP, i, ix, c0);
+        let m = s.mload(mc, p0, op::ROW_MAJOR, c16);
+        let mut rr = vec![];
+        let mut cc = vec![];
+        for j in 0..HELD {
+            let v = s.op(op::COMPOSITE_EXTRACT, i, &[m, j]);
+            let vu = s.bitcast(u, v);
+            rr.push(s.udiv(vu, c16));
+            cc.push(s.umod(vu, c16));
+        }
+        let len = s.op(op::COOPERATIVE_MATRIX_LENGTH, u, &[mc]);
+        let held = s.cu(HELD);
+        let ok = s.ieq(len, held);
+        for t in 0..tw {
+            for c in 0..HELD as usize {
+                s.store(tot[t][c], zero_f);
+            }
+        }
+        let blocks_c = s.cu(blocks);
+        let last_row = s.cu(rows - 1);
+        let last_block = s.cu(blocks - 1);
+        let last_pos = s.op(op::I_SUB, u, &[count, c1]);
+        let per_c = s.cu(per);
+        let pl = s.udiv(tid, per_c);
+        let part = s.umod(tid, per_c);
+        let p = s.iadd(first, pl);
+        let p = s.umin(p, last_pos);
+        let row4 = s.cu(blocks * 8);
+        let xrow = s.imul(p, row4);
+        let q4 = s.cu(vals / 4);
+        let pq = s.imul(part, q4);
+        let xrow = s.iadd(xrow, pq);
+        let row_words = s.cu(blocks * 8);
+        let small = s.ult(tid, rt_c);
+        let drow = s.iadd(rbase, tid);
+        let drow = s.umin(drow, last_row);
+        let blocks_n = s.cu(blocks);
+        let dhalf0 = s.imul(drow, blocks_n);
+        // The words of block `b` this thread stages, asked of the memory into the variables.
+        let fetch = |s: &mut Spv, b: u32| {
+            let b8 = s.imul(b, c8);
+            for n in 0..wn {
+                let off = s.cu(THREADS * n);
+                let wi = s.iadd(tid, off);
+                let row = s.udiv(wi, c8);
+                let kw = s.umod(wi, c8);
+                let r = s.iadd(rbase, row);
+                let r = s.umin(r, last_row);
+                let rw = s.imul(r, row_words);
+                let at = s.iadd(rw, b8);
+                let at = s.iadd(at, kw);
+                let pw = s.at(op::STORAGE_BUFFER, u, w, at);
+                let word = s.load(u, pw);
+                s.store(next_w[n as usize], word);
+            }
+            let half = s.iadd(dhalf0, b);
+            let two = s.cu(2);
+            let hw = s.udiv(half, two);
+            let scales = s.cu(rows * blocks * 8);
+            let at = s.iadd(scales, hw);
+            let pw = s.at(op::STORAGE_BUFFER, u, w, at);
+            let word = s.load(u, pw);
+            s.store(next_d, word);
+            let base = s.iadd(xrow, b8);
+            for k4 in 0..vals / 4 {
+                let ck = s.cu(k4);
+                let at = s.iadd(base, ck);
+                let px = s.at(op::STORAGE_BUFFER, v4, x, at);
+                let v = s.load(v4, px);
+                s.store(next_x[k4 as usize], v);
+            }
+        };
+        fetch(s, c0);
+        s.range(c0, blocks_c, c1, |s, b| {
+            // The workgroup's weights of the block, as bytes.
+            let ast_c = s.cu(ast);
+            let c4 = s.cu(4);
+            for n in 0..wn {
+                let off = s.cu(THREADS * n);
+                let wi = s.iadd(tid, off);
+                let row = s.udiv(wi, c8);
+                let kw = s.umod(wi, c8);
+                let word = s.load(u, next_w[n as usize]);
+                let wsigned = s.bitcast(i, word);
+                let dst = s.imul(row, ast_c);
+                let kw4 = s.imul(kw, c4);
+                let dst = s.iadd(dst, kw4);
+                for byte in 0..4u32 {
+                    let (o, n8) = (s.cu(8 * byte), s.cu(8));
+                    let q = s.op(op::BIT_FIELD_S_EXTRACT, i, &[wsigned, o, n8]);
+                    let q8 = s.op(op::S_CONVERT, i8t, &[q]);
+                    let cb = s.cu(byte);
+                    let d = s.iadd(dst, cb);
+                    let pd = s.at(op::WORKGROUP, i8t, aq, d);
+                    s.store(pd, q8);
+                }
+            }
+            // The rows' scales of the block.
+            s.when(small, |s| {
+                let half = s.iadd(dhalf0, b);
+                let word = s.load(u, next_d);
+                let pair = s.bitcast(h2, word);
+                let lo = s.op(op::COMPOSITE_EXTRACT, h, &[pair, 0]);
+                let hi = s.op(op::COMPOSITE_EXTRACT, h, &[pair, 1]);
+                let two = s.cu(2);
+                let odd = s.umod(half, two);
+                let odd = s.ieq(odd, c1);
+                let d = s.select(h, odd, hi, lo);
+                let d = s.op(op::F_CONVERT, f, &[d]);
+                let pd = s.at(op::WORKGROUP, f, dl, tid);
+                s.store(pd, d);
+            });
+            // The positions' numbers of the block as limbs.
+            let mut xs = vec![];
+            for k4 in 0..vals / 4 {
+                let v = s.load(v4, next_x[k4 as usize]);
+                for e in 0..4 {
+                    xs.push(s.op(op::COMPOSITE_EXTRACT, f, &[v, e]));
+                }
+            }
+            let magnitude = s.cu(0x7fff_ffff);
+            let mut most = c0;
+            for &v in &xs {
+                let bits = s.bitcast(u, v);
+                let bits = s.op(op::BITWISE_AND, u, &[bits, magnitude]);
+                most = s.umax(most, bits);
+            }
+            if per > 1 {
+                let (scope, cluster) = (s.cu(3), s.cu(per));
+                most = s.op(op::GROUP_NON_UNIFORM_U_MAX, u, &[scope, 3, most, cluster]); // ClusteredReduce
+            }
+            let c23 = s.cu(23);
+            let top = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[most, c23]);
+            let top = s.bitcast(i, top);
+            let k157 = s.ci(157);
+            let shift = s.op(op::I_SUB, i, &[k157, top]);
+            let k126 = s.ci(126);
+            let boolean = s.boolean();
+            let over = s.op(op::S_GREATER_THAN, boolean, &[shift, k126]);
+            let shift = s.select(i, over, k126, shift);
+            let k127 = s.ci(127);
+            let up = s.op(op::I_ADD, i, &[shift, k127]);
+            let up = s.op(op::SHIFT_LEFT_LOGICAL, i, &[up, c23]);
+            let up = s.bitcast(f, up);
+            let down = s.op(op::I_SUB, i, &[k127, shift]);
+            let down = s.op(op::SHIFT_LEFT_LOGICAL, i, &[down, c23]);
+            let down = s.bitcast(f, down);
+            let lead = s.ieq(part, c0);
+            s.when(lead, |s| {
+                let pe = s.at(op::WORKGROUP, f, el, pl);
+                s.store(pe, down);
+            });
+            let lst_c = s.cu(lst);
+            let vals_c = s.cu(vals);
+            let dst = s.imul(pl, lst_c);
+            let pv = s.imul(part, vals_c);
+            let dst = s.iadd(dst, pv);
+            let c24 = s.cu(24);
+            for (k, &v) in xs.iter().enumerate() {
+                let scaled = s.fmul(v, up);
+                let m = s.op(op::CONVERT_F_TO_S, i, &[scaled]);
+                let mu = s.bitcast(u, m);
+                let ck = s.cu(k as u32);
+                let d = s.iadd(dst, ck);
+                for j in 0..3u32 {
+                    let byte = s.byte(mu, 8 * j);
+                    let l = s.op(op::U_CONVERT, u8t, &[byte]);
+                    let pl_ = s.at(op::WORKGROUP, u8t, limbs[j as usize], d);
+                    s.store(pl_, l);
+                }
+                let topb = s.op(op::SHIFT_RIGHT_ARITHMETIC, i, &[m, c24]);
+                let l = s.op(op::S_CONVERT, i8t, &[topb]);
+                let pl_ = s.at(op::WORKGROUP, i8t, limbs[3], d);
+                s.store(pl_, l);
+            }
+            s.barrier();
+            // The next block's words, asked for now and used after these products.
+            let nb = s.iadd(b, c1);
+            let nb = s.umin(nb, last_block);
+            fetch(s, nb);
+            // The subgroup's products of the block: its weights' tiles, two steps of 16 along it.
+            let tr_c = s.cu(sh.tr);
+            let tp_c = s.cu(sh.tp);
+            let a: Vec<[u32; 2]> = (0..sh.tr)
+                .map(|t| {
+                    let rowt = s.imul(wrow, tr_c);
+                    let tc = s.cu(t);
+                    let rowt = s.iadd(rowt, tc);
+                    let r16 = s.imul(rowt, c16);
+                    let at = s.imul(r16, ast_c);
+                    [0u32, 1].map(|ks| {
+                        let k0 = s.cu(16 * ks);
+                        let at = s.iadd(at, k0);
+                        let pa = s.at(op::WORKGROUP, i8t, aq, at);
+                        s.mload(ma, pa, op::ROW_MAJOR, ast_c)
+                    })
+                })
+                .collect();
+            // Each tile's two sums: limb 1 then limb 0, limb 3 then limb 2, 2^8 times the first before the second.
+            let mut pairs: Vec<[u32; 2]> = vec![[0, 0]; tw];
+            for q in 0..sh.tp {
+                let post = s.imul(wpos, tp_c);
+                let qc = s.cu(q);
+                let post = s.iadd(post, qc);
+                let p16 = s.imul(post, c16);
+                let at0 = s.imul(p16, lst_c);
+                let load = |s: &mut Spv, j: usize, ks: u32| {
+                    let (comp, mat) = if j == 3 { (i8t, mbi) } else { (u8t, mbu) };
+                    let k0 = s.cu(16 * ks);
+                    let at = s.iadd(at0, k0);
+                    let pb = s.at(op::WORKGROUP, comp, limbs[j], at);
+                    s.mload(mat, pb, op::COLUMN_MAJOR, lst_c)
+                };
+                for (slot_j, (hi, lo)) in [(1usize, 0usize), (3, 2)].into_iter().enumerate() {
+                    let bh = [load(s, hi, 0), load(s, hi, 1)];
+                    let bl = [load(s, lo, 0), load(s, lo, 1)];
+                    let flags_hi = if hi == 3 { op::ALL_SIGNED } else { 0xd };
+                    for t in 0..sh.tr as usize {
+                        let mut sum = zc;
+                        for ks in 0..2 {
+                            sum = s.mma(mc, a[t][ks], bh[ks], sum, flags_hi);
+                        }
+                        sum = s.op(op::I_MUL, mc, &[sum, m256]);
+                        for ks in 0..2 {
+                            sum = s.mma(mc, a[t][ks], bl[ks], sum, 0xd);
+                        }
+                        pairs[t * sh.tp as usize + q as usize][slot_j] = sum;
+                    }
+                }
+            }
+            // The block's sums into the outputs.
+            let k16 = s.cf(65536.0);
+            let dv: Vec<Vec<u32>> = (0..sh.tr)
+                .map(|t| {
+                    let rowt = s.imul(wrow, tr_c);
+                    let tc = s.cu(t);
+                    let rowt = s.iadd(rowt, tc);
+                    let r16 = s.imul(rowt, c16);
+                    (0..HELD as usize)
+                        .map(|c| {
+                            let at = s.iadd(r16, rr[c]);
+                            let pd = s.at(op::WORKGROUP, f, dl, at);
+                            s.load(f, pd)
+                        })
+                        .collect()
+                })
+                .collect();
+            let ev: Vec<Vec<u32>> = (0..sh.tp)
+                .map(|q| {
+                    let post = s.imul(wpos, tp_c);
+                    let qc = s.cu(q);
+                    let post = s.iadd(post, qc);
+                    let p16 = s.imul(post, c16);
+                    (0..HELD as usize)
+                        .map(|c| {
+                            let at = s.iadd(p16, cc[c]);
+                            let pe = s.at(op::WORKGROUP, f, el, at);
+                            s.load(f, pe)
+                        })
+                        .collect()
+                })
+                .collect();
+            for t in 0..sh.tr as usize {
+                for q in 0..sh.tp as usize {
+                    let slot = t * sh.tp as usize + q;
+                    for c in 0..HELD as usize {
+                        let low = s.op(op::COMPOSITE_EXTRACT, i, &[pairs[slot][0], c as u32]);
+                        let high = s.op(op::COMPOSITE_EXTRACT, i, &[pairs[slot][1], c as u32]);
+                        let low = s.op(op::CONVERT_S_TO_F, f, &[low]);
+                        let high = s.op(op::CONVERT_S_TO_F, f, &[high]);
+                        let t3 = s.fma(high, k16, low);
+                        let scaled = s.fmul(t3, ev[q][c]);
+                        let before = s.load(f, tot[slot][c]);
+                        let after = s.fma(dv[t][c], scaled, before);
+                        s.store(tot[slot][c], after);
+                    }
+                }
+            }
+            s.barrier();
+        });
+        // The outputs, each where it falls inside the rows and the run.
+        let rows_c = s.cu(rows);
+        for t in 0..sh.tr as usize {
+            for q in 0..sh.tp as usize {
+                let slot = t * sh.tp as usize + q;
+                let tr_c = s.cu(sh.tr);
+                let rowt = s.imul(wrow, tr_c);
+                let tc = s.cu(t as u32);
+                let rowt = s.iadd(rowt, tc);
+                let r16 = s.imul(rowt, c16);
+                let r0 = s.iadd(rbase, r16);
+                let tp_c = s.cu(sh.tp);
+                let post = s.imul(wpos, tp_c);
+                let qc = s.cu(q as u32);
+                let post = s.iadd(post, qc);
+                let p16 = s.imul(post, c16);
+                let p0 = s.iadd(first, p16);
+                for c in 0..HELD as usize {
+                    let r = s.iadd(r0, rr[c]);
+                    let p = s.iadd(p0, cc[c]);
+                    let inr = s.ult(r, rows_c);
+                    let inp = s.ult(p, count);
+                    let inside = s.and(inr, inp);
+                    let v = s.load(f, tot[slot][c]);
+                    let v = s.select(f, ok, v, nan);
+                    s.when(inside, |s| {
+                        let at = s.imul(p, rows_c);
+                        let at = s.iadd(at, r);
+                        let py = s.at(op::STORAGE_BUFFER, f, y, at);
+                        s.store(py, v);
+                    });
+                }
+            }
+        }
+    });
+    s.finish()
+}
+
+/// kbench's measure of the matrix units' own rate (`kbench mma rate`): each of a workgroup's
+/// subgroups loads one A and one B of int8 (or f16 with `half`) from workgroup memory and runs
+/// `rounds` rounds of `chains` independent products into int32 (f32) accumulators, then writes
+/// one component of each into `out` (binding 0) so that nothing is left out.
+pub fn rate(rounds: u32, chains: u32, half: bool) -> Vec<u32> {
+    let mut s = Spv::new([THREADS, 1, 1], &[op::FLOAT16, op::INT8, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
+    let (u, i, f, h, i8t) = (s.u32t(), s.i32t(), s.f32t(), s.f16t(), s.i8t());
+    let out = s.storage(0, u, 4);
+    let tid = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
+    let (comp, acc_t) = if half { (h, f) } else { (i8t, i) };
+    let table = s.shared(comp, 512);
+    let (ma, mb, mc) = (s.mat(comp, op::USE_A), s.mat(comp, op::USE_B), s.mat(acc_t, op::USE_ACC));
+    let zero = if half { s.cf(0.0) } else { s.ci(0) };
+    let zc = s.fill(mc, zero);
+    let flags = if half { 0 } else { op::ALL_SIGNED };
+    let accs: Vec<u32> = (0..chains).map(|_| s.local(mc)).collect();
+    let (c0, c1, c16, c256) = (s.cu(0), s.cu(1), s.cu(16), s.cu(256));
+    let v = if half {
+        let one = s.konst(op::CONSTANT, h, &[0x3c00]);
+        one
+    } else {
+        let one = s.konst(op::CONSTANT, i8t, &[1]);
+        one
+    };
+    let p = s.at(op::WORKGROUP, comp, table, tid);
+    s.store(p, v);
+    let t2 = s.iadd(tid, c256);
+    let p = s.at(op::WORKGROUP, comp, table, t2);
+    s.store(p, v);
+    s.barrier();
+    let pa = s.at(op::WORKGROUP, comp, table, c0);
+    let a = s.mload(ma, pa, op::ROW_MAJOR, c16);
+    let pb = s.at(op::WORKGROUP, comp, table, c256);
+    let b = s.mload(mb, pb, op::COLUMN_MAJOR, c16);
+    for &c in &accs {
+        s.store(c, zc);
+    }
+    let n = s.cu(rounds);
+    s.range(c0, n, c1, |s, _| {
+        for &c in &accs {
+            let before = s.load(mc, c);
+            let after = s.mma(mc, a, b, before, flags);
+            s.store(c, after);
+        }
+    });
+    let mut total = c0;
+    for &c in &accs {
+        let m = s.load(mc, c);
+        let e = s.op(op::COMPOSITE_EXTRACT, acc_t, &[m, 0]);
+        let e = s.bitcast(u, e);
+        total = s.iadd(total, e);
+    }
+    let po = s.at(op::STORAGE_BUFFER, u, out, tid);
+    s.store(po, total);
+    s.finish()
+}

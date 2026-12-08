@@ -695,6 +695,9 @@ struct Product {
     batch: usize,
     rows: usize,
     tiles: usize, // the batch's workgroups for all the rows
+    /// A long piece's kernel on the card's matrix units (crate::mma), for runs of mma::from()
+    /// positions or more: Q8_0 products, where the device has the units.
+    mma: Option<usize>,
 }
 
 /// Makes the kernels of a product of `rows` rows by `cols` in the format of `source`, whose
@@ -711,7 +714,14 @@ fn product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>
     let quad = make(kind, (quad, constants.clone()));
     let short = make(kind, (source(1, k::TB), constants.clone()));
     let batch = make(kind, (k::batch(source(k::RB, k::TB), rows, cols), [constants, vec![("PERIOD", period as f64)]].concat()));
-    Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period) }
+    Product { step, pair, quad, short, batch, rows, tiles: k::tiles(rows, period), mma: None }
+}
+
+/// A Q8_0 product's kernels (`product`), and where `units` (Gpu::mma) a long piece's kernel on the
+/// card's matrix units (crate::mma) as well.
+fn q8_product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, units: bool, rows: usize, cols: usize) -> Product {
+    let p = product(make, "Q8_0 products", k::q8, rows, cols, k::period(cols / 4));
+    Product { mma: units.then(|| make("Q8_0 products", (crate::mma::marker(rows, cols), vec![]))), ..p }
 }
 
 /// A product of this many rows or fewer (the mixers' down products, 260 rows of 8,192 at

@@ -137,6 +137,7 @@ mod isa;
 mod kq;
 mod kvroom;
 mod mem;
+mod mma;
 mod model;
 mod qread;
 mod ramgpu;
@@ -210,6 +211,10 @@ fn main() {
         Some("indexerlong") => idx::long(num(1, 1024), num(2, 3)),
         Some("bar") => bar::bar(num(1, 26), num(2, 9)),
         Some("outputs") => fuse::outputs(num(1, 248_320), args.get(2).is_some_and(|a| a == "q4")),
+        Some("mma") if args.get(1).is_some_and(|a| a == "probe") => mma::probe(),
+        Some("mma") if args.get(1).is_some_and(|a| a == "rate") => mma::rate(num(2, 2000), num(3, 8)),
+        Some("mma") if args.get(1).is_some_and(|a| a == "isa") => mma::isa(args.get(2).map(|s| s.as_str())),
+        Some("mma") if args.get(1).is_some_and(|a| a == "q8") => mma::q8(num(2, 1024), num(3, 5), args.get(4).is_some_and(|a| a == "all")),
         Some("isa") => isa::isa(&args[1..]),
         Some("isascan") => isa::scan(std::path::Path::new(&args[1])),
         Some("scratchring") => cmdmem::scratch_ring(),
