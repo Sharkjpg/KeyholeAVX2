@@ -224,12 +224,13 @@ impl Qwen4 {
         // Pipelines.
         let (dd, inject) = (streams * d, streams);
         let f = |v: usize| v as f64;
-        let (mut pipes, mut kinds, mut labels) = (vec![], vec![], vec![]);
+        let (mut pipes, mut kinds, mut labels): (Vec<wgpu::ComputePipeline>, Vec<&'static str>, Vec<String>) = (vec![], vec![], vec![]);
         let matrix_units = gpu.mma;
         let mut make = |kind: &'static str, (source, constants): (String, Vec<(&'static str, f64)>)| {
             // A kernel the engine writes as SPIR-V for the card's matrix units comes as its marker (mma::marker).
             let pipe = match crate::mma::from_marker(&source) {
-                Some(words) => gpu.spirv_kernel(&words, &[true, false, false, false]),
+                Some((words, Some(like))) => gpu.spirv_kernel_on(&words, &pipes[like].get_bind_group_layout(0)),
+                Some((words, None)) => gpu.spirv_kernel(&words, &[true, false, false, false]),
                 None => gpu.kernel(&source, &constants),
             };
             (pipes.push(pipe), kinds.push(kind), labels.push(format!("{constants:?}")));
@@ -480,6 +481,14 @@ impl Qwen4 {
             make(by_expert, (k::many_act(), vec![("FF", f(ff))])),
             make(by_expert, (k::many_sum(), vec![("D", f(d)), ("USED", f(used))])),
         ];
+        // With the card's matrix units, a long piece's IQ4_NL or Q8_0 experts by expert on them too
+        // (crate::mma), each on the bindings of the kernel it stands in for; not the K-quants'.
+        let many_units = (matrix_units && store.kinds.is_empty()).then(|| {
+            [0, 1, 2].map(|part| {
+                let (rows, cols) = if part < 2 { (ff, d) } else { (d, ff) };
+                make(by_expert, (crate::mma::marker_many(q8_experts, part, rows, cols, store.matrix_bytes() / 4, grouped_kernels[part]), vec![]))
+            })
+        });
         // The head's, if it is loaded: its file is Q4_0 throughout (Flash-Next's) or Q8_0 (Qwen4-35B-A3B's), but for
         // its norms and its indexer, its shapes the model's. The products of eh_proj's halves, the mixers' down, up and
         // the output mixer's down, the attention's two, the shared expert's two, the output matrix; then its normed
@@ -1400,12 +1409,13 @@ impl Qwen4 {
             tiles: kq_experts.as_ref().map_or([[k::many_tiles(ff, k::period(words(d))) as u32, 1], [k::many_tiles(d, k::period(words(ff))) as u32, 1]], |kx| kx.tiles),
             // A slot's first word, or of K-quants its first vec4 (kquant_kernels::experts_many).
             unit: (store.expert_bytes() / if kq_experts.is_some() { 16 } else { 4 }) as u32,
-            units: ones.iter().map(|&own| (own / if kq_experts.is_some() { 16 } else { 4 }) as u32).collect(),
+            units_of: ones.iter().map(|&own| (own / if kq_experts.is_some() { 16 } else { 4 }) as u32).collect(),
             column: match (&kq_experts, super::quants::by_rows(&store)) {
                 (Some(_), true) => crate::kquant_rows::ROW_PAIRS,
                 (Some(_), false) => crate::kquant_kernels::te(),
                 (None, _) => k::TB,
             },
+            units: many_units,
             whole: false,
             room: room_now,
             slots: slots_now,

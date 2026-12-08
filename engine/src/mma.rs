@@ -790,10 +790,25 @@ pub fn marker(rows: usize, cols: usize) -> String {
     format!("mma q8 {rows} {}", cols / 32)
 }
 
-/// The SPIR-V words of a `marker`'s kernel, None for any other source.
-pub fn from_marker(source: &str) -> Option<Vec<u32>> {
+/// The source the engine's kernel maker takes for the matrix units' product of an expert's
+/// matrix `part` (0 gate, 1 up, 2 down) by expert, `rows` rows of `cols`, each matrix `matrix`
+/// words, IQ4_NL (or Q8_0 if `q8`), on the bindings of kernel `like` (qwen4_kernels::experts_many's).
+pub fn marker_many(q8: bool, part: usize, rows: usize, cols: usize, matrix: usize, like: usize) -> String {
+    format!("mma many {} {part} {rows} {} {matrix} {like}", if q8 { "q8" } else { "iq4" }, cols / 32)
+}
+
+/// The SPIR-V words of a `marker`'s or `marker_many`'s kernel, and the kernel whose bindings it
+/// takes if it names one; None for any other source.
+pub fn from_marker(source: &str) -> Option<(Vec<u32>, Option<usize>)> {
+    if let Some(rest) = source.strip_prefix("mma many ") {
+        let v: Vec<&str> = rest.split(' ').collect();
+        let codes = if v[0] == "q8" { Codes::Q8 } else { Codes::Iq4 };
+        let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
+        let (part, rows, blocks, matrix, like) = (n(1)?, n(2)?, n(3)?, n(4)?, n(5)?);
+        return Some((product(rows, blocks, SHAPE, codes, Rows::Expert { part, matrix }), Some(like as usize)));
+    }
     let (rows, blocks) = source.strip_prefix("mma q8 ")?.split_once(' ')?;
-    Some(q8(rows.parse().ok()?, blocks.parse().ok()?, SHAPE))
+    Some((q8(rows.parse().ok()?, blocks.parse().ok()?, SHAPE), None))
 }
 
 /// The shape the engine takes.
@@ -808,10 +823,43 @@ impl Shape {
     }
 }
 
+/// How a product's weights are stored, a matrix as the engine lays it out (kernels::split): the
+/// codes of every row's blocks of 32, then the blocks' fp16 scales two to a word.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Codes {
+    /// Q8_0: a block's 32 int8 in 8 words.
+    Q8,
+    /// IQ4_NL: a block's 32 4-bit codes in 4 words, byte j holding weight j in its low nibble and
+    /// weight 16 + j in its high one; a code's weight is its level (ggml's kvalues_iq4nl, -127 to
+    /// 113: an int8).
+    Iq4,
+}
+
+/// Which positions a workgroup takes, and whose matrix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rows {
+    /// A run's positions in order, the run's length in the uniform's second word (binding 0): the
+    /// bindings of the products' batch kernel (Pos, w, x, y).
+    Run,
+    /// A long piece's experts by expert (qwen4_kernels::experts_many's bindings: columns, w, x, y,
+    /// xrow): workgroup column c takes up to `Shape::pt` (position, pick) pairs of one expert,
+    /// columns[c] = (its matrices' first word in w, the column's first pair, its pairs, 0); a
+    /// pair's input is row xrow[pair] of x, its output row `pair` of y; the matrix is the
+    /// expert's `part`-th (gate, up, down), each of `matrix` words.
+    Expert { part: u32, matrix: u32 },
+}
+
+/// IQ4_NL's levels (ggml's kvalues_iq4nl).
+const LEVELS: [i32; 16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113];
+
+/// `product` of a run's positions over Q8_0 weights: the dense products of a long piece.
+pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
+    product(rows, blocks, sh, Codes::Q8, Rows::Run)
+}
+
 /// The product y = W x of a long piece on the matrix units, for `rows` rows of `blocks` blocks of
-/// 32 Q8_0 weights in the engine's layout (the quants of every row, then the blocks' fp16 scales
-/// two to a word), x [position][blocks * 32] and y [position][rows] in f32, the run's length in
-/// the uniform's second word: the bindings and grid of the batch's kernel (`Shape::grid`).
+/// 32 weights (`codes`), x [position][blocks * 32] and y in f32, of a run's positions or of an
+/// expert's pairs (`by`), each workgroup `sh.rt` rows and `sh.pt` positions or pairs.
 ///
 /// The arithmetic: a weight is its block's scale d times an integer q of int8. A position's 32
 /// numbers x of a block share one power of two: with E the largest exponent among them,
@@ -826,24 +874,33 @@ impl Shape {
 /// The same numbers in the same order whatever the tile, the workgroup or the number of
 /// positions: a position's output has the same bits however many positions are computed with it.
 /// Each block's numbers are asked of the memory while the block before is multiplied.
-pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
+pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec<u32> {
     let waves = THREADS / WAVE;
     let (wr, wp) = (sh.rt / (16 * sh.tr), sh.pt / (16 * sh.tp));
     assert!(wr * wp == waves && wr * 16 * sh.tr == sh.rt && wp * 16 * sh.tp == sh.pt, "a shape of four subgroups");
     let per = THREADS / sh.pt; // threads a position takes while its limbs are made
     let vals = 32 / per; // numbers of the block each of them takes
-    assert!(per * sh.pt == THREADS && vals % 4 == 0 && sh.rt * 8 % THREADS == 0 && sh.rt <= THREADS);
+    let bw = if codes == Codes::Q8 { 8 } else { 4 }; // words of a row's block of codes
+    assert!(per * sh.pt == THREADS && vals % 4 == 0 && sh.rt * bw % THREADS == 0 && sh.rt <= THREADS);
     let (ast, lst) = (32u32, 32u32); // bytes between rows of the weights, between positions of a limb
     let mut s = Spv::new([THREADS, 1, 1], &[op::FLOAT16, op::INT8, op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_ARITHMETIC, op::GROUP_NON_UNIFORM_CLUSTERED, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
     let (u, i, f, h) = (s.u32t(), s.i32t(), s.f32t(), s.f16t());
     let (i8t, u8t) = (s.i8t(), s.ty(op::TYPE_INT, &[8, 0]));
     let v4 = s.ty(op::TYPE_VECTOR, &[f, 4]);
+    let u4 = s.ty(op::TYPE_VECTOR, &[u, 4]);
     let h2 = s.ty(op::TYPE_VECTOR, &[h, 2]);
     let u3 = s.ty(op::TYPE_VECTOR, &[u, 3]);
-    let pp = s.uniform4(0);
+    let (pp, columns) = match by {
+        Rows::Run => (s.uniform4(0), 0),
+        Rows::Expert { .. } => (0, s.storage(0, u4, 16)),
+    };
     let w = s.storage(1, u, 4);
     let x = s.storage(2, v4, 16);
     let y = s.storage(3, f, 4);
+    let xrow = match by {
+        Rows::Run => 0,
+        Rows::Expert { .. } => s.storage(4, u, 4),
+    };
     let group = s.builtin(u3, op::WORKGROUP_ID);
     let tid = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
     let wave = s.builtin(u, op::SUBGROUP_ID);
@@ -852,6 +909,7 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
     let dl = s.shared(f, sh.rt);
     let el = s.shared(f, sh.pt);
     let ix = s.shared(i, 256);
+    let nl = if codes == Codes::Iq4 { s.shared(i, 16) } else { 0 };
     let (ma, mbu, mbi, mc) = (s.mat(i8t, op::USE_A), s.mat(u8t, op::USE_B), s.mat(i8t, op::USE_B), s.mat(i, op::USE_ACC));
     let zero_i = s.ci(0);
     let zc = s.fill(mc, zero_i);
@@ -871,16 +929,30 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
     // Variables of the function: each tile's outputs, and the next block's words as they come.
     let tw = (sh.tr * sh.tp) as usize;
     let tot: Vec<Vec<u32>> = (0..tw).map(|_| (0..HELD).map(|_| s.local(f)).collect()).collect();
-    let wn = sh.rt * 8 / THREADS; // weight words a thread
+    let wn = sh.rt * bw / THREADS; // code words a thread
     let next_w: Vec<u32> = (0..wn).map(|_| s.local(u)).collect();
     let next_d = s.local(u);
     let next_x: Vec<u32> = (0..vals / 4).map(|_| s.local(v4)).collect();
     s.when(live, |s| {
-        let count = s.field(pp, 1);
         let rt_c = s.cu(sh.rt);
         let rbase = s.imul(tile, rt_c);
         let pt_c = s.cu(sh.pt);
-        let first = s.imul(gx, pt_c);
+        // The workgroup's positions: their first output row, how many, where the weights start, and
+        // the row of x of its position p (`xrow_of`).
+        let (first, count, base) = match by {
+            Rows::Run => {
+                let count = s.field(pp, 1);
+                (s.imul(gx, pt_c), count, c0)
+            }
+            Rows::Expert { part, matrix } => {
+                let pc = s.at(op::STORAGE_BUFFER, u4, columns, gx);
+                let column = s.load(u4, pc);
+                let at = s.op(op::COMPOSITE_EXTRACT, u, &[column, 0]);
+                let off = s.cu(part * matrix);
+                let base = s.iadd(at, off);
+                (s.op(op::COMPOSITE_EXTRACT, u, &[column, 1]), s.op(op::COMPOSITE_EXTRACT, u, &[column, 2]), base)
+            }
+        };
         let wr_c = s.cu(wr);
         let wrow = s.umod(wave, wr_c);
         let wpos = s.udiv(wave, wr_c);
@@ -888,6 +960,21 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
         let it = s.bitcast(i, tid);
         let p_ix = s.at(op::WORKGROUP, i, ix, tid);
         s.store(p_ix, it);
+        if codes == Codes::Iq4 {
+            let c16_ = s.cu(16);
+            let few = s.ult(tid, c16_);
+            s.when(few, |s| {
+                let mut level = s.ci(LEVELS[15]);
+                for (k, &v) in LEVELS.iter().enumerate().take(15).rev() {
+                    let ck = s.cu(k as u32);
+                    let is = s.ieq(tid, ck);
+                    let cv = s.ci(v);
+                    level = s.select(i, is, cv, level);
+                }
+                let pn = s.at(op::WORKGROUP, i, nl, tid);
+                s.store(pn, level);
+            });
+        }
         s.barrier();
         let p0 = s.at(op::WORKGROUP, i, ix, c0);
         let m = s.mload(mc, p0, op::ROW_MAJOR, c16);
@@ -914,32 +1001,47 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
         let per_c = s.cu(per);
         let pl = s.udiv(tid, per_c);
         let part = s.umod(tid, per_c);
-        let p = s.iadd(first, pl);
-        let p = s.umin(p, last_pos);
+        // A position past the run (or the column) is computed again from the last one, and not written.
+        let xr = match by {
+            Rows::Run => {
+                let p = s.iadd(first, pl);
+                s.umin(p, last_pos)
+            }
+            Rows::Expert { .. } => {
+                let pl_ = s.umin(pl, last_pos);
+                let at = s.iadd(first, pl_);
+                let px = s.at(op::STORAGE_BUFFER, u, xrow, at);
+                s.load(u, px)
+            }
+        };
         let row4 = s.cu(blocks * 8);
-        let xrow = s.imul(p, row4);
+        let xbase = s.imul(xr, row4);
         let q4 = s.cu(vals / 4);
         let pq = s.imul(part, q4);
-        let xrow = s.iadd(xrow, pq);
-        let row_words = s.cu(blocks * 8);
+        let xbase = s.iadd(xbase, pq);
+        let row_words = s.cu(blocks * bw);
+        let bw_c = s.cu(bw);
         let small = s.ult(tid, rt_c);
         let drow = s.iadd(rbase, tid);
         let drow = s.umin(drow, last_row);
         let blocks_n = s.cu(blocks);
         let dhalf0 = s.imul(drow, blocks_n);
+        let scales = s.cu(rows * blocks * bw);
+        let scales = s.iadd(scales, base);
         // The words of block `b` this thread stages, asked of the memory into the variables.
         let fetch = |s: &mut Spv, b: u32| {
-            let b8 = s.imul(b, c8);
+            let bb = s.imul(b, bw_c);
             for n in 0..wn {
                 let off = s.cu(THREADS * n);
                 let wi = s.iadd(tid, off);
-                let row = s.udiv(wi, c8);
-                let kw = s.umod(wi, c8);
+                let row = s.udiv(wi, bw_c);
+                let kw = s.umod(wi, bw_c);
                 let r = s.iadd(rbase, row);
                 let r = s.umin(r, last_row);
                 let rw = s.imul(r, row_words);
-                let at = s.iadd(rw, b8);
+                let at = s.iadd(rw, bb);
                 let at = s.iadd(at, kw);
+                let at = s.iadd(at, base);
                 let pw = s.at(op::STORAGE_BUFFER, u, w, at);
                 let word = s.load(u, pw);
                 s.store(next_w[n as usize], word);
@@ -947,15 +1049,15 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
             let half = s.iadd(dhalf0, b);
             let two = s.cu(2);
             let hw = s.udiv(half, two);
-            let scales = s.cu(rows * blocks * 8);
             let at = s.iadd(scales, hw);
             let pw = s.at(op::STORAGE_BUFFER, u, w, at);
             let word = s.load(u, pw);
             s.store(next_d, word);
-            let base = s.iadd(xrow, b8);
+            let b8 = s.imul(b, c8);
+            let xb = s.iadd(xbase, b8);
             for k4 in 0..vals / 4 {
                 let ck = s.cu(k4);
-                let at = s.iadd(base, ck);
+                let at = s.iadd(xb, ck);
                 let px = s.at(op::STORAGE_BUFFER, v4, x, at);
                 let v = s.load(v4, px);
                 s.store(next_x[k4 as usize], v);
@@ -965,25 +1067,48 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
         s.range(c0, blocks_c, c1, |s, b| {
             // The workgroup's weights of the block, as bytes.
             let ast_c = s.cu(ast);
-            let c4 = s.cu(4);
             for n in 0..wn {
                 let off = s.cu(THREADS * n);
                 let wi = s.iadd(tid, off);
-                let row = s.udiv(wi, c8);
-                let kw = s.umod(wi, c8);
+                let row = s.udiv(wi, bw_c);
+                let kw = s.umod(wi, bw_c);
                 let word = s.load(u, next_w[n as usize]);
-                let wsigned = s.bitcast(i, word);
                 let dst = s.imul(row, ast_c);
-                let kw4 = s.imul(kw, c4);
-                let dst = s.iadd(dst, kw4);
-                for byte in 0..4u32 {
-                    let (o, n8) = (s.cu(8 * byte), s.cu(8));
-                    let q = s.op(op::BIT_FIELD_S_EXTRACT, i, &[wsigned, o, n8]);
-                    let q8 = s.op(op::S_CONVERT, i8t, &[q]);
-                    let cb = s.cu(byte);
-                    let d = s.iadd(dst, cb);
-                    let pd = s.at(op::WORKGROUP, i8t, aq, d);
-                    s.store(pd, q8);
+                match codes {
+                    Codes::Q8 => {
+                        let wsigned = s.bitcast(i, word);
+                        let c4 = s.cu(4);
+                        let kw4 = s.imul(kw, c4);
+                        let dst = s.iadd(dst, kw4);
+                        for byte in 0..4u32 {
+                            let (o, n8) = (s.cu(8 * byte), s.cu(8));
+                            let q = s.op(op::BIT_FIELD_S_EXTRACT, i, &[wsigned, o, n8]);
+                            let q8 = s.op(op::S_CONVERT, i8t, &[q]);
+                            let cb = s.cu(byte);
+                            let d = s.iadd(dst, cb);
+                            let pd = s.at(op::WORKGROUP, i8t, aq, d);
+                            s.store(pd, q8);
+                        }
+                    }
+                    Codes::Iq4 => {
+                        // Byte j of the block: weight j from its low nibble, weight 16 + j from its high one.
+                        let c4 = s.cu(4);
+                        let j0 = s.imul(kw, c4);
+                        for byte in 0..4u32 {
+                            for (nib, plus) in [(0u32, 0u32), (4, 16)] {
+                                let (o, n4) = (s.cu(8 * byte + nib), s.cu(4));
+                                let code = s.op(op::BIT_FIELD_U_EXTRACT, u, &[word, o, n4]);
+                                let pn = s.at(op::WORKGROUP, i, nl, code);
+                                let level = s.load(i, pn);
+                                let q8 = s.op(op::S_CONVERT, i8t, &[level]);
+                                let cb = s.cu(byte + plus);
+                                let j = s.iadd(j0, cb);
+                                let d = s.iadd(dst, j);
+                                let pd = s.at(op::WORKGROUP, i8t, aq, d);
+                                s.store(pd, q8);
+                            }
+                        }
+                    }
                 }
             }
             // The rows' scales of the block.
@@ -1169,7 +1294,7 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
             }
             s.barrier();
         });
-        // The outputs, each where it falls inside the rows and the run.
+        // The outputs, each where it falls inside the rows and the run (or the column's pairs).
         let rows_c = s.cu(rows);
         for t in 0..sh.tr as usize {
             for q in 0..sh.tp as usize {
@@ -1185,12 +1310,15 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
                 let qc = s.cu(q as u32);
                 let post = s.iadd(post, qc);
                 let p16 = s.imul(post, c16);
-                let p0 = s.iadd(first, p16);
                 for c in 0..HELD as usize {
                     let r = s.iadd(r0, rr[c]);
-                    let p = s.iadd(p0, cc[c]);
+                    let pos = s.iadd(p16, cc[c]); // within the workgroup's positions
                     let inr = s.ult(r, rows_c);
-                    let inp = s.ult(p, count);
+                    let p = s.iadd(first, pos);
+                    let inp = match by {
+                        Rows::Run => s.ult(p, count),
+                        Rows::Expert { .. } => s.ult(pos, count),
+                    };
                     let inside = s.and(inr, inp);
                     let v = s.load(f, tot[slot][c]);
                     let v = s.select(f, ok, v, nan);

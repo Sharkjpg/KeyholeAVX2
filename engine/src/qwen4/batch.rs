@@ -76,8 +76,11 @@ pub(super) struct Grouped {
     pub(super) take: Buffer,         // [position][used]: the pair of that pick, or NONE
     pub(super) tiles: [[u32; 2]; 2], // a product's workgroups for all the rows in y and z: of gate and up, of down
     pub(super) unit: u32,            // a slot's first word (IQ4_NL, Q8_0) or vec4 (K-quants, kquant_kernels::experts_many) in the scratch
-    pub(super) units: Vec<u32>,      // [layer]: the same in its VRAM buffer, whose slots are its own (`Qwen4::ones`)
+    pub(super) units_of: Vec<u32>,   // [layer]: the same in its VRAM buffer, whose slots are its own (`Qwen4::ones`)
     pub(super) column: usize,        // most pairs a column of workgroups takes
+    /// Gate, up and down on the card's matrix units (crate::mma), for runs of mma::from()
+    /// positions or more, on the bind groups of `parts`' kernels: columns of mma::SHAPE.pt pairs.
+    pub(super) units: Option<[usize; 3]>,
     /// A round of pairs holds every pair of its positions, so that a position's experts are
     /// added in the order of its picks in one run of the sum, as a step adds them (K-quants'
     /// kernels); otherwise rounds of `room` pairs by expert, whatever their positions (qwen4exp's).
@@ -1439,11 +1442,20 @@ impl Qwen4 {
             (_, Some(pair)) => ([&pair.hot[l], &pair.scratch[l], &pair.scratch_big[l]], &pair.sum),
         };
         let binds = binds[on as usize];
+        // The matrix units' kernels for a long run (crate::mma), their columns of their own size.
+        let units = g.units.filter(|_| count >= crate::mma::from());
+        let (column, parts, tiles) = match units {
+            Some(kernels) => {
+                let rt = crate::mma::SHAPE.rt as usize;
+                (crate::mma::SHAPE.pt as usize, kernels, [[self.store.ff.div_ceil(rt) as u32, 1], [self.d.div_ceil(rt) as u32, 1]])
+            }
+            None => (g.column, g.parts[l], g.tiles),
+        };
         for chunk in &rounds {
             let (mut columns, mut take, mut first) = (vec![], vec![NONE; count * used], 0);
             for expert in chunk.chunk_by(|a, b| a.0 == b.0) {
-                for start in (0..expert.len()).step_by(g.column) {
-                    columns.extend([expert[0].0 * if scratch { g.unit } else { g.units[l] }, (first + start) as u32, (expert.len() - start).min(g.column) as u32, 0]);
+                for start in (0..expert.len()).step_by(column) {
+                    columns.extend([expert[0].0 * if scratch { g.unit } else { g.units_of[l] }, (first + start) as u32, (expert.len() - start).min(column) as u32, 0]);
                 }
                 first += expert.len();
             }
@@ -1461,10 +1473,10 @@ impl Qwen4 {
                     pass.dispatch_workgroups(x as u32, y, z);
                 };
                 let columns = columns.len() / 4;
-                run(g.parts[l][0], &binds[0], columns, g.tiles[0]);
-                run(g.parts[l][1], &binds[1], columns, g.tiles[0]);
+                run(parts[0], &binds[0], columns, tiles[0]);
+                run(parts[1], &binds[1], columns, tiles[0]);
                 run(g.kernels[3], &g.act, self.store.ff / 64, [chunk.len() as u32, 1]);
-                run(g.parts[l][2], &binds[2], columns, g.tiles[1]);
+                run(parts[2], &binds[2], columns, tiles[1]);
                 run(g.kernels[4], sum, self.d / 64, [count as u32, 1]);
             }
             self.gpu.submit([enc.finish()]);

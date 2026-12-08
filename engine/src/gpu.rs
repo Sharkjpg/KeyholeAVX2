@@ -332,18 +332,14 @@ impl Gpu {
     /// storage buffer (read and written). Its entry point is `main`. wgpu checks nothing of such a
     /// module: the words must be right for the device.
     pub fn spirv_kernel(&self, words: &[u32], uniform: &[bool]) -> wgpu::ComputePipeline {
-        let entries: Vec<wgpu::BindGroupLayoutEntry> = uniform
-            .iter()
-            .enumerate()
-            .map(|(i, &u)| wgpu::BindGroupLayoutEntry {
-                binding: i as u32,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer { ty: if u { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: false } }, has_dynamic_offset: false, min_binding_size: None },
-                count: None,
-            })
-            .collect();
-        let group = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
-        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&group], push_constant_ranges: &[] });
+        let group = self.uniform_layout(uniform);
+        self.spirv_kernel_on(words, &group)
+    }
+
+    /// `spirv_kernel` with the bindings of `group`, another kernel's (`get_bind_group_layout(0)`):
+    /// that kernel's bind groups serve this one.
+    pub fn spirv_kernel_on(&self, words: &[u32], group: &wgpu::BindGroupLayout) -> wgpu::ComputePipeline {
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[group], push_constant_ranges: &[] });
         // Safety: the words are a module for this device (`mma`), as the caller promises.
         let module = unsafe { self.device.create_shader_module_spirv(&wgpu::ShaderModuleDescriptorSpirV { label: None, source: std::borrow::Cow::Borrowed(words) }) };
         self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -354,6 +350,22 @@ impl Gpu {
             compilation_options: Default::default(),
             cache: None,
         })
+    }
+
+    /// The bindings 0, 1, 2, ... of group 0: a uniform buffer where `uniform[i]`, else a storage
+    /// buffer (read and written).
+    fn uniform_layout(&self, uniform: &[bool]) -> wgpu::BindGroupLayout {
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = uniform
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| wgpu::BindGroupLayoutEntry {
+                binding: i as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer { ty: if u { wgpu::BufferBindingType::Uniform } else { wgpu::BufferBindingType::Storage { read_only: false } }, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            })
+            .collect();
+        self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
     }
 
     /// Vulkan's device under wgpu's, for what is freed outside `Gpu` (`free`'s call, where no `Gpu` is at hand).
