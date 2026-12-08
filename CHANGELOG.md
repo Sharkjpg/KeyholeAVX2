@@ -4,6 +4,25 @@
 
 ### The engine (`engine/`)
 
+- **A rare fault fixed.** The CPU writes a layer's sum into VRAM over the BAR and then sets an event for the GPU; under
+  CPU load the GPU could see the event before the last of the sum arrived, and a reply could part from its exact
+  text: the going-back check parted in 6 of 113 trials with 12 busy loops on the CPU. The CPU now reads the last word
+  back before it sets the event (`KEYHOLE_JOIN_READ=0`: as before): none of 68 such trials parted, at the same written
+  speed. `back --trials` and `kbench barrace` diagnose such a fault (`results/qwen.md`, "The going-back gate's rare
+  failure").
+- **A long prompt read faster deep in a context.** UD-IQ4_XS at a full context's load reads 100,000 tokens of this
+  repository's text at 1,059.98 tok/s where 0.1.4's engine read 838.37 (`results/qwen-read.md`, "A long read deep in a
+  context"): a piece's indexer scores in a kernel of their own, the same words in a fifth of the time at 261,000
+  positions (`KEYHOLE_LONG_SCORES`); UD-IQ4_XS's experts of a piece a thread a row (`KEYHOLE_KQ_ROWS`); the scratch
+  balanced against the CPU by counts (`KEYHOLE_BALANCE`), the K-quant files' scratch laid out by the GPU, and the CPU
+  taking some of VRAM's experts where the GPU sets the pace (`KEYHOLE_VRAM_CPU`). Every pick holds against the
+  reference; the balance moves a long read's last bits, as the scratch did.
+- **A long prompt on the card's matrix units.** The engine writes its own SPIR-V for `VK_KHR_cooperative_matrix` and
+  enables the units where the driver offers them (`KEYHOLE_MMA=0`: as before). A piece of 512 positions or more
+  computes its Q8_0 products and its IQ4_NL and Q8_0 experts there, with each block's activations as int8 limbs and
+  exact int32 sums, so a position's bits do not depend on how many positions it is computed with: the 4-bit-experts
+  file reads 50,000 tokens at a full context's load at 1,212.76 tok/s for 1,018.97; every pick holds against the
+  reference and two runs give the same bytes.
 - Qwen4-35B-A3B's UD-IQ4_XS writes 3.9 to 4.1% faster (210.69, 209.50, 211.42 and 210.35 tok/s to 218.09, 219.34,
   220.06 and 218.34 on the code prompt, the same tokens): a short run's positions that picked one expert ask for its
   rows together (`KEYHOLE_TOGETHER=0`: as before), and K-quant products of rows of fewer than 32 units take 8 threads
@@ -22,6 +41,16 @@
   writes its last position's state, and a refused draft's kept positions are walked again (`KEYHOLE_REPLAY=0`: as
   before). UD-IQ4_XS holds 6,512 experts in VRAM for 6,297 and wrote the code reply at 206.64 tok/s for 203.46, at a
   full context's load 133.48 for 127.29. The same bits (`results/qwen-kernels.md`, "The twenty-second pass").
+- Only the logits a pick needs go into RAM after a pass (`KEYHOLE_FEW`, set by the app and the launchers for the 4- and
+  5-bit Qwen4-35B-A3B files): drawn text 2.5% faster and the most likely token 1%, the same tokens (`KEYHOLE_FEW=check`
+  compares: 0 of 4,542 positions differed).
+- A run's token-free work is done while the draft chain runs (`KEYHOLE_READY`), the head's ten largest are found by
+  merges, and a pass's n-gram rows are read ahead draft by draft (`KEYHOLE_ROWS_EXTEND`): a pass of four 16.2 to 16.0
+  ms, and 0.8% more written.
+- The drafting head's indexer keeps its raw keys in a ring, as the model's layers do (`KEYHOLE_HEAD_RING`): 134 MB back
+  at a context of 262,144, 76 more experts in VRAM at a full context. `KEYHOLE_VRAM_WATCH` prints the load's VRAM
+  beside the experts by part (`results/qwen-vram.md`, section 8).
+- As the app starts UD-IQ4_XS, the README's code reply is written at about 237 tok/s, where 0.1.4 wrote 214.4.
 
 ## 0.1.4 (2026-12-08)
 
