@@ -50,9 +50,9 @@ One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows
 Every Keyhole number is exact output except Flash-Next's default mode, which stands in for the few experts only the
 SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/vs-llamacpp.md).
 
-> **Since 0.1.4, on `main`:** UD-IQ4_XS writes the same reply at about 237 tok/s, and at a full context's load reads
-> 100,000 tokens at 1,060 tok/s where 0.1.4 read 838; long prompts now run on the card's matrix units. What changed:
-> [CHANGELOG.md](CHANGELOG.md).
+> **Since 0.1.4, on `main`:** UD-IQ4_XS writes the same reply at about 243 tok/s. At a full context's load it reads
+> 100,000 tokens at 1,060 tok/s where 0.1.4 read 838, and long prompts now run on the card's matrix units too, 13% faster
+> again on 50,000 tokens. What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## The app
 

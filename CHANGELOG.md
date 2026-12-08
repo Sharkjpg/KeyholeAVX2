@@ -18,11 +18,13 @@
   taking some of VRAM's experts where the GPU sets the pace (`KEYHOLE_VRAM_CPU`). Every pick holds against the
   reference; the balance moves a long read's last bits, as the scratch did.
 - **A long prompt on the card's matrix units.** The engine writes its own SPIR-V for `VK_KHR_cooperative_matrix` and
-  enables the units where the driver offers them (`KEYHOLE_MMA=0`: as before). A piece of 512 positions or more
-  computes its Q8_0 products and its IQ4_NL and Q8_0 experts there, with each block's activations as int8 limbs and
-  exact int32 sums, so a position's bits do not depend on how many positions it is computed with: the 4-bit-experts
-  file reads 50,000 tokens at a full context's load at 1,212.76 tok/s for 1,018.97; every pick holds against the
-  reference and two runs give the same bytes.
+  enables the units where the driver offers them and a probe finds the 64-thread subgroups their kernels are written
+  for (`KEYHOLE_MMA=0`: off; `=dense`: the experts off). A piece of 512 positions or more computes every dense product
+  in Q8_0 and the K-quants (but the output) and Qwen4-35B-A3B's experts by expert there (UD-IQ4_XS's keep their row
+  kernel), with each block's activations as int8 limbs and exact int32 sums, so a position's bits do not depend on how
+  many positions it is computed with. 50,000 tokens at a full context's load, off and on: the 4-bit-experts file
+  1,116.23 to 1,317.58 tok/s, UD-IQ4_XS 1,089.09 to 1,232.75, UD-Q4_K_M 912.57 to 1,133.84, UD-Q5_K_M 898.54 to
+  1,100.67. Every pick holds against the reference, and two runs give the same bytes (`results/qwen-read.md`).
 - Qwen4-35B-A3B's UD-IQ4_XS writes 3.9 to 4.1% faster (210.69, 209.50, 211.42 and 210.35 tok/s to 218.09, 219.34,
   220.06 and 218.34 on the code prompt, the same tokens): a short run's positions that picked one expert ask for its
   rows together (`KEYHOLE_TOGETHER=0`: as before), and K-quant products of rows of fewer than 32 units take 8 threads
@@ -50,7 +52,7 @@
 - The drafting head's indexer keeps its raw keys in a ring, as the model's layers do (`KEYHOLE_HEAD_RING`): 134 MB back
   at a context of 262,144, 76 more experts in VRAM at a full context. `KEYHOLE_VRAM_WATCH` prints the load's VRAM
   beside the experts by part (`results/qwen-vram.md`, section 8).
-- As the app starts UD-IQ4_XS, the README's code reply is written at about 237 tok/s, where 0.1.4 wrote 214.4.
+- As the app starts UD-IQ4_XS, the README's code reply is written at 242.73 tok/s (one run), where 0.1.4 wrote 214.4.
 
 ## 0.1.4 (2026-12-08)
 
