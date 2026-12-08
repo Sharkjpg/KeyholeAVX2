@@ -661,6 +661,11 @@ impl Qwen4 {
         if let Some(e) = failed {
             return Err(e);
         }
+        // The n-gram rows of the run the pass checks, its drafts all known: the read ahead of the
+        // drafts before the last, extended by the rest (`rows_ahead`), so that the run finds them begun.
+        if super::encode::between() && super::rows::extending() {
+            self.rows_ahead(&[&[first][..], &drafts].concat());
+        }
         self.copying.extend(copying);
         if into_vram {
             // What the packer wrote into the slots, seen by the checking run (`Gpu::host_barrier`).

@@ -8,6 +8,23 @@ use super::*;
 /// 320 to 520 ms for them before its first layer with 16.
 const ROW_READS: usize = 64;
 pub(super) const PAGE: usize = 4096;
+/// Whether a read ahead whose tokens begin a later list is kept and extended by the rest
+/// (`RowReads::extend`): a pass's drafts come one by one, and each draft's read ahead had dropped
+/// the reads before it and started them all again; the last draft's never came before the
+/// checking run, which dropped them once more and started its own (`Qwen4::rows_ask`).
+/// KEYHOLE_ROWS_EXTEND=0: as before.
+pub(super) fn extending() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_ROWS_EXTEND").map_or(true, |v| v != "0"))
+}
+
+/// KEYHOLE_ROWS_EXTEND=check: where a run takes reads begun ahead, the rows they read, in order,
+/// held against those it would ask for itself (`RowReads::asked`); a difference stops the engine.
+fn checking_rows() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_ROWS_EXTEND").is_some_and(|v| v == "check"))
+}
+
 /// Threads that decode a run's n-gram rows where they are many (`rows_take`).
 const ROW_DECODERS: usize = 8;
 const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
@@ -37,15 +54,18 @@ pub(super) struct RowReads {
     ahead: std::sync::Mutex<Option<(Vec<u32>, [Option<u32>; 2])>>,
     /// The tokens the caller's next call of `batch` starts with (`Qwen4::batch_next`).
     next: std::sync::Mutex<Vec<u32>>,
+    /// The reads of the batches in flight, in order, as asked for (`checking_rows`).
+    asked: std::sync::Mutex<Vec<(u64, usize)>>,
     path: std::path::PathBuf, // the file
     /// A span of the file being read by a thread of its own (`span_ahead`): where, and the thread.
     span: std::sync::Mutex<Option<(u64, std::thread::JoinHandle<io::Result<Vec<u8>>>)>>,
 }
 
-/// What the threads share: the reads started last (`Batch`) and their number, whether the model
-/// is gone, a wake for the threads, and one for `finish`.
+/// What the threads share: the reads started last (`Batch`, with those that extend them,
+/// `RowReads::extend`) and their number, whether the model is gone, a wake for the threads, and
+/// one for `finish`.
 struct RowLine {
-    now: std::sync::Mutex<(u64, Option<std::sync::Arc<Batch>>, bool)>,
+    now: std::sync::Mutex<(u64, Vec<std::sync::Arc<Batch>>, bool)>,
     wake: std::sync::Condvar,
     done: (std::sync::Mutex<()>, std::sync::Condvar),
     last: std::sync::Mutex<(usize, usize, f64)>, // of the reads `finish` took last: how many were read, asked for, and the seconds they took
@@ -74,7 +94,7 @@ unsafe impl Send for Batch {}
 impl RowReads {
     pub(super) fn new(path: &Path) -> io::Result<RowReads> {
         use std::sync::atomic::Ordering;
-        let line = std::sync::Arc::new(RowLine { now: std::sync::Mutex::new((0, None, false)), wake: std::sync::Condvar::new(), done: (std::sync::Mutex::new(()), std::sync::Condvar::new()), last: std::sync::Mutex::new((0, 0, 0.0)) });
+        let line = std::sync::Arc::new(RowLine { now: std::sync::Mutex::new((0, vec![], false)), wake: std::sync::Condvar::new(), done: (std::sync::Mutex::new(()), std::sync::Condvar::new()), last: std::sync::Mutex::new((0, 0, 0.0)) });
         // KEYHOLE_ROW_READS=N: N threads instead (to compare).
         let threads = std::env::var("KEYHOLE_ROW_READS").ok().and_then(|v| v.parse().ok()).unwrap_or(ROW_READS);
         for _ in 0..threads {
@@ -86,7 +106,9 @@ impl RowReads {
                 let buffer = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, 2 * PAGE) };
                 let mut seen = 0;
                 loop {
-                    let batch = {
+                    // Every batch in flight, in order: one that extends another is taken after it,
+                    // so that each is read to its end whichever a thread woke for.
+                    let batches = {
                         let mut now = line.now.lock().unwrap();
                         while now.0 == seen && !now.2 {
                             now = line.wake.wait(now).unwrap();
@@ -95,48 +117,50 @@ impl RowReads {
                             return;
                         }
                         seen = now.0;
-                        match now.1.clone() {
-                            Some(batch) => batch,
-                            None => continue, // finished before this thread woke: every read was taken
-                        }
+                        now.1.clone() // none: finished before this thread woke, every read taken
                     };
-                    loop {
-                        let i = batch.next.fetch_add(1, Ordering::Relaxed);
-                        let Some(&(at, n, to)) = batch.reads.get(i) else { break };
-                        let skew = (at % PAGE as u64) as usize;
-                        match file.seek_read(&mut buffer[..(skew + n).div_ceil(PAGE) * PAGE], at - skew as u64) {
-                            // Safety: these n bytes at `to` are this read's alone (`Batch`).
-                            Ok(got) if got >= skew + n => unsafe { std::ptr::copy_nonoverlapping(buffer[skew..].as_ptr(), batch.at.add(to), n) },
-                            Ok(got) => *batch.failed.lock().unwrap() = Some(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} bytes at {at}"))),
-                            Err(e) => *batch.failed.lock().unwrap() = Some(e),
-                        }
-                        if batch.left.fetch_sub(1, Ordering::AcqRel) == 1 {
-                            *batch.ended.lock().unwrap() = Some(Instant::now());
-                            let _done = line.done.0.lock().unwrap();
-                            line.done.1.notify_all();
+                    for batch in &batches {
+                        loop {
+                            let i = batch.next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&(at, n, to)) = batch.reads.get(i) else { break };
+                            let skew = (at % PAGE as u64) as usize;
+                            match file.seek_read(&mut buffer[..(skew + n).div_ceil(PAGE) * PAGE], at - skew as u64) {
+                                // Safety: these n bytes at `to` are this read's alone (`Batch`).
+                                Ok(got) if got >= skew + n => unsafe { std::ptr::copy_nonoverlapping(buffer[skew..].as_ptr(), batch.at.add(to), n) },
+                                Ok(got) => *batch.failed.lock().unwrap() = Some(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} bytes at {at}"))),
+                                Err(e) => *batch.failed.lock().unwrap() = Some(e),
+                            }
+                            if batch.left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                *batch.ended.lock().unwrap() = Some(Instant::now());
+                                let _done = line.done.0.lock().unwrap();
+                                line.done.1.notify_all();
+                            }
                         }
                     }
                 }
             });
         }
-        Ok(RowReads { line, ahead: std::sync::Mutex::new(None), next: std::sync::Mutex::new(vec![]), path: path.to_path_buf(), span: std::sync::Mutex::new(None) })
+        Ok(RowReads { line, ahead: std::sync::Mutex::new(None), next: std::sync::Mutex::new(vec![]), asked: std::sync::Mutex::new(vec![]), path: path.to_path_buf(), span: std::sync::Mutex::new(None) })
     }
 
-    /// The reads started last, once every one of them is done (none if none were started).
-    fn wait(&self) -> Option<std::sync::Arc<Batch>> {
-        let batch = self.line.now.lock().unwrap().1.clone()?;
+    /// The reads started last and those that extend them, once every one of them is done (none if
+    /// none were started).
+    fn wait(&self) -> Vec<std::sync::Arc<Batch>> {
+        let batches = self.line.now.lock().unwrap().1.clone();
         let mut done = self.line.done.0.lock().unwrap();
-        while batch.left.load(std::sync::atomic::Ordering::Acquire) > 0 {
-            done = self.line.done.1.wait(done).unwrap();
+        for batch in &batches {
+            while batch.left.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                done = self.line.done.1.wait(done).unwrap();
+            }
         }
-        Some(batch)
+        batches
     }
 
     /// Drops the reads started last that no thread has taken yet (those of a run that failed half
     /// way, or read ahead for tokens that did not come), and waits for the ones being read.
     fn cancel(&self) {
         use std::sync::atomic::Ordering;
-        if let Some(batch) = self.line.now.lock().unwrap().1.clone() {
+        for batch in self.line.now.lock().unwrap().1.clone() {
             let len = batch.reads.len();
             let untaken = len - batch.next.swap(len, Ordering::AcqRel).min(len);
             if untaken > 0 && batch.left.fetch_sub(untaken, Ordering::AcqRel) == untaken {
@@ -152,6 +176,17 @@ impl RowReads {
     /// taken (`cancel`).
     fn start(&self, reads: &[(u64, usize)]) {
         self.cancel();
+        self.publish(reads, false);
+    }
+
+    /// Starts these reads after those in flight, which are kept: what `finish` gives is theirs and
+    /// then these, end to end (`Qwen4::rows_ahead`, a run's tokens that a read ahead began).
+    fn extend(&self, reads: &[(u64, usize)]) {
+        self.publish(reads, true);
+    }
+
+    /// A batch of these reads for the threads, in place of those in flight or after them.
+    fn publish(&self, reads: &[(u64, usize)], after: bool) {
         let starts: Vec<usize> = reads.iter().scan(0, |at, &(_, n)| Some(std::mem::replace(at, *at + n))).collect();
         // A row asked for again (an n-gram the text repeats: 28 to 40% of a chat's rows in
         // pieces of 2,048) is read once, and copied where the others go once it is (`finish`).
@@ -170,28 +205,48 @@ impl RowReads {
         let mut got = vec![0; reads.iter().map(|r| r.1).sum()];
         let at = got.as_mut_ptr(); // the heap memory stays where it is when the vector moves
         let batch = Batch { reads: waiting, next: std::sync::atomic::AtomicUsize::new(0), left, got: std::cell::UnsafeCell::new(got), at, again, failed: std::sync::Mutex::new(None), began: Instant::now(), ended: std::sync::Mutex::new(None) };
+        if checking_rows() {
+            let mut asked = self.asked.lock().unwrap();
+            if !after {
+                asked.clear();
+            }
+            asked.extend_from_slice(reads);
+        }
         let mut now = self.line.now.lock().unwrap();
-        (now.0, now.1) = (now.0 + 1, Some(std::sync::Arc::new(batch)));
+        if !after {
+            now.1.clear();
+        }
+        now.0 += 1;
+        now.1.push(std::sync::Arc::new(batch));
         drop(now);
         self.line.wake.notify_all();
     }
 
     /// What the reads started last read, end to end in their order, once all are done.
     pub(super) fn finish(&self) -> io::Result<Vec<u8>> {
-        let Some(batch) = self.wait() else { return Ok(vec![]) };
-        self.line.now.lock().unwrap().1 = None; // the threads that still hold it have no read left in it
+        let batches = self.wait();
+        let Some(first) = batches.first() else { return Ok(vec![]) };
+        self.line.now.lock().unwrap().1.clear(); // the threads that still hold them have no read left in them
         *self.ahead.lock().unwrap() = None;
-        let ended = batch.ended.lock().unwrap().unwrap_or(batch.began);
-        *self.line.last.lock().unwrap() = (batch.reads.len(), batch.reads.len() + batch.again.len(), (ended - batch.began).as_secs_f64());
-        if let Some(e) = batch.failed.lock().unwrap().take() {
-            return Err(e);
+        let ended = batches.iter().filter_map(|b| *b.ended.lock().unwrap()).max().unwrap_or(first.began);
+        let (read, asked) = batches.iter().fold((0, 0), |(read, asked), b| (read + b.reads.len(), asked + b.reads.len() + b.again.len()));
+        *self.line.last.lock().unwrap() = (read, asked, (ended - first.began).as_secs_f64());
+        let mut all = vec![];
+        for batch in &batches {
+            if let Some(e) = batch.failed.lock().unwrap().take() {
+                return Err(e);
+            }
+            // Safety: every read is done (`wait`), so nothing writes `got` any more.
+            let mut got = std::mem::take(unsafe { &mut *batch.got.get() });
+            for &(from, to, n) in &batch.again {
+                got.copy_within(from..from + n, to);
+            }
+            match all.is_empty() {
+                true => all = got,
+                false => all.extend_from_slice(&got),
+            }
         }
-        // Safety: every read is done (`wait`), so nothing writes `got` any more.
-        let mut got = std::mem::take(unsafe { &mut *batch.got.get() });
-        for &(from, to, n) in &batch.again {
-            got.copy_within(from..from + n, to);
-        }
-        Ok(got)
+        Ok(all)
     }
 
     /// Of the reads `finish` took last: how many were read, how many asked for, and the seconds
@@ -202,7 +257,7 @@ impl RowReads {
 
     /// Whether every read started has been taken by `finish`: nothing is in flight.
     fn idle(&self) -> bool {
-        self.line.now.lock().unwrap().1.is_none()
+        self.line.now.lock().unwrap().1.is_empty()
     }
 
     /// Notes the tokens the caller's next call of `batch` starts with (`Qwen4::batch_next`).
@@ -330,10 +385,25 @@ impl Qwen4 {
         // or asked for now.
         let reader = self.ngram_reader();
         let mut ahead = reader.ahead.lock().unwrap();
+        let begun = ahead.as_ref().filter(|(those, after)| *after == self.before && those.len() < tokens.len() && tokens.starts_with(those) && extending()).map(|(those, _)| those.len());
         if ahead.as_ref().is_some_and(|(those, after)| those == tokens && *after == self.before) {
             *ahead = None;
             drop(ahead);
+            if checking_rows() {
+                assert!(*self.ngram_reader().asked.lock().unwrap() == self.ngram_reads(tokens).0, "the n-gram rows read ahead are not the run's");
+            }
             self.before = tokens.iter().fold(self.before, |b, &t| [Some(t), b[0]]);
+        } else if let Some(begun) = begun {
+            // Begun ahead for the run's first tokens (`rows_ahead`): those are kept and the rest follow.
+            *ahead = None;
+            drop(ahead);
+            let after = tokens[..begun].iter().fold(self.before, |b, &t| [Some(t), b[0]]);
+            let (reads, before) = self.ngram_reads_after(&tokens[begun..], after);
+            self.ngram_reader().extend(&reads);
+            if checking_rows() {
+                assert!(*self.ngram_reader().asked.lock().unwrap() == self.ngram_reads(tokens).0, "the n-gram rows begun ahead and extended are not the run's");
+            }
+            self.before = before;
         } else {
             drop(ahead);
             let (reads, before) = self.ngram_reads(tokens);
@@ -347,7 +417,12 @@ impl Qwen4 {
     /// The reads of these tokens' n-gram rows after the current context (where in the file,
     /// bytes), and the context after them.
     fn ngram_reads(&self, tokens: &[u32]) -> (Vec<(u64, usize)>, [Option<u32>; 2]) {
-        let (ng, mut before) = (&self.ngram, self.before);
+        self.ngram_reads_after(tokens, self.before)
+    }
+
+    /// `ngram_reads` after the context `before`.
+    fn ngram_reads_after(&self, tokens: &[u32], before: [Option<u32>; 2]) -> (Vec<(u64, usize)>, [Option<u32>; 2]) {
+        let (ng, mut before) = (&self.ngram, before);
         let mut reads: Vec<(u64, usize)> = vec![]; // (where in the file, bytes)
         for &token in tokens {
             // The context: what is before position 0 reads as the reset token, and a reset token
@@ -381,8 +456,18 @@ impl Qwen4 {
         if !on || tokens.is_empty() || shared || !(self.ngram_reader().idle() || ahead.is_some()) {
             return;
         }
-        if ahead.is_some_and(|(those, after)| those == tokens && after == self.before) {
+        if ahead.as_ref().is_some_and(|(those, after)| those == tokens && *after == self.before) {
             return; // asked for already
+        }
+        // A read ahead whose tokens begin these (the drafts so far, `Qwen4::drafts`) is kept and the
+        // rest follow it (`RowReads::extend`), where its reads were dropped and all of them started again.
+        if let Some((those, _)) = ahead.filter(|(those, after)| *after == self.before && those.len() < tokens.len() && tokens.starts_with(those) && extending()) {
+            let after = those.iter().fold(self.before, |b, &t| [Some(t), b[0]]);
+            let (reads, _) = self.ngram_reads_after(&tokens[those.len()..], after);
+            let reader = self.ngram_reader();
+            reader.extend(&reads);
+            *reader.ahead.lock().unwrap() = Some((tokens.to_vec(), self.before));
+            return;
         }
         let (reads, _) = self.ngram_reads(tokens);
         let reader = self.ngram_reader();
