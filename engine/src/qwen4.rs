@@ -501,7 +501,7 @@ mod picture; // pictures and their places
 mod times; // where the time goes
 mod commands; // the engine's commands
 
-use layout::{spare, reach, below, slot_sizes, deal_by_size, spare_slots, vacate, returning, Dims, row_widths, beside, lay_out, clear_of};
+use layout::{spare, reach, below, slot_sizes, deal_by_size, spare_slots, vacate, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
 use encode::{enc, Ahead, Enc, Made, dispatch};
 use warm::{WarmUp, WARM_MIB};
 use cpu_part::{cpu_view, CpuPart, CpuSplit, ReadRule};

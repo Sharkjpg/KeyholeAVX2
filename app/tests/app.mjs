@@ -3,7 +3,7 @@
 // scripted engine (app/tests/fake.mjs) in the engine's place, so that the starts, stops and waits for the rig here are
 // the scripts' own and touch neither this checkout's rig nor its log. The settings file is a scratch one too.
 import assert from "node:assert";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -145,9 +145,12 @@ try {
 
     // 2b. code.sh's dry line (KEYHOLE_DRY: what would run, and nothing runs) for every word, and for none: KEYHOLE_MCP,
     // which gives Claude Code an MCP server in code.sh's second half, changes nothing in it.
-    const dry = (word, more = {}) => { const done = spawnSync(gitBash(), [path.join(repo, "code.sh"), ...(word ? [word] : [])], { cwd: work, encoding: "utf8", env: shellEnv(gitBash(), { KEYHOLE_DRY: "1", ...more }) }); return [done.stdout, done.stderr, done.status]; };
-    for (const word of [...state.app.modes.map(m => m.word), ""]) assert.deepStrictEqual(dry(word, { KEYHOLE_MCP: "fake" }), dry(word), word || "no word");
-    assert.deepStrictEqual(dry("qwen"), ["bash code.sh models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf engine/fixtures/qwen-warm-wiki-1200.bin --ctx 32768 --ram-gb 24 --no-wait 0 --\n", "", 0]);
+    // Run without blocking: the host answers in this process, and a wait of many seconds in spawnSync let its idle
+    // keep-alive sockets expire under the next call, which then failed with ECONNRESET.
+    const dry = (word, more = {}) => new Promise(resolve => execFile(gitBash(), [path.join(repo, "code.sh"), ...(word ? [word] : [])], { cwd: work, encoding: "utf8", env: shellEnv(gitBash(), { KEYHOLE_DRY: "1", ...more }) },
+        (error, stdout, stderr) => resolve([stdout, stderr, error ? (typeof error.code === "number" ? error.code : 1) : 0])));
+    for (const word of [...state.app.modes.map(m => m.word), ""]) assert.deepStrictEqual(await dry(word, { KEYHOLE_MCP: "fake" }), await dry(word), word || "no word");
+    assert.deepStrictEqual(await dry("qwen"), ["bash code.sh models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf engine/fixtures/qwen-warm-wiki-1200.bin --ctx 32768 --ram-gb 24 --no-wait 0 --\n", "", 0]);
 
     // 3. A start: the scripts take the rig (the scratch copy's own lock), start the engine with the mode's flags and
     // the context as chat.sh has them, and the chat window works on it. The choices are kept for the next start.

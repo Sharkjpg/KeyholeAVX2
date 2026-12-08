@@ -139,8 +139,13 @@ const BALANCE_DEPTH: f64 = 0.000023;
 const BALANCE_LAID: f64 = 0.010;
 const BALANCE_BESIDE: f64 = 0.005;
 /// What the CPU's predicted time is left short of the GPU's where it takes VRAM's experts (ms): a
-/// misjudged expert there makes the CPU the bound, where the GPU was.
-const BALANCE_SLACK: f64 = 1.0;
+/// misjudged expert there makes the CPU the bound, where the GPU was. KEYHOLE_BALANCE_SLACK=MS sets
+/// another; a negative one gives the CPU every VRAM expert RAM holds whatever the scratch takes,
+/// a check of that path (`verify ... --batch 23 --long 1`).
+fn balance_slack() -> f64 {
+    static SLACK: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *SLACK.get_or_init(|| std::env::var("KEYHOLE_BALANCE_SLACK").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
+}
 
 /// What an expert's place in VRAM is worth to a batch's piece of `positions` (`piece`'s trades,
 /// tiers::bulk): how many of them picked it, and before any of that the tokens written with it
@@ -1024,10 +1029,9 @@ impl Qwen4 {
         let experts = self.experts;
         let since = Instant::now();
         // The scratch's experts and VRAM's that the CPU computes instead (`scratch_choice`): the plan's,
-        // or chosen here; none where the scratch has no room.
+        // or chosen here.
         let (rest, cpu) = match &plan {
             Some(plan) => (vec![], plan.cpu.clone()),
-            None if self.grouped.slots == 0 => (vec![], vec![]),
             None => self.scratch_choice(l, uses, other),
         };
         let mut lent = vec![false; experts];
@@ -1113,7 +1117,7 @@ impl Qwen4 {
     /// by the counts alone, so the same calls take the same experts, whether the GPU has taken the
     /// RAM yet or not. Where the CPU's would be done before the GPU's work meanwhile even without a
     /// scratch, the CPU takes VRAM's experts that RAM holds as well, the most picked first, while
-    /// they leave it BALANCE_SLACK short of the GPU's (returned second): on a text whose picks VRAM
+    /// they leave it `balance_slack` short of the GPU's (returned second): on a text whose picks VRAM
     /// serves well, the GPU is what a pair waits on. Off with KEYHOLE_BALANCE=0.
     fn scratch_choice(&self, l: usize, uses: &[usize], other: usize) -> (Vec<usize>, Vec<usize>) {
         let experts = self.experts;
@@ -1128,21 +1132,22 @@ impl Qwen4 {
             let mut cpu: f64 = rest.iter().map(|&e| b.cpu_expert + b.cpu_pair * uses[e] as f64).sum();
             let up = BALANCE_UP + BALANCE_DEPTH * self.pos as f64 / 1e3;
             let mut gpu = up * other as f64 + b.gpu_pair * vram as f64 - BALANCE_BESIDE * positions as f64;
-            let mut k = 0;
-            while k < rest.len().min(direct::STAGED) && cpu > gpu {
+            // Where the rows leave the scratch no room (pieces of a few positions, a check's), none.
+            let (mut k, most) = (0, if self.grouped.slots == 0 { 0 } else { direct::STAGED });
+            while k < rest.len().min(most) && cpu > gpu {
                 let n = uses[rest[k]] as f64;
                 (cpu, gpu) = (cpu - b.cpu_expert - b.cpu_pair * n, gpu + BALANCE_LAID + b.gpu_pair * n);
                 k += 1;
             }
             rest.truncate(k);
             let mut lent = vec![];
-            if k == 0 && cpu + BALANCE_SLACK < gpu && self.vram_to_cpu() {
+            if (k == 0 || balance_slack() < 0.0) && cpu + balance_slack() < gpu && self.vram_to_cpu() {
                 let mut held: Vec<usize> = (0..experts).filter(|&e| uses[e] > 0 && self.slot[l * experts + e] != NONE && self.store.holds((l * experts + e) as u32)).collect();
                 held.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
                 for e in held {
                     let n = uses[e] as f64;
                     let (c, g) = (cpu + b.cpu_expert + b.cpu_pair * n, gpu - b.gpu_pair * n);
-                    if c + BALANCE_SLACK <= g {
+                    if c + balance_slack() <= g {
                         (cpu, gpu) = (c, g);
                         lent.push(e);
                     }

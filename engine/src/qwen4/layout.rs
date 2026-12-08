@@ -157,20 +157,42 @@ pub(super) fn row_widths(z: &Dims, ctx: usize) -> [usize; 33] {
 /// out high, towards lending less.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn beside(z: &Dims, weights: u64, head: Option<u64>, copies: usize, ctx: usize, max: usize, lent: bool, kv16: bool, one: usize) -> u64 {
+    ledger(z, weights, head, copies, ctx, max, lent, kv16, one).iter().map(|part| part.1).sum()
+}
+
+/// `beside` by its parts, each with what it is: the sum is `beside`'s. With KEYHOLE_VRAM_WATCH the
+/// load prints them against what it measured (`open_with`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ledger(z: &Dims, weights: u64, head: Option<u64>, copies: usize, ctx: usize, max: usize, lent: bool, kv16: bool, one: usize) -> Vec<(&'static str, u64)> {
     let (d, dd, experts, f) = (z.d as u64, (z.streams * z.d) as u64, z.experts as u64, 4u64);
     let widths = row_widths(z, ctx).map(|w| w * 4);
     let rows = if lent { lay_out(&widths, max, LEND_FROM, one, PAGE).1 } else { widths.iter().map(|&w| (max * w) as u64).sum() };
+    // Of them, the indexer's scores, a row a position as long as the context has blocks of four.
+    let scores = if lent { 0 } else { (max * k::score_row(ctx) * 4) as u64 };
     let kv_floats = (ctx * z.kv * z.dim / if kv16 { 2 } else { 1 }) as u64;
     let pooled = ctx.div_ceil(4) as u64 * 128 * f;
-    let attention = z.attention as u64 * (k::raw_ring(ctx, max) as u64 * 128 * f + pooled);
+    let raw = z.attention as u64 * k::raw_ring(ctx, max) as u64 * 128 * f;
     let recurrent = (z.layers - z.attention) as u64 * copies as u64 * (3 * (2 * z.keys + z.values) * z.dk + z.values * z.dk * z.dk) as u64 * f;
     // The uniforms; the picks; the router's masks; the attention's scores; the n-gram's history;
     // the rotary table; the logits, the record and the output's h; a position's rows; the short
     // run's logits; the room an expert moves through.
-    let tables = 32 + max as u64 * 112 + z.layers as u64 * MASKS + (SHORT * z.heads * (4 * z.blocks + 3)) as u64 * f + 9 * dd * f + ctx as u64 * 64 * f + (z.vocab as u64 + 1 + d) * f + (dd + 3 * d + experts + 1 + z.streams as u64) * f + (SHORT.min(max) * z.vocab) as u64 * f + one as u64;
+    let rotary = ctx as u64 * 64 * f;
+    let tables = 32 + max as u64 * 112 + z.layers as u64 * MASKS + (SHORT * z.heads * (4 * z.blocks + 3)) as u64 * f + 9 * dd * f + (z.vocab as u64 + 1 + d) * f + (dd + 3 * d + experts + 1 + z.streams as u64) * f + (SHORT.min(max) * z.vocab) as u64 * f + one as u64;
     // Its cache of keys and values, raw keys and pooled ones; its rows; its slots, mask and uniforms.
-    let head = head.map_or(0, |weights| weights + 2 * kv_floats * f + ctx.next_multiple_of(4) as u64 * 128 * f + pooled + (dd + d + (max * z.streams) as u64) * f + experts * 4 + MASK + 48);
-    weights + rows + attention + recurrent + tables + head
+    let head_raw = if super::keep::head_ring() { k::raw_ring(ctx, max) } else { ctx.next_multiple_of(4) };
+    let (head_weights, head) = head.map_or((0, 0), |weights| (weights, 2 * kv_floats * f + head_raw as u64 * 128 * f + pooled + (dd + d + (max * z.streams) as u64) * f + experts * 4 + MASK + 48));
+    vec![
+        ("the file's tensors in VRAM", weights),
+        ("the batch's rows but the indexer's scores", rows - scores),
+        ("the indexer's scores, a row a position", scores),
+        ("the indexer's pooled keys", z.attention as u64 * pooled),
+        ("the indexer's raw keys, in rings", raw),
+        ("the recurrent state, in its copies", recurrent),
+        ("the rotary table", rotary),
+        ("the other tables", tables),
+        ("the head's tensors", head_weights),
+        ("the head's cache, raw keys and rows", head),
+    ]
 }
 
 /// Where a batch's rows lie in one block of VRAM they share with experts (`Lend`): rows of

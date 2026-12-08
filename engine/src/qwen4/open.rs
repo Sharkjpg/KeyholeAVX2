@@ -376,6 +376,7 @@ impl Qwen4 {
         let asked = std::env::var("KEYHOLE_LEND").ok().and_then(|n| n.parse::<usize>().ok()).filter(|_| batch_max >= LEND_FROM).map_or(0, |n| n.min(ctx));
         let head_file = head.map(|(path, _, _)| gguf::read(path)).transpose()?; // read once: here, and to load the head
         let (weights, head_weights) = if asked > LEND_FROM { (stored(&g, &experts_or_cpu), head_file.as_ref().map(|hg| stored(hg, &cpu))) } else { (0, None) };
+        let head_stored = head_file.as_ref().map(|hg| stored(hg, &cpu)); // for KEYHOLE_VRAM_WATCH's ledger
         let (vram, keys_least) = (gpu.vram(), (2 * z.attention * kv_floats * 4) as u64);
         let reckon = |lend_to: usize| beside(&z, weights, head_weights, copies, ctx, if lend_to > LEND_FROM { lend_to } else { batch_max.clamp(1, ctx) }, lend_to > LEND_FROM, kv16, store.expert_bytes());
         // The budget read now is larger than the one a load that holds all this has: so it is
@@ -392,8 +393,8 @@ impl Qwen4 {
         let reckoned = vram.map_or(0, |(_, used)| used) + reckon(lend_to); // against what the card holds when the shared buffers are sized, with KEYHOLE_TIMES
         // The indexer's raw keys are read once, when their block of four is pooled: a layer keeps
         // them in a ring (k::raw_ring), 512 bytes a position of the context less in each of
-        // twelve layers. The head's layer files every position's as before.
-        let (raw_ring, head_ring) = (k::raw_ring(ctx, max), ctx.next_multiple_of(4));
+        // twelve layers; the head's layer too (`head_ring`).
+        let (raw_ring, head_ring) = (k::raw_ring(ctx, max), if super::keep::head_ring() { k::raw_ring(ctx, max) } else { ctx.next_multiple_of(4) });
         let [idx_prep, idx_pool] = [k::idx_prep(), k::idx_pool()].map(|source| make("indexer", (source, vec![("EPS", eps), ("RAW_RING", f(raw_ring))])));
         let [head_idx_prep, head_idx_pool] = [k::idx_prep(), k::idx_pool()].map(|source| make("indexer", (source, vec![("EPS", eps), ("RAW_RING", f(head_ring))])));
         let score_row = k::score_row(ctx); // blocks a position's row of the indexer's scores holds
@@ -1025,6 +1026,14 @@ impl Qwen4 {
         // and command memory for wgpu's encoders.
         made_ahead(&gpu, &pipes, layer.iter().flat_map(|l| l.mixer.iter().chain(&l.rest).chain(&l.vram)).chain(&output).chain(head.iter().flat_map(|h| h.jobs.iter().flatten())));
         let before = gpu.vram();
+        if let (Some((_, at_start)), Some((_, used)), true) = (vram, before, std::env::var_os("KEYHOLE_VRAM_WATCH").is_some()) {
+            // What VRAM holds beside the experts and the keys and values, by part (`ledger`).
+            let parts = ledger(&z, stored(&g, &experts_or_cpu), head_stored, copies, ctx, max, lend_to > LEND_FROM, kv16, store.expert_bytes());
+            let mb = |b: u64| b as f64 / 1e6;
+            parts.iter().for_each(|(what, bytes)| println!("  VRAM beside the experts and the keys: {:.1} MB {what}", mb(*bytes)));
+            let sum: u64 = parts.iter().map(|p| p.1).sum();
+            println!("  VRAM beside the experts and the keys: {:.1} MB in all as reckoned; {:.1} MB taken since the load began, {:.1} before it", mb(sum), mb(used - at_start), mb(at_start));
+        }
         if let (Some((_, used)), true) = (before, asked > LEND_FROM && std::env::var_os("KEYHOLE_TIMES").is_some()) {
             let gb = vram.map(|(budget, used)| format!("{:.2} GB of a budget of {:.2}", used as f64 / 1e9, budget as f64 / 1e9));
             println!("  VRAM beside the shared buffers: {:.3} GB, reckoned before the load {:.3} GB (`beside`; the file's tensors {weights} bytes, the head's {head_weights:?}); before the load {gb:?}", used as f64 / 1e9, reckoned as f64 / 1e9);

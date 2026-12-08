@@ -377,3 +377,69 @@ takes more, as a browser's video page did (section 2).
 Not measured: a session's end at 0.6 GB (0.62 was the spare of section 6's served session), Flash-Next's growth
 after its load (its load makes the same 263 MB ahead, and its gates hold), and the speed with a browser beside the
 engine at the new spare.
+
+## 8. What VRAM holds beside the experts and the keys at a full context's load (2026-12-08)
+
+Deep in a long context the keys and values take the room of most of VRAM's experts, the CPU computes the rest at
+RAM's rate, and a written pass waits some 3 ms for it; each expert's room that comes back (1.77 MB in the
+4-bit-experts file) takes work off the CPU there. `KEYHOLE_VRAM_WATCH=1` now also prints, at the load, what VRAM holds
+beside the experts and the context's keys and values, by part, as the load reckons it before it sizes the experts
+(`layout.rs` `ledger`, whose sum is `beside`'s), and what was taken by then. Qwen4-35B-A3B's 4-bit-experts file as the
+app loads it (the head's 4-bit copy, 16-bit keys, a context of 262,144, 18 GB of RAM, batches of 1,024, a spare of
+0.6 GB), main `7d0d3e1`:
+
+```
+KEYHOLE_VRAM_WATCH=1 KEYHOLE_TIMES=1 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_KV16=1 \
+  KEYHOLE_WARM=share KEYHOLE_SPARE_GB=0.6 $E run $MQ4E $C/qwen4-35b/warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 8 \
+  --ctx 262144 --ram-gb 18 --batch 1024 --head $HEAD4Q
+```
+
+| part (as reckoned) | MB |
+|---|---|
+| the file's tensors in VRAM (the output matrix's 540 among them) | 2,540.8 |
+| the batch's rows for 1,024 positions, but the indexer's scores | 449.7 |
+| the indexer's scores, a row of 65,536 blocks a position of the batch | 268.4 |
+| the indexer's pooled keys (10 layers) | 335.5 |
+| the indexer's raw keys, in rings | 5.3 |
+| the recurrent state, in its copies | 526.9 |
+| the rotary table | 67.1 |
+| the other tables | 12.2 |
+| the head's tensors (its experts, all in VRAM, and its output matrix) | 772.9 |
+| the head's cache of keys and values, its raw keys and its rows | 704.7 |
+| all of it, as reckoned | 5,683.6 |
+| made at the load for what a session's first requests take (section 6) | 38.5 + 224.4 |
+| taken from the load's start until the experts are sized (22.0 before it) | 5,764.5 |
+
+The reckoning comes out some 180 MB high against what was taken (the router, held in bf16, counts as the file's f32).
+The load held 5,286 experts; 3,020 of them stand where a full context's keys and values go, so 2,266 stay at a full
+context.
+
+**Built: the head's raw keys in a ring** (`keep.rs` `head_ring`; `KEYHOLE_HEAD_RING=0`: as before). The indexer's raw
+key of a position is read once, when its block of four is pooled (`k::IDX_POOL`). The model's attention layers keep
+them in a ring of a run's positions and a block more (`k::raw_ring`, 1,028 positions here); the head's layer filed
+every position's, 512 bytes a position, 134 MB at 262,144. It keeps the same ring now, and a checkpoint carries the
+four keys of the head's block as it carries the layers' (`Qwen4::carried`), so that going back finds them. The head
+writes the same keys and pools the same blocks: every bit is the same.
+
+Two jobs, the two settings in turn and in either order, 600 tokens following the kept chat text (section 6's
+command, `--ctx 262144` and the spare of 0.6 GB):
+
+| | experts in VRAM at the load | at a full context | written, tok/s |
+|---|---|---|---|
+| `KEYHOLE_HEAD_RING=0` (as before) | 5,286, 5,289, 5,286, 5,289 | 2,266, 2,269 | 160.12, 155.35, 149.86, 144.26 |
+| the ring (this build) | **5,362**, 5,365, 5,362, 5,362 | **2,342**, 2,345 | 157.78, 150.02, 152.22, 151.95 |
+
+76 experts more, 3.4% more at a full context; in each job every run was slower than the one before, whichever it
+was, and the two settings' means are 152.4 and 153.0 tok/s.
+
+**Not built, the next largest.** The indexer's scores take a row of a context's blocks for every position a batch's
+piece holds (268 MB at 262,144 and pieces of 1,024, 151 experts' worth), for a choice each position makes alone
+(`k::IDX_SCORES`, `k::IDX_SELECT`): run over the piece in chunks of, say, 64 positions, scores and choice in turn,
+they would take 17 MB with every bit the same and some 16 dispatches more a layer of a piece. That needs the two
+kernels to take a chunk's place and the piece's dispatch to go chunk by chunk. The batch's other rows (450 MB) serve
+pieces of 1,024 and their speed; the command memory (224 MB) holds a session's growth (section 6); the output matrix
+and the recurrent state's copies are other work's.
+
+Not run: the gates and the unit tests on this build (going back with the head is the gate the ring touches); the
+written speed deep in a long context, where the 76 experts would show most; Flash-Next, whose head files the same
+134 MB at 262,144.

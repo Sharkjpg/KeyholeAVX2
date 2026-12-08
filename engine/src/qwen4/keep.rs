@@ -33,6 +33,16 @@ pub enum Stay {
     Edge = 1,
 }
 
+/// Whether the head's layer keeps the indexer's raw keys in a ring as the model's attention
+/// layers do (k::raw_ring: the positions of a run and a block more), where it filed every
+/// position's: 512 bytes a position of the context, 134 MB at 262,144, for a key read once, when
+/// its block of four is pooled (k::IDX_POOL). A checkpoint then carries the four of the head's
+/// block as it carries the layers' (`carried`). KEYHOLE_HEAD_RING=0: every position's, as before.
+pub(super) fn head_ring() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_HEAD_RING").is_none_or(|v| v != "0"))
+}
+
 impl Qwen4 {
     /// Forgets the context: the next token is at position 0, and the state is zero.
     pub fn reset(&mut self) {
@@ -56,9 +66,10 @@ impl Qwen4 {
     /// each with the bytes of one copy of it, where in the buffer that copy is, and where
     /// `rewind` puts it back: the n-gram layer's history; every linear-attention layer's window
     /// and S (the ring's copy, and back to the first: k::RING); the head's residual of the
-    /// position before; and of every attention layer the four raw keys of the block `pos` is
-    /// in, which the indexer has not pooled yet and whose places in their ring the positions
-    /// after them take (k::IDX_PREP): the same places going back.
+    /// position before; and of every attention layer, and of the head's where it keeps a ring
+    /// (`head_ring`), the four raw keys of the block `pos` is in, which the indexer has not
+    /// pooled yet and whose places in their ring the positions after them take (k::IDX_PREP):
+    /// the same places going back.
     pub(super) fn carried(&self, pos: usize) -> impl Iterator<Item = (&Buffer, u64, u64, u64)> {
         let (copies, ring) = (self.copies as u64, self.ring as u64);
         let state = self.state.iter().enumerate().map(move |(i, buffer)| {
@@ -67,7 +78,9 @@ impl Qwen4 {
             (buffer, one, if once { 0 } else { ring * one }, 0)
         });
         let block = ((pos / 4 * 4) % self.raw_ring) as u64 * RAW_KEY;
-        let raws = self.raws.iter().map(move |raw| (raw, 4 * RAW_KEY, block, block));
+        // The head's ring is the layers' length (`head_ring`); filed whole, its keys stay where they are.
+        let head_raw = self.head.iter().map(|head| &head.state[2]).filter(|raw| raw.size() == self.raw_ring as u64 * RAW_KEY);
+        let raws = self.raws.iter().chain(head_raw).map(move |raw| (raw, 4 * RAW_KEY, block, block));
         state.chain(self.head.iter().map(|head| (&head.last, head.last.size(), 0, 0))).chain(raws)
     }
 
