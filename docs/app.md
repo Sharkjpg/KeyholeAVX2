@@ -56,7 +56,8 @@ Three bars and the middle:
 - **The top bar**: what runs (the model, its mode's word, the effort, the context), which opens the Engine
   screen; **Open in Claude Code** where Claude Code is installed; and the engine's state, its lamp and its
   word (the lamp is one dot: lit for ready, reading, writing and waiting for your answer, a ring while it
-  loads or nothing runs, red when it stopped), with the speed while it reads a prompt or writes. In a narrow window, the
+  loads or nothing runs, red when it stopped), with the speed while it reads a prompt or writes (while it writes, the
+  pace of the last three seconds; the speed graphs keep each reply's average). In a narrow window, the
   buttons that bring back the side bars.
 - **The left bar**: the app's places on top, one switch: **Chat**, **Engine** (with the engine's lamp),
   **Models** and **Settings**; then a new chat, a search through the conversations' titles, and the conversations

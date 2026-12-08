@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### The app (`app/`)
+
+- While a reply is written, the speed shown is its pace over the last three seconds, not its average since it began:
+  a slower start no longer holds the figure down until the reply ends. Each reply's average is still in the speed
+  graphs and the Engine screen's last reply.
+- Closing the preview pane ends the page it showed: it ran on in a hidden frame, its scripts and WebGL included.
+- A drag of the pane's divider ends whenever the divider loses the pointer, not only at a release it hears: a drag left
+  open kept the divider's cursor over the whole page.
+
 ## 0.1.3 (2026-12-08)
 
 Qwen4-35B-A3B writes 10.6% faster deep in a long context and 3.6% faster otherwise, and reads a tool's result 28 to 35%

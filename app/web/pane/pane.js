@@ -252,6 +252,9 @@ export async function close(sure = false) {
     tabs.length = 0;
     [at, open] = [-1, false];
     askSlot.answer?.(askSlot.safe);
+    // What was shown goes with the pane: a page left in a hidden frame would run on (its scripts, its WebGL, its loads).
+    fill(body);
+    delete body.dataset.shown;
     layout();
     marks();
     if (inside || document.activeElement === document.body) {
@@ -302,6 +305,8 @@ divider.addEventListener("pointerdown", e => {
     divider.classList.add("dragging");
     const right = pane.getBoundingClientRect().right;
     const move = ev => { width = right - ev.clientX - BAR / 2; fit(); };
+    // The drag ends when the divider loses the pointer: at its release or a cancel, or when the capture goes otherwise
+    // (a release the page never hears would leave the whole page with the divider's cursor).
     const up = () => {
         divider.classList.remove("dragging");
         divider.removeEventListener("pointermove", move);
@@ -309,8 +314,7 @@ divider.addEventListener("pointerdown", e => {
         stored("keyhole.pane.width", String(Math.round(width)));
     };
     divider.addEventListener("pointermove", move);
-    divider.addEventListener("pointerup", up, { once: true });
-    divider.addEventListener("pointercancel", up, { once: true });
+    divider.addEventListener("lostpointercapture", up, { once: true });
 });
 divider.addEventListener("dblclick", () => { width = 0; stored("keyhole.pane.width", "0"); fit(); });
 divider.addEventListener("keydown", e => {

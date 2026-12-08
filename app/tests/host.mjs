@@ -499,6 +499,9 @@ try {
     fs.appendFileSync(log, "now msg_1: written 28 in 1.0 s\n");
     await q.until(s => s.status.state === "Writing", "the log's next line");
     assert.deepStrictEqual([q.state.status.now, q.state.status.speed, q.state.status.used], ["28 tokens", "28.0 tok/s", 1882]);
+    fs.appendFileSync(log, "now msg_1: written 90 in 2.0 s\nnow msg_1: written 160 in 3.0 s\nnow msg_1: written 240 in 4.0 s\nnow msg_1: written 330 in 5.0 s\n");
+    await q.until(s => s.status.now === "330 tokens", "the engine's counts while it writes");
+    assert.deepStrictEqual([q.state.status.speed, q.state.status.used], ["80.0 tok/s", 2184], "the pace of the last 3 seconds, not the 66.0 since the reply began");
     fs.appendFileSync(log, "msg_1: the thinking reached its cap at 2048 tokens, and the server closes it\nmsg_1: 1854 prompt tokens, 0 kept, 1854 run in 18.00 s = 103.0 tok/s; 2230 written in 60.00 s = 37.2 tok/s; finish_reason stop\n"
         + "now msg_2: reading 135 of 4219 prompt tokens\n  the 2230 tokens written before this prompt: VRAM 66.2%, RAM 33.7%, SSD 0.1% of their picks; 3.7% stood in for\n"
         + "msg_2: 4219 prompt tokens, 4084 kept, 135 run in 3.29 s = 41.1 tok/s; 21 written in 0.93 s = 22.7 tok/s; finish_reason length\n");

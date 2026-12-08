@@ -228,6 +228,21 @@ try {
     await page.key("ArrowLeft");
     assert.strictEqual(await page.run(`Math.round(document.querySelector(".pane").getBoundingClientRect().width)`), Math.round(wide + 32));
     assert.ok(Number(await page.run(`localStorage.getItem("keyhole.pane.width")`)) > 0);
+    // Dragged with the mouse: the pane follows, and the drag ends at the release. A drag whose pointer the divider loses
+    // without a release it hears ends too, so that the page does not keep the divider's cursor.
+    const [dx, dy] = await page.run(`(() => { const r = document.querySelector(".pane-divider").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    const mouse = (type, x) => page.send("Input.dispatchMouseEvent", { type, x, y: dy, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1 });
+    await mouse("mousePressed", dx);
+    await mouse("mouseMoved", dx - 40);
+    assert.strictEqual(await page.run(`document.querySelector(".pane-divider").classList.contains("dragging")`), true);
+    await mouse("mouseReleased", dx - 40);
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".pane-divider").classList.contains("dragging"), Math.round(document.querySelector(".pane").getBoundingClientRect().width)]`), [false, Math.round(wide + 32 + 40)]);
+    await mouse("mousePressed", dx - 40);
+    await mouse("mouseMoved", dx - 20);
+    await page.run(`document.querySelector(".pane-divider").releasePointerCapture(1)`);
+    await mouse("mouseMoved", dx - 10);
+    await mouse("mouseReleased", dx - 10);
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".pane-divider").classList.contains("dragging"), getComputedStyle(document.body).cursor]`), [false, "auto"]);
 
     // Edit: read only until then; Esc with changes asks first, and the answer "Keep editing" keeps them; Ctrl+S saves.
     await page.run(`document.querySelector("[data-name=edit]").click()`);
@@ -499,6 +514,8 @@ try {
             }
             await page.run(`document.querySelector(".pane-file-tab").focus()`);
             await page.key("Escape");
+            // Closed, the pane keeps no page running: its frames go with it.
+            await page.until(`!document.body.classList.contains("pane-open") && !document.querySelector(".pane iframe")`, "the pane closed, and its page with it");
         } finally {
             dev.close();
             dev.closeAllConnections();

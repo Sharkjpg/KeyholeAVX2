@@ -13,7 +13,7 @@ export function reader(log, effort, take = null) {
     const s = { model: "", mode: "", head: "", state: "", now: "", speed: "", used: 0, last: "", note: "" };
     const n = { requests: 0, run: 0, kept: 0, read: 0, written: 0, wrote: 0, caps: 0, told: 0, tiers: [0, 0, 0, 0], stands: false, lean: false, lora: "", prompt: 0,
         passes: 0, drafted: 0, made: 0, held: 0, bands: {}, speeds: [], last: null, peakWrite: 0, peakRead: 0 };
-    let live = { id: "", reading: 0, written: 0 };
+    let live = { id: "", reading: 0, written: 0 }, pace = { id: "", points: [] };
     const num = x => Math.round(+x).toLocaleString("en-US"), rate = (count, seconds, digits = 0) => (count / Math.max(+seconds, 0.01)).toFixed(digits);
     const rules = [
         [/^now (msg_\d+): (?:reading (\d+) of \d+ prompt tokens|read \d+ of (\d+) in|written (\d+) in)/, m => { live = { id: m[1], reading: +(m[2] ?? m[3] ?? 0), written: +(m[4] ?? 0) }; }],
@@ -29,7 +29,14 @@ export function reader(log, effort, take = null) {
         [/^msg_\d+: the thinking reached its cap/, () => { n.caps++; }],
         [/^now msg_\d+: reading (\d+) of (\d+) prompt tokens/, m => { Object.assign(s, { state: "Reading", used: (n.prompt = +m[2]), now: `${num(m[1])} new tokens of a prompt of ${num(m[2])}`, speed: "" }); }],
         [/^now msg_\d+: read (\d+) of (\d+) in ([\d.]+) s/, m => { Object.assign(s, { state: "Reading", now: `${num(m[1])} of ${num(m[2])} tokens`, speed: `${rate(m[1], m[3])} tok/s` }); }],
-        [/^now msg_\d+: written (\d+) in ([\d.]+) s/, m => { Object.assign(s, { state: "Writing", used: n.prompt + +m[1], now: `${num(m[1])} tokens`, speed: `${rate(m[1], m[2], 1)} tok/s` }); }],
+        // While a reply is written: its pace over the last 3 seconds of the engine's counts (about one a second), so
+        // that a slower start does not weigh on the figure until the reply ends. The line of record gives its average.
+        [/^now (msg_\d+): written (\d+) in ([\d.]+) s/, m => {
+            const at = [+m[2], +m[3]], same = pace.id === m[1] && at[1] > pace.points.at(-1)[1];
+            pace = { id: m[1], points: same ? [...pace.points, at].slice(-4) : [at] };
+            const [[t0, s0], [t1, s1]] = [pace.points[0], at], speed = pace.points.length > 1 ? (t1 - t0) / (s1 - s0) : t1 / Math.max(s1, 0.01);
+            Object.assign(s, { state: "Writing", used: n.prompt + t1, now: `${num(t1)} tokens`, speed: `${speed.toFixed(1)} tok/s` });
+        }],
         [/^msg_\d+: (\d+) prompt tokens, (\d+) kept, (\d+) run in ([\d.]+) s = [\d.]+ tok\/s; (\d+) written in ([\d.]+) s = ([\d.]+) tok\/s; finish_reason (\w+)/, m => {
             n.requests++; n.kept += +m[2]; n.run += +m[3]; n.read += +m[4]; n.written += +m[5]; n.wrote += +m[6];
             // By the context the request held: a band of 16,384 tokens. Its tiers come with the next request's lines.
