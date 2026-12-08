@@ -546,6 +546,13 @@ pub fn build(ctx: usize, max: usize) -> Model {
         _ if expert_rows != kernels::NL_ROWS => k::gate_up(s.q8_experts, 8, expert_rows),
         _ => e_in,
     };
+    // As the engine dispatches them (k::positions_together; KEYHOLE_TOGETHER=0: as before), where the
+    // gate and up are the engine's own.
+    let together = k::positions_together() && e_in.contains("    let at = group.z;
+    let first = group.x * R;
+    let j = group.y;
+");
+    let e_in = if together { k::together(e_in) } else { e_in };
     let experts_in = p.make(&gpu, &e_in, &[("COLS", f(s.d)), ("FF", f(s.ff))]);
     let experts_out = p.make(&gpu, &e_out, &[("COLS", f(s.d)), ("FF", f(s.ff))]);
     let shared_in = q8(&mut p, 2 * s.ff, s.d);
@@ -828,7 +835,10 @@ pub fn build(ctx: usize, max: usize) -> Model {
             prod(&format!("shared: gate, up Q8_0 {}x{}", 2 * s.ff, s.d), shared_in, &shared_gu, &hm, &gu),
             job("shared: swiglu", swiglu, &[&gu, &act], threads(s.ff), Per::Y, 3 * s.ff * 4),
             prod(&format!("shared: down Q8_0 {}x{}", s.d, s.ff), shared_out, &shared_down, &act, &fsh),
-            job(&format!("VRAM experts: gate, up {expert_kind}"), experts_in, &[&routed_fixed, &hot, &hm, &act_experts], [(s.ff / expert_rows) as u32, s.used as u32, 1], Per::Z, in_vram * s.expert_bytes() * 2 / 3),
+            match together {
+                true => job(&format!("VRAM experts: gate, up {expert_kind}"), experts_in, &[&routed_fixed, &hot, &hm, &act_experts], [s.used as u32, 1, (s.ff / expert_rows) as u32], Per::Y, in_vram * s.expert_bytes() * 2 / 3),
+                false => job(&format!("VRAM experts: gate, up {expert_kind}"), experts_in, &[&routed_fixed, &hot, &hm, &act_experts], [(s.ff / expert_rows) as u32, s.used as u32, 1], Per::Z, in_vram * s.expert_bytes() * 2 / 3),
+            },
             job(&format!("VRAM experts: down {expert_kind}"), experts_out, &[&routed_fixed, &hot, &act_experts, &moe_gpu], [(s.d / kernels::NL_ROWS) as u32, 1, 1], Per::Y, in_vram * s.expert_bytes() / 3),
         ];
         // KBENCH_VRAM_ORDER=1: the shared expert's gate and up beside the VRAM experts' (no barrier
@@ -841,7 +851,13 @@ pub fn build(ctx: usize, max: usize) -> Model {
             _ => &[0, 1, 2, 3, 4],
         };
         let mut vram: Vec<Option<Job>> = vram.into_iter().map(Some).collect();
-        let vram: Vec<Job> = order.iter().map(|&i| vram[i].take().unwrap()).collect();
+        let mut vram: Vec<Job> = order.iter().map(|&i| vram[i].take().unwrap()).collect();
+        // KBENCH_SHARED=early: the shared expert's gate and up right after the router's product, with
+        // no barrier between them, before the picks (which wait for both), where the card waits.
+        if std::env::var("KBENCH_SHARED").is_ok_and(|v| v == "early") {
+            let gate_up = vram.remove(0);
+            rest.insert(rest.len() - 1, gate_up);
+        }
         // KBENCH_FETCH: at each place it names, jobs that read the next MB of the layer's weights to
         // come (`fetched` from the place's first on, a cursor going on from place to place), each with a
         // sink of its own, so that wgpu puts no barrier before it and it runs beside the kernel before it.

@@ -16,14 +16,14 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [Several tokens a pass](#several-tokens-a-pass): **the drafting head in the default mode (overturned on 2026-11-30: the default mode now takes it)**; a lighter head; drafts copied from the context; more drafts a pass; the head's output over a list as the default; the next layer's mask before B's experts; B computing A's experts first; drafts coupled to the sampler's draw.
 - [The mode that never waits](#the-mode-that-never-waits): waiting less than for the heaviest missing pick; other stand-ins; never waiting on Qwen4-35B-A3B; its experts in mapped VRAM; drafts copied from the context.
 - [Prompts](#prompts): smaller and larger batches; lent rows in the launchers' modes; more threads for a prompt's n-gram rows, and its readers without a lock; a short piece's VRAM experts by expert; the scratch where VRAM holds few experts; a piece's CPU sums written over the pool; a piece's moves before their layer copied a chunk at a time; the card kept busy where its wait is short; the scratch's RAM taken beside a read more gently.
-- [Small things on the GPU](#small-things-on-the-gpu): kernel rewrites that kept the bits and did not pay, four on Flash-Next and seven at Qwen4-35B-A3B's shapes, and the sixteenth pass's; the twenty-first pass's fetches of more bytes, of other weights and beside other kernels; IQ4_XS's levels from workgroup memory for a prompt's read, and Q4_K's codes by one mask a word; IQ4_XS's levels picked from four words of signed bytes; the seventeenth and eighteenth passes' (a piece's attention with its queries read where used; a product's walk asking a word ahead; the halving by pairs on long rows); the nineteenth pass's (the convolution folded into the delta rule's relay; the indexer's product beside the attention's with no barrier; the attention by class reading its scores in loops, and its classes joined in registers; the relay of 2 or 8 threads a column; a step's new state written behind its picks); the twentieth pass's (a step's state written in place; a short run's products with several rows a workgroup; runs of 3 and 4 asking ahead in the larger products; the relay of Sᵀq̂ carrying the next position's Sᵀk̂); a written pass's hand-off written into RAM by its kernels in other forms (memory the card does not cache; every h′; h′ by hc_ffn_up's kernel).
+- [Small things on the GPU](#small-things-on-the-gpu): kernel rewrites that kept the bits and did not pay, four on Flash-Next and seven at Qwen4-35B-A3B's shapes, and the sixteenth pass's; the twenty-first pass's fetches of more bytes, of other weights and beside other kernels; IQ4_XS's levels from workgroup memory for a prompt's read, and Q4_K's codes by one mask a word; IQ4_XS's levels picked from four words of signed bytes; the seventeenth and eighteenth passes' (a piece's attention with its queries read where used; a product's walk asking a word ahead; the halving by pairs on long rows); the nineteenth pass's (the convolution folded into the delta rule's relay; the indexer's product beside the attention's with no barrier; the attention by class reading its scores in loops, and its classes joined in registers; the relay of 2 or 8 threads a column; a step's new state written behind its picks); the twentieth pass's (a step's state written in place; a short run's products with several rows a workgroup; runs of 3 and 4 asking ahead in the larger products; the relay of Sᵀq̂ carrying the next position's Sᵀk̂); a written pass's hand-off written into RAM by its kernels in other forms (memory the card does not cache; every h′; h′ by hc_ffn_up's kernel); the twenty-second pass's (a short run's experts each read once by kernels that scan its picks; down with the positions together, or asking for all its picks at once; the shared expert's gate and up before the picks).
 - [A step's commands and a prompt's trades](#a-steps-commands-and-a-prompts-trades): encoders filled at the load; the next step's commands made early; scratch for the 35B's pieces; the delta rule in registers; a piece that trades nothing.
 - [Small things in the server](#small-things-in-the-server): Qwen's own sentence at the thinking cap; temperature 0.6 for code; a scripted history to show the note copied into a call.
 - [The machine](#the-machine): heat as why the CPU slows in a sitting; the fabric clock raised.
 - [The CPU's kernels](#the-cpus-kernels): a decode by shifts for the AVX2 path; a K-quant expert's call of one, rows one at a time or down in fewer tasks; an IQ4_NL expert's product in tiles with all of its vectors in one decode; a K-quant call's tasks in other sizes; K-quant codes widened within each 128-bit lane; K-quant tiles on the down's rows and at four vectors.
 - [A pass's first draft step](#a-passs-first-draft-step): the moves' copies and the head's catch-up as what delays it; the first draft step on a guess behind the output.
 - [A long context's old keys and values in RAM](#a-long-contexts-old-keys-and-values-in-ram): every position's keys in RAM with a cache of the indexer's blocks in VRAM (`KEYHOLE_KVRAM`).
-- [A pass's commands and the CPU's pool](#a-passs-commands-and-the-cpus-pool): a checking run's commands made only while its picks are not there; a made run in one command buffer with its output; two layers of commands a CPU part; every worker of the pool looking; smaller tasks; a run's read-ahead and n-gram rows after its first submission; every worker looking through a written run's layers; a checking run of two in halves; the commands' thread waiting out the pool's calls.
+- [A pass's commands and the CPU's pool](#a-passs-commands-and-the-cpus-pool): a checking run's commands made only while its picks are not there; a made run in one command buffer with its output; two layers of commands a CPU part; every worker of the pool looking; smaller tasks; a run's read-ahead and n-gram rows after its first submission; every worker looking through a written run's layers; a checking run of two in halves; the commands' thread waiting out the pool's calls; a run of four's commands made ahead.
 
 ## Reading from the drive
 
@@ -687,6 +687,30 @@ kept"):
     memory's rate and share it.
   - The indexer's q and k product before the attention's, with no barrier between them (`KBENCH_IDX_FIRST=1`): 5.85
     and 5.87 for 5.88 and 5.86.
+- At Qwen4-35B-A3B's shapes, a written pass's short runs and VRAM experts, the twenty-second pass (`results/qwen-kernels.md`;
+  `kbench kqruns` on UD-IQ4_XS's experts with the warm-up's routing of consecutive tokens, each run's experts read cold, us
+  a layer, every form against the kernels as built in the same job; `kbench engine 10300` at the 4-bit-experts file's
+  shapes, ms on the GPU's clock). Kept: a short run's gate and up with its positions together in the grid. Not kept:
+  - Each expert a run picked read once, by kernels that scan the run's picks: gate and up with a workgroup whose expert an
+    earlier position picked doing nothing and the others computing the expert for every later position that picked it;
+    down with the first workgroup of a block of rows taking every position, the run's experts listed in workgroup memory
+    and dealt to the workgroup's quarters. Every word the same. A run of four (17.3 experts for 32 pairs a layer): gate
+    and up 77.4 for 62.3, down 62.5 (a row a workgroup) and 89.6 (two) for 34.4; a step: gate and up 36.3 for 24.6, down
+    22.8 and 30.8 for 11.6. Scanned one pick at a time, down took 225 to 255; scanned by scalar loads without barriers,
+    gate and up took 84.5. The bound, only each expert's first pair computed (wrong numbers): 49.2 and 23.7. The gate and
+    up kernel's workgroups take a row each, some 2 us; the scan's loads and barriers lengthen every one of them more than
+    the reads they save, and down's work in one workgroup a block of rows runs one expert after another. Taken out; the
+    positions together in the grid (kept) take a run of four's gate and up to 50.7 with no scan.
+  - Down with the run's positions together in the grid, as gate and up have it: a run of four 37.3 for 36.6, of three
+    28.3 for 28.0. Down's workgroups are not waiting on the expert's bytes.
+  - Down asking for all its picks' weights before it uses any (its guard on a pick past the position's n taken off, that
+    pick reading pick n - 1's weights, its loops to 4 picks a half where they went to 6): the same bits, a step 14.0 for
+    11.7, a run of four 39.9 for 36.7.
+  - The shared expert's gate and up right after the router's product, with no barrier between them, before the picks
+    (`KBENCH_SHARED=early`): a step's layers up to their picks 5.78 and 5.78 ms for 5.63 and 5.64, its shared and VRAM
+    experts 1.69 and 1.69 for 1.91 and 1.92; a run of four 7.83 for 7.67 and 2.14 for 2.41. The GPU's part 0.07 to 0.11
+    ms shorter and the CPU's picks some 0.15 ms later a pass, which the layers where the CPU computes three experts or
+    more would pay again as a wait. Not built in the engine.
 
 ## A step's commands and a prompt's trades
 
@@ -920,3 +944,11 @@ each build against main in turn in one rig job (`results/qwen4-35b.md`, "A check
   meanwhile. Without the cache warm-up the reply was written at 91.79 and 91.34 tok/s against 91.00, inside the
   spread; with the warm-up by share at 87.08 against 94.40 and 94.70 without the wait, the CPU's experts 34.5 us
   against 30.3. Taken out (`results/qwen4-35b.md`, "The cache warm-up where VRAM holds few experts").
+- **A run of four's commands made ahead** (measured, 2026-12-08, UD-IQ4_XS as the app starts it, the code prompt, 3,000
+  tokens of the most likely token with the head of 2026-12-07, `KEYHOLE_MADE_RUNS=4` against the default 3, in turn in one
+  job, the same tokens; `results/qwen-kernels.md`, the twenty-second pass). With that head 557 of 898 passes check four
+  positions, and a run of four makes its own commands in six submissions. Made ahead, its layers up to their picks took
+  7.52 and 7.53 ms a pass against 7.81 and 7.83 (the five later submissions' gaps gone), but the GPU waited for the CPU's
+  sums 0.69 and 0.62 ms against 0.44 and 0.45, its first submission came 0.27 ms after the pass's start against 0.13, and
+  the pass took 16.4 and 16.3 ms against 16.2 and 16.2: 211.60 and 212.93 tok/s against 213.72 and 213.86. The CPU,
+  remaking a run of four's commands a layer after each of its parts, came to its sums later once the gaps went.

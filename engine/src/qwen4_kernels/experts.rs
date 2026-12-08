@@ -26,6 +26,27 @@ pub fn experts_in() -> String {
     products::levels_shared(&experts_in_plain())
 }
 
+/// Whether a step's and a short run's VRAM experts' gate and up take their workgroups with the
+/// run's positions next to each other (`together`, kquant_kernels::experts_in_together): the
+/// grid (used, count, FF / rows) where it was (FF / rows, used, count), so that the card starts a
+/// block of rows' workgroups of every position and pick at about the same time, and positions
+/// that picked one expert ask for its rows together. Each workgroup computes what it computed, so
+/// the bits are the same. On UD-IQ4_XS's experts and real routing (`kbench kqruns`, each run's
+/// experts read cold), a layer's gate and up took 50.7 us a run of four positions for 62.2, 41.3 a
+/// run of three for 51.3, 34.4 a run of two for 39.5, a step's the same. KEYHOLE_TOGETHER=0: the
+/// grid as before (to compare).
+pub fn positions_together() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_TOGETHER").is_none_or(|v| v != "0"))
+}
+
+/// `experts_in`, `experts_in_plain` or `experts_in_q8` (`source`) with its workgroups named as
+/// `positions_together` dispatches them: (pick, position, rows) where they were (rows, pick,
+/// position). Dispatch (used, count, FF / kernels::NL_ROWS).
+pub fn together(source: String) -> String {
+    swap(&source, "    let at = group.z;\n    let first = group.x * R;\n    let j = group.y;\n", "    let at = group.y;\n    let first = group.z * R;\n    let j = group.x;\n")
+}
+
 /// `experts_in` with its levels in a constant array (NL), as it was before `levels_shared`.
 pub fn experts_in_plain() -> String {
     gate_up(false, EXPERT_AHEAD, kernels::NL_ROWS)

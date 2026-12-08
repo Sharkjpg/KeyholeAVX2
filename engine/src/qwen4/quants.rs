@@ -44,9 +44,15 @@ pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
     let name = products_of(kind);
     let constants = vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64)];
     let placed = |source: String| if row == rows { source } else { k::into(source, row, at) };
-    let step = make(name, (placed(kk::product(kind, 1, 1)), constants.clone()));
-    let (_, y, z) = kk::product_groups(rows, 1, 1, 1);
+    // Rows of fewer than 32 units (kquant_kernels::narrow_rows): a step and a short run (up to SHORT
+    // positions) by `step_as`, 8 threads a row, a position a workgroup.
+    let narrow = (row == rows && kk::narrow_rows(cols)).then_some(kk::Shape { threads: 8, rows: 1 });
+    let step = make(name, (placed(narrow.map_or_else(|| kk::product(kind, 1, 1), |shape| kk::step_as(kind, cols, shape))), constants.clone()));
+    let (_, y, z) = narrow.map_or_else(|| kk::product_groups(rows, 1, 1, 1), |shape| kk::groups_of(rows, 1, kk::rows_a_group(shape)));
     let runs = [2, 4, SHORT, usize::MAX].map(|most| {
+        if let (Some(_), true) = (narrow, most <= SHORT) {
+            return (most, step, [1, y, z]);
+        }
         let ((r, t), source) = match most > SHORT {
             true => {
                 let (r, t, br, bp) = kk::batch_shape(cols);
@@ -72,7 +78,8 @@ pub(super) fn kind_of(g: &Gguf, name: &str) -> Option<Kq> {
 /// The VRAM experts' kernels of a store of these packings, each layer's by its own
 /// (`Store::kinds`): for a run of positions, gate and up with their activation
 /// (kquant_kernels::experts_in) and down with the weighted sum (experts_out_sized), each with its
-/// grid, whose y (`experts_out`) or z (`experts_in`) is the positions; and for a long piece by
+/// grid, whose y is the positions (`experts_out`, and `experts_in` with the positions together,
+/// qwen4_kernels::positions_together; else its z); and for a long piece by
 /// expert, the gate's, the up's and the down's (experts_many), on their grids for all the rows
 /// (`tiles`, of gate and up, of down). Layers of the same packings and slots share their
 /// kernels. An expert's slot is `ones[l]` bytes in VRAM (layout.rs `slot_sizes`): its layer's own
@@ -94,12 +101,15 @@ pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
         if !made.iter().any(|m| m.0 == (*kinds, one)) {
             let layout = kk::Layout::new(d, ff, *kinds);
             let constants = vec![("COLS", d as f64), ("FF", ff as f64), ("GATE", layout.gate as f64), ("EXPERT", (one / 16) as f64)];
-            let experts_in = make("VRAM experts", (kk::experts_in(kinds[0]), constants.clone()));
+            // A short run's positions next to each other in the grid (qwen4_kernels::positions_together).
+            let together = crate::qwen4_kernels::positions_together();
+            let experts_in = make("VRAM experts", (if together { kk::experts_in_together(kinds[0]) } else { kk::experts_in(kinds[0]) }, constants.clone()));
+            let in_grid = if together { [used as u32, 1, (ff / kk::ROWS_IN) as u32] } else { [(ff / kk::ROWS_IN) as u32, used as u32, 1] };
             let (out, rows_out) = kk::experts_out_sized(kinds[2], ff);
             let experts_out = make("VRAM experts", (out, constants));
             let mut by = |kind: Kq, rows: usize, cols: usize, at: usize| make("experts by expert", (kk::experts_many(kind), vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64), ("AT", at as f64)]));
             let parts = [by(kinds[0], ff, d, 0), by(kinds[1], ff, d, layout.gate), by(kinds[2], d, ff, 2 * layout.gate)];
-            made.push(((*kinds, one), [(experts_in, [(ff / kk::ROWS_IN) as u32, used as u32, 1]), (experts_out, [(d / rows_out) as u32, 1, 1])], parts));
+            made.push(((*kinds, one), [(experts_in, in_grid), (experts_out, [(d / rows_out) as u32, 1, 1])], parts));
         }
         let m = made.iter().find(|m| m.0 == (*kinds, one)).expect("made above");
         (run.push(m.1), many.push(m.2));

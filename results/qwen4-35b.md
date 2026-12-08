@@ -2008,3 +2008,29 @@ print their recorded hashes with every pick the lab's (the list in `results/qwen
 pass"). `cargo test`: 175 passed, 0 failed.
 
 **Not checked:** a served session on this build; the other files' speeds (their gates ran); never waiting.
+
+## A short run's experts with its positions together, and UD-IQ4_XS's short rows by eight threads: 4% more written (2026-12-08)
+
+With the head of 2026-12-07 most of a written reply's passes check four positions (557 of 898 on the code prompt), and two
+of their kernels did more than their bytes (`results/qwen-kernels.md`, "The twenty-second pass"):
+
+- **A short run's VRAM experts' gate and up** read an expert's rows again for every position of the run that picked it; their
+  workgroups now go with the run's positions together in the grid (`KEYHOLE_TOGETHER=0`: as before), so that those reads
+  come at once and the card serves them once: a pass of four positions' shared and VRAM experts 4.51 to 4.14 ms on
+  UD-IQ4_XS, 3.80 to 3.60 on the 4-bit-experts file. Every file takes it.
+- **UD-IQ4_XS's hc_attn_up and hc_ffn_up**, Q6_K rows of 256 weights, ran a step at 218 GB/s with 24 of a row's 32 threads
+  idle; a step and a short run now take them by eight threads a row (`KEYHOLE_NARROW=0`: as before): a pass's layers up to
+  their picks 0.12 ms shorter at one position, 0.35 at two, 0.30 at three, 0.25 at four. UD-Q4_K_M and UD-Q5_K_M hold those
+  matrices in Q8_0 (`results/quants.md`, "The files"); the XL files' were not looked at.
+
+Neither changes a kernel's arithmetic: the gates that ran print their hashes, in runs of two to eight positions as a token
+at a time. UD-IQ4_XS as the app starts it, the code prompt, 3,000 tokens of the most likely token with the head, both off
+and on in turn, two jobs, each pair writing the same tokens:
+
+| | written, tok/s | a pass of four: ms, of it up to the picks; the shared and VRAM experts |
+|---|---|---|
+| both off | 210.69, 209.50, 211.42, 210.35 | 16.4 to 16.6; 7.84 to 7.88; 4.51 to 4.53 |
+| this build | **218.09, 219.34, 220.06, 218.34** | **15.8 to 15.9; 7.61 to 7.62; 4.14** |
+
+3.9 to 4.1% more written. Not checked: the drawn text, a served session, never waiting, a full context's load; the other
+files' speeds (their gates ran).

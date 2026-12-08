@@ -381,6 +381,252 @@ pub fn pass(enc: &mut wgpu::CommandEncoder, steps: &[(&ComputePipeline, &wgpu::B
     }
 }
 
+/// A short run's VRAM experts on real routing: the experts of eight layers of the file from `layer`
+/// on, all of them in VRAM, and windows of a run's length taken from consecutive tokens of a routing
+/// trace (tiers.rs `Trace`, the warm-up's) at those layers, a window's layer the next of the eight
+/// each time: a window's experts were last read seven windows before (some 200 MB of other experts),
+/// not in the card's 64 MB cache, as in a pass, where a layer's experts were last read a pass before.
+/// Each run of 1 to 4 positions four ways: as built (gate and up's grid (rows, pick, position)); with
+/// the positions together (kquant_kernels::experts_in_together, the engine's unless
+/// KEYHOLE_TOGETHER=0: (pick, position, rows)), checked for every word of the windows' sums against
+/// as built; with only the picks no earlier position of the run made (fewer pairs, wrong numbers:
+/// what the run would cost if each expert it picked were read once); and with the positions after
+/// the first picking at random (few repeats). us a layer on the GPU's clock, gate and up, down, and
+/// both, each case in turn round after round.
+pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
+    let gpu = Gpu::new().expect("a GPU");
+    let stamps = gpu.stamps(2);
+    let mut model = Model::open(path);
+    let (cols, ff, experts) = (model.cols, model.ff, model.experts);
+    let (kinds, _) = model.groups.iter().find(|(_, l)| l.contains(&layer)).cloned().expect("the layer in the file");
+    let layout = kk::Layout::new(cols, ff, kinds);
+    let mut file: Vec<Vec<u8>> = (0..3).map(|p| vec![0u8; model.matrix_bytes(kinds, p)]).collect();
+    let hots: Vec<(usize, wgpu::Buffer)> = (layer..layer + 8)
+        .map(|l| {
+            let mut all = vec![0u8; experts * layout.bytes()];
+            for e in 0..experts {
+                for (p, m) in file.iter_mut().enumerate() {
+                    model.read(l, e, p, m);
+                }
+                kk::pack_expert([(&file[0], kinds[0]), (&file[1], kinds[1]), (&file[2], kinds[2])], cols, ff, &mut all[e * layout.bytes()..][..layout.bytes()]);
+            }
+            (l, gpu.weights(&all))
+        })
+        .collect();
+    let constants = layout.constants(cols, ff);
+    let (out_src, rows_out) = kk::experts_out_sized(kinds[2], ff);
+    let (k_in, k_out) = (gpu.kernel(&kk::experts_in(kinds[0]), &constants), gpu.kernel(&out_src, &constants));
+    let t_in = gpu.kernel(&kk::experts_in_together(kinds[0]), &constants);
+    let t = std::fs::read(trace).expect("the routing trace");
+    let word = |i: usize| u32::from_le_bytes(t[4 * i..4 * i + 4].try_into().unwrap()) as usize;
+    let (layers, tokens, used) = (word(0), word(1), word(2));
+    assert!(word(3) == experts && word(3) <= 256 && used == USED && layer + 8 <= layers, "a trace of this model's routing");
+    let picks = |token: usize, l: usize| -> Vec<u32> { t[16 + (token * layers + l) * used..][..used].iter().map(|&e| e as u32).collect() };
+    const WINDOWS: usize = 64;
+    println!("{}'s layers {layer} to {}: gate and up {}, down {}, {:.2} MB an expert; {WINDOWS} runs of consecutive tokens of {} ({tokens} tokens), us a layer on the GPU's clock (median of {rounds} rounds, each the best of 3)", path.file_name().unwrap().to_string_lossy(), layer + 7, kinds[0].name(), kinds[2].name(), layout.bytes() as f64 / 1e6, trace.file_name().unwrap().to_string_lossy());
+    let xin = gpu.weights(bytes(&crate::cpu::floats(4 * cols, 3)));
+    let (act, mix) = (gpu.storage((4 * 12 * ff * 4) as u64), gpu.storage((4 * cols * 4) as u64));
+    let mut r = Rng::new(7);
+    type Case<'a> = (&'a str, &'a ComputePipeline, (u32, u32, u32), Vec<(wgpu::BindGroup, wgpu::BindGroup)>, f64, f64, &'a ComputePipeline);
+    for count in 1..=4usize {
+        let cases: &[&str] = if count == 1 { &["as built", "positions together"] } else { &["as built", "positions together", "each expert once", "random"] };
+        let mut made: Vec<Case> = vec![];
+        for &case in cases {
+            let (mut pairs, mut distinct) = (0usize, 0usize);
+            let routeds: Vec<wgpu::Buffer> = (0..WINDOWS)
+                .map(|k| {
+                    let start = k * tokens / WINDOWS;
+                    let mut seen: Vec<u32> = vec![];
+                    let v: Vec<u8> = (0..count)
+                        .flat_map(|p| {
+                            let mut mine = picks(start + p, hots[k % 8].0);
+                            if p > 0 && case == "random" {
+                                mine.clear();
+                                while mine.len() < USED {
+                                    let e = (r.next() % experts as u64) as u32;
+                                    if !mine.contains(&e) {
+                                        mine.push(e);
+                                    }
+                                }
+                            }
+                            let new: Vec<u32> = mine.iter().copied().filter(|e| !seen.contains(e)).collect();
+                            distinct += new.len();
+                            seen.extend(&new);
+                            let these = if case == "each expert once" { new } else { mine };
+                            pairs += these.len();
+                            routed(&these)
+                        })
+                        .collect();
+                    gpu.weights(&v)
+                })
+                .collect();
+            let (ki, grid_in) = match case {
+                "positions together" => (&t_in, (USED as u32, count as u32, (ff / kk::ROWS_IN) as u32)),
+                _ => (&k_in, ((ff / kk::ROWS_IN) as u32, USED as u32, count as u32)),
+            };
+            let ko = &k_out;
+            let binds = routeds.iter().enumerate().map(|(k, b)| (gpu.bind(ki, &[b, &hots[k % 8].1, &xin, &act]), gpu.bind(ko, &[b, &hots[k % 8].1, &act, &mix]))).collect();
+            made.push((case, ki, grid_in, binds, pairs as f64 / WINDOWS as f64, distinct as f64 / WINDOWS as f64, ko));
+        }
+        let grid_out = ((cols / rows_out) as u32, count as u32, 1);
+        // Every window's sums as built and with the positions together: the same bits.
+        let sums = |m: &Case| -> Vec<u32> {
+            let mut all = vec![];
+            for (i, o) in &m.3 {
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                pass(&mut enc, &[(m.1, i, m.2), (m.6, o, grid_out)]);
+                let mut out = vec![0f32; count * cols];
+                gpu.finish(enc, &mix, &gpu.staging((count * cols * 4) as u64), &mut out);
+                all.extend(out.iter().map(|v| v.to_bits()));
+            }
+            all
+        };
+        let want = sums(&made[0]);
+        let same: Vec<bool> = made.iter().map(|m| sums(m) == want).collect();
+        // [case][gate and up, down, both] samples
+        let mut times = vec![[vec![], vec![], vec![]]; made.len()];
+        for _ in 0..rounds {
+            for (c, (_, ki, grid_in, binds, _, _, ko)) in made.iter().enumerate() {
+                for part in 0..3 {
+                    let steps: Vec<(&ComputePipeline, &wgpu::BindGroup, (u32, u32, u32))> = binds
+                        .iter()
+                        .flat_map(|(i, o)| [(*ki, i, *grid_in), (*ko, o, grid_out)])
+                        .enumerate()
+                        .filter(|(s, _)| part == 2 || s % 2 == part)
+                        .map(|(_, s)| s)
+                        .collect();
+                    times[c][part].push(timed(&gpu, stamps, 3, |enc| pass(enc, &steps)).0 / WINDOWS as f64);
+                }
+            }
+        }
+        for (c, (case, _, _, _, pairs, distinct, _)) in made.iter().enumerate() {
+            let [a, b, both] = [0, 1, 2].map(|p| median(&times[c][p]) * 1e6);
+            let bits = match (*case, same[c]) {
+                ("as built" | "each expert once" | "random", _) => "",
+                (_, true) => ", the same bits",
+                (_, false) => ", NOT THE BITS",
+            };
+            println!("  {count} position(s), {case}: {pairs:.1} pairs ({distinct:.1} experts) a layer; gate and up {a:.1}, down {b:.1}, both {both:.1} us ({:.2} us a pair){bits}", both / pairs);
+        }
+    }
+}
+
+/// The file's dense K-quant products of short rows (fewer than 1,024 weights, so fewer than 32 units:
+/// UD-IQ4_XS's hc_attn_up and hc_ffn_up, Q6_K 8,192 x 256), where PRODUCT's 32 threads a row leave
+/// all but a row's units idle: a step's and runs' of 2, 3, 4, 6 and 8 positions as built (`product`, the runs
+/// in `run_shape`) against `step_as` in each shape that fits (`threads` a row, `rows` a group), a
+/// position a workgroup, each checked for every word against the step's kernel at every position.
+/// Each matrix over again in copies filling 256 MB, so read cold; us a matrix on the GPU's clock, the
+/// median of ROUNDS rounds, each form in turn.
+pub fn narrow(path: &Path, rounds: usize) {
+    let gpu = Gpu::new().expect("a GPU");
+    let stamps = gpu.stamps(2);
+    let mut model = Model::open(path);
+    let mut seen: Vec<(Kq, usize, usize)> = vec![];
+    let mut names: Vec<String> = model.g.tensors.keys().cloned().collect();
+    names.sort();
+    for name in names {
+        let t = &model.g.tensors[&name];
+        let Some(kq) = Kq::of(t.typ) else { continue };
+        let (cols, rows) = (t.dims[0] as usize, t.dims.get(1).copied().unwrap_or(1) as usize);
+        if t.dims.len() != 2 || name.starts_with("token_embd") || name.contains("_exps") || cols >= 1024 || seen.contains(&(kq, rows, cols)) {
+            continue;
+        }
+        seen.push((kq, rows, cols));
+        let size = kk::vram_bytes(kq, rows, cols);
+        let stride = size.div_ceil(256) * 256;
+        let copies = (256usize << 20).div_ceil(stride);
+        let file = model.rows(&name, rows, kq.row_bytes(cols));
+        let mut packed = vec![0u8; copies * stride];
+        kk::pack(kq, &file, &mut packed[..size]);
+        drop(file);
+        for c in 1..copies {
+            packed.copy_within(..size, c * stride);
+        }
+        let ws = gpu.weights(&packed);
+        drop(packed);
+        let x = gpu.weights(bytes(&crate::cpu::floats(8 * cols, 9)));
+        let y = gpu.storage((8 * rows * 4) as u64);
+        let constants = [("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64)];
+        let pos = |count: usize| {
+            let p = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+            gpu.queue.write_buffer(&p, 0, &keyhole_engine::qwen4_kernels::pos(0, count));
+            p
+        };
+        let bind = |kernel: &ComputePipeline, p: &wgpu::Buffer, c: usize| {
+            let weights = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ws, offset: (c * stride) as u64, size: std::num::NonZeroU64::new(size as u64) });
+            let entries = [(0, p.as_entire_binding()), (1, weights), (2, x.as_entire_binding()), (3, y.as_entire_binding())].map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &kernel.get_bind_group_layout(0), entries: &entries })
+        };
+        let read_y = |kernel: &ComputePipeline, count: usize, grid: (u32, u32, u32)| -> Vec<u32> {
+            let p = pos(count);
+            let b = bind(kernel, &p, 0);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            pass(&mut enc, &[(kernel, &b, grid)]);
+            let mut out = vec![0f32; count * rows];
+            gpu.finish(enc, &y, &gpu.staging((count * rows * 4) as u64), &mut out);
+            out.iter().map(|v| v.to_bits()).collect()
+        };
+        let units = cols / 32;
+        let step = gpu.kernel(&kk::product(kq, 1, 1), &constants);
+        // Each position's rows as a step gives them: the step's kernel a position at a time.
+        let want: Vec<u32> = (0..8)
+            .flat_map(|t| {
+                let p = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+                gpu.queue.write_buffer(&p, 0, &keyhole_engine::qwen4_kernels::pos(0, 1));
+                let xt = gpu.weights(bytes(&crate::cpu::floats(8 * cols, 9)[t * cols..][..cols]));
+                let weights = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &ws, offset: 0, size: std::num::NonZeroU64::new(size as u64) });
+                let entries = [(0, p.as_entire_binding()), (1, weights), (2, xt.as_entire_binding()), (3, y.as_entire_binding())].map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+                let b = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &step.get_bind_group_layout(0), entries: &entries });
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                pass(&mut enc, &[(&step, &b, kk::product_groups(rows, 1, 1, 1))]);
+                let mut out = vec![0f32; rows];
+                gpu.finish(enc, &y, &gpu.staging((rows * 4) as u64), &mut out);
+                out.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()
+            })
+            .collect();
+        println!("{name} {kq:?} {rows} x {cols} ({units} units a row), {:.2} MB, floor {:.1} us at 540 GB/s; us a matrix (median of {rounds})", size as f64 / 1e6, size as f64 / 540e3);
+        for count in [1usize, 2, 3, 4, 6, 8] {
+            // (label, kernel, grid)
+            let mut forms: Vec<(String, ComputePipeline, (u32, u32, u32))> = vec![];
+            let (r, t) = match count {
+                1 => (1, 1),
+                2 | 4 => kk::run_shape(rows, cols, count),
+                3 => kk::run_shape(rows, cols, 4),
+                _ => kk::run_shape(rows, cols, 8),
+            };
+            forms.push((format!("as built ({r}x{t})"), gpu.kernel(&kk::product(kq, r, t), &constants), kk::product_groups(rows, count, r, t)));
+            for threads in [8usize, 4, 2, 1] {
+                if units % threads != 0 {
+                    continue;
+                }
+                for q in [1usize, 2, 4] {
+                    let shape = kk::Shape { threads, rows: q };
+                    forms.push((format!("{threads} threads x {q}"), gpu.kernel(&kk::step_as(kq, cols, shape), &constants), kk::groups_of(rows, count, kk::rows_a_group(shape))));
+                }
+            }
+            let p = pos(count);
+            let binds: Vec<Vec<wgpu::BindGroup>> = forms.iter().map(|f| (0..copies).map(|c| bind(&f.1, &p, c)).collect()).collect();
+            let mut times = vec![vec![]; forms.len()];
+            for _ in 0..rounds {
+                for (i, f) in forms.iter().enumerate() {
+                    let steps: Vec<(&ComputePipeline, &wgpu::BindGroup, (u32, u32, u32))> = binds[i].iter().map(|b| (&f.1, b, f.2)).collect();
+                    times[i].push(timed(&gpu, stamps, 3, |enc| pass(enc, &steps)).0 / copies as f64);
+                }
+            }
+            let line: Vec<String> = forms
+                .iter()
+                .enumerate()
+                .map(|(i, f)| {
+                    let same = read_y(&f.1, count, f.2) == want[..count * rows];
+                    format!("{} {:.2}{}", f.0, median(&times[i]) * 1e6, if same { "" } else { " NOT THE BITS" })
+                })
+                .collect();
+            println!("  {count} position(s): {}", line.join("; "));
+        }
+    }
+}
+
 /// kernels::routed for these picks, weights 1/8 each.
 fn routed(picks: &[u32]) -> [u8; 112] {
     keyhole_engine::kernels::routed(picks, &vec![1.0 / USED as f32; picks.len()])

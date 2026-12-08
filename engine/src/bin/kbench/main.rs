@@ -28,6 +28,8 @@
 //!   kbench kqcore MODEL                 the CPU kernels of the file's experts in the core's cache, 1 to 8 inputs (kq.rs)
 //!   kbench kqtiles MODEL [gate|down|both] [PLAN...] [n=COUNTS]   the K-quant kernel over the columns in tiles, by plan, against the kernel as built (kq.rs)
 //!   kbench kqgpu MODEL                  the same file's experts on the GPU from VRAM, and the products of its dense matrices (kq.rs)
+//!   kbench kqnarrow MODEL [ROUNDS]       the file's dense K-quant products of rows of fewer than 32 units, as built and in shapes (kq.rs)
+//!   kbench kqruns MODEL TRACE [LAYER] [ROUNDS]   a short run's VRAM experts on real routing, read cold: as built, the positions together, each expert once, at random (kq.rs)
 //!   kbench kqstep | kqshort | kqlong | kqbatch | kqmany MODEL ...   the K-quant kernels' second pass: a step's,
 //!                                       a short run's, a piece's, the ceiling, the experts by expert (kq.rs)
 //!   kbench qlong [COUNT] [ROUNDS]       a piece's dense products of this model by candidate, the halving
@@ -109,7 +111,13 @@
 //! KBENCH_PASSES=2: as before); KBENCH_FETCH=PLACE:MIB[@W],... (fetches at other places: model.rs
 //! `fetch_plan`), KBENCH_FETCH_GROUPS=G (their workgroups, 16 unless set); KBENCH_VRAM_ORDER=1|2|3 (the
 //! shared expert's products beside the VRAM experts'); KBENCH_IDX_FIRST=1 (the indexer's product before
-//! the attention's).
+//! the attention's). The twenty-second pass's: a short run's VRAM experts' gate and up with the run's
+//! positions together in the grid, as the engine has it (KEYHOLE_TOGETHER=0: as before);
+//! KBENCH_COPIES=1 against 4 for runs (a run that writes only its last position's state);
+//! KBENCH_SHARED=early (the shared expert's gate and up right after the router's product, before the
+//! picks); `kqruns` (a short run's VRAM experts of a K-quant file on real routing, read cold) and
+//! `kqnarrow` (a K-quant file's products of short rows, as built and by `step_as`; the engine takes
+//! 8 threads a row unless KEYHOLE_NARROW=0).
 
 use gaps::{gaps, race, ramp};
 use mem::{chains, mem};
@@ -177,6 +185,8 @@ fn main() {
             kq::tiles(std::path::Path::new(&args[1]), args.get(2).map(|s| s.as_str()).filter(|s| *s != "both"), &plans, &counts)
         }
         Some("kqgpu") => kq::gpu(std::path::Path::new(&args[1])),
+        Some("kqnarrow") => kq::narrow(std::path::Path::new(&args[1]), num(2, 9)),
+        Some("kqruns") => kq::runs(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), num(3, 20), num(4, 9)),
         Some("kqstep") => kq::step(std::path::Path::new(&args[1]), num(2, 15), args.get(3).map_or(true, |a| a != "experts")),
         Some("kqbatch") => kq::batch(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
         Some("kqshort") => kq::short(std::path::Path::new(&args[1]), num(2, 7)),

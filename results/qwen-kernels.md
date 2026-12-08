@@ -4773,3 +4773,195 @@ budget of 8 `0887f49479e0968f`, `back` `2ccb92608d152a86`. `cargo test`: 175 pas
   timed.
 - A served session, and never waiting (`--no-wait 0`), were not run on this build.
 - Whether a fetch's bytes stay in the card's cache or in its L2 was not looked at; only the products' times were.
+
+# The twenty-second pass: a short run's experts with its positions together, and unsloth's short rows by eight threads
+
+Qwen4-35B-A3B with its head as the app runs it, on the file the app offers first (unsloth's UD-IQ4_XS) and on the
+4-bit-experts file. With the head of 2026-12-07 most passes check four positions (557 of 898 on the code prompt), so the
+question was the one of the passes before at one position and in runs of two to four: what of a written pass's layers on
+the GPU is above the time their bytes take, and what of it goes with every bit kept. Two changes are kept, neither of
+which changes a kernel's arithmetic; five more were measured and are not kept, and one is priced. No control was run.
+
+**In short:**
+- **A short run's VRAM experts read an expert again for every position that picked it.** On the warm-up's routing of
+  consecutive tokens (UD-IQ4_XS's experts, each run's read cold), a run of four has 32 pairs of a position and an expert a
+  layer for 17.3 experts. Its gate and up took 62.6 us a layer and its down 36.6, where computing only each expert's first
+  pair (wrong numbers) took 49.8 and 24.9 (`kbench kqruns`).
+- **Built: a short run's gate and up with the run's positions together in the grid** (`k::together`,
+  kquant_kernels::experts_in_together; `KEYHOLE_TOGETHER=0`: as before). The kernels' workgroups are taken (pick, position,
+  rows) where they were (rows, pick, position), so that a block of rows' workgroups of every position and pick start
+  together and positions that picked one expert ask for its rows at about the same time. Each workgroup computes what it
+  computed. A run of four's gate and up 62.6 to 50.7 us a layer, of three 51.5 to 41.6, of two 39.5 to 34.4; a step's
+  as before. Every file takes it: the K-quant kernels and the IQ4_NL and Q8_0 ones.
+- **Built: a K-quant product of rows of fewer than 32 units by eight threads a row** (kquant_kernels::narrow_rows,
+  `step_as`; `KEYHOLE_NARROW=0`: as before). UD-IQ4_XS's hc_attn_up and hc_ffn_up are Q6_K rows of 256 weights, eight
+  units: PRODUCT's 32 threads a row left 24 idle in a step, and a short run's 4x4 shape 28 of 32 (`engine timing`: 218 GB/s
+  in a step). By eight threads a row, a position a workgroup, a matrix took 6.49 to 5.18 us in a step, 10.96 to 7.12 in a
+  run of four and 21.24 to 10.92 in a run of eight (`kbench kqnarrow`), every word the step kernel's.
+- **The engine** (UD-IQ4_XS as the app starts it, the code prompt, 3,000 tokens of the most likely token with the head,
+  both changes off and on in turn, two jobs): written 210.69, 209.50, 211.42 and 210.35 tok/s off, 218.09, 219.34, 220.06
+  and 218.34 on, each pair writing the same tokens: 3.9 to 4.1% more. A pass of four positions on the GPU's clock: the layers
+  up to their picks 7.84 to 7.88 ms to 7.61 to 7.62, the shared and VRAM experts 4.51 to 4.53 to 4.14; the pass 16.4 to
+  16.6 ms to 15.8 to 15.9. On the 4-bit-experts file (the first change alone) a pass of four's experts 3.80 to 3.60 ms.
+- **Not kept** (`docs/negative-results.md`): each expert a run picked read once by kernels that scan the run's picks
+  (slower: a run of four's gate and up 77.4 us for 62.3); down with the positions together (nothing); down asking for all
+  its picks at once (slower); the shared expert's gate and up before the picks (kbench: 0.07 to 0.11 ms off the GPU's
+  part, the picks 0.15 ms later); a run of four's commands made ahead (`KEYHOLE_MADE_RUNS=4`: 211.60 and 212.93 tok/s for
+  213.72 and 213.86).
+- **Priced, not built:** a short run writing only its last position's recurrent state, the kept positions replayed by the
+  same kernel where a draft is refused (`KBENCH_COPIES=1` against 4: a run of four's layers up to their picks 7.69 ms to
+  7.17, a run of two's 6.44 to 5.99).
+
+## How it was measured
+
+kbench on the model's own files where the kernels are unsloth's (`kqruns`, `kqnarrow`, new), and at Qwen4-35B-A3B's shapes
+with the engine's four copies of the recurrent state where they are the 4-bit-experts file's (`engine 10300 N 15`); each
+comparison in turn in one rig job.
+
+```
+K=engine/target/release/kbench.exe
+MUX=models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+$K kqruns $MUX $C4/warm-wiki-1200.bin 16 9      # layers 16 to 23's experts, 64 runs of consecutive tokens a length, read cold
+$K kqnarrow $MUX 9                               # the file's K-quant products of rows of fewer than 32 units
+KBENCH_MODEL=35b KBENCH_COPIES=1|4 $K engine 10300 4|2 15
+KBENCH_MODEL=35b KBENCH_COPIES=4 KBENCH_SHARED=early $K engine 10300 1|4 15
+$E timing $MUX $C4/warm-wiki-300.bin --at 3000 --vram-gb 9          # each kind of kernel alone, a step and (--batch 4) a run
+```
+
+The engine: `run` of UD-IQ4_XS as the app starts it (`KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0
+KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share`, `--ctx 32768 --ram-gb 16 --head` the head's
+4-bit copy, the warm-up of 1,200 tokens), the code prompt (`engine/fixtures/qwen-code-prompt.bin`), 3,000 tokens of the
+most likely token, one executable with the switches off and on in turn. Every pair compared wrote the same tokens: the
+text follows which experts VRAM holds at a near tie (`results/qwen.md`, "A hot set of another size moves a pick"), and in
+one job two of the four runs wrote another text than the other two, so there each run is compared with the run of the
+other setting that wrote its text.
+
+## A short run's VRAM experts on real routing
+
+`kbench kqruns`: the experts of layers 16 to 23 in VRAM, a run's window in each layer in turn, so that a window's experts
+were last read some 200 MB of other experts before, as in a pass; the picks of consecutive tokens of the warm-up at each
+layer. us a layer on the GPU's clock (the median of 9 rounds); "each expert once" computes only each expert's first pair
+(wrong numbers, the bound of reading each expert once); "at random" the first position's picks and the others' at random
+(few repeats):
+
+| run | pairs (experts) a layer | as built: gate and up, down | positions together | each expert once | at random |
+|---|---|---|---|---|---|
+| 1 | 8 (8) | 24.6, 11.6 | 24.6, 11.6 | | |
+| 2 | 16 (11.8) | 39.5, 19.2 | **34.4**, 19.2 | 35.7, 15.6 | 44.1, 21.2 |
+| 3 | 24 (14.8) | 51.5, 28.0 | **41.6**, 28.3 | 43.6, 20.4 | 59.9, 31.1 |
+| 4 | 32 (17.3) | 62.6, 36.6 | **50.7**, 37.3 | 49.8, 24.9 | 75.0, 39.3 |
+
+Gate and up as built read an expert's rows once a position: a block of rows' workgroups of a position's eight picks, then
+the next position's, so that a second position's reads of an expert come some 4,000 workgroups after the first's. With the
+positions together the second reads come with the first and the card serves them once. As built a repeated pair already
+cost less than a new expert (62.6 us for 17.3 experts and 14.7 repeats, against 75.0 for 30.4 experts at random); together
+the repeats cost next to nothing (50.7 against the bound's 49.8). Down does
+not gain (36.6 to 37.3): its workgroups, which take two rows of every pick of a position, do not wait on the expert's
+bytes. With every expert's rows read from the card's cache (the same layer's windows one after another, an earlier job),
+a run of four's gate and up took 37.4 as built and 35.5 together: the gain is in the reads from VRAM.
+
+**Bits.** kqruns compares every word of every window's sums by the two grids (`the same bits` for runs of 1 to 4); the
+engine's gates below with runs of 2, 3, 4 and 8.
+
+## A K-quant product of short rows by eight threads a row
+
+`engine timing` of UD-IQ4_XS (a step at position 3,000, each kind of kernel alone): the Q6_K products of 8,192 rows of 256
+weights (hc_attn_up and hc_ffn_up, 80 a pass) at 218 GB/s, 0.63 ms a step for 0.26 of bytes at 540 GB/s; the Q5_K linear
+layers' input at 453 GB/s, the output matrix at 501. `kbench kqnarrow`, the file's hc_attn_up of layer 0 in copies filling
+256 MB (read cold), us a matrix, the median of 9 rounds, every form every word of the step kernel's at every position:
+
+| run | as built | 8 threads a row x 1 row | x 2 | x 4 | 4 threads x 1 | x 2 |
+|---|---|---|---|---|---|---|
+| 1 | 6.52 (1x1) | **5.19** | 5.59 | 5.89 | 5.65 | 5.82 |
+| 2 | 10.92 (1x1) | **5.70** | 6.39 | 6.69 | 6.39 | 6.56 |
+| 3 | 10.97 (4x4) | **6.60** | 7.39 | 7.42 | 7.46 | 7.46 |
+| 4 | 10.98 (4x4) | **7.13** | 8.16 | 7.91 | 8.27 | 7.38 |
+| 6 | 21.13 (4x8) | **8.76** | 9.27 | 9.36 | 9.48 | 9.26 |
+| 8 | 21.24 (4x8) | **10.92** | 11.11 | 12.04 | 11.46 | 11.73 |
+
+(2 and 1 threads a row were slower still.) `step_as` lays a row's 32 thread-sums on eight threads, four each, the sums past
+the row's units 0.0, and halves them in workgroup memory as 32 threads would: product's bits whatever the shape
+(kquant_kernels.rs, `Shape`). The engine takes eight threads a row, one row a group, for a step and for runs of up to 8;
+a prompt's pieces keep the batch's shape. UD-Q4_K_M and UD-Q5_K_M hold these matrices in Q8_0 and do not take this
+change (the XL files' were not looked at).
+
+In the engine (both with the first change, the second off and on in turn, one job, the same tokens): the layers up to their
+picks 5.34 and 5.35 ms to 5.22 and 5.22 a pass of one position, 6.25 and 6.26 to 5.90 and 5.91 of two, 7.12 and 7.14 to
+6.82 and 6.83 of three, 7.84 and 7.86 to 7.59 and 7.60 of four; written 216.99 and 216.72 tok/s off, 219.99 and 218.65
+on.
+
+## The positions together in the engine
+
+The first change alone, off and on in turn in one job a file, the same tokens; ms a pass on the GPU's clock (up to the
+picks; the shared and VRAM experts; the GPU idle until the CPU's sums):
+
+| file, positions | off | on | off | on |
+|---|---|---|---|---|
+| UD-IQ4_XS, 2 | 6.21; 2.88; 0.68 | 6.23; **2.74**; 0.75 | 6.23; 2.89; 0.72 | 6.23; **2.74**; 0.84 |
+| UD-IQ4_XS, 3 | 7.09; 3.67; 0.64 | 7.12; **3.36**; 0.69 | 7.08; 3.67; 0.67 | 7.10; **3.36**; 0.76 |
+| UD-IQ4_XS, 4 | 7.79; 4.51; 0.42 | 7.83; **4.15**; 0.45 | 7.81; 4.51; 0.52 | 7.81; **4.15**; 0.59 |
+| UD-IQ4_XS, written tok/s | 214.40 | 217.35 | 211.87 | 212.69 |
+| 4-bit experts, 3 | 6.66; 3.11; 1.05 | 6.67; **2.97**; 1.21 | 6.65; 3.10; 1.35 | 6.67; **2.97**; 1.45 |
+| 4-bit experts, 4 | 7.44; 3.80; 1.18 | 7.46; **3.60**; 1.30 | 7.44; 3.80; 1.50 | 7.44; **3.59**; 1.55 |
+| 4-bit experts, written tok/s | 280.65 | 281.80 | 272.97 | 276.57 |
+
+The experts' part of a pass of four is 0.36 ms shorter on UD-IQ4_XS and 0.20 on the 4-bit-experts file, whose IQ4_NL gate and
+up already asked for a thread's whole walk at once; some of it goes to the wait for the CPU's sums, longest on the
+4-bit-experts file, where with this head 289 of 588 passes check five to eight positions (5.10 tokens a pass).
+
+## Not kept
+
+- **Each expert a run picked read once, by kernels that scan the run's picks.** Gate and up: the workgroup whose expert an
+  earlier position picked does nothing, the others compute the expert for every later position that picked it, the
+  weights asked for once and each position's fused multiply-adds in its own chain. Down: the first workgroup of a block of
+  rows takes every position, the run's experts listed in workgroup memory and dealt to its quarters, each position's sum
+  over its picks in their order at the end. Every word the same (kqruns). A run of four: gate and up 77.4 us for 62.3,
+  down 62.5 (a row a workgroup) and 89.6 (two) for 34.4; a step: gate and up 36.3 for 24.6. With the scan one pick at a
+  time down took 225 to 255; with scalar loads and no barriers gate and up took 84.5. The gate and up kernel's
+  workgroups take one row each and live some 2 us, and the scan's loads and barriers lengthened every one of them more
+  than the reads they saved. Taken out; the positions together come to the bound with no scan.
+- **Down with the positions together**: above.
+- **Down asking for all its picks' weights before it uses any** (`experts_out` with the guard on a pick past the
+  position's n taken off, that pick reading pick n - 1's weights, its loops to four picks a half where they went to six):
+  the same bits, a step 14.0 us for 11.7, a run of four 39.9 for 36.7.
+- **The shared expert's gate and up before the picks** (`KBENCH_SHARED=early`: right after the router's product, with no
+  barrier between them; the picks wait for both): a step's layers up to their picks 5.78 and 5.78 ms for 5.63 and 5.64, its
+  shared and VRAM experts 1.69 and 1.69 for 1.91 and 1.92; a run of four 7.83 for 7.67 and 2.14 for 2.41. The GPU's part of
+  a pass 0.07 to 0.11 ms shorter and the CPU's picks some 0.15 ms later, which the layers where the CPU computes three
+  experts or more pay again as a wait. Not built in the engine.
+- **A run of four's commands made ahead** (`KEYHOLE_MADE_RUNS=4` against 3, the engine as above, one job): a pass of four's
+  layers up to their picks 7.52 and 7.53 ms for 7.81 and 7.83 (the five later submissions' gaps gone), but the GPU idle
+  until the CPU's sums 0.69 and 0.62 for 0.44 and 0.45, the run's first submission 0.27 ms after its start for 0.13, the
+  pass 16.4 and 16.3 ms for 16.2 and 16.2; written 211.60 and 212.93 tok/s for 213.72 and 213.86.
+
+## Priced, not built: a short run writing only its last position's state
+
+A run writes a copy of the recurrent state for every position it could be taken back to: a run of four 4 x 30 layers x 2
+MB. `KBENCH_COPIES=1` (the ring of one copy: only a run's last position writes, in place) against 4 copies, `kbench engine
+10300`, in turn in one job: a run of four's layers up to their picks 7.17 and 7.18 ms for 7.69 and 7.68, a run of two's
+5.99 and 5.99 for 6.44 and 6.42; their shared and VRAM experts as they were. A run that kept its first state and wrote only
+its last could give a refused draft's state by running the delta rule again over the kept positions from the first, the
+same kernel on the same inputs (every position's state is DELTA's whatever the run's length: `kbench rewrites delta`): about
+one pass in six would pay that replay (152 of the engine's 898 passes above had a draft refused), some 30 kernels of one to
+three positions, before the next run. The replay belongs to the pass's taking back, between its output and the next
+run, and was not built here.
+
+## The gates
+
+On the final code (`6ac2348`), each recorded hash with every pick the lab's: Flash-Next `f6619eb5c28cdb77` a token at a
+time and with `--batch 4`; Qwen4-35B-A3B's 8-bit file `c01cb1a95f03ab1d` a token at a time, with `--batch 4` and `--batch
+46`; the 4-bit-experts file `7b1ae35bde8da98a` a token at a time, with `--batch 3`, `--batch 4` and `--batch 46` (5,086
+experts in VRAM); UD-IQ4_XS `ccedd55e2892fec9` a token at a time, with `--batch 2`, `--batch 4`, `--batch 8` and `--batch
+46` (5,281); UD-Q4_K_M `60a33d67c58763ac` a token at a time and with `--batch 4` (3,909). `cargo test`: 176 passed, every
+line "0 failed". `kbench rewrites`: the same bits. Not run: UD-Q5_K_M, the XL files, the budget of 8, experts moving,
+`back`, the head's checks (`mtp`), the tokenizer and the chat format (untouched).
+
+## Not done, not checked (the twenty-second pass)
+
+- kqruns's routing is the warm-up's (an article of Wikipedia), where a run of four has 19.1 experts a layer on average
+  over all layers and 17.3 at layers 16 to 23; the engine's code prompt was not counted.
+- The drawn text, a served session, never waiting (`--no-wait 0`) and a full context's load were not timed with either
+  change; nor UD-Q4_K_M's, UD-Q5_K_M's and the XL files' speeds, nor Flash-Next's (its gate and up take the first change;
+  its gate ran).
+- Why down's workgroups do not wait on the experts' bytes was not looked into further than the trials above.
+- The narrow shape for a batch's pieces (prompts) was not tried.

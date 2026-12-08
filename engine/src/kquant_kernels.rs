@@ -817,6 +817,13 @@ pub fn experts_in(kq: Kq) -> String {
     experts_in_with(kq, ROWS_IN)
 }
 
+/// `experts_in(kq)` with its workgroups named (pick, position, rows) where they were (rows, pick,
+/// position), as qwen4_kernels::positions_together dispatches them: the same bindings and bits,
+/// dispatch (used, count, FF / ROWS_IN).
+pub fn experts_in_together(kq: Kq) -> String {
+    swap(&experts_in(kq), "    let at = group.z;\n    let j = group.y;\n    let first = group.x * R;\n", "    let at = group.y;\n    let j = group.x;\n    let first = group.z * R;\n")
+}
+
 /// Down and the weighted sum for a run of positions, down in `kq`. Bindings: the positions'
 /// Routed, the layer's experts, act [position][12][ff], mix [position][cols]; constants
 /// `Layout::constants`.
@@ -1128,6 +1135,20 @@ pub fn step_as(kq: Kq, cols: usize, shape: Shape) -> String {
 /// Rows a workgroup of `step_as` takes in `shape`.
 pub fn rows_a_group(shape: Shape) -> usize {
     64 / shape.threads * shape.rows
+}
+
+/// Whether a step's and a short run's (up to 8 positions) products of a dense matrix whose rows
+/// have `cols` weights take `step_as` with 8 threads a row, a position a workgroup (qwen4/quants.rs
+/// `kproduct`): rows of fewer than 32 units that 8 divides, where `product`'s 32 threads a row leave
+/// all but the row's units idle (UD-IQ4_XS's hc_attn_up and hc_ffn_up, Q6_K rows of 256 weights: 8
+/// units). The same bits as `product`. On those matrices read cold (`kbench kqnarrow`), us a matrix:
+/// a step 6.49 to 5.18, a run of two 10.88 to 5.72, of three 10.97 to 6.62, of four 10.96 to 7.12, of
+/// six 21.13 to 8.76, of eight 21.24 to 10.92 (`run_shape`'s 1x1, 4x4 and 4x8 as before). A batch's
+/// pieces keep their shape. KEYHOLE_NARROW=0: as before (to compare).
+pub fn narrow_rows(cols: usize) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let units = cols / 32;
+    units < 32 && units % 8 == 0 && *ON.get_or_init(|| std::env::var_os("KEYHOLE_NARROW").is_none_or(|v| v != "0"))
 }
 
 /// Workgroups of a product of `rows` rows for `count` positions, `per` rows a workgroup.

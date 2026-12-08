@@ -424,7 +424,9 @@ impl Qwen4 {
             true => (k::experts_in(), k::experts_out()),
             false => (k::experts_in_plain(), k::experts_out_plain()),
         };
-        let experts_in = make("VRAM experts", (if q8_experts { k::experts_in_q8() } else { iq4_in.clone() }, expert_constants()));
+        // A short run's positions next to each other in the VRAM experts' grid (k::positions_together).
+        let gate_up = if q8_experts { k::experts_in_q8() } else { iq4_in.clone() };
+        let experts_in = make("VRAM experts", (if k::positions_together() { k::together(gate_up) } else { gate_up }, expert_constants()));
         let experts_out = make("VRAM experts", (if q8_experts { k::experts_out_q8() } else { iq4_out.clone() }, expert_constants()));
         let shared_in = q8(&mut make, 2 * ff, d);
         let swiglu = make(small, (k::swiglu(), vec![("N", f(ff))]));
@@ -1156,8 +1158,12 @@ impl Qwen4 {
             let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
             let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[pick].get_bind_group_layout(0), entries: &entries });
             jobs.rest.push(Job { kernel: pick, bind, grid: [1, 1, 1], per: Per::X, bytes: 0, batch: None });
-            let [(k_in, in_grid), (k_out, out_grid)] = kq_experts.as_ref().map_or([(experts_in, [(ff / kernels::NL_ROWS) as u32, used as u32, 1]), (experts_out, [(d / kernels::NL_ROWS) as u32, 1, 1])], |kx| kx.run[l]);
-            jobs.vram.push(job(k_in, &[&routed, &hot_buffers[l], &hm, &act_experts], in_grid, Per::Z));
+            let (in_grid, in_per) = match k::positions_together() {
+                true => ([used as u32, 1, (ff / kernels::NL_ROWS) as u32], Per::Y),
+                false => ([(ff / kernels::NL_ROWS) as u32, used as u32, 1], Per::Z),
+            };
+            let [(k_in, in_grid), (k_out, out_grid)] = kq_experts.as_ref().map_or([(experts_in, in_grid), (experts_out, [(d / kernels::NL_ROWS) as u32, 1, 1])], |kx| kx.run[l]);
+            jobs.vram.push(job(k_in, &[&routed, &hot_buffers[l], &hm, &act_experts], in_grid, in_per));
             jobs.vram.push(job(k_out, &[&routed, &hot_buffers[l], &act_experts, &moe_gpu], out_grid, Per::Y));
         }
         // With the head, the second half-run of a pass's checking run (`Split`): every run of a
