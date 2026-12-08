@@ -9,6 +9,7 @@
 //!   kbench mem                          the memory's rate: copies, sums and Q8_0 products, 100 MB to 4 GB
 //!   kbench chains                       its last part alone: 4 GB of the step's Q8_0 matrices, shape by shape
 //!   kbench gaps                         what a dispatch, a barrier and the step's hand-off cost alone
+//!   kbench barrace [ROUNDS] [PER] [ROWS] [read] [busy=MIB] [yield|sleep]   the CPU's sum written into VRAM over the BAR, as a race test (gaps.rs)
 //!   kbench step POS [COUNT] [RUNS]      every kernel of a step of COUNT positions at POS, timestamped one by one
 //!   kbench kinds POS                    each kind of kernel of a step alone, and what leaving it out of the step takes off
 //!   kbench context | ramp               why a product was slower in a step than alone (what ran before it)
@@ -156,6 +157,7 @@ fn main() {
         }
         Some("gaps") => gaps(),
         Some("race") => race(num(1, 100_000), num(2, 256), args.get(3).is_some_and(|a| a == "fence")),
+        Some("barrace") => gaps::bar_race(num(1, 100_000), num(2, 256), num(3, 4), args.iter().any(|a| a == "read"), args.iter().find_map(|a| a.strip_prefix("busy=")).map_or(0, |m| m.parse().expect("busy=MIB")), args.iter().map(|a| a.as_str()).find(|a| ["yield", "sleep"].contains(a))),
         Some("step") => profile(num(1, 2000), num(2, 1), num(3, 10)),
         Some("kinds") => kinds(num(1, 2000)),
         Some("context") => context(),
@@ -189,7 +191,7 @@ fn main() {
         Some("kqruns") => kq::runs(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), num(3, 20), num(4, 9)),
         Some("kqstep") => kq::step(std::path::Path::new(&args[1]), num(2, 15), args.get(3).map_or(true, |a| a != "experts")),
         Some("kqbatch") => kq::batch(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
-        Some("kqshort") => kq::short(std::path::Path::new(&args[1]), num(2, 7)),
+        Some("kqshort") => kq::short(std::path::Path::new(&args[1]), num(2, 7), &args.get(3).map_or(vec![2, 3, 4, 8], |c| c.split(',').map(|n| n.parse().expect("COUNTS: numbers by commas")).collect::<Vec<usize>>())),
         Some("kqlong") => kq::long(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
         Some("kqmany") => kq::many(std::path::Path::new(&args[1]), num(2, 1354), num(3, 5)),
         Some("qlong") => qread::long(num(1, 1024), num(2, 5)),

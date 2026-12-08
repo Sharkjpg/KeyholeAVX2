@@ -8,6 +8,20 @@ use super::*;
 /// leavers (`cpu_part`, `back`): 147 KB of IQ4_NL, a few us, before it looks for the picks again.
 const COPY_BLOCKS: usize = 8192;
 
+/// Whether a CPU part that wrote its sum into VRAM (`Qwen4::cpu_bar`) reads the last word of it
+/// back before it sets the GPU's event (`gpu::landed`). The sum goes over the card's link as
+/// posted writes and the event is set in the driver's memory elsewhere; a store fence orders the
+/// two as the processor sees them, and the GPU's join waits for the event alone. Without the read,
+/// with the CPU loaded, the GPU took a layer's sum otherwise than written: 6 trials of 113 of the
+/// going-back gate parted, none of 68 with it (results/qwen.md, "The going-back gate's rare
+/// failure"). The link delivers a read after the writes sent before it: once the word is back, the
+/// sum is there.
+/// KEYHOLE_JOIN_READ=0: no read, as before.
+fn join_read() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_JOIN_READ").is_none_or(|v| v != "0"))
+}
+
 /// What the CPU's part of a checking run in halves uses of the model (`CpuSplit::layer`),
 /// borrowed beside the `SplitRun` that another thread encodes from.
 pub(super) struct CpuSplit<'a> {
@@ -119,6 +133,10 @@ pub(super) struct CpuPart<'a> {
     pub(super) sum: &'a mut Vec<f32>,
     pub(super) rows_waited: &'a mut f64,
     pub(super) trace: &'a mut Option<io::BufWriter<File>>,
+    pub(super) marks: &'a mut Option<Vec<Mark>>,
+    pub(super) seen: Option<(*const u8, usize)>, // `Qwen4::seen`, and its bytes a layer
+    pub(super) sums_written: &'a mut [Vec<f32>; 2],
+    pub(super) stale: &'a mut Vec<String>,
     pub(super) scores: &'a mut Option<crate::scores::Scores>,
     pub(super) events: &'a [[vk::Event; 2]],
     pub(super) slot: &'a [u32],
@@ -127,6 +145,7 @@ pub(super) struct CpuPart<'a> {
     pub(super) warm_up: Option<&'a WarmUp>,
     pub(super) x_back: *const u8,
     pub(super) cpu_out: *mut u8,
+    pub(super) bar: bool, // cpu_out is cpu_in, in VRAM the CPU writes (`Qwen4::cpu_bar`)
     pub(super) start_out: *mut u8,
     pub(super) mask_out: *mut u8,
     pub(super) hist: (usize, usize),
@@ -156,6 +175,10 @@ macro_rules! cpu_view {
             sum: &mut $m.sum,
             rows_waited: &mut $m.rows_waited,
             trace: &mut $m.trace,
+            marks: &mut $m.marks,
+            seen: $m.seen.as_ref().map(|(buffer, at)| (*at, buffer.size() as usize / $m.layers)),
+            sums_written: &mut $m.sums_written,
+            stale: &mut $m.stale,
             scores: &mut $m.scores,
             events: &$m.events,
             slot: &$m.slot,
@@ -164,6 +187,7 @@ macro_rules! cpu_view {
             warm_up: $m.warm_up.as_ref().filter(|_| $m.warm_now),
             x_back: $m.x_back,
             cpu_out: $m.cpu_bar.unwrap_or($m.cpu_out),
+            bar: $m.cpu_bar.is_some(),
             start_out: $m.start_out,
             mask_out: $m.mask_out,
             hist: $m.hist,
@@ -314,6 +338,43 @@ impl CpuPart<'_> {
                 *sum += w * o;
             }
         }
+        if let Some((at, stride)) = self.seen {
+            // The layer before's sum as the GPU had it after its join, word by word: the sum the
+            // CPU wrote, or the one it wrote a layer earlier (what the GPU's memory held before),
+            // or neither. Safety: as for the marks below.
+            if l == 0 {
+                self.sums_written.iter_mut().for_each(|s| s.clear());
+            } else {
+                let got = unsafe { std::slice::from_raw_parts(at.add((l - 1) * stride) as *const u32, count * d) };
+                let [written, before] = &self.sums_written;
+                let wrong: Vec<usize> = (0..count * d).filter(|&i| got[i] != written[i].to_bits()).collect();
+                if let (Some(&first), Some(&last)) = (wrong.first(), wrong.last()) {
+                    let old = if before.is_empty() { "?".to_string() } else { wrong.iter().filter(|&&i| got[i] == before[i].to_bits()).count().to_string() };
+                    let lines: std::collections::BTreeSet<usize> = wrong.iter().map(|&i| i / 16).collect();
+                    self.stale.push(format!("position {} layer {}: {} of {} words not written ({old} of them the layer before's), words {first} to {last}, in {} lines of 64 bytes", self.pos, l - 1, wrong.len(), count * d, lines.len()));
+                }
+            }
+            self.sums_written.swap(0, 1);
+            self.sums_written[0].clear();
+            self.sums_written[0].extend_from_slice(&self.sum[..count * d]);
+        }
+        if let Some(marks) = self.marks.as_mut() {
+            // What the GPU handed over, read again now that the CPU has used it: the same, unless
+            // the GPU wrote it after the CPU saw the event.
+            let again: Vec<u32> = back.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+            for t in 0..count {
+                let cpu = pairs.iter().any(|pair| pair.0 == t);
+                // The GPU's copy of the layer before's sum, made at that layer's join, which is done:
+                // this layer's picks came after it. Safety: `seen` holds a short run's rows a layer.
+                let seen = match self.seen.filter(|_| l > 0) {
+                    Some((at, stride)) => fnv(unsafe { std::slice::from_raw_parts(at.add((l - 1) * stride + t * d * 4) as *const u32, d) }.iter().copied()),
+                    None => 0,
+                };
+                let parts = |w: &[u32]| (if cpu { fnv(w[t * d..][..d].iter().copied()) } else { 0 }, fnv(w[count * d + t * 3 * used..][..3 * used].iter().copied()));
+                let ((h, picks), now) = (parts(&words), parts(&again));
+                marks.push(Mark { pos: self.pos + t, layer: l, h, picks, sum: fnv_f(&self.sum[t * d..][..d]), moved: now != (h, picks), seen });
+            }
+        }
         let t6 = Instant::now();
         // After the experts: what `get` gave stays valid until the store's next call.
         match &self.read_rule {
@@ -346,6 +407,10 @@ impl CpuPart<'_> {
         // below, and the CPU writes again only once the GPU has set the next layer's to_cpu, behind
         // that kernel.
         unsafe { std::ptr::copy_nonoverlapping(bytes(&self.sum).as_ptr(), self.cpu_out, count * d * 4) };
+        if self.bar && join_read() {
+            // Safety: the last word just written, in VRAM mapped for the program's life.
+            unsafe { crate::gpu::landed(self.cpu_out.add(count * d * 4 - 4)) };
+        }
         if let Some(w) = self.warm_up {
             w.done(l); // the warm-up's read of this layer's wait stops
         }

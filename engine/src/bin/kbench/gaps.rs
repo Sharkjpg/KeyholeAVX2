@@ -1,6 +1,6 @@
 //! What runs around a kernel costs: a dispatch, a barrier and the step's hand-off (`kbench
 //! gaps`), a product right after the GPU had little to do (`kbench ramp`), and the hand-off as
-//! a race test (`kbench race`).
+//! a race test (`kbench race`), and the CPU's sum written into VRAM as one (`kbench barrace`).
 
 use crate::model::{filled, q8_bytes, Fill, D};
 use crate::step::{encoder, timed, Clock};
@@ -392,6 +392,133 @@ pub fn race(rounds: usize, per: usize, fence: bool) {
         });
     }
     println!("the hand-off as a race, {rounds} rounds in command buffers of {per}{}: rows the GPU copied from RAM that were not what the CPU wrote before its set: {to_gpu}; rows the CPU read on the GPU's signal that were not what the GPU copied: {to_cpu} ({:.1} us a round)", if fence { ", a fence before each set" } else { "" }, t0.elapsed().as_secs_f64() * 1e6 / rounds as f64);
+}
+
+/// A kernel that copies `src` into `dst`, a word a thread: a layer's first kernel's read of the
+/// CPU's sum, as `bar_race` has it.
+const COPY_ROWS: &str = r#"
+@group(0) @binding(0) var<storage, read> src: array<u32>;
+@group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x < arrayLength(&src)) {
+        dst[id.x] = src[id.x];
+    }
+}
+"#;
+
+/// A kernel that reads `w` once over, as the cache warm-up reads the next layer's weights while
+/// the GPU waits for the CPU (qwen4/warm.rs): every thread four vec4s a round, the workgroups
+/// taking rounds in turn; it writes `sink` only where the words come to a value they do not.
+const READ_ALL: &str = r#"
+@group(0) @binding(0) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> sink: array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    var acc = vec4<u32>(0u);
+    var at = group.x * 1024u + lane;
+    let n = arrayLength(&w);
+    loop {
+        if (at >= n) {
+            break;
+        }
+        acc ^= w[at] ^ w[min(at + 256u, n - 1u)] ^ w[min(at + 512u, n - 1u)] ^ w[min(at + 768u, n - 1u)];
+        at += groups.x * 1024u;
+    }
+    if (all(acc == vec4<u32>(0x9e3779b9u))) {
+        sink[0] = acc.x;
+    }
+}
+"#;
+
+/// The hand-off of a step's or short run's CPU sum as the engine makes it with KEYHOLE_JOIN on,
+/// its default, as a race test: `rounds` rounds in command buffers of `per`. Each round the CPU
+/// writes `count` rows of D floats of its own straight into VRAM over the card's BAR
+/// (`Gpu::vram_mapped`: the engine's cpu_in) and sets an event (`Gpu::set`, a store fence first);
+/// the GPU, waiting for it inside the command buffer as the engine's join does
+/// (`wait_for_cpu_kernels`), reads the rows with a kernel, as a layer's first kernel reads them,
+/// into rows of its own in VRAM, and signals; the CPU writes the next round's rows on that signal,
+/// so the GPU is always waiting when the CPU sets. At the end every round's rows are checked
+/// against what the CPU wrote. With `read`, the CPU reads the last word it wrote back before the
+/// set (`gpu::landed`), as the engine does unless KEYHOLE_JOIN_READ=0. With `busy` MiB, before
+/// each wait a kernel reads that much of VRAM, as the engine's cache warm-up reads while the CPU
+/// computes (`READ_ALL`), so that the card's memory is busy when the CPU writes. With `pause`, the
+/// thread gives up the core between its writes and the set: `yield` (`yield_now`) or `sleep` (a
+/// sleep of the least length), so that it may go on on another core. Counts the rounds and the
+/// words that differ.
+pub fn bar_race(rounds: usize, per: usize, count: usize, read: bool, busy: usize, pause: Option<&str>) {
+    let gpu = Gpu::new().expect("a GPU");
+    let reader = (busy > 0).then(|| {
+        let pipe = gpu.kernel(READ_ALL, &[]);
+        let (w, sink) = (gpu.storage((busy as u64) << 20), gpu.storage(256));
+        let bind = gpu.bind(&pipe, &[&w, &sink]);
+        (pipe, bind)
+    });
+    let bytes = (count * D * 4) as u64;
+    let (cpu_in, _, _, cpu_bar) = gpu.vram_mapped(bytes).expect("VRAM the CPU writes (Resizable BAR)");
+    let (dst, staging) = (gpu.storage(per as u64 * bytes), gpu.staging(per as u64 * bytes));
+    let pipe = gpu.kernel(COPY_ROWS, &[]);
+    let binds: Vec<BindGroup> = (0..per)
+        .map(|r| {
+            let entries = [
+                wgpu::BindGroupEntry { binding: 0, resource: cpu_in.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &dst, offset: r as u64 * bytes, size: std::num::NonZeroU64::new(bytes) }) },
+            ];
+            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &entries })
+        })
+        .collect();
+    let events: Vec<[vk::Event; 2]> = (0..per).map(|_| [gpu.event(), gpu.event()]).collect();
+    let row = |round: usize| -> Vec<u32> { (0..(count * D) as u32).map(|i| (round as u32) << 16 ^ i).collect() };
+    let (mut wrong, mut words, t0) = (0, 0, Instant::now());
+    for batch in 0..rounds.div_ceil(per) {
+        events.iter().flatten().for_each(|&e| gpu.reset(e));
+        let mut enc = encoder(&gpu);
+        for (r, [seen, set]) in events.iter().enumerate() {
+            if let Some((pipe, bind)) = &reader {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(80, 1, 1);
+            }
+            gpu.wait_for_cpu_kernels(&mut enc, *set);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipe);
+                pass.set_bind_group(0, &binds[r], &[]);
+                pass.dispatch_workgroups((count * D).div_ceil(256) as u32, 1, 1);
+            }
+            gpu.signal_cpu(&mut enc, *seen);
+        }
+        enc.copy_buffer_to_buffer(&dst, 0, &staging, 0, per as u64 * bytes);
+        gpu.queue.submit([enc.finish()]);
+        for (r, [seen, set]) in events.iter().enumerate() {
+            let mine = row(batch * per + r);
+            // Safety: cpu_bar is `bytes` of VRAM mapped for the program's life; the GPU reads it
+            // only after the event below, and this write comes after its read of the last round's.
+            unsafe { std::ptr::copy_nonoverlapping(mine.as_ptr() as *const u8, cpu_bar, bytes as usize) };
+            match pause {
+                Some("yield") => std::thread::yield_now(),
+                Some("sleep") => std::thread::sleep(std::time::Duration::from_micros(1)),
+                _ => {}
+            }
+            if read {
+                // Safety: the last word just written, in the same mapped VRAM.
+                unsafe { keyhole_engine::gpu::landed(cpu_bar.add(bytes as usize - 4)) };
+            }
+            gpu.set(*set);
+            gpu.wait_for_gpu(*seen);
+        }
+        gpu.read(&[&staging], |_, got| {
+            for (r, got) in got.chunks_exact(bytes as usize).enumerate() {
+                let bad = got.chunks_exact(4).zip(row(batch * per + r)).filter(|(g, w)| u32::from_le_bytes([g[0], g[1], g[2], g[3]]) != *w).count();
+                (wrong, words) = (wrong + (bad > 0) as usize, words + bad);
+            }
+        });
+    }
+    let busy = if busy > 0 { format!(", {busy} MiB of VRAM read by a kernel before each wait") } else { String::new() } + &pause.map_or(String::new(), |p| format!(", the thread's {p} between its writes and the set"));
+    println!("the CPU's sum written into VRAM over the BAR, {rounds} rounds of {count} rows of {D} floats in command buffers of {per}{}{busy}: rounds whose rows the GPU's kernel read otherwise than the CPU wrote them before its set: {wrong}, {words} words in all ({:.1} us a round)", if read { ", the last word read back before each set" } else { "" }, t0.elapsed().as_secs_f64() * 1e6 / rounds as f64);
 }
 
 fn bytemuck_u32(words: &[u32]) -> &[u8] {

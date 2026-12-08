@@ -1568,6 +1568,70 @@ its first tokens (the system prompt changed: one of the five), and a second conv
 between two requests of the first, which overwrites the positions the first one filed.
 The control was not run (it was paused).
 
+### The going-back gate's rare failure
+
+2026-12-08, on main `95a7877` (after the fifth round). The gate printed "the same bits at 0 of
+9 rows" once in 23 runs of `da90ee6`, the first run of a job after a run of Qwen4-35B-A3B's
+4-bit-experts file. `engine back ... --trials N` now repeats the whole check N times in one
+load, each trial held against the first, and says for a trial that parts which read parted,
+at which position and layer, whether the GPU's hand-over (h′ and picks) or the CPU's sum
+differed first, and whether the GPU's copy of the layer before's sum after its join was the sum
+the CPU wrote; the gate's own output now also prints the hashes of the first prompt's reply and
+of the read from zero beside the one after going back. The gate's command with `--trials N`:
+
+| circumstance | processes | trials | as the first |
+|---|---|---|---|
+| alone, 5 of them a copy of the executable never run before (a load of 21 to 23 s for 16), 4 the first run after the 4-bit-experts file | 10 | 64 | 64 |
+| 12 busy loops on the 16 threads of the CPU, the build as main has it | 7 | 113 | 107 |
+| the same, `KEYHOLE_ONE_PASS=0` / `KEYHOLE_JOIN=0` / `KEYHOLE_WARM=0` / `KEYHOLE_FETCH=0` | 1 each | 18 / 18 / 17 / 18 | all / all / all / 17 |
+| the same, the build before the fifth round (`13057a4`) / at `--vram-gb 5` | 1 each | 17 / 14 | all / all |
+
+Every load had 3,255 experts in VRAM (1,808 at `--vram-gb 5`), none "NOT pinned". In the 7 trials
+that parted, the first difference was always the GPU's hand-over at some layer of some position
+(layers 17, 21, 23, 32, 35, 37, in runs of four and in written steps, recurrent and attention
+layers alike), with every CPU sum before it the same: the GPU's part of a layer started from
+something else. In the one such trial run with the GPU's copy recorded, the GPU had position 57's
+sum of layer 34 after the join other than the CPU wrote it, there and nowhere else in the
+trial, and the next layer parted. Two of the seven parted in the first read, one of them before
+the checkpoint that the read after going back continues: the failure of record. The switches'
+zeros are not significant at that rate (a run of 18 has none one time in three).
+
+The hand-off is older than the fifth round (`62683fa`, in `13057a4` too): the CPU part's thread
+writes a layer's sum straight into the next layer's input in VRAM, over the card's BAR, as
+posted writes; then a store fence; then it sets the event, which the driver keeps elsewhere. The
+GPU's join waits for the event alone, and nothing else in the engine writes that memory or reads
+it before the event. The fence orders the two as the processor sees them; that it does not order
+their arrival at the card, so that the GPU can find the event set while some of the sum is still
+on its way, is the reading of the counts here, not a separate proof. `kbench barrace`, the
+same hand-off alone (rows written over the BAR, the event set, a kernel behind the GPU's wait
+reading them), read 0 of 400,000 rounds otherwise than written, of four rows and of one, with the
+CPU idle and with 12 busy loops, and 0 of 150,000 with a kernel reading 1 to 64 MiB of VRAM before
+each wait: alone, with the CPU's other threads at rest, the writes always arrived first. **The
+fix**: the CPU part reads the last word of the sum back over the BAR before it sets the event
+(`gpu::landed`; `KEYHOLE_JOIN_READ=0` turns it off). The link delivers a read after the posted
+writes sent before it, so once the word is back the sum is in VRAM. What the GPU held in place of
+the sum was not seen: the run that recorded it parted only before that record said what it was.
+
+| the fix, 12 busy loops | processes | trials | as the first | the GPU's copy of a sum otherwise than written |
+|---|---|---|---|---|
+| on (the default now) | 4 | 68 | 68 | none |
+| off, as before (the rows above) | 7 | 113 | 107 | 1 of the 2 runs that recorded it |
+
+At 5.3% 68 trials have none one time in 40. Its cost, Qwen4-35B-A3B's 4-bit-experts file with the
+head as the app runs it (600 tokens following a kept chat text, `--ctx 262144`, one job, off and on
+in turn): written 151.04 and 150.71 tok/s off, 152.71 and 150.55 on, no difference beyond the
+runs' spread. In `kbench barrace` the read added 0.3 us to a round of four rows and 1.4 us to one
+of a row.
+
+```
+$E back $MFLASH $F/qwen-warm-wiki-300.bin $F/qwen-ref-code-tokens.bin --vram-gb 9 --still --batch 4 --tokens 8 --at 40 --trials 17   # 175 s under 12 busy loops
+engine/target/release/kbench.exe barrace 100000 256 4 [read] [busy=MIB]
+```
+
+Not run: the gate's three variants and the unit tests on the final code; the CPU part of a
+checking run in halves and the drafting head's hand-offs, which write into RAM and the join
+copies, and are not changed.
+
 ## Deeper passes where the head is sure: faster on one reply, not where it counts
 
 What was tried: a pass that drafts past three, with a stop rule by depth. Since 2026-11-30 a pass

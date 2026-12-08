@@ -496,17 +496,92 @@ fn back(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usize) 
         m.gpu.wait();
         (1e3 * t0.elapsed().as_secs_f64(), new, vram.zip(m.gpu.vram()).map_or(0, |(before, after)| after.1 as i64 - before.1 as i64))
     };
-    let (first_s, _, _, first_picks) = reply(&mut m, &first, None)?;
+    // With --trials N the whole of it again N - 1 times in this process, from a reset, each
+    // held against the first: a fault that comes once in many runs shows in one load. Each
+    // read's layers are then marked as the CPU's part saw them (`Qwen4::marks`), so that a
+    // trial that parts says where.
+    let trials = args.iter().position(|a| a == "--trials").map_or(1, |i| args[i + 1].parse::<usize>().expect("--trials needs a count"));
+    if trials > 1 {
+        m.marks = Some(vec![]);
+        let (buffer, at) = m.gpu.host((m.layers * m.short * m.d * 4) as u64, true);
+        m.seen = Some((buffer, at));
+    }
+    let marked = |m: &mut Qwen4| m.marks.as_mut().map(std::mem::take).unwrap_or_default();
+    let m_short = m.short;
+    let (first_s, first_written, first_logits, first_picks) = reply(&mut m, &first, None)?;
+    let first_marks = marked(&mut m);
     let (held, (keep_ms, new, vram)) = (m.pos, keep(&mut m));
     let t0 = Instant::now();
     let same = m.rewind(d);
     m.gpu.wait();
     let back_ms = 1e3 * t0.elapsed().as_secs_f64();
     let (after_s, written, after, after_picks) = reply(&mut m, &second[same..], None)?;
+    let after_marks = marked(&mut m);
     let (again_ms, again_new, _) = keep(&mut m);
     let (bytes, kept) = (m.carried(0).map(|(_, one, _, _)| one).sum::<u64>(), m.checkpoints.iter().map(|c| c.pos).collect::<Vec<usize>>());
     m.reset();
     let (before_s, _, before, before_picks) = reply(&mut m, &second, Some(&written))?;
+    let marks = [first_marks, after_marks, marked(&mut m)];
+    // Where a trial's read parts from the first trial's: the run's position and the layer, and
+    // whether what the GPU handed the CPU differs there or only the CPU's sum.
+    let parted = |what: &str, ours: &[Mark], first: &[Mark]| {
+        // The GPU's copy of a layer's CPU sum after its join against the sum the CPU wrote: the
+        // marks of a run are by layer, then position, so a position's layer before is a run's
+        // positions back.
+        let mut stale = vec![];
+        for (i, m) in ours.iter().enumerate().filter(|(_, m)| m.layer > 0) {
+            let before = ours[..i].iter().rev().find(|b| b.pos == m.pos && b.layer + 1 == m.layer);
+            if before.is_some_and(|b| b.sum != m.seen) {
+                stale.push(format!("{} {}", m.pos, m.layer - 1));
+            }
+        }
+        let stale = if stale.is_empty() { String::new() } else { format!("; in {what} the GPU's copy of the CPU's sum after the join was not the sum written at {} (position layer: {})", stale.len(), stale.iter().take(6).cloned().collect::<Vec<_>>().join(", ")) };
+        let moved = ours.iter().filter(|m| m.moved).count();
+        let moved = if moved > 0 { format!("; in {what} the hand-over changed while the CPU used it at {moved} layers of positions") } else { String::new() };
+        let same = |a: &Mark, b: &Mark| (a.pos, a.layer, a.h, a.picks, a.sum) == (b.pos, b.layer, b.h, b.picks, b.sum);
+        let at = match ours.iter().zip(first).position(|(a, b)| !same(a, b)) {
+            Some(i) => {
+                let (a, b) = (&ours[i], &first[i]);
+                // The positions of that layer of the run that part there, and how.
+                let run: Vec<String> = ours.iter().zip(first).filter(|(o, f)| o.layer == a.layer && o.pos.abs_diff(a.pos) < m_short && !same(o, f)).map(|(o, f)| format!("{}{}{}{}", o.pos, if o.h != f.h { " h" } else { "" }, if o.picks != f.picks { " picks" } else { "" }, if o.sum != f.sum { " sum" } else { "" })).collect();
+                let how = if a.h != b.h || a.picks != b.picks { "the GPU's hand-over differs" } else { "the CPU's sum differs, the GPU's hand-over is the same" };
+                format!("; {what} parts at position {}, layer {}: {how} (there: {})", a.pos, a.layer, run.join(", "))
+            }
+            None if ours.len() != first.len() => format!("; {what} has {} marks for {}", ours.len(), first.len()),
+            None => String::new(),
+        };
+        at + &moved + &stale
+    };
+    let vocab = m.vocab;
+    let same_bits = |a: &[f32], b: &[f32]| a.chunks_exact(vocab).zip(b.chunks_exact(vocab)).filter(|(a, b)| a.iter().zip(b.iter()).all(|(a, b)| a.to_bits() == b.to_bits())).count();
+    let hashes = [fnv_f(&first_logits), fnv_f(&after), fnv_f(&before)];
+    let mut alike = 0;
+    for trial in 2..=trials {
+        m.reset();
+        let (s0, w0, l0, _) = reply(&mut m, &first, None)?;
+        let m0 = marked(&mut m);
+        keep(&mut m);
+        let at = m.rewind(d);
+        m.gpu.wait();
+        let (s1, w1, l1, _) = reply(&mut m, &second[at..], None)?;
+        let m1 = marked(&mut m);
+        keep(&mut m);
+        m.reset();
+        let (s2, _, l2, _) = reply(&mut m, &second, Some(&w1))?;
+        let m2 = marked(&mut m);
+        let now = [fnv_f(&l0), fnv_f(&l1), fnv_f(&l2)];
+        let fine = now == hashes && w0 == first_written && w1 == written && at == same && same_bits(&l1, &l2) == tokens + 1;
+        alike += fine as usize;
+        let stale = std::mem::take(&mut m.stale);
+        let wheres = [("the first read", &m0, &marks[0]), ("the read after going back", &m1, &marks[1]), ("the read from zero", &m2, &marks[2])].map(|(what, ours, first)| parted(what, ours, first)).concat();
+        println!("trial {trial}: the same bits at {} of {} rows; the first prompt's reply {:016x}, after going back {:016x}, from zero {:016x}; reads of {s0:.2}, {s1:.2} and {s2:.2} s{}{wheres}", same_bits(&l1, &l2), tokens + 1, now[0], now[1], now[2], if fine { "" } else { ": NOT as the first trial" });
+        for line in stale {
+            println!("  the GPU had a CPU sum otherwise than written after its join: {line}");
+        }
+    }
+    if trials > 1 {
+        println!("trials: {alike} of {} as the first", trials - 1);
+    }
 
     println!("a checkpoint: {bytes} bytes of RAM, {:.1} experts' worth; at most {CHECKPOINTS}, one where a batch ends and one every {EVERY} written positions", bytes as f64 / m.store.expert_bytes() as f64);
     let memory = |new: bool| if new { ", its memory allocated" } else { "" };
@@ -542,6 +617,9 @@ fn back(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usize) 
     let (equal, prompts) = (bits.iter().filter(|&&same| same).count(), if bits[0] { "among them" } else { "not among them" });
     println!("its reply's logits after going back, against those from zero: the same bits at {equal} of {rows} rows (the row the prompt gives {prompts}), the same most likely token at {top}, KL {:.1e} on average and {worst:.1e} at most", sum / rows as f64);
     println!("  after going back they hash to {:016x}", fnv_f(&after));
+    // Which read parted, if two did: the first prompt's reply (whose state the checkpoint
+    // holds) and the read from zero, beside the read after going back.
+    println!("  the first prompt's reply hashes to {:016x}, the second's from zero to {:016x}", hashes[0], hashes[2]);
     Ok(())
 }
 

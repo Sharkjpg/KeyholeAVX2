@@ -1201,6 +1201,25 @@ pub fn bytes(v: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 4) }
 }
 
+/// Waits until what this thread wrote into VRAM over the card's link (`Gpu::vram_mapped`) is in
+/// VRAM, given the last word it wrote there: drains the core's write-combining buffers onto the
+/// link (`wrote_host`), then reads that word back. The link delivers a read after the writes sent
+/// before it, so once the word has come back the writes are there; the fence after the read keeps
+/// every later store, the event that tells the GPU among them, behind it. It added 0.3 us to a
+/// round of `kbench barrace` of 4 rows and 1.4 us to one of a row.
+///
+/// Safety: `last` is mapped VRAM, readable as a u32.
+pub unsafe fn landed(last: *const u8) {
+    wrote_host();
+    let _ = unsafe { std::ptr::read_volatile(last as *const u32) };
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::x86_64::_mm_mfence()
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Ends this thread's writes into a host buffer that the GPU will copy from (`Gpu::host` with
 /// `read` false: memory the CPU does not cache, which a driver gives as write-combined memory).
 /// A store there can stay in the core's write-combining buffers after the write returns, and a

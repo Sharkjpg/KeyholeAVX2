@@ -53,6 +53,10 @@ pub const TB: usize = 4;
 /// positions, on as many rows a workgroup as leave the matrix enough workgroups. A token's
 /// products took 7.15, 7.52, 7.63 and 8.11 ms for these runs in the kernel of 1 row and 8 positions,
 /// and take 3.03, 3.53, 3.60 and 4.62 so: within 0.03 ms of each matrix in its fastest shape.
+/// Runs of 5 and 6 of a matrix of 8,192 rows or more take 4 x 5 and 2 x 6, where 4 x 8 computed 8
+/// positions for them: on UD-IQ4_XS's attn_qkv_gate (12,288 x 2,048 in Q5_K) 53.4 us to 48.3 a
+/// run of 5, 53.9 to 51.1 a run of 6, and on its output matrix (248,320 x 2,048 in Q6_K) 966 to
+/// 938 and 980 to 958 (kbench kqshort, the same bits in every shape).
 pub fn run_shape(rows: usize, cols: usize, count: usize) -> (usize, usize) {
     match count {
         0..=2 if rows >= 65536 => (1, 2),
@@ -62,6 +66,8 @@ pub fn run_shape(rows: usize, cols: usize, count: usize) -> (usize, usize) {
         3..=4 if rows >= 2048 && cols >= 2048 => (2, 2),
         3..=4 if cols <= 512 => (1, 4),
         3..=4 => (1, 1),
+        5 if rows >= 8192 => (4, 5),
+        6 if rows >= 8192 => (2, 6),
         _ if rows >= 8192 => (4, 8),
         _ if rows >= 2048 => (4, 4),
         _ if rows >= 1024 && cols >= 1024 => (2, 2),
@@ -1294,7 +1300,7 @@ mod tests {
 
     /// The shapes of `product` the tests hold to the step's bits: a batch's in the engine and
     /// kbench's, and every one a short run takes.
-    const SHAPES_TESTED: [(usize, usize); 9] = [(RB, TB), (4, 8), (1, 1), (1, 2), (2, 2), (1, 4), (4, 4), (8, 4), (1, 8)];
+    const SHAPES_TESTED: [(usize, usize); 11] = [(RB, TB), (4, 8), (1, 1), (1, 2), (2, 2), (1, 4), (4, 4), (8, 4), (1, 8), (4, 5), (2, 6)];
 
     /// The same for `product_blocked`: every shape and blocks `batch_shape` gives, and blocks small
     /// enough that a matrix of 37 rows for 11 positions has blocks cut by its edges.

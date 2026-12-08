@@ -26,7 +26,7 @@ fn products_of(kind: Kq) -> &'static str {
 /// other products have theirs (`Product`, open.rs `prod_on`): a step's, a row a half-workgroup and a
 /// position a workgroup, with its workgroups for all the rows (y and z, kquant_kernels::
 /// product_groups); and for runs of more than one position, each with the most positions it serves
-/// and its grid, x the positions a workgroup takes: runs of up to 2, 4 and SHORT positions in the
+/// and its grid, x the positions a workgroup takes: runs of up to 2, 4, 5, 6 and SHORT positions in the
 /// shapes kquant_kernels::run_shape gives the matrix, then a batch's in the shape and blocks
 /// kquant_kernels::batch_shape gives it. Each gives a row and a position the step's bits
 /// (kquant_kernels.rs, the test `dense_products_of_a_step_and_of_a_batch`), so a batch gives a
@@ -35,7 +35,7 @@ fn products_of(kind: Kq) -> &'static str {
 pub(super) struct KProduct {
     pub(super) step: usize,
     pub(super) grid: [u32; 2],
-    pub(super) runs: [(usize, usize, [u32; 3]); 4],
+    pub(super) runs: [(usize, usize, [u32; 3]); 6],
 }
 
 /// The kernels of a product of `rows` rows of `cols` weights in `kind`, writing its rows from
@@ -49,7 +49,9 @@ pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
     let narrow = (row == rows && kk::narrow_rows(cols)).then_some(kk::Shape { threads: 8, rows: 1 });
     let step = make(name, (placed(narrow.map_or_else(|| kk::product(kind, 1, 1), |shape| kk::step_as(kind, cols, shape))), constants.clone()));
     let (_, y, z) = narrow.map_or_else(|| kk::product_groups(rows, 1, 1, 1), |shape| kk::groups_of(rows, 1, kk::rows_a_group(shape)));
-    let runs = [2, 4, SHORT, usize::MAX].map(|most| {
+    // Runs of 5 and 6 in shapes of their own (kquant_kernels::run_shape; KEYHOLE_FIVE_SIX=0: SHORT's, as before).
+    let five_six = std::env::var_os("KEYHOLE_FIVE_SIX").is_none_or(|v| v != "0");
+    let runs = [2, 4, 5, 6, SHORT, usize::MAX].map(|most| {
         if let (Some(_), true) = (narrow, most <= SHORT) {
             return (most, step, [1, y, z]);
         }
@@ -59,7 +61,7 @@ pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
                 ((r, t), kk::product_blocked(kind, r, t, br, bp))
             }
             false => {
-                let (r, t) = kk::run_shape(rows, cols, most);
+                let (r, t) = kk::run_shape(rows, cols, if five_six || !(5..=6).contains(&most) { most } else { SHORT });
                 ((r, t), kk::product(kind, r, t))
             }
         };

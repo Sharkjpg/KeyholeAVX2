@@ -93,7 +93,12 @@ faster than the one before it ([qwen4-35b.md](qwen4-35b.md), "The drafting head 
 its hash on `da90ee6`, but the going-back gate (CONTRIBUTING.md) once in 23 runs: its first run gave "the same bits at
 0 of 9 rows" and `566e9443fe2b84f3`, after a job of the 4-bit-experts file; the 22 runs after it, three of them after
 such a job, gave `2ccb92608d152a86`, as did 6 runs of the build before the round, and one each of the round's
-branches alone and of `da90ee6` with `KEYHOLE_FETCH=0` or `KEYHOLE_ONE_PASS=0`. The cause was not found.
+branches alone and of `da90ee6` with `KEYHOLE_FETCH=0` or `KEYHOLE_ONE_PASS=0`. Repeated in one process
+(`back --trials`) it parted in none of 64 trials alone and in 6 of 113 with 12 busy loops on the CPU, each time
+at a layer whose CPU sums before it were the same, once with the GPU's copy of the layer before's sum other than
+the CPU wrote it. The sum goes into VRAM over the card's BAR and the event that tells the GPU is set in RAM: the
+engine now reads the sum's last word back before setting it, and 68 trials under the same load all held, at no
+cost to the 35B's written speed beyond the runs' spread ([qwen.md](qwen.md#the-going-back-gates-rare-failure)).
 
 **Reading and writing after the fourth round of 2026-12-07** (the same file and text; the round's start `8b63c8f`
 against `2442db6`, A B A in one job a load; [qwen4-35b.md](qwen4-35b.md), "A fourth round on reading and writing";

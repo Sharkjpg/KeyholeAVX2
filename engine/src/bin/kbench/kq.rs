@@ -417,6 +417,13 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
     let (out_src, rows_out) = kk::experts_out_sized(kinds[2], ff);
     let (k_in, k_out) = (gpu.kernel(&kk::experts_in(kinds[0]), &constants), gpu.kernel(&out_src, &constants));
     let t_in = gpu.kernel(&kk::experts_in_together(kinds[0]), &constants);
+    // With the positions together, KBENCH_DOWN=THREADSxROWS: down in that shape
+    // (kquant_kernels::experts_out_as), the positions in y. The same bits as down's.
+    let shaped_out: Option<(ComputePipeline, usize, bool)> = std::env::var("KBENCH_DOWN").ok().map(|v| {
+        let (t, r) = v.split_once('x').expect("KBENCH_DOWN=THREADSxROWS");
+        let shape = kk::Shape { threads: t.parse().expect("threads"), rows: r.parse().expect("rows") };
+        (gpu.kernel(&kk::experts_out_as(kinds[2], ff, shape), &constants), shape.rows, false)
+    });
     let t = std::fs::read(trace).expect("the routing trace");
     let word = |i: usize| u32::from_le_bytes(t[4 * i..4 * i + 4].try_into().unwrap()) as usize;
     let (layers, tokens, used) = (word(0), word(1), word(2));
@@ -424,11 +431,11 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
     let picks = |token: usize, l: usize| -> Vec<u32> { t[16 + (token * layers + l) * used..][..used].iter().map(|&e| e as u32).collect() };
     const WINDOWS: usize = 64;
     println!("{}'s layers {layer} to {}: gate and up {}, down {}, {:.2} MB an expert; {WINDOWS} runs of consecutive tokens of {} ({tokens} tokens), us a layer on the GPU's clock (median of {rounds} rounds, each the best of 3)", path.file_name().unwrap().to_string_lossy(), layer + 7, kinds[0].name(), kinds[2].name(), layout.bytes() as f64 / 1e6, trace.file_name().unwrap().to_string_lossy());
-    let xin = gpu.weights(bytes(&crate::cpu::floats(4 * cols, 3)));
-    let (act, mix) = (gpu.storage((4 * 12 * ff * 4) as u64), gpu.storage((4 * cols * 4) as u64));
+    let xin = gpu.weights(bytes(&crate::cpu::floats(8 * cols, 3)));
+    let (act, mix) = (gpu.storage((8 * 12 * ff * 4) as u64), gpu.storage((8 * cols * 4) as u64));
     let mut r = Rng::new(7);
-    type Case<'a> = (&'a str, &'a ComputePipeline, (u32, u32, u32), Vec<(wgpu::BindGroup, wgpu::BindGroup)>, f64, f64, &'a ComputePipeline);
-    for count in 1..=4usize {
+    type Case<'a> = (&'a str, &'a ComputePipeline, (u32, u32, u32), Vec<(wgpu::BindGroup, wgpu::BindGroup)>, f64, f64, &'a ComputePipeline, (u32, u32, u32));
+    for count in [1usize, 2, 3, 4, 5, 6, 8] {
         let cases: &[&str] = if count == 1 { &["as built", "positions together"] } else { &["as built", "positions together", "each expert once", "random"] };
         let mut made: Vec<Case> = vec![];
         for &case in cases {
@@ -464,17 +471,20 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
                 "positions together" => (&t_in, (USED as u32, count as u32, (ff / kk::ROWS_IN) as u32)),
                 _ => (&k_in, ((ff / kk::ROWS_IN) as u32, USED as u32, count as u32)),
             };
-            let ko = &k_out;
+            let (ko, grid_out) = match (case, &shaped_out) {
+                ("positions together", Some((k, rows, true))) if count > 1 => (k, (count as u32, (cols / rows) as u32, 1)),
+                ("positions together", Some((k, rows, false))) => (k, ((cols / rows) as u32, count as u32, 1)),
+                _ => (&k_out, ((cols / rows_out) as u32, count as u32, 1)),
+            };
             let binds = routeds.iter().enumerate().map(|(k, b)| (gpu.bind(ki, &[b, &hots[k % 8].1, &xin, &act]), gpu.bind(ko, &[b, &hots[k % 8].1, &act, &mix]))).collect();
-            made.push((case, ki, grid_in, binds, pairs as f64 / WINDOWS as f64, distinct as f64 / WINDOWS as f64, ko));
+            made.push((case, ki, grid_in, binds, pairs as f64 / WINDOWS as f64, distinct as f64 / WINDOWS as f64, ko, grid_out));
         }
-        let grid_out = ((cols / rows_out) as u32, count as u32, 1);
         // Every window's sums as built and with the positions together: the same bits.
         let sums = |m: &Case| -> Vec<u32> {
             let mut all = vec![];
             for (i, o) in &m.3 {
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
-                pass(&mut enc, &[(m.1, i, m.2), (m.6, o, grid_out)]);
+                pass(&mut enc, &[(m.1, i, m.2), (m.6, o, m.7)]);
                 let mut out = vec![0f32; count * cols];
                 gpu.finish(enc, &mix, &gpu.staging((count * cols * 4) as u64), &mut out);
                 all.extend(out.iter().map(|v| v.to_bits()));
@@ -486,11 +496,11 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
         // [case][gate and up, down, both] samples
         let mut times = vec![[vec![], vec![], vec![]]; made.len()];
         for _ in 0..rounds {
-            for (c, (_, ki, grid_in, binds, _, _, ko)) in made.iter().enumerate() {
+            for (c, (_, ki, grid_in, binds, _, _, ko, grid_out)) in made.iter().enumerate() {
                 for part in 0..3 {
                     let steps: Vec<(&ComputePipeline, &wgpu::BindGroup, (u32, u32, u32))> = binds
                         .iter()
-                        .flat_map(|(i, o)| [(*ki, i, *grid_in), (*ko, o, grid_out)])
+                        .flat_map(|(i, o)| [(*ki, i, *grid_in), (*ko, o, *grid_out)])
                         .enumerate()
                         .filter(|(s, _)| part == 2 || s % 2 == part)
                         .map(|(_, s)| s)
@@ -499,7 +509,7 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
                 }
             }
         }
-        for (c, (case, _, _, _, pairs, distinct, _)) in made.iter().enumerate() {
+        for (c, (case, _, _, _, pairs, distinct, _, _)) in made.iter().enumerate() {
             let [a, b, both] = [0, 1, 2].map(|p| median(&times[c][p]) * 1e6);
             let bits = match (*case, same[c]) {
                 ("as built" | "each expert once" | "random", _) => "",
@@ -773,6 +783,10 @@ pub fn gpu(path: &Path) {
 /// with experts of `ff` (Ornith-1.5-35B-A3B's, from `engine timing`). None for another file.
 fn engine_products(model: &Model) -> Option<Vec<(Kq, usize, usize, usize)>> {
     let (q4, q6) = (Kq::Q4k, Kq::Q6k);
+    // Qwen4-35B-A3B's UD-IQ4_XS: attn_qkv_gate in Q5_K (30 layers), hc_attn_up and hc_ffn_up and the output in Q6_K.
+    if model.g.tensors.get("blk.0.attn_qkv_gate.weight").is_some_and(|t| Kq::of(t.typ) == Some(Kq::Q5k)) {
+        return Some(vec![(Kq::Q5k, 12288, 2048, 30), (q6, 8192, 256, 80), (q6, 248320, 2048, 1)]);
+    }
     (model.cols == 2048 && model.ff == 512).then(|| {
         vec![
             (q6, 8192, 2048, 14),
@@ -818,15 +832,15 @@ fn rows_of(model: &mut Model, kq: Kq, rows: usize, cols: usize, copies: usize) -
 /// or in the grid's own order.
 type Candidate = (String, usize, usize, Option<(usize, usize)>);
 
-/// kbench kqshort MODEL [ROUNDS]: the products of a short run, 2 to 8 positions, on the matrices a
+/// kbench kqshort MODEL [ROUNDS] [COUNTS]: the products of a short run (COUNTS: 2,3,4,8 unless given), on the matrices a
 /// token's layers have (`engine_products`), in the shapes rows a half-workgroup x positions a
 /// workgroup, each checked for the bits of the step's kernel at every position: what the run's
 /// products take, matrix by matrix and for the token, with the kernel the engine gave such a run
 /// (1 x 8) against the fastest.
-pub fn short(path: &Path, rounds: usize) {
-    const SHAPES: [(usize, usize); 11] = [(1, 1), (1, 2), (2, 2), (4, 2), (1, 4), (2, 4), (4, 4), (8, 4), (1, 8), (2, 8), (4, 8)];
+pub fn short(path: &Path, rounds: usize, counts: &[usize]) {
+    const SHAPES: [(usize, usize); 15] = [(1, 1), (1, 2), (2, 2), (4, 2), (1, 4), (2, 4), (4, 4), (8, 4), (1, 8), (2, 8), (4, 8), (4, 5), (4, 6), (4, 7), (2, 6)];
     let candidates: Vec<Candidate> = SHAPES.iter().map(|&(r, t)| (format!("{r}x{t}"), r, t, None)).collect();
-    products(path, rounds, &[2, 3, 4, 8], &candidates, true);
+    products(path, rounds, counts, &candidates, true);
 }
 
 /// kbench kqlong MODEL [COUNT] [ROUNDS]: the same for a long piece of COUNT positions (1,354, the

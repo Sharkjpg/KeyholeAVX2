@@ -1065,6 +1065,17 @@ pub struct Qwen4 {
     /// With KEYHOLE_TRACE=FILE, a line of hashes per layer of every step and batch, to find where
     /// two runs first differ (`traced`).
     trace: Option<io::BufWriter<File>>,
+    /// With Some (`engine back --trials`), every layer of every position of a run in one piece as
+    /// the CPU's part saw it (`Mark`). Kept in memory, so that two reads in one process can be
+    /// held against each other without the trace's other way of making the commands (`whole`).
+    marks: Option<Vec<Mark>>,
+    /// With marks: where each layer's join copies cpu_in as the GPU has it after its wait (in RAM,
+    /// a short run's rows a layer), for the next layer's CPU part to hold against the sum it wrote.
+    seen: Option<(Buffer, *const u8)>,
+    /// With `seen`: the CPU's sums of the run's last two layers as it wrote them, and a line for
+    /// each layer whose sum the GPU had otherwise after its join: what it had instead.
+    sums_written: [Vec<f32>; 2],
+    stale: Vec<String>,
     times: Option<Times>, // with KEYHOLE_TIMES: where a step's time goes
     scores: Option<crate::scores::Scores>, // with KEYHOLE_SCORES: the router's best experts, written (scores.rs)
     watch: Option<Watch>, // with KEYHOLE_BUDGET: a line a second of VRAM and of the tokens written
@@ -1175,6 +1186,23 @@ fn mask_to_host(slot: &[u32], store: &Store, experts: usize, mask_out: *mut u8, 
     // GPU copies layer l's only after the CPU sets the event that follows this write.
     unsafe { std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, mask_out.add(l * MASKS as usize), MASK as usize) };
     crate::gpu::wrote_host(); // the first layer's is handed over by a submission, not an event
+}
+
+/// A layer of a position as the CPU's part of a run saw it (`Qwen4::marks`): the hash of the h′
+/// the GPU handed over, where the CPU computes one of the position's picks (the GPU writes it only
+/// then: 0 elsewhere), of the picks with their weights, and of the CPU's sum; and whether the h′
+/// and picks read again after the sum were other than at first.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Mark {
+    pub(super) pos: usize,
+    pub(super) layer: usize,
+    pub(super) h: u64,
+    pub(super) picks: u64,
+    pub(super) sum: u64,
+    pub(super) moved: bool,
+    /// The hash of the layer before's CPU sum for the position as the GPU had it after its join
+    /// (`Qwen4::seen`), to hold against that layer's `sum`; 0 at the first layer.
+    pub(super) seen: u64,
 }
 
 fn fnv(words: impl Iterator<Item = u32>) -> u64 {

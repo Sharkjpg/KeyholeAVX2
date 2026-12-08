@@ -294,9 +294,12 @@ impl Qwen4 {
         // A step's and a run of up to 4 positions' delta rule with each head's rows among four
         // threads a column (k::delta_relay; KEYHOLE_RELAY=0: a step's DELTA and a run's
         // k::delta_runs, as before): the same bits.
+        // Runs of 5 to 8 positions take the relay too, in chunks of four positions (KEYHOLE_RELAY_SHORT=0:
+        // k::delta_runs, as before): the same bits (`kbench rewrites delta`, runs of 5 and 8).
         let relay = std::env::var_os("KEYHOLE_RELAY").is_none_or(|v| v != "0");
+        let relay_short = std::env::var_os("KEYHOLE_RELAY_SHORT").is_none_or(|v| v != "0");
         let (delta, few) = match relay {
-            true => (make("delta rule", (k::delta_relay(4), delta_constants.clone())), 4),
+            true => (make("delta rule", (k::delta_relay(4), delta_constants.clone())), if relay_short { SHORT } else { 4 }),
             false => (make("delta rule", (k::delta(), delta_constants.clone())), 1),
         };
         // Runs of more than one position keep each column of the state in registers: the same bits.
@@ -1619,6 +1622,10 @@ impl Qwen4 {
             inputs: vec![],
             mixed: vec![],
             routed: vec![],
+            marks: None,
+            seen: None,
+            sums_written: Default::default(),
+            stale: vec![],
             trace: std::env::var_os("KEYHOLE_TRACE").map(|path| io::BufWriter::new(File::create(path).expect("KEYHOLE_TRACE names a file that cannot be written"))),
             times: std::env::var_os("KEYHOLE_TIMES").map(|_| Times::default()),
             scores: crate::scores::Scores::from_env(&g, layers, experts, d, used)?,

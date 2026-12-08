@@ -160,6 +160,7 @@ pub(super) struct Enc<'a> {
     pub(super) hist: (usize, usize),
     pub(super) no_wait: bool,
     pub(super) bar: bool, // the CPU's sums written into cpu_in by the CPU (`Qwen4::cpu_bar`)
+    pub(super) seen: Option<&'a Buffer>, // `Qwen4::seen`
     pub(super) record: bool,
     pub(super) whole: bool, // every layer's h′ to RAM, whatever the picks: `record`, the router's scores, the trace
     pub(super) recorded: usize,
@@ -201,6 +202,7 @@ macro_rules! enc {
             hist: $m.hist,
             no_wait: $m.no_wait,
             bar: $m.cpu_bar.is_some(),
+            seen: $m.seen.as_ref().map(|(buffer, _)| buffer),
             record: $m.record,
             whole: $m.record || $m.scores.is_some() || $m.trace.is_some(),
             layers: $m.layers,
@@ -373,6 +375,10 @@ impl Enc<'_> {
                 self.gpu.wait_for_cpu(enc, self.events[l][1]);
                 enc.copy_buffer_to_buffer(&self.cpu_host, 0, &self.cpu_in, 0, rows);
             }
+        }
+        // With `seen` (`engine back --trials`), the CPU's sum as the GPU has it now, into RAM.
+        if let Some(seen) = self.seen {
+            enc.copy_buffer_to_buffer(self.cpu_in, 0, seen, l as u64 * (seen.size() / self.layers as u64), rows);
         }
         if l + 1 == self.hist.0 {
             enc.copy_buffer_to_buffer(&self.start_host, rows, &self.ple_in, 0, rows);
