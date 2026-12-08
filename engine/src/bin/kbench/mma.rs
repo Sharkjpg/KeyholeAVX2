@@ -59,7 +59,7 @@ pub fn probe() {
     println!("int8 x int8 -> int32: {} of 256 as the CPU's{}", 256 - bad_i, if bad_i > 0 { format!(" (first: got {} for {})", got[256], (0..16).map(|k| ai(0, k) as i64 * bi(k, 0) as i64).sum::<i64>()) } else { String::new() });
     println!("(A B) d e + (A B) / 2, d and e loaded with a stride of 0: {} of 256 as the CPU's", 256 - bad_g);
     println!("components a thread holds: {}, the subgroup's size {}, subgroups a workgroup {}", got[1024], got[1025], got[1026]);
-    let held: Vec<String> = (0..64).map(|t| format!("{}", (0..4).map(|j| format!("{}", got[768 + 4 * t + j] as u32)).collect::<Vec<_>>().join(","))).collect();
+    let held: Vec<String> = (0..64).map(|t| (0..4).map(|j| format!("{}", got[768 + 4 * t + j] as u32)).collect::<Vec<_>>().join(",")).collect();
     println!("thread t's first four components (16 r + c): {}", held.join(" "));
 }
 
@@ -109,7 +109,7 @@ pub fn q8(count: usize, rounds: usize, all: bool) {
         for p in 0..count {
             let spread = (2f32).powf(r.unit() * 12.0 - 6.0);
             for v in xs[p * cols..(p + 1) * cols].iter_mut() {
-                let big = if r.next() % 64 == 0 { 30.0 } else { 1.0 };
+                let big = if r.next().is_multiple_of(64) { 30.0 } else { 1.0 };
                 *v = (r.unit() * 2.0 - 1.0) * spread * big;
             }
         }

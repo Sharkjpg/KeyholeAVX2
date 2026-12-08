@@ -36,11 +36,15 @@ pub(super) struct KProduct {
     pub(super) step: usize,
     pub(super) grid: [u32; 2],
     pub(super) runs: [(usize, usize, [u32; 3]); 6],
+    /// A long piece's kernel on the card's matrix units (crate::mma) for runs of mma::from()
+    /// positions or more, with its grid as `runs` give theirs: where the device has the units,
+    /// for every packing.
+    pub(super) mma: Option<(usize, [u32; 3])>,
 }
 
 /// The kernels of a product of `rows` rows of `cols` weights in `kind`, writing its rows from
 /// element `at` on of a position's row of `row` elements (`row` equal to `rows`: the whole row).
-pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, kind: Kq, rows: usize, cols: usize, row: usize, at: usize) -> KProduct {
+pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, kind: Kq, rows: usize, cols: usize, row: usize, at: usize, units: bool) -> KProduct {
     let name = products_of(kind);
     let constants = vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64)];
     let placed = |source: String| if row == rows { source } else { k::into(source, row, at) };
@@ -68,7 +72,13 @@ pub(super) fn kproduct(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
         let (_, y, z) = kk::product_groups(rows, 1, r, t);
         (most, make(name, (placed(source), constants.clone())), [t as u32, y, z])
     });
-    KProduct { step, grid: [y, z], runs }
+    use crate::mma::{Codes, SHAPE};
+    let codes = Codes::of(kind);
+    let mma = units.then(|| {
+        let tiles = rows.div_ceil(SHAPE.rt as usize);
+        (make(name, (crate::mma::marker(codes, rows, cols, row, at), vec![])), [SHAPE.pt, 256, tiles.div_ceil(256) as u32])
+    });
+    KProduct { step, grid: [y, z], runs, mma }
 }
 
 /// The packing of a tensor of the model's file, if it is one of these. Such a tensor loads as

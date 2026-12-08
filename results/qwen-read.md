@@ -2,7 +2,7 @@
 
 **Status:** A study of where a prompt's time goes (2026-11-26), written as measurement with nothing built, then extended. Where its first sections say a lever was not built, the later sections report what was: see "The batch's rows lent to experts" and, for the drive after the file was written anew, "The file written anew" and "The drive by read size" (2026-11-29). Numbers of the day: [now.md](now.md).
 
-In this file: [In short](#in-short) · [The ranked list](#3-the-ranked-list) · [The batch's rows lent to experts](#the-batchs-rows-lent-to-experts-2026-11-27) · [The file written anew](#the-file-written-anew) · [The drive by read size](#the-drive-by-read-size-one-matrix-a-read-stays-2026-11-29) · [Two pieces a layer at a time](#two-pieces-a-layer-at-a-time-2026-12-04) · [Qwen4-35B-A3B's read: the GPU's part](#qwen4-35b-a3bs-read-the-gpus-part-2026-12-04)
+In this file: [In short](#in-short) · [The ranked list](#3-the-ranked-list) · [The batch's rows lent to experts](#the-batchs-rows-lent-to-experts-2026-11-27) · [The file written anew](#the-file-written-anew) · [The drive by read size](#the-drive-by-read-size-one-matrix-a-read-stays-2026-11-29) · [Two pieces a layer at a time](#two-pieces-a-layer-at-a-time-2026-12-04) · [Qwen4-35B-A3B's read: the GPU's part](#qwen4-35b-a3bs-read-the-gpus-part-2026-12-04) · [A long piece's products on the card's matrix units](#a-long-pieces-products-on-the-cards-matrix-units-2026-12-09)
 
 A study of 2026-11-26. A prompt is read in
 pieces of up to 1,024 positions; the kernel work of the last two days went into a written token. The
@@ -1520,3 +1520,227 @@ chat prompt kept the same most likely token at 597 of 599 positions (4-bit exper
   and with 8 units a row only 8 of them have one. Its Q5_K attn_qkv_gate (12,288 rows of 2,048) takes
   0.138 at 5.5 T. A thread a row (kquant_rows.rs) would fit both with PRODUCT's sums; by an estimate, not
   a measurement, it is worth about a tenth of the read while the GPU is its bound. Not built here.
+
+## A long piece's products on the card's matrix units (2026-12-09)
+
+At a full context's load (Qwen4-35B-A3B, 16-bit keys, a context of 262,144: some 1,900 experts in VRAM) a
+long read waits for the GPU, and the GPU's part of a piece is mostly products: WGSL's fused multiply-adds
+on f32, some 5 T multiply-adds a second (1.35 T for UD-IQ4_XS's Q6_K products of 256 inputs, by the
+previous section), where the card's matrix units do 47.7 T. This section puts a long piece's products on
+the units (`VK_KHR_cooperative_matrix`), each block's numbers summed exactly in integers before one fixed
+sum in f32.
+
+**In short:**
+- **The units from SPIR-V the engine writes itself.** wgpu's shader language has no cooperative
+  matrices and no shader compiler is part of the engine, so `engine/src/mma.rs` writes these kernels as
+  SPIR-V words with a small emitter of its own, and wgpu takes them as they are (`Gpu::spirv_kernel`, its
+  SPIR-V passthrough). The device enables the extension, 16-bit floats and 8-bit integers in kernels
+  where it offers them. `KEYHOLE_MMA=0` enables nothing and every product keeps its kernel;
+  `KEYHOLE_MMA=dense` keeps the experts by expert off the units; `KEYHOLE_MMA_FROM=N` is the shortest run
+  that takes them (512).
+- **Int8 limbs, int32 sums.** A position's 32 numbers of a block share one power of two and become int32s
+  (every number within 2^-7 of the block's largest keeps its 24 bits); their four bytes are limbs, which
+  the units multiply by the int8 weights and sum in int32 exactly, in any order. Each output then adds its
+  blocks in one fixed order in f32. A position's output has the same bits whatever the piece, the tile
+  or the number of positions computed with it.
+- **Runs of 512 positions or more** take the units: every dense product in Q8_0, Q4_K, Q5_K, Q6_K or
+  IQ4_XS but the output matrix, and Qwen4-35B-A3B's experts by expert, in IQ4_NL, Q8_0 and the K-quants
+  of every UD file but UD-IQ4_XS, whose experts keep the row kernel: on the units its read was no faster
+  (below). Flash-Next's experts keep theirs too: on the units they were slower (below, not understood).
+  Steps, short runs and shorter pieces keep their kernels, so every gate prints its hash as before.
+- **The read of 50,000 tokens at a full context's load,** against the same build with `KEYHOLE_MMA=0`:
+  the 4-bit-experts file 1,116.23 → **1,317.58** tok/s (+18.0%), UD-IQ4_XS 1,089.09 → **1,232.75**
+  (+13.2%), UD-Q4_K_M 912.57 → **1,133.84** (+24.2%), UD-Q5_K_M 898.54 → **1,100.67** (+22.5%).
+- **The bits:** with every product of the 46-token gates on the units (`KEYHOLE_MMA_FROM=9`), all picks
+  are the lab's and the KL is as before, on seven files. On a long read the units' distance from the
+  build without them is of the size of that build's own with its sums in another order (one sample each,
+  from below the controls to above them), and two runs with them keep the same bytes.
+
+### The units on this card
+
+`kbench mma probe` runs one product of each kind from words `mma.rs` writes, against the CPU:
+
+- The driver lists products of 16 × 16 × 16 at a subgroup's scope: f16 into f16 or f32, and int8 or uint8
+  on either side into int32. It runs these kernels in subgroups of 64 threads, each thread holding 4 of a
+  16 × 16 matrix of 32-bit numbers (thread t the components (4j + t / 16, t % 16)).
+- int8 × int8 into int32: 256 of 256 components as the CPU's. f16 × f16 into f32: 70 of 256, on inputs
+  whose every product and sum is exact in f32 (-0.12500018 for -0.125): the card's f16 products do not
+  add as f32 does, so f16 limbs were not taken (`docs/negative-results.md`).
+- `kbench mma rate 2000 8`: 47.7 T multiply-adds a second for int8 and for f16 alike, 31 clocks a product
+  of 16 × 16 × 16 on a SIMD; the f32 fused multiply-adds' floor is 11.5 T (the seventeenth pass of
+  [qwen-kernels.md](qwen-kernels.md)).
+
+### The arithmetic
+
+For a block of 32 weights, each its block's scale times an integer q of int8 (Q8_0's quants; IQ4_NL's and
+IQ4_XS's levels, -127 to 113; Q4_K's and Q5_K's codes, 0 to 31; Q6_K's codes less 32), and a position's 32
+numbers x of f32:
+
+- E, the largest exponent among the block's 32 numbers, gives S = 157 - E (at most 126), and
+  m = x 2^S becomes an int32 toward zero: |m| < 2^31. A number within 2^-7 of the block's largest keeps
+  all of its 24 bits; a smaller one is cut at 2^-31 of the largest.
+- m = l3 2^24 + l2 2^16 + l1 2^8 + l0, its four bytes, l3 signed. The units sum q l1 over the block, then
+  2^8 times that plus the sum of q l0 in the same int32, and likewise for l3 and l2: each sum below 2^31,
+  exact in any order.
+- Each output then adds, block after block in their order:
+  `t = fma(f32(2^8 s3 + s2), 2^16, f32(2^8 s1 + s0))`, `y = fma(d, t 2^-S, y)`, with d the block's scale
+  (IQ4_XS's d (ls - 32), Q4_K's and Q5_K's d sc). Q4_K and Q5_K add `fma(-dmin m, Σx, y)`, Σx the
+  position's sum of the block's numbers made from its limbs' integer sums in the same way. Q6_K's scales
+  are of 16 weights: each half of a block is summed apart (the same limbs, one step of 16 each), and each
+  output adds the first half's, then the second's.
+
+Numbers cut into slices whose products integer units sum exactly are the Ozaki scheme's
+([prior-art.md](../docs/prior-art.md#exact-products-of-floating-point-numbers-on-integer-matrix-units-2026-12-09));
+here only the inputs are cut, the weights being integers already.
+
+The same operations in the same order for every position, so a position's bits do not depend on the
+others: `kbench mma q8` gives the same bits run again, with the positions moved by 5, and in every shape
+of workgroup; the gates below print the same hashes with the experts' columns of 64 pairs or 32, and the
+dense products' tiles of 64 rows or 128. A step or a short run computed this way would have its batch's
+bits; they keep their kernels, which would change the gates' hashes.
+
+### A product in kbench
+
+`kbench mma q8 1024 5`, the linear layers' input product (12,352 × 2,048 Q8_0) of a piece of 1,024: random
+int8 quants, inputs of 2^-6 to 2^6 a position with one number in 64 thirty times larger, eight positions
+against the CPU in f64 (the error over the sum of the products' magnitudes):
+
+| | us | T multiply-adds a second | error: largest, mean |
+|---|---|---|---|
+| the batch's kernel as built | 5,175 | 5.01 | 3.92e-8, 5.99e-9 |
+| the units, 128 rows × 64 positions a workgroup (the engine's: 64 × 64) | 3,490 (3,549) | 7.42 (7.30) | 1.28e-7, 8.46e-9 |
+
+The units' larger error is their sum over a row's 64 blocks: one chain of fused multiply-adds, where the
+batch's kernel sums a row over 64 threads by halving. Both are within f32's rounding of the sum. On the
+units' clock the kernel does 64 products of 16 × 16 × 16 a subgroup and block, then 2 conversions, 2 fused
+multiply-adds and a multiply an output (`kbench mma isa 64,64,2,2`: 116 registers, no scratch): 63% of
+the units' rate. The experts by expert take workgroups of 128 rows and 32 pairs (an expert's pairs in a
+piece are fewer than a run's positions): on the 4-bit-experts file 0.58 us a pair → 0.55 and 0.57, the read
+1,212.76 → 1,230.33 tok/s (one run each, in two jobs).
+
+### The read
+
+A prompt of 50,000 tokens of code at a full context's load, with the app's flags, `KEYHOLE_MMA=0` and with
+the units in turn in one rig job (one run each):
+
+```
+export KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_KV16=1 KEYHOLE_SPARE_GB=0.6
+KEYHOLE_TIMES=1 KEYHOLE_MMA=0 $E run $MQ4E $C4/warm-wiki-1200.bin PROMPT --tokens 2 --ctx 262144 --ram-gb 16 --vram-gb 3.361 --head $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf
+# then KEYHOLE_MMA=1; and the same with $MUX
+```
+
+On the build with the previous section's row kernel and scratch from RAM:
+
+| | 4-bit-experts file, without / with | UD-IQ4_XS, without / with |
+|---|---|---|
+| the read | 1,116.23 / **1,317.58** tok/s | 1,089.09 / **1,232.75** tok/s |
+| experts in VRAM | 1,899 | 1,972 |
+| a piece's layer up to its picks, on the GPU's clock (pieces of 2,048) | 28.8 / 20.7 ms | 31.9 / 22.1 ms |
+| the VRAM experts by expert | 0.69 and 0.70 / 0.53 and 0.54 us a pair | 0.59 / 0.58 (the row kernel in both) |
+| a pair of pieces' layer (the first two pairs) | 97.1 and 88.7 / 88.6 and 74.5 ms | 98.7 and 90.7 / 91.6 and 80.0 ms |
+
+How it came, on the builds before (each step one rig job, `KEYHOLE_MMA=0` then the units):
+
+| the units take | 4-bit-experts file | UD-IQ4_XS |
+|---|---|---|
+| the dense Q8_0 products | 1,028.05 → 1,196.98 (+16.4%) | 829.79 → 871.04 (+5.0%) |
+| and the IQ4_NL experts by expert | 1,018.97 → 1,212.76 (+19.0%) | |
+| and UD-IQ4_XS's IQ4_XS and Q4_K experts | | 831.37 → 987.82 (+18.8%) |
+| and attn_qkv_gate in Q5_K | | 833.06 → 1,018.53 (+22.3%) |
+| and the mixers' up products in Q6_K | | 837.49 → 1,151.77 (+37.5%) |
+
+The other UD files' experts by expert take kquant_kernels' experts_many without the units (UD-Q5_K_M:
+gate and up Q5_K, down Q6_K; UD-Q4_K_M: gate and up IQ4_XS, Q4_K or Q5_K by layer, down Q5_K or Q6_K),
+and VRAM holds fewer of them at a full context's load:
+
+| | UD-Q4_K_M, without / with | UD-Q5_K_M, without / with |
+|---|---|---|
+| the read | 912.57 / **1,133.84** tok/s | 898.54 / **1,100.67** tok/s |
+| experts in VRAM | 1,460 | 1,460 |
+| a piece's layer up to its picks, on the GPU's clock | 28.3 / 20.8 ms | 28.4 / 22.0 ms |
+| the VRAM experts by expert | 0.91 / 0.61 us a pair | 0.93 / 0.63 us a pair |
+
+With the dense products alone on the units (`KEYHOLE_MMA=dense`), in a job of its own, UD-Q4_K_M read at
+1,059.02 tok/s and with its experts too at 1,147.80 (its experts 0.88 and 0.89 us a pair, then 0.60 and
+0.61).
+
+The 8-bit file (`$MQ4`), whose experts are Q8_0, at the same load with the chat prompt of 10,000 tokens
+(`$C/qwen-keep/chat.bin`; VRAM holds 1,005 experts), `KEYHOLE_MMA=dense` then 1 in one job: 652.42 and
+655.82 tok/s, its experts by expert 0.70 and 0.71 us a pair, then 0.52 and 0.54; its read waits for the
+CPU's experts and the drive.
+
+**UD-IQ4_XS's experts on the units against the row kernel.** On the build with the row kernel, the dense
+products on the units and the experts by expert on the row kernel (`KEYHOLE_MMA=dense`) or on the units
+too, two rig jobs, one in each order: 1,218.03 and 1,228.63 tok/s with the row kernel, 1,185.93 and
+1,217.21 with the units. The units' experts took 0.55 and 0.56 us a pair on the GPU's clock for the row
+kernel's 0.57 and 0.58, a third of a millisecond a piece-layer, and the read was no faster: the K-quants'
+experts keep their kernels (`docs/negative-results.md`).
+
+**Flash-Next.** Its experts, 640 wide (Qwen4-35B-A3B's are 512), were slower on the units than on the
+batch's kernel: in the chat prompt's pieces of 2,048 (`--batch 2048`, `KEYHOLE_MMA=dense` then 1, one rig
+job) 1.50 and 1.91 us a pair for 1.12 and 1.15, and in the code prompt's pieces of 677 3.13 for 1.54,
+about 136 and 65 pairs a VRAM expert (a layer's pairs over its experts in VRAM), where Qwen4-35B-A3B's
+pieces of 2,048 have about 250: a column's unfilled end costs the narrower runs more, but why the units
+are slower in pieces of 2,048 is not known. So its experts by
+expert keep the batch's kernel, and its dense products take the units: a piece's layer up to its picks
+15.7 → 10.4 ms on the GPU's clock. Its code prompt (`engine/fixtures/qwen-code-prompt.bin`, the default
+mode's flags of [now.md](now.md), two tokens written) read as fast either way, the first run of a job at
+202.97 and 202.89 tok/s and the second at 179.47 and 179.53, `KEYHOLE_MMA=0` and on in each order: the
+read waits for the CPU's experts and the drive.
+
+### The bits
+
+- **The gates at the default** (runs below 512 positions keep their kernels), on the final build:
+  `verify ... --vram-gb 9 --still --batch 46` the 4-bit-experts file's `7b1ae35bde8da98a`, UD-IQ4_XS's
+  `ccedd55e2892fec9`, UD-Q4_K_M's `60a33d67c58763ac`, UD-Q5_K_M's `bca5f6ec7b18dfa3`, UD-Q4_K_XL's
+  `381635b3faf68f69`, the 8-bit file's `c01cb1a95f03ab1d` and Flash-Next's `f6619eb5c28cdb77`, as of
+  record.
+- **Every product of the 46-token gates on the units** (`KEYHOLE_MMA_FROM=9`: runs of 9 positions or more;
+  `--long 1`: the experts by expert too), against the lab's reference, on the final build:
+
+| | picks | KL | hash (with `KEYHOLE_MMA=0`) |
+|---|---|---|---|
+| the 4-bit-experts file: the dense products, its IQ4_NL experts | all 1,840 | 1.3e-9 | `1d9f9214cf99d95d` (`37ceb692196c63f4`) |
+| UD-IQ4_XS: the dense products, attn_qkv_gate in Q5_K and the mixers' up in Q6_K among them | all 1,840 | -1.0e-9 | `4bfc8bdcc1a1ae7e` (`b1ebbd1b4c0f5633`) |
+| UD-Q4_K_M: the dense products, its experts in IQ4_XS, Q4_K, Q5_K and Q6_K | all 1,840 | -6.7e-10 | `70767f1bb25a9f1b` |
+| UD-Q5_K_M: the dense products (attn_qkv_gate in Q6_K), its Q5_K and Q6_K experts | all 1,840 | -2.2e-10 | `354251452ab99502` |
+| UD-Q4_K_XL: the dense products, its Q4_K, Q5_K and Q6_K experts | all 1,840 | 3.2e-11 | `2e3103faa7f3597a` |
+| the 8-bit file (`$MQ4`): the dense products, its Q8_0 experts | all 1,840 | -1.2e-9 | `49b733641abe33a2` (`7808730638d0570a`) |
+| Flash-Next: the dense products | all 2,208 | 1.3e-9 | `de6f68694a8b33ab` (with its experts on the units too, as they were for a while, `76ea91b0df88dc6f`) |
+
+- **A long read** (the chat prompt of 10,000 tokens, `$C/qwen-keep/chat.bin`, pieces of up to 2,048, then
+  250 tokens written; the read's flags above): a run with `KEYHOLE_MMA=0` keeps its reply (`--save`), and
+  runs follow it (`--follow`: the share of its most likely token and the mean KL over the 249 tokens after
+  the first). The controls are the build without the units with only its sums in another order. On the
+  final build:
+
+| following the kept run without the units | 4-bit-experts file | UD-IQ4_XS | UD-Q4_K_M |
+|---|---|---|---|
+| with the units | 98.4%, KL 6.87e-3 | 98.0%, 4.04e-3 | 97.2%, 8.60e-3 |
+| with the units, pieces of 1,024 | 99.2%, 3.98e-3 | 98.4%, 2.58e-3 | 98.0%, 2.88e-3 |
+| without them, pieces of 1,024 (`--batch 1024`) | 98.4%, 3.90e-3 | 98.8%, 2.33e-3 | 98.0%, 4.95e-3 |
+| without them, `KEYHOLE_PAIRS=0` | 97.6%, 1.31e-2 | 99.2%, 3.23e-3 | 98.0%, 5.53e-3 |
+
+  A long read's last bits move with any change of order (a near tie among a layer's picks then goes the
+  other way), and each line is one sample. On the 4-bit-experts file the units fall inside the controls;
+  on UD-IQ4_XS and UD-Q4_K_M in pieces of 2,048 above both of them, in pieces of 1,024 below; on the
+  build before the row kernel UD-IQ4_XS's fell between them (98.8%, 4.91e-3 for 5.12e-3 and 4.48e-3). Two
+  runs with the units kept the same 248,361,012 bytes, on each file.
+
+### Not done, not checked
+
+- UD-IQ4_XS's experts by expert keep the row kernel: on the units they were measured (above) and taken
+  out for that file. The other UD files' reads were timed on UD-Q4_K_M and UD-Q5_K_M, their long read
+  followed on UD-Q4_K_M alone.
+- The units' sum over a row's blocks is one chain of fused multiply-adds, with a larger error than the
+  batch kernel's halving (kbench's largest 1.28e-7 for 3.92e-8); two or four chains added at the end would
+  make it smaller, for more registers. Not tried.
+- The output matrix keeps its kernel: a piece computes it for its last position.
+- Why Flash-Next's experts are slower on the units was not looked into.
+- Steps and short runs on the units, which would give a step's and a batch's positions the same bits on
+  the new arithmetic, and change the gates' hashes once.
+- The kernel at 63% of the units' rate: its work around the products (each output's conversions and sums
+  a block) and the experts' down product's short walk (16 blocks).
+- The kernels are written for this driver's subgroups of 64 threads, 4 components a thread; a kernel that
+  finds another number writes NaN for every output, which a read shows at once. No other driver was
+  tried. A served session, the unit tests and the gates beyond the 46-token ones above were not run here.

@@ -78,9 +78,9 @@ pub(super) struct Grouped {
     pub(super) unit: u32,            // a slot's first word (IQ4_NL, Q8_0) or vec4 (K-quants, kquant_kernels::experts_many) in the scratch
     pub(super) units_of: Vec<u32>,   // [layer]: the same in its VRAM buffer, whose slots are its own (`Qwen4::ones`)
     pub(super) column: usize,        // most pairs a column of workgroups takes
-    /// Gate, up and down on the card's matrix units (crate::mma), for runs of mma::from()
-    /// positions or more, on the bind groups of `parts`' kernels: columns of mma::SHAPE.pt pairs.
-    pub(super) units: Option<[usize; 3]>,
+    /// [layer]: gate, up and down on the card's matrix units (crate::mma), for runs of mma::from()
+    /// positions or more, on the bind groups of `parts`' kernels: columns of mma::MANY.pt pairs.
+    pub(super) units: Option<Vec<[usize; 3]>>,
     /// A round of pairs holds every pair of its positions, so that a position's experts are
     /// added in the order of its picks in one run of the sum, as a step adds them (K-quants'
     /// kernels); otherwise rounds of `room` pairs by expert, whatever their positions (qwen4exp's).
@@ -1443,11 +1443,11 @@ impl Qwen4 {
         };
         let binds = binds[on as usize];
         // The matrix units' kernels for a long run (crate::mma), their columns of their own size.
-        let units = g.units.filter(|_| count >= crate::mma::from());
+        let units = g.units.as_ref().filter(|_| count >= crate::mma::from()).map(|u| u[l]);
         let (column, parts, tiles) = match units {
             Some(kernels) => {
-                let rt = crate::mma::SHAPE.rt as usize;
-                (crate::mma::SHAPE.pt as usize, kernels, [[self.store.ff.div_ceil(rt) as u32, 1], [self.d.div_ceil(rt) as u32, 1]])
+                let rt = crate::mma::MANY.rt as usize;
+                (crate::mma::MANY.pt as usize, kernels, [[self.store.ff.div_ceil(rt) as u32, 1], [self.d.div_ceil(rt) as u32, 1]])
             }
             None => (g.column, g.parts[l], g.tiles),
         };

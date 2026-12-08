@@ -17,6 +17,12 @@ pub fn wanted() -> bool {
     std::env::var_os("KEYHOLE_MMA").is_none_or(|v| v != "0")
 }
 
+/// Whether a long piece's experts by expert take the matrix units too: `KEYHOLE_MMA=dense` gives
+/// them to the dense products alone (to compare).
+pub fn experts() -> bool {
+    std::env::var_os("KEYHOLE_MMA").is_none_or(|v| v != "dense")
+}
+
 static SHAPES: OnceLock<Vec<String>> = OnceLock::new();
 
 /// The products the device's matrix units offer, as the driver lists them (`offered` keeps them):
@@ -142,6 +148,7 @@ pub mod op {
     pub const COOPERATIVE_MATRIX_MUL_ADD: u32 = 4459;
     pub const COOPERATIVE_MATRIX_LENGTH: u32 = 4460;
     pub const GROUP_NON_UNIFORM_U_MAX: u32 = 357;
+    pub const GROUP_NON_UNIFORM_I_ADD: u32 = 349;
     pub const S_GREATER_THAN_EQUAL: u32 = 175;
     pub const LOGICAL_OR: u32 = 166;
 
@@ -216,7 +223,7 @@ fn put(out: &mut Vec<u32>, op: u32, args: &[u32]) {
 fn text(s: &str) -> Vec<u32> {
     let mut bytes = s.as_bytes().to_vec();
     bytes.push(0);
-    while bytes.len() % 4 != 0 {
+    while !bytes.len().is_multiple_of(4) {
         bytes.push(0);
     }
     bytes.chunks(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
@@ -758,6 +765,25 @@ pub fn probe() -> Vec<u32> {
     s.finish()
 }
 
+/// Whether this device runs the matrix units' kernels as they are written: a subgroup of WAVE
+/// threads, each holding HELD components of a 16 x 16 matrix of 32-bit numbers, as `probe` reads
+/// them on the device. The kernels write NaN where that is not so (another vendor's subgroups, or
+/// another driver's), so `Gpu::new` turns the units off there and the engine keeps its kernels.
+pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
+    let kernel = gpu.spirv_kernel(&probe(), &[false, false]);
+    let out = gpu.storage(1028 * 4);
+    let inp = gpu.weights(&[0u8; 1056 * 4]);
+    let bind = gpu.bind(&kernel, &[&out, &inp]);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        crate::gpu::run(&mut pass, &kernel, &bind, (1, 1));
+    }
+    let mut got = [0f32; 1028];
+    gpu.finish(encoder, &out, &gpu.staging(1028 * 4), &mut got);
+    got[1024] == HELD as f32 && got[1025] == WAVE as f32
+}
+
 /// The subgroup's size the kernels are written for, and the components of a 16 x 16 matrix of
 /// 32-bit numbers that each of its threads holds: what this PC's driver gives a kernel of these
 /// (`kbench mma probe`). A kernel that finds another number writes NaN for every output.
@@ -784,17 +810,19 @@ pub fn from() -> usize {
     *FROM.get_or_init(|| std::env::var("KEYHOLE_MMA_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(512).max(9))
 }
 
-/// The source the engine's kernel maker (qwen4/open.rs `make`) takes for the matrix units' Q8_0
-/// product of `rows` rows of `cols` (`from_marker`).
-pub fn marker(rows: usize, cols: usize) -> String {
-    format!("mma q8 {rows} {}", cols / 32)
+/// The source the engine's kernel maker (qwen4/open.rs `make`) takes for the matrix units' product
+/// of a run's positions over `rows` rows of `cols` in `codes`, writing elements `at` on of a
+/// position's row of `row` (`from_marker`).
+pub fn marker(codes: Codes, rows: usize, cols: usize, row: usize, at: usize) -> String {
+    format!("mma run {codes:?} {rows} {} {row} {at}", cols / 32)
 }
 
 /// The source the engine's kernel maker takes for the matrix units' product of an expert's
-/// matrix `part` (0 gate, 1 up, 2 down) by expert, `rows` rows of `cols`, each matrix `matrix`
-/// words, IQ4_NL (or Q8_0 if `q8`), on the bindings of kernel `like` (qwen4_kernels::experts_many's).
-pub fn marker_many(q8: bool, part: usize, rows: usize, cols: usize, matrix: usize, like: usize) -> String {
-    format!("mma many {} {part} {rows} {} {matrix} {like}", if q8 { "q8" } else { "iq4" }, cols / 32)
+/// matrix by expert, `rows` rows of `cols` in `codes`, starting `at` words into the expert (vec4
+/// for the K-quants), on the bindings of kernel `like` (qwen4_kernels::experts_many's, or
+/// kquant_kernels::experts_many's).
+pub fn marker_many(codes: Codes, at: usize, rows: usize, cols: usize, like: usize) -> String {
+    format!("mma many {codes:?} {at} {rows} {} {like}", cols / 32)
 }
 
 /// The SPIR-V words of a `marker`'s or `marker_many`'s kernel, and the kernel whose bindings it
@@ -802,17 +830,24 @@ pub fn marker_many(q8: bool, part: usize, rows: usize, cols: usize, matrix: usiz
 pub fn from_marker(source: &str) -> Option<(Vec<u32>, Option<usize>)> {
     if let Some(rest) = source.strip_prefix("mma many ") {
         let v: Vec<&str> = rest.split(' ').collect();
-        let codes = if v[0] == "q8" { Codes::Q8 } else { Codes::Iq4 };
+        let codes = codes_named(v[0])?;
         let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
-        let (part, rows, blocks, matrix, like) = (n(1)?, n(2)?, n(3)?, n(4)?, n(5)?);
-        return Some((product(rows, blocks, SHAPE, codes, Rows::Expert { part, matrix }), Some(like as usize)));
+        let (at, rows, blocks, like) = (n(1)?, n(2)?, n(3)?, n(4)?);
+        let vec4 = matches!(codes, Codes::Iq4xs | Codes::Q4k | Codes::Q5k | Codes::Q6k);
+        return Some((product(rows, blocks, MANY, codes, Rows::Expert { at, vec4 }), Some(like as usize)));
     }
-    let (rows, blocks) = source.strip_prefix("mma q8 ")?.split_once(' ')?;
-    Some((q8(rows.parse().ok()?, blocks.parse().ok()?, SHAPE), None))
+    let v: Vec<&str> = source.strip_prefix("mma run ")?.split(' ').collect();
+    let codes = codes_named(v[0])?;
+    let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
+    Some((product(n(1)?, n(2)?, SHAPE, codes, Rows::Run { row: n(3)?, at: n(4)? }), None))
 }
 
-/// The shape the engine takes.
+/// The shape the engine takes for a run's products.
 pub const SHAPE: Shape = Shape { rt: 64, pt: 64, tr: 2, tp: 2 };
+
+/// The shape of the experts by expert: an expert's pairs in a piece are fewer than its positions,
+/// and a narrower column computes fewer past its last pair.
+pub const MANY: Shape = Shape { rt: 128, pt: 32, tr: 2, tp: 2 };
 
 impl Shape {
     /// The workgroups for `rows` rows and `count` positions, as the engine dispatches a product's
@@ -823,8 +858,9 @@ impl Shape {
     }
 }
 
-/// How a product's weights are stored, a matrix as the engine lays it out (kernels::split): the
-/// codes of every row's blocks of 32, then the blocks' fp16 scales two to a word.
+/// How a product's weights are stored, a matrix as the engine lays it out: Q8_0 and IQ4_NL as
+/// kernels::split (the codes of every row's blocks of 32, then the blocks' fp16 scales two to a
+/// word), the K-quants as kquant_kernels::pack.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Codes {
     /// Q8_0: a block's 32 int8 in 8 words.
@@ -833,20 +869,53 @@ pub enum Codes {
     /// weight 16 + j in its high one; a code's weight is its level (ggml's kvalues_iq4nl, -127 to
     /// 113: an int8).
     Iq4,
+    /// IQ4_XS (kquant_kernels' split): every block of 256's codes (IQ4_NL's, 128 bytes), then the
+    /// blocks' d, high scale bits and low scale bits (8 bytes); a unit of 32's scale is
+    /// d (ls - 32) with its 6-bit ls.
+    Iq4xs,
+    /// Q4_K as the file stores it: blocks of 256 of d, dmin, 12 bytes of 6-bit scales and mins,
+    /// 128 bytes of 4-bit codes; a unit of 32's weight is d sc q - dmin m.
+    Q4k,
+    /// Q5_K as the file stores it: Q4_K's, with 32 bytes of the codes' fifth bits before their low
+    /// four (176 bytes a block of 256), q of 0 to 31.
+    Q5k,
+    /// Q6_K (kquant_kernels' split): every block of 256's low four bits of its codes (128 bytes),
+    /// their two high bits (64 bytes) and its 16 int8 scales, then the blocks' d, two to a word; a
+    /// weight is d sc (q - 32), q of 0 to 63, with a scale for every 16 weights.
+    Q6k,
+}
+
+impl Codes {
+    /// A K-quant packing's codes.
+    pub fn of(kind: crate::kquants::Kq) -> Codes {
+        use crate::kquants::Kq;
+        match kind {
+            Kq::Q4k => Codes::Q4k,
+            Kq::Q5k => Codes::Q5k,
+            Kq::Q6k => Codes::Q6k,
+            Kq::Iq4xs => Codes::Iq4xs,
+        }
+    }
+}
+
+/// The codes `Codes`' Debug names.
+fn codes_named(name: &str) -> Option<Codes> {
+    [Codes::Q8, Codes::Iq4, Codes::Iq4xs, Codes::Q4k, Codes::Q5k, Codes::Q6k].into_iter().find(|c| format!("{c:?}") == name)
 }
 
 /// Which positions a workgroup takes, and whose matrix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Rows {
     /// A run's positions in order, the run's length in the uniform's second word (binding 0): the
-    /// bindings of the products' batch kernel (Pos, w, x, y).
-    Run,
+    /// bindings of the products' batch kernel (Pos, w, x, y); a position's outputs are elements
+    /// `at` on of its row of `row` in y.
+    Run { row: u32, at: u32 },
     /// A long piece's experts by expert (qwen4_kernels::experts_many's bindings: columns, w, x, y,
     /// xrow): workgroup column c takes up to `Shape::pt` (position, pick) pairs of one expert,
-    /// columns[c] = (its matrices' first word in w, the column's first pair, its pairs, 0); a
-    /// pair's input is row xrow[pair] of x, its output row `pair` of y; the matrix is the
-    /// expert's `part`-th (gate, up, down), each of `matrix` words.
-    Expert { part: u32, matrix: u32 },
+    /// columns[c] = (its matrices' first word in w, or vec4 if `vec4`, the column's first pair,
+    /// its pairs, 0); a pair's input is row xrow[pair] of x, its output row `pair` of y; the
+    /// matrix starts `at` words (or vec4) into the expert.
+    Expert { at: u32, vec4: bool },
 }
 
 /// IQ4_NL's levels (ggml's kvalues_iq4nl).
@@ -854,7 +923,7 @@ const LEVELS: [i32; 16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 
 
 /// `product` of a run's positions over Q8_0 weights: the dense products of a long piece.
 pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
-    product(rows, blocks, sh, Codes::Q8, Rows::Run)
+    product(rows, blocks, sh, Codes::Q8, Rows::Run { row: rows, at: 0 })
 }
 
 /// The product y = W x of a long piece on the matrix units, for `rows` rows of `blocks` blocks of
@@ -865,12 +934,15 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
 /// numbers x of a block share one power of two: with E the largest exponent among them,
 /// m = x 2^S, S = 157 - E (at most 126), is made an int32 (toward zero), so that |m| < 2^31: every
 /// number within 2^-7 of the block's largest keeps all of its 24 bits, and a smaller one is cut at
-/// 2^-31 of the largest. m's four bytes are four limbs, the top one signed: m = l3 2^24 + l2 2^16
-/// + l1 2^8 + l0. The matrix units sum q l over the block's 32 weights in int32, exactly and in
+/// 2^-31 of the largest. m's four bytes are four limbs, the top one signed:
+/// m = l3 2^24 + l2 2^16 + l1 2^8 + l0. The matrix units sum q l over the block's 32 weights in int32, exactly and in
 /// any order: s1 first, then 2^8 s1 + s0 in the same sum, and likewise 2^8 s3 + s2 (each below
 /// 2^31). Then each output adds, block after block, in this order:
 ///   t = fma(f32(2^8 s3 + s2), 2^16, f32(2^8 s1 + s0))
 ///   y = fma(d, t 2^-S, y)
+/// Q4_K and Q5_K then add fma(-dmin m, Σx, y), Σx the position's sum of the block's numbers made
+/// from its limbs' integer sums; Q6_K, whose scales are of 16 weights, sums each half of the block
+/// apart and adds the first half's, then the second's.
 /// The same numbers in the same order whatever the tile, the workgroup or the number of
 /// positions: a position's output has the same bits however many positions are computed with it.
 /// Each block's numbers are asked of the memory while the block before is multiplied.
@@ -880,8 +952,20 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
     assert!(wr * wp == waves && wr * 16 * sh.tr == sh.rt && wp * 16 * sh.tp == sh.pt, "a shape of four subgroups");
     let per = THREADS / sh.pt; // threads a position takes while its limbs are made
     let vals = 32 / per; // numbers of the block each of them takes
-    let bw = if codes == Codes::Q8 { 8 } else { 4 }; // words of a row's block of codes
-    assert!(per * sh.pt == THREADS && vals % 4 == 0 && sh.rt * bw % THREADS == 0 && sh.rt <= THREADS);
+    let bw = match codes {
+        Codes::Q8 | Codes::Q4k | Codes::Q5k | Codes::Q6k => 8,
+        Codes::Iq4 | Codes::Iq4xs => 4,
+    }; // words of a row's block of codes
+    let sw = match codes {
+        Codes::Q8 | Codes::Iq4 => 1,
+        Codes::Iq4xs | Codes::Q6k => 2,
+        Codes::Q4k | Codes::Q5k => 4,
+    }; // words of a row's block's scales
+    let nb = blocks / 8; // a K-quant row's blocks of 256
+    let tables = matches!(codes, Codes::Iq4 | Codes::Iq4xs);
+    let mins = matches!(codes, Codes::Q4k | Codes::Q5k);
+    let halves = codes == Codes::Q6k; // a unit's halves of 16 weights have scales of their own
+    assert!(per * sh.pt == THREADS && vals.is_multiple_of(4) && (sh.rt * bw).is_multiple_of(THREADS) && sh.rt <= THREADS);
     let (ast, lst) = (32u32, 32u32); // bytes between rows of the weights, between positions of a limb
     let mut s = Spv::new([THREADS, 1, 1], &[op::FLOAT16, op::INT8, op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_ARITHMETIC, op::GROUP_NON_UNIFORM_CLUSTERED, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
     let (u, i, f, h) = (s.u32t(), s.i32t(), s.f32t(), s.f16t());
@@ -891,14 +975,14 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
     let h2 = s.ty(op::TYPE_VECTOR, &[h, 2]);
     let u3 = s.ty(op::TYPE_VECTOR, &[u, 3]);
     let (pp, columns) = match by {
-        Rows::Run => (s.uniform4(0), 0),
+        Rows::Run { .. } => (s.uniform4(0), 0),
         Rows::Expert { .. } => (0, s.storage(0, u4, 16)),
     };
     let w = s.storage(1, u, 4);
     let x = s.storage(2, v4, 16);
     let y = s.storage(3, f, 4);
     let xrow = match by {
-        Rows::Run => 0,
+        Rows::Run { .. } => 0,
         Rows::Expert { .. } => s.storage(4, u, 4),
     };
     let group = s.builtin(u3, op::WORKGROUP_ID);
@@ -906,10 +990,12 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
     let wave = s.builtin(u, op::SUBGROUP_ID);
     let aq = s.shared(i8t, sh.rt * ast);
     let limbs = [s.shared(u8t, sh.pt * lst), s.shared(u8t, sh.pt * lst), s.shared(u8t, sh.pt * lst), s.shared(i8t, sh.pt * lst)];
-    let dl = s.shared(f, sh.rt);
+    let dl = s.shared(f, sh.rt * if halves { 2 } else { 1 }); // the rows' scales of the block (Q6_K's: of its first 16 weights, then of its last)
     let el = s.shared(f, sh.pt);
     let ix = s.shared(i, 256);
-    let nl = if codes == Codes::Iq4 { s.shared(i, 16) } else { 0 };
+    let nl = if tables { s.shared(i, 16) } else { 0 };
+    let ml = if mins { s.shared(f, sh.rt) } else { 0 }; // the rows' -dmin m of the block
+    let sl = if mins { s.shared(f, sh.pt) } else { 0 }; // the positions' sums of x over the block
     let (ma, mbu, mbi, mc) = (s.mat(i8t, op::USE_A), s.mat(u8t, op::USE_B), s.mat(i8t, op::USE_B), s.mat(i, op::USE_ACC));
     let zero_i = s.ci(0);
     let zc = s.fill(mc, zero_i);
@@ -931,7 +1017,8 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
     let tot: Vec<Vec<u32>> = (0..tw).map(|_| (0..HELD).map(|_| s.local(f)).collect()).collect();
     let wn = sh.rt * bw / THREADS; // code words a thread
     let next_w: Vec<u32> = (0..wn).map(|_| s.local(u)).collect();
-    let next_d = s.local(u);
+    let next_h: Vec<u32> = (0..wn).filter(|_| matches!(codes, Codes::Q5k | Codes::Q6k)).map(|_| s.local(u)).collect(); // Q5_K's fifth bits (Q6_K's high two) of the same weights
+    let next_d: Vec<u32> = (0..sw).map(|_| s.local(u)).collect();
     let next_x: Vec<u32> = (0..vals / 4).map(|_| s.local(v4)).collect();
     s.when(live, |s| {
         let rt_c = s.cu(sh.rt);
@@ -940,16 +1027,22 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
         // The workgroup's positions: their first output row, how many, where the weights start, and
         // the row of x of its position p (`xrow_of`).
         let (first, count, base) = match by {
-            Rows::Run => {
+            Rows::Run { .. } => {
                 let count = s.field(pp, 1);
                 (s.imul(gx, pt_c), count, c0)
             }
-            Rows::Expert { part, matrix } => {
+            Rows::Expert { at, vec4 } => {
                 let pc = s.at(op::STORAGE_BUFFER, u4, columns, gx);
                 let column = s.load(u4, pc);
-                let at = s.op(op::COMPOSITE_EXTRACT, u, &[column, 0]);
-                let off = s.cu(part * matrix);
-                let base = s.iadd(at, off);
+                let first = s.op(op::COMPOSITE_EXTRACT, u, &[column, 0]);
+                let off = s.cu(at);
+                let base = s.iadd(first, off);
+                let base = if vec4 {
+                    let c4 = s.cu(4);
+                    s.imul(base, c4)
+                } else {
+                    base
+                };
                 (s.op(op::COMPOSITE_EXTRACT, u, &[column, 1]), s.op(op::COMPOSITE_EXTRACT, u, &[column, 2]), base)
             }
         };
@@ -960,7 +1053,7 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
         let it = s.bitcast(i, tid);
         let p_ix = s.at(op::WORKGROUP, i, ix, tid);
         s.store(p_ix, it);
-        if codes == Codes::Iq4 {
+        if tables {
             let c16_ = s.cu(16);
             let few = s.ult(tid, c16_);
             s.when(few, |s| {
@@ -989,10 +1082,8 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
         let len = s.op(op::COOPERATIVE_MATRIX_LENGTH, u, &[mc]);
         let held = s.cu(HELD);
         let ok = s.ieq(len, held);
-        for t in 0..tw {
-            for c in 0..HELD as usize {
-                s.store(tot[t][c], zero_f);
-            }
+        for &v in tot.iter().flatten() {
+            s.store(v, zero_f);
         }
         let blocks_c = s.cu(blocks);
         let last_row = s.cu(rows - 1);
@@ -1003,7 +1094,7 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
         let part = s.umod(tid, per_c);
         // A position past the run (or the column) is computed again from the last one, and not written.
         let xr = match by {
-            Rows::Run => {
+            Rows::Run { .. } => {
                 let p = s.iadd(first, pl);
                 s.umin(p, last_pos)
             }
@@ -1028,6 +1119,14 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
         let dhalf0 = s.imul(drow, blocks_n);
         let scales = s.cu(rows * blocks * bw);
         let scales = s.iadd(scales, base);
+        let (kb, nb_c) = (s.cu(match codes { Codes::Q5k => 44, Codes::Q6k => 52, _ => 36 }), s.cu(nb)); // a K-quant block's words (Q6_K's without d)
+        let tails = s.cu(if halves { rows * nb * 52 } else { 0 }); // Q6_K's d, after every block's other words
+        // A K-quant row's block of 256 that unit b is in, as its first word (Q4_K) or its number (IQ4_XS's tails).
+        let block_of = |s: &mut Spv, r: u32, b: u32| {
+            let rb = s.imul(r, nb_c);
+            let b8 = s.udiv(b, c8);
+            s.iadd(rb, b8)
+        };
         // The words of block `b` this thread stages, asked of the memory into the variables.
         let fetch = |s: &mut Spv, b: u32| {
             let bb = s.imul(b, bw_c);
@@ -1038,21 +1137,115 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                 let kw = s.umod(wi, bw_c);
                 let r = s.iadd(rbase, row);
                 let r = s.umin(r, last_row);
-                let rw = s.imul(r, row_words);
-                let at = s.iadd(rw, bb);
-                let at = s.iadd(at, kw);
+                let at = match codes {
+                    Codes::Q4k | Codes::Q5k => {
+                        // qs of the unit: 32 bytes from word 4 (Q4_K) or 12 (Q5_K) + 8 (unit % 8 / 2) of its
+                        // block, the unit's nibble of each; Q5_K's fifth bits of the same weights in word 4 + kw.
+                        let blk = block_of(s, r, b);
+                        let at0 = s.imul(blk, kb);
+                        let j = s.umod(b, c8);
+                        let two = s.cu(2);
+                        let g = s.udiv(j, two);
+                        let g8 = s.imul(g, c8);
+                        let c4 = s.cu(4);
+                        if codes == Codes::Q5k {
+                            let at = s.iadd(at0, c4);
+                            let at = s.iadd(at, kw);
+                            let at = s.iadd(at, base);
+                            let pw = s.at(op::STORAGE_BUFFER, u, w, at);
+                            let word = s.load(u, pw);
+                            s.store(next_h[n as usize], word);
+                        }
+                        let qs = s.cu(if codes == Codes::Q5k { 12 } else { 4 });
+                        let at = s.iadd(at0, qs);
+                        let at = s.iadd(at, g8);
+                        s.iadd(at, kw)
+                    }
+                    Codes::Q6k => {
+                        // ql of the unit: 32 bytes from word 16 (unit % 8 / 4) + 8 (unit % 2) of its block, the
+                        // unit's nibble of each; qh, their two high bits, 32 bytes from word 32 + 8 (unit % 8 / 4).
+                        let blk = block_of(s, r, b);
+                        let at0 = s.imul(blk, kb);
+                        let j = s.umod(b, c8);
+                        let c4 = s.cu(4);
+                        let half = s.udiv(j, c4);
+                        let h8 = s.imul(half, c8);
+                        let c32 = s.cu(32);
+                        let at = s.iadd(at0, c32);
+                        let at = s.iadd(at, h8);
+                        let at = s.iadd(at, kw);
+                        let at = s.iadd(at, base);
+                        let pw = s.at(op::STORAGE_BUFFER, u, w, at);
+                        let word = s.load(u, pw);
+                        s.store(next_h[n as usize], word);
+                        let h16 = s.iadd(h8, h8);
+                        let odd = s.op(op::BITWISE_AND, u, &[j, c1]);
+                        let o8 = s.imul(odd, c8);
+                        let at = s.iadd(at0, h16);
+                        let at = s.iadd(at, o8);
+                        s.iadd(at, kw)
+                    }
+                    _ => {
+                        let rw = s.imul(r, row_words);
+                        let at = s.iadd(rw, bb);
+                        s.iadd(at, kw)
+                    }
+                };
                 let at = s.iadd(at, base);
                 let pw = s.at(op::STORAGE_BUFFER, u, w, at);
                 let word = s.load(u, pw);
                 s.store(next_w[n as usize], word);
             }
-            let half = s.iadd(dhalf0, b);
-            let two = s.cu(2);
-            let hw = s.udiv(half, two);
-            let at = s.iadd(scales, hw);
-            let pw = s.at(op::STORAGE_BUFFER, u, w, at);
-            let word = s.load(u, pw);
-            s.store(next_d, word);
+            for k in 0..sw {
+                let at = match codes {
+                    Codes::Q8 | Codes::Iq4 => {
+                        let half = s.iadd(dhalf0, b);
+                        let two = s.cu(2);
+                        let hw = s.udiv(half, two);
+                        s.iadd(scales, hw)
+                    }
+                    Codes::Iq4xs => {
+                        let blk = block_of(s, drow, b);
+                        let two = s.cu(2);
+                        let at = s.imul(blk, two);
+                        let ck = s.cu(k);
+                        let at = s.iadd(at, ck);
+                        s.iadd(scales, at)
+                    }
+                    Codes::Q4k | Codes::Q5k => {
+                        let blk = block_of(s, drow, b);
+                        let at = s.imul(blk, kb);
+                        let ck = s.cu(k);
+                        let at = s.iadd(at, ck);
+                        s.iadd(at, base)
+                    }
+                    Codes::Q6k => {
+                        // The unit's scales, word 48 + 2 (unit % 8 / 4) + (unit % 4) / 2 of the block; then its d.
+                        let blk = block_of(s, drow, b);
+                        let two = s.cu(2);
+                        let at = if k == 0 {
+                            let at = s.imul(blk, kb);
+                            let j = s.umod(b, c8);
+                            let c4 = s.cu(4);
+                            let half = s.udiv(j, c4);
+                            let h2_ = s.imul(half, two);
+                            let m = s.umod(j, c4);
+                            let m2 = s.udiv(m, two);
+                            let c48 = s.cu(48);
+                            let at = s.iadd(at, c48);
+                            let at = s.iadd(at, h2_);
+                            s.iadd(at, m2)
+                        } else {
+                            let hw = s.udiv(blk, two);
+                            s.iadd(tails, hw)
+                        };
+                        s.iadd(at, base)
+                    }
+                };
+                let pw = s.at(op::STORAGE_BUFFER, u, w, at);
+                let word = s.load(u, pw);
+                s.store(next_d[k as usize], word);
+            }
             let b8 = s.imul(b, c8);
             let xb = s.iadd(xbase, b8);
             for k4 in 0..vals / 4 {
@@ -1090,7 +1283,70 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                             s.store(pd, q8);
                         }
                     }
-                    Codes::Iq4 => {
+                    Codes::Q6k => {
+                        // Of each byte: the unit's nibble (the high one for the last two units of a half of 128) and
+                        // two high bits (bits 2 (unit % 4) of the byte of qh), less 32.
+                        let c4 = s.cu(4);
+                        let kw4 = s.imul(kw, c4);
+                        let dst = s.iadd(dst, kw4);
+                        let j = s.umod(b, c8);
+                        let m = s.umod(j, c4);
+                        let two = s.cu(2);
+                        let hi = s.udiv(m, two);
+                        let shift = s.imul(hi, c4);
+                        let m2 = s.imul(m, two);
+                        let high_word = s.load(u, next_h[n as usize]);
+                        let k32 = s.ci(32);
+                        for byte in 0..4u32 {
+                            let o = s.cu(8 * byte);
+                            let ol = s.iadd(o, shift);
+                            let q = s.op(op::BIT_FIELD_U_EXTRACT, u, &[word, ol, c4]);
+                            let oh = s.iadd(o, m2);
+                            let top = s.op(op::BIT_FIELD_U_EXTRACT, u, &[high_word, oh, two]);
+                            let top = s.op(op::SHIFT_LEFT_LOGICAL, u, &[top, c4]);
+                            let q = s.op(op::BITWISE_OR, u, &[q, top]);
+                            let q = s.bitcast(i, q);
+                            let q = s.op(op::I_SUB, i, &[q, k32]);
+                            let q8 = s.op(op::S_CONVERT, i8t, &[q]);
+                            let cb = s.cu(byte);
+                            let d = s.iadd(dst, cb);
+                            let pd = s.at(op::WORKGROUP, i8t, aq, d);
+                            s.store(pd, q8);
+                        }
+                    }
+                    Codes::Q4k | Codes::Q5k => {
+                        // The unit's nibble of each byte: of byte j, the low one for an even unit of the block, else
+                        // the high; Q5_K's fifth bit, bit (unit % 8) of the byte of fifth bits of the same weight.
+                        let c4 = s.cu(4);
+                        let kw4 = s.imul(kw, c4);
+                        let dst = s.iadd(dst, kw4);
+                        let j = s.umod(b, c8);
+                        let one = s.cu(1);
+                        let h = s.op(op::BITWISE_AND, u, &[j, one]);
+                        let h4 = s.imul(h, c4);
+                        let fifth = (codes == Codes::Q5k).then(|| s.load(u, next_h[n as usize]));
+                        for byte in 0..4u32 {
+                            let o = s.cu(8 * byte);
+                            let o = s.iadd(o, h4);
+                            let q = s.op(op::BIT_FIELD_U_EXTRACT, u, &[word, o, c4]);
+                            let q = match fifth {
+                                Some(hw) => {
+                                    let o = s.cu(8 * byte);
+                                    let o = s.iadd(o, j);
+                                    let bit = s.op(op::BIT_FIELD_U_EXTRACT, u, &[hw, o, one]);
+                                    let bit = s.op(op::SHIFT_LEFT_LOGICAL, u, &[bit, c4]);
+                                    s.op(op::BITWISE_OR, u, &[q, bit])
+                                }
+                                None => q,
+                            };
+                            let q8 = s.op(op::U_CONVERT, i8t, &[q]);
+                            let cb = s.cu(byte);
+                            let d = s.iadd(dst, cb);
+                            let pd = s.at(op::WORKGROUP, i8t, aq, d);
+                            s.store(pd, q8);
+                        }
+                    }
+                    Codes::Iq4 | Codes::Iq4xs => {
                         // Byte j of the block: weight j from its low nibble, weight 16 + j from its high one.
                         let c4 = s.cu(4);
                         let j0 = s.imul(kw, c4);
@@ -1113,16 +1369,113 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
             }
             // The rows' scales of the block.
             s.when(small, |s| {
-                let half = s.iadd(dhalf0, b);
-                let word = s.load(u, next_d);
-                let pair = s.bitcast(h2, word);
+                let words: Vec<u32> = next_d.iter().map(|&v| s.load(u, v)).collect();
+                let pair = s.bitcast(h2, words[0]);
                 let lo = s.op(op::COMPOSITE_EXTRACT, h, &[pair, 0]);
                 let hi = s.op(op::COMPOSITE_EXTRACT, h, &[pair, 1]);
                 let two = s.cu(2);
-                let odd = s.umod(half, two);
-                let odd = s.ieq(odd, c1);
-                let d = s.select(h, odd, hi, lo);
-                let d = s.op(op::F_CONVERT, f, &[d]);
+                let j = s.umod(b, c8); // the unit's place in a K-quant block of 256
+                let d = match codes {
+                    Codes::Q8 | Codes::Iq4 => {
+                        let half = s.iadd(dhalf0, b);
+                        let odd = s.umod(half, two);
+                        let odd = s.ieq(odd, c1);
+                        let d = s.select(h, odd, hi, lo);
+                        s.op(op::F_CONVERT, f, &[d])
+                    }
+                    Codes::Iq4xs => {
+                        // ls = ((scales_l[j / 2] >> 4 (j % 2)) & 15) | (((scales_h >> 2 j) & 3) << 4); d (ls - 32).
+                        let d = s.op(op::F_CONVERT, f, &[lo]);
+                        let c16_ = s.cu(16);
+                        let high = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[words[0], c16_]);
+                        let half_j = s.udiv(j, two);
+                        let at = s.imul(half_j, c8);
+                        let low_byte = s.op(op::BIT_FIELD_U_EXTRACT, u, &[words[1], at, c8]);
+                        let odd = s.op(op::BITWISE_AND, u, &[j, c1]);
+                        let c4 = s.cu(4);
+                        let at = s.imul(odd, c4);
+                        let low = s.op(op::BIT_FIELD_U_EXTRACT, u, &[low_byte, at, c4]);
+                        let at = s.imul(j, two);
+                        let top = s.op(op::BIT_FIELD_U_EXTRACT, u, &[high, at, two]);
+                        let top = s.op(op::SHIFT_LEFT_LOGICAL, u, &[top, c4]);
+                        let ls = s.op(op::BITWISE_OR, u, &[low, top]);
+                        let ls = s.bitcast(i, ls);
+                        let k32 = s.ci(32);
+                        let ls = s.op(op::I_SUB, i, &[ls, k32]);
+                        let ls = s.op(op::CONVERT_S_TO_F, f, &[ls]);
+                        s.fmul(d, ls)
+                    }
+                    Codes::Q4k | Codes::Q5k => {
+                        // ggml's get_scale_min_k4 for unit j of the block's 12 bytes of scales.
+                        let d = s.op(op::F_CONVERT, f, &[lo]);
+                        let dmin = s.op(op::F_CONVERT, f, &[hi]);
+                        let byte = |s: &mut Spv, k: u32| {
+                            let c4 = s.cu(4);
+                            let w = s.udiv(k, c4);
+                            let first = s.ult(w, c1);
+                            let second = s.ult(w, two);
+                            let pick = s.select(u, second, words[2], words[3]);
+                            let pick = s.select(u, first, words[1], pick);
+                            let at = s.umod(k, c4);
+                            let at = s.imul(at, c8);
+                            s.op(op::BIT_FIELD_U_EXTRACT, u, &[pick, at, c8])
+                        };
+                        let c4 = s.cu(4);
+                        let j4 = s.iadd(j, c4);
+                        let three = s.cu(3);
+                        let jl = s.op(op::BITWISE_AND, u, &[j, three]);
+                        let a = byte(s, j);
+                        let bq = byte(s, j4);
+                        let c = byte(s, jl);
+                        let low = s.ult(j, c4);
+                        let (k63, k15, c6) = (s.cu(63), s.cu(15), s.cu(6));
+                        let sc_low = s.op(op::BITWISE_AND, u, &[a, k63]);
+                        let m_low = s.op(op::BITWISE_AND, u, &[bq, k63]);
+                        let b15 = s.op(op::BITWISE_AND, u, &[bq, k15]);
+                        let c_hi = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[c, c6]);
+                        let c_hi = s.op(op::SHIFT_LEFT_LOGICAL, u, &[c_hi, c4]);
+                        let sc_high = s.op(op::BITWISE_OR, u, &[b15, c_hi]);
+                        let b_top = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[bq, c4]);
+                        let a_hi = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[a, c6]);
+                        let a_hi = s.op(op::SHIFT_LEFT_LOGICAL, u, &[a_hi, c4]);
+                        let m_high = s.op(op::BITWISE_OR, u, &[b_top, a_hi]);
+                        let sc = s.select(u, low, sc_low, sc_high);
+                        let m = s.select(u, low, m_low, m_high);
+                        let sc = s.op(op::CONVERT_U_TO_F, f, &[sc]);
+                        let m = s.op(op::CONVERT_U_TO_F, f, &[m]);
+                        let dm = s.fmul(dmin, m);
+                        let neg = s.cf(-1.0);
+                        let dm = s.fmul(dm, neg);
+                        let pm = s.at(op::WORKGROUP, f, ml, tid);
+                        s.store(pm, dm);
+                        s.fmul(d, sc)
+                    }
+                    Codes::Q6k => {
+                        // d sc for the unit's first 16 weights and for its last: the word's int8 scales 2 (unit % 2) and the next.
+                        let pair_d = s.bitcast(h2, words[1]);
+                        let blk = block_of(s, drow, b);
+                        let odd_b = s.umod(blk, two);
+                        let odd_b = s.ieq(odd_b, c1);
+                        let dlo = s.op(op::COMPOSITE_EXTRACT, h, &[pair_d, 0]);
+                        let dhi = s.op(op::COMPOSITE_EXTRACT, h, &[pair_d, 1]);
+                        let dh = s.select(h, odd_b, dhi, dlo);
+                        let d = s.op(op::F_CONVERT, f, &[dh]);
+                        let odd = s.op(op::BITWISE_AND, u, &[j, c1]);
+                        let c16_ = s.cu(16);
+                        let at = s.imul(odd, c16_);
+                        let ws = s.bitcast(i, words[0]);
+                        let sa = s.op(op::BIT_FIELD_S_EXTRACT, i, &[ws, at, c8]);
+                        let at8 = s.iadd(at, c8);
+                        let sb = s.op(op::BIT_FIELD_S_EXTRACT, i, &[ws, at8, c8]);
+                        let sa = s.op(op::CONVERT_S_TO_F, f, &[sa]);
+                        let sb = s.op(op::CONVERT_S_TO_F, f, &[sb]);
+                        let db = s.fmul(d, sb);
+                        let at = s.iadd(tid, rt_c);
+                        let pd = s.at(op::WORKGROUP, f, dl, at);
+                        s.store(pd, db);
+                        s.fmul(d, sa)
+                    }
+                };
                 let pd = s.at(op::WORKGROUP, f, dl, tid);
                 s.store(pd, d);
             });
@@ -1172,6 +1525,7 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
             let pv = s.imul(part, vals_c);
             let dst = s.iadd(dst, pv);
             let c24 = s.cu(24);
+            let mut sums = [c0, c0, c0, zero_i]; // the limbs' sums over the thread's numbers (Q4_K's minimums)
             for (k, &v) in xs.iter().enumerate() {
                 let scaled = s.fmul(v, up);
                 let m = s.op(op::CONVERT_F_TO_S, i, &[scaled]);
@@ -1183,11 +1537,42 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                     let l = s.op(op::U_CONVERT, u8t, &[byte]);
                     let pl_ = s.at(op::WORKGROUP, u8t, limbs[j as usize], d);
                     s.store(pl_, l);
+                    if mins {
+                        sums[j as usize] = s.iadd(sums[j as usize], byte);
+                    }
                 }
                 let topb = s.op(op::SHIFT_RIGHT_ARITHMETIC, i, &[m, c24]);
                 let l = s.op(op::S_CONVERT, i8t, &[topb]);
                 let pl_ = s.at(op::WORKGROUP, i8t, limbs[3], d);
                 s.store(pl_, l);
+                if mins {
+                    sums[3] = s.op(op::I_ADD, i, &[sums[3], topb]);
+                }
+            }
+            if mins {
+                // A position's sum of the block's numbers, from its limbs' sums (exact integers) as its products are made.
+                if per > 1 {
+                    let (scope, cluster) = (s.cu(3), s.cu(per));
+                    for (j, sum) in sums.iter_mut().enumerate() {
+                        let ty = if j == 3 { i } else { u };
+                        *sum = s.op(op::GROUP_NON_UNIFORM_I_ADD, ty, &[scope, 3, *sum, cluster]);
+                    }
+                }
+                let c8_ = s.cu(8);
+                let hi = s.op(op::SHIFT_LEFT_LOGICAL, i, &[sums[3], c8_]);
+                let s2 = s.bitcast(i, sums[2]);
+                let hi = s.op(op::I_ADD, i, &[hi, s2]);
+                let lo = s.op(op::SHIFT_LEFT_LOGICAL, u, &[sums[1], c8_]);
+                let lo = s.iadd(lo, sums[0]);
+                let hi = s.op(op::CONVERT_S_TO_F, f, &[hi]);
+                let lo = s.op(op::CONVERT_U_TO_F, f, &[lo]);
+                let k16 = s.cf(65536.0);
+                let t = s.fma(hi, k16, lo);
+                let sum = s.fmul(t, down);
+                s.when(lead, |s| {
+                    let ps = s.at(op::WORKGROUP, f, sl, pl);
+                    s.store(ps, sum);
+                });
             }
             s.barrier();
             // The next block's words, asked for now and used after these products.
@@ -1212,8 +1597,10 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                     })
                 })
                 .collect();
-            // Each tile's two sums: limb 1 then limb 0, limb 3 then limb 2, 2^8 times the first before the second.
-            let mut pairs: Vec<[u32; 2]> = vec![[0, 0]; tw];
+            // Each tile's two sums: limb 1 then limb 0, limb 3 then limb 2, 2^8 times the first before the second;
+            // over both steps of 16, or (Q6_K) a pair for each.
+            let sets: &[&[usize]] = if halves { &[&[0], &[1]] } else { &[&[0, 1]] };
+            let mut pairs: Vec<Vec<[u32; 2]>> = vec![vec![[0, 0]; sets.len()]; tw];
             for q in 0..sh.tp {
                 let post = s.imul(wpos, tp_c);
                 let qc = s.cu(q);
@@ -1232,31 +1619,38 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                     let bl = [load(s, lo, 0), load(s, lo, 1)];
                     let flags_hi = if hi == 3 { op::ALL_SIGNED } else { 0xd };
                     for t in 0..sh.tr as usize {
-                        let mut sum = zc;
-                        for ks in 0..2 {
-                            sum = s.mma(mc, a[t][ks], bh[ks], sum, flags_hi);
+                        for (set, steps) in sets.iter().enumerate() {
+                            let mut sum = zc;
+                            for &ks in steps.iter() {
+                                sum = s.mma(mc, a[t][ks], bh[ks], sum, flags_hi);
+                            }
+                            sum = s.op(op::I_MUL, mc, &[sum, m256]);
+                            for &ks in steps.iter() {
+                                sum = s.mma(mc, a[t][ks], bl[ks], sum, 0xd);
+                            }
+                            pairs[t * sh.tp as usize + q as usize][set][slot_j] = sum;
                         }
-                        sum = s.op(op::I_MUL, mc, &[sum, m256]);
-                        for ks in 0..2 {
-                            sum = s.mma(mc, a[t][ks], bl[ks], sum, 0xd);
-                        }
-                        pairs[t * sh.tp as usize + q as usize][slot_j] = sum;
                     }
                 }
             }
             // The block's sums into the outputs.
             let k16 = s.cf(65536.0);
-            let dv: Vec<Vec<u32>> = (0..sh.tr)
-                .map(|t| {
-                    let rowt = s.imul(wrow, tr_c);
-                    let tc = s.cu(t);
-                    let rowt = s.iadd(rowt, tc);
-                    let r16 = s.imul(rowt, c16);
-                    (0..HELD as usize)
-                        .map(|c| {
-                            let at = s.iadd(r16, rr[c]);
-                            let pd = s.at(op::WORKGROUP, f, dl, at);
-                            s.load(f, pd)
+            let dv: Vec<Vec<Vec<u32>>> = (0..sets.len() as u32)
+                .map(|set| {
+                    (0..sh.tr)
+                        .map(|t| {
+                            let rowt = s.imul(wrow, tr_c);
+                            let tc = s.cu(t);
+                            let rowt = s.iadd(rowt, tc);
+                            let r16 = s.imul(rowt, c16);
+                            let r16 = s.iadd(r16, if set == 0 { c0 } else { rt_c });
+                            (0..HELD as usize)
+                                .map(|c| {
+                                    let at = s.iadd(r16, rr[c]);
+                                    let pd = s.at(op::WORKGROUP, f, dl, at);
+                                    s.load(f, pd)
+                                })
+                                .collect()
                         })
                         .collect()
                 })
@@ -1276,18 +1670,57 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                         .collect()
                 })
                 .collect();
+            // Q4_K's minimums: the rows' -dmin m and the positions' sums.
+            let (mv, sv): (Vec<Vec<u32>>, Vec<Vec<u32>>) = if mins {
+                let mv = (0..sh.tr)
+                    .map(|t| {
+                        let rowt = s.imul(wrow, tr_c);
+                        let tc = s.cu(t);
+                        let rowt = s.iadd(rowt, tc);
+                        let r16 = s.imul(rowt, c16);
+                        (0..HELD as usize)
+                            .map(|c| {
+                                let at = s.iadd(r16, rr[c]);
+                                let pm = s.at(op::WORKGROUP, f, ml, at);
+                                s.load(f, pm)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let sv = (0..sh.tp)
+                    .map(|q| {
+                        let post = s.imul(wpos, tp_c);
+                        let qc = s.cu(q);
+                        let post = s.iadd(post, qc);
+                        let p16 = s.imul(post, c16);
+                        (0..HELD as usize)
+                            .map(|c| {
+                                let at = s.iadd(p16, cc[c]);
+                                let ps = s.at(op::WORKGROUP, f, sl, at);
+                                s.load(f, ps)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                (mv, sv)
+            } else {
+                (vec![], vec![])
+            };
             for t in 0..sh.tr as usize {
                 for q in 0..sh.tp as usize {
                     let slot = t * sh.tp as usize + q;
                     for c in 0..HELD as usize {
-                        let low = s.op(op::COMPOSITE_EXTRACT, i, &[pairs[slot][0], c as u32]);
-                        let high = s.op(op::COMPOSITE_EXTRACT, i, &[pairs[slot][1], c as u32]);
-                        let low = s.op(op::CONVERT_S_TO_F, f, &[low]);
-                        let high = s.op(op::CONVERT_S_TO_F, f, &[high]);
-                        let t3 = s.fma(high, k16, low);
-                        let scaled = s.fmul(t3, ev[q][c]);
-                        let before = s.load(f, tot[slot][c]);
-                        let after = s.fma(dv[t][c], scaled, before);
+                        let mut after = s.load(f, tot[slot][c]);
+                        for (set, sums) in pairs[slot].iter().enumerate() {
+                            let low = s.op(op::COMPOSITE_EXTRACT, i, &[sums[0], c as u32]);
+                            let high = s.op(op::COMPOSITE_EXTRACT, i, &[sums[1], c as u32]);
+                            let low = s.op(op::CONVERT_S_TO_F, f, &[low]);
+                            let high = s.op(op::CONVERT_S_TO_F, f, &[high]);
+                            let t3 = s.fma(high, k16, low);
+                            let scaled = s.fmul(t3, ev[q][c]);
+                            after = s.fma(dv[set][t][c], scaled, after);
+                        }
+                        let after = if mins { s.fma(mv[t][c], sv[q][c], after) } else { after };
                         s.store(tot[slot][c], after);
                     }
                 }
@@ -1316,14 +1749,21 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                     let inr = s.ult(r, rows_c);
                     let p = s.iadd(first, pos);
                     let inp = match by {
-                        Rows::Run => s.ult(p, count),
+                        Rows::Run { .. } => s.ult(p, count),
                         Rows::Expert { .. } => s.ult(pos, count),
                     };
                     let inside = s.and(inr, inp);
                     let v = s.load(f, tot[slot][c]);
                     let v = s.select(f, ok, v, nan);
                     s.when(inside, |s| {
-                        let at = s.imul(p, rows_c);
+                        let at = match by {
+                            Rows::Run { row, at } => {
+                                let (row_c, at_c) = (s.cu(row), s.cu(at));
+                                let o = s.imul(p, row_c);
+                                s.iadd(o, at_c)
+                            }
+                            Rows::Expert { .. } => s.imul(p, rows_c),
+                        };
                         let at = s.iadd(at, r);
                         let py = s.at(op::STORAGE_BUFFER, f, y, at);
                         s.store(py, v);
@@ -1352,13 +1792,7 @@ pub fn rate(rounds: u32, chains: u32, half: bool) -> Vec<u32> {
     let flags = if half { 0 } else { op::ALL_SIGNED };
     let accs: Vec<u32> = (0..chains).map(|_| s.local(mc)).collect();
     let (c0, c1, c16, c256) = (s.cu(0), s.cu(1), s.cu(16), s.cu(256));
-    let v = if half {
-        let one = s.konst(op::CONSTANT, h, &[0x3c00]);
-        one
-    } else {
-        let one = s.konst(op::CONSTANT, i8t, &[1]);
-        one
-    };
+    let v = if half { s.konst(op::CONSTANT, h, &[0x3c00]) } else { s.konst(op::CONSTANT, i8t, &[1]) };
     let p = s.at(op::WORKGROUP, comp, table, tid);
     s.store(p, v);
     let t2 = s.iadd(tid, c256);

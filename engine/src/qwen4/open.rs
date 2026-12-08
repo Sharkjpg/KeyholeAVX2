@@ -266,10 +266,10 @@ impl Qwen4 {
         let kq_of = |name: &str| super::quants::kind_of(&g, name);
         let mut qkvz_kinds: Vec<crate::kquants::Kq> = (0..layers).filter_map(|l| kq_of(&format!("blk.{l}.attn_qkv_gate.weight"))).collect();
         qkvz_kinds.dedup();
-        let qkvz_k: Vec<(crate::kquants::Kq, super::quants::KProduct)> = qkvz_kinds.into_iter().map(|kind| (kind, super::quants::kproduct(&mut make, kind, qkvz, d, row, 0))).collect();
+        let qkvz_k: Vec<(crate::kquants::Kq, super::quants::KProduct)> = qkvz_kinds.into_iter().map(|kind| (kind, super::quants::kproduct(&mut make, kind, qkvz, d, row, 0, matrix_units))).collect();
         let ba8 = (!qkvz_k.is_empty()).then(|| product(&mut make, q8_, move |r, t| k::into(k::q8(r, t), row, qkvz), row - qkvz, d, k::period(d / 4)));
-        let [attn_up_k, ffn_up_k] = ["blk.0.hc_attn_up.weight", "blk.0.hc_ffn_up.weight"].map(|name| kq_of(name).map(|kind| (kind, super::quants::kproduct(&mut make, kind, dd, low, dd, 0))));
-        let logits_k = kq_of("output.weight").map(|kind| (kind, super::quants::kproduct(&mut make, kind, vocab, d, vocab, 0)));
+        let [attn_up_k, ffn_up_k] = ["blk.0.hc_attn_up.weight", "blk.0.hc_ffn_up.weight"].map(|name| kq_of(name).map(|kind| (kind, super::quants::kproduct(&mut make, kind, dd, low, dd, 0, matrix_units))));
+        let logits_k = kq_of("output.weight").map(|kind| (kind, super::quants::kproduct(&mut make, kind, vocab, d, vocab, 0, false)));
         let out_up_t = typ("output_hc_up.weight");
         assert!(out_up_t == ffn_up_t || ffn_up_k.is_some(), "output_hc_up is of another type than hc_ffn_up, and one product serves both");
         assert!(kq_of("output_hc_up.weight").is_none(), "output_hc_up in a K-quant, whose output mixer has no fused kernel");
@@ -481,13 +481,40 @@ impl Qwen4 {
             make(by_expert, (k::many_act(), vec![("FF", f(ff))])),
             make(by_expert, (k::many_sum(), vec![("D", f(d)), ("USED", f(used))])),
         ];
-        // With the card's matrix units, a long piece's IQ4_NL or Q8_0 experts by expert on them too
-        // (crate::mma), each on the bindings of the kernel it stands in for; not the K-quants'.
-        let many_units = (matrix_units && store.kinds.is_empty()).then(|| {
-            [0, 1, 2].map(|part| {
-                let (rows, cols) = if part < 2 { (ff, d) } else { (d, ff) };
-                make(by_expert, (crate::mma::marker_many(q8_experts, part, rows, cols, store.matrix_bytes() / 4, grouped_kernels[part]), vec![]))
-            })
+        // With the card's matrix units, a long piece's experts by expert on them too (crate::mma), each
+        // on the bindings of the layer's kernel it stands in for; but not UD-IQ4_XS's, whose row kernel
+        // (kquant_rows) read as fast, nor experts wider than Qwen4-35B-A3B's 512: Flash-Next's, 640
+        // wide, took 1.50 and 1.91 us a pair on the units for the batch kernel's 1.12 and 1.15 in
+        // pieces of 2,048, and 3.13 for 1.54 in pieces of 677 (not understood).
+        let row_kernel = kq_experts.is_some() && super::quants::by_rows(&store);
+        let many_units: Option<Vec<[usize; 3]>> = (matrix_units && crate::mma::experts() && !row_kernel && ff <= 512).then(|| {
+            let mut made: Vec<(String, usize)> = vec![];
+            let mut unit = |source: String| match made.iter().find(|m| m.0 == source) {
+                Some(m) => m.1,
+                None => {
+                    let kernel = make(by_expert, (source.clone(), vec![]));
+                    made.push((source, kernel));
+                    kernel
+                }
+            };
+            (0..layers)
+                .map(|l| match &kq_experts {
+                    None => {
+                        let codes = if q8_experts { crate::mma::Codes::Q8 } else { crate::mma::Codes::Iq4 };
+                        let matrix = store.matrix_bytes() / 4;
+                        [0, 1, 2].map(|part| {
+                            let (rows, cols) = if part < 2 { (ff, d) } else { (d, ff) };
+                            unit(crate::mma::marker_many(codes, part * matrix, rows, cols, grouped_kernels[part]))
+                        })
+                    }
+                    Some(kx) => {
+                        let kinds = store.kinds[l];
+                        let gate = crate::kquant_kernels::Layout::new(d, ff, kinds).gate;
+                        [(0, 0, ff, d), (1, gate, ff, d), (2, 2 * gate, d, ff)]
+                            .map(|(part, at, rows, cols)| unit(crate::mma::marker_many(crate::mma::Codes::of(kinds[part]), at, rows, cols, kx.many[l][part])))
+                    }
+                })
+                .collect()
         });
         // The head's, if it is loaded: its file is Q4_0 throughout (Flash-Next's) or Q8_0 (Qwen4-35B-A3B's), but for
         // its norms and its indexer, its shapes the model's. The products of eh_proj's halves, the mixers' down, up and
@@ -611,14 +638,22 @@ impl Qwen4 {
             }),
         };
         let prod = |p: Product, w: &Buffer, x: &Buffer, y: &Buffer| prod_on(&params, p, w, x, y);
-        // The same for a product over K-quants or IQ4_XS (quants.rs `KProduct`).
+        // The same for a product over K-quants or IQ4_XS (quants.rs `KProduct`), runs of
+        // mma::from() positions or more on the matrix units where it has a kernel there.
         let kjob = |p: super::quants::KProduct, w: &Buffer, x: &Buffer, y: &Buffer| Job {
             kernel: p.step,
             bind: bind(p.step, &[&params, w, x, y]),
             grid: [1, p.grid[0], p.grid[1]],
             per: Per::X,
             bytes: w.size(),
-            batch: Some(p.runs.iter().map(|&(most, kernel, grid)| (most, kernel, bind(kernel, &[&params, w, x, y]), grid)).collect()),
+            batch: Some({
+                let mut runs = p.runs.to_vec();
+                if let Some((kernel, grid)) = p.mma {
+                    runs.last_mut().expect("a batch's kernel").0 = crate::mma::from() - 1;
+                    runs.push((usize::MAX, kernel, grid));
+                }
+                runs.into_iter().map(|(most, kernel, grid)| (most, kernel, bind(kernel, &[&params, w, x, y]), grid)).collect()
+            }),
         };
         let (moe_gpu, act_experts) = (rows_of(d), rows_of(SLOTS * ff)); // the VRAM experts' weighted sum, and their activations
         let routed = gpu.storage((max * 112) as u64); // [position] kernels::ROUTED: written by `pick`

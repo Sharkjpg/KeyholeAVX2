@@ -16,7 +16,7 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [Several tokens a pass](#several-tokens-a-pass): **the drafting head in the default mode (overturned on 2026-11-30: the default mode now takes it)**; a lighter head; drafts copied from the context; more drafts a pass; the head's output over a list as the default; the next layer's mask before B's experts; B computing A's experts first; drafts coupled to the sampler's draw.
 - [The mode that never waits](#the-mode-that-never-waits): waiting less than for the heaviest missing pick; other stand-ins; never waiting on Qwen4-35B-A3B; its experts in mapped VRAM; drafts copied from the context.
 - [Prompts](#prompts): smaller and larger batches; lent rows in the launchers' modes; more threads for a prompt's n-gram rows, and its readers without a lock; a short piece's VRAM experts by expert; the scratch where VRAM holds few experts; a piece's CPU sums written over the pool; a piece's moves before their layer copied a chunk at a time; the card kept busy where its wait is short; the scratch's RAM taken beside a read more gently; a long read's scratch from fewer positions; pieces of 8,192; the CPU taking VRAM's experts; the balance fitted to faster experts by expert; the long run's indexer scores in other forms; K-quant experts a thread a row in other packings.
-- [Small things on the GPU](#small-things-on-the-gpu): kernel rewrites that kept the bits and did not pay, four on Flash-Next and seven at Qwen4-35B-A3B's shapes, and the sixteenth pass's; the twenty-first pass's fetches of more bytes, of other weights and beside other kernels; IQ4_XS's levels from workgroup memory for a prompt's read, and Q4_K's codes by one mask a word; IQ4_XS's levels picked from four words of signed bytes; the seventeenth and eighteenth passes' (a piece's attention with its queries read where used; a product's walk asking a word ahead; the halving by pairs on long rows); the nineteenth pass's (the convolution folded into the delta rule's relay; the indexer's product beside the attention's with no barrier; the attention by class reading its scores in loops, and its classes joined in registers; the relay of 2 or 8 threads a column; a step's new state written behind its picks); the twentieth pass's (a step's state written in place; a short run's products with several rows a workgroup; runs of 3 and 4 asking ahead in the larger products; the relay of Sᵀq̂ carrying the next position's Sᵀk̂); a written pass's hand-off written into RAM by its kernels in other forms (memory the card does not cache; every h′; h′ by hc_ffn_up's kernel); the twenty-second pass's (a short run's experts each read once by kernels that scan its picks; down with the positions together, or asking for all its picks at once, or by eight threads a row; the shared expert's gate and up before the picks).
+- [Small things on the GPU](#small-things-on-the-gpu): kernel rewrites that kept the bits and did not pay, four on Flash-Next and seven at Qwen4-35B-A3B's shapes, and the sixteenth pass's; the twenty-first pass's fetches of more bytes, of other weights and beside other kernels; IQ4_XS's levels from workgroup memory for a prompt's read, and Q4_K's codes by one mask a word; IQ4_XS's levels picked from four words of signed bytes; the seventeenth and eighteenth passes' (a piece's attention with its queries read where used; a product's walk asking a word ahead; the halving by pairs on long rows); the nineteenth pass's (the convolution folded into the delta rule's relay; the indexer's product beside the attention's with no barrier; the attention by class reading its scores in loops, and its classes joined in registers; the relay of 2 or 8 threads a column; a step's new state written behind its picks); the twentieth pass's (a step's state written in place; a short run's products with several rows a workgroup; runs of 3 and 4 asking ahead in the larger products; the relay of Sᵀq̂ carrying the next position's Sᵀk̂); a written pass's hand-off written into RAM by its kernels in other forms (memory the card does not cache; every h′; h′ by hc_ffn_up's kernel); the twenty-second pass's (a short run's experts each read once by kernels that scan its picks; down with the positions together, or asking for all its picks at once, or by eight threads a row; the shared expert's gate and up before the picks); on the matrix units, f16 limbs, larger tiles a subgroup, a block's four limbs summed apart, UD-IQ4_XS's and Flash-Next's experts by expert, and other workgroups.
 - [A step's commands and a prompt's trades](#a-steps-commands-and-a-prompts-trades): encoders filled at the load; the next step's commands made early; scratch for the 35B's pieces; the delta rule in registers; a piece that trades nothing.
 - [Small things in the server](#small-things-in-the-server): Qwen's own sentence at the thinking cap; temperature 0.6 for code; a scripted history to show the note copied into a call.
 - [The machine](#the-machine): heat as why the CPU slows in a sitting; the fabric clock raised.
@@ -763,6 +763,41 @@ kept"):
     run's down by its job's runs) and timed in one job, off, on, off, on, the same tokens (UD-IQ4_XS, the code prompt): a
     pass of four's shared and VRAM experts 4.13 and 4.14 ms off, 4.12 and 4.12 on; written 222.18 and 221.68 tok/s off,
     219.29 and 220.32 on. Taken out.
+
+- **f16 limbs on the card's matrix units** (measured, `kbench mma probe`). Each number as three f16
+  limbs with sums in f32 would take three products where int8 limbs take four, at the same rate (47.7 T
+  multiply-adds a second for both, `kbench mma rate`). But the card's f16 products into f32 do not add as
+  f32 does: on inputs whose every product and sum is exact in f32, 186 of 256 components differed from
+  the CPU's (-0.12500018 for -0.125). Int8 limbs with exact int32 sums were taken instead
+  (`results/qwen-read.md`, "A long piece's products on the card's matrix units").
+- **Larger tiles a subgroup on the matrix units** (measured, `kbench mma q8 1024 5`, the linear layers'
+  input product of 12,352 × 2,048 for a piece of 1,024). A workgroup of 128 rows by 128 positions, 16
+  tiles of 16 × 16 a subgroup, needs 256 registers and spills: 12,504 us in the first build and 4,210 in
+  the second, against 3,490 for 128 × 64 and 3,549 for 64 × 64 (the batch's kernel: 5,175).
+- **A block's four limbs summed apart on the matrix units** (measured, the same). The first build summed
+  each limb into an int32 of its own (four a tile), combined them in f32 at every block, and asked for a
+  block's weights and numbers only once the block before was done: 3,987 us at 64 × 64, 1.32 times as fast
+  as the batch's kernel (5,256 in that job). Summing 2^8 l1 + l0 and 2^8 l3 + l2 in one int32 each, and
+  asking for the next block's words before the products, took it to 3,549.
+- **UD-IQ4_XS's experts by expert on the matrix units** (measured: the 50,000-token read at a full
+  context's load, two rig jobs, one in each order). Written and checked (all 1,840 picks of the gate, KL
+  -1.0e-9), its IQ4_XS gate and up and Q4_K down took 0.55 and 0.56 us a pair on the GPU's clock for the
+  row kernel's 0.57 and 0.58 (`kquant_rows.rs`), but the read was no faster: 1,185.93 and 1,217.21 tok/s
+  for 1,218.03 and 1,228.63 with the dense products alone on the units (`KEYHOLE_MMA=dense`). Taken out.
+  (`results/qwen-read.md`, "A long piece's products on the card's matrix units".)
+- **Flash-Next's experts by expert on the matrix units** (measured, one rig job each). Its experts, 640
+  wide, took 1.50 and 1.91 us a pair on the units for the batch kernel's 1.12 and 1.15 in pieces of 2,048,
+  and 3.13 for 1.54 in pieces of 677, where Qwen4-35B-A3B's, 512 wide, took 0.55 for 0.69. Not
+  understood; Flash-Next's experts keep the batch's kernel. (`results/qwen-read.md`, "A long piece's
+  products on the card's matrix units".)
+- **Other workgroups for the matrix units' dense products** (measured). Tiles of 128 rows by 64 positions
+  in the engine for 64 by 64: the same bits, the read 1,315.67 tok/s for 1,317.58 on the 4-bit-experts
+  file and 1,223.80 for 1,232.75 on UD-IQ4_XS, a piece's layer up to its picks 20.6 and 22.3 ms for 20.7
+  and 22.1. In `kbench mma q8 1024 5`: 256 by 32 and 128 by 32 took 3,436 and 3,522 us where 128 by 64
+  took 3,420 and 64 by 64 3,647; each row of workgroup memory padded from 32 bytes to 48, 3,782 for 3,555
+  at 64 by 64 and 3,476 for 3,522 at 128 by 64. For the experts by expert, workgroups of 256 rows by 32
+  pairs for 128 by 32: the same bits, 0.52 us a pair for 0.53 and 0.54 on the 4-bit-experts file but 0.64
+  for 0.60 and 0.61 on UD-Q4_K_M (one read each at a full context's load).
 
 ## A step's commands and a prompt's trades
 

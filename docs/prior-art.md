@@ -31,6 +31,7 @@ Sections:
 - [Strata: another engine for the same model (2026-11-27)](#strata-another-engine-for-the-same-model-2026-11-27)
 - [Basalt: another engine for the same model (2026-12-05)](#basalt-another-engine-for-the-same-model-2026-12-05)
 - [Which model next: candidates for a third family (2026-11-28)](#which-model-next-candidates-for-a-third-family-2026-11-28)
+- [Exact products of floating-point numbers on integer matrix units (2026-12-09)](#exact-products-of-floating-point-numbers-on-integer-matrix-units-2026-12-09)
 - [What is taken, what looks open](#what-is-taken-what-looks-open)
 
 Checked 2026-11-24. Rule 3: nothing here may be called new by us.
@@ -1830,6 +1831,27 @@ base reaches with thinking at xhigh, not passing it. For the model the engine se
 reasoning-length adapter and refusal edits. The MoE bases' adapters are of two kinds: those on attention and shared
 experts only, which are fixed weights in VRAM here, and those on every routed expert (`target_parameters` on
 `mlp.experts`), which a merge at load would have to fold into each expert's 4-bit blocks.
+
+## Exact products of floating-point numbers on integer matrix units (2026-12-09)
+
+How it was checked:
+- **abstract**, at most: the result summaries of one web search on 2026-12-09 for the Ozaki scheme on INT8
+  matrix units; no paper was read whole, and the first paper's own arXiv record was not reached (it is
+  named below as later papers cite it).
+
+- **The Ozaki scheme** splits floating-point numbers into slices of few bits whose products a lower
+  precision's units sum exactly, then adds the slices' products in floating point. Ootomo, Ozaki and
+  Yokota emulated DGEMM so on INT8 Tensor Cores: "DGEMM on integer matrix multiplication unit",
+  IJHPCA 38(4), 2024, as cited in https://arxiv.org/abs/2508.03984. A later paper, "Performance
+  enhancement of the Ozaki scheme on integer matrix multiplication unit" (IJHPCA 39(3), 2025;
+  https://arxiv.org/abs/2409.13313), gives another way of splitting. Ozaki scheme II (Ozaki, Uchino and
+  Imamura) works by the Chinese Remainder Theorem instead; Mukunoki takes the scheme to FP8 units
+  (https://arxiv.org/abs/2508.00441).
+- **What this engine took** (`results/qwen-read.md`, "A long piece's products on the card's matrix units"):
+  the same idea on one side of a product only. The weights are integers already (int8 or a table of
+  int8 levels, times a block's scale); a position's 32 numbers of a block share one power of two and are
+  four int8 slices of an int32 (24 bits from the block's largest), whose products with the weights the
+  card's units sum exactly in int32. Not new.
 
 ## What is taken, what looks open
 

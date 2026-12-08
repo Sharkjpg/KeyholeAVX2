@@ -721,7 +721,7 @@ fn product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>
 /// card's matrix units (crate::mma) as well.
 fn q8_product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, units: bool, rows: usize, cols: usize) -> Product {
     let p = product(make, "Q8_0 products", k::q8, rows, cols, k::period(cols / 4));
-    Product { mma: units.then(|| make("Q8_0 products", (crate::mma::marker(rows, cols), vec![]))), ..p }
+    Product { mma: units.then(|| make("Q8_0 products", (crate::mma::marker(crate::mma::Codes::Q8, rows, cols, rows, 0), vec![]))), ..p }
 }
 
 /// A product of this many rows or fewer (the mixers' down products, 260 rows of 8,192 at

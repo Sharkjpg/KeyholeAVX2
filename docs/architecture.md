@@ -186,6 +186,16 @@ words at a fifth to a seventeenth of its time (`engine/src/qwen4_kernels/long_sc
 and up is IQ4_XS, a long piece's experts by expert take a thread a row for 16 pairs, each unit decoded once and
 read a sum ahead, experts_many's sums in the same tree (`engine/src/kquant_rows.rs`).
 
+Since 2026-12-09 (`results/qwen-read.md`, "A long piece's products on the card's matrix units"): a run of
+512 positions or more computes its dense products (in Q8_0 and in the K-quants, but the output matrix)
+and Qwen4-35B-A3B's experts by expert (but UD-IQ4_XS's, which keep the row kernel) on the card's matrix
+units, in kernels the engine writes as SPIR-V (`engine/src/mma.rs`; wgpu's shader language has no
+cooperative matrices). A position's 32 numbers of a block share a power of two and become int32s whose
+four bytes are summed against the int8 weights exactly in int32; each output then adds its blocks in one
+fixed order in f32, so a position's bits do not depend on the piece it is in. `KEYHOLE_MMA=0`: as
+before. At a full context's load a read of 50,000 tokens is 18% faster on the 4-bit-experts file, 13% on
+UD-IQ4_XS and 24% on UD-Q4_K_M (1,318, 1,233 and 1,134 tok/s).
+
 ## How VRAM's hot set changes while a session runs
 
 What the model reads (a tool's result, a file) and what it writes (thinking, code, calls) use
@@ -469,6 +479,7 @@ is renamed. One line a source file of `engine/`:
 | `engine/src/kquants.rs` | ggml's K-quants Q4_K, Q5_K and Q6_K and its IQ4_XS, and their products on the CPU (AVX-512, or AVX2 with the same bits): a dense matrix and an expert's three, for one position or a batch |
 | `engine/src/kquant_kernels.rs` | the same products on the GPU, in WGSL, and how a K-quant matrix and an expert lie in VRAM |
 | `engine/src/gpu.rs` | the Vulkan device through wgpu, and the few calls the engine makes on it; a stop asked by `KEYHOLE_STOP` |
+| `engine/src/mma.rs` | a long piece's products on the card's matrix units: a small emitter of SPIR-V words, and the kernels written with it |
 | `engine/src/kernels.rs` | GPU kernels of the experts in VRAM and a Q8_0 product, over packed weights, and their layout in VRAM |
 | `engine/src/gguf.rs` | the model file's header: where each tensor is, the settings, the vocabulary; split files read as one |
 | `engine/src/lora.rs` | with `KEYHOLE_LORA=FILE`, one LoRA adapter checked against the model and merged into the tensors it names as they load |

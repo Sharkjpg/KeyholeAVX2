@@ -324,7 +324,15 @@ impl Gpu {
         });
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
-        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, mma, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() })
+        let mut gpu = Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, mma, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() };
+        // The matrix units' kernels are written for this card's subgroups (crate::mma::WAVE threads,
+        // each holding HELD components of a 16 x 16 matrix) and write NaN on others: where the
+        // probe finds other subgroups (another vendor's GPU or driver), the engine keeps its own.
+        if gpu.mma && !mma::as_written(&gpu) {
+            eprintln!("the matrix units' subgroups are not those their kernels are written for: they stay off");
+            gpu.mma = false;
+        }
+        Ok(gpu)
     }
 
     /// A compute kernel from SPIR-V words the engine wrote itself (`crate::mma`), with its
