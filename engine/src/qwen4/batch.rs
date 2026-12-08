@@ -112,7 +112,35 @@ pub(super) struct Plan {
     there: Vec<usize>,
     late: Vec<usize>,
     sent: Vec<bool>,
+    cpu: Vec<usize>, // VRAM's experts the CPU computes instead (`scratch_choice`)
 }
+
+/// What a long piece's experts cost where they go, in ms (`Qwen4::scratch_choice`), as the reference PC
+/// computes Qwen4-35B-A3B's at a full context's load (results/qwen-read.md, "A read's experts where the
+/// GPU and the CPU each have the time"): on the CPU an expert and each of its pairs (the time of
+/// `cpu_layer`'s products over a layer's experts, fitted to two splits of each file: IQ4_NL 13.6 to
+/// 20.4 ms for 125 to 149 experts and 1,134 to 1,777 pairs, the K-quants 10.2 to 16.7 ms for 115 to
+/// 150 and 859 to 1,735), on the GPU a pair of the experts by expert (0.68 to 0.71 us, 1.12 to 1.15).
+#[derive(Clone, Copy)]
+pub(super) struct Balance {
+    cpu_expert: f64,
+    cpu_pair: f64,
+    gpu_pair: f64,
+}
+
+/// What the GPU does while a long piece of a pair has its CPU experts computed, besides its experts
+/// (`scratch_choice`), in ms: the other piece's layer up to its picks, a position of it (15.0 to 17.1
+/// us at 4,000 to 10,000 positions of context), and as much more for each 1,000 positions of context
+/// (17.0 us at 4,000 to 19.1 at 96,000 on UD-IQ4_XS); each expert the scratch takes, laid out and its
+/// share of the rounds. And what the CPU does besides its experts, a position of the piece (its picks
+/// read back, the moves, the GPU's experts submitted, the sum written: 3.5 to 8 ms a piece of 1,024).
+const BALANCE_UP: f64 = 0.016;
+const BALANCE_DEPTH: f64 = 0.000023;
+const BALANCE_LAID: f64 = 0.010;
+const BALANCE_BESIDE: f64 = 0.005;
+/// What the CPU's predicted time is left short of the GPU's where it takes VRAM's experts (ms): a
+/// misjudged expert there makes the CPU the bound, where the GPU was.
+const BALANCE_SLACK: f64 = 1.0;
 
 /// What an expert's place in VRAM is worth to a batch's piece of `positions` (`piece`'s trades,
 /// tiers::bulk): how many of them picked it, and before any of that the tokens written with it
@@ -134,6 +162,9 @@ pub(super) struct Part {
     /// The positions of the piece whose choices it makes: its own, or of a piece that goes as a
     /// pair of its halves and trades (`Joint`), the whole's.
     pub(super) whole: usize,
+    /// Of a pair of long pieces, the other's positions: the GPU runs its layer while this piece's
+    /// CPU experts are computed (`scratch_choice`). 0 for a piece alone and a piece's halves.
+    pub(super) other: usize,
     embedding: Vec<f32>,     // its rows for the first layer, and for the n-gram layer (E)
     ngram: Vec<f32>,
     rows_due: bool,      // its n-gram rows are still on their way (`rows_due`)
@@ -489,7 +520,7 @@ impl Qwen4 {
             self.gpu.queue.write_buffer(params, 0, &k::run(self.pos + first, n, 0, ring));
             let rows = |all: &[f32]| if all.is_empty() { vec![] } else { all[first * d..][..n * d].to_vec() };
             let (embedding, ngram) = (rows(&embedding), rows(&ngram));
-            parts.push(Part { who, pos: self.pos + first, count: n, first, whole: n, embedding, ngram, rows_due: due, x: vec![0.0; n * d], picks: vec![0; n * 3 * used], sums: vec![0.0; n * d], guessed: vec![], laps: [0.0; 10], split: [0.0; 2], since });
+            parts.push(Part { who, pos: self.pos + first, count: n, first, whole: n, other: 0, embedding, ngram, rows_due: due, x: vec![0.0; n * d], picks: vec![0; n * 3 * used], sums: vec![0.0; n * d], guessed: vec![], laps: [0.0; 10], split: [0.0; 2], since });
             ring = k::ring(ring, n, n, self.copies);
             first += n;
         }
@@ -703,7 +734,7 @@ impl Qwen4 {
         let long = n >= self.long;
         let planning = Instant::now();
         let chosen = made.as_ref().map(|m| (m.sent.clone(), m.late.clone()));
-        let plan = if long { self.scratch_plan(p.who, l, all, whole.is_some(), chosen.as_ref(), &mut p.laps)? } else { None };
+        let plan = if long { self.scratch_plan(p.who, l, all, p.other, whole.is_some(), chosen.as_ref(), &mut p.laps)? } else { None };
         let (since, planning) = (Instant::now(), planning.elapsed().as_secs_f64()); // the plan's time is the scratch's (laps 3 to 5)
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         if let Some(pool) = clock {
@@ -733,7 +764,7 @@ impl Qwen4 {
         self.gpu.submit([enc.finish()]);
         self.stats.gpu += since.elapsed().as_secs_f64();
         p.laps[1] += mark.elapsed().as_secs_f64() - planning;
-        let (sent, late) = if long { self.long_experts(p.who, l, count, &p.picks, all, &mut p.laps, whole, chosen, plan)? } else { (vec![], vec![]) };
+        let (sent, late, lent) = if long { self.long_experts(p.who, l, count, &p.picks, all, p.other, &mut p.laps, whole, chosen, plan)? } else { (vec![], vec![], vec![]) };
         // A piece's first half leaves its choices to the second, and with them the moves after the
         // layer, which the piece makes once the second is done with it.
         if let Some(choice) = choice.filter(|_| made.is_none()) {
@@ -745,7 +776,7 @@ impl Qwen4 {
             self.busy_begin();
         }
         let (since, drive) = (Instant::now(), self.stats.ssd);
-        let ids = self.cpu_layer(p.who, l, &p.x, &p.picks, count, &ahead, &sent, &mut p.sums);
+        let ids = self.cpu_layer(p.who, l, &p.x, &p.picks, count, &ahead, &sent, &lent, &mut p.sums);
         self.busy_end();
         let ids = ids?;
         p.laps[6] += since.elapsed().as_secs_f64();
@@ -989,10 +1020,19 @@ impl Qwen4 {
     /// laid out already (`scratch_plan`), and computes them in the rounds the scratch would have
     /// taken them in, so in the same order.
     #[allow(clippy::too_many_arguments)]
-    fn long_experts(&mut self, who: usize, l: usize, count: usize, picks: &[u32], uses: &[usize], laps: &mut [f64; 10], whole: Option<(&[u32], usize)>, chosen: Option<(Vec<bool>, Vec<usize>)>, plan: Option<Plan>) -> io::Result<(Vec<bool>, Vec<usize>)> {
+    fn long_experts(&mut self, who: usize, l: usize, count: usize, picks: &[u32], uses: &[usize], other: usize, laps: &mut [f64; 10], whole: Option<(&[u32], usize)>, chosen: Option<(Vec<bool>, Vec<usize>)>, plan: Option<Plan>) -> io::Result<(Vec<bool>, Vec<usize>, Vec<bool>)> {
         let experts = self.experts;
         let since = Instant::now();
-        let hot: Vec<(usize, u32)> = (0..experts).filter(|&e| uses[e] > 0 && self.slot[l * experts + e] != NONE).map(|e| (e, self.slot[l * experts + e])).collect();
+        // The scratch's experts and VRAM's that the CPU computes instead (`scratch_choice`): the plan's,
+        // or chosen here; none where the scratch has no room.
+        let (rest, cpu) = match &plan {
+            Some(plan) => (vec![], plan.cpu.clone()),
+            None if self.grouped.slots == 0 => (vec![], vec![]),
+            None => self.scratch_choice(l, uses, other),
+        };
+        let mut lent = vec![false; experts];
+        cpu.iter().for_each(|&e| lent[e] = true);
+        let hot: Vec<(usize, u32)> = (0..experts).filter(|&e| uses[e] > 0 && self.slot[l * experts + e] != NONE && !lent[e]).map(|e| (e, self.slot[l * experts + e])).collect();
         // With KEYHOLE_TIMES, the GPU's clock before and after the VRAM experts (2 l, 2 l + 1),
         // of a piece or a pair's first.
         // The pool a step's run uses after the prompt (`step_inner`): of its size, its places copied into RAM.
@@ -1011,7 +1051,7 @@ impl Qwen4 {
         self.gpu_moment_alone(l, who, "by expert done");
         self.stats.gpu += since.elapsed().as_secs_f64();
         laps[2] += since.elapsed().as_secs_f64();
-        if let Some(Plan { there, late, sent }) = plan {
+        if let Some(Plan { there, late, sent, .. }) = plan {
             let (t0, slots) = (Instant::now(), self.grouped.slots);
             for (r, round) in there.chunks(slots).enumerate() {
                 let places: Vec<(usize, u32)> = round.iter().enumerate().map(|(i, &e)| (e, (r * slots + i) as u32)).collect();
@@ -1019,18 +1059,15 @@ impl Qwen4 {
             }
             self.stats.cpu_experts += t0.elapsed().as_secs_f64();
             laps[5] += t0.elapsed().as_secs_f64();
-            return Ok((sent, late));
+            return Ok((sent, late, lent));
         }
         let mut sent = vec![false; experts];
         if self.grouped.slots == 0 {
-            return Ok((sent, vec![]));
+            return Ok((sent, vec![], lent));
         }
         if whole.is_some() && who == 0 {
             self.grouped.packed.clear(); // a piece's first half: the layer's rounds to come (`Grouped::packed`)
         }
-        let from = self.scratch_threshold();
-        let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= from && self.slot[l * experts + e] == NONE).collect();
-        rest.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
         rest.iter().for_each(|&e| sent[e] = true);
         if timeline().is_some() {
             let n = [rest.len(), rest.iter().map(|&e| uses[e]).sum::<usize>()];
@@ -1051,7 +1088,76 @@ impl Qwen4 {
             }
         };
         self.through_scratch(who, l, count, picks, &there, laps, whole)?;
-        Ok((sent, late))
+        Ok((sent, late, lent))
+    }
+
+    /// What a long piece's experts cost where they go (`Balance`): where the GPU takes the store's RAM
+    /// and the experts are Qwen4-35B-A3B's (2,048 by 512), IQ4_NL's or the K-quants'. None with
+    /// KEYHOLE_BALANCE=0, and for other experts, which no measurement here has priced.
+    fn balance(&self) -> Option<Balance> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| std::env::var("KEYHOLE_BALANCE").map_or(true, |v| v != "0"));
+        let shape = self.store.cols == 2048 && self.store.ff == 512;
+        match (on && shape, self.store.kinds.is_empty(), self.store.format) {
+            (true, false, _) => Some(Balance { cpu_expert: 0.009, cpu_pair: 0.0088, gpu_pair: 0.00113 }),
+            (true, true, Format::Iq4nl) => Some(Balance { cpu_expert: 0.019, cpu_pair: 0.0099, gpu_pair: 0.0007 }),
+            _ => None,
+        }
+    }
+
+    /// The experts of layer `l` that a long piece's scratch takes, the most picked first (`uses`: how
+    /// many of the piece's positions picked each; `other`: as `Part`'s). With --scratch-from N, or
+    /// for a piece alone or a piece's halves, those N positions or more picked (`scratch_threshold`).
+    /// A long piece of a pair, where the GPU takes the store's RAM (`Direct`), takes as many of RAM's
+    /// most picked as leave the CPU's experts no longer than what the GPU does meanwhile (`Balance`):
+    /// by the counts alone, so the same calls take the same experts, whether the GPU has taken the
+    /// RAM yet or not. Where the CPU's would be done before the GPU's work meanwhile even without a
+    /// scratch, the CPU takes VRAM's experts that RAM holds as well, the most picked first, while
+    /// they leave it BALANCE_SLACK short of the GPU's (returned second): on a text whose picks VRAM
+    /// serves well, the GPU is what a pair waits on. Off with KEYHOLE_BALANCE=0.
+    fn scratch_choice(&self, l: usize, uses: &[usize], other: usize) -> (Vec<usize>, Vec<usize>) {
+        let experts = self.experts;
+        let cold = |e: usize| uses[e] > 0 && self.slot[l * experts + e] == NONE;
+        let balance = self.direct.as_ref().and_then(|_| self.balance()).filter(|_| other > 0 && self.scratch_from.is_none());
+        let from = if balance.is_some() { 1 } else { self.scratch_threshold() };
+        let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= from && cold(e)).collect();
+        rest.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
+        if let Some(b) = balance {
+            let positions = uses.iter().sum::<usize>() / self.used;
+            let vram: usize = (0..experts).filter(|&e| self.slot[l * experts + e] != NONE).map(|e| uses[e]).sum();
+            let mut cpu: f64 = rest.iter().map(|&e| b.cpu_expert + b.cpu_pair * uses[e] as f64).sum();
+            let up = BALANCE_UP + BALANCE_DEPTH * self.pos as f64 / 1e3;
+            let mut gpu = up * other as f64 + b.gpu_pair * vram as f64 - BALANCE_BESIDE * positions as f64;
+            let mut k = 0;
+            while k < rest.len().min(direct::STAGED) && cpu > gpu {
+                let n = uses[rest[k]] as f64;
+                (cpu, gpu) = (cpu - b.cpu_expert - b.cpu_pair * n, gpu + BALANCE_LAID + b.gpu_pair * n);
+                k += 1;
+            }
+            rest.truncate(k);
+            let mut lent = vec![];
+            if k == 0 && cpu + BALANCE_SLACK < gpu && self.vram_to_cpu() {
+                let mut held: Vec<usize> = (0..experts).filter(|&e| uses[e] > 0 && self.slot[l * experts + e] != NONE && self.store.holds((l * experts + e) as u32)).collect();
+                held.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
+                for e in held {
+                    let n = uses[e] as f64;
+                    let (c, g) = (cpu + b.cpu_expert + b.cpu_pair * n, gpu - b.gpu_pair * n);
+                    if c + BALANCE_SLACK <= g {
+                        (cpu, gpu) = (c, g);
+                        lent.push(e);
+                    }
+                }
+            }
+            return (rest, lent);
+        }
+        (rest, vec![])
+    }
+
+    /// Whether the CPU may take VRAM's experts that RAM holds where the GPU is a pair's bound
+    /// (`scratch_choice`): unless KEYHOLE_VRAM_CPU is 0.
+    fn vram_to_cpu(&self) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("KEYHOLE_VRAM_CPU").map_or(true, |v| v != "0"))
     }
 
     /// Where the GPU takes RAM's experts itself (direct.rs): the experts of layer `l` of a long piece
@@ -1065,14 +1171,13 @@ impl Qwen4 {
     /// as `long_experts`'s (a half of a piece that trades, `Joint`). None where the GPU took no RAM,
     /// the piece has no scratch, the scores hold too few, or VRAM holds a third of the experts or more
     /// (`scratch_copied`): there the GPU is what a pair waits on, and the scratch is packed as before.
-    fn scratch_plan(&mut self, who: usize, l: usize, uses: &[usize], whole: bool, chosen: Option<&(Vec<bool>, Vec<usize>)>, laps: &mut [f64; 10]) -> io::Result<Option<Plan>> {
+    #[allow(clippy::too_many_arguments)]
+    fn scratch_plan(&mut self, who: usize, l: usize, uses: &[usize], other: usize, whole: bool, chosen: Option<&(Vec<bool>, Vec<usize>)>, laps: &mut [f64; 10]) -> io::Result<Option<Plan>> {
         let (experts, one, slots) = (self.experts, self.store.expert_bytes(), self.grouped.slots);
         if !self.scratch_copied() || slots == 0 {
             return Ok(None);
         }
-        let from = self.scratch_threshold();
-        let mut rest: Vec<usize> = (0..experts).filter(|&e| uses[e] >= from && self.slot[l * experts + e] == NONE).collect();
-        rest.sort_by_key(|&e| (std::cmp::Reverse(uses[e]), e));
+        let (rest, cpu) = self.scratch_choice(l, uses, other);
         // By what RAM holds, a read on its way too (`long_experts`); a piece's second half takes the
         // first's (`Joint`).
         let (there, late): (Vec<usize>, Vec<usize>) = match chosen {
@@ -1102,7 +1207,7 @@ impl Qwen4 {
         }
         let t1 = Instant::now();
         // Each expert's place among the scores is its place in `there`: round after round of `slots`.
-        let (direct, packed): (Vec<usize>, Vec<usize>) = (0..ids.len()).partition(|&k| self.direct.as_ref().is_some_and(|d| d.reaches(self.store.ram_at(ids[k], 0))));
+        let (direct, packed): (Vec<usize>, Vec<usize>) = (0..ids.len()).partition(|&k| self.direct.as_ref().is_some_and(|d| d.lays_out(l) && d.reaches(self.store.ram_at(ids[k], 0))));
         let mut waited = 0.0;
         for chunk in packed.chunks(slots) {
             let (rounds, from) = match who {
@@ -1142,8 +1247,8 @@ impl Qwen4 {
             // read them (`Store::gpu_reading`).
             let (d, store, gpu) = (self.direct.as_mut().expect("RAM the GPU took"), &mut self.store, &self.gpu);
             let (staged, other) = direct.split_at(d.staged().min(direct.len()));
-            let place = |k: usize| ([0, 1, 2].map(|part| store.ram_at(ids[k], part)), (k * one) as u64);
-            let (staged_at, other_at): (Vec<([usize; 3], u64)>, Vec<([usize; 3], u64)>) = (staged.iter().map(|&k| place(k)).collect(), other.iter().map(|&k| place(k)).collect());
+            let place = |k: usize| (l, [0, 1, 2].map(|part| store.ram_at(ids[k], part)), (k * one) as u64);
+            let (staged_at, other_at): (Vec<direct::Place>, Vec<direct::Place>) = (staged.iter().map(|&k| place(k)).collect(), other.iter().map(|&k| place(k)).collect());
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             if !staged.is_empty() {
                 let done = d.encode_staged(gpu, &mut enc, who, &staged_at);
@@ -1159,7 +1264,7 @@ impl Qwen4 {
         let read = (t1 - t0).as_secs_f64();
         (self.stats.ssd, self.stats.gpu, self.stats.cpu_experts) = (self.stats.ssd + read, self.stats.gpu + waited, self.stats.cpu_experts + t1.elapsed().as_secs_f64() - waited);
         (laps[3], laps[9], laps[4]) = (laps[3] + read, laps[9] + waited, laps[4] + t1.elapsed().as_secs_f64() - waited);
-        Ok(Some(Plan { there, late, sent }))
+        Ok(Some(Plan { there, late, sent, cpu }))
     }
 
     /// `these` experts of layer `l` of a long piece through the scratch, as many at a time as it
@@ -1205,7 +1310,7 @@ impl Qwen4 {
             // Each expert's place in the scratch is its place in the round: those the GPU reaches in
             // RAM it lays out there itself, the others are packed and copied there. A round the
             // first half of a piece packs whole is the second half's to copy (`Grouped::packed`).
-            let (direct, packed): (Vec<usize>, Vec<usize>) = (0..ids.len()).partition(|&k| copied && self.direct.as_ref().is_some_and(|d| d.reaches(self.store.ram_at(ids[k], 0))));
+            let (direct, packed): (Vec<usize>, Vec<usize>) = (0..ids.len()).partition(|&k| copied && self.direct.as_ref().is_some_and(|d| d.lays_out(l) && d.reaches(self.store.ram_at(ids[k], 0))));
             let mut waited = 0.0;
             if !packed.is_empty() {
                 let (rounds, from) = match who {
@@ -1251,7 +1356,7 @@ impl Qwen4 {
                 // Nothing is written into their slots until the GPU has read them (`Store::gpu_reading`).
                 let (d, store, gpu) = (self.direct.as_mut().expect("RAM the GPU took"), &mut self.store, &self.gpu);
                 let event = d.reading(gpu, store, who, &direct.iter().map(|&k| ids[k]).collect::<Vec<u32>>());
-                let places: Vec<([usize; 3], u64)> = direct.iter().map(|&k| ([0, 1, 2].map(|part| store.ram_at(ids[k], part)), (k * one) as u64)).collect();
+                let places: Vec<direct::Place> = direct.iter().map(|&k| (l, [0, 1, 2].map(|part| store.ram_at(ids[k], part)), (k * one) as u64)).collect();
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
                 d.encode(gpu, &mut enc, 0, 0, &places);
                 gpu.kernels_done(&mut enc, event);
@@ -1362,14 +1467,15 @@ impl Qwen4 {
         total
     }
 
-    /// The CPU's part of a batch's layer `l`: the picked experts VRAM does not hold, each read
+    /// The CPU's part of a batch's layer `l`: the picked experts VRAM does not hold, and those of
+    /// VRAM's that `lent` gives it (`scratch_choice`), each read
     /// from RAM once for all the positions that picked it (cpu::experts_many, which gives each
     /// what cpu::experts gives it alone), and their weighted sums per position in the order of
     /// the picks, as a step adds them. First those RAM holds, while the SSD reads the others
     /// and then `ahead` (the next layer's), then the others CHUNK at a time as they arrive.
     /// Returns the experts it computed, for `settle`.
     #[allow(clippy::too_many_arguments)]
-    fn cpu_layer(&mut self, who: usize, l: usize, x: &[f32], picks: &[u32], count: usize, ahead: &[u32], sent: &[bool], sums: &mut [f32]) -> io::Result<Vec<u32>> {
+    fn cpu_layer(&mut self, who: usize, l: usize, x: &[f32], picks: &[u32], count: usize, ahead: &[u32], sent: &[bool], lent: &[bool], sums: &mut [f32]) -> io::Result<Vec<u32>> {
         let (d, used, experts) = (self.d, self.used, self.experts);
         let t1 = Instant::now();
         // The experts, those RAM holds and then those it lacks, each in the order first picked,
@@ -1380,7 +1486,8 @@ impl Qwen4 {
             for &e in &picks[t * 3 * used..][..used] {
                 let id = (l * experts + e as usize) as u32;
                 let gone = sent.get(e as usize).is_some_and(|&s| s); // the GPU computes it from the scratch
-                if self.slot[id as usize] == NONE && !gone && !std::mem::replace(&mut seen[e as usize], true) {
+                let mine = self.slot[id as usize] == NONE || lent.get(e as usize).is_some_and(|&c| c); // VRAM's that the CPU takes (`scratch_choice`)
+                if mine && !gone && !std::mem::replace(&mut seen[e as usize], true) {
                     ids.push(id);
                 }
             }

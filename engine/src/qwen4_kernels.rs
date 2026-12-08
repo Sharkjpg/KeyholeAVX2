@@ -285,83 +285,122 @@ pub fn top10() -> (String, usize) {
 /// The ten largest of N logits and their places, largest first, of equal ones the first (what
 /// qwen4.rs `head_top` finds on the CPU), so that a draft step hands the CPU 80 bytes and not the
 /// vocabulary's logits. Two rounds: with FIRST, workgroup g the ten largest of its PARTS-th of the
-/// logits, into `part`; then one workgroup the ten largest of those. In each, a thread keeps the
-/// ten largest of what it reads, and ten turns take the largest of the threads' next ones.
+/// logits, into `part`; then one workgroup the ten largest of those. In the first, each thread
+/// keeps the ten largest of what it reads, in order, and puts them in workgroup memory as a list of
+/// ten (the second takes the parts' lists as they are); then lists are merged two by two until one is
+/// left, each element of a pair finding its place in the merged list by its own place in its list
+/// and a search of the other list for the elements that come before it. The order is strict (a
+/// place is in one list only), so every element of the ten has a place of its own; the lists'
+/// fillers (no logit, place N) come last and only the first list's are written. Eight merges with
+/// a barrier each, where ten turns of a tree over 256 threads took a hundred barriers: a draft
+/// step's two rounds 0.0131 + 0.0057 ms for 0.0253 + 0.0184 in kbench, where alone it did not
+/// move the written speed (docs/negative-results.md, "A pass's first draft step"); taken once a
+/// pass's draft steps ran one after another on the GPU (results/qwen4-35b.md, "A pass's draft
+/// steps in a chain on the GPU").
 /// Dispatch (PARTS, 1) and (1, 1).
 const TOP10: &str = r#"
 override N: u32;
 override FIRST: u32;
 const PARTS = PARTSu;
 const K = 10u;
+const WG = 256u;
+const ROOM = 2560u;   // WG lists of K: the first round's lists, and every other merge's
 
 @group(0) @binding(0) var<storage, read> logits: array<f32>;
 @group(0) @binding(1) var<storage, read_write> part: array<u32>;   // [PARTS][K][2]: a logit's bits, its place
 @group(0) @binding(2) var<storage, read_write> top: array<u32>;    // [K] places, then [K] their logits' bits
 
-var<workgroup> vals: array<f32, 256>;
-var<workgroup> ats: array<u32, 256>;
+var<workgroup> vals: array<f32, 3840>;   // lists of K: at 0 (ROOM of them), and at ROOM (half as many)
+var<workgroup> ats: array<u32, 3840>;
+
+// Whether (v, a) comes before (w, b): the larger, of equal ones the first place.
+fn before(v: f32, a: u32, w: f32, b: u32) -> bool {
+    return v > w || (v == w && a < b);
+}
 
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    var v: array<f32, K>;
-    var at: array<u32, K>;
-    for (var k = 0u; k < K; k++) {
-        v[k] = bitcast<f32>(0xff800000u);
-        at[k] = N;
-    }
-    let size = (N + PARTS - 1u) / PARTS;
-    var i = select(lane, group.x * size + lane, FIRST == 1u);
-    let stop = select(PARTS * K, min(N, (group.x + 1u) * size), FIRST == 1u);
-    for (; i < stop; i += 256u) {
-        var l = 0.0;
-        var place = i;
-        if (FIRST == 1u) {
-            l = logits[i];
-        } else {
-            l = bitcast<f32>(part[2u * i]);
-            place = part[2u * i + 1u];
+    var lists = PARTS;
+    if (FIRST == 1u) {
+        var v: array<f32, K>;
+        var at: array<u32, K>;
+        for (var k = 0u; k < K; k++) {
+            v[k] = bitcast<f32>(0xff800000u);
+            at[k] = N;
         }
-        if (l > v[K - 1u] || (l == v[K - 1u] && place < at[K - 1u])) {
-            var j = K - 1u;
-            while (j > 0u && (l > v[j - 1u] || (l == v[j - 1u] && place < at[j - 1u]))) {
-                v[j] = v[j - 1u];
-                at[j] = at[j - 1u];
-                j--;
-            }
-            v[j] = l;
-            at[j] = place;
-        }
-    }
-    var next = 0u;
-    for (var k = 0u; k < K; k++) {
-        vals[lane] = select(bitcast<f32>(0xff800000u), v[min(next, K - 1u)], next < K);
-        ats[lane] = select(N, at[min(next, K - 1u)], next < K);
-        workgroupBarrier();
-        for (var half = 128u; half > 0u; half >>= 1u) {
-            if (lane < half) {
-                let b = vals[lane + half];
-                let c = ats[lane + half];
-                if (b > vals[lane] || (b == vals[lane] && c < ats[lane])) {
-                    vals[lane] = b;
-                    ats[lane] = c;
+        let size = (N + PARTS - 1u) / PARTS;
+        let stop = min(N, (group.x + 1u) * size);
+        for (var i = group.x * size + lane; i < stop; i += WG) {
+            // Carried down the list, it changes places with every element it comes before: each
+            // element of the list at a place known when compiled, so that the list can stay in
+            // registers, where an insertion that walks to its place indexes them by a variable.
+            var c = logits[i];
+            var ca = i;
+            if (before(c, ca, v[K - 1u], at[K - 1u])) {
+                for (var k = 0u; k < K; k++) {
+                    let swap = before(c, ca, v[k], at[k]);
+                    let w = v[k];
+                    let wa = at[k];
+                    v[k] = select(w, c, swap);
+                    at[k] = select(wa, ca, swap);
+                    c = select(c, w, swap);
+                    ca = select(ca, wa, swap);
                 }
             }
-            workgroupBarrier();
         }
-        let won = ats[0];
-        if (lane == 0u) {
-            if (FIRST == 1u) {
-                part[(group.x * K + k) * 2u] = bitcast<u32>(vals[0]);
-                part[(group.x * K + k) * 2u + 1u] = won;
-            } else {
-                top[k] = won;
-                top[K + k] = bitcast<u32>(vals[0]);
+        for (var k = 0u; k < K; k++) {
+            vals[lane * K + k] = v[k];
+            ats[lane * K + k] = at[k];
+        }
+        lists = WG;
+    } else {
+        for (var e = lane; e < PARTS * K; e += WG) {
+            vals[e] = bitcast<f32>(part[2u * e]);
+            ats[e] = part[2u * e + 1u];
+        }
+    }
+    workgroupBarrier();
+    var src = 0u;
+    var dst = ROOM;
+    for (; lists > 1u; lists >>= 1u) {
+        for (var e = lane; e < lists * K; e += WG) {
+            let list = e / K;
+            let i = e % K;
+            let v = vals[src + e];
+            let a = ats[src + e];
+            if (a < N || list % 2u == 0u) {
+                // Of the other list, those before this one: a run from its start.
+                let other = src + (list ^ 1u) * K;
+                var lo = 0u;
+                var hi = K;
+                while (lo < hi) {
+                    let mid = (lo + hi) / 2u;
+                    if (before(vals[other + mid], ats[other + mid], v, a)) {
+                        lo = mid + 1u;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let place = i + lo;
+                if (place < K) {
+                    vals[dst + (list / 2u) * K + place] = v;
+                    ats[dst + (list / 2u) * K + place] = a;
+                }
             }
         }
-        if (next < K && at[min(next, K - 1u)] == won) {
-            next++;
-        }
         workgroupBarrier();
+        let held = src;
+        src = dst;
+        dst = held;
+    }
+    if (lane < K) {
+        if (FIRST == 1u) {
+            part[(group.x * K + lane) * 2u] = bitcast<u32>(vals[src + lane]);
+            part[(group.x * K + lane) * 2u + 1u] = ats[src + lane];
+        } else {
+            top[lane] = ats[src + lane];
+            top[K + lane] = bitcast<u32>(vals[src + lane]);
+        }
     }
 }
 "#;

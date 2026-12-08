@@ -555,6 +555,10 @@ impl Qwen4 {
         let into_vram = into.as_ref().is_some_and(|chunks| chunks.iter().any(|chunk| !chunk.places.is_empty()));
         // The copy while every draft so far is its own, and the chance that all of them are the text.
         let (mut live, mut likely) = (copy.as_ref(), 1.0);
+        // With the moves planned and none being packed, the next run's work that needs no token of
+        // it is done while the CPU waits for a step of the chain (`get_ready`).
+        (self.ready_ok, self.ready) = (plan.is_none() && self.chain_now.is_some(), [false; 3]);
+        let mut failed = None;
         let (waited, copying) = std::thread::scope(|s| {
             // Safety: as `TradePlan` says; nothing below fills RAM.
             let packer = plan.as_ref().filter(|_| commands.is_some() || into.is_some()).map(|p| {
@@ -587,6 +591,18 @@ impl Qwen4 {
             });
             loop {
                 clock = Instant::now();
+                if let Some(wait) = self.head_wait.filter(|_| self.ready_ok) {
+                    while !self.gpu.is_set(wait) {
+                        match self.get_ready() {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(e) => {
+                                failed = Some(e);
+                                break;
+                            }
+                        }
+                    }
+                }
                 let (best, p) = self.head_top();
                 lap(&mut parts, 1 + drafts.len().min(2), &mut clock);
                 self.couple_note(drafts.len() + 1, best, p);
@@ -641,6 +657,10 @@ impl Qwen4 {
             let copying = packer.map_or(vec![], |h| h.join().expect("packing the moves"));
             (t0.elapsed().as_secs_f64(), copying)
         });
+        self.ready_ok = false;
+        if let Some(e) = failed {
+            return Err(e);
+        }
         self.copying.extend(copying);
         if into_vram {
             // What the packer wrote into the slots, seen by the checking run (`Gpu::host_barrier`).
@@ -1036,12 +1056,13 @@ impl Qwen4 {
     /// embedding, decoded as `head_run` decodes it; then the event. Called whatever happens after
     /// `guess_step`, so that the GPU never waits for it in vain.
     pub(super) fn guess_given(&mut self, tokens: &[u32], checked: bool) {
-        // The next chain's commands made while the GPU finds the most likely tokens (`chain_ahead`).
-        let found = self.head.as_ref().and_then(|head| head.guessing.as_ref()).expect("guess_found found it").events[0];
-        while !self.gpu.is_set(found) && self.chain_ahead() {}
+        // Spinning, with no poll of the device: a poll that lets go of the run's command buffers
+        // takes the CPU some 0.2 ms, and where the GPU found the tokens meanwhile, the step waited
+        // for the poll (as `wait_polling` did here). The poll after the guess lets go of them
+        // (`step_inner`), where the CPU has the time: the GPU runs the guessed step then.
         let head = self.head.as_ref().expect("guess_found found the head");
         let g = head.guessing.as_ref().expect("guess_found found it");
-        self.gpu.wait_polling(g.events[0]); // the run's command buffers let go meanwhile (`step_inner`)
+        self.gpu.wait_for_gpu(g.events[0]);
         // Safety: words of mapped RAM that k::BEST wrote before the event was set.
         let best = |at: usize| unsafe { std::ptr::read_volatile(g.found.add(2 * at)) };
         let mut kept = 1;

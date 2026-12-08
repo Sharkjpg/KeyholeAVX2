@@ -931,6 +931,11 @@ pub struct Qwen4 {
     /// The draft steps run on the GPU behind the next pass's first on its guess (`Chain`), as far
     /// as the pass has read them: `head_run` takes the steps that are the pass's own.
     chain_now: Option<draft::ChainNow>,
+    /// Of the next run's work before its rows, what a pass did while it waited for its draft
+    /// steps (`get_ready`): its moves arrived, the leavers sent back, the events cleared; and
+    /// whether the pass may do it now (its moves planned, none being packed).
+    ready: [bool; 3],
+    ready_ok: bool,
     /// The guessed first steps since the load ([after a pass of one position, after a checking
     /// run][made, held]), for `run`'s account of them.
     pub guessed: [[usize; 2]; 2],

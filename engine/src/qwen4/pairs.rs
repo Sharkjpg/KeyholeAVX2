@@ -144,8 +144,10 @@ impl Qwen4 {
         let (t0, start, layers) = (Instant::now(), self.ring, self.layers);
         let mut parts = self.pieces_begin(&[a, b])?;
         let (mut second, mut first) = (parts.pop().expect("B"), parts.pop().expect("A"));
-        if joint {
-            (first.whole, second.whole) = (a.len() + b.len(), a.len() + b.len());
+        match joint {
+            true => (first.whole, second.whole) = (a.len() + b.len(), a.len() + b.len()),
+            // Each one's CPU experts are computed while the GPU runs the other's layer (`scratch_choice`).
+            false => (first.other, second.other) = (b.len(), a.len()),
         }
         if self.hist.0 == 0 {
             self.rows_ahead(following); // the rows were taken before the first layer

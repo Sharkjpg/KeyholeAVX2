@@ -27,10 +27,13 @@
 //! piece's scratch is laid out among the indexer's scores before its layer's VRAM experts, so that
 //! the GPU reads RAM within some milliseconds of the picks.
 //!
-//! Only IQ4_NL experts as the file has them (`Store::ram_pieces`), and only where RAM holds three
-//! quarters of the model's experts or more (Qwen4-35B-A3B's at 16 GB, where this was measured):
-//! another file's scratch, and Flash-Next's, is packed as before. Windows lets the GPU take about
-//! half of the PC's RAM as its own: the store's RAM is
+//! IQ4_NL experts as the file has them (`SPLIT`), and the K-quant files' experts of every layer
+//! whose packings come in blocks of whole words (`KSPLIT`: IQ4_XS, Q4_K, Q5_K; unsloth's UD-IQ4_XS
+//! file in every layer, UD-Q4_K_M in its layers 0 to 31); a layer with Q6_K's experts, the 8-bit
+//! file's, the 3-bit form's and experts from another file are packed as before (`Store::ram_pieces`).
+//! And only where RAM holds three quarters of the model's experts or more (Qwen4-35B-A3B's at 16 GB,
+//! where this was measured): Flash-Next's scratch is packed as before. Windows lets the GPU take
+//! about half of the PC's RAM as its own: the store's RAM is
 //! taken in pieces of a GiB from its first byte until RAM_GB or the driver's refusal, and an expert
 //! in a slot past them is packed as before.
 
@@ -102,12 +105,152 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 }
 "#;
 
+/// The kernel for the K-quant files' experts: an expert's three matrices, each as the file has it
+/// (whole blocks of 256 weights), into its slot of the scratch as kquant_kernels::pack_expert lays
+/// it out. A packing VRAM holds as the file does (Q4_K, Q5_K) is copied word for word; IQ4_XS's is
+/// split as kquant_kernels::pack splits it: each block's 32 words of codes (bytes 8 to 135) to the
+/// matrix's first part, its first two words (d and the scales) to its second, block after block. A
+/// workgroup takes 16 blocks of a matrix (z), reads their words in order and writes them in order.
+/// `at`: the first word of each matrix in `ram` (src) and of its place in `to` (dst); each matrix's
+/// block in words, 65,536 more where it is split (form.xyz), and a matrix's blocks (form.w).
+const KSPLIT: &str = r#"
+const BLOCKS: u32 = 16u; // blocks a workgroup takes
+
+struct At {
+    src: vec4<u32>,
+    dst: vec4<u32>,
+    form: vec4<u32>,
+}
+
+@group(0) @binding(0) var<storage, read> ram: array<u32>;
+@group(0) @binding(1) var<storage, read_write> to: array<u32>;
+@group(0) @binding(2) var<uniform> at: At;
+
+var<workgroup> words: array<u32, 544>; // 16 blocks of IQ4_XS, 34 words each
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let z = group.z;
+    let width = at.form[z] & 0xffffu;
+    let split = (at.form[z] >> 16u) != 0u;
+    let blocks = at.form.w;
+    let first = BLOCKS * group.x; // the workgroup's first block
+    let count = min(BLOCKS, blocks - first);
+    let src = at.src[z] + width * first;
+    if (!split) {
+        let dst = at.dst[z] + width * first;
+        for (var k = 0u; 64u * k < width * BLOCKS; k++) {
+            let i = lane + 64u * k;
+            if (i < width * count) {
+                to[dst + i] = ram[src + i];
+            }
+        }
+        return;
+    }
+    for (var k = 0u; k < 9u; k++) {
+        let i = lane + 64u * k;
+        if (i < 34u * count) {
+            words[i] = ram[src + i];
+        }
+    }
+    workgroupBarrier();
+    let bodies = at.dst[z] + 32u * first;
+    for (var k = 0u; k < 8u; k++) {
+        let i = lane + 64u * k;
+        if (i < 32u * count) {
+            to[bodies + i] = words[34u * (i / 32u) + 2u + i % 32u];
+        }
+    }
+    let tails = at.dst[z] + 32u * blocks + 2u * first;
+    if (lane < 2u * count) {
+        to[tails + lane] = words[34u * (lane / 2u) + lane % 2u];
+    }
+}
+"#;
+
+/// How the kernel lays an expert out: IQ4_NL's matrices (`SPLIT`, its pairs of blocks a matrix and a
+/// matrix's bytes, every layer alike), or the K-quants' (`KSPLIT`, by layer: None for a layer whose
+/// packings it does not take).
+enum Lays {
+    Iq4nl { pairs: u32, matrix: usize },
+    Kq(Vec<Option<KqLayer>>),
+}
+
+/// What `KSPLIT` needs of a layer whose experts it lays out: `At::form`, each matrix's bytes in the
+/// file (in RAM, and in a room one after the other), and the byte of each one's place in a slot of
+/// the scratch (kquant_kernels::Layout: gate, up after gate's place, down after up's).
+#[derive(Clone, Copy)]
+struct KqLayer {
+    form: [u32; 4],
+    sizes: [usize; 3],
+    places: [usize; 3],
+}
+
+impl KqLayer {
+    /// The layer's, where every matrix's packing comes in blocks of whole words (IQ4_XS's split,
+    /// Q4_K's and Q5_K's as stored) and its layout in VRAM takes no more bytes than the file and
+    /// pads nothing, so that the kernel writes every byte `pack_expert` writes.
+    fn of(kinds: [crate::kquants::Kq; 3], sizes: [usize; 3], cols: usize, ff: usize) -> Option<KqLayer> {
+        use crate::kquants::Kq;
+        let blocks = ff * cols / 256;
+        let form = |kq: Kq| match kq {
+            Kq::Iq4xs => Some(34 | 1 << 16),
+            Kq::Q4k | Kq::Q5k => Some(kq.block_bytes() as u32 / 4),
+            Kq::Q6k => None,
+        };
+        let [gate, up, down] = [form(kinds[0])?, form(kinds[1])?, form(kinds[2])?];
+        let layout = crate::kquant_kernels::Layout::new(cols, ff, kinds);
+        let exact = (0..3).all(|part| sizes[part] == blocks * kinds[part].block_bytes() && crate::kquant_kernels::vram_bytes(kinds[part], ff, cols) == sizes[part] && sizes[part] % 16 == 0);
+        (exact && layout.bytes() == sizes.iter().sum::<usize>()).then_some(KqLayer { form: [gate, up, down, blocks as u32], sizes, places: [0, 16 * layout.gate, 32 * layout.gate] })
+    }
+}
+
+impl Lays {
+    /// Bytes of an expert's `at` in the kernel's table.
+    fn at_bytes(&self) -> u64 {
+        match self {
+            Lays::Iq4nl { .. } => 16,
+            Lays::Kq(_) => 48,
+        }
+    }
+
+    /// Bytes of each matrix of an expert of layer `l` as the file has them.
+    fn sizes(&self, l: usize) -> [usize; 3] {
+        match self {
+            Lays::Iq4nl { matrix, .. } => [*matrix; 3],
+            Lays::Kq(layers) => layers[l].expect("a layer the kernel lays out").sizes,
+        }
+    }
+
+    /// The `at` of an expert of layer `l`: the word where each of its matrices starts in what the
+    /// kernel reads (`src`), and the word of the scratch where its slot starts.
+    fn at(&self, l: usize, src: [usize; 3], slot: usize) -> Vec<u8> {
+        let words: Vec<u32> = match self {
+            Lays::Iq4nl { .. } => vec![src[0] as u32, src[1] as u32, src[2] as u32, slot as u32],
+            Lays::Kq(layers) => {
+                let k = layers[l].expect("a layer the kernel lays out");
+                let dst = k.places.map(|place| (slot + place / 4) as u32);
+                src.map(|w| w as u32).into_iter().chain([0]).chain(dst).chain([0]).chain(k.form).collect()
+            }
+        };
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// The kernel's workgroups for a matrix (x).
+    fn groups(&self) -> u32 {
+        match self {
+            Lays::Iq4nl { pairs, .. } => pairs.div_ceil(64),
+            Lays::Kq(layers) => layers.iter().flatten().next().map_or(0, |k| k.form[3].div_ceil(16)),
+        }
+    }
+}
+
 /// Experts a run's copy-engine room holds (`Staged`), 99 MB of VRAM each for Qwen4-35B-A3B's: a long
 /// piece's scratch at a full context's experts takes some 30 a layer from 32 positions on
 /// (results/qwen-read.md, "A read where VRAM holds few experts"), more from a lower threshold
 /// (SCRATCH_FROM_COPIED); a layer's others are laid out from RAM by the kernel. The chat prompt read
 /// at 971.80 tok/s with rooms of 56 from 24 positions, 908.75 with rooms of 32 (results/qwen4-35b.md).
-const STAGED: usize = 56;
+pub(super) const STAGED: usize = 56;
 
 /// The copy engine's part (`Gpu::dma`): it copies a long piece's scratch experts from the store's RAM
 /// into VRAM of each run's own as the file has them, beside the kernels of wgpu's queue, and the
@@ -162,15 +305,15 @@ struct Asked {
     holder: crate::store::Holder,
 }
 
-/// What a thread of the taking gives back: the pieces the driver took, each with its raw buffer and
-/// memory, and whether the store's lock moved off each as asked.
-type Made = (Vec<(Buffer, vk::Buffer, vk::DeviceMemory)>, bool);
+/// A piece of the store's RAM the driver took: its buffer, its raw buffer and its memory.
+type Piece = (Buffer, vk::Buffer, vk::DeviceMemory);
 
 /// The store's RAM as the GPU takes it: not yet (what to take), on a thread of its own since a
-/// read's position, or done with (taken, or never to be).
+/// read's position, or done with (taken, or never to be). Going, the thread puts each piece it
+/// took in `taken` at once, and ends with whether the store's lock moved off each as asked.
 enum Taking {
     Not(Box<Asked>),
-    Going { thread: std::thread::JoinHandle<Made>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, began: Instant, at: usize, vram: Option<(u64, u64)> },
+    Going { thread: std::thread::JoinHandle<bool>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, taken: std::sync::Arc<std::sync::Mutex<Vec<Piece>>>, began: Instant, at: usize, vram: Option<(u64, u64)> },
     Done,
 }
 
@@ -196,6 +339,11 @@ struct Reading {
     staged: Option<vk::Event>, // the copy engine's, where it read RAM for the run since
 }
 
+/// An expert the kernel lays out (`Direct::encode`, `encode_staged`): its layer, where its three
+/// matrices start in the store's RAM (bytes from its first byte), and the byte where its slot
+/// starts in the scratch or among the indexer's scores.
+pub(super) type Place = (usize, [usize; 3], u64);
+
 /// The store's RAM as the GPU's own memory, and what the scratch needs to lay experts out from it.
 pub(super) struct Direct {
     pieces: Vec<(Buffer, vk::Buffer, vk::DeviceMemory)>, // none until the taking is done (`adopt`)
@@ -207,7 +355,8 @@ pub(super) struct Direct {
     params: Buffer,        // each expert's `at`, `stride` bytes apart, `room` of them
     stride: u64,
     room: usize,
-    pairs: u32,
+    lays: Lays,
+    one: usize, // bytes of an expert's place in a room of the copy engine: the store's largest expert
     reading: [Reading; 2],
     /// Of each run, the event its last kernels that read RAM set: what the store's writes into
     /// those slots wait for (`Store::gpu_reads_from`).
@@ -243,9 +392,23 @@ impl Direct {
         if pieces.is_empty() {
             return None;
         }
-        let pairs = (store.matrix_bytes() / 36) as u32;
-        let (kernel, layout) = split_kernel(gpu, pairs);
-        let stride = (gpu.device.limits().min_uniform_buffer_offset_alignment as u64).max(16);
+        // IQ4_NL's matrices, or the K-quants' layers that the kernel lays out (`KqLayer::of`): with
+        // none, nothing is taken.
+        let lays = match store.kinds.is_empty() {
+            true => Lays::Iq4nl { pairs: (store.matrix_bytes() / 36) as u32, matrix: store.matrix_bytes() },
+            false => {
+                let layers: Vec<Option<KqLayer>> = (0..store.layers).map(|l| KqLayer::of(store.kinds[l], [0, 1, 2].map(|part| store.layer_bytes(l, part)), store.cols, store.ff)).collect();
+                if layers.iter().all(|l| l.is_none()) {
+                    return None;
+                }
+                Lays::Kq(layers)
+            }
+        };
+        let (kernel, layout) = match &lays {
+            Lays::Iq4nl { pairs, .. } => split_kernel(gpu, *pairs),
+            Lays::Kq(_) => kq_kernel(gpu),
+        };
+        let stride = lays.at_bytes().next_multiple_of(gpu.device.limits().min_uniform_buffer_offset_alignment as u64);
         let room = room.max(1);
         let params = gpu.buffer(room as u64 * stride, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         // A write into a slot the GPU may still read waits for the last event of each run.
@@ -259,7 +422,7 @@ impl Direct {
             }
         }));
         let taking = Taking::Not(Box::new(Asked { importer, pieces, holder: store.holder() }));
-        Some(Direct { pieces: vec![], piece, reach: 0, kernel, layout, binds: vec![], params, stride, room, pairs, reading: Default::default(), last, staged: None, taking })
+        Some(Direct { pieces: vec![], piece, reach: 0, kernel, layout, binds: vec![], params, stride, room, lays, one: store.expert_bytes(), reading: Default::default(), last, staged: None, taking })
     }
 
     /// The kernel's bindings: from `from` (RAM the GPU took, or a run's room) into `to`.
@@ -270,9 +433,18 @@ impl Direct {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: from.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: to.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.params, offset: 0, size: wgpu::BufferSize::new(16) }) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.params, offset: 0, size: wgpu::BufferSize::new(self.lays.at_bytes()) }) },
             ],
         })
+    }
+
+    /// Whether the kernel lays out the experts of layer `l`: every layer's of IQ4_NL, the K-quants'
+    /// where their packings allow (`KqLayer::of`). An expert it does not is packed as before.
+    pub(super) fn lays_out(&self, l: usize) -> bool {
+        match &self.lays {
+            Lays::Iq4nl { .. } => true,
+            Lays::Kq(layers) => layers.get(l).is_some_and(|k| k.is_some()),
+        }
     }
 
     /// The GB of the store's RAM the GPU is to take, and in how many pieces: what `new` asked for,
@@ -309,10 +481,11 @@ impl Direct {
             return false;
         }
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stopped = stop.clone();
+        let taken: std::sync::Arc<std::sync::Mutex<Vec<Piece>>> = Default::default();
+        let (stopped, made) = (stop.clone(), taken.clone());
         let thread = std::thread::spawn(move || {
             let Asked { importer, pieces, holder } = *asked;
-            let (mut made, mut before) = (vec![], 0);
+            let mut before = 0;
             for (at, bytes) in pieces {
                 if stopped.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
@@ -320,48 +493,55 @@ impl Direct {
                 // Without this, a submission failed for want of memory soon after (results/qwen4-35b.md).
                 if !holder.holds(before, before + bytes) {
                     let _ = holder.holds(before + bytes, before);
-                    return (made, false);
+                    return false;
                 }
                 // Safety: the store's RAM lives, at the same place, until the model is dropped, and
                 // `free` waits for this thread, and gives the memory back, before the store goes
                 // (`Qwen4`'s Drop).
                 match unsafe { importer.import(&[(at, bytes)]) }.pop() {
-                    Some(taken) => {
-                        made.push(taken);
+                    Some(piece) => {
+                        made.lock().unwrap().push(piece);
                         before += bytes;
                     }
                     // The driver refused it: the lock takes it back, and the taking ends.
-                    None => return (made, holder.holds(before + bytes, before)),
+                    None => return holder.holds(before + bytes, before),
                 }
             }
-            (made, true)
+            true
         });
-        self.taking = Taking::Going { thread, stop, began: Instant::now(), at, vram: gpu.vram() };
+        self.taking = Taking::Going { thread, stop, taken, began: Instant::now(), at, vram: gpu.vram() };
         true
     }
 
-    /// Where the thread `begin` started is done: the kernel's tables for the RAM it took, so that
-    /// from now on the scratch's experts there are laid out from RAM (`ready`). `to`: the scratch
-    /// and the indexer's scores. Waits for nothing: None while the thread goes on, and where it
-    /// never began.
-    pub(super) fn adopt(&mut self, gpu: &Gpu, to: [&Buffer; 2]) -> Option<Took> {
-        match &self.taking {
-            Taking::Going { thread, .. } if thread.is_finished() => {}
-            _ => return None,
+    /// The pieces of RAM the thread `begin` started has taken since, with the kernel's tables for
+    /// them, so that from now on the scratch's experts there are laid out from RAM (`ready`), those
+    /// in pieces still to be taken packed as before (`reaches`): which way an expert goes changes
+    /// neither the scratch's bytes nor its rounds, so the bits do not follow how far the taking
+    /// has come. `to`: the scratch and the indexer's scores. Waits for nothing. Returns how many
+    /// pieces it took up now, and once the thread is done, what it took in all.
+    pub(super) fn adopt(&mut self, gpu: &Gpu, to: [&Buffer; 2]) -> (usize, Option<Took>) {
+        let Taking::Going { thread, taken, .. } = &self.taking else { return (0, None) };
+        let done = thread.is_finished(); // before the pieces, so that a done thread's last one is among them
+        let new: Vec<Piece> = std::mem::take(&mut *taken.lock().unwrap());
+        for piece in &new {
+            self.binds.push(to.map(|to| self.bind(gpu, &piece.0, to)));
+            self.reach += piece.0.size() as usize;
         }
-        let Taking::Going { thread, began, at, vram, .. } = std::mem::replace(&mut self.taking, Taking::Done) else { return None };
-        let (made, moved) = thread.join().unwrap_or_default();
-        if !moved {
+        let count = new.len();
+        self.pieces.extend(new);
+        if !done {
+            return (count, None);
+        }
+        let Taking::Going { thread, began, at, vram, .. } = std::mem::replace(&mut self.taking, Taking::Done) else { return (count, None) };
+        if !thread.join().unwrap_or_default() {
             println!("  the scratch: the store's lock could not be moved off the RAM the GPU took; the store goes on as it is");
         }
-        self.binds = made.iter().map(|(p, ..)| to.map(|to| self.bind(gpu, p, to))).collect();
-        (self.reach, self.pieces) = (made.iter().map(|(p, ..)| p.size() as usize).sum(), made);
         let vram_mb = vram.zip(gpu.vram()).map(|(before, now)| (now.1 as f64 - before.1 as f64) / 1e6);
-        Some(Took { secs: began.elapsed().as_secs_f64(), at, gb: self.reach as f64 / 1e9, pieces: self.pieces.len(), vram_mb })
+        (count, Some(Took { secs: began.elapsed().as_secs_f64(), at, gb: self.reach as f64 / 1e9, pieces: self.pieces.len(), vram_mb }))
     }
 
-    /// Whether the scratch takes its experts from RAM through the GPU: the taking is done, it took
-    /// some RAM, and the copy engine has its rooms.
+    /// Whether the scratch takes its experts from RAM through the GPU: it took some RAM (a piece
+    /// at least, `adopt`), and the copy engine has its rooms.
     pub(super) fn ready(&self) -> bool {
         self.staged.is_some() && !self.pieces.is_empty()
     }
@@ -372,24 +552,23 @@ impl Direct {
     }
 
     /// Records into `enc` what lays out experts of run `who` among the indexer's scores through the
-    /// copy engine (`Staged`): each (where its three matrices start in the store's RAM, in bytes; the
-    /// byte among the scores where its slot starts), at most STAGED. The copy engine copies them
+    /// copy engine (`Staged`): each a `Place` among the scores, at most STAGED. The copy engine copies them
     /// from RAM into the run's room at once, a thread sets the run's event once they are there, and
     /// the queue waits for it before the kernel lays them out from the room. Returns that event, set
     /// once the copy engine has read RAM: what the store's writes into their slots wait for.
     ///
     /// The run's room and event are free again: the kernels of its previous layer that read them
     /// came before that layer's next one in the queue, whose picks are in hand.
-    pub(super) fn encode_staged(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, who: usize, experts: &[([usize; 3], u64)]) -> vk::Event {
+    pub(super) fn encode_staged(&mut self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, who: usize, experts: &[Place]) -> vk::Event {
         let s = self.staged.as_ref().expect("the copy engine's part");
         assert!(experts.len() <= STAGED, "more experts than the copy engine's room holds");
         let who = who.min(1);
-        let matrix = (self.pairs * 36) as u64;
+        // Each expert's matrices one after the other in its place of the room, `one` bytes apart.
         let mut regions = vec![];
-        for (k, &(ram_at, _)) in experts.iter().enumerate() {
-            let p = ram_at[0] / self.piece;
+        for (k, &(l, ram_at, _)) in experts.iter().enumerate() {
+            let (p, sizes) = (ram_at[0] / self.piece, self.lays.sizes(l));
             for (part, &at) in ram_at.iter().enumerate() {
-                regions.push((self.pieces[p].1, (at - p * self.piece) as u64, s.rooms[who].1, k as u64 * 3 * matrix + part as u64 * matrix, matrix));
+                regions.push((self.pieces[p].1, (at - p * self.piece) as u64, s.rooms[who].1, (k * self.one + sizes[..part].iter().sum::<usize>()) as u64, sizes[part] as u64));
             }
         }
         gpu.reset(s.done[who]);
@@ -398,19 +577,19 @@ impl Direct {
         let copying = unsafe { s.dma.copy(&regions, None) };
         s.copies.as_ref().expect("the copy engine's thread").send((copying, s.done[who])).expect("the copy engine's thread");
         gpu.wait_for_copies(enc, s.done[who]);
-        let word = |bytes: u64| (bytes / 4) as u32;
         let mut params = vec![0u8; experts.len() * self.stride as usize];
-        for (k, &(_, slot_at)) in experts.iter().enumerate() {
-            let first = k as u64 * 3 * matrix;
-            let at = [word(first), word(first + matrix), word(first + 2 * matrix), word(slot_at)];
-            params[k * self.stride as usize..][..16].copy_from_slice(&at.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+        for (k, &(l, _, slot_at)) in experts.iter().enumerate() {
+            let sizes = self.lays.sizes(l);
+            let src = [0, 1, 2].map(|part| (k * self.one + sizes[..part].iter().sum::<usize>()) / 4);
+            let at = self.lays.at(l, src, slot_at as usize / 4);
+            params[k * self.stride as usize..][..at.len()].copy_from_slice(&at);
         }
         gpu.queue.write_buffer(&self.params, 0, &params);
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.kernel);
         for k in 0..experts.len() {
             pass.set_bind_group(0, &s.binds[who], &[(k as u64 * self.stride) as u32]);
-            pass.dispatch_workgroups(self.pairs.div_ceil(64), 1, 3);
+            pass.dispatch_workgroups(self.lays.groups(), 1, 3);
         }
         s.done[who]
     }
@@ -422,25 +601,23 @@ impl Direct {
     }
 
     /// Records into `enc` the kernels that lay out experts from RAM into the scratch (`to` 0) or the
-    /// indexer's scores (1): each (where its three matrices start in the store's RAM, in bytes; the
-    /// byte there where its slot starts), with their `at` from entry `first` of the table on (the
-    /// kernels of one submission each have entries of their own). At most `room` at a time.
-    pub(super) fn encode(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, to: usize, first: usize, experts: &[([usize; 3], u64)]) {
+    /// indexer's scores (1): each a `Place` there, with their `at` from entry `first` of the table on
+    /// (the kernels of one submission each have entries of their own). At most `room` at a time.
+    pub(super) fn encode(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, to: usize, first: usize, experts: &[Place]) {
         assert!(first + experts.len() <= self.room, "more experts than the scratch holds");
-        let word = |bytes: usize| (bytes / 4) as u32;
         let mut params = vec![0u8; experts.len() * self.stride as usize];
-        for (k, &(ram_at, slot_at)) in experts.iter().enumerate() {
+        for (k, &(l, ram_at, slot_at)) in experts.iter().enumerate() {
             let p = ram_at[0] / self.piece;
-            assert!(ram_at.iter().all(|&at| at / self.piece == p), "an expert's matrices in two pieces of RAM");
-            let at = [word(ram_at[0] - p * self.piece), word(ram_at[1] - p * self.piece), word(ram_at[2] - p * self.piece), (slot_at / 4) as u32];
-            params[k * self.stride as usize..][..16].copy_from_slice(&at.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+            assert!(ram_at.iter().all(|&at| at / self.piece == p && at % 4 == 0), "an expert's matrices in two pieces of RAM, or not on a word");
+            let at = self.lays.at(l, ram_at.map(|at| (at - p * self.piece) / 4), slot_at as usize / 4);
+            params[k * self.stride as usize..][..at.len()].copy_from_slice(&at);
         }
         gpu.queue.write_buffer(&self.params, first as u64 * self.stride, &params);
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.kernel);
-        for (k, &(ram_at, _)) in experts.iter().enumerate() {
+        for (k, &(_, ram_at, _)) in experts.iter().enumerate() {
             pass.set_bind_group(0, &self.binds[ram_at[0] / self.piece][to], &[((first + k) as u64 * self.stride) as u32]);
-            pass.dispatch_workgroups(self.pairs.div_ceil(64), 1, 3);
+            pass.dispatch_workgroups(self.lays.groups(), 1, 3);
         }
     }
 
@@ -505,10 +682,10 @@ impl Direct {
     /// idle. The buffers go with `Direct`; the store's RAM goes after it (`Qwen4`'s Drop). A taking
     /// still under way stops after its piece, and what it took goes too.
     pub(super) fn free(&mut self, gpu: &Gpu) {
-        if let Taking::Going { thread, stop, .. } = std::mem::replace(&mut self.taking, Taking::Done) {
+        if let Taking::Going { thread, stop, taken, .. } = std::mem::replace(&mut self.taking, Taking::Done) {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            let (made, _) = thread.join().unwrap_or_default();
-            self.pieces.extend(made);
+            let _ = thread.join();
+            self.pieces.extend(std::mem::take(&mut *taken.lock().unwrap()));
         }
         gpu.wait();
         self.binds.clear();
@@ -535,13 +712,22 @@ impl Direct {
 /// `SPLIT` for matrices of `pairs` pairs of blocks, and its bindings' layout: the RAM it reads, where
 /// it writes, and each expert's `at` at a dynamic offset.
 fn split_kernel(gpu: &Gpu, pairs: u32) -> (ComputePipeline, wgpu::BindGroupLayout) {
+    lay_kernel(gpu, SPLIT, 16, [("PAIRS".to_string(), pairs as f64)].into())
+}
+
+/// `KSPLIT`, and its bindings' layout, as `split_kernel`'s.
+fn kq_kernel(gpu: &Gpu) -> (ComputePipeline, wgpu::BindGroupLayout) {
+    lay_kernel(gpu, KSPLIT, 48, Default::default())
+}
+
+/// A kernel that lays experts out (`source`), whose `at` takes `at` bytes, with its constants.
+fn lay_kernel(gpu: &Gpu, source: &str, at: u64, constants: std::collections::HashMap<String, f64>) -> (ComputePipeline, wgpu::BindGroupLayout) {
     let entry = |binding: u32, ty: wgpu::BindingType| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None };
     let storage = |read_only: bool| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
-    let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(16) };
+    let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(at) };
     let layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[entry(0, storage(true)), entry(1, storage(false)), entry(2, uniform)] });
     let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout], push_constant_ranges: &[] });
-    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(SPLIT.into()) });
-    let constants: std::collections::HashMap<String, f64> = [("PAIRS".to_string(), pairs as f64)].into();
+    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
     let kernel = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
         layout: Some(&pipeline_layout),
@@ -571,18 +757,22 @@ impl Qwen4 {
     }
 
     /// Before a piece, or a pair of them, of `count` positions (`pieces_begin`), once VRAM is made
-    /// room in: where the GPU's taking of the store's RAM is done (`Direct::adopt`), the scratch
-    /// takes its experts from RAM from this piece on; and the first long piece while VRAM holds
-    /// less than a third of the experts begins it (`Direct::begin`), while the read goes on packing
-    /// the scratch as before. Only here, so that a piece's layers, and a pair's halves, all go one
-    /// way. Waits for nothing.
+    /// room in: the pieces of the store's RAM the GPU has taken since (`Direct::adopt`), from which
+    /// the scratch takes its experts from this piece on; and the first long piece while VRAM holds
+    /// less than a third of the experts begins the taking (`Direct::begin`), while the read goes on
+    /// packing the scratch's other experts as before. Only here, so that a piece's layers, and a
+    /// pair's halves, all go one way. Waits for nothing.
     pub(super) fn scratch_take(&mut self, count: usize) {
         let few = 3 * self.in_vram < self.layers * self.experts;
         let (at, one, times) = (self.pos, self.store.expert_bytes(), std::env::var_os("KEYHOLE_TIMES").is_some());
         let Some(direct) = self.direct.as_mut() else { return };
-        if let Some(took) = direct.adopt(&self.gpu, [&self.grouped.to, &self.grouped.big]).filter(|_| times) {
+        let (first, (adopted, took)) = (!direct.ready(), direct.adopt(&self.gpu, [&self.grouped.to, &self.grouped.big]));
+        if times && first && adopted > 0 {
+            println!("  the scratch: laid out from RAM from position {at}, from the {adopted} of its pieces the GPU has taken");
+        }
+        if let Some(took) = took.filter(|_| times) {
             let vram = took.vram_mb.map_or(String::new(), |mb| format!("; the process's VRAM {mb:+.0} MB since"));
-            println!("  the scratch: the GPU took {:.1} GB of the store's RAM in {} pieces in {:.2} s, from the read at position {}, beside it{vram}; laid out from RAM from position {at}", took.gb, took.pieces, took.secs, took.at);
+            println!("  the scratch: the GPU took {:.1} GB of the store's RAM in {} pieces in {:.2} s, from the read at position {}, beside it{vram}; all of it laid out from RAM from position {at}", took.gb, took.pieces, took.secs, took.at);
         }
         if count >= self.long && few && direct.begin(&self.gpu, one, &self.grouped.big, at) && times {
             println!("  the scratch: the GPU takes the store's RAM from the read at position {at}, on a thread of its own");
@@ -666,5 +856,70 @@ mod tests {
         (drop(bind), drop(piece), gpu.wait(), gpu.free(memory));
         unsafe { std::alloc::dealloc(ram, layout) };
         assert!(got == want, "the kernel's layout differs from split's");
+    }
+
+    /// The K-quants' kernel lays an expert's three matrices out as kquant_kernels::pack_expert lays
+    /// them out, to the byte: IQ4_XS's gate and up split and Q4_K's down as stored (unsloth's
+    /// UD-IQ4_XS), and every matrix as stored (Q5_K, Q5_K, Q4_K), from matrices that start where the
+    /// file's would and into a slot that is not the scratch's first.
+    #[test]
+    fn the_kq_kernel_lays_out_what_pack_expert_does() {
+        use crate::kquants::Kq;
+        let gpu = Gpu::new().unwrap();
+        let (cols, ff) = (512, 256);
+        for kinds in [[Kq::Iq4xs, Kq::Iq4xs, Kq::Q4k], [Kq::Q5k, Kq::Q5k, Kq::Q4k]] {
+            let sizes = kinds.map(|kq| ff * cols / 256 * kq.block_bytes());
+            let k = KqLayer::of(kinds, sizes, cols, ff).expect("packings the kernel lays out");
+            // The three matrices after 96 bytes, one after the other, as the store's RAM may hold them.
+            let skew = 96;
+            let mut s = 0x9e37_79b9_7f4a_7c15u64;
+            let held: Vec<u8> = (0..skew + sizes.iter().sum::<usize>())
+                .map(|_| {
+                    (s ^= s << 13, s ^= s >> 7, s ^= s << 17);
+                    (s >> 32) as u8
+                })
+                .collect();
+            let starts = [skew, skew + sizes[0], skew + sizes[0] + sizes[1]];
+            let (kernel, layout) = kq_kernel(&gpu);
+            let from = gpu.weights(&held);
+            let bytes = crate::kquant_kernels::Layout::new(cols, ff, kinds).bytes();
+            let slot = 3 * bytes; // the scratch's fourth slot
+            let to = gpu.storage((slot + bytes) as u64);
+            let lays = Lays::Kq(vec![None, Some(k)]);
+            let at = gpu.buffer(48, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+            gpu.queue.write_buffer(&at, 0, &lays.at(1, starts.map(|b| b / 4), slot / 4));
+            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: from.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: to.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &at, offset: 0, size: wgpu::BufferSize::new(48) }) },
+                ],
+            });
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&kernel);
+                pass.set_bind_group(0, &bind, &[0]);
+                pass.dispatch_workgroups(lays.groups(), 1, 3);
+            }
+            let mut got = vec![0f32; (slot + bytes) / 4];
+            gpu.finish(enc, &to, &gpu.staging((slot + bytes) as u64), &mut got);
+            let got: Vec<u8> = got[slot / 4..].iter().flat_map(|w| w.to_bits().to_le_bytes()).collect();
+            let mut want = vec![0u8; bytes];
+            let matrices = [0, 1, 2].map(|part| (&held[starts[part]..][..sizes[part]], kinds[part]));
+            crate::kquant_kernels::pack_expert(matrices, cols, ff, &mut want);
+            assert!(got == want, "the kernel's layout of {kinds:?} differs from pack_expert's");
+        }
+    }
+
+    /// A layer whose packing comes in blocks that are not whole words (Q6_K's) is not the kernel's.
+    #[test]
+    fn q6k_is_not_laid_out() {
+        use crate::kquants::Kq;
+        let (cols, ff) = (512, 256);
+        let kinds = [Kq::Q5k, Kq::Q5k, Kq::Q6k];
+        assert!(KqLayer::of(kinds, kinds.map(|kq| ff * cols / 256 * kq.block_bytes()), cols, ff).is_none());
     }
 }

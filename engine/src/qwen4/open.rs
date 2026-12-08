@@ -1507,6 +1507,8 @@ impl Qwen4 {
             head_wait: None,
             head_read: None,
             chain_now: None,
+            ready: [false; 3],
+            ready_ok: false,
             guessed: [[0; 2]; 2],
             chained: [0; 2],
             draft,

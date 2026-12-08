@@ -639,3 +639,43 @@ fn head_next_decodes_rows_as_the_cpu() {
         assert_eq!(read(&e, d), words(&want), "the row left as it was");
     }
 }
+
+/// TOP10's ten are `head_top`'s on the CPU (largest first, of equal ones the first) over the
+/// head's list of 65,569 tokens, the whole vocabulary and a short list: logits of few values
+/// (many ties), zeros of both signs, infinities.
+#[test]
+fn top10_is_the_cpus() {
+    let gpu = Gpu::new().unwrap();
+    let (source, parts) = top10();
+    for (round, n) in [65_569usize, 248_320, 20_011].into_iter().enumerate() {
+        let kernels = [1.0, 0.0].map(|first| gpu.kernel(&source, &[("N", n as f64), ("FIRST", first)]));
+        let mut logits: Vec<f32> = numbers(n, 11 + round as u64).iter().map(|x| (x * 40.0).round() * 0.25).collect();
+        let specials = [f32::INFINITY, 1e30, 9.75, 9.75, -0.0, 0.0, 9.75];
+        for (k, &special) in specials.iter().enumerate().take(2 + 2 * round) {
+            logits[(k * 7_919 + 13) % n] = special;
+        }
+        let (buffer, part, top) = (gpu.weights(bytes(&logits)), gpu.storage((parts * 20) as u64 * 4), gpu.storage(80));
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            for (kernel, groups) in kernels.iter().zip([parts as u32, 1]) {
+                pass.set_pipeline(kernel);
+                pass.set_bind_group(0, &gpu.bind(kernel, &[&buffer, &part, &top]), &[]);
+                pass.dispatch_workgroups(groups, 1, 1);
+            }
+        }
+        let mut got = vec![0f32; 20];
+        gpu.finish(enc, &top, &gpu.staging(80), &mut got);
+        let mut cpu = [(f32::MIN, 0usize); 10];
+        for (i, &l) in logits.iter().enumerate() {
+            if l > cpu[9].0 {
+                let at = cpu.iter().position(|&(best, _)| l > best).unwrap();
+                cpu[at..].rotate_right(1);
+                cpu[at] = (l, i);
+            }
+        }
+        for k in 0..10 {
+            assert_eq!((got[k].to_bits(), got[10 + k].to_bits()), (cpu[k].1 as u32, cpu[k].0.to_bits()), "n {n}, the {k}-th");
+        }
+    }
+}

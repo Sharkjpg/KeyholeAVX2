@@ -181,7 +181,40 @@ impl Qwen4 {
             return Err(io::Error::other("a step or batch before failed half way through the sequence: rewind or restart it first"));
         }
         self.broken = true;
+        (self.ready, self.ready_ok) = ([false; 3], false);
         Ok(())
+    }
+
+    /// While a pass waits for a draft step of its chain (draft.rs `Chain`), a part of what the next
+    /// run of the model does before its rows and needs no token of it (`step_inner`), where the
+    /// pass's moves are planned and none is being packed (`ready_ok`): the moves' copies and the
+    /// moves that arrive late (`arrive`), the leavers back into RAM from VRAM's copies of them
+    /// (`send_back`, not where they would be read from the drive, which waits for the rows), the
+    /// run before's events cleared. Each once; false where none is left. After the chain's last
+    /// step they took a pass of four positions some 0.25 ms of the CPU before its first
+    /// submission. KEYHOLE_READY=0: none, as before.
+    pub(super) fn get_ready(&mut self) -> io::Result<bool> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !self.ready_ok || !*ON.get_or_init(|| std::env::var_os("KEYHOLE_READY").map_or(true, |v| v != "0")) {
+            return Ok(false);
+        }
+        match self.ready {
+            [false, ..] => self.arrive(),
+            [true, false, _] if self.back.is_some() => self.send_back()?,
+            [true, _, false] => {
+                for &e in self.events.iter().chain(self.split.iter().flat_map(|s| s.events.iter())).flatten() {
+                    self.gpu.reset(e);
+                }
+                if let Some((_, _, event)) = &self.logits_ram {
+                    self.gpu.reset(*event);
+                }
+            }
+            _ => return Ok(false),
+        }
+        let at = self.ready.iter().position(|&done| !done).expect("one is left");
+        let at = if at == 1 && self.back.is_none() { 2 } else { at };
+        self.ready[at] = true;
+        Ok(true)
     }
 
     /// A step, or a short run: up to `short` tokens together, every layer for all of them with
@@ -216,7 +249,11 @@ impl Qwen4 {
         let picks_before = [self.stats.from_vram, self.stats.from_ram + self.stats.from_ssd];
         self.moves_made()?; // a pass's, if no draft step came after it
         let entered = Instant::now(); // KEYHOLE_TIMES: what comes before the rows (`Times::unnamed`)
-        self.arrive(); // the moves' copies on the copy engine fill slots this run reads; those that arrive late, when due
+        // What a pass did of this run while it waited for its draft steps (`get_ready`), not again.
+        let [arrived, sent, cleared] = std::mem::take(&mut self.ready);
+        if !arrived {
+            self.arrive(); // the moves' copies on the copy engine fill slots this run reads; those that arrive late, when due
+        }
         self.record_room();
         self.make_room(self.pos + count)?;
         (self.routed.clear(), self.inputs.clear(), self.mixed.clear());
@@ -234,15 +271,19 @@ impl Qwen4 {
         let rows_took = t0.elapsed().as_secs_f64();
         self.stats.ssd += rows_took;
         self.rows_waited = 0.0;
-        self.send_back()?;
+        if !sent {
+            self.send_back()?;
+        }
         let ahead_took = t0.elapsed().as_secs_f64() - rows_took;
         let t0 = Instant::now();
         // The run before is done, so its events can be cleared before this run's work goes.
-        for &e in self.events.iter().chain(self.split.iter().filter(|_| split.is_some()).flat_map(|s| s.events.iter())).flatten() {
-            self.gpu.reset(e);
-        }
-        if let Some((_, _, event)) = &self.logits_ram {
-            self.gpu.reset(*event); // also where a run before failed after its logits and before they were read
+        if !cleared {
+            for &e in self.events.iter().chain(self.split.iter().filter(|_| split.is_some()).flat_map(|s| s.events.iter())).flatten() {
+                self.gpu.reset(e);
+            }
+            if let Some((_, _, event)) = &self.logits_ram {
+                self.gpu.reset(*event); // also where a run before failed after its logits and before they were read
+            }
         }
         // Safety: start_host is 2 d floats a position of a short run, mapped for the program's
         // life: every position's embedding, then every position's n-gram rows. The GPU copies
@@ -602,9 +643,9 @@ impl Qwen4 {
         let staged = staged(self);
         let staging: Vec<&wgpu::Buffer> = staged.iter().collect();
         // The logits are asked for before the guess's part, whose wait for the GPU's most likely
-        // token behind the output polls the device (`Gpu::wait_polling`): the run's command buffers
-        // are let go and the logits mapped while the GPU finds that token, where they were done
-        // after it, by the read's first poll.
+        // token behind the output spins with no poll (draft.rs `guess_given`): the poll below, or
+        // the read's first, lets go of the run's command buffers and maps the logits once the
+        // guessed step is on its way.
         let asked = self.gpu.read_ask(&staging);
         // Where the caller's draws are known, the guess is its own draw, from the logits once they
         // are read (`guess_drawn`); else the GPU's most likely token's (`guess_given`).

@@ -421,13 +421,14 @@ impl Store {
     /// The RAM that holds the experts, in pieces of whole slots of at most `most` bytes, in
     /// order: where each starts and its bytes, for the GPU to take as memory of its own
     /// (`Gpu::import`), so that a kernel reads an expert from its slot itself. Each piece starts
-    /// on a page. None where RAM does not hold the experts as the file has them in blocks that
-    /// come in pairs of whole words (only IQ4_NL: not K-quants, the 3-bit form, Q8_0, or experts
-    /// from another file).
+    /// on a page. None where RAM does not hold the experts as the file has them in blocks of
+    /// whole words: IQ4_NL's, in pairs of blocks, and the K-quants' (whose layers' packings decide
+    /// which of them a kernel lays out, qwen4/direct.rs); not the 3-bit form, Q8_0, or experts from
+    /// another file.
     pub fn ram_pieces(&self, most: usize) -> Option<Vec<(*mut u8, usize)>> {
-        let plain = self.kinds.is_empty() && !self.small() && self.mix.is_none();
+        let plain = !self.small() && self.mix.is_none() && (!self.kinds.is_empty() || (self.format == Format::Iq4nl && self.matrix % 36 == 0));
         let per = most / self.slot_bytes();
-        if !plain || self.format != Format::Iq4nl || self.matrix % 36 != 0 || per == 0 {
+        if !plain || per == 0 {
             return None;
         }
         // Safety: every piece is inside the allocation, `slots` slots of `slot_bytes` from its start.
