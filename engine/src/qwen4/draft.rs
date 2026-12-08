@@ -860,6 +860,7 @@ impl Qwen4 {
     fn take_back(&mut self, run: &[u32], kept: usize, before: [Option<u32>; 2]) -> io::Result<()> {
         let (count, layers, used, d) = (run.len(), self.layers, self.used, self.d);
         let first = self.pos - count;
+        self.replay(count, kept);
         // In halves (`Split`), each half moved the copies on as a run of its own.
         self.ring = match self.split.as_ref().and_then(|s| s.last) {
             Some(h) if kept > h => k::ring(k::ring(self.ring, h, h, self.copies), count - h, kept - h, self.copies),

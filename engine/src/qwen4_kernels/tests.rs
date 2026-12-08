@@ -452,7 +452,7 @@ fn delta_rule_as_written_down() {
     let (ub, pb) = (gpu.weights(bytes(&u[channels..])), gpu.weights(bytes(&p[row..])));
     let again = once(&gpu, &ringed, &[&from(1, 1, ring(1, 2, 1, 3)), &ub, &pb, &ab, &dtb, &gb, &state, &out], (values as u32, 1, 1), &out, values * dk);
     assert_eq!(bits(&again), bits(&both[values * dk..]), "the second position again, from the state the ring kept after the first");
-    assert_eq!([ring(1, 2, 1, 3), ring(1, 2, 2, 3), ring(0, 5, 5, 1), ring(2, 9, 9, 4), ring(2, 9, 7, 4), ring(0, 4, 1, 4)], [2, 0, 0, 1, 3, 0], "the copy a run leaves its state in");
+    assert_eq!([ring(1, 2, 1, 3), ring(1, 2, 2, 3), ring(0, 5, 5, 1), ring(2, 9, 9, 4), ring(2, 9, 7, 4), ring(0, 4, 1, 4)], [5, 3, 0, 5, 7, 4], "the copy a run leaves its state in, and the other of the delta rule's two");
     let mut s = vec![0f64; values * dk * dk]; // [head][row][column]
     let mut worst = 0f64;
     for t in 0..2 {

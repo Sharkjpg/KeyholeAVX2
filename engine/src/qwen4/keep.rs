@@ -71,11 +71,17 @@ impl Qwen4 {
     /// pooled yet and whose places in their ring the positions after them take (k::IDX_PREP):
     /// the same places going back.
     pub(super) fn carried(&self, pos: usize) -> impl Iterator<Item = (&Buffer, u64, u64, u64)> {
-        let (copies, ring) = (self.copies as u64, self.ring as u64);
+        let (copies, ring, two) = (self.copies as u64, self.ring as u64, self.replay.is_some());
         let state = self.state.iter().enumerate().map(move |(i, buffer)| {
-            let once = i == 0; // the n-gram history, kept once
-            let one = buffer.size() / if once { 1 } else { copies };
-            (buffer, one, if once { 0 } else { ring * one }, 0)
+            // The n-gram history, kept once; then each layer's window, in the ring's copies, and
+            // its S, in two copies where a refused draft's positions are walked again (k::ring).
+            let (held, at) = match (i, i % 2) {
+                (0, _) => (1, 0),
+                (_, 0) if two => (2, ring / copies),
+                _ => (copies, ring % copies),
+            };
+            let one = buffer.size() / held;
+            (buffer, one, at * one, 0)
         });
         let block = ((pos / 4 * 4) % self.raw_ring) as u64 * RAW_KEY;
         // The head's ring is the layers' length (`head_ring`); filed whole, its keys stay where they are.

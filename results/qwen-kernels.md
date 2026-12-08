@@ -4780,7 +4780,9 @@ Qwen4-35B-A3B with its head as the app runs it, on the file the app offers first
 4-bit-experts file. With the head of 2026-12-07 most passes check four positions (557 of 898 on the code prompt), so the
 question was the one of the passes before at one position and in runs of two to four: what of a written pass's layers on
 the GPU is above the time their bytes take, and what of it goes with every bit kept. Two changes are kept, neither of
-which changes a kernel's arithmetic; five more were measured and are not kept, and one is priced. No control was run.
+which changes a kernel's arithmetic; six more were measured and are not kept. Then, with up to 8 drafts a pass, runs of
+five to eight positions were made to cost a position what shorter runs cost, and a run's recurrent state was held in two
+copies, a refused draft's kept positions walked again. No control was run.
 
 **In short:**
 - **A short run's VRAM experts read an expert again for every position that picked it.** On the warm-up's routing of
@@ -4807,10 +4809,17 @@ which changes a kernel's arithmetic; five more were measured and are not kept, a
   (slower: a run of four's gate and up 77.4 us for 62.3); down with the positions together (nothing); down asking for all
   its picks at once (slower); the shared expert's gate and up before the picks (kbench: 0.07 to 0.11 ms off the GPU's
   part, the picks 0.15 ms later); a run of four's commands made ahead (`KEYHOLE_MADE_RUNS=4`: 211.60 and 212.93 tok/s for
-  213.72 and 213.86).
-- **Priced, not built:** a short run writing only its last position's recurrent state, the kept positions replayed by the
-  same kernel where a draft is refused (`KBENCH_COPIES=1` against 4: a run of four's layers up to their picks 7.69 ms to
-  7.17, a run of two's 6.44 to 5.99).
+  213.72 and 213.86); a short run's Q4_K down by eight threads a row (kbench 36.7 to 29.4 us a run of four, the engine's
+  experts as they were).
+- **Built: runs of 5 to 8 positions on the delta rule's relay, and K-quant runs of 5 and 6 in shapes of their own**
+  (`KEYHOLE_RELAY_SHORT=0`, `KEYHOLE_FIVE_SIX=0`: as before). A run of five positions took 1 ms more than a run of four
+  up to its picks, where a position of runs of two to four took 0.6 to 0.9: its delta rule took k::delta_runs and its
+  attn_qkv_gate (Q5_K) the kernel of 8 positions. With `--draft 8`: the layers up to their picks a pass of five 8.37 to
+  7.97 ms, of eight 9.96 to 9.47; written 199.36 and 201.65 tok/s to 202.45 and 202.31.
+- **Built: a run's recurrent state in one copy, a refused draft's kept positions walked again, and the state in two
+  copies** (k::delta_relay_once, k::delta_replay, qwen4/replay.rs; `KEYHOLE_REPLAY=0`: a copy a position, as before). With
+  `--draft 8` the state was held in eight copies, 63 MB each; now two, and the experts take the rest: 6,297 experts in
+  VRAM to 6,512 at the word's load, written 203.46 tok/s to 206.64; at a full context's load 127.29 to 133.48.
 
 ## How it was measured
 
@@ -4934,27 +4943,91 @@ up already asked for a thread's whole walk at once; some of it goes to the wait 
   until the CPU's sums 0.69 and 0.62 for 0.44 and 0.45, the run's first submission 0.27 ms after its start for 0.13, the
   pass 16.4 and 16.3 ms for 16.2 and 16.2; written 211.60 and 212.93 tok/s for 213.72 and 213.86.
 
-## Priced, not built: a short run writing only its last position's state
+## Runs of five to eight positions
 
-A run writes a copy of the recurrent state for every position it could be taken back to: a run of four 4 x 30 layers x 2
-MB. `KBENCH_COPIES=1` (the ring of one copy: only a run's last position writes, in place) against 4 copies, `kbench engine
-10300`, in turn in one job: a run of four's layers up to their picks 7.17 and 7.18 ms for 7.69 and 7.68, a run of two's
-5.99 and 5.99 for 6.44 and 6.42; their shared and VRAM experts as they were. A run that kept its first state and wrote only
-its last could give a refused draft's state by running the delta rule again over the kept positions from the first, the
-same kernel on the same inputs (every position's state is DELTA's whatever the run's length: `kbench rewrites delta`): about
-one pass in six would pay that replay (152 of the engine's 898 passes above had a draft refused), some 30 kernels of one to
-three positions, before the next run. The replay belongs to the pass's taking back, between its output and the next
-run, and was not built here.
+With `--draft 8` and `KEYHOLE_DEEP=0.9` a pass checks up to eight positions. On the engine's clock (UD-IQ4_XS, the code
+prompt, 600 tokens) the layers up to their picks took 7.35 ms a pass of four and 8.37 a pass of five: 1 ms for the fifth
+position where each of the second to fourth took 0.6 to 0.9. `engine timing --batch N` (each kind of kernel's time) put the
+step from four to five in the delta rule (runs of more than four took k::delta_runs, where runs of up to four take the
+relay) and in the K-quant products (attn_qkv_gate in Q5_K, 12,288 rows by 2,048, took the kernel of 4 rows and 8 positions
+for runs of five to eight). The relay walks a run four positions at a time and gives DELTA's words at five and eight
+positions, one copy and eight (`kbench rewrites delta`). The K-quant products' shapes, us a matrix (`kbench kqshort
+MODEL 5 4,5,6,7,8`, the same bits in every shape):
+
+| matrix | run | 4 x 8 (as built) | 4 x 4 | 4 x 5 | 4 x 6 | 2 x 6 |
+|---|---|---|---|---|---|---|
+| attn_qkv_gate, Q5_K, 12,288 x 2,048 | 4 | 51.2 | **39.7** | 45.9 | 49.8 | 48.3 |
+| | 5 | 53.4 | 52.0 | **48.3** | 52.3 | 50.3 |
+| | 6 | 53.9 | 53.0 | 61.1 | 53.0 | **51.1** |
+| | 7 | 54.5 | 53.5 | 63.4 | 76.5 | 75.8 |
+| | 8 | 55.3 | 54.1 | 65.4 | 77.0 | 78.5 |
+| output, Q6_K, 248,320 x 2,048 | 5 | 966.0 | 1,116.8 | 937.5 | 1,005.0 | **927.8** |
+| | 6 | 979.5 | 1,128.8 | 1,147.1 | 1,011.2 | **958.3** |
+
+So runs of five take 4 x 5 and runs of six 2 x 6 on matrices of 8,192 rows or more (kquant_kernels::run_shape); runs of
+seven and eight keep 4 x 8, within 1 us of the best. The engine, one job, off (`KEYHOLE_RELAY_SHORT=0 KEYHOLE_FIVE_SIX=0`),
+on, off, on, the same tokens every run, ms a pass up to the picks:
+
+| positions (passes) | off | on | off | on |
+|---|---|---|---|---|
+| 4 (54) | 7.35 | 7.28 | 7.34 | 7.27 |
+| 5 (15) | 8.37 | **7.96** | 8.37 | **7.98** |
+| 6 (11) | 8.82 | **8.42** | 8.81 | **8.43** |
+| 7 (8) | 9.54 | **9.15** | 9.57 | **9.16** |
+| 8 (13) | 9.96 | **9.46** | 9.97 | **9.49** |
+| written, tok/s | 199.36 | 202.45 | 201.65 | 202.31 |
+
+The shared and VRAM experts of a pass add 0.64 to 1.2 ms a position past the fourth, where a position of two to four adds
+0.6 to 0.7: their kernels are the same at every length, and a deeper pass picks more experts; not looked into further.
+
+## Built: the recurrent state in one copy a run, and in two copies
+
+A run wrote a copy of each linear-attention layer's state for every position it could be taken back to: 2 MB a layer a
+position, 63 MB a position. Now (`KEYHOLE_REPLAY=0`: as before) a run reads the copy it starts from and writes the state
+of its last position alone, into the other of two copies (k::delta_relay_once), and saves each position's k̂, v, β and
+decay as its walk takes them; where a draft is refused, `take_back` calls `replay` (qwen4/replay.rs), which walks the kept
+positions again from the copy the run started from, which nothing wrote over, into the other copy (k::delta_replay: the
+relay's walk and update on the same values, without its outputs). So the delta rule's state is held in two copies where
+it was held in one a position a pass may check, and the load gives the rest of that VRAM to the experts (layout.rs
+`beside`). The two copies' ring is the quotient of `Pos.slot` by the ring of the convolution's windows, which keep a copy
+a position (three rows each); k::ring moves both. On with the relay for every short run and a checking run in one piece
+(`KEYHOLE_HALVES=0`, as the app starts Qwen4-35B-A3B); a run in halves moves the copies on a half at a time and keeps
+today's copies.
+
+`kbench rewrites delta`, the state in two copies as the engine holds it: runs of two, three, five and eight positions from
+the second copy, the output and the last position's state in the first, the second untouched, then every number of kept
+positions walked again into the first: DELTA's words. A drawn text (`--temperature 1 --top-p 0.95 --top-k 20 --seed 1`,
+`--draft 8`, 74 drafts refused) was the same with the replay off and on, and with 6,294 and 6,512 experts in VRAM. The
+engine, UD-IQ4_XS, `--draft 8` with `KEYHOLE_DEEP=0.9`, 600 tokens of the most likely token, off and on in one job, the same
+tokens each pair:
+
+| | off | on |
+|---|---|---|
+| the word's load, the code prompt: experts in VRAM | 6,297 | **6,512** |
+| written, tok/s | 203.46 | **206.64** |
+| a pass of four: up to the picks; the GPU idle until the CPU's sums, ms | 7.25; 0.93 | 6.96; 0.92 |
+| a pass of eight | 9.47; 1.60 | 9.10; 1.02 |
+| a full context's load (`KEYHOLE_KV16=1 --ctx 262144 --vram-gb 3.361`), the chat prompt: experts in VRAM | 1,972 | 1,972 |
+| written, tok/s | 127.29 | **133.48** |
+| a pass of four: up to the picks; idle, ms | 6.15; 12.99 | 5.95; 12.36 |
+
+The first build (one copy a run, the state still in eight copies) was timed alone too, off, on, off, on: 191.83, 184.00,
+186.89, 191.73 tok/s, the layers up to their picks 0.3 ms shorter a pass of three positions or more, and the replay,
+about a state's read and write a layer, at the start of the pass after each refused one: no gain inside the spread. The
+replay is sent the moment the CPU knows what a pass kept, first in `take_back`. At a full context's load without
+`--vram-gb`, 5,297 experts in VRAM off and 5,514 on, but two runs off in two jobs wrote two texts at 5,297 and 5,296
+experts, so their speeds (198.76 and 234.05 tok/s off, 279.46 and 283.13 on) are not of one text.
 
 ## The gates
 
-On the final code (`6ac2348`), each recorded hash with every pick the lab's: Flash-Next `f6619eb5c28cdb77` a token at a
+On the first pieces' code (`6ac2348`), each recorded hash with every pick the lab's: Flash-Next `f6619eb5c28cdb77` a token at a
 time and with `--batch 4`; Qwen4-35B-A3B's 8-bit file `c01cb1a95f03ab1d` a token at a time, with `--batch 4` and `--batch
 46`; the 4-bit-experts file `7b1ae35bde8da98a` a token at a time, with `--batch 3`, `--batch 4` and `--batch 46` (5,086
 experts in VRAM); UD-IQ4_XS `ccedd55e2892fec9` a token at a time, with `--batch 2`, `--batch 4`, `--batch 8` and `--batch
 46` (5,281); UD-Q4_K_M `60a33d67c58763ac` a token at a time and with `--batch 4` (3,909). `cargo test`: 176 passed, every
 line "0 failed". `kbench rewrites`: the same bits. Not run: UD-Q5_K_M, the XL files, the budget of 8, experts moving,
-`back`, the head's checks (`mtp`), the tokenizer and the chat format (untouched).
+`back`, the head's checks (`mtp`), the tokenizer and the chat format (untouched). The later pieces (runs of five to
+eight, the state in two copies) were not gated here: `kbench rewrites` printed the same bits.
 
 ## Not done, not checked (the twenty-second pass)
 
@@ -4965,3 +5038,11 @@ line "0 failed". `kbench rewrites`: the same bits. Not run: UD-Q5_K_M, the XL fi
   its gate ran).
 - Why down's workgroups do not wait on the experts' bytes was not looked into further than the trials above.
 - The narrow shape for a batch's pieces (prompts) was not tried.
+- The state in two copies on Flash-Next, in a served session and with the other files; the app's own full context; the
+  replay's own time on the GPU's clock.
+- Q8_0 products of runs of 5 to 8 positions were left as the ninth pass made them.
+- A run of four's commands made ahead (not kept, above): its GPU side is real, the layers up to their picks 0.3 ms
+  shorter a pass of four, but the GPU waited 0.2 ms more for the CPU's sums and the run's first submission came 0.14 ms
+  later. For it to pay, the remake of a run of four's commands would have to come off the path of the CPU's part, where
+  it now delays the first submission and the CPU's experts behind it; that lies between a pass's output and the next
+  submission, and was not tried here.

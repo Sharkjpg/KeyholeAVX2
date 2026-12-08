@@ -497,6 +497,7 @@ mod pairs; // a prompt's pieces two at a time
 mod rows; // embedding and n-gram rows
 mod quants; // unsloth's files: K-quants and IQ4_XS at the load
 mod keep; // checkpoints, rewind, restart
+mod replay; // a refused draft's kept positions walked again in the recurrent layers
 mod picture; // pictures and their places
 mod times; // where the time goes
 mod commands; // the engine's commands
@@ -962,6 +963,7 @@ pub struct Qwen4 {
     /// is now in copy `ring`.
     copies: usize,
     ring: usize,
+    replay: Option<replay::Replay>, // a run's state in one copy: the kept positions walked again (replay.rs)
     hist: (usize, usize), // the n-gram history's update: its layer, and its place among that layer's first runs (`take_back`)
     /// The experts the last step's moves and the keys took out of VRAM, back into RAM once the
     /// next run's rows are asked for (`send_back`); each with its place in `back` if the GPU

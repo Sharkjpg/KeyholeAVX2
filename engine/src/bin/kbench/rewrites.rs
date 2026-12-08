@@ -1079,6 +1079,42 @@ fn delta_bits(gpu: &Gpu) -> bool {
                 print!("; {name} {ms:.2} ms, {differ_out} of {} words of the output and {differ_state} of {} of the state differ", want_out.len(), want_state.len());
                 all_same &= differ_out == 0 && differ_state == 0;
             }
+            // One copy a run (k::delta_relay_once) as the engine holds it, the state in two copies
+            // (COPIES 2, SLOT_OF 8: copy 1 of the two in Pos.slot 3 + 8): the output and the last
+            // position's state in copy 0; then every number of kept positions walked again from copy
+            // 1 into copy 0 (k::delta_replay): DELTA's words, its copies k::ring names.
+            if copies > 1 && (2..=8).contains(&count) {
+                let one = values * dk * dk;
+                let submit = |kernel: &wgpu::ComputePipeline, bind: &wgpu::BindGroup| {
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        pass.set_pipeline(kernel);
+                        pass.set_bind_group(0, bind, &[]);
+                        pass.dispatch_workgroups(values as u32, 1, 1);
+                    }
+                    gpu.queue.submit([enc.finish()]);
+                    gpu.wait();
+                };
+                let two = [&constants[..5], &[("COPIES", 2.0), ("SLOT_OF", copies as f64)]].concat();
+                let (once, replay) = (gpu.kernel(&k::delta_relay_once(4), &two), gpu.kernel(&k::delta_replay(4), &two));
+                let held: Vec<u8> = [vec![0u32; one], start[slot * one..][..one].to_vec()].concat().iter().flat_map(|w| w.to_le_bytes()).collect();
+                let (state, out, saved, pp) = (gpu.weights(&held), gpu.storage((count * values * dk * 4) as u64), gpu.storage((8 * values * (2 * dk + 2) * 4) as u64), gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST));
+                gpu.queue.write_buffer(&pp, 0, &k::run(0, count, 0, slot + copies));
+                submit(&once, &gpu.bind(&once, &[&pp, &u, &p, &a_neg, &dt, &gamma, &state, &out, &saved]));
+                let want = |kept: usize| &want_state[k::ring(slot, count, kept, copies) % copies * one..][..one];
+                let (out, got) = (words(gpu, &out), words(gpu, &state));
+                let differ_out = out.iter().zip(&want_out).filter(|(a, b)| a != b).count();
+                let mut differ_state = got[..one].iter().zip(want(count)).filter(|(a, b)| a != b).count() + got[one..].iter().zip(&start[slot * one..][..one]).filter(|(a, b)| a != b).count();
+                for kept in 1..count {
+                    let rp = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+                    gpu.queue.write_buffer(&rp, 0, &k::run(0, kept, 0, 1));
+                    submit(&replay, &gpu.bind(&replay, &[&rp, &saved, &state]));
+                    differ_state += words(gpu, &state)[..one].iter().zip(want(kept)).filter(|(a, b)| a != b).count();
+                }
+                print!("; one copy a run in two and its kept positions walked again: {differ_out} of {} words of the output and {differ_state} of {} of the states differ", want_out.len(), (count + 1) * one);
+                all_same &= differ_out == 0 && differ_state == 0;
+            }
             println!();
         }
     }

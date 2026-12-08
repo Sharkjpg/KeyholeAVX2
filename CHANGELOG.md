@@ -15,6 +15,13 @@
   stays at 0.9 or above and never while a reply's text is drawn (`--draft 8`, `KEYHOLE_DEEP=0.9`, set by the app and
   the launchers): UD-IQ4_XS wrote the code reply at 220.48 and 216.86 tok/s for 211.45 and 212.39 with three drafts;
   the 4-bit-experts file's and a drawn text's speed stayed as they were.
+- Passes of five to eight positions cost a position about what shorter ones cost: their delta rule takes the relay
+  (`KEYHOLE_RELAY_SHORT=0`: as before), and K-quant runs of 5 and 6 take shapes of their own (`KEYHOLE_FIVE_SIX=0`):
+  the layers up to their picks 0.4 to 0.5 ms shorter a pass of five to eight. The same bits.
+- Qwen4-35B-A3B's recurrent state is held in two copies where it was held in one a position a pass may check: a pass
+  writes its last position's state, and a refused draft's kept positions are walked again (`KEYHOLE_REPLAY=0`: as
+  before). UD-IQ4_XS holds 6,512 experts in VRAM for 6,297 and wrote the code reply at 206.64 tok/s for 203.46, at a
+  full context's load 133.48 for 127.29. The same bits (`results/qwen-kernels.md`, "The twenty-second pass").
 
 ## 0.1.4 (2026-12-08)
 

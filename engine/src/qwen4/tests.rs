@@ -391,8 +391,8 @@ fn the_rows_are_lent_only_where_the_budget_keeps_its_margin() {
         let kv_floats = ctx * z.kv * z.dim / if kv16 { 2 } else { 1 };
         let keys_least = (2 * z.attention * kv_floats * 4) as u64; // as `open_with` reckons them
         let copies = if head.is_some() { DRAFT + 1 } else { 1 };
-        let need = beside(&z, weights, head, copies, ctx, 2048, true, kv16, one) + keys_least;
-        assert!(need - keys_least > beside(&z, weights, head, copies, ctx, 1024, false, kv16, one), "lent, the rows cost no more than a batch's of 1,024 at {ctx}");
+        let need = beside(&z, weights, head, (copies, copies), ctx, 2048, true, kv16, one) + keys_least;
+        assert!(need - keys_least > beside(&z, weights, head, (copies, copies), ctx, 1024, false, kv16, one), "lent, the rows cost no more than a batch's of 1,024 at {ctx}");
         let yes = need as f64 + MARGIN <= budget as f64; // as `open_with` asks it, of the budget holding `need`
         assert!(!yes || budget as f64 - need as f64 >= MARGIN, "lent at {ctx}, and less than MARGIN left");
         yes

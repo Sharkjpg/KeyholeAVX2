@@ -358,6 +358,55 @@ pub fn delta_relay_hoisted(groups: usize) -> String {
     [POS, RING, &source].concat()
 }
 
+/// A position's record in `delta_relay_once`'s `saved`: k̂ and v (DK each), then β and the decay.
+const RECORD: &str = "(2u * DK + 2u)";
+
+/// `delta_relay_hoisted` for a run whose refused positions are replayed (`delta_replay`): a run
+/// writes the state of its last position alone, not each position's copy, and a run of more than
+/// one position writes each position's k̂, v, β and decay, as its walk takes them, into `saved`
+/// [position][VALUES][2 DK + 2] (binding 8). The same statements on the same values: the run's
+/// output and its last copy are DELTA's, the copies before it are not written.
+pub fn delta_relay_once(groups: usize) -> String {
+    let source = delta_relay_hoisted(groups);
+    let source = swap(
+        &source,
+        "@group(0) @binding(7) var<storage, read_write> out: array<f32>;    // [position][VALUES][DK]: ô\n",
+        "@group(0) @binding(7) var<storage, read_write> out: array<f32>;    // [position][VALUES][DK]: ô\n@group(0) @binding(8) var<storage, read_write> saved: array<f32>;  // [position][VALUES][RECORD]: k̂, v, β, decay\n",
+    );
+    let saving = "        workgroupBarrier(); // every q̂, k̂, v, β and decay of the chunk is there\n        if (pp.count > 1u) {\n            for (var e = li; e < n * DK; e += GROUPS * DK) {\n                let rec = ((first + e / DK) * VALUES + j) * RECORD;\n                saved[rec + e % DK] = ks[e];\n                saved[rec + DK + e % DK] = vs[e];\n            }\n            if (li < n) {\n                let rec = ((first + li) * VALUES + j) * RECORD;\n                saved[rec + 2u * DK] = betas[li];\n                saved[rec + 2u * DK + 1u] = decays[li];\n            }\n        }\n";
+    let source = swap(&source, "        workgroupBarrier(); // every q̂, k̂, v, β and decay of the chunk is there\n", saving);
+    swap(&source, "            if (at + 1u >= ring_first()) {\n", "            if (at + 1u == pp.count) {\n").replace("RECORD", RECORD)
+}
+
+/// The positions a run kept, when it was refused a draft, walked again from the state the run
+/// started from with the k̂, v, β and decay `delta_relay_once` saved, into the copy the next run
+/// starts from (qwen4/replay.rs): `delta_relay_hoisted`'s walk, its relays and its update, with
+/// neither its outputs nor their norms, so every word of the state is the one DELTA leaves after
+/// those positions. Bindings: a `Pos` (count: the positions; slot: the copy they start from; shift:
+/// the copy written), `saved`, the state. Dispatch (VALUES, 1, 1).
+pub fn delta_replay(groups: usize) -> String {
+    let source = delta_relay_hoisted(groups);
+    let (start, end) = (source.find("@group(0) @binding(0)").unwrap(), source.find("var<workgroup> qs").unwrap());
+    let source = format!(
+        "{}@group(0) @binding(0) var<uniform> pp: Pos;\n@group(0) @binding(1) var<storage, read> saved: array<f32>;      // [position][VALUES][RECORD]: k̂, v, β, decay\n@group(0) @binding(2) var<storage, read_write> state: array<f32>; // [copy][VALUES][DK][DK]\n\n{}",
+        &source[..start],
+        &source[end..]
+    );
+    let cut = |source: &str, from: &str, to: &str, with: &str| {
+        let start = source.find(from).expect("the part to cut");
+        let end = start + source[start..].find(to).expect("the end of the part to cut");
+        assert!(source[end..].find(from).is_none(), "the part to cut once");
+        format!("{}{with}{}", &source[..start], &source[end..])
+    };
+    let load = "        for (var e = li; e < n * DK; e += GROUPS * DK) {\n            let rec = ((first + e / DK) * VALUES + j) * RECORD;\n            ks[e] = saved[rec + e % DK];\n            vs[e] = saved[rec + DK + e % DK];\n        }\n        if (li < n) {\n            let rec = ((first + li) * VALUES + j) * RECORD;\n            betas[li] = saved[rec + 2u * DK];\n            decays[li] = saved[rec + 2u * DK + 1u];\n        }\n";
+    let source = cut(&source, "        // The chunk's v, β and decay, and its q̂ and k̂", "        workgroupBarrier(); // every q̂, k̂, v, β and decay of the chunk is there\n", load);
+    let source = cut(&source, "            workgroupBarrier(); // every thread has its kv before the relay carries o\n", "            if (at + 1u >= ring_first()) {\n", "            workgroupBarrier(); // every thread has its kv before the next position's relay\n");
+    let source = cut(&source, "        // The chunk's outputs, a group a position.\n", "        workgroupBarrier(); // the chunk's parts of workgroup memory are read before the next chunk writes them\n", "");
+    let source = swap(&source, "            if (at + 1u >= ring_first()) {\n", "            if (at + 1u == pp.count) {\n");
+    let source = swap(&source, "    let s0 = ring_from(0u) * VALUES * DK * DK", "    let s0 = pp.slot * VALUES * DK * DK");
+    swap(&source, "            let s1 = ring_to(at) * VALUES * DK * DK", "            let s1 = pp.shift * VALUES * DK * DK").replace("RECORD", RECORD)
+}
+
 const DELTA_HOISTED: &str = r#"
 override KEYS: u32;     // key heads
 override VALUES: u32;   // value heads

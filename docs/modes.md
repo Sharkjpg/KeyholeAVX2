@@ -128,7 +128,10 @@ made more picks stood in for and the code reply further from exact, `results/qwe
 never waiting"). The model checks every draft, so the output is the
 mode's own: with the hot set pinned, the logits of 150 tokens were the same bytes with and without
 them. Their four further copies of the recurrent state take the room of 149 experts of
-Qwen4-35B-A3B's 4-bit file (`results/qwen.md`, "Drafts copied from the context").
+Qwen4-35B-A3B's 4-bit file (`results/qwen.md`, "Drafts copied from the context"); where a checking run goes in one
+piece (`KEYHOLE_HALVES=0`, as Qwen4-35B-A3B's words start), the delta rule's state is held in two copies however
+many positions a pass checks, a refused draft's kept positions walked again (`results/qwen-kernels.md`, "The
+twenty-second pass").
 
 ### Never waiting (`qwen`, the default: what the scripts start with no word)
 

@@ -28,7 +28,7 @@ mod ple; // the n-gram update
 pub use products::{q8, ahead, iq4, q4_0, q4, mixer_up, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
 pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, lowrank, combine};
-pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces, delta_chunks, delta_relay, delta_relay_each, delta_relay_hoisted};
+pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces, delta_chunks, delta_relay, delta_relay_each, delta_relay_hoisted, delta_relay_once, delta_replay};
 pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, attend_class, attend_join, kv16};
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
 pub use router::{pick, pick_host, pick_size, rule};
@@ -68,28 +68,37 @@ pub fn run(pos: usize, count: usize, shift: usize, slot: usize) -> [u8; 16] {
 /// next one, and the positions before those keep to the first. So after a run of COPIES
 /// positions or fewer every position's state is still there. With one copy every position
 /// reads and writes it, as before there was a ring. `ring_from(at)` and `ring_to(at)`: the
-/// copy position `at` of the run reads and the one it writes.
+/// copy position `at` of the run reads and the one it writes. `pp.slot` holds two rings' copies
+/// (`ring`): the ring of COPIES copies its remainder by COPIES, and the delta rule's state in two
+/// copies, where a refused draft's positions are walked again (qwen4/replay.rs), its quotient:
+/// kernels of that state take SLOT_OF, the other ring's COPIES, and COPIES 2.
 const RING: &str = r#"
 override COPIES: u32 = 1u;
+override SLOT_OF: u32 = 1u;
 
 fn ring_first() -> u32 {
     return pp.count - min(pp.count, COPIES - 1u); // the first position that moves on
 }
 
 fn ring_from(at: u32) -> u32 {
-    return (pp.slot + max(at, ring_first()) - ring_first()) % COPIES;
+    return (pp.slot / SLOT_OF + max(at, ring_first()) - ring_first()) % COPIES;
 }
 
 fn ring_to(at: u32) -> u32 {
-    return (pp.slot + max(at + 1u, ring_first()) - ring_first()) % COPIES;
+    return (pp.slot / SLOT_OF + max(at + 1u, ring_first()) - ring_first()) % COPIES;
 }
 "#;
 
 /// The copy of the recurrent layers' state that a run of `count` positions from copy `slot`
 /// leaves after its first `kept` positions (1 to count), of `copies` copies: RING's `ring_to`.
+/// With more than one copy, `copies` times the copy of the delta rule's state in two copies
+/// (qwen4/replay.rs) is added: the other of the two after every run, whatever it kept, as a run
+/// writes its last position's state there and a replay its kept positions'. A ring of COPIES
+/// copies takes the remainder by `copies` (RING).
 pub fn ring(slot: usize, count: usize, kept: usize, copies: usize) -> usize {
     let first = count - count.min(copies - 1);
-    (slot + kept.max(first) - first) % copies
+    let held = if copies > 1 { (slot / copies) ^ 1 } else { 0 };
+    (slot % copies + kept.max(first) - first) % copies + copies * held
 }
 
 /// Rows and positions a workgroup of a batch's products takes (PRODUCT); a step's takes one of each.

@@ -290,7 +290,6 @@ impl Qwen4 {
         let copied = head.map_or(0, |(_, _, copied)| copied.min(SHORT - 1));
         let copies = draft.max(copied) + 1;
         let conv = make("convolution", (k::conv(), vec![("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))]));
-        let delta_constants = vec![("KEYS", f(keys)), ("VALUES", f(values)), ("EPS", eps), ("SCALE", (1.0 / (dk as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(copies))];
         // A step's and a run of up to 4 positions' delta rule with each head's rows among four
         // threads a column (k::delta_relay; KEYHOLE_RELAY=0: a step's DELTA and a run's
         // k::delta_runs, as before): the same bits.
@@ -298,10 +297,27 @@ impl Qwen4 {
         // k::delta_runs, as before): the same bits (`kbench rewrites delta`, runs of 5 and 8).
         let relay = std::env::var_os("KEYHOLE_RELAY").is_none_or(|v| v != "0");
         let relay_short = std::env::var_os("KEYHOLE_RELAY_SHORT").is_none_or(|v| v != "0");
+        // A run writes the state of its last position alone, and where a draft is refused the
+        // positions kept are walked again from the copy the run started from (k::delta_relay_once,
+        // k::delta_replay, qwen4/replay.rs; KEYHOLE_REPLAY=0: every position's copy, as before):
+        // with the relay for every short run, more than one copy, and a checking run in one piece
+        // (KEYHOLE_HALVES=0), whose halves would each move the copies on as a run of its own. The
+        // state is then held in two copies, the one a run starts from and the one it writes (k::ring),
+        // and the VRAM of the others goes to the experts; the convolution's window keeps its ring.
+        let one_copy = relay
+            && relay_short
+            && copies > 1
+            && std::env::var_os("KEYHOLE_HOIST").is_none_or(|v| v != "0")
+            && std::env::var_os("KEYHOLE_REPLAY").is_none_or(|v| v != "0")
+            && std::env::var("KEYHOLE_HALVES").is_ok_and(|v| v.parse::<usize>() == Ok(0));
+        let (held, slot_of) = if one_copy { (2, copies) } else { (copies, 1) };
+        let delta_constants = vec![("KEYS", f(keys)), ("VALUES", f(values)), ("EPS", eps), ("SCALE", (1.0 / (dk as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(held)), ("SLOT_OF", f(slot_of))];
         let (delta, few) = match relay {
-            true => (make("delta rule", (k::delta_relay(4), delta_constants.clone())), if relay_short { SHORT } else { 4 }),
+            true => (make("delta rule", (if one_copy { k::delta_relay_once(4) } else { k::delta_relay(4) }, delta_constants.clone())), if relay_short { SHORT } else { 4 }),
             false => (make("delta rule", (k::delta(), delta_constants.clone())), 1),
         };
+        let replay_kernel = one_copy.then(|| make("delta rule", (k::delta_replay(4), delta_constants.clone())));
+        let (replay_params, mut replay_binds) = (gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST), vec![]);
         // Runs of more than one position keep each column of the state in registers: the same bits.
         // A prompt's pieces take their norms eight positions at a time (k::delta_pieces; KEYHOLE_NORMS=0: as a short run).
         let pieces = std::env::var_os("KEYHOLE_NORMS").is_none_or(|v| v != "0");
@@ -378,7 +394,7 @@ impl Qwen4 {
         let (weights, head_weights) = if asked > LEND_FROM { (stored(&g, &experts_or_cpu), head_file.as_ref().map(|hg| stored(hg, &cpu))) } else { (0, None) };
         let head_stored = head_file.as_ref().map(|hg| stored(hg, &cpu)); // for KEYHOLE_VRAM_WATCH's ledger
         let (vram, keys_least) = (gpu.vram(), (2 * z.attention * kv_floats * 4) as u64);
-        let reckon = |lend_to: usize| beside(&z, weights, head_weights, copies, ctx, if lend_to > LEND_FROM { lend_to } else { batch_max.clamp(1, ctx) }, lend_to > LEND_FROM, kv16, store.expert_bytes());
+        let reckon = |lend_to: usize| beside(&z, weights, head_weights, (copies, held), ctx, if lend_to > LEND_FROM { lend_to } else { batch_max.clamp(1, ctx) }, lend_to > LEND_FROM, kv16, store.expert_bytes());
         // The budget read now is larger than the one a load that holds all this has: so it is
         // read holding as much (`Gpu::vram_holding`), and what that took is said (`lending`).
         // The load keeps the same spare beside the rows as beside the experts (`spare`).
@@ -715,14 +731,21 @@ impl Qwen4 {
                 let w_conv = weights(&["ssm_conv1d.weight"], gguf::F32)?;
                 let (a_neg, dt, norm) = (weights(&["ssm_a"], gguf::F32)?, weights(&["ssm_dt.bias"], gguf::F32)?, weights(&["ssm_norm.weight"], gguf::F32)?);
                 let w_out = weights(&["ssm_out.weight"], gguf::Q8_0)?;
-                let (window, s) = (floats(copies * 3 * channels), floats(copies * values * dk * dk));
+                let (window, s) = (floats(copies * 3 * channels), floats(held * values * dk * dk));
                 let kq_w = kq_in.map(|(job, w)| {
                     rest.push(job);
                     w
                 });
                 rest.extend(w_in.iter().map(|(part, w)| prod(*part, w, &h, &p)));
                 rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), Per::None));
-                rest.push(job(delta, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Upto(few)));
+                // With one copy a run, each position's k̂, v, β and decay for the replay.
+                let saved = one_copy.then(|| floats(SHORT * values * (2 * dk + 2)));
+                let mut delta_in = vec![&params, &u, &p, &a_neg, &dt, &norm, &s, &o];
+                delta_in.extend(saved.as_ref());
+                rest.push(job(delta, &delta_in, [values as u32, 1, 1], Per::Upto(few)));
+                if let (Some(kernel), Some(saved)) = (replay_kernel, &saved) {
+                    replay_binds.push(bind(kernel, &[&replay_params, saved, &s]));
+                }
                 match delta_chunks {
                     Some(chunks) => {
                         rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Between(few, SHORT)));
@@ -1028,7 +1051,7 @@ impl Qwen4 {
         let before = gpu.vram();
         if let (Some((_, at_start)), Some((_, used)), true) = (vram, before, std::env::var_os("KEYHOLE_VRAM_WATCH").is_some()) {
             // What VRAM holds beside the experts and the keys and values, by part (`ledger`).
-            let parts = ledger(&z, stored(&g, &experts_or_cpu), head_stored, copies, ctx, max, lend_to > LEND_FROM, kv16, store.expert_bytes());
+            let parts = ledger(&z, stored(&g, &experts_or_cpu), head_stored, (copies, held), ctx, max, lend_to > LEND_FROM, kv16, store.expert_bytes());
             let mb = |b: u64| b as f64 / 1e6;
             parts.iter().for_each(|(what, bytes)| println!("  VRAM beside the experts and the keys: {:.1} MB {what}", mb(*bytes)));
             let sum: u64 = parts.iter().map(|p| p.1).sum();
@@ -1531,6 +1554,7 @@ impl Qwen4 {
             head_ten: vec![],
             copies,
             ring: 0,
+            replay: replay_kernel.map(|kernel| super::replay::Replay { kernel, binds: replay_binds, params: replay_params, groups: values as u32 }),
             hist: hist_at,
             left: vec![],
             back,

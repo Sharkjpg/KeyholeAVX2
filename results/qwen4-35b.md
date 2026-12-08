@@ -2068,3 +2068,34 @@ CPU, and Flash-Next keep three.
 **Not checked:** a full context's load, where a position costs more; a served session; the other unsloth files; the
 8-bit file with deeper drafts.
 
+
+## Deep passes as cheap a position as short ones, and the recurrent state in two copies (2026-12-08)
+
+With up to 8 drafts a pass (above), passes of five to eight positions are common, and two of their kernels were the
+dearer ones of runs of 2 to 4; and every pass wrote a copy of the recurrent state for each of its positions
+(`results/qwen-kernels.md`, "The twenty-second pass"):
+
+- **Runs of 5 to 8 positions take the delta rule's relay** (as runs of up to 4 did; `KEYHOLE_RELAY_SHORT=0`: as before),
+  and **K-quant runs of 5 and 6 shapes of their own** on matrices of 8,192 rows or more (4 x 5 and 2 x 6 where 4 x 8
+  computed eight positions; `KEYHOLE_FIVE_SIX=0`: as before): the layers up to their picks 0.40 to 0.49 ms shorter a
+  pass of five to eight positions.
+- **A pass writes its last position's state alone, and a refused draft's kept positions are walked again** from the
+  copy the pass started from (`KEYHOLE_REPLAY=0`: a copy a position, as before). So the delta rule's state is held in two
+  copies where it was held in eight with `--draft 8`, and the six others' VRAM, 378 MB, goes to the experts.
+
+Each gives every word as before (`kbench rewrites delta`, `kbench kqshort`). UD-IQ4_XS, `--draft 8` with
+`KEYHOLE_DEEP=0.9`, 600 tokens, off and on in turn in one job, the same tokens both ways:
+
+| | experts in VRAM | written, tok/s |
+|---|---|---|
+| the code prompt, runs of 5 to 8 off, twice | | 199.36, 201.65 |
+| the same, on, twice | | **202.45, 202.31** |
+| the code prompt, the replay off | 6,297 | 203.46 |
+| the same, on | **6,512** | **206.64** |
+| a full context's load (`KEYHOLE_KV16=1 --ctx 262144 --vram-gb 3.361`), the chat prompt, the replay off | 1,972 | 127.29 |
+| the same, on | 1,972 | **133.48** |
+
+A drawn text (`--temperature 1 --top-p 0.95 --top-k 20 --seed 1`) is the same with the replay off and on, and with 6,294
+experts in VRAM or 6,512. **Not checked:** the app's own full context (how its `--vram-gb` is reckoned was not looked
+at); a served session; the other files; Flash-Next (a checking run in halves, `KEYHOLE_HALVES` other than 0, keeps a copy
+a position).

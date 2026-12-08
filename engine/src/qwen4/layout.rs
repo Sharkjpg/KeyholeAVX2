@@ -152,18 +152,19 @@ pub(super) fn row_widths(z: &Dims, ctx: usize) -> [usize; 33] {
 /// `before`), reckoned before it makes anything, as it then makes it: `weights`, the model
 /// file's tensors it loads, and `head`, the head's with its experts (`open_with`'s `stored`);
 /// the model's experts of `one` bytes; the rows for batches of `max` positions, on one block (`lay_out`) if
-/// `lent`; the recurrent state in `copies`; and the rest. The router loaded in bf16 counts as
+/// `lent`; the recurrent state, the convolution's windows in `copies.0` copies and the delta
+/// rule's state in `copies.1`; and the rest. The router loaded in bf16 counts as
 /// the file's f32 here, and KEYHOLE_IQ4's lighter copies as the file's tensors: the sum comes
 /// out high, towards lending less.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn beside(z: &Dims, weights: u64, head: Option<u64>, copies: usize, ctx: usize, max: usize, lent: bool, kv16: bool, one: usize) -> u64 {
+pub(super) fn beside(z: &Dims, weights: u64, head: Option<u64>, copies: (usize, usize), ctx: usize, max: usize, lent: bool, kv16: bool, one: usize) -> u64 {
     ledger(z, weights, head, copies, ctx, max, lent, kv16, one).iter().map(|part| part.1).sum()
 }
 
 /// `beside` by its parts, each with what it is: the sum is `beside`'s. With KEYHOLE_VRAM_WATCH the
 /// load prints them against what it measured (`open_with`).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn ledger(z: &Dims, weights: u64, head: Option<u64>, copies: usize, ctx: usize, max: usize, lent: bool, kv16: bool, one: usize) -> Vec<(&'static str, u64)> {
+pub(super) fn ledger(z: &Dims, weights: u64, head: Option<u64>, copies: (usize, usize), ctx: usize, max: usize, lent: bool, kv16: bool, one: usize) -> Vec<(&'static str, u64)> {
     let (d, dd, experts, f) = (z.d as u64, (z.streams * z.d) as u64, z.experts as u64, 4u64);
     let widths = row_widths(z, ctx).map(|w| w * 4);
     let rows = if lent { lay_out(&widths, max, LEND_FROM, one, PAGE).1 } else { widths.iter().map(|&w| (max * w) as u64).sum() };
@@ -172,7 +173,7 @@ pub(super) fn ledger(z: &Dims, weights: u64, head: Option<u64>, copies: usize, c
     let kv_floats = (ctx * z.kv * z.dim / if kv16 { 2 } else { 1 }) as u64;
     let pooled = ctx.div_ceil(4) as u64 * 128 * f;
     let raw = z.attention as u64 * k::raw_ring(ctx, max) as u64 * 128 * f;
-    let recurrent = (z.layers - z.attention) as u64 * copies as u64 * (3 * (2 * z.keys + z.values) * z.dk + z.values * z.dk * z.dk) as u64 * f;
+    let recurrent = (z.layers - z.attention) as u64 * (copies.0 * 3 * (2 * z.keys + z.values) * z.dk + copies.1 * z.values * z.dk * z.dk) as u64 * f;
     // The uniforms; the picks; the router's masks; the attention's scores; the n-gram's history;
     // the rotary table; the logits, the record and the output's h; a position's rows; the short
     // run's logits; the room an expert moves through.
