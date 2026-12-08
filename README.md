@@ -2,17 +2,17 @@
 
 # Keyhole
 
-**Big mixture-of-experts models on one gaming PC, at 3 to 13 times llama.cpp's writing speed.**
+**Big mixture-of-experts models on one gaming PC, at 4 to 12 times llama.cpp's writing speed.**
 
 [![Buy me a coffee](https://img.shields.io/badge/Buy_me_a_coffee-support_Keyhole-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/itroy0)
 
 Keyhole is an inference engine written from scratch in Rust for one job: running mixture-of-experts
 models far bigger than the GPU, fast, with output you can trust. On a 16 GB Radeon and 32 GB of RAM
-it writes **145 tok/s** on Qwen4-35B-A3B and reads a 10,000-token prompt into it at **1,029 tok/s**,
-and it writes **70 tok/s** on the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file. It comes
+it writes **178 tok/s** on Qwen4-35B-A3B and reads a 100,000-token prompt into it at **988 tok/s**,
+and it writes **61 tok/s** on the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file. It comes
 with an app that downloads the model, starts the engine and lets the model work in your folder.
 
-- **3.2x llama.cpp on Qwen4-35B-A3B, 13x on Qwen3.8-Flash-Next** (7x in its exact mode): same PC, same
+- **3.9x llama.cpp on Qwen4-35B-A3B, 12x on Qwen3.8-Flash-Next** (7x in its exact mode): same PC, same
   files, same prompt.
 - **Exact.** In exact mode every expert the model picks matches a 32-bit reference implementation of
   the model, the same prompt gives the same text on every run, and no speed trick changes a token.
@@ -24,33 +24,31 @@ with an app that downloads the model, starts the engine and lets the model work 
 
 ## Speed against llama.cpp
 
-One sitting on one PC on 2026-12-05 (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11),
-the same model files, the same 1,354-token code prompt, the most likely token each time. llama.cpp
-is build b12977 on Vulkan, at the best of the placements it offers that we tried: its automatic fit,
-and experts kept on the CPU layer by layer.
+One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11), the same model
+files, the same 1,354-token code prompt, the most likely token each time. Keyhole is 0.1.3 as the app
+starts each file (2026-12-08), writing a reply of 3,000 tokens. llama.cpp is build b12977 on Vulkan,
+measured on 2026-12-05 (it has not changed since), at the best of the placements it offers that we
+tried: its automatic fit, and experts kept on the CPU layer by layer; its replies were 250 tokens, and
+64 on Flash-Next, where 3,000 would take it ten minutes.
 
 | | Keyhole | llama.cpp | Keyhole is |
 |---|---:|---:|---:|
-| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **145.0 tok/s** | 45.5 tok/s | **3.2x faster** |
-| Qwen4-35B-A3B: reading the prompt | 637 to 671 tok/s | 674 tok/s | level |
-| **Qwen3.8-Flash-Next** (IQ4_NL, 102 GB): writing | **69.7 tok/s** | 5.3 tok/s | **13x faster** |
-| Qwen3.8-Flash-Next: writing, exact mode | **37.0 tok/s** | 5.3 tok/s | **7x faster** |
-| Qwen3.8-Flash-Next: reading the prompt | **176 to 183 tok/s** | 21.5 tok/s | **8x faster** |
+| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **177.5 tok/s** | 45.5 tok/s | **3.9x faster** |
+| Qwen4-35B-A3B: reading the prompt | 733 to 787 tok/s | 674 tok/s | 1.1 to 1.2x |
+| Qwen4-35B-A3B: reading a 100,000-token prompt | **832 tok/s**; **988** on its 4-bit-experts file | not run | |
+| **Qwen3.8-Flash-Next** (IQ4_NL, 102 GB): writing | **61.5 tok/s** | 5.3 tok/s | **12x faster** |
+| Qwen3.8-Flash-Next: writing, exact mode | **36.0 tok/s** | 5.3 tok/s | **7x faster** |
+| Qwen3.8-Flash-Next: reading the prompt | **211 to 213 tok/s** | 21.5 tok/s | **10x faster** |
 
 Every Keyhole number here is exact output except Flash-Next's default mode, which stands in for
 experts that only the SSD holds (below). llama.cpp's own drafting head made it slower on
 Qwen4-35B-A3B (32.4 tok/s), so its number is without it. Every command, setting and raw output:
 [results/vs-llamacpp.md](results/vs-llamacpp.md).
 
-**Since that sitting**, 0.1.2 reads Qwen4-35B-A3B's prompts a third faster and writes 7% faster, the
-model's arithmetic unchanged. On its 4-bit-experts file, 0.1.1's engine and 0.1.2's in one sitting,
-each writing the same kept reply: a 10,000-token prompt read at **1,029 tok/s** for 768, the reply
-written at **110 tok/s** for 102. A 100,000-token prompt reads in 101 s, and a scripted Claude Code
-session writes at 164 tok/s. 0.1.3, against the build its round began from (0.1.2's engine) in one sitting, writes
-the same reply at **114.7 tok/s** for 110.7 and at **102 tok/s** for 92.0 deep in a full context of 262,144
-tokens, where a tool result of 256 to 1,024 tokens reads 28 to 35% faster and a long read 7.6% faster.
-llama.cpp was not measured again ([results/qwen4-35b.md](results/qwen4-35b.md), "A second round on
-reading and writing" and "A fourth round on reading and writing").
+**Deep in a long context**, where the context's keys leave VRAM fewer experts: on the 4-bit-experts file
+at a full context of 262,144 tokens, 0.1.3 writes the same kept reply at **102 tok/s**, 10.6% faster than
+the build its round began from, and reads a tool's result of 256 to 1,024 tokens 28 to 35% faster
+([results/qwen4-35b.md](results/qwen4-35b.md), "A fourth round on reading and writing").
 
 ## How a token gets cheap
 
@@ -82,8 +80,8 @@ experts' 68 GB, about 2%. The whole game is to have the right 2% close at hand, 
    bus to be computed.
 3. **Several tokens a pass.** The model's own drafting head guesses the next tokens, and drafts are
    also copied from the context where a reply repeats it. The model checks every draft in one pass
-   and keeps exactly the tokens it would have written anyway. On Qwen4-35B-A3B that is 145 tok/s
-   instead of 104, with identical text.
+   and keeps exactly the tokens it would have written anyway. On Qwen4-35B-A3B that is 178 tok/s
+   instead of 110, with identical text.
 4. **Never waiting for the drive** (Flash-Next's default mode). When a token picks an expert that
    only the SSD holds, the best expert already in memory stands in, and the token goes on: about
    6% of a session's picks ([results/now.md](results/now.md)). Exact mode waits for every expert
@@ -139,7 +137,7 @@ The app's guide: [docs/app.md](docs/app.md).
 |---|---|---|
 | **Qwen4-35B-A3B** | unsloth's UD-IQ4_XS, UD-Q4_K_M, UD-Q4_K_XL, UD-Q5_K_M, UD-Q5_K_XL, UD-Q6_K_XL (32 to 52 GB); the 8-bit Q8_0 (60 GB); a 4-bit-experts file made from it | 104 to 135 tok/s by file on one 600-token reply, exact, every expert in VRAM or RAM ([docs/quants.md](docs/quants.md)) |
 | **Qwen4-35B-A3B-Uncensored** | an 8-bit download, and a 4-bit-experts file made from it | 138 to 140 tok/s, exact ([docs/qwen4-35b.md](docs/qwen4-35b.md)) |
-| **Qwen3.8-Flash-Next** | IQ4_NL (102 GB), with its drafting head and vision file | 70 tok/s by default, 37 exact ([results/vs-llamacpp.md](results/vs-llamacpp.md)) |
+| **Qwen3.8-Flash-Next** | IQ4_NL (102 GB), with its drafting head and vision file | 61 tok/s by default, 36 exact, on a 3,000-token reply ([results/vs-llamacpp.md](results/vs-llamacpp.md)) |
 
 Each model has **Exact** mode: the file's own output, the same on every run. Flash-Next's default,
 **Never waiting**, trades a little closeness to exact for speed: the same most likely token at 233 to

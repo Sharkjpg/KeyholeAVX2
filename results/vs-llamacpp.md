@@ -1,4 +1,4 @@
-# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05)
+# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05; Keyhole again 2026-12-08)
 
 Both engines on the reference PC (`rig.json`) in one sitting, one run each, on the two models'
 files that the app offers first: Qwen4-35B-A3B's UD-IQ4_XS (unsloth's, 32 GB) and
@@ -6,13 +6,52 @@ Qwen3.8-Flash-Next's IQ4_NL (102 GB). The prompt is the code prompt (`engine/fix
 1,354 tokens), and the reply is the most likely token each time (temperature 0). Keyhole is `main` at
 `bc029ff`, as the app starts each file; llama.cpp is build b12977 (`1579b0254`), its prebuilt Vulkan
 release for Windows (`tools/llama.cpp/b12977-vulkan`, as in `qwen4-35b.md`, "On llama.cpp"), on the
-same AMD driver (Vulkan, with cooperative matrices). Keyhole has changed since: 0.1.2 reads
-Qwen4-35B-A3B's prompts a third faster and writes 7% faster than 0.1.1's engine (`qwen4-35b.md`, "A
-second round on reading and writing"); this sitting was not run again. llama.cpp was given the placements it offers:
+same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3, with replies
+of 3,000 tokens (the next section); llama.cpp's was not, its build being the same. llama.cpp was given the placements it offers:
 its automatic fit, and experts kept on the CPU layer by layer (`-ncmoe`) over a sweep; the table
 gives its best of each.
 
-## The numbers
+## Keyhole 0.1.3, writing 3,000 tokens (2026-12-08)
+
+The 0.1.3 release's engine (`results/cache/release/target`, built as `app/release/pack.mjs` says), as the app starts
+each file, on the same files and prompt, a reply of 3,000 tokens; one run each, one rig job each. llama.cpp was not run
+again: its build is the same, and its numbers below stand (its replies of 250 tokens, 64 on Flash-Next, where 3,000
+at its 5 tok/s would take ten minutes, past a rig job). The README's table holds these against them.
+
+```
+E=results/cache/release/target/release/keyhole-engine.exe
+P=engine/fixtures/qwen-code-prompt.bin
+# Qwen4-35B-A3B, UD-IQ4_XS, exact, with the head and without (one rig job)
+KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin $P --tokens 3000 --ctx 32768 --ram-gb 16 [--head $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf]
+# Qwen3.8-Flash-Next, IQ4_NL, with the head, never waiting then exact (a rig job each)
+$E run $MFLASH $WARMQ $P --tokens 3000 --ctx 32768 --ram-gb 24 [--no-wait 0] --head $MAIN/models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_0.gguf
+# A prompt of 100,000 tokens (this repository's text, as results/qwen4-35b.md's), two tokens written (a rig job each file)
+KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run MODEL $C/qwen4-35b/warm-wiki-1200.bin p100k.bin --tokens 2 --ctx 131072 --ram-gb 16 --head $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf
+```
+
+| Run | loaded | the prompt | written |
+|---|---|---|---|
+| UD-IQ4_XS, exact, with the head | 6,388 experts in VRAM | 1,354 tokens in 1.7 s = 787.16 tok/s | 3,000 in 16.9 s = **177.53 tok/s** |
+| UD-IQ4_XS, exact, without the head | 7,106 | 1,354 in 1.8 s = 732.60 | 3,000 in 27.4 s = 109.55 |
+| Flash-Next, never waiting, with the head | 2,534; the drive 6.21 GB/s | 1,354 in 6.3 s = 213.25 | 3,000 in 48.8 s = **61.47** |
+| Flash-Next, exact, with the head | 2,363; 6.21 GB/s | 1,354 in 6.4 s = 210.58 | 3,000 in 83.3 s = **36.00** |
+| UD-IQ4_XS, 100,000 tokens | 5,715 | 100,000 in 120.3 s = **831.50** | |
+| the 4-bit-experts file, 100,000 tokens | 5,257 | 100,000 in 101.3 s = **987.54** | |
+
+The same runs with replies of 250 tokens, as the sitting below wrote them: UD-IQ4_XS 158.93 tok/s with the head and
+106.77 without (read 781.68 and 722.09); Flash-Next 68.51 never waiting and 42.92 exact (read 213.15 and 212.64).
+Before them, Flash-Next's file read 4.76 and 5.20 GB/s at the loads and the same two runs wrote 63.76 and 34.85 (read
+172.56 and 179.91), a third 64.94 at 4.57 GB/s: the file was written anew (the app's Models page, 79 s), after which
+it read 6.26 GB/s and the runs above were made (`results/qwen-read.md`, "The file written anew").
+Flash-Next writes slower over 3,000 tokens than over 250 (61.47 against 68.51 never waiting, 36.00 against 42.92
+exact); why was not looked into. The 4-bit-experts file's 100,000 tokens: 992.00 tok/s on `4963b5f`
+(results/qwen4-35b.md), 987.54 here.
+
+## The sitting of 2026-12-05
+
+Both engines in one sitting, as this page's first paragraph says, replies of 250 tokens.
+
+### The numbers
 
 | Model, file | What | Keyhole | llama.cpp, its best here | Keyhole / llama.cpp |
 |---|---|---|---|---|
@@ -24,7 +63,7 @@ gives its best of each.
 llama.cpp computes every expert a token picks, as Keyhole's exact mode does; Keyhole's default mode
 on Flash-Next stands in for the experts neither VRAM nor RAM holds ([docs/modes.md](../docs/modes.md)).
 
-## Keyhole
+### Keyhole
 
 The app's settings for each file (`app/engine/modes.mjs`): for UD-IQ4_XS exact mode, 16 GB of RAM,
 the 4-bit copy of the drafting head; for Flash-Next 24 GB of RAM, never waiting by default.
@@ -51,7 +90,7 @@ The two UD-IQ4_XS runs wrote the same tokens (exact mode: the head drafts, the m
 held 97.1 to 98.8% of the 35B's picks over the first tokens. On Flash-Next the drive read 5.31 and
 5.33 GB/s at the loads.
 
-## llama.cpp
+### llama.cpp
 
 `L=tools/llama.cpp/b12977-vulkan`. `llama-bench` times the prompt (`pp`) and the writing (`tg`) as
 separate tests, the writing from an empty context; Keyhole's writing follows the prompt.
