@@ -15,16 +15,20 @@ fn source(name: &str) -> String {
     if let Some((name, form)) = name.split_once(':') {
         return crate::rewrites::nl_form(&source(name), form);
     }
-    // many_KQ@RxT: a K-quant's experts by expert with R rows a half-workgroup and T pairs a column.
+    // many_KQ@RxT: a K-quant's experts by expert with R rows a half-workgroup and T pairs a column;
+    // rows_KQ@T: kquant_rows's, a thread a row, T pairs a column.
     if let Some((name, shape)) = name.split_once('@') {
         use keyhole_engine::kquants::Kq;
-        let kq = match name {
-            "many_q4k" => Kq::Q4k,
-            "many_q5k" => Kq::Q5k,
-            "many_q6k" => Kq::Q6k,
-            "many_iq4xs" => Kq::Iq4xs,
+        let kq = match name.trim_start_matches("many_").trim_start_matches("rows_") {
+            "q4k" => Kq::Q4k,
+            "q5k" => Kq::Q5k,
+            "q6k" => Kq::Q6k,
+            "iq4xs" => Kq::Iq4xs,
             _ => panic!("{name}: no K-quant's experts by expert of that name"),
         };
+        if name.starts_with("rows_") {
+            return keyhole_engine::kquant_rows::experts_rows_for(kq, 2048, shape.parse().expect("pairs"));
+        }
         let (r, t) = shape.split_once('x').expect("a shape RxT");
         return keyhole_engine::kquant_kernels::experts_many_as(kq, r.parse().expect("rows"), t.parse().expect("pairs"), 64, 16);
     }

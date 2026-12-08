@@ -111,7 +111,7 @@ pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
             let (out, rows_out) = kk::experts_out_sized(kinds[2], ff);
             let experts_out = make("VRAM experts", (out, constants));
             let mut by = |kind: Kq, rows: usize, cols: usize, at: usize| {
-                let source = if thread_a_row { crate::kquant_rows::experts_rows(kind, crate::kquant_rows::ROW_PAIRS) } else { kk::experts_many(kind) };
+                let source = if thread_a_row { crate::kquant_rows::experts_rows_for(kind, cols, crate::kquant_rows::ROW_PAIRS) } else { kk::experts_many(kind) };
                 make("experts by expert", (source, vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64), ("AT", at as f64)]))
             };
             let parts = [by(kinds[0], ff, d, 0), by(kinds[1], ff, d, layout.gate), by(kinds[2], d, ff, 2 * layout.gate)];
@@ -130,11 +130,12 @@ pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
     KExperts { run, many, tiles: [tiles(ff), tiles(d)] }
 }
 
-/// Whether a long piece's experts by expert take kquant_rows::experts_rows, a thread a row, in
-/// columns of up to kquant_rows::ROW_PAIRS pairs: kquant_kernels::experts_many's sums, bit for
-/// bit. Only where every layer's gate and up are IQ4_XS (unsloth's UD-IQ4_XS): there a layer of
-/// 8,192 pairs took 7.50 ms for experts_many's 8.83 to 9.29, where with gate and up in Q4_K,
-/// Q5_K or Q6_K it took 8.45 to 10.94 for 7.02 to 7.89 (kbench kqmany, every sum the same).
+/// Whether a long piece's experts by expert take kquant_rows::experts_rows_for, a thread a row,
+/// in columns of up to kquant_rows::ROW_PAIRS pairs: kquant_kernels::experts_many's sums, bit
+/// for bit. Only where every layer's gate and up are IQ4_XS (unsloth's UD-IQ4_XS): there a layer
+/// of 8,192 pairs took 6.09 ms for experts_many's 9.20 (gate and up each unit's codes read a sum
+/// ahead, down each unit decoded a sum ahead; 7.45 with none read ahead), where with gate and up
+/// in Q4_K or Q5_K it took 8.33 to 9.40 for 7.59 to 8.48 (kbench kqmany, every sum the same).
 /// KEYHOLE_KQ_ROWS=0: experts_many for every store, as before (to compare).
 pub(super) fn by_rows(store: &Store) -> bool {
     std::env::var_os("KEYHOLE_KQ_ROWS").is_none_or(|v| v != "0") && !store.kinds.is_empty() && store.kinds.iter().all(|k| k[0] == Kq::Iq4xs && k[1] == Kq::Iq4xs)

@@ -929,16 +929,19 @@ pub fn many(path: &Path, count: usize, rounds: usize) {
         // A thread a row for gate and up, experts_many's down on its own columns (blocks of rows 1
         // marks it).
         shapes.push((format!("a thread a row for gate and up ({} pairs a column), experts_many's down", keyhole_engine::kquant_rows::ROW_PAIRS), 0, keyhole_engine::kquant_rows::ROW_PAIRS, 1, 0));
+        // The row kernel with IQ4_XS's gate and up reading each sum's codes ahead (blocks of rows 2).
+        shapes.push((format!("a thread a row, {} pairs a column, IQ4_XS's codes read ahead", keyhole_engine::kquant_rows::ROW_PAIRS), 0, keyhole_engine::kquant_rows::ROW_PAIRS, 2, 0));
         let mixed = |c: usize| shapes[c].1 == 0 && shapes[c].3 == 1;
         let kernels: Vec<[ComputePipeline; 3]> = shapes
             .iter()
             .map(|&(_, re, te, br, bc)| {
-                let source = |kq: Kq, down: bool| match (re, br) {
+                let source = |kq: Kq, down: bool, inputs: usize| match (re, br) {
                     (0, 1) if down => kk::experts_many(kq),
+                    (0, 2) => keyhole_engine::kquant_rows::experts_rows_for(kq, inputs, te),
                     (0, _) => keyhole_engine::kquant_rows::experts_rows(kq, te),
                     _ => kk::experts_many_as(kq, re, te, br, bc),
                 };
-                let k = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&source(kq, rows == cols), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
+                let k = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&source(kq, rows == cols, 256 * blocks), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
                 [k(kinds[0], ff, cols / 256, 0), k(kinds[0], ff, cols / 256, layout.gate), k(down, cols, ff / 256, 2 * layout.gate)]
             })
             .collect();
