@@ -674,6 +674,12 @@ fn decode(kq: Kq) -> &'static str {
     }
 }
 
+/// A kernel of another file that decodes `kq` as these do (`unit`, `weights` and `place` on its
+/// binding `w`): Pos, DOT4, the decode and `text`, IQ4_XS's levels in workgroup memory (`shared`).
+pub fn with_decode(kq: Kq, text: &str) -> String {
+    shared([POS, DOT4, decode(kq), text].concat())
+}
+
 fn product_of(kq: Kq, rows: usize, positions: usize, parts: [&str; 3]) -> String {
     assert!(rows * positions <= 32, "a half of a workgroup writes its sums with one thread each");
     let text = swap(&swap(PRODUCT, "ROWS_PER", &rows.to_string()), "POSITIONS_PER", &positions.to_string());

@@ -26,6 +26,7 @@ pub mod gpu;
 pub mod json;
 pub mod kernels;
 pub mod kquant_kernels;
+pub mod kquant_rows;
 pub mod kquants;
 pub mod lora;
 pub mod make;

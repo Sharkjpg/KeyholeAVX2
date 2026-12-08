@@ -922,10 +922,15 @@ pub fn many(path: &Path, count: usize, rounds: usize) {
         for (r, t) in [(4, 8), (2, 8), (1, 8), (4, 6), (2, 4), (8, 4), (2, 16)] {
             shapes.push((format!("{r}x{t} in blocks of 64x16"), r, t, 64, 16));
         }
+        // keyhole_engine::kquant_rows: a thread a row (rows a half-workgroup 0 marks it).
+        for t in [8, keyhole_engine::kquant_rows::ROW_PAIRS] {
+            shapes.push((format!("a thread a row, {t} pairs a column"), 0, t, 0, 0));
+        }
         let kernels: Vec<[ComputePipeline; 3]> = shapes
             .iter()
             .map(|&(_, re, te, br, bc)| {
-                let k = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&kk::experts_many_as(kq, re, te, br, bc), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
+                let source = |kq: Kq| if re == 0 { keyhole_engine::kquant_rows::experts_rows(kq, te) } else { kk::experts_many_as(kq, re, te, br, bc) };
+                let k = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&source(kq), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
                 [k(kinds[0], ff, cols / 256, 0), k(kinds[0], ff, cols / 256, layout.gate), k(down, cols, ff / 256, 2 * layout.gate)]
             })
             .collect();
@@ -934,11 +939,12 @@ pub fn many(path: &Path, count: usize, rounds: usize) {
         let sources = &shapes;
         let run = |c: usize| {
             let (re, ncols) = (shapes[c].1, cols_bs[c].1);
+            let groups = |rows: usize| if re == 0 { (ncols as u32, keyhole_engine::kquant_rows::rows_tiles(rows)[0], 1) } else { kk::product_groups(rows, ncols, re, 1) };
             vec![
-                (&kernels[c][0], &binds[c][0], kk::product_groups(ff, ncols, re, 1)),
-                (&kernels[c][1], &binds[c][1], kk::product_groups(ff, ncols, re, 1)),
+                (&kernels[c][0], &binds[c][0], groups(ff)),
+                (&kernels[c][1], &binds[c][1], groups(ff)),
                 (&k_act, &b_act, ((ff / 64) as u32, pairs as u32, 1)),
-                (&kernels[c][2], &binds[c][2], kk::product_groups(cols, ncols, re, 1)),
+                (&kernels[c][2], &binds[c][2], groups(cols)),
                 (&k_sum, &b_sum, ((cols / 64) as u32, count as u32, 1)),
             ]
         };

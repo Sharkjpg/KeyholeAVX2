@@ -109,16 +109,30 @@ pub(super) fn kexperts(make: &mut impl FnMut(&'static str, (String, Vec<(&'stati
             let in_grid = if together { [used as u32, 1, (ff / kk::ROWS_IN) as u32] } else { [(ff / kk::ROWS_IN) as u32, used as u32, 1] };
             let (out, rows_out) = kk::experts_out_sized(kinds[2], ff);
             let experts_out = make("VRAM experts", (out, constants));
-            let mut by = |kind: Kq, rows: usize, cols: usize, at: usize| make("experts by expert", (kk::experts_many(kind), vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64), ("AT", at as f64)]));
+            let mut by = |kind: Kq, rows: usize, cols: usize, at: usize| {
+                let source = if by_rows() { crate::kquant_rows::experts_rows(kind, crate::kquant_rows::ROW_PAIRS) } else { kk::experts_many(kind) };
+                make("experts by expert", (source, vec![("ROWS", rows as f64), ("BLOCKS", (cols / 256) as f64), ("AT", at as f64)]))
+            };
             let parts = [by(kinds[0], ff, d, 0), by(kinds[1], ff, d, layout.gate), by(kinds[2], d, ff, 2 * layout.gate)];
             made.push(((*kinds, one), [(experts_in, in_grid), (experts_out, [(d / rows_out) as u32, 1, 1])], parts));
         }
         let m = made.iter().find(|m| m.0 == (*kinds, one)).expect("made above");
         (run.push(m.1), many.push(m.2));
     }
-    let tiles = |rows: usize| {
-        let (_, y, z) = kk::product_groups(rows, 1, kk::RE, 1);
-        [y, z]
+    let tiles = |rows: usize| match by_rows() {
+        true => crate::kquant_rows::rows_tiles(rows),
+        false => {
+            let (_, y, z) = kk::product_groups(rows, 1, kk::RE, 1);
+            [y, z]
+        }
     };
     KExperts { run, many, tiles: [tiles(ff), tiles(d)] }
+}
+
+/// Whether a long piece's experts by expert take kquant_rows::experts_rows, a thread a row, in
+/// columns of up to kquant_rows::ROW_PAIRS pairs: kquant_kernels::experts_many's sums, bit for
+/// bit, in 7.50 ms a layer of 8,192 pairs where it takes 8.83 to 9.29 (kbench kqmany, UD-IQ4_XS).
+/// KEYHOLE_KQ_ROWS=0: experts_many, as before (to compare).
+pub(super) fn by_rows() -> bool {
+    std::env::var_os("KEYHOLE_KQ_ROWS").is_none_or(|v| v != "0")
 }
