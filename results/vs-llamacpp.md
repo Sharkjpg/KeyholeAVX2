@@ -6,10 +6,45 @@ Qwen3.8-Flash-Next's IQ4_NL (102 GB). The prompt is the code prompt (`engine/fix
 1,354 tokens), and the reply is the most likely token each time (temperature 0). Keyhole is `main` at
 `bc029ff`, as the app starts each file; llama.cpp is build b12977 (`1579b0254`), its prebuilt Vulkan
 release for Windows (`tools/llama.cpp/b12977-vulkan`, as in `qwen4-35b.md`, "On llama.cpp"), on the
-same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3, with replies
-of 3,000 tokens (the next section); llama.cpp's was not, its build being the same. llama.cpp was given the placements it offers:
+same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3 and for 0.1.4, with replies
+of 3,000 tokens (the next sections); llama.cpp's was not, its build being the same. llama.cpp was given the placements it offers:
 its automatic fit, and experts kept on the CPU layer by layer (`-ncmoe`) over a sweep; the table
 gives its best of each.
+
+## Keyhole 0.1.4, writing 3,000 tokens (2026-12-08)
+
+The 0.1.4 release's engine, built as `app/release/pack.mjs` says, with 0.1.3's release engine kept beside it, as the
+app starts each file: its flags, and the VRAM it leaves to other programs, 0.6 GB in 0.1.4 and 1.2 GB in 0.1.3.
+(The 0.1.3 runs of the next section left the engine's own 0.5 GB.) The same files and prompt, a reply of 3,000
+tokens, Qwen4-35B-A3B only; Flash-Next was not run again. Both engines draft with the head of 2026-12-07, the only one
+now on the PC (`results/qwen4-35b.md`, "The drafting head of 2026-12-07"); 0.1.3's own runs below had the head before
+it. The 100,000-token prompt is the first 100,000 tokens of this repository's text as of this day, its `docs/*.md` and
+then `engine/src/`'s Rust files, each in the order of their names, put into tokens with `$E tokens $MUX @TEXT OUT`:
+0.1.3's file of the kind was not kept, so the two reads compare loosely.
+
+```
+E=results/cache/release/target/release/keyhole-engine.exe       # 0.1.4's; 0.1.3's beside it as keyhole-engine-0.1.3.exe
+P=engine/fixtures/qwen-code-prompt.bin
+H=$MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf   # the 4-bit copy of the head of 2026-12-07
+# writing, with the head and without (--head left out); S is 0.6 for 0.1.4 and 1.2 for 0.1.3; A B A B in one rig job
+KEYHOLE_SPARE_GB=S KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin $P --tokens 3000 --ctx 32768 --ram-gb 16 --head $H
+# the 100,000-token prompt, two tokens written, a rig job each file
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run MODEL $C/qwen4-35b/warm-wiki-1200.bin p100k.bin --tokens 2 --ctx 131072 --ram-gb 16 --head $H
+```
+
+| Run | loaded | the prompt | written |
+|---|---|---|---|
+| UD-IQ4_XS, exact, with the head, 0.1.4 | 6,087; 6,088 experts in VRAM | 1,354 tokens at 762.04, 763.45 tok/s | 3,000 at **214.43, 214.00 tok/s** |
+| the same on 0.1.3's engine | 5,896; 5,898 | 749.47, 748.50 | 209.58, 209.22 |
+| UD-IQ4_XS, exact, without the head, 0.1.4 | 6,789 | 728.37 | 109.76 |
+| the same on 0.1.3's engine | 6,587 | 688.68 | 106.78 |
+| UD-IQ4_XS, 100,000 tokens, 0.1.4 | 5,407 | 100,000 in 120.4 s = **830.31** | |
+| the 4-bit-experts file, 100,000 tokens, 0.1.4 | 4,959 | 100,000 in 101.3 s = **987.07** | |
+
+0.1.4 writes 2.3% faster than 0.1.3's engine with the same head, and reads the code prompt 1.8% faster; without the
+head, 2.8% and 5.8%. The new head itself is most of the change from 0.1.3's table: 0.1.3's engine wrote 177.53 tok/s
+with the head before it (the next section) and 209.4 with the new one, on the same prompt. The 100,000-token reads are
+0.1.3's (831.50 and 987.54) within a run's spread, on another text. llama.cpp's numbers are the sitting's below.
 
 ## Keyhole 0.1.3, writing 3,000 tokens (2026-12-08)
 

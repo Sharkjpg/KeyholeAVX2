@@ -27,7 +27,7 @@ import { loadOf } from "./engine/load.mjs";
 import { WORDS, plan, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
 import { answers, launch as launchEngine } from "./engine/serve.mjs";
-import { downloads, present } from "./models/download.mjs";
+import { downloads, httpGet, present } from "./models/download.mjs";
 import { maker } from "./models/make.mjs";
 import { rewriter } from "./models/rewrite.mjs";
 import { servers } from "./mcp.mjs";
@@ -122,7 +122,7 @@ function terminalOf({ starter, script, effort, folder, env }) {
  *  log's last error, `say`: a line of the host's log, `settings` when they have changed); `claudeConfig`: Claude Code's
  *  configuration, whose MCP servers the settings choose from; `dialog`: the folder and file dialog (`pick`, or the
  *  native window's, app/host/shell.mjs); `events`: Windows' event logs as resets.mjs reads them (the checks give their own). */
-export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, engine = [engineExe(repo)], get = fetch, dialog = pick, events = wevtutil }) {
+export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, engine = [engineExe(repo)], get = httpGet, dialog = pick, events = wevtutil }) {
     let phase = "idle"; // idle, waiting (for the rig), starting, loading, ready, stopping, ended
     let child = null, winpid = 0, holder = "", why = "", since = 0, ran = null, said = [], next = null, attempt = null;
     const modes = WORDS; // the words a start takes, and what each is

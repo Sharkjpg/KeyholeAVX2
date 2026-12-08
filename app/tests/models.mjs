@@ -7,7 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { downloads, free } from "../models/download.mjs";
+import { downloads, free, httpGet } from "../models/download.mjs";
 import { maker } from "../models/make.mjs";
 import { rewriter } from "../models/rewrite.mjs";
 
@@ -29,6 +29,7 @@ const catalog = [{ id: "m", folder: "A-GGUF", repo: "someone/A-GGUF", revision: 
 let slow = 0, wrong = false;
 const asked = [];
 const server = http.createServer(async (req, res) => {
+    if (req.url.includes("/hop/")) return res.writeHead(302, { location: req.url.replace("/hop/", "/") }).end();
     const name = req.url.split("/").pop(), body = { "a.gguf": big, "mmproj-a.gguf": small, "b.gguf": other, "b-2.gguf": small, "h.gguf": newer }[name];
     asked.push([name, req.headers.range ?? ""]);
     if (!body) return res.writeHead(404).end();
@@ -42,7 +43,8 @@ const server = http.createServer(async (req, res) => {
     res.end();
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-const get = (url, options) => fetch(url.replace(/^https:\/\/huggingface\.co/, `http://127.0.0.1:${server.address().port}`), options);
+// The app's own GET (node:http(s), not fetch), on the stand-in: each address once through a redirect, as the hub's are.
+const get = (url, options) => httpGet(url.replace(/^https:\/\/huggingface\.co\/(.*)$/, `http://127.0.0.1:${server.address().port}/hop/$1`), options);
 let finished = 0;
 const d = downloads({ folder: () => models, tell: () => {}, done: () => finished++, get, catalog });
 const state = () => d.view()[0];

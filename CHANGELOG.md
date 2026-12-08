@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (2026-12-08)
+
+Qwen4-35B-A3B drafts with unsloth's new drafting head, whose drafts are kept more often: on the README's code prompt
+UD-IQ4_XS writes 214 tok/s, where 0.1.3 wrote 177.5 with the head before it and 209 with the new one
+(`results/vs-llamacpp.md`, "Keyhole 0.1.4"). The engine makes at its load the VRAM a session takes later, so the
+0.6 GB it now leaves to other programs stays free and its load holds some 190 experts more; its written passes are 2
+to 4% faster; unsloth's K-quant files read up to 11.5% faster at a full context; a picture no longer ends the engine
+when VRAM is full; and the app's downloads come at the network's pace, where Node's fetch had held them to 0.8 MB/s.
+Every gate prints the hash it printed; the going-back gate failed once in 23 runs on the merged build, and not in any
+run since (`results/now.md`).
 
 ### The engine (`engine/`)
 
@@ -45,6 +54,9 @@
 - Closing the preview pane ends the page it showed: it ran on in a hidden frame, its scripts and WebGL included.
 - A drag of the pane's divider ends whenever the divider loses the pointer, not only at a release it hears: a drag left
   open kept the divider's cursor over the whole page.
+- Downloads come at the network's pace: the app read them with Node's fetch, whose body came from Hugging Face's CDN
+  at 0.8 MB/s on the project's PC whatever the request's headers, and now reads them with Node's own https, 15.2 MB/s
+  there, as curl's 15.0.
 - Qwen4-35B-A3B's drafting head is unsloth's release of 7 December, whose drafts are kept more often: replies drawn as
   the app draws them are written 7 to 14% faster; a session of tool calls at temperature 0 was no faster
   (`results/qwen4-35b.md`). The app reads the head on this PC once to know its release by its SHA-256; where it is the

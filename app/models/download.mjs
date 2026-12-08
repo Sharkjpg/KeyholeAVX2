@@ -13,6 +13,8 @@
 // runs, as it may read the file). The only requests the app makes of its own are these, and only when the person asks
 // for a file.
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { ITEMS, url, where } from "./catalog.mjs";
 import { sha256 } from "./hash.mjs";
@@ -35,15 +37,32 @@ export const present = (models, item, shard) => {
     const n = size(path.join(where(models, item), shard.name));
     return item.made ? n != null : n === shard.size;
 };
+/** A GET by node:http(s), its redirects followed, answered as fetch answers where a download reads it: `ok`, `status`
+ *  and the body, read as it comes. Not Node's fetch: on the project's PC its body came from Hugging Face's CDN at
+ *  0.8 MB/s, whatever the request's headers, where this took 15.2 MB/s and curl 15.0 (a ranged request of 60 MB,
+ *  2026-12-08). */
+export function httpGet(url, { headers = {}, signal } = {}, hops = 0) {
+    return new Promise((resolve, reject) => {
+        const req = (url.startsWith("https:") ? https : http).get(url, { headers: { "user-agent": "keyhole", ...headers }, signal }, res => {
+            const status = res.statusCode ?? 0, to = res.headers.location;
+            if (status >= 300 && status < 400 && to && hops < 8) {
+                res.resume();
+                return resolve(httpGet(new URL(to, url).href, { headers, signal }, hops + 1));
+            }
+            resolve({ ok: status >= 200 && status < 300, status, body: res });
+        });
+        req.on("error", reject);
+    });
+}
 /** The states of a job that is under way, and of a download that waits its turn. */
 const UNDER_WAY = ["starting", "downloading", "checking"];
 
 /** The downloads of the app: `folder()` is the models' folder now, `tell()` asks the page to be told (at most twice a
  *  second while bytes come), `done(id, { updated })` hears of a file whose shards are all there (`updated`: it replaced
- *  an earlier release). `get` fetches and `catalog` is what can be downloaded (fetch and ITEMS, or the checks'
+ *  an earlier release). `get` fetches and `catalog` is what can be downloaded (httpGet and ITEMS, or the checks'
  *  stand-ins). `running()`: whether the engine runs (no delete, update or reading of a file for its release then).
  *  `sums`: the file the SHA-256 read are kept in (none: they are kept while the app runs). */
-export function downloads({ folder, tell, done = () => {}, say = () => {}, get = fetch, catalog = ITEMS, running = () => false, sums = null }) {
+export function downloads({ folder, tell, done = () => {}, say = () => {}, get = httpGet, catalog = ITEMS, running = () => false, sums = null }) {
     const jobs = new Map(); // an item's id: { kind, state, file, got, of, rate, error, abort }
     const queue = []; // the ids of the downloads that wait their turn, in the order asked
     let told = 0;

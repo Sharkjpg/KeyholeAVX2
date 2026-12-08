@@ -59,9 +59,10 @@ The last column says what a command needs beyond git and the model files.
 
 ## The same file on llama.cpp
 
-The latest comparison (0.1.3 on 2026-12-08, writing 3,000 tokens, against llama.cpp b12977's runs of
+The latest comparison (0.1.4 on 2026-12-08 for Qwen4-35B-A3B and 0.1.3 the same day for Flash-Next, writing 3,000
+tokens, against llama.cpp b12977's runs of
 2026-12-05 on the same files and prompt): [results/vs-llamacpp.md](../results/vs-llamacpp.md). Qwen4-35B-A3B's
-UD-IQ4_XS writes 177.53 tok/s against llama.cpp's best of 45.53, Flash-Next 61.47 never waiting and 36.00 exact
+UD-IQ4_XS writes 214.43 tok/s against llama.cpp's best of 45.53, Flash-Next 61.47 never waiting and 36.00 exact
 against 5.28, and Flash-Next's prompt is read at 210.58 to 213.25 tok/s against 21.52. The rows below are older.
 
 The baseline is llama.cpp build b12675, its prebuilt Vulkan release for Windows

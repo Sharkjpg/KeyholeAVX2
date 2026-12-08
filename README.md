@@ -8,11 +8,11 @@
 
 Keyhole is an inference engine written from scratch in Rust for one job: running mixture-of-experts
 models far bigger than the GPU, fast, with output you can trust. On a 16 GB Radeon and 32 GB of RAM
-it writes **178 tok/s** on Qwen4-35B-A3B and reads a 100,000-token prompt into it at **988 tok/s**,
+it writes **214 tok/s** on Qwen4-35B-A3B and reads a 100,000-token prompt into it at **987 tok/s**,
 and it writes **61 tok/s** on the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file. It comes
 with an app that downloads the model, starts the engine and lets the model work in your folder.
 
-- **3.9x llama.cpp on Qwen4-35B-A3B, 12x on Qwen3.8-Flash-Next** (7x in its exact mode): same PC, same
+- **4.7x llama.cpp on Qwen4-35B-A3B, 12x on Qwen3.8-Flash-Next** (7x in its exact mode): same PC, same
   files, same prompt.
 - **Exact.** In exact mode every expert the model picks matches a 32-bit reference implementation of
   the model, the same prompt gives the same text on every run, and no speed trick changes a token.
@@ -25,17 +25,17 @@ with an app that downloads the model, starts the engine and lets the model work 
 ## Speed against llama.cpp
 
 One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11), the same model
-files, the same 1,354-token code prompt, the most likely token each time. Keyhole is 0.1.3 as the app
-starts each file (2026-12-08), writing a reply of 3,000 tokens. llama.cpp is build b12977 on Vulkan,
+files, the same 1,354-token code prompt, the most likely token each time. Keyhole is 0.1.4 as the app
+starts each file (2026-12-08; Flash-Next's rows are 0.1.3's, of the same day), writing a reply of 3,000 tokens. llama.cpp is build b12977 on Vulkan,
 measured on 2026-12-05 (it has not changed since), at the best of the placements it offers that we
 tried: its automatic fit, and experts kept on the CPU layer by layer; its replies were 250 tokens, and
 64 on Flash-Next, where 3,000 would take it ten minutes.
 
 | | Keyhole | llama.cpp | Keyhole is |
 |---|---:|---:|---:|
-| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **177.5 tok/s** | 45.5 tok/s | **3.9x faster** |
-| Qwen4-35B-A3B: reading the prompt | 733 to 787 tok/s | 674 tok/s | 1.1 to 1.2x |
-| Qwen4-35B-A3B: reading a 100,000-token prompt | **832 tok/s**; **988** on its 4-bit-experts file | not run | |
+| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **214.4 tok/s** | 45.5 tok/s | **4.7x faster** |
+| Qwen4-35B-A3B: reading the prompt | 728 to 763 tok/s | 674 tok/s | 1.1x |
+| Qwen4-35B-A3B: reading a 100,000-token prompt | **830 tok/s**; **987** on its 4-bit-experts file | not run | |
 | **Qwen3.8-Flash-Next** (IQ4_NL, 102 GB): writing | **61.5 tok/s** | 5.3 tok/s | **12x faster** |
 | Qwen3.8-Flash-Next: writing, exact mode | **36.0 tok/s** | 5.3 tok/s | **7x faster** |
 | Qwen3.8-Flash-Next: reading the prompt | **211 to 213 tok/s** | 21.5 tok/s | **10x faster** |
