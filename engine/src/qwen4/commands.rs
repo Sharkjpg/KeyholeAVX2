@@ -670,6 +670,9 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     let mut sampler = crate::sampling::Sampler::new(number("--temperature"), number("--top-p"), number("--top-k").map(|k| k as usize), number("--seed").map_or(1, |s| s as u64));
     let mut m = open_budget(args, warm, ctx.max(prompt.len() + tokens), prompt.len().min(MAX), None)?; // room for the prompt in one batch
     m.sampled = (!sampler.greedy()).then_some(false); // the head's floor where the tokens are drawn (`floor`): not a call
+    if keep {
+        m.few = None; // every token's logits whole (few.rs): they are compared or saved
+    }
     if !sampler.greedy() {
         let floor = if m.draft > 0 { format!("; the head drafts while its confidence stays at {} or above", m.floor(0)) } else { String::new() };
         println!("  each written token drawn: {}{floor}", ["--temperature", "--top-p", "--top-k", "--seed"].map(|f| format!("{f} {}", number(f).map_or("-".into(), |v| v.to_string()))).join(" "));

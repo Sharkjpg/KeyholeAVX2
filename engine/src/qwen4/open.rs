@@ -1401,7 +1401,7 @@ impl Qwen4 {
             // A slot's first word, or of K-quants its first vec4 (kquant_kernels::experts_many).
             unit: (store.expert_bytes() / if kq_experts.is_some() { 16 } else { 4 }) as u32,
             units: ones.iter().map(|&own| (own / if kq_experts.is_some() { 16 } else { 4 }) as u32).collect(),
-            column: match (&kq_experts, super::quants::by_rows()) {
+            column: match (&kq_experts, super::quants::by_rows(&store)) {
                 (Some(_), true) => crate::kquant_rows::ROW_PAIRS,
                 (Some(_), false) => crate::kquant_kernels::te(),
                 (None, _) => k::TB,

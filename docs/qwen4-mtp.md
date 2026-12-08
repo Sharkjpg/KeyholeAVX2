@@ -860,6 +860,10 @@ take a plain step** (no batch at all).
   (`DEEP`, or the mode's floor where that is higher), and not at all where the caller draws and
   no call is being written. Six drafts so wrote the code reply 5% faster than three, but with the
   Swift adapter 2% slower, and prose and the scripted session no faster; the default stays three.
+  On Qwen4-35B-A3B with the head of 2026-12-07, whose later drafts are kept more often, up to 8 at
+  a floor of 0.9 wrote the code reply 3 to 4.6% faster, and the app starts the files in 4 or 5
+  bits so (`results/qwen4-35b.md`, "Deeper drafts with the head of 2026-12-07"); the engine's
+  default stays three.
 
 ## 13. A checking run as the engine now runs it, and what it shares (2026-11-25, night)
 

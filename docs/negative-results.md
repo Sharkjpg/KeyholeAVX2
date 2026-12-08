@@ -12,7 +12,7 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 
 - [Reading from the drive](#reading-from-the-drive): reading ahead on the next layer's router; one-piece experts; guessing misses from the last token; reading ahead the runners-up; five reads in flight; ordinary stores for the moves' leavers; a deeper line for a short prompt's pieces; counting an expert as held a token late.
 - [What RAM and VRAM hold](#what-ram-and-vram-hold): rules for what leaves RAM; the router's scores as worth; a warm-up from the served text; a table of experts picked together; the processor's cache as a tier (priced, then built); leaving out the lightest experts; one benchmark for every question; fewer moves, and 8 moves in exact mode (Flash-Next's; Qwen4-35B-A3B's 4-bit-experts file moves 8 since 2026-12-06); shared batch buffers; the moves that arrive late packed at once on their own thread, and 16 of them a step; the cache as a tier on Qwen4-35B-A3B by a layer's lately used experts; a pair's first piece's moves arriving late; the driver's command memory made at the load for fewer encoders, or with a dispatch that binds; no runs made ahead, for less command memory.
-- [Fewer bits](#fewer-bits): all fixed weights in 4 bits; 3-bit experts in RAM; the output matrix in two steps; GPTQ-style rounding; 8-bit experts beside 4-bit ones; `qwen-lean` as the default; Q4_0 or a table of levels; lossless packing; factored experts.
+- [Fewer bits](#fewer-bits): all fixed weights in 4 bits; 3-bit experts in RAM; the output matrix in two steps, in the lab and with a bound by proof; GPTQ-style rounding; 8-bit experts beside 4-bit ones; `qwen-lean` as the default; Q4_0 or a table of levels; lossless packing; factored experts.
 - [Several tokens a pass](#several-tokens-a-pass): **the drafting head in the default mode (overturned on 2026-11-30: the default mode now takes it)**; a lighter head; drafts copied from the context; more drafts a pass; the head's output over a list as the default; the next layer's mask before B's experts; B computing A's experts first; drafts coupled to the sampler's draw.
 - [The mode that never waits](#the-mode-that-never-waits): waiting less than for the heaviest missing pick; other stand-ins; never waiting on Qwen4-35B-A3B; its experts in mapped VRAM; drafts copied from the context.
 - [Prompts](#prompts): smaller and larger batches; lent rows in the launchers' modes; more threads for a prompt's n-gram rows, and its readers without a lock; a short piece's VRAM experts by expert; the scratch where VRAM holds few experts; a piece's CPU sums written over the pool; a piece's moves before their layer copied a chunk at a time; the card kept busy where its wait is short; the scratch's RAM taken beside a read more gently.
@@ -181,6 +181,18 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   logit apart, so no count of candidates is safe by argument; a rule that is safe given a measured
   bound needs 80 to 430 rows a token. Worth about 0.75 ms, and it would move every gate. Not built.
   (`results/qwen-kernels.md`, the third pass.)
+- **The output matrix in two steps with a bound by proof** (measured, 2026-12-08, Qwen4-35B-A3B's 4-bit-experts
+  file, whose output matrix is Q8_0, with the head of 2026-12-07, `--draft 8`, `KEYHOLE_DEEP=0.9`; on and off in turn
+  in one rig job each, the same text). Every row's score from an IQ4_NL copy made at the load (286 MB of VRAM, 4.3 s),
+  each row's bound (|e| + 1e-4 (|w8| + |w4|)) |h| with e the copy's error, the threshold from the rows' lower bounds,
+  and the rows whose upper bound reaches it computed again with the product kernel's own sums, over the scores. The
+  same text on and off, but a bound by proof takes the row's whole error as if it all lay along h, some 45 times (the
+  square root of 2,048) a score's error by arithmetic (its median 0.061 of |h|, about 12 logits): 1,747 rows a position computed again where the most likely token is written, 184,304 of 248,320 where
+  the text is drawn with top-k 20. The code prompt's 3,000 tokens of the most likely token: the output on the GPU's
+  clock 1.10 to 0.80 ms a run of one, 1.25 to 1.07 a run of four, 1.80 to 2.14 a run of eight; 167 fewer experts in
+  VRAM; 283.03 tok/s against 283.50. A reply of 1,000 tokens drawn: the output 1.25 to 3.31 ms a run of four, 172.73
+  tok/s against 195.11. Not kept; what was kept of it is the threshold on the exact logits, so that only the rows a
+  pick needs go into RAM (`KEYHOLE_FEW`, `results/qwen4-35b.md`, "The logits a pick needs sent into RAM alone").
 - **Rounding a 4-bit copy against what its input is** (GPTQ on the file's IQ4_NL blocks, in the
   lab). On text it was not fitted on it moved the output 21% and 24% less than plain rounding (the
   diagonal alone, which is llama.cpp's importance matrix: 10% and 12%), and with less shrinking it

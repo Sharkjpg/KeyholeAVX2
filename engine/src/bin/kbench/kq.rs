@@ -926,25 +926,35 @@ pub fn many(path: &Path, count: usize, rounds: usize) {
         for t in [8, keyhole_engine::kquant_rows::ROW_PAIRS] {
             shapes.push((format!("a thread a row, {t} pairs a column"), 0, t, 0, 0));
         }
+        // A thread a row for gate and up, experts_many's down on its own columns (blocks of rows 1
+        // marks it).
+        shapes.push((format!("a thread a row for gate and up ({} pairs a column), experts_many's down", keyhole_engine::kquant_rows::ROW_PAIRS), 0, keyhole_engine::kquant_rows::ROW_PAIRS, 1, 0));
+        let mixed = |c: usize| shapes[c].1 == 0 && shapes[c].3 == 1;
         let kernels: Vec<[ComputePipeline; 3]> = shapes
             .iter()
             .map(|&(_, re, te, br, bc)| {
-                let source = |kq: Kq| if re == 0 { keyhole_engine::kquant_rows::experts_rows(kq, te) } else { kk::experts_many_as(kq, re, te, br, bc) };
-                let k = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&source(kq), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
+                let source = |kq: Kq, down: bool| match (re, br) {
+                    (0, 1) if down => kk::experts_many(kq),
+                    (0, _) => keyhole_engine::kquant_rows::experts_rows(kq, te),
+                    _ => kk::experts_many_as(kq, re, te, br, bc),
+                };
+                let k = |kq: Kq, rows: usize, blocks: usize, at: usize| gpu.kernel(&source(kq, rows == cols), &[("ROWS", rows as f64), ("BLOCKS", blocks as f64), ("AT", at as f64)]);
                 [k(kinds[0], ff, cols / 256, 0), k(kinds[0], ff, cols / 256, layout.gate), k(down, cols, ff / 256, 2 * layout.gate)]
             })
             .collect();
         let cols_bs: Vec<(wgpu::Buffer, usize)> = shapes.iter().map(|s| columns_of(s.2)).map(|c| (words(&gpu, &c), c.len() / 4)).collect();
-        let binds: Vec<[wgpu::BindGroup; 3]> = kernels.iter().zip(&cols_bs).map(|([g, u, d], (cols_b, _))| [gpu.bind(g, &[cols_b, &hot, &xin, &gate, &xrow_b]), gpu.bind(u, &[cols_b, &hot, &xin, &up, &xrow_b]), gpu.bind(d, &[cols_b, &hot, &gate, &out, &own_b])]).collect();
+        let down_cols: Vec<(wgpu::Buffer, usize)> = (0..shapes.len()).map(|c| columns_of(if mixed(c) { kk::te() } else { shapes[c].2 })).map(|c| (words(&gpu, &c), c.len() / 4)).collect();
+        let binds: Vec<[wgpu::BindGroup; 3]> = kernels.iter().zip(cols_bs.iter().zip(&down_cols)).map(|([g, u, d], ((cols_b, _), (down_b, _)))| [gpu.bind(g, &[cols_b, &hot, &xin, &gate, &xrow_b]), gpu.bind(u, &[cols_b, &hot, &xin, &up, &xrow_b]), gpu.bind(d, &[down_b, &hot, &gate, &out, &own_b])]).collect();
         let sources = &shapes;
         let run = |c: usize| {
             let (re, ncols) = (shapes[c].1, cols_bs[c].1);
             let groups = |rows: usize| if re == 0 { (ncols as u32, keyhole_engine::kquant_rows::rows_tiles(rows)[0], 1) } else { kk::product_groups(rows, ncols, re, 1) };
+            let down_groups = if mixed(c) { kk::product_groups(cols, down_cols[c].1, kk::RE, 1) } else { groups(cols) };
             vec![
                 (&kernels[c][0], &binds[c][0], groups(ff)),
                 (&kernels[c][1], &binds[c][1], groups(ff)),
                 (&k_act, &b_act, ((ff / 64) as u32, pairs as u32, 1)),
-                (&kernels[c][2], &binds[c][2], groups(cols)),
+                (&kernels[c][2], &binds[c][2], down_groups),
                 (&k_sum, &b_sum, ((cols / 64) as u32, count as u32, 1)),
             ]
         };

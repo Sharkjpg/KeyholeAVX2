@@ -2099,3 +2099,80 @@ A drawn text (`--temperature 1 --top-p 0.95 --top-k 20 --seed 1`) is the same wi
 experts in VRAM or 6,512. **Not checked:** the app's own full context (how its `--vram-gb` is reckoned was not looked
 at); a served session; the other files; Flash-Next (a checking run in halves, `KEYHOLE_HALVES` other than 0, keeps a copy
 a position).
+
+## A pass's draft steps in a chain on the GPU, and the turnaround between two passes (2026-12-08)
+
+At 0.1.4 a pass of four positions took 16.0 ms, of which the layers 12.56 and 3.4 outside them; its first draft step
+ran behind the output on a guess, and each further step waited for the CPU to read the step before and submit it.
+
+**What went in.** The further draft steps run on the GPU behind the first (`KEYHOLE_CHAIN=0`: as before). Between two
+steps k::HEAD_NEXT copies the step's ten into RAM, says whether the pass may draft on (the rule's floors, written by the
+CPU, with a margin of 0.999 so that it never stops a step the CPU would run), and writes the next step's input: its
+position, and its token's row of the head's embedding, decoded from the list's rows (75.5 MB in RAM, none of VRAM), the
+same bits as the CPU's decode. The CPU still applies the rule to the ten it reads and keeps exactly the drafts it kept;
+where the guess fails, where the pass copies drafts from the context, or where it reads no more, a word in RAM stops the
+steps that are not wanted. A step's commands are a buffer of their own, made while the CPU waits and sent only as far
+as the floors let the pass draft; a step whose draft could not reach a rising floor is not run, the same drafts. Then,
+with it: while the CPU waits for a step, the next run's work that needs no token of it (the moves' copies,
+the leavers back into RAM from VRAM's copies, the run before's events cleared; `KEYHOLE_READY=0`: as before); the
+head's ten largest by merges of sorted lists in workgroup memory, the same ten (its test `top10_is_the_cpus`); and the
+guess's wait for the most likely tokens spinning on its event, with no poll of the device.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share [KEYHOLE_CHAIN=0]   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q
+the same with --tokens 1000 --temperature 1 --top-p 0.95 --top-k 20 --seed 1   (drawn)
+```
+
+- **The chain, on and off in turn in one rig job** (the same text, 898 passes, 2,424 drafts made, 2,102 kept): 212.01
+  and 211.23 tok/s against 210.75 and 210.15; drafting a pass of four 1.27 ms against 1.44 to 1.46. Drawn (the same
+  text, 534 passes): 158.06 and 157.73 against 156.89 and 157.01.
+- **Where a pass of four's time went with the chain** (ms from the CPU's last sum): the output's kernels ended at 0.957,
+  its logits were in RAM at 1.121 and the guess's part was done at 1.232; the three steps then ran about 0.45 ms each
+  on the GPU while the CPU copied the logits out (0.16), picked (0.12), took back (0.05) and waited; after the last
+  step the next run's CPU work came before its first submission: 0.09 before its rows, the rows 0.17, the read-ahead
+  0.11, 0.16 to the submission. The 0.5 ms the table did not name was the head's work behind the output (its catch-up
+  and the guessed step's commands, 0.56 to 0.62 ms a pass of four), done while the GPU computes the output.
+- **The turnaround's pieces** (one job, the same text and passes): before the rows 0.08 to 0.02 ms and the read-ahead
+  0.11 to 0.00 with `KEYHOLE_READY`; drafting 1.27 to 1.20 ms with the ten largest by merges; with the wait spinning
+  too, 213.22 to 216.56 tok/s and a pass of four 16.2 to 16.0 ms.
+- **Why a position past the fourth costs more**: the layers up to their picks take 7.82, 9.67, 10.26, 10.90 and 11.32
+  ms for runs of 4 to 8 positions. Products of fewer than 100,000 rows give runs of 5 and 6 the kernel of runs of 2
+  (three workgroups a row, the weights read three times) and runs of 7 and 8 the kernel of runs of 4 (twice).
+- **Gates, on the build with the chain and before the turnaround's pieces**: `verify --still` `f6619eb5c28cdb77` (KL 1.3e-9, 46 of 46),
+  the 35B's gate `c01cb1a95f03ab1d`, Flash-Next's `back --vram-gb 5 --head` the same bits at 9 of 9 rows
+  (`44fb1d4e934ae8fc`), the 35B's `back` with the head and its list the same bits at 9 of 9 rows (`21e51a8162a2ba3e`),
+  `cargo test --release` 177 passed. The pieces after it were not gated here.
+
+**Not checked:** Flash-Next's speed with the chain; a served session; the 8-bit head; a full context's load.
+
+## The logits a pick needs sent into RAM alone (2026-12-08, night)
+
+A run's output sent all its logits into RAM, 1 MB a position, and the CPU copied them out; the chain's first step waited
+on the GPU behind that copy (0.165 ms a run of four, 0.33 of eight), and where the text is drawn, behind the drawn
+guess's scans of every logit. With `KEYHOLE_FEW=1` (off unless set; only with a checking run in one piece,
+`KEYHOLE_HALVES=0`, as the app starts the files in 4 or 5 bits), where the caller writes the most likely token or draws
+with top-k (64 at most), the GPU finds after the output's product each position's threshold T, which at least k of its
+logits reach (k = 1, or top-k: the largest by an atomic maximum, then bins of half a logit below it), and writes into RAM
+only the rows at T less 0.01 + 1e-4 temperatures or above, as pairs of row and logit; the other logits read minus
+infinity. The draw weighs nothing more than 1e-4 temperatures below the k-th logit (sampling.rs), so the pick is the
+same. A caller that may read every logit (`step`, a batch, a pass whose tokens are forced, top-k 0, the run command
+with `--follow` or `--save`), or a position with more than 4,096 such rows, has its rows written whole, as before. `KEYHOLE_FEW=check` copies the whole rows too and
+holds each position's most likely token and its draws from the few against them.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_DEEP=0.9 [KEYHOLE_FEW=1|check]   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8 --tokens 1000 --temperature 1 --top-p 0.95 --top-k 20 --seed 1
+the same with --tokens 3000 and no sampling flags (the most likely token)
+```
+
+| one rig job each, on and off in turn | tok/s on | off | the same tokens | a pass of four | rows sent a position |
+|---|---|---|---|---|---|
+| drawn, 1,000 tokens | 194.39 | 189.57 | 396 passes, 737 drafts made, 604 kept | 15.2 ms against 15.7 | 30.1, 96 at most |
+| the most likely token, 3,000 tokens | 233.93 | 231.58 | 742 passes, 2,676 drafts made, 2,258 kept | 15.7 against 15.8 | 1.0, 2 at most |
+
+- Drawn, a pass of four's next draft step had its guess 1.047 ms after the CPU's last sum against 1.266; the output's
+  kernels took 0.03 ms more for the threshold and the pairs.
+- `KEYHOLE_FEW=check` in the same jobs: the picks differed at none of 1,109 positions drawn and none of 3,433 of the
+  most likely token (each on a run whose hot set gave the other text of a near tie).
+
+**Not checked:** Flash-Next; a served session (the server's passes whose tokens are forced, and its requests at
+temperature 0, which go through `write`, are sent whole); top-k other than 20; a full context's load.
