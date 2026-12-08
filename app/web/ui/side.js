@@ -1,5 +1,6 @@
 // The right bar: the engine, by its own figures (the log's lines, which the host reads, and the app's state), in the
-// order they are looked at: now (the state, the speed, the head's passes and kept drafts); what runs, a fact a line;
+// order they are looked at: now (the state, the speed, the graphs of the last requests' writing and reading, the head's
+// passes and kept drafts); what runs, a fact a line;
 // the context window; the memory the engine holds of VRAM and RAM, with where the model's experts sit; where the last
 // replies' picks came from; the session; and this PC's parts. What a load tells is there from the load on, before any
 // reply. It moves by itself and takes no focus. A switch on top shows, in its place, the files this conversation wrote,
@@ -11,6 +12,7 @@ import { el, fill, number } from "./dom.js";
 import { drawFiles, filesBox } from "./files-list.js";
 import { memoryRows, memorySource, partsList } from "./memory.js";
 import { page, redraw } from "./page.js";
+import { speedFigures, speedGraphs } from "./speeds.js";
 import { drawStrip } from "./strip.js";
 import { running } from "./top.js";
 
@@ -56,18 +58,6 @@ const section = (title, aside, ...body) => el("section", { class: "panel" }, el(
 const legend = (cls, words) => el("span", {}, el("i", { class: "key " + cls, "aria-hidden": "true" }), words);
 /** A bar of parts on one scale: each [class, share 0..1]. */
 const bar = (parts, label) => el("div", { class: "bar", role: "img", "aria-label": label }, parts.filter(([, x]) => x > 0).map(([cls, x]) => el("i", { class: cls, style: `width: ${Math.min(100, 100 * x).toFixed(2)}%` })));
-
-/** A line through the last requests' speeds, on its own scale. */
-function spark(rates) {
-    if (rates.length < 2) return el("div", { class: "spark none" });
-    const lo = Math.min(...rates), hi = Math.max(...rates), span = Math.max(hi - lo, 1);
-    const points = rates.map((r, i) => `${((240 * i) / (rates.length - 1)).toFixed(1)},${(32 - (30 * (r - lo)) / span).toFixed(1)}`).join(" ");
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    for (const [name, value] of Object.entries({ viewBox: "0 0 240 34", preserveAspectRatio: "none", class: "spark", role: "img", "aria-label": `The last ${rates.length} replies' speeds, from ${lo.toFixed(0)} to ${hi.toFixed(0)} tokens a second` })) svg.setAttribute(name, value);
-    const line = svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "polyline"));
-    line.setAttribute("points", points);
-    return svg;
-}
 
 /** The context window: how much of it the conversation holds now, on a bar that warms as it fills (past three
  *  quarters the engine sheds old steps or the app summarises, past nine tenths a reply has little room). */
@@ -119,7 +109,10 @@ export function drawSide() {
     const quant = F.typeOf(F.startOf(app, mode)) || (/\((IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)/.exec(s.model ?? "")?.[1] ?? "");
     const head = c.head ? c.head.replace(/^on, up to (\d+) drafts a pass$/, "on, $1 drafts") : app?.ran && /^qwen(-exact)?$|^qwen4-35b/.test(mode) ? "starting" : "";
     const state = el("span", { class: "panel-state" }, el("span", { class: "lamp " + shape }), loading ? `loading, ${since} s` : load && what === "Ready" ? `ready, loaded in ${load.seconds.toFixed(1)} s` : what.toLowerCase());
-    const writing = s.state === "Writing", rate = writing ? parseFloat(s.speed) : c.rate;
+    // The speed big: the reply being written, or the prompt being read (once the engine has said how fast), else the last
+    // reply's; and the request in flight as the graphs' last point.
+    const writing = s.state === "Writing", reading = s.state === "Reading" && parseFloat(s.speed) > 0, rate = writing || reading ? parseFloat(s.speed) : c.rate;
+    const live = writing && rate > 0 ? { w: rate } : reading ? { r: rate } : null, lines = speedFigures(c.speeds ?? [], live);
     const turn = st.turn, inReply = turn?.written ?? c.wrote;
     const tiers = s.tiers, held = memory(st), parts = pcParts(st);
     // Before the first reply, the speed the records give this mode (figures.js), in place of a figure of this session's.
@@ -130,15 +123,16 @@ export function drawSide() {
         ["File", [quant, c.lora && `LoRA ${c.lora}`].filter(Boolean).join(", ")], ["Head", head], ["Context", s.room ? `${k(s.room)}, effort ${st.effort}` : ""],
         ["Vision", s.ready ? (s.sees ? "on" : "off") : ""]].filter(([, value]) => value);
     fill(engineBox,
-        // Now: the state, the speed big (the reply being written, else the last), the line through the last replies' speeds.
+        // Now: the state, the speed big, the graphs of the last requests' writing and reading, each with its last value.
         el("section", { class: "panel now" }, state,
-            el("div", { class: "speed" }, el("span", { class: "big num" }, rate ? rate.toFixed(1) : "–"), el("span", { class: "muted" }, writing ? "tok/s, writing" : rate ? "tok/s, last reply" : "tok/s"), spark(c.rates ?? [])),
+            el("div", { class: "speed" }, el("span", { class: "big num" }, rate ? (reading ? number(rate) : rate.toFixed(1)) : "–"),
+                el("span", { class: "muted" }, writing ? "tok/s, writing" : reading ? "tok/s, reading" : rate ? "tok/s, last reply" : "tok/s")),
+            lines.n > 0 && speedGraphs(lines, { name: "side" }),
             el("div", { class: "facts-line" },
                 expect && el("span", { class: "faint" }, `no reply yet; this mode: ${expect}`),
                 c.pass?.perPass && el("span", {}, b(c.pass.perPass.toFixed(1)), " tokens a pass"),
                 c.pass?.kept != null && el("span", {}, b(pct(c.pass.kept)), " drafts kept"),
-                inReply > 0 && el("span", {}, b(number(inReply)), st.busy ? " in this reply" : " in the last reply"),
-                s.state === "Reading" && s.speed && el("span", {}, b(number(Math.round(parseFloat(s.speed)))), " tok/s reading the prompt"))),
+                inReply > 0 && el("span", {}, b(number(inReply)), st.busy ? " in this reply" : " in the last reply"))),
         el("dl", { class: "running-list", "aria-label": "What runs" }, facts.map(([name, value]) => el("div", { title: name === "Mode" && mode ? mode : null }, el("dt", {}, name), el("dd", {}, value)))),
         s.room && meter(s.used ?? 0, s.room),
         held && section("Memory", memorySource(held), memoryRows(held)),

@@ -80,7 +80,9 @@ function demo(api) {
     const lines = [];
     for (let i = 1; i <= 24; i++) {
         const prompt = 3000 + i * 1900, written = 180 + ((i * 137) % 900), rate = 43 + ((i * 7) % 11) + (i % 5) * 0.7, seconds = written / rate, passes = Math.round(written / 3.1);
-        lines.push(`msg_${i}: ${prompt} prompt tokens, ${prompt - 40} kept, 40 run in 0.40 s = 100.0 tok/s; ${written} written in ${seconds.toFixed(2)} s = ${rate.toFixed(1)} tok/s; finish_reason end_turn`,
+        // A file read in whole every fourth request, a command's few lines between: the prompt's new tokens, and how fast.
+        const run = i % 4 === 1 ? 1100 + ((i * 331) % 2600) : 70 + ((i * 97) % 640), read = 140 + ((i * 53) % 90) + (run > 1000 ? 120 : 0);
+        lines.push(`msg_${i}: ${prompt} prompt tokens, ${prompt - run} kept, ${run} run in ${(run / read).toFixed(2)} s = ${read.toFixed(1)} tok/s; ${written} written in ${seconds.toFixed(2)} s = ${rate.toFixed(1)} tok/s; finish_reason end_turn`,
             `  the ${written} tokens written before this prompt: VRAM ${(58 - i * 0.5).toFixed(1)}%, RAM ${(41.6 + i * 0.5).toFixed(1)}%, SSD 0.4% of their picks; ${(4.1 + i * 0.12).toFixed(1)}% stood in for; `
                 + `${passes} passes, ${Math.round(passes * 2.7)} drafts made, ${Math.round(passes * 2.7 * 0.79)} kept`);
     }

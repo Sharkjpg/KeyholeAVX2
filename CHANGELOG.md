@@ -28,6 +28,23 @@
   In one session the model started a second dev server on a port the first still held; the second failed, a check
   of the port found the first one answering, and when that one ended the model took the refused connections for a
   fault of its page.
+- **The preview shows a page from its own server.** A page made for a build tool (Vite's `index.html` loads
+  `/src/main.ts`) could not run in the preview, whose server gives the folder's files as they are: it said "could
+  not load main.ts". Now a bar over such a page says why and lists the servers on this PC that began to listen
+  since the app started, with their programs; one click shows that server's page in a tab of its own, at
+  localhost, in a frame sandboxed with its own origin (never the app's), where the dev server's modules and live
+  reload work. Where the working folder's own dev server runs, its page is shown by itself; where none runs, the bar
+  offers to start the page's package's dev script (**Start npm run dev**), and a server started so has a **Stop**.
+  A button opens the bar for any page, and a port can be named for a server that ran before the app.
+- **A stopped request no longer holds the next one.** The engine read a prompt to its end even after its client had
+  gone: a conversation of 170,832 tokens, stopped five seconds into its read after the engine's start, held a new
+  conversation's first reply for 180 s. Now the read ends after the piece that runs, and the context keeps what was
+  read.
+- **Reading's speed beside writing's.** The right bar and the Engine screen show the last requests' speeds as two
+  graphs, writing over reading the prompt, each on its own scale from 0 (a prompt is read five to ten times faster
+  than a reply is written: one graph would need two scales). The pointer over either marks one request in both, with
+  its values and a note of the context it held and the tokens it read and wrote. While the engine reads a prompt, its
+  speed is the big figure, in the top bar and in the folded strip too, where only writing's was before.
 - **A note when a conversation nears its compaction.** At nine tenths of the size at which the older part is
   replaced by a summary, the page says so once, with the count, so that a new conversation can be begun before
   anything is lost. The model is not sent the note.

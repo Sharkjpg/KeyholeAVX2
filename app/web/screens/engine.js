@@ -9,6 +9,7 @@ import * as F from "../figures.js";
 import { el, number } from "../ui/dom.js";
 import { memoryRows, memorySource, partsList } from "../ui/memory.js";
 import { page, post, redraw } from "../ui/page.js";
+import { speedFigures, speedGraphs } from "../ui/speeds.js";
 import { coming, fitMark, gb, itemOf, making, tagsOf } from "./files.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
 import { changed, scope, settingRow, settingsVersion, takes } from "./setting-row.js";
@@ -226,15 +227,6 @@ function choices(app) {
             el("span", { class: "go-words", "aria-live": "polite" }, said || (["loading", "starting", "waiting"].includes(app.phase) ? progress(app) : ""))));
 }
 
-/** A bar for each request's speed, newest last, on a scale of tokens a second that the axis beside them reads. */
-function speeds(rates) {
-    if (!rates.length) return el("p", { class: "muted" }, "No reply written yet.");
-    const hi = Math.max(...rates, 1), top = Math.max(50, Math.ceil(hi / 50) * 50);
-    return el("div", { class: "chart" },
-        el("div", { class: "axis num", "aria-hidden": "true" }, el("span", {}, String(top)), el("span", {}, String(top / 2)), el("span", {}, "0")),
-        el("div", { class: "bars", role: "img", "aria-label": `The last ${rates.length} replies' speeds, from ${Math.min(...rates).toFixed(0)} to ${hi.toFixed(0)} tokens a second` },
-            rates.map(r => el("i", { style: `height: ${((100 * r) / top).toFixed(1)}%`, title: `${r.toFixed(1)} tok/s` }))));
-}
 /** The session by the context each request held. */
 function bands(list) {
     if (!list.length) return null;
@@ -290,6 +282,7 @@ export function drawEngine(root) {
     }
     const ready = app.phase === "ready", rows = facts(st), { what, now } = engineState(st), held = memory(st), parts = pcParts(st);
     const expect = F.MODES[app.ran?.mode]?.tps; // the records' speed of this mode, said until this session has its own
+    const pace = parseFloat(s.speed), live = s.state === "Writing" && pace > 0 ? { w: pace } : s.state === "Reading" && pace > 0 ? { r: pace } : null, lines = speedFigures(c.speeds ?? [], live);
     drawn(root,
         head("Engine", ready ? `${what}${now ? `: ${now}` : ""}` : progress(app),
             el("button", { type: "button", class: "btn", onclick: () => { choosing = true; again(); } }, "Restart with other choices"),
@@ -308,7 +301,9 @@ export function drawEngine(root) {
             el("div", { class: "kpi" }, el("span", {}, "Picks from VRAM"), el("b", { class: "num" }, s.tiers ? `${s.tiers[0]}%` : "–"),
                 el("small", {}, s.tiers ? `RAM ${s.tiers[1]}%, drive ${s.tiers[2]}%${c.stood != null ? `; stood in ${c.stood.toFixed(1)}%` : c.exact ? "; exact" : ""}` : "no reply yet"))),
         ready && el("div", { class: "grid two" },
-            card("Speed, each reply of this session", c.rates?.length ? `${c.rates.length} replies` : null, speeds(c.rates ?? [])),
+            // Each request's speed, newest last: writing and reading the prompt, a graph each on its own scale (ui/speeds.js).
+            card("Speed, each request of this session", c.speeds?.length ? `${c.speeds.length} ${c.speeds.length === 1 ? "request" : "requests"}` : null,
+                lines.n ? speedGraphs(lines, { name: "engine", big: true }) : el("p", { class: "muted" }, "No request yet.")),
             card("Running", null, el("dl", { class: "facts" }, rows.map(f => el("div", { class: "fact" }, el("dt", {}, f.name), el("dd", {}, factValue(f))))))),
         ready && (held || parts.length > 0) && el("div", { class: "grid two" },
             held && card("Memory", memorySource(held), memoryRows(held, true)),

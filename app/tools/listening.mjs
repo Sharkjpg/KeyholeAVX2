@@ -2,20 +2,25 @@
 // a browser's debugging port. The tool Bash adds to a command's result what began or stopped listening since the
 // conversation was last told, so that the model does not start a second server on a port that one it started before
 // still holds (the second fails, and a check of the port finds the first one answering), nor take a server that has
-// ended for one that runs. On Windows, where the commands run: `netstat -ano` at each command (about 70 ms), and for a
-// program not seen before its name and command line from PowerShell (about 0.9 s). Elsewhere nothing is added.
+// ended for one that runs. The preview pane lists the same servers, those this PC's own address reaches, so that a page
+// that runs only through its server (a build tool's, such as Vite's) can be shown from there. On Windows, where the
+// commands run: `netstat -ano` at each look (about 70 ms), and for a program not seen before its name and command line
+// from PowerShell (about 0.9 s). Elsewhere nothing is added and nothing listed.
 import { execFile } from "node:child_process";
 import { WINDOWS } from "../common.mjs";
 
 const SHOWN = 8, LONG = 200; // programs named in one result, and the characters of a command line
 
-/** The TCP ports listened on in `netstat -ano`'s text, by "port pid". A listening line's remote address is 0.0.0.0:0
- *  or [::]:0, which holds in every language Windows speaks; the state's word does not. */
+/** The TCP ports listened on in `netstat -ano`'s text, by "port pid", each with whether the PC's own address reaches it
+ *  (`local`: it listens on every address, or on 127.x or ::1). A listening line's remote address is 0.0.0.0:0 or [::]:0,
+ *  which holds in every language Windows speaks; the state's word does not. */
 export function listeners(text) {
     const found = new Map();
     for (const line of String(text).split(/\r?\n/)) {
-        const m = /^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s+.+?\s+(\d+)\s*$/.exec(line);
-        if (m) found.set(`${m[1]} ${m[2]}`, { port: +m[1], pid: +m[2] });
+        const m = /^\s*TCP\s+(\S+):(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s+.+?\s+(\d+)\s*$/.exec(line);
+        if (!m) continue;
+        const key = `${m[2]} ${m[3]}`, local = /^(0\.0\.0\.0|127\.\d+\.\d+\.\d+|\[::\]|\[::1\])$/.test(m[1]);
+        found.set(key, { port: +m[2], pid: +m[3], local: local || !!found.get(key)?.local });
     }
     return found;
 }
@@ -28,8 +33,11 @@ export function told(began, ended) {
 }
 
 /** A watch of the ports, its start taken now: what listens then is no command's. `own` is the app's own ports (the
- *  engine's, the host's, the preview's), a list the host adds to. Gives, for a conversation's id, the line of what
- *  changed since that conversation was last told (`told`), or "" (also where netstat cannot be run). Null off Windows. */
+ *  engine's, the host's, the preview's), a list the host adds to. Null off Windows. Gives
+ *  - `told(chat)`: for a conversation's id, the line of what changed since that conversation was last told (`told`
+ *    above), or "" (also where netstat cannot be run);
+ *  - `servers()`: what listens now that did not at the start, where this PC's own address reaches it, each as
+ *    { port, pid, name, cmd, url } by its port, url at localhost; [] where netstat cannot be run. */
 export function listening(own) {
     if (!WINDOWS) return null;
     const run = (exe, args) => new Promise(resolve => execFile(exe, args, { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 }, (e, out) => resolve(e ? null : out)));
@@ -45,15 +53,29 @@ export function listening(own) {
         }
         for (const pid of unknown) if (!names.has(pid)) names.set(pid, { name: "", cmd: "" }); // ended already, or not this user's to read
     }
-    return async chat => {
+    /** What listens now that did not at the start and is not the app's own, by "port pid"; null where netstat failed. */
+    async function fresh() {
         const [before, here] = await Promise.all([start, now()]);
-        if (!before || !here) return "";
-        const fresh = new Map([...here].filter(([key, l]) => !before.has(key) && !own.includes(l.port)));
-        const was = last.get(chat) ?? new Map();
-        const began = [...fresh].filter(([key]) => !was.has(key)).map(([, l]) => l), ended = [...was].filter(([key]) => !fresh.has(key)).map(([, l]) => l);
-        last.set(chat, fresh);
-        for (const l of ended) if (![...here.values()].some(h => h.pid === l.pid)) names.delete(l.pid); // a pid Windows may give another program
-        await name(began.map(l => l.pid));
-        return told(began.map(l => ({ ...l, ...names.get(l.pid) })), ended);
+        if (!before || !here) return null;
+        for (const pid of names.keys()) if (![...here.values()].some(l => l.pid === pid)) names.delete(pid); // a pid Windows may give another program
+        return new Map([...here].filter(([key, l]) => !before.has(key) && !own.includes(l.port)));
+    }
+    return {
+        async told(chat) {
+            const found = await fresh();
+            if (!found) return "";
+            const was = last.get(chat) ?? new Map();
+            const began = [...found].filter(([key]) => !was.has(key)).map(([, l]) => l), ended = [...was].filter(([key]) => !found.has(key)).map(([, l]) => l);
+            last.set(chat, found);
+            await name(began.map(l => l.pid));
+            return told(began.map(l => ({ ...l, ...names.get(l.pid) })), ended);
+        },
+        async servers() {
+            const found = [...((await fresh()) ?? new Map()).values()].filter(l => l.local);
+            await name(found.map(l => l.pid));
+            const byPort = new Map(found.map(l => [l.port, l])); // one program on both of the PC's own addresses is one server
+            return [...byPort.values()].sort((a, b) => a.port - b.port)
+                .map(l => ({ port: l.port, pid: l.pid, name: names.get(l.pid)?.name ?? "", cmd: names.get(l.pid)?.cmd ?? "", url: `http://localhost:${l.port}/` }));
+        },
     };
 }

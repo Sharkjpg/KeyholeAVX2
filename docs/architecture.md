@@ -319,6 +319,12 @@ under a `Host` that is not this PC's, gets 403 ([SECURITY.md](../SECURITY.md)).
   (`encode_text_kept`), so a long conversation is not encoded again with every request: 79 ms a
   request at 250,000 tokens became 5 (`results/qwen4-35b.md`, "What a served request costs before
   its read").
+- **A client that goes ends the read.** Between the pieces of a prompt the server looks whether the client is
+  still there (`engine/src/server/http.rs`, `gone`); where it has gone (a stop, a window closed), no further
+  piece runs, the context keeps the tokens read so far, and the request's line of record says so. Before, the
+  read ran to its end: a stopped conversation's 170,832 tokens, read from nothing after the engine's start, held
+  the next conversation's first reply for 180 s. A later request of the same conversation goes on from what was
+  kept.
 - **The file's template picks the format.** A `qwen4exp` file is rendered with Qwen3.8-Flash-Next's
   template, or with Qwen4-35B-A3B's where the file's template is that text (`qwen::qwen4exp`,
   `engine/src/server/format.rs`): the same vocabulary, the same form of a call and the same reader.

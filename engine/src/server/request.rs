@@ -224,14 +224,16 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
     })
 }
 
-/// Runs `tokens` through the model, `batch_max` at a time (qwen4/batch.rs), and gives the logits after the
-/// last, calling `moment` after each piece. The one place a prompt goes through the model. The pieces go one
-/// call each (two where they go in pairs, `Qwen4::call_size`), cut as its `batch` cuts them (`made` is
-/// `batch_max`), so the engine computes the same. At each place of `stays` (not 0, and fewer than the
-/// tokens) a piece ends after so many of them and the engine keeps that place (`Qwen4::pin`): where the
-/// system text and the tools end, from which a new conversation is read, and the edge of what the server has
-/// shed, where its next shed will leave the context.
-pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 2], moment: &mut dyn FnMut(usize)) -> io::Result<Vec<f32>> {
+/// Runs `tokens` through the model, `batch_max` at a time (qwen4/batch.rs), and gives how many ran with the
+/// logits after the last, calling `moment` after each piece with the tokens run so far. The one place a prompt
+/// goes through the model. The pieces go one call each (two where they go in pairs, `Qwen4::call_size`), cut as
+/// its `batch` cuts them (`made` is `batch_max`), so the engine computes the same. At each place of `stays` (not
+/// 0, and fewer than the tokens) a piece ends after so many of them and the engine keeps that place
+/// (`Qwen4::pin`): where the system text and the tools end, from which a new conversation is read, and the edge of
+/// what the server has shed, where its next shed will leave the context. Where `moment` says to stop (the client
+/// has gone), no piece runs after that one: the count is of the tokens run, and the logits are none, unless the
+/// last piece was the tokens' last; a place of `stays` that the pieces run reached is kept all the same.
+pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 2], moment: &mut dyn FnMut(usize) -> bool) -> io::Result<(usize, Vec<f32>)> {
     assert!(!tokens.is_empty(), "at least the prompt's last token is run");
     let size = m.call_size(); // two pieces where they go in pairs (KEYHOLE_PAIRS)
     let mut cuts: Vec<(usize, Option<Stay>)> = stays.into_iter().filter(|&(at, _)| 0 < at && at < tokens.len()).map(|(at, stay)| (at, Some(stay))).collect();
@@ -243,19 +245,28 @@ pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 2], mom
     let after = |end: usize| ends.iter().find(|&&to| to > end).map(|&to| &tokens[end..to.min(end + size)]);
     let (mut logits, mut done) = (vec![], 0);
     for (to, stay) in cuts {
+        let mut on = true;
         for piece in tokens[done..to].chunks(size) {
             if let Some(next) = after(done + piece.len()) {
                 m.batch_next(next);
             }
             logits = m.batch(piece, false)?;
             done += piece.len();
-            moment(done); // with the tokens run so far
+            on = moment(done); // with the tokens run so far
+            if !on {
+                break;
+            }
         }
-        if let Some(stay) = stay {
-            m.pin(stay);
+        if done == to {
+            if let Some(stay) = stay {
+                m.pin(stay);
+            }
+        }
+        if !on && done < tokens.len() {
+            return Ok((done, vec![]));
         }
     }
-    Ok(logits)
+    Ok((done, logits))
 }
 
 /// Where the system turn of a Qwen prompt ends, the system text and the tools that every conversation of a

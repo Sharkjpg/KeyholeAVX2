@@ -15,6 +15,7 @@ import fs from "node:fs";
 import { fold, port } from "../common.mjs";
 import { owner } from "../app.mjs";
 import { chatLog } from "./chat-log.mjs";
+import { devServers } from "./dev-server.mjs";
 import { chats as chatFiles, fresh, kept } from "./chats.mjs";
 import { link as engineLink } from "./engine-link.mjs";
 import { changes } from "./changes.mjs";
@@ -58,6 +59,7 @@ export async function start(opts) {
         preview: null, appOrigin: "", // the live preview's own server (preview.mjs), and the app's page's origin, to which it posts
         previewNetwork: true, // whether a preview's page may load and send beyond that server: the pane's switch, on at each start
     };
+    h.dev = devServers(h); // the dev servers the person starts from the preview pane (dev-server.mjs)
     const whenEnded = new Promise(resolve => (ended = resolve));
     const tell = pageEvents(h), chats = chatFiles(h, tell), mcp = mcpLink(h, tell), link = engineLink(h);
     // What the engine's log says goes into the conversation whose turn it is too (chat-log.mjs), where there is a log.
@@ -142,6 +144,7 @@ export async function start(opts) {
         server.closeAllConnections();
         h.preview.close();
         watch.stop();
+        h.dev.end(); // the dev servers started from the pane, where no job ends them
         h.env.job?.end(); // what the commands left running ends now (tools/job.mjs)
         // The app's engine is stopped and the rig free before the host ends (after Claude Code's terminal, if one is open),
         // and the MCP server has ended.

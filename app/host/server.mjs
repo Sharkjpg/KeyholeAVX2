@@ -39,10 +39,12 @@ const body = req => new Promise((resolve, reject) => {
 
 /** Listens for the page's calls (`api`: a handler by "METHOD /path", given the body, the request and the
  *  response; what it returns is the answer, as JSON) and its files. `preview`: the live preview's own origin
- *  (preview.mjs), which the page may show in a frame and take pictures from, and nothing else. Gives the server once it
+ *  (preview.mjs), which the page may show in a frame and take pictures from; the page may also show in a frame a page of
+ *  a server on this PC at localhost (a build tool's dev server, at any port), which is never this server's own origin
+ *  (127.0.0.1) and which this server refuses (its Host must be 127.0.0.1's). Nothing else. Gives the server once it
  *  listens. */
 export async function serve(token, api, preview = "") {
-    const own = preview ? { ...HEADERS, "content-security-policy": CSP.replace("img-src 'self' data: blob:", `img-src 'self' data: blob: ${preview}`).replace("frame-ancestors", `frame-src ${preview}; frame-ancestors`) } : HEADERS;
+    const own = preview ? { ...HEADERS, "content-security-policy": CSP.replace("img-src 'self' data: blob:", `img-src 'self' data: blob: ${preview}`).replace("frame-ancestors", `frame-src ${preview} http://localhost:*; frame-ancestors`) } : HEADERS;
     const server = http.createServer(async (req, res) => {
         const here = `127.0.0.1:${server.address().port}`;
         const send = (code, what, type = "application/json") => { res.writeHead(code, { ...own, "content-type": type }); res.end(Buffer.isBuffer(what) ? what : JSON.stringify(what)); };

@@ -2865,6 +2865,46 @@ The effort is the template's instruction alone. KEYHOLE_THINK still sets a cap o
 Not measured: what it does to the replies' quality, and how much longer the replies that thought past the old caps
 now take.
 
+## A client that goes ends the prompt's read (2026-12-08)
+
+In an app session a conversation of 170,832 tokens was sent first in an old conversation, right after the engine's
+start, so read from nothing; the person stopped it after 4.9 s and asked the same in a new conversation, whose page
+then showed only "reading" for three minutes. The engine read a prompt to its end whatever its client did (the
+server looked between the pieces whether the client was there and went on all the same, so that the context kept the
+prompt): `msg_1: 170832 prompt tokens, 0 kept, 170832 run in 180.14 s = 948.3 tok/s; 0 written in 0.00 s = 0.0
+tok/s; the client went away`, and the new conversation's first request, 1,449 tokens of which 1,118 kept, waited for
+it, then was answered at once. Now a client that has gone ends the read after the piece that runs (`request.rs`
+`feed`, `generate.rs`): the context keeps the tokens read so far, a place to keep that the pieces reached is kept
+(where the system text and the tools end), and the line of record says so (`... 0 written in 0.00 s = 0.0 tok/s; the
+client went away while the prompt was read: the context keeps its first 4347 tokens`). A later request of the same
+conversation goes on from there.
+
+The check, one rig job of 85 s (`lab/gone.py`, Qwen4-35B-A3B's 4-bit-experts file):
+
+    KEYHOLE_TRACE=FILE python -I lab/gone.py $E $MQ4E $C4/warm-wiki-300.bin --ctx 32768 --vram-gb 9 --still
+
+| | this change (`73d658b`) | the engine before it (`b1471cb`), with the check's first form (no whole read first) |
+|---|---|---|
+| a prompt of 19,996 tokens whose client goes 3 s into the read | read 4,096 tokens in 4.32 s, then ended | read to its end: 19,996 tokens in 22.68 s from nothing, and again 19,745 in 21.69 s from where the system text and the tools end |
+| another conversation, sent at once | answered in 1.69 s | answered in 20.09 s |
+| the same prompt again, after a second cut | 4,347 kept, 15,649 read | |
+| its reply against the same prompt read whole from where the system text and the tools end | the same; every layer of the 680 pieces' lines and the 594 written steps' the same bits (the trace) | |
+
+With the trace on, the other conversation's read and writing just after a cut are the same bits as before it and
+after it, and the cut reads are the same bits as the whole read over the pieces they ran. "All checks passed". The
+checkpoints' check passes as well (`lab/start.py short` on the same file with the same flags: request 2 keeps 1,174
+tokens, request 4's reply is request 2's).
+
+What the check had to learn: two reads of the same tokens are the same bits only after the same growth of the
+context. VRAM's experts give their places to the context's keys as it grows (with `--still` they move to other slots
+of VRAM), and where they sit is the order in which a token's experts are summed: a read cut short leaves less of that
+growth, and the read after it, at the same tokens, sums in another order (its "slot" and "ram" hashes in the trace
+differ). The engine before this change shows the same between a conversation's first read, made while the context
+grew, and a read of the same tokens after it (both engines: the bits part at the second layer). So `lab/gone.py`
+reads the long conversation whole first, and compares only reads made after it.
+
+Not checked: Flash-Next, and a session in the app.
+
 ## What follows
 
 1. **A longer context** (built the same day for gpt-oss-120b: 16,384 tokens,

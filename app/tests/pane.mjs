@@ -5,6 +5,7 @@
 //
 //   node app/tests/pane.mjs [--shots DIR]     with --shots, pictures of the pane go to DIR
 import assert from "node:assert";
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -135,10 +136,11 @@ try {
     assert.deepStrictEqual([(await post("/api/reveal", {})).status, (await post("/api/reveal", { path: "README.md" })).status, (await post("/api/reveal", { path: "../elsewhere" })).status], [200, 200, 403]);
     assert.deepStrictEqual(revealed, [[root, false], [path.join(root, "README.md"), true]]);
 
-    // The live preview's own server: another origin than the app's, which the app's page may frame and nothing else.
+    // The live preview's own server: another origin than the app's, which the app's page may frame, with a server's page at
+    // localhost (section 6), and nothing else.
     const base = state.preview, origin = new URL(base).origin;
     assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/$/.test(base) && origin !== host.url, base);
-    assert.ok((await fetch(host.url + "/")).headers.get("content-security-policy").includes(`; frame-src ${origin}; frame-ancestors 'none'`));
+    assert.ok((await fetch(host.url + "/")).headers.get("content-security-policy").includes(`; frame-src ${origin} http://localhost:*; frame-ancestors 'none'`));
     fs.mkdirSync(".git");
     fs.writeFileSync(".git/config", "[remote] secret\n");
     fs.mkdirSync("site");
@@ -397,6 +399,111 @@ try {
     await page.shot("preview-pdf-dark-1240");
     await page.run(`document.querySelector(".pane-file-tab").focus()`);
     await page.key("Escape");
+
+    // 6. A page made for a build tool loads its source (/src/main.ts), which the folder's server gives as it is: the bar of
+    // servers opens by itself and lists the servers that began to listen since the app started, where a stand-in for a dev
+    // server listens now (on Windows: tools/listening.mjs). One click shows its page in a tab of its own, at localhost, in a
+    // frame sandboxed with its own origin: its module script runs, and the app's page and the app's server stay out of its
+    // reach (the server here hears what the page found).
+    if (process.platform === "win32") {
+        const heard = [];
+        const dev = http.createServer((q, r) => {
+            heard.push(q.url);
+            if (q.url === "/") return r.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><h1>From the dev server</h1><script type="module" src="/main.js"></script>`);
+            if (q.url === "/main.js") return r.writeHead(200, { "content-type": "text/javascript" }).end(
+                `try { void parent.document.title; fetch("/said?parent=reached"); } catch { fetch("/said?parent=out-of-reach"); }\n`
+                + `fetch(${JSON.stringify(host.url + "/api/events")}).then(a => fetch("/said?app=" + a.status), () => fetch("/said?app=out-of-reach"));\n`);
+            r.writeHead(204).end();
+        });
+        await new Promise(resolve => dev.listen(0, "127.0.0.1", resolve));
+        const devPort = dev.address().port;
+        try {
+            fs.writeFileSync("site/vite.html", `<!doctype html><div id="app"></div><script type="module" src="/src/main.ts"></script>`);
+            fake.script.push({ blocks: [{ name: "Show", input: { path: "site/vite.html" } }] }, { blocks: [{ text: "There." }] });
+            await page.say("Show the Vite page");
+            await page.until(`document.querySelector('.preview-servers:not([hidden]) [data-port="${devPort}"]')`, "the bar of servers, with the dev server");
+            assert.deepStrictEqual(await page.run(`[/^The page could not load main\\.ts: a build tool's source/.test(document.querySelector(".preview-servers p").textContent),
+                document.querySelector("[data-name=servers]").getAttribute("aria-pressed"), /^node\\.exe \\(pid \\d+\\)/.test(document.querySelector('[data-port="${devPort}"]').nextSibling.textContent)]`), [true, "true", true]);
+            await page.shot("preview-servers-dark-1240");
+            // Closed, it stays closed when the page is loaded again; the button opens it again.
+            await page.run(`document.querySelector('[aria-label="Close the list of servers"]').click()`);
+            await page.run(`document.querySelector('[aria-label="Load the page again"]').click()`);
+            await sleep(800);
+            assert.deepStrictEqual(await page.run(`[document.querySelector(".preview-servers").hidden, document.querySelector("[data-name=servers]").getAttribute("aria-pressed")]`), [true, "false"]);
+            await page.run(`document.querySelector("[data-name=servers]").click()`);
+            await page.until(`document.querySelector('.preview-servers:not([hidden]) [data-port="${devPort}"]')`, "the bar again, by its button");
+            await page.run(`document.querySelector('[data-port="${devPort}"]').click()`);
+            await page.until(`document.querySelector(".pane-file-tab[aria-selected=true]")?.textContent === "localhost:${devPort}" && document.querySelector(".pane-status").textContent === "Live"`, "the server's page in a tab of its own");
+            for (let i = 0; i < 200 && !(heard.includes("/said?app=out-of-reach") && heard.includes("/said?parent=out-of-reach")); i++) await sleep(50);
+            assert.ok(heard.includes("/said?app=out-of-reach") && heard.includes("/said?parent=out-of-reach"), "the server's page reached the app, or did not run: " + heard.join(" "));
+            assert.ok(heard.includes("/main.js"), heard.join(" "));
+            assert.deepStrictEqual(await page.run(`[document.querySelector(".preview-frame").src, document.querySelector(".preview-frame").getAttribute("sandbox"), [...document.querySelectorAll(".preview-badge")].map(b => b.textContent),
+                [...document.querySelectorAll(".pane-view")].map(v => v.textContent), document.querySelector("[aria-label='Show the file in its folder']").disabled, document.querySelector(".pane-foot .server-console") !== null]`),
+                [`http://localhost:${devPort}/`, "allow-scripts allow-same-origin allow-forms", ["Its own server"], ["Preview"], true, true]);
+            await page.shot("preview-server-dark-1240");
+            // A file of the folder that changes loads the server's page again no more (its server does that, if it does).
+            const asked = heard.filter(u => u === "/").length;
+            fs.writeFileSync("site/style.css", "h1 { color: teal; }\n");
+            await sleep(1500);
+            assert.strictEqual(heard.filter(u => u === "/").length, asked);
+            // A port named by hand: the same tab for the same port; a port named wrong opens nothing.
+            await page.run(`document.querySelector('.pane-file-tab[data-file="site/vite.html"]').click()`);
+            await page.until(`document.querySelector('.preview-servers:not([hidden]) input[type=number]')`, "the bar of the Vite page");
+            await page.run(`(() => { const f = document.querySelector(".preview-servers input[type=number]"); f.value = "70000"; document.querySelector("[data-name=server-port]").click(); })()`);
+            assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".pane-file-tab").length, document.activeElement.matches(".preview-servers input[type=number]")]`), [2, true]);
+            await page.run(`(() => { const f = document.querySelector(".preview-servers input[type=number]"); f.value = "${devPort}"; document.querySelector("[data-name=server-port]").click(); })()`);
+            await page.until(`document.querySelector(".pane-file-tab[aria-selected=true]")?.textContent === "localhost:${devPort}"`, "the server's tab, by its port");
+            assert.strictEqual(await page.run(`document.querySelectorAll(".pane-file-tab").length`), 2);
+
+            // The page's package has a dev script and none of the folder's servers runs: the bar offers to start it, and
+            // a click starts it (host/dev-server.mjs) and shows its page, marked as started here; Stop ends it and closes
+            // its tab.
+            fs.mkdirSync("site/node_modules", { recursive: true });
+            fs.writeFileSync("site/package.json", JSON.stringify({ scripts: { dev: "node serve.js" } }));
+            fs.writeFileSync("site/serve.js", `const s = require("http").createServer((q, r) => r.writeHead(200, { "content-type": "text/html" }).end("<h1>Started from the pane</h1>")).listen(0, "127.0.0.1", () => console.log("  Local:   http://localhost:" + s.address().port + "/"));\n`);
+            await page.run(`document.querySelector('.pane-file-tab[data-file="site/vite.html"]').click()`);
+            await page.until(`document.querySelector(".preview-servers [data-name=server-start]")`, "the offer to start the dev script");
+            assert.strictEqual(await page.run(`document.querySelector("[data-name=server-start]").textContent`), "Start npm run dev");
+            await page.shot("preview-server-start-dark-1240");
+            await page.run(`document.querySelector("[data-name=server-start]").click()`);
+            await page.until(`/^localhost:\\d+$/.test(document.querySelector(".pane-file-tab[aria-selected=true]")?.textContent ?? "") && document.querySelector(".pane-file-tab[aria-selected=true]").textContent !== "localhost:${devPort}" && document.querySelector(".pane-status").textContent === "Live"`, "the started server's page");
+            const startedPort = +(await page.run(`document.querySelector(".pane-file-tab[aria-selected=true]").textContent.split(":")[1]`));
+            assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".preview-badge")].map(b => b.textContent), !!document.querySelector("[data-name=server-stop]"), document.querySelectorAll(".pane-file-tab").length]`), [["Started here", "Its own server"], true, 3]);
+            assert.strictEqual(await (await fetch(`http://127.0.0.1:${startedPort}/`)).text(), "<h1>Started from the pane</h1>");
+            await page.run(`document.querySelector("[data-name=server-stop]").click()`);
+            await page.until(`document.querySelectorAll(".pane-file-tab").length === 2`, "the stopped server's tab, closed");
+            let ended = false;
+            for (let i = 0; i < 50 && !ended; i++) { await sleep(100); ended = await fetch(`http://127.0.0.1:${startedPort}/`).then(() => false, () => true); }
+            assert.ok(ended, "the server started from the pane still answers after its stop");
+
+            // A page of a build tool whose folder's own server runs (its command line names the folder): the pane shows that
+            // server's page by itself, once, without the focus; the page's tab keeps the bar. (The pane is closed first, so
+            // that the model's Show opens it on the page: shown while the pane shows another file, the page would wait in a
+            // tab of its own, marked.)
+            await page.run(`document.querySelector(".pane-file-tab").focus()`);
+            await page.key("Escape");
+            const own = spawn(process.execPath, [path.join(root, "site", "serve.js")], { stdio: ["ignore", "pipe", "ignore"] });
+            try {
+                const ownPort = await new Promise((resolve, reject) => { own.stdout.on("data", chunk => { const m = /localhost:(\d+)/.exec(String(chunk)); if (m) resolve(+m[1]); }); own.on("exit", reject); });
+                fs.writeFileSync("site/vite2.html", `<!doctype html><div id="app"></div><script type="module" src="/src/main.tsx"></script>`);
+                fake.script.push({ blocks: [{ name: "Show", input: { path: "site/vite2.html" } }] }, { blocks: [{ text: "There." }] });
+                await page.say("Show the other Vite page");
+                await page.until(`document.querySelector(".pane-file-tab[aria-selected=true]")?.textContent === "localhost:${ownPort}" && document.querySelector(".pane-status").textContent === "Live"`, "the folder's own server, shown by itself");
+                assert.deepStrictEqual(await page.run(`[document.activeElement.className, !!document.querySelector('.pane-file-tab[data-file="site/vite2.html"]')]`), ["box", true]);
+                await page.run(`document.querySelector('.pane-file-tab[data-file="site/vite2.html"]').click()`);
+                await page.until(`document.querySelector('.preview-servers:not([hidden]) [data-port="${ownPort}"]')`, "the page's bar, its server listed");
+                assert.deepStrictEqual(await page.run(`[document.querySelector('[data-port="${ownPort}"]').nextSibling.textContent, !document.querySelector("[data-name=server-start]")]`), ["this folder's", true]);
+                assert.strictEqual(await page.run(`document.querySelector(".pane-file-tab[aria-selected=true]").dataset.file`), "site/vite2.html"); // shown by itself once: not again
+            } finally {
+                own.kill();
+            }
+            await page.run(`document.querySelector(".pane-file-tab").focus()`);
+            await page.key("Escape");
+        } finally {
+            dev.close();
+            dev.closeAllConnections();
+        }
+    }
 } finally {
     for (const t of tabs) t.close();
     host.quit();

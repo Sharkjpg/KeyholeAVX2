@@ -12,7 +12,7 @@ import { loadOf } from "../engine/load.mjs";
 export function reader(log, effort, take = null) {
     const s = { model: "", mode: "", head: "", state: "", now: "", speed: "", used: 0, last: "", note: "" };
     const n = { requests: 0, run: 0, kept: 0, read: 0, written: 0, wrote: 0, caps: 0, told: 0, tiers: [0, 0, 0, 0], stands: false, lean: false, lora: "", prompt: 0,
-        passes: 0, drafted: 0, made: 0, held: 0, bands: {}, rates: [], last: null, peakWrite: 0, peakRead: 0 };
+        passes: 0, drafted: 0, made: 0, held: 0, bands: {}, speeds: [], last: null, peakWrite: 0, peakRead: 0 };
     let live = { id: "", reading: 0, written: 0 };
     const num = x => Math.round(+x).toLocaleString("en-US"), rate = (count, seconds, digits = 0) => (count / Math.max(+seconds, 0.01)).toFixed(digits);
     const rules = [
@@ -36,9 +36,13 @@ export function reader(log, effort, take = null) {
             const band = Math.floor(+m[1] / 16384), b = (n.bands[band] ??= { requests: 0, written: 0, seconds: 0, told: 0, vram: 0, stood: 0 });
             Object.assign(b, { requests: b.requests + 1, written: b.written + +m[5], seconds: b.seconds + +m[6] });
             n.last = { band, written: +m[5] };
-            // A prompt of a few new tokens, or a reply of a few tokens, says nothing of the speed: neither counts here.
-            if (+m[3] >= 64) n.peakRead = Math.max(n.peakRead, (s.readRate = m[3] / Math.max(+m[4], 0.01)));
-            if (+m[5] >= 16) [n.rates, n.peakWrite] = [[...n.rates, +m[7]].slice(-60), Math.max(n.peakWrite, +m[7])];
+            // A prompt of a few new tokens, or a reply of a few tokens, says nothing of the speed: neither counts here. The
+            // last 60 requests' speeds (`speeds`, the panels' graphs), each with its reading and its writing where they
+            // count, the tokens it read and wrote, and the context it held.
+            const read = +m[3] >= 64 ? m[3] / Math.max(+m[4], 0.01) : null, wrote = +m[5] >= 16 ? +m[7] : null;
+            if (read != null) n.peakRead = Math.max(n.peakRead, (s.readRate = read));
+            if (wrote != null) n.peakWrite = Math.max(n.peakWrite, wrote);
+            if (read != null || wrote != null) n.speeds = [...n.speeds, { r: read, w: wrote, read: +m[3], wrote: +m[5], ctx: +m[1] }].slice(-60);
             const end = { length: ", cut at its limit", gone: ", interrupted" }[m[8]] ?? "";
             Object.assign(s, { state: "Idle", now: "", speed: `${m[7]} tok/s`, used: +m[1] + +m[5], wrote: +m[5], rate: +m[7], last: `wrote ${num(m[5])} at ${m[7]} tok/s, read ${num(m[3])} at ${rate(m[3], m[4])} tok/s${end}` });
         }],
@@ -84,7 +88,7 @@ export function reader(log, effort, take = null) {
             const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && `MTP ${s.head}`, `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
             // counts: the rows' figures as numbers, for the side bar's panel to say them short
             const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean,
-                head: s.head, lora: n.lora, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, rates: n.rates,
+                head: s.head, lora: n.lora, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, speeds: n.speeds,
                 session: n.wrote ? n.written / n.wrote : null, read: n.read ? n.run / n.read : null, lastRead: s.readRate ?? null, peakRead: n.peakRead || null, peakWrite: n.peakWrite || null, perPass: n.passes ? n.drafted / n.passes : null, keptShare: n.made ? n.held / n.made : null,
                 bands: Object.entries(n.bands).map(([band, b]) => ({ from: band * 16384, ...b })) };
             const load = s.load, memory = load && `${num(load.vram)} experts in VRAM, room for ${num(load.ram)} in RAM${load.used ? `, VRAM ${load.used.toFixed(1)} of ${load.budget.toFixed(1)} GB` : ""}`;

@@ -137,10 +137,25 @@ impl Server {
         if start > same {
             eprintln!("{id}: the system text and the tools end at token {start}, where a checkpoint stays for the conversations that start so");
         }
-        let logits = feed(&mut self.m, &prompt[same..], [(start.saturating_sub(same), Stay::Start), (edge, Stay::Edge)], &mut |done| {
+        // A client that has gone while the prompt is read (a stop, or its end) ends the read after the piece that runs:
+        // the next request waited for the rest before (a stopped conversation's 170,832 tokens held a new one's first
+        // reply for 3 minutes), and a later request of the same conversation goes on from what the context keeps.
+        let (run, logits) = feed(&mut self.m, &prompt[same..], [(start.saturating_sub(same), Stay::Start), (edge, Stay::Edge)], &mut |done| {
             eprintln!("now {id}: read {done} of {fresh} in {:.1} s", t0.elapsed().as_secs_f64());
-            say(None, 0); // a client gone now is seen at the reply's first token; the context keeps the prompt
+            say(None, 0) && !gone(s)
         })?;
+        if run < fresh {
+            self.held.extend(&prompt[same..same + run]);
+            self.pictured = marks.into_iter().filter(|p| p.0 < same + run).collect(); // one the end cuts goes on from there, as above
+            let read_s = t0.elapsed().as_secs_f64();
+            eprintln!(
+                "{id}: {} prompt tokens, {same} kept, {run} run in {read_s:.2} s = {:.1} tok/s; 0 written in 0.00 s = 0.0 tok/s; the client went away while the prompt was read: the context keeps its first {} tokens{restarted}",
+                prompt.len(),
+                run as f64 / read_s,
+                same + run
+            );
+            return Ok(Reply { answer: Answer::default(), finish: "gone", kept: same, written: 0 });
+        }
         if let Some(Made { steps, from, to }) = made {
             eprintln!("{id}: shed {steps} steps of the history: the prompt {from} tokens to {to}; it leaves the context at token {kept}, and {fresh} are read again from token {same} in {:.2} s", t0.elapsed().as_secs_f64());
         }
@@ -304,7 +319,7 @@ impl Server {
             // The model's turn ends where it ended it, the server's answer follows, and a new turn begins after it,
             // its thinking closed: the call the model meant is the next thing it writes.
             tries += 1;
-            let logits = feed(&mut self.m, &inject, [(0, Stay::Start), (0, Stay::Edge)], &mut |_| {})?;
+            let (_, logits) = feed(&mut self.m, &inject, [(0, Stay::Start), (0, Stay::Edge)], &mut |_| true)?;
             self.held.extend(&inject);
             next = sampler.pick(&logits);
             first = most_likely(&logits) == next;

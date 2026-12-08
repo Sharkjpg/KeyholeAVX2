@@ -178,8 +178,10 @@ try {
     }
     // What a command leaves listening on a port is told in a later result, once to each conversation, and so is its end
     // (tools/listening.mjs): a listening line is known by its remote address, whatever the word for its state.
+    // Whether the PC's own address reaches it (`local`): every address, 127.x or ::1, not another of the PC's alone.
     assert.deepStrictEqual([...listeners("  TCP    0.0.0.0:5179   0.0.0.0:0   LISTENING   1234\r\n  TCP    [::1]:5179   [::]:0   ABHÖREN   1234\r\n"
-        + "  TCP    127.0.0.1:50000   127.0.0.1:5179   ESTABLISHED   99\r\n  UDP    0.0.0.0:5353   *:*   77\r\n").values()], [{ port: 5179, pid: 1234 }]);
+        + "  TCP    127.0.0.1:50000   127.0.0.1:5179   ESTABLISHED   99\r\n  UDP    0.0.0.0:5353   *:*   77\r\n  TCP    192.168.1.5:3000   0.0.0.0:0   LISTENING   55\r\n"
+        + "  TCP    [::1]:5173   [::]:0   LISTENING   66\r\n").values()], [{ port: 5179, pid: 1234, local: true }, { port: 3000, pid: 55, local: false }, { port: 5173, pid: 66, local: true }]);
     assert.strictEqual(portLine([], []), "");
     assert.strictEqual(portLine([{ port: 1, pid: 2, name: "node.exe", cmd: "x".repeat(300) }], [{ port: 3, pid: 4 }]),
         `[listening since the app started, as it changed: port 1 now by node.exe (pid 2): ${"x".repeat(200)}…; port 3 no longer (pid 4)]`);
@@ -194,6 +196,9 @@ try {
             assert.ok(said.startsWith("started\n") && pid > 0, said);
             assert.ok(!(await run("Bash", { command: "echo again" }, watched)).includes(`port ${free}`), "a listening port was told twice");
             assert.match(await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }), mine); // another conversation is told of it too
+            // The preview pane's list (the host's /api/servers): the server, by its port, at localhost.
+            const listed = (await ports.servers()).find(s => s.port === free);
+            assert.ok(listed && listed.pid === pid && listed.name === "node.exe" && listed.url === `http://localhost:${free}/` && /node/.test(listed.cmd), JSON.stringify(listed));
         } finally {
             if (pid) process.kill(pid);
         }
@@ -509,6 +514,9 @@ try {
         { vram: 3589, ram: 8642, wrote: 21, rate: 22.7, requests: 2, written: 2251, exact: false, lean: true, head: "off", lora: "an-adapter-F32" });
     // Reading and writing speeds: the session's, the last prompt's, and the best request's.
     assert.deepStrictEqual([shown.read, shown.lastRead, shown.peakRead, shown.peakWrite].map(x => +x.toFixed(2)), [93.42, 41.03, 103, 37.2]);
+    // Each request's reading and writing, for the panels' two lines: the prompt's speed where it read 64 tokens or more, the
+    // reply's where it wrote 16 or more.
+    assert.deepStrictEqual(shown.speeds.map(e => [+e.r.toFixed(2), e.w]), [[103, 37.2], [41.03, 22.7]]);
     // The session by the context its requests held, a band of 16,384 tokens: both requests here are in the first.
     assert.deepStrictEqual(shown.bands.map(b => [b.from, b.requests, b.written, b.told]), [[0, 2, 2251, 2230]]);
     fake.script.push({ blocks: [{ name: "Read", input: { file_path: "dot.png" } }] }, { blocks: [{ text: "a dot" }] });
@@ -632,6 +640,38 @@ try {
     assert.ok(d.items().every(item => item.t !== "note" || item.state === undefined || item.state === "done"));
     fake.shed = null;
     d.close();
+
+    // 11c. A project's dev server, started from the preview pane (host/dev-server.mjs): the dev script of the package
+    // nearest the page, run as the model's commands run, its address taken from what it writes (colours and all); the same
+    // server for a second start; stopped by its port. A package whose packages are not installed, a page of no package,
+    // and a script that ends before it writes an address are refused with why.
+    {
+        const dev = await begin(), ask = (route, body) => call(dev.url, dev.token, route, body), page = { path: "devapp/index.html" };
+        fs.mkdirSync("devapp/node_modules", { recursive: true });
+        fs.writeFileSync("devapp/package.json", JSON.stringify({ scripts: { build: "vite build", dev: "node serve.js" } }));
+        fs.writeFileSync("devapp/index.html", "<!doctype html><div id=app></div><script type=module src=/src/main.ts></script>\n");
+        fs.writeFileSync("devapp/serve.js", `const s = require("http").createServer((q, r) => r.end("from the dev server")).listen(0, "127.0.0.1", () => console.log("\\x1b[32m  ➜  Local:   \\x1b[36mhttp://localhost:\\x1b[1m" + s.address().port + "\\x1b[22m/\\x1b[39m"));\n`);
+        assert.deepStrictEqual((await ask("/api/servers", page)).script, { command: "npm run dev", dir: "devapp", text: "node serve.js", installed: true });
+        const first = await ask("/api/servers/start", page), port = first.server?.port;
+        assert.ok(first.status === 200 && port > 0 && first.server.url === `http://localhost:${port}/` && first.server.command === "npm run dev" && first.server.dir === "devapp", JSON.stringify(first));
+        assert.strictEqual(await (await fetch(`http://127.0.0.1:${port}/`)).text(), "from the dev server");
+        assert.strictEqual((await ask("/api/servers/start", page)).server.port, port); // the same server, not a second
+        const listed = (await ask("/api/servers", page)).servers.find(s => s.port === port);
+        assert.deepStrictEqual([listed?.mine, listed?.started, listed?.cmd], [true, true, "npm run dev"]);
+        assert.deepStrictEqual(await ask("/api/servers/stop", { port }), { status: 200 });
+        let gone = false;
+        for (let i = 0; i < 50 && !gone; i++) { await new Promise(resolve => setTimeout(resolve, 100)); gone = await fetch(`http://127.0.0.1:${port}/`).then(() => false, () => true); }
+        assert.ok(gone, "the dev server still answers after its stop");
+        assert.strictEqual((await ask("/api/servers/stop", { port })).status, 404);
+        fs.rmSync("devapp/node_modules", { recursive: true });
+        const bare = await ask("/api/servers/start", page);
+        assert.ok(bare.status === 409 && bare.error.includes("not installed (it has no node_modules): ask the model to run `npm install`"), JSON.stringify(bare));
+        assert.strictEqual((await ask("/api/servers/start", { path: "note.txt" })).status, 404); // the folder has no package.json
+        fs.mkdirSync("devapp/node_modules");
+        fs.writeFileSync("devapp/package.json", JSON.stringify({ scripts: { dev: "node -e \"console.log('no address here'); process.exit(3)\"" } }));
+        const ended = await ask("/api/servers/start", page);
+        assert.ok(ended.status === 502 && /ended \(status \d+\) before it wrote its address; it wrote: [^]*no address here/.test(ended.error), JSON.stringify(ended));
+    }
 
     // 12. The file writer of code-tools.mjs as code-mcp.json starts it for Claude Code: from another working folder, its
     // path written with / and the drive's letter in the other case. Its two servers still list their three tools.

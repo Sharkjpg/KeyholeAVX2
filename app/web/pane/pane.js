@@ -16,11 +16,12 @@ import { baseOf, keyOf, kindOf, previewOf, relative } from "./paths.js";
 import { drawPreview, reload } from "./preview.js";
 
 const stored = (key, value) => { try { if (value === undefined) return localStorage.getItem(key); localStorage.setItem(key, value); } catch {} return null; };
-/** How a file may be shown: Preview where it has one, its text, its changes. A reply's code block: as it is, and its text. */
-const viewsOf = tab => (tab.snippet ? [["preview", "Preview"], ["code", "Code"]] : [...(previewOf(tab.path) ? [["preview", "Preview"]] : []), ["code", "Code"], ["changes", "Changes"]]);
+/** How a file may be shown: Preview where it has one, its text, its changes. A reply's code block: as it is, and its text.
+ *  A server's page: as it is. */
+const viewsOf = tab => (tab.server ? [["preview", "Preview"]] : tab.snippet ? [["preview", "Preview"], ["code", "Code"]] : [...(previewOf(tab.path) ? [["preview", "Preview"]] : []), ["code", "Code"], ["changes", "Changes"]]);
 const VIEW = view => ({ preview: "as it is", code: "its text", changes: "its changes" })[view];
 
-const tabs = []; // the files open: { path, key, view, change, file, history, live, edit, dot, sig }
+const tabs = []; // the files open: { path, key, view, change, file, history, live, edit, dot, sig }; a reply's code block (`snippet`) or a server's page (`server`) too
 let at = -1, open = false, opener = null, chat = null;
 const active = () => tabs[at];
 
@@ -56,6 +57,8 @@ const ctx = {
     say,
     reload: tab => load(tab),
     reveal: rel => post("/api/reveal", { path: rel }).then(a => a.status !== 200 && say(`Not shown: ${a.error}.`)),
+    openServer: (server, how) => openServer(server, how),
+    closeTab: tab => { const i = tabs.indexOf(tab); if (i >= 0) closeTab(i); },
     here: () => page.state.files?.here !== false,
     modelSince: (tab, since) => !!page.state.files?.changed.some(f => keyOf(f.path) === tab.key && f.by === "model" && f.at > since),
     focusView: () => body.querySelector("textarea, .code-view, .diff-scroll, button")?.focus({ preventScroll: true }),
@@ -76,7 +79,7 @@ const viewFor = rel => {
  *  (both where `all`). */
 async function load(tab, all = false) {
     tab.sig = signature(tab);
-    if (tab.snippet) return; // a reply's code block: its text came with it, and it has no changes
+    if (tab.snippet || tab.server) return; // a reply's code block: its text came with it, and it has no changes; a server's page has neither
     const jobs = [];
     if (all || tab.view === "code" || (tab.view === "preview" && previewOf(tab.path) !== "page")) jobs.push(post("/api/file", { path: tab.path }).then(f => {
         const fresh = f.status === 200 ? f : { error: f.error };
@@ -94,7 +97,7 @@ function drawFiles() {
         return el("span", { class: "pane-file" + (here ? " here" : "") },
             el("button", { type: "button", role: "tab", class: "pane-file-tab", "aria-selected": String(here), "aria-controls": "pane-body", tabIndex: here ? 0 : -1, title: `${tab.path} (Delete closes it)`,
                 "aria-keyshortcuts": "Delete", "data-file": tab.path, onclick: () => show(i, true), onkeydown: e => keys(e, i) },
-                tab.live ? el("span", { class: "spinner", "aria-label": "being written" }) : el("span", { class: "kind kind-" + kindOf(tab.path).kind, "aria-hidden": "true" }, sign("file", 13)),
+                tab.live ? el("span", { class: "spinner", "aria-label": "being written" }) : el("span", { class: "kind kind-" + (tab.server ? "file" : kindOf(tab.path).kind), "aria-hidden": "true" }, sign(tab.server ? "server" : "file", 13)),
                 el("span", { class: "pane-file-name" }, label), tab.dot && el("span", { class: "dot-changed", title: "Changed since you looked", "aria-label": "changed since you looked" })),
             el("button", { type: "button", class: "pane-file-close", tabIndex: -1, "aria-label": `Close ${tab.path}`, title: `Close ${tab.path}`, onclick: () => closeTab(i) }, sign("close", 12)));
     }));
@@ -136,7 +139,7 @@ function draw() {
     drawFiles();
     drawViews();
     drawView();
-    reveal.disabled = !!active()?.snippet; // a reply's code block is in no folder
+    reveal.disabled = !!(active()?.snippet || active()?.server); // a reply's code block and a server's page are in no folder
     marks();
 }
 
@@ -196,6 +199,22 @@ export async function openSnippet(text, kind) {
         i = tabs.length - 1;
     }
     return bring(i, { view: "preview", focus: true });
+}
+
+/** A page of a server on this PC (`server`: { port, pid, name, cmd, url, started } from the host's /api/servers or its
+ *  start of a dev server, or a port the person named) in a tab of its own, as the server serves it: a build tool's dev
+ *  server runs the page's sources, which the folder's own server gives as they are. The same port again is the same tab.
+ *  `focus`: the person asked for it, so the focus goes to its tab; shown by itself (preview.js), it takes none. */
+export async function openServer(server, { focus = true } = {}) {
+    const port = Math.trunc(Number(server?.port));
+    if (!(port >= 1 && port <= 65535)) return;
+    const key = `server:${port}`;
+    let i = tabs.findIndex(t => t.key === key);
+    if (i !== at && !(await leave())) return;
+    const facts = { port, pid: server.pid ?? 0, name: String(server.name ?? ""), cmd: String(server.cmd ?? ""), url: `http://localhost:${port}/`, started: !!server.started };
+    if (i < 0) { tabs.push({ path: `localhost:${port}`, key, view: "preview", sig: "", server: facts, file: {}, history: { changes: [] } }); i = tabs.length - 1; }
+    else if (facts.pid) tabs[i].server = { ...facts, started: facts.started || tabs[i].server.started };
+    return bring(i, { view: "preview", focus });
 }
 
 /** Shows tab `i` in `view`, with the change `change` chosen; `focus`: on its tab. */
@@ -337,7 +356,7 @@ export function heard(e) {
     if (!open) return;
     if (e.type === "files") refresh();
     else if (e.type === "changed") changedFiles(e.changed ?? {});
-    else if (e.type === "network") { const tab = active(); if (tab?.view === "preview" && tab.pv) reload(tab, []); } // the page again, with its network as it is now
+    else if (e.type === "network") { const tab = active(); if (tab?.view === "preview" && tab.pv && !tab.server) reload(tab, []); } // the page again, with its network as it is now
     else if (e.type === "patch" && ["done", "error"].includes(e.patch?.state)) { const tab = active(); if (tab && tab.view === "code" && !tab.live) load(tab).then(() => active() === tab && !tab.edit && drawView()); }
     else if (e.type === "busy") { const undo = foot.querySelector("[data-name=undo-change]"); if (undo) undo.disabled = st.busy; }
 }
@@ -358,6 +377,7 @@ function changedFiles({ files: names = [], many = false }) {
     const keys = new Set(names.map(keyOf)), among = tab => many || keys.has(tab.key);
     let marked = false;
     for (const tab of tabs) {
+        if (tab.server) continue; // its server loads its page again itself, if it does that
         if (tab !== active()) {
             if (among(tab)) [tab.dot, tab.file, marked] = [true, null, true];
             continue;
@@ -410,6 +430,7 @@ export const unsaved = () => open && editing(active()) && active().edit.input?.v
 
 redraw.open = openFile;
 redraw.snippet = openSnippet;
+redraw.server = openServer;
 redraw.shownFile = shownKey;
 redraw.mayLeave = async () => {
     if (!open || !editing(active())) return true;

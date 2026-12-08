@@ -56,16 +56,17 @@ Three bars and the middle:
 - **The top bar**: what runs (the model, its mode's word, the effort, the context), which opens the Engine
   screen; **Open in Claude Code** where Claude Code is installed; and the engine's state, its lamp and its
   word (the lamp is one dot: lit for ready, reading, writing and waiting for your answer, a ring while it
-  loads or nothing runs, red when it stopped), with the speed while it writes. In a narrow window, the
+  loads or nothing runs, red when it stopped), with the speed while it reads a prompt or writes. In a narrow window, the
   buttons that bring back the side bars.
 - **The left bar**: the app's places on top, one switch: **Chat**, **Engine** (with the engine's lamp),
   **Models** and **Settings**; then a new chat, a search through the conversations' titles, and the conversations
   by day.
 - **The right bar**, while an engine runs, under a switch of two tabs: **Engine**, with its lamp, and **Files**,
   with how many files the conversation changed (the next section). The Engine tab, in the order it is looked at: now (the state, the speed big, of
-  the reply being written or the last one, with a line through the last replies' speeds and, with the
-  drafting head, its tokens a pass and drafts kept; before the first reply, the speed the records give the
-  mode); what runs, a fact a line (the model, the mode, its file and a LoRA adapter, the drafting head, the
+  the prompt being read, the reply being written, or the last reply; two graphs over the last 60 requests, oldest
+  on the left, writing over reading the prompt, each on its own scale from 0 with its last value beside it, and
+  the request in flight as a dot at its end; with the drafting head, its tokens a pass and drafts kept; before
+  the first reply, the speed the records give the mode); what runs, a fact a line (the model, the mode, its file and a LoRA adapter, the drafting head, the
   context and the effort, pictures); a meter of the context window held; the
   **memory**: VRAM and RAM, each a bar of the engine's part, the other programs' and what is free, with the
   experts it holds (in VRAM, and how many stay once the context is full; in RAM, locked or not; on the
@@ -109,7 +110,8 @@ runs, any file's text, and what each change did.
 - **The pane** sits between the chat and the right bar, with a divider between it and the chat: drag it, or
   give it the focus and use the arrow keys (a double click puts it back); its width is kept for the next
   time. While the pane is open the left bar folds to its places' signs and **New chat** (the button at its
-  foot brings the whole bar back over the pane), and the right bar to a strip: the engine's lamp and speed,
+  foot brings the whole bar back over the pane), and the right bar to a strip: the engine's lamp and speed (the
+  prompt's or the reply's while it reads or writes, else the last reply's),
   and the Files with their count, each of which brings the bar back over the pane on its tab. A window of
   900 pixels or less shows the pane over the chat. While a screen (Engine, Models) is shown, the pane
   steps aside, and comes back with the chat.
@@ -143,6 +145,25 @@ runs, any file's text, and what each change did.
     a number to the right, the first 1,000 rows drawn (the foot says how many there are); a CSV whose first line
     has more semicolons than commas is split at semicolons. A PDF in the browser's own viewer (WebView2's in
     `Keyhole.exe`), from the preview's server: a viewer runs no page of its own, so this frame is not sandboxed.
+  - **A page from its own server.** A page made for a build tool (Vite's `index.html` loads `/src/main.ts`, and
+    React's or Vue's sources are the same) runs only through that tool's dev server, which turns its sources into
+    JavaScript; the preview's server gives the folder's files as they are, and the page says it could not load
+    them. Then a bar over the page says why and lists the servers on this PC that began to listen since the app
+    started (the command's result names them to the model too), each with its program and command line; the
+    server button beside the widths opens the bar at any time, and a port can be named there for a server that
+    ran before the app. One click shows that server's page in a tab of its own, at `http://localhost:PORT/`, with
+    the same widths, a button to load it again and one to open it in the browser; the dev server's own live reload
+    updates it, and a change in the folder does not load it again. Where exactly one of the working folder's own
+    servers runs (its command line names the folder), the pane shows its page by itself, once, without taking the
+    focus. Where none runs and the page's package (the `package.json` nearest the page) has a `dev`, `start` or
+    `serve` script, the bar offers to start it: **Start npm run dev** (pnpm, yarn or bun by the package's lock
+    file) runs it as the model's commands run, in the package's folder and the app's job, with `BROWSER=none`,
+    and shows its page once it writes its address at localhost; that tab says **Started here**, and its **Stop**
+    ends the server and closes the tab (it ends with the app otherwise). Nothing is installed: a package with no
+    `node_modules` is said to need its install, which is the model's to run. It runs in a frame sandboxed with its own origin
+    and its forms (its modules and live reload need its origin), which is localhost's and never the app's
+    `127.0.0.1`: it cannot reach the app's page, and the app's server refuses it. Its console is the browser's
+    (open it there), and **Network** does not apply to it. The list is on Windows only.
 - **Code**: the file's text, coloured as code in replies is, its lines numbered; **Wrap** for long lines and
   **Copy** for the whole text. While the model writes the file, its text shows as it comes, and the view
   follows the end until you scroll up; a write that waits for your answer shows what came, "not written yet".
@@ -210,12 +231,21 @@ free, and starts the engine; the chat opens when the engine answers, about 20 to
 
 With an engine running, the screen shows its state, **Restart with other choices** (the Start page again,
 with **Restart with these**) and **Stop**; four figures (the session's writing and reading speeds, tokens
-a pass and drafts kept, the share of picks from VRAM with the share stood in for); the speed of each reply
-on a scale with its axis; the engine's facts (mode, where the experts sit, how long it has run, the context
+a pass and drafts kept, the share of picks from VRAM with the share stood in for); the speed of each request,
+a graph for writing over one for reading the prompt, each with its scale beside it; the engine's facts (mode, where the experts sit, how long it has run, the context
 held, the picks by tier, the room made); its memory and this PC's parts, as in the right bar; the session by
 context length (requests, tokens, tok/s, from VRAM, stood in, a band of 16,384 tokens each); and the log's
 last lines, folded until opened. If the engine ends by itself,
 the Start page says why in the log's own words.
+
+**The speed graphs** (the right bar's and the Engine screen's) are two and not two lines on one: a prompt is read
+some five to ten times faster than a reply is written, so one graph would need two scales, and where its lines
+crossed would mean nothing. A request counts in the writing graph where it wrote 16 tokens or more, in the reading
+graph where it read 64 or more, since a few tokens say nothing of the speed. The pointer over either graph marks one
+request in both: a line across them, a dot on each where it has a value, its values in place of the last ones, and a
+note under the graphs with its place, the context it held and the tokens it read and wrote (for the request in
+flight, its speed now). The mark stays while the graphs are drawn anew under the pointer, and goes when the pointer
+leaves them.
 
 **Defaults from this PC** (`app/fit.mjs`). The app reads this PC's RAM and its GPU's memory when it opens
 (`app/pc.mjs`), and reckons for each file, from the records' figures the catalog carries (`app/models/catalog.mjs`:
@@ -610,8 +640,13 @@ browser must not be able to reach it.
   the folder the tools work in alone: no path out of it, through a link or `..`, and none with a part that
   begins with a dot (`.git`, `.env`, `.claude`), no listing of a folder. Its answers may be read by any origin,
   since a sandboxed page's own origin is opaque and its module scripts, fonts and fetches of its own files need
-  that. The app's page may frame that origin and take pictures from it, and nothing else (its content security
-  policy). A page's messages are taken from its own frame alone, and only its console's; a page loaded again gets a
+  that. The app's page may frame that origin and take pictures from it, and frame a server's page at
+  `http://localhost:*`, and nothing else (its content security policy). A server's page is the person's choice, from
+  the list or by its port, or the working folder's own server shown by itself: its origin is localhost's, so neither
+  its own origin in the sandbox nor its scripts reach the app's page at `127.0.0.1`, and the app's server answers
+  only its own Host and origin, with the token. A dev script runs only at the person's click (`/api/servers/start`,
+  which wants the token), and it is the package's own script, run as a command of the model's would be
+  (`app/host/dev-server.mjs`). A page's messages are taken from its own frame alone, and only its console's; a page loaded again gets a
   new frame, so that the last one's late words are not counted. A reply's code block is served at an address of
   its own beside the folder's files (a name with a leading dot, which no file of the folder is served under), from
   the app's memory. With the network switched off, a page and an SVG are served with a content security policy of
@@ -652,6 +687,14 @@ browser must not be able to reach it.
 - A preview's page is loaded again at every change in the folder, also of a file it does not use. Its storage
   lasts until then. An error in a script from another server than the preview's is told as "Script error.",
   without its words: the browser hides them from a page of another origin.
+- The list of servers is of what began to listen since the app started, by any program on this PC, not only the
+  model's commands (a browser's debugging port among them); a server on another address of the PC than its own
+  (127.0.0.1, ::1, or all of them) is not listed. A server is the folder's own where its command line names the
+  folder: one started through a program elsewhere (a global `serve`, `python -m http.server`) is listed but not
+  shown by itself. A server's page that is not there shows the browser's own error in the frame. A dev script
+  started from the pane is given 60 s to write its address at localhost; one that writes none is stopped, and the
+  bar says what it wrote. The checks (`app/tests/host.mjs`, `app/tests/pane.mjs`) use a small Node server in a
+  dev server's place, started by `npm run dev`; Vite itself and its live reload were not tried there.
 - The summary of a compaction is asked for once. If the model writes none, the older part is
   replaced by a line that says so.
 - Conversations with pictures are large files, and all conversations are read at the start for

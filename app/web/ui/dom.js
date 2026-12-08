@@ -81,5 +81,6 @@ export const SIGNS = {
     reload: "M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5",
     external: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
     lock: "M5 11h14v9H5zM8 11V8a4 4 0 0 1 8 0v3",
+    server: "M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01",
 };
 export const sign = (name, size = 16) => drawing(24, size, [["path", { d: SIGNS[name] }]], "sign");

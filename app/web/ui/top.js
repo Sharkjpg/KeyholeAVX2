@@ -1,6 +1,6 @@
 // The top bar: the mark and the name; what runs (the model, its mode's word, the effort, the context), which opens the
 // Engine screen; Claude Code on the same engine, where this PC has it; and the engine's state with its lamp and, while
-// it writes, its speed. In a narrow window, the buttons that bring back the left bar (the conversations) and the right
+// it reads a prompt or writes, its speed. In a narrow window, the buttons that bring back the left bar (the conversations) and the right
 // one (the engine).
 import { engineState } from "../facts.js";
 import * as F from "../figures.js";
@@ -13,7 +13,7 @@ const claude = el("button", { type: "button", class: "btn small claude", hidden:
     onclick: async () => { const answer = await post("/api/app/claude"); if (answer.status !== 200) { page.hint = `Claude Code was not opened: ${answer.error}.`; redraw.composer(); } } },
     sign("terminal", 14), claudeWords);
 // The state is a polite live region: a screen reader says its word as it changes. The speed beside it changes twice a
-// second while the engine writes, so it is kept out of what is said (the side bar has it as a figure).
+// second while the engine reads or writes, so it is kept out of what is said (the side bar has it as a figure).
 const lamp = el("span", { class: "lamp" }), word = el("span", { class: "state" }), rate = el("span", { class: "rate", "aria-hidden": "true" });
 const state = el("div", { class: "top-state", role: "status" }, lamp, word, rate);
 export const top = el("header", { class: "top" },
@@ -39,7 +39,7 @@ export function drawTop() {
     fill(chip, words.length && !idle ? words.flatMap((w, i) => [i > 0 && el("span", { class: "dot", "aria-hidden": "true" }, "·"), w]) : "No engine running");
     lamp.className = "lamp " + (idle ? (st.app.phase === "ended" ? "stop" : "idle") : shape);
     word.textContent = idle ? (st.app.phase === "ended" ? "Stopped by itself" : st.app.phase === "stopping" ? "Stopping" : "Not running") : what;
-    const speed = st.status.state === "Writing" ? /^[\d.]+/.exec(st.status.speed ?? "")?.[0] : "";
+    const speed = ["Reading", "Writing"].includes(st.status.state) ? /^[\d.]+/.exec(st.status.speed ?? "")?.[0] : "";
     rate.textContent = speed ? `${speed} tok/s` : "";
     state.title = `${word.textContent}${now ? `: ${now}` : ""}`;
     // Claude Code: a terminal of its own, in the working folder, on this engine, once the engine is ready.

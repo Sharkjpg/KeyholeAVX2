@@ -1,4 +1,5 @@
-// The side bar folded to a strip while the preview pane is open: the engine's lamp with its last reply's speed, and the
+// The side bar folded to a strip while the preview pane is open: the engine's lamp with its speed (the prompt being read,
+// the reply being written, else the last reply's), and the
 // Files with how many this conversation changed. Each brings the side bar back over the pane on its own tab (side.js); a
 // click outside it, or Esc, folds it again. Its buttons are built once and changed in place, so they keep the focus.
 import { engineState } from "../facts.js";
@@ -13,11 +14,11 @@ export const strip = el("nav", { class: "side-strip", "aria-label": "The side ba
 
 export function drawStrip() {
     const st = page.state, s = st.status ?? {}, c = s.counts ?? {}, idle = st.app && ["idle", "ended", "stopping"].includes(st.app.phase), { what, shape } = engineState(st);
-    const speed = s.state === "Writing" ? parseFloat(s.speed) : c.rate, n = st.files?.changed.length ?? 0;
+    const now = ["Reading", "Writing"].includes(s.state) && parseFloat(s.speed) > 0, speed = now ? parseFloat(s.speed) : c.rate, n = st.files?.changed.length ?? 0;
     lamp.className = "lamp " + (idle ? (st.app.phase === "ended" ? "stop" : "idle") : shape);
     rate.textContent = !idle && speed ? String(Math.round(speed)) : "";
     const word = idle ? (st.app.phase === "ended" ? "stopped by itself" : "not running") : what.toLowerCase();
-    engine.setAttribute("aria-label", `The engine: ${word}${!idle && speed ? `, ${speed.toFixed(1)} tokens a second` : ""}`);
+    engine.setAttribute("aria-label", `The engine: ${word}${!idle && speed ? `, ${speed.toFixed(1)} tokens a second${now ? "" : " in the last reply"}` : ""}`);
     engine.title = "The engine";
     badge.textContent = n ? String(n) : "";
     files.setAttribute("aria-label", `Files, ${n} changed`);

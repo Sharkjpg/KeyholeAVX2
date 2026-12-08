@@ -21,8 +21,28 @@
 
 .speed { display: flex; align-items: center; gap: 8px; }
 .speed .big { font-size: var(--figure); font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
-.spark { flex: 1; min-width: 0; height: 32px; }
-.spark polyline { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+/* The speed graphs (ui/speeds.js), here and on the Engine screen: writing in the accent, reading the prompt cool, each on
+   its own scale from 0, its key and its last value beside it; a dot ends the graph of the request in flight. Where the
+   pointer is: a line across both graphs, a dot on each, the request's values and a note under the graphs, over what is
+   below them (nothing moves). */
+.speed-graphs { position: relative; display: flex; flex-direction: column; gap: 4px; }
+.speed-graph { display: grid; grid-template-columns: 64px 46px minmax(0, 1fr); align-items: center; gap: 8px; }
+.speed-name { display: inline-flex; align-items: center; color: var(--muted); white-space: nowrap; }
+.speed-value { color: var(--text); font-weight: 500; text-align: right; }
+.speed-plot { min-width: 0; height: 22px; cursor: crosshair; }
+.speed-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.speed-svg polyline, .speed-svg line { fill: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.speed-svg .line { stroke-width: 2; }
+.speed-svg .dot { stroke-width: 6; }
+.speed-svg .hit { stroke-width: 8; }
+.speed-svg .w { stroke: var(--accent); }
+.speed-svg .r { stroke: var(--cool); }
+.speed-svg .guide { stroke: var(--faint); stroke-width: 1; }
+.speed-note { position: absolute; top: calc(100% + 4px); right: 0; left: 0; z-index: 5; padding: 5px 8px; border: 1px solid var(--edge); border-radius: 6px;
+    background: var(--raised); color: var(--text); font-size: var(--tiny); box-shadow: var(--shadow); pointer-events: none; }
+.speed-note[hidden] { display: none; }
+.key.w { background: var(--accent); }
+.key.r { background: var(--cool); }
 .facts-line { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); }
 .facts-line b { color: var(--text); font-weight: 500; }
 
