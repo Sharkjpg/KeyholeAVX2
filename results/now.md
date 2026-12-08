@@ -74,6 +74,17 @@ costs 11.3 ms and each further one 2 to 3, and after its picks a pass waits for 
 RAM's rate. Comparing two builds' writing needs one text followed by both: a text depends on which
 experts VRAM holds, and that on the GPU memory free at the load.
 
+**A long read at a full context's load** (2026-12-08, 16-bit keys, a context of 262,144, `--vram-gb 3.361`, one run
+each; [qwen-read.md](qwen-read.md), "A long read deep in a context"): UD-IQ4_XS read the first 100,000 tokens of this
+repository's text at **1,059.98 tok/s** where main `306a229` read them at 838.37, and 120,000 at 1,037.83; the
+4-bit-experts file read 140,000 at 1,070.39 for the 996.52 of the build before the indexer's scores of a long run had a
+kernel of their own. What went in: UD-IQ4_XS's scratch laid out by the GPU from RAM; the scratch sized so that the
+CPU's predicted time is no longer than the GPU's; the store's RAM given to the scratch as the GPU takes it; the CPU
+taking VRAM's experts where a pair waits for the GPU; the indexer's scores of a long run in a kernel of their own
+(21.83 ms a layer to 4.40 at 261,120 positions, the same words); UD-IQ4_XS's experts by expert a thread a row (two
+thirds of the time, the same sums). UD-IQ4_XS's pair-layer now grows from 46 to 50 ms over 120,000 positions where it
+grew from 57 to 64 over 100,000; the GPU's part up to the picks is two thirds of it.
+
 **After the fifth round of 2026-12-08, with the drafting head of 2026-12-07** (the 4-bit-experts file, the chat prompt
 of 10,000 tokens and 600 tokens drawn, one kept text followed by both builds, the head's 4-bit copy made of its new
 release in both; the build before the round, `13057a4`'s engine, with the spare of 1.2 GB it was run with, against

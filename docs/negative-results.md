@@ -15,7 +15,7 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [Fewer bits](#fewer-bits): all fixed weights in 4 bits; 3-bit experts in RAM; the output matrix in two steps, in the lab and with a bound by proof; GPTQ-style rounding; 8-bit experts beside 4-bit ones; `qwen-lean` as the default; Q4_0 or a table of levels; lossless packing; factored experts.
 - [Several tokens a pass](#several-tokens-a-pass): **the drafting head in the default mode (overturned on 2026-11-30: the default mode now takes it)**; a lighter head; drafts copied from the context; more drafts a pass; the head's output over a list as the default; the next layer's mask before B's experts; B computing A's experts first; drafts coupled to the sampler's draw.
 - [The mode that never waits](#the-mode-that-never-waits): waiting less than for the heaviest missing pick; other stand-ins; never waiting on Qwen4-35B-A3B; its experts in mapped VRAM; drafts copied from the context.
-- [Prompts](#prompts): smaller and larger batches; lent rows in the launchers' modes; more threads for a prompt's n-gram rows, and its readers without a lock; a short piece's VRAM experts by expert; the scratch where VRAM holds few experts; a piece's CPU sums written over the pool; a piece's moves before their layer copied a chunk at a time; the card kept busy where its wait is short; the scratch's RAM taken beside a read more gently.
+- [Prompts](#prompts): smaller and larger batches; lent rows in the launchers' modes; more threads for a prompt's n-gram rows, and its readers without a lock; a short piece's VRAM experts by expert; the scratch where VRAM holds few experts; a piece's CPU sums written over the pool; a piece's moves before their layer copied a chunk at a time; the card kept busy where its wait is short; the scratch's RAM taken beside a read more gently; a long read's scratch from fewer positions; pieces of 8,192; the CPU taking VRAM's experts; the balance fitted to faster experts by expert; the long run's indexer scores in other forms; K-quant experts a thread a row in other packings.
 - [Small things on the GPU](#small-things-on-the-gpu): kernel rewrites that kept the bits and did not pay, four on Flash-Next and seven at Qwen4-35B-A3B's shapes, and the sixteenth pass's; the twenty-first pass's fetches of more bytes, of other weights and beside other kernels; IQ4_XS's levels from workgroup memory for a prompt's read, and Q4_K's codes by one mask a word; IQ4_XS's levels picked from four words of signed bytes; the seventeenth and eighteenth passes' (a piece's attention with its queries read where used; a product's walk asking a word ahead; the halving by pairs on long rows); the nineteenth pass's (the convolution folded into the delta rule's relay; the indexer's product beside the attention's with no barrier; the attention by class reading its scores in loops, and its classes joined in registers; the relay of 2 or 8 threads a column; a step's new state written behind its picks); the twentieth pass's (a step's state written in place; a short run's products with several rows a workgroup; runs of 3 and 4 asking ahead in the larger products; the relay of Sᵀq̂ carrying the next position's Sᵀk̂); a written pass's hand-off written into RAM by its kernels in other forms (memory the card does not cache; every h′; h′ by hc_ffn_up's kernel); the twenty-second pass's (a short run's experts each read once by kernels that scan its picks; down with the positions together, or asking for all its picks at once, or by eight threads a row; the shared expert's gate and up before the picks).
 - [A step's commands and a prompt's trades](#a-steps-commands-and-a-prompts-trades): encoders filled at the load; the next step's commands made early; scratch for the 35B's pieces; the delta rule in registers; a piece that trades nothing.
 - [Small things in the server](#small-things-in-the-server): Qwen's own sentence at the thinking cap; temperature 0.6 for code; a scripted history to show the note copied into a call.
@@ -470,6 +470,39 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   taking did not end within it: spread thinner, not smaller. Kept: pieces of a GiB one after the
   other, done in some 5 s. (`results/qwen4-35b.md`, "The scratch's RAM taken when a read first needs
   it".)
+- **A long read's scratch from fewer positions** (measured, 2026-12-08, main `306a229`, the chat prompt of
+  10,000 tokens at a full context's load, one job a file, `--scratch-from N`): the 4-bit-experts file
+  926.85 tok/s from 24 positions, 843.14 from 16, 782.52 from 8; UD-IQ4_XS 794.26 from 64, 688.51 from
+  16. Past the copy engine's rooms the experts are laid out over the link in the GPU's queue, and the
+  pair-layer grew from 50 to 57 ms. On 20,000 tokens of this repository's code, where VRAM serves 84% of
+  the picks, the scratch from 32 positions made UD-IQ4_XS 3.8% slower than none (881.47 tok/s for
+  915.38). A fixed threshold cannot be right for both: the scratch is now sized by a balance of the
+  CPU's and the GPU's predicted time (`results/qwen-read.md`, "A long read deep in a context").
+- **Pieces of 8,192 positions for a long read** (priced, 2026-12-08): the rows take about 0.57 MB a
+  position, more than a full context's 3.36 GB of experts at that size, and the GPU's part of the experts
+  is already about 6.5 us a position where all of them on the GPU would be about 7.5. Not built.
+- **The CPU taking VRAM's experts where a pair waits for the GPU** (measured, 2026-12-08): kept, but it
+  gives little: on 20,000 tokens of code UD-IQ4_XS 922.85 tok/s for 913.02, the 4-bit-experts file
+  1,026.36 for 1,027.27 (its GPU pair costs a fourteenth of the CPU's). (`batch.rs`, `scratch_choice`.)
+- **The balance fitted to the faster experts by expert** (measured, 2026-12-08): with UD-IQ4_XS's GPU pair
+  at 0.75 us (the row kernel) for 1.13, and the GPU's part up to the picks growing 0.010 us a position for
+  each 1,000 of context for 0.023 (the long scores), the scratch took more and the CPU less (16.5 ms a
+  piece-layer for 19.0): 1,047.77 tok/s for 1,057.98 on 50,000 tokens, the pairs 0.1 to 0.8 ms longer.
+  The GPU is a pair's bound there; the constants stay as they were. (`batch.rs`, `Balance`.)
+- **The indexer's scores of a long run in other forms** (measured, 2026-12-08, `kbench indexerlong`, a
+  piece of 1,024 at 4,096 to 261,120 positions): IDX_SCORES's own lines with its tile of keys read once
+  for 64 positions gave its words in 0.40 to 17.60 ms a layer (the reads of workgroup memory bound it);
+  the queries read through workgroup memory, 0.41 to 9.02; the key in registers with the first head's
+  chain first, 0.23 to 4.76 but 7% of the words one to three units in the last place apart (the compiler
+  added the heads' sums from the last), as with the four chains side by side and with the sums named
+  from the last. Kept: the last head's chain first, 0.25 to 4.40, every word the same
+  (`engine/src/qwen4_kernels/long_scores.rs`).
+- **K-quant experts by expert a thread a row in other packings and shapes** (measured, 2026-12-08, `kbench
+  kqmany 1024`, a layer of 8,192 pairs, every sum the same): with gate and up in Q4_K, Q5_K or Q6_K 8.33
+  to 10.94 ms for experts_many's 7.02 to 8.48 (with and without each unit read a sum ahead), so those
+  files keep experts_many; 8 pairs a column 11.55 ms on UD-IQ4_XS for 16 pairs' 7.50; the row kernel for
+  gate and up with experts_many's down on its own columns 9.05 for the row kernel's 7.51
+  (`engine/src/kquant_rows.rs`).
 
 ## Small things on the GPU
 

@@ -1434,3 +1434,89 @@ same 19,905,692 bytes (`--save`) on main 70547e4 and on this build. The gates wh
 product with several vectors, on this build: `verify ... --still --batch 46` `c01cb1a95f03ab1d` (8-bit
 file, whose Q8_0 experts keep their kernel) and `7b1ae35bde8da98a` (4-bit experts), every pick the lab's;
 `cargo test` 171 passed. The AVX2 path is as it was. No control was run.
+
+## A long read deep in a context: the scratch from RAM, the indexer's scores, the K-quant experts (2026-12-08)
+
+A long prompt read at a full context's load (16-bit keys, a context of 262,144, 3.361 GB of experts in
+VRAM: 1,899 of the 4-bit-experts file's experts, 1,972 of UD-IQ4_XS's) slowed as it went: on main
+`306a229`, UD-IQ4_XS's pair-layer took 56.9 to 58.5 ms at the start of a prompt of 100,000 tokens of this
+repository's text and 63.1 to 64.5 at its end. Six changes went in, in this order:
+
+1. **UD-IQ4_XS's scratch laid out by the GPU from RAM** (`7d14a5b`), as the 4-bit-experts file's was
+   (direct.rs): a kernel splits an IQ4_XS matrix into codes and factors as `pack_expert` does, to the
+   byte, and copies Q4_K and Q5_K as stored; a Q6_K matrix (blocks of 210 bytes) is packed as before.
+   The chat prompt of 10,000 tokens: 867.48 and 868.46 tok/s for 853.91, the same saved logits.
+2. **The scratch takes as many experts as leave the CPU no longer than the GPU** (`4cd3519`), RAM's
+   most picked first, by the counts alone and costs measured on this PC (`Balance` in batch.rs); with
+   a fixed threshold of 32 the scratch made a text whose picks VRAM serves well (84%) 3.8% slower than
+   no scratch. Switch on against off (`KEYHOLE_BALANCE=0`), one job each: chat 10,000 4-bit experts
+   922.18 for 875.86 tok/s, UD-IQ4_XS 862.25 for 845.26; code 20,000 UD-IQ4_XS 912.62 for 881.59,
+   4-bit experts 1,046.26 for 1,031.43; at the default load 1,008.65 for 987.50 and 883.45 for
+   874.61. Another split between the GPU and the CPU, so a long piece's last bits are other ones.
+3. **The store's RAM given to the scratch piece by piece as the GPU takes it** (`ff6e303`): the scratch
+   reads RAM from position 2,048, where it waited for all 13 pieces until 6,144. Chat 10,000: 939.69
+   for 927.89 (4-bit experts), 873.04 for 861.68 (UD-IQ4_XS), the same bytes.
+4. **The CPU takes VRAM's experts that RAM holds where a pair waits for the GPU** (`f7d6934`,
+   `fbb06aa`; `KEYHOLE_VRAM_CPU=0` off): code 20,000 UD-IQ4_XS 922.85 for 913.02; the 4-bit-experts
+   file 1,026.36 for 1,027.27, whose GPU pair costs a fourteenth of the CPU's.
+5. **The indexer's scores of a long run in a kernel of their own** (`10a97ac`, long_scores.rs;
+   `KEYHOLE_LONG_SCORES=0` off). IDX_SCORES took a piece of 1,024 in two million workgroups, nearly all
+   empty, each key read 256 times: 4.76 ms a layer at position 4,096, 13.40 at 131,072 and 21.83 at
+   261,120 (`kbench indexerlong 1024 3`, each kernel after 256 MiB of other reads); IDX_SCORES_LONG,
+   a thread a block holding its key, the queries read at one address for all threads: 0.25, 2.30 and
+   4.40, every word IDX_SCORES's (0 of 1.2 to 67 million differ at each of five places). Of what grew
+   with the context it was most: 8.6 ms of the 11.6 by which a layer of attention had its picks later at
+   137,000 positions than at 4,096; the choice took 0.15 to 0.65 ms.
+6. **A long piece's K-quant experts by expert a thread a row** (`d56cb24`, `747c6d1`, `c44e7bc`;
+   kquant_rows.rs; `KEYHOLE_KQ_ROWS=0` off): experts_many's sums bit for bit (the same 32 partial sums
+   of each row and pair, added in the same tree as they come), each unit decoded once for 16 pairs and
+   read a sum ahead. A layer of 8,192 pairs (`kbench kqmany`): 6.09 ms for experts_many's 9.20 on
+   UD-IQ4_XS. Only where every gate and up is IQ4_XS: on Q4_K and Q5_K it lost (negative-results).
+
+**Measured**, `KEYHOLE_KV16=1 KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0
+KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_WARM=share $E run MODEL
+engine/fixtures/qwen4-35b-warm-wiki-1200.bin PROMPT --tokens 1 --ctx 262144 --ram-gb 16 --batch 1024
+--head $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf --vram-gb 3.361 --save OUT`, the
+prompts the first N tokens of this repository's text (its docs and the engine's source, put into tokens
+with `$E tokens`), one run each, the two of a line in one rig job but for 100,000 and 140,000 tokens
+(a job each):
+
+| | before | after |
+|---|---|---|
+| UD-IQ4_XS, 100,000 tokens: main `306a229` against `c44e7bc` | 838.37 tok/s, pair-layers 56.9-58.5 to 63.1-64.5 ms | **1,059.98**, 46.3-46.9 to 48.2-49.8 |
+| UD-IQ4_XS, 120,000 tokens, `c44e7bc` | | 1,037.83, 47.0 to 50.5-51.6 |
+| 4-bit experts, 140,000 tokens: `fbb06aa` against `10a97ac` | 996.52, 46.9-47.5 to 54.1-55.8 | **1,070.39**, 44.7-46.0 to 48.2-49.4 |
+| UD-IQ4_XS, 50,000 tokens, `10a97ac`: `KEYHOLE_LONG_SCORES=0` against on | 915.36 | 949.25 |
+| UD-IQ4_XS, 50,000 tokens, `d56cb24`: `KEYHOLE_KQ_ROWS=0` against on | 880.12 (949.25 in a run an hour before) | 1,020.96 |
+| UD-IQ4_XS, 50,000 tokens: the row kernel (`747c6d1`) against it read ahead (`c44e7bc`) | 1,033.89 | 1,055.43 (1,064.52 run again) |
+
+At 137,000 positions a layer of attention had its picks 29.03 ms into the layer before `10a97ac` and
+17.13 after (17.40 and 12.69 at 4,096). What a pair-layer of UD-IQ4_XS is now (50,000 tokens, the last pair):
+each piece's layer up to its picks 16.5 to 16.7 ms, its experts by expert 3.9, the CPU's experts 19 to 20
+ms a piece's layer beside them: the GPU's dense part is the bound.
+
+**Exactness.** Items 1, 3, 5 and 6 keep every sum and its order: the saved logits of the reads above were
+the same bytes with each switch on and off (882bf6dd6ac6 for the 50,000 tokens of UD-IQ4_XS; one run of
+`c44e7bc` gave others and its next run and two at 20,000 tokens the same, on a build without `7ef6dd6`,
+whose race gives such a run). Items 2 and 4 move a long piece's last bits; the reply after a read of the
+chat prompt kept the same most likely token at 597 of 599 positions (4-bit experts, KL 3.9e-3) and 593 of
+599 (UD-IQ4_XS, KL 1.3e-3) against main's. `verify ... --vram-gb 9 --still --batch 23 --long 1`, on
+`c44e7bc`: UD-IQ4_XS every one of 1,840 picks the lab's, KL −1.0e-9, `a1f2936bbd439681`, and with
+`KEYHOLE_BALANCE_SLACK=-1000` (the CPU takes every VRAM expert RAM holds) `e218805667bbaf7a`; the
+4-bit-experts file KL 1.3e-9, `a906e5add8298ef9` and `30ba9cb9711a6419`; the same as before the kernels.
+
+### Not done, not checked
+
+- A read of 254,000 tokens: a rig job is at most 180 s, and 120,000 tokens take 116 s.
+- The written reply after a deep read on the final build; the gates (run on the merged build).
+- The row kernel on UD-Q4_K_M and the XL files (they keep experts_many); Q6_K's scratch from RAM.
+- The attention's own growth with the context (a layer of attention's picks 4.4 ms later at 137,000
+  positions than at 4,096, of which the long scores take about 2.3 and the choice 0.37).
+- The K-quant dense products of a piece. `KEYHOLE_KV16=1 KEYHOLE_SPARE_GB=1.2 $E timing MUX
+  engine/fixtures/qwen4-35b-warm-wiki-1200.bin --ctx 262144 --ram-gb 16 --batch 1024 --vram-gb 3.361`
+  (a piece of 1,024 at position 0, ms a position over the 40 layers): the layers up to their picks take
+  0.60, and UD-IQ4_XS's K-quant products 0.26 of it. Its two Q6_K mixer-up products (8,192 rows of 256
+  inputs, 80 runs) take 0.124 at 1.35 T multiply-adds a second: the batch kernel gives a row 32 threads,
+  and with 8 units a row only 8 of them have one. Its Q5_K attn_qkv_gate (12,288 rows of 2,048) takes
+  0.138 at 5.5 T. A thread a row (kquant_rows.rs) would fit both with PRODUCT's sums; by an estimate, not
+  a measurement, it is worth about a tenth of the read while the GPU is its bound. Not built here.

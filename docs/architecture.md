@@ -173,6 +173,19 @@ piece's picks and every position keeps the bits it has in the piece alone (`batc
 piece of 128 positions or more waits for its CPU experts, one workgroup keeps the card busy until the CPU
 writes a word in RAM, where an idle card would slow its clock for the next layer (`busy.rs`).
 
+Since 2026-12-08 (`results/qwen-read.md`, "A long read deep in a context"): the K-quant files' scratch is laid
+out from RAM by the GPU too (`direct.rs`, `KSPLIT`: IQ4_XS split into codes and factors as `pack_expert` splits
+it, Q4_K and Q5_K copied as stored; Q6_K packed as before), and the store's RAM goes to the scratch piece by
+piece as the driver takes it. A long piece of a pair gives the scratch RAM's most picked experts while the CPU's
+predicted time for the rest stays longer than what the GPU does meanwhile, and where it stays shorter even with
+no scratch, the CPU takes VRAM's experts that RAM holds as well (`batch.rs`, `scratch_choice`, `Balance`: costs
+measured on this PC, the choice by the counts alone, so the same calls choose the same; another split between
+the CPU and the GPU, so a long piece's last bits are other ones). A run of more than 8 positions takes the
+indexer's scores from a kernel of its own, a thread a block holding its key for 64 positions, IDX_SCORES's
+words at a fifth to a seventeenth of its time (`engine/src/qwen4_kernels/long_scores.rs`); and where every gate
+and up is IQ4_XS, a long piece's experts by expert take a thread a row for 16 pairs, each unit decoded once and
+read a sum ahead, experts_many's sums in the same tree (`engine/src/kquant_rows.rs`).
+
 ## How VRAM's hot set changes while a session runs
 
 What the model reads (a tool's result, a file) and what it writes (thinking, code, calls) use

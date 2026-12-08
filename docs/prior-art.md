@@ -1446,7 +1446,9 @@ Its documents give each measured number with the machine it came from, and many 
 - **The GPU also computes misses.**
   - Strata copies a share of the experts the GPU lacks over PCIe and computes them there (`--pcie-frac`), the share
     set from the link and the CPU's measured speed.
-  - Here it was priced and not built (`results/qwen-kernels.md`, "RAM that the GPU can read by itself").
+  - Here it was priced first (`results/qwen-kernels.md`, "RAM that the GPU can read by itself"); since 2026-12-08 a long
+    read's scratch takes RAM's most picked experts while the CPU's predicted time for the rest is longer than the
+    GPU's (`results/qwen-read.md`, "A long read deep in a context").
   - Strata's own measurements show the share paying most where the CPU is weak, and on Windows least: there, moving
     missed experts to the CPU paid more (`docs/AMD_HIP.md`, the table of the share refined from the CPU's speed).
 - **Long prompts read in chunks of 8,192 and more.**
