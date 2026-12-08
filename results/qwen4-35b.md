@@ -2176,3 +2176,33 @@ the same with --tokens 3000 and no sampling flags (the most likely token)
 
 **Not checked:** Flash-Next; a served session (the server's passes whose tokens are forced, and its requests at
 temperature 0, which go through `write`, are sent whole); top-k other than 20; a full context's load.
+
+**What went in.** The app and the launchers set `KEYHOLE_FEW=1` for the files in 4 or 5 bits, beside `--draft 8`; the
+engine's own default stays off.
+
+## A pass's n-gram rows read ahead draft by draft (2026-12-08, night)
+
+A pass's drafts come one by one, and while the CPU waited for each draft step it read ahead the checking run's n-gram
+rows (`rows_ahead`; 16 reads a token at this model's shapes) for the drafts so far. Each such read dropped the reads
+begun for the drafts before it and started them all again, and the last draft had none: the checking run dropped them
+once more and started its own at its start, between the chain's last step and its first submission. Now a read ahead
+whose tokens begin a later list, after the same context, is kept and the rest follow it as a batch of their own
+(`RowReads::extend`: the readers take every batch in flight in order, and `finish` gives them end to end), the drafts'
+final list is read ahead once they are all known, and a checking run that finds its first tokens begun adds the rest.
+`KEYHOLE_ROWS_EXTEND=0`: as before; `=check`: where a run takes reads begun ahead, the rows they read, in order, are held
+against those it would ask for itself, and a difference stops the engine.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_DEEP=0.9 KEYHOLE_FEW=1 [KEYHOLE_ROWS_EXTEND=0|check]   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8
+```
+
+- **On and off in turn in one rig job** (the same tokens: 742 passes, 2,676 drafts made, 2,258 kept): 236.32 tok/s
+  against 234.36. The rows before a run's first submission took 0.05 ms a pass of four against 0.11, and 0.10 a pass of
+  eight against 0.33; a pass of four 15.5 ms against 15.6, of eight 23.8 against 24.0. The wait for the rows where the
+  first layer ends stayed as it was (0.21 and 0.15 ms). A first pair wrote two texts that part at a near tie, its
+  hot sets 6,251 and 6,262 experts.
+- `KEYHOLE_ROWS_EXTEND=check`, a run of its own: the whole reply with no difference; its text and passes those of the
+  first pair's run without the change (746 passes).
+
+**Not checked:** a prompt's batches, which start their own reads as before; Flash-Next, whose n-gram rows share the
+embedding's readers and are not read ahead; a served session.
