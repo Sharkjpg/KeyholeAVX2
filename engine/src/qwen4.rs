@@ -646,6 +646,9 @@ enum Per {
     /// In y, and for a run of SHORT positions or fewer not run at all: a batch's piece's own
     /// kernel, where a step and a short run have another (`Job::long`).
     Long,
+    /// As Long, a workgroup taking so many positions: y is the run's positions over it, rounded
+    /// up (k::idx_scores_long).
+    LongBy(usize),
     /// As None, for runs of up to so many positions alone: a kernel that longer runs have another
     /// for (the delta rule's: `k::delta_relay` for a step and runs of up to 4, `k::delta_runs`
     /// past them).
@@ -774,6 +777,7 @@ impl Job {
             Per::Z => g[2] = count as u32,
             Per::Short => g[1] = if count <= SHORT { count as u32 } else { 0 },
             Per::Long => g[1] = if count > SHORT { count as u32 } else { 0 },
+            Per::LongBy(n) => g[1] = if count > SHORT { count.div_ceil(n) as u32 } else { 0 },
             Per::Upto(most) => g[1] = if count <= most { g[1] } else { 0 },
             Per::Past(most) => g[1] = if count > most { g[1] } else { 0 },
             Per::Between(least, most) => g[1] = if count > least && count <= most { g[1] } else { 0 },

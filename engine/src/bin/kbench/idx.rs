@@ -351,3 +351,98 @@ pub fn bench(pos: usize, rounds: usize) {
     }
     println!("{}", if good { "ALL THE SAME" } else { "SOMETHING DIFFERS" });
 }
+
+/// The indexer of a long run (`indexerlong [COUNT] [ROUNDS]`): a piece of COUNT positions at
+/// 4,096, 65,536, 131,072, 196,608 and 261,120 positions of a context of 262,144, on random
+/// pooled keys and queries. At each place IDX_SCORES as the engine dispatches it and
+/// IDX_SCORES_LONG (long_scores.rs), their words compared at every position and block the run's
+/// rows hold; and the time of each, and of IDX_SELECT on those scores, each after 256 MiB of
+/// other reads (the keys a layer of attention finds are not in the card's cache): ms a layer,
+/// medians of ROUNDS.
+pub fn long(count: usize, rounds: usize) {
+    let gpu = Gpu::new().expect("a GPU");
+    let ctx = 262_144;
+    let f = |v: usize| v as f64;
+    let fill = gpu.kernel(FILL, &[]);
+    let random = |seed: u32, floats: usize| -> Buffer {
+        let b = gpu.storage(floats as u64 * 4);
+        let s = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        gpu.queue.write_buffer(&s, 0, &[seed.to_le_bytes(), [0; 4], [0; 4], [0; 4]].concat());
+        run(&gpu, &[(&fill, &[&b, &s], [1280, 1, 1])]);
+        b
+    };
+    let pooled = random(201, ctx / 4 * 128);
+    let iq = random(202, count * 4 * 128);
+    let row = k::score_row(ctx);
+    let budget = [("BUDGET", f(BLOCKS)), ("ROW", f(row))];
+    let kernels = [
+        (gpu.kernel(&k::idx_scores(), &budget), [(row / k::IDX_TILE) as u32, count as u32, 1]),
+        (gpu.kernel(&k::idx_scores_long(), &budget), [(row / k::LONG_WG) as u32, count.div_ceil(k::LONG_PER) as u32, 1]),
+    ];
+    let select = gpu.kernel(&k::idx_select(), &budget);
+    let scored = [gpu.storage((count * row * 4) as u64), gpu.storage((count * row * 4) as u64)];
+    let chosen = gpu.storage((count * BLOCKS * 4) as u64);
+    let (read, flush, out) = (gpu.kernel(READ, &[]), gpu.storage(256 << 20), gpu.storage(4));
+    let pool = gpu.stamps(6);
+    let mut good = true;
+    for pos in [4096usize, 65_536, 131_072, 196_608, 261_120] {
+        let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        gpu.queue.write_buffer(&params, 0, &k::pos(pos, count));
+        // The words: each kernel into cleared rows, compared where a position sees more blocks
+        // than the budget, at every block it sees.
+        let mut enc = encoder(&gpu);
+        scored.iter().for_each(|s| enc.clear_buffer(s, 0, None));
+        gpu.queue.submit([enc.finish()]);
+        for (i, (pipe, groups)) in kernels.iter().enumerate() {
+            run(&gpu, &[(pipe, &[&params, &iq, &pooled, &scored[i]], *groups)]);
+        }
+        let (a, b) = (words(&gpu, &scored[0], count * row), words(&gpu, &scored[1], count * row));
+        let (mut compared, mut differ) = (0usize, 0usize);
+        for at in 0..count {
+            let blocks = (pos + at + 1) / 4;
+            if blocks > BLOCKS {
+                compared += blocks;
+                differ += a[at * row..][..blocks].iter().zip(&b[at * row..][..blocks]).filter(|(x, y)| x != y).count();
+            }
+        }
+        good &= differ == 0;
+        // The time: each kernel after a flush of the cache, timed alone.
+        let mut t: Vec<[f64; 3]> = vec![];
+        for round in 0..rounds + 1 {
+            let mut enc = encoder(&gpu);
+            let jobs: [(&ComputePipeline, Vec<&Buffer>, [u32; 3]); 3] = [
+                (&kernels[0].0, vec![&params, &iq, &pooled, &scored[0]], kernels[0].1),
+                (&kernels[1].0, vec![&params, &iq, &pooled, &scored[1]], kernels[1].1),
+                (&select, vec![&params, &scored[1], &chosen], [count as u32, 1, 1]),
+            ];
+            for (i, (pipe, buffers, groups)) in jobs.iter().enumerate() {
+                for (p, b, g, timed) in [(&read, vec![&flush, &out], [1280u32, 1, 1], false), (*pipe, buffers.clone(), *groups, true)] {
+                    let bind = gpu.bind(p, &b);
+                    let mut pass = enc.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(p);
+                    pass.set_bind_group(0, &bind, &[]);
+                    pass.dispatch_workgroups(g[0], g[1], g[2]);
+                    drop(pass);
+                    gpu.stamp(&mut enc, pool, 2 * i as u32 + timed as u32, (i == 0 && !timed).then_some(6));
+                }
+            }
+            gpu.queue.submit([enc.finish()]);
+            gpu.wait();
+            let at = gpu.stamped(pool, 6);
+            if round > 0 {
+                t.push([0, 1, 2].map(|i| (at[2 * i + 1] as f64 - at[2 * i] as f64) / 1e6));
+            }
+        }
+        let col = |j: usize| median(&mut t.iter().map(|r| r[j]).collect::<Vec<f64>>());
+        let fmas = (0..count).map(|at| (pos + at + 1) / 4).filter(|&b| b > BLOCKS).sum::<usize>() as f64 * 512.0;
+        println!(
+            "a run of {count} at {pos}: IDX_SCORES_LONG's words against IDX_SCORES's: {differ} of {compared} differ; ms a layer: IDX_SCORES {:.3} ({:.1} T multiply-adds a second), IDX_SCORES_LONG {:.3} ({:.1} T), IDX_SELECT {:.3}",
+            col(0),
+            fmas / col(0) / 1e9,
+            col(1),
+            fmas / col(1) / 1e9,
+            col(2)
+        );
+    }
+    println!("{}", if good { "ALL THE SAME" } else { "SOMETHING DIFFERS" });
+}

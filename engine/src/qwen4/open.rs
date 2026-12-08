@@ -416,6 +416,9 @@ impl Qwen4 {
         let score_row = k::score_row(ctx); // blocks a position's row of the indexer's scores holds
         let idx_scores = make("indexer", (k::idx_scores(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))]));
         let idx_select = make("indexer", (k::idx_select(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))]));
+        // A batch's piece's scores (k::idx_scores_long): IDX_SCORES's words for a fraction of its
+        // reads and workgroups. KEYHOLE_LONG_SCORES=0: IDX_SCORES for every run, as before.
+        let idx_scores_long = (std::env::var("KEYHOLE_LONG_SCORES").as_deref() != Ok("0")).then(|| make("indexer", (k::idx_scores_long(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))])));
         let attn_out = q8(&mut make, d, heads * dim);
         // The router, with the shared expert's gate as its last row: f32 in the file, read as bf16 where every weight is one (`load_halved`).
         let route = [k::f32s as fn(usize, usize) -> String, k::bf16s].map(|source| product(&mut make, "router", source, experts + 1, d, 1));
@@ -702,7 +705,13 @@ impl Qwen4 {
                 rest.push(prod(idx_in, &idx_w, &h, &iqk));
                 rest.push(job(idx_prep, &[&params, &iqk, &idx_qnorm, &rope, &iq, &raw], [5, 1, 1], Per::Y));
                 rest.push(job(idx_pool, &[&params, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X));
-                rest.push(job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y));
+                match idx_scores_long {
+                    Some(long) => {
+                        rest.push(job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Short));
+                        rest.push(job(long, &[&params, &iq, &pooled, &scores], [(score_row / k::LONG_WG) as u32, 1, 1], Per::LongBy(k::LONG_PER)));
+                    }
+                    None => rest.push(job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y)),
+                }
                 rest.push(job(idx_select, &[&params, &scores, &chosen], [1, 1, 1], Per::X));
                 if fetches() {
                     rest.push(fetch_job(fetch_sel, &w_out, FETCH_SEL));

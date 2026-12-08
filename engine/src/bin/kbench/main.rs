@@ -50,6 +50,7 @@
 //!   kbench ramgpu MODEL [GB] [RUNS] [direct|gather] [PARTS]   the GPU computing a share of a layer's experts in RAM
 //!                                       over its link while the CPU computes the rest; their bits (ramgpu.rs)
 //!   kbench indexer POS [ROUNDS]         the indexer's scores and choice, their bits and time against the kernels as they were at main b758312 (idx.rs)
+//!   kbench indexerlong [COUNT] [ROUNDS] a long run's scores and choice deep in a context: IDX_SCORES against IDX_SCORES_LONG, their words and time (idx.rs)
 //!   kbench bar [MOVES] [ROUNDS]         a pass's moves packed into RAM for the copy engine, or into VRAM through the BAR (bar.rs)
 //!   kbench outputs [ROWS] [q4]          the output matrix (or in Q4_0, the head's) for runs of 1 to 8 positions, by each short run's kernel (fuse.rs)
 //!   kbench isa KERNEL [CONSTANT=VALUE ...]   a kernel's machine code as the driver compiles it, through VK_AMD_shader_info (isa.rs)
@@ -206,6 +207,7 @@ fn main() {
         Some("hostgather") => kvroom::host_gather(num(1, 9)),
         Some("ramgpu") => ramgpu::ramgpu(std::path::Path::new(&args[1]), float(2, 4.0), num(3, 200), args.get(4).map_or("direct", |a| a.as_str()), args.get(5).map_or("1234", |a| a.as_str())),
         Some("indexer") => idx::bench(num(1, 131_000), num(2, 7)),
+        Some("indexerlong") => idx::long(num(1, 1024), num(2, 3)),
         Some("bar") => bar::bar(num(1, 26), num(2, 9)),
         Some("outputs") => fuse::outputs(num(1, 248_320), args.get(2).is_some_and(|a| a == "q4")),
         Some("isa") => isa::isa(&args[1..]),

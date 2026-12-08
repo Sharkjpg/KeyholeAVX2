@@ -21,6 +21,7 @@ mod mixer; // write-backs, norms, the head's inputs, the mixer's steps
 mod delta; // the linear attention
 mod attention; // the attention
 mod indexer; // the indexer
+mod long_scores; // the indexer's scores for a long run
 mod router; // the router's picks
 mod experts; // the routed experts in VRAM, the shared one's activation
 mod ple; // the n-gram update
@@ -31,6 +32,7 @@ pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, l
 pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces, delta_chunks, delta_relay, delta_relay_each, delta_relay_hoisted, delta_relay_once, delta_replay};
 pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, attend_class, attend_join, kv16};
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
+pub use long_scores::{LONG_WG, LONG_PER, idx_scores_long};
 pub use router::{pick, pick_host, pick_size, rule};
 pub use experts::{gate_up, experts_in, experts_in_plain, positions_together, together, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
 pub use ple::{ple_c, ple_x, ple_hist};
