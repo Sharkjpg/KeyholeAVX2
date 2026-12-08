@@ -1,13 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.3 (2026-12-08)
 
-- **Thinking as the models' makers have it.** The effort no longer caps how long a reply thinks: the caps (1,024
-  tokens at low to 16,384 at max, 2,048 at the default medium) closed the thinking of a tenth of the replies of a long
-  session, where the makers set none. The effort is the template's instruction to the model (on Qwen4-35B-A3B low,
-  high or xhigh; medium is high), and a reply thinks up to half of its room, the rest left to act. The sampling was
-  already the makers' (temperature 1.0, top_p 0.95, top_k 20, from the model files) (`results/client.md`, "The
-  effort's caps taken out").
+Qwen4-35B-A3B writes 10.6% faster deep in a long context and 3.6% faster otherwise, and reads a tool's result 28 to 35%
+faster at a long context's load; the 4-bit-experts file, one kept reply followed by both builds in one sitting
+(`results/qwen4-35b.md`, "A fourth round on reading and writing"). Every gate prints the hash it printed. A stopped
+request no longer holds the next one, and a reply thinks as long as the model's makers let it. The app's preview runs
+a page made for a build tool through the project's own dev server, and the engine's panel graphs reading's speed
+beside writing's.
+
+### The engine (`engine/`)
+
 - **Qwen4-35B-A3B writes 10.6% faster deep in a long context, 3.6% faster otherwise.** Where a long context leaves
   VRAM few experts, the GPU reads the next layer's weights into its cache while it waits for the CPU's
   (`KEYHOLE_WARM=share`, set by the 4-bit and 5-bit words: UD-IQ4_XS +5%, UD-Q4_K_XL +9% there too); a pass's CPU side
@@ -19,15 +22,24 @@
   holds less than a third of the experts: some 7% faster at a full context, once the first such read has had the GPU
   take the store's RAM (some 5 s beside it, its pieces 5% slower meanwhile); nothing more at the load.
   `KEYHOLE_SCRATCH_RAM=0` turns it off.
-- **What the model's commands leave running ends with the app.** A server or a browser a command started in the
-  background ran on after the app had closed (a session's browser automation left 11 processes, 900 MB). The
-  commands now run in one Windows job that ends with the app (`engine job`, `app/tools/job.mjs`), and a command
-  killed at its time limit or by a stop takes all it started with it. The engine is not in it.
-- **The model is told what its commands left listening.** A command's result says what began or stopped listening
-  on a port since the conversation was last told, with the program and its command line (`app/tools/listening.mjs`).
-  In one session the model started a second dev server on a port the first still held; the second failed, a check
-  of the port found the first one answering, and when that one ended the model took the refused connections for a
-  fault of its page.
+- **A stopped request no longer holds the next one.** The engine read a prompt to its end even after its client had
+  gone: a conversation of 170,832 tokens, stopped five seconds into its read after the engine's start, held a new
+  conversation's first reply for 180 s. Now the read ends after the piece that runs, and the context keeps what was
+  read.
+- **Thinking as the models' makers have it.** The effort no longer caps how long a reply thinks: the caps (1,024
+  tokens at low to 16,384 at max, 2,048 at the default medium) closed the thinking of a tenth of the replies of a long
+  session, where the makers set none. The effort is the template's instruction to the model (on Qwen4-35B-A3B low,
+  high or xhigh; medium is high), and a reply thinks up to half of its room, the rest left to act. The sampling was
+  already the makers' (temperature 1.0, top_p 0.95, top_k 20, from the model files) (`results/client.md`, "The
+  effort's caps taken out").
+- **A conversation with many pictures no longer stops the engine's answers.** Every request sends all of its
+  pictures: one with 36 screenshots was 34.4 MB, past the server's limit of 32 MB, and the refusal reached the app as
+  "The engine does not answer". The limit is 512 MB, and a request past it is told why.
+- **The vision part stays loaded after the first picture.** It was read again for each request with a new picture
+  (0.33 to 0.61 s) and let go after; it now holds 834 MB of RAM and some 95 MB of VRAM from the first picture on.
+
+### The app (`app/`)
+
 - **The preview shows a page from its own server.** A page made for a build tool (Vite's `index.html` loads
   `/src/main.ts`) could not run in the preview, whose server gives the folder's files as they are: it said "could
   not load main.ts". Now a bar over such a page says why and lists the servers on this PC that began to listen
@@ -36,23 +48,23 @@
   reload work. Where the working folder's own dev server runs, its page is shown by itself; where none runs, the bar
   offers to start the page's package's dev script (**Start npm run dev**), and a server started so has a **Stop**.
   A button opens the bar for any page, and a port can be named for a server that ran before the app.
-- **A stopped request no longer holds the next one.** The engine read a prompt to its end even after its client had
-  gone: a conversation of 170,832 tokens, stopped five seconds into its read after the engine's start, held a new
-  conversation's first reply for 180 s. Now the read ends after the piece that runs, and the context keeps what was
-  read.
 - **Reading's speed beside writing's.** The right bar and the Engine screen show the last requests' speeds as two
   graphs, writing over reading the prompt, each on its own scale from 0 (a prompt is read five to ten times faster
   than a reply is written: one graph would need two scales). The pointer over either marks one request in both, with
   its values and a note of the context it held and the tokens it read and wrote. While the engine reads a prompt, its
   speed is the big figure, in the top bar and in the folded strip too, where only writing's was before.
+- **The model is told what its commands left listening.** A command's result says what began or stopped listening
+  on a port since the conversation was last told, with the program and its command line (`app/tools/listening.mjs`).
+  In one session the model started a second dev server on a port the first still held; the second failed, a check
+  of the port found the first one answering, and when that one ended the model took the refused connections for a
+  fault of its page.
+- **What the model's commands leave running ends with the app.** A server or a browser a command started in the
+  background ran on after the app had closed (a session's browser automation left 11 processes, 900 MB). The
+  commands now run in one Windows job that ends with the app (`engine job`, `app/tools/job.mjs`), and a command
+  killed at its time limit or by a stop takes all it started with it. The engine is not in it.
 - **A note when a conversation nears its compaction.** At nine tenths of the size at which the older part is
   replaced by a summary, the page says so once, with the count, so that a new conversation can be begun before
   anything is lost. The model is not sent the note.
-- **A conversation with many pictures no longer stops the engine's answers.** Every request sends all of its
-  pictures: one with 36 screenshots was 34.4 MB, past the server's limit of 32 MB, and the refusal reached the app as
-  "The engine does not answer". The limit is 512 MB, and a request past it is told why.
-- **The vision part stays loaded after the first picture.** It was read again for each request with a new picture
-  (0.33 to 0.61 s) and let go after; it now holds 834 MB of RAM and some 95 MB of VRAM from the first picture on.
 
 ## 0.1.2 (2026-12-07)
 

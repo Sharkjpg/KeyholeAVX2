@@ -46,7 +46,7 @@ Qwen4-35B-A3B (32.4 tok/s), so its number is without it. Every command, setting 
 model's arithmetic unchanged. On its 4-bit-experts file, 0.1.1's engine and 0.1.2's in one sitting,
 each writing the same kept reply: a 10,000-token prompt read at **1,029 tok/s** for 768, the reply
 written at **110 tok/s** for 102. A 100,000-token prompt reads in 101 s, and a scripted Claude Code
-session writes at 164 tok/s. The round after it, against the build it started from in one sitting, writes
+session writes at 164 tok/s. 0.1.3, against the build its round began from (0.1.2's engine) in one sitting, writes
 the same reply at **114.7 tok/s** for 110.7 and at **102 tok/s** for 92.0 deep in a full context of 262,144
 tokens, where a tool result of 256 to 1,024 tokens reads 28 to 35% faster and a long read 7.6% faster.
 llama.cpp was not measured again ([results/qwen4-35b.md](results/qwen4-35b.md), "A second round on
