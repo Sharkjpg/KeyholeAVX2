@@ -212,7 +212,7 @@ impl Qwen4 {
         for (to, from, bytes) in &pair.own {
             enc.copy_buffer_to_buffer(from, 0, to, 0, second.count as u64 * bytes);
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         let ring = k::ring(start, first.count, first.count, self.copies);
         self.gpu.queue.write_buffer(&self.params, 0, &k::run(second.pos, second.count, 0, ring));
         if self.times.is_some() {

@@ -85,7 +85,7 @@ pub fn kernel_checks(model: &Path) -> io::Result<()> {
                     run(&mut pass, &kernel, &bind, kernels::groups(rows));
                 }
             }
-            gpu.queue.submit([enc.finish()]);
+            gpu.submit([enc.finish()]);
         };
         job(0, 1);
         let mut got = vec![0f32; rows];
@@ -195,7 +195,7 @@ fn iq4nl_kernels(gpu: &Gpu, store: &mut Store, x: &[f32], xb: &wgpu::Buffer) -> 
                 run(&mut pass, &down, &bind_out, ((n / rows) as u32, 1));
             }
         }
-        gpu.queue.submit([enc.finish()]);
+        gpu.submit([enc.finish()]);
     };
     job(0, 1);
     let mut got = vec![0f32; n];

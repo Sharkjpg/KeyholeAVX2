@@ -511,7 +511,7 @@ impl Qwen4 {
             // What the packer wrote into the slots, seen by the checking run (`Gpu::host_barrier`).
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
             self.gpu.host_barrier(&mut enc);
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
         }
         if let Some(t) = &mut self.times {
             (parts[4], parts[6]) = (waited, 1.0);
@@ -705,7 +705,7 @@ impl Qwen4 {
             let (head, row) = (self.head.as_ref().expect("a pass has its head"), (16 * d) as u64);
             let mut again = self.gpu.device.create_command_encoder(&Default::default());
             again.copy_buffer_to_buffer(&head.saved, (at - first - 1) as u64 * row, &head.last, 0, row);
-            self.gpu.queue.submit([again.finish()]);
+            self.gpu.submit([again.finish()]);
             self.head_run(at, &run[at - first..][..1], 1, false, None, 0);
         }
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
@@ -725,7 +725,7 @@ impl Qwen4 {
             enc.copy_buffer_to_buffer(&head.saved, (kept - 1) as u64 * row, &head.last, 0, row);
         }
         if behind() || history.is_some() {
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
         }
         (self.pos, self.stats.tokens) = (first + kept, self.stats.tokens - (count - kept));
         self.routed.truncate(kept * layers * used);
@@ -782,7 +782,7 @@ impl Qwen4 {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &g.jobs[checked as usize], count);
         self.gpu.kernels_done(&mut enc, g.events[0]);
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         true
     }
 
@@ -811,7 +811,7 @@ impl Qwen4 {
             dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, std::slice::from_ref(&g.last_row), 1);
         }
         self.step_kernels(&mut enc, g.events[2]);
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
     }
 
     /// The CPU's part of `guess_step`, which the step waits for on the GPU. Once the GPU has found
@@ -1030,7 +1030,7 @@ impl SplitRun<'_> {
             if end == self.layers {
                 self.end(&mut enc, count, clock);
             }
-            self.gpu.queue.submit([std::mem::replace(&mut enc, encoder()).finish()]);
+            self.gpu.submit([std::mem::replace(&mut enc, encoder()).finish()]);
             first.get_or_insert_with(Instant::now);
             from = end;
         }

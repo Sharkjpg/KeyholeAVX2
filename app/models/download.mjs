@@ -6,7 +6,12 @@
 // time: a file asked for meanwhile waits its turn, queued, in the order asked, so that a part two files share comes
 // once. A download is refused at once where the drive lacks room for what is still to come of it and of the downloads
 // before it, with 2 GB to spare. Besides: a file's shards checked against their SHA-256 on demand, and a file deleted.
-// The only requests the app makes of its own are these, and only when the person asks for a file.
+// A file here whose shard has earlier releases at its size (catalog.mjs, `older`) is read once, in the background and
+// only while no engine runs, to learn which release it is; the SHA-256 read are kept in `sums` by each file's path, size
+// and time of writing, so that a file is read once, not at every start. An earlier release is updated by its download,
+// which comes into NAME.part as any other and takes the file's name over it once checked (refused while an engine
+// runs, as it may read the file). The only requests the app makes of its own are these, and only when the person asks
+// for a file.
 import fs from "node:fs";
 import path from "node:path";
 import { ITEMS, url, where } from "./catalog.mjs";
@@ -34,9 +39,11 @@ export const present = (models, item, shard) => {
 const UNDER_WAY = ["starting", "downloading", "checking"];
 
 /** The downloads of the app: `folder()` is the models' folder now, `tell()` asks the page to be told (at most twice a
- *  second while bytes come), `done(id)` hears of a file whose shards are all there. `get` fetches and `catalog` is what
- *  can be downloaded (fetch and ITEMS, or the checks' stand-ins). `running()`: whether the engine runs (no delete then). */
-export function downloads({ folder, tell, done = () => {}, say = () => {}, get = fetch, catalog = ITEMS, running = () => false }) {
+ *  second while bytes come), `done(id, { updated })` hears of a file whose shards are all there (`updated`: it replaced
+ *  an earlier release). `get` fetches and `catalog` is what can be downloaded (fetch and ITEMS, or the checks'
+ *  stand-ins). `running()`: whether the engine runs (no delete, update or reading of a file for its release then).
+ *  `sums`: the file the SHA-256 read are kept in (none: they are kept while the app runs). */
+export function downloads({ folder, tell, done = () => {}, say = () => {}, get = fetch, catalog = ITEMS, running = () => false, sums = null }) {
     const jobs = new Map(); // an item's id: { kind, state, file, got, of, rate, error, abort }
     const queue = []; // the ids of the downloads that wait their turn, in the order asked
     let told = 0;
@@ -48,13 +55,46 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
     /** The download under way, if one is: its item's id. */
     const current = () => [...jobs].find(([, j]) => j.kind === "download" && underWay(j))?.[0];
 
-    /** What the page shows: each item, whether its shards are here, how much of them came, and its job's state (a
-     *  queued download with its place in the queue). */
+    // The SHA-256 read of files here, by path, each with the file's size and time of writing then: a file written since
+    // is read again.
+    let kept = {}, reading = null;
+    try { if (sums) kept = JSON.parse(fs.readFileSync(sums, "utf8")); } catch {}
+    const stamp = file => { const s = fs.statSync(file, { throwIfNoEntry: false }); return s ? `${s.size} ${s.mtimeMs}` : null; };
+    const known = file => (kept[file] && kept[file].stamp === stamp(file) ? kept[file].sha256 : undefined);
+    /** Keeps a file's SHA-256, read or checked, with the file's size and time of writing now. */
+    function keep(file, sha) {
+        kept[file] = { stamp: stamp(file), sha256: sha };
+        if (!sums) return;
+        try { fs.mkdirSync(path.dirname(sums), { recursive: true }); fs.writeFileSync(sums + ".new", JSON.stringify(kept, null, 1)); fs.renameSync(sums + ".new", sums); } catch {}
+    }
+    /** Whether a shard here is an earlier release of the catalog's (its SHA-256 among the shard's `older`): undefined
+     *  while that is not known, false where the shard has no earlier release or is not here. */
+    const olderShard = (item, shard) => {
+        if (!shard.older || !here(item, shard)) return false;
+        const sha = known(at(item, shard));
+        return sha === undefined ? undefined : shard.older.includes(sha);
+    };
+    const older = item => item.shards.some(s => olderShard(item, s) === true);
+    /** Reads the SHA-256 of one shard here whose release is not known, while no engine runs and no other is read. */
+    function learn() {
+        if (reading || running()) return;
+        for (const item of catalog) for (const s of item.shards) {
+            if (olderShard(item, s) !== undefined) continue;
+            const file = (reading = at(item, s));
+            sha256(file).then(sha => keep(file, sha), () => {}).finally(() => { reading = null; soon(true); });
+            return;
+        }
+    }
+
+    /** What the page shows: each item, whether its shards are here and whether one is an earlier release, how much of
+     *  them came, and its job's state (a queued download with its place in the queue). */
     function view() {
+        learn();
         return catalog.map(item => {
-            const job = jobs.get(item.id), shards = item.shards.map(s => ({ name: s.name, size: s.size, here: here(item, s), part: size(at(item, s) + ".part") ?? 0 }));
-            return { id: item.id, folder: where(folder(), item), here: shards.every(s => s.here), size: item.shards.reduce((n, s) => n + s.size, 0),
-                got: shards.reduce((n, s) => n + (s.here ? s.size : s.part), 0), part: shards.reduce((n, s) => n + (s.here ? 0 : s.part), 0), shards,
+            const job = jobs.get(item.id), shards = item.shards.map(s => ({ name: s.name, size: s.size, here: here(item, s), older: olderShard(item, s) === true, part: size(at(item, s) + ".part") ?? 0 }));
+            const whole = s => s.here && !s.older; // an earlier release comes again, as a shard not here does
+            return { id: item.id, folder: where(folder(), item), here: shards.every(s => s.here), older: shards.some(s => s.older), size: item.shards.reduce((n, s) => n + s.size, 0),
+                got: shards.reduce((n, s) => n + (whole(s) ? s.size : s.part), 0), part: shards.reduce((n, s) => n + (whole(s) ? 0 : s.part), 0), shards,
                 job: job && { state: job.state, file: job.file, got: job.got, of: job.of, rate: job.rate, error: job.error, bad: job.bad, place: job.state === "queued" ? queue.indexOf(item.id) + 1 : 0 } };
         });
     }
@@ -64,10 +104,12 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         for (const other of catalog) for (const s of other.shards) if (s.sha256 && s.sha256 === shard.sha256 && s !== shard && size(at(other, s)) === s.size) return at(other, s);
         return null;
     };
-    /** What is still to come of an item: each shard that is not here, has no twin here and none coming in a download
-     *  before it (`before`, those items), less what of it came already. */
+    /** A shard whose download is done: here, and not an earlier release. */
+    const fine = (item, shard) => here(item, shard) && !olderShard(item, shard);
+    /** What is still to come of an item: each shard that is not here (or is an earlier release), has no twin here and
+     *  none coming in a download before it (`before`, those items), less what of it came already. */
     const owed = (item, before = []) => item.shards.reduce((n, s) => {
-        if (here(item, s) || twin(s) || before.some(b => b.shards.some(o => o.sha256 === s.sha256 && !here(b, o)))) return n;
+        if (fine(item, s) || twin(s) || before.some(b => b.shards.some(o => o.sha256 === s.sha256 && !fine(b, o)))) return n;
         return n + s.size - Math.min(size(at(item, s) + ".part") ?? 0, s.size);
     }, 0);
     /** Refuses a download the drive has no room for: what is still to come of it and of the downloads before it, and 2 GB
@@ -79,13 +121,14 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         }
     }
 
-    /** One shard: linked to its twin where there is one, else into its .part from where that ends, then checked, then named. */
+    /** One shard: linked to its twin where there is one, else into its .part from where that ends, then checked, then
+     *  named (over an earlier release of it, where that is here). */
     async function fetchShard(job, item, shard) {
         const dir = where(folder(), item), target = at(item, shard), part = target + ".part";
-        if (here(item, shard)) return;
+        if (fine(item, shard)) return;
         fs.mkdirSync(dir, { recursive: true });
         const same = twin(shard);
-        if (same) {
+        if (same && !here(item, shard)) {
             try { fs.linkSync(same, target); say(`models: ${shard.name} linked to the same bytes already here`); return; } catch {} // another drive: fetched
         }
         let have = size(part) ?? 0;
@@ -121,7 +164,10 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
             fs.rmSync(part, { force: true });
             throw new Error(`${shard.name} is not the file expected (its SHA-256 differs), so it was deleted: start the download again`);
         }
-        fs.renameSync(part, target);
+        try { fs.renameSync(part, target); } catch (e) {
+            throw new Error(`${shard.name} came whole, but could not take its name (${e.code ?? e.message}): stop whatever reads it, then start it again`);
+        }
+        keep(target, hash);
     }
 
     /** Runs `work` as the item's job of `kind` (a download or a check): its state told as it goes, its end said in the
@@ -138,7 +184,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
             if (!j.bad) jobs.delete(id);
             else Object.assign(j, { state: "error", error: `${j.bad.join(", ")} differ${j.bad.length === 1 ? "s" : ""} from the SHA-256 expected: delete the file and ${item.made ? "make" : "download"} it again` });
             say(`models: ${what} of ${item.id} done after ${((Date.now() - t0) / 1000).toFixed(0)} s`);
-            if (!j.bad) done(id);
+            if (!j.bad) done(id, { updated: !!j.updated });
         } catch (e) {
             if (j.abort.signal.aborted) Object.assign(j, { state: j.cancelled ? "cancelled" : "paused", rate: 0 });
             else Object.assign(j, { state: "error", error: e.cause?.message ?? e.message, rate: 0 });
@@ -155,16 +201,23 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         if (id) begin(id);
     }
     /** A download under way: the room for it looked at again (others may have filled the drive meanwhile), then its
-     *  missing shards, one after another. */
-    const begin = id => job(id, "download", "a download", async (j, it) => { room(it, []); for (const shard of it.shards) await fetchShard(j, it, shard); });
+     *  missing shards and its earlier releases, one after another. */
+    const begin = id => job(id, "download", "a download", async (j, it) => {
+        room(it, []);
+        j.updated = older(it);
+        if (j.updated && running()) throw new Error("the engine may read this file: stop it first, then update it");
+        for (const shard of it.shards) await fetchShard(j, it, shard);
+    });
 
-    /** Downloads a file's missing shards, or queues it while another downloads. A file made on this PC is not
-     *  downloaded; one the drive has no room for is refused. */
+    /** Downloads a file's missing shards, or its newer release over an earlier one here, or queues it while another
+     *  downloads. A file made on this PC is not downloaded; one the drive has no room for is refused, and so is an
+     *  update while the engine runs. */
     function start(id) {
         const item = find(id), j = jobs.get(id);
         if (item.made || item.checking || item.shards.some(s => !s.sha256)) throw refuse(409, item.made ? `${item.id} is not downloaded: it is ${item.made}` : `${item.id} is being checked on the engine: not offered yet`);
         if (j?.state === "queued" || (j?.kind === "download" && underWay(j))) return; // asked for already
         if (underWay(j)) throw refuse(409, `${item.id} is being checked: stop the check first`);
+        if (older(item) && running()) throw refuse(409, "the engine may read this file: stop it first, then update it");
         const now = current(), before = [now, ...queue].filter(Boolean).map(find);
         room(item, before);
         if (!now) return begin(id);
@@ -173,7 +226,8 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         say(`models: ${item.id} queued after ${before.length} download${before.length === 1 ? "" : "s"}`);
         soon(true);
     }
-    /** Reads each shard that is here and compares its SHA-256 with the catalog's; one that differs is named, not deleted. */
+    /** Reads each shard that is here and compares its SHA-256 with the catalog's; one that differs is named, not deleted.
+     *  An earlier release is not named: it is shown as such. */
     function check(id) {
         const item = find(id);
         if (!item.shards.some(s => s.sha256 && here(item, s))) throw refuse(409, `none of ${item.id}'s shards with a known SHA-256 is here`);
@@ -183,7 +237,9 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
             for (const shard of item.shards.filter(s => s.sha256 && here(item, s))) {
                 Object.assign(j, { state: "checking", file: shard.name, got: 0, of: shard.size });
                 soon(true);
-                if ((await sha256(at(item, shard), { signal: j.abort.signal, progress: n => { j.got = n; soon(); } })) !== shard.sha256) (j.bad ??= []).push(shard.name);
+                const sha = await sha256(at(item, shard), { signal: j.abort.signal, progress: n => { j.got = n; soon(); } });
+                keep(at(item, shard), sha);
+                if (sha !== shard.sha256 && !shard.older?.includes(sha)) (j.bad ??= []).push(shard.name);
             }
         });
     }
@@ -198,7 +254,8 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         soon(true);
     }
     /** What a cancel deletes of a file: its shards' parts, and while the file is not whole, the shards that came whole
-     *  (a file made on this PC keeps its shards; a shard linked from another file is only this file's name for it). */
+     *  (a file made on this PC keeps its shards; a shard linked from another file is only this file's name for it; an
+     *  earlier release whose update is cancelled stays). */
     function drop(item) {
         const whole = item.shards.every(s => here(item, s));
         for (const s of item.shards) {
@@ -224,5 +281,5 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         if (item) { drop(item); say(`models: what came of ${item.id} was deleted`); }
         soon(true);
     }
-    return { view, start, check, remove, pause, cancel, busy: () => [...jobs.values()].some(j => underWay(j) || j.state === "queued") };
+    return { view, start, check, remove, pause, cancel, keep, older: id => older(find(id)), busy: () => [...jobs.values()].some(j => underWay(j) || j.state === "queued") };
 }

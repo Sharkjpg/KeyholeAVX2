@@ -318,7 +318,7 @@ impl Qwen4 {
         for a in missing {
             let mut enc = encoder(&self.gpu);
             self.encode_start(&mut enc, a.count as u64 * one, self.hist.0 == 0, clock);
-            next.push(Made { of: a, enc, done: 0, tail: None });
+            next.push(Made { of: a, enc, done: 0, tail: None, pieces: vec![] });
         }
         next.sort_by_key(|m| kept.iter().position(|k| *k == m.of));
         let (mut since, mut encoding, mut mark) = (t0, 0.0, Instant::now());
@@ -326,11 +326,11 @@ impl Qwen4 {
         // When the first layer went to the GPU, and when the last layer's CPU part ended (`Times::around`).
         let (first_sent, mut layers_done);
         match made {
-            Some(Made { enc, tail, .. }) => {
+            Some(Made { enc, tail, pieces, .. }) => {
                 // The layers, then the last join and the output (`Made`): the GPU crosses from the
                 // one to the other while it waits for the CPU's sum of the last layer.
-                self.gpu.queue.submit([enc.finish()]);
-                self.gpu.queue.submit(tail.map(|tail| tail.finish()));
+                self.gpu.submit(pieces.into_iter().chain([enc.finish()]));
+                self.gpu.submit(tail.map(|tail| tail.finish()));
                 (first_sent, layers_done) = (Some(Instant::now()), None);
                 drop(stale);
                 // With the warm-up in every run (KEYHOLE_WARM=64, the 8-bit words) the commands are made
@@ -488,17 +488,21 @@ impl Qwen4 {
                 // 40 of the GPU's gaps of some 49 µs between two submissions (`kbench gaps`).
                 let mut ends: Vec<usize> = std::iter::successors(Some(1), |&e: &usize| Some(2 * e + 1)).take_while(|&e| e < layers).collect();
                 ends.push(layers);
-                let make = |m: &Qwen4, enc: &mut wgpu::CommandEncoder, l: usize| {
+                // A chunk's layers in command buffers of `piece_layers` at most (`pieces`, made before `enc`'s).
+                let mut pieces: Vec<wgpu::CommandBuffer> = vec![];
+                let make = |m: &Qwen4, enc: &mut wgpu::CommandEncoder, pieces: &mut Vec<wgpu::CommandBuffer>, l: usize| {
                     m.encode_layer(enc, l, count, checked, clock);
                     m.encode_join(enc, l, rows, clock);
                     if l + 1 == layers {
                         m.encode_end(enc, count, wanted, checked, clock);
+                    } else if encode::piece_layers(m.warm_now) > 0 && (l + 1) % encode::piece_layers(m.warm_now) == 0 {
+                        pieces.push(std::mem::replace(enc, encoder(&m.gpu)).finish());
                     }
                 };
                 let mut enc = encoder(&self.gpu);
                 self.encode_start(&mut enc, rows, early.is_some(), clock);
-                (0..ends[0]).for_each(|l| make(self, &mut enc, l));
-                self.gpu.queue.submit([std::mem::replace(&mut enc, encoder(&self.gpu)).finish()]);
+                (0..ends[0]).for_each(|l| make(self, &mut enc, &mut pieces, l));
+                self.gpu.submit(pieces.drain(..).chain([std::mem::replace(&mut enc, encoder(&self.gpu)).finish()]));
                 (first_sent, layers_done) = (Some(Instant::now()), None);
                 drop(stale);
                 let (mut made, mut k) = (ends[0], 1); // layers made, and the chunk being made
@@ -508,11 +512,11 @@ impl Qwen4 {
                         let from = if k > 1 { ends[k - 2] } else { 0 };
                         let share = ((l - from + 1) * (ends[k] - ends[k - 1])).div_ceil(ends[k - 1] - from);
                         while made < (ends[k - 1] + share).min(ends[k]) {
-                            make(self, &mut enc, made);
+                            make(self, &mut enc, &mut pieces, made);
                             made += 1;
                         }
                         if l + 1 == ends[k - 1] {
-                            self.gpu.queue.submit([std::mem::replace(&mut enc, encoder(&self.gpu)).finish()]);
+                            self.gpu.submit(pieces.drain(..).chain([std::mem::replace(&mut enc, encoder(&self.gpu)).finish()]));
                             k += 1;
                         }
                     }

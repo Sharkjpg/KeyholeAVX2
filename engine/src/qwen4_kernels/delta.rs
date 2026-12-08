@@ -519,6 +519,18 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 /// (kbench engine, a piece at 8,192, the layers up to their picks) a piece of 1,024 took 624.04
 /// and 626.84 ms for 644.06 and 647.40, a piece of 300 178.94 and 178.65 for 184.29 and 184.07.
 pub fn delta_pieces() -> String {
+    pieces(true)
+}
+
+/// `delta_pieces` for runs of more than 8 positions alone: its chunks' walk, without the walk of a
+/// run of 8 or fewer beside it. Every word of the output and of each copy of the state is DELTA's
+/// (`kbench rewrites delta`).
+pub fn delta_chunks() -> String {
+    pieces(false)
+}
+
+/// `delta_pieces`, or with `short` false `delta_chunks`.
+fn pieces(short: bool) -> String {
     let source = delta_runs();
     let head = "    for (var at = 0u; at < pp.count; at++) {\n";
     let end = "        out[(at * VALUES + j) * DK + t] = normed * (1.0 / (1.0 + exp(-p[pb + z + j * DK + t])));\n    }\n";
@@ -530,7 +542,10 @@ pub fn delta_pieces() -> String {
     assert_eq!((chunked.matches("ks[").count(), chunked.matches("qs[").count()), (256, 128), "delta_runs' rows");
     let chunked = chunked.replace("ks[", "ksc[e * DK + ").replace("qs[", "qsc[e * DK + ");
     let chunked = swap(&chunked, "        o = o * SCALE;\n        let normed = o * inverseSqrt(total(t, o * o) / f32(DK) + EPS) * gamma[t];\n        out[(at * VALUES + j) * DK + t] = normed * (1.0 / (1.0 + exp(-p[pb + z + j * DK + t])));\n    }\n", CHUNK_TAIL);
-    let body = format!("    if (pp.count <= 8u) {{\n{walk}    }} else {{\n{chunked}    }}\n");
+    let body = match short {
+        true => format!("    if (pp.count <= 8u) {{\n{walk}    }} else {{\n{chunked}    }}\n"),
+        false => format!("    {{\n{chunked}    }}\n"),
+    };
     let source = format!("{}{body}{}", &source[..a], &source[b..]);
     swap(&source, "var<workgroup> red: array<f32, 128>;\n", "var<workgroup> red: array<f32, 128>;\nvar<workgroup> qsc: array<f32, 1024>; // a chunk's q̂: [position][DK]\nvar<workgroup> ksc: array<f32, 1024>; // its k̂\nvar<workgroup> osc: array<f32, 1024>; // its outputs before their norms\nvar<workgroup> sq: array<f32, 2048>;  // the squares and their sums: [16][DK]\n")
 }

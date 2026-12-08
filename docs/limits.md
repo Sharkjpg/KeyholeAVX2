@@ -30,8 +30,9 @@ number, it is here with its record; where they have none, this page says so rath
 - **Another program's GPU memory stalls the engine.** The engine sizes VRAM once, at the load, and
   gives none back while it runs. Beside an engine that left 0.5 GB free, another program could take
   1.07 GB before Windows began to move the engine's memory, and from then on each token waited 0.6
-  to 2.0 s, until the memory was given back. The launch scripts and the app leave 1.2 GB
-  (`KEYHOLE_SPARE_GB`); a browser's first seconds with a video page took 1.2 GB. Once, in a real
+  to 2.0 s, until the memory was given back. The launch scripts and the app leave 0.6 GB
+  (`KEYHOLE_SPARE_GB`), which stays free while the engine runs; a browser's first seconds with a video page took
+  1.2 GB, which the app's "Room left on the GPU for other programs" can keep. Once, in a real
   session, Windows logged a timeout of the GPU's engine a moment after a browser was opened beside
   an idle engine; that is not explained (`results/qwen-vram.md`).
 - **End an engine through its script.** Ended in the middle of its GPU work (by bash's `kill`, for

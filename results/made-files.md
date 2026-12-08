@@ -38,7 +38,10 @@ sha256sum $OUT/head.gguf.part $HEAD4Q
 ```
 
 Its last line `made 32 tensors, 1069870560 bytes`; both hashes
-`7930a8cbf4f2f007cd7bbff9837f894d88b7b4aed0775b003d6774cfbf4ff96f`.
+`f4d475ad5dfb93a65c66a454fcb35ffa0fb6004278104513bdcdd9c05eb39988` with the head's release of 2026-12-07 (checked on
+2026-12-08 against `llama-quantize --allow-requantize --output-tensor-type q4_0 --token-embedding-type q4_0 IN OUT
+Q4_0`, b12977, which gave the same hash), and `7930a8cbf4f2f007cd7bbff9837f894d88b7b4aed0775b003d6774cfbf4ff96f`
+with the release before it ([qwen4-35b.md](qwen4-35b.md), "The drafting head of 2026-12-07").
 
 ```
 $E make experts-iq4nl $MQ4 --against $MQ4E              # 33.1 s

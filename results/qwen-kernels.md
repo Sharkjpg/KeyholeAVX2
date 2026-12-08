@@ -4571,3 +4571,205 @@ places.
   timed.
 - Flash-Next's speed was not timed (its gates ran).
 - Why the CPU's experts took less time at the full context's load with the sum written into VRAM.
+
+# The twenty-first pass: weights read into the card's cache beside the kernels that wait, and a layer's mixer and the rest in one compute pass
+
+Qwen4-35B-A3B's 4-bit-experts file with its head as the app serves it, as in the passes before. The question:
+what is left of a written pass's layers up to their picks above the time their bytes take, and what of it goes
+with every bit kept. On main (`13057a4`) a pass of one position spent 5.74 and 5.75 ms there on the GPU's clock
+(the like-for-like command, below), for some 3.6 ms of bytes at 540 GB/s. Two changes are kept, neither of which
+changes a kernel's arithmetic; six more were measured and are not kept. No control was run.
+
+**In short:**
+- **Where the time above the bytes is** (`kbench kinds 10300`, ms of a step's 40 layers in the step against their
+  bytes at 540 GB/s): the delta rule 0.562 (0.233), the four mixer products 0.933 (0.66), the indexer's five kernels
+  0.333 (0.073), the attention's scores, classes and join 0.402, the router's product 0.272 (0.078) and its picks
+  0.189, the two write-backs 0.207 (0.023), the linear layers' output product 0.590 (0.495). The large products run
+  near the memory's rate (the linear layers' input 1.519 for 1.493).
+- **A small product read cold waits on the memory.** Alone, its runs one after another, so that its weights were in
+  the card's 64 MB cache from the round before, the router's 40 runs took 0.141 ms and the indexer's q and k
+  projections' 10 runs 0.059; in the step, where every layer's weights come cold from VRAM, 0.272 and 0.154.
+- **Built: weights read into the cache beside a kernel that waits** (`k::fetch`, qwen4.rs `fetches`;
+  `KEYHOLE_FETCH=0`: none, as before). A kernel of 16 workgroups reads a buffer's words and writes nothing that a
+  kernel reads. Dispatched right after a kernel that waits more than it reads, with a sink of its own, so that
+  wgpu puts no barrier before it, it runs beside that kernel, and a product a few kernels on finds its weights in
+  the cache. Five, by the trials below: the router's weights (1 MB) beside the write-back after the token mixer, in
+  every layer; in the attention layers the indexer's projections (2.5 MiB) beside the attention mixer's down
+  product, the attention's output product's first 2 MiB beside the indexer's choice and its next 4 MiB beside the
+  attention by class; in the linear layers their output product's first 4 MiB beside the delta rule. A step and a
+  short run have them; a prompt's pieces, whose products read each weight for many positions, do not.
+- **Built: a layer's mixer and the rest up to its picks in one compute pass**, where the layer has the picks'
+  hand-off and records nothing (encode.rs `one_pass`; `KEYHOLE_ONE_PASS=0`: two, as before). A dispatch in a pass
+  of its own costs 4.06 us where one after another in a pass costs 1.13 (`kbench gaps`).
+- **kbench** (`engine 10300 N 15`, ms up to the picks, as before and as built in turn, two pairs): a step 5.89 and
+  5.87 to 5.64 and 5.64; a run of 2 6.63 and 6.62 to 6.40 and 6.40; of 3 7.74 and 7.75 to 7.54 and 7.54; of 4
+  7.89 and 7.89 to 7.67 and 7.66. The shared and VRAM experts as they were (1.89 to 1.89 and 1.90).
+- **The engine** (main and this build, the same tokens in the same passes): at the word's load a pass of one
+  position's layers up to their picks took 5.74 and 5.75 ms to 5.44 and 5.45, of two 6.35 and 6.36 to 6.09, of
+  three 7.28 and 7.29 to 7.06 and 7.07, of four 8.17 and 8.23 to 7.85; written 117.29 and 117.69 to 122.18 and
+  119.89 tok/s. At a full context's load the layers up to their picks took 4.45 to 4.51 to 4.28 to 4.30 a pass of
+  one position, and the written speed went with the place in the job: the CPU's experts set the pass there.
+- **Not kept** (`docs/negative-results.md`): fetches of more bytes or with more workgroups; fetches of the mixers'
+  products, the shared expert and the delta rule's state; the next layer's mixer read beside the VRAM experts; the
+  shared expert's products beside the VRAM experts' with no barrier between them; the indexer's product before the
+  attention's.
+
+## How it was measured
+
+kbench at Qwen4-35B-A3B's shapes with the engine's four copies of the recurrent state, at position 10,300; each
+comparison in turn in one rig job. kbench builds a step as the engine has it, the fetches and the one pass
+included (`KEYHOLE_FETCH=0 KEYHOLE_ONE_PASS=0`: as before); `KBENCH_FETCH` puts other fetches in their places for
+the trials.
+
+```
+K=engine/target/release/kbench.exe
+KBENCH_MODEL=35b KBENCH_COPIES=4 [KEYHOLE_FETCH=0] [KEYHOLE_ONE_PASS=0] $K engine 10300 N 15   # a run of N as qwen4.rs submits it
+KBENCH_MODEL=35b KBENCH_COPIES=4 KBENCH_FETCH=PLACE:MIB[@W],... [KBENCH_FETCH_GROUPS=G] $K engine 10300 1 15
+#   PLACE: the kernel a fetch goes beside (wb the write-back after the token mixer, md the attention mixer's down
+#   product, delta, conv, sel the indexer's choice, sco the attention's scores, cls the attention by class, rt the
+#   router, vx the VRAM experts' gate and up, which reads the next layer's mixer); W: which weights (model.rs `fetched`)
+KBENCH_MODEL=35b KBENCH_COPIES=4 KBENCH_VRAM_ORDER=1|2|3 $K engine 10300 N 15   # the shared expert beside the VRAM experts
+KBENCH_MODEL=35b KBENCH_COPIES=4 KBENCH_IDX_FIRST=1 $K engine 10300 1 15        # the indexer's product before the attention's
+KBENCH_MODEL=35b KBENCH_COPIES=4 $K kinds 10300 ; $K gaps
+```
+
+The engine: the round's like-for-like command (`run` of the 4-bit-experts file with its head's 4-bit copy, 16 GB of
+RAM, `KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1
+KEYHOLE_WARM=share`, following the kept drawn reply of 600 tokens to the 10,000-token session-like prompt with
+`--follow`; at a full context's load also `KEYHOLE_KV16=1 --ctx 262144 --vram-gb 3.361`), main `13057a4` and this
+build from one folder, in turn in one rig job. Every run printed, against the kept run, the same most likely token
+at 599 of 599 positions and KL 0.00e0.
+
+## The fetches
+
+Read cold, a product of a megabyte or two spends more on its first loads than on its bytes; read beside a kernel
+that waits (the write-backs, the indexer's choice, the attention's classes, the delta rule's walks), the bytes come
+while the memory would idle. Each fetch must end before the kernel beside it does: the barrier before the next kernel
+waits for all that runs.
+
+`kbench engine 10300 1 15`, ms of a step's layers up to their picks and of its shared and VRAM experts; the lines
+of a block are one job, in turn, 16 workgroups a fetch unless the line says otherwise:
+
+| fetches beside the kernels that wait | up to the picks | shared and VRAM experts |
+|---|---|---|
+| none (two passes a layer) | 5.87, 5.87 | 1.89 |
+| the linear layers' output product, 4 MiB beside the delta rule, 48 workgroups | 5.95, 5.93 | 1.90 |
+| the same, 6 MiB | 5.94, 5.93 | 1.90 |
+| 4 beside the delta rule, 3 beside the indexer's choice, 4 beside the attention's scores, 6 beside the classes, 48 workgroups | 6.01, 6.00 | 1.90 |
+| none | 5.88, 5.88 | 1.89 |
+| 2 MiB beside the delta rule, 48 workgroups; 16 | 5.92, 5.94; 5.88, 5.88 | 1.89 |
+| 4 MiB beside the delta rule | 5.84, 5.85 | 1.90 |
+| 2 MiB beside the indexer's choice | 5.82, 5.84 | 1.88, 1.89 |
+| 3 MiB beside the attention's classes | 5.83, 5.84 | 1.89 |
+| none | 5.88, 5.86 | 1.89 |
+| the router's 1 MB beside the delta rule and the attention's classes | 5.79, 5.79 | 1.88 |
+| the router's beside the write-back after the token mixer (kept) | 5.79, 5.78 | 1.88 |
+| hc_ffn_down's, hc_ffn_up's and the router's (5.5 MiB) beside the delta rule and the classes | 5.97, 5.94 | 1.88, 1.87 |
+| none | 5.89, 5.85 | 1.90, 1.88 |
+| the router's beside the write-back | 5.81, 5.80 | 1.89 |
+| and the indexer's projections beside the attention mixer's down product (kept) | 5.77, 5.76 | 1.89 |
+| and instead beside the mixer's up product | 5.76, 5.76 | 1.89 |
+| and the next layer's hc_attn_down (2.2 MiB) beside the VRAM experts' gate and up | 5.74, 5.73 | 2.01, 2.01 |
+| and its hc_attn_up too (4.4 MiB) | 5.60, 5.60 | 2.18, 2.18 |
+| the router's and the indexer's, one pass a layer (the first engine build) | 5.72, 5.73 | 1.88 |
+| and 4 MiB of the output product beside the delta rule | 5.69, 5.71 | 1.89 |
+| and 4 beside the attention's classes | 5.68, 5.69 | 1.88 |
+| and 2 beside the indexer's choice, 4 beside the classes | 5.66, 5.65 | 1.88, 1.89 |
+| and 4 beside the delta rule, 2 beside the choice, 4 beside the classes (kept) | 5.62, 5.62 | 1.89 |
+| the router's and the indexer's, and 1 MiB beside the convolution | 5.71, 5.73 | 1.88, 1.89 |
+| none (two passes) | 5.88, 5.89 | 1.89 |
+
+- **More bytes, or more workgroups, cost more than the cache gives back.** A fetch of 48 workgroups beside the delta
+  rule slowed the step where one of 16 sped it; the router's 2, 3 and 5.5 MiB beside the write-back (taking the
+  shared expert's first bytes with it) took the layers up to their picks to 5.80, 5.88 and 5.97 ms for 5.75 with
+  the router's alone, the shared expert's products 0.05 to 0.10 ms shorter. The shared expert's gate and up, 2 or 4.4
+  MiB beside the delta rule and the classes: 5.85 and 5.94 for 5.75, the experts 1.78 and 1.80 for 1.88.
+- **The next layer's mixer beside the VRAM experts** moved the time from one column to the other: 0.07 and 0.21 ms
+  off the layers up to their picks, 0.12 and 0.29 onto the experts. In the engine a layer whose CPU part outlasts the
+  GPU's experts would hide them, but the commands are made before the picks say which layers those are; the cache
+  warm-up reads in that wait and stops when the CPU is done (`KEYHOLE_WARM`).
+- **The delta rule's state** (2 MiB, the copy a step reads) beside the convolution: 5.74 and 5.73 for 5.73 and 5.71
+  without it. What the delta rule waits for is its walks, not its state's reads (the nineteenth pass).
+- **Flash-Next's shapes**, a step: 9.93 and 9.94 ms as before; the router's and the indexer's fetches with one pass
+  9.94 and 9.94; all five 9.86 and 9.86. Its router (2.6 MB) and indexer (3.3 MB) are larger, and gain nothing.
+
+## One pass a layer
+
+`kbench engine 10300 1 15`, ms up to the picks, the mixer and the rest in two passes and in one, in turn, three
+pairs in one job: 5.85, 5.86, 5.88 against 5.84, 5.84, 5.84; with the router's and the indexer's fetches 5.75,
+5.78, 5.77 against 5.73, 5.73, 5.75. In the engine, `KEYHOLE_ONE_PASS=0` on this build took a pass of one position's
+layers up to their picks to 5.49 ms for 5.44 and 5.45 (the job below).
+
+## The shared expert beside the VRAM experts, and the indexer's product first
+
+- **The shared expert's gate and up beside the VRAM experts' with no barrier between them** (`KBENCH_VRAM_ORDER`):
+  a step's shared and VRAM experts 1.93 to 2.04 ms for 1.89, a run of 3's 2.60 to 2.67 for 2.54, whichever came
+  first and wherever the shared expert's down went. Both read at the memory's rate, and side by side they share it.
+- **The indexer's q and k product before the attention's, with no barrier between them** (`KBENCH_IDX_FIRST=1`),
+  so that it runs beside the large product rather than after its last workgroups: 5.85 and 5.87 ms for 5.88 and
+  5.86. Nothing, as after it (the nineteenth pass).
+
+## The engine
+
+At the word's load (5,457 experts in VRAM), main and this build in turn, two jobs; ms a pass by the positions its
+checking run had (on the GPU's clock: the layers up to their picks; their shared and VRAM experts; the GPU idle
+until the CPU's sums):
+
+| positions (passes) | main | this build | main | this build |
+|---|---|---|---|---|
+| 1 (224) | 10.8 (5.75; 1.88; 1.07) | **10.3** (5.45; 1.89; 0.91) | 10.8 (5.74; 1.88; 1.03) | **10.5** (5.44; 1.89; 1.05) |
+| 2 (128) | 14.0 (6.35; 2.55; 1.59) | **13.3** (6.09; 2.56; 1.31) | 14.0 (6.36; 2.56; 1.63) | **13.7** (6.09; 2.55; 1.62) |
+| 3 (41) | 17.6 (7.29; 3.18; 1.76) | **16.9** (7.07; 3.17; 1.41) | 17.4 (7.28; 3.18; 1.88) | 17.6 (7.06; 3.17; 2.18) |
+| 4 (9) | 18.5 (8.23; 3.76; 2.18) | 18.5 (7.85; 3.73; 2.26) | 18.3 (8.17; 3.76; 1.91) | **18.1** (7.85; 3.73; 2.22) |
+| written, tok/s | 117.29 | **122.18** | 117.69 | **119.89** |
+| read, tok/s | 989.17 | 992.17 | 1,026.15 | 1,027.62 |
+
+In an earlier job the first build of this pass (the router's and the indexer's fetches and the one pass, without
+the output product's) took a pass of one position's layers up to their picks from 5.75 and 5.74 ms to 5.60 and 5.60,
+written 121.24 and 119.83 tok/s to 122.23 and 122.12. Each change alone, this build in one job (all on, then
+`KEYHOLE_FETCH=0`, then `KEYHOLE_ONE_PASS=0`, then all on): up to the picks 5.45, 5.69, 5.49, 5.44 ms a pass of one
+position; written 120.93, 120.86, 119.79, 122.11 tok/s. Of the 0.30 ms a pass of one position's layers lost, the GPU
+waited longer for the CPU's sums in some runs: the CPU's experts that RAM holds took 1.07 to 1.17 ms a pass there.
+
+At a full context's load (`KEYHOLE_KV16=1 --ctx 262144 --vram-gb 3.361`: 1,899 experts in VRAM), two jobs, this
+build first in one and main first in the other:
+
+| positions (passes) | this build | main | this build | main | this build | main |
+|---|---|---|---|---|---|---|
+| 1 (193) | 12.0 (4.30; 1.63; 3.51) | 11.6 (4.51; 1.63; 2.94) | 11.5 (4.29; 1.63; 3.12) | 12.0 (4.45; 1.63; 3.34) | 11.6 (4.28; 1.63; 3.16) | 12.1 (4.45; 1.63; 3.47) |
+| 2 (163) | 16.9 (4.64; 2.05; 6.38) | 16.0 (4.75; 2.05; 5.39) | 16.4 (4.64; 2.05; 5.92) | 16.5 (4.73; 2.05; 5.86) | 16.7 (4.63; 2.05; 5.87) | 17.5 (4.74; 2.05; 6.82) |
+| 3 (32) | 20.3 (5.55; 2.47; 8.25) | 20.2 (5.58; 2.50; 8.03) | 20.4 (5.55; 2.48; 8.26) | 21.1 (5.56; 2.50; 8.78) | 21.4 (5.54; 2.47; 8.73) | 20.8 (5.60; 2.50; 8.41) |
+| written, tok/s | 102.50 | 107.03 | 105.58 | 103.43 | 103.86 | 100.17 |
+
+There the cache warm-up already reads the next layer's weights while the GPU waits for the CPU's sums, and the
+layers up to their picks lose 0.15 to 0.23 ms a pass of one position, 0.09 to 0.12 of two, 0.01 to 0.06 of three, and nothing of four (5 passes). The GPU
+waits 2.9 to 3.5 ms a pass of one position for the CPU's experts (28.5 to 30.7 us an expert of RAM's, 12 to 23 us a
+call, from run to run), and the written speed went with the run's place: the run in the middle of each job wrote
+the fastest, main's in one and this build's in the other (this build 102.50, 105.58 and 103.86 tok/s, main 107.03,
+103.43 and 100.17).
+
+## The gates
+
+On this build's engine (`6ed81ba`), each recorded hash with every pick the lab's: Qwen4-35B-A3B's 8-bit file
+`c01cb1a95f03ab1d` a token at a time, with `--batch 4` and `--batch 46`, with experts moving `29eeef05169b0f04`, the
+budget of 8 `ab9d8fa397960c8b`, the reply `46df262d3e0cafc5`, its head's cache `eed15236e4922751` filled by the
+chains and in runs of 8 (the GPU's ten best the CPU's at 282 of 282 draft steps); the 4-bit-experts file
+`7b1ae35bde8da98a` a token at a time and with `--batch 46`, with experts moving `8186ed5c33755dce` twice,
+`KEYHOLE_LATE=0` `ff090eeae4de6577`, `--batch 46 --trades 0` `401d9f82e94733f6`; UD-IQ4_XS `ccedd55e2892fec9` (also
+`--batch 46`), by expert `891f4e9347a00485`; UD-Q5_K_M `bca5f6ec7b18dfa3`; UD-Q4_K_M `60a33d67c58763ac` (also
+`--batch 46`), with experts moving `1473da52e9df4fdb` twice, `KEYHOLE_LATE=0` `21dc5e3f7572de96`, by expert
+`df8e07a8ebf5956c`; UD-Q4_K_XL `381635b3faf68f69` (also `--batch 46`), by expert `c09200d20c5c058d`; UD-Q5_K_XL
+`5cf04e8ebdc5db2d` (also `--batch 46`); UD-Q6_K_XL `0327825f23a1ce3d`; Flash-Next `f6619eb5c28cdb77` a token at a
+time and with `--batch 46`, with experts moving `17824bbef4fa73ec`, `--batch 46 --trades 0` `af0aea7703ac6ea4`, the
+budget of 8 `0887f49479e0968f`, `back` `2ccb92608d152a86`. `cargo test`: 175 passed, every line "0 failed".
+`kbench rewrites`: the same bits.
+
+## Not done, not checked (the twenty-first pass)
+
+- The fetches' places and sizes were chosen by kbench at one position (10,300) and the 4-bit-experts file's shapes;
+  the 8-bit file, unsloth's files and Flash-Next take the same fetches, and their speed was not timed (their gates
+  ran). The head's draft step has none.
+- A checking run in halves (`KEYHOLE_HALVES`) takes the fetches in both halves, each half's on the same sink; not
+  timed.
+- A served session, and never waiting (`--no-wait 0`), were not run on this build.
+- Whether a fetch's bytes stay in the card's cache or in its L2 was not looked at; only the products' times were.

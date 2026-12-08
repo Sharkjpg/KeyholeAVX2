@@ -1073,7 +1073,7 @@ fn delta_bits(gpu: &Gpu) -> bool {
             };
             let (want_out, want_state, ms) = run(&k::delta());
             print!("delta rule, {count} positions, {copies} copies: DELTA {ms:.2} ms");
-            for (name, source) in [("held (delta_runs)", k::delta_runs()), ("by chunks of 8 (delta_pieces)", k::delta_pieces()), ("the state asked for first", crate::gpu2::delta_fetch(&k::delta())), ("relay of 4, a position at a time", k::delta_relay_each(4)), ("relay of 2", k::delta_relay_hoisted(2)), ("relay of 4", k::delta_relay_hoisted(4)), ("relay of 8", k::delta_relay_hoisted(8))] {
+            for (name, source) in [("held (delta_runs)", k::delta_runs()), ("by chunks of 8 (delta_pieces)", k::delta_pieces()), ("by chunks of 8 alone (delta_chunks, for runs past 8)", k::delta_chunks()), ("the state asked for first", crate::gpu2::delta_fetch(&k::delta())), ("relay of 4, a position at a time", k::delta_relay_each(4)), ("relay of 2", k::delta_relay_hoisted(2)), ("relay of 4", k::delta_relay_hoisted(4)), ("relay of 8", k::delta_relay_hoisted(8))] {
                 let (out, state, ms) = run(&source);
                 let (differ_out, differ_state) = (out.iter().zip(&want_out).filter(|(a, b)| a != b).count(), state.iter().zip(&want_state).filter(|(a, b)| a != b).count());
                 print!("; {name} {ms:.2} ms, {differ_out} of {} words of the output and {differ_state} of {} of the state differ", want_out.len(), want_state.len());

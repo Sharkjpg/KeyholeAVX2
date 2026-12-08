@@ -19,6 +19,8 @@ const big = bytes(6 << 20), small = bytes(300 << 10);
 // A file of two shards, and another whose second shard is the same bytes as the first file's (as two quantizations'
 // second parts are one n-gram table): that one is linked, not fetched.
 const other = bytes(200 << 10);
+// Two releases of one file, at one size (catalog.mjs, `older`).
+const newer = bytes(500 << 10), earlier = bytes(500 << 10);
 const catalog = [{ id: "m", folder: "A-GGUF", repo: "someone/A-GGUF", revision: "abc", shards: [{ name: "a.gguf", size: big.length, sha256: sha(big) }, { name: "mmproj-a.gguf", size: small.length, sha256: sha(small) }] },
     { id: "n", folder: "B-GGUF", repo: "someone/A-GGUF", revision: "abc", shards: [{ name: "b.gguf", size: other.length, sha256: sha(other) }, { name: "b-2.gguf", size: small.length, sha256: sha(small) }] }];
 
@@ -27,7 +29,7 @@ const catalog = [{ id: "m", folder: "A-GGUF", repo: "someone/A-GGUF", revision: 
 let slow = 0, wrong = false;
 const asked = [];
 const server = http.createServer(async (req, res) => {
-    const name = req.url.split("/").pop(), body = { "a.gguf": big, "mmproj-a.gguf": small, "b.gguf": other, "b-2.gguf": small }[name];
+    const name = req.url.split("/").pop(), body = { "a.gguf": big, "mmproj-a.gguf": small, "b.gguf": other, "b-2.gguf": small, "h.gguf": newer }[name];
     asked.push([name, req.headers.range ?? ""]);
     if (!body) return res.writeHead(404).end();
     const from = +(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0), part = (wrong ? bytes(body.length) : body).subarray(from);
@@ -196,6 +198,41 @@ console.log("made 2 tensors, " + data.length + " bytes");
     await mk.stop();
     assert.deepStrictEqual([mk.view().state, mk.view().error, fs.readdirSync(made).sort(), fs.existsSync(path.join(root, "results", "cache", "rig.lock"))],
         ["error", "stopped: nothing of it was kept", ["t-1.gguf", "t-2.gguf"], false]);
+    // 8. An earlier release here (a shard's `older`): read once while no engine runs, its SHA-256 kept in `sums` (another
+    // start of the app knows it without reading it), updated by its download over it (refused while the engine runs) and
+    // told as an update; a check does not name it as bad; a file made from it is made again over its own earlier release.
+    const sums = path.join(home, "sums.json"), hdir = path.join(models, "H-GGUF"), back = b => Buffer.from(b).reverse();
+    const hcat = [{ id: "h", folder: "H-GGUF", repo: "someone/H-GGUF", revision: "new", shards: [{ name: "h.gguf", size: newer.length, sha256: sha(newer), older: [sha(earlier)] }] },
+        { id: "hc", folder: "H-GGUF", made: "made here", from: "h", recipe: "back", shards: [{ name: "hc.gguf", size: newer.length, sha256: sha(back(newer)), older: [sha(back(earlier))] }] }];
+    fs.mkdirSync(hdir, { recursive: true });
+    fs.writeFileSync(path.join(hdir, "h.gguf"), earlier);
+    fs.writeFileSync(path.join(hdir, "hc.gguf"), back(earlier));
+    let engineOn = true;
+    const updates = [];
+    const h = downloads({ folder: () => models, tell: () => {}, done: (id, how) => updates.push([id, how.updated]), get, catalog: hcat, sums, running: () => engineOn });
+    const hv = () => Object.fromEntries(h.view().map(i => [i.id, i.older]));
+    assert.deepStrictEqual(hv(), { h: false, hc: false }); // not read while the engine runs
+    engineOn = false;
+    await until(() => hv().h && hv().hc, "both earlier releases known");
+    assert.deepStrictEqual(Object.values(JSON.parse(fs.readFileSync(sums, "utf8"))).map(k => k.sha256).sort(), [sha(earlier), sha(back(earlier))].sort());
+    const later = downloads({ folder: () => models, tell: () => {}, get, catalog: hcat, sums, running: () => true });
+    assert.deepStrictEqual(Object.fromEntries(later.view().map(i => [i.id, i.older])), { h: true, hc: true });
+    engineOn = true;
+    assert.throws(() => h.start("h"), /the engine may read this file: stop it first, then update it/);
+    engineOn = false;
+    const early = maker({ folder: () => models, root, engine: [process.execPath, script], tell: () => {}, running: () => false, older: id => h.older(id), catalog: hcat });
+    assert.throws(() => early.start("hc", { again: true }), /hc is made from h, and the one here is an earlier release: update it first/);
+    asked.length = 0;
+    await h.start("h");
+    assert.deepStrictEqual([updates, asked.map(([name]) => name), fs.readFileSync(path.join(hdir, "h.gguf")).equals(newer), hv(), fs.readdirSync(hdir).sort()],
+        [[["h", true]], ["h.gguf"], true, { h: false, hc: true }, ["h.gguf", "hc.gguf"]]);
+    await h.check("hc");
+    assert.deepStrictEqual(h.view()[1].job, undefined); // the check ended without naming the earlier release
+    const hm = maker({ folder: () => models, root, engine: [process.execPath, script], tell: () => {}, running: () => false, kept: (file, sha256) => h.keep(file, sha256), catalog: hcat });
+    assert.throws(() => hm.start("hc"), /hc is here already/);
+    hm.start("hc", { again: true });
+    await until(() => !hm.busy(), "the file made again");
+    assert.deepStrictEqual([hm.view().state, fs.readFileSync(path.join(hdir, "hc.gguf")).equals(back(newer)), hv()], ["done", true, { h: false, hc: false }]);
     console.log("ok");
 } finally {
     server.close();

@@ -26,7 +26,7 @@ use crate::qwen4_kernels as k;
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use wgpu::{BindGroup, Buffer, BufferUsages, ComputePipeline};
 
 const PATCH: usize = 16; // pixels a patch side
@@ -113,18 +113,26 @@ fn matrix(g: &gguf::Gguf, file: &mut File, name: &str, rows: usize, cols: usize)
 }
 
 /// How an encode went: seconds on the CPU (resize, patches, tables) and from the first upload to
-/// the rows back, and the process's VRAM use just before its buffers are freed.
+/// the rows back, and the process's VRAM use at its end.
 pub struct Report {
     pub cpu_s: f64,
     pub gpu_s: f64,
     pub peak_vram: Option<u64>,
 }
 
+/// How long the vision part waits for its VRAM when it is read (`Vision::open`), before the
+/// request that brought the picture is refused: a program that has just ended gives its VRAM back
+/// within some seconds; a card that stays full refuses that request, and the engine, with the
+/// context it holds, goes on.
+const VRAM_WAIT: Duration = Duration::from_secs(3);
+
 /// The encoder: its weights in RAM as the kernels read them, its pipelines, and the buffers that
-/// stay between pictures (the merger's weights, the block being run).
+/// stay between pictures (the merger's weights, the block being run, and the working buffers:
+/// `Work`). All of its VRAM is made when it is read, so that no picture after makes any.
 pub struct Vision {
     pub width: usize,          // of a row: the text model's (`projection_dim`)
     pub ram: usize,            // bytes of the weights held in RAM, prepared
+    pub vram: u64,             // bytes of its buffers in VRAM
     blocks: Vec<[Vec<u8>; 5]>, // per block: qkv, out, up, down (each as its `Kind` holds it), its small vectors
     table: Vec<f32>,           // the position table, [r * SIDE + c][C]
     block: [Buffer; 5],        // the block being run, as `blocks` holds them
@@ -132,7 +140,41 @@ pub struct Vision {
     mm0: Buffer,
     mm2: Buffer,
     fixed: Buffer, // the small vectors not of a block, MM2B + width
+    work: Work,
     pipes: Pipes,
+}
+
+/// The encoder's working buffers, made with the vision part for pictures of up to `tokens` tokens
+/// (the server's cap) and used by every picture after it. Activations that are never needed at
+/// the same time share a buffer: `wide` holds the patches' pixels until the first product, then
+/// each block's q, k and v until its attention and its MLP's middle until its last product, then
+/// the merger's middle ([tokens][MERGED]); `y` holds the position rows until they are added, then
+/// each product's output, then the rows given back ([tokens][width]). For 1,024 tokens 129 MB,
+/// where an encode made 245 MB of its own and freed them.
+struct Work {
+    tokens: usize,
+    wide: Buffer, // [patches][FFP]
+    hb: Buffer,   // [patches][C]: the residual stream
+    x: Buffer,    // [patches][C]: a block's normed input and its attention's output; the merger's input, [tokens][4 * C]
+    y: Buffer,    // [patches][C]
+    rot: Buffer,  // [patches][72]: each patch's rotations
+    pp: Buffer,   // a run of the patches
+    pt: Buffer,   // a run of the tokens
+}
+
+impl Work {
+    /// The bytes of the buffers for pictures of up to `tokens` tokens (four patches a token).
+    fn bytes(tokens: usize) -> u64 {
+        (16 * tokens * (FFP + 3 * C + 72) + 32) as u64
+    }
+
+    /// The buffers, or None where VRAM has no room for one of them within VRAM_WAIT.
+    fn new(gpu: &Gpu, tokens: usize) -> Option<Work> {
+        let n = 4 * tokens;
+        let floats = |count: usize| gpu.try_storage(count as u64 * 4, VRAM_WAIT);
+        let uniform = || gpu.try_buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST, VRAM_WAIT);
+        Some(Work { tokens, wide: floats(n * FFP)?, hb: floats(n * C)?, x: floats(n * C)?, y: floats(n * C)?, rot: floats(n * 72)?, pp: uniform()?, pt: uniform()? })
+    }
 }
 
 struct Pipes {
@@ -650,8 +692,10 @@ pub fn width(g: &gguf::Gguf) -> usize {
 }
 
 impl Vision {
-    /// Reads the projector file (`mmproj-...gguf`) and makes the kernels on `gpu`.
-    pub fn open(path: &Path, gpu: &Gpu) -> io::Result<Vision> {
+    /// Reads the projector file (`mmproj-...gguf`) and makes the kernels on `gpu`, and its VRAM,
+    /// for pictures of up to `tokens` tokens. Where VRAM has no room for it, an error that says so:
+    /// nothing of it is kept.
+    pub fn open(path: &Path, gpu: &Gpu, tokens: usize) -> io::Result<Vision> {
         let g = header(path)?;
         let (eps, width) = (g.float("clip.vision.attention.layer_norm_epsilon"), width(&g));
         let mut file = File::open(path)?;
@@ -723,9 +767,21 @@ impl Vision {
             rope: gpu.kernel(&[k::POS, INDEX, ROPE].concat(), &[]),
             attend: gpu.kernel(&[k::POS, ATTEND].concat(), &[("SCALE", (1.0 / ((C / HEADS) as f64).sqrt()) as f32 as f64)]),
         };
-        let block = std::array::from_fn(|i| gpu.storage(blocks[0][i].len() as u64));
+        // Its VRAM, all of it now (`Work`): the rows given back fit in `y`.
+        assert!(width <= 4 * C, "rows of {width} do not fit the encoder's working buffers");
+        let (patch, fixed) = (bytes_of(&patch), bytes_of(&fixed));
+        let vram = blocks[0].iter().chain([&patch, &mm0, &mm2, &fixed]).map(|b| b.len() as u64).sum::<u64>() + Work::bytes(tokens);
+        let refused = || match gpu.vram() {
+            Some((budget, used)) => io::Error::other(format!("VRAM has no room for its {:.0} MB (in use {:.2} GB of a budget of {:.2})", vram as f64 / 1e6, used as f64 / 1e9, budget as f64 / 1e9)),
+            None => io::Error::other(format!("VRAM has no room for its {:.0} MB", vram as f64 / 1e6)),
+        };
+        let weights = |data: &[u8]| gpu.try_weights(data, VRAM_WAIT).ok_or_else(refused);
+        let block: Vec<Buffer> = blocks[0].iter().map(|b| gpu.try_storage(b.len() as u64, VRAM_WAIT)).collect::<Option<_>>().ok_or_else(refused)?;
+        let block: [Buffer; 5] = block.try_into().expect("five buffers of a block");
+        let (patch, mm0, mm2, fixed) = (weights(&patch)?, weights(&mm0)?, weights(&mm2)?, weights(&fixed)?);
+        let work = Work::new(gpu, tokens).ok_or_else(refused)?;
         let ram = blocks.iter().flatten().map(Vec::len).sum::<usize>() + 4 * table.len();
-        Ok(Vision { width, ram, block, patch: gpu.weights(&bytes_of(&patch)), mm0: gpu.weights(&mm0), mm2: gpu.weights(&mm2), fixed: gpu.weights(&bytes_of(&fixed)), blocks, table, pipes })
+        Ok(Vision { width, ram, vram, block, patch, mm0, mm2, fixed, work, blocks, table, pipes })
     }
 
     /// The rows of a picture given as RGB [y][x][3], w x h, after resizing it to at most `max_tokens`.
@@ -758,16 +814,17 @@ impl Vision {
         let cpu_s = start.elapsed().as_secs_f64();
 
         let start = Instant::now();
-        let floats = |count: usize| gpu.storage(count as u64 * 4);
-        let uniform = |count: usize| {
-            let b = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
-            gpu.queue.write_buffer(&b, 0, &k::pos(0, count));
-            b
-        };
-        let (pp, pt) = (uniform(n), uniform(tokens)); // a run of the patches, and of the tokens
-        let (patches, pos, rot) = (gpu.weights(gpu::bytes(&patches)), gpu.weights(gpu::bytes(&pos)), gpu.weights(gpu::bytes(&rot)));
-        let (hb, x, qkv, mid, y) = (floats(n * C), floats(n * C), floats(n * QKV), floats(n * FFP), floats(n * C));
-        let (m1, out) = (floats(tokens * MERGED), floats(tokens * self.width));
+        // The working buffers (`Work`), given this picture's counts, patches, position rows and rotations.
+        let w = &self.work;
+        assert!(tokens <= w.tokens, "a picture of {tokens} tokens, and the encoder's buffers made for {}", w.tokens);
+        gpu.queue.write_buffer(&w.pp, 0, &k::pos(0, n)); // a run of the patches, and of the tokens
+        gpu.queue.write_buffer(&w.pt, 0, &k::pos(0, tokens));
+        gpu.queue.write_buffer(&w.wide, 0, gpu::bytes(&patches));
+        gpu.queue.write_buffer(&w.y, 0, gpu::bytes(&pos));
+        gpu.queue.write_buffer(&w.rot, 0, gpu::bytes(&rot));
+        let (pp, pt, hb, x, rot) = (&w.pp, &w.pt, &w.hb, &w.x, &w.rot);
+        let (patches, qkv, mid, m1) = (&w.wide, &w.wide, &w.wide, &w.wide); // the buffers they share
+        let (pos, y, out) = (&w.y, &w.y, &w.y);
         let [bq, bo, bu, bd, bs] = &self.block;
         let p = &self.pipes;
         // Each run: its pipeline, bindings and workgroups.
@@ -775,30 +832,30 @@ impl Vision {
         let rows256 = |count: usize| [256, count.div_ceil(256) as u32, 1];
         type Run<'a> = (&'a ComputePipeline, BindGroup, [u32; 3]);
         let first: Vec<Run> = vec![
-            product(gpu, &p.patch, &pp, n, &self.patch, &patches, &hb, C),
-            (&p.patch_add, gpu.bind(&p.patch_add, &[&pp, &self.fixed, &pos, &hb]), elems(n * C)),
+            product(gpu, &p.patch, pp, n, &self.patch, patches, hb, C),
+            (&p.patch_add, gpu.bind(&p.patch_add, &[pp, &self.fixed, pos, hb]), elems(n * C)),
         ];
         let layer: Vec<Run> = vec![
-            (&p.ln1, gpu.bind(&p.ln1, &[&pp, bs, &hb, &x]), rows256(n)),
-            product(gpu, &p.qkv, &pp, n, bq, &x, &qkv, QKV),
-            (&p.qkv_bias, gpu.bind(&p.qkv_bias, &[&pp, bs, &qkv]), elems(n * QKV)),
-            (&p.rope, gpu.bind(&p.rope, &[&pp, &rot, &qkv]), elems(n * C)),
-            (&p.attend, gpu.bind(&p.attend, &[&pp, &qkv, &x]), [n.div_ceil(64) as u32, HEADS as u32, 1]),
-            product(gpu, &p.out, &pp, n, bo, &x, &y, C),
-            (&p.out_add, gpu.bind(&p.out_add, &[&pp, bs, &y, &hb]), elems(n * C)),
-            (&p.ln2, gpu.bind(&p.ln2, &[&pp, bs, &hb, &x]), rows256(n)),
-            product(gpu, &p.up, &pp, n, bu, &x, &mid, FFP),
-            (&p.up_gelu, gpu.bind(&p.up_gelu, &[&pp, bs, &mid]), elems(n * FFP)),
-            product(gpu, &p.down, &pp, n, bd, &mid, &y, C),
-            (&p.down_add, gpu.bind(&p.down_add, &[&pp, bs, &y, &hb]), elems(n * C)),
+            (&p.ln1, gpu.bind(&p.ln1, &[pp, bs, hb, x]), rows256(n)),
+            product(gpu, &p.qkv, pp, n, bq, x, qkv, QKV),
+            (&p.qkv_bias, gpu.bind(&p.qkv_bias, &[pp, bs, qkv]), elems(n * QKV)),
+            (&p.rope, gpu.bind(&p.rope, &[pp, rot, qkv]), elems(n * C)),
+            (&p.attend, gpu.bind(&p.attend, &[pp, qkv, x]), [n.div_ceil(64) as u32, HEADS as u32, 1]),
+            product(gpu, &p.out, pp, n, bo, x, y, C),
+            (&p.out_add, gpu.bind(&p.out_add, &[pp, bs, y, hb]), elems(n * C)),
+            (&p.ln2, gpu.bind(&p.ln2, &[pp, bs, hb, x]), rows256(n)),
+            product(gpu, &p.up, pp, n, bu, x, mid, FFP),
+            (&p.up_gelu, gpu.bind(&p.up_gelu, &[pp, bs, mid]), elems(n * FFP)),
+            product(gpu, &p.down, pp, n, bd, mid, y, C),
+            (&p.down_add, gpu.bind(&p.down_add, &[pp, bs, y, hb]), elems(n * C)),
         ];
         // The merger reads the normed patches four at a time: x as [tokens][4 * C].
         let last: Vec<Run> = vec![
-            (&p.post, gpu.bind(&p.post, &[&pp, &self.fixed, &hb, &x]), rows256(n)),
-            product(gpu, &p.mm0, &pt, tokens, &self.mm0, &x, &m1, MERGED),
-            (&p.mm0_gelu, gpu.bind(&p.mm0_gelu, &[&pt, &self.fixed, &m1]), elems(tokens * MERGED)),
-            product(gpu, &p.mm2, &pt, tokens, &self.mm2, &m1, &out, self.width),
-            (&p.mm2_bias, gpu.bind(&p.mm2_bias, &[&pt, &self.fixed, &out]), elems(tokens * self.width)),
+            (&p.post, gpu.bind(&p.post, &[pp, &self.fixed, hb, x]), rows256(n)),
+            product(gpu, &p.mm0, pt, tokens, &self.mm0, x, m1, MERGED),
+            (&p.mm0_gelu, gpu.bind(&p.mm0_gelu, &[pt, &self.fixed, m1]), elems(tokens * MERGED)),
+            product(gpu, &p.mm2, pt, tokens, &self.mm2, m1, out, self.width),
+            (&p.mm2_bias, gpu.bind(&p.mm2_bias, &[pt, &self.fixed, out]), elems(tokens * self.width)),
         ];
         let upload = |l: usize| {
             for (buffer, data) in self.block.iter().zip(&self.blocks[l]) {
@@ -817,7 +874,7 @@ impl Vision {
                     pass.dispatch_workgroups(*gx, *gy, *gz);
                 }
             }
-            gpu.queue.submit([encoder.finish()]);
+            gpu.submit([encoder.finish()]);
             if l + 1 < LAYERS {
                 // Ordered after this block's runs by the queue; written now, while they run.
                 upload(l + 1);
@@ -826,7 +883,7 @@ impl Vision {
         }
         let mut rows = vec![0f32; tokens * self.width];
         let staging = gpu.staging(rows.len() as u64 * 4);
-        gpu.finish(gpu.device.create_command_encoder(&Default::default()), &out, &staging, &mut rows);
+        gpu.finish(gpu.device.create_command_encoder(&Default::default()), out, &staging, &mut rows);
         let report = Report { cpu_s, gpu_s: start.elapsed().as_secs_f64(), peak_vram: gpu.vram().map(|v| v.1) };
         (Rows { nx: w2 / 32, ny: h2 / 32, rows }, report)
     }
@@ -894,7 +951,7 @@ pub fn command(args: &[String]) -> io::Result<()> {
     let mb = |v: Option<(u64, u64)>| v.map_or("unknown".into(), |(_, used)| format!("{:.0} MB", used as f64 / 1e6));
     let before = gpu.vram();
     let t = Instant::now();
-    let vision = Vision::open(Path::new(&args[1]), &gpu)?;
+    let vision = Vision::open(Path::new(&args[1]), &gpu, max_tokens)?;
     let width = vision.width;
     println!("projector loaded in {:.2} s on {}, rows of {width}, {:.0} MB of weights in RAM; VRAM in use {} before, {} after", t.elapsed().as_secs_f64(), gpu.name, vision.ram as f64 / 1e6, mb(before), mb(gpu.vram()));
     let t = Instant::now();

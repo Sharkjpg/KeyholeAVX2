@@ -374,7 +374,7 @@ impl Qwen4 {
         // Safety: as `TradePlan` says.
         unsafe { plan.pack() };
         if let Some(commands) = self.trade_commands(&plan) {
-            self.gpu.queue.submit([commands]);
+            self.gpu.submit([commands]);
         }
         Ok(self.trade_counted(&plan, t0.elapsed().as_secs_f64()))
     }
@@ -673,7 +673,7 @@ impl Qwen4 {
         if now.iter().any(|c| c.into_vram) {
             self.gpu.host_barrier(&mut enc);
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         if let Some(t) = &mut self.times {
             t.drafting[5] += t0.elapsed().as_secs_f64();
         }
@@ -704,7 +704,7 @@ impl Qwen4 {
         }
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.gpu.barrier(&mut enc);
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
     }
 
     /// A call of `trade` counted as the CPU's time, its plan's and `more` (the packing and the

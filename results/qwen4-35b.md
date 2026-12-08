@@ -1884,3 +1884,127 @@ at 908.86 tok/s; with `KEYHOLE_SCRATCH_RAM=0`, 890.97; both kept the same 19,905
 pick the same (the 4-bit-experts file's gates at `--vram-gb 9` hold more than a third of the experts in VRAM, so
 they reach the load's part of it and not the taking). `cargo test`: 175 passed, 0 failed. Still not checked: a
 served session.
+
+## The drafting head of 2026-12-07: 7 to 14% more written where the text is drawn (2026-12-08)
+
+On 2026-12-07 unsloth published a new release of the drafting head, `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (the
+repository's commits "Official Qwen4 MTP update"; its revision `252c8a4`): the same name and size, 2,006,805,984
+bytes, and other bytes, `09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6` where the release before it
+was `397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89`. By the repository's own benchmark (llama.cpp,
+three drafts a pass) its second and third drafts are kept more often: 0.68 and 0.54 of them, for 0.49 and 0.16.
+
+The same commits gave the first part of every model file a new SHA-256: those files hold the head too, as their
+block 40. The repository's `graft_mtp.py` (read, not run) turns a file of the earlier release into the new one only
+where the file's header is the new release's header byte for byte, and only in the byte range of the tensors whose
+names begin `blk.40.`: the new model files differ from the earlier ones in their own copy of the head alone. The
+engine never reads that copy (`engine/src/qwen4/open.rs`: the layers are `block_count` less `nextn_predict_layers`;
+the head is read from its own file), so no model file needs to be downloaded again: the app's catalog keeps the model
+files at the earlier revision (`85a5118`) and takes the head from `252c8a4`.
+
+The head's 4-bit copy made of the new head (`$E make head-q4`, 1 s) is
+`f4d475ad5dfb93a65c66a454fcb35ffa0fb6004278104513bdcdd9c05eb39988`, the SHA-256 that llama.cpp's `llama-quantize`
+(b12977) gives too, with the flags of [made-files.md](made-files.md).
+
+**The two heads on the same passes.** The 4-bit-experts file, each prompt of 10,000 tokens followed by 600 tokens
+drawn as the app draws them, the head's 4-bit copy of either release. One run with the earlier head kept its text
+(`--save`), and every run compared wrote that text (`--follow`), so that both heads draft at the same positions. The
+confidence a further draft needs is the engine's own for drawn text (0.8) where `--sure` is not given. The new head's
+runs at that floor on all three prompts, and the earlier head's 129.85 on the chat, are of one rig job; each prompt's
+other runs are of a job of its own.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_KV16=1 KEYHOLE_WARM=share \
+  $E run $MQ4E $C/qwen4-35b/warm-wiki-1200.bin $C/qwen-keep/PROMPT.bin --tokens 600 --ctx 262144 --ram-gb 18 --batch 1024 \
+  --head HEAD --temperature 1 --top-p 0.95 --top-k 20 --seed 1 --follow KEPT.bin [--sure P | --draft K]
+# HEAD: $HEAD4Q made of either release; KEPT.bin: the earlier head's run of the same command with --save KEPT.bin
+```
+
+| prompt | head | written, tok/s | tokens a pass | drafts made, kept |
+|---|---|---|---|---|
+| chat | earlier | 126.45 (the run that kept the text), 127.86, 129.85 | 1.76 | 296, 260 |
+| chat | new | **147.26, 145.95**, and 119.56 (below) | 2.25 | 381, 333 |
+| prose | earlier | 131.97 (kept), 137.14, 139.51 | 1.65 | 305, 237 |
+| prose | new | **148.58** | 1.92 | 396, 288 |
+| python | earlier | 136.44 (kept), 137.53 | 1.63 | 275, 231 |
+| python | new | **149.94** | 1.99 | 427, 299 |
+
+- Written 13.8% faster on the chat, 7.4% on the prose and 9.0% on the code: the new head's runs against the mean of the
+  earlier head's runs but the one that kept the text. Within one job, the chat's 147.26 and 145.95 against 129.85; and
+  at the floor 0.85 (below), 144.13 and 144.32 against 127.49 and 128.43.
+- The new head's first run on the chat wrote 119.56 tok/s on the same passes as its two later runs (267 of them, 2.25
+  tokens a pass): its passes of four positions took 27.7 ms each, where the earlier head's took 19.0, its CPU spending
+  11.69 ms of such a pass on the experts in RAM for 4.62, and one pass of seven positions took 92.6 ms. The later two
+  runs of the same command wrote 147.26 and 145.95. The cause of the slow run was not found.
+- Other floors with the new head, on the same passes. Chat: 0.85 wrote 144.05, 143.50, 144.13, 144.32; 0.9 143.40,
+  142.76, 138.46, 143.34; `--draft 2` 135.54, 141.02. Prose: 0.9 146.54, 145.08. Code: 0.85 146.50, 0.9 145.43, 0.95
+  142.53. None was faster than the engine's own floor, which stays. The earlier head at 0.85 on the chat: 124.43,
+  127.49, 128.43.
+
+**Served, as Claude Code asks.** `lab/session.py drawn` (a prompt of Claude Code's shape, 1,161 tokens, and one reply
+of 1,500 tokens drawn with seed 1) and `lab/session.py session` (eight requests of Claude Code's shape at temperature
+0, tool calls among the replies), against `engine serve` with the same file and flags:
+
+```
+KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_KV16=1 KEYHOLE_WARM=share \
+  python -I lab/session.py drawn|session $E OUT $MQ4E $C/qwen4-35b/warm-wiki-1200.bin --ctx 262144 --ram-gb 18 --head HEAD [--sure 0.85]
+```
+
+| run | earlier head | new head |
+|---|---|---|
+| the drawn reply, written, tok/s | 152.6 | **174.2** (172.6 with `--sure 0.85`) |
+| the session at temperature 0, written, tok/s (tokens) | 180.2 (1,310) | 179.3 (1,257) |
+
+The drawn reply was written 14.2% faster. The session at temperature 0 was not faster; its two runs wrote texts of
+their own (what VRAM holds differs from run to run, above), so its passes are not the same passes. Why its drafts gain
+nothing was not looked into.
+
+Not measured: the 8-bit file with the 8-bit head (the app's `qwen4-35b` and `qwen4-35b-exact`), unsloth's UD files,
+contexts past 10,000 tokens. Flash-Next's head is another file, ggml-org's, and is not changed. The app reads the head
+on a PC once to know its release by its SHA-256, and offers the new one where the earlier one is there
+([docs/app.md](../docs/app.md), "Models").
+
+## Weights read into the card's cache beside the kernels that wait: 5% off the layers up to their picks (2026-12-08)
+
+A written pass of one position spent 5.74 to 5.75 ms in its layers up to their picks at the word's load, on the GPU's
+clock, for some 3.6 ms of bytes. Most of the rest is a few microseconds a kernel, small kernels after the ones they
+depend on; and a small product read cold from VRAM waits on its first loads: the router's 40 runs took 0.272 ms of a
+step and 0.141 alone with their weights in the card's 64 MB cache (`results/qwen-kernels.md`, "The twenty-first
+pass", which has every trial). What went in, neither of which changes a kernel's arithmetic:
+
+- **Fetches** (`k::fetch`; `KEYHOLE_FETCH=0` turns them off): a kernel of 16 workgroups that reads weights and writes
+  nothing a kernel reads, dispatched with no barrier before it beside a kernel that waits more than it reads, so that
+  a product a few kernels on finds its weights in the cache. The router's beside the write-back after the token
+  mixer; in the attention layers the indexer's q and k projections beside the mixer's down product, the attention's
+  output product's first 2 MiB beside the indexer's choice and its next 4 MiB beside the attention by class; in the
+  linear layers their output product's first 4 MiB beside the delta rule. Steps and short runs only.
+- **A layer's mixer and the rest up to its picks in one compute pass** where nothing is copied between them
+  (`KEYHOLE_ONE_PASS=0`: two passes, as before).
+
+**Like for like.** Main `13057a4` and this build from one folder, in turn in one rig job, following the kept drawn
+reply of the session-like prompt (the command of "A round on reading and writing", `KEYHOLE_HALVES=0
+KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_WARM=share`); every run the same most likely token at 599 of 599
+positions as the kept run and KL 0.00e0:
+
+| load | build | written, tok/s | read, tok/s | ms a pass of 1, 2, 3, 4 positions | of it the layers up to their picks |
+|---|---|---|---|---|---|
+| the word's (5,457 experts in VRAM) | `13057a4` | 117.29, 117.69 | 989.17, 1,026.15 | 10.8, 14.0, 17.4 to 17.6, 18.3 to 18.5 | 5.74 to 5.75, 6.35 to 6.36, 7.28 to 7.29, 8.17 to 8.23 |
+| | this build | **122.18, 119.89** | 992.17, 1,027.62 | 10.3 to 10.5, 13.3 to 13.7, 16.9 to 17.6, 18.1 to 18.5 | **5.44 to 5.45, 6.09, 7.06 to 7.07, 7.85** |
+| a full context's (`KEYHOLE_KV16=1 --ctx 262144 --vram-gb 3.361`: 1,899) | `13057a4` | 107.03, 103.43, 100.17 | 873.62 to 884.27 | 11.6 to 12.1, 16.0 to 17.5, 20.2 to 21.1 | 4.45 to 4.51, 4.73 to 4.75, 5.56 to 5.60 |
+| | this build | 102.50, 105.58, 103.86 | 873.95 to 882.70 | 11.5 to 12.0, 16.4 to 16.9, 20.3 to 21.4 | **4.28 to 4.30, 4.63 to 4.64**, 5.54 to 5.55 |
+
+- **At the word's load** the layers up to their picks take 0.30 ms less a pass of one position (5.2%), 0.26 of two, 0.22
+  of three, 0.32 to 0.38 of four, and the reply is written 1.9 to 4.2% faster in that job (pairs in turn). An earlier
+  job with the first build of this change (the router's and the indexer's fetches and the one pass) wrote 122.23 and
+  122.12 tok/s for main's 121.24 and 119.83, its layers up to their picks 5.60 for 5.74 to 5.75. Part of the GPU's
+  time saved goes to waiting for the CPU's sums, whose experts from RAM took 1.07 to 1.17 ms a pass of one position.
+- **At a full context's load** the CPU's experts set the pass (the GPU waits 2.9 to 3.5 ms a pass of one position for
+  them) and the cache warm-up already reads the next layer's weights in that wait: the layers up to their picks take
+  0.15 to 0.23 ms less a pass of one position, and the written speed went with the run's place in the job (two jobs,
+  this build first in one and main first in the other; the run in the middle wrote the fastest in each).
+- **The read** is as it was: a prompt's pieces take neither change.
+
+**The gates** on this build's engine (`6ed81ba`): every group of `CONTRIBUTING.md` and `results/quants.md`, 35 runs,
+print their recorded hashes with every pick the lab's (the list in `results/qwen-kernels.md`, "The twenty-first
+pass"). `cargo test`: 175 passed, 0 failed.
+
+**Not checked:** a served session on this build; the other files' speeds (their gates ran); never waiting.

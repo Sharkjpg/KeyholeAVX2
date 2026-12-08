@@ -1,6 +1,6 @@
 # Another program's GPU memory beside the engine, and how an engine ends
 
-**Status:** What another program's use of the GPU's memory does to the engine, and how an engine is ended without a reset of the GPU (2026-11-27). Its outcome is in the launchers: they leave 1.2 GB of GPU memory for other programs, as [now.md](now.md) lists among the defaults, and ask an engine to stop before ending it. Numbers of the day: [now.md](now.md).
+**Status:** What another program's use of the GPU's memory does to the engine, and how an engine is ended without a reset of the GPU (2026-11-27). Its outcome is in the launchers: they leave 1.2 GB of GPU memory for other programs, as [now.md](now.md) lists among the defaults, and ask an engine to stop before ending it. Since 2026-12-08 the load also makes the VRAM the driver took at a session's first requests, which had used up most of that spare (section 6). Numbers of the day: [now.md](now.md).
 
 2026-11-27. In a real session of Claude Code on the engine (the 8-bit file, a context of
 131,072, 1,724 experts in VRAM), a browser was opened beside the engine. Windows wrote a live
@@ -222,3 +222,158 @@ less than two runs of the same thing differ, so their cost is not shown at this 
 - Ctrl+C in a terminal was not run here (the console's handler is the stop's other way in); the
   forced ends and the app's checks used the file the scripts make.
 - No control was run.
+
+## 6. The VRAM a session takes after the load (2026-12-08)
+
+The load sizes its experts so that `KEYHOLE_SPARE_GB` (1.2 GB in the app) stays free of the budget.
+Then the engine's own VRAM grew over a session's first requests, with no buffer of its own made: in
+a served session of Qwen4-35B-A3B's 4-bit-experts word as the app starts it (a context of 262,144 in
+16-bit keys, 18 GB of RAM, the head and the vision part), by 622 MB, most of the spare. Two things
+of the driver's took it, both kept once made: command memory for wgpu's command encoders, and the
+room for the registers a kernel puts aside (its scratch). Both are smaller now, and the load makes
+what is left before it sizes the experts: the session's growth is 43 MB.
+
+The session is `lab/vramgrow.py`: the engine served, a read of 30,413 tokens of this repository's
+documents, a reply of 1,500 tokens, a new short conversation, a read of 73,727 more; Windows'
+counter of the process's dedicated GPU memory (`\GPU Process Memory(*)\Dedicated Usage`, MB) after
+each. `KEYHOLE_VRAM_WATCH=MB` (new) makes the engine print every change of its VRAM use (the
+driver's budget and use, `Gpu::vram`) of MB or more, with the place in the engine that was about to
+submit work or had just submitted it.
+
+```
+bash "$MAIN/rig.sh" NAME 178 python -I lab/vramgrow.py TAG               # MORE="KEYHOLE_VRAM_WATCH=1", EXE=..., CHARS=12000 SECOND=0
+engine/target/release/kbench.exe cmdkinds 200                            # what each kind of command takes, on encoders no other used
+engine/target/release/kbench.exe cmdmem 800 2                            # what an encoder keeps, and for whom
+engine/target/release/kbench.exe scratchring                             # the scratch's room made by a dispatch of no workgroups
+KEYHOLE_KERNELS_DIR=DIR $E run ... ; engine/target/release/kbench.exe isascan DIR   # every kernel's registers and scratch
+```
+
+**Where it went.** With the watch, the build before (main, 13057a4): 136.1 MB inside the first
+submission of the first read, and the rest in steps of about 2.4 MB while commands were being made,
+over the first read's pieces (70 MB) and the first hundred passes of the first reply (370 MB), then
+almost none.
+
+- **The scratch.** Of the 182 kernels the load makes, one puts registers aside: the delta rule of a
+  prompt's pieces (`k::delta_pieces`), 688 bytes a thread at 256 registers (`kbench isascan`, which
+  compiles each kernel as the engine does and asks the driver, VK_AMD_shader_info). The driver makes
+  one room for it on the GPU, sized for the kernel that asks most, at the first submission that runs
+  it, and keeps it. A dispatch of no workgroups makes it too (`kbench scratchring`). `delta_pieces`
+  holds two walks, one for runs of 8 positions or fewer and one by chunks of 8; the chunks' walk alone
+  (`k::delta_chunks`) puts aside 192 bytes and `k::delta_runs` 64. Runs of more than 8 positions now
+  take `delta_chunks` and runs of 5 to 8 `delta_runs`: every word of the output and the state as
+  DELTA's (`kbench rewrites delta`, all 16 cases), and the first submission took 38.5 MB for 136.1
+  (one job, the two builds in turn). `KEYHOLE_CHUNKS=0`: `delta_pieces`, as before.
+- **The command memory.** The driver gives each of wgpu's command encoders memory of its own for the
+  commands it records, in blocks of 2 MiB (some 32 of Vulkan's command buffers), and keeps what an
+  encoder once took for whatever it records after. wgpu makes two of Vulkan's command buffers for a
+  compute pass and one for the commands after it, and keeps every encoder it made for the next command
+  buffers, the last one given back first. On encoders no other had used, 200 of each (`kbench
+  cmdkinds`): a pass of one dispatch 141.6 KB, of twenty 158 KB; a pass followed by a copy, an event or
+  a stamp 216 to 232 KB; a copy or an event set alone 10 to 11 KB. What an encoder keeps (`kbench
+  cmdmem 800 2`): an encoder of 800 passes took 115.7 MB and one of 800 passes each followed by an
+  event 170.4; made again, the first took nothing and the second 50.3 MB, being the first's encoder
+  now; then 2 encoders of 400 alive at once took nothing more, 4 of 200 86.2 MB and 8 of 100 90.7. A
+  run's commands made ahead hold its 40 layers in one encoder, some ten blocks, and every encoder that
+  ever made one kept them, whatever it made after.
+
+**What changed** (`engine/src/qwen4/encode.rs` `piece_layers`, `engine/src/qwen4/open.rs`
+`made_ahead`, `engine/src/gpu.rs` `make_pools`):
+
+1. A run's commands made ahead, and a step's chunks, go as command buffers of 3 layers each (2 with
+   the cache warm-up), submitted together in order: a layer of a step makes 8 of Vulkan's command
+   buffers, 11 with the warm-up, so a piece and the one wgpu adds at the submission fit a block.
+   The same commands in the same order in the same submission. `KEYHOLE_PIECES=0`: one, as before.
+2. `delta_chunks`, above.
+3. The load, before it sizes the experts against the budget, dispatches every kernel it has jobs for
+   with no workgroups (38.5 MB: the scratch's room), and makes 110 encoders' command memory, one
+   block each, by encoders of one empty pass dropped unsubmitted (224.4 MB). `KEYHOLE_POOLS=N`.
+
+The served session, the engine's VRAM by Windows' counter (MB), each build in its own job of one
+sitting:
+
+| build | experts in VRAM at the load | the load | the first read | the reply | a new conversation | the second read | grown |
+|---|---|---|---|---|---|---|---|
+| before (main) | 4,970 | 14,427 | 14,681 | 15,008 | 15,008 | 15,049 | +622 |
+| 1 and 2, nothing made at the load | 4,969 | 14,425 | 14,540 | 14,634 | 14,634 | 14,662 | +237 |
+| 1 to 3, 80 encoders made | 4,856 | 14,425 | 14,443 | 14,598 | 14,598 | 14,603 | +178 |
+| 1 to 3, 110 encoders made (this build) | **4,821** | 14,427 | 14,444 | 14,465 | 14,465 | 14,470 | **+43** |
+| this build, `KEYHOLE_SPARE_GB=0.62` | **5,149** | 15,008 | 15,026 | 15,047 | 15,047 | 15,051 | +43 |
+
+The budget was 15,553 to 15,555 MB throughout (`Gpu::vram`). Before, the session ended with 0.5 GB of
+it free where the load had left 1.2; now with 1.08. The last row ends the session where the build
+before ended it, at 15,051 MB, with 5,149 experts in VRAM for 4,970: 179 more experts, 3.6%, in the
+same VRAM once a session has begun. Which spare the app keeps is a choice this record does not make:
+with 1.2, the load now holds 149 fewer experts than it said before, and the spare it promised holds.
+
+The two shorter sessions in one job each (a read of 3,404 tokens and the reply), the builds in turn:
+the build before grew by 246 MB over the read and 327 over the reply; with 1 and 2, by 109 and 100.
+With 1 alone against nothing (`KEYHOLE_PIECES=0`), the reply grew by 99 MB for 352.
+
+The 8-bit file at the same load (`--ctx 262144 --ram-gb 18`, its Q8_0 head): 2,394 experts in VRAM
+for 2,472.
+
+**The speed, like for like.** One kept text (the new build's run with `--save`), both executables
+from one folder, in turn, one job each: `KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0
+KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_KV16=1 KEYHOLE_WARM=share $E run
+$MQ4E engine/fixtures/qwen4-35b-warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 600 --ram-gb 16
+--batch 1024 --head $HEAD4Q --temperature 1 --top-p 0.95 --top-k 20 --seed 1 --follow KEPT.bin`, with
+`--ctx 65536 --vram-gb 7` (the same 3,955 experts in both) and with `--ctx 262144` (the app's load):
+
+| build | experts in VRAM | read, tok/s | written, tok/s | VRAM's share of the written picks |
+|---|---|---|---|---|
+| before, `--vram-gb 7` | 3,955 | 1,002.17, 1,026.23 | 106.48, 109.43 | 86.6% |
+| this build, `--vram-gb 7` | 3,955 | 990.73, 1,046.82 | 108.52, 109.03 | 86.6% |
+| before, the app's load | 4,970 | 1,004.69, 1,013.89 | 111.72, 113.37 | 90.6% |
+| this build, the app's load | 4,821 | 1,022.37, 993.65 | 114.47, 110.86 | 90.1% |
+
+The pieces cost nothing that two runs of one build do not differ by more. At this prompt of 10,000
+tokens the 149 experts fewer moved half a point of the written picks to RAM and no speed that shows.
+
+**The gates**, this build: the unit tests (175 passed, 0 failed); Flash-Next's 46 tokens `--still`,
+`--batch 2` to `8` and `46` (`f6619eb5c28cdb77`, all 2,208 picks, KL 1.3e-9), moving
+(`17824bbef4fa73ec`), `--batch 46 --trades 0` (`af0aea7703ac6ea4`), the budget of 8 and `--batch 49`
+(`0887f49479e0968f`, all 2,352 picks), going back (`2ccb92608d152a86`; `44fb1d4e934ae8fc` at
+`--vram-gb 5` with and without the head); Qwen4-35B-A3B's 46 tokens `--still` and `--batch 46`
+(`c01cb1a95f03ab1d`, all 1,840 picks), unsloth's Q4_K_M (`60a33d67c58763ac`); `kbench rewrites`
+("the same bits"). The other unsloth files' gates were not run.
+
+**Not checked.** The speed deep in a long context, where the 149 experts fewer of the default spare
+would show most; pictures (the vision part makes its own work); Flash-Next's experts at its loads
+(its gates hold, and the load makes the same 263 MB ahead); a session with more encoders alive at
+once than this one (deeper contexts, the scratch's own work): the watch shows any growth that comes
+back. The blocks' sizes are this driver's; another GPU or driver was not tried. That 110 encoders
+is the least that holds the session: 80 left 178 MB to grow, 110 left 43, more was not tried.
+
+## 7. The spare once the session no longer grows: 0.6 GB (2026-12-08)
+
+With section 6's build, the VRAM a session takes after the load is made at the load, so the same spare holds fewer
+experts at the load and keeps them all through the session; before it, a spare of 1.2 GB was some 0.6 GB once a
+session's first reply was written. Each model's loads, the build before section 6 (`13057a4` with the app's changes
+since, which touch no engine file) and the build after it, both run from one folder:
+
+```
+# Qwen4-35B-A3B, the 4-bit-experts file, the flags of results/qwen4-35b.md's head comparison, 8 tokens:
+KEYHOLE_SPARE_GB=S KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_KV16=1 KEYHOLE_WARM=share \
+  $E run $MQ4E $C/qwen4-35b/warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 8 --ctx 262144 --ram-gb 18 --batch 1024 --head $HEAD4Q
+# Flash-Next, exact with its head, the code reply's kept text (results/qwen.md):
+KEYHOLE_SPARE_GB=S KEYHOLE_HEAD_LIST=65536 $E run $MFLASH $WARMQ $C/qwen-engine/code.bin --tokens 250 --ctx 32768 --ram-gb 24 \
+  --no-wait 0 --head $HEAD --follow $C/qwen-engine/exact-code-250.bin
+```
+
+| build, spare | Qwen4-35B-A3B's experts in VRAM | Flash-Next's experts in VRAM | Flash-Next's code reply, written, tok/s |
+|---|---|---|---|
+| before, 1.2 GB | 4,970 | 2,356 | 64.10, 65.01, 64.24 |
+| after, 1.2 GB | 4,821 | 2,261 | 63.08, 63.10 |
+| after, 0.62 GB | 5,149 (section 6) | 2,471 | 65.83 |
+| after, 0.6 GB | **5,161** | **2,478** | **65.00** |
+
+At 1.2 GB, Flash-Next's code reply was written 2.1% slower than before, its VRAM holding 95 experts fewer, in two
+rig jobs that ran the two builds in either order. At 0.6 GB, 1.5% faster than before (the mean of 65.00 and 65.83
+against that of the three runs before), with 122 experts more; Qwen4-35B-A3B's load holds 191 more. Section 6's
+session ended at the VRAM of the build before when its spare was 0.62. So the launchers and the app now leave 0.6 GB
+(the app's setting goes by tenths); the app's "Room left on the GPU for other programs" keeps 1.2 for a program that
+takes more, as a browser's video page did (section 2).
+
+Not measured: a session's end at 0.6 GB (0.62 was the spare of section 6's served session), Flash-Next's growth
+after its load (its load makes the same 263 MB ahead, and its gates hold), and the speed with a browser beside the
+engine at the new spare.

@@ -75,7 +75,7 @@ impl Busy {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
-        gpu.queue.submit([enc.finish()]);
+        gpu.submit([enc.finish()]);
     }
 
     /// The wait is over: the kernel `begin` submitted stops.

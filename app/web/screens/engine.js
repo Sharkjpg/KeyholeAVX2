@@ -166,8 +166,9 @@ function picker(app, files, set) {
 }
 
 /** What a start of `word` lacks now, by the host's plan of it (app.starts; app/engine/modes.mjs): why it cannot start;
- *  else the extras it would go without, with a button that downloads them; else an extra made on this PC that would
- *  make it faster, with a button that makes it while no engine runs. One line at most. */
+ *  else the extras it would go without, with a button that downloads them; else, while no engine runs, an extra it uses
+ *  that is an earlier release (or was made from one), with a button that updates it (or makes it again); else an extra
+ *  made on this PC that would make it faster, with a button that makes it. One line at most. */
 function lacks(app, word) {
     const st = app.starts?.[word], extra = id => (app.catalog ?? []).flatMap(m => m.extras).find(x => x.id === id);
     if (!st) return null;
@@ -181,6 +182,17 @@ function lacks(app, word) {
                 for (const x of fetch) { const answer = await post("/api/app/download", { file: x.id }); if (answer.status !== 200) return told(answer); }
                 told({ status: 200 });
             } }, `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}`) : el("span", { class: "muted" }, "Downloading: see Models."));
+    }
+    // An extra this start uses that is an earlier release, or was made from one: the newer one offered.
+    const old = st.used.map(extra).filter(Boolean).map(x => [x, x.from ? extra(x.from) : x]).find(([x, src]) => itemOf(app, x.id)?.older || itemOf(app, src?.id)?.older);
+    if (old && !running(app)) {
+        const [y, src] = old, item = itemOf(app, src.id);
+        if (item?.older) return el("p", { class: "start-lacks notice warm" }, `${src.news || `A newer release of ${src.what} is out`}. `,
+            item.job && !["error", "paused"].includes(item.job.state) ? el("span", { class: "muted" }, "Updating: see Models.")
+                : el("button", { type: "button", class: "link", "data-name": "update-extra", onclick: async () => told(await post("/api/app/download", { file: src.id })) }, `Update it, ${gb(item.size)}`));
+        return el("p", { class: "start-lacks muted small" }, `${y.what.replace(/^t/, "T")} was made from an earlier release of ${src.what}. `,
+            making(app) ? el("span", {}, app.make.id === y.id ? "Being made again…" : "")
+                : el("button", { type: "button", class: "link", "data-name": "make-extra", onclick: async () => told(await post("/api/app/make", { file: y.id, again: true })) }, "Make it again, a few seconds"));
     }
     const x = quicker[0];
     if (!x || running(app)) return null;

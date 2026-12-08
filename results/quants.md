@@ -732,8 +732,155 @@ bits (no memory, the same values and bits: `891f4e9347a00485` by expert, `ccedd5
 gave 392 `v_cndmask` and 187 registers, and a layer of 9.41 ms for the table's 9.23 at 4x6 (10.80
 for 9.44 at 4x8, UD-IQ4_XS's file, one run each): not kept (`docs/negative-results.md`).
 
+## The CPU's K-quant experts over their columns in tiles (2026-12-08)
+
+With `main` at `13057a4`. Two changes to the CPU's K-quant and IQ4_XS kernel (`engine/src/kquants.rs`), each
+keeping every product's bits:
+
+- **Tiles.** A product of five vectors or more on rows of 2,048 columns or more (the experts' gate and up)
+  goes as the IQ4_NL kernel's does since "The CPU's product of an expert over its columns in tiles"
+  (`results/qwen-read.md`): for a group of rows (the task's 32), for each tile of the columns (12 KB of the
+  vectors: two blocks of 256 at six vectors), each block of each row decoded once for up to six vectors, two
+  rows side by side on AVX-512 and one on AVX2, each row and vector's 16 partial sums kept from tile to tile
+  (`tiled`, `tiled8`, `Tiles`). A partial sum takes its products in the same order through the same
+  operations as before, so every result has the kernel's bits (the unit test `tiles_give_the_kernel_s_bits`:
+  37 rows of 8 blocks, groups of 1 to 32, tiles of 1 to 8 blocks, 1 to 8 vectors a decode, every packing, both
+  paths). The vectors go in runs of sizes that differ by one at most (32 vectors: four runs of 5 and two of
+  6). The group's rows are as many streams of RAM, which the processor's prefetching does not follow, so each
+  step asks for the bytes the same step of the next tile or group reads. `KEYHOLE_TILES=0` takes the kernel
+  as before (it turns the IQ4_NL tiles off too).
+- **The factors of a block in one vector.** IQ4_XS's eight sub-block factors on AVX-512, and every packing's
+  on the AVX2 path, were computed a sub-block at a time in plain Rust; they are now eight lanes at once, the
+  same integers times the same d, so the same values (`head`, `head8`).
+
+**Sized in a core's cache** (`kbench kqtiles FILE gate PLAN... n=COUNTS`: the first layer of each packing's
+gate, a task's 32 rows, or the down's 128 rows; ns a block of 256 weights and vector, the best of 3 runs, on
+one core's first thread / each of both of its threads; every plan checked for the kernel's bits; plans as
+vectors a decode x rows side by side, rows a group, KB of the vectors a tile; this sizing took runs of six and
+what was left, where the build balances the runs):
+
+| matrix, vectors | as before | 4x2, 32, 8 KB | 6x2, 32, 12 KB (built) |
+|---|---|---|---|
+| Q4_K gate, 4 | 5.35 / 12.29 | 5.26 / 10.58 | 5.33 / 10.58 |
+| 6 | 7.88 / 18.40 | 5.87 / 11.68 | 4.67 / 9.56 |
+| 8 | 8.37 / 22.19 | 5.27 / 10.85 | 5.46 / 11.39 |
+| 32 | 7.37 / 17.03 | 5.17 / 10.16 | 4.87 / 9.44 |
+| Q5_K gate, 4 | 5.95 / 12.44 | 6.85 / 13.29 | 6.74 / 13.20 |
+| 6 | 7.66 / 23.05 | 7.80 / 16.24 | 5.44 / 12.35 |
+| 32 | 8.48 / 21.47 | 6.78 / 14.46 | 5.48 / 12.57 |
+| IQ4_XS gate, 4 | 5.66 / 12.75 | 5.34 / 11.20 | 5.34 / 10.83 |
+| 6 | 7.38 / 17.73 | 5.97 / 12.38 | 4.85 / 10.26 |
+| 32 | 7.05 / 14.33 | 5.28 / 11.12 | 4.90 / 10.20 |
+
+A round before it, 8 vectors a decode at 8 vectors: one row at a time 6.3 to 11.0 ns (both threads 16.5 to
+20.0), two rows side by side 5.2 to 6.0 (11.4 to 15.0); tiles of 16 or 24 KB within 4% of 8 or 12 KB's. On the
+down's rows (512 columns, 16 KB of 8 vectors) the kernel as before was faster for Q4_K and Q6_K and slower for
+Q5_K: at 32 vectors Q4_K 4.88 / 8.65 for 5.19 / 10.12 in tiles, Q6_K 5.07 / 9.63 for 5.64 / 11.10, Q5_K 6.06 /
+13.01 for 5.67 / 11.66; the down keeps it. Q5_K's gate with four vectors was faster as before (above), so the tiles begin at five. On
+the AVX2 path (`KEYHOLE_SIMD=avx2`, one row at a time, 6 vectors a decode, 32 rows, 12 KB): Q4_K's gate at 32
+vectors 8.70 / 18.01 for 10.38 / 27.39, at 8 7.84 / 16.97 for 9.21 / 27.57; Q5_K's 7.80 / 16.24 for 9.43 /
+22.09 and 8.60 / 18.65 for 9.65 / 28.51.
+
+The factors in one vector, one input (the same command, the kernel as before against with the change, in
+turn, twice): IQ4_XS's gate 10.13 / 19.14 and 10.14 / 19.21 ns for 12.83 / 26.16 and 12.48 / 25.40, two inputs
+6.54 / 12.34 for 7.29 / 14.33; Q4_K's (whose factors were already a vector) as before. On the AVX2 path, one
+input, each of both threads: IQ4_XS's gate 29.0 and 29.4 for 31.6 and 31.3, Q4_K's gate 29.3 and 30.5 for 35.2
+and 36.2, Q4_K's down 28.9 and 29.0 for 30.9 and 31.5, Q5_K's down 35.0 for 39.7 and 38.7, Q5_K's gate 35.1
+and 35.2 for 38.1 and 37.6, Q6_K's down 35.4 and 35.2 for 36.1 and 35.8; Q4_K's down with two inputs 16.8 and
+16.7 for 24.8 and 22.4.
+
+**From RAM** (`kbench kq $MUX 3 250 32`: UD-IQ4_XS's experts in 3 GB of locked RAM, calls of 1 to 10 experts
+of 32 inputs each, as a prompt's piece gives the CPU's experts; `KEYHOLE_TILES=0` and the tiles in turn, twice;
+a plain read of an expert 25.6 us): an expert 362 to 364 us and 328 to 342 as before, 298 to 327 and 260 to 267
+in tiles; a call of 10, 3,696 to 3,724 us and 3,458 to 3,522 for 3,052 to 3,415 and 2,727 to 2,740.
+
+**In the engine, like for like.** `13057a4` against the build (`79d4e7b`: the tiles, from four vectors; `2a0c759`: and the
+factors; `9af60b8`: the tiles from five), both executables in one folder, in turn in one rig job a row, each run following the kept drawn
+reply of 600 tokens to the session-like prompt of 10,000 (kept by the new build's run with `--save`), the
+command of "A round on reading and writing" (`results/qwen4-35b.md`) with `KEYHOLE_WARM=share`:
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_WARM=share \
+  $E run FILE engine/fixtures/qwen4-35b-warm-wiki-1200.bin $C/qwen-keep/chat.bin --tokens 600 --batch 1024 --head $HEAD4Q \
+  --temperature 1 --top-p 0.95 --top-k 20 --seed 1 --follow KEPT.bin --ctx 65536 --ram-gb 16     # the word's load
+# a full context's: KEYHOLE_KV16=1 ... --ctx 262144 --vram-gb 3.787 --ram-gb 16 (UD-IQ4_XS), --vram-gb 3.78 --ram-gb 21 (UD-Q4_K_XL)
+```
+
+| file, load | pair (first, then second) | read, tok/s | written, tok/s | the CPU's experts, ms a piece's layer |
+|---|---|---|---|---|
+| UD-Q4_K_XL, a full context's (1,642 experts in VRAM) | `13057a4`, `79d4e7b` | 732.60 → **812.08** | 102.24, 102.01 | 23.1, 18.4 |
+| | `79d4e7b`, `13057a4` | 728.24 → **800.54** | 101.50, 100.61 | 23.3, 19.1 |
+| | `9af60b8`, `13057a4` | 719.69 → **788.03** | 97.38, 97.27 | 23.7, 19.7 |
+| | `13057a4`, `9af60b8` | 708.59 → **790.29** | 97.00, 94.13 (below) | 24.2, 19.7 |
+| UD-IQ4_XS, a full context's (2,222) | `13057a4`, `79d4e7b` | 839.38 → 850.82 | 104.65, 104.57 | 20.9, 17.0 |
+| | `79d4e7b`, `13057a4` | 832.69 → 846.76 | 104.02, 104.60 | 20.8, 16.9 |
+| | `13057a4`, `9af60b8` | 831.71 → 847.50 | 103.79 → **105.08** | 21.2, 16.2 |
+| | `9af60b8`, `13057a4` | 832.41 → 850.45 | 103.71 → **106.04** | 20.9, 16.2 |
+| UD-Q4_K_XL, the word's (4,693) | `79d4e7b`, `13057a4` | 932.09 → 968.74 | 146.40, 145.67 | 15.9, 12.5 |
+| | `13057a4`, `79d4e7b` | 967.98 → 968.76 | 147.64, 148.22 | 14.2, 12.2 |
+| | `9af60b8`, `13057a4` | 963.73 → 971.27 | 149.89, 147.96 | 13.9, 11.8 |
+| UD-IQ4_XS, the word's (5,919) | `13057a4`, `79d4e7b` | 875.23 → 873.11 | 126.59, 126.15 | 8.8, 7.9 |
+| | `13057a4`, `9af60b8` | 873.87 → 873.30 | 126.23, 126.28 | 8.9, 7.7 |
+
+(Each row: the build before, then the build after, whatever order they ran in.)
+
+- **The read** where VRAM holds few experts: UD-Q4_K_XL 9.5 to 11.5% faster, its CPU experts 17 to 20% shorter a
+  piece's layer, which is what a pair's layer waited for (68 to 70 ms for 61 to 63); UD-IQ4_XS 1.4 to 2.2% faster,
+  its CPU experts 19 to 24% shorter, its layers waiting mostly for the GPU (a pair's layer 58.4 to 58.7 ms for 59.2
+  to 59.7). At the word's load the GPU is what a read waits for, and it moved by −0.2 to +3.9%.
+- **The written reply**: on UD-IQ4_XS, 1.2 and 2.2% faster with the factors (its CPU's call of one expert in a
+  run of one position 44.8 and 43.6 us for 49.2 and 48.5; the factors alone, `79d4e7b` against `2a0c759` in a
+  sitting of their own, 101.36 → 102.31 and 101.24 → 101.69); on UD-Q4_K_XL, whose one-input kernel did not change, the same within the runs'
+  spread: −0.1 to −1.3% and +0.4%, −0.4% on average over six pairs. The fourth pair's second run had its written
+  passes' CPU experts 70% slower (a call of one expert 100.6 us for 58.8) and is left out of that average; the
+  kernel's one-input calls through `kbench kq FILE 1 250 1` on UD-Q4_K_XL, the two builds in turn twice, gave the
+  same: its Q4_K and Q5_K experts (1.90 MB) 27.2 to 30.0 us an expert for 27.6 to 30.0, a call of one 44.2 to
+  52.4 for 43.6 to 50.4.
+- **The AVX2 path** (`KEYHOLE_SIMD=avx2`, the read below): UD-Q4_K_XL at a full context's load read 649.73
+  tok/s for 569.72, its CPU experts 27.1 ms a piece's layer for 33.0.
+
+**The bits.** The 10,000-token read with its moves and 20 tokens of the most likely token, every token's output
+kept (`--save`, `--tokens 20`, a full context's load, the experts pinned by `--vram-gb`): UD-Q4_K_XL the same
+19,905,692 bytes (md5 `a46a8baa0224bdf750bac74f8ad11ff1`) on `13057a4` with AVX-512 and with AVX2, `79d4e7b` both,
+`2a0c759` both and `9af60b8`; UD-IQ4_XS the same (`1e5fc8bee8eb10ef08180037b3890aee`) on `13057a4`, `79d4e7b`
+both and `2a0c759` both. The gates (`--vram-gb 9 --still`, all 1,840 picks the lab's in each): on `79d4e7b` UD-Q4_K_M
+`60a33d67c58763ac` a step and `--batch 46`, with experts moving `1473da52e9df4fdb`, by expert `df8e07a8ebf5956c`;
+UD-IQ4_XS `ccedd55e2892fec9` both, by expert `891f4e9347a00485`; UD-Q5_K_M `bca5f6ec7b18dfa3` both; UD-Q4_K_XL
+`381635b3faf68f69` both, by expert `c09200d20c5c058d`; UD-Q5_K_XL `5cf04e8ebdc5db2d` as a batch; UD-Q6_K_XL
+`0327825f23a1ce3d`; and with `KEYHOLE_SIMD=avx2` UD-Q4_K_M, UD-Q5_K_M, UD-IQ4_XS and UD-Q6_K_XL a step and as a
+batch, UD-Q5_K_XL and UD-Q4_K_XL as a batch, each its hash. On `2a0c759` UD-IQ4_XS a step, as a batch and by
+expert, UD-Q4_K_M a step, as a batch and moving, UD-Q4_K_XL and UD-Q5_K_M as a batch, UD-Q6_K_XL a step, and the
+ten with AVX2 again; on `9af60b8` UD-Q4_K_M, UD-IQ4_XS, UD-Q5_K_M and UD-Q4_K_XL as a batch, UD-IQ4_XS and
+UD-Q6_K_XL as a batch with AVX2, and `check` on UD-Q4_K_M's layers 5, 20 and 35 on both paths, 7.15e-7, 7.71e-7
+and 7.86e-7 of the largest output from the lab's: every hash as recorded. `cargo test`: 176 passed (with
+`KEYHOLE_SIMD=avx2` too); the `kquant` tests with each fixture, 14 passed, "the same bits". The other models'
+files do not reach this kernel; their gates were not run.
+
+### The CPU's call of one K-quant expert, again
+
+"The CPU's call of one K-quant expert" above found a call of one 30 to 40% dearer than IQ4_NL's for 4 to 7% more
+bytes, comparing `kbench kq` on UD-Q4_K_M with `kbench experts` on the IQ4_NL-experts file. With one benchmark
+for both, the engine's own call through its store (`kbench experts FILE 3 250 1`, one input, in turn in one job,
+on `79d4e7b`): a call of one expert 36.6 to 41.6 us on the IQ4_NL-experts file (1.77 MB), 40.5 to 47.8 on
+UD-IQ4_XS (1.70 MB), 44.8 to 48.1 on UD-Q4_K_M (1.84 to 2.30 MB by layer): 22, 25 and 24 us a MB. `kbench kq` and
+`kbench experts` give the same call on the same file (UD-IQ4_XS, two runs each: 38.4 to 44.9 but for one call
+of 63.3, and 38.7 to 45.4); on UD-Q4_K_M `kbench kq` gave 42.3 to 49.4, 46.6 to 53.4 and 55.3 to 58.4 us by its
+three groups (1.84, 1.90 and 2.30 MB), 25 to 26 us a MB. So the excess is some 10 to 18% a byte, not 30 to 40%,
+and it follows the decode's speed: with the slower AVX2 path forced, UD-IQ4_XS's call of one took 49.0 to 59.9 us
+for AVX-512's 40.6 to 47.8 (an expert in a call 30 to 37 us for 25 to 29), where IQ4_NL's moved less (39.3 to
+53.1, an expert 24 to 31). A
+call of one is not at RAM's rate all through (the threads start, wait for the gate and up, and end apart), and
+there a thread's decoding is what it takes. With IQ4_XS's factors in one vector its call of one fell from 41.8 to
+48.1 us to 37.5 to 42.7 (the two builds in turn, twice), IQ4_NL's 38.8 to 40.9 in the same job. Q4_K's, Q5_K's
+and Q6_K's decoding of one input stayed as it was (in the cache, each of both threads of a core, ns a block:
+Q4_K's gate 23.4, Q5_K's down 33.3, Q6_K's down 32.0, IQ4_XS's gate now 19.1 to 20.1), and so does the rest of
+the gap on those packings. Two ways to shorten it did not
+(`docs/negative-results.md`): other sizes of a call's tasks, and widening the codes within each 128-bit lane.
+
 ## Not checked
 
+- **The tiles on a CPU without AVX-512**: the AVX2 path was forced on this PC's Zen 4 only.
+- **A prompt of 100,000 tokens** with the tiles: at the word's load a read waits for the GPU (above); not run.
 - **The drafting head against the lab's on these files** (`engine mtp` needs the lab's check file of
   each); the head drafts and the model checks every draft, as for the other files.
 - **The indexer at a budget of 8** on these files: its code is the other files', but it was not
@@ -750,4 +897,5 @@ for 9.44 at 4x8, UD-IQ4_XS's file, one run each): not kept (`docs/negative-resul
 - **The AVX2 path on a CPU without AVX-512**: it was run here only, forced on a CPU that has
   AVX-512; its speed on another CPU is not known, nor the scalar path's (which did not finish
   `kqcore`'s runs of 2,000 products in a minute).
-- **Rows side by side for five to eight inputs** (a prompt's batch): one row at a time as before.
+- **Rows side by side for five to eight inputs** (a prompt's batch) on the down: one row at a time as before (the
+  gate and up go two rows side by side over tiles since "The CPU's K-quant experts over their columns in tiles").

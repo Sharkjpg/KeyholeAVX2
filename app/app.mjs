@@ -22,12 +22,12 @@ import path from "node:path";
 import { engineExe } from "./common.mjs";
 import { checks, fileLine } from "./checks.mjs";
 import { fit, fits } from "./fit.mjs";
-import { MODELS, STARTS } from "./models/catalog.mjs";
+import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { loadOf } from "./engine/load.mjs";
 import { WORDS, plan, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
 import { answers, launch as launchEngine } from "./engine/serve.mjs";
-import { downloads } from "./models/download.mjs";
+import { downloads, present } from "./models/download.mjs";
 import { maker } from "./models/make.mjs";
 import { rewriter } from "./models/rewrite.mjs";
 import { servers } from "./mcp.mjs";
@@ -38,7 +38,7 @@ import { AUTO, CONTEXTS, ONLY, SWITCHES, contexts, described, file as realFile, 
 /** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes
  *  (`sums`: whether every shard has one, so that it can be checked and written anew). */
 const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, about: m.about, uses: m.uses ?? "",
-    extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", lack: x.lack ?? "", made: x.made ?? "", from: x.from ?? "", how: x.how ?? "", sums: x.shards.every(s => !!s.sha256) })),
+    extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", lack: x.lack ?? "", made: x.made ?? "", from: x.from ?? "", how: x.how ?? "", news: x.news ?? "", sums: x.shards.every(s => !!s.sha256) })),
     files: m.files.map(f => ({ id: f.id, quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, fit: f.fit ?? null,
         modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) })) }));
 
@@ -212,11 +212,19 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
     let used = "", teardown = 0; // teardown: how long the last engine's process was still listed after its script had ended, in ms
     const tell = () => hooks.emit({ type: "app", app: view() });
     // The models' files: downloads (app/models/download.mjs) into the models' folder of the settings, and writing them
-    // anew (app/models/rewrite.mjs). A finished download or rewrite looks at this PC again.
+    // anew (app/models/rewrite.mjs). A finished download or rewrite looks at this PC again. A file updated to a newer
+    // release has the files made here from it made again: they were made from the earlier one. The SHA-256 the app reads
+    // of files whose release it must know are kept beside the settings (sums.json).
     const modelsFolder = () => { const named = settings.get().models; return named ? (path.isAbsolute(named) ? named : path.join(repo, named)) : path.join(repo, "models"); };
-    const fetched = downloads({ folder: modelsFolder, tell: () => tell(), done: () => look(), say: line => hooks.say(line), get, running: () => !!child || starting() || phase === "stopping" });
+    const fetched = downloads({ folder: modelsFolder, tell: () => tell(), done: (id, how) => { if (how?.updated) remake(id); look(); }, say: line => hooks.say(line), get,
+        running: () => !!child || starting() || phase === "stopping", sums: path.join(path.dirname(settings.file), "sums.json") });
+    const remake = id => {
+        for (const m of ITEMS.filter(i => i.from === id && i.shards.every(s => present(modelsFolder(), i, s)))) {
+            try { makes.start(m.id, { again: true }); } catch (e) { hooks.say(`models: ${m.id} was not made again from ${id}'s newer release: ${e.message}`); }
+        }
+    };
     const anew = rewriter({ folder: modelsFolder, root: repo, tell: () => tell(), running: () => !!child || starting() || phase === "stopping", say: line => hooks.say(line) });
-    const makes = maker({ folder: modelsFolder, root: repo, engine, tell: () => tell(), running: () => !!child || starting() || phase === "stopping", done: () => look(), say: line => hooks.say(line) });
+    const makes = maker({ folder: modelsFolder, root: repo, engine, tell: () => tell(), running: () => !!child || starting() || phase === "stopping", done: () => look(), say: line => hooks.say(line), kept: (file, sha) => fetched.keep(file, sha), older: id => fetched.older(id) });
     /** Each start's word with what a start of it would lack now (app/engine/modes.mjs): why it cannot start, the extras
      *  it would go without, and the ones made on this PC that would make it faster. */
     const startsNow = () => Object.fromEntries(STARTS.map(s => {
@@ -411,7 +419,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
             "POST /api/app/cancel": b => { fetched.cancel(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/rewrite": b => { anew.start(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/rewrite-stop": () => { anew.stop(); return {}; },
-            "POST /api/app/make": b => { makes.start(String(b.file ?? "")); return {}; },
+            "POST /api/app/make": b => { makes.start(String(b.file ?? ""), { again: b.again === true }); return {}; },
             "POST /api/app/make-stop": () => { makes.stop(); return {}; },
             "POST /api/app/start": b => {
                 if (anew.busy()) throw refuse(409, "the model's files are being written anew: wait for it, or stop it");

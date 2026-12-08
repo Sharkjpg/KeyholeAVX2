@@ -146,7 +146,7 @@ fi
 # The file is this script's own: a restart's next engine must not take the last one's stop for its own.
 stop=$PWD/results/cache/code-$$.stop
 rm -f "$stop"
-export KEYHOLE_SPARE_GB=${KEYHOLE_SPARE_GB:-1.2} # chat.sh's, for a second half started without it
+export KEYHOLE_SPARE_GB=${KEYHOLE_SPARE_GB:-0.6} # chat.sh's, for a second half started without it
 KEYHOLE_STOP="$stop" KEYHOLE_TURNS=1 KEYHOLE_TIMES=1 ./engine/target/release/keyhole-engine.exe serve "${serve[@]}" --port $port --ctx $ctx "${shed[@]}" >> "$log" 2>&1 & # not into the client's screen
 server=$!
 end_engine() {

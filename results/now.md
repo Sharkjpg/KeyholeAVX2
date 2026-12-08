@@ -2,8 +2,9 @@
 
 The current numbers in one place, each with where it was measured. The records around this page
 say how each came to be; when a newer measurement replaces one here, this page changes with it.
-Last brought up to date: on 2026-12-07, Qwen4-35B-A3B's reading and writing, measured that morning on
-`2442db6` (below, "Reading and writing after the fourth round"); the rest of its section and the defaults on
+Last brought up to date: on 2026-12-08, Qwen4-35B-A3B's reading and writing after the fifth round and its new
+drafting head, measured on `da90ee6` (below, "After the fifth round"); on 2026-12-07, its reading and writing on
+`2442db6` ("Reading and writing after the fourth round"); the rest of its section and the defaults on
 2026-12-05, from the records and nothing re-measured; the Qwen3.8-Flash-Next sections were not re-checked:
 their sessions are of 2026-12-04, the code reply with the head and the moves of 2026-12-02 and 2026-12-04
 (the ninth and tenth kernel passes), the rest of 2026-11-30, `main` at `9890c66`. The engine runs two
@@ -72,6 +73,27 @@ for 13.6 (6.6 s of it reading, 6.3 writing). What limits a written token now: a 
 costs 11.3 ms and each further one 2 to 3, and after its picks a pass waits for the CPU's experts at
 RAM's rate. Comparing two builds' writing needs one text followed by both: a text depends on which
 experts VRAM holds, and that on the GPU memory free at the load.
+
+**After the fifth round of 2026-12-08, with the drafting head of 2026-12-07** (the 4-bit-experts file, the chat prompt
+of 10,000 tokens and 600 tokens drawn, one kept text followed by both builds, the head's 4-bit copy made of its new
+release in both; the build before the round, `13057a4`'s engine, with the spare of 1.2 GB it was run with, against
+`da90ee6` with the 0.6 GB the launchers and the app now leave; A B A B in one rig job, with the command of
+[qwen4-35b.md](qwen4-35b.md), "The drafting head of 2026-12-07", and `KEYHOLE_SPARE_GB` as below):
+
+| | experts in VRAM at the load | Written, tok/s | Read, tok/s |
+|---|---|---|---|
+| `13057a4`, spare 1.2 GB | 4,970 | 152.04, 151.77 | 1,019.31, 1,015.18 |
+| `da90ee6`, spare 0.6 GB | 5,160 | **158.06, 157.75** | **1,033.17, 1,029.84** |
+
+Written 3.9% faster and read 1.4% faster. The round's three parts: a written pass's weights read into the card's cache
+beside the kernels that wait ([qwen4-35b.md](qwen4-35b.md), "Weights read into the card's cache"), the VRAM a session
+takes made at the load and the spare that follows ([qwen-vram.md](qwen-vram.md), sections 6 and 7), and the CPU's
+K-quant experts in tiles, for unsloth's files ([quants.md](quants.md)). The new head itself writes drawn text 7 to 14%
+faster than the one before it ([qwen4-35b.md](qwen4-35b.md), "The drafting head of 2026-12-07"). Every gate printed
+its hash on `da90ee6`, but the going-back gate (CONTRIBUTING.md) once in 23 runs: its first run gave "the same bits at
+0 of 9 rows" and `566e9443fe2b84f3`, after a job of the 4-bit-experts file; the 22 runs after it, three of them after
+such a job, gave `2ccb92608d152a86`, as did 6 runs of the build before the round, and one each of the round's
+branches alone and of `da90ee6` with `KEYHOLE_FETCH=0` or `KEYHOLE_ONE_PASS=0`. The cause was not found.
 
 **Reading and writing after the fourth round of 2026-12-07** (the same file and text; the round's start `8b63c8f`
 against `2442db6`, A B A in one job a load; [qwen4-35b.md](qwen4-35b.md), "A fourth round on reading and writing";

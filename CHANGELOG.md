@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+### The engine (`engine/`)
+
+- Qwen4-35B-A3B's written passes spend 5% less in their layers up to their picks: 0.30 ms less a pass of one position at
+  the word's load, where the reply is written 1.9 to 4.2% faster; at a full context's load, where the CPU's experts set
+  the pass, as fast as before (the 4-bit-experts file, one kept reply followed by both builds; `results/qwen4-35b.md`,
+  "Weights read into the card's cache beside the kernels that wait"). A small kernel that writes nothing a kernel reads
+  reads five products' weights into the card's cache beside kernels that wait more than they read (`KEYHOLE_FETCH=0`
+  turns it off), and a layer's mixer and the rest up to its picks go in one compute pass (`KEYHOLE_ONE_PASS=0`). No
+  kernel's arithmetic changes, and every gate prints the hash it printed.
+- A picture no longer ends the engine when VRAM is full. The vision part makes all of its VRAM when it is read, 224 MB
+  for pictures of 1,024 tokens, and no picture after makes any: before, each encode made 245 MB and freed them, and an
+  encode deep in a long session found no room and stopped the engine with the context it held. Where VRAM has no room
+  for the part, the request is refused with what was lacking, and the engine goes on. The pictures' rows are the same
+  bytes (`docs/qwen4-vision.md`).
+- The VRAM the load leaves free for other programs stays free once a session has begun. The engine's VRAM grew by
+  622 MB over a session's first requests (Qwen4-35B-A3B's 4-bit-experts file as the app loads it), into the 1.2 GB
+  left free: the driver's command memory, which it keeps for each of wgpu's command encoders, and its room for the
+  registers one kernel put aside. A run's commands now go as command buffers of three layers, runs of more than 8
+  positions take a delta-rule kernel that puts aside 192 bytes a thread for 688 (the same bits), and the load makes
+  what is left (263 MB) before it sizes the experts: the session grows by 43 MB. The load holds 4,821 experts in VRAM
+  where it said 4,970; with a spare of 0.62 GB the session ends in the VRAM it ended in before, with 5,149
+  (`results/qwen-vram.md`, section 6). `KEYHOLE_VRAM_WATCH=MB` prints each change of the engine's VRAM use and
+  where it came.
+- The launchers and the app leave 0.6 GB of VRAM to other programs, for 1.2: what the 1.2 GB left once a session's
+  first reply had grown the engine, from the start. The load holds 5,161 experts of the 4-bit-experts file in VRAM
+  where it held 4,970, and 2,478 of Flash-Next's 4-bit file for 2,356, whose code reply is then written 1.5% faster
+  (`results/qwen-vram.md`, section 7). The app's "Room left on the GPU for other programs" keeps 1.2 GB for a
+  program that wants it, a browser with a video page among them.
+- unsloth's K-quant and IQ4_XS files: the CPU computes an expert's gate and up for five positions or more over tiles
+  of its columns that stay in a core's first-level cache, six positions a decode, as the 4-bit-experts file's kernel
+  does; and IQ4_XS's block factors (and every packing's on the AVX2 path) are made in one vector. Where a full
+  context leaves VRAM few experts, a prompt is read 9.5 to 11.5% faster on UD-Q4_K_XL and 1.4 to 2.2% faster on
+  UD-IQ4_XS, whose reply is written 1.2 to 2.2% faster; the same bits (`results/quants.md`, "The CPU's K-quant
+  experts over their columns in tiles"). `KEYHOLE_TILES=0` takes the kernel as before.
+
 ### The app (`app/`)
 
 - While a reply is written, the speed shown is its pace over the last three seconds, not its average since it began:
@@ -10,6 +45,12 @@
 - Closing the preview pane ends the page it showed: it ran on in a hidden frame, its scripts and WebGL included.
 - A drag of the pane's divider ends whenever the divider loses the pointer, not only at a release it hears: a drag left
   open kept the divider's cursor over the whole page.
+- Qwen4-35B-A3B's drafting head is unsloth's release of 7 December, whose drafts are kept more often: replies drawn as
+  the app draws them are written 7 to 14% faster; a session of tool calls at temperature 0 was no faster
+  (`results/qwen4-35b.md`). The app reads the head on this PC once to know its release by its SHA-256; where it is the
+  earlier one, the Start page and the Models screen offer the new one (2.0 GB, downloaded over it while no engine
+  runs), and the head's 4-bit copy is made again from it after. The model files are unchanged for the engine: none
+  needs downloading again.
 
 ## 0.1.3 (2026-12-08)
 

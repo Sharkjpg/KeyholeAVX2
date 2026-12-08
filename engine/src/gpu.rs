@@ -102,6 +102,10 @@ pub struct Gpu {
     /// that buffer is mapped (an address), and the event the GPU sets once they are there.
     rooms: std::sync::Mutex<Vec<(vk::QueryPool, vk::Buffer, usize, vk::Event)>>,
     period: f64, // nanoseconds a tick of the GPU's clock
+    /// KEYHOLE_VRAM_WATCH=MB: `submit` prints every change of this process's VRAM use of MB or
+    /// more since the last it printed, with the place that submitted (`watch`). 0: off.
+    watch_mb: f64,
+    watched: std::sync::Mutex<u64>, // the use `watch` printed last, in bytes
 }
 
 /// How the process ends without leaving the GPU waiting on it. A submission of the engine's waits,
@@ -301,7 +305,8 @@ impl Gpu {
             Some(Dma { families: [0, family], raw: raw.clone(), queue: raw.get_device_queue(family, 0), pool: Arc::new(std::sync::Mutex::new(pool)) })
         });
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
-        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, own: false, events, rooms: Default::default(), period })
+        let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
+        Ok(Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() })
     }
 
     /// Vulkan's device under wgpu's, for what is freed outside `Gpu` (`free`'s call, where no `Gpu` is at hand).
@@ -490,18 +495,30 @@ impl Gpu {
     /// a load that began in them found no room. Past WAIT it panics, with the bytes and the place
     /// in the engine that asked for them.
     #[track_caller]
-    fn room<T>(&self, bytes: u64, mut make: impl FnMut() -> Option<T>) -> T {
-        let (at, t0) = (std::panic::Location::caller(), Instant::now());
+    fn room<T>(&self, bytes: u64, make: impl FnMut() -> Option<T>) -> T {
+        let at = std::panic::Location::caller();
+        match self.within(bytes, WAIT, at, make) {
+            Ok(made) => made,
+            Err((seconds, tries)) => panic!("VRAM has no room for {bytes} bytes ({at}), after {seconds:.1} s and {tries} tries"),
+        }
+    }
+
+    /// `room`'s tries, for `wait` at most: what `make` made, or past `wait` the seconds and the
+    /// tries it took (`room` panics then; `try_buffer`'s caller goes on without the buffer).
+    fn within<T>(&self, bytes: u64, wait: Duration, at: &std::panic::Location, mut make: impl FnMut() -> Option<T>) -> Result<T, (f64, usize)> {
+        let t0 = Instant::now();
         let mut tries = 0;
         loop {
             if let Some(made) = make() {
                 if tries > 0 {
                     println!("  VRAM had no room for {bytes} bytes ({at}) until {:.1} s and {tries} tries later: the card was still being given back", t0.elapsed().as_secs_f64());
                 }
-                return made;
+                return Ok(made);
             }
             tries += 1;
-            assert!(t0.elapsed() < WAIT, "VRAM has no room for {bytes} bytes ({at}), after {:.1} s and {tries} tries", t0.elapsed().as_secs_f64());
+            if t0.elapsed() >= wait {
+                return Err((t0.elapsed().as_secs_f64(), tries));
+            }
             std::thread::sleep(Duration::from_millis(250));
         }
     }
@@ -512,17 +529,43 @@ impl Gpu {
     #[track_caller]
     pub fn buffer(&self, bytes: u64, usage: U) -> wgpu::Buffer {
         let desc = wgpu::BufferDescriptor { label: None, size: bytes.max(4), usage, mapped_at_creation: false };
-        self.room(bytes, || {
-            self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let buffer = self.device.create_buffer(&desc);
-            let (invalid, short) = (pollster::block_on(self.device.pop_error_scope()), pollster::block_on(self.device.pop_error_scope()));
-            match (invalid, short) {
-                (None, None) => Some(buffer),
-                (Some(e), _) if !e.to_string().to_lowercase().contains("memory") => panic!("wgpu error: {e}"),
-                _ => None, // "Not enough memory left": the card is full
-            }
-        })
+        self.room(bytes, || self.wgpu_buffer(&desc))
+    }
+
+    /// `buffer`'s buffer, or None where VRAM has no room for it within `wait`: for the VRAM a
+    /// request makes, which must not end the engine and the context it holds (the pictures'
+    /// encoder, qwen4_vision.rs).
+    #[track_caller]
+    pub fn try_buffer(&self, bytes: u64, usage: U, wait: Duration) -> Option<wgpu::Buffer> {
+        let desc = wgpu::BufferDescriptor { label: None, size: bytes.max(4), usage, mapped_at_creation: false };
+        self.within(bytes, wait, std::panic::Location::caller(), || self.wgpu_buffer(&desc)).ok()
+    }
+
+    /// `storage`'s buffer, or None (`try_buffer`); never on memory of its own.
+    #[track_caller]
+    pub fn try_storage(&self, bytes: u64, wait: Duration) -> Option<wgpu::Buffer> {
+        self.try_buffer(bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC, wait)
+    }
+
+    /// `weights`' buffer, or None (`try_buffer`).
+    #[track_caller]
+    pub fn try_weights(&self, data: &[u8], wait: Duration) -> Option<wgpu::Buffer> {
+        let buffer = self.try_storage(data.len() as u64, wait)?;
+        self.load(&buffer, 0, data);
+        Some(buffer)
+    }
+
+    /// One try at a buffer of wgpu's: None where the card has no room for it.
+    fn wgpu_buffer(&self, desc: &wgpu::BufferDescriptor) -> Option<wgpu::Buffer> {
+        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let buffer = self.device.create_buffer(desc);
+        let (invalid, short) = (pollster::block_on(self.device.pop_error_scope()), pollster::block_on(self.device.pop_error_scope()));
+        match (invalid, short) {
+            (None, None) => Some(buffer),
+            (Some(e), _) if !e.to_string().to_lowercase().contains("memory") => panic!("wgpu error: {e}"),
+            _ => None, // "Not enough memory left": the card is full
+        }
     }
 
     /// A buffer kernels read and write, `bytes` long, zeroed. Where `self.own` is set, one of 1
@@ -994,7 +1037,21 @@ impl Gpu {
     }
 
     /// Compiles one compute kernel. `constants` fill the shader's `override` declarations.
+    #[track_caller]
     pub fn kernel(&self, source: &str, constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+        // KEYHOLE_KERNELS_DIR=DIR: each kernel's source into DIR/N.wgsl and a line of its constants and
+        // of the place that made it into DIR/list.txt, for `kbench isascan DIR`: the registers each
+        // uses and those it puts aside (results/qwen-vram.md, "The VRAM a session takes after the load").
+        if let Some(dir) = std::env::var_os("KEYHOLE_KERNELS_DIR") {
+            use std::io::Write;
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::SeqCst);
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::write(dir.join(format!("{n}.wgsl")), source).unwrap();
+            let line = constants.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("list.txt")).unwrap();
+            writeln!(f, "{n} {line} @ {}", std::panic::Location::caller()).unwrap();
+        }
         let desc = wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) };
         // Every index a kernel uses is in range by construction (sizes come from the model
         // file and are checked when buffers are made), so wgpu's bounds checks are left out.
@@ -1073,6 +1130,56 @@ impl Gpu {
             self.device.poll(wgpu::Maintain::Poll);
         }
         self.wait_for_gpu(event); // as it does once the process is stopping
+    }
+
+    /// Makes `count` of wgpu's command encoders at once, each with a command buffer of one command,
+    /// and lets them go unsubmitted: wgpu keeps each encoder for the command buffers made after, and
+    /// the driver keeps the block of command memory (2 MiB on this PC) it gave each at its first
+    /// command buffer (`kbench cmdmem`, `kbench cmdkinds`). So the next `count` encoders that are
+    /// alive at once, each holding up to a block's command buffers, find their memory made.
+    pub fn make_pools(&self, count: usize) {
+        // A compute pass of a dispatch of no workgroups, never submitted.
+        let kernel = self.kernel("@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) id: vec3<u32>) {\n    v[id.x] = 0u;\n}\n", &[]);
+        let small = self.buffer(256, U::STORAGE);
+        let bind = self.bind(&kernel, &[&small]);
+        let made: Vec<wgpu::CommandBuffer> = (0..count)
+            .map(|_| {
+                let mut enc = self.device.create_command_encoder(&Default::default());
+                run(&mut enc.begin_compute_pass(&Default::default()), &kernel, &bind, (0, 1));
+                enc.finish()
+            })
+            .collect();
+        drop(made);
+        self.device.poll(wgpu::Maintain::Poll);
+    }
+
+    /// `queue.submit`, and with KEYHOLE_VRAM_WATCH the change of VRAM's use it made (`watch`).
+    #[track_caller]
+    pub fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&self, commands: I) -> wgpu::SubmissionIndex {
+        let at = std::panic::Location::caller();
+        if self.watch_mb > 0.0 {
+            self.watch(&format!("{at}, before it submits"));
+        }
+        let index = self.queue.submit(commands);
+        if self.watch_mb > 0.0 {
+            self.watch(&format!("{at}, as it submits"));
+        }
+        index
+    }
+
+    /// With KEYHOLE_VRAM_WATCH=MB, a line when this process's VRAM use (`vram`) has moved by MB or
+    /// more since the last line: by how much, at `place`, and the use and budget now.
+    pub fn watch(&self, place: &str) {
+        if self.watch_mb <= 0.0 {
+            return;
+        }
+        let Some((budget, used)) = self.vram() else { return };
+        let mut last = self.watched.lock().unwrap();
+        let moved = used as f64 - *last as f64;
+        if moved.abs() >= self.watch_mb * 1e6 {
+            println!("  VRAM {:+.1} MB at {place}: {:.3} GB used of a budget of {:.3}", moved / 1e6, used as f64 / 1e9, budget as f64 / 1e9);
+            *last = used;
+        }
     }
 
     /// Blocks until the GPU has finished everything submitted so far.

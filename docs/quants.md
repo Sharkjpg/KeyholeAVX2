@@ -57,7 +57,8 @@ What each holds where the model's 8-bit file holds Q8_0:
   them, some 2% of speed by a measurement on the 4-bit-experts file; not built). The GPU's kernels
   go by the layer's packings (`qwen4/quants.rs`); the CPU computes RAM's experts within 10% of
   RAM's rate for one and two inputs (a few rows side by side, Q4_K's and IQ4_XS's weights by lookup),
-  and most of a written token's CPU experts are of one input. What the K-quant files lose in the
+  an expert's gate and up for five inputs or more over tiles of the columns (`results/quants.md`, "The CPU's
+  K-quant experts over their columns in tiles"), and most of a written token's CPU experts are of one input. What the K-quant files lose in the
   table above is mostly how many of their picks fall to the CPU, as VRAM holds fewer and larger
   experts; the moves pack and unpack them.
 - **The rest.** attn_qkv_gate in a K-quant is a product of its own beside ssm_beta_alpha's (Q8_0);

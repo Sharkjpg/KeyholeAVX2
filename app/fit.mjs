@@ -24,7 +24,7 @@ export const CONTEXTS = [32768, 49152, 65536, 98304, 131072, 262144];
  *  in VRAM or RAM), `drive` the GB of experts held nowhere, read from the drive when a token picks them (exact mode waits
  *  for them, never waiting stands in for them), `more` the GB of RAM it lacks to load at all (where this PC leaves the
  *  engine less than the 8 GB it locks at least), `context` the longest context, `vram` the GB the engine takes (all but
- *  the 1.2 GB left to other programs). The experts in VRAM are the load's; as the context fills, its keys and values take
+ *  the 0.6 GB left to other programs). The experts in VRAM are the load's; as the context fills, its keys and values take
  *  the room of experts, which then need RAM: a full 262,144 of Qwen4-35B-A3B's 16-bit keys took 3,020 of a load's 4,934
  *  (results/qwen4-35b.md, "What a long context costs a token"). Null figures where the file or the PC gives none. */
 export function fit(file, pc, ctx = 0) {
@@ -39,7 +39,7 @@ export function fit(file, pc, ctx = 0) {
     const need = Math.ceil(left / GB + 1); // and 1 GB more: the slots' pages, and a few experts more than a load's count
     const ram = Math.max(8, Math.min(room, need));
     return { ram, need, room, fits: !f.drive && need <= room, more: Math.max(0, 8 - free), drive: !f.drive && need <= room ? 0 : Math.max(1, Math.round((left - ram * GB) / GB)),
-        context, vram: card ? Math.round((card / GIB - 1.2) * 10) / 10 : null };
+        context, vram: card ? Math.round((card / GIB - 0.6) * 10) / 10 : null };
 }
 
 /** Of Qwen4-35B-A3B's files that fit this PC at a context of `ctx` (0: auto), the one that `better` puts first. */

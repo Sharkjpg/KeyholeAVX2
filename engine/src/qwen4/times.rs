@@ -455,7 +455,7 @@ impl Qwen4 {
                         dispatch(&mut pass, &self.pipes, std::slice::from_ref(*j), count);
                     }
                 }
-                self.gpu.queue.submit([enc.finish()]);
+                self.gpu.submit([enc.finish()]);
             }
             self.gpu.wait();
             t0.elapsed().as_secs_f64() / (runs * count) as f64

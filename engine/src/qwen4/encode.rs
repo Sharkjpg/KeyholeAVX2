@@ -57,6 +57,24 @@ pub(super) struct Made {
     pub(super) enc: wgpu::CommandEncoder,
     pub(super) done: usize,
     pub(super) tail: Option<wgpu::CommandEncoder>,
+    pub(super) pieces: Vec<wgpu::CommandBuffer>, // the layers' commands before `enc`'s, `piece_layers` of them each
+}
+
+/// The layers a command buffer of a run's holds at most, or 0 for any number (KEYHOLE_PIECES=0, as
+/// before; KEYHOLE_PIECES=N, N whatever the run). The driver gives each of wgpu's command encoders
+/// memory of its own for its commands, blocks of 2 MiB that hold 32 of Vulkan's command buffers (and
+/// of 1 MiB for what their dispatches bind), and keeps what an encoder took once for whatever it
+/// records after; wgpu keeps every encoder it made, for the next command buffers, whichever they are.
+/// So an encoder that once made a run's 40 layers in one (some ten blocks) kept them however little it
+/// made after, and in a short session (a read of 3,404 tokens and a reply of 1,500) the engine's VRAM
+/// grew by 327 MB over the reply, 100 MB with three layers a command buffer (results/qwen-vram.md,
+/// "The VRAM a session takes after the load"). wgpu makes two of Vulkan's command buffers a compute
+/// pass and one for what follows it: a layer of a step or a short run makes 8 of them, 11 with the
+/// cache warm-up (`warm`), so that 3 layers, or 2 with the warm-up, and the one wgpu adds at the
+/// submission fit a block.
+pub(super) fn piece_layers(warm: bool) -> usize {
+    static MOST: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    MOST.get_or_init(|| std::env::var("KEYHOLE_PIECES").ok().and_then(|v| v.parse().ok())).unwrap_or(if warm { 2 } else { 3 })
 }
 
 /// The longest pass's checking run whose commands are kept made ahead, or 1 for none of them
@@ -95,6 +113,15 @@ pub(super) fn join_bar() -> bool {
 pub(super) fn hand() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KEYHOLE_HAND").map_or(true, |v| v != "0"))
+}
+
+/// Whether a layer of a step or short run in one piece puts its mixer's kernels and the rest up to
+/// its picks in one compute pass, where nothing is copied between them (not `record`): a pass of
+/// its own costs a dispatch some 2.9 us more than one after another in a pass (`kbench gaps`: 4.06
+/// against 1.13). KEYHOLE_ONE_PASS=0: two passes, as before.
+fn one_pass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_ONE_PASS").is_none_or(|v| v != "0"))
 }
 
 fn made_runs() -> usize {
@@ -245,6 +272,9 @@ impl Enc<'_> {
         self.encode_join(enc, l, (a.count * self.d * 4) as u64, clock);
         if m.done == self.layers {
             self.encode_end(enc, a.count, if a.checked { a.count } else { 1 }, a.checked, clock);
+        } else if piece_layers(a.warm) > 0 && m.done % piece_layers(a.warm) == 0 {
+            let full = std::mem::replace(&mut m.enc, self.gpu.device.create_command_encoder(&Default::default()));
+            m.pieces.push(full.finish());
         }
         true
     }
@@ -282,27 +312,33 @@ impl Enc<'_> {
     /// two copies, and the barriers around them, are not made.
     pub(super) fn encode_layer(&self, enc: &mut wgpu::CommandEncoder, l: usize, count: usize, checked: bool, clock: Option<(vk::QueryPool, u32)>) {
         let (d, rows, recorded) = (self.d, (count * self.d * 4) as u64, self.recorded);
-        {
-            // A checking run leaves the n-gram history as it found it (`take_back` moves it on).
-            let (mixer, mut pass) = (&self.layer[l].mixer, enc.begin_compute_pass(&Default::default()));
-            let skip = if checked && l == self.hist.0 { self.hist.1 } else { mixer.len() };
-            dispatch(&mut pass, &self.pipes, &mixer[..skip], count);
-            dispatch(&mut pass, &self.pipes, &mixer[(skip + 1).min(mixer.len())..], count);
-        }
-        if self.record {
-            enc.copy_buffer_to_buffer(&self.h, 0, &self.record_buffer, (l * recorded * d * 4) as u64, rows);
-        }
         let (rest, hand) = (&self.layer[l].rest, self.layer[l].hand.as_ref().filter(|_| !self.whole));
         match hand {
-            Some(hand) => {
+            // With the picks' hand-off and nothing copied between the mixer and the rest, both in
+            // one compute pass (`one_pass`).
+            Some(hand) if !self.record && one_pass() => {
                 let mut pass = enc.begin_compute_pass(&Default::default());
+                self.mixer_jobs(&mut pass, l, count, checked);
                 dispatch(&mut pass, &self.pipes, &rest[..rest.len() - 1], count);
                 dispatch(&mut pass, &self.pipes, std::slice::from_ref(hand), count);
             }
-            None => {
-                dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, rest, count);
-                enc.copy_buffer_to_buffer(&self.hm, 0, &self.x_host, 0, rows);
-                enc.copy_buffer_to_buffer(&self.picked, 0, &self.x_host, rows, (count * 12 * self.used) as u64);
+            _ => {
+                self.mixer_jobs(&mut enc.begin_compute_pass(&Default::default()), l, count, checked);
+                if self.record {
+                    enc.copy_buffer_to_buffer(&self.h, 0, &self.record_buffer, (l * recorded * d * 4) as u64, rows);
+                }
+                match hand {
+                    Some(hand) => {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        dispatch(&mut pass, &self.pipes, &rest[..rest.len() - 1], count);
+                        dispatch(&mut pass, &self.pipes, std::slice::from_ref(hand), count);
+                    }
+                    None => {
+                        dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, rest, count);
+                        enc.copy_buffer_to_buffer(&self.hm, 0, &self.x_host, 0, rows);
+                        enc.copy_buffer_to_buffer(&self.picked, 0, &self.x_host, rows, (count * 12 * self.used) as u64);
+                    }
+                }
             }
         }
         self.stamp(enc, clock, 3 * l + 1);
@@ -315,6 +351,15 @@ impl Enc<'_> {
         if let Some(w) = self.warm_up {
             w.encode(enc, l);
         }
+    }
+
+    /// Layer `l`'s mixer for a run of `count` positions into `pass`. A checking run leaves the
+    /// n-gram history as it found it (`take_back` moves it on).
+    fn mixer_jobs(&self, pass: &mut wgpu::ComputePass, l: usize, count: usize, checked: bool) {
+        let mixer = &self.layer[l].mixer;
+        let skip = if checked && l == self.hist.0 { self.hist.1 } else { mixer.len() };
+        dispatch(pass, self.pipes, &mixer[..skip], count);
+        dispatch(pass, self.pipes, &mixer[(skip + 1).min(mixer.len())..], count);
     }
 
     /// The join of layer `l`: the GPU waits for the CPU's sum and copies its `rows` bytes in for

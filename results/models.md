@@ -22,7 +22,7 @@ What each file packs its experts in, and how each reads and speeds: [results/qua
 
 | Extra | Path | Bytes | SHA-256 |
 |---|---|---|---|
-| the drafting head, `mtp-Qwen4-35B-A3B-Q8_0.gguf` | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | 2,006,805,984 | `397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89` |
+| the drafting head, `mtp-Qwen4-35B-A3B-Q8_0.gguf` (its release of 2026-12-07, at the revision `252c8a4`; the release before it was `397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89`: [qwen4-35b.md](qwen4-35b.md), "The drafting head of 2026-12-07") | `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` | 2,006,805,984 | `09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6` |
 | the vision file, `mmproj-F16.gguf` | `mmproj-F16.gguf` | 899,283,200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` |
 
 **Made on this PC** (not downloaded; `llama-quantize` is a tool of llama.cpp, build b12977 here, which Keyhole does not include):

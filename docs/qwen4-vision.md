@@ -407,9 +407,21 @@ of this section proposed, and where it was built otherwise:
   RAM), then 0.11 s to encode 64 tokens, 0.14 s for 100, 0.90 s for 1,008. The
   hot set and the experts' RAM are never smaller for it, and a session without pictures holds
   nothing of the encoder. Ten new pictures in ten requests, when the part was let go after each:
-  15.42 GB of VRAM in use before each, the first as the tenth. Kept, the part holds some 95 MB of
-  VRAM between pictures (a block's buffers, the patch embedding and the merger's two matrices), out
-  of the 1.2 GB the app leaves free; not measured since.
+  15.42 GB of VRAM in use before each, the first as the tenth.
+- **All of the part's VRAM is made when it is read, and no picture after makes any** (since
+  2026-12-08): the block being run, the patch embedding, the merger's two matrices and the
+  encoder's working buffers (`Work` in `qwen4_vision.rs`), these sized for the server's cap, 224 MB
+  in all for pictures of 1,024 tokens. Before, each encode made its activations, 245 MB for a
+  picture at the cap, and freed them; a session's engine had by then taken the VRAM the load left
+  free (its own use grows by 0.5 to 1.2 GB over its first requests, with no picture in them), and
+  an encode at a context of 139,106 positions found no room for one buffer of 39.8 MB in 10 s and
+  ended the engine. Activations that are never needed at once share a buffer: the patches'
+  pixels, each block's q, k and v, its MLP's middle and the merger's middle are one; the position
+  rows, each product's output and the rows given back another. The rows are the same bytes as
+  before (`engine vision` on two pictures, three runs each, the old and the new engine). Where VRAM
+  has no room for the part when it is read (3 s of tries), the request is refused with what was
+  lacking, and the engine and the context it holds go on; not seen in a run: at the app's load,
+  and with no VRAM left free at the load, the card gave the part its room.
 - **Proof from end to end** (`lab/vision_proof.py`, one rig job, Messages requests shaped as
   Claude Code's after a Read of a picture file): `ocr.png` in a tool's result, "What does the
   text in the picture say?": "Seven red boxes ship on Tuesday at 4:15." (414 prompt tokens);

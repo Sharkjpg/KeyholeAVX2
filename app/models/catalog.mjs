@@ -9,7 +9,9 @@
 // written. The Models screen says how it is made (`how`). An extra's `about` is what it gives, its `lack` what a start
 // without it lacks. A model whose starts use another's extras names that model (`uses`). A file the engine is not yet
 // checked on (`checking`) is shown greyed, and neither downloaded nor started. A file or mode for experiments (`more`) is
-// marked as such. The models are in the order the screens list them.
+// marked as such. A shard's `older` are the SHA-256 of its earlier releases, at the same name and size, which the engine
+// runs too: the app reads such a file once to learn which release it is (download.mjs), and offers the newer one over
+// it, with the file's `news` (what the newer release gives). The models are in the order the screens list them.
 //
 // Each file's `quant` is one line of what its weights are packed in, by the files' headers (results/quants.md,
 // docs/qwen4-35b.md); `kind` is the engine's flags for it (app/engine/modes.mjs); `fit` the figures this PC's defaults
@@ -22,6 +24,12 @@
 import path from "node:path";
 
 const UNSLOTH = { repo: "unsloth/Qwen4-35B-A3B-GGUF", revision: "85a51187d937d87d799be9a10fa30732ee31432c" };
+/** The drafting head's release of 2026-12-07 (unsloth's "Official Qwen4 MTP update"): the file's name and size are the
+ *  same, its bytes not. That revision's model files differ from the ones above only in the drafting head built into
+ *  them (their header and every other tensor are the same bytes), which the engine does not read: it drafts with this
+ *  file. So the model files stay at the revision above (results/qwen4-35b.md, "The drafting head of 2026-12-07"). */
+const UNSLOTH_HEAD = { ...UNSLOTH, revision: "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c" };
+const HEAD_NEWS = "A newer drafting head is out (unsloth's, of 7 December): replies come 7 to 14% faster";
 const N35 = 40 * 256, NFLASH = 48 * 512;
 /** A file of unsloth's Qwen4-35B-A3B repository in two parts, in its folder there. */
 const ud = (name, sizes, sums) => sizes.map((size, i) => ({ name: `Qwen4-35B-A3B-${name}-0000${i + 1}-of-00002.gguf`, at: `${name}/Qwen4-35B-A3B-${name}-0000${i + 1}-of-00002.gguf`, size, sha256: sums[i] }));
@@ -36,13 +44,16 @@ export const MODELS = [
         id: "qwen4-35b", name: "Qwen4-35B-A3B",
         about: "Flash-Next's architecture, smaller: 256 experts a layer, 35 billion weights. In 4 or 5 bits its experts fit VRAM and RAM together, so no token reads the drive.",
         extras: [
-            { id: "mtp-Qwen4-35B-A3B-Q8_0", what: "the drafting head", kind: "head", about: HEAD, lack: SLOWER, folder: "Qwen4-35B-A3B-GGUF", ...UNSLOTH, shards: [{ name: "mtp-Qwen4-35B-A3B-Q8_0.gguf", at: "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", size: 2006805984, sha256: "397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89" }] },
+            { id: "mtp-Qwen4-35B-A3B-Q8_0", what: "the drafting head", kind: "head", about: HEAD, lack: SLOWER, folder: "Qwen4-35B-A3B-GGUF", ...UNSLOTH_HEAD, news: HEAD_NEWS,
+                shards: [{ name: "mtp-Qwen4-35B-A3B-Q8_0.gguf", at: "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", size: 2006805984, sha256: "09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
+                    older: ["397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89"] }] },
             // docs/qwen4-35b.md, section 9: a draft step 1.0 to 1.2 ms for 1.7, 385 experts more in VRAM.
             { id: "mtp-Qwen4-35B-A3B-Q4_0", what: "the drafting head's 4-bit copy", kind: "head", folder: "Qwen4-35B-A3B-GGUF",
                 about: "A smaller copy of the drafting head. The files with 4- and 5-bit experts use it in place of the 8-bit head when it is here: a draft step takes 1.0 to 1.2 ms instead of 1.7, and VRAM holds 385 more experts. The text is the same with either head. Optional.",
                 made: "made on this PC from the drafting head", from: "mtp-Qwen4-35B-A3B-Q8_0", recipe: "head-q4",
                 how: "Not downloaded: Keyhole makes it from the drafting head above, in a few seconds.",
-                shards: [{ name: "mtp-Qwen4-35B-A3B-Q4_0.gguf", size: 1069870560, sha256: "7930a8cbf4f2f007cd7bbff9837f894d88b7b4aed0775b003d6774cfbf4ff96f" }] },
+                shards: [{ name: "mtp-Qwen4-35B-A3B-Q4_0.gguf", size: 1069870560, sha256: "f4d475ad5dfb93a65c66a454fcb35ffa0fb6004278104513bdcdd9c05eb39988",
+                    older: ["7930a8cbf4f2f007cd7bbff9837f894d88b7b4aed0775b003d6774cfbf4ff96f"] }] },
             { id: "mmproj-F16", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, folder: "Qwen4-35B-A3B-GGUF", ...UNSLOTH, shards: [{ name: "mmproj-F16.gguf", size: 899283200, sha256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6" }] },
         ],
         files: [

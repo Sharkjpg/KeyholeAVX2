@@ -245,7 +245,7 @@ impl Qwen4 {
         if timeline().is_some() && self.times.is_some() {
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
             self.gpu_moment(&mut enc, l, who, what);
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
         }
     }
 
@@ -587,7 +587,7 @@ impl Qwen4 {
             enc.copy_buffer_to_buffer(&self.rows.guess, 0, staging[2], 0, (count * (experts + 1) * 4) as u64);
         }
         self.gpu_moment(&mut enc, l, p.who, "picks copied back");
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         moment(l, p.who, "up to the picks submitted");
     }
 
@@ -730,7 +730,7 @@ impl Qwen4 {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 3, None);
         }
         self.gpu_moment(&mut enc, l, p.who, "shared and VRAM experts done");
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         self.stats.gpu += since.elapsed().as_secs_f64();
         p.laps[1] += mark.elapsed().as_secs_f64() - planning;
         let (sent, late) = if long { self.long_experts(p.who, l, count, &p.picks, all, &mut p.laps, whole, chosen, plan)? } else { (vec![], vec![]) };
@@ -959,7 +959,7 @@ impl Qwen4 {
             if record.is_some() {
                 enc.copy_buffer_to_buffer(&self.record_buffer, 0, &self.rows.record_staging, 0, self.record_buffer.size());
             }
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
             let (mixed, vocab) = (&mut self.mixed, self.vocab);
             self.gpu.read(&[&self.logits_staging, &self.rows.record_staging][..1 + record.is_some() as usize], |i, back| {
                 let floats = |bytes: &[u8]| bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<f32>>();
@@ -1001,7 +1001,7 @@ impl Qwen4 {
             if let Some(pool) = pool {
                 let mut enc = m.gpu.device.create_command_encoder(&Default::default());
                 m.gpu.stamp(&mut enc, pool, index as u32, (index == 0).then_some(3 * m.layers as u32 + 2));
-                m.gpu.queue.submit([enc.finish()]);
+                m.gpu.submit([enc.finish()]);
             }
         };
         stamp(self, 2 * l);
@@ -1124,7 +1124,7 @@ impl Qwen4 {
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
             chunk.iter().enumerate().for_each(|(j, &k)| enc.copy_buffer_to_buffer(&from, (j * one) as u64, &self.grouped.big, (k * one) as u64, one as u64));
             self.gpu.signal_cpu(&mut enc, copied);
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
             match who {
                 0 => {
                     let g = &mut self.grouped;
@@ -1154,7 +1154,7 @@ impl Qwen4 {
                 d.encode(gpu, &mut enc, 1, staged.len(), &other_at);
                 gpu.kernels_done(&mut enc, event);
             }
-            gpu.queue.submit([enc.finish()]);
+            gpu.submit([enc.finish()]);
         }
         let read = (t1 - t0).as_secs_f64();
         (self.stats.ssd, self.stats.gpu, self.stats.cpu_experts) = (self.stats.ssd + read, self.stats.gpu + waited, self.stats.cpu_experts + t1.elapsed().as_secs_f64() - waited);
@@ -1193,7 +1193,7 @@ impl Qwen4 {
                 let t0 = Instant::now();
                 let mut enc = self.gpu.device.create_command_encoder(&Default::default());
                 enc.copy_buffer_to_buffer(&self.grouped.from[turn].0, 0, &self.grouped.to, 0, (ids.len() * one) as u64);
-                self.gpu.queue.submit([enc.finish()]);
+                self.gpu.submit([enc.finish()]);
                 self.grouped(who, l, count, picks, &places, On::Scratch, whole);
                 self.stats.cpu_experts += t0.elapsed().as_secs_f64();
                 laps[5] += t0.elapsed().as_secs_f64();
@@ -1230,7 +1230,7 @@ impl Qwen4 {
                     false => packed.iter().enumerate().for_each(|(j, &k)| enc.copy_buffer_to_buffer(&from, (j * one) as u64, &self.grouped.to, (k * one) as u64, one as u64)),
                 }
                 self.gpu.signal_cpu(&mut enc, copied);
-                self.gpu.queue.submit([enc.finish()]);
+                self.gpu.submit([enc.finish()]);
                 match who {
                     0 => {
                         let g = &mut self.grouped;
@@ -1255,7 +1255,7 @@ impl Qwen4 {
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
                 d.encode(gpu, &mut enc, 0, 0, &places);
                 gpu.kernels_done(&mut enc, event);
-                gpu.queue.submit([enc.finish()]);
+                gpu.submit([enc.finish()]);
             }
             let t2 = Instant::now();
             self.grouped(who, l, count, picks, &places, On::Scratch, whole);
@@ -1357,7 +1357,7 @@ impl Qwen4 {
                 run(g.parts[l][2], &binds[2], columns, g.tiles[1]);
                 run(g.kernels[4], sum, self.d / 64, [count as u32, 1]);
             }
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
         }
         total
     }

@@ -30,15 +30,17 @@
 # KEYHOLE_VISION=0 serves the model without pictures; KEYHOLE_HEAD=0 starts qwen, qwen-exact and the qwen4-35b words
 # without their drafting head. Each of these, unset, leaves the script as it was.
 #
-# KEYHOLE_SPARE_GB: the GPU memory the engine leaves free for other programs, here 1.2 GB unless it is set (the
-# engine's own default, and the gates', is 0.5; 0.5 gives the old behaviour). A browser's first seconds with a video
-# page take 1.2 GB, and 1.07 GB is what another program can take beside an engine that left 0.5 before the engine's
-# memory moves out and its tokens stall. The 0.7 GB more hold 253 or 254 experts fewer of the 4-bit file in VRAM (134
-# of the 8-bit file). The speed written moved less than two runs of the same thing differ: never waiting, one run
-# each, 3.6% slower at a context of 32,768 and 8.6% faster at 131,072; the 8-bit file the same (results/qwen-vram.md).
+# KEYHOLE_SPARE_GB: the GPU memory the engine leaves free for other programs, here 0.6 GB unless it is set (the
+# engine's own default, and the gates', is 0.5). It stays free while the engine runs: the load makes the memory a
+# session takes later (results/qwen-vram.md, section 6). The engine once grew by some 0.6 GB after its load, so the
+# 1.2 GB left here before were some 0.6 once a session's first reply was written; 0.6 leaves that from the start,
+# with 191 experts more of Qwen4-35B-A3B's 4-bit-experts file in VRAM than the load of 1.2 held, and 122 more of
+# Flash-Next's (section 7). A browser's first seconds with a video page take 1.2 GB, and 1.07 GB is what another
+# program can take beside an engine that left 0.5 before the engine's memory moves out and its tokens stall: set 1.2
+# to keep room for one.
 set -u
 cd "$(dirname "$0")" || exit 1
-export KEYHOLE_SPARE_GB=${KEYHOLE_SPARE_GB:-1.2}
+export KEYHOLE_SPARE_GB=${KEYHOLE_SPARE_GB:-0.6}
 engine=${KEYHOLE_ENGINE:-./engine/target/release/keyhole-engine.exe}
 models=${KEYHOLE_MODELS:-models}
 word=${1:-}

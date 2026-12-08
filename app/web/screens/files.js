@@ -17,7 +17,7 @@ export const coming = item => ["queued", "starting", "downloading"].includes(ite
  *  Resume or Retry, and Cancel. A check of a file that is here shows its progress and Stop. A file made on this PC
  *  shows its make (`madeState`). */
 export function fileState(item, file, again) {
-    const job = item?.job, whole = !!item?.here;
+    const job = item?.job, whole = !!item?.here && !item.older; // an earlier release here comes again, as a file not here
     const button = (words, route, title) => el("button", { type: "button", class: "btn small", title, "data-name": `${words.toLowerCase()}-${file.id}`, onclick: () => act(route, { file: file.id }, again) }, words);
     const cancel = () => button("Cancel", "/api/app/cancel", "Stop the download and delete what came of it");
     if (file.checking) return el("span", { class: "file-state faint" }, "being checked");
@@ -35,6 +35,8 @@ export function fileState(item, file, again) {
         button("Retry", "/api/app/download", "Download it again, from where it stopped"), item.got > 0 && cancel());
     if (item?.got > 0) return el("span", { class: "file-state" }, el("span", { class: "small muted" }, `paused at ${gb(item.got)} of ${gb(item.size)}`),
         button("Resume", "/api/app/download", "Go on from where it stopped"), cancel());
+    if (item?.here && item.older) return el("span", { class: "file-state" }, el("span", { class: "small", title: file.news || "" }, "an earlier release"),
+        button("Update", "/api/app/download", `${file.news || "A newer release is out"}. Download it over this one, checked by its SHA-256`));
     return el("span", { class: "file-state" }, button("Download", "/api/app/download", `Download ${file.id} from its repository, checked by its SHA-256`));
 }
 
@@ -45,19 +47,27 @@ const UNDER_WAY = ["waiting", "making", "checking"];
 export const making = app => UNDER_WAY.includes(app.make?.state);
 
 /** A file made on this PC (app/models/make.mjs): being made (waiting for the rig, the engine's tensors as it writes
- *  them, then the check of its SHA-256), with Stop; else Make, where its source is here and the engine is stopped, or
- *  what it needs first. */
+ *  them, then the check of its SHA-256), with Stop; one made from an earlier release of its source, with Make again once
+ *  the source here is the newer release; else Make, where its source is here and the engine is stopped, or what it needs
+ *  first. */
 export function madeState(app, file, again) {
     const job = app.make?.id === file.id ? app.make : null, item = itemOf(app, file.id), source = itemOf(app, file.from);
-    if (item?.here) return el("span", { class: "file-state" }, el("i", { class: "check-sign fine", "aria-hidden": "true" }), "on this PC");
+    if (item?.here && !item.older) return el("span", { class: "file-state" }, el("i", { class: "check-sign fine", "aria-hidden": "true" }), "on this PC");
     if (job && UNDER_WAY.includes(job.state)) {
         const words = job.state === "waiting" ? "waiting for the rig" : job.state === "checking" ? `checking: ${Math.round((100 * job.got) / Math.max(job.of, 1))}%`
             : job.of ? `making: ${job.got} of ${job.of} tensors` : "making…";
         return el("span", { class: "file-state" }, el("span", { class: "num small" }, words),
             el("button", { type: "button", class: "btn small", "data-name": `stop-make-${file.id}`, title: "Stop the make: nothing of it is kept", onclick: () => act("/api/app/make-stop", {}, again) }, "Stop"));
     }
-    if (!source?.here) return el("span", { class: "file-state faint" }, `needs ${nameOf(app, file.from)} first`);
     const running = ["waiting", "starting", "loading", "ready", "stopping"].includes(app.phase), busy = making(app);
+    if (item?.here) {
+        if (!source?.here || source.older) return el("span", { class: "file-state" }, el("span", { class: "small" }, "an earlier release"), el("span", { class: "small faint" }, `update ${nameOf(app, file.from)} first`));
+        return el("span", { class: "file-state" }, el("span", { class: "small" }, "an earlier release"), el("button", { type: "button", class: "btn small", "data-name": `make-${file.id}`, disabled: running || busy,
+            title: running ? "Stop the engine first: making a file keeps every CPU thread busy" : busy ? "Another file is being made: one at a time" : `Make it again from ${nameOf(app, file.from)}'s newer release`,
+            onclick: () => act("/api/app/make", { file: file.id, again: true }, again) }, "Make again"));
+    }
+    if (!source?.here) return el("span", { class: "file-state faint" }, `needs ${nameOf(app, file.from)} first`);
+    if (source.older) return el("span", { class: "file-state faint" }, `update ${nameOf(app, file.from)} first`);
     return el("span", { class: "file-state" }, el("button", { type: "button", class: "btn small", "data-name": `make-${file.id}`, disabled: running || busy,
         title: running ? "Stop the engine first: making a file keeps every CPU thread busy" : busy ? "Another file is being made: one at a time" : `Make it from ${nameOf(app, file.from)}, with the engine`,
         onclick: () => act("/api/app/make", { file: file.id }, again) }, "Make"));

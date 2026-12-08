@@ -49,8 +49,9 @@ tokens of a Wikipedia article used most (`engine/fixtures/qwen-warm-wiki-1200.bi
 text). The hot set is as large as VRAM allows beside everything else, about 3,500 experts at load
 (`results/qwen-check.md`: 3,570), with 500 MB kept free so that Windows does not move the engine's
 memory into RAM (`results/qwen-kernels.md`, "What VRAM holds, by kind"). That is the engine's own
-spare, which the gates use; the launch scripts and the app leave 1.2 GB for other programs
-(`KEYHOLE_SPARE_GB`), which holds 254 experts fewer (`results/qwen-vram.md`, "The spare"). The engine gives buffers of
+spare, which the gates use; the launch scripts and the app leave 0.6 GB for other programs
+(`KEYHOLE_SPARE_GB`; `results/qwen-vram.md`, "The spare" and sections 6 and 7), which stays free while the engine
+runs: the load makes the memory a session takes later. The engine gives buffers of
 1 to 32 MiB memory of exactly their size, which wgpu would round up to a power of two: that is 122
 more experts (`results/qwen-kernels.md`, "Exact-size memory"). A VRAM expert costs the GPU 8.0 us
 (`results/qwen.md`, "A token outside the drive"). Files: `engine/src/tiers.rs` (where experts
@@ -91,7 +92,9 @@ lets two runs of the default mode write the same text.
   expert and the picks VRAM holds. In a scripted session a token took, on the GPU's clock, 10.23 ms
   for the 48 layers up to their picks, 2.60 ms for the shared and VRAM experts, and 1.24 ms for the
   output matrix (`results/qwen-check.md`). The fixed weights are read at about 540 GB/s, near the
-  card's measured 565 (`results/qwen-kernels.md`). Files: `engine/src/qwen4_kernels.rs` and `qwen4_kernels/` (the
+  card's measured 565 (`results/qwen-kernels.md`). Beside the kernels that wait more than they read, a small kernel
+  reads the weights of five products a few kernels on into the card's 64 MB cache, so that they are not read cold
+  (`results/qwen-kernels.md`, the twenty-first pass). Files: `engine/src/qwen4_kernels.rs` and `qwen4_kernels/` (the
   kernels, in WGSL), `engine/src/qwen4/step.rs` (`step_inner`: how a layer is dispatched).
 - **The CPU** computes the picks RAM holds, and the ones missing from RAM once they arrive. A
   layer's missing experts are asked for the moment its picks are known and computed last. The CPU
@@ -157,7 +160,8 @@ positions takes its attention a workgroup a position and key head, each key and 
 the query heads that use it (`engine/src/qwen4_kernels/attention.rs`, `attend_group`), and its delta
 rule's norms eight positions at a time; the CPU computes an IQ4_NL expert's gate and up for four
 positions at a time over tiles of its columns that stay in a core's first-level cache
-(`engine/src/mxfp4.rs`, `tiled_avx512`); and where RAM holds every expert VRAM lacks, the moves a
+(`engine/src/mxfp4.rs`, `tiled_avx512`; a K-quant or IQ4_XS expert's for five or more, six at a time,
+`engine/src/kquants.rs`, `tiled`); and where RAM holds every expert VRAM lacks, the moves a
 piece makes once a layer is computed arrive late, packed by a thread of their own
 (`engine/src/qwen4/moves.rs`, `move_up_late`). On Qwen4-35B-A3B's 4-bit-experts file a prompt of
 100,000 tokens is read at 992 tok/s.

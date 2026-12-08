@@ -266,7 +266,7 @@ RAM's row says so and offers the figure:
   On the project's PC (32 GB, a 16 GB card), at a context of 131,072 or 262,144: 20 GB for UD-Q5_K_M, 15 for the
   IQ4_NL-experts file, 14 for UD-IQ4_XS, and 21 for the 8-bit files and Flash-Next, where the launch scripts lock 24;
   at 32,768, 16, 11 and 10.
-- **VRAM**: all the driver gives but the 1.2 GB left to other programs, as the engine takes it by itself.
+- **VRAM**: all the driver gives but the 0.6 GB left to other programs, as the engine takes it by itself.
 - **Context**: the longest whose keys and values, full and in 32 bits, fit in 45% of the card (Flash-Next's 52 KB a
   position, Qwen4-35B-A3B's 41 KB), and never past 131,072: 131,072 on a 16 GB card. Past it a start holds them in 16
   bits, which moves exact mode's output, so 262,144 is only ever chosen by hand.
@@ -314,6 +314,16 @@ UD-Q4_K_M's and UD-IQ4_XS's) is a hard link to it, not fetched again. One file d
 meanwhile waits its turn, in the order asked, so that a part two files share comes once. When a download is asked
 for, the drive must have room for what is still to come of it and of the downloads before it, and 2 GB to spare; a
 file it has no room for is refused at once, with the figures.
+
+**An earlier release.** A file of Keyhole's catalog may have a newer release at the same name and size (Qwen4-35B-A3B's
+drafting head: unsloth's release of 2026-12-07). The app reads such a file once, while no engine runs, to know which
+release it is, and keeps what it read beside the settings (`sums.json`, by the file's path, size and time of
+writing), so that it is read again only once it has changed. An earlier release is marked so in its row, with
+**Update**: the newer release comes as any download does, into `NAME.part`, and takes the file's name over the
+earlier one once checked by its SHA-256 (not while an engine runs, as it may read the file; **Cancel** keeps the
+earlier one). A file made on this PC from it (the head's 4-bit copy) is made again after, and is not made from an
+earlier release before. The Start page says the same of a start that would use it, in one line with **Update it**.
+**Check** names a file that is an earlier release as such, not as one that differs.
 
 A model with a file here or coming whose starts would go without its drafting head or its vision file says so over
 its files, with what each gives and **Download them**. The uncensored copy's starts use the stock model's head and
@@ -365,7 +375,7 @@ context is "auto" or 32,768, 49,152, 65,536, 98,304, 131,072, or 262,144 for Qwe
 | MCP server | none | a stdio server of `~/.claude.json` | ("An MCP server" below) |
 | RAM for experts | this PC's figure, reckoned at the first run | 8 to 28 GB | the RAM the engine locks for experts (`KEYHOLE_RAM_GB`; the scripts' own is 24) |
 | VRAM for experts, at most | none: all the driver gives | 1 to 16 GB, steps of 0.5 | a cap on the VRAM the experts may take (`--vram-gb`) |
-| Room left on the GPU for other programs | 1.2 GB | 0.5 to 4 GB, steps of 0.1 | the GPU memory left free at a start (`KEYHOLE_SPARE_GB`) |
+| Room left on the GPU for other programs | 0.6 GB | 0.5 to 4 GB, steps of 0.1 | the GPU memory left free at a start (`KEYHOLE_SPARE_GB`) |
 | Stale steps leave from | 0 (off) | 0 to 262,144 tokens, steps of 1,024 | where the engine holds a session's older steps in a short form (`KEYHOLE_SHED`) |
 | Steps left whole | 2 (4 from a context of 131,072) | 1 to 16 | how many of the last steps a shed leaves whole at most (`KEYHOLE_SHED_WHOLE`) |
 | Thinking cap | half of a reply's room | 0 (none) to 32,768 tokens, steps of 256 | a cap on a reply's thinking at every effort (`KEYHOLE_THINK`) |

@@ -651,6 +651,9 @@ enum Per {
     Upto(usize),
     /// As None, for runs of more than so many positions alone.
     Past(usize),
+    /// As None, for runs of more than the first so many positions and up to the second
+    /// (`k::delta_runs` where `k::delta_chunks` takes the longer runs).
+    Between(usize, usize),
 }
 
 /// One kernel run: which pipeline, on which buffers, how many workgroups; the bytes of its
@@ -718,6 +721,32 @@ fn quad_ahead() -> bool {
     std::env::var_os("KEYHOLE_QUAD_AHEAD").is_none_or(|v| v != "0")
 }
 
+/// Whether a step's and a short run's layers read weights into the card's cache ahead of the
+/// products that read them (k::fetch; KEYHOLE_FETCH=0: not, as before), each fetch beside a kernel
+/// that waits on the memory more than it reads: the router's whole beside the write-back after the
+/// token mixer (every layer); in the attention layers the indexer's q and k projections whole beside
+/// the attention mixer's down product, the attention's output product's first FETCH_SEL bytes beside
+/// the indexer's choice and its next FETCH_CLS beside the attention by class; in the linear layers
+/// their output product's first FETCH_OUT beside the delta rule. Read cold, a small product waits on
+/// the memory more than it reads: at Qwen4-35B-A3B's shapes kbench took the router's 40 runs 0.27 ms
+/// of a step in the step and 0.14 alone with their 42 MB in the cache, the indexer's 10 runs 0.15 and
+/// 0.06 (results/qwen-kernels.md, "The twenty-first pass"). A fetch writes nothing a kernel reads:
+/// every bit is the same either way.
+fn fetches() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_FETCH").is_none_or(|v| v != "0"))
+}
+
+/// The workgroups of a fetch (k::fetch) at most: 16, each 32 KB a round. With 48 the fetches beside
+/// the kernels that wait slowed those kernels more than the cache gave back (kbench, the twenty-first pass).
+const FETCH_GROUPS: u32 = 16;
+/// Bytes of a token mixer's output product that the fetches read (`fetches`): beside the delta rule,
+/// beside the indexer's choice, and after those beside the attention by class. Larger fetches beside
+/// the delta rule took longer than the cache gave back (kbench, the twenty-first pass).
+const FETCH_OUT: usize = 4 << 20;
+const FETCH_SEL: usize = 2 << 20;
+const FETCH_CLS: usize = 4 << 20;
+
 /// Makes the kernel of a mixer's low-rank step, up product and output in one (k::mixer_up), for
 /// a stream of `d`, `low` low rows and `inject` rows after them (none at the output), the up
 /// product's weights in Q8_0, IQ4_NL or (`q4`) Q4_0: one position a workgroup, for a short run a
@@ -746,6 +775,7 @@ impl Job {
             Per::Long => g[1] = if count > SHORT { count as u32 } else { 0 },
             Per::Upto(most) => g[1] = if count <= most { g[1] } else { 0 },
             Per::Past(most) => g[1] = if count > most { g[1] } else { 0 },
+            Per::Between(least, most) => g[1] = if count > least && count <= most { g[1] } else { 0 },
         }
         g
     }

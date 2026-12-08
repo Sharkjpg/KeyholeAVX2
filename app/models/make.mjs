@@ -17,8 +17,10 @@ const refuse = (status, words) => Object.assign(new Error(words), { status });
 const UNDER_WAY = ["waiting", "making", "checking"];
 
 /** Making files: `folder()` the models' folder, `root` Keyhole's (for the rig), `engine` the engine's command ([the exe],
- *  or a stand-in's [node, script]), `running()` whether the engine serves now, `done(id)` hears of a file made. */
-export function maker({ folder, root, engine, tell, running, done = () => {}, say = () => {}, catalog = ITEMS }) {
+ *  or a stand-in's [node, script]), `running()` whether the engine serves now, `done(id)` hears of a file made, `kept(file,
+ *  sha256)` of the SHA-256 of a file made (download.mjs keeps it, so that the file is not read again for its release),
+ *  `older(id)` whether the file here is an earlier release (download.mjs): a file is not made from one. */
+export function maker({ folder, root, engine, tell, running, done = () => {}, say = () => {}, kept = () => {}, older = () => false, catalog = ITEMS }) {
     let job = null, under = Promise.resolve(); // job: { id, state, got, of, since, error, abort }; under: its run's end
     const busy = () => !!job && UNDER_WAY.includes(job.state);
     const view = () => job && { id: job.id, state: job.state, got: job.got, of: job.of, since: job.since, error: job.error };
@@ -26,14 +28,16 @@ export function maker({ folder, root, engine, tell, running, done = () => {}, sa
     const at = (item, shard) => path.join(where(folder(), item), shard.name);
 
     /** Begins making a file: refused while one is being made, while the engine serves, without its whole source, or
-     *  where the drive lacks the room. What follows is told to the page. */
-    function start(id) {
+     *  where the drive lacks the room; and where it is here already, unless `again` (it was made from an earlier
+     *  release of its source: the file made takes its name over it). What follows is told to the page. */
+    function start(id, { again = false } = {}) {
         const item = find(id), from = item && find(item.from);
         if (!item?.recipe || !from) throw refuse(400, "no such file to make");
         if (busy()) throw refuse(409, `${job.id} is being made: one file at a time`);
         if (running()) throw refuse(409, "the engine is running: stop it first");
         if (!from.shards.every(s => present(folder(), from, s))) throw refuse(409, `${item.id} is made from ${from.id}: download that first`);
-        if (item.shards.every(s => present(folder(), item, s))) throw refuse(409, `${item.id} is here already`);
+        if (older(from.id)) throw refuse(409, `${item.id} is made from ${from.id}, and the one here is an earlier release: update it first`);
+        if (!again && item.shards.every(s => present(folder(), item, s))) throw refuse(409, `${item.id} is here already`);
         // The engine writes the first shard; each other one is the source's shard with the same bytes, linked.
         const [first, ...rest] = item.shards, twins = rest.map(s => from.shards.find(o => o.sha256 && o.sha256 === s.sha256));
         if (twins.some(t => !t)) throw refuse(500, `${item.id}: a part of it is neither written by the engine nor found in ${from.id}`);
@@ -63,6 +67,7 @@ export function maker({ folder, root, engine, tell, running, done = () => {}, sa
             const hash = await sha256(part, { signal: abort.signal, progress: n => { job.got = n; if (Date.now() - last > 500) { last = Date.now(); tell(); } } });
             if (hash !== first.sha256) throw new Error(`the file made is not the bytes expected (its SHA-256 differs), so it was deleted: the engine's make of ${item.recipe} did not match this PC's source`);
             fs.renameSync(part, target);
+            kept(target, hash);
             for (const [shard, twin] of links) {
                 const to = at(item, shard);
                 if (present(folder(), item, shard)) continue;

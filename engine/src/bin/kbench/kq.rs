@@ -290,6 +290,82 @@ pub fn core(path: &Path) {
     }
 }
 
+/// The K-quant kernel's products of several vectors over the columns in tiles, against the
+/// kernel that passes over all of every vector for each row (`Kq::gemv_many_by`): a task's rows
+/// of the first layer's gate of each packing the file's experts have (32 of the model's width)
+/// and of its down (128 of ff), in the core's cache, on one core's first thread and then on both
+/// of its threads; ns a block of 256 weights and vector at the best of 3 runs, each checked for
+/// the kernel's bits. The path is the one `simd` picks (KEYHOLE_SIMD=avx2 for the AVX2 path).
+pub fn tiles(path: &Path, only: Option<&str>, asked: &[String], counts: &[usize]) {
+    use keyhole_engine::kquants::Tiles;
+    let g = gguf::read(path).expect("the model file's header");
+    let mut file = File::open(path).expect("the model file");
+    let layers = g.ints["qwen4exp.block_count"] as usize - g.ints.get("qwen4exp.nextn_predict_layers").map_or(0, |&n| n as usize);
+    let plan = |group: usize, kb: usize, per: usize, rows: usize| Some(Tiles { group, bytes: kb << 10, per, rows, least: 1 });
+    // A plan asked for as PERxROWSgGROUPkKB, e.g. 4x2g32k8.
+    let parse = |s: &str| -> Option<Tiles> {
+        let (per, rest) = s.split_once('x')?;
+        let (rows, rest) = rest.split_once('g')?;
+        let (group, kb) = rest.split_once('k')?;
+        plan(group.parse().ok()?, kb.parse().ok()?, per.parse().ok()?, rows.parse().ok()?)
+    };
+    let mut plans: Vec<Option<Tiles>> = vec![None];
+    plans.extend(asked.iter().map(|s| Some(parse(s).unwrap_or_else(|| panic!("a plan is PERxROWSgGROUPkKB, not {s}")))));
+    if asked.is_empty() {
+        plans.extend([plan(16, 8, 4, 2), plan(16, 8, 4, 1), plan(32, 8, 4, 2), plan(16, 16, 4, 2), plan(16, 8, 8, 1), plan(16, 16, 8, 1), plan(16, 16, 8, 2), plan(16, 32, 8, 2)]);
+    }
+    let name = |p: &Option<Tiles>| p.map_or("as built".to_string(), |p| format!("{}x{} g{} {}K", p.per, p.rows, p.group, p.bytes >> 10));
+    println!("ns a block of 256 weights and vector, best of 3; one thread, then (/) both threads of the core. Plans: vectors a decode x rows side by side, rows a group, KB of the vectors a tile");
+    println!("  {}", plans.iter().map(name).collect::<Vec<_>>().join(" | "));
+    let mut seen: Vec<(usize, u32)> = vec![];
+    for l in 0..layers {
+        for (part, rows) in [(0, 32), (2, 128)] {
+            let t = &g.tensors[&format!("blk.{l}.ffn_{}_exps.weight", PARTS[part])];
+            if seen.contains(&(part, t.typ)) || only.is_some_and(|o| o != PARTS[part]) {
+                continue;
+            }
+            seen.push((part, t.typ));
+            let (cols, kq) = (t.dims[0] as usize, Kq::of(t.typ).expect("experts in K-quants or IQ4_XS"));
+            let mut w = vec![0u8; rows * kq.row_bytes(cols)];
+            file.seek(SeekFrom::Start(t.offset)).expect("a seek in the model file");
+            file.read_exact(&mut w).expect("a read of the model file");
+            println!("layer {l}'s {} {} {rows} x {cols}:", PARTS[part], kq.name());
+            for &n in counts {
+                let reps = 1600 / n + 20;
+                let x = crate::cpu::floats(n * cols, 5);
+                let xs: Vec<&[f32]> = x.chunks(cols).collect();
+                let mut first: Vec<u32> = vec![];
+                let parts: Vec<String> = plans
+                    .iter()
+                    .map(|&plan| {
+                        let mut y = vec![0f32; n * rows];
+                        let mut ys: Vec<&mut [f32]> = y.chunks_mut(rows).collect();
+                        kq.gemv_many_by(&w, &xs, &mut ys, plan);
+                        let bits: Vec<u32> = y.iter().map(|v| v.to_bits()).collect();
+                        let same = if plan.is_none() { first = bits; "" } else if bits == first { "" } else { " NOT THE BITS" };
+                        let rate = |pins: &[usize]| {
+                            let run = || {
+                                team(pins.len(), Some(pins), &|_| {
+                                    let mut y = vec![0f32; n * rows];
+                                    for _ in 0..reps {
+                                        let mut ys: Vec<&mut [f32]> = y.chunks_mut(rows).collect();
+                                        kq.gemv_many_by(&w, &xs, &mut ys, plan);
+                                    }
+                                    black_box(&y);
+                                })
+                            };
+                            let best = (0..3).map(|_| run()).fold(f64::MAX, f64::min);
+                            best * 1e9 / (reps * n * rows * cols / 256) as f64
+                        };
+                        format!("{:.2}/{:.2}{same}", rate(&[0]), rate(&[0, 1]))
+                    })
+                    .collect();
+                println!("  {n:>2}: {}", parts.join(" | "));
+            }
+        }
+    }
+}
+
 /// A buffer the kernels read, holding these words.
 fn words(gpu: &Gpu, v: &[u32]) -> wgpu::Buffer {
     gpu.weights(&v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())

@@ -119,7 +119,8 @@ pub fn step_engine(m: &Model, pos: usize, count: usize, cpu_us: f64, pool: vk::Q
         gpu.set(m.events[l][1]);
     };
     let (mut handed, mut encoding, mut mark) = (None, 0.0, Instant::now());
-    let one_pass = std::env::var("KBENCH_PASSES").is_ok_and(|v| v == "1"); // the mixer and the rest in one pass
+    // The mixer and the rest in one pass, as the engine has them unless KEYHOLE_ONE_PASS=0 (KBENCH_PASSES=2: two).
+    let one_pass = std::env::var("KBENCH_PASSES").map_or(std::env::var_os("KEYHOLE_ONE_PASS").is_none_or(|v| v != "0"), |v| v == "1");
     for l in 0..shape().layers {
         if one_pass {
             let mut pass = enc.begin_compute_pass(&Default::default());

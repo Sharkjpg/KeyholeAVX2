@@ -56,6 +56,7 @@ fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: O
     }
     let (slots, locked) = m.ram();
     println!("loaded in {:.1} s: {} experts in VRAM, room for {slots} in RAM{}", t0.elapsed().as_secs_f64(), m.in_vram, if locked { " (locked)" } else { " (NOT locked)" });
+    m.gpu.watch("the load's end");
     if let Some((budget, used)) = m.vram {
         println!("  VRAM: {:.2} GB used of a budget of {:.2} GB, keys and values for {} positions{}, batches of up to {}", used as f64 / 1e9, budget as f64 / 1e9, m.ctx, if m.kv16 { " in 16 bits" } else { "" }, m.batch_max);
     }
@@ -279,7 +280,7 @@ fn mtp(args: &[String], warm: &Path, head: &Path, check: &Path) -> io::Result<()
             // The logits themselves: with the GPU's ten (`Head::top`) a draft step hands back those alone.
             enc.copy_buffer_to_buffer(&m.logits_buffer, 0, &m.logits_staging, 0, vocab as u64 * 4);
             [(0, &m.h, d), (4 * d, &m.picked, 3 * used), (4 * d + 12 * used, &m.hm, d), (8 * d + 12 * used, &x, 4 * d)].iter().for_each(|&(at, from, words)| taken(&mut enc, at as u64, from, words));
-            m.gpu.queue.submit([enc.finish()]);
+            m.gpu.submit([enc.finish()]);
             let (mut logits, mut back) = (vec![], vec![]);
             m.gpu.read(&[&m.logits_staging, &probe], |i, bytes| match i {
                 0 => logits = gguf::f32s(&bytes[..vocab * 4]),
@@ -296,7 +297,7 @@ fn mtp(args: &[String], warm: &Path, head: &Path, check: &Path) -> io::Result<()
             if let Some((top, staging)) = m.head.as_ref().and_then(|h| h.top.as_ref()) {
                 let mut enc = m.gpu.device.create_command_encoder(&Default::default());
                 enc.copy_buffer_to_buffer(top, 0, staging, 0, 80);
-                m.gpu.queue.submit([enc.finish()]);
+                m.gpu.submit([enc.finish()]);
                 m.gpu.read(&[staging], |_, bytes| {
                     let word = |i: usize| u32::from_le_bytes(bytes[4 * i..][..4].try_into().unwrap());
                     gpu_ten += (0..10).all(|k| word(k) == best[k] && word(10 + k) == logits[best[k] as usize].to_bits()) as usize;
@@ -364,7 +365,7 @@ fn mtp(args: &[String], warm: &Path, head: &Path, check: &Path) -> io::Result<()
             enc.copy_buffer_to_buffer(from, 0, &staging, at, size);
             at + size
         });
-        m.gpu.queue.submit([enc.finish()]);
+        m.gpu.submit([enc.finish()]);
         let mut hash = 0;
         m.gpu.read(&[&staging], |_, bytes| hash = fnv(words(bytes).into_iter()));
         hash
@@ -372,7 +373,7 @@ fn mtp(args: &[String], warm: &Path, head: &Path, check: &Path) -> io::Result<()
     let stepped = cache(&m);
     let mut enc = m.gpu.device.create_command_encoder(&Default::default());
     state.iter().for_each(|buffer| enc.clear_buffer(buffer, 0, None));
-    m.gpu.queue.submit([enc.finish()]);
+    m.gpu.submit([enc.finish()]);
     let cleared = cache(&m);
     let run = m.batch_max;
     for from in (0..rows).step_by(run) {

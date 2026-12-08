@@ -35,7 +35,7 @@ function row(app, entry, extra) {
         el("span", { class: "check-sign " + (item?.here ? "fine" : item?.got ? "some" : "none"), title: item?.here ? "on this PC" : item?.got ? "partly downloaded" : "not on this PC" }),
         el("span", { class: "file-what" }, el("b", {}, extra ? entry.what : entry.id), !extra && el("span", { class: "file-quant" }, ` · ${entry.quant}`), !extra && [" ", tagsOf(app.fits, entry.id)]),
         el("span", { class: "file-size num" }, gb(item?.size ?? 0)),
-        el("span", { class: "file-do" }, !extra && fitMark(app.fits?.byFile?.[entry.id]), item?.here && !busy ? null : entry.made && !busy ? madeState(app, entry, again) : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools,
+        el("span", { class: "file-do" }, !extra && fitMark(app.fits?.byFile?.[entry.id]), item?.here && !item.older && !busy ? null : entry.made && !busy ? madeState(app, entry, again) : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools,
             anew && ["waiting", "copying", "checking"].includes(anew.state) && el("button", { type: "button", class: "btn small", onclick: () => act("/api/app/rewrite-stop") }, "Stop")),
         more,
         words && el("span", { class: "file-said small " + (bad ? "bad-words" : "muted") }, words));

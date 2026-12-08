@@ -157,7 +157,7 @@ $PYCPU -I lab/qwen4.py selfcheck                                                
 
 **A gate's hash holds for its hot set.** `--vram-gb 9` pins 3,255 experts in VRAM, and the load
 line says so ("3255 experts in VRAM"). The gates run the engine by itself, which leaves 0.5 GB of
-VRAM free; `KEYHOLE_SPARE_GB`, which the launch scripts set to 1.2, stays unset for them
+VRAM free; `KEYHOLE_SPARE_GB`, which the launch scripts set to 0.6, stays unset for them
 (`results/qwen-vram.md`, "The spare"). If the GPU's memory is short at the load (another program
 on the GPU, or an engine that ended a second before), fewer fit: the engine then prints "the hot
 set is NOT pinned", the hash is another, and a pick at a near tie can be another (`results/qwen.md`,

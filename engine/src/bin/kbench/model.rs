@@ -153,6 +153,66 @@ fn rope_table(base: f64, rot: usize, ctx: usize) -> Vec<f32> {
     table
 }
 
+/// A fetch (KBENCH_FETCH): reads its bound range of a buffer, 8 vec4s a thread asked for at once, so
+/// that the card's caches hold them for the kernel that reads them next; writes nothing a kernel
+/// reads (its sink only where the words read xor to a value they do not come to).
+const FETCH: &str = "
+@group(0) @binding(0) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> sink: array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let total = arrayLength(&w);
+    var acc = vec4<u32>(0u);
+    var at = group.x * 2048u + lane;
+    loop {
+        if (at >= total) {
+            break;
+        }
+        let v0 = w[min(at, total - 1u)];
+        let v1 = w[min(at + 256u, total - 1u)];
+        let v2 = w[min(at + 512u, total - 1u)];
+        let v3 = w[min(at + 768u, total - 1u)];
+        let v4 = w[min(at + 1024u, total - 1u)];
+        let v5 = w[min(at + 1280u, total - 1u)];
+        let v6 = w[min(at + 1536u, total - 1u)];
+        let v7 = w[min(at + 1792u, total - 1u)];
+        acc ^= ((v0 ^ v1) ^ (v2 ^ v3)) ^ ((v4 ^ v5) ^ (v6 ^ v7));
+        at += groups.x * 2048u;
+    }
+    if (acc.x == 0x2545f491u && acc.y == lane && acc.z == 0x9e3779b9u) {
+        sink[0] = acc.w;
+    }
+}
+";
+
+/// KBENCH_FETCH=PLACE:MB,...: the places a fetch goes in a layer (prep, idx, ipre, sel, sco, cls: the
+/// attention layers' kernels it runs beside; conv, delta: the linear layers'; wb: the write-back after
+/// the token mixer; rt: the router) and how many MiB of the weights to come it reads there.
+/// As the engine has them unless KEYHOLE_FETCH=0 (qwen4.rs `fetches`): the router's weights beside the
+/// write-back after the token mixer (wb), the indexer's beside the attention mixer's down product (md),
+/// each whole; the token mixer's output product's first 4 MiB beside the delta rule (delta), its first 2
+/// beside the indexer's choice (sel) and its next 4 beside the attention by class (cls); a place
+/// KBENCH_FETCH names takes its plan in their stead.
+fn fetch_plan() -> Vec<(String, f64, Option<usize>)> {
+    let mut plan: Vec<(String, f64, Option<usize>)> = std::env::var("KBENCH_FETCH").ok().map(|v| v.split(',').filter_map(|p| {
+        let (a, b) = p.split_once(':')?;
+        let (mb, first) = match b.split_once('@') {
+            Some((mb, first)) => (mb.parse().ok()?, Some(first.parse().ok()?)),
+            None => (b.parse().ok()?, None),
+        };
+        Some((a.to_string(), mb, first))
+    }).collect()).unwrap_or_default();
+    if std::env::var_os("KEYHOLE_FETCH").is_none_or(|v| v != "0") {
+        for (place, mb, first) in [("wb", 64.0, Some(5)), ("md", 64.0, Some(1)), ("delta", 4.0, None), ("sel", 2.0, None), ("cls", 4.0, None)] {
+            if !plan.iter().any(|p| p.0 == place) {
+                plan.push((place.to_string(), mb, first));
+            }
+        }
+    }
+    plan
+}
+
 /// How a run's number of positions enters a kernel's grid (qwen4.rs's Per).
 #[derive(Clone, Copy)]
 enum Per {
@@ -496,7 +556,43 @@ pub fn build(ctx: usize, max: usize) -> Model {
     let ple_x = p.make(&gpu, &k::ple_x(), &[("D", f(s.d)), ("EPS", EPS)]);
     let ple_hist = p.make(&gpu, &k::ple_hist(), &[("D", f(s.d))]);
     let logits = q8(&mut p, VOCAB, s.d);
+    let fetch = p.make(&gpu, FETCH, &[]);
     let pipes = p.0;
+    let fetch_plan = fetch_plan();
+    let fetch_groups: u32 = std::env::var("KBENCH_FETCH_GROUPS").ok().and_then(|v| v.parse().ok()).unwrap_or(16); // as the engine's FETCH_GROUPS
+    // One fetch job: `take` bytes of `b` from `offset`, with a sink of its own.
+    let fetch_job = |b: &Buffer, offset: u64, take: u64, place: &str| {
+        let sink = gpu.storage(256);
+        let entries = [
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: b, offset, size: wgpu::BufferSize::new(take) }) },
+            wgpu::BindGroupEntry { binding: 1, resource: sink.as_entire_binding() },
+        ];
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipes[fetch].get_bind_group_layout(0), entries: &entries });
+        let groups = fetch_groups.min(take.div_ceil(32768) as u32);
+        Job { name: format!("fetch: beside {place}"), kernel: fetch, bind, grid: [groups, 1, 1], per: Per::None, bytes: 0, batch: None }
+    };
+    // `mb` MiB of `list` from the cursor on, as fetch jobs.
+    let fetch_many = |list: &[Option<Buffer>], cursor: &mut (usize, u64), mb: f64, place: &str| -> Vec<Job> {
+        let (mut jobs, mut want) = (vec![], (mb * 1048576.0) as u64);
+        while want > 0 && cursor.0 < list.len() {
+            let Some(b) = &list[cursor.0] else {
+                *cursor = (cursor.0 + 1, 0);
+                continue;
+            };
+            let take = want.min(b.size() - cursor.1) & !255;
+            if take == 0 {
+                *cursor = (cursor.0 + 1, 0);
+                continue;
+            }
+            jobs.push(fetch_job(b, cursor.1, take, place));
+            want -= take;
+            cursor.1 += take;
+            if cursor.1 >= b.size() {
+                *cursor = (cursor.0 + 1, 0);
+            }
+        }
+        jobs
+    };
 
     let mut seed = 100u64;
     let mut next = || {
@@ -592,6 +688,10 @@ pub fn build(ctx: usize, max: usize) -> Model {
     let (mut layers, mut reads) = (vec![], vec![]);
     for l in 0..s.layers {
         let mut read: Vec<Buffer> = vec![];
+        // KBENCH_FETCH's places in this layer's `rest`: (place, the index a fetch job goes in at, the
+        // first of the layer's weights it may read: 0 the token mixer's input, 1 the indexer's, 2 the
+        // mixer's output product, 3 hc_ffn_down, 4 hc_ffn_up, 5 the router, 6 and 7 the shared expert).
+        let mut marks: Vec<(&str, usize, usize)> = vec![];
         let attn_norm = floats(s.dd(), 0.5, 1.5, next());
         let mut mixer = vec![job(if l == 0 { "first: the embedding, the norm" } else { "after_moe: write-back, norm" }, if l == 0 { first } else { after_moe }, &[&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &attn_norm, &n], streams, Per::Y, x_bytes)];
         if l == PLE_LAYER {
@@ -610,6 +710,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
         read.extend([down.clone(), up.clone()]);
 
         let mut rest = vec![];
+        let mut fetched: [Option<Buffer>; 9] = Default::default(); // the weights KBENCH_FETCH may read, by the marks' numbers
         if l % 4 == 3 {
             let w_in = quant(q8_bytes(qkv_row, s.d), next());
             let (q_norm, k_norm) = (floats(DIM, 0.5, 1.5, next()), floats(DIM, 0.5, 1.5, next()));
@@ -618,10 +719,19 @@ pub fn build(ctx: usize, max: usize) -> Model {
             let idx_w = filled(&gpu, 5 * 128 * s.d * 2, Fill::Bf16, next());
             let (idx_qnorm, idx_knorm) = (floats(128, 0.5, 1.5, next()), floats(128, 0.5, 1.5, next()));
             let (raw, pooled) = (floats(raw_ring * 128, -1.0, 1.0, next()), floats(ctx.div_ceil(4) * 128, -1.0, 1.0, next()));
+            let idx_first = std::env::var("KBENCH_IDX_FIRST").is_ok_and(|v| v == "1");
+            if idx_first {
+                rest.push(prod(&format!("indexer: q, k bf16 640x{}", s.d), idx_in, &idx_w, &h, &iqk));
+            }
             rest.push(prod(&format!("attention: q, k, v Q8_0 {qkv_row}x{}", s.d), attn_in, &w_in, &h, &qkv));
             rest.push(job("attention: prep (norms, RoPE, cache)", prep, &[&params, &qkv, &q_norm, &k_norm, &rope, &q, &cache_k, &cache_v], [(s.heads + 2 * KV) as u32, 1, 1], Per::Y, 3 * qkv_row * 4));
-            rest.push(prod(&format!("indexer: q, k bf16 640x{}", s.d), idx_in, &idx_w, &h, &iqk));
+            marks.push(("prep", rest.len(), 1));
+            if !idx_first {
+                rest.push(prod(&format!("indexer: q, k bf16 640x{}", s.d), idx_in, &idx_w, &h, &iqk));
+            }
+            marks.push(("idx", rest.len(), 2));
             rest.push(job("indexer: prep", idx_prep, &[&params, &iqk, &idx_qnorm, &rope, &iq, &raw], [5, 1, 1], Per::Y, 3 * 640 * 4));
+            marks.push(("ipre", rest.len(), 2));
             rest.push(job("indexer: pool", idx_pool, &[&params, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X, 5 * 128 * 4));
             // Their bytes: from the position (`position_bytes`).
             match one_select {
@@ -629,6 +739,7 @@ pub fn build(ctx: usize, max: usize) -> Model {
                 None => {
                     rest.push(job("indexer: scores", idx_scores, &[&params, &iq, &pooled, &idx_scored], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y, 0));
                     rest.push(job("indexer: select", idx_select, &[&params, &idx_scored, &chosen], [1, 1, 1], Per::X, 0));
+                    marks.push(("sel", rest.len(), 2));
                 }
             }
             match (split, scored) {
@@ -645,8 +756,10 @@ pub fn build(ctx: usize, max: usize) -> Model {
                     // has it; with KBENCH_GROUP=0 by ATTEND computing its own scores, as before.
                     let grouped = !std::env::var("KBENCH_GROUP").is_ok_and(|v| v == "0");
                     rest.push(job("attention: scores", attend_scores, &[&params, &q, &cache_k, &chosen, &scores], [k::attend_groups(s.heads, KV, BLOCKS) as u32, 1, KV as u32], Per::Short, 0));
+                    marks.push(("sco", rest.len(), 2));
                     if grouped && by_class {
                         rest.push(job("attention: attend by class", attend_class, &[&params, &cache_v, &chosen, &scores, &att_parts, &att_sums], [4 * s.heads as u32, 1, 1], Per::Short, 0));
+                        marks.push(("cls", rest.len(), 2));
                         rest.push(job("attention: classes joined", attend_join, &[&att_parts, &att_sums, &qkv, &att], [s.heads as u32, 1, 1], Per::Short, 0));
                     } else {
                         rest.push(job("attention: attend", attend, &[&params, &q, &cache_k, &cache_v, &qkv, &att, &chosen, &scores], [s.heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }, 0));
@@ -668,6 +781,9 @@ pub fn build(ctx: usize, max: usize) -> Model {
                 }
             }
             rest.push(prod(&format!("attention: out Q8_0 {}x{}", s.d, s.heads * DIM), attn_out, &w_out, &att, &y));
+            fetched[0] = Some(w_in.clone());
+            fetched[1] = Some(idx_w.clone());
+            fetched[2] = Some(w_out.clone());
             read.extend([w_in, idx_w, w_out]);
         } else {
             let w_in = quant(q8_bytes(row, s.d), next());
@@ -677,8 +793,13 @@ pub fn build(ctx: usize, max: usize) -> Model {
             let (window, state) = (floats(copies * 3 * channels, -1.0, 1.0, next()), floats(copies * s.values * DK * DK, -0.01, 0.01, next()));
             rest.push(prod(&format!("linear: q, k, v, z, b, a Q8_0 {row}x{}", s.d), linear_in, &w_in, &h, &pp));
             rest.push(job("linear: convolution", conv, &[&params, &pp, &w_conv, &window, &u], threads(channels), Per::None, 10 * channels * 4));
+            marks.push(("conv", rest.len(), 2));
             rest.push(job("linear: delta rule", delta, &[&params, &u, &pp, &a_neg, &dt, &norm, &state, &o], [s.values as u32 * if std::env::var("KBENCH_DELTA").is_ok_and(|v| v == "split") { 4 } else { 1 }, 1, 1], Per::None, 2 * s.values * DK * DK * 4));
+            marks.push(("delta", rest.len(), 2));
             rest.push(prod(&format!("linear: out Q8_0 {}x{}", s.d, s.values * DK), linear_out, &w_out, &o, &y));
+            fetched[0] = Some(w_in.clone());
+            fetched[2] = Some(w_out.clone());
+            fetched[8] = Some(state.clone()); // its first copy, which a step from copy 0 reads
             read.extend([w_in, w_conv, state, w_out]);
         }
         let ffn_norm = floats(s.dd(), 0.5, 1.5, next());
@@ -686,9 +807,12 @@ pub fn build(ctx: usize, max: usize) -> Model {
         let (shared_gu, shared_down) = (quant(q8_bytes(2 * s.ff, s.d), next()), quant(q8_bytes(s.d, s.ff), next()));
         let router = filled(&gpu, (s.experts + 1) * s.d * 2, Fill::Bf16, next());
         rest.push(job("after_mixer: write-back, norm", after_mixer, &[&x, &y, &w_attn, &ffn_norm, &n], streams, Per::Y, x_bytes));
+        marks.push(("wb", rest.len(), 3));
         rest.push(prod(&format!("hc_ffn_down {mixed_name} {hc_ffn}x{}", s.dd()), ffn_down, &down, &n, &c));
         rest.extend(mixer_jobs(fused_ffn, "ffn ", up_iq4, lowrank, INJECT, &up, &c, &a, &w_ffn, &g_up, &n, &hm));
         rest.push(prod(&format!("router bf16 {}x{}", s.experts + 1, s.d), route, &router, &hm, &route_out));
+        marks.push(("rt", rest.len(), 6));
+        fetched[3..8].clone_from_slice(&[Some(down.clone()), Some(up.clone()), Some(router.clone()), Some(shared_gu.clone()), Some(shared_down.clone())]);
         // The router's picks through the layer's part of the mask, as qwen4.rs binds them.
         let slot: Vec<u32> = (0..s.experts as u32).map(|e| if e % 5 < 3 { e % 10 } else { NONE }).collect();
         let slots = gpu.weights(&slot.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>());
@@ -707,7 +831,68 @@ pub fn build(ctx: usize, max: usize) -> Model {
             job(&format!("VRAM experts: gate, up {expert_kind}"), experts_in, &[&routed_fixed, &hot, &hm, &act_experts], [(s.ff / expert_rows) as u32, s.used as u32, 1], Per::Z, in_vram * s.expert_bytes() * 2 / 3),
             job(&format!("VRAM experts: down {expert_kind}"), experts_out, &[&routed_fixed, &hot, &act_experts, &moe_gpu], [(s.d / kernels::NL_ROWS) as u32, 1, 1], Per::Y, in_vram * s.expert_bytes() / 3),
         ];
+        // KBENCH_VRAM_ORDER=1: the shared expert's gate and up beside the VRAM experts' (no barrier
+        // between them), then the swiglu, the VRAM experts' down and the shared expert's; 2: the VRAM
+        // experts' gate and up first; 3: as 1 with the shared expert's down before the VRAM experts'.
+        let order: &[usize] = match std::env::var("KBENCH_VRAM_ORDER").as_deref() {
+            Ok("1") => &[0, 3, 1, 4, 2],
+            Ok("2") => &[3, 0, 1, 4, 2],
+            Ok("3") => &[0, 3, 1, 2, 4],
+            _ => &[0, 1, 2, 3, 4],
+        };
+        let mut vram: Vec<Option<Job>> = vram.into_iter().map(Some).collect();
+        let vram: Vec<Job> = order.iter().map(|&i| vram[i].take().unwrap()).collect();
+        // KBENCH_FETCH: at each place it names, jobs that read the next MB of the layer's weights to
+        // come (`fetched` from the place's first on, a cursor going on from place to place), each with a
+        // sink of its own, so that wgpu puts no barrier before it and it runs beside the kernel before it.
+        let (mut cursor, mut added) = ((0usize, 0u64), 0usize);
+        // The mixer's places: md beside hc_attn_down, mu beside the mixer's up and output; their
+        // reads only of a weight named by @ (the indexer's, 1, in an attention layer).
+        let mixer_marks = [("md", 2usize), ("mu", mixer.len())];
+        let mut mixer_added = 0;
+        for (place, at) in mixer_marks {
+            let Some(&(_, mb, Some(from))) = fetch_plan.iter().find(|(p, _, _)| *p == place) else { continue };
+            if fetched[from].is_none() {
+                continue;
+            }
+            let mut c = (from, 0);
+            let jobs = fetch_many(&fetched[..from + 1], &mut c, mb, place);
+            for j in jobs {
+                mixer.insert(at + mixer_added, j);
+                mixer_added += 1;
+            }
+        }
+        for (place, at, first) in marks {
+            let Some(&(_, mb, from)) = fetch_plan.iter().find(|(p, _, _)| p == place) else { continue };
+            let list = match from {
+                Some(from) if fetched[from].is_none() => continue,
+                Some(from) => {
+                    cursor = (from, 0);
+                    &fetched[..from + 1]
+                }
+                None if cursor.0 < first => {
+                    cursor = (first, 0);
+                    &fetched[..]
+                }
+                None => &fetched[..],
+            };
+            for j in fetch_many(list, &mut cursor, mb, place) {
+                rest.insert(at + added, j);
+                added += 1;
+            }
+        }
         layers.push([mixer, rest, vram]);
+    }
+    // vx: beside each layer's VRAM experts' gate and up, the next layer's first MB of weights (its
+    // mixer's down and up products).
+    if let Some(&(_, mb, _)) = fetch_plan.iter().find(|(p, _, _)| p == "vx") {
+        for l in 0..s.layers - 1 {
+            let next: Vec<Option<Buffer>> = reads[l + 1].iter().take(2).cloned().map(Some).collect();
+            let jobs = fetch_many(&next, &mut (0, 0), mb, "vx");
+            for (i, j) in jobs.into_iter().enumerate() {
+                layers[l][2].insert(4 + i, j);
+            }
+        }
     }
     let out_norm = floats(s.dd(), 0.5, 1.5, next());
     let (odown, oup) = (quant(mixed_bytes(s.low, s.dd()), next()), quant(mixed_bytes(s.dd(), s.low), next()));

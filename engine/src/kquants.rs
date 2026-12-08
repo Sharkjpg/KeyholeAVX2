@@ -46,7 +46,9 @@
 //! one before (4 cycles on Zen 4), so one row for one vector waits more than it computes: `rows`
 //! takes 4 rows at once for one vector and 2 for two to four, each block of a row decoded once,
 //! each piece of a vector loaded once for its rows (results/quants.md, "The CPU's experts of
-//! several inputs").
+//! several inputs"). Five vectors or more on rows of 2,048 columns or more go over the columns in
+//! tiles that stay in a core's first-level cache, six a decode (`tiled`, `Tiles`; results/quants.md,
+//! "The CPU's K-quant experts over their columns in tiles").
 //!
 //! **One skeleton, two decode steps.** What differs by format is `Decode`: a block's bytes into
 //! its 256 weights, 64 at a time (`head`, `chunk`), and the same as plain Rust (`block`). The rows'
@@ -144,13 +146,25 @@ impl Kq {
     }
 
     /// ys[i] = W xs[i] for every i, each the same to the bit as `gemv`'s, W read once for every
-    /// 8 vectors.
+    /// 8 vectors; where the rows are wide (the experts' gate and up), once for every few, the
+    /// columns in tiles (`tiled`, `Tiles`).
     pub fn gemv_many(self, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
         match self {
             Kq::Q4k => many::<Four>(w, xs, ys),
             Kq::Q5k => many::<Five>(w, xs, ys),
             Kq::Q6k => many::<Six>(w, xs, ys),
             Kq::Iq4xs => many::<Xs>(w, xs, ys),
+        }
+    }
+
+    /// `gemv_many` by a plan on the path `simd` picks, for kbench: None, every row over all of
+    /// every vector (`as_built`); Some(plan), the columns in tiles by that plan.
+    pub fn gemv_many_by(self, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], plan: Option<Tiles>) {
+        match self {
+            Kq::Q4k => many_by::<Four>(w, xs, ys, plan),
+            Kq::Q5k => many_by::<Five>(w, xs, ys, plan),
+            Kq::Q6k => many_by::<Six>(w, xs, ys, plan),
+            Kq::Iq4xs => many_by::<Xs>(w, xs, ys, plan),
         }
     }
 
@@ -199,8 +213,14 @@ trait Decode {
     /// Weights 64C to 64C + 63 of the block at p, as four vectors of 16 in their order, each
     /// weight the value `block` gives. Safety: as `head`.
     unsafe fn chunk<const C: usize>(p: *const u8, head: &[f32; 16]) -> [__m512; 4];
-    /// `head`'s 16 factors as plain Rust, the same values: the AVX2 path's.
+    /// `head`'s 16 factors as plain Rust, the same values: the reference's.
     fn factors(b: &[u8]) -> [f32; 16];
+    /// `factors` on the AVX2 path, the same values. Safety: p points to a block, and the CPU has
+    /// AVX2 and F16C.
+    #[inline(always)]
+    unsafe fn head8(p: *const u8) -> [f32; 16] {
+        Self::factors(std::slice::from_raw_parts(p, Self::BYTES))
+    }
     /// Weights 64C + 16V to 64C + 16V + 15 of the block at p, `chunk`'s vector V, as two vectors of
     /// 8, each weight the value `block` gives: the AVX2 path's. Safety: p points to a block, and
     /// the CPU has AVX2, FMA and F16C.
@@ -293,6 +313,21 @@ impl Decode for Four {
         head
     }
 
+    /// `head`'s unpacking, the scales and minimums widened eight at a time.
+    #[inline(always)]
+    unsafe fn head8(p: *const u8) -> [f32; 16] {
+        let dm = _mm_cvtph_ps(_mm_cvtsi32_si128((p as *const i32).read_unaligned())); // d, dmin, 0, 0
+        let word = |at: usize| (p.add(4 + at) as *const u32).read_unaligned();
+        let (a, b, c) = (word(0), word(4), word(8));
+        let unpacked = [a & 0x3f3f_3f3f, (c & 0x0f0f_0f0f) | ((a >> 6) & 0x0303_0303) << 4, b & 0x3f3f_3f3f, ((c >> 4) & 0x0f0f_0f0f) | ((b >> 6) & 0x0303_0303) << 4];
+        let bytes = _mm_loadu_si128(unpacked.as_ptr() as *const __m128i);
+        let eight = |q: __m128i, by: f32| _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(q)), _mm256_set1_ps(by));
+        let mut head = [0f32; 16];
+        _mm256_storeu_ps(head.as_mut_ptr(), eight(bytes, _mm_cvtss_f32(dm)));
+        _mm256_storeu_ps(head.as_mut_ptr().add(8), eight(_mm_unpackhi_epi64(bytes, bytes), _mm_cvtss_f32(_mm_movehdup_ps(dm))));
+        head
+    }
+
     /// The low nibbles of 16 bytes for V < 2 and their high ones for 2 and 3; each code's value by
     /// the fused multiply-subtract `chunk`'s lookups were made of.
     #[inline(always)]
@@ -356,6 +391,11 @@ impl Decode for Five {
         Four::factors(b)
     }
 
+    #[inline(always)]
+    unsafe fn head8(p: *const u8) -> [f32; 16] {
+        Four::head8(p)
+    }
+
     /// Q4_K's, each code's fifth bit (bit 2C + V / 2 of its byte of qh) moved to bit 4 of the byte
     /// by a shift of 16-bit words, which brings no other byte's bit there.
     #[inline(always)]
@@ -392,10 +432,20 @@ impl Decode for Xs {
         }
     }
 
-    /// d * (scale - 32) of the eight sub-blocks in lanes 0 to 7.
+    /// d * (scale - 32) of the eight sub-blocks in lanes 0 to 7: `xs_scale` for all eight at once,
+    /// each lane its sub-block's four low bits and two high ones shifted down by a shift of its
+    /// own, the integer exact as a float, times d (vcvtph2ps gives `half`'s value, a scale is never
+    /// a NaN): `factors`' values.
     #[inline(always)]
     unsafe fn head(p: *const u8) -> [f32; 16] {
-        Self::factors(std::slice::from_raw_parts(p, 8))
+        let d = _mm256_set1_ps(_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((p as *const u16).read_unaligned() as i32))));
+        let (high, low) = ((p.add(2) as *const u16).read_unaligned() as i32, (p.add(4) as *const u32).read_unaligned() as i32);
+        let four = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(low), _mm256_setr_epi32(0, 4, 8, 12, 16, 20, 24, 28)), _mm256_set1_epi32(15));
+        let two = _mm256_and_si256(_mm256_srlv_epi32(_mm256_set1_epi32(high), _mm256_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14)), _mm256_set1_epi32(3));
+        let scale = _mm256_sub_epi32(_mm256_or_si256(four, _mm256_slli_epi32::<4>(two)), _mm256_set1_epi32(32));
+        let mut head = [0f32; 16];
+        _mm256_storeu_ps(head.as_mut_ptr(), _mm256_mul_ps(_mm256_cvtepi32_ps(scale), d));
+        head
     }
 
     /// Chunk C is sub-blocks 2C and 2C + 1: each one's low nibbles, then its high ones. Each
@@ -419,6 +469,12 @@ impl Decode for Xs {
     fn factors(b: &[u8]) -> [f32; 16] {
         let d = fp16(&b[0..2]);
         std::array::from_fn(|s| if s < 8 { d * xs_scale(b, s) as f32 } else { 0.0 })
+    }
+
+    /// `head`, which takes AVX2 and F16C only.
+    #[inline(always)]
+    unsafe fn head8(p: *const u8) -> [f32; 16] {
+        Self::head(p)
     }
 
     /// Sub-block 2C + V / 2's 16 bytes, their low nibbles for V even and their high ones for V odd;
@@ -490,6 +546,17 @@ impl Decode for Six {
     fn factors(b: &[u8]) -> [f32; 16] {
         let d = fp16(&b[208..210]);
         std::array::from_fn(|g| d * b[192 + g] as i8 as f32)
+    }
+
+    /// `head` eight groups at a time.
+    #[inline(always)]
+    unsafe fn head8(p: *const u8) -> [f32; 16] {
+        let d = _mm256_set1_ps(_mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128((p.add(208) as *const u16).read_unaligned() as i32))));
+        let scales = _mm_loadu_si128(p.add(192) as *const __m128i);
+        let mut head = [0f32; 16];
+        _mm256_storeu_ps(head.as_mut_ptr(), _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(scales)), d));
+        _mm256_storeu_ps(head.as_mut_ptr().add(8), _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_unpackhi_epi64(scales, scales))), d));
+        head
     }
 
     /// `chunk`'s vector V, group 8 (C / 2) + 4 (C % 2) + V: its 16 ql bytes' nibbles and its 16
@@ -694,7 +761,7 @@ unsafe fn rows8<K: Decode, const G: usize, const R: usize>(w: &[u8], xs: &[&[f32
             for k in 0..R {
                 let at = (r + k) * row + b * K::BYTES;
                 p[k] = w.as_ptr().add(at);
-                head[k] = K::factors(&w[at..at + K::BYTES]);
+                head[k] = K::head8(w[at..at + K::BYTES].as_ptr());
             }
             chunk8::<K, 0, G, R>(&mut acc, &p, &head, &x, 256 * b);
             chunk8::<K, 1, G, R>(&mut acc, &p, &head, &x, 256 * b);
@@ -718,6 +785,242 @@ unsafe fn by8<K: Decode, const G: usize, const R: usize>(w: &[u8], xs: &[&[f32]]
     rows8::<K, G, 1>(w, xs, ys, left);
 }
 
+/// Rows `tiled` and `tiled8` take at a time at most: a task of gate and up (ROWS).
+const GROUP_MOST: usize = 32;
+
+/// How a product of several vectors goes over the columns in tiles (`tiled`, `tiled8`): rows a
+/// group, about how many bytes of the vectors a tile holds, the vectors a decode (at most 8), rows
+/// side by side (1 or 2; the AVX2 path takes 1), and the least vectors that go so (fewer go as
+/// `as_built` takes them).
+#[derive(Clone, Copy, Debug)]
+pub struct Tiles {
+    pub group: usize,
+    pub bytes: usize,
+    pub per: usize,
+    pub rows: usize,
+    pub least: usize,
+}
+
+/// `$call` with `$g` a constant, the number of vectors `$n` from 1 to 8 (above 8: 8).
+macro_rules! by_vectors {
+    ($n:expr, $g:ident => $call:expr) => {
+        match $n {
+            1 => { const $g: usize = 1; $call }
+            2 => { const $g: usize = 2; $call }
+            3 => { const $g: usize = 3; $call }
+            4 => { const $g: usize = 4; $call }
+            5 => { const $g: usize = 5; $call }
+            6 => { const $g: usize = 6; $call }
+            7 => { const $g: usize = 7; $call }
+            _ => { const $g: usize = 8; $call }
+        }
+    };
+}
+
+/// Blocks `blocks` of rows r to r + R into their accumulators `acc[..R]`, each block of a row
+/// decoded once for the G vectors, through `rows`' operations in `rows`' order. Each block's
+/// bytes `ahead` on are asked for: where this step's rows are read next.
+#[inline(always)]
+unsafe fn span<K: Decode, const G: usize, const R: usize>(acc: &mut [[__m512; G]], w: *const u8, row: usize, r: usize, blocks: std::ops::Range<usize>, ahead: usize, x: &[*const f32; G]) {
+    let mut a: [[__m512; G]; R] = std::array::from_fn(|k| acc[k]);
+    for b in blocks {
+        let (mut p, mut head) = ([std::ptr::null(); R], [[0f32; 16]; R]);
+        for k in 0..R {
+            p[k] = w.add((r + k) * row + b * K::BYTES);
+            for line in (0..K::BYTES).step_by(64) {
+                _mm_prefetch::<_MM_HINT_T0>(p[k].wrapping_add(ahead + line) as *const i8);
+            }
+            head[k] = K::head(p[k]);
+        }
+        add::<K, 0, G, R>(&mut a, &p, &head, x, 256 * b);
+        add::<K, 1, G, R>(&mut a, &p, &head, x, 256 * b);
+        add::<K, 2, G, R>(&mut a, &p, &head, x, 256 * b);
+        add::<K, 3, G, R>(&mut a, &p, &head, x, 256 * b);
+    }
+    acc[..R].copy_from_slice(&a);
+}
+
+/// How far on from a block of tile t..end of a group's rows the same step reads next: `tile`
+/// blocks on in the same row; after the group's last tile, the first tile of the row as far on in
+/// the next group (a group of `bytes`); after the last group's last tile, nowhere (0: its own
+/// bytes, which are in the cache), so that nothing past the matrix is asked for.
+#[inline(always)]
+fn ahead<K: Decode>(t: usize, end: usize, blocks: usize, tile: usize, bytes: usize, more: bool) -> usize {
+    match (end < blocks, more) {
+        (true, _) => tile * K::BYTES,
+        (false, true) => bytes - t * K::BYTES,
+        (false, false) => 0,
+    }
+}
+
+/// Asks for the first tile of the first group's `m` rows, which no step before asked for.
+#[inline(always)]
+unsafe fn first_tile<K: Decode>(w: &[u8], row: usize, m: usize, tile: usize) {
+    let bytes = tile.min(row / K::BYTES) * K::BYTES;
+    for r in 0..m {
+        for line in (0..bytes).step_by(64) {
+            _mm_prefetch::<_MM_HINT_T0>(w.as_ptr().wrapping_add(r * row + line) as *const i8);
+        }
+    }
+}
+
+/// `rows`' operations for a group of rows at a time over tiles of the columns: for each tile,
+/// each R rows of the group (then the rows left one at a time), each block of the tile in
+/// ascending order, each vector, the operations of `rows`, a row and vector's 16 partial sums kept
+/// from tile to tile. So each partial sum takes its products in the same order through the same
+/// operations as in `rows` and `plain`, and every result has their bits (the test
+/// `tiles_give_the_kernel_s_bits`). `rows` passes over all of every vector for each row: 8
+/// vectors of 2,048 floats are 64 KB, twice a core's first-level cache; here a tile of the
+/// vectors stays in that cache while the group's rows use it (results/quants.md, "The CPU's
+/// K-quant experts over their columns in tiles"). The group's rows are as many streams, which
+/// the CPU's own prefetching does not follow: each step asks for the bytes the same step of the
+/// next tile, or of the next group, will read. `tile`: blocks a tile; `group`: rows, at most
+/// GROUP_MOST.
+#[target_feature(enable = "avx512f,avx512bw,avx2,fma,f16c")]
+unsafe fn tiled<K: Decode, const G: usize, const R: usize>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], group: usize, tile: usize) {
+    let (cols, n) = (xs[0].len(), ys[0].len());
+    let (blocks, row) = (cols / 256, cols / 256 * K::BYTES);
+    let (group, tile) = (group.clamp(R, GROUP_MOST) / R * R, tile.clamp(1, blocks));
+    let x: [*const f32; G] = std::array::from_fn(|i| xs[i].as_ptr());
+    let mut acc = [[_mm512_setzero_ps(); G]; GROUP_MOST];
+    first_tile::<K>(w, row, group.min(n), tile);
+    for first in (0..n).step_by(group) {
+        let m = group.min(n - first);
+        acc[..m].fill([_mm512_setzero_ps(); G]);
+        for t in (0..blocks).step_by(tile) {
+            let end = (t + tile).min(blocks);
+            let ahead = ahead::<K>(t, end, blocks, tile, m * row, first + m < n);
+            let mut k = 0;
+            while k + R <= m {
+                span::<K, G, R>(&mut acc[k..], w.as_ptr(), row, first + k, t..end, ahead, &x);
+                k += R;
+            }
+            while k < m {
+                span::<K, G, 1>(&mut acc[k..], w.as_ptr(), row, first + k, t..end, ahead, &x);
+                k += 1;
+            }
+        }
+        for (k, a) in acc[..m].iter().enumerate() {
+            for i in 0..G {
+                ys[i][first + k] = fold(a[i]);
+            }
+        }
+    }
+}
+
+/// `span` on AVX2: `rows8`'s operations, a row and vector's partial sums as two vectors of 8.
+#[inline(always)]
+unsafe fn span8<K: Decode, const G: usize, const R: usize>(acc: &mut [[[__m256; 2]; G]], w: &[u8], row: usize, r: usize, blocks: std::ops::Range<usize>, ahead: usize, x: &[*const f32; G]) {
+    let mut a: [[[__m256; 2]; G]; R] = std::array::from_fn(|k| acc[k]);
+    for b in blocks {
+        let (mut p, mut head) = ([std::ptr::null(); R], [[0f32; 16]; R]);
+        for k in 0..R {
+            let at = (r + k) * row + b * K::BYTES;
+            p[k] = w.as_ptr().add(at);
+            for line in (0..K::BYTES).step_by(64) {
+                _mm_prefetch::<_MM_HINT_T0>(p[k].wrapping_add(ahead + line) as *const i8);
+            }
+            head[k] = K::head8(w[at..at + K::BYTES].as_ptr());
+        }
+        chunk8::<K, 0, G, R>(&mut a, &p, &head, x, 256 * b);
+        chunk8::<K, 1, G, R>(&mut a, &p, &head, x, 256 * b);
+        chunk8::<K, 2, G, R>(&mut a, &p, &head, x, 256 * b);
+        chunk8::<K, 3, G, R>(&mut a, &p, &head, x, 256 * b);
+    }
+    acc[..R].copy_from_slice(&a);
+}
+
+/// `tiled` on AVX2, FMA and F16C: `rows8`'s operations in `tiled`'s order, so the same bits.
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn tiled8<K: Decode, const G: usize, const R: usize>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], group: usize, tile: usize) {
+    let (cols, n) = (xs[0].len(), ys[0].len());
+    let (blocks, row) = (cols / 256, cols / 256 * K::BYTES);
+    let (group, tile) = (group.clamp(R, GROUP_MOST) / R * R, tile.clamp(1, blocks));
+    let x: [*const f32; G] = std::array::from_fn(|i| xs[i].as_ptr());
+    let mut acc = [[[_mm256_setzero_ps(); 2]; G]; GROUP_MOST];
+    first_tile::<K>(w, row, group.min(n), tile);
+    for first in (0..n).step_by(group) {
+        let m = group.min(n - first);
+        acc[..m].fill([[_mm256_setzero_ps(); 2]; G]);
+        for t in (0..blocks).step_by(tile) {
+            let end = (t + tile).min(blocks);
+            let ahead = ahead::<K>(t, end, blocks, tile, m * row, first + m < n);
+            let mut k = 0;
+            while k + R <= m {
+                span8::<K, G, R>(&mut acc[k..], w, row, first + k, t..end, ahead, &x);
+                k += R;
+            }
+            while k < m {
+                span8::<K, G, 1>(&mut acc[k..], w, row, first + k, t..end, ahead, &x);
+                k += 1;
+            }
+        }
+        for (k, a) in acc[..m].iter().enumerate() {
+            for i in 0..G {
+                ys[i][first + k] = fold8(a[i][0], a[i][1]);
+            }
+        }
+    }
+}
+
+/// The least row (columns) `many` puts in tiles, and each path's plan, sized by `kbench kqtiles`
+/// on Qwen4-35B-A3B's experts in a core's cache, both of the core's threads at work (ns a block of
+/// 256 weights and vector at 32 vectors; results/quants.md): on AVX-512 at 6 vectors a decode,
+/// rows two side by side, the task's 32 rows a group and tiles of 12 KB of the vectors, Q4_K's
+/// gate 9.4 for 17.0 as built, Q5_K's 12.6 for 21.5, IQ4_XS's 10.2 for 14.3 (4 vectors a decode
+/// 10.2, 14.5 and 11.1); on AVX2 (one row at a time) Q4_K's 18.0 for 27.4, Q5_K's 16.2 for 22.1.
+/// Up to 4 vectors (Q5_K's gate with 4: 13.2 for 12.4 as built), and the down's rows (512
+/// columns: 16 KB of 8 vectors), the kernel as built was as fast or faster.
+const TILES: usize = 2048;
+const TILES_512: Tiles = Tiles { group: 32, bytes: 12 << 10, per: 6, rows: 2, least: 5 };
+const TILES_AVX2: Tiles = Tiles { rows: 1, ..TILES_512 };
+
+/// Whether the K-quants' products of several vectors go in tiles where the rows are wide: yes
+/// unless KEYHOLE_TILES=0 (which turns IQ4_NL's tiles off too, mxfp4.rs).
+fn tiles_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KEYHOLE_TILES").map_or(true, |v| v != "0"))
+}
+
+/// The plan `many` takes on a path for these vectors, if they go in tiles.
+fn plan(path: Simd, xs: &[&[f32]]) -> Option<Tiles> {
+    let plan = match path {
+        Simd::Avx512 => TILES_512,
+        Simd::Avx2 => TILES_AVX2,
+        Simd::Scalar => return None,
+    };
+    (tiles_on() && xs[0].len() >= TILES && xs.len() >= plan.least).then_some(plan)
+}
+
+/// ys[i] = W xs[i]: at most `plan.per` vectors at a time, the vectors in as few runs as that
+/// allows and of sizes that differ by one at most, each run over the columns in tiles of about
+/// `plan.bytes` of them (`tiled`, `tiled8`), where the vectors are at least `plan.least`; else
+/// as `as_built` takes them. Every result is the same to the bit either way. The sizes checked;
+/// the CPU has `path`'s instructions.
+fn tiled_on<K: Decode>(path: Simd, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], plan: Tiles) {
+    if xs.len() < plan.least || path == Simd::Scalar {
+        return as_built::<K>(path, w, xs, ys);
+    }
+    let runs = xs.len().div_ceil(plan.per.clamp(1, 8));
+    let (mut xs, mut ys) = (xs, ys);
+    for run in 0..runs {
+        let size = xs.len() / (runs - run); // the longer runs last
+        let (now, rest) = xs.split_at(size);
+        let (out, left) = std::mem::take(&mut ys).split_at_mut(size);
+        (xs, ys) = (rest, left);
+        let (xs, ys) = (now, out);
+        let tile = plan.bytes / (1024 * xs.len()); // a block is 1 KB of a vector
+        // Safety: the CPU has the path's instructions, and the sizes were checked.
+        unsafe {
+            match (path, plan.rows) {
+                (Simd::Avx512, 1) => by_vectors!(xs.len(), G => tiled::<K, G, 1>(w, xs, ys, plan.group, tile)),
+                (Simd::Avx512, _) => by_vectors!(xs.len(), G => tiled::<K, G, 2>(w, xs, ys, plan.group, tile)),
+                _ => by_vectors!(xs.len(), G => tiled8::<K, G, 1>(w, xs, ys, plan.group, tile)),
+            }
+        }
+    }
+}
+
 /// KEYHOLE_KQ_ROWS=1: one row at a time for any count of vectors, as before rows side by side
 /// (to compare; the same bits).
 fn one_row() -> bool {
@@ -725,17 +1028,42 @@ fn one_row() -> bool {
     *ONE.get_or_init(|| std::env::var_os("KEYHOLE_KQ_ROWS").is_some_and(|v| v == "1"))
 }
 
-fn many<K: Decode>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
+/// The sizes of a product of several vectors, checked.
+fn check<K: Decode>(w: &[u8], xs: &[&[f32]], ys: &[&mut [f32]]) {
     assert!(xs.len() == ys.len(), "as many outputs as inputs");
     for (x, y) in xs.iter().zip(ys.iter()) {
         assert!(!x.is_empty() && x.len() % 256 == 0 && x.len() == xs[0].len() && w.len() == y.len() * x.len() / 256 * K::BYTES, "packed matrix and vectors do not fit");
     }
+}
+
+fn many<K: Decode>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
+    check::<K>(w, xs, ys);
     on::<K>(simd(), w, xs, ys);
+}
+
+/// `many` by a plan, for kbench: None, `as_built`; Some(plan), `tiled_on`.
+fn many_by<K: Decode>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], plan: Option<Tiles>) {
+    check::<K>(w, xs, ys);
+    match plan {
+        None => as_built::<K>(simd(), w, xs, ys),
+        Some(plan) => tiled_on::<K>(simd(), w, xs, ys, plan),
+    }
 }
 
 /// `many`'s products on the instructions `path`, which the CPU has (`simd` or the tests looked);
 /// the sizes checked.
 fn on<K: Decode>(path: Simd, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
+    if xs.is_empty() {
+        return;
+    }
+    match plan(path, xs) {
+        Some(plan) => tiled_on::<K>(path, w, xs, ys, plan),
+        None => as_built::<K>(path, w, xs, ys),
+    }
+}
+
+/// The products without tiles: every row over all of every vector, 8 vectors at a time.
+fn as_built<K: Decode>(path: Simd, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
     let one = one_row();
     for (xs, ys) in xs.chunks(8).zip(ys.chunks_mut(8)) {
         // Safety: the CPU has the path's instructions, and the sizes were checked.
@@ -1084,6 +1412,55 @@ pub(crate) mod tests {
                     let mut want = vec![0f32; rows];
                     kq.gemv_plain(&w, x, &mut want);
                     assert_eq!(bits(&want), bits(y), "{kq:?} {path:?} {count} vectors");
+                }
+            }
+        }
+    }
+
+    /// `tiled_on` on a path.
+    fn tiled_on_kq(kq: Kq, path: Simd, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]], plan: Tiles) {
+        match kq {
+            Q4k => tiled_on::<Four>(path, w, xs, ys, plan),
+            Q5k => tiled_on::<Five>(path, w, xs, ys, plan),
+            Q6k => tiled_on::<Six>(path, w, xs, ys, plan),
+            Iq4xs => tiled_on::<Xs>(path, w, xs, ys, plan),
+        }
+    }
+
+    /// The columns in tiles on each path, by plans whose groups divide neither the rows nor
+    /// their tiles the blocks (37 rows of 8 blocks; groups of 1 to 32, tiles of 1 to 8 blocks; 1
+    /// to 8 vectors a decode, rows one and two side by side), and as `gemv_many` takes them:
+    /// each vector's results the reference's bits.
+    #[test]
+    fn tiles_give_the_kernel_s_bits() {
+        let (rows, cols) = (37, 2048);
+        let plans = [(16, 8 << 10, 4, 2), (5, 9 << 10, 3, 1), (32, 16 << 10, 8, 2), (1, 1, 8, 1), (7, 6 << 10, 2, 2), (32, 1 << 20, 1, 1), (3, 3 << 10, 1, 2)];
+        for kq in Kq::ALL {
+            let w = random_blocks(kq, rows * cols / 256, 12);
+            let xs: Vec<Vec<f32>> = (0..11).map(|i| input(cols, 60 + i)).collect();
+            let want: Vec<Vec<u32>> = xs
+                .iter()
+                .map(|x| {
+                    let mut y = vec![0f32; rows];
+                    kq.gemv_plain(&w, x, &mut y);
+                    bits(&y)
+                })
+                .collect();
+            for path in paths() {
+                for count in [1, 2, 3, 4, 5, 8, 11] {
+                    let refs: Vec<&[f32]> = xs[..count].iter().map(|x| x.as_slice()).collect();
+                    let plans = plans.iter().map(|&(group, bytes, per, r)| Some(Tiles { group, bytes, per, rows: r, least: 1 }));
+                    for plan in plans.chain([None]) {
+                        let mut ys = vec![vec![0f32; rows]; count];
+                        let mut outs: Vec<&mut [f32]> = ys.iter_mut().map(|y| y.as_mut_slice()).collect();
+                        match plan {
+                            Some(plan) => tiled_on_kq(kq, path, &w, &refs, &mut outs, plan),
+                            None => many_on(kq, path, &w, &refs, &mut outs),
+                        }
+                        for (i, y) in ys.iter().enumerate() {
+                            assert_eq!(bits(y), want[i], "{kq:?} {path:?} {plan:?} {count} vectors, vector {i}");
+                        }
+                    }
                 }
             }
         }

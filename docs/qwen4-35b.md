@@ -33,7 +33,7 @@ whole file, is the one the hub lists:
 |---|---|---|---|
 | `Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf` | 38,232,743,776 | `f39d36937454185d1b29cd90efba3a00ab83ff99e21dccd63df153948a8909f8` | everything but the n-gram table, the drafting layer (block 40) included |
 | `Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf` | 21,760,487,616 | `537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e` | the n-gram table (`per_layer_token_embd`) alone |
-| `mtp-Qwen4-35B-A3B-Q8_0.gguf` | 2,006,805,984 | `397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89` | the drafting head: block 40, the embedding and the output matrix |
+| `mtp-Qwen4-35B-A3B-Q8_0.gguf` | 2,006,805,984 | `09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6` | the drafting head: block 40, the embedding and the output matrix; its release of 2026-12-07, at the repository's revision `252c8a4` (the release before it, `397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89`, is the one the measurements before 2026-12-08 used: [results/qwen4-35b.md](../results/qwen4-35b.md), "The drafting head of 2026-12-07") |
 | `mmproj-F16.gguf` | 899,283,200 | `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6` | the vision part (not read, section 8) |
 
 Every tensor is Q8_0 but for the norms, the router, the convolutions and the recurrent layers' small

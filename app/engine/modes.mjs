@@ -36,7 +36,7 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
     const { file } = start, exact = start.mode.name === "Exact";
     const at = p => (path.isAbsolute(p) ? p : path.join(root, p)), there = p => fs.existsSync(at(p));
     const models = env.KEYHOLE_MODELS || "models";
-    const vars = { KEYHOLE_SPARE_GB: env.KEYHOLE_SPARE_GB ?? "1.2" }; // chat.sh's: the engine's own is 0.5, and why 1.2 is there
+    const vars = { KEYHOLE_SPARE_GB: env.KEYHOLE_SPARE_GB ?? "0.6" }; // chat.sh's: the engine's own is 0.5, and why 0.6 is there
     const ctx = String(env.KEYHOLE_CTX ?? 32768), ram = gb => String(env.KEYHOLE_RAM_GB ?? gb);
     const used = [], without = [], faster = [];
     const wanted = (f, id) => { const found = there(f); (found ? used : without).push(id); return found; };

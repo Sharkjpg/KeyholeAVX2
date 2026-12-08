@@ -28,7 +28,7 @@ mod ple; // the n-gram update
 pub use products::{q8, ahead, iq4, q4_0, q4, mixer_up, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
 pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, lowrank, combine};
-pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces, delta_relay, delta_relay_each, delta_relay_hoisted};
+pub use delta::{conv, delta, delta_held, delta_runs, delta_pieces, delta_chunks, delta_relay, delta_relay_each, delta_relay_hoisted};
 pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, attend_class, attend_join, kv16};
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
 pub use router::{pick, pick_host, pick_size, rule};
@@ -460,6 +460,53 @@ override N: u32;
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x < N) {
         row[id.x] = rows[at[0] * N + id.x];
+    }
+}
+"#;
+
+/// FETCH's source: a buffer's words read into the card's cache, nothing that a kernel reads written.
+pub fn fetch() -> String {
+    FETCH.to_string()
+}
+
+/// Reads the words of `w` so that the card's 64 MB cache holds them for the kernel that reads
+/// them next: dispatched beside a kernel that waits more than it reads, with nothing between the
+/// two, it takes the cold reads off a product a few kernels on (qwen4/open.rs, `fetches`): COUNT
+/// vec4s from vec4 FROM on, or all of them. Each thread asks for eight vec4s at once, 2,048 a
+/// workgroup a round, the workgroups taking rounds in turn. It writes `sink` only where the words
+/// it read xor to a value they do not come to, so that the compiler keeps the loads; no kernel
+/// reads `sink`, so every bit any kernel computes is the same with it or without it. Dispatch
+/// (workgroups, 1).
+const FETCH: &str = r#"
+override FROM: u32 = 0u;
+override COUNT: u32 = 0xffffffffu;
+
+@group(0) @binding(0) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read_write> sink: array<u32>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let first = min(FROM, arrayLength(&w));
+    let total = first + min(COUNT, arrayLength(&w) - first);
+    var acc = vec4<u32>(0u);
+    var at = first + group.x * 2048u + lane;
+    loop {
+        if (at >= total) {
+            break;
+        }
+        let v0 = w[min(at, total - 1u)];
+        let v1 = w[min(at + 256u, total - 1u)];
+        let v2 = w[min(at + 512u, total - 1u)];
+        let v3 = w[min(at + 768u, total - 1u)];
+        let v4 = w[min(at + 1024u, total - 1u)];
+        let v5 = w[min(at + 1280u, total - 1u)];
+        let v6 = w[min(at + 1536u, total - 1u)];
+        let v7 = w[min(at + 1792u, total - 1u)];
+        acc ^= ((v0 ^ v1) ^ (v2 ^ v3)) ^ ((v4 ^ v5) ^ (v6 ^ v7));
+        at += groups.x * 2048u;
+    }
+    if (acc.x == 0x2545f491u && acc.y == lane && acc.z == 0x9e3779b9u) {
+        sink[0] = acc.w;
     }
 }
 "#;

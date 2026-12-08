@@ -41,7 +41,7 @@ impl Qwen4 {
         for buffer in self.state.iter().chain(self.head.as_ref().map(|head| &head.last)) {
             enc.clear_buffer(buffer, 0, None);
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         self.gpu.wait();
         (self.pos, self.before, self.broken, self.ring, self.guess) = (0, [None; 2], false, 0, None);
         if let Some(lookup) = &mut self.lookup {
@@ -90,7 +90,7 @@ impl Qwen4 {
             enc.copy_buffer_to_buffer(buffer, from, &state, filled, one);
             filled += one;
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         self.checkpoints.push(Checkpoint { pos: self.pos, before: self.before, state });
     }
 
@@ -133,7 +133,7 @@ impl Qwen4 {
                 enc.copy_buffer_to_buffer(&c.state, from, buffer, to, one);
                 from += one;
             }
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
             (self.pos, self.before, self.broken, self.ring, self.guess) = (c.pos, c.before, false, 0, None);
             if let Some(lookup) = &mut self.lookup {
                 lookup.cut(c.pos);
@@ -175,7 +175,7 @@ impl Qwen4 {
             (g.slots, g.room) = lend.scratch[0];
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
             self.gpu.barrier(&mut enc);
-            self.gpu.queue.submit([enc.finish()]);
+            self.gpu.submit([enc.finish()]);
         }
         if let Some(lend) = self.lend.as_mut() {
             (lend.given, lend.coming) = (vec![], vec![]); // RAM goes back to what it held then (`Store::restore`)

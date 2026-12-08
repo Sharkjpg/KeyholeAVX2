@@ -135,7 +135,7 @@ impl Qwen4 {
             }
             (left, moved) = (left + held.len() - stay, moved + moves.len());
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         for l in 0..self.layers {
             self.gpu.queue.write_buffer(&self.slots[l], 0, &slot_bytes(&self.slot[l * experts..][..experts]));
         }
@@ -285,7 +285,7 @@ impl Qwen4 {
         self.lend.as_mut().expect("lent").given = given;
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.gpu.barrier(&mut enc);
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         self.lent_right();
         let line = |ms: f64| format!("  a piece of {count} takes the batch's rows' whole room: {left} experts left VRAM, in {ms:.1} ms");
         if std::env::var_os("KEYHOLE_TIMES").is_some() {
@@ -316,7 +316,7 @@ impl Qwen4 {
         let (b, holes, scratch) = (lend.buffer, lend.holes.clone(), lend.scratch[0]);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         self.gpu.barrier(&mut enc);
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
         // From here on the rows keep to their own part: whatever fails below, no expert is in it.
         self.lend.as_mut().unwrap().out = false;
         let g = &mut self.grouped;

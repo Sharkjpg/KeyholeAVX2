@@ -413,7 +413,7 @@ choices, and a terminal can set them too.
 | `KEYHOLE_DRY` | `chat.sh`, `code.sh`, `refresh.sh` | anything set: print what would run, take no rig, read no model | the command runs |
 | `KEYHOLE_BAR`, `KEYHOLE_HALVES`, `KEYHOLE_WARM`, `KEYHOLE_TABLE`, `KEYHOLE_HEAD_LIST` | `chat.sh`, Qwen4-35B-A3B's words | the settings those words start the engine with: the experts' VRAM not mapped for the CPU (`KEYHOLE_BAR=0`), a checking run in one piece (`KEYHOLE_HALVES=0`, the 4-bit and 5-bit files), the GPU's cache warm-up (`KEYHOLE_WARM=64`, the 8-bit files; `KEYHOLE_WARM=share`, the 4-bit and 5-bit files: only in the runs where the CPU computes a fifth of the picks or more, as a long context leaves it), the embedding table in RAM (`KEYHOLE_TABLE=1`), and the head drafting over the first 65,536 tokens of the vocabulary (`KEYHOLE_HEAD_LIST=65536`, `0`: all of it); each can be set to another value | as given here |
 | `KEYHOLE_KV16` | `chat.sh`, `qwen-lean` | `1`: the attention's keys and values in 16 bits, half the bytes a position, a little further from exact | set by `qwen-lean`, and by the Qwen4-35B-A3B words past a context of 131,072 |
-| `KEYHOLE_SPARE_GB` | `chat.sh`, `code.sh` | the GPU memory the engine leaves free for other programs when it loads, in GB (the app's "Room left on the GPU for other programs"); `0.5` is the engine's own default, which the gates use | 1.2 |
+| `KEYHOLE_SPARE_GB` | `chat.sh`, `code.sh` | the GPU memory the engine leaves free for other programs when it loads, in GB (the app's "Room left on the GPU for other programs"); `0.5` is the engine's own default, which the gates use | 0.6 |
 | `KEYHOLE_CLIENT` | `code.sh` | `chat`: Keyhole's chat window; `none`: no client, the engine alone while the caller keeps the script's standard input open (the app) | Claude Code |
 | `KEYHOLE_MCP` | `code.sh` | the name of one stdio MCP server of `~/.claude.json`, given to Claude Code ([app.md](app.md), "An MCP server") | none |
 | `KEYHOLE_NODE` | `code.sh` | the Node.js that runs the tools' servers (the release carries its own in `runtime/`) | `node` on the PATH |
@@ -439,13 +439,16 @@ and a reply written while the thread still runs, are some 5% slower, and the pie
 7% faster than without it ([results/qwen4-35b.md](../results/qwen4-35b.md), "The scratch's RAM taken when a read first
 needs it").
 
-Why the scripts leave 1.2 GB of the GPU's memory free, where the engine alone leaves 0.5: a
-browser's first seconds with a video page take 1.2 GB, and beside an engine that left 0.5 GB
-another program can take 1.07 GB before the engine's memory is moved out and its writing stalls
-(tokens of up to 2 s). The 0.7 GB more hold 254 of the 4-bit file's experts fewer in VRAM (134 of
-the 8-bit file's), and the speed written moved less than two runs of the same thing differ
-(`results/qwen-vram.md`). A program that needs more than that beside the engine (a game, many
-heavy tabs) is better closed before a start, or given more room in the setting.
+Why the scripts leave 0.6 GB of the GPU's memory free, where the engine alone leaves 0.5: the
+engine makes at its load the memory a session takes later, so what it leaves stays free while it
+runs. It once grew by some 0.6 GB after its load, and the 1.2 GB the scripts left before were some
+0.6 once a session's first reply was written; 0.6 from the start holds 191 experts more of
+Qwen4-35B-A3B's 4-bit-experts file in VRAM, and 122 of Flash-Next's (`results/qwen-vram.md`,
+sections 6 and 7). A browser's first seconds with a video page take 1.2 GB, and beside an engine
+that left 0.5 GB another program can take 1.07 GB before the engine's memory is moved out and its
+writing stalls (tokens of up to 2 s). A program that needs more than that beside the engine (a
+game, a video, many heavy tabs) is better closed before a start, or given more room in the setting
+(1.2 GB holds 340 experts of the 4-bit-experts file fewer than 0.6).
 
 An engine is ended by asking it first: the scripts make the file `KEYHOLE_STOP` names, the engine
 then leaves its GPU nothing to wait on and ends, and only what still runs 3 s later is ended hard
@@ -465,7 +468,7 @@ the app runs. `docs/app.md` is the guide, with what to look at if no window come
 2. The load took 15 s in the first records and 23.6 to 25.0 s in later ones (`results/client.md`,
    "Claude Code on Qwen3.8-Flash-Next"; `results/qwen-q8.md`, "What memory holds"). The side
    panel reads "loading", then "ready", with the model, the mode and what memory holds (about
-   3,100 experts in VRAM with the 1.2 GB the scripts leave to other programs: 3,125 at a context
+   3,100 experts in VRAM when the scripts left 1.2 GB to other programs: 3,125 at a context
    of 32,768 and 3,014 at 131,072 in `results/qwen-vram.md`, "The spare").
 3. Claude Code's first request is about 1,300 tokens (its system prompt and tools), and the
    engine reads it in 13 to 17 s. While the engine reads a long prompt, Claude Code gets no text

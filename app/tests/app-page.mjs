@@ -44,6 +44,12 @@ const field = name => `document.querySelector('[data-name=${name}]')`;
 const clickText = (selector, words) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(b => b.textContent.startsWith(${JSON.stringify(words)})).click()`;
 
 process.chdir(box.work);
+// The SHA-256 the host keeps of files whose release it must know (app/models/download.mjs, beside the settings), seeded
+// with the drafting head's earlier release for the head's file at its size and this time of writing: section 7 puts
+// such a file in place.
+const HEAD_TIME = 1764547200; // 2025-12-01, in seconds
+fs.writeFileSync(path.join(path.dirname(box.settings), "sums.json"), JSON.stringify({ [path.join(box.home, "models", "Qwen4-35B-A3B-GGUF", "mtp-Qwen4-35B-A3B-Q8_0.gguf")]:
+    { stamp: `2006805984 ${HEAD_TIME * 1000}`, sha256: "397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89" } }));
 const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
     claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine } }); // no Claude Code configuration: no MCP server to choose
 const page = await open(host.url + "/", box.home, { width: 1240, height: 900 });
@@ -345,9 +351,31 @@ try {
     assert.deepStrictEqual((await page.run(SHELF)).map((t, i) => i ? /^[\d,]+ (locked|on the drive)$/.test(t) : t), ["2,680 at the load", true, true]); // RAM: this PC's auto
     assert.ok(await page.run(`${field("start")}.getBoundingClientRect().bottom <= innerHeight`), "Start in view with qwen4-35b chosen");
     await shot("9-start-35b-dark");
+    // An extra that is an earlier release (catalog.mjs, `older`): the drafting head and the vision file put in place, the
+    // head's release known from the SHA-256 kept beside the settings. The line under the mode offers the newer head, with
+    // Start in view; the Models screen says it in the head's row, with Update, and its 4-bit copy waits for it. Nothing
+    // is downloaded; both files are taken away after.
+    const q35 = path.join(models, "Qwen4-35B-A3B-GGUF"), headFile = path.join(q35, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), visionFile = path.join(q35, "mmproj-F16.gguf");
+    sparse(models, { "Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf": 2006805984, "Qwen4-35B-A3B-GGUF/mmproj-F16.gguf": 899283200 });
+    fs.utimesSync(headFile, HEAD_TIME, HEAD_TIME);
+    await page.until(`[...document.querySelectorAll(".pc-sum .link")].some(b => b.textContent.startsWith("look again"))`, "the look before done");
+    await page.run(clickText(".pc-sum .link", "look again"));
+    await page.until(`document.querySelector("[data-name=update-extra]")`, "the newer head offered");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".start-lacks").textContent, ${field("start")}.getBoundingClientRect().bottom <= innerHeight]`),
+        ["A newer drafting head is out (unsloth's, of 7 December): replies come 7 to 14% faster. Update it, 2.0 GB", true]);
+    assert.deepStrictEqual(await page.run(contrast([".start-lacks", ".start-lacks .link"])), []);
+    await shot("9a-start-35b-update-dark");
+    await page.run(clickText(".place", "Models"));
+    await page.until(`document.querySelector("[data-file='mtp-Qwen4-35B-A3B-Q8_0'] .file-state")?.textContent.startsWith("an earlier release")`, "the head's row on the Models screen");
+    assert.deepStrictEqual(await page.run(`["mtp-Qwen4-35B-A3B-Q8_0", "mtp-Qwen4-35B-A3B-Q4_0"].map(id => document.querySelector("[data-file='" + id + "'] .file-state").textContent)`),
+        ["an earlier releaseUpdate", "update the drafting head first"]);
+    await shot("9b-models-update-dark");
+    await page.run(clickText(".place", "Engine"));
+    for (const f of [headFile, visionFile]) fs.rmSync(f);
     await pick("mode", "qwen4-35b-exact");
     await page.until(`!document.querySelector(".mode-left")`, "no line for a mode that takes it");
     assert.strictEqual(await asHost("/api/app/settings", { set: { draft: null } }), 200);
+    await page.until(`!document.querySelector("[data-name=update-extra]")`, "the head taken away");
     await pick("file", "Qwen3.8-Flash-Next-IQ4_NL");
     await page.until(`${CHOSEN}?.value === "qwen-exact"`, "Flash-Next again");
     await pick("mode", "qwen");

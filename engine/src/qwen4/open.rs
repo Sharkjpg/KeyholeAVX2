@@ -61,6 +61,47 @@ pub(super) fn load_halved(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String]
     })
 }
 
+/// The VRAM the driver would take at a session's first requests, taken at the load, so that the
+/// budget the experts are sized against already holds it and the spare (`spare`) stays free once
+/// a session has begun (results/qwen-vram.md, "The VRAM a session takes after the load"):
+/// - The room for the kernels' registers put aside (their scratch), which the driver makes once, the
+///   size the kernel that asks for the most needs, at the first submission that runs it, and keeps:
+///   each of `jobs`' kernels (and a product's kernels for longer runs) dispatched with no workgroups,
+///   which runs nothing and makes that room as a run would. The attention's kernels, whose jobs are
+///   made with the shared buffers, are not among them; on this PC they put nothing aside.
+/// - Command memory for KEYHOLE_POOLS of wgpu's encoders (POOLS by default): the driver gives each
+///   encoder a block of it at its first command buffer and keeps it, and wgpu keeps every encoder it
+///   made for the next command buffers (`Gpu::make_pools`).
+fn made_ahead<'a>(gpu: &Gpu, pipes: &[ComputePipeline], jobs: impl Iterator<Item = &'a Job>) {
+    let before = gpu.vram();
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        for j in jobs {
+            let runs = std::iter::once((j.kernel, &j.bind)).chain(j.batch.iter().flatten().map(|(_, kernel, bind, _)| (*kernel, bind)));
+            for (kernel, bind) in runs {
+                pass.set_pipeline(&pipes[kernel]);
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(0, 1, 1);
+            }
+        }
+    }
+    gpu.submit([enc.finish()]);
+    gpu.wait();
+    let scratch = gpu.vram();
+    let pools = std::env::var("KEYHOLE_POOLS").ok().and_then(|n| n.parse().ok()).unwrap_or(POOLS);
+    gpu.make_pools(pools);
+    if let (Some((_, a)), Some((_, b)), Some((_, c)), true) = (before, scratch, gpu.vram(), std::env::var_os("KEYHOLE_TIMES").is_some()) {
+        println!("  VRAM made ahead for what a session's first requests take: {:.1} MB for the kernels' registers put aside, {:.1} MB for {pools} encoders' commands", (b as f64 - a as f64) / 1e6, (c as f64 - b as f64) / 1e6);
+    }
+}
+
+/// The encoders whose command memory the load makes (`made_ahead`), unless KEYHOLE_POOLS says.
+/// In a session of Qwen4-35B-A3B's 4-bit-experts file as the app loads it (a read of 30,413 tokens, a
+/// reply of 1,500, a new conversation, a read of 73,727), the engine's VRAM grew by 178 MB after a
+/// load that made 80 and by 43 MB after one that made 110 (results/qwen-vram.md).
+const POOLS: usize = 110;
+
 impl Qwen4 {
     /// Loads the model (given any of its files): every fixed weight into VRAM with room for `ctx`
     /// positions of keys and values and for batches of `batch_max` positions; then the experts
@@ -199,6 +240,9 @@ impl Qwen4 {
         let first = make(small, (k::after_moe_at(d).unwrap_or_else(k::after_moe), vec![("D", f(d)), ("EPS", eps), ("FIRST", 1.0), ("GATE", f(experts))]));
         let after_moe = make(small, (k::after_moe_at(d).unwrap_or_else(k::after_moe), vec![("D", f(d)), ("EPS", eps), ("FIRST", 0.0), ("GATE", f(experts))]));
         let after_mixer = make(small, (k::after_mixer_at(d).unwrap_or_else(k::after_mixer), vec![("D", f(d)), ("EPS", eps)]));
+        let fetch = make(small, (k::fetch(), vec![]));
+        // Parts of a token mixer's output product (`fetches`): from byte 0 or FETCH_SEL on, so many.
+        let [fetch_out, fetch_sel, fetch_cls] = [(0, FETCH_OUT), (0, FETCH_SEL), (FETCH_SEL, FETCH_CLS)].map(|(from, count)| make(small, (k::fetch(), vec![("FROM", f(from / 16)), ("COUNT", f(count / 16))])));
         let attn_down = q8(&mut make, low + inject, dd);
         let attn_up = q8(&mut make, dd, low);
         // The tensors one file of the model holds in IQ4_NL and another in Q8_0 (the mixers'
@@ -258,7 +302,17 @@ impl Qwen4 {
         // Runs of more than one position keep each column of the state in registers: the same bits.
         // A prompt's pieces take their norms eight positions at a time (k::delta_pieces; KEYHOLE_NORMS=0: as a short run).
         let pieces = std::env::var_os("KEYHOLE_NORMS").is_none_or(|v| v != "0");
-        let delta_runs = make("delta rule", (if pieces { k::delta_pieces() } else { k::delta_runs() }, delta_constants));
+        // The runs of more than SHORT positions by a kernel of their own (k::delta_chunks), and the
+        // shorter ones past `few` by k::delta_runs: every word as k::delta_pieces has it, which holds
+        // both walks in one kernel. The driver gives a kernel that runs out of registers memory of
+        // its own for what it puts aside, and makes the GPU's room for it once, for the kernel that
+        // asks for the most, at the first submission that runs it: 688 bytes a thread for
+        // delta_pieces, 192 for delta_chunks, 64 for delta_runs (`kbench isa NAME`), and of the
+        // engine's VRAM 136 MB at a session's first read with delta_pieces (results/qwen-vram.md,
+        // "The VRAM a session takes after the load"). KEYHOLE_CHUNKS=0: delta_pieces, as before.
+        let apart = pieces && std::env::var_os("KEYHOLE_CHUNKS").is_none_or(|v| v != "0");
+        let delta_runs = make("delta rule", (if pieces && !apart { k::delta_pieces() } else { k::delta_runs() }, delta_constants.clone()));
+        let delta_chunks = apart.then(|| make("delta rule", (k::delta_chunks(), delta_constants)));
         let linear_out = q8(&mut make, d, values * dk);
         let attn_in = q8(&mut make, qkv_row, d);
         // With KEYHOLE_IQ4=DIR in the environment the two projections into the token mixers,
@@ -445,6 +499,9 @@ impl Qwen4 {
             bind
         };
         let job = |kernel: usize, buffers: &[&Buffer], grid: [u32; 3], per: Per| Job { kernel, bind: bind(kernel, buffers), grid, per, bytes: 0, batch: None };
+        // A fetch (`fetches`): `bytes` of `w` read into the card's cache by k::fetch's `kernel`, for
+        // a step and a short run, each with a sink of its own, so that wgpu puts no barrier before it.
+        let fetch_job = |kernel: usize, w: &Buffer, bytes: usize| job(kernel, &[w, &gpu.storage(256)], [FETCH_GROUPS.min((bytes.min(w.size() as usize)).div_ceil(32768) as u32), 1, 1], Per::Upto(SHORT));
         let threads = |n: usize| [n.div_ceil(64) as u32, 1, 1];
         let streams_ = [streams as u32, 1, 1];
 
@@ -462,7 +519,7 @@ impl Qwen4 {
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             enc.clear_buffer(&whole, 0, None);
             gpu.barrier(&mut enc); // before anything uses a row on it
-            gpu.queue.submit([enc.finish()]);
+            gpu.submit([enc.finish()]);
             (memory, at, bytes, holes, whole, whole_raw)
         });
         let made_rows = std::cell::Cell::new(0);
@@ -581,6 +638,7 @@ impl Qwen4 {
             }
             let (down, up) = (weights(&["hc_attn_down_inject.weight"], gguf::Q8_0)?, weights(&["hc_attn_up.weight"], attn_up_k.map_or(gguf::Q8_0, |(kind, _)| kind.typ()))?);
             mixer.push(prod(attn_down, &down, &n, &c));
+            let after_down = mixer.len(); // where the indexer's fetch goes (`fetches`)
             match attn_up_k {
                 None => {
                     mixer.extend([job(lowrank, &[&c, &a, &w_attn], threads(low + inject), Per::Y).long(), prod(attn_up, &up, &a, &g_up).long(), job(combine, &[&n, &g_up, &h], threads(d), Per::Y).long()]);
@@ -607,6 +665,9 @@ impl Qwen4 {
                 // The indexer: its pooled keys are kept for every block, though it chooses nothing
                 // until a position sees more blocks than it keeps; its raw keys in their ring.
                 let idx_w = weights(&["indexer.q_proj.weight", "indexer.k_proj.weight"], gguf::BF16)?;
+                if fetches() {
+                    mixer.insert(after_down, fetch_job(fetch, &idx_w, usize::MAX));
+                }
                 let (idx_qnorm, idx_knorm) = (weights(&["indexer.q_norm.weight"], gguf::F32)?, weights(&["indexer.k_norm.weight"], gguf::F32)?);
                 let (raw, pooled) = (floats(raw_ring * 128), floats(ctx.div_ceil(4) * 128));
                 raws.push(raw.clone());
@@ -619,7 +680,10 @@ impl Qwen4 {
                 rest.push(job(idx_pool, &[&params, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X));
                 rest.push(job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y));
                 rest.push(job(idx_select, &[&params, &scores, &chosen], [1, 1, 1], Per::X));
-                late.push((l, at_prep, rest.len(), q_norm, k_norm));
+                if fetches() {
+                    rest.push(fetch_job(fetch_sel, &w_out, FETCH_SEL));
+                }
+                late.push((l, at_prep, rest.len(), q_norm, k_norm, w_out.clone()));
                 rest.push(prod(attn_out, &w_out, &att, &y));
                 read.extend(w_in.into_iter().map(|(_, w)| w).chain([idx_w, w_out]));
             } else {
@@ -651,7 +715,16 @@ impl Qwen4 {
                 rest.extend(w_in.iter().map(|(part, w)| prod(*part, w, &h, &p)));
                 rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), Per::None));
                 rest.push(job(delta, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Upto(few)));
-                rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Past(few)));
+                match delta_chunks {
+                    Some(chunks) => {
+                        rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Between(few, SHORT)));
+                        rest.push(job(chunks, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Past(SHORT)));
+                    }
+                    None => rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Past(few))),
+                }
+                if fetches() {
+                    rest.push(fetch_job(fetch_out, &w_out, FETCH_OUT));
+                }
                 rest.push(prod(linear_out, &w_out, &o, &y));
                 state.extend([window, s]);
                 // The delta rule's state is left out: which of its copies a run reads is known only when it runs.
@@ -666,6 +739,9 @@ impl Qwen4 {
             let (router, halved) = load_halved(&g, &mut file, &gpu, &["ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"].map(|s| format!("blk.{l}.{s}")))?;
             let route = route[halved as usize];
             rest.push(job(after_mixer, &[&x, &y, &w_attn, &ffn_norm, &n], streams_, Per::Y));
+            if fetches() {
+                rest.push(fetch_job(fetch, &router, usize::MAX));
+            }
             rest.push(prod(ffn_down, &down, &n, &c));
             match ffn_up_k {
                 None => {
@@ -913,6 +989,10 @@ impl Qwen4 {
         // longer piece makes more (`make_room`).
         let first = reach((if block.is_some() { LEND_FROM } else { max }) * room_x, ctx, key_bytes, one);
         let mover = gpu.storage(one as u64); // an expert's room, to move one through (`make_room`)
+        // What the driver would make at a session's first requests, made now, before the experts are
+        // sized against the budget (`made_ahead`): the room for the kernels' registers put aside,
+        // and command memory for wgpu's encoders.
+        made_ahead(&gpu, &pipes, layer.iter().flat_map(|l| l.mixer.iter().chain(&l.rest).chain(&l.vram)).chain(&output).chain(head.iter().flat_map(|h| h.jobs.iter().flatten())));
         let before = gpu.vram();
         if let (Some((_, used)), true) = (before, asked > LEND_FROM && std::env::var_os("KEYHOLE_TIMES").is_some()) {
             let gb = vram.map(|(budget, used)| format!("{:.2} GB of a budget of {:.2}", used as f64 / 1e9, budget as f64 / 1e9));
@@ -1043,7 +1123,7 @@ impl Qwen4 {
         let mut warm_uses = vec![0u32; layers * experts];
         (0..warm.tokens).for_each(|t| (0..layers).for_each(|l| warm.ids(t, l).for_each(|id| warm_uses[id as usize] += 1)));
         // The attention's runs on its keys and values, at their places in each layer's `rest`.
-        for (a, (l, at_prep, at_attend, q_norm, k_norm)) in late.iter().enumerate() {
+        for (a, (l, at_prep, at_attend, q_norm, k_norm, w_out)) in late.iter().enumerate() {
             let (cache_k, cache_v) = (&shared_buffers[2 * a], &shared_buffers[2 * a + 1]);
             let rest = &mut layer[*l].rest;
             if grouped {
@@ -1052,9 +1132,17 @@ impl Qwen4 {
             match grouped && by_class {
                 true => {
                     rest.insert(*at_attend, job(attend_join, &[&att_parts, &att_sums, &qkv, &att], [heads as u32, 1, 1], Per::Short));
+                    if fetches() {
+                        rest.insert(*at_attend, fetch_job(fetch_cls, w_out, FETCH_CLS));
+                    }
                     rest.insert(*at_attend, job(attend_class, &[&params, cache_v, &chosen, &att_scores, &att_parts, &att_sums], [4 * heads as u32, 1, 1], Per::Short));
                 }
-                false => rest.insert(*at_attend, job(attend, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen, &att_scores], [heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y })),
+                false => {
+                    if fetches() {
+                        rest.insert(*at_attend, fetch_job(fetch_cls, w_out, FETCH_CLS));
+                    }
+                    rest.insert(*at_attend, job(attend, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen, &att_scores], [heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }));
+                }
             }
             rest.insert(*at_attend, job(attend_scores, &[&params, &q, cache_k, &chosen, &att_scores], score_groups, Per::Short));
             rest.insert(*at_prep, job(prep, &[&params, &qkv, q_norm, k_norm, &rope, &q, cache_k, cache_v], [(heads + 2 * kv) as u32, 1, 1], Per::Y));

@@ -369,7 +369,7 @@ Loads of `qwen4-35b-q4` at 262,144 held 4,626 to 4,674 experts in VRAM, and the 
 
 Every mode loads as many experts into VRAM as the driver's budget allows, less a spare. The
 engine alone leaves 0.5 GB, and that is what the gates use; the launch scripts and the app leave
-1.2 GB (`KEYHOLE_SPARE_GB`, the app's "Room left on the GPU for other programs").
+0.6 GB (`KEYHOLE_SPARE_GB`, the app's "Room left on the GPU for other programs").
 
 **Why.** A browser's first seconds with a video page took 1.2 GB of the GPU's memory. Beside an
 engine that left 0.5 GB, another program could take 1.07 GB before Windows began to move the

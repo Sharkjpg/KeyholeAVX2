@@ -237,9 +237,12 @@ impl Server {
 
     /// The pictures of a request as the model takes them (`Qwen4::see`), each at its place in `prompt`, and
     /// their places and hashes. A picture the server has no rows of is encoded now, by the vision part (read
-    /// the first time, 834 MB of RAM, and kept), on the model's GPU between two of its runs. The rows kept
-    /// from then on are this request's. The log says how many pictures the prompt holds and how many of its
-    /// tokens they are, and what the new ones cost: counts and seconds.
+    /// the first time, 834 MB of RAM and its VRAM, 224 MB for pictures of 1,024 tokens, and kept), on the
+    /// model's GPU between two of its runs; no picture after the first makes any VRAM. Where VRAM has no
+    /// room for the part when it is read, the request is refused with what was lacking, and the engine and
+    /// its context go on: the next request with a picture tries again. The rows kept from then on are this
+    /// request's. The log says how many pictures the prompt holds and how many of its tokens they are, and
+    /// what the new ones cost: counts and seconds.
     pub(super) fn see(&mut self, id: &str, looks: Vec<Look>, prompt: &[u32]) -> Result<(Vec<Picture>, Vec<(usize, u64)>), String> {
         let (Some(eyes), m) = (&mut self.eyes, &self.m) else { return Ok(Default::default()) };
         let at = places(prompt, m.image_token, &looks)?;
@@ -251,7 +254,11 @@ impl Server {
                 (None, Some((_, p))) => p.rows.clone(),
                 (Some((w, h, rgb)), _) => {
                     if eyes.vision.is_none() {
-                        eyes.vision = Some(Vision::open(&eyes.file, gpu).map_err(|e| format!("the vision part could not be read: {e}"))?);
+                        let vision = Vision::open(&eyes.file, gpu, eyes.cap).map_err(|e| format!("the vision part could not be read: {e}"));
+                        if let Err(e) = &vision {
+                            eprintln!("{id}: {e}; the request is refused, and the engine goes on");
+                        }
+                        eyes.vision = Some(vision?);
                         read_s = Some(t0.elapsed().as_secs_f64());
                     }
                     let (rows, report) = eyes.vision.as_ref().expect("read above").encode(gpu, rgb, *w, *h, eyes.cap);
