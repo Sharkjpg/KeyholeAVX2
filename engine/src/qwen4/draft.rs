@@ -1082,11 +1082,19 @@ impl Qwen4 {
     /// passes.
     pub(super) fn guess_drawn(&mut self, tokens: &[u32], checked: bool, draws: crate::sampling::Draws, logits: &[f32]) {
         let vocab = self.vocab;
+        // From each position's pairs where the logits came into RAM as few (few.rs): the same draw
+        // as from the whole row (`Draws::pick`), which they hold every token of that it weighs.
+        let pairs = self.few.as_ref().map(|few| &few.pairs).filter(|pairs| !pairs.is_empty());
+        let rows = pairs.map_or(logits.len() / vocab, |pairs| pairs.len());
+        let pick = |k: usize, t: usize| match pairs {
+            Some(pairs) => draws.pick(k, &pairs[t]).0,
+            None => draws.pick_logits(k, &logits[t * vocab..][..vocab]),
+        };
         let mut kept = 1;
-        let mut token = draws.pick_logits(1, &logits[..vocab]);
-        while kept < tokens.len() && token == tokens[kept] && (kept + 1) * vocab <= logits.len() {
+        let mut token = pick(1, 0);
+        while kept < tokens.len() && token == tokens[kept] && kept + 1 <= rows {
             kept += 1;
-            token = draws.pick_logits(kept, &logits[(kept - 1) * vocab..][..vocab]);
+            token = pick(kept, kept - 1);
         }
         if kept < tokens.len() && token == tokens[kept] {
             // The run's logits stop short of its positions: the most likely token's guess.

@@ -790,6 +790,13 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
                 let [read, own] = m.chained;
                 println!("    the further draft steps run behind the first on the GPU (KEYHOLE_CHAIN): {read} of them a pass's own; {own} run by a pass itself where the chain had not gone on");
             }
+            if let Some(few) = m.few.as_ref().filter(|few| few.counted[0] + few.counted[2] > 0) {
+                let [sparse, pairs, whole, most] = few.counted;
+                println!("    the logits a pick needs into RAM (KEYHOLE_FEW): {sparse} positions' as {:.1} of their {} rows on average, {most} at most; {whole} positions' whole", pairs as f64 / sparse.max(1) as f64, m.vocab);
+                if few.checked[0] > 0 {
+                    println!("    held against the whole rows (KEYHOLE_FEW=check): {} positions, the picks differed at {}", few.checked[0], few.checked[1]);
+                }
+            }
             if let Some(lookup) = &m.lookup {
                 let [passes, alone, made, kept] = lookup.counts;
                 println!("    copied from the context (KEYHOLE_LOOKUP): {passes} passes ({alone} with no step of the head's), {made} drafts made, {kept} kept; the copies' floor {:.2}", lookup.floor());

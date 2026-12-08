@@ -156,6 +156,15 @@ pub struct Draws {
 }
 
 impl Draws {
+    /// How many of the most likely tokens a draw is among (0: no limit).
+    pub fn top_k(&self) -> usize {
+        self.top_k
+    }
+
+    pub fn temperature(&self) -> f64 {
+        self.temperature
+    }
+
     /// The same after `n` draws.
     pub fn skip(mut self, n: usize) -> Draws {
         self.state = self.state.wrapping_add((n as u64).wrapping_mul(GAMMA));

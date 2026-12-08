@@ -501,6 +501,7 @@ mod replay; // a refused draft's kept positions walked again in the recurrent la
 mod picture; // pictures and their places
 mod times; // where the time goes
 mod commands; // the engine's commands
+mod few; // the logits a pick needs, into RAM
 
 use layout::{spare, reach, below, slot_sizes, deal_by_size, spare_slots, vacate, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
 use encode::{enc, Ahead, Enc, Made, dispatch};
@@ -941,6 +942,8 @@ pub struct Qwen4 {
     /// whether the pass may do it now (its moves planned, none being packed).
     ready: [bool; 3],
     ready_ok: bool,
+    /// The logits a caller's pick needs, sent into RAM as few (few.rs, KEYHOLE_FEW=1).
+    few: Option<few::Few>,
     /// The guessed first steps since the load ([after a pass of one position, after a checking
     /// run][made, held]), for `run`'s account of them.
     pub guessed: [[usize; 2]; 2],

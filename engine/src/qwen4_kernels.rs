@@ -25,6 +25,7 @@ mod long_scores; // the indexer's scores for a long run
 mod router; // the router's picks
 mod experts; // the routed experts in VRAM, the shared one's activation
 mod ple; // the n-gram update
+mod few; // the logits a pick needs, into RAM
 
 pub use products::{q8, ahead, iq4, q4_0, q4, mixer_up, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
@@ -36,6 +37,7 @@ pub use long_scores::{LONG_WG, LONG_PER, idx_scores_long};
 pub use router::{pick, pick_host, pick_size, rule};
 pub use experts::{gate_up, experts_in, experts_in_plain, positions_together, together, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
 pub use ple::{ple_c, ple_x, ple_hist};
+pub use few::{few_prep, few_max, few_hist, few_threshold, few_pick, few_out, FEW_STATE, FEW_MOST, FEW_DENSE, FEW_GROUPS};
 
 /// What every kernel of a run is told: the position of its first token, and how many follow.
 /// And what two kinds of run add: the head's, how many rows before its own a position's

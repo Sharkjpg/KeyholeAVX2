@@ -155,6 +155,7 @@ pub(super) struct Enc<'a> {
     pub(super) logits_buffer: &'a Buffer,
     pub(super) logits_staging: &'a Buffer,
     pub(super) logits_ram: Option<(&'a Buffer, vk::Event)>,
+    pub(super) few: bool, // the output's own jobs send the logits into RAM (few.rs), not a copy (but with KEYHOLE_FEW=check)
     pub(super) logits_all: &'a Buffer,
     pub(super) rows_last: &'a [(Buffer, Buffer, u64)],
     pub(super) hist: (usize, usize),
@@ -197,6 +198,7 @@ macro_rules! enc {
             logits_buffer: &$m.logits_buffer,
             logits_staging: &$m.logits_staging,
             logits_ram: $m.logits_ram.as_ref().map(|(buffer, _, event)| (buffer, *event)),
+            few: $m.few.is_some(),
             logits_all: &$m.logits_all,
             rows_last: &$m.rows.last,
             hist: $m.hist,
@@ -400,19 +402,26 @@ impl Enc<'_> {
             true => {
                 self.output(enc, count - 1);
                 self.stamp_kernels(enc, clock);
-                enc.copy_buffer_to_buffer(&self.logits_buffer, 0, into, 0, vocab as u64 * 4);
+                if !self.few || few::checking() {
+                    enc.copy_buffer_to_buffer(&self.logits_buffer, 0, into, 0, vocab as u64 * 4);
+                }
             }
             false => {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 dispatch(&mut pass, &self.pipes, &self.output_all, count);
                 drop(pass);
                 self.stamp_kernels(enc, clock);
-                enc.copy_buffer_to_buffer(&self.logits_all, 0, into, 0, (count * vocab * 4) as u64);
+                if !self.few || few::checking() {
+                    enc.copy_buffer_to_buffer(&self.logits_all, 0, into, 0, (count * vocab * 4) as u64);
+                }
             }
         }
-        // The logits in RAM, for the CPU behind this event (`step_inner`).
+        // The logits in RAM, for the CPU behind this event (`step_inner`); with few.rs's, written by kernels.
         if let Some((_, event)) = self.logits_ram {
-            self.gpu.signal_cpu(enc, event);
+            match self.few {
+                true => self.gpu.signal_cpu_written(enc, event),
+                false => self.gpu.signal_cpu(enc, event),
+            }
         }
         if let Some((pool, places)) = clock {
             self.stamp(enc, clock, places as usize - 1); // the clock's last place

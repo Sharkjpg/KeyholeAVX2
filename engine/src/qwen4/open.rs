@@ -459,6 +459,11 @@ impl Qwen4 {
         let ple_x = make(small, (k::ple_x(), vec![("D", f(d)), ("EPS", eps)]));
         let ple_hist = make(small, (k::ple_hist(), vec![("D", f(d))]));
         let logits = q8(&mut make, vocab, d);
+        // The logits a pick needs, into RAM as few (few.rs): what finds them and sends them.
+        let few_kernels = few::asked().then(|| {
+            let rows = || vec![("ROWS", f(vocab))];
+            [make(small, (k::few_prep(), vec![])), make(small, (k::few_max(), rows())), make(small, (k::few_hist(), rows())), make(small, (k::few_threshold(), vec![])), make(small, (k::few_pick(), rows())), make(small, (k::few_out(), rows()))]
+        });
         let many = |part: usize, rows: usize, cols: usize| (if q8_experts { k::experts_many_q8() } else { k::experts_many() }, vec![("ROWS", f(rows)), ("BLOCKS", f(cols / 32)), ("PERIOD", f(k::period(words(cols)))), ("PART", f(part)), ("MATRIX", f(store.matrix_bytes() / 4))]);
         let by_expert = "experts by expert";
         let grouped_kernels = [
@@ -829,22 +834,49 @@ impl Qwen4 {
             println!("{}", lora.said()?); // every tensor is read: each the adapter names must have been merged
         }
         let [x1, fsh1, route1, moe1, cpu1, w1] = [0, 1, 2, 3, 4, 5].map(|i| &last[i].1);
-        let output = vec![
+        // The logits a pick needs (few.rs): after the output's product, each position's threshold
+        // and the rows at it or above, into RAM (`Few::at`), for one position (`one`) or a run's.
+        assert!(SHORT == 8, "k::few_out lays out eight positions");
+        let few_buffers = few_kernels.map(|kernels| {
+            let [ask, one] = [0; 2].map(|_| gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST));
+            gpu.load(&ask, 0, &[0; 16]); // every row whole until a caller asks for fewer (few.rs `few_for`)
+            gpu.load(&one, 0, &k::pos(0, 1));
+            let (state, list) = (floats(SHORT * k::FEW_STATE), floats(SHORT * k::FEW_MOST));
+            let into = gpu.host_storage(((16 + SHORT * k::FEW_MOST * 2 + SHORT * vocab) * 4) as u64, true);
+            (kernels, ask, one, state, list, into)
+        });
+        let few_jobs = |single: bool, y: &Buffer| -> Vec<Job> {
+            let Some(([prep, max, hist, threshold, pick, out], ask, one, state, list, (into, _))) = &few_buffers else { return vec![] };
+            let pos = if single { one } else { &params };
+            let rows = [vocab.div_ceil(256) as u32, 1, 1];
+            vec![
+                job(*prep, &[pos, state], [SHORT as u32, 1, 1], Per::None),
+                job(*max, &[pos, y, state, ask], rows, Per::None),
+                job(*hist, &[pos, y, state, ask], rows, Per::None),
+                job(*threshold, &[pos, state, ask], [SHORT as u32, 1, 1], Per::None),
+                job(*pick, &[pos, y, state, ask, list], rows, Per::None),
+                job(*out, &[pos, y, state, list, into], [k::FEW_GROUPS, SHORT as u32, 1], Per::None),
+            ]
+        };
+        let mut output = vec![
             job(after_moe, &[x1, fsh1, route1, moe1, cpu1, w1, &out_norm, &n], streams_, Per::Y),
             prod(out_down, &down, &n, &c),
             mixed(&params, fused_out, &up, &w_attn, &h_out), // one position: no inject rows, so w_attn is not written
             logits_job(&h_out, &logits_buffer),
         ];
+        output.extend(few_jobs(true, &logits_buffer));
         // The same for every position of a short run (`step_inner`), on the run's own rows: the
         // write-back then leaves in x each position's residual after the last layer.
         let short = SHORT.min(max);
         let logits_all = floats(short * vocab);
-        let output_all = vec![
+        let mut output_all = vec![
             job(after_moe, &[&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &out_norm, &n], streams_, Per::Y),
             prod(out_down, &down, &n, &c),
             mixed(&params, fused_out, &up, &w_attn, &h), // SHORT positions at most
             logits_job(&h, &logits_all),
         ];
+        output_all.extend(few_jobs(false, &logits_all));
+        let few = few_buffers.map(|(_, ask, _, _, _, (into, at))| few::Few::new(ask, into, at as *const u32));
         // The head (docs/qwen4-mtp.md section 3), on the layers' buffers: a layer of the same
         // kernels, its input and its output mixer its own. All of it is in VRAM before the hot
         // set is sized, which so gets what the head leaves.
@@ -1553,6 +1585,7 @@ impl Qwen4 {
             chain_now: None,
             ready: [false; 3],
             ready_ok: false,
+            few,
             guessed: [[0; 2]; 2],
             chained: [0; 2],
             draft,

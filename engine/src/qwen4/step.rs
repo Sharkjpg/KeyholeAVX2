@@ -161,17 +161,23 @@ impl Qwen4 {
     /// stays, in order, as `step`'s caller would call it: a sampler draws as it does without
     /// the head, and at temperature 0 the text is the text without it.
     pub fn write(&mut self, token: u32, pick: &mut dyn FnMut(&[f32]) -> (u32, bool)) -> io::Result<()> {
-        self.pass(token, &mut |m: &Qwen4, at: usize| pick(&m.logits[at * m.vocab..][..m.vocab]))
+        self.few_for(false);
+        let done = self.pass(token, &mut |m: &Qwen4, at: usize| pick(&m.logits[at * m.vocab..][..m.vocab]));
+        self.few_done();
+        done
     }
 
     /// `write` for a caller that writes the most likely token at every position, as sampling.rs's
     /// `most_likely` finds it. `go_on` is told each token written and says whether the reply goes
     /// on past it.
     pub fn write_most_likely(&mut self, token: u32, go_on: &mut dyn FnMut(u32) -> bool) -> io::Result<()> {
-        self.pass(token, &mut |m: &Qwen4, at: usize| {
+        self.few_for(true);
+        let done = self.pass(token, &mut |m: &Qwen4, at: usize| {
             let best = most_likely(&m.logits[at * m.vocab..][..m.vocab]);
             (best, go_on(best))
-        })
+        });
+        self.few_done();
+        done
     }
 
     /// Before a step or batch changes the sequence: refuses if one before it failed half way,
@@ -296,6 +302,7 @@ impl Qwen4 {
             unsafe { std::ptr::copy_nonoverlapping(bytes(ngram).as_ptr(), self.start_out.add(count * d * 4), count * d * 4) };
         }
         crate::gpu::wrote_host(); // the run's first submission copies these
+        self.few_ask(); // what the run's output sends into RAM (few.rs), before its first submission
         if let Some(w) = self.warm_up.as_ref().filter(|_| self.warm_now) {
             w.begin();
         }
@@ -665,15 +672,31 @@ impl Qwen4 {
             while !self.gpu.is_set(event) && self.chain_ahead() {} // the next chain's commands meanwhile (draft.rs `Chain`)
             self.gpu.wait_for_gpu(event);
             mapped = Some(Instant::now());
-            // Safety: `wanted` rows of the vocabulary's floats in mapped RAM, written by the run's
-            // last copy before the event; the next run writes them only after this one's are read.
-            let back = unsafe { std::slice::from_raw_parts(at as *const f32, wanted * vocab) };
-            if let Some(draws) = drawn {
-                self.guess_drawn(tokens, checked, draws, back);
-                given = Instant::now();
+            if self.few.is_some() {
+                // The logits the pick needs, as the output's own jobs wrote them into RAM (few.rs).
+                self.few_read(wanted);
+                if few::checking() {
+                    // Safety: as below; KEYHOLE_FEW=check copies the whole rows too.
+                    let whole = unsafe { std::slice::from_raw_parts(at as *const f32, wanted * vocab) };
+                    self.few_check(wanted, whole, self.draws);
+                }
+                if let Some(draws) = drawn {
+                    let logits = std::mem::take(&mut self.logits);
+                    self.guess_drawn(tokens, checked, draws, &logits);
+                    self.logits = logits;
+                    given = Instant::now();
+                }
+            } else {
+                // Safety: `wanted` rows of the vocabulary's floats in mapped RAM, written by the run's
+                // last copy before the event; the next run writes them only after this one's are read.
+                let back = unsafe { std::slice::from_raw_parts(at as *const f32, wanted * vocab) };
+                if let Some(draws) = drawn {
+                    self.guess_drawn(tokens, checked, draws, back);
+                    given = Instant::now();
+                }
+                self.logits.clear();
+                self.logits.extend_from_slice(back);
             }
-            self.logits.clear();
-            self.logits.extend_from_slice(back);
             self.gpu.reset(event);
         }
         let (logits, mixed, mut warm_state) = (&mut self.logits, &mut self.mixed, vec![]);
