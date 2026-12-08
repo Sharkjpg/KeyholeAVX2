@@ -927,9 +927,16 @@ pub struct Qwen4 {
     guess: Option<(usize, u32, bool)>,
     guess_out: bool,                  // a guessed step went whose event no one has seen set yet
     head_wait: Option<vk::Event>,     // the event of the step `head_top` reads next, where it is not `Head::top_host`'s
+    head_read: Option<*const u32>,    // where that step's ten are in RAM, where it is not `Head::top_host`'s place (a chain's slot)
+    /// The draft steps run on the GPU behind the next pass's first on its guess (`Chain`), as far
+    /// as the pass has read them: `head_run` takes the steps that are the pass's own.
+    chain_now: Option<draft::ChainNow>,
     /// The guessed first steps since the load ([after a pass of one position, after a checking
     /// run][made, held]), for `run`'s account of them.
     pub guessed: [[usize; 2]; 2],
+    /// The draft steps after a pass's first since the load: [run in a chain behind the output and
+    /// read by the pass, run by the pass itself after a chain] (`Chain`), for `run`'s account.
+    pub chained: [usize; 2],
     /// Writing with the head (`write`): the most drafts a pass makes (0: the head, if loaded,
     /// only keeps its cache up), and the confidence the head must keep for a further draft
     /// (BY_RULE: SURE, by the mode the pass writes in).

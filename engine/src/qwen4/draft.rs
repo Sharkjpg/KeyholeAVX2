@@ -114,6 +114,133 @@ pub(super) struct Head {
     /// None where the ten are not in RAM (`top_host`), or with KEYHOLE_GUESS=0 or
     /// KEYHOLE_HEAD_PROFILE (`guessing`).
     pub(super) guessing: Option<Guessing>,
+    /// What the next pass's further draft steps need to run on the GPU behind its first (`Chain`);
+    /// None without `guessing`, without a list (`list`), or with KEYHOLE_CHAIN=0 (`chaining`).
+    pub(super) chain: Option<Chain>,
+}
+
+/// Whether the next pass's further draft steps run on the GPU behind its first on the guess, with
+/// no word from the CPU between two of them (`Chain`). KEYHOLE_CHAIN=0: each waits for the CPU to
+/// read the step before and give it its token, as before.
+pub(super) fn chaining() -> bool {
+    static CHAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CHAIN.get_or_init(|| std::env::var_os("KEYHOLE_CHAIN").map_or(true, |v| v != "0"))
+}
+
+/// The floors past the third draft (`Qwen4::floor`): DEEP, and none where the caller draws and no
+/// call is being written. For measurement, KEYHOLE_DEEP=P sets the first and KEYHOLE_DEEP_DRAWN=P
+/// the second.
+fn deep_floors() -> (f64, f64) {
+    static FLOORS: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
+    let read = |name: &str| std::env::var(name).ok().map(|v| v.parse().expect("a floor is a number"));
+    *FLOORS.get_or_init(|| (read("KEYHOLE_DEEP").unwrap_or(DEEP), read("KEYHOLE_DEEP_DRAWN").unwrap_or(f64::INFINITY)))
+}
+
+/// A chain's next step runs on the GPU while the head's confidence there is at the floor less this
+/// share of it (k::HEAD_NEXT, in f32): the CPU's own rule (`Qwen4::drafts`, in f64) then never
+/// asks for a step the chain did not run, and a step the chain ran that the rule does not keep is
+/// run on nothing the text needs.
+pub(super) const MARGIN: f64 = 0.999;
+
+/// The next pass's draft steps after its first, run on the GPU behind it on the guess
+/// (`Qwen4::guess_step`): after each step k::HEAD_NEXT puts its ten into RAM and does what the CPU
+/// did before the next step, which then runs with its workgroups from `args` (none where the pass
+/// would draft no further). The CPU reads each step's ten from RAM behind the step's event and keeps
+/// by its own rule what its own steps would have made (`drafts`; `head_run` takes a step the chain
+/// ran, `head_top` reads it): every step the same kernels on the same inputs as the CPU gives them,
+/// so the same drafts and the same bits. Where the chain stopped before the pass does (a copy out
+/// of the context drafts on, lookup.rs), the pass runs the next step itself, as before.
+pub(super) struct Chain {
+    pub(super) next: Job,                         // k::HEAD_NEXT
+    pub(super) calls: Vec<(usize, wgpu::BindGroup)>, // a draft step's kernels, each dispatched with its workgroups from `args`
+    pub(super) args: Buffer,                      // [calls][3]: the next step's workgroups, or none
+    pub(super) state: Buffer,                     // k::HEAD_NEXT's own words, cleared when a chain begins
+    pub(super) at: *mut u32,                      // the chain's words in RAM (k::CHAIN_HEADER, CHAIN_SLOT, CHAIN_FLAGS)
+    /// A word in RAM neither the CPU nor the GPU caches, read by every k::HEAD_NEXT: not 0 once
+    /// the pass wants no further step of the chain (`Qwen4::chain_halt`), so that the steps after
+    /// the one under way run on nothing.
+    pub(super) halt: *mut u32,
+    pub(super) events: Vec<vk::Event>,            // [step - 1]: set once the step's ten are in RAM
+    pub(super) sent: usize,                       // the steps of the last chain sent, whose last event is still to be seen
+    /// The chain's commands after its first step, encoded while the CPU waits for the GPU
+    /// (`Qwen4::chain_ahead`) and kept until a chain sends them, in command buffers that are made
+    /// alike for every chain: [2 (j - 1)] k::HEAD_NEXT after step j and its event, [2 j - 1] step
+    /// j + 1 on the workgroups k::HEAD_NEXT gives it; a chain of n steps sends the first 2 n - 1.
+    /// Encoded in the output's shadow as the chain is sent, 120 kernels took the CPU some 0.2 to
+    /// 0.5 ms, and the logits and the guess came late by as much.
+    pub(super) ahead: Vec<Option<wgpu::CommandBuffer>>,
+}
+
+impl Chain {
+    /// Command buffer `k` of `ahead`, where it is not made. False where it is.
+    fn encode(&mut self, gpu: &Gpu, pipes: &[ComputePipeline], k: usize) -> bool {
+        if self.ahead[k].is_some() {
+            return false;
+        }
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        match k % 2 {
+            0 => {
+                dispatch(&mut enc.begin_compute_pass(&Default::default()), pipes, std::slice::from_ref(&self.next), 1);
+                gpu.kernels_done(&mut enc, self.events[k / 2]);
+            }
+            _ => {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                for (i, (kernel, bind)) in self.calls.iter().enumerate() {
+                    pass.set_pipeline(&pipes[*kernel]);
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.dispatch_workgroups_indirect(&self.args, 12 * i as u64);
+                }
+            }
+        }
+        self.ahead[k] = Some(enc.finish());
+        true
+    }
+
+    /// `ahead` for chains of at most `steps` steps, made anew where it was for another number.
+    fn steps(&mut self, steps: usize) {
+        if self.ahead.len() != 2 * steps - 1 {
+            self.ahead = (0..2 * steps - 1).map(|_| None).collect();
+        }
+    }
+
+    /// The first command buffer `ahead` lacks (`encode`) for chains of at most `steps` steps, of
+    /// those a chain of `most` sends; false where none lacks.
+    fn encode_one(&mut self, gpu: &Gpu, pipes: &[ComputePipeline], steps: usize, most: usize) -> bool {
+        self.steps(steps);
+        match self.ahead[..2 * most - 1].iter().position(|made| made.is_none()) {
+            Some(k) => self.encode(gpu, pipes, k),
+            None => false,
+        }
+    }
+}
+
+/// A chain sent behind the guess (`Chain`), as far as the pass has read it: the position of its
+/// first step, the steps it runs at most, the steps read, and the most likely token of the last.
+pub(super) struct ChainNow {
+    pos: usize,
+    steps: usize,
+    read: usize,
+    best: u32,
+}
+
+/// A draft step's kernels for one token in the order `step_kernels` dispatches them (`dispatch`'s
+/// choice of kernel for each count), each with its workgroups; those with none left out. For a
+/// chain (`Chain::calls`, and k::HEAD_NEXT's table of their workgroups).
+pub(super) fn step_calls(jobs: [&[Job]; 4]) -> Vec<(usize, wgpu::BindGroup, [u32; 3])> {
+    jobs.into_iter()
+        .zip([1, 4, 1, 1])
+        .flat_map(|(jobs, count)| jobs.iter().map(move |j| (j, count)))
+        .filter_map(|(j, count)| {
+            let (kernel, bind, groups) = match &j.batch {
+                Some(many) if count > 1 => {
+                    let (_, kernel, bind, [t, y, z]) = many.iter().find(|m| count <= m.0).expect("a product's kernel for every length of run");
+                    (*kernel, bind.clone(), [count.div_ceil(*t as usize) as u32, *y, *z])
+                }
+                _ => (j.kernel, j.bind.clone(), j.groups(count)),
+            };
+            groups.iter().all(|&n| n > 0).then_some((kernel, bind, groups))
+        })
+        .collect()
 }
 
 /// The next pass's first draft step behind a pass's output, on a guess (`Qwen4::guess_found`,
@@ -259,7 +386,7 @@ impl Qwen4 {
             pick(self, 0);
             return Ok(());
         }
-        let sums = self.times.as_ref().map(|t| (t.gpu, t.cpu, t.head, t.around, t.moving));
+        let sums = self.times.as_ref().map(|t| (t.gpu, t.cpu, t.head, t.around, t.moving, t.unnamed));
         if let Some(t) = &mut self.times {
             t.enter();
         }
@@ -269,6 +396,7 @@ impl Qwen4 {
         let (t0, tally, before, first) = (Instant::now(), self.tally(), self.before, self.pos);
         let mut run = vec![token];
         run.extend(self.drafts(token)?);
+        self.chain_halt(); // what is left of the chain (`Chain`) the pass does not read
         let mut picked = vec![]; // the tokens written after each of the run's positions, for `couple_note`'s account
         let drafting = t0.elapsed().as_secs_f64();
         self.stats.gpu += drafting; // the head is the GPU's
@@ -302,7 +430,7 @@ impl Qwen4 {
             self.take_back(&run, kept, before)?;
             (kept, picking, back)
         };
-        let back = back.elapsed().as_secs_f64();
+        let (back, taken) = (back.elapsed().as_secs_f64(), Instant::now());
         // The copy's guard learns what the run kept, and the context's tokens go on.
         let after = self.tally();
         if let Some(lookup) = &mut self.lookup {
@@ -323,8 +451,10 @@ impl Qwen4 {
                 t.steps.push(step);
             }
         }
-        if let (Some(t), Some((gpu, cpu, head, around, moving))) = (&mut self.times, sums) {
+        if let (Some(t), Some((gpu, cpu, head, around, moving, unnamed))) = (&mut self.times, sums) {
+            t.unnamed[3] += taken.elapsed().as_secs_f64();
             let lap = &mut t.laps[run.len()];
+            (0..4).for_each(|i| lap.unnamed[i] += t.unnamed[i] - unnamed[i]);
             (lap.passes, lap.kept, lap.drafting, lap.whole) = (lap.passes + 1, lap.kept + kept, lap.drafting + drafting, lap.whole + t0.elapsed().as_secs_f64());
             (lap.picking, lap.back, lap.moving) = (lap.picking + picking, lap.back + back, lap.moving + t.moving - moving);
             (0..4).for_each(|i| lap.gpu[i] += t.gpu[i] - gpu[i]);
@@ -356,9 +486,7 @@ impl Qwen4 {
     /// or the copy's chance keeps it; the copy's own drafts while the chance that all of them are
     /// the text stays at the copy's floor. Where the head's draft is another, the head's as above.
     fn drafts(&mut self, token: u32) -> io::Result<Vec<u32>> {
-        // The floor of each further draft; none past one that no confidence reaches.
-        let mut floors: Vec<f64> = (0..self.draft.min(self.short - 1).min(self.ctx - self.pos - 1)).map(|made| self.floor(made)).collect();
-        floors.truncate(floors.iter().position(|&floor| floor > 1.0).unwrap_or(floors.len()));
+        let floors = self.floors(self.pos);
         let (most, floor_at) = (floors.len(), |made: usize| floors[made]);
         // The n-gram rows of the run the pass would check if drafting stopped here, read while the
         // CPU waits for the draft step (`rows_ahead`; again with each draft): the checking run
@@ -477,8 +605,12 @@ impl Qwen4 {
                     if drafts.len() == c.room {
                         break;
                     }
-                    // Past the head's last step, or where the copy is trusted, the copy carries on alone.
-                    if drafts.len() == most || self.chance(c.len + made + 1) >= lookup::TRUST {
+                    // Past the head's last step, or where the copy is trusted, the copy carries on alone;
+                    // and past the third, where the head would draft deeper (`DEEP_FROM`): a copied
+                    // draft costs nothing, a step of the head 0.45 ms. With eight drafts and the copy
+                    // carrying on only past the seventh, the 4-bit-experts file's code reply was
+                    // written 3.5% slower than with three.
+                    if drafts.len() == most.min(DEEP_FROM) || self.chance(c.len + made + 1) >= lookup::TRUST {
                         self.copy_on(c, first, &mut drafts, likely);
                         break;
                     }
@@ -494,7 +626,10 @@ impl Qwen4 {
                 drafts.push(best);
                 self.pending_draft(0);
                 token = best;
-                if drafts.len() == most {
+                // A step's probability is at most 1, so a confidence already below the next draft's
+                // floor (DEEP past the third, where it is higher) keeps no further draft: the step
+                // that would say so is not run. The same drafts.
+                if drafts.len() == most || sure < floor_at(drafts.len()) {
                     break;
                 }
                 self.head_run(self.pos + drafts.len(), &[token], 0, true, None, 0);
@@ -541,11 +676,19 @@ impl Qwen4 {
         let deep = made >= DEEP_FROM;
         match (self.sure.is_nan(), self.sampled) {
             (false, _) => self.sure,
-            (true, Some(false)) if deep => f64::INFINITY,
+            (true, Some(false)) if deep => deep_floors().1,
             (true, Some(false)) => SAMPLED[self.no_wait as usize],
-            _ if deep => SURE[self.no_wait as usize].max(DEEP),
+            _ if deep => SURE[self.no_wait as usize].max(deep_floors().0),
             _ => SURE[self.no_wait as usize],
         }
+    }
+
+    /// The floor of each further draft of a pass at `pos`, as many as it may make; none past one
+    /// that no confidence reaches.
+    fn floors(&self, pos: usize) -> Vec<f64> {
+        let mut floors: Vec<f64> = (0..self.draft.min(self.short - 1).min(self.ctx - pos - 1)).map(|made| self.floor(made)).collect();
+        floors.truncate(floors.iter().position(|&floor| floor > 1.0).unwrap_or(floors.len()));
+        floors
     }
 
     /// How a pass drafts, for a load's account: the most drafts and the confidence they need.
@@ -606,6 +749,7 @@ impl Qwen4 {
         let mut top = [(f32::MIN, 0u32); 10];
         let vocab = self.head.as_ref().and_then(|head| head.list.as_ref()).map_or(self.vocab, |list| list.len());
         let host = self.head.as_ref().and_then(|head| head.top_host);
+        let chained = self.head_read.is_some();
         match (host, self.head.as_ref().and_then(|head| head.top.as_ref())) {
             // The GPU found them and wrote them into RAM: ten places, then their logits.
             (Some((at, event)), _) => {
@@ -613,10 +757,15 @@ impl Qwen4 {
                     let commands = self.step_commands(event);
                     self.head.as_mut().expect("the head is loaded").ahead = Some(commands);
                 }
-                // A first step run behind the last pass's output sets an event of its own (`guess_step`).
-                self.gpu.wait_for_gpu(self.head_wait.take().unwrap_or(event));
-                // Safety: 80 bytes of mapped RAM that the step's last kernel wrote before the event was set.
-                let word = |i: usize| unsafe { std::ptr::read_volatile((at as *const u32).add(i)) };
+                // A first step run behind the last pass's output sets an event of its own (`guess_step`),
+                // and a step of a chain has its ten in a slot of its own (`Chain`). The next chain's
+                // commands are made while the step runs.
+                let wait = self.head_wait.take().unwrap_or(event);
+                while !self.gpu.is_set(wait) && self.chain_ahead() {}
+                self.gpu.wait_for_gpu(wait);
+                let at = self.head_read.take().unwrap_or(at as *const u32);
+                // Safety: 80 bytes of mapped RAM that the GPU wrote before the event was set.
+                let word = |i: usize| unsafe { std::ptr::read_volatile(at.add(i)) };
                 (0..10).for_each(|k| top[k] = (f32::from_bits(word(10 + k)), word(k)));
             }
             // The GPU found them (k::TOP10): ten places, then their logits.
@@ -668,6 +817,9 @@ impl Qwen4 {
         if let Some(list) = self.head.as_ref().and_then(|head| head.list.as_ref()) {
             top.iter_mut().for_each(|t| t.1 = list[t.1 as usize]); // a place in the list: its token
         }
+        if let Some(c) = self.chain_now.as_mut().filter(|_| chained) {
+            (c.read, c.best) = (c.read + 1, top[0].1); // the token the chain's next step ran on
+        }
         self.head_ten.clear();
         self.head_ten.extend(top.iter().map(|&(logit, token)| (token, logit)));
         (top[0].1, 1.0 / top.iter().map(|&(logit, _)| ((logit - top[0].0) as f64).exp()).sum::<f64>())
@@ -697,16 +849,21 @@ impl Qwen4 {
         self.before = run[..kept].iter().fold(before, |b, &t| [Some(t), b[0]]);
         // The next pass's first draft step run on a guess inside what the run kept (`guess_given`
         // stops where the most likely token would, and a draw may keep a draft that token would
-        // not): it wrote over the head's catch-up of that position, which no later run of the head
-        // writes again. Written again here as a catch-up of that one position writes it, from the
-        // residual of the position before; `last` is made below.
+        // not): it wrote over the head's catch-up of that position, and the steps of a chain behind
+        // it (`Chain`) over the positions after it, which no later run of the head writes again.
+        // Written again here as a catch-up of those positions writes them, each from the residual
+        // of the position before (`last` for the first, the rows of x after it); `last` is made below.
         if let Some(at) = self.guess.filter(|&(at, _, after)| after && at < first + kept).map(|(at, _, _)| at) {
             self.guess = None;
-            let (head, row) = (self.head.as_ref().expect("a pass has its head"), (16 * d) as u64);
+            let head = self.head.as_ref().expect("a pass has its head");
+            let (row, n) = ((16 * d) as u64, (first + kept - at).min(head.chain.as_ref().map_or(1, |c| c.sent.max(1))));
             let mut again = self.gpu.device.create_command_encoder(&Default::default());
             again.copy_buffer_to_buffer(&head.saved, (at - first - 1) as u64 * row, &head.last, 0, row);
+            if n > 1 {
+                again.copy_buffer_to_buffer(&head.saved, (at - first) as u64 * row, &head.x, 0, (n - 1) as u64 * row);
+            }
             self.gpu.submit([again.finish()]);
-            self.head_run(at, &run[at - first..][..1], 1, false, None, 0);
+            self.head_run(at, &run[at - first..][..n], 1, false, None, 0);
         }
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let history = self.layer.get(self.hist.0).map(|layer| &layer.mixer[self.hist.1..self.hist.1 + 1]);
@@ -774,6 +931,15 @@ impl Qwen4 {
         // guess that held its ten were read behind its event, and on one that did not, the steps
         // after it are done, and it before them.
         let out = std::mem::take(&mut self.guess_out);
+        // So are the steps of a chain behind it (`Chain`), its last event the last of its commands.
+        if let Some(c) = self.head.as_mut().and_then(|head| head.chain.as_mut()) {
+            let sent = std::mem::take(&mut c.sent);
+            if sent > 0 {
+                self.gpu.wait_for_gpu(c.events[sent - 1]);
+                c.events[..sent].iter().for_each(|&e| self.gpu.reset(e));
+            }
+        }
+        self.chain_now = None;
         let g = self.head.as_ref().and_then(|head| head.guessing.as_ref()).expect("found above");
         if out {
             self.gpu.wait_for_gpu(g.events[2]);
@@ -796,12 +962,25 @@ impl Qwen4 {
     /// `head_run` runs nothing again: the same kernels on the same inputs, the same bits. Where it
     /// is another, the step is run again as before, and what this one wrote into the head's cache
     /// is written again before anything reads it, as a draft that is not kept leaves it.
-    pub(super) fn guess_step(&mut self, checked: bool) {
+    pub(super) fn guess_step(&mut self, count: usize, checked: bool) {
         let d = self.d;
+        // A chain's steps (`Chain`): as many as a pass drafts at most, and as many as the next pass
+        // may draft (`floors`, at the farthest position the guess may take), so that no step runs on
+        // nothing where the floors stop it; none where that is one step.
+        let steps = self.draft.min(self.short - 1);
+        let most = self.floors(self.pos + count).len().min(steps);
         let head = self.head.as_ref().expect("guess_found found the head");
         let g = head.guessing.as_ref().expect("guess_found found it");
+        let chain = head.chain.as_ref().filter(|_| most > 1);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        self.gpu.wait_for_cpu(&mut enc, g.events[1]);
+        match chain {
+            // The chain's kernels read what the CPU wrote into its words before the event.
+            Some(c) => {
+                enc.clear_buffer(&c.state, 0, None);
+                self.gpu.wait_for_cpu_kernels(&mut enc, g.events[1]);
+            }
+            None => self.gpu.wait_for_cpu(&mut enc, g.events[1]),
+        }
         enc.copy_buffer_to_buffer(&g.given, 0, &head.params, 0, 16);
         enc.copy_buffer_to_buffer(&g.given, 16, &head.fan, 0, 16);
         enc.copy_buffer_to_buffer(&g.given, GIVEN as u64, &self.ple_in, 0, (d * 4) as u64);
@@ -811,7 +990,42 @@ impl Qwen4 {
             dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, std::slice::from_ref(&g.last_row), 1);
         }
         self.step_kernels(&mut enc, g.events[2]);
-        self.gpu.submit([enc.finish()]);
+        let chained = chain.is_some();
+        // After the first step, the chain's (`Chain`): after each step its ten into RAM and what the
+        // next one needs, then the next step on the workgroups k::HEAD_NEXT gave it; encoded ahead
+        // as far as the CPU had time to (`chain_ahead`), the rest now.
+        let rest: Vec<wgpu::CommandBuffer> = match self.head.as_mut().and_then(|head| head.chain.as_mut()).filter(|_| chained) {
+            Some(c) => {
+                c.steps(steps);
+                (0..2 * most - 1).for_each(|k| _ = c.encode(&self.gpu, &self.pipes, k));
+                c.sent = most;
+                c.ahead[..2 * most - 1].iter_mut().map(|made| made.take().expect("encoded above")).collect()
+            }
+            None => vec![],
+        };
+        self.gpu.submit(std::iter::once(enc.finish()).chain(rest));
+    }
+
+    /// While the CPU would wait for the GPU: a step more of the next chain's commands (`Chain::ahead`),
+    /// where they are not all there. False where there is nothing to encode.
+    pub(super) fn chain_ahead(&mut self) -> bool {
+        // As far as the floors let the next pass draft (`floors`): the rest where a chain asks for it.
+        let steps = self.draft.min(self.short - 1);
+        let most = self.floors(self.pos).len().min(steps);
+        match self.head.as_mut().and_then(|head| head.chain.as_mut()).filter(|_| most > 1) {
+            Some(c) => c.encode_one(&self.gpu, &self.pipes, steps, most),
+            None => false,
+        }
+    }
+
+    /// The chain under way (`Chain`) is of no further use to the pass: its steps after the one the
+    /// GPU runs now run on nothing.
+    pub(super) fn chain_halt(&mut self) {
+        if let Some(c) = self.head.as_ref().and_then(|head| head.chain.as_ref()).filter(|c| c.sent > 0) {
+            // Safety: a word of RAM the GPU only reads.
+            unsafe { c.halt.write_volatile(1) };
+        }
+        self.chain_now = None;
     }
 
     /// The CPU's part of `guess_step`, which the step waits for on the GPU. Once the GPU has found
@@ -822,6 +1036,9 @@ impl Qwen4 {
     /// embedding, decoded as `head_run` decodes it; then the event. Called whatever happens after
     /// `guess_step`, so that the GPU never waits for it in vain.
     pub(super) fn guess_given(&mut self, tokens: &[u32], checked: bool) {
+        // The next chain's commands made while the GPU finds the most likely tokens (`chain_ahead`).
+        let found = self.head.as_ref().and_then(|head| head.guessing.as_ref()).expect("guess_found found it").events[0];
+        while !self.gpu.is_set(found) && self.chain_ahead() {}
         let head = self.head.as_ref().expect("guess_found found the head");
         let g = head.guessing.as_ref().expect("guess_found found it");
         self.gpu.wait_polling(g.events[0]); // the run's command buffers let go meanwhile (`step_inner`)
@@ -874,6 +1091,22 @@ impl Qwen4 {
             std::ptr::copy_nonoverlapping(given.as_ptr(), g.given_at, GIVEN);
             std::ptr::copy_nonoverlapping(bytes(&embedding).as_ptr(), g.given_at.add(GIVEN), d * 4);
         }
+        // A chain behind the step (`guess_step`): its first step's position, the drafts the pass
+        // there may make and the confidence each needs, as `drafts` will find them.
+        if let Some(c) = head.chain.as_ref().filter(|c| c.sent > 0) {
+            let floors = self.floors(pos);
+            // Safety: the chain's words, which its kernels read only after the event below, and
+            // the last chain is done (`guess_found`).
+            unsafe {
+                c.halt.write_volatile(0);
+                c.at.write_volatile(pos as u32);
+                c.at.add(1).write_volatile(floors.len().min(c.sent) as u32);
+                for (i, &floor) in floors.iter().enumerate() {
+                    c.at.add(2 + i).write_volatile((floor as f32).to_bits());
+                }
+            }
+            self.chain_now = Some(ChainNow { pos, steps: c.sent, read: 0, best: token });
+        }
         self.gpu.set(g.events[1]);
         (self.guess, self.guess_out) = (Some((pos, token, checked)), true);
         self.guessed[checked as usize][0] += 1;
@@ -901,9 +1134,35 @@ impl Qwen4 {
                 self.guessed[after as usize][1] += 1;
                 if whole {
                     self.head_wait = self.head.as_ref().and_then(|head| head.guessing.as_ref()).map(|g| g.events[2]);
+                    // With a chain behind it, the step's ten in the chain's first slot.
+                    if let Some(c) = self.head.as_ref().and_then(|head| head.chain.as_ref()).filter(|_| self.chain_now.is_some()) {
+                        (self.head_wait, self.head_read) = (Some(c.events[0]), Some(c.at.wrapping_add(k::CHAIN_HEADER) as *const u32));
+                    }
+                } else {
+                    self.chain_halt(); // the pass makes no step of the head's: the chain's are of no use
                 }
                 return;
             }
+            self.chain_halt(); // the guess did not hold: nor do the steps of the chain behind it
+        }
+        // A further step of the chain behind the guess (`Chain`): on the token the chain's step
+        // before found most likely, at the position after it, where the chain went on to it.
+        if let Some(c) = self.chain_now.take() {
+            let step = c.read + 1;
+            let words = self.head.as_ref().and_then(|head| head.chain.as_ref()).map(|chain| chain.at);
+            // Safety: the chain's flag of the step, which the GPU wrote before the event of the step before, read by `head_top`.
+            let ran = |at: *mut u32| unsafe { std::ptr::read_volatile(at.add(k::CHAIN_FLAGS + step)) } == 1;
+            if let Some(at) = words.filter(|&at| whole && (shift, keep, back) == (0, None, 0) && tokens == [c.best] && pos == c.pos + c.read && c.read > 0 && step <= c.steps && ran(at)) {
+                let event = self.head.as_ref().and_then(|head| head.chain.as_ref()).map(|chain| chain.events[step - 1]);
+                (self.head_wait, self.head_read) = (event, Some(at.wrapping_add(k::CHAIN_HEADER + (step - 1) * k::CHAIN_SLOT) as *const u32));
+                self.chained[0] += 1;
+                self.chain_now = Some(c);
+                return;
+            }
+            if whole && shift == 0 && c.read > 0 {
+                self.chained[1] += 1; // a step the pass runs itself where the chain did not go on
+            }
+            self.chain_halt();
         }
         if whole {
             self.head_wait = None; // this step's ten come behind `Head::top_host`'s event

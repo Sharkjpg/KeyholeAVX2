@@ -250,7 +250,9 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   (2.36 and 2.45 tokens a pass). The head's later drafts are kept too rarely, and a pass's fifth
   position cost 4.4 ms. Its drafts are kept about as often as llama.cpp keeps them with the same
   head (always three drafts there: 52% kept; here 55 to 57% at a floor of 0.2), so its acceptance
-  is the head's own, not a different way of chaining its steps. (`results/qwen4-35b.md`.)
+  is the head's own, not a different way of chaining its steps. (`results/qwen4-35b.md`.) With the head
+  of 2026-12-07 deeper drafts pay on code and are what the 4-bit and 5-bit files start with (`results/qwen4-35b.md`,
+  "Deeper drafts with the head of 2026-12-07").
 - **Six drafts a pass by default, past the third only where the head is sure** (measured,
   2026-12-04): since the checking run went in halves a pass costs less, and on the code reply
   never waiting six drafts at a floor of 0.7 past the third wrote 67.4 tok/s against 64.3 with

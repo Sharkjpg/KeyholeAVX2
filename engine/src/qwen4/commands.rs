@@ -708,6 +708,10 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             if step + run > 0 {
                 println!("    the first draft step run behind the output on a guess (KEYHOLE_GUESS): {} made, {} held; after a pass of one position {step_held} of {step}, after a checking run {run_held} of {run}", step + run, step_held + run_held);
             }
+            if m.chained.iter().sum::<usize>() > 0 {
+                let [read, own] = m.chained;
+                println!("    the further draft steps run behind the first on the GPU (KEYHOLE_CHAIN): {read} of them a pass's own; {own} run by a pass itself where the chain had not gone on");
+            }
             if let Some(lookup) = &m.lookup {
                 let [passes, alone, made, kept] = lookup.counts;
                 println!("    copied from the context (KEYHOLE_LOOKUP): {passes} passes ({alone} with no step of the head's), {made} drafts made, {kept} kept; the copies' floor {:.2}", lookup.floor());

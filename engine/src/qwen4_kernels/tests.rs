@@ -577,3 +577,65 @@ fn best_is_the_most_likely() {
         assert_eq!(got[2 * row].to_bits(), crate::sampling::most_likely(&logits[row * n..][..n]).0, "row {row}");
     }
 }
+
+/// HEAD_NEXT between two draft steps of a chain (qwen4/draft.rs `Chain`): the next step's token's
+/// row of the head's embedding as cpu.rs decodes it, to the bit, in Q4_0 and Q8_0, among the fp16
+/// scales subnormal ones, zeros of either sign and negative ones; the step's ten into its slot, its
+/// flag, the next step's Pos and fan, and its workgroups, where the confidence keeps to the floor;
+/// and where it then falls below, no workgroups and the embedding left as it was.
+#[test]
+fn head_next_decodes_rows_as_the_cpu() {
+    let gpu = Gpu::new().unwrap();
+    let (d, places, place) = (2048usize, 5usize, 3usize);
+    let words = |got: &[f32]| got.iter().map(|v| v.to_bits()).collect::<Vec<u32>>();
+    let read = |buffer: &Buffer, len: usize| {
+        let mut got = vec![0f32; len];
+        gpu.finish(gpu.device.create_command_encoder(&Default::default()), buffer, &gpu.staging(len as u64 * 4), &mut got);
+        words(&got)
+    };
+    let of = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    for q8 in [false, true] {
+        let size = if q8 { 34 } else { 18 };
+        let row = d / 32 * size;
+        let mut table: Vec<u8> = numbers(places * row, 11).iter().map(|v| ((v + 1.0) * 127.9) as u8).collect();
+        let special = [0x0001u16, 0x03ff, 0x8000, 0x0000, 0x8001, 0x3c00, 0xbc00, 0x0400];
+        for b in 0..places * d / 32 {
+            let h = u16::from_le_bytes([table[b * size], table[b * size + 1]]);
+            let h = if b % 3 == 0 { special[b / 3 % special.len()] } else if h >> 10 & 31 == 31 { h & !0x4000 } else { h };
+            table[b * size..][..2].copy_from_slice(&h.to_le_bytes());
+        }
+        let kernel = gpu.kernel(&head_next(), &[("D", d as f64), ("Q8", q8 as u8 as f64), ("MARGIN", 0.999)]);
+        let mut top = vec![place as u32, 1, 0, 2, 4, 6, 7, 8, 9, 10];
+        top.extend([2.0f32, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(f32::to_bits));
+        let mut chain = vec![0u32; CHAIN_WORDS];
+        (chain[0], chain[1], chain[2], chain[3]) = (100, 3, 0.4f32.to_bits(), 0.4f32.to_bits());
+        let calls: Vec<u32> = (1..=12).collect();
+        let [top_b, table_b, chain_b, calls_b] = [of(&top), table.clone(), of(&chain), of(&calls)].map(|v| gpu.weights(&v));
+        let [state, e, args, run, fan, halt] = [16, d * 4, 48, 16, 16, 4].map(|n| gpu.storage(n as u64));
+        let bind = gpu.bind(&kernel, &[&top_b, &table_b, &chain_b, &state, &e, &args, &calls_b, &run, &fan, &halt]);
+        let next = |gpu: &Gpu| {
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&kernel);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            gpu.queue.submit([enc.finish()]);
+        };
+        // The step's probability among its ten, 1 / (1 + e^-1 + 8 e^-2) = 0.408, at the floor of 0.4.
+        next(&gpu);
+        let want = if q8 { crate::cpu::q8_row(&table[place * row..][..row]) } else { crate::cpu::q4_row(&table[place * row..][..row]) };
+        assert_eq!(read(&e, d), words(&want), "the row decoded, q8 {q8}");
+        let got = read(&chain_b, CHAIN_WORDS);
+        assert_eq!(&got[CHAIN_HEADER..][..20], &top[..], "the step's ten in its slot");
+        assert_eq!(got[CHAIN_FLAGS + 2], 1, "the next step goes");
+        assert_eq!(read(&args, 12), calls, "the next step's workgroups");
+        assert_eq!((read(&run, 4), read(&fan, 4)), (vec![101, 1, 0, 0], vec![101, 4, 0, 0]));
+        // Its confidence after a second step as sure, 0.166, below the floor: nothing more runs.
+        next(&gpu);
+        assert_eq!(read(&chain_b, CHAIN_WORDS)[CHAIN_FLAGS + 3], 0, "the step after does not go");
+        assert_eq!(read(&args, 12), vec![0; 12], "no workgroups");
+        assert_eq!(read(&e, d), words(&want), "the row left as it was");
+    }
+}

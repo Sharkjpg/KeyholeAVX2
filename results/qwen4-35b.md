@@ -2034,3 +2034,37 @@ and on in turn, two jobs, each pair writing the same tokens:
 
 3.9 to 4.1% more written. Not checked: the drawn text, a served session, never waiting, a full context's load; the other
 files' speeds (their gates ran).
+
+## Deeper drafts with the head of 2026-12-07: up to 8 a pass where the head is sure (2026-12-08)
+
+With the head before this one a fourth draft and further ones did not pay ("A lower floor or deeper drafts", in
+`docs/negative-results.md`): its later drafts were kept too rarely. The head of 2026-12-07 is kept more often, so the
+question was put again: unsloth's UD-IQ4_XS as the app starts it, the code prompt, 3,000 tokens of the most likely
+token, 0.1.4's release engine (`KEYHOLE_TIMES=1` for the counts):
+
+```
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16   --head $MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf [--draft N] [KEYHOLE_DEEP=P before it]
+```
+
+- **What the head's drafts are worth by depth.** With three drafts a pass: 898 passes, 3.34 tokens a pass, 2,424 drafts
+  made and 2,102 kept. Of the 557 passes that made three drafts, 22 kept none, 26 one, 30 two and 479 all three: a
+  draft the rule lets through is kept 96, 95 and 94% of the time at depths one to three, and a step drafts on 88% of
+  the time. The copies out of the context kept 142 of 269.
+- **Up to 8 drafts, past the third at a floor of 0.7** (four runs in one rig job; the same text at 3, 6 and 8, another
+  from token 2,276 on at 5): 216.92 tok/s with `--draft 3`, 219.65 with 5, 220.73 with 6, 222.05 with 8 (702 passes,
+  4.27 tokens a pass, 2,843 drafts made, 2,298 kept). The drafts past the third are kept about 69% of the time, and a
+  position past a pass's fourth costs 2.8 ms where the first four cost 2.1.
+- **Up to 8 at a floor of 0.9, on the build with the chain of draft steps** (in turn in one rig job): 220.48 and 216.86
+  tok/s for 211.45 and 212.39 with three drafts, 3 to 4.6% more. The 4-bit-experts file's reply to the same prompt:
+  280.90 and 267.19 for 279.25 and 281.57, no difference beyond its runs' spread. A drawn text keeps three drafts
+  under the rule (past the third a pass drafts on only where the most likely token is written or a call is being
+  written); with the deeper drafts forced there at 0.9, 151.65 and 151.46 tok/s for 151.40 and 151.41.
+
+**What went in.** The app and the launchers start the files in 4 or 5 bits with `--draft 8` and `KEYHOLE_DEEP=0.9`:
+up to 8 drafts a pass, past the third only while the head's confidence stays at 0.9 or above, and never while a
+reply's text is drawn. The engine's own default stays three; the 8-bit file, whose further positions cost more on the
+CPU, and Flash-Next keep three.
+
+**Not checked:** a full context's load, where a position costs more; a served session; the other unsloth files; the
+8-bit file with deeper drafts.
+

@@ -44,6 +44,11 @@ pub(super) struct Times {
     /// draft step, the second and the later ones; the wait for the moves' packer; the checking
     /// run's wait for the copy engine (`Qwen4::copied`); and the passes.
     pub(super) drafting: [f64; 7],
+    /// A run's and a pass's seconds on the CPU outside the parts above: in a run before its rows
+    /// (what arrives, the room), from the end of its layers to the wait for its logits (the
+    /// head's work behind the output, the moves but their own seconds), and after its logits are
+    /// copied out (its account); in a pass after taking back (its account, the context's tokens).
+    pub(super) unnamed: [f64; 4],
     pub(super) laps: [Lap; SHORT + 1],
     /// A batch's piece on the GPU's clock: four places a layer, where it starts, where its
     /// picks are done, where its shared and VRAM experts start and where they end (`piece`).
@@ -129,6 +134,7 @@ pub(super) struct Lap {
     pub(super) head: [f64; 2],
     pub(super) around: [f64; 7],
     pub(super) moving: f64,
+    pub(super) unnamed: [f64; 4],
 }
 
 /// y = a + b x by least squares over samples taken one at a time: their count, their means, and
@@ -190,6 +196,8 @@ impl Times {
             let ([up, vram, idle, output], [encode, wait, ask, there, reads, rest]) = (lap.gpu.map(ms), lap.cpu.map(ms));
             println!("  {} passes that checked {positions} positions wrote {:.2} tokens a pass in {:.1} ms: drafting {:.2} ({:.2} steps of the head, {:.2} ms a step on the GPU's clock); on the GPU's clock the layers up to their picks {up:.2}, their shared and VRAM experts {vram:.2}, idle until the CPU's sums {idle:.2}, the output {output:.2}; on the CPU's, encoding and submitting {encode:.2}, idle until the picks {wait:.2}, asking the store {ask:.2}, the experts that are there {there:.2}, waiting for reads {reads:.2}, the rest {rest:.2}", lap.passes, lap.kept as f64 / lap.passes as f64, ms(lap.whole), ms(lap.drafting), lap.head[1] / lap.passes as f64, 1e3 * lap.head[0] / lap.head[1].max(1.0));
             println!("    around its layers, ms a pass: {}; the caller's picks {:.2}, taking back and the moves {:.2}", around(lap.around.map(ms), ms(lap.moving)), ms(lap.picking), ms(lap.back));
+            let [before, behind, after, pass] = lap.unnamed.map(ms);
+            println!("    and outside those, ms a pass: before the rows {before:.2}, from the layers' end to the wait for the logits {behind:.2}, after copying them out {after:.2}, after taking back {pass:.2}");
         }
         self.hand_report();
         self.couple_report();

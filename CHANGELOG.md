@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- Qwen4-35B-A3B's UD-IQ4_XS writes 3.9 to 4.1% faster (210.69, 209.50, 211.42 and 210.35 tok/s to 218.09, 219.34,
+  220.06 and 218.34 on the code prompt, the same tokens): a short run's positions that picked one expert ask for its
+  rows together (`KEYHOLE_TOGETHER=0`: as before), and K-quant products of rows of fewer than 32 units take 8 threads
+  a row, where 32 left 24 idle (`KEYHOLE_NARROW=0`). The same bits (`results/qwen-kernels.md`, "The twenty-second
+  pass").
+- A pass's further draft steps run on the GPU behind its first, with no word from the CPU between two of them
+  (`KEYHOLE_CHAIN=0`: as before): drafting 1.27 ms a pass of four for 1.44 to 1.46, 0.5% more written.
+- The Qwen4-35B-A3B files in 4 or 5 bits draft up to 8 tokens a pass, past the third only while the head's confidence
+  stays at 0.9 or above and never while a reply's text is drawn (`--draft 8`, `KEYHOLE_DEEP=0.9`, set by the app and
+  the launchers): UD-IQ4_XS wrote the code reply at 220.48 and 216.86 tok/s for 211.45 and 212.39 with three drafts;
+  the 4-bit-experts file's and a drawn text's speed stayed as they were.
+
 ## 0.1.4 (2026-12-08)
 
 Qwen4-35B-A3B drafts with unsloth's new drafting head, whose drafts are kept more often: on the README's code prompt

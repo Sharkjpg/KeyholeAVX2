@@ -163,6 +163,12 @@ case "$word" in
         fast=()
         [ "$word" = qwen4-35b ] && fast=(--no-wait 0)
         [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && fast+=(--head "$head")
+        # The 4-bit words draft up to 8 tokens a pass, past the third only while the head's confidence stays at 0.9
+        # or above and never while a reply's text is drawn (results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"): UD-IQ4_XS wrote
+        # the code reply at 220.5 and 216.9 tok/s for 211.5 and 212.4 with three.
+        case $word in qwen4-35b-q4 | qwen4-35b-unc | qwen4-35b-q5km | qwen4-35b-q4km | qwen4-35b-iq4xs | qwen4-35b-q4kxl | qwen4-35b-q5kxl | qwen4-35b-q6kxl)
+            [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && { fast+=(--draft 8); export KEYHOLE_DEEP=${KEYHOLE_DEEP:-0.9}; } ;;
+        esac
         warm=results/cache/qwen4-35b/warm-wiki-1200.bin
         [ -f "$warm" ] || warm=engine/fixtures/qwen4-35b-warm-wiki-1200.bin
         # The experts' buffers in VRAM not mapped for the CPU (KEYHOLE_BAR=0): mapped, past about 2,900 of this

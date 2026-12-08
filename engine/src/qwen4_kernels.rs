@@ -464,6 +464,135 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 "#;
 
+/// HEAD_NEXT's source: between two draft steps of a chain run on the GPU (qwen4/draft.rs `Chain`).
+pub fn head_next() -> String {
+    HEAD_NEXT.replace("HEADERu", &format!("{CHAIN_HEADER}u")).replace("SLOTu", &format!("{CHAIN_SLOT}u")).replace("FLAGSu", &format!("{CHAIN_FLAGS}u"))
+}
+
+/// Words of a chain's buffer in RAM (qwen4/draft.rs `Chain`): first what the CPU gives it (the
+/// position of the chain's first step, how many drafts the pass may make, the confidence each
+/// further draft needs), from CHAIN_HEADER on each step's ten most likely as k::TOP10 left them,
+/// CHAIN_SLOT words a step, and from CHAIN_FLAGS on, a word a step: whether it ran.
+pub const CHAIN_HEADER: usize = 16;
+pub const CHAIN_SLOT: usize = 20;
+pub const CHAIN_FLAGS: usize = CHAIN_HEADER + 8 * CHAIN_SLOT;
+pub const CHAIN_WORDS: usize = CHAIN_FLAGS + 16;
+
+/// After a draft step of a chain (qwen4/draft.rs `Chain`), what the CPU did between two steps
+/// (`Qwen4::drafts`, `head_run`), so that the next step runs with no word from the CPU: the step's
+/// ten most likely (`top`, k::TOP10's) into the chain's slot of the step in RAM; the head's
+/// confidence so far, the product of each step's most likely token's probability among its ten,
+/// in `state`; and where the pass would draft on (the confidence at the floor for the drafts made,
+/// less MARGIN of it, and room for a further draft), the next step's `Pos` and its fan's, its
+/// token's row of the head's embedding decoded into `e` as the CPU decodes it (cpu.rs `q4_row`,
+/// `q8_row`: each weight a code times the block's fp16 scale, exact in f32, so the same bits), and
+/// the next step's workgroups into `args` (else none, so that its kernels run on nothing). A step
+/// that did not run hands on that it did not. The CPU applies the rule again on the tens and keeps
+/// what its own steps would have made (`Qwen4::drafts`): the GPU only runs ahead of it, and stops
+/// where the CPU says it wants no further step (`halt`: the guess did not hold, or the pass copies
+/// its drafts out of the context, or drafts no further). The rows of
+/// `table` are of D weights in Q4_0 (or Q8_0 with Q8), by the places of the head's list.
+/// Dispatch (1, 1).
+const HEAD_NEXT: &str = r#"
+override D: u32;
+override Q8: u32;
+override MARGIN: f32;
+const K = 10u;
+const HEADER = HEADERu;
+const SLOT = SLOTu;
+const FLAGS = FLAGSu;
+
+@group(0) @binding(0) var<storage, read> top: array<u32>;          // the step's ten: places, then their logits' bits
+@group(0) @binding(1) var<storage, read> table: array<u32>;        // the head's embedding rows by place, as stored
+@group(0) @binding(2) var<storage, read_write> chain: array<u32>;  // [position, drafts, floors ...], the steps' tens, whether each ran
+@group(0) @binding(3) var<storage, read_write> state: array<u32>;  // the confidence so far, the steps done, whether the last one ran
+@group(0) @binding(4) var<storage, read_write> e: array<f32>;      // [D]: the next step's token's embedding
+@group(0) @binding(5) var<storage, read_write> args: array<u32>;   // [calls][3]: the next step's workgroups, or none
+@group(0) @binding(6) var<storage, read> calls: array<u32>;        // [calls][3]: a draft step's workgroups
+@group(0) @binding(7) var<storage, read_write> run: array<u32>;    // the next step's Pos
+@group(0) @binding(8) var<storage, read_write> fan: array<u32>;    // and its fan's
+@group(0) @binding(9) var<storage, read> halt: array<u32>;         // in RAM neither caches: not 0 once the CPU wants no further step
+
+var<workgroup> go: u32;
+var<workgroup> place: u32;
+
+// An fp16 scale's value as mxfp4.rs `half` gives it: exact, a subnormal one too.
+fn half(h: u32) -> f32 {
+    let exponent = (h >> 10u) & 0x1fu;
+    let mantissa = h & 0x3ffu;
+    var magnitude = bitcast<f32>(((exponent + 112u) << 23u) | (mantissa << 13u));
+    if (exponent == 0u) {
+        magnitude = f32(mantissa) * 5.9604644775390625e-8;
+    } else if (exponent == 31u) {
+        magnitude = bitcast<f32>(0x7f800000u);
+    }
+    return select(magnitude, -magnitude, (h & 0x8000u) != 0u);
+}
+
+fn byte(at: u32) -> u32 {
+    return (table[at >> 2u] >> ((at & 3u) * 8u)) & 0xffu;
+}
+
+@compute @workgroup_size(256)
+fn main(@builtin(local_invocation_index) lane: u32) {
+    if (lane == 0u) {
+        let done = state[1];
+        var g = 0u;
+        if ((done == 0u || state[2] == 1u) && halt[0] == 0u) {
+            for (var k = 0u; k < 2u * K; k++) {
+                chain[HEADER + done * SLOT + k] = top[k];
+            }
+            let best = bitcast<f32>(top[K]);
+            var sum = 0.0;
+            for (var k = 0u; k < K; k++) {
+                sum += exp(bitcast<f32>(top[K + k]) - best);
+            }
+            let sure = select(bitcast<f32>(state[0]), 1.0, done == 0u) / sum;
+            state[0] = bitcast<u32>(sure);
+            // A further step only where the draft stays and the confidence reaches the next draft's
+            // floor too: a step's probability is at most 1.
+            if (done + 1u < chain[1] && sure >= max(bitcast<f32>(chain[2u + done]), bitcast<f32>(chain[3u + done])) * MARGIN) {
+                g = 1u;
+                let pos = chain[0] + done + 1u;
+                run[0] = pos;
+                run[1] = 1u;
+                run[2] = 0u;
+                run[3] = 0u;
+                fan[0] = pos;
+                fan[1] = 4u;
+                fan[2] = 0u;
+                fan[3] = 0u;
+            }
+        }
+        chain[FLAGS + done + 2u] = g;
+        state[1] = done + 1u;
+        state[2] = g;
+        go = g;
+        place = top[0];
+    }
+    let g = workgroupUniformLoad(&go);
+    let p = workgroupUniformLoad(&place);
+    for (var i = lane; i < arrayLength(&calls); i += 256u) {
+        args[i] = select(0u, calls[i], g == 1u);
+    }
+    if (g == 1u && lane < D / 32u) {
+        let size = select(18u, 34u, Q8 == 1u);
+        let at = (p * (D / 32u) + lane) * size;
+        let scale = half(byte(at) | (byte(at + 1u) << 8u));
+        for (var i = 0u; i < 32u; i++) {
+            var q: f32;
+            if (Q8 == 1u) {
+                q = f32(bitcast<i32>(byte(at + 2u + i) << 24u) >> 24u);
+            } else {
+                let b = byte(at + 2u + (i & 15u));
+                q = f32(select(b & 15u, b >> 4u, i >= 16u)) - 8.0;
+            }
+            e[lane * 32u + i] = q * scale;
+        }
+    }
+}
+"#;
+
 /// FETCH's source: a buffer's words read into the card's cache, nothing that a kernel reads written.
 pub fn fetch() -> String {
     FETCH.to_string()

@@ -215,6 +215,7 @@ impl Qwen4 {
         }
         let picks_before = [self.stats.from_vram, self.stats.from_ram + self.stats.from_ssd];
         self.moves_made()?; // a pass's, if no draft step came after it
+        let entered = Instant::now(); // KEYHOLE_TIMES: what comes before the rows (`Times::unnamed`)
         self.arrive(); // the moves' copies on the copy engine fill slots this run reads; those that arrive late, when due
         self.record_room();
         self.make_room(self.pos + count)?;
@@ -224,6 +225,7 @@ impl Qwen4 {
             self.inputs.resize(count * layers * d, 0.0);
         }
         let t0 = Instant::now();
+        let before_rows = (t0 - entered).as_secs_f64();
         // The embeddings now; the n-gram rows are on their way, and the layer that needs them is
         // the model's second: `cpu_part` takes them where the layer before it ends. (Were the
         // n-gram layer the first, they would be waited for here.)
@@ -551,7 +553,7 @@ impl Qwen4 {
             self.head_run(self.pos + 1, &[], 0, false, Some(0), 1);
         }
         if guessing {
-            self.guess_step(checked);
+            self.guess_step(count, checked);
         }
         // The GPU computes the output now and the CPU has all the run's picks: the time for its
         // moves. A checking run's wait until it is known which positions stay (`take_back`). A
@@ -619,6 +621,7 @@ impl Qwen4 {
             // the logits are copied out, so that the next pass's first draft step starts as soon as
             // they are there.
             self.gpu.device.poll(wgpu::Maintain::Poll);
+            while !self.gpu.is_set(event) && self.chain_ahead() {} // the next chain's commands meanwhile (draft.rs `Chain`)
             self.gpu.wait_for_gpu(event);
             mapped = Some(Instant::now());
             // Safety: `wanted` rows of the vocabulary's floats in mapped RAM, written by the run's
@@ -665,6 +668,7 @@ impl Qwen4 {
             // The rows: asking for them, and the wait for the n-gram rows where the layer before theirs ends.
             let parts = [0.0, rows_took + self.rows_waited, ahead_took, (first - t0).as_secs_f64(), (layers_done - first).as_secs_f64() - self.rows_waited, (mapped - waiting).as_secs_f64(), (copied - mapped).as_secs_f64()];
             (0..7).for_each(|i| t.around[i] += parts[i]);
+            (t.unnamed[0], t.unnamed[1]) = (t.unnamed[0] + before_rows, t.unnamed[1] + (waiting - layers_done).as_secs_f64() - moving);
         }
         if let (Some(pool), Some(t)) = (pool, &mut self.times) {
             let at = self.gpu.stamped_in_ram(pool, stamps).unwrap_or_else(|| self.gpu.stamped(pool, stamps));
@@ -707,6 +711,9 @@ impl Qwen4 {
         }
         self.stats.tokens += count;
         self.pos += count;
+        if let Some(t) = &mut self.times {
+            t.unnamed[2] += copied.elapsed().as_secs_f64();
+        }
         Ok(())
     }
 }

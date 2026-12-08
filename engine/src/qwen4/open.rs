@@ -484,13 +484,15 @@ impl Qwen4 {
             // The model's most likely tokens after a pass's run, for the next pass's first draft step on a
             // guess (k::BEST), and the residual it starts from (k::COPY_ROW).
             let best = ([1.0, 0.0].map(|first| make("the most likely token", (k::best().0, vec![("N", f(vocab)), ("FIRST", first)]))), make(small, (k::copy_row(), vec![("N", f(dd))])));
+            // What lies between two draft steps of a chain on the GPU (k::HEAD_NEXT, `draft::Chain`).
+            let next = make(small, (k::head_next(), vec![("D", f(d)), ("Q8", if head_q8 { 1.0 } else { 0.0 }), ("MARGIN", draft::MARGIN)]));
             let (experts_in, experts_out) = match head_q8 {
                 true => (k::experts_in_q8(), k::experts_out_q8()),
                 false => (k::q4_0(iq4_in.clone()), k::q4_0(iq4_out.clone())),
             };
             // Its mixers' low-rank step, up product and output in one (k::mixer_up): with the inject rows, and its output mixer's without.
             let fused = [inject, 0].map(|inject| mixer_up(&mut make, if head_q8 { q8_ } else { "Q4_0 products" }, !head_q8, !head_q8, d, low, inject));
-            (products, [input, make("VRAM experts", (experts_in, expert_constants())), make("VRAM experts", (experts_out, expert_constants()))], top10, fused, best)
+            (products, [input, make("VRAM experts", (experts_in, expert_constants())), make("VRAM experts", (experts_out, expert_constants()))], top10, fused, best, next)
         });
         // The buffers each bind group binds, in order, so that a pass's second half-run can bind
         // the same on its own rows (`Split`).
@@ -811,7 +813,7 @@ impl Qwen4 {
         // kernels, its input and its output mixer its own. All of it is in VRAM before the hot
         // set is sized, which so gets what the head leaves.
         let head = match (head, head_kernels) {
-            (Some((path, _, _)), Some((products, [input, experts_in, experts_out], top10, fused, best))) => {
+            (Some((path, _, _)), Some((products, [input, experts_in, experts_out], top10, fused, best, next))) => {
                 let [eh, down, up, out_down, attn_in, attn_out, shared_in, shared_out, logits] = products;
                 let hg = head_file.expect("the head's file read with the model's");
                 let mut file = File::open(path)?;
@@ -822,7 +824,8 @@ impl Qwen4 {
                     return Err(io::Error::other(format!("{} is not this model's head: its layer {l} has not the model's shapes", path.display())));
                 }
                 let mut weights = |list: &[&str], typ| load(&hg, &mut file, &gpu, &list.iter().map(|s| name(s)).collect::<Vec<_>>(), typ);
-                let (run, fan) = (gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST), gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST));
+                // Written by the CPU, and by k::HEAD_NEXT between the steps of a chain (`draft::Chain`).
+                let [run, fan] = [0; 2].map(|_| gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::STORAGE | BufferUsages::COPY_DST));
                 let on = |p: Product, w: &Buffer, x: &Buffer, y: &Buffer| prod_on(&run, p, w, x, y);
                 let (last, none, ones) = (floats(dd), floats(d), gpu.weights(bytes(&vec![1f32; max * streams])));
                 // The mixers, the attention with its cache, the shared expert, the output mixer: the layers' kernels on its packing.
@@ -962,7 +965,30 @@ impl Qwen4 {
                     draft::Guessing { jobs: [rounds(&logits_buffer), rounds(&logits_all)], last_row, row, found: found_at as *const u32, given, given_at, events: [gpu.event(), gpu.event(), gpu.event()] }
                 });
                 let table = hg.bytes(&mut file, "token_embd.weight", head_typ)?;
-                Some(Head { table, q8: head_q8, params: run, fan, x: x.clone(), last, jobs: [first, fanned, cache, rest], state: [cache_k, cache_v, raw, pooled], top: top.map(|top| (top, gpu.staging(80))), top_host, list: head_list, ahead: None, saved, guessing })
+                // The next pass's further draft steps run on the GPU behind its first (`draft::Chain`),
+                // where the head drafts over a list: the list's rows of the head's embedding by place,
+                // in RAM that k::HEAD_NEXT reads (75.5 MB for Qwen4-35B-A3B's list of 65,569 tokens,
+                // none of VRAM), the chain's words in RAM, and a draft step's workgroups.
+                let chain = match (&guessing, &head_list, &top) {
+                    (Some(_), Some(list), Some(top)) if draft::chaining() => {
+                        let row = d / 32 * if head_q8 { 34 } else { 18 };
+                        let (rows, at) = gpu.host_storage((list.len() * row) as u64, false);
+                        for (i, &t) in list.iter().enumerate() {
+                            // Safety: the buffer's mapped bytes, row i of the list's; no GPU work reads it yet.
+                            unsafe { std::ptr::copy_nonoverlapping(table[t as usize * row..][..row].as_ptr(), at.add(i * row), row) };
+                        }
+                        let calls = draft::step_calls([&first, &fanned, &cache, &rest]);
+                        let groups: Vec<u32> = calls.iter().flat_map(|call| call.2).collect();
+                        let args = gpu.buffer(groups.len() as u64 * 4, BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST);
+                        let ((words, words_at), state, (halt, halt_at)) = (gpu.host_storage(k::CHAIN_WORDS as u64 * 4, true), floats(4), gpu.host_word(256));
+                        let groups = gpu.weights(&groups.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>());
+                        let next = job(next, &[top, &rows, &words, &state, &ple_in, &args, &groups, &run, &fan, &halt], [1, 1, 1], Per::None);
+                        let calls = calls.into_iter().map(|(kernel, bind, _)| (kernel, bind)).collect();
+                        Some(draft::Chain { next, calls, args, state, at: words_at as *mut u32, halt: halt_at as *mut u32, events: (0..SHORT).map(|_| gpu.event()).collect(), sent: 0, ahead: vec![] })
+                    }
+                    _ => None,
+                };
+                Some(Head { table, q8: head_q8, params: run, fan, x: x.clone(), last, jobs: [first, fanned, cache, rest], state: [cache_k, cache_v, raw, pooled], top: top.map(|top| (top, gpu.staging(80))), top_host, list: head_list, ahead: None, saved, guessing, chain })
             }
             _ => None,
         };
@@ -1479,7 +1505,10 @@ impl Qwen4 {
             guess: None,
             guess_out: false,
             head_wait: None,
+            head_read: None,
+            chain_now: None,
             guessed: [[0; 2]; 2],
+            chained: [0; 2],
             draft,
             lookup: (copied > 0).then(lookup::Lookup::new).flatten(),
             sure: BY_RULE,
