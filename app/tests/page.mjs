@@ -69,37 +69,41 @@ try {
             ["VRAM14.0 of 14.5 GB3,589 experts", "RAM8,642 experts, locked; 12,345 on the drive"]]); // no app: the load's line alone, its VRAM on the scale of its budget
     // The panel is no control: nothing in it takes the focus, and none of its values is cut.
     assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".side-engine :is(a, button, input, select, [tabindex])").length, document.querySelector(".top-state").closest("a, button")]`), [0, null]);
-    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".side .mem-head span, .side .running-list dd, .side .legend span, .side .speed-name, .side .speed-value")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => d.textContent)`), []);
-    // The speed's two graphs, writing over reading, over the same requests, each with its last value; while the engine
-    // reads a prompt, its speed is the big figure, in the top bar too, and the reading graph ends at it as a dot.
-    const GRAPHS = `[...document.querySelectorAll(".side .speed-graph")].map(g => [g.querySelector(".speed-name").textContent, g.querySelector(".speed-value").textContent, g.querySelectorAll(".line").length, g.querySelectorAll(".dot").length])`;
-    assert.deepStrictEqual(await page.run(GRAPHS), [["writing", "35.1", 0, 1], ["reading", "41", 0, 1]]); // one request: a dot each
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".side .mem-head span, .side .running-list dd, .side .legend span, .side .speed-name, .side .speed-table td, .side .facts-grid span, .side .speed-count")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => d.textContent)`), []);
+    // The speed's two graphs, writing over reading, over the same requests, lines alone (the table has the values); while
+    // the engine reads a prompt, its speed is the big figure, in the top bar too, and the reading graph ends at it as a dot.
+    const GRAPHS = `[...document.querySelectorAll(".side .speed-graph")].map(g => [g.querySelector(".speed-name").textContent, g.querySelectorAll(".speed-value").length, g.querySelectorAll(".line").length, g.querySelectorAll(".dot").length])`;
+    assert.deepStrictEqual(await page.run(GRAPHS), [["writing", 0, 0, 1], ["reading", 0, 0, 1]]); // one request: a dot each
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".side .speed-count").textContent, [...document.querySelectorAll(".side .speed-table tr")].map(r => [...r.cells].map(c => c.textContent).join(" ")), [...document.querySelectorAll(".side .facts-grid span")].map(s => s.textContent)]`),
+        ["421 tokens", [" last session best", "Writingdecode 35.1 35.1 35.1", "Thinking – – –", "Text – – –", "Tool calls – – –", "Readingprefill 41 41 41"], ["1 request", "421 tokens written"]]); // the reply's tokens, the table, the counts
     fs.appendFileSync(log, "now msg_5: reading 5000 of 9219 prompt tokens\nnow msg_5: read 1024 of 5000 in 2.0 s\n");
     await page.until(`document.querySelector(".top-state .state").textContent === "Reading"`, "the engine reading a prompt");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".side .speed .big").textContent, document.querySelector(".side .speed .muted").textContent, document.querySelector(".top-state .rate").textContent,
         ${GRAPHS}, document.querySelector(".side .speed-graphs").getAttribute("aria-label")]`),
-        ["512", "tok/s, reading", "512 tok/s", [["writing", "35.1", 0, 1], ["reading", "512", 1, 1]], "The speeds of the last 2 requests: writing from 35 to 35 tokens a second; reading from 41 to 512 tokens a second"]);
+        ["512", "tok/s, reading", "512 tok/s", [["writing", 0, 0, 1], ["reading", 0, 1, 1]], "The speeds of the last 2 requests: writing from 35 to 35 tokens a second; reading from 41 to 512 tokens a second"]);
     await page.shot("1b-reading-dark");
-    // The pointer over a graph marks one request in both: its values, a line across each graph, a dot on each line that has
-    // a value there, and a note under them. The graphs drawn anew under the pointer keep the mark; the pointer gone, the
-    // last values come back.
+    // The pointer over a graph marks one request in both: a line across each graph, a dot on each line that has a value
+    // there, and a note under them with its speeds. The graphs drawn anew under the pointer keep the mark; the pointer
+    // gone, the mark goes.
     const POINT = at => `(() => { const p = document.querySelector(".side .speed-graph.r .speed-plot"), b = p.getBoundingClientRect(); p.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: b.left + ${at} * b.width, clientY: b.top + b.height / 2 })); })()`;
-    const MARKED = `[[...document.querySelectorAll(".side .speed-value")].map(v => v.textContent), document.querySelectorAll(".side .speed-svg .guide").length, document.querySelectorAll(".side .speed-svg .hit").length,
+    const MARKED = `[document.querySelectorAll(".side .speed-svg .guide").length, document.querySelectorAll(".side .speed-svg .hit").length,
         document.querySelector(".side .speed-note").hidden, document.querySelector(".side .speed-note").textContent]`;
     await page.run(POINT(0.1));
-    assert.deepStrictEqual(await page.run(MARKED), [["35.1", "41"], 2, 2, false, "Request 1 of 2, 4,219 tokens of context: read 135 tokens, wrote 421"]);
+    assert.deepStrictEqual(await page.run(MARKED), [2, 2, false, "Request 1 of 2, 4,219 tokens of context: read 135 tokens at 41 tok/s, wrote 421 at 35.1 tok/s"]);
     await page.shot("1c-speed-marked-dark");
     fs.appendFileSync(log, "now msg_5: read 2048 of 5000 in 3.0 s\n"); // the side bar drawn anew: the mark stays
     await page.until(`document.querySelector(".side .speed .big").textContent === "683"`, "the reading's next figure");
-    assert.deepStrictEqual(await page.run(MARKED), [["35.1", "41"], 2, 2, false, "Request 1 of 2, 4,219 tokens of context: read 135 tokens, wrote 421"]);
+    assert.deepStrictEqual(await page.run(MARKED), [2, 2, false, "Request 1 of 2, 4,219 tokens of context: read 135 tokens at 41 tok/s, wrote 421 at 35.1 tok/s"]);
     await page.run(POINT(0.95));
-    assert.deepStrictEqual(await page.run(MARKED), [["–", "683"], 2, 1, false, "Now: reading the prompt at 683 tokens a second"]);
+    assert.deepStrictEqual(await page.run(MARKED), [2, 1, false, "Now: reading the prompt at 683 tokens a second"]);
     await page.run(`dispatchEvent(new PointerEvent("pointerout", { relatedTarget: null }))`); // out of the window
-    assert.deepStrictEqual(await page.run(MARKED), [["35.1", "683"], 0, 0, true, ""]);
+    assert.deepStrictEqual(await page.run(MARKED), [0, 0, true, ""]);
     fs.appendFileSync(log, "msg_5: 9219 prompt tokens, 4219 kept, 5000 run in 9.00 s = 555.6 tok/s; 120 written in 3.00 s = 40.0 tok/s; finish_reason stop\n");
     await page.until(`document.querySelector(".side .speed .big").textContent === "40.0"`, "the reply's record");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".side .speed .muted").textContent, document.querySelector(".top-state .rate").textContent, ${GRAPHS}]`),
-        ["tok/s, last reply", "", [["writing", "40.0", 1, 0], ["reading", "556", 1, 0]]]);
+        ["tok/s, last reply", "", [["writing", 0, 1, 0], ["reading", 0, 1, 0]]]);
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".side .speed-table tr")].map(r => [...r.cells].map(c => c.textContent).join(" ")).filter(r => /^(Writing|Reading)/.test(r))`),
+        ["Writingdecode 40.0 36.1 40.0", "Readingprefill 556 418 556"]); // the record's speeds, the session's and the best
     await page.run(`document.querySelector(".starter").click()`); // a thing to ask of this folder: its words go into the box, and nothing is sent
     assert.deepStrictEqual(await page.run(`[document.querySelector(".box").value, document.activeElement.className, document.querySelectorAll(".user").length]`), ["What is in this folder?", "box", 0]);
     await page.run(`(() => { const box = document.querySelector(".box"); box.value = ""; box.dispatchEvent(new Event("input")); })()`);

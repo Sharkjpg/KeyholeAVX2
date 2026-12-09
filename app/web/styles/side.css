@@ -26,7 +26,7 @@
    pointer is: a line across both graphs, a dot on each, the request's values and a note under the graphs, over what is
    below them (nothing moves). */
 .speed-graphs { position: relative; display: flex; flex-direction: column; gap: 4px; }
-.speed-graph { display: grid; grid-template-columns: 64px 46px minmax(0, 1fr); align-items: center; gap: 8px; }
+.speed-graph { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 8px; }
 .speed-name { display: inline-flex; align-items: center; color: var(--muted); white-space: nowrap; }
 .speed-value { color: var(--text); font-weight: 500; text-align: right; }
 .speed-plot { min-width: 0; height: 22px; cursor: crosshair; }
@@ -54,17 +54,24 @@
 .speed-table .speed-read :is(th, td) { padding-top: 5px; border-top: 1px solid var(--line); }
 .speed-table .term { margin-left: 5px; color: var(--faint); font-size: var(--tiny); }
 .speed-table td.none { color: var(--faint); }
-/* The hardware (ui/memory.js, `hardwareRows`): a load's row over the last minute, its memory under it. */
-.hw { display: flex; flex-direction: column; gap: 6px; }
+/* The hardware (ui/memory.js, `hardwareRows`), by part: each row a name and its figure on one line, the figure on the
+   panel's right edge, then its picture (the load's last minute, the memory's bar) the panel's width; a part's two rows
+   close together, the parts apart. The loads' lines in their tiers' colours, as the picks' bar has them. */
+.hw { display: flex; flex-direction: column; gap: 12px; }
+.hw-part { display: flex; flex-direction: column; gap: 8px; }
 .hw .mem + .mem { margin-top: 0; }
-.load-graph { display: grid; grid-template-columns: 52px 64px minmax(0, 1fr); align-items: center; gap: 8px; }
-.load-plot { min-width: 0; height: 22px; }
+.load-plot { height: 20px; }
+.speed-svg .base { stroke: var(--line); stroke-width: 1; }
 .speed-svg .gpu { stroke: var(--good); }
 .speed-svg .cpu { stroke: var(--warm); }
 .speed-svg .drive { stroke: var(--bad); }
-.key.gpu { background: var(--good); }
-.key.cpu { background: var(--warm); }
-.key.drive { background: var(--bad); }
+/* The head's and the session's counts, two to a line, each figure over the same column; the reply's tokens at the end
+   of the speed's line. */
+.facts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; color: var(--muted); }
+.facts-grid:empty { display: none; }
+.facts-grid b { color: var(--text); font-weight: 500; }
+.speed-count { margin-left: auto; color: var(--muted); white-space: nowrap; }
+.speed-count b { color: var(--text); font-weight: 500; }
 .key.w { background: var(--accent); }
 .key.r { background: var(--cool); }
 .facts-line { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); }

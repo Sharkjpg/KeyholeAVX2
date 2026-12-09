@@ -13,9 +13,12 @@
   with a line for your own words and Skip; your answer is the call's result.
 - **The speeds in a table** on the Engine tab and the Engine screen: writing (decode) with its three kinds under it,
   thinking, text and tool calls, then reading the prompt (prefill), each the last request's, the session's and the
-  best; the big figure says what is being written. The "This session" section is gone into it.
+  best; the big figure says what is being written, and the reply's tokens stand at the end of its line. The "This
+  session" section is gone into it. The side bar's two graphs are lines alone, each figure shown once: the pointer on
+  them marks a request, and the note under them gives its tokens and speeds.
 - **Hardware** in the memory's place: the GPU's load by the engine, the CPU's and the drives' reads, a graph each of
-  the last minute, over VRAM and RAM. Windows' counts, from one `typeperf` that stays while the engine runs.
+  the last minute, over VRAM and RAM, each part a name and its figure over its picture. Windows' counts, from one
+  `typeperf` that stays while the engine runs.
 - **A fold button for each side bar**, at the top bar's ends: the left bar folds to its signs, the right one to a
   strip, as with the preview pane open; each choice is kept.
 - The `/` list of skills shows every skill and scrolls; Up and Down go through all of them.

@@ -67,10 +67,11 @@ Three bars and the middle:
   by day.
 - **The right bar**, while an engine runs, under a switch of two tabs: **Engine**, with its lamp, and **Files**,
   with how many files the conversation changed (the next section). The Engine tab, in the order it is looked at: now (the state, the speed big, of
-  the prompt being read, the reply being written, or the last reply; two graphs over the last 60 requests, oldest
-  on the left, writing over reading the prompt, each on its own scale from 0 with its last value beside it, and
-  the request in flight as a dot at its end; while it writes, what it writes, where the chat is the client:
-  thinking, text or a tool call); the speeds in a table, the last request's, the session's and the best
+  the prompt being read, the reply being written, or the last reply, with that reply's tokens at the line's end;
+  two graphs over the last 60 requests, oldest on the left, writing over reading the prompt, each on its own scale
+  from 0, and the request in flight as a dot at its end (the pointer on a graph marks a request, and a note under
+  them gives its tokens and speeds); while it writes, what it writes, where the chat is the client: thinking, text
+  or a tool call); the speeds in a table, the last request's, the session's and the best
   request's: **Writing (decode)**, every token written, with its three kinds under it, **Thinking** (the
   tokens inside the think block), **Text** (the message read, with any code written in it) and **Tool calls**
   (the code written to files and the commands), then **Reading (prefill)**, the prompt's new tokens (a kind

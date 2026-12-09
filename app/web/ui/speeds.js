@@ -49,7 +49,7 @@ const put = (parent, tag, attributes) => {
 function about(f, i) {
     const e = f.all[i];
     if (e.live) return e.r != null ? `Now: reading the prompt at ${number(e.r)} tokens a second` : `Now: writing at ${shown(e.w, 1)} tokens a second`;
-    const did = [e.read != null && `read ${number(e.read)} tokens`, e.wrote != null && `wrote ${number(e.wrote)}`].filter(Boolean).join(", ");
+    const did = [e.read != null && `read ${number(e.read)} tokens${e.r != null ? ` at ${number(e.r)} tok/s` : ""}`, e.wrote != null && `wrote ${number(e.wrote)}${e.w != null ? ` at ${shown(e.w, 1)} tok/s` : ""}`].filter(Boolean).join(", ");
     return `Request ${i + 1} of ${f.n}${e.ctx ? `, ${number(e.ctx)} tokens of context` : ""}${did ? `: ${did}` : ""}`;
 }
 
@@ -67,17 +67,18 @@ function drawing(f, key, width, height) {
 
 const marks = new Map(); // the graphs' name -> where the pointer is over them, from 0 (the oldest request) to 1 (the newest)
 
-/** Both graphs, with a key and a value each: `name` tells one pair of graphs from another (the side bar's, the Engine
- *  screen's); `big`, the Engine screen's, with each graph's scale beside it. */
+/** Both graphs: `name` tells one pair of graphs from another (the side bar's, the Engine screen's); `big`, the Engine
+ *  screen's, with each graph's value and scale beside it. The side bar's are lines alone, its table having the values;
+ *  a request the pointer marks is told, its speeds with it, in the note under them. */
 export function speedGraphs(f, { name, big = false }) {
     const [width, height] = big ? [600, 84] : [240, 22];
     const parts = GRAPHS.map(([key, word, digits]) => {
-        const g = f[key], drawn = drawing(f, key, width, height), value = el("b", { class: "num speed-value" }, shown(g.last, digits));
+        const g = f[key], drawn = drawing(f, key, width, height), value = big ? el("b", { class: "num speed-value" }, shown(g.last, digits)) : null;
         const plot = el("div", { class: "speed-plot" }, drawn.svg), sign = el("i", { class: "key " + key, "aria-hidden": "true" });
         const graph = big
             ? el("div", { class: "speed-graph " + key }, el("div", { class: "speed-head" }, el("span", { class: "speed-name" }, sign, `${word[0].toUpperCase() + word.slice(1)}, tokens a second`), value),
                 el("div", { class: "speed-body" }, el("div", { class: "axis num", "aria-hidden": "true" }, g.points.length ? [g.top, g.top / 2, 0].map(v => el("span", {}, number(v))) : []), plot))
-            : el("div", { class: "speed-graph " + key }, el("span", { class: "speed-name" }, sign, word), value, plot);
+            : el("div", { class: "speed-graph " + key }, el("span", { class: "speed-name" }, sign, word), plot);
         return { key, digits, g, drawn, value, graph };
     });
     const note = el("div", { class: "speed-note", hidden: true, "aria-hidden": "true" });
@@ -88,7 +89,7 @@ export function speedGraphs(f, { name, big = false }) {
 }
 
 /** Marks in `box` the request nearest `at` (0 to 1 across the graphs), or none: a line across each graph, a dot on its
- *  line, its values in the graphs' heads and the note under them. */
+ *  line, its values in the graphs' heads (the Engine screen's) and the note under them. */
 function mark(box, at) {
     const { f, parts, note } = box.speeds ?? {};
     if (!f) return;
@@ -96,7 +97,7 @@ function mark(box, at) {
     box.classList.toggle("marking", i != null);
     for (const p of parts) {
         const v = i == null ? p.g.last : f.all[i][p.key];
-        p.value.textContent = shown(v, p.digits);
+        if (p.value) p.value.textContent = shown(v, p.digits);
         p.drawn.layer.replaceChildren();
         if (i == null) continue;
         const x = p.drawn.x(i).toFixed(1);
