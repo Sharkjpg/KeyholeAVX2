@@ -66,7 +66,7 @@ Sections: [In short](#in-short) ·
 - **The idea is not new**: a search found systems that keep a GPU-side cache of KV blocks over host memory
   ([Prior art](#prior-art)). What is particular here is the model's own indexer choosing the blocks, exact
   arithmetic, and the GPU finding and fetching the misses inside the layer.
-- **Ported (2026-12-10), still behind `KEYHOLE_KVRAM=1`** ([Ported](#ported-free-below-its-cache-and-a-pool-of-the-blocks-it-does-not-hold-2026-12-10)):
+- **Ported (2026-12-10), behind `KEYHOLE_KVRAM=1`** ([Ported](#ported-free-below-its-cache-and-a-pool-of-the-blocks-it-does-not-hold-2026-12-10)):
   until the context passes the cache's rows the attention runs its own kernels, as without the switch; the
   pool holds only the blocks the cache does not (3.69 GB at 262,144 positions where every position's copy took
   5.37, so the experts keep their RAM); the slots given come from a queue of the oldest; the cache is 20,480
@@ -74,7 +74,7 @@ Sections: [In short](#in-short) ·
   230,000 positions written 10.6% faster (160.32 tok/s for 144.94; the passes 9.6% shorter on the same mix)
   and the prompt read as fast (1,194.34 tok/s for 1,195.91 and 1,184.75); at 128,000 even (the passes 0.3%
   longer, the prompt 1.4% slower, within the runs' noise); at 96,000 the passes 1.9% longer and the prompt
-  1.9% slower. Still off unless set.
+  1.9% slower. The 4-bit-experts word turns it on past a context of 131,072; elsewhere off unless set.
 - **Built since, behind `KEYHOLE_KVRAM=1`**, for Qwen4-35B-A3B ([Built](#built-keyhole_kvram-2026-12-05)):
   the gates print their hashes with caches of 4 and 6 slots, and a pair at 64,000 positions writes the same
   bits when both runs hold the same experts in the same slots. A written token at 96,000 reads 10.9 blocks
@@ -845,7 +845,16 @@ positions past the cache's rows, it keeps some 160 experts in VRAM and costs a l
 - A better rule for the cache than least used lately (Belady's bound, above, "The replay"); the head's own
   layer, which keeps every position's keys in VRAM.
 
-The switch stays off unless set. It pays where a context is long: past some 150,000 positions of the
-4-bit-experts file, a reply's passes some 10% shorter at 230,000 for the same prompt speed; up to the cache's
-81,920 positions it costs nothing, and between there and 128,000 it is within 2% either way.
+It pays where a context is long: past some 150,000 positions of the 4-bit-experts file, a reply's passes some
+10% shorter at 230,000 for the same prompt speed; up to the cache's 81,920 positions it costs nothing, and between
+there and 128,000 it is within 2% either way. So the launchers' word `qwen4-35b-q4` turns it on past a context of
+131,072, where it also holds the keys in 16 bits (`chat.sh`; `KEYHOLE_KVRAM=0` turns it off, in the app among the
+further switches); other words and files have it only where it is set.
+
+**Served.** `engine serve` with that word's settings and the switch (`--ctx 262144 --ram-gb 16 --head $HEAD4Q
+--draft 8`), three requests: a question after 258,000 characters of this repository's text (97,550 tokens read in
+77.85 s, 1,253.0 tok/s; the cache in use from position 81,920 of it, 484 runs of 10 layers, 0 faults), the same
+conversation with one more question (97,582 tokens kept), and a short new one (13 kept: the context went back within
+the cache's rows, and the attention's own kernels ran again). Each answer read as the question asked. After each
+request the server writes the cache's counts (`msg_N: KEYHOLE_KVRAM since the load: ...`).
 

@@ -182,7 +182,7 @@ holds them in 16 bits past a context of 131,072 (`KEYHOLE_KV16`, set by the app 
 the old keys in RAM, exact, gained nothing on balance as first built; built again to cost nothing until the context
 passes its cache of 81,920 positions, with a pool of only the blocks the cache does not hold, a reply's passes at
 230,000 positions are some 10% shorter for the same prompt speed, even at 128,000, some 2% slower at 96,000
-(`KEYHOLE_KVRAM=1`, off unless set; [kv-ram.md](kv-ram.md), "Ported"). Where VRAM
+(`KEYHOLE_KVRAM=1`, which the 4-bit-experts word sets past a context of 131,072; [kv-ram.md](kv-ram.md), "Ported"). Where VRAM
 holds a full context's 1,899 experts, the GPU's cache warm-up now reads the next layer's weights while it waits for
 the CPU's experts, in the runs where the CPU computes a fifth of the picks or more (`KEYHOLE_WARM=share`, which the
 4-bit and 5-bit words set): 4.4 and 5.5% more written there in two jobs, no loss at the word's load

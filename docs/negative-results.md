@@ -994,7 +994,7 @@ layer at a time and comes 18 to 22 ms after it where it came after 12 to 14:
   (2026-12-10; `results/kv-ram.md`, "Ported"), and with a pool of only the blocks the cache does not hold, so
   that the experts keep their RAM, a cache of 20,480 blocks and its slots from a queue: at 230,000 positions a
   reply's passes some 10% shorter for the same prompt speed, at 128,000 even, at 96,000 some 2% slower. In the
-  engine behind `KEYHOLE_KVRAM=1`, off unless set.
+  engine behind `KEYHOLE_KVRAM=1`, which the 4-bit-experts word sets past a context of 131,072.
   Commands: the 230,000-token prompt is the 120,000 tokens of this repository's text of
   `results/qwen4-35b.md` ("16-bit keys and values at 120,000 positions") and 110,000 more of its
   records and code; `KEYHOLE_KV16=1 KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=1.2 KEYHOLE_BAR=0 KEYHOLE_HALVES=0

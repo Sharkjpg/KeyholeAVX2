@@ -358,6 +358,10 @@ impl Server {
             let [thinking, answers, calls] = [0, 1, 2].map(|k| format!("{} in {:.2} s", likely[k][0], spent[k]));
             eprintln!("  {id}: written by kind: thinking {thinking}, answers {answers}, calls {calls}");
         }
+        // With KEYHOLE_KVRAM (qwen4/kvram.rs): whether the cache is in use, and its counts since the load.
+        if let Some(line) = self.m.kvram_report() {
+            eprintln!("  {id}: {}", line.trim_start());
+        }
         // With Qwen's head: the passes by the kind of token each began with, and the tokens they wrote.
         if passes.iter().map(|p| p[0]).sum::<usize>() < written {
             let [thinking, answers, calls] = passes.map(|[passes, tokens]| format!("{tokens} in {passes} passes"));

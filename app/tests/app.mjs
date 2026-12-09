@@ -271,7 +271,7 @@ try {
     fs.writeFileSync(path.join(models, "Qwen3.8-Flash-Next-GGUF", "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf"), "");
     const adapter = path.join(models, "an-adapter.gguf");
     fs.writeFileSync(adapter, "");
-    const every = [{ name: "KEYHOLE_KV16", value: "1" }, { name: "KEYHOLE_WRITTEN", value: "0" }, { name: "KEYHOLE_SHED_PIN", value: "0" }, { name: "KEYHOLE_SSD_LOG", value: "ssd.log" }];
+    const every = [{ name: "KEYHOLE_KV16", value: "1" }, { name: "KEYHOLE_KVRAM", value: "0" }, { name: "KEYHOLE_WRITTEN", value: "0" }, { name: "KEYHOLE_SHED_PIN", value: "0" }, { name: "KEYHOLE_SSD_LOG", value: "ssd.log" }];
     assert.strictEqual((await post("/api/app/settings", { set: { models, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, head: false, vision: false, draft: 4, waitHeaviest: 2, waitShare: 0.16, shed: 8192, shedWhole: 3, lora: adapter, switches: every } })).status, 200);
     // A start's flags after the model and its warm-up, and which of the settings' variables its engine's process had.
     const NAMES = ["KEYHOLE_RAM_GB", "KEYHOLE_THINK", "KEYHOLE_HEAD", "KEYHOLE_VISION", "KEYHOLE_SHED", "KEYHOLE_SHED_WHOLE", "KEYHOLE_LORA", ...every.map(sw => sw.name)];
@@ -286,14 +286,14 @@ try {
         [`app: Windows reset the GPU at ${local(between)}: a GPU engine stopped answering (LiveKernelEvent 141)`, "start", [["a-reset-between-starts"]]]);
     let set = starts().at(-1);
     assert.deepStrictEqual([...given(set), set.env.KEYHOLE_THINK, set.env.KEYHOLE_WRITTEN, set.env.KEYHOLE_SPARE_GB, set.env.KEYHOLE_LORA, set.args[0].startsWith(models)],
-        [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, NAMES, "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag
+        [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_KVRAM"), "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag
     assert.strictEqual(state.app.stale, false);
     await post("/api/app/settings", { set: { ramGb: null, vision: null } }); // changed while it runs: said to take effect at the next start
     await until(s => s.app.stale === true, "the settings to be said changed since the start");
     await post("/api/app/restart", { mode: "qwen", folder: other });
     await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.mode === "qwen", "the restart");
     assert.deepStrictEqual(given(starts().at(-1)), [`--ctx 32768 --ram-gb ${autoRam("qwen", 32768)} --no-wait 0 --vision MMPROJ --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`,
-        but("KEYHOLE_VISION", "KEYHOLE_HEAD")]); // RAM back to this PC's own (auto, app/fit.mjs) and the pictures to their default; no head, no drafts
+        but("KEYHOLE_VISION", "KEYHOLE_HEAD", "KEYHOLE_KVRAM")]); // RAM back to this PC's own (auto, app/fit.mjs) and the pictures to their default; no head, no drafts
     // A setting this mode's engine does not take, changed while it runs, changes nothing of it.
     await post("/api/app/settings", { set: { draft: 5 } });
     await until(s => s.app.settings.draft === 5, "the setting");

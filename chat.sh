@@ -205,6 +205,10 @@ case "$word" in
             # A pass's checking run in one piece (KEYHOLE_HALVES=0): with so few experts left to the CPU, a run in
             # two halves reads the layers' weights twice for nothing (a pass of four 24.0 ms for 28.6).
             export KEYHOLE_HALVES=${KEYHOLE_HALVES:-0}
+            # Past 131,072 positions the old positions' keys and values in RAM past a cache of 81,920 (KEYHOLE_KVRAM=1;
+            # 0: every position's in VRAM): exact, nothing until the context passes the cache, a reply at 230,000
+            # positions some 10% faster for the same prompt speed (results/kv-ram.md, "Ported").
+            [ "${KEYHOLE_CTX:-32768}" -gt 131072 ] && export KEYHOLE_KVRAM=${KEYHOLE_KVRAM:-1}
         elif [ "${word#qwen4-35b-}" != "$word" ] && [ -n "$(case ${word#qwen4-35b-} in q5km | q4km | iq4xs | q4kxl | q5kxl | q6kxl) echo ud ;; esac)" ]; then
             # The XL files with experts of 2.58 MB lock 17 GB: 16 leave some 180 of UD-Q5_K_XL's and UD-Q6_K_XL's experts
             # on the drive (results/quants.md, "The XL files").
