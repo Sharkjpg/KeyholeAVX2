@@ -8,7 +8,36 @@ import { page, post, redraw } from "./page.js";
 const shown = new Set(); // the questions whose subject has been shown whole
 const asked = new Map(); // when each question came to the page
 
+// What the person has picked and typed of a question of the model's, kept while its row is drawn again.
+const drafts = new Map();
+
+/** A question of the model's (the tool Ask): its options as buttons, or as boxes and Send where several may be
+ *  picked, a line for the person's own words, and Skip. The buttons come alive as a permission's do. */
+function choose(item) {
+    const state = page.state, { question: asking, options, multiple } = item.ask, id = `${state.chat.id} ${item.id}`;
+    const draft = drafts.get(id) ?? { text: "", picked: new Set() };
+    drafts.set(id, draft);
+    const fresh = !asked.has(id);
+    if (fresh) asked.set(id, Date.now());
+    const live = Date.now() - asked.get(id) >= 500;
+    if (!live) setTimeout(() => state.chat.items.includes(item) && redraw.place(state.chat.items.indexOf(item)), 510 - (Date.now() - asked.get(id)));
+    const send = text => text.trim() && post("/api/choose", { id: item.id, text: text.trim() });
+    const own = el("input", { type: "text", class: "ask-own", value: draft.text, placeholder: "Or answer in your own words", "aria-label": "Your own answer",
+        oninput: e => { draft.text = e.target.value; }, onkeydown: e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(own.value); } } });
+    const option = o => multiple
+        ? el("label", { class: "ask-option" }, el("input", { type: "checkbox", checked: draft.picked.has(o), disabled: !live, onchange: e => (e.target.checked ? draft.picked.add(o) : draft.picked.delete(o)) }), o)
+        : el("button", { type: "button", class: "btn small", disabled: !live, onclick: () => send(o) }, o);
+    return el("div", { class: "ask choose" + (fresh ? " arrived" : ""), role: "group", "aria-label": asking },
+        el("p", { class: "ask-title" }, asking),
+        el("div", { class: "ask-buttons" + (multiple ? " several" : "") }, options.map(option)),
+        el("div", { class: "ask-buttons" },
+            multiple && el("button", { type: "button", class: "btn small primary", disabled: !live, onclick: () => send([...draft.picked].join("; ")) }, "Send what is picked"),
+            own, el("button", { type: "button", class: "btn small", disabled: !live, onclick: () => send(own.value) }, "Send"),
+            el("button", { type: "button", class: "btn small deny apart", disabled: !live, onclick: () => post("/api/answer", { id: item.id, choice: "deny" }) }, "Skip")));
+}
+
 export function question(item) {
+    if (item.ask.kind === "choose") return choose(item);
     const state = page.state, { kind, key, session } = item.ask, a = item.input ?? {}, id = `${state.chat.id} ${item.id}`;
     const wide = !session && state.wide; // in a wide folder each read and write is asked, with no answer for the session
     const [title, subject, once, forSession] = {

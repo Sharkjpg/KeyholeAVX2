@@ -383,6 +383,7 @@ context is "auto" or 32,768, 49,152, 65,536, 98,304, 131,072, or 262,144 for Qwe
 | Drafts a pass (exact modes) | 3 | 1 to 8 | what the head proposes a pass (`--draft`) |
 | Pictures | on | on or off | the vision file, read when the first picture comes (`KEYHOLE_VISION`) |
 | Let the model open the preview | on | on or off | whether the model is offered its tool Show |
+| Let the model pick skills | off | on or off | whether the model is told every skill's name and what it is for, and offered its tool Skill ("Skills" below) |
 | Missing experts waited for (never waiting) | 1 | 0 to 10 | `--wait-heaviest` |
 | Least weight waited for (never waiting) | 0 | 0 to 1, steps of 0.01 | `--wait-share` |
 | The engine's port | 8080 | 1024 to 65535 | where the engine answers, on 127.0.0.1 only (`KEYHOLE_PORT`) |
@@ -416,6 +417,8 @@ for Windows, as Claude Code itself does.
 | WebSearch | a search's first 8 results (DuckDuckGo's HTML page) | may be refused by the search engine |
 | WebFetch | a web page as text | 6,000 characters a call; http and https only |
 | Show | puts a file of the folder before you, in the preview pane: as it is, its text, or its changes | inside the working folder only; once a reply; offered while the setting **Let the model open the preview** is on |
+| Ask | asks you a question with 2 to 6 options, shown as buttons under its row; your choice, or your own words, is its result | Skip answers nothing, and the model goes on without |
+| Skill | loads a skill by its name ("Skills" below) | offered while the setting **Let the model pick skills** is on |
 | an MCP server's | the tools of the one server the settings name, or three tools that find, describe and call them ("An MCP server" below) | its text, 16,000 characters a call |
 
 ## What it may do, what it asks, what it never does
@@ -429,6 +432,7 @@ for Windows, as Claude Code itself does.
 | run a command | you are asked, every time, with the command shown |
 | call a tool of the MCP server | you are asked, every time, with the server, the tool and its arguments shown |
 | find tools of the MCP server, or read one's description | it does: the host holds the server's list, and nothing is called |
+| load a skill, or ask you a question | it does: a skill's scripts run as commands, which are asked as any |
 | search the web | it does |
 | show you a file of the folder in the preview pane (Show) | it does, once a reply at most, without taking the focus |
 | read a web page | you are asked, site by site |
@@ -493,6 +497,25 @@ The engine numbers its calls anew at each start, so a conversation that goes on 
 would hold the same call id twice: the host gives a call whose id the conversation already holds a
 suffix (`toolu_1_1_2`), so that an undo, and an answer to a question, find the call they were
 asked on.
+
+## Skills
+
+A skill is a folder of instructions for a kind of task, with a `SKILL.md`, as Claude Code reads them: the skills of
+the Claude Code plugins its settings enable, yours in `~/.claude/skills`, and the working folder's in
+`.claude/skills`, each taking the place of one of the same name before it. A skill installed for Claude Code, by
+hand or by an installer run with npx, is one here too.
+
+- **`/NAME` at the start of a message** sends that skill's instructions to the model with the message. Typing `/`
+  opens a list of the skills with what each is for; Up and Down move in it, Enter or Tab takes one.
+- **Its name in a message** does the same, once a conversation: written as it is (`use ui-ux-pro-max for the page`),
+  or beside the word "skill" with spaces for its hyphens (`the ui ux pro max skill`). A name of one word counts only
+  beside "skill", so that a skill named `pdf` is not sent with every message about a PDF.
+- **With the setting Let the model pick skills**, the model is also told every skill's name and what it is for, in
+  every request (some 30 tokens a skill, 80 skills at most), and loads one itself with its tool Skill.
+
+A note under your message says which skill went with it. A skill's instructions are sent whole up to 40,000
+characters; the model reads the rest of a longer one, and the skill's other files, with Read. Its scripts run
+through Bash, and are asked about as any command (`app/host/skills.mjs`).
 
 ## An MCP server
 

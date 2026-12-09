@@ -171,8 +171,8 @@ try {
     assert.deepStrictEqual(state.show, { path: "site/index.html", view: "preview" });
     // Where the app's setting turns it off, the tool is not offered, and the system text says only what the user can preview.
     const { link } = await import("../host/engine-link.mjs"), { instructions } = await import("../host/folder.mjs");
-    assert.deepStrictEqual([link({ showing: () => false, system: "", chat: { messages: [] }, opts: {} }).base().tools.map(t => t.name).includes("Show"), link({ showing: () => true, system: "", chat: { messages: [] }, opts: {} }).base().tools.at(-1).name],
-        [false, "Show"]);
+    assert.deepStrictEqual([link({ showing: () => false, system: "", chat: { messages: [] }, opts: {} }).base().tools.map(t => t.name).includes("Show"), link({ showing: () => true, system: "", chat: { messages: [] }, opts: {} }).base().tools.map(t => t.name).includes("Show")],
+        [false, true]);
     assert.deepStrictEqual([instructions(root, "d").includes("pictures beside the chat; Show puts one there."), instructions(root, "d", false).includes("pictures beside the chat.\n")], [true, true]);
     // A reply's code block, served for its preview at an address of its own beside the folder's pages, with the probe.
     const snip = await post("/api/snippet", { text: "<!doctype html><h1>From a reply</h1>", kind: "html" }), snipText = await (await fetch(snip.address)).text();

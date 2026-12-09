@@ -13,6 +13,14 @@ const SUMMARISE = (words, kept = 0) => `The context is nearly full, and this con
     + "what is unfinished, and the next step. Facts, not a story. Call no tool."
     + (kept ? ` The last ${kept} ${kept === 1 ? "message stays" : "messages stay"} word for word after your summary: give your words to what comes before ${kept === 1 ? "it" : "them"}.` : "");
 
+/** An Ask's options as the model wrote them: a list, or the list's JSON or its lines where a value came as text; six at
+ *  most, each one line of 200 characters at most. */
+const choices = given => {
+    let list = given;
+    if (typeof list === "string") { try { list = JSON.parse(list); } catch { list = list.split("\n"); } }
+    return (Array.isArray(list) ? list : []).map(o => String(o ?? "").replace(/\s+/g, " ").trim().slice(0, 200)).filter(Boolean).slice(0, 6);
+};
+
 /** The share of the size at which a conversation is compacted at which the person is told so (`full`), and the share
  *  below which a conversation may be told again. */
 const FULL = 0.9, CLEAR = 0.8;
@@ -163,6 +171,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         const head = { type: "text", text: "[The conversation up to here was replaced by this summary of it, to make room.]\n\n" + summary }, tail = m.slice(cut);
         h.chat.messages = tail[0].role === "user" ? [{ role: "user", content: [head, ...tail[0].content] }, ...tail.slice(1)] : [{ role: "user", content: [head] }, ...tail];
         tell.patch(n, { state: "reading", ms: Date.now() - t0 });
+        h.chat.skills = []; // a skill's instructions may be gone with what was summarised: named again, it is sent again
         h.settle = { n, since: Date.now() };
         h.tally.compactions++;
         chats.save();
@@ -180,13 +189,26 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         const failed = (words, state = "error") => { tally.failed[kind] = (tally.failed[kind] ?? 0) + 1; tell.patch(n, { state, result: words, ask: null }); return result(words, true); };
         tally.calls[kind] = (tally.calls[kind] ?? 0) + 1;
         if (signal.aborted) return failed("stopped by the user before it ran", "denied");
-        if ((!TOOLS[call.name] && !own) || (call.name === "Show" && !h.showing())) return failed(`no such tool: ${call.name}`);
+        if ((!TOOLS[call.name] && !own) || (call.name === "Show" && !h.showing()) || (call.name === "Skill" && !h.picking?.())) return failed(`no such tool: ${call.name}`);
         if (call.name === "Show" && reply.shown) return failed("Show puts one file before the user a reply: the first one of this reply is shown, this one is not");
         // Not JSON and not cut by the limit: the model wrote it so, or the engine ended it so because a value held the
         // call format's own closing tag with a tag after it, where a value cannot be told from its end (results/client.md,
         // "Calls the model writes in other shapes"). A value that begins with that line is read whole.
         if (call.bad) return failed(cut ? "the reply's length limit cut this call off before its end, so it was not run. Make the call shorter: a long file goes through Write in parts"
             : "the call's arguments were not valid JSON, so it was not run. Write the call again. If a value in it holds the call format's own closing tag (a line </parameter> with a tag such as <parameter= or </function> after it), the call ended there: write that file in parts, beginning a new part at the </parameter> line");
+        // A question of the model's: its options as buttons on the page, and the person's answer, a choice or their own
+        // words, is the call's result. Never a permission: "Asks nothing" does not skip it.
+        if (call.name === "Ask") {
+            const question = String(call.input.question ?? "").trim(), options = choices(call.input.options);
+            if (!question || options.length < 2) return failed("Ask needs a question and 2 to 6 options");
+            tally.asked++;
+            tell.patch(n, { state: "asking", ask: { kind: "choose", question, options, multiple: call.input.multiple === true } });
+            const answer = await new Promise(resolve => { h.asks.set(call.id, resolve); signal.addEventListener("abort", () => resolve("deny"), { once: true }); });
+            h.asks.delete(call.id);
+            if (answer === "deny") return failed("The user did not answer. Go on as you think best, or ask in your reply.", "denied");
+            tell.patch(n, { state: "done", ask: null, result: answer });
+            return result(`The user's answer: ${answer}`);
+        }
         try {
             // What the server would run: a call_tool that names no tool of its fails here, before anyone is asked.
             const goal = own && h.mcp.offered.target(own, call.input);
@@ -235,6 +257,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         tell.working(true);
         try {
             await mcp.ready(); // the MCP server the settings name, if any: started now if it is not running
+            h.resystem?.(); // a skill installed since the last turn, where the model is told of them (start.mjs)
             if (signal.aborted) throw new Error("stopped");
             for (let cuts = 0; ;) {
                 const room = await fit(signal), content = [];

@@ -4,8 +4,6 @@
 
 # Keyhole
 
-**Big mixture-of-experts models on one gaming PC: exact, and 4 to 12 times llama.cpp's writing speed.**
-
 [![Release](https://img.shields.io/github/v/release/iTroy0/Keyhole?style=flat-square&color=2ea44f)](https://github.com/iTroy0/Keyhole/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/iTroy0/Keyhole/total?style=flat-square&color=blue)](https://github.com/iTroy0/Keyhole/releases)
 [![Stars](https://img.shields.io/github/stars/iTroy0/Keyhole?style=flat-square&color=yellow)](https://github.com/iTroy0/Keyhole/stargazers)
@@ -20,13 +18,14 @@
 
 </div>
 
-Keyhole is an inference engine written from scratch in Rust for one job: running mixture-of-experts models far
-bigger than the GPU, fast, with output you can trust. On a 16 GB Radeon and 32 GB of RAM it writes **214 tok/s** on
-Qwen4-35B-A3B and **61 tok/s** on the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file. It comes with an app
-that downloads the model, starts the engine and lets the model work in your folder.
+Keyhole is an inference engine written from scratch in Rust for mixture-of-experts models bigger than the GPU. On a
+16 GB Radeon with 32 GB of RAM it writes **244 tok/s** on Qwen4-35B-A3B and reads a 100,000-token prompt at
+**1,219 tok/s**; it runs the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file, at **61 tok/s**. It comes with an
+app that downloads the model, starts the engine and lets the model work in your folder.
 
-- **Fast.** 4.7x llama.cpp on Qwen4-35B-A3B, 12x on Qwen3.8-Flash-Next: same PC, same files, same prompt.
-- **Exact.** Every expert pick matches a 32-bit reference implementation of the model, at a KL of about 1e-9, and
+- **Fast.** 5.4x llama.cpp's writing speed on Qwen4-35B-A3B and 12x on Qwen3.8-Flash-Next, on the same PC, files and
+  prompt (below).
+- **Exact.** In the gates every expert pick matches a 32-bit reference of the model, at a KL of about 1e-9, and
   drafting never changes the text ([CONTRIBUTING.md](CONTRIBUTING.md), "The gates").
 - **Bigger than the card.** Experts live in VRAM, RAM and on the SSD, each where it pays: a 102 GB model runs on a
   16 GB GPU.
@@ -36,8 +35,9 @@ that downloads the model, starts the engine and lets the model work in your fold
 ## Benchmarks
 
 One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11), the same model files and
-1,354-token code prompt, the most likely token, replies of 3,000 tokens. Keyhole 0.1.5 as the app starts each file
-(Flash-Next: 0.1.3); llama.cpp b12977 on Vulkan at the best of its placements.
+1,354-token code prompt, the most likely token, replies of 3,000 tokens. Keyhole 0.1.5 as the app starts each file;
+Flash-Next's rows are 0.1.3's, measured in the same sitting as llama.cpp's on a freshly written file. llama.cpp b12977
+on Vulkan at the best of its placements.
 
 | | Keyhole | llama.cpp | |
 |---|---:|---:|---:|
@@ -132,6 +132,9 @@ game is to have the right 2% close at hand, and never to wait.
   moves its output a little.
 - A reply's last bits depend on which experts VRAM holds at the load, so a near tie between two tokens can fall
   differently from one load to the next.
+- Flash-Next reads experts from the SSD as it writes, so it is only as fast as the drive: the same file, aged on the
+  drive (read at 5.6 GB/s where it was 6.2 when new), wrote 52 to 56 tok/s on 0.1.5. Writing the file again in order
+  brings the speed back.
 
 The full list: [docs/limits.md](docs/limits.md). What was tried and did not pay, with numbers:
 [docs/negative-results.md](docs/negative-results.md).

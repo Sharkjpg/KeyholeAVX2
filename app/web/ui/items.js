@@ -21,7 +21,7 @@ function fold(n, part, open, summary, ...body) {
 }
 
 // What a call is about, in one line, and how it went.
-const about = (name, a) => ({ Bash: a.command, Glob: a.pattern, Grep: a.pattern, WebSearch: a.query, WebFetch: a.url }[name]
+const about = (name, a) => ({ Bash: a.command, Glob: a.pattern, Grep: a.pattern, WebSearch: a.query, WebFetch: a.url, Ask: a.question, Skill: a.name }[name]
     ?? (name.startsWith("mcp__") ? served(name, a) : a.file_path ?? a.path) ?? "");
 // An MCP server's tool: the server, then the tool it runs with its arguments, the tool it reads about, or the words it looks for.
 function served(name, a) {
@@ -43,10 +43,12 @@ function outcome(item) {
     if (item.name === "Glob") return result === "no files" ? "none" : many(result.split("\n").length, "file");
     if (item.name === "Grep") return result === "no matches" ? "none" : many(result.split("\n").length, "line");
     if (item.name === "Show") return "shown";
+    if (item.name === "Ask") return "answered";
+    if (item.name === "Skill") return "loaded";
     return "done";
 }
 // The word before what a call is about: what it does, as the mockup's rows say it.
-const VERBS = { Read: "Read", Write: "Write", Edit: "Edit", Bash: "Run", Glob: "Find", Grep: "Search", WebSearch: "Web search", WebFetch: "Fetch", Show: "Show" };
+const VERBS = { Read: "Read", Write: "Write", Edit: "Edit", Bash: "Run", Glob: "Find", Grep: "Search", WebSearch: "Web search", WebFetch: "Fetch", Show: "Show", Ask: "Asks", Skill: "Skill" };
 
 /** What a call that is still being written will do, as far as its arguments have come: the file's content, an
  *  edit's new text, a command. The block has a scroll of its own and follows its end only while it is at its end. */

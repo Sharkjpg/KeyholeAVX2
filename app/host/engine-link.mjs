@@ -32,8 +32,9 @@ export function link(h) {
     const refusal = async res => { const said = await res.text(); try { return JSON.parse(said).error.message; } catch { return `the engine answered ${res.status}`; } };
     // The same bytes in every request of a session: the engine keeps its context only as far as a prompt starts as the last one did.
     // An MCP server adds its words to the system text and its tools after the host's own, the same while it runs. The tool
-    // Show is offered while the app's setting lets the model open the preview (start.mjs, `showing`).
-    const tools = () => (h.showing?.() === false ? DECLARED.filter(t => t.name !== "Show") : DECLARED);
+    // Show is offered while the app's setting lets the model open the preview (start.mjs, `showing`), and Skill while
+    // the app's setting lets the model pick skills (`picking`).
+    const tools = () => DECLARED.filter(t => (t.name !== "Show" || h.showing?.() !== false) && (t.name !== "Skill" || h.picking?.() === true));
     const base = () => ({ model: "keyhole", system: h.mcp?.offered ? `${h.system}\n\n${h.mcp.offered.instructions}` : h.system,
         tools: h.mcp?.offered ? [...tools(), ...h.mcp.declared] : tools(), messages: h.chat.messages, output_config: { effort: h.opts.effort } });
     async function count(signal) {

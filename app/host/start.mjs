@@ -24,6 +24,7 @@ import { mcpLink } from "./mcp-link.mjs";
 import { previewServer } from "./preview.mjs";
 import { routes } from "./routes.mjs";
 import { serve } from "./server.mjs";
+import { listed, sent, skills } from "./skills.mjs";
 import { reader } from "./status.mjs";
 import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
@@ -59,6 +60,24 @@ export async function start(opts) {
         preview: null, appOrigin: "", // the live preview's own server (preview.mjs), and the app's page's origin, to which it posts
         previewNetwork: true, // whether a preview's page may load and send beyond that server: the pane's switch, on at each start
     };
+    // Whether the model is offered the tool Skill and told the skills' names: the app's setting "Let the model pick
+    // skills"; off without the app. The system text is made again, its day kept, where what it says may have changed:
+    // a setting, the folder, a skill installed since (each turn looks). Only a change makes the engine read it again.
+    h.picking = () => opts.app?.settings?.get().pickSkills === true;
+    h.resystem = (show = h.showing(), pick = h.picking()) => {
+        const day = /Today is (\S+)\./.exec(h.system)?.[1], list = pick ? listed(skills(h.root)) : "";
+        const now = instructions(h.root, day, show) + (list && "\n" + list);
+        if (now !== h.system) h.system = now;
+    };
+    h.resystem();
+    // The tool Skill: a skill of the working folder by its name, sent once a conversation by the person's naming it
+    // (routes.mjs) and as often as the model loads it.
+    h.env.skill = name => {
+        const skill = skills(h.root).find(s => s.name.toLowerCase() === name.trim().replace(/^\//, "").toLowerCase());
+        if (!skill) throw new Error(`there is no skill named ${name}: the system text lists them`);
+        h.chat.skills = [...new Set([...(h.chat.skills ?? []), skill.name])];
+        return sent(skill, "model");
+    };
     h.dev = devServers(h); // the dev servers the person starts from the preview pane (dev-server.mjs)
     const whenEnded = new Promise(resolve => (ended = resolve));
     const tell = pageEvents(h), chats = chatFiles(h, tell), mcp = mcpLink(h, tell), link = engineLink(h);
@@ -85,7 +104,8 @@ export async function start(opts) {
             if (fold(dir) === fold(h.root)) return;
             process.chdir(dir);
             h.root = fs.realpathSync(dir);
-            h.system = instructions(h.root, undefined, h.showing());
+            h.system = "";
+            h.resystem(); // this folder's skills, and today
             watch.follow();
             Object.assign(h.allowed, { write: false, commands: new Set(), sites: new Set(), folders: [], calls: new Set(), wide: wide(h.root) });
             h.env.ceiling = ceiling(h.root);
@@ -97,8 +117,7 @@ export async function start(opts) {
         effort(word) { if (opts.effort !== word) { opts.effort = word; tell.emit(tell.snapshot()); } },
         settings(now) {
             if (h.mcp && now.mcp !== h.mcp.name) mcp.unserve(); // another MCP server, or none: this one ends now
-            const day = /Today is (\S+)\./.exec(h.system)?.[1]; // the system text as it was but for the tool Show
-            if (h.system !== instructions(h.root, day, now.showPreview !== false)) h.system = instructions(h.root, day, now.showPreview !== false);
+            h.resystem(now.showPreview !== false, now.pickSkills === true); // the tool Show, and the skills' list
         },
         port(number) { h.engine = new URL(`http://127.0.0.1:${number}`); h.allowed.ports[0] = number; }, // the web tools never fetch it
         started() { keep?.started(); Object.assign(h, { status: readLog(), ready: false, used: 0 }); },

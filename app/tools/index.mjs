@@ -43,5 +43,12 @@ export const TOOLS = {
         run: (a, env) => page(String(a.url ?? ""), Math.max(0, Math.trunc(Number(a.start) || 0)), within(String(a.url ?? ""), env.ports)) },
     Show: { description: "Show the user a file of the working folder beside the chat: view preview (a page with its CSS and scripts, Markdown, SVG, a picture), code, or changes. Not asked; once a reply.",
         properties: { path: { type: "string" }, view: { type: "string", enum: VIEWS } }, required: ["path"], run: show },
+    // The person's choice: the host shows the question and its options and waits for the answer (host/turn.mjs, `ask`).
+    Ask: { description: "Ask the user to choose when what to do depends on what they want: a question and 2 to 6 short options (multiple: they may pick several). They may also answer in their own words. Their answer is the result.",
+        properties: { question: { type: "string" }, options: { type: "array", items: { type: "string" } }, multiple: { type: "boolean" } }, required: ["question", "options"],
+        run: () => { throw new Error("the host asks this question itself"); } },
+    // Offered while the app's setting "Let the model pick skills" is on (host/skills.mjs); the system text lists them.
+    Skill: { description: "Load a skill the system text lists, by its name: instructions to follow for the request.",
+        properties: { name: { type: "string" } }, required: ["name"], run: (a, env) => env.skill(String(a.name ?? "")) },
 };
 export const DECLARED = Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, input_schema: { type: "object", properties: t.properties, required: t.required } }));

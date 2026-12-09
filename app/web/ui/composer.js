@@ -8,8 +8,44 @@ import { viewable, viewing } from "./viewer.js";
 
 const pending = []; // pictures waiting to be sent
 let added = 0, drawnAdded = -1; // a count of the changes to `pending`, and the one its thumbnails were drawn at
-const box = el("textarea", { class: "box", rows: 2, placeholder: "Ask Keyhole to change, explain or run something…", "aria-label": "Your message",
-    oninput: () => { tall(); drawComposer(); }, onkeydown: e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } });
+const box = el("textarea", { class: "box", rows: 2, placeholder: "Ask Keyhole to change, explain or run something… (/ for a skill)", "aria-label": "Your message",
+    oninput: () => { tall(); drawComposer(); drawMenu(); }, onkeydown: e => { if (!steer(e) && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } },
+    onblur: () => { menu.hidden = true; } });
+
+// The skills "/" offers at the start of a message (host/skills.mjs), as the host lists them, asked again after some
+// seconds: one installed meanwhile comes in. Up and Down move in the list, Enter or Tab takes one, Esc closes it.
+const menu = el("div", { class: "slash-menu", role: "listbox", "aria-label": "Skills", hidden: true });
+let skillList = null, skillAsked = 0, menuAt = 0, menuShown = [];
+const slashWord = () => /^\/([A-Za-z0-9._-]*)$/.exec(box.value)?.[1].toLowerCase() ?? null;
+async function drawMenu() {
+    const word = slashWord();
+    if (word === null) return void (menu.hidden = true);
+    if (!skillList || Date.now() - skillAsked > 10000) {
+        skillAsked = Date.now();
+        const answer = await post("/api/skills");
+        skillList = answer.status === 200 ? answer.skills : [];
+        if (slashWord() !== word) return; // typed on meanwhile: that input draws it
+    }
+    const name = s => s.name.toLowerCase();
+    menuShown = [...skillList.filter(s => name(s).startsWith(word)), ...skillList.filter(s => !name(s).startsWith(word) && name(s).includes(word))].slice(0, 8);
+    menuAt = Math.min(menuAt, Math.max(0, menuShown.length - 1));
+    fill(menu, menuShown.length ? menuShown.map((s, i) => el("div", { class: "slash-item" + (i === menuAt ? " on" : ""), role: "option", "aria-selected": String(i === menuAt),
+        onmousedown: e => { e.preventDefault(); take(s.name); } }, el("span", { class: "slash-name" }, "/" + s.name), el("span", { class: "slash-says" }, s.description)))
+        : el("div", { class: "slash-none" }, skillList.length ? "No skill of that name." : "No skills installed. Keyhole reads them from ~/.claude/skills and the working folder's .claude/skills."));
+    menu.hidden = false;
+}
+const take = name => { box.value = `/${name} `; menu.hidden = true; tall(); drawComposer(); box.focus(); };
+/** A key the open menu takes: true where it did. */
+function steer(e) {
+    if (menu.hidden) return false;
+    if (e.key === "Escape") { menu.hidden = true; e.preventDefault(); e.stopPropagation(); return true; }
+    if (!menuShown.length) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { menuAt = (menuAt + (e.key === "ArrowDown" ? 1 : menuShown.length - 1)) % menuShown.length; drawMenu(); }
+    else if ((e.key === "Enter" && !e.shiftKey && !e.isComposing) || e.key === "Tab") take(menuShown[menuAt].name);
+    else return false;
+    e.preventDefault();
+    return true;
+}
 const waiting = el("div", { class: "pending" }), action = el("span", { class: "action" });
 const picker = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true, onchange: e => { attach(e.target.files); e.target.value = ""; } });
 const more = el("button", { type: "button", class: "icon-btn", "aria-label": "Add a picture",
@@ -19,7 +55,7 @@ const asksSwitch = el("label", { class: "switch asks" }, asks, asksWords);
 const under = el("p", { class: "under" });
 const claudeBar = el("p", { class: "claude-bar", role: "status", hidden: true });
 export const composer = el("footer", { class: "composer" }, jump, el("div", { class: "column" }, claudeBar, statusLine, waiting,
-    el("div", { class: "entry" }, box, el("div", { class: "controls" }, more, picker, asksSwitch, action)), under));
+    el("div", { class: "entry" }, menu, box, el("div", { class: "controls" }, more, picker, asksSwitch, action)), under));
 export const focusBox = () => box.focus();
 
 function tall() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 260) + "px"; }

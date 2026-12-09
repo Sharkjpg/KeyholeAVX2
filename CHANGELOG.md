@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### The app (`app/`)
+
+- **Skills**, as Claude Code reads them: its enabled plugins', `~/.claude/skills` and the working folder's
+  `.claude/skills`. `/NAME` at the start of a message sends a skill's instructions with it, and `/` opens a list of
+  them in the message box; a skill's name in a message sends it once a conversation (written as it is, or beside the
+  word "skill"). The setting **Let the model pick skills** (off) tells the model every skill's name and what it is
+  for, and offers it the tool Skill (`docs/app.md`, "Skills").
+- **The model can ask you to choose** (its tool Ask): a question with 2 to 6 options, shown as buttons under its row,
+  with a line for your own words and Skip; your answer is the call's result.
+
 ## 0.1.5 (2026-12-09)
 
 Qwen4-35B-A3B writes and reads faster. On the README's code prompt UD-IQ4_XS writes 244 tok/s, where 0.1.4 wrote 214,

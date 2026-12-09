@@ -102,6 +102,9 @@ details.tool img { max-width: 100%; max-height: 280px; border-radius: 6px; }
 .ask-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .ask-buttons .btn.risky { color: var(--bad); border-color: transparent; }
 .ask-buttons .apart { margin-left: auto; } /* everything, apart from the answers about this one call */
+.ask-buttons.several { flex-direction: column; gap: 4px; }
+.ask-option { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.ask-own { flex: 1 1 220px; min-width: 0; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; }
 
 /* The page before anything is said. */
 .column.blank { flex: 1; justify-content: center; }
@@ -135,7 +138,15 @@ details.tool img { max-width: 100%; max-height: 280px; border-radius: 6px; }
 .shot { position: relative; }
 .shot img { width: 56px; height: 56px; object-fit: cover; border-radius: 7px; border: 1px solid var(--edge); }
 .shot button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border: 1px solid var(--edge); border-radius: 50%; background: var(--card); color: var(--text); cursor: pointer; font-size: 12px; line-height: 1; }
-.entry { border: 1px solid var(--edge); border-radius: 14px; background: var(--card); padding: 10px 10px 8px 12px; }
+.entry { position: relative; border: 1px solid var(--edge); border-radius: 14px; background: var(--card); padding: 10px 10px 8px 12px; }
+/* The skills "/" offers, over the message box (ui/composer.js). */
+.slash-menu { position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); max-height: 280px; overflow-y: auto; z-index: 5; padding: 4px;
+    border: 1px solid var(--edge); border-radius: 10px; background: var(--card); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25); }
+.slash-item { display: flex; gap: 10px; align-items: baseline; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.slash-item.on, .slash-item:hover { background: var(--hover); }
+.slash-name { font-weight: 600; white-space: nowrap; }
+.slash-says, .slash-none { color: var(--faint); font-size: var(--small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.slash-none { padding: 5px 8px; white-space: normal; }
 .entry:focus-within { border-color: var(--accent); }
 .box { display: block; width: 100%; min-height: 44px; max-height: 260px; padding: 2px 0; border: 0; border-radius: 0; background: transparent; resize: none; line-height: 20px; } /* whole pixels: the box is as tall drawn by its rows as by its text */
 .box:focus { outline: none; }

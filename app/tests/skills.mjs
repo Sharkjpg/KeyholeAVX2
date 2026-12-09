@@ -1,0 +1,55 @@
+// The skills (host/skills.mjs): a SKILL.md's head read, the person's and the folder's skills found, what a message
+// asks for, what the model is sent and told. No engine, no window:  node app/tests/skills.mjs
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MOST, listed, parse, sent, skills, wanted } from "../host/skills.mjs";
+
+const top = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-skills-")), home = path.join(top, "home"), root = path.join(top, "work");
+const put = (dir, text) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, "SKILL.md"), text); };
+try {
+    // The head: plain, quoted and block values; a folder's name where the head names none; CRLF and a BOM.
+    assert.deepEqual(parse("---\nname: a-b\ndescription: Does a thing.\n---\nBody\n").description, "Does a thing.");
+    assert.equal(parse("﻿---\r\nname: \"q\"\r\ndescription: 'x y'\r\n---\r\nBody").name, "q");
+    assert.equal(parse("---\ndescription: >\n  one\n  two\n---\nB", "folder").description, "one two");
+    assert.equal(parse("---\ndescription: >\n  one\n  two\n---\nB", "folder").name, "folder");
+    assert.equal(parse("No head at all", "f").body, "No head at all");
+    assert.equal(parse("---\nname: n\n---\nline one").skip, 3);
+
+    put(path.join(home, ".claude", "skills", "ui-ux-pro-max"), "---\nname: ui-ux-pro-max\ndescription: Design pages that look good.\n---\nUse a grid.\n");
+    put(path.join(home, ".claude", "skills", "pdf"), "---\nname: pdf\ndescription: Read and fill PDFs.\n---\nUse pdftotext.\n");
+    put(path.join(home, ".claude", "skills", "shared"), "---\nname: shared\ndescription: The person's.\n---\nTheirs.\n");
+    put(path.join(root, ".claude", "skills", "shared"), "---\nname: shared\ndescription: The folder's.\n---\nThe folder's own.\n");
+    put(path.join(home, ".claude", "skills", "bad name!"), "---\nname: bad name!\n---\nx\n");
+    fs.mkdirSync(path.join(home, ".claude", "skills", "empty"), { recursive: true });
+    const list = skills(root, home);
+    assert.deepEqual(list.map(s => s.name), ["pdf", "shared", "ui-ux-pro-max"], "a folder without SKILL.md and a name / cannot start are passed over");
+    assert.equal(list.find(s => s.name === "shared").description, "The folder's.", "the working folder's skill takes the person's place");
+
+    // What a message asks for.
+    const names = words => wanted(words, list).map(w => `${w.how}:${w.skill.name}`);
+    assert.deepEqual(names("/pdf fill this form"), ["slash:pdf"]);
+    assert.deepEqual(names("/PDF"), ["slash:pdf"]);
+    assert.deepEqual(names("/nothing like this"), []);
+    assert.deepEqual(names("use ui-ux-pro-max for the page"), ["named:ui-ux-pro-max"]);
+    assert.deepEqual(names("make it with the UI UX pro max skill"), ["named:ui-ux-pro-max"], "beside 'skill', spaces and hyphens alike");
+    assert.deepEqual(names("make it with the UI UX pro max look"), [], "without 'skill', only as it is written");
+    assert.deepEqual(names("USE UI-UX-PRO-MAX."), ["named:ui-ux-pro-max"]);
+    assert.deepEqual(names("make a pdf of it"), [], "a one-word name alone is not asked for");
+    assert.deepEqual(names("use the pdf skill"), ["named:pdf"]);
+    assert.deepEqual(names("the ui-ux-pro-maximal look"), [], "a name inside a longer word is not one");
+
+    // What the model is sent, and told.
+    const said = sent(list.find(s => s.name === "ui-ux-pro-max"));
+    assert.match(said, /^\[The skill ui-ux-pro-max, which the user asked for\. Its folder is .+ui-ux-pro-max: /);
+    assert.match(said, /Use a grid\.$/);
+    put(path.join(home, ".claude", "skills", "long"), "---\nname: long\n---\n" + "a line of a long skill\n".repeat(4000));
+    const long = sent(skills(root, home).find(s => s.name === "long"), "model");
+    assert.ok(long.length < MOST + 600 && /which you loaded/.test(long) && /Read it from line \d+ on\.\]$/.test(long), "a long skill is cut, and says where the rest is");
+    assert.match(listed(list), /^- Skills: .+\n  pdf: Read and fill PDFs\.\n  shared: The folder's\.\n  ui-ux-pro-max: Design pages that look good\.$/);
+    assert.equal(listed([]), "");
+    console.log("ok: skills read, asked for, sent and listed");
+} finally {
+    fs.rmSync(top, { recursive: true, force: true });
+}

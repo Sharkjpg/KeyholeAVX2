@@ -5,6 +5,7 @@ import { PICTURES } from "../tools/read.mjs";
 import { fresh } from "./chats.mjs";
 import { devScript } from "./dev-server.mjs";
 import { HEADERS } from "./server.mjs";
+import { sent, skills, wanted } from "./skills.mjs";
 import { shellClose } from "./shell.mjs";
 
 /** The calls of the host's state `h` (start.mjs), with its parts: the page's events, the conversations' files, the turns
@@ -40,9 +41,16 @@ export function routes(h, { tell, chats, turns, changes }) {
             if (images.length && !h.env.sees) throw fail(400, "this model does not see pictures");
             const pictures = images.map(i => ({ media_type: i.media_type, data: i.data }));
             h.chat.title ||= (words.trim().replace(/\s+/g, " ") || "A picture").slice(0, 60);
+            // The skills this message asks for (skills.mjs): "/NAME" at its start, sent each time; a skill named in it,
+            // once a conversation. Their instructions go before the person's words.
+            const taken = wanted(words, skills(h.root)).filter(w => w.how === "slash" || !(h.chat.skills ?? []).includes(w.skill.name)).flatMap(w => {
+                try { return [{ name: w.skill.name, text: sent(w.skill) }]; } catch { return []; }
+            });
+            h.chat.skills = [...new Set([...(h.chat.skills ?? []), ...taken.map(s => s.name)])];
             tell.add({ t: "user", text: words, ...(pictures.length && { pictures }) });
+            for (const s of taken) tell.add({ t: "note", kind: "skill", text: `The skill ${s.name} goes to the model with this message.` });
             turns.push("user", [...h.notes.map(note => ({ type: "text", text: note })), ...pictures.map(source => ({ type: "image", source: { type: "base64", ...source } })),
-                ...(words.trim() ? [{ type: "text", text: words }] : [])]);
+                ...taken.map(s => ({ type: "text", text: s.text })), ...(words.trim() ? [{ type: "text", text: words }] : [])]);
             h.notes = [];
             chats.save();
             turns.turn().catch(() => h.log("a turn ended with a failure of the host's own"));
@@ -83,6 +91,15 @@ export function routes(h, { tell, chats, turns, changes }) {
             h.asks.get(b.id)(b.choice);
             return {};
         },
+        // The answer to a question of the model's (the tool Ask): one of its options, or the person's own words.
+        "POST /api/choose": b => {
+            const item = h.chat.items.find(i => i.id === b.id), text = String(b.text ?? "").trim().slice(0, 2000);
+            if (!h.asks.has(b.id) || item?.ask?.kind !== "choose" || !text) throw fail(400, "no such question");
+            h.asks.get(b.id)(text);
+            return {};
+        },
+        // The skills the message box offers after "/" (skills.mjs): each one's name and what it is for.
+        "POST /api/skills": () => ({ skills: skills(h.root).map(({ name, description }) => ({ name, description })) }),
         "POST /api/allow": b => { turns.allow(b.all === true); return {}; },
         "POST /api/new": () => { idle(); begin(fresh(h.root)); return {}; },
         "POST /api/open": b => { idle(); begin(chats.load(String(b.id))); return {}; },
