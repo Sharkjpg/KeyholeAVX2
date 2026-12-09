@@ -140,6 +140,13 @@ try {
     // A context of 262,144 is Qwen4-35B-A3B's alone (above: refused for qwen), with its keys and values in 16 bits there.
     assert.deepStrictEqual([state.app.contextsOf.qwen.at(-1), state.app.contextsOf["qwen4-35b-q4"].at(-1)], [131072, 262144]);
     assert.deepStrictEqual([131072, 262144].map(n => plan("qwen4-35b-exact", { KEYHOLE_CTX: String(n) }, repo).env.KEYHOLE_KV16), [undefined, "1"]);
+    // Past 131,072 the 4-bit-experts file made on this PC keeps the old positions' keys and values in RAM (KEYHOLE_KVRAM),
+    // unless the settings' switch says 0; the other files do not (here an empty file stands in for the made one).
+    const made = STARTS.find(s => s.word === "qwen4-35b-q4").file, stand = path.join(home, "kvram-models");
+    fs.mkdirSync(path.join(stand, made.folder), { recursive: true });
+    fs.writeFileSync(path.join(stand, made.folder, made.shards[0].name), "");
+    assert.deepStrictEqual([["131072"], ["262144"], ["262144", "0"]].map(([n, set]) => plan("qwen4-35b-q4", { KEYHOLE_CTX: n, KEYHOLE_MODELS: stand, ...(set && { KEYHOLE_KVRAM: set }) }, repo).env?.KEYHOLE_KVRAM)
+        .concat(["qwen4-35b-iq4xs", "qwen4-35b-exact"].map(word => plan(word, { KEYHOLE_CTX: "262144" }, repo).env.KEYHOLE_KVRAM)), [undefined, "1", "0", undefined, undefined]);
     // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
     assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
 
