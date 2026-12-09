@@ -36,13 +36,13 @@ that downloads the model, starts the engine and lets the model work in your fold
 ## Benchmarks
 
 One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11), the same model files and
-1,354-token code prompt, the most likely token, replies of 3,000 tokens. Keyhole 0.1.4 as the app starts each file
+1,354-token code prompt, the most likely token, replies of 3,000 tokens. Keyhole 0.1.5 as the app starts each file
 (Flash-Next: 0.1.3); llama.cpp b12977 on Vulkan at the best of its placements.
 
 | | Keyhole | llama.cpp | |
 |---|---:|---:|---:|
-| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **214.4 tok/s** | 45.5 tok/s | **4.7x** |
-| Qwen4-35B-A3B: reading a 100,000-token prompt | **830 tok/s**, 987 on its 4-bit-experts file | not run | |
+| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **244.4 tok/s** | 45.5 tok/s | **5.4x** |
+| Qwen4-35B-A3B: reading a 100,000-token prompt | **1,219 tok/s**, 1,308 on its 4-bit-experts file | not run | |
 | **Qwen3.8-Flash-Next** (IQ4_NL, 102 GB): writing | **61.5 tok/s** | 5.3 tok/s | **12x** |
 | Qwen3.8-Flash-Next: writing, exact mode | **36.0 tok/s** | 5.3 tok/s | **7x** |
 | Qwen3.8-Flash-Next: reading the prompt | **211 to 213 tok/s** | 21.5 tok/s | **10x** |
@@ -50,9 +50,8 @@ One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows
 Every Keyhole number is exact output except Flash-Next's default mode, which stands in for the few experts only the
 SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/vs-llamacpp.md).
 
-> **Since 0.1.4, on `main`:** UD-IQ4_XS writes the same reply at about 243 tok/s. At a full context's load it reads
-> 100,000 tokens at 1,060 tok/s where 0.1.4 read 838, and long prompts now run on the card's matrix units too, 13% faster
-> again on 50,000 tokens. What changed: [CHANGELOG.md](CHANGELOG.md).
+> **0.1.5 against 0.1.4:** writing 14% faster (214.4 tok/s then), reading 100,000 tokens 47% faster (830 then), long
+> prompts on the card's matrix units, and a rare fault fixed. What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## The app
 

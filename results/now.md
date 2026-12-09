@@ -2,7 +2,7 @@
 
 The current numbers in one place, each with where it was measured. The records around this page
 say how each came to be; when a newer measurement replaces one here, this page changes with it.
-Last brought up to date: on 2026-12-08, Qwen4-35B-A3B's reading and writing after the fifth round and its new
+Last brought up to date: on 2026-12-09, Qwen4-35B-A3B's numbers of the 0.1.5 release (below, "0.1.5"); on 2026-12-08, its reading and writing after the fifth round and its new
 drafting head, measured on `da90ee6` (below, "After the fifth round"); on 2026-12-07, its reading and writing on
 `2442db6` ("Reading and writing after the fourth round"); the rest of its section and the defaults on
 2026-12-05, from the records and nothing re-measured; the Qwen3.8-Flash-Next sections were not re-checked:
@@ -20,6 +20,11 @@ Flash-Next's architecture smaller: 40 layers of 256 experts, 35 billion weights;
 [qwen4-35b.md](qwen4-35b.md), its files [quants.md](quants.md) (unsloth's) and [models.md](models.md).
 The numbers below are single runs of the most likely token, a context of 32,768 unless a line says
 otherwise.
+
+**0.1.5** (2026-12-09; the release's engine as the app starts each file, [vs-llamacpp.md](vs-llamacpp.md), "Keyhole
+0.1.5"): UD-IQ4_XS writes the code prompt's 3,000-token reply at **244.37 and 243.76 tok/s** and reads that prompt at
+957.24 and 934.09; a 100,000-token prompt is read at **1,219.30 tok/s** on UD-IQ4_XS and 1,308.08 on the
+4-bit-experts file (a context of 131,072).
 
 **The gate.** Each file against the lab's 32-bit reference of its own weights, `verify ... --vram-gb 9
 --still`, a token at a time and as a batch: the 8-bit file all 1,840 picks the lab's, the same most

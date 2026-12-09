@@ -1162,10 +1162,14 @@ impl Qwen4 {
     }
 
     /// Whether the CPU may take VRAM's experts that RAM holds where the GPU is a pair's bound
-    /// (`scratch_choice`): unless KEYHOLE_VRAM_CPU is 0.
+    /// (`scratch_choice`): where RAM holds every expert VRAM does not, as on the Qwen4-35B-A3B files
+    /// it was measured on, and unless KEYHOLE_VRAM_CPU is 0. Where some experts come from the drive
+    /// (Flash-Next), the CPU's part of a piece has those to read as well, and the experts lent to it
+    /// made the code prompt's read slower: 173.39 tok/s for 196.48 without them.
     fn vram_to_cpu(&self) -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("KEYHOLE_VRAM_CPU").map_or(true, |v| v != "0"))
+        let whole = self.store.slots >= (self.layers * self.experts).saturating_sub(self.in_vram);
+        whole && *ON.get_or_init(|| std::env::var("KEYHOLE_VRAM_CPU").map_or(true, |v| v != "0"))
     }
 
     /// Where the GPU takes RAM's experts itself (direct.rs): the experts of layer `l` of a long piece

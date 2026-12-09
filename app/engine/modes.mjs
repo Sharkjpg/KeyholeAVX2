@@ -51,6 +51,10 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         const head = path.join(models, FLASH, "mtp-Qwen3.8-Flash-Next-Q4_0.gguf");
         const drafts = file.kind === "flash" && env.KEYHOLE_HEAD !== "0" && wanted(head, "mtp-Qwen3.8-Flash-Next-Q4_0") ? ["--head", head] : [];
         const fast = word === "qwen" ? ["--no-wait", "0", ...drafts] : drafts;
+        // A long prompt's products stay off the card's matrix units: measured a gain on Qwen4-35B-A3B's files only, and
+        // Flash-Next's code prompt read 193 tok/s without them and 181 with them in exact mode (KEYHOLE_MMA;
+        // results/qwen-read.md, "Flash-Next on the 0.1.5 release's engine").
+        vars.KEYHOLE_MMA = env.KEYHOLE_MMA ?? "0";
         if (file.kind === "flash-q8" && !there(path.join(models, file.folder, file.shards[1].name))) return { error: `qwen-q8 needs the model's 8-bit file, both parts, in ${path.join(models, FLASH)} (docs/setup.md)` };
         const warm = warmOf("results/cache/qwen-engine/warm-wiki-1200.bin", "engine/fixtures/qwen-warm-wiki-1200.bin");
         args = [model, warm, "--ctx", ctx, "--ram-gb", ram(24), ...fast, ...sees(path.join(models, FLASH, "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf"), "mmproj-Qwen3.8-Flash-Next-Q8_0"), ...extra];

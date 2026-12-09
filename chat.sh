@@ -73,6 +73,9 @@ case "$word" in
         # for a layer's heaviest missing expert as it always did. Waiting less (`--wait-heaviest 1 --wait-share 0.16`)
         # is a quarter faster on the same kind of reply and the model acts worse with it (results/qwen.md): no word here.
         head=$models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_0.gguf
+        # A long prompt's products stay off the card's matrix units, measured a gain on Qwen4-35B-A3B's files only
+        # (KEYHOLE_MMA; results/qwen-read.md, "Flash-Next on the 0.1.5 release's engine").
+        export KEYHOLE_MMA=${KEYHOLE_MMA:-0}
         case "$word" in
             qwen) fast=(--no-wait 0)
                   [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && fast+=(--head "$head") ;;

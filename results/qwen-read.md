@@ -1744,3 +1744,33 @@ read waits for the CPU's experts and the drive.
 - The kernels are written for this driver's subgroups of 64 threads, 4 components a thread; a kernel that
   finds another number writes NaN for every output, which a read shows at once. No other driver was
   tried. A served session, the unit tests and the gates beyond the 46-token ones above were not run here.
+
+## Flash-Next on the 0.1.5 release's engine: the CPU's VRAM experts and the matrix units (2026-12-09)
+
+Flash-Next's code prompt (1,354 tokens, read as one piece) and 3,000 tokens never waiting, as the app starts the file
+(`results/cache/lead/flash014.sh`: `$E run $MFLASH $WARMQ $P --tokens 3000 --ctx 32768 --ram-gb 24 --no-wait 0 --head
+$HF`, spare 0.6), one run a rig job, the release engine of 0.1.5 against 0.1.4's (`Keyhole-0.1.4/bin`), the drive at
+5.54 to 5.67 GB/s at each load:
+
+| Engine, switches | the prompt, tok/s | written, tok/s |
+|---|---|---|
+| 0.1.4 | 194.99 | 59.42 |
+| 0.1.5 | 173.39 | 55.92 |
+| 0.1.5, `KEYHOLE_MMA=0` | 181.05 | 55.90 |
+| 0.1.5, the round's fourteen new switches at 0 | 193.29 | 59.12 |
+| 0.1.5, `KEYHOLE_BALANCE`, `VRAM_CPU`, `LONG_SCORES`, `MMA` at 0 | 183.99 | 58.79 |
+| 0.1.5, `KEYHOLE_VRAM_CPU=0` | 196.48 | 57.54 |
+| 0.1.5 with the CPU's VRAM experts only where RAM holds every expert VRAM does not (`batch.rs` `vram_to_cpu`) | 190.36 | 51.72 |
+
+The CPU taking VRAM's experts that RAM holds, priced on Qwen4-35B-A3B's files where RAM holds every expert VRAM lacks,
+made Flash-Next's read 12% slower: its CPU also reads the experts only the drive holds. It now applies only where RAM
+holds them all. Never waiting, a run's written speed follows the drive's timing (the text is its own; 0.1.4's sitting
+had two runs of one engine 24% apart, `results/vs-llamacpp.md`), so exact mode, which writes the same text every run,
+compared the writing (`results/cache/lead/flashx.sh`, 1,000 tokens, one rig job): 0.1.5 32.59 tok/s, 0.1.4 32.25.
+
+The matrix units on the same prompt in exact mode, 200 tokens, in turn in one rig job (the same text in all three): on
+181.23 tok/s (the job's first load, the drive at 5.20 GB/s), off 193.14 (5.64), the dense products alone 185.80 (5.63).
+The units were measured a gain on Qwen4-35B-A3B's files only; the app and the launchers start Flash-Next with
+`KEYHOLE_MMA=0`. Not settled: a run's spread here is near the difference, and the first load of a rig job reads the
+drive slower.
+

@@ -2238,6 +2238,11 @@ turn): 243.26 tok/s with the engine's floors, 244.75 with 0.5 and 0.5 (746 and 7
 pass), the same 3,000 tokens (the md5 of their list the same). The app and `chat.sh` start the files in 4 or 5 bits
 with 0.5 and 0.5 now.
 
+Past the third draft, 0.8 for the 0.9 the app gives (`KEYHOLE_DEEP`), with the floors at 0.5, on the code reply (one
+job, the two in turn): 243.07 tok/s for 246.43, 698 passes for 711 (4.30 and 4.22 tokens a pass); the text the same
+to token 2,276, where a near tie fell the other way at that load (6,432 and 6,446 experts in VRAM; the record above
+met the same token at 5 drafts). A position past a pass's fourth costs more than the drafts there keep: 0.9 stays.
+
 **Not checked:** the 8-bit file, where a further position costs the CPU more experts; Flash-Next, whose floors stay;
 a served session of calls; one run each, so differences under 1% are not settled.
 

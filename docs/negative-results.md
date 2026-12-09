@@ -332,6 +332,9 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   few percent of a thinking reply's speed (an estimate), and the text for a seed would no longer be the text without
   the head. What paid instead was the floor: drafts from a confidence of 0.5 on these files, the same text, 158.8 to
   165.2 tok/s. (`results/qwen4-35b.md`, "The head's drafts kept by rejection sampling".)
+- **Drafts past the third from a confidence of 0.8** (measured on Qwen4-35B-A3B, 2026-12-09). The app's 0.9 against
+  0.8 on the code reply: 246.43 tok/s against 243.07, though 0.8 wrote it in 698 passes for 711. (`results/qwen4-35b.md`,
+  "The head's floor on the files VRAM and RAM hold".)
 
 ## The mode that never waits
 

@@ -1,4 +1,4 @@
-# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05; Keyhole again 2026-12-08)
+# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05; Keyhole again 2026-12-08 and 2026-12-09)
 
 Both engines on the reference PC (`rig.json`) in one sitting, one run each, on the two models'
 files that the app offers first: Qwen4-35B-A3B's UD-IQ4_XS (unsloth's, 32 GB) and
@@ -6,10 +6,38 @@ Qwen3.8-Flash-Next's IQ4_NL (102 GB). The prompt is the code prompt (`engine/fix
 1,354 tokens), and the reply is the most likely token each time (temperature 0). Keyhole is `main` at
 `bc029ff`, as the app starts each file; llama.cpp is build b12977 (`1579b0254`), its prebuilt Vulkan
 release for Windows (`tools/llama.cpp/b12977-vulkan`, as in `qwen4-35b.md`, "On llama.cpp"), on the
-same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3 and for 0.1.4, with replies
+same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3, 0.1.4 and 0.1.5, with replies
 of 3,000 tokens (the next sections); llama.cpp's was not, its build being the same. llama.cpp was given the placements it offers:
 its automatic fit, and experts kept on the CPU layer by layer (`-ncmoe`) over a sweep; the table
 gives its best of each.
+
+## Keyhole 0.1.5, writing 3,000 tokens (2026-12-09)
+
+The 0.1.5 release's engine, built as `app/release/pack.mjs` says, as the app starts each file: for UD-IQ4_XS and the
+other files in 4 or 5 bits that is now also up to 8 drafts a pass (`--draft 8`, `KEYHOLE_DEEP=0.9`), the first three
+from a confidence of 0.5 (`KEYHOLE_SURE`, `KEYHOLE_SURE_DRAWN`), and only the logits a pick needs sent into RAM
+(`KEYHOLE_FEW=1`); 0.6 GB of VRAM left to other programs. The same files, prompt, head and 100,000-token prompt as
+0.1.4's runs below; Flash-Next was not run again. Two runs of the code reply in one rig job, each 100,000-token read a
+rig job of its own.
+
+```
+E=results/cache/release/target/release/keyhole-engine.exe       # 0.1.5's
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin $P --tokens 3000 --ctx 32768 --ram-gb 16 --head $H --draft 8
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run MODEL $C/qwen4-35b/warm-wiki-1200.bin p100k.bin --tokens 2 --ctx 131072 --ram-gb 16 --head $H
+```
+
+| Run | loaded | the prompt | written |
+|---|---|---|---|
+| UD-IQ4_XS, exact, with the head, 0.1.5 | 6,444; 6,434 experts in VRAM | 1,354 tokens at 957.24, 934.09 tok/s | 3,000 at **244.37, 243.76 tok/s** |
+| UD-IQ4_XS, 100,000 tokens, 0.1.5 | 5,782 | 100,000 in 82.0 s = **1,219.30** | |
+| the 4-bit-experts file, 100,000 tokens, 0.1.5 | 5,313 | 100,000 in 76.4 s = **1,308.08** | |
+
+Against 0.1.4's runs below: writing 14% faster (214.43 and 214.00 tok/s), the code prompt read 24% faster (762.04 and
+763.45), 100,000 tokens 47% faster on UD-IQ4_XS (830.31) and 33% on the 4-bit-experts file (987.07). The two code
+replies were written in 711 passes each (4.22 tokens a pass). What changed is in `CHANGELOG.md`, 0.1.5. Before these
+runs, the same engine printed the gates' hashes: still `f6619eb5c28cdb77`, the 35B file's `c01cb1a95f03ab1d`,
+UD-IQ4_XS's `ccedd55e2892fec9` and UD-Q4_K_M's `60a33d67c58763ac` at a batch of 46, and going back with the head
+`44fb1d4e934ae8fc`.
 
 ## Keyhole 0.1.4, writing 3,000 tokens (2026-12-08)
 
