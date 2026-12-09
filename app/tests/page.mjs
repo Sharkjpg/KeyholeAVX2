@@ -291,6 +291,16 @@ try {
     await page.shot("13-long-message-light");
     await look(page, "dark");
     await sleep(400);
+    // The folds at the top bar's ends: each folds its own bar (the left to its signs, the right to its strip), as the
+    // preview pane folds both, and unfolds it again.
+    const FOLDS = `[getComputedStyle(document.querySelector(".frame")).gridTemplateColumns.split(" ").length, getComputedStyle(document.querySelector(".rail .search")).display,
+        getComputedStyle(document.querySelector(".side")).display, getComputedStyle(document.querySelector(".side-strip")).display, ...[".fold-left", ".fold-right"].map(b => document.querySelector(b).getAttribute("aria-pressed"))]`;
+    await page.run(`document.querySelector(".fold-left").click()`);
+    assert.deepStrictEqual(await page.run(FOLDS), [3, "none", "flex", "none", "true", "false"]);
+    await page.run(`document.querySelector(".fold-right").click()`);
+    assert.deepStrictEqual(await page.run(FOLDS), [3, "none", "none", "flex", "true", "true"]);
+    await page.run(`document.querySelector(".fold-left").click(); document.querySelector(".fold-right").click()`);
+    assert.deepStrictEqual(await page.run(FOLDS), [3, "flex", "flex", "none", "false", "false"]);
     await page.resize(640, 800);
     // Narrow: both side bars fold away, each to its button in the top bar, which keeps the lamp and the state's word, no link.
     await page.until(`getComputedStyle(document.querySelector(".side")).display === "none"`, "the narrow layout");

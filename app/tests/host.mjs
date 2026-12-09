@@ -617,8 +617,10 @@ try {
     const requests = fake.seen.slice(before), n = requests.findIndex(body => body.messages.at(-1).content.at(-1).text?.includes("replaced by your summary"));
     assert.ok(n > 0, "no summary was asked for in 16 turns");
     const [last, summary, next] = requests.slice(n - 1, n + 2);
-    assert.deepStrictEqual([summary.max_tokens, summary.thinking, summary.messages.at(-1).content.at(-1).text.includes("in at most 200 words")], [512, { type: "disabled" }, true]); // the room no reply was given; no thinking at medium
-    assert.strictEqual(JSON.stringify([summary.system, summary.tools]), JSON.stringify([last.system, last.tools])); // the prompt starts as the last one did
+    // The room no reply was given, and as much again for the thinking where the context has it; the conversation's own
+    // effort and thinking, so that the prompt starts as the last one did (a template may name the effort in its first line).
+    assert.ok(summary.max_tokens >= 512 && summary.max_tokens <= 1024 && summary.messages.at(-1).content.at(-1).text.includes("in at most 200 words"), "the summary's room");
+    assert.strictEqual(JSON.stringify([summary.system, summary.tools, summary.thinking, summary.output_config]), JSON.stringify([last.system, last.tools, last.thinking, last.output_config]));
     // The request for it extends the last request: all its messages, then the reply and what came since, the ask at the
     // end. The engine reads only that tail; a request that ended earlier would be read again whole (turn.mjs, `compact`).
     assert.deepStrictEqual(summary.messages.slice(0, last.messages.length), last.messages);
@@ -639,6 +641,19 @@ try {
     assert.match(nearly[0].text, /^This conversation holds [\d,]+ tokens\. At about 2,816 of the context's 4,096, its older part is replaced/);
     assert.ok(requests.every(body => !JSON.stringify(body.messages).includes("This conversation holds")), "the model was sent the note");
     assert.ok(r.items().filter(item => item.t === "user").length >= 3 && r.items()[0].text === "question 1"); // the page keeps the whole conversation
+    // A summary's answer that holds no text (the model called a tool): the person's own messages of the part replaced stand
+    // in for it, the first (here the summary before) and the latest, and the note says so.
+    fake.summary = { blocks: [{ name: "Read", input: { file_path: "long.txt" } }] };
+    const since11 = fake.seen.length;
+    for (let i = 17; i <= 40 && r.items().filter(item => item.kind === "compact").length < 2; i++) {
+        fake.script.push({ blocks: [{ thinking: "step " + i }, { name: "Read", input: { file_path: "long.txt", limit: 20 } }] }, { blocks: [{ text: "answer " + i }] });
+        await r.turn("question " + i);
+    }
+    const twice = r.items().filter(item => item.kind === "compact")[1], stood = fake.seen.slice(since11).find(body => /^\[The conversation up to here was replaced/.test(body.messages[0].content[0].text) && !body.messages[0].content[0].text.endsWith("THE SUMMARY"));
+    assert.ok(twice && stood, "no second summary was asked for in 24 turns");
+    assert.match(stood.messages[0].content[0].text, /^\[The conversation up to here was replaced by this summary of it, to make room\.\]\n\n\(No summary was written: the model's answer held none\. [^\n]+\n\nThe person wrote:\n\[The conversation up to here was replaced by this summary of it, to make room\.\]\n\nTHE SUMMARY[\s\S]*\n\nThe person wrote:\nquestion \d+$/);
+    assert.ok(twice.state === "done" && twice.text.startsWith("(No summary was written"), "the note says what stands in for the summary");
+    fake.summary = { blocks: [{ text: "THE SUMMARY" }] };
     r.close();
 
     // 11b. An engine that makes room by itself (started with --shed): its count is of the shed prompt, so the host starts

@@ -66,7 +66,6 @@ export const SIGNS = {
     save: "M12 4v11M7 10l5 5 5-5M5 20h14",
     rail: "M4 5h16v14H4zM9 5v14",
     side: "M4 5h16v14H4zM15 5v14",
-    fold: "M4 5h16v14H4zM8 5v14M16 5v14",
     check: "m5 12 5 5 9-10",
     drive: "M3 12h18M5 12l2-6h10l2 6v6H5zM16 15h.01",
     // The preview pane's and the Files list's.

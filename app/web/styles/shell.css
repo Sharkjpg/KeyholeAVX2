@@ -67,9 +67,11 @@ body.no-side .side { display: none; }
 }
 @media (max-width: 900px) { .top .claude-words { display: none; } } /* the terminal's sign alone, its words in its title */
 .top .menu, .top .side-toggle { display: none; }
-/* The fold (ui/top.js): from 761 pixels on, where the menu's button is not; pressed while the bars are folded. */
+/* The folds (ui/top.js), each where its bar is beside the chat: the left from 761 pixels on (below, the menu's button
+   has its place), the right from 1,101 on (below, the side bar's button); pressed while its bar is folded. */
 .top .fold[aria-pressed="true"] { background: var(--here); color: var(--text); }
 .top .fold:disabled { opacity: 0.6; cursor: default; }
-@media (max-width: 760px) { .top .fold { display: none; } }
+@media (max-width: 760px) { .top .fold-left { display: none; } }
+@media (max-width: 1100px) { .top .fold-right { display: none; } }
 @media (max-width: 1100px) { .top .side-toggle { display: inline-flex; } }
 @media (max-width: 760px) { .top .menu { display: inline-flex; } }

@@ -57,9 +57,11 @@ Three bars and the middle:
   screen; **Open in Claude Code** where Claude Code is installed; and the engine's state, its lamp and its
   word (the lamp is one dot: lit for ready, reading, writing and waiting for your answer, a ring while it
   loads or nothing runs, red when it stopped), with the speed while it reads a prompt or writes (while it writes, the
-  pace of the last three seconds; the speed graphs keep each reply's average). On its left, the **fold**: both side
-  bars fold as the preview pane folds them (the left to its places' signs, the right to a strip), and again unfold;
-  the choice is kept. In a narrow window, the buttons that bring back the side bars.
+  pace of the last three seconds; the speed graphs keep each reply's average). At each end, a **fold** for that
+  side's bar: the left bar folds to its places' signs, the right one to a strip (the engine's lamp and speed, the
+  Files with their count), as the preview pane folds them, and unfolds again; each choice is kept. A folded bar's
+  signs bring it back over the chat; a click outside it, or Esc, folds it again. In a narrow window, the buttons
+  that bring back the side bars.
 - **The left bar**: the app's places on top, one switch: **Chat**, **Engine** (with the engine's lamp),
   **Models** and **Settings**; then a new chat, a search through the conversations' titles, and the conversations
   by day.
@@ -623,6 +625,15 @@ many tokens became how many, and how long it took. In one run with the host plan
 26 seconds (13 to summarise, 13 to read again; `results/client.md`, "The chat window on the
 engine"). At a context of 32,768 a summary may be up to 4,096 tokens and up to about 9,500
 tokens are read again: by the same rates, up to about three minutes. That was not measured.
+
+The request for the summary is the whole conversation with the ask after it, at the conversation's own effort,
+thinking and all, so that the engine reads only the ask: at a context of 262,144, 254,368 tokens of which 194 were
+new, and the summary (2,647 tokens with its thinking) was written in 18.7 s. Up to 0.1.5 the host turned the thinking
+off for it at the effort medium. Qwen4-35B-A3B's template names the effort in the prompt's first line ("Reasoning
+effort is set to high", or "off"), so that request was read again from its start: 255,155 tokens in 238.6 s. The
+model, not thinking, then called a tool and wrote no summary, and only the last turns were left. Now the summary
+also has as much room again for its thinking where the context has it. Where the model writes no summary all the
+same, your own messages of the part replaced stand in for it, word for word: the first and the latest.
 
 An engine started with `--shed` (off by default; the setting "Stale steps leave from" names the mark) makes room sooner, and by itself: where a prompt has grown past
 its mark, the engine holds the conversation's older steps in a short form from then on and

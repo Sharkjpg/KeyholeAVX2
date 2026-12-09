@@ -16,9 +16,14 @@
   best; the big figure says what is being written. The "This session" section is gone into it.
 - **Hardware** in the memory's place: the GPU's load by the engine, the CPU's and the drives' reads, a graph each of
   the last minute, over VRAM and RAM. Windows' counts, from one `typeperf` that stays while the engine runs.
-- **A fold button** on the left of the top bar: both side bars fold to their signs and a strip, as with the preview
-  pane open, and the choice is kept.
+- **A fold button for each side bar**, at the top bar's ends: the left bar folds to its signs, the right one to a
+  strip, as with the preview pane open; each choice is kept.
 - The `/` list of skills shows every skill and scrolls; Up and Down go through all of them.
+- **Making room keeps the summary.** The request for the summary keeps the conversation's own effort: at medium the
+  host turned thinking off for it, which on Qwen4-35B-A3B changes the prompt's first line, so the whole conversation
+  was read again (255,155 tokens in 238.6 s), and the model, not thinking, called a tool and wrote no summary. The
+  summary now has room for its thinking too, and where none is written all the same, the person's own messages of the
+  part replaced stand in for it.
 
 ### The engine (`engine/`)
 

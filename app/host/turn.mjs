@@ -13,6 +13,17 @@ const SUMMARISE = (words, kept = 0) => `The context is nearly full, and this con
     + "what is unfinished, and the next step. Facts, not a story. Call no tool."
     + (kept ? ` The last ${kept} ${kept === 1 ? "message stays" : "messages stay"} word for word after your summary: give your words to what comes before ${kept === 1 ? "it" : "them"}.` : "");
 
+/** Where the model wrote no summary (it called a tool, or wrote nothing): the person's own messages of the part that is
+ *  replaced, word for word, the first and then the latest within about `chars` characters, so that what was asked for
+ *  is not lost with the rest. */
+const theirs = (messages, chars) => {
+    const said = messages.filter(m => m.role === "user").map(m => m.content.filter(b => b.type === "text").map(b => b.text).join("\n").trim()).filter(Boolean);
+    const first = (said[0] ?? "").slice(0, chars >> 1), later = [];
+    for (let i = said.length - 1, left = chars - first.length; i > 0 && left > 0; i--) { const s = said[i].slice(0, left); later.unshift(s); left -= s.length; }
+    return ["(No summary was written: the model's answer held none. The person's messages of the part replaced follow, word for word, the first and the latest.)",
+        ...[first, ...later].filter(Boolean).map(s => "The person wrote:\n" + s)].join("\n\n");
+};
+
 /** An Ask's options as the model wrote them: a list, or the list's JSON or its lines where a value came as text; six at
  *  most, each one line of 200 characters at most. */
 const choices = given => {
@@ -147,8 +158,14 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
      *  holds is read again from its start: the model's linear attention keeps a state that cannot go back to an earlier
      *  position. A session's summary at 248,165 tokens was read so for 405 s before its first word.) Only where the
      *  whole conversation leaves the summary too little room is the request the conversation up to the cut, read again.
-     *  The summary's reply has the room that no reply before was given. The cut is before an assistant's message, or
-     *  before a user's that answers no call, so no call is parted from its result. */
+     *  The summary's reply has the room that no reply before was given, and, where the whole conversation is sent and
+     *  the context has it, as much again for the thinking, whose cap is half of a reply's room. It keeps the
+     *  conversation's own effort, thinking and all: turning the thinking off changes the prompt's start where the
+     *  template names the effort in its first line, as Qwen4-35B-A3B's does ("Reasoning effort is set to high", or
+     *  "off"). A session's summary at 255,155 tokens was read again from its start so, for 239 s, and the model, not
+     *  thinking, called a tool and wrote no summary. Where none is written, the person's own messages stand in for it
+     *  (`theirs`). The cut is before an assistant's message, or before a user's that answers no call, so no call is
+     *  parted from its result. */
     async function compact(signal, held) {
         const { SUMMARY, KEEP } = plan(), m = h.chat.messages;
         const weigh = message => { let pictures = 0; return JSON.stringify(message, (key, value) => (value?.type === "image" ? (pictures++, undefined) : value)).length / 3 + 1024 * pictures; };
@@ -159,18 +176,18 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         // The note on the page says how long this will take: the summary has `room` tokens at the most, and the turns
         // that stay word for word (`keep` tokens, about) are read again after it, with the summary.
         const keep = Math.round(m.slice(cut).reduce((tokens, message) => tokens + weigh(message), 0));
-        const n = tell.add({ t: "note", kind: "compact", state: "summarising", text: "", from: held, room: SUMMARY, keep }), t0 = Date.now();
         const whole = held + 256 + SUMMARY <= h.ctx; // the whole conversation, the ask and the summary fit
+        const room = whole ? Math.min(2 * SUMMARY, h.ctx - held - 256) : SUMMARY;
+        const n = tell.add({ t: "note", kind: "compact", state: "summarising", text: "", from: held, room, keep }), t0 = Date.now();
         const asked = whole ? m.slice() : m.slice(0, cut), ask = { type: "text", text: SUMMARISE(Math.round(SUMMARY / 2.5 / 50) * 50, whole ? m.length - cut : 0) };
         if (asked.at(-1).role === "user") asked[asked.length - 1] = { role: "user", content: [...asked.at(-1).content, ask] };
         else asked.push({ role: "user", content: [ask] });
         const content = [];
-        // Without thinking where that leaves the prompt's start as it is: at medium the template says nothing of the effort.
-        await stream({ ...link.base(), messages: asked, max_tokens: SUMMARY, ...(h.opts.effort === "medium" && { thinking: { type: "disabled" } }) }, signal, content, n);
-        const summary = content.filter(b => b?.type === "text").map(b => b.text).join("\n").trim() || "(No summary could be written: the earlier part of the conversation is gone.)";
+        await stream({ ...link.base(), messages: asked, max_tokens: room }, signal, content, n);
+        const written = content.filter(b => b?.type === "text").map(b => b.text).join("\n").trim(), summary = written || theirs(m.slice(0, cut), SUMMARY * 3);
         const head = { type: "text", text: "[The conversation up to here was replaced by this summary of it, to make room.]\n\n" + summary }, tail = m.slice(cut);
         h.chat.messages = tail[0].role === "user" ? [{ role: "user", content: [head, ...tail[0].content] }, ...tail.slice(1)] : [{ role: "user", content: [head] }, ...tail];
-        tell.patch(n, { state: "reading", ms: Date.now() - t0 });
+        tell.patch(n, { state: "reading", ms: Date.now() - t0, ...(!written && { text: summary }) });
         h.chat.skills = []; // a skill's instructions may be gone with what was summarised: named again, it is sent again
         h.settle = { n, since: Date.now() };
         h.tally.compactions++;
