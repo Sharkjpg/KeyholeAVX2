@@ -183,6 +183,30 @@ impl Draws {
     /// number lies from the nearer edge of the token's share of the drawn mass, as a share of it.
     pub fn pick(&self, k: usize, candidates: &[(u32, f32)]) -> (u32, f64) {
         let u = number(self.state.wrapping_add((k as u64).wrapping_mul(GAMMA)));
+        let (kept, mass) = self.weighed(candidates);
+        let at = u * mass;
+        let (mut draw, mut below) = (at, 0.0);
+        for &(id, w) in &kept {
+            draw -= w;
+            if draw < 0.0 {
+                return (id, (at - below).min(below + w - at) / mass);
+            }
+            below += w;
+        }
+        (kept[kept.len() - 1].0, 0.0)
+    }
+
+    /// The probability with which a draw among `candidates` (token, logit) takes each token it can
+    /// take, as `pick` draws: the tokens in the order the draw goes through them.
+    pub fn probabilities(&self, candidates: &[(u32, f32)]) -> Vec<(u32, f64)> {
+        let (kept, mass) = self.weighed(candidates);
+        kept.into_iter().map(|(id, w)| (id, w / mass)).collect()
+    }
+
+    /// What `pick` and `probabilities` share: the tokens a draw among `candidates` can take, in the
+    /// order it goes through them (the heaviest first, of equal weights the lower token), each with
+    /// its weight, and their mass, after top-k and then top-p as `Sampler::draw` has them.
+    fn weighed(&self, candidates: &[(u32, f32)]) -> (Vec<(u32, f64)>, f64) {
         let top = candidates.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
         let mut floor = top as f64 - 25.0 * self.temperature;
         if self.top_k > 0 && candidates.len() >= self.top_k {
@@ -204,16 +228,8 @@ impl Draws {
             mass += kept[n].1;
             n += 1;
         }
-        let at = u * mass;
-        let (mut draw, mut below) = (at, 0.0);
-        for &(id, w) in &kept[..n] {
-            draw -= w;
-            if draw < 0.0 {
-                return (id, (at - below).min(below + w - at) / mass);
-            }
-            below += w;
-        }
-        (kept[n - 1].0, 0.0)
+        kept.truncate(n);
+        (kept, mass)
     }
 }
 

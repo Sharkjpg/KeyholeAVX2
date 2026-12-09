@@ -36,6 +36,10 @@
   stays at 0.9 or above and never while a reply's text is drawn (`--draft 8`, `KEYHOLE_DEEP=0.9`, set by the app and
   the launchers): UD-IQ4_XS wrote the code reply at 220.48 and 216.86 tok/s for 211.45 and 212.39 with three drafts;
   the 4-bit-experts file's and a drawn text's speed stayed as they were.
+- Their first three drafts are made while the head's confidence stays at 0.5 or above (`KEYHOLE_SURE`,
+  `KEYHOLE_SURE_DRAWN`, set by the app and the launchers), where the engine's floors (0.7; 0.8 where a reply's text is
+  drawn) were set for Flash-Next, whose drafts taken back cost reads from the drive. A reply that thinks wrote 165.2
+  tok/s for 158.8 with the same text (its thinking in 386 passes for 470), the code reply 244.75 for 243.26.
 - Passes of five to eight positions cost a position about what shorter ones cost: their delta rule takes the relay
   (`KEYHOLE_RELAY_SHORT=0`: as before), and K-quant runs of 5 and 6 take shapes of their own (`KEYHOLE_FIVE_SIX=0`):
   the layers up to their picks 0.4 to 0.5 ms shorter a pass of five to eight. The same bits.

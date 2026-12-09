@@ -73,8 +73,10 @@ pub(super) struct Times {
 /// step's depth (1: the pass's first draft), whether a draft was made there, the head's
 /// probability of its most likely token among its ten, that token, the token the caller's draw
 /// would take from the head's ten (`Draws::pick`) and the number's margin to the edges of that
-/// token's share, and the token then written there, where the pass got that far.
-#[derive(Clone, Copy)]
+/// token's share, and the token then written there, where the pass got that far; with the head's
+/// ten (token, logit) and, once the model's logits there are known, what a draft would keep there
+/// on average (`kept_on_average`).
+#[derive(Clone)]
 pub(super) struct Couple {
     pub(super) depth: usize,
     pub(super) made: bool,
@@ -83,6 +85,33 @@ pub(super) struct Couple {
     pub(super) coupled: u32,
     pub(super) margin: f64,
     pub(super) written: Option<u32>,
+    pub(super) ten: Vec<(u32, f32)>,
+    pub(super) kept: Option<[f64; 4]>,
+    /// What was being drawn (`Qwen4::sampled`): Some(true) a call, Some(false) thinking or an answer.
+    pub(super) call: Option<bool>,
+}
+
+/// What a draft at a draft step keeps on average, from the model's logits `row` at its position and
+/// the caller's draws (`Draws`), where the head's ten most likely tokens are `ten` and its most
+/// likely `best`: the head's most likely token checked by the draw, as the engine drafts (the
+/// probability that the draw takes it); and a draft drawn from a distribution q over the head's ten
+/// and kept by rejection sampling (Leviathan et al.: kept with probability min(1, p/q), else the
+/// token drawn from what p has above q), which keeps p(x) ∧ q(x) summed over the tokens, for q the
+/// head's ten weighed as the draw weighs them, and q at temperatures 0.7 and 0.5 over the ten.
+pub(super) fn kept_on_average(draws: &crate::sampling::Draws, ten: &[(u32, f32)], best: u32, row: &[f32]) -> [f64; 4] {
+    let top = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let floor = top - 25.0 * draws.temperature() as f32;
+    let candidates: Vec<(u32, f32)> = row.iter().enumerate().filter(|(_, &l)| l >= floor).map(|(i, &l)| (i as u32, l)).collect();
+    let p = draws.probabilities(&candidates);
+    let of = |x: u32| p.iter().find(|e| e.0 == x).map_or(0.0, |e| e.1);
+    let overlap = |q: &[(u32, f64)]| q.iter().map(|&(x, qx)| qx.min(of(x))).sum::<f64>();
+    let at = |t: f64| -> Vec<(u32, f64)> {
+        let most = ten.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
+        let w: Vec<(u32, f64)> = ten.iter().map(|&(x, l)| (x, (((l - most) as f64) / t).exp())).collect();
+        let sum: f64 = w.iter().map(|e| e.1).sum();
+        w.into_iter().map(|(x, v)| (x, v / sum)).collect()
+    };
+    [of(best), overlap(&draws.probabilities(ten)), overlap(&at(0.7)), overlap(&at(0.5))]
 }
 
 /// One layer of a run in one piece, for `hand_report`: on the CPU's clock when `cpu_part` began
@@ -215,9 +244,35 @@ impl Times {
         let rates = |these: &[&Couple]| {
             let n = these.len().max(1) as f64;
             let same = |f: &dyn Fn(&Couple) -> u32| these.iter().filter(|s| Some(f(s)) == s.written).count() as f64 / n;
-            format!("{} steps: the head's most likely {:.1}%, the draw's token {:.1}%", these.len(), 1e2 * same(&|s| s.best), 1e2 * same(&|s| s.coupled))
+            let mean = |i: usize| 1e2 * these.iter().filter_map(|s| s.kept.map(|k| k[i])).sum::<f64>() / n;
+            format!(
+                "{} steps: the head's most likely {:.1}%, the draw's token {:.1}%; kept on average, the most likely {:.1}%, by rejection {:.1}% (the ten as drawn), {:.1}% (at 0.7), {:.1}% (at 0.5)",
+                these.len(),
+                1e2 * same(&|s| s.best),
+                1e2 * same(&|s| s.coupled),
+                mean(0),
+                mean(1),
+                mean(2),
+                mean(3)
+            )
         };
         println!("  the head's draft steps since the last prompt against the tokens written (KEYHOLE_TIMES, a caller whose draws are known): {} of {} steps reached by the pass", known.len(), self.steps.len());
+        println!("    all: {}", rates(&known));
+        for (call, name) in [(Some(false), "text drawn (thinking, answers)"), (Some(true), "a call drawn")] {
+            let these: Vec<&Couple> = known.iter().copied().filter(|s| s.call == call).collect();
+            if these.is_empty() {
+                continue;
+            }
+            println!("    {name}: {}", rates(&these));
+            for made in [true, false] {
+                let first: Vec<&Couple> = these.iter().copied().filter(|s| s.depth == 1 && s.made == made).collect();
+                println!("      depth 1, a draft {}: {}", if made { "made" } else { "not made" }, rates(&first));
+            }
+            for (from, to) in [(0.0, 0.3), (0.3, 0.5), (0.5, 0.8), (0.8, 0.95), (0.95, 1.01)] {
+                let band: Vec<&Couple> = these.iter().copied().filter(|s| s.p >= from && s.p < to).collect();
+                println!("      the head's probability {from:.2} to {:.2}: {}", f64::min(to, 1.0), rates(&band));
+            }
+        }
         for depth in 1..=3 {
             for made in [true, false] {
                 let these: Vec<&Couple> = known.iter().copied().filter(|s| s.depth.min(3) == depth && s.made == made).collect();

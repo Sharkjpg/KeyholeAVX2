@@ -291,8 +291,13 @@ def run(what, engine, out, model, warm, *flags):
             # At temperature 0, then drawn as for Claude Code from the same start; a third request of one token makes
             # the server print KEYHOLE_TIMES for what was written (before each prompt: the running sums over the
             # replies so far, and the hand-off's and the draft steps' accounts of the reply just written).
-            body = {"model": "keyhole", "max_tokens": LONG, "stream": True, "messages": [{"role": "user", "content": PAGES[0]}], "output_config": {"effort": "medium"}}
-            for extra in ({"temperature": 0}, {"keyhole_restart": True}, {"max_tokens": 1}):
+            # KEYHOLE_ASK=TEXT: that message in place of the page (a question that is thought about at length).
+            ask_text = os.environ.get("KEYHOLE_ASK") or PAGES[0]
+            body = {"model": "keyhole", "max_tokens": LONG, "stream": True, "messages": [{"role": "user", "content": ask_text}], "output_config": {"effort": "medium"}}
+            # KEYHOLE_SEED=N: the drawn reply with that seed, so that it repeats (two builds or floors that draw alike
+            # write it again token for token).
+            seeded = {"seed": int(os.environ["KEYHOLE_SEED"])} if os.environ.get("KEYHOLE_SEED") else {}
+            for extra in ({"temperature": 0}, {"keyhole_restart": True} | seeded, {"max_tokens": 1}):
                 rows.append(ask(body | extra, deadline, log))
                 say(row(len(rows), rows[-1]))
         elif what == "drawn":

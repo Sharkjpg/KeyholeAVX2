@@ -2206,3 +2206,55 @@ KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHO
 
 **Not checked:** a prompt's batches, which start their own reads as before; Flash-Next, whose n-gram rows share the
 embedding's readers and are not read ahead; a served session.
+
+## The head's floor on the files VRAM and RAM hold: 0.5 (2026-12-09)
+
+A pass drafts on while the head's confidence in its drafts so far stays at a floor: 0.7 (`SURE`), and 0.8 where the
+caller draws and no call is being written (`SAMPLED`, thinking and answers). Both were measured on Flash-Next's exact
+mode, where a draft taken back costs a pass its reads from the drive. The Qwen4-35B-A3B files in 4 or 5 bits read no
+expert from the drive, and a further position costs a pass about 2 ms. A served session of 97 requests on the
+4-bit-experts file (round six's final build, the app's settings): passes that checked 1, 2, 3 and 4 positions took
+10.54, 12.58, 14.97 and 17.10 ms. At its draft steps where no draft was made, the head's most likely token was the
+token written at 42.6% of 8,178 first steps; by the head's probability, at 50.1% of 9,119 steps from 0.5 to 0.8, 31.1%
+of 4,734 from 0.3 to 0.5, 20.3% of 1,091 below 0.3 (`Times::couple_report`, summed over the session's requests).
+
+`KEYHOLE_SURE=P` and `KEYHOLE_SURE_DRAWN=P` set the two floors in either mode (draft.rs `first_floors`). A reply drawn
+with a fixed seed and thought about at length: `lab/session.py long` with `KEYHOLE_SEED=1` and `KEYHOLE_ASK` (a question
+on a Rust server that hangs under load while a handler awaits under a std Mutex; effort medium; 1,500 tokens, 753 of
+thinking and 747 of answer), served from the 4-bit-experts file as the app starts it, one run each, two to a rig job
+(`results/cache/lead/floors.sh`):
+
+| floors (calls and exact text, drawn text) | written tok/s | passes in thinking | passes in the answer |
+|---|---|---|---|
+| 0.7, 0.8 (the engine's) | 158.8 | 470 | 396 |
+| 0.5, 0.5 | 165.2 | 386 | 347 |
+| 0.3, 0.3 | 164.3 | 351 | 332 |
+| 0.3, 0.3, and drafts past the third in drawn text at 0.9 (`KEYHOLE_DEEP_DRAWN`) | 162.1 | 347 | 326 |
+
+The four wrote the same text (each kind's count of tokens and of most likely tokens written are the same; the head's
+drafts are checked by the draw, which they do not move). Below 0.5 the further positions cost what the passes saved.
+The code reply at temperature 0 on UD-IQ4_XS as the app starts it (`results/cache/lead/now.sh xs`, one job, the two in
+turn): 243.26 tok/s with the engine's floors, 244.75 with 0.5 and 0.5 (746 and 713 passes, 4.02 and 4.21 tokens a
+pass), the same 3,000 tokens (the md5 of their list the same). The app and `chat.sh` start the files in 4 or 5 bits
+with 0.5 and 0.5 now.
+
+**Not checked:** the 8-bit file, where a further position costs the CPU more experts; Flash-Next, whose floors stay;
+a served session of calls; one run each, so differences under 1% are not settled.
+
+## The head's drafts kept by rejection sampling: a few points, where the head is unsure (2026-12-09, not built)
+
+Where the reply is drawn, a draft drawn from a distribution q over the head's ten most likely tokens and kept by
+rejection sampling (kept with probability min(1, p/q), else the token drawn from what the model's distribution p has
+above q; Leviathan et al. and Chen et al. in `docs/prior-art.md`) keeps p, and is kept with probability Σ min(p, q).
+The engine's draft (the head's most likely token, kept where the draw takes it) is kept with p of that token. With
+KEYHOLE_TIMES and a caller whose draws are known, each draft step is now given both, from the model's logits at its
+position (times.rs `kept_on_average`; q the ten as the draw weighs them, or at temperature 0.7 or 0.5 over the ten),
+and the report splits drawn text from calls.
+
+On the thinking reply above, with the engine's floors (1,408 steps of drawn text): the engine's drafts kept 63.0% on
+average, by rejection 67.8% (67.6 at 0.7, 66.9 at 0.5). By the head's probability: 0.3 to 0.5, 28.0% and 44.8% (197
+steps); 0.5 to 0.8, 45.4% and 52.2% (418); 0.8 to 0.95, 65.4% and 66.4% (253); 0.95 or more, 91.8% both (517). With
+the floors at 0.5, the first drafts made: 68.5% and 71.9% (610 steps). On Claude Code's request of the page (`lab/session.py
+drawn`, 123 tokens): its thinking 73.6% and 80.7% (80 steps), its call 94.7% and 95.1% (32). Where the head is sure the
+two are the same; below, rejection gains a few points of what a draft keeps, by the passes above some 2 to 3% of a
+thinking reply's speed (an estimate), and the text for a seed would no longer be the text without the head. Not built.

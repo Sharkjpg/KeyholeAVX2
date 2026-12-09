@@ -69,7 +69,9 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         // lora35), never Flash-Next's. The stock model's head and vision part serve the uncensored copy too. The files
         // in 4 or 5 bits draft up to 8 tokens a pass, past the third only while the head's confidence stays at 0.9 or
         // above and never while a reply's text is drawn (--draft 8, KEYHOLE_DEEP; results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"),
-        // and send into RAM only the logits a pick needs (KEYHOLE_FEW).
+        // their first three while it stays at 0.5 or above, where a draft taken back costs a pass a position and no read
+        // from the drive (KEYHOLE_SURE, KEYHOLE_SURE_DRAWN; results/qwen4-35b.md, "The head's floor on the files VRAM and
+        // RAM hold"), and send into RAM only the logits a pick needs (KEYHOLE_FEW).
         const q4 = file.kind === "q35-4bit", dir = path.join(models, Q35), small = path.join(dir, "mtp-Qwen4-35B-A3B-Q4_0.gguf");
         if (file.made && !there(model)) return { error: `${word} needs ${model}, ${file.made}: the Models page makes it` };
         const big = path.join(dir, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), head = q4 && there(small) ? small : big;
@@ -77,7 +79,13 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         let drafts = [];
         if (env.KEYHOLE_HEAD !== "0" && wanted(head, head === small ? "mtp-Qwen4-35B-A3B-Q4_0" : "mtp-Qwen4-35B-A3B-Q8_0")) {
             drafts = ["--head", head];
-            if (q4) { drafts.push("--draft", "8"); vars.KEYHOLE_DEEP = env.KEYHOLE_DEEP ?? "0.9"; vars.KEYHOLE_FEW = env.KEYHOLE_FEW ?? "1"; }
+            if (q4) {
+                drafts.push("--draft", "8");
+                vars.KEYHOLE_DEEP = env.KEYHOLE_DEEP ?? "0.9";
+                vars.KEYHOLE_SURE = env.KEYHOLE_SURE ?? "0.5";
+                vars.KEYHOLE_SURE_DRAWN = env.KEYHOLE_SURE_DRAWN ?? "0.5";
+                vars.KEYHOLE_FEW = env.KEYHOLE_FEW ?? "1";
+            }
             if (q4 && head === big) faster.push("mtp-Qwen4-35B-A3B-Q4_0"); // its 4-bit copy, made from it, drafts faster
         }
         const fast = [...(exact ? [] : ["--no-wait", "0"]), ...drafts];

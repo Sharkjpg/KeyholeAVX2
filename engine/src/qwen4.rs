@@ -592,7 +592,10 @@ const SURE: [f64; 2] = [0.7, 0.3];
 /// draft here at all (a floor above 1: the head then only keeps up, `drafts`), for 30.3
 /// without the head: beside the head a pass of one token is slower than a step, so drafting
 /// less loses more. In calls the draw is the most likely token at 99% of positions and a pass
-/// writes 3.7 to 3.9 tokens at either sampling: SURE.
+/// writes 3.7 to 3.9 tokens at either sampling: SURE. Both were set on Flash-Next, where a draft
+/// taken back costs reads from the drive; on the Qwen4-35B-A3B files VRAM and RAM hold, the app sets
+/// 0.5 for both (draft.rs `first_floors`: a reply that thinks 4% faster, the same text;
+/// results/qwen4-35b.md, "The head's floor on the files VRAM and RAM hold").
 const SAMPLED: [f64; 2] = [0.8, 0.3];
 /// `Qwen4::sure` until something sets it: SURE, by the mode the pass writes in, and DEEP past
 /// the third draft.

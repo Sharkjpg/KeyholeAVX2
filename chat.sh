@@ -165,10 +165,12 @@ case "$word" in
         [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && fast+=(--head "$head")
         # The 4-bit words draft up to 8 tokens a pass, past the third only while the head's confidence stays at 0.9
         # or above and never while a reply's text is drawn (results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"): UD-IQ4_XS wrote
-        # the code reply at 220.5 and 216.9 tok/s for 211.5 and 212.4 with three. They also send into RAM only the
-        # logits a pick needs (KEYHOLE_FEW): drawn text 2.5% faster, the same tokens.
+        # the code reply at 220.5 and 216.9 tok/s for 211.5 and 212.4 with three. Their first three drafts need a
+        # confidence of 0.5 where the engine's own floors (0.7, 0.8 in drawn text) were set where a draft taken back
+        # costs reads from the drive (KEYHOLE_SURE, KEYHOLE_SURE_DRAWN): a reply that thinks 4% faster, the same tokens.
+        # They also send into RAM only the logits a pick needs (KEYHOLE_FEW): drawn text 2.5% faster, the same tokens.
         case $word in qwen4-35b-q4 | qwen4-35b-unc | qwen4-35b-q5km | qwen4-35b-q4km | qwen4-35b-iq4xs | qwen4-35b-q4kxl | qwen4-35b-q5kxl | qwen4-35b-q6kxl)
-            [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && { fast+=(--draft 8); export KEYHOLE_DEEP=${KEYHOLE_DEEP:-0.9} KEYHOLE_FEW=${KEYHOLE_FEW:-1}; } ;;
+            [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && { fast+=(--draft 8); export KEYHOLE_DEEP=${KEYHOLE_DEEP:-0.9} KEYHOLE_SURE=${KEYHOLE_SURE:-0.5} KEYHOLE_SURE_DRAWN=${KEYHOLE_SURE_DRAWN:-0.5} KEYHOLE_FEW=${KEYHOLE_FEW:-1}; } ;;
         esac
         warm=results/cache/qwen4-35b/warm-wiki-1200.bin
         [ -f "$warm" ] || warm=engine/fixtures/qwen4-35b-warm-wiki-1200.bin

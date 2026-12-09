@@ -127,6 +127,18 @@ pub(super) fn chaining() -> bool {
     *CHAIN.get_or_init(|| std::env::var_os("KEYHOLE_CHAIN").map_or(true, |v| v != "0"))
 }
 
+/// The floors of the first three drafts (`Qwen4::floor`) in the mode the pass writes in (`no_wait`):
+/// SURE, and SAMPLED where the caller draws and no call is being written. KEYHOLE_SURE=P sets the
+/// first and KEYHOLE_SURE_DRAWN=P the second, in either mode: the app's, for the files whose
+/// experts VRAM and RAM hold, where a draft taken back costs a pass a position and no read from the
+/// drive.
+fn first_floors(no_wait: bool) -> (f64, f64) {
+    static FLOORS: std::sync::OnceLock<(Option<f64>, Option<f64>)> = std::sync::OnceLock::new();
+    let read = |name: &str| std::env::var(name).ok().map(|v| v.parse().expect("a floor is a number"));
+    let (sure, drawn) = *FLOORS.get_or_init(|| (read("KEYHOLE_SURE"), read("KEYHOLE_SURE_DRAWN")));
+    (sure.unwrap_or(SURE[no_wait as usize]), drawn.unwrap_or(SAMPLED[no_wait as usize]))
+}
+
 /// The floors past the third draft (`Qwen4::floor`): DEEP, and none where the caller draws and no
 /// call is being written. For measurement, KEYHOLE_DEEP=P sets the first and KEYHOLE_DEEP_DRAWN=P
 /// the second.
@@ -446,8 +458,14 @@ impl Qwen4 {
             p.single = run.len() == 1; // the next pass's first step comes after a step
         }
         if let Some(t) = &mut self.times {
+            let (logits, vocab, draws) = (&self.logits, self.vocab, self.draws);
             for mut step in t.steps_now.drain(..) {
                 (step.made, step.written) = (step.depth < run.len(), picked.get(step.depth - 1).copied());
+                // The model's logits after the run's position before the step's: the distribution
+                // the token written at the step's position was drawn from.
+                if let (Some(_), Some(draws)) = (step.written, draws) {
+                    step.kept = Some(times::kept_on_average(&draws, &step.ten, step.best, &logits[(step.depth - 1) * vocab..][..vocab]));
+                }
                 t.steps.push(step);
             }
         }
@@ -691,7 +709,7 @@ impl Qwen4 {
     fn couple_note(&mut self, depth: usize, best: u32, p: f64) {
         let (Some(t), Some(draws)) = (self.times.as_mut(), self.draws) else { return };
         let (coupled, margin) = draws.pick(depth, &self.head_ten);
-        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, written: None });
+        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, written: None, ten: self.head_ten.clone(), kept: None, call: self.sampled });
     }
 
     /// The confidence the head must keep for a further draft when `made` are made: `sure`, or the
@@ -702,9 +720,9 @@ impl Qwen4 {
         match (self.sure.is_nan(), self.sampled) {
             (false, _) => self.sure,
             (true, Some(false)) if deep => deep_floors().1,
-            (true, Some(false)) => SAMPLED[self.no_wait as usize],
-            _ if deep => SURE[self.no_wait as usize].max(deep_floors().0),
-            _ => SURE[self.no_wait as usize],
+            (true, Some(false)) => first_floors(self.no_wait).1,
+            _ if deep => first_floors(self.no_wait).0.max(deep_floors().0),
+            _ => first_floors(self.no_wait).0,
         }
     }
 
