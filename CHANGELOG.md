@@ -11,6 +11,20 @@
   for, and offers it the tool Skill (`docs/app.md`, "Skills").
 - **The model can ask you to choose** (its tool Ask): a question with 2 to 6 options, shown as buttons under its row,
   with a line for your own words and Skip; your answer is the call's result.
+- **The speeds in a table** on the Engine tab and the Engine screen: writing (decode) with its three kinds under it,
+  thinking, text and tool calls, then reading the prompt (prefill), each the last request's, the session's and the
+  best; the big figure says what is being written. The "This session" section is gone into it.
+- **Hardware** in the memory's place: the GPU's load by the engine, the CPU's and the drives' reads, a graph each of
+  the last minute, over VRAM and RAM. Windows' counts, from one `typeperf` that stays while the engine runs.
+- **A fold button** on the left of the top bar: both side bars fold to their signs and a strip, as with the preview
+  pane open, and the choice is kept.
+- The `/` list of skills shows every skill and scrolls; Up and Down go through all of them.
+
+### The engine (`engine/`)
+
+- A line after each request's record, `written by kind: thinking N in S s, answers N in S s, calls N in S s`: each
+  kind's tokens and the seconds of the passes that wrote them, a pass's time shared evenly among its tokens. It moves
+  no output; the app's speeds by kind come from it.
 
 ## 0.1.5 (2026-12-09)
 

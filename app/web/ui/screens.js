@@ -37,6 +37,7 @@ export function drawScreens() {
     if (answered(app) && shown === "engine") { shown = ""; redraw.rail?.(); redraw.focus?.(); } // started from the engine's screen: the chat, once it answers
     screen.hidden = !shown;
     document.body.classList.toggle("on-screen", !!shown);
+    redraw.top?.(); // the fold is the chat's: a screen has the frame as it is
     if (shown === "engine") drawEngine(screen);
     else if (shown === "models") drawModels(screen);
     else if (shown === "settings") drawSettings(screen, chosenWord());

@@ -183,8 +183,11 @@ impl Server {
         // Each token is said, then run: by a step, or with the head by a pass (`Qwen4::write`),
         // which runs the tokens picked after it too while they are the ones the head drafted,
         // and asks for each in turn as a step's caller would. A pass counts by the kind of
-        // token it began with.
+        // token it began with. `spent`: the seconds of the passes by kind, each pass's time shared out
+        // evenly among the tokens it wrote by the kind of each (a pass that closes the thinking and
+        // begins the answer counts for both), for the app's speeds of thinking, answers and calls.
         let mut passes = [[0usize; 2]; 3];
+        let mut spent = [0f64; 3];
         let greedy = sampler.greedy();
         // The turns the model writes: one, or more if the guard held back a call (`TRIES`). `tries`: the turns
         // written on so far; `begun`: the answer's calls when this turn began; `text_at`: its text at the turn's
@@ -268,7 +271,7 @@ impl Server {
             let mut forced = vec![];
             let mut finish = said(next, written, &mut answer, &mut kind, &mut alive, &mut forced);
             while finish.is_none() {
-                let (began, before) = (kind, written);
+                let (began, before, at, mut these) = (kind, written, Instant::now(), [0usize; 3]);
                 self.m.sampled = (!greedy).then_some(began == 2); // how sure the head must be follows what is drawn
                 // The draws ahead, where every token of the pass is drawn (none is forced): the
                 // pass's guess of the next one is then the draw itself (`Qwen4::draws`).
@@ -278,6 +281,7 @@ impl Server {
                     written += 1;
                     likely[kind][0] += 1;
                     likely[kind][1] += first as usize;
+                    these[kind] += 1;
                     if told.elapsed() >= Duration::from_secs(1) {
                         eprintln!("now {id}: written {written} in {:.1} s", t1.elapsed().as_secs_f64());
                         told = Instant::now();
@@ -289,6 +293,10 @@ impl Server {
                     (next, finish.is_none())
                 })?;
                 passes[began] = [passes[began][0] + 1, passes[began][1] + written - before];
+                let each = at.elapsed().as_secs_f64() / these.iter().sum::<usize>().max(1) as f64;
+                for (s, n) in spent.iter_mut().zip(these) {
+                    *s += each * n as f64;
+                }
             }
             let finish = finish.expect("the reply ended");
             let marks: Vec<&str> = answer.calls[begun..].iter().filter_map(|c| mark(&c.arguments)).collect();
@@ -347,6 +355,8 @@ impl Server {
         if written > 0 {
             let [thinking, answers, calls] = likely.map(|[tokens, first]| format!("{first} of {tokens}"));
             eprintln!("  {id}: the most likely token was the one written at {thinking} tokens of thinking, {answers} of answers, {calls} of calls");
+            let [thinking, answers, calls] = [0, 1, 2].map(|k| format!("{} in {:.2} s", likely[k][0], spent[k]));
+            eprintln!("  {id}: written by kind: thinking {thinking}, answers {answers}, calls {calls}");
         }
         // With Qwen's head: the passes by the kind of token each began with, and the tokens they wrote.
         if passes.iter().map(|p| p[0]).sum::<usize>() < written {

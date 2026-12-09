@@ -1,18 +1,19 @@
 // The right bar: the engine, by its own figures (the log's lines, which the host reads, and the app's state), in the
-// order they are looked at: now (the state, the speed, the graphs of the last requests' writing and reading, the head's
-// passes and kept drafts); what runs, a fact a line;
-// the context window; the memory the engine holds of VRAM and RAM, with where the model's experts sit; where the last
-// replies' picks came from; the session; and this PC's parts. What a load tells is there from the load on, before any
+// order they are looked at: now (the state, the speed, the graphs of the last requests' writing and reading, the speeds
+// in a table, writing by kind and reading, the last request's, the session's and the best; the head's passes and kept
+// drafts, the session's requests); what runs, a fact a line; the context window; the hardware (the GPU's load over the
+// VRAM the engine holds, the CPU's over RAM, with where the model's experts sit, and the drives' reads); where the last
+// replies' picks came from; and this PC's parts. What a load tells is there from the load on, before any
 // reply. It moves by itself and takes no focus. A switch on top shows, in its place, the files this conversation wrote,
 // edited and read (files-list.js); while the preview pane is open the bar folds to a strip (strip.js), which brings it
 // back over the pane on either tab.
-import { engineState, memory, pcParts } from "../facts.js";
+import { engineState, hardware, memory, pcParts } from "../facts.js";
 import * as F from "../figures.js";
 import { el, fill, number } from "./dom.js";
 import { drawFiles, filesBox } from "./files-list.js";
-import { memoryRows, memorySource, partsList } from "./memory.js";
+import { hardwareRows, memorySource, partsList } from "./memory.js";
 import { page, redraw } from "./page.js";
-import { speedFigures, speedGraphs } from "./speeds.js";
+import { speedFigures, speedGraphs, speedTable } from "./speeds.js";
 import { drawStrip } from "./strip.js";
 import { running } from "./top.js";
 
@@ -114,7 +115,10 @@ export function drawSide() {
     const writing = s.state === "Writing", reading = s.state === "Reading" && parseFloat(s.speed) > 0, rate = writing || reading ? parseFloat(s.speed) : c.rate;
     const live = writing && rate > 0 ? { w: rate } : reading ? { r: rate } : null, lines = speedFigures(c.speeds ?? [], live);
     const turn = st.turn, inReply = turn?.written ?? c.wrote;
-    const tiers = s.tiers, held = memory(st), parts = pcParts(st);
+    const tiers = s.tiers, held = memory(st), hw = hardware(st), parts = pcParts(st);
+    // What is written now, where the chat is the client: the turn's last item, while it is being written.
+    const item = st.busy && writing ? st.chat.items.at(-1) : null;
+    const doing = item?.t === "think" && item.ms == null ? "thinking" : item?.t === "text" ? "writing text" : item?.t === "tool" && item.state === "writing" ? "writing a tool call" : "writing";
     // Before the first reply, the speed the records give this mode (figures.js), in place of a figure of this session's.
     const expect = !rate && !c.requests && !(inReply > 0) && F.MODES[mode]?.tps;
     const b = text => el("b", { class: "num" }, text);
@@ -126,23 +130,22 @@ export function drawSide() {
         // Now: the state, the speed big, the graphs of the last requests' writing and reading, each with its last value.
         el("section", { class: "panel now" }, state,
             el("div", { class: "speed" }, el("span", { class: "big num" }, rate ? (reading ? number(rate) : rate.toFixed(1)) : "–"),
-                el("span", { class: "muted" }, writing ? "tok/s, writing" : reading ? "tok/s, reading" : rate ? "tok/s, last reply" : "tok/s")),
+                el("span", { class: "muted" }, writing ? `tok/s, ${doing}` : reading ? "tok/s, reading" : rate ? "tok/s, last reply" : "tok/s")),
             lines.n > 0 && speedGraphs(lines, { name: "side" }),
+            c.requests > 0 && speedTable(c),
             el("div", { class: "facts-line" },
                 expect && el("span", { class: "faint" }, `no reply yet; this mode: ${expect}`),
                 c.pass?.perPass && el("span", {}, b(c.pass.perPass.toFixed(1)), " tokens a pass"),
                 c.pass?.kept != null && el("span", {}, b(pct(c.pass.kept)), " drafts kept"),
-                inReply > 0 && el("span", {}, b(number(inReply)), st.busy ? " in this reply" : " in the last reply"))),
+                inReply > 0 && el("span", {}, b(number(inReply)), st.busy ? " in this reply" : " in the last reply")),
+            c.requests > 0 && el("div", { class: "facts-line" },
+                el("span", {}, b(number(c.requests)), c.requests === 1 ? " request" : " requests"), el("span", {}, b(k(c.written)), " tokens written"))),
         el("dl", { class: "running-list", "aria-label": "What runs" }, facts.map(([name, value]) => el("div", { title: name === "Mode" && mode ? mode : null }, el("dt", {}, name), el("dd", {}, value)))),
         s.room && meter(s.used ?? 0, s.room),
-        held && section("Memory", memorySource(held), memoryRows(held)),
+        (held || hw) && section(hw ? "Hardware" : "Memory", hw ? "Windows' counts" : memorySource(held), el("div", { class: "hw" }, hardwareRows(held, hw))),
         tiers && section("Picks, last replies", c.stood != null ? `stood in ${c.stood.toFixed(1)}%` : null,
             bar([["vram", tiers[0] / 100], ["ram", tiers[1] / 100], ["ssd", tiers[2] / 100]], `Picks: VRAM ${tiers[0]}%, RAM ${tiers[1]}%, the drive ${tiers[2]}%`),
             el("div", { class: "legend" }, legend("vram", `VRAM ${tiers[0]}%`), legend("ram", `RAM ${tiers[1]}%`), legend("ssd", `drive ${tiers[2]}%`))),
-        c.requests > 0 && section("This session", null, el("div", { class: "facts-line" },
-            el("span", {}, b(number(c.requests)), c.requests === 1 ? " request" : " requests"), el("span", {}, b(k(c.written)), " tokens written"),
-            c.session && el("span", {}, b(c.session.toFixed(1)), " tok/s", c.peakWrite ? [", at best ", b(c.peakWrite.toFixed(1))] : ""),
-            c.read && el("span", {}, b(number(Math.round(c.read))), " tok/s reading", c.peakRead ? [", at best ", b(number(Math.round(c.peakRead)))] : ""))),
         parts.length > 0 && section("This PC", null, partsList(parts)),
         s.note && el("p", { class: "notice bad" }, el("b", {}, "The log says: "), el("span", { class: "said-words" }, s.note)));
 }

@@ -67,5 +67,9 @@ body.no-side .side { display: none; }
 }
 @media (max-width: 900px) { .top .claude-words { display: none; } } /* the terminal's sign alone, its words in its title */
 .top .menu, .top .side-toggle { display: none; }
+/* The fold (ui/top.js): from 761 pixels on, where the menu's button is not; pressed while the bars are folded. */
+.top .fold[aria-pressed="true"] { background: var(--here); color: var(--text); }
+.top .fold:disabled { opacity: 0.6; cursor: default; }
+@media (max-width: 760px) { .top .fold { display: none; } }
 @media (max-width: 1100px) { .top .side-toggle { display: inline-flex; } }
 @media (max-width: 760px) { .top .menu { display: inline-flex; } }

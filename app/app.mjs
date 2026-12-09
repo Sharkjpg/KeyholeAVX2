@@ -31,7 +31,7 @@ import { downloads, httpGet, present } from "./models/download.mjs";
 import { maker } from "./models/make.mjs";
 import { rewriter } from "./models/rewrite.mjs";
 import { servers } from "./mcp.mjs";
-import { parts, usage as engineUsage } from "./pc.mjs";
+import { loads as pcLoads, parts, usage as engineUsage } from "./pc.mjs";
 import { resets, wevtutil } from "./resets.mjs";
 import { AUTO, CONTEXTS, ONLY, SWITCHES, contexts, described, file as realFile, folder as real, launch, takes } from "./settings.mjs";
 
@@ -152,6 +152,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
                 // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
                 if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
                 measure(); // and what the loaded engine holds of RAM and VRAM, at once
+                watchLoads(); // and, each second from now on, the loads it puts on the GPU, the CPU and the drive
             }
         }
         tell();
@@ -183,6 +184,20 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
         tell();
     }
     setInterval(measure, 5000).unref();
+    // The loads of the GPU, the CPU and the drive (pc.mjs, `loads`), each second from the engine's load to its end: the
+    // last minute of each, for the panels' graphs. Each second they go to the page as an event of their own, which is
+    // small; the app's whole view carries them too, for a page that opens or reloads.
+    let hw = null, unwatch = () => {};
+    function watchLoads() {
+        unwatch();
+        const pid = winpid, minute = { gpu: [], cpu: [], drive: [] };
+        hw = minute;
+        unwatch = pcLoads(pid, now => {
+            if (pid !== winpid || hw !== minute) return;
+            for (const k of Object.keys(minute)) minute[k] = [...minute[k], now[k]].slice(-60);
+            hooks.emit({ type: "hw", hw });
+        });
+    }
     // The GPU's resets that Windows logged (resets.mjs): looked for at each start, since the last look, and after an
     // engine that ended by itself. Each goes into the engine's log as a line of its own, and so into the conversation's
     // (host/chat-log.mjs), and onto the page: `reset`, those of this start or of this end. `pending`: those an end found
@@ -206,7 +221,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
     }
     // `stale`: the settings have changed since the engine running now was started with them. `mcp`: the names of the
     // stdio servers in Claude Code's configuration, and why the chosen one cannot be used (nothing else of an entry).
-    const view = () => ({ phase, holder, why, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc, usage,
+    const view = () => ({ phase, holder, why, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc, usage, hw,
         schema: described(), switches: SWITCHES, stale: !!ran && !!child && JSON.stringify(launch(settings.get(), ran.mode)) !== used, teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
         mcp: servers(settings.get().mcp, claudeConfig), models: fetched.view(), catalog: SHOWN, fits: fits(pc, settings.get().context), rewrite: anew.view(), make: makes.view(), starts: startsNow(), reset });
     let used = "", teardown = 0; // teardown: how long the last engine's process was still listed after its script had ended, in ms
@@ -340,7 +355,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
             const asked = phase === "stopping", pid = winpid;
             hooks.gone();
             const words = lastWords(log, hooks.note()); // why it ended, in the log's words
-            [child, winpid, holder, usage] = [null, 0, "", null];
+            [child, winpid, holder, usage, hw] = [null, 0, "", null, null];
+            unwatch();
             // The engine's process may still be letting go of its memory once it has ended: on the real engine it was still
             // listed half a second later. Nothing is said to have stopped, and no next start begins, before it is gone.
             const after = pid ? await vanished(pid) : 0;

@@ -1,6 +1,6 @@
-// The side bar folded to a strip while the preview pane is open: the engine's lamp with its speed (the prompt being read,
+// The side bar folded to a strip while the preview pane is open, or the top bar's fold holds it folded: the engine's lamp with its speed (the prompt being read,
 // the reply being written, else the last reply's), and the
-// Files with how many this conversation changed. Each brings the side bar back over the pane on its own tab (side.js); a
+// Files with how many this conversation changed. Each brings the side bar back over the pane or the chat on its own tab (side.js); a
 // click outside it, or Esc, folds it again. Its buttons are built once and changed in place, so they keep the focus.
 import { engineState } from "../facts.js";
 import { el, sign } from "./dom.js";

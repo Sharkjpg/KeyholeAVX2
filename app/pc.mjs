@@ -67,3 +67,48 @@ export async function usage(pid) {
     });
     return { ram, vram, card, used: os.totalmem() - os.freemem(), total: os.totalmem() };
 }
+
+/** The loads the engine's work puts on this PC, each second while it runs: the GPU's (by the engine's process, as Task
+ *  Manager counts it: its busiest engine), the CPU's (all of it, its utility as Task Manager says it) and the drives'
+ *  reads (all of them, in bytes a second). One typeperf stays and samples each second, about 36 ms of the CPU a second,
+ *  where a typeperf started each second costs half a second of it; it runs below normal priority, so that it never
+ *  takes a core from the engine's threads. Its counters are taken when it starts: it is started once the engine holds
+ *  the GPU (a counter that matches nothing then is dropped for its whole run). Each typeperf ends by itself after an
+ *  hour, so that one left behind by a host that ended without its stop does not sample for ever; one that ran that long
+ *  is followed by the next. `on` gets { gpu, cpu, drive } each second, a figure null where Windows did not give it.
+ *  Returns the stop, which is also made when this process exits. */
+export function loads(pid, on) {
+    if (!WINDOWS || !pid) return () => {};
+    const counters = [`\\GPU Engine(pid_${pid}_*)\\Utilization Percentage`, "\\Processor Information(_Total)\\% Processor Utility", "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec"];
+    let child = null, stopped = false;
+    const stop = () => { stopped = true; process.off("exit", stop); try { child?.kill(); } catch {} };
+    process.on("exit", stop);
+    const run = () => {
+        const began = Date.now();
+        child = spawn("typeperf", [...counters, "-si", "1", "-sc", "3600"], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+        let names = null, held = "";
+        child.on("error", () => {});
+        child.stdout.setEncoding("utf8").on("data", chunk => {
+            const lines = (held + chunk).split(/\r?\n/);
+            held = lines.pop();
+            for (const line of lines.filter(l => l.startsWith('"'))) {
+                const row = fields(line);
+                if (!names) { names = row; continue; }
+                let gpu = null, cpu = null, drive = null;
+                names.forEach((name, i) => {
+                    const v = parseFloat(row[i]);
+                    if (i === 0 || !Number.isFinite(v)) return;
+                    if (name.includes("\\GPU Engine(")) gpu = Math.max(gpu ?? 0, v);
+                    else if (name.includes("% Processor Utility")) cpu = v;
+                    else if (name.includes("Disk Read Bytes/sec")) drive = v;
+                });
+                on({ gpu: gpu == null ? null : Math.min(100, gpu), cpu: cpu == null ? null : Math.min(100, cpu), drive });
+            }
+        });
+        // Its hour over, the next; one that ended at once (no such counters, no typeperf) is not started again.
+        child.on("close", () => { if (stopped) return; if (Date.now() - began > 60000) run(); else process.off("exit", stop); });
+    };
+    run();
+    return stop;
+}

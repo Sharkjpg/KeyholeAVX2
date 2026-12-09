@@ -49,6 +49,8 @@ const touch = (n, grew) => {
     touched.set(n, grew && touched.get(n) !== false); // false: more than its text changed
 };
 function on(e) {
+    // The hardware's loads, each second while the engine runs (app.mjs): into the app's view, for the panels alone.
+    if (e.type === "hw") { if (page.state.app) page.state.app.hw = e.hw; drawScreens(); drawSide(); return; }
     const st = page.state, n = apply(st, e), asking = e.type === "patch" && e.patch.state === "asking";
     heard(e); // the preview pane: files changed, a call ended, another conversation
     if (e.type === "state") { drawHead(); drawRail(); drawLog(); drawComposer(); redraw.marks?.(); if (document.activeElement === document.body) focusBox(); }

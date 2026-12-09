@@ -38,3 +38,33 @@ export const memorySource = m => (m.vram?.live ? "Windows' counts, every 5 s" : 
 
 /** This PC's parts (facts.js, `pcParts`), a line each. */
 export const partsList = rows => el("dl", { class: "parts" }, rows.map(p => el("div", { class: p.bad ? "bad" : "" }, el("dt", {}, p.name), el("dd", {}, p.text))));
+
+const SVG = "http://www.w3.org/2000/svg";
+/** A load's row: its name and its value now, over the last minute's graph (a second a point, the newest at the right) on a
+ *  scale from 0 to `top`. Not a control, and the pointer marks nothing on it (the speed graphs' marks are theirs). */
+function loadRow(key, name, series, top, said, title) {
+    const svg = document.createElementNS(SVG, "svg"), [w, h, pad] = [240, 22, 3], points = series.map((v, i) => [i, v]).filter(([, v]) => v != null);
+    for (const [a, v] of Object.entries({ viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", class: "speed-svg", "aria-hidden": "true" })) svg.setAttribute(a, v);
+    const x = i => (w * (60 - series.length + i)) / 59, y = v => h - pad - ((h - 2 * pad) * Math.min(v, top)) / top;
+    if (points.length > 1) {
+        const line = svg.appendChild(document.createElementNS(SVG, "polyline"));
+        line.setAttribute("points", points.map(([i, v]) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" "));
+        line.setAttribute("class", "line " + key);
+    }
+    const now = series.at(-1);
+    return el("div", { class: "load-graph " + key, title, role: "img", "aria-label": `${name}: ${now == null ? "not counted" : said(now)}` },
+        el("span", { class: "speed-name" }, el("i", { class: "key " + key, "aria-hidden": "true" }), name),
+        el("b", { class: "num speed-value" }, now == null ? "–" : said(now)), el("div", { class: "load-plot" }, svg));
+}
+const rate = bytes => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB/s` : `${Math.round(bytes / 1e6)} MB/s`);
+
+/** The hardware as the panels show it: the GPU's load over VRAM, the CPU's over RAM, then the drives' reads (app.mjs's
+ *  each second, `hw`); without the loads, VRAM and RAM alone (`memoryRows`). */
+export function hardwareRows(m, hw, wide = false) {
+    const [vram, ram] = m ? memoryRows(m, wide) : [null, null];
+    if (!hw) return [vram, ram];
+    const top = Math.max(0.1e9, ...hw.drive.filter(v => v != null));
+    return [loadRow("gpu", "GPU", hw.gpu, 100, v => `${Math.round(v)}%`, "The GPU's load by the engine, as Task Manager counts it: its busiest part"), vram,
+        loadRow("cpu", "CPU", hw.cpu, 100, v => `${Math.round(v)}%`, "The CPU's load, all programs: the engine computes the experts RAM holds on it"), ram,
+        loadRow("drive", "Drive", hw.drive, top, rate, "The drives' reads, all programs: the engine reads there the experts neither VRAM nor RAM holds")];
+}

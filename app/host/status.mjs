@@ -12,7 +12,8 @@ import { loadOf } from "../engine/load.mjs";
 export function reader(log, effort, take = null) {
     const s = { model: "", mode: "", head: "", state: "", now: "", speed: "", used: 0, last: "", note: "" };
     const n = { requests: 0, run: 0, kept: 0, read: 0, written: 0, wrote: 0, caps: 0, told: 0, tiers: [0, 0, 0, 0], stands: false, lean: false, lora: "", prompt: 0,
-        passes: 0, drafted: 0, made: 0, held: 0, bands: {}, speeds: [], last: null, peakWrite: 0, peakRead: 0 };
+        passes: 0, drafted: 0, made: 0, held: 0, bands: {}, speeds: [], last: null, peakWrite: 0, peakRead: 0, lastWrite: null,
+        kinds: [[0, 0], [0, 0], [0, 0]], kindLast: [null, null, null], kindBest: [0, 0, 0] };
     let live = { id: "", reading: 0, written: 0 }, pace = { id: "", points: [] };
     const num = x => Math.round(+x).toLocaleString("en-US"), rate = (count, seconds, digits = 0) => (count / Math.max(+seconds, 0.01)).toFixed(digits);
     const rules = [
@@ -37,7 +38,7 @@ export function reader(log, effort, take = null) {
             const [[t0, s0], [t1, s1]] = [pace.points[0], at], speed = pace.points.length > 1 ? (t1 - t0) / (s1 - s0) : t1 / Math.max(s1, 0.01);
             Object.assign(s, { state: "Writing", used: n.prompt + t1, now: `${num(t1)} tokens`, speed: `${speed.toFixed(1)} tok/s` });
         }],
-        [/^msg_\d+: (\d+) prompt tokens, (\d+) kept, (\d+) run in ([\d.]+) s = [\d.]+ tok\/s; (\d+) written in ([\d.]+) s = ([\d.]+) tok\/s; finish_reason (\w+)/, m => {
+        [/^msg_\d+: (\d+) prompt tokens, (\d+) kept, (\d+) run in ([\d.]+) s = [\d.]+ tok\/s; (\d+) written in ([\d.]+) s = ([\d.]+) tok\/s; finish_reason (\w+)/, (m, line) => {
             n.requests++; n.kept += +m[2]; n.run += +m[3]; n.read += +m[4]; n.written += +m[5]; n.wrote += +m[6];
             // By the context the request held: a band of 16,384 tokens. Its tiers come with the next request's lines.
             const band = Math.floor(+m[1] / 16384), b = (n.bands[band] ??= { requests: 0, written: 0, seconds: 0, told: 0, vram: 0, stood: 0 });
@@ -45,13 +46,26 @@ export function reader(log, effort, take = null) {
             n.last = { band, written: +m[5] };
             // A prompt of a few new tokens, or a reply of a few tokens, says nothing of the speed: neither counts here. The
             // last 60 requests' speeds (`speeds`, the panels' graphs), each with its reading and its writing where they
-            // count, the tokens it read and wrote, and the context it held.
+            // count, the tokens it read and wrote, the context it held, and its id (its writing by kind comes next).
             const read = +m[3] >= 64 ? m[3] / Math.max(+m[4], 0.01) : null, wrote = +m[5] >= 16 ? +m[7] : null;
             if (read != null) n.peakRead = Math.max(n.peakRead, (s.readRate = read));
-            if (wrote != null) n.peakWrite = Math.max(n.peakWrite, wrote);
-            if (read != null || wrote != null) n.speeds = [...n.speeds, { r: read, w: wrote, read: +m[3], wrote: +m[5], ctx: +m[1] }].slice(-60);
+            if (wrote != null) n.peakWrite = Math.max(n.peakWrite, (n.lastWrite = wrote));
+            if (read != null || wrote != null) n.speeds = [...n.speeds, { r: read, w: wrote, read: +m[3], wrote: +m[5], ctx: +m[1], id: line.slice(0, line.indexOf(":")) }].slice(-60);
             const end = { length: ", cut at its limit", gone: ", interrupted" }[m[8]] ?? "";
             Object.assign(s, { state: "Idle", now: "", speed: `${m[7]} tok/s`, used: +m[1] + +m[5], wrote: +m[5], rate: +m[7], last: `wrote ${num(m[5])} at ${m[7]} tok/s, read ${num(m[3])} at ${rate(m[3], m[4])} tok/s${end}` });
+        }],
+        // The writing by kind (thinking, answers, calls), the engine's line after a request's line of record: each kind's
+        // tokens and the seconds of the passes that wrote them. A kind counts in a request's figures from 16 tokens on, as
+        // the writing does; the session's figure is all of a kind's tokens over all their seconds.
+        [/^\s+(msg_\d+): written by kind: thinking (\d+) in ([\d.]+) s, answers (\d+) in ([\d.]+) s, calls (\d+) in ([\d.]+) s/, m => {
+            const rates = [0, 1, 2].map(k => {
+                const tokens = +m[2 + 2 * k], seconds = +m[3 + 2 * k];
+                n.kinds[k] = [n.kinds[k][0] + tokens, n.kinds[k][1] + seconds];
+                return tokens >= 16 && seconds > 0 ? tokens / seconds : null;
+            });
+            rates.forEach((v, k) => { if (v != null) [n.kindLast[k], n.kindBest[k]] = [v, Math.max(n.kindBest[k], v)]; });
+            const request = n.speeds.at(-1);
+            if (request?.id === m[1]) Object.assign(request, { t: rates[0], x: rates[1], c: rates[2] });
         }],
         [/^\s*the (\d+) tokens written before this prompt: VRAM ([\d.]+)%, RAM ([\d.]+)%, SSD ([\d.]+)% of their picks(?:; ([\d.]+)% stood in for)?/, (m, line) => {
             n.told += +m[1];
@@ -97,6 +111,7 @@ export function reader(log, effort, take = null) {
             const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean,
                 head: s.head, lora: n.lora, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, speeds: n.speeds,
                 session: n.wrote ? n.written / n.wrote : null, read: n.read ? n.run / n.read : null, lastRead: s.readRate ?? null, peakRead: n.peakRead || null, peakWrite: n.peakWrite || null, perPass: n.passes ? n.drafted / n.passes : null, keptShare: n.made ? n.held / n.made : null,
+                lastWrite: n.lastWrite, kinds: { session: n.kinds.map(([tokens, seconds]) => (seconds > 0 ? tokens / seconds : null)), last: [...n.kindLast], best: n.kindBest.map(v => v || null) },
                 bands: Object.entries(n.bands).map(([band, b]) => ({ from: band * 16384, ...b })) };
             const load = s.load, memory = load && `${num(load.vram)} experts in VRAM, room for ${num(load.ram)} in RAM${load.used ? `, VRAM ${load.used.toFixed(1)} of ${load.budget.toFixed(1)} GB` : ""}`;
             return { model: s.model, state: s.state, now: s.now, speed: s.speed, used: s.used, note: s.note, ended: !!s.ended, started: at > 0, load: load ?? null, tiers: n.told ? [share(0), share(1), share(2)] : null, counts, rows: [

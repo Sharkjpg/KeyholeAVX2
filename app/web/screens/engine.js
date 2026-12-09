@@ -4,12 +4,12 @@
 // where its experts will sit, and Start. With one running: its state and
 // what can be done (stop, restart with other choices), its speed by request, its facts, the memory it holds of VRAM and
 // RAM and this PC's parts (as in the side bar, ui/memory.js), the session by context length, and the log's last lines.
-import { engineState, facts, factValue, memory, pcParts } from "../facts.js";
+import { engineState, facts, factValue, hardware, memory, pcParts } from "../facts.js";
 import * as F from "../figures.js";
 import { el, number } from "../ui/dom.js";
-import { memoryRows, memorySource, partsList } from "../ui/memory.js";
+import { hardwareRows, memorySource, partsList } from "../ui/memory.js";
 import { page, post, redraw } from "../ui/page.js";
-import { speedFigures, speedGraphs } from "../ui/speeds.js";
+import { speedFigures, speedGraphs, speedTable } from "../ui/speeds.js";
 import { coming, fitMark, gb, itemOf, making, tagsOf } from "./files.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
 import { changed, scope, settingRow, settingsVersion, takes } from "./setting-row.js";
@@ -278,7 +278,7 @@ export function drawEngine(root) {
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
         JSON.stringify(settings), app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits)].join("|");
-    const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
+    const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
     if (root.dataset.screen === "engine" && chosen === drawnFor[0] && (moving === drawnFor[1] || typing)) return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [[chosen, moving], "engine"];
@@ -292,7 +292,7 @@ export function drawEngine(root) {
             el("div", { class: "grid start" }, files?.length > 0 && shelf(app),
                 card(null, null, checkSummary(app), el("button", { type: "button", class: "link small", onclick: () => redraw.go("models") }, "Every line, and the models' files"))));
     }
-    const ready = app.phase === "ready", rows = facts(st), { what, now } = engineState(st), held = memory(st), parts = pcParts(st);
+    const ready = app.phase === "ready", rows = facts(st), { what, now } = engineState(st), held = memory(st), hw = hardware(st), parts = pcParts(st);
     const expect = F.MODES[app.ran?.mode]?.tps; // the records' speed of this mode, said until this session has its own
     const pace = parseFloat(s.speed), live = s.state === "Writing" && pace > 0 ? { w: pace } : s.state === "Reading" && pace > 0 ? { r: pace } : null, lines = speedFigures(c.speeds ?? [], live);
     drawn(root,
@@ -315,10 +315,10 @@ export function drawEngine(root) {
         ready && el("div", { class: "grid two" },
             // Each request's speed, newest last: writing and reading the prompt, a graph each on its own scale (ui/speeds.js).
             card("Speed, each request of this session", c.speeds?.length ? `${c.speeds.length} ${c.speeds.length === 1 ? "request" : "requests"}` : null,
-                lines.n ? speedGraphs(lines, { name: "engine", big: true }) : el("p", { class: "muted" }, "No request yet.")),
+                lines.n ? speedGraphs(lines, { name: "engine", big: true }) : el("p", { class: "muted" }, "No request yet."), c.requests > 0 && speedTable(c)),
             card("Running", null, el("dl", { class: "facts" }, rows.map(f => el("div", { class: "fact" }, el("dt", {}, f.name), el("dd", {}, factValue(f))))))),
-        ready && (held || parts.length > 0) && el("div", { class: "grid two" },
-            held && card("Memory", memorySource(held), memoryRows(held, true)),
+        ready && (held || hw || parts.length > 0) && el("div", { class: "grid two" },
+            (held || hw) && card(hw ? "Hardware" : "Memory", hw ? "Windows' counts" : memorySource(held), el("div", { class: "hw" }, hardwareRows(held, hw, true))),
             parts.length > 0 && card("This PC", null, partsList(parts))),
         ready && c.bands?.length > 0 && card("This session by context length", null, bands(c.bands)),
         (app.tail ?? []).length > 0 && el("details", { class: "card log-card", open: logOpen, ontoggle: e => { logOpen = e.target.open; } },

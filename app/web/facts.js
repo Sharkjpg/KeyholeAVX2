@@ -52,6 +52,10 @@ export function memory(state) {
         ram: ram && { ...ram, live: true } };
 }
 
+/** The last minute's loads (app.mjs, `hw`), a figure each second: the GPU's and the CPU's in percent, the drives' reads
+ *  in bytes a second; null until the app has counted one, and without the app (code.sh's chat window). */
+export const hardware = state => (state.app?.hw?.gpu?.length ? state.app.hw : null);
+
 /** This PC's parts as the panels list them: the GPU, the CPU, RAM (the app reads them when it opens), and the rate the
  *  drive gave this load (below 4 GB/s the model's file has aged: docs/setup.md, step 4). */
 export function pcParts(state) {

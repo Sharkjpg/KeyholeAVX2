@@ -74,7 +74,7 @@ export async function engine(at = 0) {
 }
 
 /** FAKE_DEMO, for the page's pictures (app/tests/preview.mjs): a session's history in the log, as the engine writes it
- *  (24 requests, with the head's passes and the tiers of their picks), and one task's replies, which read a file, edit
+ *  (24 requests, with their writing by kind, the head's passes and the tiers of their picks), and one task's replies, which read a file, edit
  *  another and run a command in the working folder. The figures are made up, near the records' (results/now.md). */
 function demo(api) {
     const lines = [];
@@ -82,7 +82,10 @@ function demo(api) {
         const prompt = 3000 + i * 1900, written = 180 + ((i * 137) % 900), rate = 43 + ((i * 7) % 11) + (i % 5) * 0.7, seconds = written / rate, passes = Math.round(written / 3.1);
         // A file read in whole every fourth request, a command's few lines between: the prompt's new tokens, and how fast.
         const run = i % 4 === 1 ? 1100 + ((i * 331) % 2600) : 70 + ((i * 97) % 640), read = 140 + ((i * 53) % 90) + (run > 1000 ? 120 : 0);
+        // The writing by kind: a third thinking a little slower, a call's share faster, the rest the answer's.
+        const think = Math.round(written / 3), call = i % 3 ? Math.round(written / 2) : 0, text = written - think - call, slow = seconds / (think * 1.25 + text + call * 0.7);
         lines.push(`msg_${i}: ${prompt} prompt tokens, ${prompt - run} kept, ${run} run in ${(run / read).toFixed(2)} s = ${read.toFixed(1)} tok/s; ${written} written in ${seconds.toFixed(2)} s = ${rate.toFixed(1)} tok/s; finish_reason end_turn`,
+            `  msg_${i}: written by kind: thinking ${think} in ${(think * 1.25 * slow).toFixed(2)} s, answers ${text} in ${(text * slow).toFixed(2)} s, calls ${call} in ${(call * 0.7 * slow).toFixed(2)} s`,
             `  the ${written} tokens written before this prompt: VRAM ${(58 - i * 0.5).toFixed(1)}%, RAM ${(41.6 + i * 0.5).toFixed(1)}%, SSD 0.4% of their picks; ${(4.1 + i * 0.12).toFixed(1)}% stood in for; `
                 + `${passes} passes, ${Math.round(passes * 2.7)} drafts made, ${Math.round(passes * 2.7 * 0.79)} kept`);
     }

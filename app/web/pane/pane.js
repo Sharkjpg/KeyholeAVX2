@@ -296,6 +296,7 @@ function layout() {
     document.body.classList.toggle("pane-open", open);
     if (!open) document.body.classList.remove("show-side", "show-rail"); // the bars brought over the pane go with it
     fit();
+    redraw.top?.(); // the top bar's fold waits while the pane folds the bars
 }
 new ResizeObserver(() => fit()).observe(document.documentElement);
 divider.addEventListener("pointerdown", e => {
@@ -406,7 +407,8 @@ function shownByModel({ path: rel, view }) {
 }
 
 // Esc in the pane closes it, once a question or an edit in it has had its own Esc. Outside it, Esc closes the bars
-// brought over the pane first; then, while no reply is written and no screen is shown, the pane.
+// brought over the pane, or over the chat while the top bar's fold holds them folded, first; then, while no reply is
+// written and no screen is shown, the pane.
 pane.addEventListener("keydown", e => {
     if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
@@ -414,17 +416,17 @@ pane.addEventListener("keydown", e => {
     close();
 });
 document.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || !open || document.querySelector("dialog[open]")) return;
     const bars = document.body.classList;
+    if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || !(open || bars.contains("folded")) || document.querySelector("dialog[open]")) return;
     if (bars.contains("show-side") || bars.contains("show-rail")) { e.preventDefault(); bars.remove("show-side", "show-rail"); return; }
-    if (page.state.busy || redraw.shown?.()) return;
+    if (!open || page.state.busy || redraw.shown?.()) return;
     e.preventDefault();
     close();
 });
-// A click outside a bar brought over the pane folds it again.
+// A click outside a bar brought over the pane, or over the chat while the bars are folded, folds it again.
 document.addEventListener("click", e => {
-    if (!open) return;
     const bars = document.body.classList;
+    if (!open && !bars.contains("folded")) return;
     if (bars.contains("show-side") && !e.target.closest?.(".side, .side-strip, .side-toggle")) bars.remove("show-side");
     if (bars.contains("show-rail") && !e.target.closest?.(".rail, .menu")) bars.remove("show-rail");
 });

@@ -10,12 +10,14 @@ const pending = []; // pictures waiting to be sent
 let added = 0, drawnAdded = -1; // a count of the changes to `pending`, and the one its thumbnails were drawn at
 const box = el("textarea", { class: "box", rows: 2, placeholder: "Ask Keyhole to change, explain or run something… (/ for a skill)", "aria-label": "Your message",
     oninput: () => { tall(); drawComposer(); drawMenu(); }, onkeydown: e => { if (!steer(e) && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } },
-    onblur: () => { menu.hidden = true; } });
+    onblur: () => { if (!menu.matches(":hover")) menu.hidden = true; } }); // a click in the menu (its scroll bar too) keeps it
 
 // The skills "/" offers at the start of a message (host/skills.mjs), as the host lists them, asked again after some
-// seconds: one installed meanwhile comes in. Up and Down move in the list, Enter or Tab takes one, Esc closes it.
-const menu = el("div", { class: "slash-menu", role: "listbox", "aria-label": "Skills", hidden: true });
-let skillList = null, skillAsked = 0, menuAt = 0, menuShown = [];
+// seconds: one installed meanwhile comes in. All of them, those whose name begins with the words typed first, in a list
+// that scrolls; Up and Down move through it (the one chosen kept in view), Enter or Tab takes one, Esc closes it. A press
+// in the list leaves the focus in the message box.
+const menu = el("div", { class: "slash-menu", role: "listbox", "aria-label": "Skills", hidden: true, onmousedown: e => e.preventDefault() });
+let skillList = null, skillAsked = 0, menuAt = 0, menuShown = [], menuWord = null;
 const slashWord = () => /^\/([A-Za-z0-9._-]*)$/.exec(box.value)?.[1].toLowerCase() ?? null;
 async function drawMenu() {
     const word = slashWord();
@@ -27,12 +29,14 @@ async function drawMenu() {
         if (slashWord() !== word) return; // typed on meanwhile: that input draws it
     }
     const name = s => s.name.toLowerCase();
-    menuShown = [...skillList.filter(s => name(s).startsWith(word)), ...skillList.filter(s => !name(s).startsWith(word) && name(s).includes(word))].slice(0, 8);
+    menuShown = [...skillList.filter(s => name(s).startsWith(word)), ...skillList.filter(s => !name(s).startsWith(word) && name(s).includes(word))];
+    if (word !== menuWord) [menuAt, menuWord] = [0, word]; // other words typed: the list's first is chosen
     menuAt = Math.min(menuAt, Math.max(0, menuShown.length - 1));
     fill(menu, menuShown.length ? menuShown.map((s, i) => el("div", { class: "slash-item" + (i === menuAt ? " on" : ""), role: "option", "aria-selected": String(i === menuAt),
         onmousedown: e => { e.preventDefault(); take(s.name); } }, el("span", { class: "slash-name" }, "/" + s.name), el("span", { class: "slash-says" }, s.description)))
         : el("div", { class: "slash-none" }, skillList.length ? "No skill of that name." : "No skills installed. Keyhole reads them from ~/.claude/skills and the working folder's .claude/skills."));
     menu.hidden = false;
+    menu.querySelector(".slash-item.on")?.scrollIntoView({ block: "nearest" });
 }
 const take = name => { box.value = `/${name} `; menu.hidden = true; tall(); drawComposer(); box.focus(); };
 /** A key the open menu takes: true where it did. */

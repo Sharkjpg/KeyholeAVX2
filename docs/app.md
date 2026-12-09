@@ -57,8 +57,9 @@ Three bars and the middle:
   screen; **Open in Claude Code** where Claude Code is installed; and the engine's state, its lamp and its
   word (the lamp is one dot: lit for ready, reading, writing and waiting for your answer, a ring while it
   loads or nothing runs, red when it stopped), with the speed while it reads a prompt or writes (while it writes, the
-  pace of the last three seconds; the speed graphs keep each reply's average). In a narrow window, the
-  buttons that bring back the side bars.
+  pace of the last three seconds; the speed graphs keep each reply's average). On its left, the **fold**: both side
+  bars fold as the preview pane folds them (the left to its places' signs, the right to a strip), and again unfold;
+  the choice is kept. In a narrow window, the buttons that bring back the side bars.
 - **The left bar**: the app's places on top, one switch: **Chat**, **Engine** (with the engine's lamp),
   **Models** and **Settings**; then a new chat, a search through the conversations' titles, and the conversations
   by day.
@@ -66,17 +67,26 @@ Three bars and the middle:
   with how many files the conversation changed (the next section). The Engine tab, in the order it is looked at: now (the state, the speed big, of
   the prompt being read, the reply being written, or the last reply; two graphs over the last 60 requests, oldest
   on the left, writing over reading the prompt, each on its own scale from 0 with its last value beside it, and
-  the request in flight as a dot at its end; with the drafting head, its tokens a pass and drafts kept; before
-  the first reply, the speed the records give the mode); what runs, a fact a line (the model, the mode, its file and a LoRA adapter, the drafting head, the
-  context and the effort, pictures); a meter of the context window held; the
-  **memory**: VRAM and RAM, each a bar of the engine's part, the other programs' and what is free, with the
-  experts it holds (in VRAM, and how many stay once the context is full; in RAM, locked or not; on the
-  drive); where the last replies' picks came from (VRAM, RAM, the drive) and how many were stood in for;
-  the session (requests, tokens written, its writing and reading speeds); and **this PC**: the GPU and its
-  memory, the CPU, RAM, and the rate the drive gave the load. What a load
-  tells is there from the load on, before any reply. The memory's figures are Windows' own counts, taken
-  every 5 s while the engine runs (its working set and its dedicated VRAM, in GB of 2^30 bytes as Task
-  Manager shows them); where Windows does not give them, the load's own line. It is drawn from the engine's
+  the request in flight as a dot at its end; while it writes, what it writes, where the chat is the client:
+  thinking, text or a tool call); the speeds in a table, the last request's, the session's and the best
+  request's: **Writing (decode)**, every token written, with its three kinds under it, **Thinking** (the
+  tokens inside the think block), **Text** (the message read, with any code written in it) and **Tool calls**
+  (the code written to files and the commands), then **Reading (prefill)**, the prompt's new tokens (a kind
+  counts in a request from 16 tokens, reading from 64; the kinds come from the engine's line "written by kind",
+  which an engine before it does not write); with the drafting head, its tokens a pass and drafts kept; the
+  session's requests and tokens written; before the first reply, the speed the records give the mode); what
+  runs, a fact a line (the model, the mode, its file and a LoRA adapter, the drafting head, the context and the
+  effort, pictures); a meter of the context window held; the **hardware**: the GPU's load by the engine (as
+  Task Manager counts a process: its busiest engine) over VRAM, the CPU's load (all programs) over RAM, and the
+  drives' reads (all programs), each load a graph of the last minute, and VRAM and RAM each a bar of the
+  engine's part, the other programs' and what is free, with the experts it holds (in VRAM, and how many stay
+  once the context is full; in RAM, locked or not; on the drive); where the last replies' picks came from
+  (VRAM, RAM, the drive) and how many were stood in for; and **this PC**: the GPU and its memory, the CPU, RAM,
+  and the rate the drive gave the load. What a load tells is there from the load on, before any reply. The
+  figures are Windows' own counts: the loads each second from the load on (one `typeperf` that stays, below
+  normal priority, about 36 ms of the CPU a second), the memory every 5 s (the engine's working set and its
+  dedicated VRAM, in GB of 2^30 bytes as Task Manager shows them); where Windows does not give them, the load's
+  own line. It is drawn from the engine's
   log and the app's state and takes no clicks. While no engine runs it stays beside the chat, its Engine tab
   saying so with a button that starts one, so that the Files of a conversation open without an engine; over
   the app's screens it then folds away, and on the Engine screen always, which shows all it says, larger.
@@ -233,8 +243,8 @@ free, and starts the engine; the chat opens when the engine answers, about 20 to
 With an engine running, the screen shows its state, **Restart with other choices** (the Start page again,
 with **Restart with these**) and **Stop**; four figures (the session's writing and reading speeds, tokens
 a pass and drafts kept, the share of picks from VRAM with the share stood in for); the speed of each request,
-a graph for writing over one for reading the prompt, each with its scale beside it; the engine's facts (mode, where the experts sit, how long it has run, the context
-held, the picks by tier, the room made); its memory and this PC's parts, as in the right bar; the session by
+a graph for writing over one for reading the prompt, each with its scale beside it, and the speeds' table; the engine's facts (mode, where the experts sit, how long it has run, the context
+held, the picks by tier, the room made); its hardware and this PC's parts, as in the right bar; the session by
 context length (requests, tokens, tok/s, from VRAM, stood in, a band of 16,384 tokens each); and the log's
 last lines, folded until opened. If the engine ends by itself,
 the Start page says why in the log's own words.

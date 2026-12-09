@@ -41,6 +41,30 @@
 .speed-note { position: absolute; top: calc(100% + 4px); right: 0; left: 0; z-index: 5; padding: 5px 8px; border: 1px solid var(--edge); border-radius: 6px;
     background: var(--raised); color: var(--text); font-size: var(--tiny); box-shadow: var(--shadow); pointer-events: none; }
 .speed-note[hidden] { display: none; }
+/* The speeds in a table (ui/speeds.js, `speedTable`): writing (decode) and its three kinds under it, then reading
+   (prefill); the last request's, the session's and the best, in tokens a second. */
+.speed-table { width: 100%; border-collapse: collapse; font-size: var(--small); }
+.speed-table th, .speed-table td { padding: 2px 0; font-weight: 400; }
+.speed-table thead th { padding-bottom: 3px; color: var(--faint); font-size: var(--tiny); font-weight: 500; text-align: right; }
+.speed-table tbody th { color: var(--second); text-align: left; white-space: nowrap; }
+.speed-table td { width: 56px; color: var(--text); text-align: right; white-space: nowrap; }
+.speed-table .speed-sum th { color: var(--text); font-weight: 500; }
+.speed-table .speed-part th { padding-left: 12px; color: var(--muted); }
+.speed-table .speed-part td { color: var(--second); }
+.speed-table .speed-read :is(th, td) { padding-top: 5px; border-top: 1px solid var(--line); }
+.speed-table .term { margin-left: 5px; color: var(--faint); font-size: var(--tiny); }
+.speed-table td.none { color: var(--faint); }
+/* The hardware (ui/memory.js, `hardwareRows`): a load's row over the last minute, its memory under it. */
+.hw { display: flex; flex-direction: column; gap: 6px; }
+.hw .mem + .mem { margin-top: 0; }
+.load-graph { display: grid; grid-template-columns: 52px 64px minmax(0, 1fr); align-items: center; gap: 8px; }
+.load-plot { min-width: 0; height: 22px; }
+.speed-svg .gpu { stroke: var(--good); }
+.speed-svg .cpu { stroke: var(--warm); }
+.speed-svg .drive { stroke: var(--bad); }
+.key.gpu { background: var(--good); }
+.key.cpu { background: var(--warm); }
+.key.drive { background: var(--bad); }
 .key.w { background: var(--accent); }
 .key.r { background: var(--cool); }
 .facts-line { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); }
