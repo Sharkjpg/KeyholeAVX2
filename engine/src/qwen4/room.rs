@@ -89,13 +89,14 @@ impl Qwen4 {
     /// room and the mode's own experts back. Submitted and not waited for, but with
     /// KEYHOLE_TIMES, which says what it takes with the GPU's part.
     pub(super) fn make_room(&mut self, positions: usize) -> io::Result<()> {
+        self.kvram_spill(positions); // KEYHOLE_KVRAM: the cache in use from the first run past its rows
         let (one, experts) = (self.store.expert_bytes(), self.experts);
-        let need = reach(positions * self.room_x, self.ctx, self.key_bytes, one);
+        let need = reach(self.key_room(positions * self.room_x), self.ctx, self.key_bytes, one);
         // A run from position 0 starts a context: the room it and a batch after it reach, as
         // at the load (lent, a batch of the rows' own part). With `still` no expert moves into
         // VRAM, and the room stays as it is.
         let batch = if self.lend.is_some() { LEND_FROM } else { self.made };
-        let start = need.max(reach(batch * self.room_x, self.ctx, self.key_bytes, one));
+        let start = need.max(reach(self.key_room(batch * self.room_x), self.ctx, self.key_bytes, one));
         let coming_back = self.pos == 0 && start < self.first && !self.still;
         if coming_back || need > self.first {
             // The moves that arrive late are VRAM's before slots change hands (moves.rs `Late`):
@@ -220,7 +221,7 @@ impl Qwen4 {
     /// Whether the keys and values of the context's first `positions` lie below every expert
     /// (`first`): what a run asserts before it files them, as the kernels check no index.
     pub(super) fn has_room(&self, positions: usize) -> bool {
-        positions * self.key_bytes <= self.first * self.store.expert_bytes()
+        self.key_room(positions) * self.key_bytes <= self.first * self.store.expert_bytes()
     }
 
     /// The positions a run may file in the batch's rows now: all of theirs, or, lent
@@ -407,7 +408,7 @@ impl Qwen4 {
     /// or that they all have a slot to move to and stay (a pinned hot set).
     pub fn leaving(&self) -> Option<String> {
         let (one, experts) = (self.store.expert_bytes(), self.experts);
-        let full = reach(self.ctx, self.ctx, self.key_bytes, one);
+        let full = reach(self.key_room(self.ctx), self.ctx, self.key_bytes, one);
         let lent = self.lend.as_ref().map(|lend| lend.buffer); // the rows' block, which holds no keys
         let keyed: Vec<usize> = (0..self.slot.len()).filter(|&id| self.slot[id] != NONE && Some(self.home[id / experts]) != lent).collect();
         let mut held = vec![(0, 0); self.home.iter().max().map_or(0, |&b| b + 1)]; // [buffer]: its experts, its slots

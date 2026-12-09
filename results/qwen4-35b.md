@@ -2263,3 +2263,70 @@ the floors at 0.5, the first drafts made: 68.5% and 71.9% (610 steps). On Claude
 drawn`, 123 tokens): its thinking 73.6% and 80.7% (80 steps), its call 94.7% and 95.1% (32). Where the head is sure the
 two are the same; below, rejection gains a few points of what a draft keeps, by the passes above some 2 to 3% of a
 thinking reply's speed (an estimate), and the text for a seed would no longer be the text without the head. Not built.
+
+## The draw's number in the drafting rule: about 0.6%, not built (2026-12-10)
+
+The head drafts its most likely token while the product of its probabilities stays at the floor (draft.rs `drafts`);
+where the reply is drawn, the number the draw at each drafted position will take is known before the pass
+(`Draws::number`), and the draft is kept only where that number falls in the model's share of the token. With
+KEYHOLE_TIMES, `KEYHOLE_COUPLES=FILE` now appends each draft step to FILE (times.rs `couple_report`): its depth, whether a
+draft was made, the head's two largest probabilities among its ten, the number u, its margin, and whether the head's most
+likely and the draw's own pick were written.
+
+The thinking reply of the floor's record above, served from the 4-bit-experts file with the app's floors (0.5 and 0.5),
+seed 1 and seed 2 (1,500 tokens at 167.6 tok/s, 1,481 at 166.7; 2,733 draft steps, 1,478 of them a pass's first):
+
+```
+KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_COUPLES=FILE [KEYHOLE_SEED=2] bash results/cache/lead/floors.sh NAME=
+# floors.sh: KEYHOLE_ASK, KEYHOLE_SEED=1, KEYHOLE_TIMES=1, the app's switches, lab/session.py long on the 4-bit-experts file
+```
+
+The head's most likely token written, by its probability p and r = u / p (r under 1: the number falls in the head's
+own share of that token), at every depth:
+
+| p | r under 0.5 | 0.5 to 1 | 1 to 1.5 | 1.5 or more |
+|---|---|---|---|---|
+| under 0.5 | 42.4% of 99 | 22.7% of 88 | 30.2% of 96 | 16.7% of 210 |
+| 0.5 to 0.7 | 50.0% of 140 | 41.5% of 164 | 38.0% of 179 | 11.6% of 43 |
+| 0.7 to 0.9 | 67.1% of 246 | 57.2% of 222 | 34.9% of 109 | |
+| 0.9 or more | 89.4% of 566 | 86.3% of 546 | 60.0% of 25 | |
+
+By r alone: 76.3% under 0.25, 65.3% from 0.75 to 1, 36.7% from 1 to 1.5, 16.2% from 1.5 to 3. The number separates the
+drafts that stay from those that do not, but mostly where p already does. A position costs these passes about 2 ms
+(1, 2, 3 and 4 positions: 10.0, 11.8, 14.3, 16.0 ms) at 167 tok/s, so a draft pays where it is kept at about a third.
+A rule on p and r would make the drafts below p 0.5 with r under 0.5 (42.4% kept, 99 steps) and leave those from 0.5 to
+0.7 with r of 1.5 or more (11.6%, 43 steps): about 18 tokens' worth of the 2,981 written, some 0.6%. The draw's own pick
+from the head's ten in place of its most likely, where r is 1 to 1.5: kept 28.4% against 36.7% (409 steps). Not built:
+the head's distance from the model stays the limit (above, "The head's drafts against the sampler's draws").
+
+## What a pass's further positions cost, and the matrix units on short runs: 6 times slower (2026-12-10)
+
+In a served session on the 4-bit-experts file (results/cache/code-2026-12-09-2155.log, 140 requests to 255,155 tokens),
+passes that checked 1, 4 and 8 positions took 11.7, 19.5 and 35.0 ms. On the GPU's clock, the layers up to their
+picks 6.01, 8.38 and 11.97 ms, the shared and VRAM experts 2.04, 3.52 and 5.36, the wait for the CPU's sums 0.95, 3.54
+and 10.64, the output 1.06, 1.14 and 1.57 (`Times`, summed over the session).
+
+`kbench step POS N` in Qwen4-35B-A3B's shapes (`KBENCH_MODEL=35b`, random weights, the experts in IQ4_NL's shapes, 7 of 8
+picks in VRAM, no CPU part): runs of 1, 4 and 8 positions take 12.19, 13.35 and 16.96 ms at position 4,000, and 13.24,
+14.27 and 18.52 at 200,000. From 1 position to 8 at 4,000: the VRAM experts 1.57 ms more, the attention's scores and
+attend by class 1.04, the large dense products (the linear layers' 12352 x 2048 and 2048 x 4096, the attention's
+9216 x 2048 and 2048 x 4096, the shared expert) 1.45, the mixers' 260-row products and fused jobs 0.88, the delta rule
+0.44. At 200,000 the indexer's scores add 0.75 more at 8 positions.
+
+**The matrix units on short runs** (`kbench mma short ROWS COLS 9`: the engine's kernel of each run's length, as qwen4.rs
+makes and dispatches it, against `mma::q8` in a shape of 64 rows and 32 positions a workgroup, each read after 256 MB
+cleared, us at the median of 9 rounds):
+
+| product | the engine's kernel, 1 / 2 / 4 / 8 positions | the matrix units |
+|---|---|---|
+| 12352 x 2048 | 121 / 120 / 126 / 118 | 714 / 715 / 711 / 700 |
+| 9216 x 2048 | 91 / 90 / 94 / 90 | 550 / 547 / 552 / 556 |
+| 2048 x 4096 | 42 / 43 / 43 / 51 | 208 / 204 / 203 / 202 |
+
+A position's bits on the units are the same in a run of 1 as in a run of 8, but the units are about 6 times slower at
+these lengths, and the engine's own kernels hardly grow from 1 position to 8 alone. A pass's further positions cost
+what their experts cost: each brings its own picks, read by the GPU from VRAM and by the CPU from RAM at their memory's
+rates. In the session, RAM's share of the picks was 6.1% under 64,000 positions and 18.6 to 19.2% past 192,000, as the
+keys and values take the experts' room in VRAM; written tok/s 185.6 and 134.9. At 8 positions a further one costs some
+3.9 ms where a token costs 5.0 on average, so passes past 8 would hardly pay. Not built.
+

@@ -47,6 +47,7 @@
 //!   kbench warmstep POS [RUNS] [CPU_US] the step as `engine` submits it, that read in the GPU's idle window before each layer (warm.rs)
 //!   kbench kvpass POS [ROUNDS]          the indexer and the attention of a run of 1 and of 4 positions at POS, 12 layers (warm.rs)
 //!   kbench hostgather [RUNS]            blocks of keys and values gathered by a kernel from RAM into VRAM (kvroom.rs)
+//!   kbench kvcache [RUNS]               KEYHOLE_KVRAM's resolve and gather as a written token runs them (kvroom.rs)
 //!   kbench ramgpu MODEL [GB] [RUNS] [direct|gather] [PARTS]   the GPU computing a share of a layer's experts in RAM
 //!                                       over its link while the CPU computes the rest; their bits (ramgpu.rs)
 //!   kbench indexer POS [ROUNDS]         the indexer's scores and choice, their bits and time against the kernels as they were at main b758312 (idx.rs)
@@ -206,6 +207,7 @@ fn main() {
         Some("warmstep") => warm::warm_step(num(1, 2000), num(2, 10), float(3, 240.0)),
         Some("kvpass") => warm::kv_pass(num(1, 32764), num(2, 7)),
         Some("hostgather") => kvroom::host_gather(num(1, 9)),
+        Some("kvcache") => kvroom::kv_cache(num(1, 15)),
         Some("ramgpu") => ramgpu::ramgpu(std::path::Path::new(&args[1]), float(2, 4.0), num(3, 200), args.get(4).map_or("direct", |a| a.as_str()), args.get(5).map_or("1234", |a| a.as_str())),
         Some("indexer") => idx::bench(num(1, 131_000), num(2, 7)),
         Some("indexerlong") => idx::long(num(1, 1024), num(2, 3)),
@@ -215,6 +217,7 @@ fn main() {
         Some("mma") if args.get(1).is_some_and(|a| a == "rate") => mma::rate(num(2, 2000), num(3, 8)),
         Some("mma") if args.get(1).is_some_and(|a| a == "isa") => mma::isa(args.get(2).map(|s| s.as_str())),
         Some("mma") if args.get(1).is_some_and(|a| a == "q8") => mma::q8(num(2, 1024), num(3, 5), args.get(4).is_some_and(|a| a == "all")),
+        Some("mma") if args.get(1).is_some_and(|a| a == "short") => mma::short(num(2, 12352), num(3, 2048), num(4, 9)),
         Some("isa") => isa::isa(&args[1..]),
         Some("isascan") => isa::scan(std::path::Path::new(&args[1])),
         Some("scratchring") => cmdmem::scratch_ring(),

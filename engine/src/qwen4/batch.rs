@@ -608,7 +608,7 @@ impl Qwen4 {
         }
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            dispatch(&mut pass, &self.pipes, &jobs.rest, count);
+            super::kvram::rest(self.kvram.as_ref(), &self.gpu, &mut pass, &self.pipes, l, (p.who, p.pos), &jobs.rest, count);
             dispatch(&mut pass, &self.pipes, &jobs.guess, count);
         }
         if let Some(pool) = clock {

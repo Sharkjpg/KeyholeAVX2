@@ -357,6 +357,7 @@ pub(super) struct Split {
 /// halves on its thread took 8 ms of a pass of four.
 pub(super) struct SplitRun<'a> {
     pub(super) gpu: &'a Gpu,
+    pub(super) kvram: Option<&'a super::kvram::KvRam>, // KEYHOLE_KVRAM's caches: a half-run is never longer than a part (`step_inner`)
     pub(super) pipes: &'a [ComputePipeline],
     pub(super) layer: &'a [Layer],
     pub(super) split: &'a Split,
@@ -709,7 +710,7 @@ impl Qwen4 {
     fn couple_note(&mut self, depth: usize, best: u32, p: f64) {
         let (Some(t), Some(draws)) = (self.times.as_mut(), self.draws) else { return };
         let (coupled, margin) = draws.pick(depth, &self.head_ten);
-        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, written: None, ten: self.head_ten.clone(), kept: None, call: self.sampled });
+        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, u: draws.number(depth), written: None, ten: self.head_ten.clone(), kept: None, call: self.sampled });
     }
 
     /// The confidence the head must keep for a further draft when `made` are made: `sure`, or the
@@ -1405,7 +1406,7 @@ impl SplitRun<'_> {
             let skip = if l == self.hist.0 { self.hist.1 } else { mixer.len() };
             dispatch(pass, &self.pipes, &mixer[..skip], count);
             dispatch(pass, &self.pipes, &mixer[(skip + 1).min(mixer.len())..], count);
-            dispatch(pass, &self.pipes, rest, count);
+            super::kvram::rest(self.kvram, self.gpu, pass, self.pipes, l, (0, 0), rest, count);
         };
         if l == 0 {
             enc.copy_buffer_to_buffer(&s.history, 0, &s.hist, 0, s.hist.size()); // B's history starts as the history

@@ -248,7 +248,8 @@ impl Qwen4 {
             }
         });
         self.warm_now = self.warming();
-        let split = split.filter(|_| checked && self.halving() && !self.record && self.scores.is_none() && !self.warm_now && self.lend.is_none());
+        // With KEYHOLE_KVRAM a run longer than a part goes in one piece: its parts' `Pos` are its own (kvram.rs `rest`).
+        let split = split.filter(|_| checked && self.halving() && !self.record && self.scores.is_none() && !self.warm_now && self.lend.is_none() && self.kvram.as_ref().is_none_or(|kv| count <= kv.part));
         if let Some(s) = &mut self.split {
             s.last = split;
         }
@@ -352,7 +353,8 @@ impl Qwen4 {
         // finds none made, or made otherwise (`Ahead`), submits a layer at a time, the GPU waiting
         // for the next layer's commands meanwhile. The commands are the same either way, so are
         // the bits.
-        let key = |pos: Option<usize>, count: usize, checked: bool| Ahead { pos, count, checked, no_wait: self.no_wait, clock, record: self.record, warm: self.warm_now };
+        let past = self.kvram.as_ref().is_some_and(|kv| kv.past);
+        let key = |pos: Option<usize>, count: usize, checked: bool| Ahead { pos, count, checked, no_wait: self.no_wait, clock, record: self.record, warm: self.warm_now, past };
         let found = self.ahead.iter().position(|m| m.done == layers && (m.of == key(Some(self.pos), count, checked) || m.of == key(None, count, checked)));
         let made = found.filter(|_| split.is_none()).map(|i| self.ahead.swap_remove(i));
         let one_submission = made.is_some();
@@ -455,6 +457,7 @@ impl Qwen4 {
                 let (h, s) = (split.expect("a run in halves"), self.split.as_deref().expect("a run in halves has its jobs"));
                 let run = SplitRun {
                     gpu: &self.gpu,
+                    kvram: self.kvram.as_ref(),
                     pipes: &self.pipes,
                     layer: &self.layer,
                     split: s,

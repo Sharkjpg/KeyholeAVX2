@@ -232,6 +232,9 @@ fn verify(args: &[String], warm: &Path, check: &Path) -> io::Result<()> {
     println!("  next token: KL from the reference {:.1e} on average, same top token at {same_top} of {window} positions", kl / window as f64);
     println!("  logits and h' hash to {hash:016x}");
     report("  the run", &m.stats, seconds);
+    if let Some(line) = m.kvram_report() {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -617,6 +620,9 @@ fn back(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usize) 
     let (equal, prompts) = (bits.iter().filter(|&&same| same).count(), if bits[0] { "among them" } else { "not among them" });
     println!("its reply's logits after going back, against those from zero: the same bits at {equal} of {rows} rows (the row the prompt gives {prompts}), the same most likely token at {top}, KL {:.1e} on average and {worst:.1e} at most", sum / rows as f64);
     println!("  after going back they hash to {:016x}", fnv_f(&after));
+    if let Some(line) = m.kvram_report() {
+        println!("{line}");
+    }
     // Which read parted, if two did: the first prompt's reply (whose state the checkpoint
     // holds) and the read from zero, beside the read after going back.
     println!("  the first prompt's reply hashes to {:016x}, the second's from zero to {:016x}", hashes[0], hashes[2]);
@@ -682,6 +688,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     let written_only = file("--learn-written");
     let mut learned: Vec<u16> = m.routed.iter().filter(|_| written_only.is_none()).map(|&e| e as u16).collect();
     let (prompt_s, prompt_stats) = (t0.elapsed().as_secs_f64(), std::mem::take(&mut m.stats));
+    let after_prompt = m.kvram_report(); // KEYHOLE_KVRAM: the caches' counts the prompt leaves, beside the run's at its end
     let t0 = Instant::now();
     // Each token is chosen from the logits after the one before it, then run (`write`: a step,
     // or with --head a pass that may run several); the last is run as the others are.
@@ -808,6 +815,12 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
         if let Some(times) = &m.times {
             times.report(m.layers);
         }
+    }
+    if let Some(line) = after_prompt {
+        println!("{line}, after the prompt");
+    }
+    if let Some(line) = m.kvram_report() {
+        println!("{line}");
     }
     Ok(())
 }

@@ -371,12 +371,14 @@ impl Direct {
     /// no VRAM set aside: a read takes it on a thread of its own once it needs it (`begin`). None
     /// with KEYHOLE_SCRATCH_RAM=0, and where the store holds experts the kernel cannot take as
     /// they are or the device cannot take RAM. `room`: the most experts the kernel lays out at a
-    /// time, in the scratch or among the indexer's scores (`Grouped::big`).
-    pub(super) fn new(gpu: &Gpu, store: &mut Store, room: usize) -> Option<Direct> {
+    /// time, in the scratch or among the indexer's scores (`Grouped::big`). `given`: the experts the
+    /// RAM given holds: the store's slots, and with KEYHOLE_KVRAM those of the RAM its pool takes
+    /// (kvram.rs), which the experts the switch keeps in VRAM no longer need.
+    pub(super) fn new(gpu: &Gpu, store: &mut Store, room: usize, given: usize) -> Option<Direct> {
         // Not with KEYHOLE_SCRATCH_RAM=0, and only where RAM holds most of the model's experts
         // (Qwen4-35B-A3B's files: 8,979 of 10,240 in 16 GB), where this was measured; Flash-Next's 24 GB
         // hold a third of its, and its long reads wait on the drive.
-        if std::env::var_os("KEYHOLE_SCRATCH_RAM").is_some_and(|v| v == "0") || 4 * store.slots < 3 * store.layers * store.experts {
+        if std::env::var_os("KEYHOLE_SCRATCH_RAM").is_some_and(|v| v == "0") || 4 * given < 3 * store.layers * store.experts {
             return None;
         }
         let importer = gpu.importer()?;

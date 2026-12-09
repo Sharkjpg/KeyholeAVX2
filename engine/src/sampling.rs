@@ -182,7 +182,7 @@ impl Draws {
     /// `Sampler::pick_and_best` does over a vocabulary, with the same number; and how far that
     /// number lies from the nearer edge of the token's share of the drawn mass, as a share of it.
     pub fn pick(&self, k: usize, candidates: &[(u32, f32)]) -> (u32, f64) {
-        let u = number(self.state.wrapping_add((k as u64).wrapping_mul(GAMMA)));
+        let u = self.number(k);
         let (kept, mass) = self.weighed(candidates);
         let at = u * mass;
         let (mut draw, mut below) = (at, 0.0);
@@ -194,6 +194,11 @@ impl Draws {
             below += w;
         }
         (kept[kept.len() - 1].0, 0.0)
+    }
+
+    /// The number in [0, 1) the `k`-th next draw (from 1) is drawn with.
+    pub fn number(&self, k: usize) -> f64 {
+        number(self.state.wrapping_add((k as u64).wrapping_mul(GAMMA)))
     }
 
     /// The probability with which a draw among `candidates` (token, logit) takes each token it can

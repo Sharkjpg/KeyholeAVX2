@@ -1,0 +1,400 @@
+//! Old positions' keys and values in RAM (results/kv-ram.md), with KEYHOLE_KVRAM=1 in the environment
+//! (off unless set).
+//!
+//! Each sparse-attention layer keeps a cache of KEYHOLE_KVRAM_SLOTS slots (20,480 unless set) of a
+//! block of four positions each in VRAM, where its keys and values are without the switch: the shared
+//! buffers' first rows, the experts after them (open.rs). The keys' room grows into the experts' as
+//! without the switch (`make_room`) until it holds the cache's rows (`KvRam::cap`), and stops there:
+//! past it no expert leaves VRAM for keys. The blocks the cache does not hold are in a pool in RAM that
+//! the GPU reads and writes over the card's link (`Gpu::host_storage`): each block in one place, so the
+//! pool and the experts that stay in VRAM take the RAM that those experts would take without the switch.
+//!
+//! While no run has passed the cache's rows, every position is at its own row, and a layer runs the
+//! attention's own kernels, as without the switch: up to there the switch costs nothing. The first run
+//! that would pass them gives each block filed so far the slot at its own place and the pool every slot
+//! free (`KvRam::spill`). From then on each sparse layer of a run finds the blocks its positions read in
+//! the cache (qwen4_kernels/kvram.rs: `resolve`), gives each it does not hold the slot used least
+//! lately, whose block goes to the pool, and moves both over the link (`gather`); files the run's keys
+//! and values in their slots (the cache's `prep`, moved after the indexer, which reads none of them),
+//! and attends through the table. A run longer than a part (`KvRam::part`) has its attention in parts,
+//! so that the blocks a part reads always fit the cache. Going back to a position within the cache's
+//! rows puts every block before it at its own row again and the attention's own kernels return (`clear`,
+//! `stage`, `unstage`); going back to one past them forgets the blocks taken back (`clear`). The numbers
+//! the attention reads, and their order, are the same: so are the bits. The pool's RAM is taken from
+//! what `--ram-gb` gives the experts. The head's own layer keeps its cache as it is.
+
+use super::*;
+
+/// A layer's cache's slots unless KEYHOLE_KVRAM_SLOTS says otherwise: 81,920 positions. At 230,000
+/// positions of Qwen4-35B-A3B's 4-bit-experts file a cache of 10,496 slots read the prompt 7.1%
+/// slower than the keys in VRAM, one of 20,480 as fast (results/kv-ram.md, "Ported").
+pub(super) const SLOTS: usize = 20_480;
+
+/// With KEYHOLE_KVRAM set (and not 0), for a context of `ctx` positions: the slots of a layer's
+/// cache. None where the context fits the cache's rows: it would never be used.
+pub(super) fn asked(ctx: usize) -> Option<usize> {
+    std::env::var_os("KEYHOLE_KVRAM").filter(|v| !v.is_empty() && v != "0")?;
+    let slots = std::env::var("KEYHOLE_KVRAM_SLOTS").ok().and_then(|s| s.parse().ok()).unwrap_or(SLOTS);
+    (4 * slots < ctx).then_some(slots)
+}
+
+/// The pool's slots for a context of `ctx` positions and a cache of `slots`: every block the cache
+/// does not hold, and at least as many as it holds, for going back within its rows (`unstage`).
+fn pool_slots(ctx: usize, slots: usize) -> usize {
+    ctx.div_ceil(4).saturating_sub(slots).max(slots)
+}
+
+/// The RAM the pools take for a context of `ctx` positions, by the model file's header: every
+/// sparse-attention layer's keys and values of `pool_slots` blocks, in 16 or 32 bits as KEYHOLE_KV16
+/// says.
+fn pool_bytes(g: &Gguf, ctx: usize, slots: usize) -> u64 {
+    let int = |name: &str| g.ints.get(&format!("qwen4exp.{name}")).map_or(0, |&n| n as usize);
+    let layers = int("block_count") - int("nextn_predict_layers");
+    let sparse = (0..layers).filter(|l| g.tensors.contains_key(&format!("blk.{l}.attn_q.weight"))).count();
+    let width = if std::env::var_os("KEYHOLE_KV16").is_some_and(|v| v != "0") { 2 } else { 4 };
+    (2 * sparse * 4 * pool_slots(ctx, slots) * int("attention.head_count_kv") * int("attention.key_length") * width) as u64
+}
+
+/// The RAM `--ram-gb` leaves the experts: all of it, or with the switch what the pools do not take.
+pub(super) fn ram_left(g: &Gguf, ctx: usize, ram_bytes: usize) -> io::Result<usize> {
+    let Some(slots) = asked(ctx) else { return Ok(ram_bytes) };
+    let pool = pool_bytes(g, ctx, slots) as usize;
+    match ram_bytes > pool {
+        true => Ok(ram_bytes - pool),
+        false => Err(io::Error::other(format!("KEYHOLE_KVRAM: the keys and values of {ctx} positions the cache does not hold take {:.2} GB of RAM, and --ram-gb gives {:.2}", pool as f64 / 1e9, ram_bytes as f64 / 1e9))),
+    }
+}
+
+/// The switch's kernels (qwen4_kernels/kvram.rs), and the attention's own kernels that the cache's
+/// stand for (`through`).
+pub(super) struct Kernels {
+    resolve: usize,
+    gather: usize,
+    clear: usize,
+    stage: usize,
+    unstage: usize,
+    prep: usize,
+    own: [usize; 4],     // the attention's own: attend_scores, attend, attend_class, attend_group
+    through: [usize; 4], // the same, reading through the table
+}
+
+impl Kernels {
+    /// The kernels for a cache of `slots` in a context of `ctx`, made by `make` from the sources of
+    /// the attention's own (`sources`: prep, attend_scores, attend, attend_class, attend_group, in the
+    /// keys' width, with their constants), whose kernels are `own`; `block_vec4s` is a block's keys
+    /// in vec4s, and its values'.
+    pub(super) fn make(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f64)>)) -> usize, sources: [(String, Vec<(&'static str, f64)>); 5], own: [usize; 4], budget: usize, ctx: usize, slots: usize, block_vec4s: usize) -> Kernels {
+        let f = |v: usize| v as f64;
+        let vec = || vec![("VEC", f(block_vec4s))];
+        let [prep, scores, attend, class, group] = sources;
+        Kernels {
+            resolve: make("kv cache", (k::resolve(slots), vec![("BUDGET", f(budget)), ("SLOTS", f(slots)), ("WORDS", f(ctx.div_ceil(4).div_ceil(32)))])),
+            gather: make("kv cache", (k::gather(), vec![("VEC", f(block_vec4s)), ("GROUPS", k::GATHER_GROUPS as f64)])),
+            clear: make("kv cache", (k::clear(), vec![("SLOTS", f(slots)), ("BLOCKS", f(ctx.div_ceil(4)))])),
+            stage: make("kv cache", (k::stage(), vec())),
+            unstage: make("kv cache", (k::unstage(), vec())),
+            prep: make("attention", (k::kvram_prep(prep.0), prep.1)),
+            own,
+            // A part of a longer run attends by `attend_group` alone (`KvRam::jobs`), on its rows from `pp.shift` on.
+            through: [(scores, false), (attend, false), (class, false), (group, true)].map(|((source, constants), shift)| make("attention", (k::kvram_attend(source, shift), constants))),
+        }
+    }
+}
+
+/// A sparse-attention layer's cache: the table of its blocks' places, each slot's block and stamp,
+/// the state `resolve` keeps (qwen4_kernels/kvram.rs), the list of blocks it moved, its queue of the
+/// slots to give, the pool in RAM of the blocks the cache does not hold and its stack of free slots; and once its layer's jobs are
+/// made, the shared buffers in VRAM whose first rows are its slots, and the bind groups that go back
+/// within the cache's rows (`clear`, `stage`, `unstage`).
+struct Cache {
+    table: Buffer,
+    owner: Buffer,
+    stamp: Buffer,
+    state: Buffer,
+    list: Buffer,
+    pool: [Buffer; 2],
+    free: Buffer,
+    queue: Buffer,
+    back: Option<[BindGroup; 3]>,
+}
+
+/// Where a sparse layer's attention is in its `rest` (open.rs puts it there): its sparse layer;
+/// the attention's own `prep`, before the indexer; its own jobs after the indexer (`today` of
+/// them from `attend` on); then the cache's (`cache` of them): `resolve`, `gather`, the cache's
+/// `prep`, and the attention's own jobs through the table.
+#[derive(Clone, Copy)]
+pub(super) struct At {
+    pub(super) a: usize,
+    pub(super) prep: usize,
+    pub(super) attend: usize,
+    pub(super) today: usize,
+    pub(super) cache: usize,
+}
+
+/// The switch's state (module documentation).
+pub(super) struct KvRam {
+    kernels: Kernels,
+    slots: usize,
+    pool_slots: usize,
+    /// Positions a part of a run's attention takes at most: the blocks they read always fit the
+    /// cache (each reads the indexer's budget and its own block).
+    pub(super) part: usize,
+    caches: Vec<Cache>,                             // [sparse layer]
+    of: Vec<Option<At>>,                            // [layer]
+    subs: [Vec<Buffer>; 2],                         // [who][part]: each part's `Pos`
+    parts: [Vec<Vec<Vec<Job>>>; 2],                 // [who][sparse layer][part]: `resolve`, `gather`, `prep`, `attend_group` on that part's `Pos`
+    written: [std::sync::Mutex<(usize, usize)>; 2], // [who]: the run (first position, positions) the parts' `Pos` hold
+    forget: Buffer,                                 // `clear`'s and `unstage`'s uniform
+    pool: u64,                                      // the pools' bytes
+    key_bytes: usize,                               // a position's keys of a layer, and its values'
+    blocks: usize,                                  // the context's blocks of four
+    /// Whether the cache is in use: a run has passed its rows since the context last went back
+    /// within them (`spill`, `back`). What a run's commands are made of depends on it (`Ahead`).
+    pub(super) past: bool,
+    spills: usize,
+}
+
+impl KvRam {
+    /// The caches of `sparse` layers of a context of `ctx` positions (`key_bytes` a position's keys
+    /// of a layer), with `kernels`, for runs of up to `most` positions and the indexer's `budget`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(gpu: &Gpu, kernels: Kernels, layers: usize, sparse: usize, ctx: usize, slots: usize, key_bytes: usize, budget: usize, most: usize) -> KvRam {
+        // A position reads the budget's blocks and its own (or, dense, its own and every one before:
+        // as many at most); a part of one position at least, of as many as always fit.
+        assert!(slots >= budget + 2, "KEYHOLE_KVRAM_SLOTS {slots}: a cache holds fewer blocks than one position reads ({})", budget + 2);
+        assert!(slots < 65_536, "KEYHOLE_KVRAM_SLOTS {slots}: `resolve` counts a cache's slots in 16 bits");
+        let part = ((slots - 2) / (budget + 1)).max(1);
+        let (blocks, pool_slots) = (ctx.div_ceil(4), pool_slots(ctx, slots));
+        let caches: Vec<Cache> = (0..sparse)
+            .map(|_| Cache {
+                table: gpu.weights(&vec![0xff; blocks * 4]),
+                owner: gpu.weights(&vec![0xff; slots * 4]),
+                stamp: gpu.storage(slots as u64 * 4),
+                state: gpu.storage(64),
+                list: gpu.storage(slots as u64 * 16),
+                pool: [0, 1].map(|_| gpu.host_storage((pool_slots * 4 * key_bytes) as u64, false).0),
+                free: gpu.storage(pool_slots as u64 * 4),
+                queue: gpu.storage(slots as u64 * 4),
+                back: None,
+            })
+            .collect();
+        let pool = (2 * sparse * pool_slots * 4 * key_bytes) as u64;
+        let uniform = || gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        let subs = [0, 1].map(|_| (0..most.div_ceil(part)).map(|_| uniform()).collect());
+        println!("  KEYHOLE_KVRAM: in VRAM a cache of {slots} blocks of 4 positions a layer, {:.0} MB in all, in use once the context passes {} positions; in RAM the blocks it does not hold, {:.2} GB; a run's attention there in parts of {part} positions", (2 * sparse * slots * 4 * key_bytes) as f64 / 1e6, 4 * slots, pool as f64 / 1e9);
+        KvRam { kernels, slots, pool_slots, part, caches, of: vec![None; layers], subs, parts: [vec![], vec![]], written: Default::default(), forget: uniform(), pool, key_bytes, blocks, past: false, spills: 0 }
+    }
+
+    /// Positions a layer's keys take in VRAM from the first on at most: the cache's rows.
+    pub(super) fn cap(&self) -> usize {
+        4 * self.slots
+    }
+
+    /// The cache's jobs for layer `l`'s `rest` at `at` (where open.rs puts them, after the
+    /// attention's own): `resolve`, `gather`, the cache's `prep` (from the attention's own `prep`),
+    /// and each of the attention's own jobs (`attention`) through the table, or as it is where it
+    /// reads no key (`attend_join`, a fetch). `job` and `bound` are open.rs's, which keep each bind
+    /// group's buffers, so that a pair's second piece and a half-run bind theirs as they bind the
+    /// layer's. And the parts of a longer run, a pair's second piece's too (`rest`): `resolve`,
+    /// `gather`, `prep` and `attend_group` on each part's `Pos`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn jobs(&mut self, gpu: &Gpu, pipes: &[ComputePipeline], job: &dyn Fn(usize, &[&Buffer], [u32; 3], Per) -> Job, bound: &dyn Fn(&BindGroup) -> Vec<Buffer>, l: usize, at: At, params: &Buffer, chosen: &Buffer, keys: [&Buffer; 2], prep: &Job, attention: &[Job]) -> Vec<Job> {
+        self.of[l] = Some(at);
+        let k = &self.kernels;
+        let c = &mut self.caches[at.a];
+        c.back = Some([
+            gpu.bind(&pipes[k.clear], &[&self.forget, &c.table, &c.owner, &c.stamp, &c.state, &c.free]),
+            gpu.bind(&pipes[k.stage], &[&c.table, &c.owner, &c.state, &c.free, &c.pool[0], &c.pool[1], keys[0], keys[1]]),
+            gpu.bind(&pipes[k.unstage], &[&c.table, &c.owner, &c.stamp, &c.state, &c.free, &c.pool[0], &c.pool[1], keys[0], keys[1]]),
+        ]);
+        let c = &self.caches[at.a];
+        // `j`'s buffers, `params` as `pos`, then `more`.
+        let with = |j: &Job, pos: &Buffer, more: &[&Buffer]| -> Vec<Buffer> { bound(&j.bind).into_iter().map(|b| if b == *params { pos.clone() } else { b }).chain(more.iter().map(|&b| b.clone())).collect() };
+        let resolve = |pos: &Buffer| -> Vec<Buffer> { [pos, chosen, &c.table, &c.owner, &c.stamp, &c.state, &c.list, &c.free, &c.queue].map(|b| b.clone()).to_vec() };
+        let gather = job(k.gather, &[&c.state, &c.list, &c.pool[0], &c.pool[1], keys[0], keys[1]], [k::GATHER_GROUPS, 1, 1], Per::None);
+        let again = |j: &Job| Job { kernel: j.kernel, bind: j.bind.clone(), grid: j.grid, per: j.per, bytes: j.bytes, batch: None };
+        let mut jobs = vec![
+            job(k.resolve, &resolve(params).iter().collect::<Vec<&Buffer>>(), [1, 1, 1], Per::None),
+            again(&gather),
+            job(k.prep, &with(prep, params, &[&c.table]).iter().collect::<Vec<&Buffer>>(), prep.grid, prep.per),
+        ];
+        for j in attention {
+            jobs.push(match k.own.iter().position(|&own| own == j.kernel) {
+                Some(i) => job(k.through[i], &with(j, params, &[&c.table]).iter().collect::<Vec<&Buffer>>(), j.grid, j.per),
+                None => again(j),
+            });
+        }
+        let group = attention.iter().find(|j| j.kernel == k.own[3]).expect("KEYHOLE_KVRAM attends a run's parts by attend_group: not with KEYHOLE_GROUP=0");
+        for who in 0..2 {
+            let parts: Vec<Vec<Job>> = (self.subs[who].iter())
+                .map(|sub| {
+                    let on = |kernel: usize, buffers: Vec<Buffer>, grid: [u32; 3], per: Per| Job { kernel, bind: gpu.bind(&pipes[kernel], &buffers.iter().collect::<Vec<&Buffer>>()), grid, per, bytes: 0, batch: None };
+                    vec![on(k.resolve, resolve(sub), [1, 1, 1], Per::None), again(&gather), on(k.prep, with(prep, sub, &[&c.table]), prep.grid, prep.per), on(k.through[3], with(group, sub, &[&c.table]), group.grid, Per::Y)]
+                })
+                .collect();
+            self.parts[who].push(parts);
+        }
+        jobs
+    }
+
+    /// The parts' `Pos` for a run of `count` positions from `pos` on (`who`: a pair's second
+    /// piece's, 1, or not, 0), written where they hold another run's.
+    fn write_parts(&self, gpu: &Gpu, who: usize, pos: usize, count: usize) {
+        let mut written = self.written[who].lock().expect("the parts' `Pos`");
+        if std::mem::replace(&mut *written, (pos, count)) == (pos, count) {
+            return;
+        }
+        for (i, first) in (0..count).step_by(self.part).enumerate() {
+            gpu.queue.write_buffer(&self.subs[who][i], 0, &k::run(pos, self.part.min(count - first), first, 0));
+        }
+    }
+
+    /// The cache comes into use before a run that passes its rows (module documentation): each
+    /// block of the `filed` positions so far, at its own row, is given the slot there; the other
+    /// slots and every slot of the pool are free. Nothing is copied.
+    fn spill(&mut self, gpu: &Gpu, filed: usize) {
+        let blocks = filed.div_ceil(4);
+        assert!(blocks <= self.slots, "KEYHOLE_KVRAM: {filed} positions filed outside the cache's rows");
+        let words = |n: usize, held: usize| -> Vec<u8> { (0..n).flat_map(|b| if b < held { b as u32 } else { NONE }.to_le_bytes()).collect() };
+        let (table, owner) = (words(self.blocks, blocks), words(self.slots, blocks));
+        let free: Vec<u8> = (0..self.pool_slots).rev().flat_map(|s| (s as u32).to_le_bytes()).collect(); // the stack's top the lowest
+        let state: Vec<u8> = [0u32, blocks as u32, 0].iter().flat_map(|w| w.to_le_bytes()).collect(); // the clock, the slots given so far, the list's length
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        for c in &self.caches {
+            enc.clear_buffer(&c.stamp, 0, None);
+            gpu.queue.write_buffer(&c.table, 0, &table);
+            gpu.queue.write_buffer(&c.owner, 0, &owner);
+            gpu.queue.write_buffer(&c.free, 0, &free);
+            gpu.queue.write_buffer(&c.state, 0, &state);
+            gpu.queue.write_buffer(&c.state, 32, &(self.pool_slots as u32).to_le_bytes());
+            gpu.queue.write_buffer(&c.state, 40, &[0u8; 12]); // no queue of slots to give: the first run makes it
+        }
+        gpu.submit([enc.finish()]);
+        (self.past, self.spills) = (true, self.spills + 1);
+    }
+
+    /// The context goes back to position `pos` while the cache is in use (module documentation):
+    /// the blocks from the first one not wholly before `pos` on are forgotten (`clear`); and where
+    /// `pos` is within the cache's rows, every block before it goes to the pool (`stage`) and from
+    /// there to its own row (`unstage`), and the attention's own kernels return.
+    fn back(&mut self, gpu: &Gpu, pipes: &[ComputePipeline], pos: usize) {
+        let (from, within) = (pos.div_ceil(4), pos <= self.cap());
+        gpu.queue.write_buffer(&self.forget, 0, &k::run(from, 0, 0, 0));
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            for c in &self.caches {
+                let [clear, stage, unstage] = c.back.as_ref().expect("a cache's bind groups, from its layer's jobs");
+                pass.set_pipeline(&pipes[self.kernels.clear]);
+                pass.set_bind_group(0, clear, &[]);
+                pass.dispatch_workgroups(self.slots.max(self.blocks).div_ceil(256) as u32, 1, 1);
+                if within && from > 0 {
+                    pass.set_pipeline(&pipes[self.kernels.stage]);
+                    pass.set_bind_group(0, stage, &[]);
+                    pass.dispatch_workgroups(self.slots as u32, 1, 1);
+                    pass.set_pipeline(&pipes[self.kernels.unstage]);
+                    pass.set_bind_group(0, unstage, &[]);
+                    pass.dispatch_workgroups(from as u32, 1, 1);
+                }
+            }
+        }
+        gpu.submit([enc.finish()]);
+        self.past = !within;
+    }
+}
+
+/// Dispatches layer `l`'s `rest` (or a list made from it, as a pair's second piece's or a half-run's
+/// are: the same jobs in the same places) for a run of `count` positions from `pos` on (`who`: a
+/// pair's second piece's, 1, or not, 0). With KEYHOLE_KVRAM, in a sparse layer: until the cache is in
+/// use, the attention's own jobs; once it is, the cache's in their place, a run longer than a part
+/// in parts, each with its own `Pos`. A run in parts writes those `Pos` (`write_parts`): its
+/// position must be known as its commands are made, so runs made ahead and half-runs are never
+/// longer than a part (`Qwen4::ahead_for`, `step_inner`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rest(kv: Option<&KvRam>, gpu: &Gpu, pass: &mut wgpu::ComputePass, pipes: &[ComputePipeline], l: usize, (who, pos): (usize, usize), rest: &[Job], count: usize) {
+    let Some((kv, at)) = kv.and_then(|kv| kv.of[l].map(|at| (kv, at))) else {
+        return dispatch(pass, pipes, rest, count);
+    };
+    let (cache, after) = (at.attend + at.today, at.attend + at.today + at.cache);
+    if !kv.past {
+        dispatch(pass, pipes, &rest[..cache], count);
+        return dispatch(pass, pipes, &rest[after..], count);
+    }
+    dispatch(pass, pipes, &rest[..at.prep], count);
+    dispatch(pass, pipes, &rest[at.prep + 1..at.attend], count);
+    if count <= kv.part {
+        dispatch(pass, pipes, &rest[cache..after], count);
+    } else {
+        kv.write_parts(gpu, who, pos, count);
+        for (i, first) in (0..count).step_by(kv.part).enumerate() {
+            dispatch(pass, pipes, &kv.parts[who][at.a][i], kv.part.min(count - first));
+        }
+    }
+    dispatch(pass, pipes, &rest[after..], count);
+}
+
+impl Qwen4 {
+    /// Positions of keys a run's first `positions` put in a layer's shared buffers, from the first
+    /// on (`make_room`, `has_room`, `leaving`): as many, up to the context; with KEYHOLE_KVRAM whole
+    /// blocks of four, up to the cache's rows.
+    pub(super) fn key_room(&self, positions: usize) -> usize {
+        match &self.kvram {
+            Some(kv) => positions.next_multiple_of(4).min(kv.cap()),
+            None => positions.min(self.ctx),
+        }
+    }
+
+    /// With KEYHOLE_KVRAM, before a run that reaches `positions` (`make_room`): the first that
+    /// passes the cache's rows puts the cache in use (`KvRam::spill`).
+    pub(super) fn kvram_spill(&mut self, positions: usize) {
+        let filed = self.pos;
+        if let Some(kv) = self.kvram.as_mut().filter(|kv| !kv.past && positions > kv.cap()) {
+            kv.spill(&self.gpu, filed);
+            if std::env::var_os("KEYHOLE_TIMES").is_some() {
+                println!("  KEYHOLE_KVRAM: the cache in use from position {filed} on");
+            }
+        }
+    }
+
+    /// With KEYHOLE_KVRAM, the context goes back to position `pos` (0: it starts again): while the
+    /// cache is in use, `KvRam::back`.
+    pub(super) fn kvram_back(&mut self, pos: usize) {
+        if let Some(kv) = self.kvram.as_mut().filter(|kv| kv.past) {
+            kv.back(&self.gpu, &self.pipes, pos);
+        }
+    }
+
+    /// With KEYHOLE_KVRAM, what the caches did since the load: a line for the end of a run.
+    pub fn kvram_report(&self) -> Option<String> {
+        let kv = self.kvram.as_ref()?;
+        let staging = self.gpu.staging(64 * kv.caches.len() as u64);
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        for (a, c) in kv.caches.iter().enumerate() {
+            enc.copy_buffer_to_buffer(&c.state, 0, &staging, 64 * a as u64, 64);
+        }
+        self.gpu.submit([enc.finish()]);
+        let mut sums = [0u64; 16];
+        self.gpu.read(&[&staging], |_, back| {
+            for (i, w) in back.chunks_exact(4).enumerate() {
+                sums[i % 16] += u32::from_le_bytes(w.try_into().unwrap()) as u64;
+            }
+        });
+        let [faults, found, read, new, runs, _, written] = [sums[3], sums[4], sums[5], sums[6], sums[7], sums[8], sums[9]];
+        let per = |n: u64| n as f64 / runs.max(1) as f64;
+        let kb = |n: u64| per(n) * 2.0 * kv.key_bytes as f64 * 4.0 / 1e3;
+        Some(format!(
+            "  KEYHOLE_KVRAM since the load: the cache put in use {} times, now {}; a layer a run in use ({} runs of {} layers): blocks found in the cache {:.1}, read from RAM {:.2} ({:.1} KB of keys and values), written to RAM {:.2} ({:.1} KB), new {:.2}; {faults} faults; the pools {:.2} GB",
+            kv.spills,
+            if kv.past { "in use" } else { "not" },
+            runs / kv.caches.len() as u64,
+            kv.caches.len(),
+            per(found),
+            per(read),
+            kb(read),
+            per(written),
+            kb(written),
+            per(new),
+            kv.pool as f64 / 1e9
+        ))
+    }
+}

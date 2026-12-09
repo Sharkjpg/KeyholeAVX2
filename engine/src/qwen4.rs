@@ -502,6 +502,7 @@ mod picture; // pictures and their places
 mod times; // where the time goes
 mod commands; // the engine's commands
 mod few; // the logits a pick needs, into RAM
+mod kvram; // old positions' keys and values in RAM (KEYHOLE_KVRAM)
 
 use layout::{spare, reach, below, slot_sizes, deal_by_size, spare_slots, vacate, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
 use encode::{enc, Ahead, Enc, Made, dispatch};
@@ -1101,6 +1102,7 @@ pub struct Qwen4 {
     times: Option<Times>, // with KEYHOLE_TIMES: where a step's time goes
     scores: Option<crate::scores::Scores>, // with KEYHOLE_SCORES: the router's best experts, written (scores.rs)
     watch: Option<Watch>, // with KEYHOLE_BUDGET: a line a second of VRAM and of the tokens written
+    kvram: Option<kvram::KvRam>, // with KEYHOLE_KVRAM: old positions' keys and values in RAM (kvram.rs)
 }
 
 /// Experts `ids`, all in RAM, packed for VRAM one after another into `out`, as

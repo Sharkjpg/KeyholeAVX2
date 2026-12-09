@@ -184,6 +184,62 @@ pub fn q8(count: usize, rounds: usize, all: bool) {
     }
 }
 
+/// kbench mma short [ROWS] [COLS] [ROUNDS]: a short run's Q8_0 product (12,352 rows of 2,048 unless given)
+/// for 1, 2, 4 and 8 positions: the engine's kernel of each length as qwen4.rs `product` makes it and the
+/// engine dispatches it (qwen4_kernels::q8 of 1, 2 and 4 positions a workgroup, a row a workgroup; 8 by
+/// the kernel of 4 twice) against the matrix units' (mma::q8, 32 positions a workgroup), each read cold
+/// (256 MB cleared before it, more than the card's cache), us at the median of ROUNDS rounds in
+/// alternation; and whether the matrix units give a position the same bits whatever the run.
+pub fn short(rows: usize, cols: usize, rounds: usize) {
+    use crate::kq::{alternation, pass};
+    use crate::model::Rng;
+    use keyhole_engine::qwen4_kernels as k;
+    use wgpu::BufferUsages;
+    let gpu = Gpu::new().expect("a GPU");
+    assert!(gpu.mma, "the matrix units are not enabled on this device");
+    let stamps = gpu.stamps(2);
+    let blocks = cols / 32;
+    let mut r = Rng::new(7);
+    let quants: Vec<i8> = (0..rows * cols).map(|_| (r.next() >> 56) as u8 as i8).collect();
+    let scales: Vec<u16> = (0..rows * blocks).map(|_| 0x2000 | (r.next() >> 54) as u16 & 0x3ff).collect();
+    let mut wbytes: Vec<u8> = quants.iter().map(|&q| q as u8).collect();
+    wbytes.extend(scales.iter().flat_map(|s| s.to_le_bytes()));
+    let xs: Vec<u8> = (0..8 * cols).flat_map(|_| ((r.unit() * 2.0 - 1.0) as f32).to_le_bytes()).collect();
+    let (w, x, y) = (gpu.weights(&wbytes), gpu.weights(&xs), gpu.storage((8 * rows * 4) as u64));
+    let big = gpu.storage(256 << 20);
+    let constants = [("ROWS", rows as f64), ("BLOCKS", blocks as f64)];
+    let mine: Vec<wgpu::ComputePipeline> = [1, 2, 4].iter().map(|&t| gpu.kernel(&k::q8(1, t), &constants)).collect();
+    let sh = mma::Shape { rt: 64, pt: 32, tr: 2, tp: 1 };
+    let unit = gpu.spirv_kernel(&mma::q8(rows as u32, blocks as u32, sh), &[true, false, false, false]);
+    let lines = rows.div_ceil(256) as u32;
+    println!("{rows} x {cols} in Q8_0, read cold; us at the median of {rounds} rounds in alternation");
+    let mut first = vec![];
+    for n in [1usize, 2, 4, 8] {
+        let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        gpu.queue.write_buffer(&params, 0, &k::pos(0, n));
+        let (kernel, groups) = match n {
+            1 => (&mine[0], (1, 256, lines)),
+            2 => (&mine[1], (1, 256, lines)),
+            4 => (&mine[2], (1, 256, lines)),
+            _ => (&mine[2], (2, 256, lines)),
+        };
+        let bind = gpu.bind(kernel, &[&params, &w, &x, &y]);
+        let ubind = gpu.bind(&unit, &[&params, &w, &x, &y]);
+        let g = sh.grid(rows, n);
+        let ugroups = (g[0], g[1], g[2]);
+        let got = read_back(&gpu, &[(&unit, &ubind, ugroups)], &y, n * rows);
+        if n == 1 {
+            first = got[..rows].to_vec();
+        }
+        let same = got[..rows] == first[..];
+        let t = alternation(&gpu, stamps, rounds, 2, |enc, _| enc.clear_buffer(&big, 0, None), |enc, i| match i {
+            0 => pass(enc, &[(kernel, &bind, groups)]),
+            _ => pass(enc, &[(&unit, &ubind, ugroups)]),
+        });
+        println!("  {n} positions: the engine's kernel {:.0} us, the matrix units {:.0} us; the first position's bits as in a run of 1: {}", t[0].0 * 1e6, t[1].0 * 1e6, if same { "yes" } else { "NO" });
+    }
+}
+
 fn f16_to_f32(h: u16) -> f32 {
     let (sign, exp, man) = ((h >> 15) as u32, ((h >> 10) & 0x1f) as u32, (h & 0x3ff) as u32);
     let v = match exp {

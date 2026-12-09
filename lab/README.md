@@ -54,6 +54,7 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | `qkeep.py` | the same question at length, and what the warm-up file is worth |
 | `qkeep_texts.py` | the texts `qkeep.py` replays, built from this repository |
 | `qmixed.py` | experts of the 8-bit file beside those of the 4-bit file: the set the engine would choose, saved runs against each other, and what a split of memory would cost |
+| `kvcache.py` | the sparse attention's chosen blocks, as an engine of 2026-12-05 wrote them down (`KEYHOLE_CHOICES`, which this engine does not have), against VRAM holding the recent positions and a cache of chosen blocks: what keeping old keys and values in RAM would read over the card's link (`results/kv-ram.md`) |
 | `qquants.py` | a file of Qwen4-35B-A3B in other packings (unsloth's, `docs/quants.md`) against the 8-bit file, tensor by tensor: each packing within its rounding of the same weights, which holds the decoders to a reading through another |
 | `qhot.py` | which experts VRAM should hold while the model writes in a session, and with what warm-up |
 | `qhot_sessions.py` | the sessions `qhot.py` replays, each token marked as read or written |

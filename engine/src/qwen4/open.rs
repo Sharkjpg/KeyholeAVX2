@@ -154,6 +154,8 @@ impl Qwen4 {
             }
             g.lora = Some(lora);
         }
+        let ram_given = ram_bytes;
+        let ram_bytes = super::kvram::ram_left(&g, ctx, ram_bytes)?; // KEYHOLE_KVRAM: less the keys' pool
         let mut store = Store::open(path, ram_bytes, None)?;
         // A batch's layer needs RAM for its own experts and the next layer's read ahead at once
         // (`cpu_layer`), and what RAM keeps after a batch counts on two layers' room.
@@ -361,21 +363,32 @@ impl Qwen4 {
         let kv16 = std::env::var_os("KEYHOLE_KV16").is_some_and(|v| v != "0");
         let kv_form = |source: String| if kv16 { k::kv16(source) } else { source };
         let kv_floats = ctx * kv * dim / if kv16 { 2 } else { 1 }; // the room of a layer's keys, and of its values
-        let prep = make("attention", (kv_form(k::prep()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("EPS", eps)]));
-        let attend_scores = make("attention", (kv_form(k::attend_scores()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]));
-        let attend = make("attention", (kv_form(k::attend()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks)), ("SHORT", f(SHORT))]));
+        let prep_source = (kv_form(k::prep()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("EPS", eps)]);
+        let scores_source = (kv_form(k::attend_scores()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]);
+        let attend_source = (kv_form(k::attend()), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks)), ("SHORT", f(SHORT))]);
+        let prep = make("attention", prep_source.clone());
+        let attend_scores = make("attention", scores_source.clone());
+        let attend = make("attention", attend_source.clone());
         // A batch's piece (more than SHORT positions) attends by a workgroup a position and key head
         // (k::attend_group), so that a key and a value read serve every query head that reads them:
         // every word of ATTEND's. At Qwen4-35B-A3B's shapes kbench took a piece of 1,024 positions at
         // 8,192 from 817 and 820 ms to 662 and 662 up to its picks. KEYHOLE_GROUP=0: ATTEND for every
         // run, as before.
         let grouped = std::env::var_os("KEYHOLE_GROUP").is_none_or(|v| v != "0");
-        let attend_group = make("attention", (kv_form(k::attend_group(heads / kv, 4 * blocks + 3)), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]));
+        let group_source = (kv_form(k::attend_group(heads / kv, 4 * blocks + 3)), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]);
+        let attend_group = make("attention", group_source.clone());
         // A step's and a short run's attention by four workgroups a head and position, one a class
         // of ATTEND's threads (k::attend_class), then their sums joined (k::attend_join): every word
         // of ATTEND's. KEYHOLE_CLASS=0: ATTEND, as before.
         let by_class = std::env::var_os("KEYHOLE_CLASS").is_none_or(|v| v != "0");
-        let attend_class = make("attention", (kv_form(k::attend_class(blocks, 32)), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]));
+        let class_source = (kv_form(k::attend_class(blocks, 32)), vec![("HEADS", f(heads)), ("KV", f(kv)), ("BUDGET", f(blocks))]);
+        let attend_class = make("attention", class_source.clone());
+        // KEYHOLE_KVRAM (kvram.rs): the cache's kernels, from the attention's own sources.
+        let kv_slots = super::kvram::asked(ctx);
+        let kv_kernels = kv_slots.map(|slots| {
+            let sources = [prep_source.clone(), scores_source.clone(), attend_source.clone(), class_source.clone(), group_source.clone()];
+            super::kvram::Kernels::make(&mut make, sources, [attend_scores, attend, attend_class, attend_group], blocks, ctx, slots, 4 * kv * dim * if kv16 { 2 } else { 4 } / 16)
+        });
         let attend_join = make("attention", (k::attend_join(), vec![("HEADS", f(heads)), ("KV", f(kv))]));
         let idx_in = product(&mut make, "indexer", k::bf16s, 5 * 128, d, 1); // the 4 query heads, then the key
         // KEYHOLE_LEND=N: the batch's rows for N positions and pieces of up to N, of which the
@@ -567,6 +580,8 @@ impl Qwen4 {
         });
         // The buffers each bind group binds, in order, so that a pass's second half-run can bind
         // the same on its own rows (`Split`).
+        // KEYHOLE_KVRAM: the caches and the pools (kvram.rs), before VRAM's room for experts is reckoned.
+        let mut kvram = kv_kernels.map(|kernels| super::kvram::KvRam::new(&gpu, kernels, layers, z.attention, ctx, kv_slots.unwrap_or(0), kv * dim * if kv16 { 2 } else { 4 }, blocks, max));
         let bound: std::cell::RefCell<std::collections::HashMap<BindGroup, Vec<Buffer>>> = Default::default();
         let bind = |kernel: usize, buffers: &[&Buffer]| {
             let bind = gpu.bind(&pipes[kernel], buffers);
@@ -1137,9 +1152,12 @@ impl Qwen4 {
         assert!(shared > 0 && shared == 2 * z.attention, "a qwen4exp without an attention layer, or the slots by layer dealt for other buffers");
         let room_x = std::env::var("KEYHOLE_ROOM_X").ok().and_then(|x| x.parse().ok()).unwrap_or(1).max(1);
         let key_bytes = (keys / ctx as u64) as usize;
+        // With KEYHOLE_KVRAM the keys take at most the cache's rows (`Qwen4::key_room`).
+        let key_room = |positions: usize| kvram.as_ref().map_or(positions.min(ctx), |kv| positions.next_multiple_of(4).min(kv.cap()));
+        let keys = key_room(ctx) as u64 * key_bytes as u64;
         // The keys' room at first is a batch's; lent, the rows' own part of one (LEND_FROM), and a
         // longer piece makes more (`make_room`).
-        let first = reach((if block.is_some() { LEND_FROM } else { max }) * room_x, ctx, key_bytes, one);
+        let first = reach(key_room((if block.is_some() { LEND_FROM } else { max }) * room_x), ctx, key_bytes, one);
         let mover = gpu.storage(one as u64); // an expert's room, to move one through (`make_room`)
         // What the driver would make at a session's first requests, made now, before the experts are
         // sized against the budget (`made_ahead`): the room for the kernels' registers put aside,
@@ -1215,7 +1233,7 @@ impl Qwen4 {
             // to move to when the keys come, as far as a full context's keys reach. So a hot
             // set that is pinned beside a full context's keys stays the same experts throughout.
             let firsts: Vec<usize> = own.iter().map(|&own| below(first, one, own)).collect();
-            let most = own.iter().zip(&firsts).map(|(&own, &first)| below(reach(ctx, ctx, key_bytes, one), one, own).saturating_sub(first)).max().unwrap_or(0);
+            let most = own.iter().zip(&firsts).map(|(&own, &first)| below(reach(key_room(ctx), ctx, key_bytes, one), one, own).saturating_sub(first)).max().unwrap_or(0);
             let spare = spare_slots(&held[..shared], &firsts, most, keys, &own, fits);
             let sizes: Vec<u64> = held[..shared].iter().zip(&own).map(|(&held, &own)| size(held, spare, own)).collect();
             let mut slot = vec![NONE; layers * experts];
@@ -1282,30 +1300,40 @@ impl Qwen4 {
         // How often the warm-up used each expert (`make_room`).
         let mut warm_uses = vec![0u32; layers * experts];
         (0..warm.tokens).for_each(|t| (0..layers).for_each(|l| warm.ids(t, l).for_each(|id| warm_uses[id as usize] += 1)));
-        // The attention's runs on its keys and values, at their places in each layer's `rest`.
+        // The attention's runs on its keys and values, at their places in each layer's `rest`: `prep`
+        // where the layer's runs on the token mixer's output begin, the attention after the indexer.
+        // With KEYHOLE_KVRAM the cache's runs follow the attention's, which they stand for once the
+        // cache is in use (kvram.rs `rest`).
         for (a, (l, at_prep, at_attend, q_norm, k_norm, w_out)) in late.iter().enumerate() {
             let (cache_k, cache_v) = (&shared_buffers[2 * a], &shared_buffers[2 * a + 1]);
-            let rest = &mut layer[*l].rest;
-            if grouped {
-                rest.insert(*at_attend, job(attend_group, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen], [kv as u32, 1, 1], Per::Long));
-            }
+            let mut attention = vec![job(attend_scores, &[&params, &q, cache_k, &chosen, &att_scores], score_groups, Per::Short)];
             match grouped && by_class {
                 true => {
-                    rest.insert(*at_attend, job(attend_join, &[&att_parts, &att_sums, &qkv, &att], [heads as u32, 1, 1], Per::Short));
+                    attention.push(job(attend_class, &[&params, cache_v, &chosen, &att_scores, &att_parts, &att_sums], [4 * heads as u32, 1, 1], Per::Short));
                     if fetches() {
-                        rest.insert(*at_attend, fetch_job(fetch_cls, w_out, FETCH_CLS));
+                        attention.push(fetch_job(fetch_cls, w_out, FETCH_CLS));
                     }
-                    rest.insert(*at_attend, job(attend_class, &[&params, cache_v, &chosen, &att_scores, &att_parts, &att_sums], [4 * heads as u32, 1, 1], Per::Short));
+                    attention.push(job(attend_join, &[&att_parts, &att_sums, &qkv, &att], [heads as u32, 1, 1], Per::Short));
                 }
                 false => {
+                    attention.push(job(attend, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen, &att_scores], [heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }));
                     if fetches() {
-                        rest.insert(*at_attend, fetch_job(fetch_cls, w_out, FETCH_CLS));
+                        attention.push(fetch_job(fetch_cls, w_out, FETCH_CLS));
                     }
-                    rest.insert(*at_attend, job(attend, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen, &att_scores], [heads as u32, 1, 1], if grouped { Per::Short } else { Per::Y }));
                 }
             }
-            rest.insert(*at_attend, job(attend_scores, &[&params, &q, cache_k, &chosen, &att_scores], score_groups, Per::Short));
-            rest.insert(*at_prep, job(prep, &[&params, &qkv, q_norm, k_norm, &rope, &q, cache_k, cache_v], [(heads + 2 * kv) as u32, 1, 1], Per::Y));
+            if grouped {
+                attention.push(job(attend_group, &[&params, &q, cache_k, cache_v, &qkv, &att, &chosen], [kv as u32, 1, 1], Per::Long));
+            }
+            let prep_job = job(prep, &[&params, &qkv, q_norm, k_norm, &rope, &q, cache_k, cache_v], [(heads + 2 * kv) as u32, 1, 1], Per::Y);
+            let cache = kvram.as_mut().map_or(vec![], |kv| {
+                let at = super::kvram::At { a, prep: *at_prep, attend: *at_attend + 1, today: attention.len(), cache: attention.len() + 3 };
+                let buffers = |bind: &BindGroup| bound.borrow().get(bind).expect("a job's buffers, kept by `bind`").clone();
+                kv.jobs(&gpu, &pipes, &job, &buffers, *l, at, &params, &chosen, [cache_k, cache_v], &prep_job, &attention)
+            });
+            let rest = &mut layer[*l].rest;
+            rest.splice(*at_attend..*at_attend, attention.into_iter().chain(cache));
+            rest.insert(*at_prep, prep_job);
         }
         // Step 6's picks and the VRAM experts, now that each layer's buffer and slots exist.
         let slots: Vec<Buffer> = (0..layers).map(|l| gpu.weights(&slot_bytes(&slot[l * experts..][..experts]))).collect();
@@ -1560,7 +1588,8 @@ impl Qwen4 {
 
         // The scratch's experts laid out by the GPU from the store's RAM, without the CPU's packing
         // (direct.rs; KEYHOLE_SCRATCH_RAM=0 turns it off): the RAM is taken once a long read needs it, not here.
-        let direct = super::direct::Direct::new(&gpu, &mut store, (grouped.to.size() as usize / one).max(grouped.big_slots));
+        let given = store.slots + (ram_given - ram_bytes) / one; // the experts the RAM given holds, the pool's share among them
+        let direct = super::direct::Direct::new(&gpu, &mut store, (grouped.to.size() as usize / one).max(grouped.big_slots), given);
         if let Some((gb, pieces)) = direct.as_ref().and_then(|d| d.asked()).filter(|_| std::env::var_os("KEYHOLE_TIMES").is_some()) {
             println!("  the scratch: its experts to be laid out by the GPU from {gb:.1} GB of the store's RAM in {pieces} pieces, taken on a thread of its own once a long read first finds VRAM holding less than a third of the experts");
         }
@@ -1767,6 +1796,7 @@ impl Qwen4 {
             scores: crate::scores::Scores::from_env(&g, layers, experts, d, used)?,
             watch: std::env::var_os("KEYHOLE_BUDGET").filter(|v| v != "0").map(|_| Watch { since: Instant::now(), last: Instant::now(), tokens: 0, longest: 0.0, parts: [0.0; 3], clock: [0.0; 2] }),
             ahead: vec![],
+            kvram,
             gpu,
         };
         m.lent_right();

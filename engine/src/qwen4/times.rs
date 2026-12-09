@@ -84,6 +84,8 @@ pub(super) struct Couple {
     pub(super) best: u32,
     pub(super) coupled: u32,
     pub(super) margin: f64,
+    /// The number the draw at this step's position is drawn with.
+    pub(super) u: f64,
     pub(super) written: Option<u32>,
     pub(super) ten: Vec<(u32, f32)>,
     pub(super) kept: Option<[f64; 4]>,
@@ -288,6 +290,35 @@ impl Times {
         for (from, to) in [(0.0, 0.01), (0.01, 0.03), (0.03, 0.1), (0.1, 0.2), (0.2, 1.0)] {
             let these: Vec<&Couple> = known.iter().copied().filter(|s| s.margin >= from && s.margin < to).collect();
             println!("    the number's margin {from:.2} to {to:.2}: {}", rates(&these));
+        }
+        // KEYHOLE_COUPLES=FILE: each step, one line a step appended to FILE, for an analysis of its own: the depth,
+        // whether a draft was made, whether a call was drawn, the head's two largest probabilities among its ten,
+        // the draw's number, its margin, and whether the head's most likely and the draw's token were written.
+        if let Ok(file) = std::env::var("KEYHOLE_COUPLES") {
+            use std::io::Write;
+            let mut out = String::new();
+            for s in &known {
+                let top = s.ten.iter().map(|t| t.1).fold(f32::NEG_INFINITY, f32::max);
+                let mut w: Vec<f64> = s.ten.iter().map(|t| ((t.1 - top) as f64).exp()).collect();
+                w.sort_by(|a, b| b.total_cmp(a));
+                let sum: f64 = w.iter().sum();
+                let p2 = w.get(1).map_or(0.0, |x| x / sum);
+                out += &format!(
+                    "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{}\t{}\n",
+                    s.depth,
+                    s.made as u8,
+                    s.call.map_or(9, |c| c as u8),
+                    s.p,
+                    p2,
+                    s.u,
+                    s.margin,
+                    (Some(s.best) == s.written) as u8,
+                    (Some(s.coupled) == s.written) as u8
+                );
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+                let _ = f.write_all(out.as_bytes());
+            }
         }
     }
 
@@ -502,6 +533,7 @@ impl Qwen4 {
     /// kind of run alone. Prints the milliseconds a position, and for the products the weights
     /// read and their GB/s. The state it leaves is meaningless: `reset` after.
     pub fn time_gpu(&mut self, pos: usize, count: usize, runs: usize) {
+        assert!(self.kvram.is_none(), "time_gpu runs every job of a layer, the attention's and KEYHOLE_KVRAM's cache's both: not with the switch");
         self.make_room(pos + count).expect("making room for the run's keys");
         self.lend_out(count).expect("taking the rows' whole room for the run");
         assert!(self.has_room(pos + count) && count <= self.rows_room(), "a run of {count} at position {pos} without room for its keys or its rows");

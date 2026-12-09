@@ -52,6 +52,7 @@ impl Qwen4 {
             enc.clear_buffer(buffer, 0, None);
         }
         self.gpu.submit([enc.finish()]);
+        self.kvram_back(0); // KEYHOLE_KVRAM: the attention's own kernels again
         self.gpu.wait();
         (self.pos, self.before, self.broken, self.ring, self.guess) = (0, [None; 2], false, 0, None);
         if let Some(lookup) = &mut self.lookup {
@@ -154,8 +155,9 @@ impl Qwen4 {
             }
             self.gpu.submit([enc.finish()]);
             (self.pos, self.before, self.broken, self.ring, self.guess) = (c.pos, c.before, false, 0, None);
+            self.kvram_back(self.pos); // KEYHOLE_KVRAM: the blocks taken back leave the cache
             if let Some(lookup) = &mut self.lookup {
-                lookup.cut(c.pos);
+                lookup.cut(self.pos);
             }
         }
         self.pos

@@ -33,6 +33,12 @@
 - A line after each request's record, `written by kind: thinking N in S s, answers N in S s, calls N in S s`: each
   kind's tokens and the seconds of the passes that wrote them, a pass's time shared evenly among its tokens. It moves
   no output; the app's speeds by kind come from it.
+- **A long context's old keys and values in RAM**, with `KEYHOLE_KVRAM=1` (off unless set): past a cache of 20,480
+  blocks of four positions a sparse layer, no more experts leave VRAM for keys; the blocks the cache does not hold sit
+  in RAM, and the GPU fetches a run's misses inside the layer. Exact: every gate prints its hash with caches small
+  enough to miss. Until the context passes the cache it costs nothing. On the 4-bit-experts file at a context of
+  262,144, a reply at 230,000 positions written about 10% faster for the same prompt speed, even at 128,000, about 2%
+  slower at 96,000 (`results/kv-ram.md`, "Ported"). `kbench kvcache` times its kernels.
 
 ## 0.1.5 (2026-12-09)
 

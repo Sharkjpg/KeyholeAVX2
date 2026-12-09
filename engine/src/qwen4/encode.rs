@@ -24,6 +24,7 @@ pub(super) struct Ahead {
     pub(super) clock: Option<(vk::QueryPool, u32)>,
     pub(super) record: bool,
     pub(super) warm: bool, // with the cache warm-up (`Qwen4::warming`)
+    pub(super) past: bool, // with KEYHOLE_KVRAM's cache in use, whose layers' jobs are others (kvram.rs `rest`)
 }
 
 /// Runs jobs for `count` positions inside a compute pass: for more than one, a product's
@@ -169,6 +170,8 @@ pub(super) struct Enc<'a> {
     pub(super) d: usize,
     pub(super) used: usize,
     pub(super) vocab: usize,
+    pub(super) kvram: Option<&'a super::kvram::KvRam>, // KEYHOLE_KVRAM's caches (kvram.rs `rest`)
+    pub(super) pos: usize,                              // the context's next position
 }
 
 /// `Enc` of a model (`$m`, a `Qwen4` or `self`), each field borrowed on its own.
@@ -176,6 +179,8 @@ macro_rules! enc {
     ($m:expr) => {
         Enc {
             recorded: $m.recorded(),
+            kvram: $m.kvram.as_ref(),
+            pos: $m.pos,
             gpu: &$m.gpu,
             pipes: &$m.pipes,
             layer: &$m.layer,
@@ -227,7 +232,8 @@ impl Qwen4 {
     pub(super) fn ahead_for(&self) -> Vec<(Option<usize>, usize, bool)> {
         // A checking run in halves (`Split`) makes its own, on a thread of its own.
         let halves = self.halving();
-        let most = if self.head.is_some() && self.draft > 0 && !halves { made_runs().min(self.short.min(self.rows_room())) } else { 1 };
+        // With KEYHOLE_KVRAM, none longer than a part: its parts' `Pos` are written as its commands are made.
+        let most = if self.head.is_some() && self.draft > 0 && !halves { made_runs().min(self.short.min(self.rows_room())).min(self.kvram.as_ref().map_or(usize::MAX, |kv| kv.part)) } else { 1 };
         std::iter::once((None, 1, false)).chain((2..=most).map(|count| (None, count, true))).collect()
     }
 
@@ -323,7 +329,7 @@ impl Enc<'_> {
             Some(hand) if !self.record && one_pass() => {
                 let mut pass = enc.begin_compute_pass(&Default::default());
                 self.mixer_jobs(&mut pass, l, count, checked);
-                dispatch(&mut pass, &self.pipes, &rest[..rest.len() - 1], count);
+                self.rest(&mut pass, l, &rest[..rest.len() - 1], count);
                 dispatch(&mut pass, &self.pipes, std::slice::from_ref(hand), count);
             }
             _ => {
@@ -334,11 +340,11 @@ impl Enc<'_> {
                 match hand {
                     Some(hand) => {
                         let mut pass = enc.begin_compute_pass(&Default::default());
-                        dispatch(&mut pass, &self.pipes, &rest[..rest.len() - 1], count);
+                        self.rest(&mut pass, l, &rest[..rest.len() - 1], count);
                         dispatch(&mut pass, &self.pipes, std::slice::from_ref(hand), count);
                     }
                     None => {
-                        dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, rest, count);
+                        self.rest(&mut enc.begin_compute_pass(&Default::default()), l, rest, count);
                         enc.copy_buffer_to_buffer(&self.hm, 0, &self.x_host, 0, rows);
                         enc.copy_buffer_to_buffer(&self.picked, 0, &self.x_host, rows, (count * 12 * self.used) as u64);
                     }
@@ -359,6 +365,13 @@ impl Enc<'_> {
 
     /// Layer `l`'s mixer for a run of `count` positions into `pass`. A checking run leaves the
     /// n-gram history as it found it (`take_back` moves it on).
+    /// Layer `l`'s `rest` (or all of it but the last), as kvram.rs `rest` dispatches it: a run made
+    /// ahead is never longer than a part (`Qwen4::ahead_for`), so the position given matters only
+    /// to a run whose commands are made as it runs.
+    fn rest(&self, pass: &mut wgpu::ComputePass, l: usize, rest: &[Job], count: usize) {
+        super::kvram::rest(self.kvram, self.gpu, pass, self.pipes, l, (0, self.pos), rest, count);
+    }
+
     fn mixer_jobs(&self, pass: &mut wgpu::ComputePass, l: usize, count: usize, checked: bool) {
         let mixer = &self.layer[l].mixer;
         let skip = if checked && l == self.hist.0 { self.hist.1 } else { mixer.len() };
