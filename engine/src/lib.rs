@@ -43,3 +43,4 @@ pub mod simd;
 pub mod store;
 pub mod tokenizer;
 pub mod tiers;
+pub mod unroll;

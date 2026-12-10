@@ -6,9 +6,12 @@ number, it is here with its record; where they have none, this page says so rath
 ## One PC
 
 - **Everything was measured on one PC** ([benchmarks.md](benchmarks.md)): one Radeon RX 7900 GRE,
-  one driver (Adrenalin 26.11.2), one NVMe drive, 32 GB of RAM. No other GPU, driver, drive or RAM
-  size has been tried, and [setup.md](setup.md) has not been followed on a fresh PC
-  (`docs/setup.md`, "Not recorded").
+  one driver (Adrenalin 26.11.2), one NVMe drive, 32 GB of RAM. One other PC has run the engine
+  since: an RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010) with a Ryzen 9 5900X (no AVX-512) and DDR4,
+  where five GPU tests failed (four on the later driver) until kernels' loops over function arrays were written out
+  ([results/rx9070xt.md](../results/rx9070xt.md)); no gate's check files were on it, and no other
+  GPU, driver, drive or RAM size has been tried. [setup.md](setup.md) has not been followed on a
+  fresh PC (`docs/setup.md`, "Not recorded").
 - **The speeds depend on that PC's parts.** The drive sets a prompt's floor and exact mode's wait;
   the RAM's rate to the CPU ([benchmarks.md](benchmarks.md), "The reference PC") sets the CPU's experts; VRAM sets how many experts are fast. A slower drive,
   less RAM or a card with less VRAM was not measured. With 64 GB of RAM, nearly every expert a text
@@ -20,10 +23,12 @@ number, it is here with its record; where they have none, this page says so rath
   known, nor whether other drives do it. Each load says the rate it got; under 4 GB/s, `bash
   refresh.sh WORD` writes the word's files anew in order, with the same bytes (`docs/setup.md`,
   step 4), and the app's look at this PC says so.
-- **A CPU without AVX-512 was not tried.** The CPU's kernels pick AVX-512 where the processor has it, else AVX2
-  with FMA and F16C (the same bits), else plain code, far slower. The AVX2 path was run here only forced on a
-  processor that has AVX-512, where it wrote 3 to 5% slower; its speed on a processor that lacks AVX-512 is not
-  known (`results/avx2.md`; `KEYHOLE_SIMD`, [setup.md](setup.md)).
+- **One CPU without AVX-512 was tried.** The CPU's kernels pick AVX-512 where the processor has it, else AVX2
+  with FMA and F16C (the same bits), else plain code, far slower. The AVX2 path was run on the reference PC
+  only forced on a processor that has AVX-512, where it wrote 3 to 5% slower (`results/avx2.md`; `KEYHOLE_SIMD`,
+  [setup.md](setup.md)). On a Ryzen 9 5900X its UD-IQ4_XS kernel took about 46 to 49 us an expert, near that PC's RAM rate,
+  and the unit tests passed but the three K-quant tests whose harness asserts AVX-512
+  ([results/rx9070xt.md](../results/rx9070xt.md)); it was not compared with AVX-512 on one PC.
 - **The PC must be quiet.** Another program drawing on the GPU made the GPU's part about 20% slower
   (one evening, a browser was enough), and the VRAM the driver gives moved from 15.46 GB on one load
   to 15.86 on another (`docs/setup.md`, "What can go wrong").
@@ -267,8 +272,8 @@ These are questions a reader will ask that no record answers:
   that resume, and how long that takes for its 46 tokens is not recorded
   ([CONTRIBUTING.md](../CONTRIBUTING.md)). Which revision of `engine/src/tiers.rs` gave the code
   prompt's first 4,200 bytes is not recorded (`results/qwen.md`, "Prompts in batches").
-- **The gates' hashes are the reference PC's.** No other GPU or driver was tried, so it is not known
-  whether another gives the same hashes. The engine's own proof of exactness is its agreement with
+- **The gates' hashes are the reference PC's.** The one other GPU tried had no gate's check files,
+  so it is not known whether another gives the same hashes. The engine's own proof of exactness is its agreement with
   the 32-bit reference (every pick the same, a KL of about 1e-9), which a hash only pins on one PC.
 - **Why the same prompt was read at different speeds.** The 1,354-token code prompt was read at 148 to 155
   tok/s in one record (`results/qwen.md`, "A long prompt"), at 109 to 112 tok/s in later ones

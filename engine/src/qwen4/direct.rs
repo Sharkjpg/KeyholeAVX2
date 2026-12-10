@@ -729,6 +729,8 @@ fn lay_kernel(gpu: &Gpu, source: &str, at: u64, constants: std::collections::Has
     let uniform = wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(at) };
     let layout = gpu.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[entry(0, storage(true)), entry(1, storage(false)), entry(2, uniform)] });
     let pipeline_layout = gpu.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&layout], push_constant_ranges: &[] });
+    let overrides: Vec<(&str, f64)> = constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let source = if gpu.unrolled { crate::unroll::unroll(source, &overrides) } else { source.to_string() }; // `crate::unroll`
     let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) });
     let kernel = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,

@@ -155,9 +155,39 @@ pub(crate) fn median(v: &[f64]) -> f64 {
 }
 
 /// A plain read: every whole 64 bytes of `len` at `p` loaded and added up, with a prefetch
-/// `ahead` bytes on if that is not 0.
-#[target_feature(enable = "avx512f")]
+/// `ahead` bytes on if that is not 0. With AVX-512 where the CPU has it, else with AVX2 (a Ryzen
+/// 9 5900X has none: there the AVX-512 form stopped kbench with an illegal instruction).
 pub(crate) unsafe fn sum(p: *const u8, len: usize, ahead: usize) -> u64 {
+    static WIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    match *WIDE.get_or_init(|| is_x86_feature_detected!("avx512f")) {
+        true => sum512(p, len, ahead),
+        false => sum256(p, len, ahead),
+    }
+}
+
+/// `sum` with AVX2: the same 64-byte lines, each as two loads of 32.
+#[target_feature(enable = "avx2")]
+unsafe fn sum256(p: *const u8, len: usize, ahead: usize) -> u64 {
+    let skip = p.align_offset(64).min(len);
+    let (p, len) = (p.add(skip), len - skip);
+    let (mut a, mut b) = (_mm256_setzero_si256(), _mm256_setzero_si256());
+    let mut at = 0;
+    while at + 64 <= len {
+        if ahead > 0 {
+            _mm_prefetch::<_MM_HINT_T0>(p.wrapping_add(at + ahead) as *const i8);
+        }
+        a = _mm256_add_epi64(a, _mm256_load_si256(p.add(at) as *const _));
+        b = _mm256_add_epi64(b, _mm256_load_si256(p.add(at + 32) as *const _));
+        at += 64;
+    }
+    let mut lanes = [0u64; 4];
+    _mm256_storeu_si256(lanes.as_mut_ptr() as *mut _, _mm256_add_epi64(a, b));
+    lanes.iter().fold(0u64, |s, &l| s.wrapping_add(l))
+}
+
+/// `sum` with AVX-512.
+#[target_feature(enable = "avx512f")]
+unsafe fn sum512(p: *const u8, len: usize, ahead: usize) -> u64 {
     let skip = p.align_offset(64).min(len);
     let (p, len) = (p.add(skip), len - skip);
     let mut acc = _mm512_setzero_si512();

@@ -98,6 +98,10 @@ pub struct Gpu {
     /// The device has its matrix units enabled for kernels the engine writes as SPIR-V
     /// (VK_KHR_cooperative_matrix, 16-bit floats, `spirv_kernel`): `crate::mma`.
     pub mma: bool,
+    /// Kernels are compiled with their loops of a constant count written out (`crate::unroll`):
+    /// where `loops_as_written` finds the driver computing an array that a loop indexes wrong, or
+    /// with KEYHOLE_UNROLL=1; never with KEYHOLE_UNROLL=0.
+    pub unrolled: bool,
     /// `storage` gives a buffer of 1 to 32 MiB memory of its own (`own`). Qwen4 sets it while it
     /// loads, for the buffers that live as long as the model, and clears it again.
     pub own: bool,
@@ -324,13 +328,21 @@ impl Gpu {
         });
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
-        let mut gpu = Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, mma, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() };
+        let mut gpu = Gpu { device, queue, name: adapter.get_info().name, raw, memory, instance, physical, budget, uncached, dma, imports, mma, unrolled: false, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default() };
         // The matrix units' kernels are written for this card's subgroups (crate::mma::WAVE threads,
         // each holding HELD components of a 16 x 16 matrix) and write NaN on others: where the
         // probe finds other subgroups (another vendor's GPU or driver), the engine keeps its own.
         if gpu.mma && !mma::as_written(&gpu) {
             eprintln!("the matrix units' subgroups are not those their kernels are written for: they stay off");
             gpu.mma = false;
+        }
+        gpu.unrolled = match std::env::var("KEYHOLE_UNROLL").ok().as_deref() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => !gpu.loops_as_written(),
+        };
+        if gpu.unrolled {
+            eprintln!("this driver computes arrays that loops index wrong: kernels are compiled with their loops written out (crate::unroll; KEYHOLE_UNROLL=0: as written)");
         }
         Ok(gpu)
     }
@@ -1119,7 +1131,8 @@ impl Gpu {
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("list.txt")).unwrap();
             writeln!(f, "{n} {line} @ {}", std::panic::Location::caller()).unwrap();
         }
-        let desc = wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source.into()) };
+        let source = if self.unrolled { std::borrow::Cow::Owned(crate::unroll::unroll(source, constants)) } else { std::borrow::Cow::Borrowed(source) };
+        let desc = wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source) };
         // Every index a kernel uses is in range by construction (sizes come from the model
         // file and are checked when buffers are made), so wgpu's bounds checks are left out.
         let module = unsafe { self.device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
@@ -1131,6 +1144,37 @@ impl Gpu {
             entry_point: Some("main"),
             compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
             cache: None,
+        })
+    }
+
+    /// Whether this device computes a function's array that a loop indexes as written: TOP10's first
+    /// round (qwen4_kernels.rs), whose threads keep their ten largest in two such arrays, on 65,569
+    /// logits of 81 values (many ties), against the same ten found on the CPU for each of its
+    /// workgroups. An RX 9070 XT's driver (RDNA4) parted places from logits there in the threads
+    /// after the first 64, and gave the products of runs of positions, which keep their sums in such
+    /// arrays, other numbers (`crate::unroll`). Compiled as written: `new` calls it before it sets
+    /// `unrolled`. (SPLIT's statements alone, which that driver also computed wrong inside SPLIT,
+    /// came out right in a kernel of their own.)
+    fn loops_as_written(&self) -> bool {
+        let (source, parts) = crate::qwen4_kernels::top10();
+        let (n, k) = (65_569usize, 10usize);
+        let logits: Vec<f32> = (0..n as u64).map(|i| ((i * 2_654_435_761 % 4_294_967_291 % 81) as f32 - 40.0) * 0.25).collect();
+        let kernel = self.kernel(&source, &[("N", n as f64), ("FIRST", 1.0)]);
+        let bytes: Vec<u8> = logits.iter().flat_map(|l| l.to_le_bytes()).collect();
+        let (input, part, top) = (self.weights(&bytes), self.storage((parts * 2 * k) as u64 * 4), self.storage(2 * k as u64 * 4));
+        let bind = self.bind(&kernel, &[&input, &part, &top]);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            run(&mut pass, &kernel, &bind, (parts as u32, 1));
+        }
+        let mut got = vec![0f32; parts * 2 * k];
+        self.finish(encoder, &part, &self.staging((parts * 2 * k) as u64 * 4), &mut got);
+        let size = n.div_ceil(parts);
+        (0..parts).all(|g| {
+            let mut cpu: Vec<(f32, usize)> = (g * size..((g + 1) * size).min(n)).map(|i| (logits[i], i)).collect();
+            cpu.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))); // no NaN or -0.0 among these
+            (0..k).all(|j| got[(g * k + j) * 2].to_bits() == cpu[j].0.to_bits() && got[(g * k + j) * 2 + 1].to_bits() == cpu[j].1 as u32)
         })
     }
 
