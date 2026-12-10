@@ -1670,6 +1670,8 @@ impl Qwen4 {
             pass_step: false,
             guess: None,
             guess_out: false,
+            behind_last: None,
+            behind_made: None,
             head_wait: None,
             head_read: None,
             chain_now: None,

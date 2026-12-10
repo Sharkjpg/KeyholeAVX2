@@ -17,11 +17,61 @@ fn maker() -> bool {
     *MAKER.get_or_init(|| std::env::var_os("KEYHOLE_MAKER").map_or(true, |v| v != "0"))
 }
 
+/// The last layers of a run made ahead that go to the GPU in a submission of their own, after
+/// the one of its other layers, or 0 for one submission of all (KEYHOLE_REAP=0, as before).
+/// wgpu lets go of a submission's command buffers at the first submission or poll that finds it
+/// done, which took the CPU some 1 ms of a pass on a Ryzen 9 5900X: on the main thread, at the
+/// first submission after the run's last layer, while the logits waited. With the run in two
+/// submissions, the thread that makes the next runs' commands polls once it has made them, and
+/// lets go of the first submission's command buffers while this thread does the last layers'
+/// CPU parts. The same commands in the same order, so the same bits.
+fn reap_layers() -> usize {
+    static REAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *REAP.get_or_init(|| std::env::var("KEYHOLE_REAP").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
+}
+
+/// Whether the thread that makes the next runs' commands also makes the head's chain's
+/// (`draft::Chain`) once it has made those, where they were made after the run's last layer, while
+/// the CPU had the logits to wait for (`Qwen4::guess_step`): some 0.7 ms of a pass's CPU on a Ryzen
+/// 9 5900X. KEYHOLE_CHAIN_AHEAD=0: as before. The chain's command buffers are alike for every
+/// chain, so the commands and the bits are the same.
+fn chain_by_maker() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_CHAIN_AHEAD").map_or(true, |v| v != "0"))
+}
+
 /// `Enc` given to the thread that makes the next runs' commands (`step_inner`).
 struct Making<'a>(Enc<'a>);
 
+/// The head's chain given to that thread (`chain_by_maker`).
+struct ChainMaking<'a>(&'a mut draft::Chain);
+
+// Safety: the chain's pointers are to RAM that only the run's own thread reads and writes
+// outside `Chain::encode`, which touches none of them; the thread has the chain alone meanwhile.
+unsafe impl Send for ChainMaking<'_> {}
+
 // Safety: every field of `Enc` is Sync, the cache warm-up's too (`WarmUp`).
 unsafe impl Send for Making<'_> {}
+
+/// Whether the commands behind a run's last layer (`guess_found`'s, `head_run`'s catch-up and
+/// `guess_step`'s) go in one submission, not three: on an RX 9070 XT a submission of one small
+/// command buffer took 446 us of the CPU at the median, in the time the CPU waits for the logits
+/// (results/rx9070xt-host.md). The same commands in the same order; the queue's writes of `head_run`
+/// go before the best's kernels, which read none of what they write. KEYHOLE_ONE_SUBMIT=0: as
+/// before.
+fn one_submit() -> bool {
+    static ONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONE.get_or_init(|| std::env::var_os("KEYHOLE_ONE_SUBMIT").is_none_or(|v| v != "0"))
+}
+
+/// Whether the thread that makes the next runs' commands first makes this run's commands behind
+/// its last layer (draft.rs `Behind`: `guess_found`'s best and `head_run`'s catch-up), so that the
+/// CPU does not encode them after the last layer, where on an RX 9070 XT they took 130 to 300 us.
+/// The same commands. KEYHOLE_BEHIND_AHEAD=0: as before.
+fn behind_ahead() -> bool {
+    static AHEAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AHEAD.get_or_init(|| std::env::var_os("KEYHOLE_BEHIND_AHEAD").is_none_or(|v| v != "0"))
+}
 
 impl Qwen4 {
     /// Whether a pass's checking run may go in halves (`Split::half`, `Split::by_share`), where the
@@ -377,11 +427,27 @@ impl Qwen4 {
         let wanted = if all { count } else { 1 };
         // When the first layer went to the GPU, and when the last layer's CPU part ended (`Times::around`).
         let (first_sent, mut layers_done);
+        // Whether this run's first layers went in a submission of their own (`reap_layers`), and
+        // whether wgpu has seen that submission done.
+        let (mut reaping, reaped) = (false, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         match made {
-            Some(Made { enc, tail, pieces, .. }) => {
+            Some(Made { of, enc, tail, mut pieces, .. }) => {
                 // The layers, then the last join and the output (`Made`): the GPU crosses from the
-                // one to the other while it waits for the CPU's sum of the last layer.
-                self.gpu.submit(pieces.into_iter().chain([enc.finish()]));
+                // one to the other while it waits for the CPU's sum of the last layer. The layers
+                // before the last `reap_layers` in a submission of their own where they fill whole
+                // pieces, whose end `reaped` says once a poll has let go of them.
+                let per = encode::piece_layers(of.warm);
+                let cut = if per > 0 && reap_layers() > 0 { (layers.saturating_sub(reap_layers()) / per).min(pieces.len()) } else { 0 };
+                if cut > 0 && maker() && (!self.warm_now || self.warm_share) {
+                    let rest = pieces.split_off(cut);
+                    self.gpu.submit(pieces);
+                    let flag = reaped.clone();
+                    self.gpu.queue.on_submitted_work_done(move || flag.store(true, std::sync::atomic::Ordering::Release));
+                    reaping = true;
+                    self.gpu.submit(rest.into_iter().chain([enc.finish()]));
+                } else {
+                    self.gpu.submit(pieces.into_iter().chain([enc.finish()]));
+                }
                 self.gpu.submit(tail.map(|tail| tail.finish()));
                 (first_sent, layers_done) = (Some(Instant::now()), None);
                 drop(stale);
@@ -395,12 +461,29 @@ impl Qwen4 {
                     // a run of one position, 0.29 of two, 0.52 of three, 0.89 of four.
                     true => {
                         let stop = std::sync::atomic::AtomicBool::new(false);
-                        let (done, made, makes) = {
+                        let (done, made, makes, behind) = {
+                            let steps = self.draft.min(self.short.saturating_sub(1));
+                            let most_after = self.floors(self.pos + count).len().min(steps);
                             let making = Making(enc!(self));
                             let mut cpu = cpu_view!(self);
+                            let pass_step = self.pass_step;
+                            let (chain, parts) = match self.head.as_mut() {
+                                Some(draft::Head { chain, jobs, x, saved, last, guessing, params, fan, .. }) => {
+                                    let step = guessing.as_ref().map(|g| draft::StepParts { jobs, params, fan, given: &g.given, row: &g.row, last_row: &g.last_row, events: g.events });
+                                    let best = guessing.as_ref().map(|g| (&g.jobs, g.events[0]));
+                                    (chain.as_mut().filter(|_| chain_by_maker() && steps > 1).map(ChainMaking), Some(draft::BehindParts { jobs, x, saved, last, best, step }).filter(|_| behind_ahead()))
+                                }
+                                None => (None, None),
+                            };
+                            // Whether the next pass's first draft step has a chain behind it (`guess_step`).
+                            let chained = most_after > 1;
+                            let ple_in = &self.ple_in;
                             std::thread::scope(|scope| {
                                 let maker = scope.spawn(|| {
-                                    let (making, mut next, mut makes) = (making, next, vec![]);
+                                    let (making, mut next, mut makes, mut chain) = (making, next, vec![], chain);
+                                    // This run's commands behind its last layer first: they are wanted soonest.
+                                    let state = chain.as_ref().filter(|_| chained).map(|c| &c.0.state);
+                                    let behind = parts.map(|p| p.make(making.0.gpu, making.0.pipes, making.0.output_all, ple_in, d, count, checked, pass_step, state));
                                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                                         let one = Instant::now();
                                         if !making.0.ahead_one(&mut next, clock) {
@@ -408,7 +491,20 @@ impl Qwen4 {
                                         }
                                         makes.push(one.elapsed().as_secs_f64());
                                     }
-                                    (next, makes)
+                                    // The head's chain, as far as a chain may go (`chain_by_maker`).
+                                    if let Some(ChainMaking(c)) = chain.as_mut() {
+                                        while !stop.load(std::sync::atomic::Ordering::Relaxed) && c.encode_one(making.0.gpu, making.0.pipes, steps, steps) {}
+                                    }
+                                    // The run's first submission let go of here once it is done
+                                    // (`reap_layers`), a poll every 20 us until then.
+                                    while reaping && !stop.load(std::sync::atomic::Ordering::Relaxed) && !reaped.load(std::sync::atomic::Ordering::Acquire) {
+                                        making.0.gpu.device.poll(wgpu::Maintain::Poll);
+                                        let t = Instant::now();
+                                        while t.elapsed().as_secs_f64() < 20e-6 {
+                                            std::hint::spin_loop();
+                                        }
+                                    }
+                                    (next, makes, behind)
                                 });
                                 let mut done = Ok(());
                                 for l in 0..layers {
@@ -421,11 +517,12 @@ impl Qwen4 {
                                     layers_done = Some(mark);
                                 }
                                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                                let (made, makes) = maker.join().expect("the thread that makes the next runs' commands");
-                                (done, made, makes)
+                                let (made, makes, behind) = maker.join().expect("the thread that makes the next runs' commands");
+                                (done, made, makes, behind)
                             })
                         };
                         next = made;
+                        self.behind_made = behind;
                         if let Some(t) = &mut self.times {
                             t.makes.extend(makes);
                         }
@@ -597,6 +694,10 @@ impl Qwen4 {
         // back on its rows and its residual made `Head::last`, as `pass` did after its pick. And
         // after either, the next pass's first draft step where a pass that writes the most likely
         // token goes on (`guess_found`, `guess_step`, `guess_given`).
+        // Their commands in one submission (`one_submit`), sent by `guess_step` or below.
+        if one_submit() && (checked || self.pass_step) {
+            self.behind_last = Some(vec![]);
+        }
         let guessing = (checked || self.pass_step) && self.guess_found(count, checked);
         if checked && self.head.is_some() && behind() {
             self.head_run(self.pos + 1, &tokens[1..], 0, false, Some(ALL), 0);
@@ -606,6 +707,10 @@ impl Qwen4 {
         if guessing {
             self.guess_step(count, checked);
         }
+        if let Some(held) = self.behind_last.take().filter(|held| !held.is_empty()) {
+            self.gpu.submit(held);
+        }
+        self.behind_made = None; // what was not taken was made for calls that did not come
         // The GPU computes the output now and the CPU has all the run's picks: the time for its
         // moves. A checking run's wait until it is known which positions stay (`take_back`). A
         // pass's run of one position (`behind`) leaves them to the next pass's first draft step,
