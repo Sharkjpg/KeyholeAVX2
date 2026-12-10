@@ -275,9 +275,9 @@ warm-up, but only in the runs where the CPU computes a fifth of the picks or mor
 long context's keys have taken most of the experts' VRAM (`results/qwen4-35b.md`, "The cache warm-up
 where VRAM holds few experts"); it changes no bit.
 
-Past a context of 131,072 the word also sets `KEYHOLE_KVRAM=1`: the old positions' keys and values in RAM past a
-cache of 81,920 positions, exact, so that no more experts leave VRAM for keys; at 230,000 positions a reply's
-passes some 10% shorter for the same prompt speed ([kv-ram.md](../results/kv-ram.md), "Ported").
+Past a context of 131,072 the word also sets `KEYHOLE_KVRAM=1`, as every exact mode of this model does: the old
+positions' keys and values in RAM past a cache of 81,920 positions, exact, so that no more experts leave VRAM for
+keys; at 230,000 positions a reply's passes some 10% shorter for the same prompt speed ([kv-ram.md](../results/kv-ram.md), "Ported").
 
 ## 10. An uncensored copy
 

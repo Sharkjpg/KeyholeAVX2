@@ -75,10 +75,10 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         // above and never while a reply's text is drawn (--draft 8, KEYHOLE_DEEP; results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"),
         // their first three while it stays at 0.5 or above, where a draft taken back costs a pass a position and no read
         // from the drive (KEYHOLE_SURE, KEYHOLE_SURE_DRAWN; results/qwen4-35b.md, "The head's floor on the files VRAM and
-        // RAM hold"), and send into RAM only the logits a pick needs (KEYHOLE_FEW). The file made on this PC, past 131,072
-        // positions: the old positions' keys and values in RAM past a cache of 81,920, exact, a reply at 230,000 positions
-        // some 10% faster (KEYHOLE_KVRAM, as chat.sh's word qwen4-35b-q4; results/kv-ram.md, "Ported"). unsloth's files,
-        // whose larger experts leave RAM less room for the pool, were not measured with it.
+        // RAM hold"), and send into RAM only the logits a pick needs (KEYHOLE_FEW). The exact modes, past 131,072
+        // positions: the old positions' keys and values in RAM past a cache of 81,920, exact, the same experts held in all
+        // with more of them in VRAM (KEYHOLE_KVRAM, as chat.sh has it; results/kv-ram.md, "Ported"); the never-waiting
+        // mode stays without it, its restart not tried with the cache.
         const q4 = file.kind === "q35-4bit", dir = path.join(models, Q35), small = path.join(dir, "mtp-Qwen4-35B-A3B-Q4_0.gguf");
         if (file.made && !there(model)) return { error: `${word} needs ${model}, ${file.made}: the Models page makes it` };
         const big = path.join(dir, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), head = q4 && there(small) ? small : big;
@@ -100,7 +100,7 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         if ((env.KEYHOLE_HEAD_LIST ?? "65536") !== "0") vars.KEYHOLE_HEAD_LIST = env.KEYHOLE_HEAD_LIST ?? "65536";
         vars.KEYHOLE_TABLE = env.KEYHOLE_TABLE ?? "1";
         if (+ctx > 131072) vars.KEYHOLE_KV16 = env.KEYHOLE_KV16 ?? "1";
-        if (word === "qwen4-35b-q4" && +ctx > 131072) vars.KEYHOLE_KVRAM = env.KEYHOLE_KVRAM ?? "1";
+        if (exact && +ctx > 131072) vars.KEYHOLE_KVRAM = env.KEYHOLE_KVRAM ?? "1";
         if (q4) vars.KEYHOLE_HALVES = env.KEYHOLE_HALVES ?? "0";
         vars.KEYHOLE_WARM = env.KEYHOLE_WARM ?? (q4 ? "share" : "64");
         args = [model, warm, "--ctx", ctx, "--ram-gb", ram(file.ram ?? (q4 ? 16 : 24)), ...fast, ...sees(path.join(dir, "mmproj-F16.gguf"), "mmproj-F16"), ...extra];

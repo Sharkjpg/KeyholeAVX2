@@ -74,7 +74,7 @@ Sections: [In short](#in-short) ·
   230,000 positions written 10.6% faster (160.32 tok/s for 144.94; the passes 9.6% shorter on the same mix)
   and the prompt read as fast (1,194.34 tok/s for 1,195.91 and 1,184.75); at 128,000 even (the passes 0.3%
   longer, the prompt 1.4% slower, within the runs' noise); at 96,000 the passes 1.9% longer and the prompt
-  1.9% slower. The 4-bit-experts word turns it on past a context of 131,072; elsewhere off unless set.
+  1.9% slower. Qwen4-35B-A3B's exact modes turn it on past a context of 131,072; elsewhere off unless set.
 - **Built since, behind `KEYHOLE_KVRAM=1`**, for Qwen4-35B-A3B ([Built](#built-keyhole_kvram-2026-12-05)):
   the gates print their hashes with caches of 4 and 6 slots, and a pair at 64,000 positions writes the same
   bits when both runs hold the same experts in the same slots. A written token at 96,000 reads 10.9 blocks
@@ -847,9 +847,19 @@ positions past the cache's rows, it keeps some 160 experts in VRAM and costs a l
 
 It pays where a context is long: past some 150,000 positions of the 4-bit-experts file, a reply's passes some
 10% shorter at 230,000 for the same prompt speed; up to the cache's 81,920 positions it costs nothing, and between
-there and 128,000 it is within 2% either way. So the launchers' word `qwen4-35b-q4` turns it on past a context of
-131,072, where it also holds the keys in 16 bits (`chat.sh`; `KEYHOLE_KVRAM=0` turns it off, in the app among the
-further switches); other words and files have it only where it is set.
+there and 128,000 it is within 2% either way. The experts held in all are the same with it and without it: the RAM
+the blocks take is the RAM VRAM's keys gave back, so as many experts more sit in VRAM as fewer sit in RAM. So the
+launchers and the app turn it on in Qwen4-35B-A3B's exact modes past a context of 131,072, where the keys are held in
+16 bits (`chat.sh`, `app/engine/modes.mjs`; `KEYHOLE_KVRAM=0` turns it off, in the app among the further switches);
+the never-waiting mode has it only where it is set, its restart not tried with the cache.
+
+**Two sessions in the app, at a context of 262,144.** The 4-bit-experts file, with the switch: written 168 to 175
+tok/s from 132,000 to 255,000 tokens of the conversation, where a session on the same file without it had written
+156.1 tok/s at 132,000 to 180,000, 140.5 at 180,000 to 230,000 and 134.9 at 230,000 to 255,000. UD-Q6_K_XL, with the
+switch (its load: 3,560 experts in VRAM, room for 6,675 in RAM): 122.3 tok/s at 82,000 to 132,000 tokens, 130.4 at
+132,000 to 200,000 and 127.2 at 200,000 to 255,000, where a session without it had written 123.5 and 114.8 (three
+requests past 132,000). Both compacted at about 255,000 tokens and went on; the cache went back within its rows, 0
+faults. The sessions' replies differ, so these are not one prompt's speeds.
 
 **Served.** `engine serve` with that word's settings and the switch (`--ctx 262144 --ram-gb 16 --head $HEAD4Q
 --draft 8`), three requests: a question after 258,000 characters of this repository's text (97,550 tokens read in

@@ -193,6 +193,12 @@ case "$word" in
         # 32 they would take 10.7 GB at 262,144, more than the weights leave on a 16 GB card. At 120,000 positions 16
         # bits gave the same most likely token at 95.2% of the positions, KL 8.3e-3 (results/qwen4-35b.md).
         [ "${KEYHOLE_CTX:-32768}" -gt 131072 ] && export KEYHOLE_KV16=${KEYHOLE_KV16:-1}
+        # Past 131,072 positions too, in the exact modes, the old positions' keys and values in RAM past a cache of
+        # 81,920 (KEYHOLE_KVRAM=1; 0: every position's in VRAM): exact, nothing until the context passes the cache, the
+        # same experts held in all with more of them in VRAM; a session written at 168 to 175 tok/s from 132,000 to
+        # 255,000 tokens on the 4-bit-experts file and 127 to 130 on UD-Q6_K_XL (results/kv-ram.md, "Ported"). The
+        # never-waiting word stays without it: its restart was not tried with the cache.
+        [ "${KEYHOLE_CTX:-32768}" -gt 131072 ] && [ "$word" != qwen4-35b ] && export KEYHOLE_KVRAM=${KEYHOLE_KVRAM:-1}
         model=$dir/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf ram=24
         if [ "$word" = qwen4-35b-unc ]; then
             # OpenUncensored's copy, made into this layout on this PC (docs/qwen4-35b.md, "An uncensored copy").
@@ -205,10 +211,6 @@ case "$word" in
             # A pass's checking run in one piece (KEYHOLE_HALVES=0): with so few experts left to the CPU, a run in
             # two halves reads the layers' weights twice for nothing (a pass of four 24.0 ms for 28.6).
             export KEYHOLE_HALVES=${KEYHOLE_HALVES:-0}
-            # Past 131,072 positions the old positions' keys and values in RAM past a cache of 81,920 (KEYHOLE_KVRAM=1;
-            # 0: every position's in VRAM): exact, nothing until the context passes the cache, a reply at 230,000
-            # positions some 10% faster for the same prompt speed (results/kv-ram.md, "Ported").
-            [ "${KEYHOLE_CTX:-32768}" -gt 131072 ] && export KEYHOLE_KVRAM=${KEYHOLE_KVRAM:-1}
         elif [ "${word#qwen4-35b-}" != "$word" ] && [ -n "$(case ${word#qwen4-35b-} in q5km | q4km | iq4xs | q4kxl | q5kxl | q6kxl) echo ud ;; esac)" ]; then
             # The XL files with experts of 2.58 MB lock 17 GB: 16 leave some 180 of UD-Q5_K_XL's and UD-Q6_K_XL's experts
             # on the drive (results/quants.md, "The XL files").

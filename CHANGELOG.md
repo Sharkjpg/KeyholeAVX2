@@ -4,6 +4,10 @@
 
 ### The app (`app/`)
 
+- **A long context's keys and values in RAM in every exact mode of Qwen4-35B-A3B** past a context of 131,072, where
+  0.1.6 had it on the 4-bit-experts file alone: on UD-Q6_K_XL a session wrote 127 to 130 tok/s from 132,000 to
+  255,000 tokens (`results/kv-ram.md`). The never-waiting mode has it only where `KEYHOLE_KVRAM=1` is set.
+
 - **Replies read better.** Headings larger with room above them, more air between blocks, tables the column's
   width with a shaded head and round corners, a quote as a callout, and code blocks under a bar with the language
   and a Copy button with its sign. A shell's code (bash, PowerShell, cmd) is coloured: commands, flags, strings,
