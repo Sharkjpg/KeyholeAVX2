@@ -946,6 +946,8 @@ pub struct Qwen4 {
     /// `head_run` takes it.
     guess: Option<(usize, u32, bool)>,
     guess_out: bool,                  // a guessed step went whose event no one has seen set yet
+    /// The commands behind a run's last layer, held for one submission (step.rs `one_submit`).
+    behind_last: Option<Vec<wgpu::CommandBuffer>>,
     head_wait: Option<vk::Event>,     // the event of the step `head_top` reads next, where it is not `Head::top_host`'s
     head_read: Option<*const u32>,    // where that step's ten are in RAM, where it is not `Head::top_host`'s place (a chain's slot)
     /// The draft steps run on the GPU behind the next pass's first on its guess (`Chain`), as far

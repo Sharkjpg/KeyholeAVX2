@@ -53,6 +53,17 @@ unsafe impl Send for ChainMaking<'_> {}
 // Safety: every field of `Enc` is Sync, the cache warm-up's too (`WarmUp`).
 unsafe impl Send for Making<'_> {}
 
+/// Whether the commands behind a run's last layer (`guess_found`'s, `head_run`'s catch-up and
+/// `guess_step`'s) go in one submission, not three: on an RX 9070 XT a submission of one small
+/// command buffer took 446 us of the CPU at the median, in the time the CPU waits for the logits
+/// (results/rx9070xt-host.md). The same commands in the same order; the queue's writes of `head_run`
+/// go before the best's kernels, which read none of what they write. KEYHOLE_ONE_SUBMIT=0: as
+/// before.
+fn one_submit() -> bool {
+    static ONE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONE.get_or_init(|| std::env::var_os("KEYHOLE_ONE_SUBMIT").is_none_or(|v| v != "0"))
+}
+
 impl Qwen4 {
     /// Whether a pass's checking run may go in halves (`Split::half`, `Split::by_share`), where the
     /// run has no cache warm-up (`step_inner`).
@@ -658,6 +669,10 @@ impl Qwen4 {
         // back on its rows and its residual made `Head::last`, as `pass` did after its pick. And
         // after either, the next pass's first draft step where a pass that writes the most likely
         // token goes on (`guess_found`, `guess_step`, `guess_given`).
+        // Their commands in one submission (`one_submit`), sent by `guess_step` or below.
+        if one_submit() && (checked || self.pass_step) {
+            self.behind_last = Some(vec![]);
+        }
         let guessing = (checked || self.pass_step) && self.guess_found(count, checked);
         if checked && self.head.is_some() && behind() {
             self.head_run(self.pos + 1, &tokens[1..], 0, false, Some(ALL), 0);
@@ -666,6 +681,9 @@ impl Qwen4 {
         }
         if guessing {
             self.guess_step(count, checked);
+        }
+        if let Some(held) = self.behind_last.take().filter(|held| !held.is_empty()) {
+            self.gpu.submit(held);
         }
         // The GPU computes the output now and the CPU has all the run's picks: the time for its
         // moves. A checking run's wait until it is known which positions stay (`take_back`). A

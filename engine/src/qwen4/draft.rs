@@ -993,8 +993,16 @@ impl Qwen4 {
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &g.jobs[checked as usize], count);
         self.gpu.kernels_done(&mut enc, g.events[0]);
-        self.gpu.submit([enc.finish()]);
+        self.send(enc.finish());
         true
+    }
+
+    /// Commands submitted, or held for the one submission behind a run's last layer (`behind_last`).
+    pub(super) fn send(&mut self, commands: wgpu::CommandBuffer) {
+        match self.behind_last.as_mut() {
+            Some(held) => held.push(commands),
+            None => _ = self.gpu.submit([commands]),
+        }
     }
 
     /// The rest of `guess_found`'s guess: the next pass's first draft step, on the token and at
@@ -1048,7 +1056,8 @@ impl Qwen4 {
             }
             None => vec![],
         };
-        self.gpu.submit(std::iter::once(enc.finish()).chain(rest));
+        let held = self.behind_last.take().unwrap_or_default();
+        self.gpu.submit(held.into_iter().chain([enc.finish()]).chain(rest));
     }
 
     /// While the CPU would wait for the GPU: a step more of the next chain's commands (`Chain::ahead`),
@@ -1312,7 +1321,11 @@ impl Qwen4 {
         if let Some(pool) = pool {
             self.gpu.stamp(&mut enc, pool, 1, None);
         }
-        queue.submit([enc.finish()]);
+        // Held for the run's one submission (`behind_last`), but where the profile waits for it below.
+        match self.behind_last.as_mut().filter(|_| mode == 0) {
+            Some(held) => held.push(enc.finish()),
+            None => _ = queue.submit([enc.finish()]),
+        }
         if mode > 0 {
             let submitted = Instant::now();
             let started = start.map(|start| {
