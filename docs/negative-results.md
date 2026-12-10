@@ -24,6 +24,7 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [A pass's first draft step](#a-passs-first-draft-step): the moves' copies and the head's catch-up as what delays it; the first draft step on a guess behind the output.
 - [A long context's old keys and values in RAM](#a-long-contexts-old-keys-and-values-in-ram): every position's keys in RAM with a cache of the indexer's blocks in VRAM (`KEYHOLE_KVRAM`); built again since, free below its cache, it pays past some 150,000 positions.
 - [A pass's commands and the CPU's pool](#a-passs-commands-and-the-cpus-pool): a checking run's commands made only while its picks are not there; a made run in one command buffer with its output; two layers of commands a CPU part; every worker of the pool looking; smaller tasks; a run's read-ahead and n-gram rows after its first submission; every worker looking through a written run's layers; a checking run of two in halves; the commands' thread waiting out the pool's calls; a run of four's commands made ahead.
+- [On an RX 9070 XT and a Ryzen 9 5900X](#on-an-rx-9070-xt-and-a-ryzen-9-5900x): the CPU's pool on fewer threads; UD-IQ4_XS's experts by expert on RDNA4's matrix units; the scratch from RAM at the default load.
 
 ## Reading from the drive
 
@@ -1064,3 +1065,20 @@ each build against main in turn in one rig job (`results/qwen4-35b.md`, "A check
   sums 0.69 and 0.62 ms against 0.44 and 0.45, its first submission came 0.27 ms after the pass's start against 0.13, and
   the pass took 16.4 and 16.3 ms against 16.2 and 16.2: 211.60 and 212.93 tok/s against 213.72 and 213.86. The CPU,
   remaking a run of four's commands a layer after each of its parts, came to its sums later once the gaps went.
+
+## On an RX 9070 XT and a Ryzen 9 5900X
+
+Measured on a second PC (RDNA4, Zen 3 with no AVX-512, DDR4), UD-IQ4_XS with the qwen4-35b-iq4xs word's
+settings; the commands and every number are in [results/rx9070xt.md](../results/rx9070xt.md).
+
+- **The CPU's pool on fewer threads** (a `KEYHOLE_THREADS` switch, built and taken out). 20 threads
+  (24 less FREE), 16, 12, 10 and 8 in one job: the code reply 120.23 and 120.71, 120.88, 121.37 and
+  121.17, 118.60 and 117.16 tok/s. Twelve threads, one a core, 0.8 tok/s faster: the runs' spread.
+- **UD-IQ4_XS's experts by expert on the matrix units** (`KEYHOLE_KQ_ROWS=0`). RDNA4's units do 125.8 T
+  int8 multiply-adds a second where the RX 7900 GRE's did 47.7, but a read of 17,814 tokens went at
+  778.13 and 750.42 tok/s for the row kernel's 774.17 and 766.93: as on RDNA3, a read does not wait
+  for that kernel.
+- **The scratch from RAM at the default load** (a share for `scratch_copied`'s third, built and taken
+  out). A read there waits for the CPU (a piece-layer of 2,048: the CPU's experts 54 to 60 ms, the
+  GPU's part 26), but at this load the scratch has no slots in VRAM: no expert went through it, and the
+  read was 759.71 and 772.05 tok/s for 781.97 and 768.56.

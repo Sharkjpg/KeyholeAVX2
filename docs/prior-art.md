@@ -32,6 +32,7 @@ Sections:
 - [Basalt: another engine for the same model (2026-12-05)](#basalt-another-engine-for-the-same-model-2026-12-05)
 - [Which model next: candidates for a third family (2026-11-28)](#which-model-next-candidates-for-a-third-family-2026-11-28)
 - [Exact products of floating-point numbers on integer matrix units (2026-12-09)](#exact-products-of-floating-point-numbers-on-integer-matrix-units-2026-12-09)
+- [Shader compilers that get indexed arrays wrong, and rewriting around them (2026-12-10)](#shader-compilers-that-get-indexed-arrays-wrong-and-rewriting-around-them-2026-12-10)
 - [What is taken, what looks open](#what-is-taken-what-looks-open)
 
 Checked 2026-11-24. Rule 3: nothing here may be called new by us.
@@ -1853,6 +1854,29 @@ How it was checked:
   four int8 slices of an int32 (24 bits from the block's largest), whose products with the weights the
   card's units sum exactly in int32. Not new.
 
+## Shader compilers that get indexed arrays wrong, and rewriting around them (2026-12-10)
+
+How it was checked:
+- **source**: Tint's commit `d733fdb85cbfc76b2b56912fbf4ef417f579f174` (its message, fetched from
+  https://dawn.googlesource.com/tint/+/d733fdb85cbfc76b2b56912fbf4ef417f579f174) and the issue
+  https://github.com/GPUOpen-Drivers/AMD-Gfx-Drivers/issues/59, both fetched on 2026-12-10.
+- **abstract**, at most: the result summaries of web searches on 2026-12-10 for driver bugs with arrays
+  indexed in loops; the Arm forum thread below was not read past its summary.
+
+- **Tint (Dawn's WGSL compiler)** rewrites shaders around one compiler's array bugs: FXC "fails to
+  compile code that assigns to dynamically-indexed fixed-size arrays in structs", so the translator
+  copies such an array out to a local variable, assigns to that and copies it back (the commit above,
+  2021; tint:998, tint:1206). Its tests keep a folder of FXC bugs (`test/tint/bug/fxc`, one named
+  `dyn_array_idx`).
+- **An AMD shader compiler bug on an RX 5700** (the issue above, 2025): invalid writes, or a stall,
+  that its reporter tied to register pressure, worked around by moving locals to shared memory.
+- **Unrolling a loop as the workaround** for array elements that read wrong inside a loop was the
+  answer in a thread of Arm's community forum on a Mali GPU under Vulkan (summary only).
+- **What this engine took** (`engine/src/unroll.rs`, [results/rx9070xt.md](../results/rx9070xt.md)): a
+  kernel's constant loops that index a function array written out, only where a probe of a real kernel
+  (TOP10's first round against the CPU) finds the driver wrong. Rewriting the shader for a driver's
+  bug is Tint's practice and unrolling the forum's answer: not new.
+
 ## What is taken, what looks open
 
 | Idea | Status |
@@ -1892,3 +1916,4 @@ How it was checked:
 | Scoring a trick against harder quantization at equal bytes | Not seen in the parts read. This is our Rule 2. |
 | A fixed per-token time budget that picks what to read | Not found. |
 | 10 tok/s for a model larger than RAM plus VRAM on 16 GB + 32 GB | Not found in print (figures there: 0.6 to 2.2 tok/s). **Measured here: llama.cpp b12675 does it for gpt-oss-120b, 12.1 tok/s warm.** Not open for this model. |
+| A driver that computes arrays indexed in loops wrong, worked around in the shader's source | Taken: Tint's rewrites for FXC's array bugs; unrolling suggested for a Mali GPU. Here the loops are written out only where a probe of a real kernel finds the driver wrong. |

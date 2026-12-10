@@ -1,7 +1,7 @@
 //! Loops of a constant count written out, for drivers that compute a kernel's arrays wrong where a
 //! loop indexes them (`Gpu::unrolled`).
 //!
-//! On an RX 9070 XT (RDNA4, Adrenalin 32.0.31044.16), a function's array written or read at a
+//! On an RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010), a function's array written or read at a
 //! place a loop's counter gives came out wrong: TOP10's ten largest lost their places in the
 //! threads after the first 64, SPLIT's nine words laid out other bytes, and the products of runs
 //! of more than one position, which hold a row's sums in such arrays, gave other numbers
