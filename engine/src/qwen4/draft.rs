@@ -969,7 +969,9 @@ impl Qwen4 {
             Some(lookup) if !self.no_wait || lookup.everywhere => format!("; and up to {} copied from the context (KEYHOLE_LOOKUP)", (self.copies - 1).min(self.short - 1)),
             _ => String::new(),
         };
-        format!("at most {} drafts a pass, while its confidence in them stays at {first} or above{past}{copied}", self.draft)
+        // KEYHOLE_REJECT: said at the load, so that a served engine's log tells whether the switch reached it.
+        let rejecting = if reject() { "; a drawn reply's drafts drawn from the head's ten and kept by rejection sampling (KEYHOLE_REJECT)" } else { "" };
+        format!("at most {} drafts a pass, while its confidence in them stays at {first} or above{past}{copied}{rejecting}", self.draft)
     }
 
     /// The copy out of the context for a pass on `token` (lookup.rs), where copying is on for the
