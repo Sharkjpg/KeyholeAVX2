@@ -65,7 +65,7 @@ try {
     assert.match(await page.run(`document.querySelector(".empty").innerText`), /What shall we work on\?\n+The model runs on this PC and works in shop-page\.\n+It reads there freely, and asks once before it changes files\.\n+It shows you every command before it runs\./);
     assert.deepStrictEqual(await page.run(`[document.querySelector(".new").textContent, document.querySelector(".lamp").className, document.querySelector(".side .speed .big").textContent,
         [...document.querySelectorAll(".side .run-card :is(.run-model, .run-mode, .run-file), .side .run-grid > div")].map(d => d.textContent), [...document.querySelectorAll(".side .legend, .side .picks-words")].map(l => l.textContent), [...document.querySelectorAll(".side .tile")].map(d => d.textContent)]`),
-        ["New chat", "lamp ready", "35.1", ["Qwen3.8-Flash-Next", "Never waits", "IQ4_NL", "Context32k", "Effortmedium", "Headoff", "Visionoff"], ["4,640 of 32,768 tokens28,128 left", "VRAM 66% · RAM 34% · drive 0% · stood in 3.7%"],
+        ["New chat", "lamp ready", "35.1", ["Qwen3.8-Flash-Next", "Never waits", "IQ4_NL", "Context32k", "Effortmedium", "Headoff", "Visionoff"], ["4,640 of 32,768 tokens28,128 left", "VRAM 66%RAM 34%drive 0%stood in 3.7%"],
             ["VRAM14.0 / 14.5 GB3,589 experts", "RAM8,642 experts; 12,345 on the drive"]]); // no app: the load's line alone, its VRAM on the scale of its budget
     // The panel is no control: nothing in it takes the focus, and none of its values is cut.
     assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".side-engine :is(a, button, input, select, [tabindex])").length, document.querySelector(".top-state").closest("a, button")]`), [0, null]);
