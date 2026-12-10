@@ -127,13 +127,17 @@ export function drawSide() {
     const expect = !rate && !c.requests && !(inReply > 0) && F.MODES[mode]?.tps;
     const b = text => el("b", { class: "num" }, text);
     const stat = (value, words) => el("div", { class: "stat" }, el("b", { class: "num" }, value), el("span", {}, words));
-    // What runs, in a card: the model with its mode's tag, the file under them, then the rest two to a line. The model is
-    // the catalog's name of the family, or the log's name without the type the file line gives.
+    // What runs, a section of its own: the mode's tag beside its heading, the model and its file on a line, then pills:
+    // the effort, the drafting head and pictures (a green dot on, a grey one off) and a LoRA adapter, which in the file's
+    // line could break the model's name (the context window has its own section). The model is the catalog's name of the
+    // family, or the log's name without the file's type.
     const start = F.startOf(st.app, mode);
     const model = start?.model ?? (words[0] ?? "Starting").replace(/\s*\((?:IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)$/, "");
     const modeName = start?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : "");
-    const file = [quant, c.lora && `LoRA ${c.lora}`].filter(Boolean).join(", ");
-    const pairs = [["Context", s.room ? k(s.room) : ""], ["Effort", st.effort ?? ""], ["Head", head.replace(/^on, /, "")], ["Vision", s.ready ? (s.sees ? "on" : "off") : ""]].filter(([, value]) => value);
+    const file = quant, drafts = head.replace(/^on, /, "");
+    const pill = (words, on, title) => el("span", { class: "run-pill" + (on === false ? " off" : ""), title }, on != null && el("i", { "aria-hidden": "true" }), words);
+    const pills = [st.effort && pill(`${st.effort} effort`), drafts && pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`),
+        s.ready && pill("vision", !!s.sees, `Pictures: ${s.sees ? "seen" : "off"}`), c.lora && pill(`LoRA ${c.lora}`)].filter(Boolean);
     fill(engineBox,
         // Now: the state, the speed big, the graphs of the last requests' writing and reading, each with its last value.
         el("section", { class: "panel now" }, state,
@@ -150,10 +154,9 @@ export function drawSide() {
                 c.pass?.kept != null && stat(pct(c.pass.kept), "drafts kept"),
                 c.requests > 0 && stat(number(c.requests), c.requests === 1 ? "request" : "requests"),
                 c.requests > 0 && stat(k(c.written), "written"))),
-        el("div", { class: "run-card", role: "group", "aria-label": "What runs" },
-            el("div", { class: "run-head" }, el("b", { class: "run-model" }, model), modeName && el("span", { class: "run-mode", title: mode || null }, modeName)),
-            file && el("div", { class: "run-file" }, file),
-            pairs.length > 0 && el("dl", { class: "run-grid" }, pairs.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value))))),
+        section("Model", modeName && el("span", { class: "run-mode", title: mode || null }, modeName),
+            el("div", { class: "run-head" }, el("b", { class: "run-model" }, model), file && el("span", { class: "run-file" }, file)),
+            pills.length > 0 && el("div", { class: "run-pills" }, pills)),
         s.room && meter(s.used ?? 0, s.room),
         (held || hw || tiers || parts.length > 0) && section("Hardware", hw ? "Windows' counts" : held ? memorySource(held) : null, el("div", { class: "hwc" },
             (held || hw) && hardwareTiles(held, hw),

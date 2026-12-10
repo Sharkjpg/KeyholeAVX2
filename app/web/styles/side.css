@@ -13,18 +13,19 @@
 /* Now: the state in a full-size word, then the speed big. */
 .now { gap: 8px; }
 .now .panel-state { font-size: var(--size); color: var(--text); }
-/* What runs, under a line: the model and its mode's tag on top, the file under them, the rest two to a line. The side
-   bar's figures in the text's own face, its digits of one width: the code face's zeros are slashed. */
+/* What runs (side.js): the mode's tag beside the section's heading, the model and its file on a line, the rest as
+   figures over their words. The side bar's figures in the text's own face, its digits of one width: the code face's
+   zeros are slashed. */
 .side .num { font-family: var(--font); }
-.run-card { display: flex; flex-direction: column; gap: 3px; padding-top: 12px; border-top: 1px solid var(--line); }
-.run-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.run-model { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 600; }
-.run-mode { flex: none; padding: 1px 8px; border: 1px solid var(--edge); border-radius: 999px; color: var(--second); font-size: var(--tiny); white-space: nowrap; }
-.run-file { color: var(--muted); font-size: var(--small); overflow-wrap: anywhere; }
-.run-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; margin: 3px 0 0; font-size: var(--small); }
-.run-grid > div { display: flex; gap: 6px; min-width: 0; }
-.run-grid dt { flex: none; color: var(--muted); }
-.run-grid dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.run-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.run-model { flex: none; color: var(--text); font-weight: 600; white-space: nowrap; }
+.run-mode { display: inline-block; padding: 0 8px; border: 1px solid var(--edge); border-radius: 999px; color: var(--second); font-size: var(--tiny); line-height: 1.6; white-space: nowrap; }
+.run-file { min-width: 0; color: var(--muted); font-size: var(--small); text-align: right; overflow-wrap: anywhere; }
+.run-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.run-pill { padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--second); font-size: var(--tiny); line-height: 1.75; white-space: nowrap; }
+.run-pill i { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--good); vertical-align: 1px; }
+.run-pill.off { color: var(--faint); }
+.run-pill.off i { background: var(--faint); opacity: 0.6; }
 
 .speed { display: flex; align-items: center; gap: 8px; }
 .speed .big { font-size: var(--figure); font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
