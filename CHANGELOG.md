@@ -2,7 +2,34 @@
 
 ## Unreleased
 
+### The engine and the lab
+
+- **`engine dump`** writes the model's residual at every position of given token sequences, what the drafting head
+  reads and what the output layer makes the logits of, and **`lab/headtrain.py`** trains Qwen4-35B-A3B's head on the
+  model's own replies with it: requests, the model's answers from a served engine, the model's distribution at every
+  position, distillation through the head's 4-bit grid, and the head's file written again. A first head trained so
+  kept a point more drafts on held-out replies but wrote no faster; the app keeps the stock head
+  (`results/qwen4-35b.md`, "The drafting head trained on the model's own replies").
+- **RDNA4 cards.** On an RX 9070 XT's driver, a kernel's arrays indexed by a loop's counter came out wrong,
+  and five unit tests failed there. At start the engine now runs one kernel against the CPU and, only where it
+  comes out wrong, compiles kernels with those loops written out; a card that passes, as the RX 7900 GRE does,
+  compiles the same kernels as before (`engine/src/unroll.rs`, `KEYHOLE_UNROLL`; `results/rx9070xt.md`).
+  Contributed by Sharkjpg (pull request #1).
+- **A CPU without AVX-512.** `kbench`'s plain read has an AVX2 form, so `kbench ram`, `pcie` and `kq` run on
+  such a CPU (pull request #1), and the K-quant unit tests check the AVX2 path alone there instead of failing.
+- **Less of the CPU's time behind a written token.** The commands behind a pass's last layer go to the GPU in
+  one submission, made by the thread that makes the next runs' commands while the CPU computes the layers, and a
+  run made ahead goes in two submissions, so that the main thread does less between the layers' end and the
+  logits: 3 to 4% more written on a Ryzen 9 5900X, 0.3 to 0.8% on the reference PC's Ryzen 7 7800X3D, the same
+  bits. Each part has a switch (`KEYHOLE_REAP`, `KEYHOLE_CHAIN_AHEAD`, `KEYHOLE_ONE_SUBMIT`,
+  `KEYHOLE_BEHIND_AHEAD`); `KEYHOLE_POOL_PIN=1` pins the CPU's pool a worker a core, off by default
+  (`results/rx9070xt-host.md`). Contributed by Sharkjpg (pull request #2).
+
 ### The app (`app/`)
+
+- **A log for every start.** The engine's log (`results/cache/code.log`, emptied at each start of the engine) and
+  the app's (`app.log`, at each start of the app) are kept first in `results/cache/logs`, named by the time of their
+  last line, the newest 40 of each; a session's log is no longer lost to the next start.
 
 - **A long context's keys and values in RAM in every exact mode of Qwen4-35B-A3B** past a context of 131,072, where
   0.1.6 had it on the 4-bit-experts file alone: on UD-Q6_K_XL a session wrote 127 to 130 tok/s from 132,000 to

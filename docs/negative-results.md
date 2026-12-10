@@ -225,6 +225,15 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 
 ## Several tokens a pass
 
+- **Qwen4-35B-A3B's drafting head trained on the model's own replies** (measured, 2026-12-10): distilled from the
+  model on 247,209 written positions of 159 drawn replies (52 million of block 40's weights, through the 4-bit grid
+  of the head's copy), the head's KL to the model fell by 21% at a chain's first step and 27% at its second, but its
+  most likely token was the draw 77.99% of the time against 77.14%: most of the change was its confidence, which came
+  nearer the model's. At the app's floor of 0.5 it made 10 to 17% fewer drafts and kept fewer; each head at its own
+  best floor (0.5, and 0.4 for the trained one), five like-for-like prompts +0.7% on average, inside one run's
+  spread. The head is near what its one layer can do; `lab/headtrain.py` and `engine dump` stay, for a model whose
+  head is not its own (an adapter), not tried (`results/qwen4-35b.md`, "The drafting head trained on the model's own
+  replies").
 - **The drafting head in the default mode** (overturned on 2026-11-30, see the end of this entry) (measured, a scripted session and two replies, drawn as
   the server draws). 24.6 tok/s with the head in the session, 31.9 without (on 2026-11-26: 29.9 and
   30.3); 37.5 and 38.8, 30.4 and 37.8 in two pairs of a code reply. The server's sampling keeps 72%

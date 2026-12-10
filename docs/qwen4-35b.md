@@ -183,6 +183,11 @@ request ([qwen4-mtp.md](qwen4-mtp.md) §7): this one's first draft is better and
 much worse. The engine's driver drafts up to three a pass and keeps going while the head is
 confident; it wrote 2.14 tokens a pass in exact mode on the code reply and 2.55 never waiting.
 
+The head can be trained further on the model's own replies (`lab/headtrain.py`, with the engine's `dump`): on
+held-out replies its drafts were kept a point more often and its confidence came nearer the model's, but the engine
+wrote no faster with it, at the app's floor or at its own ([results/qwen4-35b.md](../results/qwen4-35b.md),
+"The drafting head trained on the model's own replies").
+
 ## 8. Pictures
 
 The vision part (`mmproj-F16.gguf`, 899,283,200 bytes) is Flash-Next's encoder (27 blocks of width

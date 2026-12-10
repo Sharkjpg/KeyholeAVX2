@@ -1799,6 +1799,7 @@ impl Qwen4 {
             watch: std::env::var_os("KEYHOLE_BUDGET").filter(|v| v != "0").map(|_| Watch { since: Instant::now(), last: Instant::now(), tokens: 0, longest: 0.0, parts: [0.0; 3], clock: [0.0; 2] }),
             ahead: vec![],
             kvram,
+            dump: None,
             gpu,
         };
         m.lent_right();

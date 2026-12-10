@@ -93,7 +93,7 @@ mod cli;
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The commands that run the model are its own (qwen4/commands.rs); its text side goes on below.
-    if args.len() >= 2 && ["verify", "run", "against", "back", "timing", "mtp"].contains(&args[0].as_str()) && keyhole_engine::qwen4::runs(Path::new(&args[1])) {
+    if args.len() >= 2 && ["verify", "run", "against", "back", "timing", "mtp", "dump"].contains(&args[0].as_str()) && keyhole_engine::qwen4::runs(Path::new(&args[1])) {
         return keyhole_engine::qwen4::command(&args);
     }
     let flag = |name: &str, default: f64| {

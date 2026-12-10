@@ -124,7 +124,8 @@ const LOOK: Duration = Duration::from_millis(1);
 /// On a Ryzen 9 5900X that took a call 14 to 16 us for 39 to 44 and wrote 163.05 tok/s for 153.65
 /// (results/rx9070xt-host.md). Else, as before, the hardware threads but FREE and the caller's,
 /// LOOKERS of them looking. Where each task runs, not what it computes: the same bits. Off by
-/// default: not measured on a CPU without two threads a core, nor on the RX 7900 GRE's PC.
+/// default: on the RX 7900 GRE's PC (a Ryzen 7 7800X3D, 7 workers for 11) it wrote no faster
+/// (218.57 tok/s for 219.16), and it is not measured on a CPU without two threads a core.
 struct Shape {
     workers: usize,
     lookers: usize,

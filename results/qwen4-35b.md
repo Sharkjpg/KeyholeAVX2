@@ -2330,3 +2330,109 @@ rates. In the session, RAM's share of the picks was 6.1% under 64,000 positions 
 keys and values take the experts' room in VRAM; written tok/s 185.6 and 134.9. At 8 positions a further one costs some
 3.9 ms where a token costs 5.0 on average, so passes past 8 would hardly pay. Not built.
 
+## The drafting head trained on the model's own replies: drafts kept a point more, no faster (2026-12-10)
+
+The head (block 40, [docs/qwen4-mtp.md](../docs/qwen4-mtp.md)) learned from the model itself, on replies the model
+wrote: at every written position, the KL divergence from the model's distribution over the next token (its 32 most
+likely tokens and the rest's mass, given the 65,569 tokens the head drafts from with `KEYHOLE_HEAD_LIST=65536`) to the
+head's, at a chain's first and second step. The routed experts, the indexer, the embedding and the output matrix stay;
+the other 52,007,424 weights of block 40 learn through the Q4_0 grid the head's 4-bit copy stores them in (a
+straight-through estimate), so that the file written holds what was trained and judged. `lab/headtrain.py` holds
+every step; the engine's new `dump` command gives it the model's residual at every position.
+
+**The corpus.** 159 requests of the kinds a coding assistant is asked (`headtrain.py prompts`: functions in 12
+languages, explanations, programs with a bug, plans of a change, sums), each asked once of the 4-bit-experts file
+served as the app serves it, with a chat window's system text, drawn as the app draws (temperature 1, top-p 0.95,
+top-k 20, seed 1), 2,500 tokens at most: 297,910 tokens written in 1,560 s (191 tok/s), 62 of the 159 replies cut at the
+limit.
+The server's lines counted 2.26 tokens a pass in thinking (144,067 tokens in 63,641 passes) and 2.82 in answers
+(153,746 in 54,579).
+
+```
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 \
+  KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share \
+  $E serve $MQ4E $C4/warm-wiki-1200.bin --port 8099 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8
+python -I lab/headtrain.py prompts PROMPTS.json
+python -I lab/headtrain.py corpus PROMPTS.json CORPUS.jsonl 1                     # 27 min
+python -I lab/headtrain.py seqs CORPUS.jsonl $MQ4E RUN --seed 1                  # 159 sequences, the first 2,048 tokens of each: 271,865, 247,209 written
+$E dump $MQ4E $C4/warm-wiki-1200.bin RUN.bin RUN.dump --head $HEAD4Q --ram-gb 16 --batch 256   # 556 s, 8.9 GB
+python -I lab/headtrain.py teacher RUN $MQ4E                                     # 511 s
+python -I lab/headtrain.py train RUN $MQ4E $HEAD4Q T.pt --steps 400 --lr 5e-5    # 944 s on the CPU's 8 cores
+python -I lab/headtrain.py write $HEAD4Q T.pt HEAD.gguf
+```
+
+The teacher's most likely token was the text's next at 85.6% of the written positions (the text was drawn), which
+checks that the residuals and the tokens line up. 400 steps of 256 positions of one sequence each, chains of two
+steps, AdamW at 5e-5 down a cosine to a tenth; the 12 last prompts held out (10,293 of their written positions, every
+second one, judged). "The draw kept" is the sampler's probability of the head's most likely token (temperature 1, top-k
+20, then top-p 0.95, as `sampling.rs` weighs them); "both" that of the first and the second step together.
+
+| held out | KL, step 1 | the draw kept | the most likely kept | confidence | KL, step 2 | the draw kept | both |
+|---|---|---|---|---|---|---|---|
+| the head as it is | 0.4254 | 77.14% | 81.57% | 0.833 | 0.8935 | 71.23% | 58.36% |
+| after 100 steps | 0.3478 | 77.63% | 82.42% | 0.796 | 0.6783 | 71.54% | 58.86% |
+| after 400 steps | 0.3342 | 77.99% | 82.74% | 0.802 | 0.6519 | 72.01% | 59.44% |
+
+The file written and read back judges the same (77.99%, 59.44%). The KL fell by a fifth at the first step and by a
+quarter at the second; the drafts kept rose by under a point. Most of the change is the head's confidence, which came
+nearer the model's: the head as it is was over-sure.
+
+**In the engine, at the app's floor of 0.5.** The same file and settings, each written token drawn, the head as it is
+against the trained one, one run each and in turn in one job:
+
+```
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 \
+  KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share \
+  $E run $MQ4E $C4/warm-wiki-1200.bin PROMPT.bin --tokens N --ram-gb 16 --head HEAD --draft 8 --temperature 1 --top-p 0.95 --top-k 20 --seed S
+```
+
+| prompt | the head as it is: tok/s, tokens a pass, drafts made, kept | trained |
+|---|---|---|
+| held-out request 147 (1,500 tokens, seed 7) | 162.01, 2.21, 1,250, 820 | 160.60, 2.11, 1,060, 788 (another text) |
+| held-out request 155 | 158.32, 2.22, 1,267, 824 | 159.34, 2.15, 1,095, 803 |
+| held-out request 158 | 154.49, 2.20, 1,396, 819 | 156.40, 2.12, 1,160, 793 |
+| `$C/qwen-keep/chat.bin` (10,000 tokens; 600 written, seed 1) | 142.15, 1.90, 573, 284 | 140.97, 1.89, 509, 283 |
+| `prose.bin` (5,000) | 149.61, 1.80, 452, 266 | 150.56, 1.75, 400, 257 |
+| `python.bin` (5,000) | 173.53, 2.23, 507, 331 | 172.22, 2.11, 424, 316 |
+
+Five of the six pairs wrote the same text (the md5 of the written tokens' list); request 147's did not, a near tie
+falling the other way (which experts VRAM holds differs from run to run). On the five: +0.6, +1.2, -0.8, +0.6 and
+-0.8%. At this floor the trained head made 10 to 17% fewer drafts, its confidence under 0.5 more often, and kept 0.4
+to 5% fewer: no faster.
+
+**At lower floors, like for like.** Request 155, the head as it is writing 1,500 tokens with seed 7 and keeping them
+(`--save`), then each head writing that text again (`--follow`, which keeps every token's logits, so every run is
+slower than above) at the floor given to `KEYHOLE_SURE` and `KEYHOLE_SURE_DRAWN`, in turn in one job:
+
+| floor | the head as it is: tok/s, passes, drafts made, kept | trained |
+|---|---|---|
+| 0.5 | 150.58, 676, 1,267, 824 | 152.63, 697, 1,095, 803 |
+| 0.4 | 149.89, 655, 1,426, 845 | **154.30**, 659, 1,254, 841 |
+| 0.3 | 149.14, 635, 1,592, 865 | 154.01, 632, 1,414, 868 |
+
+The head as it is is fastest at 0.5, as the floor's record of 2026-12-09 found; the trained head at 0.4 and 0.3, 2.5
+and 2.3% above that: it keeps as many drafts as the head as it is at the same floor with 11 to 12% fewer made, so its passes
+check fewer positions. One prompt, one run each: the same sweep on request 158 was stopped before its first run ended,
+the machine short of memory (a `--follow` run of 1,500 tokens holds two copies of 1.5 GB of logits beside the
+engine's 16 GB).
+
+**Each head at its own floor**, the other prompts: the head as it is at 0.5, the trained one at 0.4, the first
+table's command (no kept text), in turn in two jobs:
+
+| prompt | the head as it is at 0.5: tok/s, passes, drafts made, kept | trained, at 0.4 |
+|---|---|---|
+| held-out request 147 | 161.84, 680, 1,250, 820 | 161.71, 684, 1,223, 816 (another text) |
+| held-out request 158 | 154.82, 681, 1,396, 819 | 155.75, 684, 1,324, 816 |
+| chat | 142.11, 316, 573, 284 | 142.16, 312, 591, 288 |
+| prose | 152.44, 334, 452, 266 | 153.64, 327, 467, 273 |
+| python | 175.18, 269, 507, 331 | 174.59, 273, 482, 327 |
+
+With request 155 above, the five like-for-like prompts: +2.5, +0.6, 0.0, +0.8 and -0.3%, +0.7% on average, inside
+what one run each settles. Request 147 was written as one text by the head as it is (twice, at 0.5) and as another by
+the trained head (at 0.5 and at 0.4): the passes differ, and with them the experts their picks move into VRAM, which
+may decide a near tie; not looked into. The trained head is not faster; it stays out of the app.
+
+**Not checked:** the trained head at 0.4 on more prompts and in a served session; its experts trained too; more data
+(a second seed of the same requests); the 8-bit file with the 8-bit head; contexts past 2,048 positions in training
+(the long prompts above were drafted at 5,000 and 10,000). A head distilled from the model in use may gain more where
+the head is not that model's own (a LoRA adapter, the uncensored copy): not tried.

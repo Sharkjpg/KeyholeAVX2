@@ -26,6 +26,7 @@ import { show } from "./host/window.mjs";
 import { store } from "./settings.mjs";
 import { gitBash } from "./tools/run.mjs";
 import { EFFORTS } from "./web/figures.js";
+import { keepLog } from "./logs.mjs";
 
 const args = process.argv.slice(2), value = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
 const data = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"), "Keyhole");
@@ -33,6 +34,7 @@ if (args.includes("--app") && args.includes("--detach")) {
     // Keyhole.cmd's start: the host again, apart from the console it was started in (none is shown), with its
     // own lines (counts and seconds) in results/cache/app.log. This process ends at once.
     fs.mkdirSync(path.join(KEYHOLE, "results", "cache"), { recursive: true });
+    keepLog(path.join(KEYHOLE, "results", "cache", "app.log")); // the last run's lines, kept in results/cache/logs (app/logs.mjs)
     const out = fs.openSync(path.join(KEYHOLE, "results", "cache", "app.log"), "w");
     spawn(process.execPath, [fileURLToPath(import.meta.url), ...args.filter(a => a !== "--detach")], { detached: true, stdio: ["ignore", out, out], windowsHide: true }).unref();
     process.exit(0);

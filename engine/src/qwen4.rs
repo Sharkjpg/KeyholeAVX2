@@ -1107,6 +1107,9 @@ pub struct Qwen4 {
     scores: Option<crate::scores::Scores>, // with KEYHOLE_SCORES: the router's best experts, written (scores.rs)
     watch: Option<Watch>, // with KEYHOLE_BUDGET: a line a second of VRAM and of the tokens written
     kvram: Option<kvram::KvRam>, // with KEYHOLE_KVRAM: old positions' keys and values in RAM (kvram.rs)
+    /// `engine dump` (commands.rs `dump`): a staging buffer the head's catch-up runs copy the model's residual rows into,
+    /// a row of position p at (p - the first position) rows from its start, and that first position.
+    dump: Option<(wgpu::Buffer, usize)>,
 }
 
 /// Experts `ids`, all in RAM, packed for VRAM one after another into `out`, as

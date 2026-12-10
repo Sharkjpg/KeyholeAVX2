@@ -27,8 +27,9 @@ number, it is here with its record; where they have none, this page says so rath
   with FMA and F16C (the same bits), else plain code, far slower. The AVX2 path was run on the reference PC
   only forced on a processor that has AVX-512, where it wrote 3 to 5% slower (`results/avx2.md`; `KEYHOLE_SIMD`,
   [setup.md](setup.md)). On a Ryzen 9 5900X its UD-IQ4_XS kernel took about 46 to 49 us an expert, near that PC's RAM rate,
-  and the unit tests passed but the three K-quant tests whose harness asserts AVX-512
-  ([results/rx9070xt.md](../results/rx9070xt.md)); it was not compared with AVX-512 on one PC.
+  and the unit tests passed but the three K-quant tests whose harness asserted AVX-512
+  ([results/rx9070xt.md](../results/rx9070xt.md)); that harness now checks the AVX2 path alone on such a CPU,
+  not run on one since. It was not compared with AVX-512 on one PC.
 - **The PC must be quiet.** Another program drawing on the GPU made the GPU's part about 20% slower
   (one evening, a browser was enough), and the VRAM the driver gives moved from 15.46 GB on one load
   to 15.86 on another (`docs/setup.md`, "What can go wrong").

@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { keepLog } from "../logs.mjs";
 
 const WATCH = path.join(path.dirname(fileURLToPath(import.meta.url)), "watch.mjs");
 let made = 0;
@@ -26,6 +27,7 @@ export const answers = port => fetch(`http://127.0.0.1:${port}/v1/models`, { sig
  *  resolves once the process is gone) and `ended` (resolves to the exit code). */
 export function launch({ root, program, args, env, log, rig, first = "" }) {
     fs.mkdirSync(path.dirname(log), { recursive: true });
+    keepLog(log); // the last engine's lines, kept in results/cache/logs (app/logs.mjs)
     fs.writeFileSync(log, first); // emptied before the engine starts: whoever reads it from now on reads this engine's lines
     const stopFile = path.join(path.dirname(log), `code-${process.pid}-${++made}.stop`); // this start's own: a restart's next engine must not take it for its own
     fs.rmSync(stopFile, { force: true });

@@ -392,7 +392,7 @@ impl BehindParts<'_> {
         };
         let head = of.map(|(n, keep, back)| {
             let mut enc = gpu.device.create_command_encoder(&Default::default());
-            catch_up(&mut enc, pipes, output_all, self, row, n, keep, back, false);
+            catch_up(&mut enc, pipes, output_all, self, row, n, keep, back, false, None);
             ((n, keep, back), enc.finish())
         });
         let step = self.step.as_ref().filter(|_| found.is_some()).map(|s| ((count, checked, chain_state.is_some()), guess_first(gpu, pipes, s, chain_state, ple_in, d, checked)));
@@ -409,8 +409,10 @@ pub(super) fn best_commands(gpu: &Gpu, pipes: &[ComputePipeline], jobs: &[Job], 
 }
 
 /// `head_run`'s kernels and copies of a run of `count` tokens (but a step's stamps and its ten).
+/// `dump`: for `engine dump`, a buffer and a place in it for the model's residual of each of the
+/// run's positions, which x holds after the first kernels.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn catch_up(enc: &mut wgpu::CommandEncoder, pipes: &[ComputePipeline], output_all: &[Job], head: &BehindParts, row: u64, count: usize, keep: Option<usize>, back: usize, whole: bool) {
+pub(super) fn catch_up(enc: &mut wgpu::CommandEncoder, pipes: &[ComputePipeline], output_all: &[Job], head: &BehindParts, row: u64, count: usize, keep: Option<usize>, back: usize, whole: bool, dump: Option<(&Buffer, u64)>) {
     {
         let mut pass = enc.begin_compute_pass(&Default::default());
         if back > 0 {
@@ -424,6 +426,9 @@ pub(super) fn catch_up(enc: &mut wgpu::CommandEncoder, pipes: &[ComputePipeline]
         Some(ALL) => enc.copy_buffer_to_buffer(head.x, 0, head.saved, 0, (count + 1) as u64 * row),
         Some(at) => enc.copy_buffer_to_buffer(head.x, at as u64 * row, head.last, 0, row),
         None => {}
+    }
+    if let Some((dump, at)) = dump {
+        enc.copy_buffer_to_buffer(head.x, 0, dump, at, count as u64 * row);
     }
     if count > 0 {
         let mut pass = enc.begin_compute_pass(&Default::default());
@@ -1367,8 +1372,9 @@ impl Qwen4 {
             queue.write_buffer(&head.params, 0, &k::run(pos, count, shift, 0));
             queue.write_buffer(&head.fan, 0, &k::pos(pos, 4 * count));
         }
-        // A catch-up's commands made during the run (`Behind`), held or submitted as below.
-        if !whole && mode == 0 {
+        // A catch-up's commands made during the run (`Behind`), held or submitted as below; not
+        // while `engine dump` copies the run's residuals, which those commands leave out.
+        if !whole && mode == 0 && self.dump.is_none() {
             if let Some((_, commands)) = self.behind_made.as_mut().and_then(|b| b.head.take()).filter(|(of, _)| *of == (count, keep, back)) {
                 match self.behind_last.as_mut() {
                     Some(held) => held.push(commands),
@@ -1412,7 +1418,9 @@ impl Qwen4 {
             }
             None => {
                 let parts = BehindParts { jobs: &head.jobs, x: &head.x, saved: &head.saved, last: &head.last, best: None, step: None };
-                catch_up(&mut enc, &self.pipes, &self.output_all, &parts, row, count, keep, back, whole);
+                // `engine dump`: the model's residual of each of the run's positions into the dump's rows.
+                let dump = self.dump.as_ref().filter(|_| count > 0 && !whole).map(|(dump, first)| (dump, (pos - first) as u64 * row));
+                catch_up(&mut enc, &self.pipes, &self.output_all, &parts, row, count, keep, back, whole, dump);
                 if let Some(p) = profiled {
                     place += 1;
                     self.gpu.stamp(&mut enc, p, place, None);

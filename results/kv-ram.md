@@ -785,6 +785,34 @@ Flash-Next's budget of 8 with 6 slots `0887f49479e0968f`. The commands are the g
 handed out again, when it was made anew in the same run, the slots taken from the old one (the same bits at 0
 of 9 rows going back to 40); the run now takes them all from the new one.
 
+**unsloth's files** (2026-12-10, after the cache became the default of every exact mode past a context of 131,072):
+each file's gate with the indexer's budget of 8 (`verify --vram-gb 9 --still --top-k 8` against the file's own check
+file of `results/quants.md`, a step and a batch of 46) and going back to 40 with the head (the command above, with
+`$HEAD4Q`), without the switch and with `KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=4`, which read blocks back from RAM in
+every run (0.13 to 0.39 a layer a run). Each pair printed the same hashes, a step the batch's, and going back the same
+bits at 9 of 9 rows either way:
+
+| file | verify, a step and a batch | going back: after it, and the second prompt's reply |
+|---|---|---|
+| UD-IQ4_XS | `b898f3de4d09daaf` | `0090e05aeb01b28a`, `2bec6866dc5271f0` |
+| UD-Q4_K_M | `9ee6e79fbe8f14da` | `55016f06d099f9e0`, `16d9503da1cf69bf` |
+| UD-Q5_K_M | `caaebae34a9bce03` | `0bdd9c7981d6625e`, `7a6b0cd753b16387` |
+| UD-Q6_K_XL | `41079ad4dac43af9` | `30cb30faaeb7a113`, `c347a34b131b83ee` |
+| UD-Q4_K_XL | `470902bf6b1c8f86` | `98c2119bf9a6e68c`, `ad6b75c59ce56904` |
+| UD-Q5_K_XL | `c3c2c584c71696cc` | `79d3c960307061d2`, `6bbfb54aedb1699d` |
+| the 4-bit-experts file (its gate's check file, `$C4/iq4/model-check-prose.bin`) | `3525b4f31b95ecf9` | `05a322c56847e110`, `e44919d50f47493a` |
+
+```
+CQ=$C/quants; for n in iq4xs q4km q5km q6kxl q4kxl q5kxl; do   # the file of each: $MUX, $MU4, $MU5, the XL files' first parts
+  [KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=4] $E verify FILE $C4/warm-wiki-300.bin $CQ/$n/model-check-prose.bin --vram-gb 9 --still --top-k 8 [--batch 46]
+  [KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=4] $E back FILE $C4/warm-wiki-300.bin engine/fixtures/qwen-ref-code-tokens.bin \
+    --vram-gb 9 --still --batch 4 --tokens 8 --at 40 --top-k 8 --head $HEAD4Q
+done
+```
+
+Every file the app runs in an exact mode now has these with 4 slots; the 8-bit file's are the ones above. The
+budget of 8 is the indexer's (`--top-k 8`), so these hashes are not the files' gates of `results/quants.md`.
+
 ### Speed
 
 The 4-bit-experts file as the app runs its word at a context of 262,144 (16-bit keys, its 4-bit head, drafts

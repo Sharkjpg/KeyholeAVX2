@@ -850,8 +850,8 @@ browser must not be able to reach it.
 | the window's WebView2 data | `%LOCALAPPDATA%\Keyhole\window\` | what WebView2 keeps for `Keyhole.exe`'s window: the page's storage (among it the pane's width, Wrap, Unified or Side by side, and the right bar's tab) and cache; no extensions, no account |
 | the Edge window's browser profile | `%LOCALAPPDATA%\Keyhole\chat-window\` | what Edge or Chrome keeps for a profile (`Keyhole.cmd`); no extensions, no account |
 | the models' files | `models\` in Keyhole's folder, or the folder the setting **Model files** names | each model in a folder of its own, as its repository names it |
-| the engine's log | `results\cache\code.log` in Keyhole's folder | counts and seconds of each request, never what was said; emptied at each start of the engine (a conversation's lines stay in its own log, above) |
-| the app's log | `results\cache\app.log` | the host's lines: counts of requests, tokens and tool calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours |
+| the engine's log | `results\cache\code.log` in Keyhole's folder | counts and seconds of each request, never what was said; emptied at each start of the engine, the last one's kept first in `results\cache\logs` as `code-DATE-TIME.log`, the newest 40 (a conversation's lines stay in its own log, above) |
+| the app's log | `results\cache\app.log` | the host's lines: counts of requests, tokens and tool calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours; the last run's kept in `results\cache\logs` as `app-DATE-TIME.log` at each start of the app |
 
 Conversations are plain files, readable by anyone who can read your files, and are never put into
 Keyhole's folder. Delete one from the page, or delete the files; nothing else refers to them. What "for the

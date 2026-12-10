@@ -299,6 +299,9 @@ try {
     await until(s => s.app.stale === true, "the settings to be said changed since the start");
     await post("/api/app/restart", { mode: "qwen", folder: other });
     await until(s => s.app.phase === "ready" && s.status.ready && s.app.ran.mode === "qwen", "the restart");
+    // The start before it left its lines in results/cache/logs (app/logs.mjs): the log the restart emptied, kept whole.
+    const kept = fs.readdirSync(path.join(path.dirname(log), "logs")).filter(f => /^code-\d{4}-\d\d-\d\d-\d{6}(-\d+)?\.log$/.test(f));
+    assert.ok(kept.length >= 1 && kept.some(f => fs.readFileSync(path.join(path.dirname(log), "logs", f), "utf8").includes("serving")), JSON.stringify(kept));
     assert.deepStrictEqual(given(starts().at(-1)), [`--ctx 32768 --ram-gb ${autoRam("qwen", 32768)} --no-wait 0 --vision MMPROJ --vram-gb 9 --wait-heaviest 2 --wait-share 0.16 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`,
         but("KEYHOLE_VISION", "KEYHOLE_HEAD", "KEYHOLE_KVRAM")]); // RAM back to this PC's own (auto, app/fit.mjs) and the pictures to their default; no head, no drafts
     // A setting this mode's engine does not take, changed while it runs, changes nothing of it.

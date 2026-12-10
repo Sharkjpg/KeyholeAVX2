@@ -1194,11 +1194,15 @@ pub(crate) mod tests {
     use super::*;
     use Kq::*;
 
-    /// The AVX-512 and AVX2 paths, which this PC's CPU has, each checked whatever KEYHOLE_SIMD says.
-    fn paths() -> [Simd; 2] {
-        assert!(is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("f16c"), "this PC's CPU has AVX-512, which the tests are for");
-        assert!(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma"), "and AVX2 with FMA");
-        [Simd::Avx512, Simd::Avx2]
+    /// The paths of AVX-512 and AVX2 that this PC's CPU has, each checked whatever KEYHOLE_SIMD says: both
+    /// where it has AVX-512, AVX2 alone where it has not (a Ryzen 9 5900X, `results/rx9070xt.md`), as
+    /// `crate::simd` picks them.
+    fn paths() -> Vec<Simd> {
+        assert!(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c"), "the tests are for a CPU with AVX2, FMA and F16C at least");
+        match is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+            true => vec![Simd::Avx512, Simd::Avx2],
+            false => vec![Simd::Avx2],
+        }
     }
 
     /// `gemv_many` on a path.
@@ -1357,7 +1361,7 @@ pub(crate) mod tests {
     fn the_fast_kernel_gives_the_reference_to_the_bit() {
         // Rows of one block (the last block is the first); the two models' experts' downs (2 and 4
         // blocks) and widths (8 and 12); the widest inputs (32). Each path, then as `simd` picks.
-        for (kq, path) in Kq::ALL.into_iter().flat_map(|kq| paths().map(|p| (kq, Some(p))).into_iter().chain([(kq, None)])) {
+        for (kq, path) in Kq::ALL.into_iter().flat_map(|kq| paths().into_iter().map(move |p| (kq, Some(p))).chain([(kq, None)])) {
             for (rows, cols, seed) in [(3, 256, 1), (5, 512, 6), (17, 1024, 2), (6, 2048, 7), (9, 3072, 3), (4, 8192, 4)] {
                 let w = random_blocks(kq, rows * cols / 256, seed);
                 let x = input(cols, seed + 10);

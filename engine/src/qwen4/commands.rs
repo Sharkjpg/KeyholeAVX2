@@ -827,6 +827,50 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
 
 /// The engine's commands that run this model (main.rs hands them over when the file is a
 /// qwen4exp). Each takes --vram-gb G, --ram-gb G and --batch N.
+/// The model's states for training a drafting head (lab/headtrain.py). SEQS.bin holds sequences, each a u32 count and
+/// its tokens (u32 each). Each is run from position 0 in batches of --batch (256) with the head loaded (--head, whose
+/// runs copy the residual rows: `Qwen4::dump`), and OUT.bin gets for every position the model's residual there (f32,
+/// [4][d]): what the head reads at the next position, and what the model's output layer makes its logits of (the lab
+/// makes them again from it). OUT.bin: three u32 (streams, d, sequences), then each sequence's u32 count, its tokens and
+/// its residual rows.
+fn dump(args: &[String], warm: &Path, seqs: &Path, out: &Path) -> io::Result<()> {
+    use std::io::Write as _;
+    let words: Vec<u32> = std::fs::read(seqs)?.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    let (mut sequences, mut at): (Vec<&[u32]>, usize) = (vec![], 0);
+    while at < words.len() {
+        let n = words[at] as usize;
+        sequences.push(&words[at + 1..at + 1 + n]);
+        at += 1 + n;
+    }
+    let longest = sequences.iter().map(|s| s.len()).max().unwrap_or(0);
+    let batch = args.iter().position(|a| a == "--batch").map_or(256, |i| args[i + 1].parse().expect("--batch needs a number"));
+    let mut m = open(args, warm, longest + 16, batch)?;
+    assert!(m.head.is_some(), "dump needs --head HEAD.gguf: the head's runs copy the residual rows");
+    let row = 16 * m.d; // bytes: four streams of f32
+    let staging = m.gpu.staging((m.batch_max * row) as u64);
+    let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
+    for v in [4, m.d, sequences.len()] {
+        w.write_all(&(v as u32).to_le_bytes())?;
+    }
+    let (t0, mut done) = (Instant::now(), 0);
+    for (s, seq) in sequences.iter().enumerate() {
+        m.reset();
+        let mut resid: Vec<u8> = Vec::with_capacity(seq.len() * row);
+        for chunk in seq.chunks(m.batch_max) {
+            m.dump = Some((staging.clone(), m.pos));
+            m.batch(chunk, false)?;
+            m.dump = None;
+            m.gpu.read(&[&staging], |_, bytes| resid.extend_from_slice(&bytes[..chunk.len() * row]));
+        }
+        w.write_all(&(seq.len() as u32).to_le_bytes())?;
+        seq.iter().try_for_each(|t| w.write_all(&t.to_le_bytes()))?;
+        w.write_all(&resid)?;
+        done += seq.len();
+        println!("sequence {} of {}: {} positions; {done} in all, {:.0} s", s + 1, sequences.len(), seq.len(), t0.elapsed().as_secs_f64());
+    }
+    w.flush()
+}
+
 pub fn command(args: &[String]) -> io::Result<()> {
     let flag = |name: &str, default: usize| args.iter().position(|a| a == name).map_or(default, |i| args[i + 1].parse().unwrap_or_else(|_| panic!("{name} needs a number")));
     let path = |i: usize| Path::new(&args[i]);
@@ -837,6 +881,7 @@ pub fn command(args: &[String]) -> io::Result<()> {
         ("against", n) if n >= 5 => against(args, path(2), path(3), &files),
         ("back", n) if n >= 4 => back(args, path(2), path(3), flag("--tokens", 16), flag("--ctx", 0)),
         ("mtp", n) if n >= 5 => mtp(args, path(2), path(3), path(4)),
+        ("dump", n) if n >= 5 => dump(args, path(2), path(3), path(4)),
         ("timing", n) if n >= 3 => {
             let mut m = open(args, path(2), flag("--ctx", 4096), 1)?;
             println!("{}", m.gpu.name);
@@ -861,6 +906,8 @@ pub fn command(args: &[String]) -> io::Result<()> {
             eprintln!("              --ctx N: a context of N positions, whose keys share their buffers with the VRAM experts; with KEYHOLE_ROOM_X=X in the");
             eprintln!("              environment a position counts X times for the keys' room, so that the file's few tokens reach experts, which move or leave)");
             eprintln!("       engine run MODEL.gguf WARM.bin PROMPT.bin [--tokens N] [--ctx N] [--learn OUT.bin]  the prompt's tokens (u32 each) in batches, then N more");
+            eprintln!("       engine dump MODEL.gguf WARM.bin SEQS.bin OUT.bin --head HEAD.gguf [--batch N]   for every position of each sequence, the");
+            eprintln!("              model's residual (what the head reads, and the output layer's input), for training a head (lab/headtrain.py)");
             eprintln!("              [--learn-written OUT.bin]  the routing of the written tokens alone, for a warm-up of what the model writes (then: --warm-written)");
             eprintln!("              [--save RUN.bin | --follow RUN.bin]   keep the run, or write a kept run's tokens and say how far from its logits");
             eprintln!("              [--temperature T] [--top-p P] [--top-k K] [--seed S]   each written token drawn as the server draws (sampling.rs), from seed S (1)");

@@ -173,8 +173,8 @@ Against the default, `KEYHOLE_POOL_PIN` in turn `1 - 1 - 1 -`, the text the same
 
 and the 17,814-token read (`1 - 1 -`, 2 tokens written) at 874.07 and 887.14 tok/s for 848.53 and 836.11,
 22 to 26 us a call for 48 to 51, the same text. So 6.1% more written and 4.5% more read here. It is
-not the default: it is not measured on a CPU without two threads a core, nor on the RX 7900 GRE's PC
-(8 cores, where it would leave 7 workers for 11).
+not the default: on the RX 7900 GRE's PC (8 cores, where it leaves 7 workers for 11) it wrote no
+faster (below, "On the reference PC"), and it is not measured on a CPU without two threads a core.
 
 ## The head's drafts with the pool pinned: the settings stay
 
@@ -240,8 +240,80 @@ the layers' end to the wait for the logits, passes of one position: upstream 2.1
 the host-time PR 0.94, 1.02, 0.98; with `KEYHOLE_POOL_PIN=1` 0.95, 0.96, 0.81, and the pool's call
 17 to 19 us for 29 to 31.
 
-**Not checked:** the model gates (their check files were not on this PC); the reference PC, where
-the four switches on by default may help less or cost (they move CPU work off the main thread, and
-its CPU is faster); a CPU without two threads a core, for `KEYHOLE_POOL_PIN` (it pins worker i to
-logical processor 2(i + 1), which assumes Windows' numbering of a core's two threads); Flash-Next; a
-served session.
+**Not checked:** the model gates (their check files were not on this PC; run since on the
+reference PC, below); a CPU without two threads a core, for `KEYHOLE_POOL_PIN` (it pins worker i to
+logical processor 2(i + 1), which assumes Windows' numbering of a core's two threads); Flash-Next
+on this PC; a served session.
+
+## On the reference PC
+
+`rig.json`'s PC (RX 7900 GRE, Adrenalin 26.11.2; Ryzen 7 7800X3D, AVX-512), on 2026-12-10: this
+change and the RDNA4 loops change ([rx9070xt.md](rx9070xt.md)) applied together on that day's main,
+against main built the same hour, one rig job at a time. Main had the head's `engine dump` by then,
+whose copy of the run's residuals `catch_up` now makes; a catch-up made during the run is not taken
+while a dump runs. Variables as in [README.md](README.md) and above, with `HEAD4` the head's 8-bit
+file (`$MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf`) and `MQ4E` the 4-bit-experts file
+(`$MAIN/models/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf`).
+
+**The tests and the gates.** `cargo test --release --offline --no-fail-fast`: 183 passed, 0 failed
+(main's 180 and `unroll.rs`'s three). No run printed the unroll probe's line: it finds this card's
+driver right, so the kernels compiled are main's. Each gate gave main's hashes with either engine:
+
+```
+$E verify $MUX $C4/warm-wiki-300.bin $CQ/iq4xs/model-check-prose.bin --vram-gb 9 --still --batch 46   # ccedd55e2892fec9
+$E verify $MQ4E $C4/warm-wiki-300.bin $C4/iq4/model-check-prose.bin --vram-gb 9 --still              # 7b1ae35bde8da98a
+$E verify $MQ4 $C4/warm-wiki-300.bin $C4/model-check-prose.bin --vram-gb 9 --still --batch 46         # c01cb1a95f03ab1d
+$E back $MUX $C4/warm-wiki-300.bin $F/qwen-ref-code-tokens.bin --vram-gb 9 --still --batch 4 --tokens 8 --at 40 --head $HEAD4Q
+    # 9 of 9 rows, 2e3cf5d115934423 and d7afd732ecd24384
+KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=4 $E back $MQ4 $C4/warm-wiki-300.bin $F/qwen-ref-code-tokens.bin --vram-gb 9 --still \
+    --batch 4 --tokens 8 --at 40 --top-k 8 --head $HEAD4    # 9 of 9 rows, 9aef1ff30e0ac980 and c9b9c854a56c2fa1
+engine/target/release/kbench.exe rewrites                  # ends with "the same bits"
+```
+
+**The bits of a pass with drafts.** As "The bits" above (the code prompt, 64 tokens, `--vram-gb 9
+--still --batch 256`, `KEYHOLE_TRACE`), with the word's settings. UD-IQ4_XS: the trace `cbf93aa453454d4b`
+(1,326 lines) and the text `9a43fe91f91d` for main, this change, its four switches set to 0, and
+`KEYHOLE_POOL_PIN=1`; the text is the one the RX 9070 XT wrote. Flash-Next with its head, exact
+(`$MFLASH`, `--ram-gb 24 --no-wait 0 --ctx 4096`): `f6712f8bbbf87656` (1,382 lines) and the text
+`15ee9a67a23e` for main and this change. At `--ctx 32768` the head and the context's keys left room
+for only 2,737 to 2,739 of the 3,255 experts `--vram-gb 9` asks for, and the engine says such runs do
+not give the same bits: there the two traces parted at the prompt's layer 38, with the same text.
+
+**The speed.** UD-IQ4_XS as the app starts it, the code prompt and 1,000 tokens, each in turn in one
+rig job in mirrored order:
+
+```
+env KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 \
+    KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share \
+    $E run $MUX $C4/warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 1000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8
+# drawn: the same with --temperature 1 --top-p 0.95 --top-k 20 --seed 1
+```
+
+| written tok/s | the most likely token | drawn |
+|---|---|---|
+| main | 217.60, 217.15 | 205.61, 205.47 |
+| this change | 219.19, 219.13 | 205.76, 206.50 |
+| this change, its four switches set to 0 | 217.50, 217.74 | not run |
+| this change, `KEYHOLE_POOL_PIN=1` | 218.27, 218.87 | not run |
+
+The text was the same within each column (`0b1f4464641c` in 300 passes, `13c755798b28` in 357), and
+the prompt was read at 987 to 997 tok/s in every run. So 0.8% more written on the most likely token
+and 0.3% drawn: less than on the Ryzen 9 5900X, because this CPU spent less on those commands to
+begin with. From the layers' end to the wait for the logits, passes that checked 1 to 3 positions
+(the runs made ahead) took 1.12 to 1.38 ms on main and 0.47 to 0.55 with this change; passes of 4 to
+8 positions, which are not made ahead, took 0.54 to 0.83 on both, and half of all passes checked 4.
+The pinned pool, 7 workers for 11, wrote no faster than this change without it, so it stays off.
+
+Flash-Next, exact with its head, following the code reply's kept 250 tokens (`results/qwen.md`), the
+app's spare of 1.2 GB, in turn main, this change, this change, main:
+
+```
+KEYHOLE_HEAD_LIST=65536 KEYHOLE_SPARE_GB=1.2 $E run $MFLASH $C/qwen-engine/warm-wiki-1200.bin $C/qwen-engine/code.bin \
+    --tokens 250 --ctx 32768 --ram-gb 24 --no-wait 0 --head $HEAD --follow $C/qwen-engine/exact-code-250.bin
+```
+
+62.06 and 62.61 tok/s on main, 62.09 and 63.02 with this change: the same within the runs' spread
+(77 or 79 passes in both builds, as the experts in VRAM fell: 2,144 or 2,145).
+
+**Not checked here:** Flash-Next's own gates (`verify` with and without `--still`, the sparse
+attention's, going back with the head) with this change, beyond the trace above; a served session.
