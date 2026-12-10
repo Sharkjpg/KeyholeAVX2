@@ -118,6 +118,31 @@ static WORKERS: OnceLock<Vec<(Thread, &'static AtomicBool)>> = OnceLock::new(); 
 const LOOKERS: usize = 3;
 const LOOK: Duration = Duration::from_millis(1);
 
+/// The pool's shape. KEYHOLE_POOL_PIN=1: a worker for each core but one, worker i held to logical
+/// processor 2(i + 1), a core's first thread (Windows numbers a core's two threads one after the
+/// other), the first core left to the caller, and every worker looking for a call between calls.
+/// On a Ryzen 9 5900X that took a call 14 to 16 us for 39 to 44 and wrote 163.05 tok/s for 153.65
+/// (results/rx9070xt-host.md). Else, as before, the hardware threads but FREE and the caller's,
+/// LOOKERS of them looking. Where each task runs, not what it computes: the same bits. Off by
+/// default: not measured on a CPU without two threads a core, nor on the RX 7900 GRE's PC.
+struct Shape {
+    workers: usize,
+    lookers: usize,
+    pin: bool,
+}
+
+fn shape(threads: usize) -> Shape {
+    let pin = std::env::var_os("KEYHOLE_POOL_PIN").is_some_and(|v| v == "1");
+    let workers = if pin { (threads / 2).saturating_sub(1) } else { threads.saturating_sub(1 + FREE) };
+    Shape { workers, lookers: if pin { workers } else { LOOKERS }, pin }
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn SetThreadAffinityMask(thread: isize, mask: usize) -> usize;
+}
+
 /// A worker: runs the calls' tasks; between calls it sleeps until `run` wakes it, a looker
 /// only once it has found nothing for LOOK.
 fn worker(looks: bool, asleep: &'static AtomicBool) {
@@ -168,11 +193,20 @@ pub(crate) fn run_then(tasks: usize, f: &(dyn Fn(usize) + Sync), taken: &dyn Fn(
     }
     let threads = thread::available_parallelism().map_or(1, |n| n.get());
     let workers = WORKERS.get_or_init(|| {
+        let s = shape(threads);
         let one = |i: usize| {
             let asleep: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false))); // as long as the program, like its worker
-            (thread::spawn(move || worker(i < LOOKERS, asleep)).thread().clone(), asleep)
+            let (looks, pin) = (i < s.lookers, s.pin.then_some(2 * (i + 1) % threads));
+            let body = move || {
+                if let Some(lp) = pin.filter(|&lp| lp < usize::BITS as usize) {
+                    // Safety: this thread's own handle and a mask of one of the machine's processors.
+                    unsafe { SetThreadAffinityMask(GetCurrentThread(), 1 << lp) };
+                }
+                worker(looks, asleep)
+            };
+            (thread::spawn(body).thread().clone(), asleep)
         };
-        (0..threads.saturating_sub(1 + FREE)).map(one).collect()
+        (0..s.workers).map(one).collect()
     });
     let _one = CALL.lock().unwrap();
     JOB.store(&f as *const _ as *mut (), Relaxed);
