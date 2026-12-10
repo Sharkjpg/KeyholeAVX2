@@ -130,22 +130,25 @@ if (typeof addEventListener === "function") {
     addEventListener("pointerout", e => { if (!e.relatedTarget) unmark(); }, { passive: true }); // the pointer left the window
 }
 
-/** The speeds in a table: writing (decode) with its three kinds under it, thinking, text and tool calls, then reading the
- *  prompt (prefill); each the last request's, the session's and the best request's, in tokens a second. A request counts
- *  in a row from 16 tokens written of that kind, or 64 read, as in the graphs. From `c`, the log's counts
- *  (host/status.mjs); the kinds come from the engine's line "written by kind", which an engine before it does not write. */
-export function speedTable(c) {
+/** The speeds in a table: writing (decode) and reading the prompt (prefill) on top, then writing's three kinds, thinking,
+ *  text and tool calls; each the last request's, the session's and the best request's, in tokens a second. A request
+ *  counts in a row from 16 tokens written of that kind, or 64 read, as in the graphs. From `c`, the log's counts
+ *  (host/status.mjs); the kinds come from the engine's line "written by kind", which an engine before it does not write.
+ *  `now` lights the row of what the engine does this second: "read", "write", or the kind being written ("think",
+ *  "text", "tool"), which lights writing's row with it; known where the app's chat is the client. */
+export function speedTable(c, now = null) {
     const k = c.kinds ?? {}, of = i => [k.last?.[i], k.session?.[i], k.best?.[i]];
     const rows = [
-        ["sum", "Writing", "decode", "Writing (decode): every token the model writes", [c.lastWrite, c.session, c.peakWrite], 1],
-        ["part", "Thinking", "", "Thinking: the tokens inside the think block", of(0), 1],
-        ["part", "Text", "", "Text: the message you read, its words and any code written in it", of(1), 1],
-        ["part", "Tool calls", "", "Tool calls: the code written to files (Write, Edit) and the commands", of(2), 1],
-        ["sum read", "Reading", "prefill", "Reading (prefill): the prompt's new tokens, read before the first one is written", [c.lastRead, c.read, c.peakRead], 0],
+        ["write", "sum", "Writing", "decode", "Writing (decode): every token the model writes", [c.lastWrite, c.session, c.peakWrite], 1],
+        ["read", "sum read", "Reading", "prefill", "Reading (prefill): the prompt's new tokens, read before the first one is written", [c.lastRead, c.read, c.peakRead], 0],
+        ["think", "part first", "Thinking", "", "Thinking: the tokens inside the think block", of(0), 1],
+        ["text", "part", "Text", "", "Text: the message you read, its words and any code written in it", of(1), 1],
+        ["tool", "part", "Tool calls", "", "Tool calls: the code written to files (Write, Edit) and the commands", of(2), 1],
     ];
+    const lit = key => key === now || (key === "write" && ["think", "text", "tool"].includes(now));
     return el("table", { class: "speed-table", "aria-label": "Writing and reading, in tokens a second" },
         el("thead", {}, el("tr", {}, el("td"), ["last", "session", "best"].map(w => el("th", { scope: "col" }, w)))),
-        el("tbody", {}, rows.map(([kind, name, term, title, values, digits]) => el("tr", { class: kind.split(" ").map(w => "speed-" + w).join(" "), title },
+        el("tbody", {}, rows.map(([key, kind, name, term, title, values, digits]) => el("tr", { class: kind.split(" ").map(w => "speed-" + w).join(" ") + (lit(key) ? " lit" : ""), title, "aria-current": lit(key) ? "true" : null },
             el("th", { scope: "row" }, name, term && el("span", { class: "term" }, term)),
             values.map(v => el("td", { class: "num" + (v == null ? " none" : "") }, shown(v ?? null, digits)))))));
 }

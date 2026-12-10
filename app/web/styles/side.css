@@ -13,11 +13,16 @@
 /* Now: the state in a full-size word, then the speed big. */
 .now { gap: 8px; }
 .now .panel-state { font-size: var(--size); color: var(--text); }
-/* What runs, a fact a line. */
-.running-list { margin: 0; display: flex; flex-direction: column; gap: 3px; }
-.running-list > div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 10px; }
-.running-list dt { color: var(--faint); }
-.running-list dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+/* What runs: a card, the model and its mode's tag on top, the file under them, the rest two to a line. */
+.run-card { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.run-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.run-model { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 600; }
+.run-mode { flex: none; padding: 1px 8px; border: 1px solid var(--edge); border-radius: 999px; color: var(--second); font-size: var(--tiny); white-space: nowrap; }
+.run-file { color: var(--muted); font-size: var(--small); overflow-wrap: anywhere; }
+.run-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; margin: 3px 0 0; font-size: var(--small); }
+.run-grid > div { display: flex; gap: 6px; min-width: 0; }
+.run-grid dt { flex: none; color: var(--muted); }
+.run-grid dd { min-width: 0; margin: 0; color: var(--text); overflow-wrap: anywhere; }
 
 .speed { display: flex; align-items: center; gap: 8px; }
 .speed .big { font-size: var(--figure); font-weight: 600; line-height: 1; letter-spacing: -0.02em; }
@@ -43,15 +48,22 @@
 .speed-note[hidden] { display: none; }
 /* The speeds in a table (ui/speeds.js, `speedTable`): writing (decode) and its three kinds under it, then reading
    (prefill); the last request's, the session's and the best, in tokens a second. */
-.speed-table { width: 100%; border-collapse: collapse; font-size: var(--small); }
-.speed-table th, .speed-table td { padding: 2px 0; font-weight: 400; }
+.speed-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--small); }
+.speed-table th, .speed-table td { padding: 2px 6px 2px 0; font-weight: 400; }
 .speed-table thead th { padding-bottom: 3px; color: var(--faint); font-size: var(--tiny); font-weight: 500; text-align: right; }
-.speed-table tbody th { color: var(--second); text-align: left; white-space: nowrap; }
+.speed-table tbody th { padding-left: 8px; color: var(--second); text-align: left; white-space: nowrap; }
 .speed-table td { width: 56px; color: var(--text); text-align: right; white-space: nowrap; }
 .speed-table .speed-sum th { color: var(--text); font-weight: 500; }
-.speed-table .speed-part th { padding-left: 12px; color: var(--muted); }
+.speed-table .speed-part th { padding-left: 20px; color: var(--muted); }
 .speed-table .speed-part td { color: var(--second); }
-.speed-table .speed-read :is(th, td) { padding-top: 5px; border-top: 1px solid var(--line); }
+.speed-table .speed-first :is(th, td) { padding-top: 5px; border-top: 1px solid var(--line); }
+/* The row of what the engine does now: writing and the kind being written in the accent, reading the prompt in the
+   reading graph's colour; a tint across the row and a bar at its left edge. */
+.speed-table tr.lit > * { background: var(--accent-soft); color: var(--text); }
+.speed-table tr.lit > th { border-radius: 4px 0 0 4px; box-shadow: inset 2px 0 0 var(--accent); }
+.speed-table tr.lit > td:last-child { border-radius: 0 4px 4px 0; }
+.speed-table tr.lit.speed-read > * { background: var(--cool-soft); }
+.speed-table tr.lit.speed-read > th { box-shadow: inset 2px 0 0 var(--cool); }
 .speed-table .term { margin-left: 5px; color: var(--faint); font-size: var(--tiny); }
 .speed-table td.none { color: var(--faint); }
 /* The hardware (ui/memory.js, `hardwareRows`), by part: each row a name and its figure on one line, the figure on the

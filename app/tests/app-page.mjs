@@ -33,7 +33,7 @@ const START = [".screen h1", ".lede", ".screen h2", ".field-row > span", "[data-
     ".path", ".tier-row > b", ".tier-count", ".tier-count b", ".expect", ".source", ".go-words", ".btn.primary", ".pc-sum", ".pc-sum .link", ".setting-name", ".unit", ".all-settings", ".all-settings .link", ".place", ".top-state .state"];
 const NONE = [".screen h1", ".screen h2", ".card .muted", ".path", ".btn.primary", ".pc-sum", ".pc-sum .link", ".place", ".top-state .state"];
 const SETTINGS = [".screen h1", ".lede", ".screen h2", ".setting-name", ".setting-says", ".setting select", ".setting .switch span", ".unit", ".setting .path", ".settings-count", ".settings-for", ".settings-for b", ".settings-find input", ".others summary", "mark", ".btn"];
-const SIDE = [".side h2", ".side .panel-state", ".side .running-list dt", ".side .running-list dd", ".side .speed .big", ".side .legend", ".side .mem-head", ".side .mem-under", ".side .parts dt", ".side .parts dd"];
+const SIDE = [".side h2", ".side .panel-state", ".side .run-model", ".side .run-mode", ".side .run-file", ".side .run-grid dt", ".side .run-grid dd", ".side .speed .big", ".side .legend", ".side .mem-head", ".side .mem-under", ".side .parts dt", ".side .parts dd"];
 const SHELF = `[...document.querySelectorAll(".tier-row")].map(r => r.querySelector(".tier-count").innerText.replace(/\\s+/g, " ").trim())`;
 const PLACES = `[...document.querySelectorAll(".place")].map(b => b.querySelector(".place-name").textContent)`;
 /** The Start page's list of the files on this PC: each model's name and its files there, in the list's order. */
@@ -168,11 +168,11 @@ try {
     // engine's figures: 3,589 in VRAM and room for 8,642 in RAM, of Flash-Next's 24,576); this PC's parts, the drive's
     // line among them; none of its values cut, none of it a control.
     await page.until(`[...document.querySelectorAll(".side .parts dt")].some(d => d.textContent === "Drive")`, "the load's figures");
-    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".side .running-list > div")].filter(d => ["Mode", "Context"].includes(d.firstChild.textContent)).map(d => d.textContent), [...document.querySelectorAll(".side .mem-head > b")].map(b => b.textContent),
+    assert.deepStrictEqual(await page.run(`[[document.querySelector(".side .run-mode").textContent, ...[...document.querySelectorAll(".side .run-grid > div")].filter(d => ["Context", "Effort"].includes(d.firstChild.textContent)).map(d => d.textContent)], [...document.querySelectorAll(".side .mem-head > b")].map(b => b.textContent),
         [...document.querySelectorAll(".side .mem-under")].map(d => d.textContent), document.querySelector(".side .parts > div:last-child").textContent, document.querySelector(".side .parts > div:last-child").className,
         /^[\\d,]+ of 32,768 tokens[\\d,]+ left$/.test(document.querySelector(".side .meter + .legend").textContent), document.querySelectorAll(".side-engine :is(a, button, input, select, [tabindex])").length]`),
-        [["ModeNever waiting", "Context32k, effort low"], ["VRAM", "RAM"], ["3,589 experts", "8,642 experts, locked; 12,345 on the drive"], "Drive3.08 GB/s at this load: slow, write the file anew", "bad", true, 0]);
-    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".side .parts dd, .side .mem-head span, .side .running-list dd, .side .legend span")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => d.textContent)`), []);
+        [["Never waiting", "Context32k", "Effortlow"], ["VRAM", "RAM"], ["3,589 experts", "8,642 experts, locked; 12,345 on the drive"], "Drive3.08 GB/s at this load: slow, write the file anew", "bad", true, 0]);
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".side .parts dd, .side .mem-head span, .side .run-grid dd, .side .run-model, .side .run-file, .side .legend span")].filter(d => d.scrollWidth > d.clientWidth + 1).map(d => d.textContent)`), []);
     assert.deepStrictEqual(await page.run(contrast(SIDE)), []);
     await shot("5-chat-ready-dark");
     await look("light");

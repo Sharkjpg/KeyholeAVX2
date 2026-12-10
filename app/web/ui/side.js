@@ -118,14 +118,20 @@ export function drawSide() {
     const tiers = s.tiers, held = memory(st), hw = hardware(st), parts = pcParts(st);
     // What is written now, where the chat is the client: the turn's last item, while it is being written.
     const item = st.busy && writing ? st.chat.items.at(-1) : null;
-    const doing = item?.t === "think" && item.ms == null ? "thinking" : item?.t === "text" ? "writing text" : item?.t === "tool" && item.state === "writing" ? "writing a tool call" : "writing";
+    const kind = item?.t === "think" && item.ms == null ? "think" : item?.t === "text" ? "text" : item?.t === "tool" && item.state === "writing" ? "tool" : null;
+    const doing = { think: "thinking", text: "writing text", tool: "writing a tool call" }[kind] ?? "writing";
+    // The table's row of what the engine does this second: the prompt read, or the reply written and its kind.
+    const now = s.state === "Reading" ? "read" : writing ? kind ?? "write" : null;
     // Before the first reply, the speed the records give this mode (figures.js), in place of a figure of this session's.
     const expect = !rate && !c.requests && !(inReply > 0) && F.MODES[mode]?.tps;
     const b = text => el("b", { class: "num" }, text);
-    // What runs, a fact a line: no chips that wrap.
-    const facts = [["Model", words[0] ?? "Starting"], ["Mode", F.startOf(st.app, mode)?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : "")],
-        ["File", [quant, c.lora && `LoRA ${c.lora}`].filter(Boolean).join(", ")], ["Head", head], ["Context", s.room ? `${k(s.room)}, effort ${st.effort}` : ""],
-        ["Vision", s.ready ? (s.sees ? "on" : "off") : ""]].filter(([, value]) => value);
+    // What runs, in a card: the model with its mode's tag, the file under them, then the rest two to a line. The model is
+    // the catalog's name of the family, or the log's name without the type the file line gives.
+    const start = F.startOf(st.app, mode);
+    const model = start?.model ?? (words[0] ?? "Starting").replace(/\s*\((?:IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)$/, "");
+    const modeName = start?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : "");
+    const file = [quant, c.lora && `LoRA ${c.lora}`].filter(Boolean).join(", ");
+    const pairs = [["Context", s.room ? k(s.room) : ""], ["Effort", st.effort ?? ""], ["Head", head.replace(/^on, /, "")], ["Vision", s.ready ? (s.sees ? "on" : "off") : ""]].filter(([, value]) => value);
     fill(engineBox,
         // Now: the state, the speed big, the graphs of the last requests' writing and reading, each with its last value.
         el("section", { class: "panel now" }, state,
@@ -134,7 +140,7 @@ export function drawSide() {
                 el("span", { class: "muted" }, writing ? `tok/s, ${doing}` : reading ? "tok/s, reading" : rate ? "tok/s, last reply" : "tok/s"),
                 inReply > 0 && !reading && el("span", { class: "speed-count" }, b(number(inReply)), " tokens")),
             lines.n > 0 && speedGraphs(lines, { name: "side" }),
-            c.requests > 0 && speedTable(c),
+            c.requests > 0 && speedTable(c, now),
             expect && el("p", { class: "faint" }, `No reply yet; this mode: ${expect}`),
             // The head's and the session's counts, two to a line, each figure over the same column.
             el("div", { class: "facts-grid" },
@@ -142,7 +148,10 @@ export function drawSide() {
                 c.pass?.kept != null && el("span", {}, b(pct(c.pass.kept)), " drafts kept"),
                 c.requests > 0 && el("span", {}, b(number(c.requests)), c.requests === 1 ? " request" : " requests"),
                 c.requests > 0 && el("span", {}, b(k(c.written)), " tokens written"))),
-        el("dl", { class: "running-list", "aria-label": "What runs" }, facts.map(([name, value]) => el("div", { title: name === "Mode" && mode ? mode : null }, el("dt", {}, name), el("dd", {}, value)))),
+        el("div", { class: "run-card", role: "group", "aria-label": "What runs" },
+            el("div", { class: "run-head" }, el("b", { class: "run-model" }, model), modeName && el("span", { class: "run-mode", title: mode || null }, modeName)),
+            file && el("div", { class: "run-file" }, file),
+            pairs.length > 0 && el("dl", { class: "run-grid" }, pairs.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value))))),
         s.room && meter(s.used ?? 0, s.room),
         (held || hw) && section(hw ? "Hardware" : "Memory", hw ? "Windows' counts" : memorySource(held), el("div", { class: "hw" }, hardwareRows(held, hw))),
         tiers && section("Picks, last replies", c.stood != null ? `stood in ${c.stood.toFixed(1)}%` : null,
