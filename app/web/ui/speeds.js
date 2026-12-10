@@ -68,8 +68,9 @@ function drawing(f, key, width, height) {
 const marks = new Map(); // the graphs' name -> where the pointer is over them, from 0 (the oldest request) to 1 (the newest)
 
 /** Both graphs: `name` tells one pair of graphs from another (the side bar's, the Engine screen's); `big`, the Engine
- *  screen's, with each graph's value and scale beside it. The side bar's are lines alone, its table having the values;
- *  a request the pointer marks is told, its speeds with it, in the note under them. */
+ *  screen's, with each graph's name, value and scale beside it. The side bar's are lines alone, writing over reading,
+ *  named by the colours of the table's keys and its values; a request the pointer marks is told, its speeds with it, in
+ *  the note under them. */
 export function speedGraphs(f, { name, big = false }) {
     const [width, height] = big ? [600, 84] : [240, 22];
     const parts = GRAPHS.map(([key, word, digits]) => {
@@ -78,7 +79,7 @@ export function speedGraphs(f, { name, big = false }) {
         const graph = big
             ? el("div", { class: "speed-graph " + key }, el("div", { class: "speed-head" }, el("span", { class: "speed-name" }, sign, `${word[0].toUpperCase() + word.slice(1)}, tokens a second`), value),
                 el("div", { class: "speed-body" }, el("div", { class: "axis num", "aria-hidden": "true" }, g.points.length ? [g.top, g.top / 2, 0].map(v => el("span", {}, number(v))) : []), plot))
-            : el("div", { class: "speed-graph " + key }, el("span", { class: "speed-name" }, sign, word), plot);
+            : el("div", { class: "speed-graph " + key }, plot); // named by the keys of the table's rows (`speedTable`)
         return { key, digits, g, drawn, value, graph };
     });
     const note = el("div", { class: "speed-note", hidden: true, "aria-hidden": "true" });
@@ -130,25 +131,26 @@ if (typeof addEventListener === "function") {
     addEventListener("pointerout", e => { if (!e.relatedTarget) unmark(); }, { passive: true }); // the pointer left the window
 }
 
-/** The speeds in a table: writing (decode) and reading the prompt (prefill) on top, then writing's three kinds, thinking,
- *  text and tool calls; each the last request's, the session's and the best request's, in tokens a second. A request
- *  counts in a row from 16 tokens written of that kind, or 64 read, as in the graphs. From `c`, the log's counts
- *  (host/status.mjs); the kinds come from the engine's line "written by kind", which an engine before it does not write.
- *  `now` lights the row of what the engine does this second: "read", "write", or the kind being written ("think",
- *  "text", "tool"), which lights writing's row with it; known where the app's chat is the client. */
+/** The speeds in a table: writing (decode) and reading the prompt (prefill) on top, each with its graph's key, then
+ *  writing's three kinds, thinking, text and tool calls; each the last request's, the session's and the best request's,
+ *  in tokens a second. A request counts in a row from 16 tokens written of that kind, or 64 read, as in the graphs. From
+ *  `c`, the log's counts (host/status.mjs); the kinds come from the engine's line "written by kind", which an engine
+ *  before it does not write. `now` is what the engine does this second: "read", "write", or the kind being written
+ *  ("think", "text", "tool"; known where the app's chat is the client). One row is lit, the kind where it is known;
+ *  the key of the sum it is part of breathes. */
 export function speedTable(c, now = null) {
     const k = c.kinds ?? {}, of = i => [k.last?.[i], k.session?.[i], k.best?.[i]];
     const rows = [
-        ["write", "sum", "Writing", "decode", "Writing (decode): every token the model writes", [c.lastWrite, c.session, c.peakWrite], 1],
-        ["read", "sum read", "Reading", "prefill", "Reading (prefill): the prompt's new tokens, read before the first one is written", [c.lastRead, c.read, c.peakRead], 0],
-        ["think", "part first", "Thinking", "", "Thinking: the tokens inside the think block", of(0), 1],
-        ["text", "part", "Text", "", "Text: the message you read, its words and any code written in it", of(1), 1],
-        ["tool", "part", "Tool calls", "", "Tool calls: the code written to files (Write, Edit) and the commands", of(2), 1],
+        ["write", "sum", "w", "Writing", "Writing (decode): every token the model writes", [c.lastWrite, c.session, c.peakWrite], 1],
+        ["read", "sum read", "r", "Reading", "Reading (prefill): the prompt's new tokens, read before the first one is written", [c.lastRead, c.read, c.peakRead], 0],
+        ["think", "part first", "", "Thinking", "Thinking: the tokens inside the think block", of(0), 1],
+        ["text", "part", "", "Text", "Text: the message you read, its words and any code written in it", of(1), 1],
+        ["tool", "part", "", "Tool calls", "Tool calls: the code written to files (Write, Edit) and the commands", of(2), 1],
     ];
-    const lit = key => key === now || (key === "write" && ["think", "text", "tool"].includes(now));
+    const live = key => key === now || (key === "write" && ["think", "text", "tool"].includes(now));
     return el("table", { class: "speed-table", "aria-label": "Writing and reading, in tokens a second" },
         el("thead", {}, el("tr", {}, el("td"), ["last", "session", "best"].map(w => el("th", { scope: "col" }, w)))),
-        el("tbody", {}, rows.map(([key, kind, name, term, title, values, digits]) => el("tr", { class: kind.split(" ").map(w => "speed-" + w).join(" ") + (lit(key) ? " lit" : ""), title, "aria-current": lit(key) ? "true" : null },
-            el("th", { scope: "row" }, name, term && el("span", { class: "term" }, term)),
+        el("tbody", {}, rows.map(([key, kind, sign, name, title, values, digits]) => el("tr", { class: [...kind.split(" ").map(w => "speed-" + w), key === now && "lit", live(key) && "live"].filter(Boolean).join(" "), title, "aria-current": key === now ? "true" : null },
+            el("th", { scope: "row" }, sign && el("i", { class: "key " + sign, "aria-hidden": "true" }), name),
             values.map(v => el("td", { class: "num" + (v == null ? " none" : "") }, shown(v ?? null, digits)))))));
 }

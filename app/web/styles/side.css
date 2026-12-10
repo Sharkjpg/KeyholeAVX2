@@ -13,8 +13,10 @@
 /* Now: the state in a full-size word, then the speed big. */
 .now { gap: 8px; }
 .now .panel-state { font-size: var(--size); color: var(--text); }
-/* What runs: a card, the model and its mode's tag on top, the file under them, the rest two to a line. */
-.run-card { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+/* What runs, under a line: the model and its mode's tag on top, the file under them, the rest two to a line. The side
+   bar's figures in the text's own face, its digits of one width: the code face's zeros are slashed. */
+.side .num { font-family: var(--font); }
+.run-card { display: flex; flex-direction: column; gap: 3px; padding-top: 12px; border-top: 1px solid var(--line); }
 .run-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .run-model { min-width: 0; overflow-wrap: anywhere; color: var(--text); font-weight: 600; }
 .run-mode { flex: none; padding: 1px 8px; border: 1px solid var(--edge); border-radius: 999px; color: var(--second); font-size: var(--tiny); white-space: nowrap; }
@@ -31,10 +33,10 @@
    pointer is: a line across both graphs, a dot on each, the request's values and a note under the graphs, over what is
    below them (nothing moves). */
 .speed-graphs { position: relative; display: flex; flex-direction: column; gap: 4px; }
-.speed-graph { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 8px; }
+.speed-graph { display: block; }
 .speed-name { display: inline-flex; align-items: center; color: var(--muted); white-space: nowrap; }
 .speed-value { color: var(--text); font-weight: 500; text-align: right; }
-.speed-plot { min-width: 0; height: 22px; cursor: crosshair; }
+.speed-plot { min-width: 0; height: 20px; cursor: crosshair; }
 .speed-svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .speed-svg polyline, .speed-svg line { fill: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
 .speed-svg .line { stroke-width: 2; }
@@ -54,17 +56,20 @@
 .speed-table tbody th { padding-left: 8px; color: var(--second); text-align: left; white-space: nowrap; }
 .speed-table td { width: 56px; color: var(--text); text-align: right; white-space: nowrap; }
 .speed-table .speed-sum th { color: var(--text); font-weight: 500; }
-.speed-table .speed-part th { padding-left: 20px; color: var(--muted); }
+.speed-table .speed-part th { padding-left: 21px; color: var(--muted); }
+.speed-table .key { width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
 .speed-table .speed-part td { color: var(--second); }
 .speed-table .speed-first :is(th, td) { padding-top: 5px; border-top: 1px solid var(--line); }
-/* The row of what the engine does now: writing and the kind being written in the accent, reading the prompt in the
-   reading graph's colour; a tint across the row and a bar at its left edge. */
+/* One row lit, what the engine does now: the kind being written (or writing, where the kind is not known) in the
+   accent, reading the prompt in the reading graph's colour; a tint across the row and a bar at its left edge. The key of
+   the sum it is part of breathes. */
 .speed-table tr.lit > * { background: var(--accent-soft); color: var(--text); }
-.speed-table tr.lit > th { border-radius: 4px 0 0 4px; box-shadow: inset 2px 0 0 var(--accent); }
+.speed-table tr.lit > th { box-shadow: inset 2px 0 0 var(--accent); }
 .speed-table tr.lit > td:last-child { border-radius: 0 4px 4px 0; }
 .speed-table tr.lit.speed-read > * { background: var(--cool-soft); }
 .speed-table tr.lit.speed-read > th { box-shadow: inset 2px 0 0 var(--cool); }
-.speed-table .term { margin-left: 5px; color: var(--faint); font-size: var(--tiny); }
+.speed-table tr.live .key { animation: breathe 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .speed-table tr.live .key { animation: none; } }
 .speed-table td.none { color: var(--faint); }
 /* The hardware (ui/memory.js, `hardwareRows`), by part: each row a name and its figure on one line, the figure on the
    panel's right edge, then its picture (the load's last minute, the memory's bar) the panel's width; a part's two rows
@@ -73,15 +78,43 @@
 .hw-part { display: flex; flex-direction: column; gap: 8px; }
 .hw .mem + .mem { margin-top: 0; }
 .load-plot { height: 20px; }
+/* The side bar's hardware, compact (memory.js, `hardwareTiles`): the GPU with VRAM and the CPU with RAM in two columns
+   with a line between them, each its load now, the last minute's, its memory on a bar and the experts it holds; then
+   the drives' reads and the picks a line each, and this PC's parts in one faint line. Every figure's words are in its
+   hover text. */
+.hwc { display: flex; flex-direction: column; gap: 10px; }
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tile { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tile:first-child { padding-right: 12px; }
+.tile + .tile { padding-left: 12px; border-left: 1px solid var(--line); }
+.tile-head, .tile-mem { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
+.tile-head > b:first-child { color: var(--second); font-weight: 600; }
+.tile-head > .num { color: var(--text); font-weight: 600; }
+.tile-head > span, .tile-mem { color: var(--muted); font-size: var(--small); white-space: nowrap; }
+.tile-head > span .num, .tile-mem .num { color: var(--text); font-weight: 600; }
+.tile .load-plot { height: 18px; }
+.tile .mem-bar { height: 6px; margin-top: 1px; }
+.tile-under { color: var(--muted); font-size: var(--tiny); }
+.tile-under .bad { color: var(--bad); }
+.hw-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.hw-line > b { flex: none; width: 40px; color: var(--second); font-weight: 600; }
+.hw-line > .num { flex: none; min-width: 54px; color: var(--text); }
+.hw-line .load-plot { flex: 1; min-width: 0; height: 16px; }
+.hw-line .bar { flex: 1; min-width: 24px; height: 6px; }
+.picks-words { margin-top: 4px; color: var(--muted); font-size: var(--tiny); }
+.hw-warn { margin: 0; color: var(--bad); font-size: var(--small); }
+.pc-line { margin: 0; color: var(--faint); font-size: var(--tiny); }
 .speed-svg .base { stroke: var(--line); stroke-width: 1; }
 .speed-svg .gpu { stroke: var(--good); }
 .speed-svg .cpu { stroke: var(--warm); }
 .speed-svg .drive { stroke: var(--bad); }
-/* The head's and the session's counts, two to a line, each figure over the same column; the reply's tokens at the end
-   of the speed's line. */
-.facts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px; color: var(--muted); }
-.facts-grid:empty { display: none; }
-.facts-grid b { color: var(--text); font-weight: 500; }
+/* The head's and the session's counts in a row, each figure over its words; the reply's tokens at the end of the
+   speed's line. */
+.stats { display: flex; justify-content: space-between; gap: 10px; margin-top: 2px; }
+.stats:empty { display: none; }
+.stat { display: flex; flex-direction: column; min-width: 0; }
+.stat b { color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.25; }
+.stat span { color: var(--faint); font-size: var(--tiny); white-space: nowrap; }
 .speed-count { margin-left: auto; color: var(--muted); white-space: nowrap; }
 .speed-count b { color: var(--text); font-weight: 500; }
 .key.w { background: var(--accent); }

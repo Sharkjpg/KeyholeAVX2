@@ -11,7 +11,7 @@ import { engineState, hardware, memory, pcParts } from "../facts.js";
 import * as F from "../figures.js";
 import { el, fill, number } from "./dom.js";
 import { drawFiles, filesBox } from "./files-list.js";
-import { hardwareRows, memorySource, partsList } from "./memory.js";
+import { hardwareTiles, memorySource } from "./memory.js";
 import { page, redraw } from "./page.js";
 import { speedFigures, speedGraphs, speedTable } from "./speeds.js";
 import { drawStrip } from "./strip.js";
@@ -56,7 +56,6 @@ const pct = (x, digits = 0) => `${(100 * x).toFixed(digits)}%`;
 const k = n => (n >= 1024 ? `${Math.round(n / 1024)}k` : number(n));
 
 const section = (title, aside, ...body) => el("section", { class: "panel" }, el("div", { class: "panel-head" }, el("h2", {}, title), aside && el("span", { class: "panel-aside" }, aside)), body);
-const legend = (cls, words) => el("span", {}, el("i", { class: "key " + cls, "aria-hidden": "true" }), words);
 /** A bar of parts on one scale: each [class, share 0..1]. */
 const bar = (parts, label) => el("div", { class: "bar", role: "img", "aria-label": label }, parts.filter(([, x]) => x > 0).map(([cls, x]) => el("i", { class: cls, style: `width: ${Math.min(100, 100 * x).toFixed(2)}%` })));
 
@@ -116,6 +115,8 @@ export function drawSide() {
     const live = writing && rate > 0 ? { w: rate } : reading ? { r: rate } : null, lines = speedFigures(c.speeds ?? [], live);
     const turn = st.turn, inReply = turn?.written ?? c.wrote;
     const tiers = s.tiers, held = memory(st), hw = hardware(st), parts = pcParts(st);
+    const brief = { GPU: t => t.replace(/^(NVIDIA|AMD|Intel)\s+(GeForce\s+|Radeon\s+)?/i, "").replace(", ", " "), CPU: t => t.replace(/^(AMD|Intel)\s+/i, "").replace(/, \d+ threads$/, ""), RAM: t => `${t} RAM` };
+    const pcLine = parts.filter(p => p.name !== "Drive").map(p => (brief[p.name] ?? (t => t))(p.text)).join(" · "), slow = parts.find(p => p.name === "Drive" && p.bad);
     // What is written now, where the chat is the client: the turn's last item, while it is being written.
     const item = st.busy && writing ? st.chat.items.at(-1) : null;
     const kind = item?.t === "think" && item.ms == null ? "think" : item?.t === "text" ? "text" : item?.t === "tool" && item.state === "writing" ? "tool" : null;
@@ -125,6 +126,7 @@ export function drawSide() {
     // Before the first reply, the speed the records give this mode (figures.js), in place of a figure of this session's.
     const expect = !rate && !c.requests && !(inReply > 0) && F.MODES[mode]?.tps;
     const b = text => el("b", { class: "num" }, text);
+    const stat = (value, words) => el("div", { class: "stat" }, el("b", { class: "num" }, value), el("span", {}, words));
     // What runs, in a card: the model with its mode's tag, the file under them, then the rest two to a line. The model is
     // the catalog's name of the family, or the log's name without the type the file line gives.
     const start = F.startOf(st.app, mode);
@@ -142,22 +144,26 @@ export function drawSide() {
             lines.n > 0 && speedGraphs(lines, { name: "side" }),
             c.requests > 0 && speedTable(c, now),
             expect && el("p", { class: "faint" }, `No reply yet; this mode: ${expect}`),
-            // The head's and the session's counts, two to a line, each figure over the same column.
-            el("div", { class: "facts-grid" },
-                c.pass?.perPass && el("span", {}, b(c.pass.perPass.toFixed(1)), " tokens a pass"),
-                c.pass?.kept != null && el("span", {}, b(pct(c.pass.kept)), " drafts kept"),
-                c.requests > 0 && el("span", {}, b(number(c.requests)), c.requests === 1 ? " request" : " requests"),
-                c.requests > 0 && el("span", {}, b(k(c.written)), " tokens written"))),
+            // The head's and the session's counts in a row, each figure over its words.
+            el("div", { class: "stats" },
+                c.pass?.perPass && stat(c.pass.perPass.toFixed(1), "tokens a pass"),
+                c.pass?.kept != null && stat(pct(c.pass.kept), "drafts kept"),
+                c.requests > 0 && stat(number(c.requests), c.requests === 1 ? "request" : "requests"),
+                c.requests > 0 && stat(k(c.written), "written"))),
         el("div", { class: "run-card", role: "group", "aria-label": "What runs" },
             el("div", { class: "run-head" }, el("b", { class: "run-model" }, model), modeName && el("span", { class: "run-mode", title: mode || null }, modeName)),
             file && el("div", { class: "run-file" }, file),
             pairs.length > 0 && el("dl", { class: "run-grid" }, pairs.map(([name, value]) => el("div", {}, el("dt", {}, name), el("dd", {}, value))))),
         s.room && meter(s.used ?? 0, s.room),
-        (held || hw) && section(hw ? "Hardware" : "Memory", hw ? "Windows' counts" : memorySource(held), el("div", { class: "hw" }, hardwareRows(held, hw))),
-        tiers && section("Picks, last replies", c.stood != null ? `stood in ${c.stood.toFixed(1)}%` : null,
-            bar([["vram", tiers[0] / 100], ["ram", tiers[1] / 100], ["ssd", tiers[2] / 100]], `Picks: VRAM ${tiers[0]}%, RAM ${tiers[1]}%, the drive ${tiers[2]}%`),
-            el("div", { class: "legend" }, legend("vram", `VRAM ${tiers[0]}%`), legend("ram", `RAM ${tiers[1]}%`), legend("ssd", `drive ${tiers[2]}%`))),
-        parts.length > 0 && section("This PC", null, partsList(parts)),
+        (held || hw || tiers || parts.length > 0) && section("Hardware", hw ? "Windows' counts" : held ? memorySource(held) : null, el("div", { class: "hwc" },
+            (held || hw) && hardwareTiles(held, hw),
+            // Where the last replies' picks came from: the bar on a line, the shares in words under it.
+            tiers && el("div", { class: "picks", title: `Where the experts the last replies picked were: VRAM ${tiers[0]}%, RAM ${tiers[1]}%, the drive ${tiers[2]}%${c.stood != null ? `; stood in for ${c.stood.toFixed(1)}% of the picks` : ""}` },
+                el("div", { class: "hw-line" }, el("b", {}, "Picks"), bar([["vram", tiers[0] / 100], ["ram", tiers[1] / 100], ["ssd", tiers[2] / 100]], `Picks: VRAM ${tiers[0]}%, RAM ${tiers[1]}%, the drive ${tiers[2]}%`)),
+                el("div", { class: "picks-words" }, `VRAM ${tiers[0]}% · RAM ${tiers[1]}% · drive ${tiers[2]}%${c.stood != null ? ` · stood in ${c.stood.toFixed(1)}%` : ""}`)),
+            // This PC in one faint line, each part's whole words in its hover text; a drive that read the model's file slowly, in red.
+            slow && el("p", { class: "hw-warn" }, `Drive: ${slow.text}`),
+            pcLine && el("p", { class: "pc-line", title: parts.map(p => `${p.name}: ${p.text}`).join("\n") }, pcLine))),
         s.note && el("p", { class: "notice bad" }, el("b", {}, "The log says: "), el("span", { class: "said-words" }, s.note)));
 }
 redraw.side = drawSide; // the screens' router folds the bar away at once when the Engine screen is shown
