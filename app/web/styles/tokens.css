@@ -66,6 +66,8 @@
     --hl-string: #9fe29b;
     --hl-number: #f5b54a;
     --hl-comment: #9399a4;
+    --hl-command: #82aaff;  /* a shell's command */
+    --hl-variable: #f07178; /* a shell's variable */
     /* A file's mark by its kind, in the Files list and the preview pane's tabs. */
     --k-html: #f0a35e; --k-css: #8bd5ff; --k-js: #f5d76e; --k-json: #9fe29b; --k-md: #c3c7ce; --k-image: #c792ea; --k-code: #8bd5ff;
     --shadow: 0 8px 28px rgb(0 0 0 / 45%);
@@ -81,7 +83,7 @@
         --link-hover: #2f38b8; --good: #0e7a4b; --warm: #8f5a00; --bad: #b03d25; --cool: #1c8ba0;
         --good-soft: rgb(19 138 85 / 10%); --warm-soft: rgb(168 106 0 / 10%); --bad-soft: rgb(196 73 47 / 10%); --cool-soft: rgb(28 139 160 / 10%); --accent-soft: rgb(85 96 232 / 10%);
         --danger: rgb(196 73 47 / 10%); --on-danger: #b03d25;
-        --hl-keyword: #8a3cc4; --hl-string: #2f7d32; --hl-number: #8f5a00; --hl-comment: #5f656e;
+        --hl-keyword: #8a3cc4; --hl-string: #2f7d32; --hl-number: #8f5a00; --hl-comment: #5f656e; --hl-command: #1f5fa8; --hl-variable: #b0302a;
         --k-html: #b4570f; --k-css: #1f6fa8; --k-js: #8a6d00; --k-json: #2f7d32; --k-md: #4f545e; --k-image: #8a3cc4; --k-code: #1f6fa8;
         --shadow: 0 8px 28px rgb(20 24 32 / 14%);
         color-scheme: light;
@@ -94,7 +96,7 @@
     --link-hover: #2f38b8; --good: #0e7a4b; --warm: #8f5a00; --bad: #b03d25; --cool: #1c8ba0;
     --good-soft: rgb(19 138 85 / 10%); --warm-soft: rgb(168 106 0 / 10%); --bad-soft: rgb(196 73 47 / 10%); --cool-soft: rgb(28 139 160 / 10%); --accent-soft: rgb(85 96 232 / 10%);
         --danger: rgb(196 73 47 / 10%); --on-danger: #b03d25;
-    --hl-keyword: #8a3cc4; --hl-string: #2f7d32; --hl-number: #8f5a00; --hl-comment: #5f656e;
+    --hl-keyword: #8a3cc4; --hl-string: #2f7d32; --hl-number: #8f5a00; --hl-comment: #5f656e; --hl-command: #1f5fa8; --hl-variable: #b0302a;
     --k-html: #b4570f; --k-css: #1f6fa8; --k-js: #8a6d00; --k-json: #2f7d32; --k-md: #4f545e; --k-image: #8a3cc4; --k-code: #1f6fa8;
     --shadow: 0 8px 28px rgb(20 24 32 / 14%);
     color-scheme: light;

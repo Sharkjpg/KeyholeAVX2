@@ -47,9 +47,10 @@ export function routes(h, { tell, chats, turns, changes }) {
                 try { return [{ name: w.skill.name, text: sent(w.skill) }]; } catch { return []; }
             });
             h.chat.skills = [...new Set([...(h.chat.skills ?? []), ...taken.map(s => s.name)])];
-            tell.add({ t: "user", text: words, ...(pictures.length && { pictures }) });
+            tell.add({ t: "user", text: words, at: Date.now(), ...(pictures.length && { pictures }) }); // `at`: when it was sent, in ms
             for (const s of taken) tell.add({ t: "note", kind: "skill", text: `The skill ${s.name} goes to the model with this message.` });
-            turns.push("user", [...h.notes.map(note => ({ type: "text", text: note })), ...pictures.map(source => ({ type: "image", source: { type: "base64", ...source } })),
+            const ended = h.jobs?.told(h.chat.id); // background jobs that ended since the model was last told (jobs.mjs)
+            turns.push("user", [...[...h.notes, ...(ended ? [ended] : [])].map(note => ({ type: "text", text: note })), ...pictures.map(source => ({ type: "image", source: { type: "base64", ...source } })),
                 ...taken.map(s => ({ type: "text", text: s.text })), ...(words.trim() ? [{ type: "text", text: words }] : [])]);
             h.notes = [];
             chats.save();
@@ -102,7 +103,12 @@ export function routes(h, { tell, chats, turns, changes }) {
         "POST /api/skills": () => ({ skills: skills(h.root).map(({ name, description }) => ({ name, description })) }),
         "POST /api/allow": b => { turns.allow(b.all === true); return {}; },
         "POST /api/new": () => { idle(); begin(fresh(h.root)); return {}; },
-        "POST /api/open": b => { idle(); begin(chats.load(String(b.id))); return {}; },
+        "POST /api/open": b => { idle(); const chat = chats.load(String(b.id)); h.jobs?.settle(chat); begin(chat); return {}; },
+        // A background job's Stop, from its row (jobs.mjs): the model is told with the next step or message.
+        "POST /api/jobs/stop": async b => {
+            try { await h.jobs.stop(Math.trunc(Number(b.n)), { chat: h.chat.id, by: "user" }); } catch (e) { throw fail(400, e.message); }
+            return {};
+        },
         "POST /api/delete": b => {
             if (b.id === h.chat.id) {
                 idle();

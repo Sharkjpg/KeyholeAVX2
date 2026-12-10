@@ -50,8 +50,17 @@ process.chdir(box.work);
 const HEAD_TIME = 1764547200; // 2025-12-01, in seconds
 fs.writeFileSync(path.join(path.dirname(box.settings), "sums.json"), JSON.stringify({ [path.join(box.home, "models", "Qwen4-35B-A3B-GGUF", "mtp-Qwen4-35B-A3B-Q8_0.gguf")]:
     { stamp: `2006805984 ${HEAD_TIME * 1000}`, sha256: "397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89" } }));
+// GitHub, faked (host/updates.mjs): the launch's one question is answered late, when section 8b lets it; every question is kept.
+const github = { asked: [] };
+const answered = new Promise(resolve => (github.answer = resolve));
+const fetch = async (url, init) => {
+    github.asked.push([url, init?.headers]);
+    await answered;
+    return new Response(JSON.stringify({ tag_name: "v9.9.9", draft: false, prerelease: false, html_url: "https://github.com/iTroy0/Keyhole/releases/tag/v9.9.9",
+        body: "## Faster replies\n\n- **Writing** is quicker.\n- See [the notes](https://github.com/iTroy0/Keyhole). <img src=x onerror=\"document.title='owned'\">\n\n```bash\nnpm test\n```", assets: [] }), { status: 200 });
+};
 const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine } }); // no Claude Code configuration: no MCP server to choose
+    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch } }); // no Claude Code configuration: no MCP server to choose
 const page = await open(host.url + "/", box.home, { width: 1240, height: 900 });
 const shot = async name => { if (shots) await page.shot(path.join(shots, name + ".png")); };
 const look = async which => { await page.run(`document.documentElement.dataset.theme = "${which}"`); await sleep(350); };
@@ -137,7 +146,7 @@ try {
     await page.until(`document.querySelector(".settings-screen")`, "the Settings screen");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".place[aria-current=page]").textContent, [...document.querySelectorAll(".settings-screen > .setting-cards > .setting-group h2")].map(h => h.textContent),
         document.querySelector(".settings-for b").textContent, document.querySelector(".others").open, /^\\d+ settings for other modes$/.test(document.querySelector(".others summary").textContent), /^\\d+ settings$/.test(document.querySelector(".settings-count").textContent)]`),
-        ["Settings", ["Chat", "Memory", "Making room", "Replies", "Exact mode", "Files and port", "Further switches", "Window"], "Qwen3.8-Flash-Next-IQ4_NL, exact", false, true, true]);
+        ["Settings", ["Chat", "Memory", "Making room", "Replies", "Exact mode", "Files and port", "Further switches", "Window", "Updates"], "Qwen3.8-Flash-Next-IQ4_NL, exact", false, true, true]);
     await page.run(clickText(".place", "Engine"));
     await page.until(`${field("start")}`, "the Start page again");
     await pick("context", 65536);
@@ -395,6 +404,36 @@ try {
     assert.deepStrictEqual(await page.run(`[getComputedStyle(document.querySelector(".side")).display, document.activeElement.textContent]`), ["flex", "Start again"]);
     await page.run(`document.querySelector(".side-toggle").click()`);
     await page.resize(1240, 900);
+
+    // 8b. A newer release (host/updates.mjs): asked for once, at the launch; GitHub, faked, answers now. A notice on the Start
+    // page and a sign in the top bar that leads to it; What's new draws the release's notes as a reply is, as text;
+    // Download is the release's page, opened as every link away from the app is; dismissed, the notice goes, also for later.
+    assert.deepStrictEqual([github.asked.length >= 1, github.asked[0][0], github.asked[0][1], await page.run(`[!!document.querySelector(".notice.update"), document.querySelector(".update-pill").hidden]`)],
+        [true, "https://api.github.com/repos/iTroy0/Keyhole/releases/latest", { "user-agent": "Keyhole", accept: "application/vnd.github+json" }, [false, true]]);
+    github.answer();
+    await page.until(`document.querySelector(".notice.update")`, "the notice of a newer release");
+    await page.run(`document.querySelector(".place").click()`); // to the chat: the top bar's sign leads back to the notice
+    await page.run(`document.querySelector(".update-pill").click()`);
+    await page.until(`document.querySelector(".screen:not([hidden]) .notice.update")`, "the Start page again");
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".notice.update b").textContent, document.querySelector(".update-pill").textContent, document.querySelector(".update-notes").hidden,
+        [...document.querySelectorAll(".notice.update a.btn")].map(a => [a.textContent, a.href, a.target, a.rel])]`),
+        ["Keyhole 9.9.9 is out", "9.9.9 is out", true, [["Download", "https://github.com/iTroy0/Keyhole/releases/tag/v9.9.9", "_blank", "noopener noreferrer"]]]);
+    assert.strictEqual(await page.run(`document.querySelector("[data-name=update-install]")`), null); // a git checkout: Download alone, never Update
+    await page.run(`document.querySelector("[data-name=update-notes]").click()`);
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".update-notes").hidden, document.querySelector(".update-notes h4").textContent, document.querySelectorAll(".update-notes li").length,
+        document.querySelectorAll(".update-notes img, .update-notes script").length, document.title.includes("owned"), document.querySelector(".update-notes .code-lang").textContent, document.querySelector("[data-name=update-notes]").getAttribute("aria-expanded")]`),
+        [false, "Faster replies", 2, 0, false, "bash", "true"]);
+    const UPDATE = [".notice.update b", ".notice.update .link", ".notice.update .btn", ".update-notes p", ".update-notes li", ".update-notes h4", ".update-pill"];
+    assert.deepStrictEqual(await page.run(contrast(UPDATE)), []);
+    await shot("11-update-dark");
+    await look("light");
+    assert.deepStrictEqual(await page.run(contrast(UPDATE)), []);
+    await shot("11-update-light");
+    await look("dark");
+    await page.run(`document.querySelector("[data-name=update-dismiss]").click()`);
+    await page.until(`!document.querySelector(".notice.update") && document.querySelector(".update-pill").hidden`, "the notice to go");
+    assert.strictEqual(github.asked.length, 1); // one question a launch, never another while the app stays open
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(path.dirname(box.settings), "updates.json"), "utf8")), { v: 1, dismissed: "9.9.9" });
 
     // 9. Nothing was refused by the page's own rules, and when the window is gone the host ends, its engine stopped.
     assert.deepStrictEqual(page.errors.filter(e => !/403|claim/.test(e) && !/status of 400.*\/api\/app\/settings/.test(e)), []); // the RAM of 30 GB above, refused on purpose

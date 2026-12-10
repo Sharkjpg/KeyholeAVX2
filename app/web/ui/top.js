@@ -2,7 +2,8 @@
 // Engine screen; Claude Code on the same engine, where this PC has it; and the engine's state with its lamp and, while
 // it reads a prompt or writes, its speed. At each end, the button that folds that side's bar as the preview pane folds
 // it (styles/pane.css): the left bar to its signs, the right one to a strip; each kept for the next time. In a narrow
-// window, the buttons that bring back the left bar (the conversations) and the right one (the engine).
+// window, the buttons that bring back the left bar (the conversations) and the right one (the engine). Where a newer
+// release of Keyhole is out, a small sign of it beside what runs.
 import { engineState } from "../facts.js";
 import * as F from "../figures.js";
 import { el, fill, sign } from "./dom.js";
@@ -15,6 +16,9 @@ const claude = el("button", { type: "button", class: "btn small claude", hidden:
     sign("terminal", 14), claudeWords);
 // The state is a polite live region: a screen reader says its word as it changes. The speed beside it changes twice a
 // second while the engine reads or writes, so it is kept out of what is said (the side bar has it as a figure).
+// A newer release of Keyhole (app/host/updates.mjs): a sign of it that leads to its notice on the Start page.
+const updateWords = el("span", {});
+const update = el("button", { type: "button", class: "update-pill", hidden: true, onclick: () => redraw.go("engine") }, sign("save", 13), updateWords);
 const lamp = el("span", { class: "lamp" }), word = el("span", { class: "state" }), rate = el("span", { class: "rate", "aria-hidden": "true" });
 const state = el("div", { class: "top-state", role: "status" }, lamp, word, rate);
 /** The fold of one side's bar (`bar`: rail, the left; side, the right): body.fold-rail or body.fold-side, kept. */
@@ -35,7 +39,7 @@ export const top = el("header", { class: "top" },
     el("button", { type: "button", class: "icon-btn menu", "aria-label": "Show or hide the conversations", onclick: () => document.body.classList.toggle("show-rail") }, sign("rail")),
     folds[0].button,
     el("div", { class: "brand" }, sign("keyhole", 18), "Keyhole"),
-    chip, el("div", { class: "grow" }), claude, state,
+    chip, update, el("div", { class: "grow" }), claude, state,
     el("button", { type: "button", class: "icon-btn side-toggle", "aria-label": "Show or hide the engine's panel", onclick: () => document.body.classList.toggle("show-side") }, sign("side")),
     folds[1].button);
 
@@ -68,6 +72,9 @@ export function drawTop() {
     const speed = ["Reading", "Writing"].includes(st.status.state) ? /^[\d.]+/.exec(st.status.speed ?? "")?.[0] : "";
     rate.textContent = speed ? `${speed} tok/s` : "";
     state.title = `${word.textContent}${now ? `: ${now}` : ""}`;
+    const u = st.app?.update;
+    update.hidden = !u;
+    if (u) [updateWords.textContent, update.title] = [`${u.version} is out`, `Keyhole ${u.version} is out: what is new, and its download, on the Start page`];
     // Claude Code: a terminal of its own, in the working folder, on this engine, once the engine is ready.
     const found = st.app?.claude ?? {}, ready = st.app?.phase === "ready";
     claude.hidden = !found.found;

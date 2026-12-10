@@ -121,8 +121,9 @@ function terminalOf({ starter, script, effort, folder, env }) {
  *  `started` when a new engine's log begins, `gone` when it has ended, `busy`, `abort` a turn, `wide`, `note`: the
  *  log's last error, `say`: a line of the host's log, `settings` when they have changed); `claudeConfig`: Claude Code's
  *  configuration, whose MCP servers the settings choose from; `dialog`: the folder and file dialog (`pick`, or the
- *  native window's, app/host/shell.mjs); `events`: Windows' event logs as resets.mjs reads them (the checks give their own). */
-export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, engine = [engineExe(repo)], get = httpGet, dialog = pick, events = wevtutil }) {
+ *  native window's, app/host/shell.mjs); `events`: Windows' event logs as resets.mjs reads them (the checks give their own);
+ *  `updates`: the check for a newer release of Keyhole (host/updates.mjs), whose finding the page is told. */
+export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, updates, engine = [engineExe(repo)], get = httpGet, dialog = pick, events = wevtutil }) {
     let phase = "idle"; // idle, waiting (for the rig), starting, loading, ready, stopping, ended
     let child = null, winpid = 0, holder = "", why = "", since = 0, ran = null, said = [], next = null, attempt = null;
     const modes = WORDS; // the words a start takes, and what each is
@@ -223,7 +224,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
     // stdio servers in Claude Code's configuration, and why the chosen one cannot be used (nothing else of an entry).
     const view = () => ({ phase, holder, why, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc, usage, hw,
         schema: described(), switches: SWITCHES, stale: !!ran && !!child && JSON.stringify(launch(settings.get(), ran.mode)) !== used, teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
-        mcp: servers(settings.get().mcp, claudeConfig), models: fetched.view(), catalog: SHOWN, fits: fits(pc, settings.get().context), rewrite: anew.view(), make: makes.view(), starts: startsNow(), reset });
+        mcp: servers(settings.get().mcp, claudeConfig), models: fetched.view(), catalog: SHOWN, fits: fits(pc, settings.get().context), rewrite: anew.view(), make: makes.view(), starts: startsNow(), reset, update: updates?.view() ?? null });
     let used = "", teardown = 0; // teardown: how long the last engine's process was still listed after its script had ended, in ms
     const tell = () => hooks.emit({ type: "app", app: view() });
     // The models' files: downloads (app/models/download.mjs) into the models' folder of the settings, and writing them
@@ -464,6 +465,12 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, e
             },
             "POST /api/app/folder": b => { const dir = real(b.folder); return { folder: dir, wide: hooks.wide(dir) }; },
             "POST /api/app/settings": b => { const now = settings.set(b.set ?? {}); hooks.settings?.(now); tell(); return { settings: now }; },
+            // The notice of a newer release, dismissed for that version (host/updates.mjs).
+            "POST /api/app/update-dismiss": b => { if (!updates) throw refuse(404, "there is no check for updates here"); updates.dismiss(String(b.version ?? "")); return {}; },
+            // The update in one click (host/update-install.mjs): downloaded, checked and unpacked beside this folder; then,
+            // at the person's word, the new version started and this app quit.
+            "POST /api/app/update": () => { if (!updates) throw refuse(404, "there is no check for updates here"); updates.install(); return {}; },
+            "POST /api/app/update-restart": () => { if (!updates) throw refuse(404, "there is no check for updates here"); updates.restart(); return {}; },
         },
     };
 }

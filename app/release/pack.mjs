@@ -18,11 +18,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { KEYHOLE } from "../common.mjs";
+import { VERSION } from "../version.mjs";
 
 const NODE = { version: "26.13.1", sha256: "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7" }; // nodejs.org/dist/v26.13.1/SHASUMS256.txt
 const TAR = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"); // Windows' own bsdtar, which reads and writes zips
 const at = (...parts) => path.join(KEYHOLE, ...parts);
-const version = /^version = "([^"]+)"/m.exec(fs.readFileSync(at("engine", "Cargo.toml"), "utf8"))[1];
+const version = VERSION;
+// The app's version is the programs' too: a release whose parts say two versions is not packed.
+for (const manifest of ["engine/Cargo.toml", "app/native/Cargo.toml"]) {
+    const said = /^version = "([^"]+)"/m.exec(fs.readFileSync(at(...manifest.split("/")), "utf8"))?.[1];
+    if (said !== VERSION) { console.error(`${manifest} says version ${said}, app/version.mjs ${VERSION}: make them the same`); process.exit(1); }
+}
 const cache = at("results", "cache", "release"), name = `Keyhole-${version}`, out = path.join(cache, name), zip = path.join(cache, `${name}-windows-x64.zip`);
 const sha = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const need = (file, how) => { if (!fs.existsSync(file)) { console.error(`${path.relative(KEYHOLE, file)} is not there: ${how}`); process.exit(1); } };

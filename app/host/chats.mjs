@@ -1,6 +1,6 @@
 // Conversations: one file each in the chats folder (%LOCALAPPDATA%\Keyhole\chats), written whole under another name
 // and then renamed, so that none is left half; and beside it, ID.log, the engine's lines of its turns (chat-log.mjs),
-// which goes with it when it is deleted.
+// which goes with it when it is deleted, as its background jobs' output does (jobs\ID beside the chats folder, jobs.mjs).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -53,10 +53,21 @@ export function chats(h, tell) {
     function append(id, text) {
         if (fs.existsSync(place(id))) fs.appendFileSync(logOf(id), text);
     }
+    /** Changes the items of a kept conversation that is not the one shown (a background job of it has ended, jobs.mjs). */
+    function change(id, fn) {
+        if (id === h.chat.id) return;
+        try {
+            const kept = JSON.parse(fs.readFileSync(place(id), "utf8"));
+            fn(kept.items);
+            fs.writeFileSync(place(id) + ".part", JSON.stringify(kept));
+            fs.renameSync(place(id) + ".part", place(id));
+        } catch {} // one deleted since, or not kept yet: nothing to change
+    }
     function remove(id) {
         fs.rmSync(place(String(id)), { force: true });
         fs.rmSync(logOf(String(id)), { force: true });
+        try { fs.rmSync(path.join(path.dirname(h.opts.chats), "jobs", String(id)), { recursive: true, force: true }); } catch {} // its background jobs' output, but a file a job still writes
         h.chats = h.chats.filter(c => c.id !== id);
     }
-    return { save, load, remove, append };
+    return { save, load, remove, append, change };
 }

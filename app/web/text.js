@@ -111,21 +111,39 @@ const words = list => `\\b(?:${list.trim().split(/\s+/).join("|")})\\b`;
 const QUOTED = { '"': '"(?:\\\\.|[^"\\\\\\n])*"?', "'": "'(?:\\\\.|[^'\\\\\\n])*'?", "`": "`(?:\\\\[^]|[^`\\\\])*`?", '"""': '"""[^]*?(?:"""|$)', "'''": "'''[^]*?(?:'''|$)", char: "'(?:\\\\.[^']{0,8}|[^'\\\\\\n])'" };
 const SLASHES = "\\/\\/[^\\n]*|\\/\\*[^]*?(?:\\*\\/|$)", HASH = "(?<![^\\s;(])#[^\\n]*", NUMBER = "\\b\\d[\\w.]*";
 const family = (comment, quotes, known, more = "") => new RegExp(`(?<c>${comment})|(?<s>${quotes.map(q => QUOTED[q]).join("|")})|(?<n>${NUMBER})|(?<k>${known}${more})`, "g");
+// A shell's colours: besides its comments, strings, numbers and own words, its variables ("v"), its flags (coloured as
+// numbers are), and the command that begins a line or a part of one (after a pipe, ;, &&, a parenthesis or such a word
+// as `then` and `do`), as "f". A word followed by = is a variable being set, not a command. `start`: what may stand
+// before a command; `word`: a command's characters; `ends`: what may follow it.
+const shell = ({ comment, quotes, variable, flag, known, start, word, ends, flags = "gm" }) => new RegExp(`(?<c>${comment})|(?<s>${quotes.map(q => QUOTED[q]).join("|")})`
+    + `|(?<v>${variable})|(?<n>${flag}|${NUMBER})|(?<k>${known})|(?<f>(?<=${start})${word}(?=${ends}))`, flags);
 const FAMILIES = {
     js: family(SLASHES, ['"', "'", "`"], words("async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield interface type enum implements readonly declare namespace as")),
     py: family(HASH, ['"""', "'''", '"', "'"], words("and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case self")),
     rust: family(SLASHES, ['"', "char"], words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while")),
     c: family(SLASHES, ['"', "'"], words("auto bool break case catch char class const constexpr continue default defer delete do double else enum extern false final float for func go goto if import inline int interface long namespace new nil null nullptr override package private protected public return short signed sizeof static struct switch template this throw true try typedef union unsigned using var virtual void volatile while"), "|#\\s*(?:include|define|ifdef|ifndef|endif|pragma|if|else)\\b"),
-    sh: family(HASH, ['"', "'"], words("if then else elif fi for in do done while until case esac function return exit export local readonly set unset shift source")),
+    // Bash and its kin: a console's prompt ("$ ") may stand before a line's command.
+    sh: shell({ comment: HASH, quotes: ['"', "'"], variable: "\\$(?:\\{[^}\\n]*\\}?|[A-Za-z_]\\w*|[0-9@#?$!*-])", flag: "(?<=[\\s(])--?[A-Za-z][\\w-]*",
+        known: words("if then else elif fi for in do done while until case esac function return exit export local readonly set unset shift source"),
+        start: "^[ \\t]*(?:\\$[ \\t]+)?|[|&;(`][ \\t]*|\\b(?:then|do|else|elif|sudo|time|exec|xargs|env|nohup|command)[ \\t]+", word: "[A-Za-z_.~/][\\w.~/:\\\\+-]*", ends: "[ \\t;|&)]|$" }),
+    // PowerShell: its block comments, its variables of a scope ($env:PATH), a cmdlet's parameters as flags; its words in any
+    // case. Its prompt ("PS C:\> ") is no command.
+    ps: shell({ comment: "<#[^]*?(?:#>|$)|(?<![^\\s;(])#[^\\n]*", quotes: ['"', "'"], variable: "\\$(?:\\{[^}\\n]*\\}?|[A-Za-z_]\\w*(?::[A-Za-z_]\\w*)?|[_?$^])", flag: "(?<=\\s)-[A-Za-z][\\w-]*",
+        known: words("begin break catch class continue do else elseif end exit filter finally for foreach function if in param process return switch throw trap try until using while"),
+        start: "^[ \\t]*(?:PS[^\\n>]*>[ \\t]*)?|[|;({][ \\t]*|&[ \\t]+", word: "(?!PS\\b[^\\n>]*>)[A-Za-z_.~\\\\/][\\w.~\\\\/:-]*", ends: "[ \\t;|)}]|$", flags: "gmi" }),
+    // cmd's batch files: REM and :: as comments, %VAR%, %%i and !VAR! as variables, /S as a flag; its words in any case.
+    cmd: shell({ comment: "(?<=^[ \\t]*@?)(?:rem\\b[^\\n]*|::[^\\n]*)", quotes: ['"'], variable: "%%~?[A-Za-z]|%~?\\d|%[A-Za-z_][\\w:~,.=-]*%|![A-Za-z_]\\w*!", flag: "(?<=\\s)(?:\\/[A-Za-z?][\\w:]*|--?[A-Za-z][\\w-]*)",
+        known: words("if else for in do goto call exit not exist defined errorlevel equ neq lss leq gtr geq setlocal endlocal enabledelayedexpansion off"),
+        start: "^[ \\t]*@?|[|&(][ \\t]*|\\b(?:do|else)[ \\t]+", word: "[A-Za-z_.\\\\][\\w.\\\\:-]*", ends: "[ \\t|&)<>]|$", flags: "gmi" }),
     json: family("(?!)", ['"'], words("true false null")),
     html: family("<!--[^]*?(?:-->|$)", ['"', "'"], "<\\/?[A-Za-z][\\w:-]*|\\/?>"),
     css: family("\\/\\*[^]*?(?:\\*\\/|$)", ['"', "'"], "@[\\w-]+|![a-z]+"),
 };
-const NAMES = { js: "js javascript jsx mjs cjs ts typescript tsx", py: "py python", rust: "rs rust", c: "c h cpp c++ cc cxx hpp java cs csharp c# go kotlin kt swift", sh: "sh bash shell zsh console", json: "json jsonc", html: "html htm xml svg vue", css: "css scss less" };
+const NAMES = { js: "js javascript jsx mjs cjs ts typescript tsx", py: "py python", rust: "rs rust", c: "c h cpp c++ cc cxx hpp java cs csharp c# go kotlin kt swift", sh: "sh bash shell zsh console terminal", ps: "ps1 powershell pwsh psm1", cmd: "cmd bat batch", json: "json jsonc", html: "html htm xml svg vue", css: "css scss less" };
 const FAMILY = Object.fromEntries(Object.entries(NAMES).flatMap(([name, langs]) => langs.split(" ").map(lang => [lang, FAMILIES[name]])));
 
-/** Code as pieces to colour: [kind, text] with kind "c" (a comment), "s" (a string), "n" (a number), "k" (one of the
- *  language's words) or "" (the rest). `lang` is a fence's word or a file's ending; one that is not known gives
+/** Code as pieces to colour: [kind, text] with kind "c" (a comment), "s" (a string), "n" (a number, or a shell's flag), "k"
+ *  (one of the language's words), in a shell "f" (a command) and "v" (a variable), or "" (the rest). `lang` is a fence's word or a file's ending; one that is not known gives
  *  the code as one plain piece. */
 export function paint(code, lang) {
     const pattern = FAMILY[String(lang ?? "").toLowerCase().replace(/^.*\./, "")], out = [];

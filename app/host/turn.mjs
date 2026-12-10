@@ -5,6 +5,7 @@ import { TOOLS } from "../tools/index.mjs";
 import { reply } from "../web/figures.js";
 import { decide } from "./allow.mjs";
 import { events, shed } from "./engine-link.mjs";
+import { MOST } from "./jobs.mjs";
 
 /** The ask for a summary of `words` words at most; `kept`: the last messages that stay word for word after it, which it
  *  need not tell again. */
@@ -90,7 +91,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 if (h.flying && !h.flying.begun) { h.flying.begun = Date.now(); tell.told(); } // the prompt is read: the reply is being written
                 if (h.settle) settled({ read_ms: Date.now() - h.settle.since }); // the shortened conversation is read (after a summary, or a shed of the engine's): the reply begins
                 if (b.type === "tool_use") [b.json, b.id] = ["", unused(b.id)];
-                if (into === undefined) items[e.index] = tell.add(b.type === "thinking" ? { t: "think", text: "" } : b.type === "text" ? { t: "text", text: "" } : { t: "tool", id: b.id, name: b.name, json: "", state: "writing" });
+                if (into === undefined) items[e.index] = tell.add(b.type === "thinking" ? { t: "think", text: "" } : b.type === "text" ? { t: "text", text: "", at: Date.now() } : { t: "tool", id: b.id, name: b.name, json: "", state: "writing" });
                 else if (b.type === "text") items[e.index] = into;
             } else if (e.type === "content_block_delta") {
                 const d = e.delta, [key, piece] = d.type === "thinking_delta" ? ["thinking", d.thinking] : d.type === "text_delta" ? ["text", d.text] : d.type === "input_json_delta" ? ["json", d.partial_json] : ["signature", d.signature];
@@ -226,10 +227,13 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
             tell.patch(n, { state: "done", ask: null, result: answer });
             return result(`The user's answer: ${answer}`);
         }
+        // A background command when as many run as may (host/jobs.mjs): refused before the person is asked.
+        if (call.name === "Bash" && call.input.background === true && h.jobs?.full()) return failed(`${MOST} background jobs run already: Stop one first, or run this without background`);
         try {
-            // What the server would run: a call_tool that names no tool of its fails here, before anyone is asked.
+            // What the server would run: a call_tool that names no tool of its fails here, before anyone is asked. Read in
+            // the conversation's own folder of background output is not asked (`output`, allow.mjs).
             const goal = own && h.mcp.offered.target(own, call.input);
-            const need = own ? goal && decide("MCP", { server: h.mcp.name, tool: goal.tool, arguments: goal.args }, h.allowed) : decide(call.name, call.input, h.allowed);
+            const need = own ? goal && decide("MCP", { server: h.mcp.name, tool: goal.tool, arguments: goal.args }, h.allowed) : decide(call.name, call.input, { ...h.allowed, output: h.jobs?.place(h.chat.id) });
             if (need) {
                 tally.asked++;
                 tell.patch(n, { state: "asking", ask: need });
@@ -255,7 +259,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 const done = await offered.run(own, call.input, { signal });
                 if (done.error) return failed(done.text);
                 out = done.text;
-            } else out = await TOOLS[call.name].run(call.input, { ...h.env, signal, chat: h.chat.id });
+            } else out = await TOOLS[call.name].run(call.input, { ...h.env, signal, chat: h.chat.id, call: call.id });
             const { text: words, pictures = [], diff, show } = typeof out === "string" ? { text: out } : out;
             const undo = !!kept && changes.after(call, kept);
             if (show) { reply.shown = true; tell.emit({ type: "show", show }); } // the page opens it beside the chat, without taking the focus
@@ -268,7 +272,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
 
     /** A turn: replies and the calls they make, until a reply makes none, the person stops it, or something fails. */
     async function turn() {
-        const signal = (h.abort = new AbortController()).signal, t0 = Date.now();
+        const signal = (h.abort = new AbortController()).signal, t0 = Date.now(), first = h.chat.items.length; // the turn's items begin there
         const tally = (h.tally = { since: t0, requests: 0, written: 0, wrote: 0, calls: {}, failed: {}, asked: 0, denied: 0, compactions: 0, sheds: 0 });
         tell.told();
         tell.working(true);
@@ -299,6 +303,9 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 }
                 const results = [], reply = {};
                 for (const call of calls) results.push(await act(call, signal, stop === "max_tokens" && call === calls.at(-1), reply));
+                // A background job that has ended since the model was last told: a line with this step's last result.
+                const ended = h.jobs?.told(h.chat.id);
+                if (ended) { const r = results.at(-1); r.content = typeof r.content === "string" ? `${r.content}${r.content.endsWith("\n") ? "\n" : "\n\n"}${ended}` : [...r.content, { type: "text", text: ended }]; }
                 push("user", results);
                 chats.save();
                 if (signal.aborted) throw new Error("stopped");
@@ -321,6 +328,9 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 + `${tally.denied} denied, ${tally.compactions} compactions, ${tally.sheds} sheds, ${h.used} tokens held, ${(tally.took / 1000).toFixed(1)} s`;
             h.log(line);
             keep?.take(line + "\n"); // and in the conversation's log, among the engine's lines (chat-log.mjs)
+            // The turn's end on its last item, which the page shows under it: when it ended, how long it took, and the tokens
+            // its replies wrote in how long, for their speed. Kept with the conversation.
+            if (h.chat.items.length > first) tell.patch(h.chat.items.length - 1, { end: { at: Date.now(), took: tally.took, written: tally.written, wrote: tally.wrote } });
             h.abort = null;
             chats.save();
             tell.told(); // before the end of `busy`, so that the page's line goes from the turn's story straight to its last words

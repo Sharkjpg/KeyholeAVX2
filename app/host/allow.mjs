@@ -1,14 +1,19 @@
 // What a call of the model's needs before it may run: nothing, or the person's word.
+import fs from "node:fs";
 import path from "node:path";
 import { file, port, under } from "../common.mjs";
 import { locate, writable } from "../tools/files.mjs";
+
+/** A path as it really is, links followed, where it is there. */
+const real = p => { try { return fs.realpathSync.native(p); } catch { return p; } };
 
 /** What a call needs before it may run: nothing (null), or the person's word. A question has a kind (command,
  *  site, read, write), the key that an answer "for the session" allows from then on, and whether that answer
  *  is offered. What is never allowed is thrown, in the words the model reads. `s` is what the session allows:
  *
  *  - Read, Glob, Grep inside the working folder: free. Outside it, or through a link that leads out: asked;
- *    for the session, that folder.
+ *    for the session, that folder. Read in the conversation's own folder of background jobs' output (`s.output`,
+ *    host/jobs.mjs): free.
  *  - Write, Edit inside the folder: asked once a session. Outside it, through a link out, in .git or .claude:
  *    never, whatever is allowed (`writable`).
  *  - Bash: every command is asked; for the session, that exact text.
@@ -38,6 +43,7 @@ export function decide(name, a, s) {
     }
     if (name === "Read" || name === "Glob" || name === "Grep") {
         const { target, inside, linked } = locate(name === "Read" ? file(a) : String(a.path ?? "."));
+        if (name === "Read" && s.output && under(target, s.output) && under(real(target), real(s.output))) return null; // not through a link out of it
         if (inside && !linked) return s.wide ? ask("read", target, false) : null;
         return s.folders.some(f => under(target, f)) ? null : ask("read", name === "Read" ? path.dirname(target) : target);
     }

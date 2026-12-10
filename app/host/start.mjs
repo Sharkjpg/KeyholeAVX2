@@ -10,9 +10,11 @@
 // The host's state is one object, `h`, which its parts share: tell.mjs (what the page is told), chats.mjs (the
 // conversations' files), engine-link.mjs (the engine's calls), mcp-link.mjs, turn.mjs (a turn) and routes.mjs (the
 // page's calls), served by server.mjs. With the app (`opts.app`), app.mjs owns the engine.
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { fold, port } from "../common.mjs";
+import path from "node:path";
+import { KEYHOLE, fold, port } from "../common.mjs";
 import { owner } from "../app.mjs";
 import { chatLog } from "./chat-log.mjs";
 import { devServers } from "./dev-server.mjs";
@@ -24,10 +26,14 @@ import { mcpLink } from "./mcp-link.mjs";
 import { previewServer } from "./preview.mjs";
 import { routes } from "./routes.mjs";
 import { serve } from "./server.mjs";
+import { shellClose } from "./shell.mjs";
 import { listed, sent, skills } from "./skills.mjs";
 import { reader } from "./status.mjs";
 import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
+import { jobs } from "./jobs.mjs";
+import { installer } from "./update-install.mjs";
+import { updateChecker } from "./updates.mjs";
 import { watcher } from "./watch.mjs";
 import { toolJob } from "../tools/job.mjs";
 import { listening } from "../tools/listening.mjs";
@@ -51,7 +57,7 @@ export async function start(opts) {
             listening: opts.listening === undefined ? listening(allowed.ports) : opts.listening },
         notes: [], // what the model is told with the person's next message: a change of its own that was undone
         chat: fresh(root), chats: kept(opts.chats), busy: false, abort: null, ready: false, used: 0, shown: "", settle: null, tally: null, flying: null, toldTurn: "",
-        leaving: null, mcp: null, app: null,
+        leaving: null, mcp: null, app: null, next: null, // next: the new version's Keyhole.exe, started as this app quits (an update's restart)
         unclaimed: !!opts.window, // without a window the token goes to whoever started the host, on its standard output
         log: line => opts.quiet || console.error(line),
         quit: () => quit(),
@@ -84,6 +90,13 @@ export async function start(opts) {
     // What the engine's log says goes into the conversation whose turn it is too (chat-log.mjs), where there is a log.
     const keep = opts.log ? chatLog(h, chats) : null, readLog = () => reader(opts.log, opts.effort, keep?.take);
     h.status = readLog();
+    // Background commands (jobs.mjs): each one's row on the page and in its conversation follows how it stands.
+    h.jobs = jobs({ folder: path.join(path.dirname(opts.chats), "jobs"), update(job, view) {
+        const n = job.chat === h.chat.id ? h.chat.items.findIndex(item => item.id === job.call) : -1;
+        if (n >= 0) { tell.patch(n, { job: view }); if (view.state !== "running") chats.save(); }
+        else if (view.state !== "running") chats.change(job.chat, items => { const item = items.find(i => i.id === job.call); if (item) item.job = view; });
+    } });
+    h.env.jobs = h.jobs;
     const files = changes(h, { tell, chats });
     h.files = files.summary; // the side bar's list of files, in every snapshot (tell.mjs)
     const turns = turnsOf(h, { tell, chats, link, mcp, keep, changes: files });
@@ -94,11 +107,22 @@ export async function start(opts) {
     const watch = watcher(h, tell);
     watch.follow();
 
+    // A newer release of Keyhole (updates.mjs), with the app alone: asked for once a launch, only where the app was given a
+    // way to ask (main.mjs gives it the network's fetch; the checks give a fake one, or none), while the setting is on. In a release's
+    // folder it can be installed beside this one (update-install.mjs); the restart into it starts the new Keyhole.exe once
+    // this app's window is gone (one Keyhole.exe runs at a time: started while this window is open, it would bring this
+    // window to the front and end) and quits as the window's close makes the app quit, the engine stopped first.
+    const told = () => h.app && tell.emit({ type: "app", app: h.app.view() });
+    const install = opts.app && installer({ home: opts.app.home ?? KEYHOLE, fetch: opts.app.fetch, settings: opts.app.settings, tell: told, say: line => h.log(line),
+        restart: opts.app.restart ?? (exe => { h.next = exe; if (!shellClose(false)) setTimeout(h.quit, 50); }) }); // the page's call answered first
+    const updates = opts.app ? updateChecker({ file: path.join(path.dirname(opts.app.settings.file), "updates.json"), fetch: opts.app.fetch, install,
+        on: () => opts.app.settings.get().updates !== false, tell: told, say: line => h.log(line) }) : null;
+
     // The Keyhole app (--app): the host owns the engine (app.mjs). A start may name another working folder: the
     // tools then work there, what the session allowed is forgotten, and a conversation of the old folder is kept
     // and a new one begun. A new engine's log is read from its start; when the engine is gone, the host waits for
     // the next one to answer.
-    h.app = opts.app && owner({ ...opts.app, claudeConfig: opts.claudeConfig, log: opts.log, hooks: {
+    h.app = opts.app && owner({ ...opts.app, updates, claudeConfig: opts.claudeConfig, log: opts.log, hooks: {
         emit(e) { tell.emit(e); tell.status(); }, // and the status with it, which follows the app's state: the page never shows the one without the other
         move(dir) {
             if (fold(dir) === fold(h.root)) return;
@@ -118,6 +142,7 @@ export async function start(opts) {
         settings(now) {
             if (h.mcp && now.mcp !== h.mcp.name) mcp.unserve(); // another MCP server, or none: this one ends now
             h.resystem(now.showPreview !== false, now.pickSkills === true); // the tool Show, and the skills' list
+            updates?.changed(); // "Check for updates" turned on asks now if this launch has not, off takes the notice away
         },
         port(number) { h.engine = new URL(`http://127.0.0.1:${number}`); h.allowed.ports[0] = number; }, // the web tools never fetch it
         started() { keep?.started(); Object.assign(h, { status: readLog(), ready: false, used: 0 }); },
@@ -153,9 +178,17 @@ export async function start(opts) {
     };
     await tick();
     const ticking = setInterval(tick, 500);
+    updates?.start();
     function quit() {
         clearInterval(ticking);
         clearTimeout(h.leaving);
+        // The update's new version, once this app's window is gone: it waits for this Keyhole.exe to end, then starts. The
+        // settings file and the conversations' folder this app was given go to it too.
+        if (h.next) {
+            const given = ["--settings", "--chats"].flatMap(name => (process.argv.includes(name) ? [name, process.argv[process.argv.indexOf(name) + 1]] : []));
+            spawn(h.next, given, { cwd: path.dirname(h.next), detached: true, stdio: "ignore" }).on("error", e => h.log(`update: the new version did not start (${e.message})`)).unref();
+            h.next = null;
+        }
         h.abort?.abort();
         for (const res of h.pages) res.end();
         h.pages.clear(); // a turn that is still ending has no page left to tell
@@ -164,6 +197,7 @@ export async function start(opts) {
         h.preview.close();
         watch.stop();
         h.dev.end(); // the dev servers started from the pane, where no job ends them
+        h.jobs.end(); // the background commands, as every command ends with the app
         h.env.job?.end(); // what the commands left running ends now (tools/job.mjs)
         // The app's engine is stopped and the rig free before the host ends (after Claude Code's terminal, if one is open),
         // and the MCP server has ended.

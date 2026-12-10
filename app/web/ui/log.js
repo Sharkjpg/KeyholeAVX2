@@ -2,7 +2,7 @@
 // a host that is gone), what was said and done, and the empty page before anything is. It follows the end while the
 // person is at the end, and stays where they scrolled to otherwise.
 import { base, el, fill, mark, sign } from "./dom.js";
-import { forget, render, writing } from "./items.js";
+import { forget, render, withEnd, writing } from "./items.js";
 import { prose } from "./blocks.js";
 import { page, redraw } from "./page.js";
 
@@ -113,17 +113,26 @@ export function drawLog() {
     drawJump();
 }
 
-/** One item's node, new or changed. `grew`: only its text grew, which a block being written takes in place. */
-export function place(n, grew) {
+/** One item's node, new or changed. `how`: what changed of it, a set of "grew" (only its text grew, which a block being
+ *  written takes in place), "end" (only the line of its turn's end came, which goes under it as it is: a code block
+ *  scrolled sideways stays so) and "whole" (the node is made again). */
+export function place(n, how = new Set(["whole"])) {
     const item = page.state.chat.items[n], node = items.children[n];
     if (!item) return;
-    if (grew && node) {
-        if (item.t === "text") return prose(node, item.text);
-        if (item.t === "think" || item.t === "note") return void (node.querySelector(".think-text").textContent = item.text);
-        if (item.t === "tool" && item.state === "writing") return writing(node, item);
+    if (node && !how.has("whole") && (!how.has("grew") || grown(node.classList.contains("turn-last") ? node.firstChild : node, item))) {
+        if (how.has("end") && item.end && !node.classList.contains("turn-last")) { const next = node.nextSibling; items.insertBefore(withEnd(node, item, n), next); }
+        return;
     }
     if (node) items.replaceChild(render(item, n), node); else items.append(render(item, n));
     if (items.hidden) drawBlank();
+}
+/** An item's node takes its grown text in place, if it can: whether it did. */
+function grown(node, item) {
+    if (item.t === "text") prose(node, item.text);
+    else if (item.t === "think" || item.t === "note") node.querySelector(".think-text").textContent = item.text;
+    else if (item.t === "tool" && item.state === "writing") writing(node, item);
+    else return false;
+    return true;
 }
 redraw.place = place;
 redraw.blank = drawBlank;

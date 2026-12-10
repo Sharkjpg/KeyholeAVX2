@@ -46,7 +46,7 @@ const contrast = selectors => `(() => {
         return ratio >= 4.5 ? "" : selector + ": " + ratio.toFixed(2);
     }).filter(Boolean);
 })()`;
-const TEXTS = [".user-text", ".reply p", ".reply li code", ".reply a", ".reply th", ".reply .code figcaption", ".copy", ".hl-k", ".hl-s", ".hl-n", ".hl-c", ".think summary", ".tool .verb", ".tool .about", ".tool .went",
+const TEXTS = [".user-text", ".reply p", ".reply li code", ".reply a", ".reply th", ".reply .code figcaption", ".code-lang", ".copy", ".hl-k", ".hl-s", ".hl-n", ".hl-c", ".hl-f", ".hl-v", ".reply h4", ".reply blockquote p", ".reply td", ".user .stamp", ".turn-end", ".turn-end .msg-copy", ".think summary", ".tool .verb", ".tool .about", ".tool .went",
     ".top-state .state", ".side .speed .big", ".side h2", ".side .run-model", ".side .run-mode", ".side .run-file", ".side .stat b", ".side .stat span", ".side .run-pill", ".side .legend", ".side .tile-head", ".side .tile-under", ".side .picks-words", ".folder-chip", ".chat-head h1", ".brand", ".new", ".chat .title", ".chat .when", ".asks span", ".under", ".box"];
 const QUESTION = [".ask-title", ".ask .exact", ".ask-why", ".ask-buttons .btn", ".ask-buttons .risky", ".ask-buttons .deny", ".tool.asking .verb", ".tool.asking .went"];
 
@@ -148,7 +148,7 @@ try {
         [["Run once", "Deny", "Allow this exact command for the session", "Stop all questions?"], true, true]);
 
     // The answer in Markdown, with what a page must never make of the model's text: an element, or a link that is a script.
-    fake.script.push({ slow: 30, blocks: [{ text: "## Done\n\nThe page now follows the system's theme:\n\n1. `page.css` takes its colours from **two variables**.\n2. `notes.md` says so.\n\n```js\nconst dark = matchMedia(\"(prefers-color-scheme: dark)\"); // the system's look\nlet steps = 2;\n```\n\n| file | change |\n|---|---|\n| page.css | 3 lines |\n\nSee https://developer.mozilla.org/docs/Web/CSS/color-scheme. <img src=x onerror=\"document.title='owned'\"> [a link](javascript:document.title='owned')\n\nNot checked: the page in a browser." }] });
+    fake.script.push({ slow: 30, blocks: [{ text: "## Done\n\nThe page now follows the system's theme:\n\n1. `page.css` takes its colours from **two variables**.\n2. `notes.md` says so.\n\n```js\nconst dark = matchMedia(\"(prefers-color-scheme: dark)\"); // the system's look\nlet steps = 2;\n```\n\n```bash\nnpm test -- --watch \"$DIR\" # again\nls -la $HOME\n```\n\n> Reload the page to see it.\n\n| file | change |\n|---|---|\n| page.css | 3 lines |\n\nSee https://developer.mozilla.org/docs/Web/CSS/color-scheme. <img src=x onerror=\"document.title='owned'\"> [a link](javascript:document.title='owned')\n\nNot checked: the page in a browser." }] });
     await page.click("Run once");
     await page.until(`!document.querySelector(".btn.stop") && document.querySelector(".reply table")`, "the turn's end");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".tool .went")].at(-1).textContent, document.querySelectorAll(".reply img, .reply script, .reply a[href^='javascript']").length, document.title,
@@ -167,6 +167,41 @@ try {
     await sleep(400);
     assert.deepStrictEqual(await page.run(contrast(TEXTS)), []); // and in the dark one
     await page.shot("5-answer-dark");
+    // A code block's bar: its language, and Copy with its sign, which says for a moment what the copy did.
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".reply .code")].map(c => [c.querySelector(".code-lang").textContent, c.querySelector(".copy").textContent, !!c.querySelector(".copy svg.sign"), c.querySelector(".copy").getAttribute("aria-label")])`),
+        [["js", "Copy", true, "Copy the code"], ["bash", "Copy", true, "Copy the code"]]);
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".reply .code")[1].querySelectorAll(".hl-f, .hl-v, .hl-n, .hl-s, .hl-c")].map(s => s.className.slice(3) + " " + s.textContent)`),
+        ["f npm", "n --watch", "s \"$DIR\"", "c # again", "f ls", "n -la", "v $HOME"]);
+    await page.run(`document.querySelector(".reply .code .copy").click()`);
+    await page.until(`["Copied", "Not copied"].includes(document.querySelector(".reply .code .copy").textContent)`, "the copy's word");
+    await page.until(`document.querySelector(".reply .code .copy").textContent === "Copy"`, "the copy's word to go");
+    // Times: under the message sent its time, and under the turn's last item its end: when, how long it took, how fast it
+    // wrote; the whole date and time on hover.
+    const [stamps, ends, sentText, sentTitle, sentIso, endParts, under, endTitle] = await page.run(`(() => {
+        const sent = document.querySelector(".user .stamp"), end = [...document.querySelectorAll(".turn-end")].at(-1);
+        return [document.querySelectorAll(".user .stamp").length, document.querySelectorAll(".turn-end").length, sent.textContent, sent.title, sent.dateTime,
+            [...end.querySelectorAll(":scope > :not(button)")].map(c => c.textContent), end.parentElement.firstChild === [...document.querySelectorAll(".reply")].at(-1), end.firstChild.title];
+    })()`);
+    assert.deepStrictEqual([stamps, ends, under, endParts.length, endParts[1], endParts[3]], [1, 1, true, 5, "·", "·"]);
+    for (const [text, form] of [[sentText, /^\d{1,2}:\d\d/], [endParts[0], /^\d{1,2}:\d\d/], [endParts[2], /^\d+\.\d s$/], [endParts[4], /^\d+(\.\d)? tok\/s$/], [endTitle, /tokens written in \d+\.\d s$/]]) assert.match(text, form);
+    assert.ok(sentTitle.includes(String(new Date().getFullYear())) && Math.abs(Date.parse(sentIso) - Date.now()) < 600000, sentTitle + " " + sentIso);
+    // Whole messages copied as they were written: the turn's replies as their Markdown (not the drawn page, no thinking, no
+    // calls) by the sign on the line of its end, the person's message by the sign beside its time, which shows on hover
+    // and on keyboard focus. Both are buttons with a name, and say "Copied" with a tick for a moment.
+    await page.run(`navigator.clipboard.writeText = text => { window.copied = text; return Promise.resolve(); }`);
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".msg-copy")].map(b => [b.tagName, b.closest(".user") ? "user" : "turn", b.getAttribute("aria-label"), b.tabIndex, getComputedStyle(b).opacity])`),
+        [["BUTTON", "user", "Copy your message", 0, "0"], ["BUTTON", "turn", "Copy the reply", 0, "1"]]);
+    await page.run(`document.querySelector(".turn-end .msg-copy").click()`);
+    await page.until(`document.querySelector(".turn-end .msg-copy").textContent === "Copied"`, "the reply's copy to say so");
+    const copied = await page.run(`[window.copied, !!document.querySelector(".turn-end .msg-copy svg.sign path[d^='m5 12']")]`);
+    assert.ok(copied[0].startsWith("I will look at the stylesheet first.\n\n## Done\n\nThe page now follows the system's theme:\n\n1. `page.css` takes its colours from **two variables**.")
+        && copied[0].includes("\n```bash\nnpm test -- --watch \"$DIR\" # again\n") && copied[0].endsWith("Not checked: the page in a browser.") && !copied[0].includes("I should read it") && copied[1], JSON.stringify(copied));
+    await page.run(`document.querySelector(".box").focus(); document.querySelector(".user .msg-copy").focus()`);
+    await sleep(250);
+    assert.deepStrictEqual(await page.run(`[document.activeElement.getAttribute("aria-label"), getComputedStyle(document.activeElement).opacity]`), ["Copy your message", "1"]);
+    await page.run(`document.activeElement.click(); document.querySelector(".box").focus()`);
+    await page.until(`window.copied === "Add a dark mode to the page" && document.querySelector(".user .msg-copy").textContent === "Copied"`, "the message's copy");
+    await page.until(`document.querySelector(".user .msg-copy").textContent === "" && document.querySelector(".turn-end .msg-copy").textContent === ""`, "the copies' words to go");
 
     // 3. A command is shown whole and as it is: a mark that turns the writing around is made visible, and a long one
     // cannot be allowed before it has been shown to its end.
@@ -227,6 +262,16 @@ try {
     assert.strictEqual(await page.run(`fetch("/api/open", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify({ id }))} }).then(answer => answer.status)`), 200);
     await sleep(400);
     assert.ok(Math.abs(await page.run(TOP) - before) <= 2 && before > 0, "a full redraw keeps the place");
+    // A conversation saved before the app kept times shows none.
+    const older = "old000-00000000", OPEN = which => `fetch("/api/open", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: ${JSON.stringify(JSON.stringify({ id: which }))} }).then(answer => answer.status)`;
+    fs.writeFileSync(path.join(home, "chats", older + ".json"), JSON.stringify({ v: 1, id: older, title: "Before times", created: 1, updated: 1, folder: fs.realpathSync(folder), undo: {},
+        messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }, { role: "assistant", content: [{ type: "text", text: "Hello." }] }], items: [{ t: "user", text: "hi" }, { t: "text", text: "Hello." }] }));
+    assert.strictEqual(await page.run(OPEN(older)), 200);
+    await page.until(`document.querySelector(".user-text")?.textContent === "hi"`, "the older conversation");
+    assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".user").length, document.querySelectorAll(".stamp, .turn-end").length]`), [1, 0]);
+    assert.strictEqual(await page.run(OPEN(id)), 200);
+    await page.until(`document.querySelectorAll(".user").length > 1`, "the conversation again");
+    fs.rmSync(path.join(home, "chats", older + ".json"));
     await page.run(`document.querySelector(".log").scrollTop = 1e9`);
     // A row the person opens near the end while the reply after it is written moves the end with no scroll: the page
     // follows it all the same.
@@ -350,6 +395,35 @@ try {
     assert.deepStrictEqual(await page.run(`[document.title, document.querySelectorAll("keyhole-tag, [onerror]").length, [...document.querySelectorAll(".user-text")].at(-1).textContent, [...document.querySelectorAll(".think-text")].at(-1).textContent,
         [...document.querySelectorAll(".reply")].at(-2).textContent, [...document.querySelectorAll(".reply")].at(-1).textContent, [...document.querySelectorAll(".tool .about")].at(-1).textContent.includes(${JSON.stringify(tags)})]`),
         [title, 0, "Say " + tags, "Thinking " + tags, "A reply " + tags, "Done " + tags, true]);
+
+    // A background command (host/jobs.mjs), asked for as every command is: its row runs, open, with its last lines, where
+    // its output goes and a Stop; then it says how it ended. Another, stopped from its row, says so.
+    const JOB = `[...document.querySelectorAll(".tool")].at(-1)`;
+    const runOnce = async () => {
+        await page.until(`document.querySelector(".tool.asking .ask-title")?.textContent === "Run this command?"`, "the question before the command");
+        await page.until(`[...document.querySelectorAll(".ask-buttons button")].every(b => !b.disabled)`, "the buttons to come alive");
+        await page.click("Run once");
+    };
+    fake.script.push({ blocks: [{ name: "Bash", input: { command: "echo first line; sleep 2; echo second line", background: true } }] }, { blocks: [{ text: "It runs in the background." }] });
+    await page.say("Start the build in the background");
+    await runOnce();
+    await page.until(`${JOB}.matches(".job-live") && ${JOB}.querySelector(".live-tail").textContent === "first line"`, "the job's row, running");
+    assert.deepStrictEqual(await page.run(`[${JOB}.open, ${JOB}.querySelector(".verb").textContent, /^running \\d+ s$/.test(${JOB}.querySelector(".went").textContent), /^Stop job \\d+$/.test(${JOB}.querySelector("[data-name=job-stop]").textContent),
+        ${JOB}.querySelector(".job-file code").textContent.endsWith(".log") && ${JOB}.querySelector(".job-file code").textContent.includes("jobs"), ${JOB}.querySelectorAll("pre.out:not(.live-tail)").length]`), [true, "Run", true, true, true, 0]);
+    assert.deepStrictEqual(await page.run(contrast([".tool.job-live .went", ".live-tail", ".job-file", ".job-file code", "[data-name=job-stop]"])), []);
+    await page.shot("6b-background-running-dark");
+    await page.until(`!${JOB}.matches(".job-live")`, "the job's end", 8000);
+    assert.deepStrictEqual(await page.run(`[/^exit 0 · \\d+ s$/.test(${JOB}.querySelector(".went").textContent), ${JOB}.querySelector(".went").className, ${JOB}.querySelector(".live-tail").textContent, !!${JOB}.querySelector("[data-name=job-stop]")]`),
+        [true, "went done", "first line\nsecond line", false]);
+    fake.script.push({ blocks: [{ name: "Bash", input: { command: "sleep 30", background: true } }] }, { blocks: [{ text: "A long one." }] });
+    await page.say("And a long one");
+    await runOnce();
+    await page.until(`${JOB}.querySelector(".about").textContent === "sleep 30" && ${JOB}.matches(".job-live") && !document.querySelector(".btn.stop")`, "the long job's row");
+    assert.strictEqual(await page.run(`${JOB}.querySelector(".live-tail").textContent`), "No output yet.");
+    await page.run(`${JOB}.querySelector("[data-name=job-stop]").click()`);
+    await page.until(`/^stopped · \\d+ s$/.test(${JOB}.querySelector(".went").textContent)`, "the job stopped from its row", 8000);
+    assert.deepStrictEqual(await page.run(`[${JOB}.querySelector(".went").className, ${JOB}.querySelector(".live-tail").textContent]`), ["went stopped", "No output."]);
+    await page.shot("6c-background-stopped-dark");
 
     // The host's events redraw the left bar only when what it shows has changed: a conversation's row that has the
     // focus keeps it while the events come.

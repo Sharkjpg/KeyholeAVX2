@@ -3,9 +3,11 @@
 import { keyOf, previewOf, relative } from "../pane/paths.js";
 import { difference, partial } from "../text.js";
 import { coloured, prose } from "./blocks.js";
+import { copyButton } from "./copy.js";
 import { el, exact, fill, number } from "./dom.js";
 import { page, post, redraw } from "./page.js";
 import { question } from "./question.js";
+import { ended, stamp } from "./stamp.js";
 import { viewable } from "./viewer.js";
 
 const opened = new Map(); // which folded parts the person opened or closed, by item
@@ -21,7 +23,7 @@ function fold(n, part, open, summary, ...body) {
 }
 
 // What a call is about, in one line, and how it went.
-const about = (name, a) => ({ Bash: a.command, Glob: a.pattern, Grep: a.pattern, WebSearch: a.query, WebFetch: a.url, Ask: a.question, Skill: a.name }[name]
+const about = (name, a) => ({ Bash: a.command, Glob: a.pattern, Grep: a.pattern, WebSearch: a.query, WebFetch: a.url, Ask: a.question, Skill: a.name, Stop: a.job != null ? `background job ${a.job}` : "" }[name]
     ?? (name.startsWith("mcp__") ? served(name, a) : a.file_path ?? a.path) ?? "");
 // An MCP server's tool: the server, then the tool it runs with its arguments, the tool it reads about, or the words it looks for.
 function served(name, a) {
@@ -30,9 +32,16 @@ function served(name, a) {
         : tool === "find_tools" ? `find ${a.query ?? ""}` : `${tool} ${JSON.stringify(a)}`);
 }
 export const seconds = item => `running ${Math.max(0, Math.round((Date.now() - (running.get(item.id) ?? Date.now())) / 1000))} s`;
+/** How a background job stands (host/jobs.mjs), in its command's row: running, then how it ended. */
+export const jobWords = job => {
+    const s = `${Math.round((job.state === "running" ? Date.now() - job.since : job.ms ?? 0) / 1000)} s`;
+    return { running: `running ${s}`, ended: `exit ${job.code ?? "?"} · ${s}`, stopped: `stopped · ${s}`, gone: "ended with the app" }[job.state] ?? job.state;
+};
+const jobKind = job => (job.state === "running" ? "running" : job.state === "ended" ? (job.code === 0 ? "done" : "error") : "stopped");
 function outcome(item) {
     const result = item.result ?? "";
     if (item.state === "running") return seconds(item);
+    if (item.job && item.state === "done") return jobWords(item.job);
     if (item.state !== "done") return { writing: "writing", waiting: "next", asking: "asks you", error: "failed", denied: "not run" }[item.state];
     if (item.undone) return "undone";
     if (item.diff) { const lines = difference(item.diff); return `+${lines.filter(l => l[0] === "+").length} −${lines.filter(l => l[0] === "-").length}`; }
@@ -45,10 +54,11 @@ function outcome(item) {
     if (item.name === "Show") return "shown";
     if (item.name === "Ask") return "answered";
     if (item.name === "Skill") return "loaded";
+    if (item.name === "Stop") return "stopped";
     return "done";
 }
 // The word before what a call is about: what it does, as the mockup's rows say it.
-const VERBS = { Read: "Read", Write: "Write", Edit: "Edit", Bash: "Run", Glob: "Find", Grep: "Search", WebSearch: "Web search", WebFetch: "Fetch", Show: "Show", Ask: "Asks", Skill: "Skill" };
+const VERBS = { Read: "Read", Write: "Write", Edit: "Edit", Bash: "Run", Glob: "Find", Grep: "Search", WebSearch: "Web search", WebFetch: "Fetch", Show: "Show", Ask: "Asks", Skill: "Skill", Stop: "Stop" };
 
 /** What a call that is still being written will do, as far as its arguments have come: the file's content, an
  *  edit's new text, a command. The block has a scroll of its own and follows its end only while it is at its end. */
@@ -110,10 +120,19 @@ function call(item, n) {
     else if (asking) body.push(question(item), item.ask.kind === "write" && (item.name === "Edit" ? lines({ line: 1, old: String(a.old_string ?? ""), new: String(a.new_string ?? "") }, false) : written())); // with what this call would write
     else {
         if (item.name === "Bash") body.push(el("pre", { class: "exact" }, exact(a.command)));
+        // A background job: its last lines, where its output goes, and its Stop while it runs; its start's words stand in
+        // the model's conversation only.
+        if (item.job) body.push(el("pre", { class: "out live-tail" }, item.job.tail || (item.job.state === "running" ? "No output yet." : "No output.")),
+            el("p", { class: "ask-why job-file" }, "Output: ", el("code", { title: item.job.path }, item.job.path)),
+            item.job.state === "running" && el("button", { type: "button", class: "btn small", "data-name": "job-stop", onclick: async e => {
+                e.currentTarget.disabled = true;
+                const answer = await post("/api/jobs/stop", { n: item.job.n });
+                if (answer.status !== 200) { page.hint = `Not stopped: ${answer.error}.`; redraw.composer(); }
+            } }, `Stop job ${item.job.n}`));
         body.push(written());
         if (item.diff) body.push(lines(item.diff, true));
         if (item.pictures) body.push(item.pictures.map(p => viewable(`data:${p.media_type};base64,${p.data}`, "A picture the model read", String(about(item.name, a)) || "A picture the model read")));
-        if (item.result) body.push(el("pre", { class: "out" + (item.state === "error" || item.state === "denied" ? " bad" : "") }, item.result));
+        if (item.result && !item.job) body.push(el("pre", { class: "out" + (item.state === "error" || item.state === "denied" ? " bad" : "") }, item.result));
         if (item.state === "running") body.push(el("p", { class: "ask-why" }, "Stop ends it."));
         // A write or an edit can be put back while the file is still as this call left it.
         if (item.undo && item.state === "done") body.push(el("button", { type: "button", class: "btn small", onclick: async () => {
@@ -125,19 +144,31 @@ function call(item, n) {
     }
     const verb = item.name.startsWith("mcp__") ? "MCP" : VERBS[item.name] ?? item.name;
     const line = [el("span", { class: "verb" }, verb), el("span", { class: "about" }, exact(String(about(item.name, a)).split("\n")[0])),
-        el("span", { class: "went " + item.state + (item.undone ? " undone" : "") }, outcome(item)), opener(item)];
-    // Open by itself: a question, a failure, a command while it runs, a file while the model writes it.
-    const open = asking || item.state === "error" || (item.state === "running" && item.name === "Bash") || (item.state === "writing" && (item.name === "Write" || item.name === "Edit"));
-    const node = fold(n, "tool " + item.state, open, line, body);
+        el("span", { class: "went " + (item.job && item.state === "done" ? jobKind(item.job) : item.state) + (item.undone ? " undone" : "") }, outcome(item)), opener(item)];
+    // Open by itself: a question, a failure, a command while it runs (in the background too), a file while the model writes it.
+    const live = item.job?.state === "running";
+    const open = asking || item.state === "error" || live || (item.state === "running" && item.name === "Bash") || (item.state === "writing" && (item.name === "Write" || item.name === "Edit"));
+    const node = fold(n, "tool " + item.state + (live ? " job-live" : ""), open, line, body);
     node.dataset.id = item.id;
     if (item.state === "writing") writing(node, item);
     return node;
 }
 
-/** One item of the conversation as a node. */
-export function render(item, n) {
+/** One item of the conversation as a node; the last one of a turn that has ended with the line of its end under it. */
+export const render = (item, n) => withEnd(drawn(item, n), item, n);
+/** A node with the line of its turn's end under it, where its item (the `n`th) has one; with a copy of the turn's replies. */
+export const withEnd = (node, item, n) => (item.end ? el("div", { class: "turn-last" }, node, ended(item.end, said(n) && copyButton({ cls: "msg-copy", label: "Copy the reply", text: () => said(n) }))) : node);
+/** What the model wrote in the turn that ends with the `n`th item, as it wrote it (Markdown): its replies' texts, a blank
+ *  line between them, without its thinking and its calls. */
+function said(n) {
+    const items = page.state.chat.items, texts = [];
+    for (let i = n; i >= 0 && items[i]?.t !== "user"; i--) if (items[i].t === "text" && items[i].text.trim()) texts.unshift(items[i].text.trim());
+    return texts.join("\n\n");
+}
+function drawn(item, n) {
     const state = page.state;
-    if (item.t === "user") return el("div", { class: "user" }, item.pictures?.map(p => viewable(`data:${p.media_type};base64,${p.data}`, "A picture you sent")), el("div", { class: "user-text" }, item.text));
+    if (item.t === "user") return el("div", { class: "user" }, item.pictures?.map(p => viewable(`data:${p.media_type};base64,${p.data}`, "A picture you sent")), el("div", { class: "user-text" }, item.text),
+        el("div", { class: "user-foot" }, copyButton({ cls: "msg-copy", label: "Copy your message", text: () => item.text }), item.at && stamp(item.at)));
     if (item.t === "text") return prose(el("div", { class: "reply" }), item.text);
     if (item.t === "think") return fold(n, "think", false, item.ms != null ? `Thought for ${Math.max(1, Math.round(item.ms / 1000))} s` : state.busy && n === state.chat.items.length - 1 ? "Thinking…" : "Thought",
         el("div", { class: "think-text" }, item.text));

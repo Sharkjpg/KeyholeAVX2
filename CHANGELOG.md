@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### The app (`app/`)
+
+- **Replies read better.** Headings larger with room above them, more air between blocks, tables the column's
+  width with a shaded head and round corners, a quote as a callout, and code blocks under a bar with the language
+  and a Copy button with its sign. A shell's code (bash, PowerShell, cmd) is coloured: commands, flags, strings,
+  variables, comments. The model is asked to answer in that shape: the answer first, steps numbered, code in fenced
+  blocks named by language, tables to compare.
+- **Times.** Each message you send shows its time, and under a turn's end its time, how long it took and how fast
+  it wrote (`05:31 · 48.2 s · 180 tok/s`); the whole date on hover. Kept in the conversation's file; conversations
+  saved before have none.
+- **Copy a whole message.** A copy sign on a turn's line copies what the model wrote as its Markdown; on your own
+  messages, the same sign on hover or keyboard focus.
+- **Update notice.** With the setting **Check for updates** (on), the app asks GitHub for its latest release once at
+  each launch, and says on the Start page when a newer one is out, with its notes and a Download link;
+  the notice can be dismissed for that version. The app's version is in one place, `app/version.mjs`.
+- **Update in one click**, in a release's folder: the zip downloaded with its progress, checked against the
+  release's SHA-256, and unpacked beside the folder that runs (never over it); the models' folder kept; then
+  **Restart into X.Y.Z**. The old folder stays.
+- **Background commands.** The tool Bash takes `background`: the command, asked for as every command is, runs on
+  in the host's job while the model works, its output in a file of the app's own (10 MB at most) that the model reads
+  with Read; the new tool Stop ends one. At most 4 at once. When one ends, the model is told with its next tool result
+  or your next message. The command's row shows the job running with its last lines and a Stop, then how it ended.
+
 ## 0.1.6 (2026-12-10)
 
 A long conversation on Qwen4-35B-A3B's 4-bit-experts file keeps its writing speed past 131,072 tokens, making room

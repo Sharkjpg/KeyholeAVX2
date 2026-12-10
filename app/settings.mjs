@@ -43,6 +43,8 @@ export const PLAIN = {
     folder: { default: "", check: v => (v === "" ? v : folder(v)) },
     look: { default: "dark", check: one(["dark", "light", "system"], "the look") }, // Graphite, the app's own look, is dark
     asks: { default: true, check: yes("whether the model asks first") },
+    // Whether the app asks GitHub for Keyhole's latest release, once at each launch (host/updates.mjs).
+    updates: { default: true, check: yes("whether the app looks for a newer release") },
     // The MCP server whose tools the model may call (app/mcp.mjs), by its name in Claude Code's configuration; "" for
     // none. Only the name's form is checked here: whether the entry is there and on stdio is said where it is chosen.
     mcp: { default: "", check: v => { if (typeof v !== "string" || !(v === "" || /^[A-Za-z0-9_-]{1,64}$/.test(v))) throw refuse("an MCP server is named as in Claude Code's configuration: letters, digits, _ and - only"); return v; } },

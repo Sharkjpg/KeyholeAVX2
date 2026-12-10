@@ -12,6 +12,8 @@ import { about, again, changed, scope, set, settingRow, settingsVersion, takes }
 const GROUPS = ["Memory", "Making room", "Replies", "Exact mode", "Never waiting", "Files and port", "Further switches"];
 const ASKS = { key: "asks", label: "Asks before commands", kind: "bool", default: true, words: ["no", "yes"],
     says: "Whether the model asks first when the app opens: before commands, new sites and files outside the folder. Off, it asks nothing: commands run at once, and a command can do whatever you can do on this PC." };
+const UPDATES = { key: "updates", label: "Check for updates", kind: "bool", default: true,
+    says: "Once at each launch of the app, ask GitHub for Keyhole's latest release, and say on the Start page when a newer one is out. Nothing about you is sent. It changes at once." };
 const LOOK = { key: "look", label: "Look", kind: "choice", default: "dark", choices: [["dark", "Dark"], ["light", "Light"], ["system", "The system's"]],
     says: "The window's look: dark (the app's own), light, or the system's. It changes at once." };
 /** The MCP server whose tools the model may call, by its name among the stdio servers of Claude Code's configuration. */
@@ -86,7 +88,7 @@ export function drawSettings(root, word) {
     const key = JSON.stringify([s, schema, word, settingsVersion(), app.fits?.byFile, app.mcp, app.switches, app.stale, running, sure, pick?.file]);
     if (root.dataset.screen === "settings" && key === drawnFor) return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [key, "settings"];
-    const groups = [["Chat", [ASKS, mcpItem(app, s)]], ...GROUPS.map(group => [group, schema.filter(item => item.group === group)]), ["Window", [LOOK]]];
+    const groups = [["Chat", [ASKS, mcpItem(app, s)]], ...GROUPS.map(group => [group, schema.filter(item => item.group === group)]), ["Window", [LOOK]], ["Updates", [UPDATES]]];
     const loose = schema.filter(item => !GROUPS.includes(item.group));
     if (loose.length) groups.splice(1, 0, ["Model files", loose]);
     const mine = groups.map(([group, items]) => [group, items.filter(item => takes(item, word))]).filter(([, items]) => items.length);
@@ -99,7 +101,7 @@ export function drawSettings(root, word) {
             if (e.key === "Enter") { e.preventDefault(); root.querySelector(".setting:not([hidden]) :is(input, select, button)")?.focus(); }
         } });
     drawn(root,
-        head("Settings", "Kept at once, each by its rule. All but the look and the questions take effect at the engine's next start.",
+        head("Settings", "Kept at once, each by its rule. All but the look, the questions and the check for updates take effect at the engine's next start.",
             n > 0 && el("button", { type: "button", class: "btn", "data-name": "reset-all", onclick: () => {
                 if (!sure) { sure = true; again(); return setTimeout(() => { sure = false; again(); }, 3000); }
                 sure = false;

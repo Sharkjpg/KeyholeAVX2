@@ -6,8 +6,9 @@ web, shows each step, and asks before anything that could do harm. It is one way
 Claude Code, which it can also open on the same engine.
 
 The model, the conversation and your files stay on this PC. What leaves it: a model's files when you ask
-for a download (from its repository on Hugging Face), a search's words to the search engine, and a page
-read from a site you allowed.
+for a download (from its repository on Hugging Face), a search's words to the search engine, a page
+read from a site you allowed, and, while **Check for updates** is on, a question to GitHub for Keyhole's latest
+release, and its zip when you click **Update** ("Updates" below).
 
 ## Starting it
 
@@ -97,6 +98,25 @@ Three bars and the middle:
   long it has run, the tokens it wrote, and that Esc stops it; afterwards the last turn in a few words), or
   one of the app's screens over it. Esc goes back to the chat. An Esc that closes a picture shown whole
   closes the picture and nothing else: the reply goes on.
+
+A reply is drawn from its Markdown, as text and never as HTML (`app/web/text.js`): headings larger with room above
+them, lists, tables the column's width with a shaded head and a line between rows, a quote as a callout on the
+accent's bar, and code blocks under a bar with the language's name and **Copy** (a tick and "Copied" for a moment).
+Code is in colours by its language; a shell's (bash, sh, console, PowerShell, cmd) shows its commands, flags,
+strings, variables and comments. The model's instructions ask for that shape: the answer first, steps as a numbered
+list, code and commands in fenced blocks named by their language, a table to compare, headings only in a long answer.
+
+Under each message you send, faint and small, its time; under the last item of a turn that has ended, its time, how
+long the turn took and how fast its replies were written (`05:31 · 48.2 s · 180 tok/s`, from the turn's own count of
+the tokens written and the seconds spent writing them). The whole date and time, and the tokens, are in the hover
+text. Times are local, written as the system writes them (24-hour unless it uses 12-hour). They are kept in the
+conversation's file (`at` on a message and on a reply, `end` on a turn's last item, in milliseconds); a conversation
+saved by a version before them has none and shows none.
+
+Whole messages can be copied as they were written: the sign at the end of a turn's line copies what the model wrote
+in that turn, its replies' Markdown with a blank line between them (not its thinking, not its calls); the sign beside
+a message's time, shown on hover and on keyboard focus, copies the message. Both say "Copied" with a tick for a moment,
+as a code block's **Copy** does.
 
 ## Files beside the chat
 
@@ -368,7 +388,7 @@ page and in the right bar.
 ## Settings
 
 Every setting the app keeps, a card a group (Chat, Memory, Making room, Replies, Exact mode, Never waiting,
-Model files, Files and port, Further switches, Window), in two columns where the window is wide enough. A setting is
+Model files, Files and port, Further switches, Window, Updates), in two columns where the window is wide enough. A setting is
 a line, its control on the right and under it two lines of what it does, with its default and its range (all of it
 while the setting has the focus, and in its title). A field not set shows, dimmer, the value it has then. The
 settings the chosen start's engine does not take (the start chosen on the Engine screen, named over the cards) fold
@@ -404,11 +424,45 @@ context is "auto" or 32,768, 49,152, 65,536, 98,304, 131,072, or 262,144 for Qwe
 | LoRA adapter (Flash-Next), and one for Qwen4-35B-A3B | none | a GGUF file | merged into the weights at the load (`KEYHOLE_LORA`); each model has its own |
 | Further switches | none | `KEYHOLE_KV16`, `KEYHOLE_KVRAM`, `KEYHOLE_WRITTEN`, `KEYHOLE_SHED_PIN`, `KEYHOLE_SSD_LOG` | variables of the engine's process with no control of their own |
 | Look | dark | dark, light, or the system's | changes at once |
+| Check for updates | on | on or off | whether the app asks GitHub for Keyhole's latest release ("Updates" below); changes at once |
 
 A change is kept at once and checked by its rule; one the rule refuses is said under its row. **N changed ·
 reset** puts every setting back to its default at a second click (a RAM that holds this PC's own figure is not
-counted as changed). All but the look and the questions take effect at the next start; while an engine runs, a
-line says when settings changed since its start, with **Restart with them**.
+counted as changed). All but the look, the questions and the check for updates take effect at the next start;
+while an engine runs, a line says when settings changed since its start, with **Restart with them**.
+
+## Updates
+
+While **Check for updates** is on, the host asks GitHub's API for the latest release of Keyhole
+(`https://api.github.com/repos/iTroy0/Keyhole/releases/latest`) once at each launch of the app, or once it is
+turned on if it was off then, and never again while the app stays open (`app/host/updates.mjs`). The request says
+nothing about you: its only header of its own is `User-Agent: Keyhole`. A failure (no network, GitHub's limit on
+requests) says nothing and is asked again at the next launch.
+
+Where the release's version is later than the app's, the Start page shows **Keyhole X.Y.Z is out** at its top, and
+the top bar a small sign of it that leads there. **What's new** opens the release's notes, drawn as a reply is (as
+text, never as HTML); **Download** opens the release's page in your browser; the cross dismisses the notice for
+that version, and a later release is shown again.
+
+**Update**, in a release's folder only (it holds `Keyhole.exe` and `runtime\node.exe` and no `.git`; a clone is
+updated by git, and there the notice keeps Download alone), installs the release in one click
+(`app/host/update-install.mjs`):
+
+1. It downloads the release's zip, `Keyhole-X.Y.Z-windows-x64.zip`, with its progress shown, and checks its SHA-256
+   against the one GitHub gives for it (the asset's `digest`). A zip that differs is deleted and nothing is unpacked.
+2. It unpacks the zip with Windows' own `tar.exe` beside the folder the app runs from, into the zip's own top
+   folder, `Keyhole-X.Y.Z`, first under the name `Keyhole-X.Y.Z.part` until it is whole. Every name in the zip must be
+   inside that one folder. The folder that runs is never written to; a folder of the new name that is there already
+   is taken as the update if it holds Keyhole whole, and refused otherwise.
+3. Where the setting **Model files** names no folder, it is set to this folder's `models`, so the new version finds
+   the same files. The settings and the conversations are in `%LOCALAPPDATA%\Keyhole` and are shared already.
+4. **Restart into X.Y.Z** closes the window; the app stops the engine and ends as it does when the window is
+   closed, and the new `Keyhole.exe` starts once the old one has ended. The old folder stays as it was: delete it
+   when the new version works, or start its `Keyhole.exe` again to go back.
+
+The app's version is in one place, `app/version.mjs`: the update check compares with it, the MCP server and
+client name themselves by it, and `app/release/pack.mjs` names the zip by it and refuses to pack while
+`engine/Cargo.toml` or `app/native/Cargo.toml` says another.
 
 ## Claude Code
 
@@ -425,7 +479,8 @@ for Windows, as Claude Code itself does.
 | Read | a file's text with line numbers; a picture (png, jpg, gif, bmp); a PDF's pages as pictures | 400 lines or 16,000 characters a call; a picture up to 8 MB; 4 pages a call, and only where poppler's `pdftoppm` is on the PATH (`tools/poppler`, `docs/setup.md`) |
 | Write | creates a file, appends to one, or replaces one | inside the working folder only; a create never overwrites a file from before (a file this session wrote is written anew); a replace by less than half of the file asks the model again |
 | Edit | replaces a text in a file by another | the old text must be in the file exactly once, unless it says "all" |
-| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running (a server, a browser) runs until the app closes, then ends with it; on Windows its result also says what began or stopped listening on a port since the conversation was last told, with the program and its command line, so that the model does not start a second server on a port the first still holds |
+| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running (a server, a browser) runs until the app closes, then ends with it; on Windows its result also says what began or stopped listening on a port since the conversation was last told, with the program and its command line, so that the model does not start a second server on a port the first still holds; with `background`, the command runs on in the background ("Background commands" below) |
+| Stop | ends a background command by its job's number, with all it started | the jobs of this conversation |
 | Glob, Grep | lists files by a pattern; finds lines by a regular expression | 200 files, 100 lines; `.git`, `node_modules`, `target` and the like are passed over; no link is followed |
 | WebSearch | a search's first 8 results (DuckDuckGo's HTML page) | may be refused by the search engine |
 | WebFetch | a web page as text | 6,000 characters a call; http and https only |
@@ -434,12 +489,29 @@ for Windows, as Claude Code itself does.
 | Skill | loads a skill by its name ("Skills" below) | offered while the setting **Let the model pick skills** is on |
 | an MCP server's | the tools of the one server the settings name, or three tools that find, describe and call them ("An MCP server" below) | its text, 16,000 characters a call |
 
+### Background commands
+
+A command the model gives `background` (a server, a long build) is asked for as every command is, then runs on
+while the model goes on working (`app/host/jobs.mjs`). The call answers at once with the job's number and the file
+its output goes to, which the model reads with Read. That file is the app's own, outside the working folder, in
+`%LOCALAPPDATA%\Keyhole\jobs\ID\N.log` (`ID` the conversation's), so the project is not littered; it stops
+growing at 10 MB, with a line that says so, while the job runs on. At most 4 jobs run at once; a fifth is refused
+before you are asked.
+
+The command's row shows the job: open while it runs, with its last lines, where its output goes and **Stop job N**;
+then `exit X · S s`, or that it was stopped. The tool **Stop** ends a job, with everything it started, as the row's
+button does. A turn's end does not end a job; the app's end does, as it ends every command.
+
+When a job ends, the model is told in one line, `Background job N (COMMAND) ended: exit X after S s; output: PATH`,
+with its last 3 lines of output: with the next tool result while it is still working, or else with your next
+message. No turn starts by itself. A job you stop from its row is told the same way; one the model stops is not.
+
 ## What it may do, what it asks, what it never does
 
 | The model wants to | By default |
 |---|---|
 | read, list or search inside the working folder | it does, without asking |
-| read outside the working folder, or through a link that leads out of it | you are asked |
+| read outside the working folder, or through a link that leads out of it | you are asked (but the output of this conversation's background commands, which Read reads without asking) |
 | create or change a file inside the working folder | you are asked once in a session, with the folder named |
 | write outside the working folder, through a link out of it, or into `.git` or `.claude` | never, whatever you allowed |
 | run a command | you are asked, every time, with the command shown |
@@ -772,6 +844,8 @@ browser must not be able to reach it.
 | a conversation's engine log | beside its file, `ID.log` | the engine's log lines of its turns, each engine start's own lines first (the load, the experts in VRAM), and the host's line of each turn: counts and seconds, never what was said; kept across starts of the engine, deleted with the conversation; `python -I lab/logparts.py` reads it |
 | the app's settings | `%LOCALAPPDATA%\Keyhole\settings.json` | the last start's choices, the folders started in, the settings, the look; written whole and renamed |
 | this PC's loads | `%LOCALAPPDATA%\Keyhole\loads.json` | the last load's line for each mode and context: experts in VRAM and RAM, the VRAM budget, seconds, the drive's rate |
+| the release dismissed | `%LOCALAPPDATA%\Keyhole\updates.json` | the version whose notice was dismissed ("Updates" above) |
+| background commands' output | `%LOCALAPPDATA%\Keyhole\jobs\ID\N.log` | what each background job wrote, 10 MB at most a job; deleted with its conversation |
 | the GPU's resets told | `%LOCALAPPDATA%\Keyhole\resets.json` | the time of the app's last look at Windows' logs, and the ids of the reports it has told |
 | the window's WebView2 data | `%LOCALAPPDATA%\Keyhole\window\` | what WebView2 keeps for `Keyhole.exe`'s window: the page's storage (among it the pane's width, Wrap, Unified or Side by side, and the right bar's tab) and cache; no extensions, no account |
 | the Edge window's browser profile | `%LOCALAPPDATA%\Keyhole\chat-window\` | what Edge or Chrome keeps for a profile (`Keyhole.cmd`); no extensions, no account |
@@ -786,14 +860,15 @@ session" allowed is kept nowhere: it ends with the window.
 ## Checking it
 
 ```
-node app/tests/host.mjs          # the host: tools, questions, the server's refusals, compaction, an MCP server; a scripted engine, no model
+node app/tests/host.mjs          # the host: tools, questions, the server's refusals, compaction, background commands, an MCP server; a scripted engine, no model
 node app/tests/app.mjs           # the app's hold on the engine: starts, stops, restarts, the rig, the settings' rules, Claude Code's terminal, the GPU's resets
 node app/tests/models.mjs        # downloads by file (a pause and the range that goes on, a shared shard linked, a file that differs, a cancel, the queue of one at a time, the room refused), a check, a delete, writing anew (a shared shard linked to the copy), a file made by a stand-in of the engine (its check, its link, a stop)
 node app/tests/claude-tools.mjs  # the tools for Claude Code: the web (with a server of its own), the file writer
 node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome without a window, both looks, narrow; tags in what is written stay text
-node app/tests/app-page.mjs      # the app's screens the same way: Start, the Settings screen and its filter, the Engine screen, the models, a stop, an engine that ends
+node app/tests/app-page.mjs      # the app's screens the same way: Start, the Settings screen and its filter, the Engine screen, the models, a stop, an engine that ends, the notice of a newer release
 node app/tests/pane.mjs [--shots DIR]   # the preview pane: the host's record of changes, a file's text, a save over a change not seen, an undo that asks, nothing outside the folder, the preview's server and its refusals, the watch, Show, a reply's code block, the network switched off; then the Files list, Open, Code, Edit, a change under an edit, Changes, Esc, the live preview (sandbox, console, widths, a reload, Markdown, a picture), the code blocks' Preview, the network switch, JSON, CSV and a PDF, in the browser
 node app/tests/shell.mjs         # the host's link to Keyhole.exe: its address, the dialogs it asks for and their answers, its end when the link ends
+node app/tests/updates.mjs       # the check for a newer release, with a fake GitHub: versions, the answer read, the setting off, failures, a dismissed release; the update in one click with a zip made there (a release's folder only, a checksum that differs refused, unpacked beside, the models' folder, the host's restart into it)
 node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at the window's first size (1240 by 860), at 760 by 860 and at the least (480 by 560), the side bars over the chat, and at a zoom of 125%, with the scripted engine's demo; under each, a text under 4.5:1, one cut with no sign, or a control past the window's edge; with --native in Keyhole.exe's window
 node app/tests/measure-app.mjs [--native app/native/target/release/Keyhole.exe]   # what the window (Edge's, or Keyhole.exe's) and the host take of memory and the GPU
 node app/mcp.mjs count NAME      # an MCP server of ~/.claude.json: its tools, their definitions' characters, what the model is offered

@@ -29,8 +29,11 @@ export const TOOLS = {
         run: a => write(file(a), String(a.content ?? ""), a.mode ?? "", String(a.cut_by_limit ?? "")) },
     Edit: { description: "Change a file: replace old_string, copied exactly from the file and found there once, by new_string. replace_all changes every place it is found.",
         properties: { file_path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" }, replace_all: { type: "boolean" } }, required: ["file_path", "old_string", "new_string"], run: edit },
-    Bash: { description: "Run a command in Git Bash, in the working folder. The user sees the command first and may refuse it. timeout: seconds, 120 unless given.",
-        properties: { command: { type: "string" }, timeout: { type: "integer" } }, required: ["command"], run: bash },
+    Bash: { description: "Run a command in Git Bash, in the working folder. The user sees the command first and may refuse it. timeout: seconds, 120 unless given. background: true for a server or a long build: returns at once with a job number and an output file to Read.",
+        properties: { command: { type: "string" }, timeout: { type: "integer" }, background: { type: "boolean" } }, required: ["command"], run: bash },
+    // A background job of Bash's (host/jobs.mjs), ended with all it started.
+    Stop: { description: "Stop a background job by its number.", properties: { job: { type: "integer" } }, required: ["job"],
+        run: (a, env) => { if (!env.jobs) throw new Error("there are no background jobs here"); return env.jobs.stop(Math.trunc(Number(a.job)), { chat: env.chat ?? "", by: "model" }); } },
     Glob: { description: "List files by a pattern such as **/*.js or src/*.{ts,tsx}, newest first. path: the folder to look in.",
         properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"], run: glob },
     Grep: { description: "Search the text of files by a regular expression: gives file:line: text. path: a file or a folder; glob: which files (*.rs).",

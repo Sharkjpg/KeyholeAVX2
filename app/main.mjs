@@ -51,7 +51,8 @@ if (args.includes("--app")) {
     const settings = store(value("--settings", path.join(data, "settings.json")));
     const was = settings.get();
     process.chdir(was.folder || (fs.mkdirSync(documents("Keyhole"), { recursive: true }), documents("Keyhole")));
-    more = { app: { repo: KEYHOLE, bash, settings, ...(shell && { dialog: shellDialog }) }, engine: `http://127.0.0.1:${was.port}`, log: path.join(KEYHOLE, "results", "cache", "code.log"), effort: was.effort };
+    // `fetch`: the app may ask GitHub for its latest release (app/host/updates.mjs), while its setting says so.
+    more = { app: { repo: KEYHOLE, bash, settings, fetch, ...(shell && { dialog: shellDialog }) }, engine: `http://127.0.0.1:${was.port}`, log: path.join(KEYHOLE, "results", "cache", "code.log"), effort: was.effort };
 }
 const host = await start({ engine: value("--engine", "http://127.0.0.1:8080"), ctx, effort, log: value("--log", ""), bash,
     chats: value("--chats", path.join(data, "chats")), window: windowed || shell, ...more });

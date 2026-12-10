@@ -20,6 +20,11 @@ export function shellEnv(env) {
 export async function bash(a, env) {
     if (!String(a.command ?? "").trim()) throw new Error("no command");
     if (!env.bash) throw new Error("Git for Windows' bash was not found on this PC: commands cannot run");
+    // In the background (host/jobs.mjs): the job's number and its output's file, at once.
+    if (a.background === true) {
+        if (!env.jobs) throw new Error("background commands run in the app's chat only");
+        return env.jobs.start(String(a.command), { chat: env.chat ?? "", call: env.call ?? "", env });
+    }
     const seconds = Math.min(600, Math.max(1, Math.trunc(Number(a.timeout) || 120)));
     const done = await run(env.bash, ["-c", String(a.command)], { seconds, signal: env.signal, env: shellEnv(env), shell: true, job: env.job });
     const ports = env.listening ? await env.listening.told(env.chat ?? "") : ""; // what began or stopped listening (listening.mjs)

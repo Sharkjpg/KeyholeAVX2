@@ -13,6 +13,7 @@ import { speedFigures, speedGraphs, speedTable } from "../ui/speeds.js";
 import { coming, fitMark, gb, itemOf, making, tagsOf } from "./files.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
 import { changed, scope, settingRow, settingsVersion, takes } from "./setting-row.js";
+import { updateNotice } from "./update.js";
 
 let draft = null, wide = { folder: "", why: "" }, said = "", begun = false, choosing = false, drawnFor = [];
 /** The start chosen here, by its mode's word: the Settings screen folds away the settings its engine does not take. */
@@ -277,7 +278,7 @@ export function drawEngine(root) {
     // typed in, would be taken away by a drawing: while one of the screen's fields has the focus, only a change of the
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
-        JSON.stringify(settings), app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits)].join("|");
+        JSON.stringify(settings), app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update)].join("|");
     const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
     if (root.dataset.screen === "engine" && chosen === drawnFor[0] && (moving === drawnFor[1] || typing)) return; // drawn already, and the screen is still this one
@@ -286,6 +287,7 @@ export function drawEngine(root) {
         const firstRun = !Object.keys(app.loads ?? {}).length;
         return drawn(root,
             head(running(app) ? "Restart with other choices" : "Start the engine", firstRun && files?.length ? lede(app) : null),
+            updateNotice(app),
             app.phase === "ended" && el("p", { class: "notice bad", role: "alert" }, el("b", {}, "The engine stopped by itself. "), "Its log's last word: ", el("span", { class: "said-words" }, app.why), ".",
                 app.reset?.when === "end" && app.reset.list.length > 0 && [el("br"), el("b", {}, "Windows reset the GPU: "), resetWords(app.reset.list), "."]),
             choices(app),
@@ -299,6 +301,7 @@ export function drawEngine(root) {
         head("Engine", ready ? `${what}${now ? `: ${now}` : ""}` : progress(app),
             el("button", { type: "button", class: "btn", onclick: () => { choosing = true; again(); } }, "Restart with other choices"),
             el("button", { type: "button", class: "btn danger", "data-name": "stop", onclick: () => post("/api/app/stop") }, app.phase === "waiting" ? "Stop waiting" : "Stop")),
+        updateNotice(app),
         app.phase === "waiting" && el("p", { class: "notice warm" }, el("b", {}, "Waiting for the rig: "), el("span", { class: "said-words" }, app.holder), ". Two engines do not fit in this PC's memory."),
         app.reset?.when === "start" && app.reset.list.length > 0 && el("p", { class: "notice warm" }, el("b", {}, "Windows reset the GPU before this start: "), resetWords(app.reset.list), ". The engine's log has a line for each."),
         app.stale && el("p", { class: "notice calm" }, "Settings changed since this engine started: they are taken at a restart. ", el("button", { type: "button", class: "link", onclick: () => { choosing = true; again(); } }, "Restart with them")),

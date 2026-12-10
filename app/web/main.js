@@ -5,7 +5,7 @@
 import { apply, call, listen } from "./state.js";
 import { composer, drawComposer, focusBox } from "./ui/composer.js";
 import { el } from "./ui/dom.js";
-import { running, seconds } from "./ui/items.js";
+import { jobWords, running, seconds } from "./ui/items.js";
 import { drawLine, soon } from "./ui/line.js";
 import { change, chatHead, drawHead, drawLog, log, place, runningRows, strips } from "./ui/log.js";
 import { divider, heard, live, pane, unsaved } from "./pane/pane.js";
@@ -35,18 +35,20 @@ redraw.rail = drawRail;
 redraw.focus = focusBox;
 
 // The host's events. A reply's text comes many times a second: what it touched is brought up to date once a frame,
-// a block that only grew in place, anything else by a new node for that item. The bars and the screens are drawn
-// again for every event but those of the conversation's items.
+// a block that only grew in place, the line of a turn's end put under its node, anything else by a new node for that
+// item. The bars and the screens are drawn again for every event but those of the conversation's items.
 const touched = new Map();
 function flush() {
-    change(() => { for (const [n, only] of touched) place(n, only); });
+    change(() => { for (const [n, how] of touched) place(n, how); });
     touched.clear();
     live(); // a file the model writes, shown in the pane as it comes
     drawTop(); // the engine's word follows the conversation's items too: a question, a note on making room
 }
-const touch = (n, grew) => {
+/** An item to draw again at the next frame; `how` it changed: "grew" (its text), "end" (the line of its turn's end came) or
+ *  "whole" (anything else), gathered until then (log.js, `place`). */
+const touch = (n, how) => {
     if (!touched.size) requestAnimationFrame(flush);
-    touched.set(n, grew && touched.get(n) !== false); // false: more than its text changed
+    touched.set(n, (touched.get(n) ?? new Set()).add(how));
 };
 function on(e) {
     // The hardware's loads, each second while the engine runs (app.mjs): into the app's view, for the panels alone.
@@ -56,7 +58,7 @@ function on(e) {
     if (e.type === "state") { drawHead(); drawRail(); drawLog(); drawComposer(); redraw.marks?.(); if (document.activeElement === document.body) focusBox(); }
     else if (n !== undefined) {
         if (e.type === "patch" && e.patch.state) e.patch.state === "running" ? running.set(st.chat.items[n].id, Date.now()) : running.delete(st.chat.items[n].id); // a call's start, kept while it runs
-        touch(n, e.type === "delta");
+        touch(n, e.type === "delta" ? "grew" : e.type === "patch" && Object.keys(e.patch).join() === "end" ? "end" : "whole");
         if (asking) said.textContent = "The model asks for your permission.";
         return soon();
     } else if (e.type === "busy") {
@@ -64,7 +66,7 @@ function on(e) {
         if (!e.busy) {
             said.textContent = "The reply has ended.";
             // A thinking that a stop or a failure cut off has no time of its own: it said "Thinking…" while the turn ran.
-            st.chat.items.forEach((item, i) => item.t === "think" && item.ms == null && touch(i, false));
+            st.chat.items.forEach((item, i) => item.t === "think" && item.ms == null && touch(i, "whole"));
         }
     }
     else if (e.type === "status") { redraw.blank(); drawComposer(); }
@@ -85,6 +87,7 @@ setInterval(() => {
     drawScreens();
     drawSide();
     for (const node of runningRows()) node.querySelector(".went").textContent = seconds({ id: node.dataset.id });
+    for (const node of document.querySelectorAll(".tool.job-live")) { const job = page.state.chat.items.find(i => i.id === node.dataset.id)?.job; if (job) node.querySelector(".went").textContent = jobWords(job); } // a background job's seconds
 }, 1000);
 setInterval(() => page.state.busy && drawLine(), 250);
 // Esc stops a reply; a question is answered by its buttons alone. An Esc that closes a picture shown whole, or that

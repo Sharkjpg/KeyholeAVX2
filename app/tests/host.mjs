@@ -333,8 +333,15 @@ try {
     let items = await p.turn("What is the colour of the day?");
     assert.deepStrictEqual(items.map(i => [i.t, i.text ?? i.result, i.state]), [["user", "What is the colour of the day?", undefined], ["think", "I should read it.", undefined], ["tool", "1\tThe colour of the day is teal.\n", "done"], ["text", "It is teal.", undefined]]);
     assert.deepStrictEqual([items[2].name, items[2].input, items[2].json, typeof items[1].ms], ["Read", { file_path: "note.txt" }, undefined, "number"]);
+    // Times: when the message was sent and when the reply began, and on the turn's last item its end (when, how long, the
+    // tokens written in how long), all in the conversation's file too; the thinking and the call have none.
+    const sentAt = items[0].at, turnEnd = items[3].end;
+    assert.ok(sentAt > Date.now() - 60000 && items[3].at >= sentAt && turnEnd.at >= items[3].at && turnEnd.took >= 0 && turnEnd.written > 0 && turnEnd.wrote >= 0, JSON.stringify([sentAt, items[3].at, turnEnd]));
+    assert.deepStrictEqual([Object.keys(turnEnd), items[1].at, items[2].at, items[2].end], [["at", "took", "written", "wrote"], undefined, undefined, undefined]);
+    const keptItems = JSON.parse(fs.readFileSync(path.join(chats, p.state.chat.id + ".json"), "utf8")).items;
+    assert.deepStrictEqual([keptItems[0].at, keptItems[3].at, keptItems[3].end], [sentAt, items[3].at, turnEnd]);
     const [first, second] = fake.seen;
-    assert.deepStrictEqual([first.max_tokens, first.output_config, first.stream, first.tools.map(t => t.name)], [8192, { effort: "medium" }, true, ["Read", "Write", "Edit", "Bash", "Glob", "Grep", "WebSearch", "WebFetch", "Show", "Ask"]]);
+    assert.deepStrictEqual([first.max_tokens, first.output_config, first.stream, first.tools.map(t => t.name)], [8192, { effort: "medium" }, true, ["Read", "Write", "Edit", "Bash", "Stop", "Glob", "Grep", "WebSearch", "WebFetch", "Show", "Ask"]]);
     // A reply's room by the effort, low to max: at xhigh and max twice the effort's cap, never more than half of the context.
     assert.deepStrictEqual([32768, 65536, 131072].map(c => EFFORTS.map(e => reply(c, e))), [[8192, 8192, 8192, 16384, 16384], [16384, 16384, 16384, 16384, 32768], [32768, 32768, 32768, 32768, 32768]]);
     assert.deepStrictEqual(Object.keys(first.tools[1].input_schema.properties), ["file_path", "mode", "content", "cut_by_limit"]); // the path and the mode before the content; the engine's mark declared
@@ -342,8 +349,9 @@ try {
     assert.strictEqual(first.system, instructions(root, /Today is (\S+)\.\n/.exec(first.system)[1])); // nothing in it but the folder and the day
 
     for (const said of ["Do what was asked, fully, in the simplest form that works, and add nothing that was not asked for.", "Before you change a file, Read the part that will change, and quote old_string from what Read shows.",
-        "never through a shell command or a script that patches them", "Older steps of this conversation may be shown to you shortened: take a file's text from the file, not from what you wrote earlier."]) assert.ok(first.system.includes(said), said);
-    assert.ok(first.system.length - root.length < 1300, "the system text is short: it is in every prompt");
+        "never through a shell command or a script that patches them", "Older steps of this conversation may be shown to you shortened: take a file's text from the file, not from what you wrote earlier.",
+        "Use Markdown: the answer first, steps as a numbered list, code and commands in fenced blocks named by language (```bash)", "- Be brief"]) assert.ok(first.system.includes(said), said);
+    assert.ok(first.system.length - root.length < 1450, "the system text is short: it is in every prompt");
     assert.strictEqual(JSON.stringify([second.system, second.tools]), JSON.stringify([first.system, first.tools])); // the same bytes: the engine keeps its context
     assert.deepStrictEqual(second.messages, [
         { role: "user", content: [{ type: "text", text: "What is the colour of the day?" }] },
@@ -467,7 +475,8 @@ try {
     items = await p.turn("a smaller engine");
     assert.deepStrictEqual([items.at(-1).text, fake.seen.at(-1).max_tokens], ["with less", 2768]);
     fake.script.push({ refuse: "prompt is too long: 40000 tokens > 32767 maximum" });
-    assert.deepStrictEqual((await p.turn("too long")).at(-1), { t: "note", kind: "error", text: "prompt is too long: 40000 tokens > 32767 maximum" });
+    const { end: failedEnd, ...failed } = (await p.turn("too long")).at(-1); // a turn that failed ends on its note
+    assert.deepStrictEqual([failed, failedEnd.written], [{ t: "note", kind: "error", text: "prompt is too long: 40000 tokens > 32767 maximum" }, 0]);
     fake.script.push({ stop: "max_tokens", blocks: [{ text: "half an ans" }] });
     assert.deepStrictEqual((await p.turn("a long answer")).at(-1).kind, "cut");
 
@@ -477,7 +486,7 @@ try {
     await p.until(s => s.chat.items.at(-1).text === "one", "the reply's first part");
     await p.post("/api/stop");
     await p.until(s => !s.busy, "the stop");
-    assert.deepStrictEqual(p.items().slice(-2), [{ t: "text", text: "one" }, { t: "note", kind: "stopped", text: "Stopped." }]);
+    assert.deepStrictEqual(p.items().slice(-2).map(({ at, end, ...item }) => [item, typeof at, typeof end]), [[{ t: "text", text: "one" }, "number", "undefined"], [{ t: "note", kind: "stopped", text: "Stopped." }, "undefined", "object"]]);
     assert.deepStrictEqual([p.state.turn.how, p.state.turn.written], ["stopped", 0]); // a reply stopped half-way has no usage, and this host reads no log
     fake.script.push({ blocks: [{ text: "after the stop" }] });
     await p.turn("and on");
@@ -491,6 +500,85 @@ try {
     await p.until(s => !s.busy, "the stop");
     assert.ok(Date.now() - t0 < 8000 && /\[stopped by the user\]/.test(p.items().at(-2).result), "the command was killed");
     assert.deepStrictEqual(fake.script.splice(0).length, 1); // the reply after the command was never asked for
+
+    // 8b. Background commands (jobs.mjs): asked for as every command is, then started, the call answering at once with the
+    // job's number and its output's file, which is outside the working folder and which Read reads unasked. A job's end
+    // is told to the model with its turn's next tool result, or with the person's next message; Stop ends one (the
+    // model's, or the person's from the page); 4 run at most; a file stops at 10 MB; the host's end ends them.
+    await p.post("/api/allow", { all: false });
+    const outputs = path.join(path.dirname(chats), "jobs", p.state.chat.id), jobOf = id => p.items().find(i => i.id === id)?.job;
+    const background = (command, ...after) => fake.script.push({ blocks: [{ name: "Bash", input: { command, background: true } }] }, ...after);
+    const startedBy = result => { const m = /^Background job (\d+) started\. Its output goes to (.+): Read it there\. Stop ends the job\.$/.exec(result); assert.ok(m, result); return [+m[1], m[2]]; };
+    background("echo started; sleep 2; echo finished", { blocks: [{ text: "it runs" }] });
+    t0 = Date.now();
+    items = await p.turn("start it in the background", ["once"]); // asked first, as a command is
+    const [first9, out9] = startedBy(items[1].result);
+    assert.ok(Date.now() - t0 < 1800 && items[1].state === "done" && jobOf(items[1].id).state === "running", "the call answers at once, while the job runs");
+    assert.deepStrictEqual([path.dirname(out9), out9.toLowerCase().startsWith(root.toLowerCase())], [outputs, false]);
+    const started9 = items[1].id;
+    await p.until(() => jobOf(started9).tail === "started", "the job's first line on its row"); // the row follows its output
+    fake.script.push({ blocks: [{ name: "Read", input: { file_path: out9 } }] }, { blocks: [{ text: "read" }] });
+    items = await p.turn("read its output"); // not asked: the conversation's own output folder
+    assert.deepStrictEqual([items[1].state, items[1].result.split("\n")[0], jobOf(started9).state], ["done", "1\tstarted", "running"]);
+    // Its end after the turn: told with the next message, before the person's words; the row says how it ended.
+    const row9 = p.items().find(i => i.result?.startsWith(`Background job ${first9} `));
+    await p.until(() => jobOf(row9.id).state === "ended", "the job's end");
+    assert.deepStrictEqual([jobOf(row9.id).code, jobOf(row9.id).tail, jobOf(row9.id).ms >= 2000], [0, "started\nfinished", true]);
+    fake.script.push({ blocks: [{ text: "noted" }] });
+    await p.turn("what happened?");
+    const seconds9 = text => text.replace(/after \d+ s/, "after S s"); // a job's seconds, with its start's
+    assert.deepStrictEqual(fake.seen.at(-1).messages.at(-1).content.map(b => seconds9(b.text)), [`Background job ${first9} (echo started; sleep 2; echo finished) ended: exit 0 after S s; output: ${out9}\n  started\n  finished`, "what happened?"]);
+    await p.post("/api/allow", { all: true });
+    // Its end while the model works: told with the turn's next tool result, once.
+    background("sleep 1; echo one", { blocks: [{ name: "Bash", input: { command: "sleep 3; echo two" } }] }, { blocks: [{ text: "both" }] });
+    items = await p.turn("one in the background, one not");
+    const [second9, out10] = startedBy(items[1].result);
+    assert.deepStrictEqual(fake.seen.at(-1).messages.at(-1).content.map(b => seconds9(b.content)), [`two\n\nBackground job ${second9} (sleep 1; echo one) ended: exit 0 after S s; output: ${out10}\n  one`]);
+    fake.script.push({ blocks: [{ text: "ok" }] });
+    await p.turn("and now?");
+    assert.deepStrictEqual(fake.seen.at(-1).messages.at(-1).content.map(b => b.text), ["and now?"]); // told once
+    // Four at once at most: a fifth is refused before it is asked; Stop, the model's, ends one with all it started, and its
+    // end is not told again; the page's Stop ends another, which is told.
+    background("sleep 30", { blocks: [{ name: "Bash", input: { command: "sleep 31", background: true } }, { name: "Bash", input: { command: "sleep 32", background: true } }, { name: "Bash", input: { command: "sleep 33", background: true } },
+        { name: "Bash", input: { command: "sleep 34", background: true } }] }, { blocks: [{ text: "four" }] });
+    items = await p.turn("five in the background");
+    const four = items.filter(i => i.name === "Bash" && i.state === "done").map(i => startedBy(i.result)[0]), fifth = items.filter(i => i.name === "Bash").at(-1);
+    assert.deepStrictEqual([four.length, fifth.state, fifth.result], [4, "error", "4 background jobs run already: Stop one first, or run this without background"]);
+    t0 = Date.now();
+    fake.script.push({ blocks: [{ name: "Stop", input: { job: four[0] } }] }, { blocks: [{ text: "stopped" }] });
+    items = await p.turn("stop the first");
+    assert.match(items[1].result, new RegExp(`^Background job ${four[0]} stopped after \\d+ s; output: `));
+    assert.ok(Date.now() - t0 < 6000 && jobOf(p.items().find(i => i.result?.startsWith(`Background job ${four[0]} `)).id).state === "stopped");
+    fake.script.push({ blocks: [{ name: "Stop", input: { job: 999 } }] }, { blocks: [{ text: "none" }] });
+    assert.deepStrictEqual((await p.turn("stop a job there is none of"))[1].result, "there is no background job 999 in this conversation");
+    assert.deepStrictEqual(await p.post("/api/jobs/stop", { n: four[1] }), { status: 200 });
+    assert.deepStrictEqual(await p.post("/api/jobs/stop", { n: 999 }), { status: 400, error: "there is no background job 999 in this conversation" });
+    for (const n of four.slice(2)) await p.post("/api/jobs/stop", { n });
+    fake.script.push({ blocks: [{ text: "ok" }] });
+    await p.turn("and the jobs?");
+    const said9 = fake.seen.at(-1).messages.at(-1).content.map(b => b.text);
+    assert.deepStrictEqual([said9.length, said9.at(-1), /^Background job \d+ \(sleep 31\) was stopped by the user after \d+ s; output: /.test(said9[0]), said9[0].includes("(sleep 30)")], [2, "and the jobs?", true, false]);
+    // The output's file stops growing at 10 MB, with a line that says so; the job runs on to its end.
+    background("head -c 11000000 /dev/zero | tr '\\0' x; echo; echo end", { blocks: [{ text: "big" }] });
+    const big = startedBy((await p.turn("much output"))[1].result);
+    const bigRow = p.items().find(i => i.result?.startsWith(`Background job ${big[0]} `));
+    await p.until(() => jobOf(bigRow.id).state === "ended", "the big job's end");
+    const kept9 = fs.readFileSync(big[1], "utf8");
+    assert.deepStrictEqual([kept9.length, kept9.slice(10 * 1024 * 1024), jobOf(bigRow.id).tail.split("\n").at(-1)], [10 * 1024 * 1024 + 61, "\n[Keyhole: the output stops here, at 10 MB; the job runs on]\n", "end"]);
+    // The host's end ends its jobs.
+    {
+        const other = await begin(), q = await page(other);
+        await q.post("/api/allow", { all: true });
+        background("sleep 2; echo late > late.txt", { blocks: [{ text: "later" }] });
+        const lateOut = startedBy((await q.turn("a job, then the end"))[1].result)[1];
+        assert.strictEqual((await q.post("/api/delete", { id: q.state.chat.id })).status, 200); // its conversation goes, and its jobs' output with it once it can
+        q.close();
+        other.quit();
+        await other.ended;
+        await sleep(3000);
+        assert.strictEqual(fs.existsSync("late.txt"), false, "a background job outlived its host");
+        assert.ok(!fs.readdirSync(chats).some(name => name.startsWith(path.basename(path.dirname(lateOut)))), "the deleted conversation's file");
+    }
 
     // 9. Conversations: kept as files, listed, opened again, deleted; a name that is no conversation's is refused.
     const old = p.state.chat.id, count = p.items().length;
@@ -778,7 +866,13 @@ try {
     assert.deepStrictEqual(coloured("def f(x):  # note\n    s = \"\"\"doc\n# no comment\"\"\"\n    return 'a' if x is None else 10", "python"), ["k def", "c # note", "s \"\"\"doc\n# no comment\"\"\"", "k return", "s 'a'", "k if", "k is", "k None", "k else", "n 10"]);
     assert.deepStrictEqual(coloured("fn main<'a>(x: &'a str) { let c = 'x'; // c\n \"s\" }", "rust"), ["k fn", "k let", "s 'x'", "c // c", "s \"s\""]); // a lifetime is no string
     assert.deepStrictEqual(coloured("#include <stdio.h>\nint main(void) { return 0; } /* open", "c"), ["k #include", "k int", "k void", "k return", "n 0", "c /* open"]);
-    assert.deepStrictEqual(coloured("# list\nfor f in *.txt; do echo \"$f\" # each\ndone; x=${#a}; echo '#no'", "bash"), ["c # list", "k for", "k in", "k do", "s \"$f\"", "c # each", "k done", "s '#no'"]);
+    // A shell's: its commands ("f"), flags (as numbers), variables ("v"); a word set with = is no command, nor is a prompt.
+    assert.deepStrictEqual(coloured("# list\nfor f in *.txt; do echo \"$f\" # each\ndone; x=${#a}; echo '#no'", "bash"), ["c # list", "k for", "k in", "k do", "f echo", "s \"$f\"", "c # each", "k done", "v ${#a}", "f echo", "s '#no'"]);
+    assert.deepStrictEqual(coloured("$ git log -n 5 --oneline | grep -v fixup && echo $HOME\nsudo ./run.sh --dry-run=1 2>&1", "console"),
+        ["f git", "n -n", "n 5", "n --oneline", "f grep", "n -v", "f echo", "v $HOME", "f sudo", "f ./run.sh", "n --dry-run", "n 1", "n 2", "n 1"]);
+    assert.deepStrictEqual(coloured("PS C:\\> Get-ChildItem -Recurse | Remove-Item # gone\n$env:PATH += ';C:\\bin' <# x #>", "powershell"),
+        ["f Get-ChildItem", "n -Recurse", "f Remove-Item", "c # gone", "v $env:PATH", "s ';C:\\bin'", "c <# x #>"]);
+    assert.deepStrictEqual(coloured("@echo off\nREM build\nIF EXIST out (rd /s /q out) else echo %OUT% !N!", "cmd"), ["f echo", "k off", "c REM build", "k IF", "k EXIST", "f rd", "n /s", "n /q", "k else", "f echo", "v %OUT%", "v !N!"]);
     assert.deepStrictEqual(coloured("{\"a\": [1, 2.5, true, null], \"b\": \"x // y\"}", "json"), ["s \"a\"", "n 1", "n 2.5", "k true", "k null", "s \"b\"", "s \"x // y\""]);
     assert.deepStrictEqual(coloured("<!-- c --><a href=\"x\">t</a><br/>", "html"), ["c <!-- c -->", "k <a", "s \"x\"", "k >", "k </a", "k >", "k <br", "k />"]);
     assert.deepStrictEqual(coloured("@media (min-width: 40rem) { a { color: #fff !important; } } /* c */", "css"), ["k @media", "n 40rem", "k !important", "c /* c */"]);

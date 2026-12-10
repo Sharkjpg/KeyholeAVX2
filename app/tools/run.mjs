@@ -23,6 +23,27 @@ export function gitBash(given) {
     return "";
 }
 
+/** A program `run` started (or a background job, host/jobs.mjs), ended with everything it started: through its runner's
+ *  own job where it is `jobbed`; else, for Git's bash (`shell`), with what Git's own `ps` knows it started (`run` says
+ *  why); else by its process id and the tree Windows knows. */
+export function endTree(child, { program, env, shell, jobbed }) {
+    const end = pids => spawn("taskkill", ["/F", "/T", ...pids.flatMap(pid => ["/PID", String(pid)])], { stdio: "ignore", windowsHide: true });
+    if (!WINDOWS) try { return process.kill(-child.pid, "SIGKILL"); } catch { return; }
+    if (jobbed || !shell) return end([child.pid]); // the runner's own job ends all the program started
+    let listed = "";
+    const ps = spawn(program, ["-c", "ps -e"], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env });
+    ps.stdout.on("data", chunk => (listed += chunk));
+    ps.on("error", () => end([child.pid])).on("close", () => {
+        const rows = listed.split("\n").map(line => line.trim().split(/\s+/).slice(0, 4).map(Number)).filter(row => row.length === 4 && !row.some(isNaN)); // PID PPID PGID WINPID
+        const top = rows.find(row => row[3] === child.pid), mine = new Set(top ? [top[0]] : []);
+        for (let grew = !!top; grew;) {
+            grew = false;
+            for (const [pid, parent, group] of rows) if (!mine.has(pid) && (group === top[0] || mine.has(parent))) grew = !!mine.add(pid);
+        }
+        end([child.pid, ...rows.filter(row => mine.has(row[0])).map(row => row[3])]);
+    });
+}
+
 /** Runs a program to its end and gives its output (standard output and error as they came, the first HEAD and
  *  the last TAIL characters, up to AFTER_MS after the program itself ended: what it left running in the
  *  background runs on, unwaited for), its exit status, and why it was killed if it was: after `seconds`, or when
@@ -46,24 +67,10 @@ export function run(program, args, { seconds, signal, env, shell, job }) {
             tail += text.slice(room);
             if (tail.length > TAIL) [left, tail] = [left + tail.length - TAIL, tail.slice(-TAIL)];
         };
-        const end = pids => spawn("taskkill", ["/F", "/T", ...pids.flatMap(pid => ["/PID", String(pid)])], { stdio: "ignore", windowsHide: true });
         const kill = reason => {
             if (why || !child.pid) return;
             why = reason;
-            if (!WINDOWS) try { return process.kill(-child.pid, "SIGKILL"); } catch { return; }
-            if (jobbed || !shell) return end([child.pid]); // the runner's own job ends all the program started
-            let listed = "";
-            const ps = spawn(program, ["-c", "ps -e"], { windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env });
-            ps.stdout.on("data", chunk => (listed += chunk));
-            ps.on("error", () => end([child.pid])).on("close", () => {
-                const rows = listed.split("\n").map(line => line.trim().split(/\s+/).slice(0, 4).map(Number)).filter(row => row.length === 4 && !row.some(isNaN)); // PID PPID PGID WINPID
-                const top = rows.find(row => row[3] === child.pid), mine = new Set(top ? [top[0]] : []);
-                for (let grew = !!top; grew;) {
-                    grew = false;
-                    for (const [pid, parent, group] of rows) if (!mine.has(pid) && (group === top[0] || mine.has(parent))) grew = !!mine.add(pid);
-                }
-                end([child.pid, ...rows.filter(row => mine.has(row[0])).map(row => row[3])]);
-            });
+            endTree(child, { program, env, shell, jobbed });
         };
         const stop = () => kill("stopped by the user");
         const timer = setTimeout(() => kill(`killed after ${seconds} s: it took too long`), seconds * 1000);

@@ -20,28 +20,66 @@
 .user-text { padding: 10px 14px; border-radius: 14px 14px 4px 14px; background: var(--mine); font-size: var(--reply); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .user img { max-width: 260px; max-height: 200px; border-radius: 8px; border: 1px solid var(--line); }
 
+/* When it was said (ui/stamp.js), faint and small, the whole date and time on hover: under a message sent, and under a
+   turn's last item the line of its end (its time, how long it took, how fast it wrote). */
+.stamp { color: var(--faint); font-size: var(--tiny); font-variant-numeric: tabular-nums; cursor: default; }
+.user-foot { display: flex; align-items: center; gap: 4px; padding: 0 2px; }
+.user .stamp { padding: 0 2px; }
+/* A whole message's copy (ui/copy.js): a small sign, faint; the person's own shows it on hover and on keyboard focus. */
+.msg-copy { display: inline-flex; align-items: center; gap: 4px; height: 22px; min-width: 22px; padding: 0 4px; justify-content: center; border: 0; border-radius: 5px; background: none; color: var(--faint); font: var(--tiny) var(--font); cursor: pointer; }
+.msg-copy:hover { background: var(--hover); color: var(--text); }
+.user .msg-copy { opacity: 0; transition: opacity 0.12s; }
+.user:hover .msg-copy, .user .msg-copy:focus-visible, .user .msg-copy.said { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .user .msg-copy { transition: none; } }
+.turn-end { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; color: var(--faint); font-size: var(--tiny); font-variant-numeric: tabular-nums; }
+
 /* What the model wrote: Markdown, as text nodes, at the reply's size; its lines of text about 70 characters long, its
    code and tables the column's width. */
-.reply { color: var(--prose); font-size: var(--reply); line-height: 1.6; overflow-wrap: anywhere; }
+.reply { color: var(--prose); font-size: var(--reply); line-height: 1.65; overflow-wrap: anywhere; }
 .reply > p, .reply > ul, .reply > ol, .reply > blockquote, .reply > h3, .reply > h4, .reply > h5, .reply > h6 { max-width: 70ch; }
-.reply > * + * { margin-top: 10px; }
-.reply h3, .reply h4, .reply h5, .reply h6 { margin-top: 16px; color: var(--text); font-size: 14px; font-weight: 600; }
-.reply ul, .reply ol { padding-left: 22px; margin-bottom: 0; }
-.reply li + li { margin-top: 3px; }
-.reply code { padding: 1px 5px; border-radius: 5px; background: var(--raised); color: var(--text); font-size: 0.88em; }
-.reply hr { border: 0; border-top: 1px solid var(--line); }
-.reply blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--edge); color: var(--muted); }
-.reply .table { overflow-x: auto; }
-.reply table { border-collapse: collapse; font-size: var(--small); }
-.reply th, .reply td { padding: 5px 10px; border: 1px solid var(--line); text-align: left; }
-.reply th { background: var(--raised); }
-figure.code { margin: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--well); overflow: hidden; }
-figure.code figcaption { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 4px 12px; border-bottom: 1px solid var(--line); color: var(--faint); font: var(--tiny) var(--mono); }
-.copy { height: 22px; padding: 0 8px; border: 0; border-radius: 5px; background: none; color: var(--muted); font: var(--tiny) var(--font); cursor: pointer; }
-.copy:hover { background: var(--hover); color: var(--text); }
-figure.code pre { margin: 0; padding: 12px 14px; overflow-x: auto; }
-figure.code code, .reply pre code { padding: 0; background: none; color: var(--code); font-size: 12.5px; line-height: 1.6; }
+/* Air between the blocks, more above a heading and less under it, so that a heading goes with what it heads. A code block's
+   and a quote's own margins weigh nothing beside these. */
+:where(figure.code, .reply blockquote) { margin: 0; }
+.reply > * + * { margin-top: 14px; }
+.reply > * + :is(h3, h4, h5, h6) { margin-top: 26px; }
+.reply > :is(h3, h4, h5, h6) + * { margin-top: 8px; }
+.reply > :first-child { margin-top: 0; }
+.reply :is(h3, h4, h5, h6) { margin-bottom: 0; color: var(--text); font-weight: 600; line-height: 1.35; }
+.reply h3 { font-size: 20px; letter-spacing: -0.01em; }
+.reply h4 { font-size: 17px; }
+.reply h5 { font-size: var(--reply); }
+.reply h6 { font-size: 14px; color: var(--second); }
+.reply strong { color: var(--text); font-weight: 600; }
+.reply ul, .reply ol { padding-left: 24px; margin-bottom: 0; }
+.reply li + li { margin-top: 6px; }
+.reply li > * + * { margin-top: 8px; }
+.reply li > :is(ul, ol) { margin-top: 6px; }
+.reply li::marker { color: var(--faint); }
+.reply ol > li::marker { color: var(--second); font-variant-numeric: tabular-nums; }
+.reply code { padding: 1px 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--well); color: var(--text); font-size: 0.86em; }
+.reply hr { margin-block: 22px; border: 0; border-top: 1px solid var(--line); }
+/* A quote is a callout: a bar in the accent, on a soft ground. */
+.reply blockquote { padding: 10px 14px; border-left: 3px solid var(--accent); border-radius: 0 var(--r-control) var(--r-control) 0; background: var(--accent-soft); color: var(--prose); }
+.reply blockquote > * + * { margin-top: 8px; }
+/* A table: the column's width, its head shaded, a line between its rows, its outer corners round. */
+.reply .table { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-control); }
+.reply table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.reply th, .reply td { padding: 8px 14px; text-align: left; vertical-align: top; }
+.reply th { background: var(--raised); color: var(--text); font-weight: 600; border-bottom: 1px solid var(--edge); }
+.reply td { border-top: 1px solid var(--line); }
+.reply tr:first-child > td { border-top: 0; }
+.reply th + th, .reply td + td { border-left: 1px solid var(--line); }
+/* A code block: a bar with its language and its buttons over the code. */
+figure.code { border: 1px solid var(--line); border-radius: var(--radius); background: var(--well); overflow: hidden; }
+figure.code figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; height: 36px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); background: var(--raised); color: var(--muted); font: 500 var(--small) var(--mono); }
+.code-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code-acts { display: flex; gap: 2px; }
+.copy { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: var(--small) var(--font); cursor: pointer; }
+.copy:hover { background: var(--here); color: var(--text); }
+figure.code pre { margin: 0; padding: 14px 16px; overflow-x: auto; }
+figure.code code, .reply pre code { padding: 0; border: 0; background: none; color: var(--code); font-size: 13px; line-height: 1.65; }
 .hl-k { color: var(--hl-keyword); } .hl-s { color: var(--hl-string); } .hl-n { color: var(--hl-number); } .hl-c { color: var(--hl-comment); font-style: italic; }
+.hl-f { color: var(--hl-command); } .hl-v { color: var(--hl-variable); }
 .odd { padding: 0 2px; border-radius: 3px; background: var(--bad-soft); color: var(--bad); font-size: var(--tiny); }
 
 /* What folds: thinking, a note on making room, a call of a tool. */
@@ -66,6 +104,7 @@ details.tool > summary { display: flex; align-items: center; gap: 10px; padding:
 details.tool > summary::before { content: ""; flex: none; width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--faint); }
 details.tool.done > summary::before { border: 0; background: no-repeat center / 15px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233dd68c' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E"); }
 details.tool.running > summary::before, details.tool.writing > summary::before { border-color: var(--accent); border-right-color: transparent; animation: spin 0.9s linear infinite; }
+details.tool.job-live > summary::before { border: 1.5px solid var(--accent); border-right-color: transparent; background: none; animation: spin 0.9s linear infinite; } /* a call done, its background job running */
 details.tool.asking > summary::before { width: 8px; height: 8px; margin: 0 3.5px; border: 0; background: var(--warm); box-shadow: 0 0 0 3px var(--warm-soft); } /* the lamp of waiting for an answer */
 details.tool.error > summary::before, details.tool.denied > summary::before { border-color: var(--bad); }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -79,6 +118,9 @@ details.tool.error > summary::before, details.tool.denied > summary::before { bo
 details.tool > :not(summary) { margin: 0 12px 10px; }
 pre.out, pre.exact, pre.live { margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--bg); color: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow-y: auto; }
 pre.out.bad { color: var(--bad); }
+/* A background job (host/jobs.mjs): its last lines, where its output goes, and its Stop. */
+pre.live-tail { max-height: 160px; white-space: pre-wrap; }
+.job-file code { font-size: var(--tiny); overflow-wrap: anywhere; }
 pre.exact.clipped { max-height: 160px; overflow: hidden; mask-image: linear-gradient(to bottom, black 70%, transparent); }
 details.tool img { max-width: 100%; max-height: 280px; border-radius: 6px; }
 .diff { border-radius: 7px; background: var(--bg); font: 12.5px / 1.55 var(--mono); max-height: 320px; overflow: auto; }
