@@ -17,6 +17,19 @@ fn maker() -> bool {
     *MAKER.get_or_init(|| std::env::var_os("KEYHOLE_MAKER").map_or(true, |v| v != "0"))
 }
 
+/// The last layers of a run made ahead that go to the GPU in a submission of their own, after
+/// the one of its other layers, or 0 for one submission of all (KEYHOLE_REAP=0, as before).
+/// wgpu lets go of a submission's command buffers at the first submission or poll that finds it
+/// done, which took the CPU some 1 ms of a pass on a Ryzen 9 5900X: on the main thread, at the
+/// first submission after the run's last layer, while the logits waited. With the run in two
+/// submissions, the thread that makes the next runs' commands polls once it has made them, and
+/// lets go of the first submission's command buffers while this thread does the last layers'
+/// CPU parts. The same commands in the same order, so the same bits.
+fn reap_layers() -> usize {
+    static REAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *REAP.get_or_init(|| std::env::var("KEYHOLE_REAP").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
+}
+
 /// `Enc` given to the thread that makes the next runs' commands (`step_inner`).
 struct Making<'a>(Enc<'a>);
 
@@ -377,11 +390,27 @@ impl Qwen4 {
         let wanted = if all { count } else { 1 };
         // When the first layer went to the GPU, and when the last layer's CPU part ended (`Times::around`).
         let (first_sent, mut layers_done);
+        // Whether this run's first layers went in a submission of their own (`reap_layers`), and
+        // whether wgpu has seen that submission done.
+        let (mut reaping, reaped) = (false, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         match made {
-            Some(Made { enc, tail, pieces, .. }) => {
+            Some(Made { of, enc, tail, mut pieces, .. }) => {
                 // The layers, then the last join and the output (`Made`): the GPU crosses from the
-                // one to the other while it waits for the CPU's sum of the last layer.
-                self.gpu.submit(pieces.into_iter().chain([enc.finish()]));
+                // one to the other while it waits for the CPU's sum of the last layer. The layers
+                // before the last `reap_layers` in a submission of their own where they fill whole
+                // pieces, whose end `reaped` says once a poll has let go of them.
+                let per = encode::piece_layers(of.warm);
+                let cut = if per > 0 && reap_layers() > 0 { (layers.saturating_sub(reap_layers()) / per).min(pieces.len()) } else { 0 };
+                if cut > 0 && maker() && (!self.warm_now || self.warm_share) {
+                    let rest = pieces.split_off(cut);
+                    self.gpu.submit(pieces);
+                    let flag = reaped.clone();
+                    self.gpu.queue.on_submitted_work_done(move || flag.store(true, std::sync::atomic::Ordering::Release));
+                    reaping = true;
+                    self.gpu.submit(rest.into_iter().chain([enc.finish()]));
+                } else {
+                    self.gpu.submit(pieces.into_iter().chain([enc.finish()]));
+                }
                 self.gpu.submit(tail.map(|tail| tail.finish()));
                 (first_sent, layers_done) = (Some(Instant::now()), None);
                 drop(stale);
@@ -407,6 +436,15 @@ impl Qwen4 {
                                             break;
                                         }
                                         makes.push(one.elapsed().as_secs_f64());
+                                    }
+                                    // The run's first submission let go of here once it is done
+                                    // (`reap_layers`), a poll every 20 us until then.
+                                    while reaping && !stop.load(std::sync::atomic::Ordering::Relaxed) && !reaped.load(std::sync::atomic::Ordering::Acquire) {
+                                        making.0.gpu.device.poll(wgpu::Maintain::Poll);
+                                        let t = Instant::now();
+                                        while t.elapsed().as_secs_f64() < 20e-6 {
+                                            std::hint::spin_loop();
+                                        }
                                     }
                                     (next, makes)
                                 });
