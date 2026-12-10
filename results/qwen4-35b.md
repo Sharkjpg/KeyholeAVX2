@@ -2436,3 +2436,144 @@ may decide a near tie; not looked into. The trained head is not faster; it stays
 (a second seed of the same requests); the 8-bit file with the 8-bit head; contexts past 2,048 positions in training
 (the long prompts above were drafted at 5,000 and 10,000). A head distilled from the model in use may gain more where
 the head is not that model's own (a LoRA adapter, the uncensored copy): not tried.
+
+## The head's drafts kept by rejection sampling, built: some 2.5% on the same passes, inside the spread of direct runs (2026-12-10)
+
+`KEYHOLE_REJECT=1` (off in the engine unless set; `chat.sh` and the app set it for Qwen4-35B-A3B's exact words with the
+head since 2026-12-11) builds what the record of 2026-12-09 above measured. Where the caller's draws are
+known (`Qwen4::draws`: the reply is drawn, no token forced), each draft step that drafts draws its draft x from q, the
+head's ten most likely tokens as the draw weighs them (`Draws::probabilities`: temperature, then top-p over the ten),
+with a number of the position's own (`Draws::own_numbers`: three numbers a position, apart from the one the draw
+takes). Whether a step drafts is the floor's rule as before, on the head's probabilities alone. Where x is the head's
+most likely token, the pass drafts on as before; where it is another, x is the pass's last draft, since the chain of
+draft steps on the GPU goes on from the most likely token (draft.rs `reject_draft`). Once the run gives the model's
+distribution p at a drafted position (`Draws::candidates`, or the pairs `KEYHOLE_FEW` sends, which hold every token the
+draw weighs), x is kept where the second number is below p(x) / q(x); else the token written is drawn with the third
+from max(p - q, 0) made a distribution, and the pass ends there (sampling.rs `rejected`, draft.rs `decided`). `write`'s
+caller is told that token and writes it in place of its own draw, whose number it takes all the same, so that the
+positions after keep their numbers; drafts copied from the context are checked by the draw as before, and the guess of
+the next pass's first step (`guess_drawn`) follows the rule. The token written at each position is distributed as the
+draw's, so the reply is distributed as without the head; the text a seed gives is another, which is why it is a switch.
+
+**Checks.**
+- `sampling::tests::rejection_writes_p`: the token written, integrated over the three numbers piece by piece where the
+  rule's own functions (`drawn`, `rejected`) are constant, against p, for seven made-up pairs (q with tokens p lacks, p
+  with tokens q lacks, the two the same, q all on one token of p's or on one p lacks, p all on one token): within 1e-6
+  of p, and the draft kept with Σ min(p, q) within 1e-6. `candidates_are_what_the_draw_weighs`: the distribution of the
+  tokens `Draws::candidates` gives is the draw's over the whole vocabulary. `cargo test --release`: 185 passed, 0 failed.
+- The switch off: `verify $MUX $C4/warm-wiki-300.bin $CQ/iq4xs/model-check-prose.bin --vram-gb 9 --still --batch 46`
+  hashes to `ccedd55e2892fec9` (5,281 experts in VRAM); `back $MUX $C4/warm-wiki-300.bin
+  engine/fixtures/qwen-ref-code-tokens.bin --vram-gb 9 --still --batch 4 --tokens 8 --at 40 --head $HEAD4Q`, 9 of 9 rows,
+  `2e3cf5d115934423` and `d7afd732ecd24384`. The code reply below with seed 1 writes the text the engine wrote before
+  the change (the md5 of its `written:` line the same, 357 passes), and seed 2 of the thinking reply wrote 1,481 tokens
+  as in the record above (the text itself not compared).
+- The switch on, a check in the run (not kept in the code): at every written position, the model's probability of the
+  token written against Σ p², its expectation where the token is drawn from p. Where the rule decided the token, on
+  three runs of the code reply (628, 476 and 563 positions): -0.0078, +0.0075 and -0.0039 (each with a standard error
+  of about 0.005); where the draw did, +0.0006, +0.0003, +0.0097. No lean towards likely tokens.
+- The first draft of a pass kept, against what the rule keeps on average at those steps (`KEYHOLE_TIMES`): 88.1% for
+  88.0%, 88.6 for 88.7, 89.3 for 89.5, 89.5 for 90.2, 84.7 for 85.1 on five runs of the code reply; the engine's rule
+  would have kept 86.9, 87.7, 87.2, 88.3 and 80.8% there.
+
+**Direct runs.** The code reply on UD-IQ4_XS with the app's settings, each run in turn, the order mirrored from one
+seed to the next (off and on for seed 1, on and off for 2, and so on), three to five runs a job (the two runs of
+seeds 4 and 6 in two jobs):
+
+```
+env KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 \
+  KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share [KEYHOLE_REJECT=1] \
+  $E run $MUX $C4/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 1000 --ctx 32768 --ram-gb 16 \
+  --head $HEAD4Q --draft 8 --temperature 1 --top-p 0.95 --top-k 20 --seed N
+```
+
+| seed | off: tok/s, tokens a pass | on: tok/s, tokens a pass | on: drafts drawn by the rule, kept; of them another than the head's most likely, kept |
+|---|---|---|---|
+| 1 | 206.24, 2.80 | 216.91, 3.01 | 676, 546; 44, 22 |
+| 2 | 203.90, 2.77 | 233.06, 3.36 | 509, 415; 29, 11 |
+| 3 | 189.84, 2.53 | 214.99, 2.99 | 615, 471; 47, 23 |
+| 4 | 195.24, 2.72 | 203.98, 2.84 | 579, 429; 36, 8 |
+| 5 | 253.74, 3.73 | 212.75, 3.02 | 597, 492; 43, 17 |
+| 6 | 188.88, 2.56 | 195.09, 2.44 | 620, 485; 58, 33 |
+| 7 | 168.15, 2.14 | 217.58, 2.96 | 566, 440; 35, 15 |
+| 8 | 200.84, 2.66 | 201.92, 2.56 | 638, 496; 53, 27 |
+| mean | 200.9 (sd 24.5), 2.74 | 212.0 (sd 11.7), 2.90 | 4,800, 3,774; 345, 156 |
+
+The thinking reply of the floor's record above (`lab/session.py long` with `KEYHOLE_ASK`, effort medium, 1,500 tokens
+at most, served from the 4-bit-experts file as the app starts it, `KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5
+KEYHOLE_TIMES=1 KEYHOLE_SEED=N [KEYHOLE_REJECT=1]` and the app's switches), two or three runs a job, mirrored (the
+two runs of seeds 5 and 8 in two jobs):
+
+| seed | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | mean |
+|---|---|---|---|---|---|---|---|---|---|---|
+| off, tok/s | 167.0 | 164.2 | 172.6 | 163.1 | 166.6 | 160.6 | 164.2 | 160.0 | 176.9 | 166.1 (sd 5.5) |
+| on, tok/s | 163.8 | 171.0 | 166.8 | 170.0 | 169.3 | 163.7 | 168.6 | 173.2 | 173.9 | 168.9 (sd 3.7) |
+
+(seeds 2 and 3 off wrote 1,481 and 1,491 tokens, the others 1,500.) +5.6% on the code reply with a standard error of
+4.8%, +1.7% on the thinking reply with one of 1.3%: each text is another, and the texts' own spread (168 to 254 tok/s
+on the code reply) is larger than what the rule can change. Neither settles it.
+
+**On the same passes.** With `KEYHOLE_TIMES` and the switch off, the report now gives, over the passes whose drafts
+were all the head's, the drafts a pass keeps on average and the positions it checks by the engine's rule and by
+rejection sampling of the same drafts (`Times::couple_report`, from the model's distribution at each drafted position,
+which the run gives along the head's most likely tokens either way): what the rule would do on the same text.
+
+| text (runs) | drafts kept a pass: the engine's rule, rejection | positions checked: the engine's rule, rejection |
+|---|---|---|
+| thinking reply, seeds 1 to 9 (5,313 passes of 5,399 that drafted) | 1.216, 1.242 (+0.001 to +0.036 by seed) | 3.072, 2.946 (-0.107 to -0.148) |
+| code reply, seeds 1, 2, 6, 7, 8 (1,557 of 1,669) | 1.750, 1.784 (+0.018 to +0.062) | 3.431, 3.324 (-0.085 to -0.124) |
+
+A position costs a pass about 2.1 ms in the thinking reply and 1.7 in the code reply (passes of 1 to 4 positions:
+10.0, 11.9, 14.5, 16.2 and 9.6, 11.3, 13.2, 14.6 ms), so a pass that drafted writes 1.2% more tokens in 1.8% less
+time in the thinking reply, 1.2% more in 1.3% less in the code reply: some 3.1% and 2.6% of such a pass's speed, an
+estimate; of the reply's, with the passes that drafted nothing as they were (14% and 9% of the time), 2.6 and 2.4%.
+Most of it is the shorter run: where the draw takes another token than the head's most likely, the drafts that would
+have followed it, kept seldom where the head is unsure, are not checked. Only 7.2% of the drafts were another token
+(345 of 4,800 on the code reply), and 45% of those were kept.
+
+The switch stays off: the gain is a few percent by the estimate and within the spread of the direct runs, and a seed's
+text changes with it.
+
+**A served session with calls.** `lab/session.py session` (eight requests as Claude Code sends them, with its three
+tools and seven fixed results; effort low, 384 tokens a reply at most), with `KEYHOLE_SAMPLE=1`, so that each request
+is drawn with the file's settings (temperature 1, top-p 0.95, top-k 20) and a seed from the clock, served from UD-IQ4_XS
+with the app's switches as in the commands above, five sessions with the switch and five without, two or four to a
+rig job in mirrored order, each reply's stream checked as it came: every event parses, every block that starts
+stops, every call's arguments are valid JSON, and the stop reason is the one the blocks call for (`tool_use` after a
+call, `end_turn` or `max_tokens` without one, `max_tokens` for a call the limit cut).
+
+| | sessions | replies | faults | written tok/s a session | mean |
+|---|---|---|---|---|---|
+| off | 5 | 40: 38 `tool_use`, 2 `max_tokens` | 0 | 245.4, 232.2, 228.8, 211.4, 196.4 | 222.8 |
+| on | 5 | 40: 38 `tool_use`, 1 `end_turn`, 1 `max_tokens` | 0 | 246.3, 192.0, 260.4, 241.6, 219.7 | 232.0 |
+
+By request, 152 to 308 tok/s with the switch off and 166 to 313 with it on. +4% on the means, inside a spread of 49
+and 68 tok/s: the first reply, a call of 62 tokens in seven of the ten sessions, was another text in two sessions
+without the switch and one with it, and a session that begins otherwise reads the fixed results against other calls
+and writes more thinking, which drafts worse (192.0 and 196.4 tok/s). The thinking's cap closed a reply in four
+sessions (two with the switch), its tokens forced by the server.
+
+What the server does with the rule, from `server/generate.rs`:
+- A token the server forces (the thinking's cap, the end of a call the limit would cut): at a pass's start, no draws
+  are given (`Qwen4::draws` is None), so the rule drafts the most likely token and decides nothing. In the middle of a
+  pass, the forced token is written in place of the decided one, and the pass keeps its drafts only while they are the
+  tokens written, as before. A forced token takes no number of the sampler, so past one in the same pass the rule's own
+  numbers, counted by the pass's positions, would be those the next pass's first positions take again: the server now
+  writes no decided token past a forced one in a pass, and checks those drafts by its draw (a fix after the sessions
+  above with the switch on, the last two of which ran with it).
+- The end token or a stop at a drafted position: the decided token is written and said as a drawn one is; where it ends
+  the reply, the pass stops there, as before.
+- A call being written (`sampled`): the rule applies as in thinking and answers; only the floors differ.
+- Temperature 0: the sampler gives no draws, and the rule is off.
+- A request's own top_p or top_k: the draws carry them, so q (the head's ten) and p are weighed with the request's
+  settings. A top-k of none or above 64 has every row sent whole, and p is taken from the whole row: correct, slower.
+
+**The 8-bit file** (2026-12-11), as its exact word starts it (`KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1
+KEYHOLE_WARM=64`, `--ram-gb 24`, the 8-bit head, three drafts a pass), the code reply drawn with seed 1, 400 tokens, one
+run each in one job: 98.89 tok/s without the switch and 104.65 with it (218 drafts drawn by the rule, 208 kept, 2 of them
+another token than the head's most likely, both kept); two texts, so the pair says that it runs there, not what it gains.
+Since that day `chat.sh` and the app set the switch for the model's exact words; the never-waiting word stays without it.
+
+**Not checked:** Flash-Next, where a position not checked also spares its experts' reads from the drive; other
+temperatures and top-k 0 in a run; never waiting; a long served session. The server's lines do not count the rule's
+drafts (only `run`'s summary does). The estimate takes the passes to begin where the engine's rule began them; under
+the rule, a pass begins after a token drawn from what the model has above the head, where the head may be less sure.

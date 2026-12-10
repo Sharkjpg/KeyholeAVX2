@@ -26,6 +26,23 @@ otherwise.
 957.24 and 934.09; a 100,000-token prompt is read at **1,219.30 tok/s** on UD-IQ4_XS and 1,308.08 on the
 4-bit-experts file (a context of 131,072).
 
+**Since 0.1.7** (2026-12-10): on the K-quant files a prompt's piece of 64 to 511 positions computes its VRAM experts by
+expert, as a long piece does, and keeps a step's bits (the gates' hashes below, also with the path forced from 9
+positions, and by position and by expert the same hash where every piece trades experts). On UD-IQ4_XS with the app's
+switches the wiki text read in pieces of 150 went from 557.39 and 556.66 to 667.85 and 668.21 tok/s (559.55 and 559.91
+to 674.30 and 674.26 at a context of 262,144 with the old keys in RAM), and the code prompt in pieces of 300 from 420.85
+and 419.49 to 542.20 and 542.15, the same text written after each: the rate a tool's result of some hundred tokens is
+read at in a session ([qwen-read.md](qwen-read.md), "A short piece's experts by expert, with a step's bits"). On the
+4-bit-experts and the 8-bit file, whose step adds the down of all of a position's experts in one sum, only gate and up
+go by expert (2026-12-11): the 4-bit-experts file read the wiki text in pieces of 300 at 918.96 and 923.08 tok/s for
+825.29 and 827.24, the 8-bit file at 740.09 for 679.89, their gates' hashes the same, by position and by expert the
+same hash where every piece trades, and Flash-Next's gate as before ([qwen-read.md](qwen-read.md), "The 4-bit-experts
+and 8-bit files' short pieces"). Where a reply's text is drawn,
+`KEYHOLE_REJECT=1` (off in the engine unless set; `chat.sh` and the app set it for Qwen4-35B-A3B's exact words with the
+head since 2026-12-11) keeps the head's drafts by rejection sampling: some 2.5% more written on the same passes, and
+another text for a seed ([qwen4-35b.md](qwen4-35b.md), "The head's drafts kept by rejection sampling,
+built").
+
 **The gate.** Each file against the lab's 32-bit reference of its own weights, `verify ... --vram-gb 9
 --still`, a token at a time and as a batch: the 8-bit file all 1,840 picks the lab's, the same most
 likely token at 46 of 46, KL −1.2e-9, hash `c01cb1a95f03ab1d`; the 4-bit-experts file KL 1.3e-9,

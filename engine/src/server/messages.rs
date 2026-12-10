@@ -188,6 +188,7 @@ impl Server {
                 return Ok(()); // the client has gone already
             }
         }
+        self.moments.started = Some(Instant::now());
         let (mut blocks, mut sent) = (Blocks::default(), Instant::now()); // when an event last went out
         let Reply { answer, finish, kept, written } = self.generate(s, r, &id, &mut |piece, calls| {
             let events = match piece {
@@ -215,7 +216,11 @@ impl Server {
             for e in &events {
                 send(s, e)?;
             }
-            return (&mut &*s).write_all(b"0\r\n\r\n");
+            let ended = (&mut &*s).write_all(b"0\r\n\r\n");
+            if let Some(line) = self.moments.line(&id) {
+                eprintln!("{line}");
+            }
+            return ended;
         }
         let message = object([
             ("id", id.into()),

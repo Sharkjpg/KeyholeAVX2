@@ -75,7 +75,11 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         // above and never while a reply's text is drawn (--draft 8, KEYHOLE_DEEP; results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"),
         // their first three while it stays at 0.5 or above, where a draft taken back costs a pass a position and no read
         // from the drive (KEYHOLE_SURE, KEYHOLE_SURE_DRAWN; results/qwen4-35b.md, "The head's floor on the files VRAM and
-        // RAM hold"), and send into RAM only the logits a pick needs (KEYHOLE_FEW). The exact modes, past 131,072
+        // RAM hold"), and send into RAM only the logits a pick needs (KEYHOLE_FEW). The exact modes with the head: where a reply's
+        // text is drawn, its drafts drawn from its ten most likely tokens and kept by rejection sampling (KEYHOLE_REJECT;
+        // 0: its most likely token, kept where the draw takes it), the reply distributed as without it, another text for
+        // a seed, some 2.5% more written (results/qwen4-35b.md, "The head's drafts kept by rejection sampling,
+        // built"; not tried never waiting). The exact modes, past 131,072
         // positions: the old positions' keys and values in RAM past a cache of 81,920, exact, the same experts held in all
         // with more of them in VRAM (KEYHOLE_KVRAM, as chat.sh has it; results/kv-ram.md, "Ported"); the never-waiting
         // mode stays without it, its restart not tried with the cache.
@@ -86,6 +90,7 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         let drafts = [];
         if (env.KEYHOLE_HEAD !== "0" && wanted(head, head === small ? "mtp-Qwen4-35B-A3B-Q4_0" : "mtp-Qwen4-35B-A3B-Q8_0")) {
             drafts = ["--head", head];
+            if (exact) vars.KEYHOLE_REJECT = env.KEYHOLE_REJECT ?? "1";
             if (q4) {
                 drafts.push("--draft", "8");
                 vars.KEYHOLE_DEEP = env.KEYHOLE_DEEP ?? "0.9";

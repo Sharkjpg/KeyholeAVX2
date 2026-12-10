@@ -166,6 +166,12 @@ case "$word" in
         fast=()
         [ "$word" = qwen4-35b ] && fast=(--no-wait 0)
         [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && fast+=(--head "$head")
+        # The exact words with the head: where a reply's text is drawn, its drafts are drawn from its ten most likely tokens and kept
+        # by rejection sampling (KEYHOLE_REJECT; results/qwen4-35b.md, "The head's drafts kept by rejection sampling,
+        # built"): the reply is distributed as without it, a seed gives another text, and some 2.5% more is written
+        # on the same passes. KEYHOLE_REJECT=0: the head's most likely token, kept where the draw takes it. Not
+        # tried never waiting, so qwen4-35b stays without it.
+        [ "$word" != qwen4-35b ] && [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && export KEYHOLE_REJECT=${KEYHOLE_REJECT:-1}
         # The 4-bit words draft up to 8 tokens a pass, past the third only while the head's confidence stays at 0.9
         # or above and never while a reply's text is drawn (results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"): UD-IQ4_XS wrote
         # the code reply at 220.5 and 216.9 tok/s for 211.5 and 212.4 with three. Their first three drafts need a

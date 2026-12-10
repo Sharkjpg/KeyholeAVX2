@@ -61,6 +61,8 @@ pub(super) struct Pair {
     /// B's packing wait each for its own copies only.
     pub(super) from: [(Buffer, *mut u8, vk::Event, bool); 2],
     pub(super) rounds: usize,
+    /// As `Grouped::short_in`, on its own h′.
+    pub(super) short_in: Vec<BindGroup>,
 }
 
 /// Whether a prompt's pieces go in pairs: yes unless KEYHOLE_PAIRS is 0 (the default since a 12,500-token

@@ -494,6 +494,8 @@ impl Qwen4 {
             make(by_expert, (k::many_act(), vec![("FF", f(ff))])),
             make(by_expert, (k::many_sum(), vec![("D", f(d)), ("USED", f(used))])),
         ];
+        // A short piece's gate, up and activation by expert where the experts are IQ4_NL or Q8_0 (batch.rs `by_expert`).
+        let in_by_expert = make(by_expert, (k::experts_in_by_expert(q8_experts), expert_constants()));
         // With the card's matrix units, a long piece's experts by expert on them too (crate::mma), each
         // on the bindings of the layer's kernel it stands in for; but not UD-IQ4_XS's, whose row kernel
         // (kquant_rows) read as fast, nor experts wider than Qwen4-35B-A3B's 512: Flash-Next's, 640
@@ -1456,6 +1458,7 @@ impl Qwen4 {
         // The indexer's scores as a scratch where the GPU lays experts out from RAM (`Grouped::big`):
         // of their rows the batch's own part only, which no expert is lent.
         let big_slots = max.min(LEND_FROM) * score_row * 4 / one;
+        let short_in = kq_experts.is_none().then(|| (in_by_expert, hot_buffers.iter().map(|w| gpu.bind(&pipes[in_by_expert], &[&columns, w, &hm, &act_experts, &xrow])).collect()));
         let grouped = Grouped {
             kernels: grouped_kernels,
             parts: parts.clone(),
@@ -1490,6 +1493,7 @@ impl Qwen4 {
             }),
             rounds: 0,
             packed: vec![],
+            short_in,
         };
         // KEYHOLE_PAIRS: a pair's second piece's runs, each bound to its own rows where it has
         // them, its picks through the layer's part of the mask as above (`Pair`, pairs.rs). Its x
@@ -1546,6 +1550,10 @@ impl Qwen4 {
                     (buffer, at, gpu.event(), false)
                 }),
                 rounds: 0,
+                short_in: match kq_experts {
+                    None => hot_buffers.iter().enumerate().map(|(l, w)| gpu.bind(&pipes[in_by_expert], &[&grouped.columns, w, home(l).1, &act_experts, &grouped.xrow])).collect(),
+                    Some(_) => vec![],
+                },
             })
         });
         // The hot set goes to VRAM through RAM, 16 experts a time; then RAM gets what a cache
@@ -1686,6 +1694,8 @@ impl Qwen4 {
             sampled: None,
             draws: None,
             head_ten: vec![],
+            rejecting: vec![],
+            rejects: [0; 4],
             copies,
             ring: 0,
             replay: replay_kernel.map(|kernel| super::replay::Replay { kernel, binds: replay_binds, params: replay_params, groups: values as u32 }),

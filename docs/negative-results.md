@@ -22,8 +22,8 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [The machine](#the-machine): heat as why the CPU slows in a sitting; the fabric clock raised.
 - [The CPU's kernels](#the-cpus-kernels): a decode by shifts for the AVX2 path; a K-quant expert's call of one, rows one at a time or down in fewer tasks; an IQ4_NL expert's product in tiles with all of its vectors in one decode; a K-quant call's tasks in other sizes; K-quant codes widened within each 128-bit lane; K-quant tiles on the down's rows and at four vectors.
 - [A pass's first draft step](#a-passs-first-draft-step): the moves' copies and the head's catch-up as what delays it; the first draft step on a guess behind the output.
-- [A long context's old keys and values in RAM](#a-long-contexts-old-keys-and-values-in-ram): every position's keys in RAM with a cache of the indexer's blocks in VRAM (`KEYHOLE_KVRAM`); built again since, free below its cache, it pays past some 150,000 positions.
-- [A pass's commands and the CPU's pool](#a-passs-commands-and-the-cpus-pool): a checking run's commands made only while its picks are not there; a made run in one command buffer with its output; two layers of commands a CPU part; every worker of the pool looking; smaller tasks; a run's read-ahead and n-gram rows after its first submission; every worker looking through a written run's layers; a checking run of two in halves; the commands' thread waiting out the pool's calls; a run of four's commands made ahead.
+- [A long context's old keys and values in RAM](#a-long-contexts-old-keys-and-values-in-ram): every position's keys in RAM with a cache of the indexer's blocks in VRAM (`KEYHOLE_KVRAM`); built again since, free below its cache, it pays past some 150,000 positions; its blocks found in fewer steps; the indexer's scores in chunks of a piece.
+- [A pass's commands and the CPU's pool](#a-passs-commands-and-the-cpus-pool): a checking run's commands made only while its picks are not there; a made run in one command buffer with its output; two layers of commands a CPU part; every worker of the pool looking; smaller tasks; a run's read-ahead and n-gram rows after its first submission; every worker looking through a written run's layers; a checking run of two in halves; the commands' thread waiting out the pool's calls; a run of four's commands made ahead; a long run's commands behind its last layer made during its layers.
 - [On an RX 9070 XT and a Ryzen 9 5900X](#on-an-rx-9070-xt-and-a-ryzen-9-5900x): the CPU's pool on fewer threads; UD-IQ4_XS's experts by expert on RDNA4's matrix units; the scratch from RAM at the default load.
 
 ## Reading from the drive
@@ -336,12 +336,18 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   four positions 19.4 ms for 1.50 tokens. (`results/qwen4-35b.md`, "The head's drafts against the
   sampler's draws".)
 - **Drafts drawn from the head's distribution and kept by rejection sampling** (measured on
-  Qwen4-35B-A3B, 2026-12-09, not built). Kept with probability Σ min(p, q) where the engine's draft is kept with p of the
+  Qwen4-35B-A3B, 2026-12-09; built on 2026-12-10 behind `KEYHOLE_REJECT=1`, off). Kept with probability Σ min(p, q) where the engine's draft is kept with p of the
   head's most likely token; both computed at every draft step of a thinking reply drawn with seed 1: 67.8% against
   63.0% on average, the same where the head is sure (0.95 or more: 91.8% both), 44.8% against 28.0% from 0.3 to 0.5. A
   few percent of a thinking reply's speed (an estimate), and the text for a seed would no longer be the text without
   the head. What paid instead was the floor: drafts from a confidence of 0.5 on these files, the same text, 158.8 to
-  165.2 tok/s. (`results/qwen4-35b.md`, "The head's drafts kept by rejection sampling".)
+  165.2 tok/s. (`results/qwen4-35b.md`, "The head's drafts kept by rejection sampling".) Built, on the same passes
+  (`KEYHOLE_TIMES`): a pass that drafted keeps 1.242 drafts for 1.216 and checks 2.946 positions for 3.072 on the thinking
+  reply (nine seeds), 1.784 for 1.750 and 3.324 for 3.431 on a code reply (five seeds), some 2.5% of a reply's speed by
+  an estimate, most of it from the shorter runs where the draft drawn is not the head's most likely. Direct runs, each
+  seed's text another: +1.7% (a standard error of 1.3%, nine seeds a side) and +5.6% (4.8%, eight), inside their
+  spread. Off unless set, since the text for a seed changes with it. (`results/qwen4-35b.md`, "The head's drafts kept
+  by rejection sampling, built".)
 - **Drafts made by the draw's number as well as the head's probability** (measured on Qwen4-35B-A3B, 2026-12-10, not
   built). The number each drafted position will be drawn with is known before the pass; the head's most likely token
   is kept at 76.3% of steps where the number is under a quarter of the head's probability of it, at 16.2% where it is
@@ -440,6 +446,21 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   GPU's clock for 4.71, but the GPU then waited for the CPU's experts (until the next layer 2.1 ms for
   1.24); a piece of 100 took 4.8 for 3.84 (the experts by expert 1.2 ms, 1.61 us a pair of 741, their
   tables and submissions dearer than the work). Not taken: 7% on a piece of 300, a loss below.
+  Overturned on 2026-12-10 for unsloth's files (K-quants): the long way had parted from a step's bits only
+  because a position's pairs fell into two rounds of its sum, and with every position's pairs in one round
+  the way by expert gives a step's bits. On that day's kernels it is faster end to end from a piece or half
+  of some 50 positions: UD-IQ4_XS read 1,200 tokens in pieces of 150 at 675.57 tok/s for 561.37 and of 300
+  at 798.32 for 524.19, and lost at halves of 32 (488.80 for 570.93); it is the default from 64 positions
+  ([qwen-read.md](../results/qwen-read.md#a-short-pieces-experts-by-expert-with-a-steps-bits-2026-12-10)).
+  On the 4-bit-experts and 8-bit files the long way's kernels give a pair the batch product's rounding, not the
+  step's; there a short piece's gate and up go by expert with the step's own walk since 2026-12-11 (4 to 10%), and
+  down stays by position ([qwen-read.md](../results/qwen-read.md#the-4-bit-experts-and-8-bit-files-short-pieces-gate-and-up-by-expert-with-a-steps-bits-2026-12-11)).
+- **The step's gate and up looped pair after pair, for a short piece by expert** (measured, 2026-12-11, the
+  4-bit-experts file). The step's kernel in a loop over a column's pairs of one expert in one workgroup gave the
+  step's bits but read 1,200 tokens in pieces of 150 at 685 tok/s for 804 by position and of 300 at 720 for 801:
+  the expert's rows came from the cache after the first pair, but the card did no less work, on fewer
+  workgroups. What won: each word asked for once for the column and added into every pair's sums
+  ([qwen-read.md](../results/qwen-read.md#the-4-bit-experts-and-8-bit-files-short-pieces-gate-and-up-by-expert-with-a-steps-bits-2026-12-11)).
 - **The scratch for a piece's RAM experts where VRAM holds few experts** (measured, 2026-12-06, a
   flag: `--scratch-from N`, which changes which experts the GPU computes and the order of a
   position's sum). Qwen4-35B-A3B's 4-bit-experts file at a full context's experts (262,144
@@ -1012,6 +1033,25 @@ layer at a time and comes 18 to 22 ms after it where it came after 12 to 14:
   262144 --ram-gb 16 --batch 1024 --head HEAD`. The written tokens part after a few (with the switch
   the experts sit in other slots, and a long piece adds its VRAM experts in slot order), so tok/s
   compares two texts; ms a pass and the parts compare the work.
+- **The cache's blocks found in fewer steps** (measured, 2026-12-10, not merged): the kernels that find a layer's
+  blocks in the cache and gather those it lacks, rewritten to resolve in fewer steps with the same slots given (the
+  8-bit file at a budget of 8 with 4 slots printed main's `ab9d8fa397960c8b`). The 4-bit-experts file with
+  `KEYHOLE_KVRAM=1` on this repository's long text: 512 tokens at 96,000 positions 157.35 tok/s for main's 156.28,
+  on the same 261 passes (+0.7%); 400 tokens at 128,000, 182.30 for 183.21 on 146 passes each. Inside one run's
+  spread, so not kept. (Main with the cache off at 96,000: 161.00 in 252 passes.) A later form was built and not run.
+- **The indexer's scores in chunks of a piece** (measured, 2026-12-10, not merged): the long scores of a prompt's
+  piece of 1,024 kept 64 positions at a time (some 17 MB) for the 268 MB of a whole piece, so that VRAM holds more
+  experts. The 4-bit-experts file, a 128,000-token prompt, `KEYHOLE_KVRAM=1`, following main's own kept reply
+  (`--follow`): 133 to 143 experts more in VRAM at the load, the prompt read no faster (1,200.36 and 1,221.97
+  tok/s; main's runs in the same jobs 1,218.89 to 1,256.52), and the reply no faster: 184.54 and 192.91 tok/s for
+  main's 188.16 and 195.75 following the same text, on 167 and 181 passes for 165 and 181. It also did not give main's bits: main following its own text gave the same
+  token at every position and a KL of 0, the chunks 97.5 to 98.5% and a KL of 1.8e-3 to 5.8e-3, also with the
+  experts pinned to main's 5,299 (where it wrote 124.98 for 119.99). Whether the experts' places or the chunks moved
+  the sums was not settled; with no speed to win, it was left there. Command: `KEYHOLE_KV16=1 KEYHOLE_TIMES=1
+  KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 KEYHOLE_TABLE=1 KEYHOLE_HEAD_LIST=65536 KEYHOLE_DEEP=0.9
+  KEYHOLE_SURE=0.5 KEYHOLE_FEW=1 KEYHOLE_KVRAM=1 KEYHOLE_WARM=share $E run $MQ4E $C4/warm-wiki-1200.bin PROMPT
+  --tokens 600 --ctx 262144 --ram-gb 16 --batch 1024 --head $HEAD4Q --draft 8 --save KEPT` (main), then
+  `--follow KEPT` with each build.
 
 ## A pass's commands and the CPU's pool
 
@@ -1074,6 +1114,25 @@ each build against main in turn in one rig job (`results/qwen4-35b.md`, "A check
   sums 0.69 and 0.62 ms against 0.44 and 0.45, its first submission came 0.27 ms after the pass's start against 0.13, and
   the pass took 16.4 and 16.3 ms against 16.2 and 16.2: 211.60 and 212.93 tok/s against 213.72 and 213.86. The CPU,
   remaking a run of four's commands a layer after each of its parts, came to its sums later once the gaps went.
+  Measured again on 2026-12-10, after the commands behind a made run's last layer left the main thread's path (1,000
+  tokens, the same text, in turn in one job): 217.64 and 209.16 tok/s against 218.58 and 218.82, the GPU's wait for the
+  CPU's sums 1.03 and 1.42 ms a run of four against 0.79 and 0.77.
+- **A long checking run's commands behind its last layer made during its layers** (measured, 2026-12-10, UD-IQ4_XS as
+  the app starts it, the code prompt, 1,000 tokens of the most likely token with `--head`, `--draft 8` and
+  `KEYHOLE_TIMES=1`, in turn in one job, the same tokens and every layer's trace the same, `cbf93aa453454d4b`). A run of
+  four to eight positions makes its own commands as it goes, and after its last layer still encoded the guess's most
+  likely tokens, the head's catch-up, the guessed first draft step and the head's chain, and submitted them: 0.71 to
+  0.77 ms of the CPU a pass (of a pass of four: the four parts' commands 39, 113, 105 and 84 us, the catch-up's rows
+  82, the submission 287, 111 of them wgpu letting go of the run's chunks that were done). Made by the run's own thread
+  during its layers 30 to 36, a part at a layer after its last chunk was sent, with a poll of the device there, the
+  time from the layers' end to the wait for the logits went from 0.74, 0.78, 0.72, 0.65 and 0.85 ms (runs of four to
+  eight) to 0.41, 0.36, 0.47, 0.39 and 0.50, and drafting with all that follows the layers from 3.151 to 3.188 ms a
+  pass (twelve runs) to 3.103 to 3.117 (ten runs): 0.05 ms of a pass of 15 to 19, since the GPU had lost only 0.1 ms
+  a pass there. In tokens a second it does not show: 219.07 and 219.04 against 218.50 and 218.42, 219.77 and 219.92
+  against 219.11 and 219.43, 217.42 and 217.24 against 218.12 and 217.83; a drawn text 205.24 and 203.47 against
+  205.60 and 202.80. The same parts made by a thread of their own, spawned at the run's first submission, took from
+  the layers what they gave (the layers 13.07 and 12.98 ms a pass against 12.97, the GPU's wait for the CPU's sums 0.87
+  and 0.80 ms a run of four against 0.77 and 0.78: 217.88 and 218.89 tok/s against 218.39 and 218.34). Not taken.
 
 ## On an RX 9070 XT and a Ryzen 9 5900X
 

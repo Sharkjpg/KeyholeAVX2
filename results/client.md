@@ -2,7 +2,7 @@
 
 **Status:** what Claude Code asks of the engine and how `engine serve` answers it, from the first recording of its requests through sessions of 2026-11-28. The earliest sections had gpt-oss-120b behind the server and the later ones Qwen3.8-Flash-Next (from 2026-11-25); the file is in the order the work went, and later sections correct earlier ones where they say so, so read a section's date before its numbers. Numbers of the day: [now.md](now.md).
 
-Main sections: [How small a window](#how-small-a-window-claude-code-can-live-in) · [What `--bare` leaves](#tuned-for-a-local-model-what---bare-leaves-and-what-is-added-back) · [On Qwen3.8-Flash-Next](#claude-code-on-qwen38-flash-next-2026-11-25) · [Real sessions](#real-sessions-of-claude-code-on-the-engine-2026-11-26-and-27) · [The scripted benchmark](#a-scripted-session-the-benchmark-2026-11-26) · [The chat window](#the-chat-window-on-the-engine-2026-11-27) · [The app](#the-keyhole-app-the-engine-started-from-its-own-window-2026-11-27) · [Nine sheds in one session](#nine-sheds-in-one-session-and-the-steps-left-whole-bounded-by-tokens-2026-11-28) · [The note in a new call](#the-servers-note-in-a-new-call-2026-12-04) · [What follows](#what-follows)
+Main sections: [How small a window](#how-small-a-window-claude-code-can-live-in) · [What `--bare` leaves](#tuned-for-a-local-model-what---bare-leaves-and-what-is-added-back) · [On Qwen3.8-Flash-Next](#claude-code-on-qwen38-flash-next-2026-11-25) · [Real sessions](#real-sessions-of-claude-code-on-the-engine-2026-11-26-and-27) · [The scripted benchmark](#a-scripted-session-the-benchmark-2026-11-26) · [The chat window](#the-chat-window-on-the-engine-2026-11-27) · [The app](#the-keyhole-app-the-engine-started-from-its-own-window-2026-11-27) · [Nine sheds in one session](#nine-sheds-in-one-session-and-the-steps-left-whole-bounded-by-tokens-2026-11-28) · [The note in a new call](#the-servers-note-in-a-new-call-2026-12-04) · [A request outside its read and reply](#what-a-served-request-costs-outside-its-read-and-its-reply-2026-12-10) · [What follows](#what-follows)
 
 The client to serve is Claude Code (since 2026-11-25). It speaks Anthropic's
 Messages API, not the chat-completions API that `engine serve` answers. Before building
@@ -2904,6 +2904,113 @@ grew, and a read of the same tokens after it (both engines: the bits part at the
 reads the long conversation whole first, and compares only reads made after it.
 
 Not checked: Flash-Next, and a session in the app.
+
+## What a served request costs outside its read and its reply (2026-12-10)
+
+A session of Claude Code or of the app is 50 to 150 requests, most of them a tool's result of a few hundred tokens
+followed by a short reply. A straight line through such a session's reads (seconds = a + b × tokens) puts a near
+0.15 s, which would be some 10 to 25 s of a session that no part of the log names. This section finds what that
+part is made of. In short: it is not a cost a request pays once. A read of a few hundred tokens or fewer goes
+through the model at half the rate of a long one, and a line through both bends upward. Outside the model's pieces
+and passes a request costs the server 2 to 3 ms; the first reads after a start paid 63 ms more in all (the
+checkpoints' memory), which is now made before the first request.
+
+**Real sessions.** Three of seven sessions served through the app on 2026-12-10, all at a context of 262,144 with
+16-bit keys and the old keys in RAM past 81,920 (`KEYHOLE_KVRAM`): the 4-bit-experts file (92 reads after the
+first) and UD-Q6_K_XL (153 and 49). Their logs' counts and seconds only, `python -I lab/logreads.py --sizes LOG`:
+
+| | 4-bit experts | UD-Q6_K_XL | UD-Q6_K_XL |
+|---|---|---|---|
+| reads of 9 to 31 tokens (a piece alone) | 7: 19 tokens in 0.049 s a read | 19: 24 in 0.103 s | 5: 24 in 0.092 s |
+| reads of 32 to 2,048 (a pair of pieces or of a piece's halves) | 57: 564 in 0.708 s, 796 tok/s | 111: 497 in 0.879 s, 565 tok/s | 33: 476 in 0.739 s, 643 tok/s |
+| longer reads | 28: 1,053 tok/s | 23: 835 tok/s | 11: 883 tok/s |
+| a line through the reads of up to 2,048 tokens | 0.123 s + 1.02 ms a token | 0.177 s + 1.38 ms | 0.147 s + 1.22 ms |
+| a line through the reads of up to 512 tokens | 0.015 s + 1.58 ms a token | 0.040 s + 2.31 ms | 0.030 s + 2.04 ms |
+| a read less its one pair (median, mean) | 0.010, 0.013 s | 0.010, 0.013 s | 0.010, 0.018 s |
+| the n-gram layer's rows waited for | 2.6% of the reading | 2.8% | 2.6% |
+| the body parsed and the conversation rendered (mean) | 1.4 and 1.3 ms | 1.7 and 1.7 ms | 2.0 and 0.9 ms |
+
+A line through the short reads alone starts at 15 to 40 ms, and its slope is 1.5 to 1.7 times a long read's: the
+0.12 to 0.18 s of the longer line is the bend, not a cost. Outside its pieces of the model a read was some 10 ms
+(the logs give a read's seconds to 0.01).
+
+**A scripted session** (`lab/session.py session`: eight requests as Claude Code sends them, temperature 0, replies of
+at most 384 tokens; UD-IQ4_XS as the word `qwen4-35b-iq4xs` serves it, a context of 32,768, 6,310 experts in VRAM),
+the engine before this change with the new marks and the engine after it, then the engine of the commit before both,
+in one rig job:
+
+    KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 \
+    KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_TIMES=1 KEYHOLE_TURNS=1 \
+    python -I lab/session.py session $E OUT $MUX $C4/warm-wiki-1200.bin --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8
+    python -I lab/logreads.py --sizes OUT.server.log
+
+With KEYHOLE_TIMES the server now ends each request's log with its parts ("msg_N: the request's parts, ms: the
+server waiting for it, its body read, to its stream's first event, then to its read, the read, the reply, after its
+last token") and each call of the model's read with its own ("the read's parts, ms: before its pieces (of it the
+account of the reply before), its pieces, the head's runs, after them"). After this change, ms:
+
+| request | tokens read | the server waiting | its body read | to the first event | the read: its pieces | the head's runs | the rest of the read | the reply | after the last token |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1,241 | 0.7 | 10.6 | 0.8 | 1,478.5 | 5.7 | 1.2 | 421.1 | 0.2 |
+| 2 | 2,103 | 0.6 | 10.4 | 1.3 | 1,951.0 | 10.4 | 8.1 | 215.5 | 0.2 |
+| 3 | 630 | 0.7 | 23.7 | 0.8 | 758.0 | 3.1 | 2.3 | 1,889.0 | 0.2 |
+| 4 | 28 | 1.6 | 16.9 | 0.4 | 60.9 | 0.5 | 1.6 | 1,323.8 | 0.2 |
+| 5 | 28 | 1.6 | 17.1 | 0.5 | 59.5 | 0.4 | 1.6 | 310.3 | 0.2 |
+| 6 | 153 | 0.8 | 16.1 | 0.5 | 282.0 | 0.8 | 2.2 | 759.6 | 0.3 |
+| 7 | 28 | 1.2 | 0.1 | 0.4 | 56.5 | 0.3 | 2.5 | 485.9 | 0.2 |
+| 8 | 15 | 1.1 | 12.6 | 0.5 | 36.4 | 0.2 | 1.2 | 469.8 | 0.2 |
+
+"The rest of the read" is the read's time less its pieces and the head's runs: the account of the reply before (0.3
+to 1.0 ms), the read's start (the second call of request 2 waited 6.8 ms there for the first call's work on the
+GPU), and the first token's pick. So, request by request, the server's own part outside the model's pieces and
+passes is 1.9 to 3.3 ms (the stream's first event, the rest of the read, after the last token), and the drafting
+head's catch-up over what was read 0.2 ms for 15 tokens to 10 ms for 2,103. The body's 0 to 24 ms are the client's: a plain socket server, with no engine, waits as long for the same
+client's bodies (`http.client`, whose connection with a time limit waits a tick of the system's clock after its
+connect: median 15 to 20 ms over 20 requests), and 0.02 ms for a raw socket that sends at once.
+
+**What was cut.** Before this change the read's part after its pieces was 7.6 to 17.4 ms in each of the first six
+requests (66.7 ms in all; 0.1 ms in the 7th and 8th): `keep` made the memory of each of the first eight checkpoints
+of the recurrent state (66 MB of RAM each, the GPU then copying the state into it) as a read ended. The server now
+makes all eight before it serves (`Qwen4::checkpoints_ahead`, 530 MB in 34 and 56 ms in two starts, said with
+KEYHOLE_TIMES as "the checkpoints' memory made"), and the part after the pieces came to 3.3 ms in all (2.9 in a
+second job, on the final commit's engine). The same RAM as after eight prompt pieces, which every session above
+passes; a server asked fewer prompts holds more than before. The replies: the same blocks in all three sessions,
+in two runs before them and in the second job against the commit before (main's engine again), every request's text
+and calls alike at temperature 0 (1,329 tokens written in each).
+
+**What the rest is made of: the pieces themselves.** A short read's pieces, on the GPU's clock, ms a layer (the
+lines with KEYHOLE_TIMES):
+
+| a piece of | up to the picks | until the experts | the shared and VRAM experts | until the next layer | a layer | the piece, 40 layers |
+|---|---|---|---|---|---|---|
+| 15 positions | 0.35 | 0.12 | 0.33 | 0.07 | 0.87 | 36 ms |
+| 28 | 0.53 to 0.54 | 0.12 to 0.13 | 0.54 to 0.56 | 0.07 to 0.16 | 1.31 to 1.37 | 57 to 61 ms |
+| 153, as two halves of 76 and 77 (each half's layer, the other's work between) | 1.37 | 3.46 | 1.77 | 0.17 | 6.77 | 282 ms |
+| 630, as a pair of 315, experts by expert | 4.9 | 8.9 (the other piece's work and the copies) | 0.2, then by expert 2.6 | 2.1 | 18.8 | 758 ms |
+
+A line through the pieces of 15 to 153 positions is 9 ms + 1.78 ms a token. The 9 ms are the hand-offs, 0.19 to
+0.28 ms a layer: the CPU reads the picks back and sends the experts' work, and the GPU waits for the CPU's sums of
+its experts. The 1.78 ms a token are the GPU's work by position: up to the picks 18 to 23 µs a position a layer, and
+the VRAM experts 20 to 23 µs, each position's eight read and computed apart, as a step computes them, so that a piece
+gives a step's bits. A piece of 512 positions or more computes its experts by expert, 8.3 µs a position here (the
+pair of 315), which is most of why a long read runs at twice the rate. So the fixed part of a short read is the
+GPU's own floor for a piece computed by position, with some 9 ms of hand-offs on it.
+
+**Priced, not built:**
+- A short piece's VRAM experts by expert: built the same night for the K-quant files, with a step's bits
+  ([qwen-read.md](qwen-read.md#a-short-pieces-experts-by-expert-with-a-steps-bits-2026-12-10)). The long piece's
+  way had parted from a step at the gate only because a position's pairs fell into two rounds of its sum.
+- The n-gram layer's rows, read from the drive for each new token (16 a token), were 2.6 to 2.8% of the real
+  sessions' reading; a read of 630 tokens waited 51 ms for its 7,552 reads. They are asked for when a piece begins,
+  a few ms after the request's body arrives, so asking earlier gains little; a cache of rows in RAM would gain what
+  rows repeat from one request to the next, which was not measured.
+- The 9 ms of hand-offs: 0.12 ms a layer for the picks and the experts' work is already a round trip through
+  wgpu's mapping.
+
+**Not checked:** a real client's body (Claude Code's and the app's own connections, which are not `http.client`'s);
+Flash-Next's sessions (its server's start makes its checkpoints' 945 MB in 83.6 ms, after a load of 26.1 s,
+`KEYHOLE_TIMES=1 $E serve $MFLASH $WARMQ --ctx 32768 --ram-gb 24`); a scripted session deep in a context;
+the chat-completions API's requests, which print no line of parts.
 
 ## What follows
 

@@ -124,6 +124,7 @@ impl Server {
         self.m.see(pictures);
         let (mut answer, mut written, mut alive) = (Answer::default(), 0, true);
         let t0 = Instant::now();
+        self.moments.read = Some(t0);
         // Lines that begin with "now" say what the server is doing while it does it, for the
         // app (app/host/status.mjs): counts and seconds only. A request's one line of record follows at its end.
         let fresh = prompt.len() - same;
@@ -167,6 +168,7 @@ impl Server {
         self.held.extend(&prompt[same..]);
         self.pictured = marks;
         let prompt_s = t0.elapsed().as_secs_f64();
+        self.moments.first = Some(Instant::now());
 
         // The reply, token by token, until the model ends its turn (<|im_end|>), the limit, the end of the
         // context, or the client's leaving.
@@ -276,7 +278,8 @@ impl Server {
                 // The draws ahead, where every token of the pass is drawn (none is forced): the
                 // pass's guess of the next one is then the draw itself (`Qwen4::draws`).
                 self.m.draws = if forced.is_empty() { sampler.draws() } else { None };
-                self.m.write(next, &mut |logits| {
+                let mut followed = false; // a forced token written in this pass
+                self.m.write(next, &mut |logits, decided| {
                     self.held.push(next);
                     written += 1;
                     likely[kind][0] += 1;
@@ -287,7 +290,14 @@ impl Server {
                         told = Instant::now();
                     }
                     let best;
-                    (next, best) = if forced.is_empty() { sampler.pick_and_best(logits) } else { (forced.remove(0), most_likely(logits)) };
+                    let drawn = forced.is_empty();
+                    (next, best) = if drawn { sampler.pick_and_best(logits) } else { (forced.remove(0), most_likely(logits)) };
+                    // A token the pass decides (KEYHOLE_REJECT: `Qwen4::write`), the draw's number taken all the same;
+                    // not past a forced token of the pass, which takes no number: the rule's own numbers, counted by
+                    // the pass's positions from its start, would then be those of the next pass's first positions,
+                    // which would use them again. Its drafts there are checked by the draw, as without the switch.
+                    followed |= !drawn;
+                    next = decided.filter(|_| !followed).unwrap_or(next);
                     first = best == next;
                     finish = said(next, written, &mut answer, &mut kind, &mut alive, &mut forced);
                     (next, finish.is_none())
@@ -337,6 +347,7 @@ impl Server {
             begun = answer.calls.len();
         };
         let reply_s = t1.elapsed().as_secs_f64();
+        self.moments.last = Some(Instant::now());
         let marked = markup(&answer, &tools, &reader.markup());
         // A turn the model wrote on after a call held back is not remembered: the context holds the server's answer
         // and the call held back, which the client's next request has not, and from there it is read again.

@@ -679,3 +679,64 @@ fn top10_is_the_cpus() {
         }
     }
 }
+
+/// A short piece's gate, up and activation by expert (`experts_in_by_expert`) against the step's by
+/// position (`experts_in`, `experts_in_q8`), at Qwen4-35B-A3B's shapes (2,048 by 512), 8 picks of
+/// 12 experts at 6 positions, IQ4_NL and Q8_0: every activation the same bits.
+#[test]
+fn experts_in_by_expert_gives_a_steps_activations() {
+    let gpu = Gpu::new().unwrap();
+    let (d, ff, count, used, n_experts) = (2048usize, 512usize, 6usize, 8usize, 12usize);
+    let x: Vec<f32> = numbers(count * d, 31);
+    let picks: Vec<Vec<u32>> = (0..count as u32).map(|t| (0..used as u32).map(|j| (t * 5 + j * 7) % n_experts as u32).collect()).collect();
+    let weights: Vec<Vec<f32>> = (0..count).map(|t| (0..used).map(|j| 1.0 / (2.0 + j as f32 + t as f32 * 0.37)).collect()).collect();
+    for eight in [false, true] {
+        let (body, per_block) = if eight { (8usize, 34usize) } else { (4, 18) };
+        let blocks = ff * d / 32; // of a matrix
+        let matrix = blocks * per_block / 4; // its words
+        let mut layer = vec![0u32; 3 * n_experts * matrix];
+        let mut s = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for m in 0..3 * n_experts {
+            let at = m * matrix;
+            for w in &mut layer[at..at + blocks * body] {
+                *w = next() as u32;
+            }
+            for w in &mut layer[at + blocks * body..at + matrix] {
+                let half = |v: u64| (0x2000 + (v % 0x400)) as u32; // fp16 scales near 0.008
+                *w = half(next()) | half(next()) << 16;
+            }
+        }
+        let constants = [("COLS", d as f64), ("FF", ff as f64)];
+        let layer: Vec<u8> = layer.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let (w, xin) = (gpu.weights(&layer), gpu.weights(bytes(&x)));
+        let routed: Vec<u8> = (0..count).flat_map(|t| crate::kernels::routed(&picks[t], &weights[t])).collect();
+        let act = gpu.storage((count * 12 * ff * 4) as u64);
+        let by_position = once(&gpu, &gpu.kernel(&if eight { experts_in_q8() } else { experts_in() }, &constants), &[&gpu.weights(&routed), &w, &xin, &act], ((ff / crate::kernels::NL_ROWS) as u32, used as u32, count as u32), &act, count * 12 * ff);
+        let mut pairs: Vec<(u32, usize, usize)> = (0..count).flat_map(|t| (0..used).map(move |j| (t, j))).map(|(t, j)| (picks[t][j], t, j)).collect();
+        pairs.sort_by_key(|p| p.0);
+        let mut columns: Vec<u32> = vec![];
+        let mut first = 0;
+        for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+            for start in (0..group.len()).step_by(3) {
+                columns.extend([group[0].0, (first + start) as u32, (group.len() - start).min(3) as u32, 0]);
+            }
+            first += group.len();
+        }
+        let xrow: Vec<u32> = pairs.iter().map(|&(_, t, j)| (16 * t + j) as u32).collect();
+        let words = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let act2 = gpu.storage((count * 12 * ff * 4) as u64);
+        let by_expert = once(&gpu, &gpu.kernel(&experts_in_by_expert(eight), &constants), &[&gpu.weights(&words(&columns)), &w, &xin, &act2, &gpu.weights(&words(&xrow))], ((ff / crate::kernels::NL_ROWS) as u32, (columns.len() / 4) as u32, 1), &act2, count * 12 * ff);
+        for t in 0..count {
+            let at = t * 12 * ff..(t * 12 + used) * ff;
+            assert!(by_position[at.clone()].iter().any(|&v| v != 0.0 && v.is_finite()), "{eight}: position {t}'s activations");
+            let differ = by_position[at.clone()].iter().zip(&by_expert[at]).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+            assert_eq!(differ, 0, "{}: position {t}, {differ} of {} activations differ by expert", if eight { "Q8_0" } else { "IQ4_NL" }, used * ff);
+        }
+    }
+}

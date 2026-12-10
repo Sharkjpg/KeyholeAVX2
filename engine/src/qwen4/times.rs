@@ -67,6 +67,11 @@ pub(super) struct Times {
     /// those of the pass under way, and all of them once its tokens are written.
     pub(super) steps_now: Vec<Couple>,
     pub(super) steps: Vec<Couple>,
+    /// Of the passes since the last prompt whose drafts were all the head's, where the caller's draws
+    /// are known and KEYHOLE_REJECT is off (`Qwen4::pass`): how many, the passes in all, and summed over
+    /// them the drafts kept and the positions run on average, by the engine's rule and by rejection
+    /// sampling on the same drafts (`couple_report`).
+    pub(super) rejection: [f64; 6],
 }
 
 /// A draft step of the head where the caller's draws are known ahead (`Qwen4::couple_note`): the
@@ -91,6 +96,8 @@ pub(super) struct Couple {
     pub(super) kept: Option<[f64; 4]>,
     /// What was being drawn (`Qwen4::sampled`): Some(true) a call, Some(false) thinking or an answer.
     pub(super) call: Option<bool>,
+    /// The draft was the copy's from the context too (draft.rs `drafts`): KEYHOLE_REJECT leaves it as it is.
+    pub(super) copy: bool,
 }
 
 /// What a draft at a draft step keeps on average, from the model's logits `row` at its position and
@@ -291,6 +298,10 @@ impl Times {
             let these: Vec<&Couple> = known.iter().copied().filter(|s| s.margin >= from && s.margin < to).collect();
             println!("    the number's margin {from:.2} to {to:.2}: {}", rates(&these));
         }
+        let [n, all, kept, rejected, run, run_rejected] = self.rejection;
+        if n > 0.0 {
+            println!("    the passes whose drafts were all the head's, {n} of {all} that drafted: a pass keeps {:.3} drafts on average and checks {:.3} positions by the engine's rule, {:.3} and {:.3} by rejection sampling of the same drafts (KEYHOLE_REJECT)", kept / n, run / n, rejected / n, run_rejected / n);
+        }
         // KEYHOLE_COUPLES=FILE: each step, one line a step appended to FILE, for an analysis of its own: the depth,
         // whether a draft was made, whether a call was drawn, the head's two largest probabilities among its ten,
         // the draw's number, its margin, and whether the head's most likely and the draw's token were written.
@@ -467,6 +478,7 @@ impl Times {
         self.passes.drain(..).for_each(|sample| passes.add(sample));
         self.calls.drain(..).for_each(|sample| calls.add(sample));
         (self.hand.clear(), self.runs.clear(), self.makes.clear(), self.steps.clear(), self.steps_now.clear());
+        self.rejection = [0.0; 6];
     }
 
     /// The engine is entered from its caller: the time since it last returned was the caller's.

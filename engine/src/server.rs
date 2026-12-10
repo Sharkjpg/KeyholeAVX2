@@ -195,7 +195,7 @@ use crate::qwen4::Qwen4;
 use crate::tokenizer::Tokenizer;
 use std::io;
 use std::net::{TcpListener, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub mod conversation;
 mod format;
@@ -233,11 +233,48 @@ pub struct Server {
     shed: Option<Shed>, // when stale parts of a history leave (`sheds`); without, none do
     edge: Edge,         // how far the conversation the server holds is shed
     served: usize,
+    moments: Moments, // with KEYHOLE_TIMES, a request's moments for its line of parts (`Moments::line`)
+}
+
+/// A request's moments, for the line of its parts that the server prints with KEYHOLE_TIMES after its stream's
+/// end (`messages`): where the time between two requests goes outside the read and the reply.
+#[derive(Default)]
+pub(super) struct Moments {
+    ended: Option<Instant>,    // the request before's connection closed
+    accepted: Option<Instant>, // this request's connection taken
+    handled: Option<Instant>,  // its body read, its handler begun
+    started: Option<Instant>,  // its stream's first event sent
+    read: Option<Instant>,     // its read begun (`generate`, after the context went back)
+    first: Option<Instant>,    // the reply's first token picked: the read's end
+    last: Option<Instant>,     // the reply's last token said
+}
+
+impl Moments {
+    /// With KEYHOLE_TIMES, "msg_N: the request's parts, ms: ...": each part from the moment before it, in
+    /// milliseconds. "The server waiting for it" runs from the close of the connection before, whatever it asked.
+    pub(super) fn line(&self, id: &str) -> Option<String> {
+        std::env::var_os("KEYHOLE_TIMES")?;
+        let ms = |a: Option<Instant>, b: Option<Instant>| match (a, b) {
+            (Some(a), Some(b)) => format!("{:.1}", 1e3 * b.saturating_duration_since(a).as_secs_f64()),
+            _ => "-".into(),
+        };
+        let end = Some(Instant::now());
+        Some(format!(
+            "{id}: the request's parts, ms: the server waiting for it {}, its body read {}, to its stream's first event {}, then to its read {}, the read {}, the reply {}, after its last token {}",
+            ms(self.ended, self.accepted),
+            ms(self.accepted, self.handled),
+            ms(self.handled, self.started),
+            ms(self.started, self.read),
+            ms(self.read, self.first),
+            ms(self.first, self.last),
+            ms(self.last, end)
+        ))
+    }
 }
 
 impl Server {
     pub fn new(m: Qwen4, g: &Gguf, format: Format, name: String) -> Server {
-        Server { m, tok: Tokenizer::new(g), format, sampling: sampling(g), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0 }
+        Server { m, tok: Tokenizer::new(g), format, sampling: sampling(g), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, moments: Moments::default() }
     }
 
     /// A request read under the server's rule for shedding and what it remembers of the conversation it holds
@@ -256,14 +293,23 @@ impl Server {
     /// Answers requests on `listener` until the process is stopped.
     pub fn run(&mut self, listener: TcpListener) -> io::Result<()> {
         let (t, p, k) = self.sampling;
+        // The checkpoints' memory made before the first request, not in its read and the next seven's (`checkpoints_ahead`).
+        let t0 = Instant::now();
+        let bytes = self.m.checkpoints_ahead();
+        if std::env::var_os("KEYHOLE_TIMES").is_some() {
+            eprintln!("the checkpoints' memory made: {:.0} MB of RAM in {:.1} ms", bytes as f64 / 1e6, 1e3 * t0.elapsed().as_secs_f64());
+        }
         eprintln!("serving {} on http://{}/v1, a context of {} tokens; unless a request says otherwise, temperature {t}, top_p {p:.2}, top_k {k:?}", self.name, listener.local_addr()?, self.m.ctx);
         for s in listener.incoming() {
             let Ok(s) = s else { continue };
+            self.moments.accepted = Some(Instant::now());
             let _ = s.set_nodelay(true);
             let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
             if let Err(e) = self.handle(&s) {
                 eprintln!("a request failed: {e}"); // the client's connection, most often: the server goes on
             }
+            drop(s);
+            self.moments.ended = Some(Instant::now());
         }
         Ok(())
     }
@@ -277,6 +323,7 @@ impl Server {
             }
             Err((status, message)) => return reply(s, status, &error(&message, "invalid_request_error", None)),
         };
+        self.moments.handled = Some(Instant::now());
         let route = path.split('?').next().unwrap();
         match (method.as_str(), route.strip_prefix("/v1").unwrap_or(route)) {
             ("GET", "/models") => {

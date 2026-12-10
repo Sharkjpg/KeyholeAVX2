@@ -127,6 +127,14 @@ pub(super) fn chaining() -> bool {
     *CHAIN.get_or_init(|| std::env::var_os("KEYHOLE_CHAIN").map_or(true, |v| v != "0"))
 }
 
+/// KEYHOLE_REJECT=1: where the caller's draws are known (`Qwen4::draws`), the head's drafts are drawn
+/// from its distribution and kept by rejection sampling (`Qwen4::reject_draft`, `Qwen4::decided`);
+/// off unless set, since the text a seed gives is then another (its distribution is the same).
+fn reject() -> bool {
+    static REJECT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REJECT.get_or_init(|| std::env::var_os("KEYHOLE_REJECT").is_some_and(|v| v == "1"))
+}
+
 /// The floors of the first three drafts (`Qwen4::floor`) in the mode the pass writes in (`no_wait`):
 /// SURE, and SAMPLED where the caller draws and no call is being written. KEYHOLE_SURE=P sets the
 /// first and KEYHOLE_SURE_DRAWN=P the second, in either mode: the app's, for the files whose
@@ -581,6 +589,11 @@ impl Qwen4 {
             self.take_back(&run, kept, before)?;
             (kept, picking, back)
         };
+        // KEYHOLE_REJECT: the drafts drawn from the head's distribution, and those kept.
+        for (j, (_, other, _)) in std::mem::take(&mut self.rejecting).into_iter().enumerate().filter_map(|(j, r)| r.map(|r| (j, r))) {
+            let n = [1, other as usize, (j + 1 < kept) as usize, (other && j + 1 < kept) as usize];
+            (0..4).for_each(|i| self.rejects[i] += n[i]);
+        }
         let (back, taken) = (back.elapsed().as_secs_f64(), Instant::now());
         // The copy's guard learns what the run kept, and the context's tokens go on.
         let after = self.tally();
@@ -598,6 +611,38 @@ impl Qwen4 {
         }
         if let Some(t) = &mut self.times {
             let (logits, vocab, draws) = (&self.logits, self.vocab, self.draws);
+            // Where every draft of the pass was the head's (KEYHOLE_REJECT off): what the same drafts
+            // keep on average and how many positions the run would check, by the engine's rule (the
+            // head's most likely token, kept where the draw takes it: p of it) and by rejection
+            // sampling (`reject_draft`: a draft drawn from q, kept with min(p, q) summed, and the
+            // drafting goes on where it is the most likely and kept), from the model's distribution p
+            // at each position, which the run gives along the head's most likely tokens.
+            let made: Vec<&Couple> = t.steps_now.iter().filter(|s| s.depth < run.len()).collect();
+            if let Some(draws) = draws.filter(|_| !reject() && run.len() > 1) {
+                t.rejection[1] += 1.0;
+                if made.len() == run.len() - 1 {
+                    let pairs = self.few.as_ref().map(|few| &few.pairs).filter(|pairs| !pairs.is_empty());
+                    let of = |d: &[(u32, f64)], x: u32| d.iter().find(|e| e.0 == x).map_or(0.0, |e| e.1);
+                    let (mut kept, mut drafted, mut reached, mut sums) = (1.0, 1.0, 1.0, [0.0, 0.0, 1.0, 1.0]);
+                    for s in made {
+                        let row = s.depth - 1;
+                        let p = match pairs.and_then(|pairs| pairs.get(row)) {
+                            Some(pairs) => draws.probabilities(pairs),
+                            None => draws.probabilities(&draws.candidates(&logits[row * vocab..][..vocab])),
+                        };
+                        let q = if s.copy { vec![(s.best, 1.0)] } else { draws.probabilities(&s.ten) };
+                        kept *= of(&p, s.best);
+                        sums[0] += kept;
+                        sums[1] += reached * q.iter().map(|&(x, w)| w.min(of(&p, x))).sum::<f64>();
+                        sums[2] += 1.0;
+                        sums[3] += drafted;
+                        reached *= of(&q, s.best).min(of(&p, s.best));
+                        drafted *= of(&q, s.best);
+                    }
+                    t.rejection[0] += 1.0;
+                    (0..4).for_each(|i| t.rejection[2 + i] += sums[i]);
+                }
+            }
             for mut step in t.steps_now.drain(..) {
                 (step.made, step.written) = (step.depth < run.len(), picked.get(step.depth - 1).copied());
                 // The model's logits after the run's position before the step's: the distribution
@@ -656,6 +701,7 @@ impl Qwen4 {
         if let Some(lookup) = &mut self.lookup {
             lookup.pending.clear();
         }
+        self.rejecting.clear();
         let (mut drafts, mut sure, mut token) = (vec![], 1.0, token);
         // The copy trusted from its first draft: the entry alone, then the copy.
         if let Some(c) = copy.as_ref().filter(|c| c.room > 0 && self.chance(c.len) >= lookup::TRUST.max(c.floor)) {
@@ -683,8 +729,11 @@ impl Qwen4 {
                 if sure < floor_at(drafts.len()) {
                     break;
                 }
-                drafts.push(best);
-                token = best;
+                token = self.reject_draft(drafts.len(), best);
+                drafts.push(token);
+                if token != best {
+                    break; // the head's next step would run on its most likely token
+                }
             }
             return Ok(drafts);
         }
@@ -767,6 +816,9 @@ impl Qwen4 {
                 let made = drafts.len();
                 live = live.filter(|c| self.copy_next(c, first, &drafts) == best);
                 if let Some(c) = live {
+                    if let Some(step) = self.times.as_mut().and_then(|t| t.steps_now.last_mut()).filter(|_| self.draws.is_some()) {
+                        step.copy = true;
+                    }
                     // The head's draft is the copy's: it stays where either would keep it.
                     let both = likely * p.max(self.chance(c.len + made));
                     if both < c.floor && sure < floor_at(made) {
@@ -796,13 +848,14 @@ impl Qwen4 {
                 if sure < floor_at(made) {
                     break;
                 }
-                drafts.push(best);
+                token = self.reject_draft(made, best);
+                drafts.push(token);
                 self.pending_draft(0);
-                token = best;
                 // A step's probability is at most 1, so a confidence already below the next draft's
                 // floor (DEEP past the third, where it is higher) keeps no further draft: the step
-                // that would say so is not run. The same drafts.
-                if drafts.len() == most || sure < floor_at(drafts.len()) {
+                // that would say so is not run. The same drafts. With KEYHOLE_REJECT, a draft other
+                // than the head's most likely is the last: the chain's steps ran on that one.
+                if drafts.len() == most || sure < floor_at(drafts.len()) || token != best {
                     break;
                 }
                 self.head_run(self.pos + drafts.len(), &[token], 0, true, None, 0);
@@ -848,7 +901,42 @@ impl Qwen4 {
     fn couple_note(&mut self, depth: usize, best: u32, p: f64) {
         let (Some(t), Some(draws)) = (self.times.as_mut(), self.draws) else { return };
         let (coupled, margin) = draws.pick(depth, &self.head_ten);
-        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, u: draws.number(depth), written: None, ten: self.head_ten.clone(), kept: None, call: self.sampled });
+        t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, u: draws.number(depth), written: None, ten: self.head_ten.clone(), kept: None, call: self.sampled, copy: false });
+    }
+
+    /// The draft after `made` drafts, at a step whose most likely token is `best`: `best`; or with
+    /// KEYHOLE_REJECT, where the caller's draws are known, a token drawn from the head's ten as the
+    /// draw weighs them (`Draws::probabilities`), with a number of the position's own
+    /// (`Draws::own_numbers`), kept or not by `decided` once the run gives the model's distribution
+    /// there. A draft other than `best` is the pass's last: the chain of draft steps on the GPU goes
+    /// on from `best`. Whether a step drafts at all depends on the head's ten and the tokens before
+    /// only, never on the model's distribution, which keeps the token written distributed as that.
+    fn reject_draft(&mut self, made: usize, best: u32) -> u32 {
+        let Some(draws) = self.draws.filter(|_| reject()) else { return best };
+        let q = draws.probabilities(&self.head_ten);
+        let x = crate::sampling::drawn(&q, draws.own_numbers(made + 1)[0]);
+        self.rejecting.resize(made, None);
+        self.rejecting.push(Some((x, x != best, q)));
+        x
+    }
+
+    /// With KEYHOLE_REJECT, the token written after the run's position `at` where the draft there was
+    /// drawn from the head's distribution q (`reject_draft`), from the run's `logits`: the draft x,
+    /// kept with probability min(1, p(x) / q(x)), else a token drawn from max(p - q, 0) made a
+    /// distribution (`sampling::rejected`), each with a number of the position's own; p the
+    /// distribution the caller's draw takes its token from there (`Draws::candidates`, or the pairs
+    /// few.rs sent, which hold every token the draw weighs). None where the position is drawn as
+    /// without the switch.
+    pub(super) fn decided(&self, at: usize, logits: &[f32]) -> Option<u32> {
+        let (x, _, q) = self.rejecting.get(at)?.as_ref()?;
+        let draws = self.draws?;
+        let pairs = self.few.as_ref().map(|few| &few.pairs).filter(|pairs| !pairs.is_empty());
+        let p = match pairs.and_then(|pairs| pairs.get(at)) {
+            Some(pairs) => draws.probabilities(pairs),
+            None => draws.probabilities(&draws.candidates(&logits[at * self.vocab..][..self.vocab])),
+        };
+        let [_, a, r] = draws.own_numbers(at + 1);
+        Some(crate::sampling::rejected(&p, q, *x, a, r))
     }
 
     /// The confidence the head must keep for a further draft when `made` are made: `sure`, or the
@@ -1244,9 +1332,13 @@ impl Qwen4 {
         // as from the whole row (`Draws::pick`), which they hold every token of that it weighs.
         let pairs = self.few.as_ref().map(|few| &few.pairs).filter(|pairs| !pairs.is_empty());
         let rows = pairs.map_or(logits.len() / vocab, |pairs| pairs.len());
-        let pick = |k: usize, t: usize| match pairs {
-            Some(pairs) => draws.pick(k, &pairs[t]).0,
-            None => draws.pick_logits(k, &logits[t * vocab..][..vocab]),
+        // With KEYHOLE_REJECT, where the draft was drawn from the head's distribution, the token
+        // its rule writes there (`decided`).
+        let pick = |k: usize, t: usize| {
+            self.decided(t, logits).unwrap_or_else(|| match pairs {
+                Some(pairs) => draws.pick(k, &pairs[t]).0,
+                None => draws.pick_logits(k, &logits[t * vocab..][..vocab]),
+            })
         };
         let mut kept = 1;
         let mut token = pick(1, 0);

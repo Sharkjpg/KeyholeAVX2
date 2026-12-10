@@ -147,6 +147,12 @@ try {
     fs.writeFileSync(path.join(stand, made.folder, made.shards[0].name), "");
     assert.deepStrictEqual([["131072"], ["262144"], ["262144", "0"]].map(([n, set]) => plan("qwen4-35b-q4", { KEYHOLE_CTX: n, KEYHOLE_MODELS: stand, ...(set && { KEYHOLE_KVRAM: set }) }, repo).env?.KEYHOLE_KVRAM)
         .concat(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b"].map(word => plan(word, { KEYHOLE_CTX: "262144" }, repo).env.KEYHOLE_KVRAM)), [undefined, "1", "0", "1", "1", undefined]);
+    // With the drafting head, Qwen4-35B-A3B's words keep its drafts by rejection sampling where a reply's text is drawn
+    // (KEYHOLE_REJECT), unless the environment says 0; without the head the switch is not set, nor never waiting, nor
+    // for Flash-Next.
+    fs.writeFileSync(path.join(stand, made.folder, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "");
+    assert.deepStrictEqual([{}, { KEYHOLE_REJECT: "0" }, { KEYHOLE_HEAD: "0" }].map(set => plan("qwen4-35b-q4", { KEYHOLE_MODELS: stand, ...set }, repo).env.KEYHOLE_REJECT)
+        .concat(["qwen4-35b", "qwen"].map(word => plan(word, { KEYHOLE_MODELS: stand }, repo).env?.KEYHOLE_REJECT)), ["1", "0", undefined, undefined, undefined]);
     // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
     assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
 

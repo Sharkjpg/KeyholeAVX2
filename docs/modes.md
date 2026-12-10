@@ -58,7 +58,11 @@ prompt, and prose after a 46-token one.
 Each file of Qwen4-35B-A3B has its own word, and each word is exact to its file with the model's own drafting head
 where its file is, except `qwen4-35b`, which is never waiting. The 4-bit and 5-bit files run as `qwen4-35b-q4`
 does: the head's 4-bit copy where it has been made, 16 GB of RAM (17 for UD-Q5_K_XL and UD-Q6_K_XL, whose experts
-are larger), the experts' checking run in one piece (`chat.sh`, `app/engine/modes.mjs`). The speed is the one
+are larger), the experts' checking run in one piece (`chat.sh`, `app/engine/modes.mjs`). Where a reply's text is
+drawn, the exact words keep the head's drafts by rejection sampling (`KEYHOLE_REJECT=1`, which `chat.sh` and the app
+set; `0` turns it off): every token is still a draw from the file's own distribution, but a seed no longer gives
+the text it gives without the head (`results/qwen4-35b.md`, "The head's drafts kept by rejection sampling, built").
+The speed is the one
 reply each file wrote after the IQ4_NL-experts file's kept code reply, with every token's logits kept (which costs
 each some 10%), in one sitting; the distance is from the 8-bit file's own output on the code reply and on the
 prose reply (`results/quants.md`, "The CPU's experts of several inputs, and an AVX2 path"; files in

@@ -36,7 +36,7 @@ pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, at
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, score_row};
 pub use long_scores::{LONG_WG, LONG_PER, idx_scores_long};
 pub use router::{pick, pick_host, pick_size, rule};
-pub use experts::{gate_up, experts_in, experts_in_plain, positions_together, together, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
+pub use experts::{gate_up, experts_in, experts_in_by_expert, SHORT_PAIRS, experts_in_plain, positions_together, together, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
 pub use ple::{ple_c, ple_x, ple_hist};
 pub use few::{few_prep, few_max, few_hist, few_threshold, few_pick, few_out, FEW_STATE, FEW_MOST, FEW_DENSE, FEW_GROUPS};
 pub use kvram::{resolve, gather, clear, stage, unstage, kvram_prep, kvram_attend, GATHER_GROUPS};

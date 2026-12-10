@@ -97,6 +97,9 @@ pub(super) struct Grouped {
     /// Of a piece's first half (`Joint`), the layer's rounds of the scratch: their experts and the
     /// memory of `from` each was packed into, which its second half copies from where it is intact.
     pub(super) packed: Vec<(Vec<u32>, usize)>,
+    /// Where the experts are IQ4_NL or Q8_0: the kernel of a short piece's gate, up and activation
+    /// by expert (qwen4_kernels::experts_in_by_expert) and its bindings on each layer's VRAM experts.
+    pub(super) short_in: Option<(usize, Vec<BindGroup>)>,
 }
 
 /// Where `grouped` finds the weights of the experts it computes: the layer's VRAM buffer, the
@@ -210,6 +213,18 @@ pub(super) struct Made {
     late: Vec<usize>,
 }
 
+/// The least piece shorter than `long` whose VRAM experts go by expert (`Qwen4::by_expert`). On
+/// UD-IQ4_XS, the first 1,200 tokens of the wiki text read in pieces of S (halves from 32 as a
+/// prompt goes) took by expert 357.41 tok/s for 516.06 by position at S = 28 (rounds of 112 pairs:
+/// a short batch's room), 488.80 for 570.93 at 64 (halves of 32), 580.30 for 572.40 at 100 (halves
+/// of 50), 675.57 for 561.37 at 150, 798.32 for 524.19 at 300 and 876.95 for 528.29 at 500.
+/// KEYHOLE_BY_EXPERT_FROM=N: from N positions (0: none, by position as before).
+const BY_EXPERT_FROM: usize = 64;
+fn by_expert_from() -> usize {
+    static FROM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *FROM.get_or_init(|| std::env::var("KEYHOLE_BY_EXPERT_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(BY_EXPERT_FROM))
+}
+
 /// Whether a piece that trades goes as a pair of its halves (`Joint`): yes unless
 /// KEYHOLE_TRADING_HALVES is 0 (alone, as before).
 pub(super) fn trading_halves() -> bool {
@@ -298,6 +313,7 @@ impl Qwen4 {
         }
         // What a caller can send wrong is refused before anything changes.
         self.fits(tokens)?;
+        let entered = Instant::now(); // with KEYHOLE_TIMES, the read's parts (the line at the end)
         (self.scratch_read(0), self.scratch_read(1)); // what the GPU has read of the batch before frees its slots
         // The moves a pass left to the next one's first draft step (`moves_made`), by its own picks,
         // before a piece's picks take their place in `routed`.
@@ -327,13 +343,16 @@ impl Qwen4 {
         // With KEYHOLE_TIMES, where all the tokens written so far spent their time: `run` says
         // it at its end, a server here, before each prompt after the first. The runs' own records
         // (the hand-off's, the draft steps') are of the reply just written, and go after it.
+        let accounted = Instant::now();
         if let Some(times) = self.times.as_mut().filter(|times| times.tokens > 0) {
             times.report(self.layers);
             times.forget_runs();
             times.left = None; // a prompt is not the caller's time between two written tokens
         }
+        let accounted = accounted.elapsed().as_secs_f64();
         self.switch_on()?; // never waiting, what `restart` goes back to is what the mode found
         self.begin()?;
+        let (mut in_pieces, mut in_head, begun) = (0.0, 0.0, Instant::now());
         let start = self.pos;
         let (mut logits, mut routed, mut inputs, mut mixed) = (vec![], vec![], vec![], vec![]);
         // Pieces as long as the buffers hold, and with `record` as the record buffer holds. A
@@ -362,6 +381,7 @@ impl Qwen4 {
                 true => &tokens[taken..][..self.first_rows(&tokens[taken..])],
                 false => &hinted[..],
             };
+            let piece_at = Instant::now();
             let out = match (first, run.len() <= self.short) {
                 (Some(a), _) => self.pair(a, run, all, following, joint)?,
                 (None, true) => {
@@ -375,12 +395,15 @@ impl Qwen4 {
                 }
                 (None, false) => self.piece(run, all, following)?,
             };
+            in_pieces += piece_at.elapsed().as_secs_f64();
             // The head, if it is loaded, keeps up with the run: its positions' entries in its
             // cache. Only a short run with every output has written the last layer back on its rows.
+            let head_at = Instant::now();
             if self.head.is_some() {
                 let back = if all && run.len() > 1 && run.len() <= self.short { 0 } else { run.len() };
                 self.head_run(self.pos - run.len(), run, 1, false, Some(run.len() - 1), back);
             }
+            in_head += head_at.elapsed().as_secs_f64();
             if all || logits.is_empty() {
                 logits.extend(out);
             } else {
@@ -399,7 +422,83 @@ impl Qwen4 {
         }
         self.keep(0); // where a reply starts, and each piece of a server's prompt ends
         self.broken = false;
+        if self.times.is_some() {
+            let ms = |s: f64| 1e3 * s;
+            let before = begun.duration_since(entered).as_secs_f64();
+            println!(
+                "  the read's parts, ms: before its pieces {:.1} (of it the account of the reply before {:.1}), its pieces {:.1}, the head's runs {:.1}, after them {:.1}",
+                ms(before),
+                ms(accounted),
+                ms(in_pieces),
+                ms(in_head),
+                ms(entered.elapsed().as_secs_f64() - before - in_pieces - in_head)
+            );
+        }
         Ok(logits)
+    }
+
+    /// Whether a piece of `n` positions, shorter than `long`, computes its VRAM experts by expert
+    /// where a step's kernels compute them by position, keeping a step's bits. Where the experts are
+    /// K-quants, all of it (`grouped`, every position's pairs in one round): their kernels give a pair
+    /// a step's bits and their sum adds a position's picks in their order from zero
+    /// (kquant_kernels.rs). Where they are IQ4_NL or Q8_0 (Qwen4-35B-A3B's 4-bit-experts and 8-bit
+    /// files: 256 experts a layer), gate, up and the activation (`short_columns`,
+    /// qwen4_kernels::experts_in_by_expert): the step's down shares out the words of all of a
+    /// position's experts in one sum, which no way by expert keeps. Flash-Next (512 experts a
+    /// layer) keeps the way by position: not measured.
+    pub(super) fn by_expert(&self, n: usize) -> bool {
+        let from = by_expert_from();
+        from > 0 && n >= from && (!self.store.kinds.is_empty() || (self.grouped.short_in.is_some() && self.experts == 256))
+    }
+
+    /// The tables of a short piece's gate and up by expert where the experts are IQ4_NL or Q8_0
+    /// (qwen4_kernels::experts_in_by_expert), written for its submission: each VRAM expert of layer
+    /// `l` that the piece's positions picked, its pairs (position, place among the position's VRAM
+    /// picks, which is Routed's order) in columns of up to k::SHORT_PAIRS. Returns the columns, or
+    /// None where the tables have no room for the pairs.
+    fn short_columns(&self, l: usize, picks: &[u32], count: usize) -> Option<usize> {
+        let (used, experts) = (self.used, self.experts);
+        let mut pairs: Vec<(u32, u32)> = vec![]; // (slot, 16 position + place)
+        for t in 0..count {
+            let mut place = 0;
+            for &e in &picks[t * 3 * used..][..used] {
+                let slot = if e == NONE { NONE } else { self.slot[l * experts + e as usize] };
+                if slot != NONE {
+                    pairs.push((slot, (16 * t + place) as u32));
+                    place += 1;
+                }
+            }
+        }
+        if pairs.len() > (self.grouped.xrow.size() / 4) as usize {
+            return None;
+        }
+        pairs.sort_by_key(|p| p.0); // stable: each expert's pairs in the positions' order
+        let (mut columns, mut first) = (vec![], 0);
+        for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+            for start in (0..group.len()).step_by(k::SHORT_PAIRS) {
+                columns.extend([group[0].0, (first + start) as u32, (group.len() - start).min(k::SHORT_PAIRS) as u32, 0]);
+            }
+            first += group.len();
+        }
+        let xrow: Vec<u32> = pairs.iter().map(|p| p.1).collect();
+        if !columns.is_empty() {
+            self.gpu.queue.write_buffer(&self.grouped.columns, 0, &slot_bytes(&columns));
+            self.gpu.queue.write_buffer(&self.grouped.xrow, 0, &slot_bytes(&xrow));
+        }
+        Some(columns.len() / 4)
+    }
+
+    /// With KEYHOLE_TIMES, the GPU's clock at place `index` of the pool that times the VRAM experts
+    /// by expert (2 l before a layer's, 2 l + 1 after them, as `long_experts` stamps it), of a piece
+    /// or a pair's first: `piece_times` prints them.
+    fn by_expert_stamp(&mut self, who: usize, index: usize) {
+        let layers = self.layers as u32;
+        let Some(pool) = self.times.as_mut().filter(|_| who == 0).map(|t| *t.pool.get_or_insert_with(|| self.gpu.stamps_in_ram(3 * layers + 3))) else {
+            return;
+        };
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.gpu.stamp(&mut enc, pool, index as u32, (index == 0).then_some(3 * layers + 2));
+        self.gpu.submit([enc.finish()]);
     }
 
     /// Positions a piece of `batch` takes at most: as the buffers hold, and with `record` as the
@@ -740,6 +839,19 @@ impl Qwen4 {
         // with them the most picked of RAM's (`long_experts`): no longer a step's bits. The
         // GPU lays those out from RAM first, where it can (`scratch_plan`).
         let long = n >= self.long;
+        // A shorter piece's VRAM experts by expert too, where that keeps a step's bits (`by_expert`).
+        let by_expert = !long && self.by_expert(n);
+        // Where the experts are IQ4_NL or Q8_0, only gate, up and the activation go by expert; down
+        // and the weighted sum stay the step's kernel by position (`Grouped::short_in`). Where the
+        // tables have no room for the piece's pairs (a short batch's buffers), by position.
+        let columns = match by_expert && self.store.kinds.is_empty() {
+            true => self.short_columns(l, &p.picks, count),
+            false => Some(0),
+        };
+        let (by_expert, gate_up_only, columns) = match columns {
+            None => (false, false, 0),
+            Some(c) => (by_expert, by_expert && self.store.kinds.is_empty(), c),
+        };
         let planning = Instant::now();
         let chosen = made.as_ref().map(|m| (m.sent.clone(), m.late.clone()));
         let plan = if long { self.scratch_plan(p.who, l, all, p.other, whole.is_some(), chosen.as_ref(), &mut p.laps)? } else { None };
@@ -749,7 +861,7 @@ impl Qwen4 {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 2, None);
         }
         self.gpu_moment(&mut enc, l, p.who, "experts begin");
-        if long {
+        if long || (by_expert && !gate_up_only) {
             enc.clear_buffer(&self.grouped.sums, 0, Some((count * d * 4) as u64));
         }
         {
@@ -763,13 +875,45 @@ impl Qwen4 {
                 // The same picks again, with the experts that came among the GPU's.
                 dispatch(&mut pass, &self.pipes, &layer.rest[layer.rest.len() - 1..], count);
             }
-            dispatch(&mut pass, &self.pipes, &jobs[..jobs.len() - 2 * long as usize], count);
+            match gate_up_only {
+                true => {
+                    let (kernel, binds) = self.grouped.short_in.as_ref().expect("a store of IQ4_NL or Q8_0 experts");
+                    let bind = match p.who {
+                        0 => &binds[l],
+                        _ => &self.pair.as_ref().expect("a pair's second piece").short_in[l],
+                    };
+                    dispatch(&mut pass, &self.pipes, &jobs[..jobs.len() - 2], count);
+                    if columns > 0 {
+                        pass.set_pipeline(&self.pipes[*kernel]);
+                        pass.set_bind_group(0, bind, &[]);
+                        pass.dispatch_workgroups((self.store.ff / crate::kernels::NL_ROWS) as u32, columns as u32, 1);
+                    }
+                    dispatch(&mut pass, &self.pipes, &jobs[jobs.len() - 1..], count);
+                }
+                false => dispatch(&mut pass, &self.pipes, &jobs[..jobs.len() - 2 * (long || by_expert) as usize], count),
+            }
         }
-        if let Some(pool) = clock {
+        if let Some(pool) = clock.filter(|_| !by_expert || gate_up_only) {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 3, None);
         }
         self.gpu_moment(&mut enc, l, p.who, "shared and VRAM experts done");
         self.gpu.submit([enc.finish()]);
+        if by_expert && !gate_up_only {
+            // Every pair of a position in one round, so that its experts are added in the order of
+            // its picks from zero, as the step's kernel adds them (`Grouped::whole`).
+            let hot: Vec<(usize, u32)> = (0..experts).filter(|&e| all[e] > 0 && self.slot[l * experts + e] != NONE).map(|e| (e, self.slot[l * experts + e])).collect();
+            let rounds = std::mem::replace(&mut self.grouped.whole, true);
+            self.by_expert_stamp(p.who, 2 * l);
+            let pairs = self.grouped(p.who, l, count, &p.picks, &hot, On::Hot, whole);
+            self.by_expert_stamp(p.who, 2 * l + 1);
+            p.laps[8] += pairs as f64;
+            self.grouped.whole = rounds;
+            if let Some(pool) = clock {
+                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+                self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 3, None);
+                self.gpu.submit([enc.finish()]);
+            }
+        }
         self.stats.gpu += since.elapsed().as_secs_f64();
         p.laps[1] += mark.elapsed().as_secs_f64() - planning;
         let (sent, late, lent) = if long { self.long_experts(p.who, l, count, &p.picks, all, p.other, &mut p.laps, whole, chosen, plan)? } else { (vec![], vec![], vec![]) };

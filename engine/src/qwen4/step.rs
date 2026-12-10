@@ -210,9 +210,15 @@ impl Qwen4 {
     /// past it are taken back (`take_back`). So `pick` is called once for every token run that
     /// stays, in order, as `step`'s caller would call it: a sampler draws as it does without
     /// the head, and at temperature 0 the text is the text without it.
-    pub fn write(&mut self, token: u32, pick: &mut dyn FnMut(&[f32]) -> (u32, bool)) -> io::Result<()> {
+    ///
+    /// `pick`'s second argument is the token the pass writes at that position where it decides
+    /// (KEYHOLE_REJECT, a draft kept by rejection sampling or the token drawn in its place:
+    /// `decided`), else None. A caller that draws writes that token in place of its own draw, and
+    /// takes its draw's number all the same, so that the draws after it keep their numbers
+    /// (`draws`). The token is distributed as the caller's draw.
+    pub fn write(&mut self, token: u32, pick: &mut dyn FnMut(&[f32], Option<u32>) -> (u32, bool)) -> io::Result<()> {
         self.few_for(false);
-        let done = self.pass(token, &mut |m: &Qwen4, at: usize| pick(&m.logits[at * m.vocab..][..m.vocab]));
+        let done = self.pass(token, &mut |m: &Qwen4, at: usize| pick(&m.logits[at * m.vocab..][..m.vocab], m.decided(at, &m.logits)));
         self.few_done();
         done
     }

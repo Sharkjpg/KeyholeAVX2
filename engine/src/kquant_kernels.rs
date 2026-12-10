@@ -1485,6 +1485,117 @@ mod tests {
         }
     }
 
+    /// At Qwen4-35B-A3B's shapes (2,048 by 512, 8 picks of 12 experts, 6 positions), the kernels the
+    /// engine runs for a run of positions (experts_in_together, experts_out_sized) against those it
+    /// runs by expert (kquant_rows::experts_rows_for and experts_many, many_act, many_sum, every
+    /// position's pairs in one run of the sum): every activation, every pick's down and every sum the
+    /// same bits, which a short piece by expert keeps (qwen4/batch.rs `by_expert`).
+    #[test]
+    fn experts_by_expert_at_the_models_shapes() {
+        let gpu = Gpu::new().unwrap();
+        let (cols, ff, count, used, n_experts) = (2048usize, 512usize, 6usize, 8usize, 12u32);
+        let x: Vec<f32> = (0..count as u64).flat_map(|t| input(cols, 80 + t)).collect();
+        let mut picks: Vec<Vec<u32>> = vec![];
+        let mut weights: Vec<Vec<f32>> = vec![];
+        for t in 0..count as u32 {
+            picks.push((0..used as u32).map(|j| (t * 5 + j * 7) % n_experts).collect());
+            let w: Vec<f32> = (0..used).map(|j| 1.0 / (2.0 + j as f32 + t as f32 * 0.37)).collect();
+            weights.push(w);
+        }
+        for (gk, down) in [(Iq4xs, Iq4xs), (Iq4xs, Q4k), (Iq4xs, Q5k), (Iq4xs, Q6k), (Q4k, Q6k)] {
+            let kinds = [gk, gk, down];
+            let layout = Layout::new(cols, ff, kinds);
+            let mut layer = vec![0u8; n_experts as usize * layout.bytes()];
+            for e in 0..n_experts as u64 {
+                let m = [random_blocks(gk, ff * cols / 256, 90 + 3 * e), random_blocks(gk, ff * cols / 256, 91 + 3 * e), random_blocks(down, cols * ff / 256, 92 + 3 * e)];
+                pack_expert([(&m[0], gk), (&m[1], gk), (&m[2], down)], cols, ff, &mut layer[e as usize * layout.bytes()..][..layout.bytes()]);
+            }
+            let constants = layout.constants(cols, ff);
+            let hot = gpu.weights(&layer);
+            let xin = gpu.weights(bytes(&x));
+            // The run's way, as the engine dispatches it (qwen4/quants.rs).
+            let (k_in, k_out) = (gpu.kernel(&experts_in_together(gk), &constants), gpu.kernel(&experts_out_sized(down, ff).0, &constants));
+            let rows_out = experts_out_sized(down, ff).1;
+            let routed: Vec<u8> = (0..count).flat_map(|t| crate::kernels::routed(&picks[t], &weights[t])).collect();
+            let routeds = gpu.weights(&routed);
+            let (act, mix) = (gpu.storage((count * 12 * ff * 4) as u64), gpu.storage((count * cols * 4) as u64));
+            let mix_run = run(&gpu, &[(&k_in, &[&routeds, &hot, &xin, &act], (used as u32, count as u32, (ff / ROWS_IN) as u32)), (&k_out, &[&routeds, &hot, &act, &mix], ((cols / rows_out) as u32, count as u32, 1))], &mix, count * cols);
+            let act_run = run(&gpu, &[], &act, count * 12 * ff);
+            // By expert: pairs by expert, then by position.
+            let mut pairs: Vec<(u32, usize, usize)> = (0..count).flat_map(|t| (0..used).map(move |j| (t, j))).map(|(t, j)| (picks[t][j], t, j)).collect();
+            pairs.sort_by_key(|p| p.0);
+            let mut take = vec![u32::MAX; count * used];
+            pairs.iter().enumerate().for_each(|(k, &(_, t, j))| take[t * used + j] = k as u32);
+            let xrow: Vec<u32> = pairs.iter().map(|p| p.1 as u32).collect();
+            let mut picked = vec![0u32; count * 3 * used];
+            for t in 0..count {
+                for j in 0..used {
+                    picked[(3 * t + 1) * used + j] = weights[t][j].to_bits();
+                }
+            }
+            let own: Vec<u32> = (0..pairs.len() as u32).collect();
+            let (xrow_b, own_b, take_b, picked_b) = (gpu.weights(&words(&xrow)), gpu.weights(&words(&own)), gpu.weights(&words(&take)), gpu.weights(&words(&picked)));
+            let (k_act, k_sum) = (gpu.kernel(&crate::qwen4_kernels::many_act(), &[("FF", ff as f64)]), gpu.kernel(&crate::qwen4_kernels::many_sum(), &[("D", cols as f64), ("USED", used as f64)]));
+            let n = pairs.len();
+            for (name, by_rows) in [("a thread a row", true), ("experts_many", false)] {
+                let column = if by_rows { crate::kquant_rows::ROW_PAIRS } else { te() };
+                let mut columns: Vec<u32> = vec![];
+                for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+                    let first = pairs.iter().position(|p| p == &group[0]).unwrap();
+                    for start in (0..group.len()).step_by(column) {
+                        columns.extend([group[0].0 * layout.expert as u32, (first + start) as u32, (group.len() - start).min(column) as u32, 0]);
+                    }
+                }
+                let ncols = (columns.len() / 4) as u32;
+                let cols_b = gpu.weights(&words(&columns));
+                let source = |kind: Kq, inputs: usize| if by_rows { crate::kquant_rows::experts_rows_for(kind, inputs, crate::kquant_rows::ROW_PAIRS) } else { experts_many(kind) };
+                let k = |kind: Kq, rows: usize, inputs: usize, at: usize| gpu.kernel(&source(kind, inputs), &[("ROWS", rows as f64), ("BLOCKS", (inputs / 256) as f64), ("AT", at as f64)]);
+                let (k_gate, k_up, k_down) = (k(gk, ff, cols, 0), k(gk, ff, cols, layout.gate), k(down, cols, ff, 2 * layout.gate));
+                let grid = |rows: usize| if by_rows { (ncols, crate::kquant_rows::rows_tiles(rows)[0], 1) } else { let (_, y, z) = product_groups(rows, 1, RE, 1); (ncols, y, z) };
+                let (gate, up, out, mix2) = (gpu.storage((n * ff * 4) as u64), gpu.storage((n * ff * 4) as u64), gpu.storage((n * cols * 4) as u64), gpu.storage((count * cols * 4) as u64));
+                let mix_exp = run(
+                    &gpu,
+                    &[
+                        (&k_gate, &[&cols_b, &hot, &xin, &gate, &xrow_b], grid(ff)),
+                        (&k_up, &[&cols_b, &hot, &xin, &up, &xrow_b], grid(ff)),
+                        (&k_act, &[&gate, &up], ((ff / 64) as u32, n as u32, 1)),
+                        (&k_down, &[&cols_b, &hot, &gate, &out, &own_b], grid(cols)),
+                        (&k_sum, &[&take_b, &picked_b, &out, &mix2], ((cols / 64) as u32, count as u32, 1)),
+                    ],
+                    &mix2,
+                    count * cols,
+                );
+                let acts = run(&gpu, &[], &gate, n * ff);
+                let outs = run(&gpu, &[], &out, n * cols);
+                let mut act_differ = 0;
+                for t in 0..count {
+                    for j in 0..used {
+                        let pair = take[t * used + j] as usize;
+                        act_differ += bits(&acts[pair * ff..][..ff]).iter().zip(bits(&act_run[(t * 12 + j) * ff..][..ff]).iter()).filter(|(a, b)| a != b).count();
+                    }
+                }
+                // The run's down, one pick at a time: its weighted sum with one pick of weight 1 is that pick's down.
+                let mut out_differ = 0;
+                for t in 0..count {
+                    for j in 0..used {
+                        let alone = crate::kernels::routed(&picks[t][j..j + 1], &[1.0]);
+                        let r1 = gpu.weights(&alone);
+                        let a1: Vec<f32> = act_run[(t * 12 + j) * ff..][..ff].to_vec();
+                        let mut a12 = vec![0f32; 12 * ff];
+                        a12[..ff].copy_from_slice(&a1);
+                        let a1b = gpu.weights(bytes(&a12));
+                        let m1 = gpu.storage((cols * 4) as u64);
+                        let one = run(&gpu, &[(&k_out, &[&r1, &hot, &a1b, &m1], ((cols / rows_out) as u32, 1, 1))], &m1, cols);
+                        let pair = take[t * used + j] as usize;
+                        out_differ += bits(&one).iter().zip(bits(&outs[pair * cols..][..cols]).iter()).filter(|(a, b)| a != b).count();
+                    }
+                }
+                let mix_differ = bits(&mix_exp).iter().zip(bits(&mix_run).iter()).filter(|(a, b)| a != b).count();
+                assert!(act_differ == 0 && out_differ == 0 && mix_differ == 0, "{gk:?} and {down:?}, {name}: activations differ at {act_differ} of {}, downs at {out_differ} of {}, the sums at {mix_differ} of {}", n * ff, n * cols, count * cols);
+            }
+        }
+    }
+
     /// The fixture's real blocks (kquants.rs's `real_blocks_of_the_file`) through the step's
     /// product on the GPU, against the CPU's kernel and the lab's f64 product.
     #[test]

@@ -47,6 +47,106 @@ pub fn together(source: String) -> String {
     swap(&source, "    let at = group.z;\n    let first = group.x * R;\n    let j = group.y;\n", "    let at = group.y;\n    let first = group.z * R;\n    let j = group.x;\n")
 }
 
+/// `experts_in` (or with `eight` `experts_in_q8`) by expert, for a short piece (qwen4/batch.rs
+/// `by_expert`): a workgroup per (R rows, column of up to SHORT_PAIRS pairs of one expert). Each
+/// thread asks for a word of the expert's rows and its scale once for the column's pairs, and adds
+/// it into each pair's sum by the step's own `level` in the step's order (its words k, k + 32, ...),
+/// then each pair's 32 sums are halved as the step halves them and its activation written where the
+/// step writes it: a pair's bits are the step's (the test `experts_in_by_expert_gives_a_steps_
+/// activations`). `columns[c]`: the expert's slot, the column's first pair, its pairs, 0;
+/// `xrow[pair]`: 16 times its position and its place among the position's VRAM experts (Routed's
+/// order). Dispatch (FF / NL_ROWS, columns, 1). Down and the weighted sum stay `experts_out`'s, by
+/// position: its threads share out the words of all of a position's experts in one sum.
+pub fn experts_in_by_expert(eight: bool) -> String {
+    let (rows, pairs, ahead) = (kernels::NL_ROWS, SHORT_PAIRS, EXPERT_AHEAD);
+    let ([ask, ask_row], level, words, bytes) = if eight { (Q8_ASK, Q8_LEVEL, 8, 34) } else { (IQ4_ASK, IQ4_LEVEL, 4, 18) };
+    // A step's asks with each pair's input read at its own position (`xb[t]`), and its adds for
+    // each row and pair, in the step's order of steps.
+    let steps = |n: usize| {
+        let (mut asked, mut added) = (String::new(), String::new());
+        for a in 0..n {
+            let one = ask.replace('#', &a.to_string());
+            let (head, tail) = one.split_at(one.find('\n').expect("k's line") + 1);
+            asked += head;
+            for t in 0..pairs {
+                let tail = tail.replace("xb +", &format!("xb[{t}u] +")).replace(&format!("x{a}"), &format!("x{a}_{t}")).replace(&format!("y{a}"), &format!("y{a}_{t}")).replace(&format!("o{a}"), &format!("o{a}_{t}"));
+                asked += &tail;
+            }
+            for r in 0..rows {
+                asked += &ask_row.replace('#', &a.to_string()).replace('%', &r.to_string());
+                for t in 0..pairs {
+                    added += &format!("        acc[{}] = level(acc[{}], unpack2x16float(s{a}_{r})[b{a}_{r} % 2u], q{a}_{r}, x{a}_{t}, y{a}_{t});\n", r * pairs + t, r * pairs + t);
+                }
+            }
+        }
+        asked + &added
+    };
+    let source = GATE_UP_PAIRS.replace("WALK", &steps(ahead)).replace("ONE", &steps(1)).replace("AFTERu", &format!("{}u", 32 * (ahead - 1))).replace("STRIDEu", &format!("{}u", 32 * ahead));
+    let source = source.replace("BYTESu", &format!("{bytes}u")).replace("WORDSu", &format!("{words}u"));
+    let head = format!("const R = {rows}u;\nconst T = {pairs}u;\n");
+    match eight {
+        true => [&head, level, &source].concat(),
+        false => products::levels_shared(&[&head, products::NL, level, &source].concat()),
+    }
+}
+
+/// Pairs a column of `experts_in_by_expert` takes.
+pub const SHORT_PAIRS: usize = 4;
+
+const GATE_UP_PAIRS: &str = r#"
+override COLS: u32;          // the model's width: inputs of gate and up
+override FF: u32;            // outputs of gate and up
+
+@group(0) @binding(0) var<storage, read> columns: array<vec4<u32>>; // [column]: its expert's slot, its first pair, its pairs, 0
+@group(0) @binding(1) var<storage, read> w: array<u32>;
+@group(0) @binding(2) var<storage, read> xin: array<vec4<f32>>;     // [position][COLS / 4]
+@group(0) @binding(3) var<storage, read_write> act: array<f32>;     // [position][12][FF]
+@group(0) @binding(4) var<storage, read> xrow: array<u32>;          // [pair]: 16 position + its place among the position's VRAM experts
+
+// Words of one packed matrix (FF x COLS weights, BYTES bytes for 32).
+fn matrix() -> u32 { return FF * (COLS / 32u) * BYTESu / 4u; }
+
+var<workgroup> parts: array<f32, 64u * R * T>; // [row * T + pair][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let first = group.x * R;
+    let column = columns[group.y];
+    let n = column.z;
+    let blocks = COLS / 32u;
+    let words = blocks * WORDSu; // of a row
+    let m = column.x * 3u * matrix() + (lane / 32u) * matrix();
+    let scales = m + FF * words;
+    var xb: array<u32, T>;
+    for (var t = 0u; t < T; t++) {
+        xb[t] = xrow[column.y + min(t, n - 1u)] / 16u * (COLS / 4u);
+    }
+    var acc: array<f32, R * T>;
+    var k = lane % 32u;
+    for (; k + AFTERu < words; k += STRIDEu) {
+WALK    }
+    for (; k < words; k += 32u) {
+ONE    }
+    for (var s = 0u; s < R * T; s++) {
+        parts[s * 64u + lane] = acc[s];
+    }
+    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (lane % 32u < half) {
+            for (var s = 0u; s < R * T; s++) {
+                parts[s * 64u + lane] += parts[s * 64u + lane + half];
+            }
+        }
+    }
+    workgroupBarrier();
+    if (lane < R * T && lane % T < n) {
+        let code = xrow[column.y + lane % T];
+        let gate = parts[lane * 64u];
+        act[((code / 16u) * 12u + code % 16u) * FF + first + lane / T] = gate / (1.0 + exp(-gate)) * parts[lane * 64u + 32u];
+    }
+}
+"#;
+
 /// `experts_in` with its levels in a constant array (NL), as it was before `levels_shared`.
 pub fn experts_in_plain() -> String {
     gate_up(false, EXPERT_AHEAD, kernels::NL_ROWS)

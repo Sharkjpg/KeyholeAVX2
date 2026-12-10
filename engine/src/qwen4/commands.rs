@@ -147,7 +147,7 @@ fn verify(args: &[String], warm: &Path, check: &Path) -> io::Result<()> {
     // drafts stay where they are the file's tokens and are taken back where they are not).
     let mut at = 0;
     while at < first {
-        m.write(ids[at], &mut |logits| {
+        m.write(ids[at], &mut |logits, _| {
             all.extend_from_slice(logits);
             at += 1;
             (ids.get(at).copied().unwrap_or(0), at < first)
@@ -481,7 +481,7 @@ fn back(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usize) 
         let pick = |logits: &[f32], n: usize| follow.map_or_else(|| most_likely(logits), |f| f.get(n).copied().unwrap_or(0));
         let (mut written, mut next, mut all) = (vec![], pick(&logits, 0), logits);
         while written.len() < tokens {
-            m.write(next, &mut |logits| {
+            m.write(next, &mut |logits, _| {
                 written.push(next);
                 all.extend_from_slice(logits);
                 next = pick(logits, written.len());
@@ -698,14 +698,21 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     // The draws ahead (`Qwen4::draws`): one number a token, from the seed, also where a kept run's
     // tokens are followed (they were drawn with the same numbers, and the sampler does not draw here).
     let draws = sampler.draws();
-    let mut choose = |logits: &[f32], written: &mut Vec<u32>| {
-        written.push(follow.as_ref().map_or_else(|| sampler.pick(logits), |f| f.written[written.len()]));
+    // A token the pass decides (KEYHOLE_REJECT: `Qwen4::write`) in place of the draw, which takes its number all the same.
+    let mut choose = |logits: &[f32], decided: Option<u32>, written: &mut Vec<u32>| {
+        written.push(follow.as_ref().map_or_else(
+            || {
+                let drawn = sampler.pick(logits);
+                decided.unwrap_or(drawn)
+            },
+            |f| f.written[written.len()],
+        ));
         if keep {
             all.extend_from_slice(logits);
         }
     };
     if tokens > 0 {
-        choose(&logits, &mut written);
+        choose(&logits, None, &mut written);
     }
     // The reply's first tokens: when each of these many was written, and how many of their
     // picks VRAM held (of all their picks), for what follows a long prompt.
@@ -723,10 +730,10 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             })?;
         } else {
             m.draws = draws.map(|d| d.skip(written.len()));
-            m.write(token, &mut |logits| {
+            m.write(token, &mut |logits, decided| {
                 run += 1;
                 if run < tokens {
-                    choose(logits, &mut written);
+                    choose(logits, decided, &mut written);
                 }
                 (*written.last().unwrap(), run < tokens)
             })?;
@@ -792,6 +799,10 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             // The passes by the drafts each made, and of those by the drafts that stayed.
             let rows: Vec<String> = (0..SHORT).filter(|&made| m.drafted[made].iter().sum::<usize>() > 0).map(|made| format!("{made} made: {} ({})", m.drafted[made].iter().sum::<usize>(), m.drafted[made][..=made].iter().enumerate().map(|(k, n)| format!("{n} kept {k}")).collect::<Vec<_>>().join(", "))).collect();
             println!("    passes by their drafts: {}", rows.join("; "));
+            let [drawn, other, stayed, other_stayed] = m.rejects;
+            if drawn > 0 {
+                println!("    drafts drawn from the head's distribution and kept by rejection sampling (KEYHOLE_REJECT): {drawn} made, {stayed} kept; of them {other} other than its most likely, {other_stayed} kept");
+            }
             let [[step, step_held], [run, run_held]] = m.guessed;
             if step + run > 0 {
                 println!("    the first draft step run behind the output on a guess (KEYHOLE_GUESS): {} made, {} held; after a pass of one position {step_held} of {step}, after a checking run {run_held} of {run}", step + run, step_held + run_held);

@@ -208,6 +208,31 @@ impl Draws {
         kept.into_iter().map(|(id, w)| (id, w / mass)).collect()
     }
 
+    /// The tokens of a vocabulary's `logits` that a draw weighs, with their logits: the places
+    /// `Sampler::pick_and_best` weighs, so that `probabilities` of them is the draw's distribution.
+    pub fn candidates(&self, logits: &[f32]) -> Vec<(u32, f32)> {
+        let places = match (self.top_k > 0).then(|| drawn_in_one_pass(logits, self.temperature, self.top_k, 1e-4 * self.temperature)).flatten() {
+            Some((_, _, places)) => places,
+            None => {
+                let (_, top) = most_likely(logits);
+                let mut floor = top as f64 - 25.0 * self.temperature;
+                if let Some(kth) = (self.top_k > 0).then(|| kth(logits, least(floor), self.top_k)).flatten() {
+                    floor = floor.max(kth as f64 - 1e-4 * self.temperature);
+                }
+                at_least(logits, floor)
+            }
+        };
+        places.into_iter().map(|i| (i, logits[i as usize])).collect()
+    }
+
+    /// Three numbers in [0, 1) of the `k`-th next draw's (from 1) own, apart from the one it is
+    /// drawn with (`number`) and from each other's: for rejection sampling (`drawn`, `rejected`),
+    /// the draft's draw, whether it is kept, and the token written in its place.
+    pub fn own_numbers(&self, k: usize) -> [f64; 3] {
+        let state = self.state.wrapping_add((k as u64).wrapping_mul(GAMMA));
+        [1u64, 2, 3].map(|i| number(state ^ i.wrapping_mul(0xD1B5_4A32_D192_ED03)))
+    }
+
     /// What `pick` and `probabilities` share: the tokens a draw among `candidates` can take, in the
     /// order it goes through them (the heaviest first, of equal weights the lower token), each with
     /// its weight, and their mass, after top-k and then top-p as `Sampler::draw` has them.
@@ -235,6 +260,40 @@ impl Draws {
         }
         kept.truncate(n);
         (kept, mass)
+    }
+}
+
+/// The token a number `v` in [0, 1) takes from a distribution `q` (token, probability), going
+/// through it in its order, as a draw goes through its tokens.
+pub fn drawn(q: &[(u32, f64)], v: f64) -> u32 {
+    let mut draw = v * q.iter().map(|e| e.1).sum::<f64>();
+    for &(id, w) in q {
+        draw -= w;
+        if draw < 0.0 {
+            return id;
+        }
+    }
+    q.iter().rev().find(|e| e.1 > 0.0).map_or(q[0].0, |e| e.0)
+}
+
+/// Rejection sampling's rule (Leviathan et al., Chen et al.; docs/prior-art.md) at a position whose
+/// distribution is `p`, for a draft `x` drawn from `q` (each as (token, probability)): `x` is kept
+/// where `a` is below p(x) / q(x); else the token written is drawn with `r` from what p has above q,
+/// max(p - q, 0) made a distribution, going through p in its order. With `x` drawn from q and `a`
+/// and `r` uniform in [0, 1), the token written is distributed as p, and `x` is kept with
+/// probability Σ min(p, q). Where p has nothing above q (they are the same but for rounding), the
+/// token is drawn with `r` from p.
+pub fn rejected(p: &[(u32, f64)], q: &[(u32, f64)], x: u32, a: f64, r: f64) -> u32 {
+    let of = |d: &[(u32, f64)], t: u32| d.iter().find(|e| e.0 == t).map_or(0.0, |e| e.1);
+    let qx = of(q, x);
+    if a * qx < of(p, x) {
+        return x;
+    }
+    let above: Vec<(u32, f64)> = p.iter().map(|&(t, w)| (t, (w - of(q, t)).max(0.0))).collect();
+    if above.iter().map(|e| e.1).sum::<f64>() > 0.0 {
+        drawn(&above, r)
+    } else {
+        drawn(p, r)
     }
 }
 
@@ -518,6 +577,77 @@ mod tests {
                 assert_eq!(ahead.pick(k, &candidates).0, s.pick(&logits), "round {round}, draw {k}");
             }
             assert_eq!(ahead.skip(4).pick(1, &candidates).0, s.pick(&logits), "round {round}, after four");
+        }
+    }
+
+    /// Rejection sampling's rule writes a token distributed exactly as p. The token written
+    /// (`drawn`, then `rejected`) is integrated over its three numbers piece by piece, where the
+    /// rule's own functions are constant (between the edges of q's shares for the draft, below and
+    /// above p(x) / q(x) for keeping it, between the edges of the shares of p and of what p has
+    /// above q for the token in its place), and held against p; the draft kept, against Σ min(p, q).
+    /// For small made-up p and q: q with tokens p lacks, p with tokens q lacks, the two the same,
+    /// q all on one token of p's or on one p lacks, p all on one token.
+    #[test]
+    fn rejection_writes_p() {
+        let of = |d: &[(u32, f64)], t: u32| d.iter().find(|e| e.0 == t).map_or(0.0, |e| e.1);
+        let shares = |d: &[(u32, f64)]| -> Vec<f64> {
+            let sum: f64 = d.iter().map(|e| e.1).sum();
+            d.iter().scan(0.0, |c, e| {
+                *c += e.1 / sum;
+                Some(*c)
+            }).collect()
+        };
+        // The pieces of [0, 1) between the edges: each one's middle and width.
+        let pieces = |mut edges: Vec<f64>| -> Vec<(f64, f64)> {
+            edges.extend([0.0, 1.0]);
+            edges.retain(|e| (0.0..=1.0).contains(e));
+            edges.sort_by(f64::total_cmp);
+            edges.windows(2).filter(|w| w[1] > w[0]).map(|w| ((w[0] + w[1]) / 2.0, w[1] - w[0])).collect()
+        };
+        let cases: [(&[(u32, f64)], &[(u32, f64)]); 7] = [
+            (&[(1, 0.5), (2, 0.3), (3, 0.2)], &[(1, 0.4), (4, 0.35), (2, 0.25)]),
+            (&[(5, 0.4), (6, 0.35), (7, 0.25)], &[(5, 0.9), (6, 0.1)]),
+            (&[(1, 0.6), (2, 0.3), (3, 0.1)], &[(1, 0.6), (2, 0.3), (3, 0.1)]),
+            (&[(1, 0.2), (2, 0.7), (3, 0.1)], &[(2, 1.0)]),
+            (&[(1, 0.2), (2, 0.8)], &[(9, 1.0)]),
+            (&[(3, 1.0)], &[(1, 0.3), (3, 0.5), (2, 0.2)]),
+            (&[(8, 0.05), (2, 0.15), (4, 0.3), (1, 0.5)], &[(1, 0.7), (2, 0.2), (8, 0.1)]),
+        ];
+        for (case, (p, q)) in cases.into_iter().enumerate() {
+            let above: Vec<(u32, f64)> = p.iter().map(|&(t, w)| (t, (w - of(q, t)).max(0.0))).collect();
+            let (mut written, mut kept) = (std::collections::HashMap::<u32, f64>::new(), 0.0);
+            for (v, wv) in pieces(shares(q)) {
+                let x = drawn(q, v);
+                for (a, wa) in pieces(vec![of(p, x) / of(q, x)]) {
+                    for (r, wr) in pieces([shares(&above), shares(p)].concat()) {
+                        let t = rejected(p, q, x, a, r);
+                        *written.entry(t).or_default() += wv * wa * wr;
+                        kept += if t == x { wv * wa * wr } else { 0.0 };
+                    }
+                }
+            }
+            for &t in written.keys().chain(p.iter().map(|e| &e.0)) {
+                assert!((written.get(&t).copied().unwrap_or(0.0) - of(p, t)).abs() < 1e-6, "case {case}, token {t}: {written:?}");
+            }
+            let overlap: f64 = q.iter().map(|&(t, w)| w.min(of(p, t))).sum();
+            assert!((kept - overlap).abs() < 1e-6, "case {case}: kept {kept}, Σ min(p, q) {overlap}");
+        }
+    }
+
+    /// The draw's distribution from the tokens it weighs (`Draws::candidates`) is its distribution
+    /// over the whole vocabulary, at the settings the callers use.
+    #[test]
+    fn candidates_are_what_the_draw_weighs() {
+        let mut state = 17u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        for (round, (t, p, k)) in [(1.0, 0.95, Some(20)), (0.6, 0.9, None), (1.0, 1.0, Some(5)), (0.3, 0.5, Some(40))].into_iter().cycle().take(40).enumerate() {
+            let logits: Vec<f32> = (0..3000).map(|_| (next() % 4001) as f32 * 0.005 - 10.0 + if next() % 50 == 0 { 8.0 } else { 0.0 }).collect();
+            let all: Vec<(u32, f32)> = logits.iter().enumerate().map(|(i, &l)| (i as u32, l)).collect();
+            let draws = Sampler::new(Some(t), Some(p), k, round as u64).draws().expect("it draws");
+            assert_eq!(draws.probabilities(&draws.candidates(&logits)), draws.probabilities(&all), "round {round}");
         }
     }
 

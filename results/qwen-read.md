@@ -1774,3 +1774,195 @@ The units were measured a gain on Qwen4-35B-A3B's files only; the app and the la
 `KEYHOLE_MMA=0`. Not settled: a run's spread here is near the difference, and the first load of a rig job reads the
 drive slower.
 
+
+## A short piece's experts by expert, with a step's bits (2026-12-10)
+
+A tool's result is a read of a few dozen to a few hundred tokens, and such a read went through the model at about
+half a long read's rate ([client.md](client.md#what-a-served-request-costs-outside-its-read-and-its-reply-2026-12-10)):
+a piece under 512 positions (`LONG`) computed each position's VRAM experts apart, as a step computes them, at 20 to
+23 µs a position a layer, where a long piece computes them by expert, each expert's rows read once for all the
+positions that picked it, at 8.3 µs. The long way was kept from short pieces because it does not give a step's bits.
+
+**Where the long way parted from a step.** UD-IQ4_XS's gate as a batch of 46 (`$E verify $MUX $C4/warm-wiki-300.bin
+$CQ/iq4xs/model-check-prose.bin --vram-gb 9 --still --batch 46`) printed `ccedd55e2892fec9`, and with the long way
+forced on short pieces and nothing through the scratch (`--long 9 --scratch-from 100000`) `10c42b97c632d27a`, all
+1,840 picks the same both ways. With `KEYHOLE_TRACE`, the first layer's h′, picks and CPU sums were the same and the
+second layer's h′ not; the GPU's sum of the first layer's VRAM experts, read back, differed in 39,395 of its 94,208
+words, by one to a few units of the last place, at 44 of the 46 positions. The kernels were not the cause: a new unit
+test (`kquant_kernels.rs`, `experts_by_expert_at_the_models_shapes`) runs the engine's kernels for a run of
+positions (`experts_in_together`, `experts_out_sized`) and by expert (`kquant_rows::experts_rows_for` and
+`experts_many`, `many_act`, `many_sum`) at Qwen4-35B-A3B's shapes, 2,048 by 512 and 8 picks of 12 experts at 6
+positions, gate and up in IQ4_XS or Q4_K and down in IQ4_XS, Q4_K, Q5_K or Q6_K: every activation, every pick's down
+and every sum the same bits. The cause was the rounds: the long way takes its pairs (position, pick) in rounds of
+as many as the buffer of their outputs holds (`room`, four times the batch's positions: 256 at the gate's context of
+64), each round by expert, and `many_sum` adds a round's picks to what the rounds before left. A position whose
+picks fall into two rounds has its experts added in another order than its picks' (`Grouped::whole`, rounds of whole
+positions, was written for this and never set). With rounds of whole positions the gate printed the step's
+`ccedd55e2892fec9`.
+
+**Built.** A piece of 64 positions or more and under `LONG` whose experts are K-quants (unsloth's files) computes its
+VRAM experts by expert, every position's pairs in one round, so a position's experts are added in its picks' order
+from zero as the step's kernel adds them; the CPU's experts, the scratch (none for such a piece) and the moves are as
+before (`Qwen4::by_expert`; `KEYHOLE_BY_EXPERT_FROM=N` sets the least piece, 0: by position as before). A piece
+that goes as two halves (32 positions and more) counts each half. The 4-bit-experts and 8-bit files' experts (IQ4_NL,
+Q8_0) keep the way by position: by expert with rounds of whole positions their gate gave `6bbda8d62e4ab4a9` for
+`7b1ae35bde8da98a`. Their kernels by expert give a pair the batch product's rows to the bit (the test in
+`qwen4_kernels/tests.rs`), but a step's VRAM experts are another walk (`experts.rs` `gate_up`, a word's two
+levels' sums fused with its scale), whose rounding differs.
+
+**The bits**, every load line without "NOT pinned", the path forced on from 9 positions (`KEYHOLE_BY_EXPERT_FROM=9`;
+the gate's halves of 23 are under the default):
+
+| file | `verify ... --vram-gb 9 --still --batch 46` |
+|---|---|
+| UD-IQ4_XS (5,281 experts in VRAM), as one piece of 46 and as halves | `ccedd55e2892fec9`, `ccedd55e2892fec9` |
+| UD-Q4_K_M (3,909) | `60a33d67c58763ac` |
+| UD-Q5_K_M (3,909) | `bca5f6ec7b18dfa3` |
+| UD-Q4_K_XL (3,909) | `381635b3faf68f69` |
+| UD-Q5_K_XL (3,487) | `5cf04e8ebdc5db2d` |
+| UD-Q6_K_XL (3,487) | `0327825f23a1ce3d` |
+| the 4-bit-experts file (5,086; not taken) | `7b1ae35bde8da98a` |
+| the 8-bit file (2,692; not taken) | `c01cb1a95f03ab1d` |
+
+All 1,840 picks the same in each. A pass with drafts, at the default ([rx9070xt-host.md](rx9070xt-host.md), "The
+bits of a pass with drafts": the code prompt in pieces of 256, so halves of 128 by expert, and 64 tokens written with
+the head, `KEYHOLE_TRACE`): the trace `cbf93aa453454d4b` (1,326 lines, the same file as main's engine's in the same
+job) and the same 64 tokens. `cargo test`: 184 passed. The chat format's gate: 27 of 27.
+
+**The speed.** The first 1,200 tokens of the wiki text read in pieces of S tokens (halves from 32, as a prompt
+goes), UD-IQ4_XS, a context of 4,096, by position (`KEYHOLE_BY_EXPERT_FROM=0`) then by expert from 9, both in one
+rig job for each three sizes:
+
+    KEYHOLE_TABLE=1 KEYHOLE_WARM=share KEYHOLE_BAR=0 KEYHOLE_BY_EXPERT_FROM=[0|9] \
+        $E run $MUX $C4/warm-wiki-1200.bin $C4/wiki-1200.bin --tokens 1 --ctx 4096 --ram-gb 16 --batch S
+
+| S (a half's positions) | by position, tok/s | by expert, tok/s | a piece's share of the read over its 40 layers, ms a layer, by position and by expert |
+|---|---|---|---|
+| 28 (one piece; rounds of 112 pairs, a short batch's room) | 516.06 | 357.41 | 1.36, 1.96 |
+| 64 (32) | 570.93 | 488.80 | 2.80, 3.27 |
+| 100 (50) | 572.40 | 580.30 | 4.37, 4.31 |
+| 150 (75) | 561.37 | 675.57 | 6.68, 5.55 |
+| 300 (150) | 524.19 | 798.32 | 14.31, 9.40 |
+| 500 (250) | 528.29 | 876.95 | 23.66, 14.25 |
+
+By expert pays from a half of some 50 positions, hence 64. Under it the way by expert costs more than its reads
+save: its pairs are laid out by the CPU and go in a submission of their own, five kernels with a clear, where the way
+by position is two kernels in the layer's submission. The scripted session of eight requests
+([client.md](client.md#a-scripted-session-the-benchmark-2026-11-26), the command of
+[client.md](client.md#what-a-served-request-costs-outside-its-read-and-its-reply-2026-12-10) with `--vram-gb 10`, so
+that both loads hold the same 5,868 experts), by position then at the default in one rig job: the same blocks in all
+eight replies (1,329 tokens), and its one read in this range, 153 tokens as halves of 76 and 77, 274.5 ms of pieces
+for 241.9; the reads of 15 and 28 tokens are under the threshold, the 630 and 2,103 over `LONG`.
+
+A check of the merged build, each pair of numbers two runs: with every piece trading (`--batch 46 --trades 0`, no
+`--still`), by position and from 9 positions print the same hash, UD-IQ4_XS `4f2f1d4867e48014` and UD-Q4_K_M
+`98d8563afc15f84a`; with the app's switches and the drafting head, the wiki text in pieces of 150 went from 557.39
+and 556.66 tok/s to 667.85 and 668.21 at a context of 32,768, and from 559.55 and 559.91 to 674.30 and 674.26 at
+262,144 with `KEYHOLE_KVRAM=1`; the code prompt in pieces of 300 from 420.85 and 419.49 to 542.20 and 542.15; the
+same text written each time.
+
+Deeper and on the real sessions' file: the 10,000-token chat prompt (`$C/qwen-keep/chat.bin`) read in pieces of
+300 (halves of 150), so from the context's start to 9,700 tokens deep, a context of 16,384, by position then at the
+default, in one rig job (the command above with `--ctx 16384 --batch 300`, `--ram-gb 17` for UD-Q6_K_XL):
+
+| file, experts in VRAM | by position, tok/s | by expert, tok/s |
+|---|---|---|
+| UD-IQ4_XS, 7,032 | 450.15 | 590.98 (+31%) |
+| UD-Q6_K_XL, 4,464 | 483.09 | 508.35 (+5%) |
+
+Where VRAM holds fewer of the experts the CPU's take the time the GPU saves: UD-Q6_K_XL's GPU waits for them.
+
+**Where the time goes.** The same reads with `KEYHOLE_TIMES=1` (one rig job, every pair of pieces averaged; "the
+pair" is the wall clock of both halves' layer; "by expert" the GPU's clock from before the first of its calls to
+after the last; the CPU's grouping of the pairs, their three tables and the submission are in the CPU's "moves and
+the shared expert"):
+
+| pieces of S (halves) | the pair, ms a layer: by position, by expert | a half's VRAM experts on the GPU's clock, ms: by position (with the shared expert), by expert | by expert, µs a pair (pairs a half) | the CPU's grouping and submission, ms a layer a half |
+|---|---|---|---|---|
+| 64 (32) | 2.72, 3.34 | 0.68, 0.95 | 3.81 (253) | 0.1 |
+| 150 (75) | 6.58, 5.65 | 1.80, 1.29 | 2.16 (600) | 0.1 |
+| 300 (150) | 14.15, 9.12 | 4.38, 1.68 | 1.40 (1,199) | 0.1 to 0.2 |
+
+The way by expert costs some 0.76 ms a call on the GPU's clock whatever its pairs (a line through the three: 0.76 ms
++ 0.77 µs a pair), where by position a pair costs some 2.3 µs and nothing else; they meet near 500 pairs, a half of
+some 62 positions. The CPU's part is 0.1 ms. The fixed part is the GPU's: the call goes in a submission of its own
+after the shared expert's, with a clear and five kernels, three of them on few columns. Made on the GPU from the
+picks in its memory (a count of each expert's pairs and their places, then the kernels dispatched indirectly in the
+layer's own submission), the grouping would take the CPU's 0.1 ms and the submission's gap off; the five kernels'
+own cost would stay.
+
+**What a written run would need.** A checking run of 2 to 8 positions (`step_inner`) pays some 2.4 µs for each of
+its (position, pick) pairs: 77 µs a layer for 4 positions and 154 for 8. Consecutive positions share experts (on
+the check file's picks, a run of 4 has 0.586 distinct experts a pair and a run of 8 has 0.45), so reading each
+expert's rows once would save some 1.3 ms of a pass of 4 positions and 3.4 of a pass of 8. The way above cannot get
+there: its fixed 0.76 ms a layer is five times a run of 8's whole VRAM experts. It would need one kernel in the
+run's commands, made ahead as they are, that takes an expert's rows and every position of the run that picked it,
+from the picks in the GPU's memory with no table from the CPU, each pair's sums in a step's order and written apart,
+so that the step's sum over the picks stays as it is.
+
+**Not checked:** a session deep in a context, where the attention's part of a layer is larger and the experts'
+smaller; a real session's reads (in the logs of the real sessions above the reads of 32 to 2,048 tokens averaged
+476 to 564 tokens; those of 128 to 511 go as halves of 64 to 255, where the table gives up to 1.66 times the rate);
+Flash-Next, whose experts are IQ4_NL and so keep the way by position.
+
+## The 4-bit-experts and 8-bit files' short pieces: gate and up by expert, with a step's bits (2026-12-11)
+
+The section above left Qwen4-35B-A3B's 4-bit-experts file (IQ4_NL experts) and its 8-bit file (Q8_0) by position.
+They part from a step in two places, found by reading the kernels and settled by a unit test:
+
+- **Gate and up.** The long way's `experts_many` is the batch product's walk: 64 threads a row, a word's two
+  dot products chained in fused multiply-adds and then multiplied by the scale in one more. A step's gate and up
+  (`experts.rs` `gate_up`) take 32 threads a row, each on every 32nd word, and add a word by `level`: the scale
+  fused with the sum of the word's two dot products. The two round otherwise at every word.
+- **Down and the weighted sum.** A step's down (`kernels.rs` `DOWN_NL`) shares out the words of all of a
+  position's experts among its 64 threads: each thread adds the weighted products of its word of every expert, one
+  expert after another, and the 64 sums are halved. A position's experts are summed inside each thread's sum, so
+  no way that computes an expert's down apart from the others' keeps those bits.
+
+**Built.** On these two files (256 experts a layer; Flash-Next's 512 not taken, not measured) a piece of 64
+positions or more and under `LONG` computes gate, up and the activation by expert, and keeps the step's down and
+weighted sum by position (`qwen4_kernels::experts_in_by_expert`, `Qwen4::short_columns`): a workgroup takes R rows
+of one expert for a column of up to 4 of its (position, pick) pairs, each thread asks for its word of the rows and
+its scale once for the column and adds it into each pair's sums by the step's `level`, in the step's order of
+words; each pair's 32 sums are halved as the step halves them, and its activation goes where the step's goes
+(position, place among the position's VRAM experts), for the step's down to read. The test
+`experts_in_by_expert_gives_a_steps_activations` (2,048 by 512, 8 picks of 12 experts at 6 positions) gives every
+activation the step's bits, IQ4_NL and Q8_0. Where the tables have no room for a piece's pairs (a short batch's
+buffers: four times its positions) the piece goes by position.
+
+**The bits** (load lines without "NOT pinned"; the path forced on from 9 positions, the gate's halves of 23):
+
+| check | hash |
+|---|---|
+| the 4-bit-experts gate as a batch of 46, from 9 | `7b1ae35bde8da98a` |
+| the same as a step | `7b1ae35bde8da98a` |
+| every piece trading (`--batch 46 --trades 0`, no `--still`), by position and from 9 | `401d9f82e94733f6`, `401d9f82e94733f6` |
+| the long way (`--batch 46 --long 1`), the build before and this one | `37ceb692196c63f4`, `37ceb692196c63f4` |
+| the 8-bit file's gate as a batch of 46, from 9 | `c01cb1a95f03ab1d` |
+
+A pass with drafts at the default ([rx9070xt-host.md](rx9070xt-host.md), "The bits of a pass with drafts", on the
+4-bit-experts file: the code prompt in pieces of 256, so halves of 128 by expert, then 64 tokens with the head,
+`KEYHOLE_TRACE`): the trace `54b7040b3fc80081` (1,284 lines) and the same 64 tokens from the build before and this
+one, the files the same. `cargo test`: 185 passed.
+
+**The speed**, by position then by expert from 9, one rig job for each file (the command of the section
+above, on the file; `--ram-gb 24` for the 8-bit file):
+
+| pieces of S (halves) | the 4-bit-experts file, tok/s | the 8-bit file, tok/s |
+|---|---|---|
+| 64 (32) | 752.49, 780.80 (+3.8%) | |
+| 150 (75) | 810.17, 875.94 (+8.1%) | 707.97, 738.18 (+4.3%) |
+| 300 (150) | 825.58, 908.38 (+10.0%) | 679.89, 740.09 (+8.9%) |
+| the 10,000-token chat prompt in pieces of 300, a context of 16,384 | 601.35, 633.74 (+5.4%) | |
+
+Less than the K-quants' gain: down, a third of an expert's weights, is still read by position, and gate and up
+keep the step's words of 32 threads a row. It wins already at halves of 32, so the threshold of 64 holds and could
+be lower; it was not lowered (not measured below 32).
+
+**Tried:** the step's own kernel looped over a column's pairs one after another in one workgroup, each pair as the
+step computes it: the same bits, but 685 tok/s for 804 at S 150 and 720 for 801 at 300, the expert's rows read
+from the cache after the first pair but no less work for the card, and fewer workgroups. A pair's sums must be
+zeroed where the loop begins: the shader compiler zeroes a variable declared in a loop once, at the function's
+start (the first such kernel gave the step's bits for a column's first pair only).
+
+**Not checked:** a real session on these files; Flash-Next with the path (its experts are IQ4_NL at a width of 2,560).

@@ -984,6 +984,13 @@ pub struct Qwen4 {
     /// likely, a forced token).
     pub draws: Option<crate::sampling::Draws>,
     head_ten: Vec<(u32, f32)>, // the last draft step's ten most likely tokens and their logits (`head_top`)
+    /// KEYHOLE_REJECT=1: the drafts of the pass under way that were drawn from the head's
+    /// distribution (draft.rs `reject_draft`), by their place among the drafts: the draft, whether it
+    /// is another token than the head's most likely, and the distribution it was drawn from.
+    rejecting: Vec<Option<(u32, bool, Vec<(u32, f64)>)>>,
+    /// KEYHOLE_REJECT=1: the drafts drawn from the head's distribution, of them the tokens other than
+    /// its most likely, and of each the drafts kept.
+    pub rejects: [usize; 4],
     /// The recurrent layers' state has `copies` copies, the most drafts and one (k::RING), and
     /// is now in copy `ring`.
     copies: usize,

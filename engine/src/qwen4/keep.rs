@@ -100,9 +100,10 @@ impl Qwen4 {
             return;
         }
         let at: Vec<usize> = self.checkpoints.iter().map(|c| c.pos).chain([self.pos]).collect();
+        let bytes = self.carried(0).map(|(_, one, _, _)| one).sum();
         let state = match at.len() > CHECKPOINTS {
             true => self.checkpoints.remove(leaves(&at, &self.pinned)).state,
-            false => self.spare.pop().unwrap_or_else(|| self.gpu.host(self.carried(0).map(|(_, one, _, _)| one).sum(), false).0),
+            false => self.spare.pop().filter(|state| state.size() == bytes).unwrap_or_else(|| self.gpu.host(bytes, false).0),
         };
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         let mut filled = 0;
@@ -112,6 +113,19 @@ impl Qwen4 {
         }
         self.gpu.submit([enc.finish()]);
         self.checkpoints.push(Checkpoint { pos: self.pos, before: self.before, state });
+    }
+
+    /// Makes the memory of every checkpoint the engine will keep (CHECKPOINTS), so that no read
+    /// pays for it: a server made its first eight as reads ended, 7 to 12 ms of each such read
+    /// (results/client.md, "What a served request costs outside its read and its reply"). Returns
+    /// the bytes of RAM they take. Their size is a checkpoint's as the model is now, the head
+    /// included; `keep` makes another where it differs.
+    pub fn checkpoints_ahead(&mut self) -> u64 {
+        let bytes: u64 = self.carried(0).map(|(_, one, _, _)| one).sum();
+        while self.checkpoints.len() + self.spare.len() < CHECKPOINTS {
+            self.spare.push(self.gpu.host(bytes, false).0);
+        }
+        bytes * (self.checkpoints.len() + self.spare.len()) as u64
     }
 
     /// Keeps a checkpoint where the sequence is, and from now on that one stays, in place of
