@@ -1,4 +1,4 @@
-# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05; Keyhole again 2026-12-08 and 2026-12-09)
+# Keyhole and llama.cpp on the same PC, the same files and the same prompt (2026-12-05; Keyhole again 2026-12-08, 2026-12-09 and 2026-12-11)
 
 Both engines on the reference PC (`rig.json`) in one sitting, one run each, on the two models'
 files that the app offers first: Qwen4-35B-A3B's UD-IQ4_XS (unsloth's, 32 GB) and
@@ -6,10 +6,67 @@ Qwen3.8-Flash-Next's IQ4_NL (102 GB). The prompt is the code prompt (`engine/fix
 1,354 tokens), and the reply is the most likely token each time (temperature 0). Keyhole is `main` at
 `bc029ff`, as the app starts each file; llama.cpp is build b12977 (`1579b0254`), its prebuilt Vulkan
 release for Windows (`tools/llama.cpp/b12977-vulkan`, as in `qwen4-35b.md`, "On llama.cpp"), on the
-same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3, 0.1.4 and 0.1.5, with replies
+same AMD driver (Vulkan, with cooperative matrices). Keyhole's side was run again for 0.1.3, 0.1.4, 0.1.5 and 0.1.8, with replies
 of 3,000 tokens (the next sections); llama.cpp's was not, its build being the same. llama.cpp was given the placements it offers:
 its automatic fit, and experts kept on the CPU layer by layer (`-ncmoe`) over a sweep; the table
 gives its best of each.
+
+## Keyhole 0.1.8, three of unsloth's files (2026-12-11)
+
+The 0.1.7 release's engine (the zip's `bin/keyhole-engine.exe`) and 0.1.8's code (`main` at `044ba00`, the version
+number aside; the release's own build is checked against it below), copied into one folder, each
+file as the app starts it at a context of 32,768 (UD-Q6_K_XL with 17 GB of RAM, the others 16), with
+`KEYHOLE_REJECT=1` as `main`'s app sets it for the exact words (it changes nothing where the most likely token is
+written; 0.1.7's engine does not read it). Runs in turn in each rig job, the order mirrored where an engine ran twice;
+llama.cpp was not run again. What `main` changed since 0.1.7 that these runs reach: a prompt's piece of 64 to 511
+positions computes its VRAM experts by expert, with a step's bits ([qwen-read.md](qwen-read.md), "A short piece's
+experts by expert, with a step's bits"); a written pass and a piece of 512 positions or more compute as before.
+
+```
+E=results/cache/lead/bench/{old,new}.exe       # 0.1.7's release engine, main's
+ENV="KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_REJECT=1"
+env $ENV $E run MODEL $C/qwen4-35b/warm-wiki-1200.bin $P --tokens 3000 --ctx 32768 --ram-gb R --head $H --draft 8                            # writing
+env $ENV $E run MODEL $C/qwen4-35b/warm-wiki-1200.bin $C/qwen4-35b/wiki-1200.bin --tokens 32 --ctx 32768 --ram-gb R --head $H --draft 8 --batch S   # reads in pieces of S
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share   $E run MODEL $C/qwen4-35b/warm-wiki-1200.bin p100k.bin --tokens 2 --ctx 131072 --ram-gb R --head $H
+```
+
+**Writing**, the code prompt's 3,000-token reply, the most likely token, tok/s; every pair wrote the same text:
+
+| File | 0.1.7 | `main` |
+|---|---|---|
+| UD-IQ4_XS (6,216 to 6,220 experts in VRAM) | 250.01, 249.32 | **249.40, 249.32** |
+| UD-Q4_K_XL (4,874; 4,895) | 239.12 | **244.56** |
+| UD-Q6_K_XL (3,919) | 186.56 | **188.15** |
+
+UD-Q4_K_XL's and UD-Q6_K_XL's are one run each, 0.1.7's first in its job; nothing a written pass computes changed.
+
+**A tool's result**, the first 1,200 tokens of the wiki text read in pieces of 150 and of 300 tokens (each as two
+halves, as a prompt goes), tok/s; every pair wrote the same 32 tokens after it:
+
+| File | pieces of 150: 0.1.7 | `main` | pieces of 300: 0.1.7 | `main` |
+|---|---|---|---|---|
+| UD-IQ4_XS | 558.09 | **669.40** (+20%) | 521.05 | **818.39** (+57%) |
+| UD-Q4_K_XL | 651.62 | **827.90** (+27%) | 639.86 | **865.48** (+35%) |
+| UD-Q6_K_XL | 634.56 | **814.14** (+28%) | 592.91 | **788.45** (+33%) |
+
+**A long read**, the 100,000-token prompt at a context of 131,072, in pieces of 2,048 (by expert before and after):
+UD-IQ4_XS 1,270.32 tok/s on 0.1.7 and **1,276.57** on `main` (5,556 and 5,554 experts in VRAM); on `main`
+UD-Q4_K_XL **1,230.12** (4,385) and UD-Q6_K_XL **1,158.04** (3,494). One rig job each.
+
+**A scripted agent session** (`lab/session.py session` at temperature 0: eight requests, each adding a tool's result to
+the conversation, served by each engine, every reply's stream checked): the same replies on both engines, 0 faults.
+UD-IQ4_XS 9.3 s (reading 4.7, writing 4.5) on 0.1.7 and 9.2 s (4.5, 4.5) on `main`; UD-Q6_K_XL 15.1 s (6.1, 8.9) on both.
+Of its eight reads only one falls in the new range: 153 tokens, read in 0.30 s and 0.25 s on UD-IQ4_XS, 0.28 and 0.26 on
+UD-Q6_K_XL. Its reads of 630 tokens and more were long pieces before.
+
+**The release's own engine** (built as `app/release/pack.mjs` says, with the version 0.1.8) printed the gates' hashes:
+UD-IQ4_XS `ccedd55e2892fec9` and UD-Q4_K_M `60a33d67c58763ac` as a batch of 46, the 4-bit-experts file
+`7b1ae35bde8da98a`, the 8-bit file `c01cb1a95f03ab1d`, going back with the old keys in RAM `9aef1ff30e0ac980` (9 of
+9 rows), Flash-Next `f6619eb5c28cdb77`. In one rig job it wrote the code reply on UD-IQ4_XS at 250.41 tok/s (the
+same text) and read the pieces of 300 at 816.27 (UD-IQ4_XS), 866.08 (UD-Q4_K_XL) and 790.10 tok/s (UD-Q6_K_XL).
+
+Not checked here: drawn replies (the head's drafts kept by rejection sampling: [qwen4-35b.md](qwen4-35b.md)), the
+4-bit-experts and 8-bit files' short reads (in [qwen-read.md](qwen-read.md)), Flash-Next, a context of 262,144.
 
 ## Keyhole 0.1.5, writing 3,000 tokens (2026-12-09)
 

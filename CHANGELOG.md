@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.8 (2026-12-11)
+
+### The engine and the lab
+
+- **A tool's result read faster.** A prompt's piece of 64 to 511 positions computes its VRAM experts by expert, as a
+  piece of 512 or more does, with every position's experts added in the order a step adds them, so that the output
+  is a step's to the bit. On unsloth's UD files (K-quants) all of an expert goes that way: 1,200 tokens read in
+  pieces of 150 to 300 went 20 to 57% faster on UD-IQ4_XS, 27 to 35% on UD-Q4_K_XL and 28 to 33% on UD-Q6_K_XL. On
+  the 4-bit-experts and 8-bit files gate and up go that way, with the step's own arithmetic, and down stays by
+  position: 4 to 11%. Under 64 positions a piece goes by position, which is faster there. `KEYHOLE_BY_EXPERT_FROM=N`
+  sets the threshold (0: by position as before) (`results/qwen-read.md`, `results/vs-llamacpp.md`).
+- **The drafting head's drafts kept by rejection sampling** where a reply's text is drawn (`KEYHOLE_REJECT=1`): each
+  draft is drawn from the head's ten most likely tokens and kept with probability min(1, p/q), else the token written
+  is drawn from what the model's distribution has above the head's. Every token is still a draw from the model's
+  own distribution; a seed now gives another text than without the head. Some 2.5% more written on the same passes;
+  in a scripted session with tool calls, 80 replies well formed (`results/qwen4-35b.md`). Off in the engine unless
+  set.
+- **A server's first requests no longer pay for its checkpoints' memory**: the eight checkpoints are made before the
+  first request (530 MB of RAM on Qwen4-35B-A3B, 945 MB on Flash-Next, 34 to 84 ms at the start), where each of the
+  first eight reads paid 8 to 17 ms. With `KEYHOLE_TIMES` a served request prints its parts outside its read and its
+  reply, and `lab/logreads.py --sizes` turns a session's log into reads by size (`results/client.md`).
+
+### The app (`app/`)
+
+- **Drafts kept by rejection sampling** in Qwen4-35B-A3B's exact modes with the drafting head (as above; the
+  never-waiting mode stays without it). The engine's line about the head says when it is on; `KEYHOLE_REJECT=0` in
+  the environment turns it off.
+
 ## 0.1.7 (2026-12-10)
 
 ### The engine and the lab

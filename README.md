@@ -19,11 +19,11 @@
 </div>
 
 Keyhole is an inference engine written from scratch in Rust for mixture-of-experts models bigger than the GPU. On a
-16 GB Radeon with 32 GB of RAM it writes **244 tok/s** on Qwen4-35B-A3B and reads a 100,000-token prompt at
-**1,219 tok/s**; it runs the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file, at **61 tok/s**. It comes with an
+16 GB Radeon with 32 GB of RAM it writes **249 tok/s** on Qwen4-35B-A3B and reads a 100,000-token prompt at
+**1,277 tok/s**; it runs the 125-billion-weight Qwen3.8-Flash-Next, a 102 GB file, at **61 tok/s**. It comes with an
 app that downloads the model, starts the engine and lets the model work in your folder.
 
-- **Fast.** 5.4x llama.cpp's writing speed on Qwen4-35B-A3B and 12x on Qwen3.8-Flash-Next, on the same PC, files and
+- **Fast.** 5.5x llama.cpp's writing speed on Qwen4-35B-A3B and 12x on Qwen3.8-Flash-Next, on the same PC, files and
   prompt (below).
 - **Exact.** In the gates every expert pick matches a 32-bit reference of the model, at a KL of about 1e-9, and
   drafting never changes the text ([CONTRIBUTING.md](CONTRIBUTING.md), "The gates").
@@ -35,14 +35,18 @@ app that downloads the model, starts the engine and lets the model work in your 
 ## Benchmarks
 
 One PC (Radeon RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB DDR5, NVMe SSD, Windows 11), the same model files and
-1,354-token code prompt, the most likely token, replies of 3,000 tokens. Keyhole 0.1.5 as the app starts each file;
-Flash-Next's rows are 0.1.3's, measured in the same sitting as llama.cpp's on a freshly written file. llama.cpp b12977
-on Vulkan at the best of its placements.
+1,354-token code prompt, the most likely token, replies of 3,000 tokens. Keyhole as the app starts each file: the
+Qwen4-35B-A3B rows are 0.1.8's (2026-12-11), the 4-bit-experts file's read is 0.1.5's, and Flash-Next's rows are
+0.1.3's, measured in the same sitting as llama.cpp's on a freshly written file. llama.cpp b12977 on Vulkan at
+the best of its placements, last run beside Keyhole 0.1.5 (which wrote 244.4 tok/s there).
 
 | | Keyhole | llama.cpp | |
 |---|---:|---:|---:|
-| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **244.4 tok/s** | 45.5 tok/s | **5.4x** |
-| Qwen4-35B-A3B: reading a 100,000-token prompt | **1,219 tok/s**, 1,308 on its 4-bit-experts file | not run | |
+| **Qwen4-35B-A3B** (UD-IQ4_XS, 32 GB): writing | **249.4 tok/s** | 45.5 tok/s | **5.5x** |
+| Qwen4-35B-A3B (UD-Q4_K_XL, 36 GB): writing | **244.6 tok/s** | not run | |
+| Qwen4-35B-A3B (UD-Q6_K_XL, 52 GB): writing | **188.2 tok/s** | not run | |
+| Qwen4-35B-A3B: reading a 100,000-token prompt | **1,277 tok/s** on UD-IQ4_XS, 1,230 on UD-Q4_K_XL, 1,158 on UD-Q6_K_XL, 1,308 on the 4-bit-experts file | not run | |
+| Qwen4-35B-A3B: reading a tool's result, 150 to 300 tokens at a time | **669 to 818 tok/s** on UD-IQ4_XS, 828 to 865 on UD-Q4_K_XL, 788 to 814 on UD-Q6_K_XL | not run | |
 | **Qwen3.8-Flash-Next** (IQ4_NL, 102 GB): writing | **61.5 tok/s** | 5.3 tok/s | **12x** |
 | Qwen3.8-Flash-Next: writing, exact mode | **36.0 tok/s** | 5.3 tok/s | **7x** |
 | Qwen3.8-Flash-Next: reading the prompt | **211 to 213 tok/s** | 21.5 tok/s | **10x** |
@@ -50,8 +54,10 @@ on Vulkan at the best of its placements.
 Every Keyhole number is exact output except Flash-Next's default mode, which stands in for the few experts only the
 SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/vs-llamacpp.md).
 
-> **0.1.5 against 0.1.4:** writing 14% faster (214.4 tok/s then), reading 100,000 tokens 47% faster (830 then), long
-> prompts on the card's matrix units, and a rare fault fixed. What changed: [CHANGELOG.md](CHANGELOG.md).
+> **0.1.8 against 0.1.7:** a tool's result of 150 to 300 tokens is read 20 to 57% faster on unsloth's files (0.1.7:
+> 521 to 652 tok/s), with the same output; where a reply is drawn, the drafting head's drafts are kept by rejection
+> sampling, some 2.5% more written. Writing the most likely token and long reads are as in 0.1.7. The runs:
+> [results/vs-llamacpp.md](results/vs-llamacpp.md), "Keyhole 0.1.8". What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## The app
 
