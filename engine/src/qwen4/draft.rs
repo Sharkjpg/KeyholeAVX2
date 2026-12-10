@@ -302,6 +302,139 @@ pub(super) fn behind() -> bool {
 /// the run's residuals into `Head::saved`, `last` left as it is.
 pub(super) const ALL: usize = usize::MAX;
 
+/// A run's commands behind its last layer, encoded by the thread that makes the next runs'
+/// commands while the CPU computes the run's layers (step.rs, `behind_ahead`): `guess_found`'s
+/// best, for (count, checked), and `head_run`'s catch-up, for (count, keep, back). Each is taken
+/// only by the call it was made for; the same commands as those calls encode.
+#[derive(Default)]
+pub(super) struct Behind {
+    pub(super) found: Option<((usize, bool), wgpu::CommandBuffer)>,
+    pub(super) head: Option<((usize, Option<usize>, usize), wgpu::CommandBuffer)>,
+    /// `guess_step`'s first command buffer, for (count, checked, a chain behind it).
+    pub(super) step: Option<((usize, bool, bool), wgpu::CommandBuffer)>,
+}
+
+/// What `guess_step`'s first command buffer reads of the head and its guess.
+pub(super) struct StepParts<'a> {
+    pub(super) jobs: &'a [Vec<Job>; 4],
+    pub(super) params: &'a Buffer,
+    pub(super) fan: &'a Buffer,
+    pub(super) given: &'a Buffer,
+    pub(super) row: &'a Buffer,
+    pub(super) last_row: &'a Job,
+    pub(super) events: [vk::Event; 3],
+}
+
+/// `guess_step`'s first command buffer: once the CPU has filled `given` (`guess_given`), its
+/// `Pos`, row and embedding copied in, after a checking run the residual of the position before
+/// made `last`, then the step, and its event once its ten are in RAM. `chain_state`: the chain's
+/// words, cleared, where a chain follows.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn guess_first(gpu: &Gpu, pipes: &[ComputePipeline], s: &StepParts, chain_state: Option<&Buffer>, ple_in: &Buffer, d: usize, checked: bool) -> wgpu::CommandBuffer {
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    match chain_state {
+        // The chain's kernels read what the CPU wrote into its words before the event.
+        Some(state) => {
+            enc.clear_buffer(state, 0, None);
+            gpu.wait_for_cpu_kernels(&mut enc, s.events[1]);
+        }
+        None => gpu.wait_for_cpu(&mut enc, s.events[1]),
+    }
+    enc.copy_buffer_to_buffer(s.given, 0, s.params, 0, 16);
+    enc.copy_buffer_to_buffer(s.given, 16, s.fan, 0, 16);
+    enc.copy_buffer_to_buffer(s.given, GIVEN as u64, ple_in, 0, (d * 4) as u64);
+    if checked {
+        // After a run of one position its residual is `last` already (`step_inner`).
+        enc.copy_buffer_to_buffer(s.given, 32, s.row, 0, 16);
+        dispatch(&mut enc.begin_compute_pass(&Default::default()), pipes, std::slice::from_ref(s.last_row), 1);
+    }
+    step_kernels(&mut enc, gpu, pipes, s.jobs, s.events[2]);
+    enc.finish()
+}
+
+/// A draft step's kernels on the head's inputs as they are, then `event` (`Head::top_host`'s or
+/// a guess's) once they are done.
+pub(super) fn step_kernels(enc: &mut wgpu::CommandEncoder, gpu: &Gpu, pipes: &[ComputePipeline], jobs: &[Vec<Job>; 4], event: vk::Event) {
+    dispatch(&mut enc.begin_compute_pass(&Default::default()), pipes, &jobs[0], 1);
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        dispatch(&mut pass, pipes, &jobs[1], 4);
+        dispatch(&mut pass, pipes, &jobs[2], 1);
+        dispatch(&mut pass, pipes, &jobs[3], 1);
+    }
+    gpu.kernels_done(enc, event);
+}
+
+/// What that thread reads of the head to make a `Behind`.
+pub(super) struct BehindParts<'a> {
+    pub(super) jobs: &'a [Vec<Job>; 4],
+    pub(super) x: &'a Buffer,
+    pub(super) saved: &'a Buffer,
+    pub(super) last: &'a Buffer,
+    pub(super) best: Option<(&'a [[Job; 2]; 2], vk::Event)>,
+    pub(super) step: Option<StepParts<'a>>,
+}
+
+// Safety: the parts are read, not written, by the one thread meanwhile, as `Enc`'s are.
+unsafe impl Send for BehindParts<'_> {}
+
+impl BehindParts<'_> {
+    /// The `Behind` of a run of `count` positions (step.rs: the calls after its last layer).
+    /// `chain_state`: the chain's words where the next pass's first draft step has a chain behind it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn make(&self, gpu: &Gpu, pipes: &[ComputePipeline], output_all: &[Job], ple_in: &Buffer, d: usize, count: usize, checked: bool, pass_step: bool, chain_state: Option<&Buffer>) -> Behind {
+        let row = (16 * d) as u64;
+        let found = self.best.filter(|_| (checked || pass_step) && behind()).map(|(jobs, event)| ((count, checked), best_commands(gpu, pipes, &jobs[checked as usize], event, count)));
+        let of = match (checked && behind(), pass_step) {
+            (true, _) => Some((count - 1, Some(ALL), 0)),
+            (false, true) => Some((0, Some(0), 1)),
+            _ => None,
+        };
+        let head = of.map(|(n, keep, back)| {
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            catch_up(&mut enc, pipes, output_all, self, row, n, keep, back, false);
+            ((n, keep, back), enc.finish())
+        });
+        let step = self.step.as_ref().filter(|_| found.is_some()).map(|s| ((count, checked, chain_state.is_some()), guess_first(gpu, pipes, s, chain_state, ple_in, d, checked)));
+        Behind { found, head, step }
+    }
+}
+
+/// `guess_found`'s commands: k::BEST's two rounds on `count` positions, then `event` once done.
+pub(super) fn best_commands(gpu: &Gpu, pipes: &[ComputePipeline], jobs: &[Job], event: vk::Event, count: usize) -> wgpu::CommandBuffer {
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    dispatch(&mut enc.begin_compute_pass(&Default::default()), pipes, jobs, count);
+    gpu.kernels_done(&mut enc, event);
+    enc.finish()
+}
+
+/// `head_run`'s kernels and copies of a run of `count` tokens (but a step's stamps and its ten).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn catch_up(enc: &mut wgpu::CommandEncoder, pipes: &[ComputePipeline], output_all: &[Job], head: &BehindParts, row: u64, count: usize, keep: Option<usize>, back: usize, whole: bool) {
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        if back > 0 {
+            dispatch(&mut pass, pipes, &output_all[..1], back);
+        }
+        if count > 0 {
+            dispatch(&mut pass, pipes, &head.jobs[0], count);
+        }
+    }
+    match keep {
+        Some(ALL) => enc.copy_buffer_to_buffer(head.x, 0, head.saved, 0, (count + 1) as u64 * row),
+        Some(at) => enc.copy_buffer_to_buffer(head.x, at as u64 * row, head.last, 0, row),
+        None => {}
+    }
+    if count > 0 {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        dispatch(&mut pass, pipes, &head.jobs[1], 4 * count);
+        dispatch(&mut pass, pipes, &head.jobs[2], count);
+        if whole {
+            dispatch(&mut pass, pipes, &head.jobs[3], count);
+        }
+    }
+}
+
 /// A pass's checking run as two half-runs (`step_inner`, `SplitRun`, `CpuSplit`). In a run in
 /// one piece the GPU idles while the CPU computes a layer's experts from RAM, and the CPU while
 /// the GPU runs the layer up to its picks. In halves, the run's first h positions (A) and the
@@ -729,7 +862,7 @@ impl Qwen4 {
 
     /// The floor of each further draft of a pass at `pos`, as many as it may make; none past one
     /// that no confidence reaches.
-    fn floors(&self, pos: usize) -> Vec<f64> {
+    pub(super) fn floors(&self, pos: usize) -> Vec<f64> {
         let mut floors: Vec<f64> = (0..self.draft.min(self.short - 1).min(self.ctx - pos - 1)).map(|made| self.floor(made)).collect();
         floors.truncate(floors.iter().position(|&floor| floor > 1.0).unwrap_or(floors.len()));
         floors
@@ -951,14 +1084,7 @@ impl Qwen4 {
     /// A draft step's kernels for one token, as `head_run` dispatches them, and `event` set behind them.
     fn step_kernels(&self, enc: &mut wgpu::CommandEncoder, event: vk::Event) {
         let head = self.head.as_ref().expect("the head is not loaded");
-        dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &head.jobs[0], 1);
-        {
-            let mut pass = enc.begin_compute_pass(&Default::default());
-            dispatch(&mut pass, &self.pipes, &head.jobs[1], 4);
-            dispatch(&mut pass, &self.pipes, &head.jobs[2], 1);
-            dispatch(&mut pass, &self.pipes, &head.jobs[3], 1);
-        }
-        self.gpu.kernels_done(enc, event);
+        step_kernels(enc, &self.gpu, &self.pipes, &head.jobs, event);
     }
 
     /// Behind a pass's run of `count` positions (`step_inner`; `checked`: a checking run, else a
@@ -990,10 +1116,13 @@ impl Qwen4 {
             self.gpu.wait_for_gpu(g.events[2]);
         }
         g.events.iter().for_each(|&e| self.gpu.reset(e));
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, &g.jobs[checked as usize], count);
-        self.gpu.kernels_done(&mut enc, g.events[0]);
-        self.send(enc.finish());
+        // Made during the run where it could be (`Behind`).
+        let made = self.behind_made.as_mut().and_then(|b| b.found.take()).filter(|(of, _)| *of == (count, checked));
+        let commands = match made {
+            Some((_, commands)) => commands,
+            None => best_commands(&self.gpu, &self.pipes, &g.jobs[checked as usize], g.events[0], count),
+        };
+        self.send(commands);
         true
     }
 
@@ -1025,24 +1154,15 @@ impl Qwen4 {
         let head = self.head.as_ref().expect("guess_found found the head");
         let g = head.guessing.as_ref().expect("guess_found found it");
         let chain = head.chain.as_ref().filter(|_| most > 1);
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        match chain {
-            // The chain's kernels read what the CPU wrote into its words before the event.
-            Some(c) => {
-                enc.clear_buffer(&c.state, 0, None);
-                self.gpu.wait_for_cpu_kernels(&mut enc, g.events[1]);
+        // Made during the run where it could be (`Behind`).
+        let made = self.behind_made.as_mut().and_then(|b| b.step.take()).filter(|(of, _)| *of == (count, checked, chain.is_some()));
+        let first = match made {
+            Some((_, commands)) => commands,
+            None => {
+                let s = StepParts { jobs: &head.jobs, params: &head.params, fan: &head.fan, given: &g.given, row: &g.row, last_row: &g.last_row, events: g.events };
+                guess_first(&self.gpu, &self.pipes, &s, chain.map(|c| &c.state), &self.ple_in, d, checked)
             }
-            None => self.gpu.wait_for_cpu(&mut enc, g.events[1]),
-        }
-        enc.copy_buffer_to_buffer(&g.given, 0, &head.params, 0, 16);
-        enc.copy_buffer_to_buffer(&g.given, 16, &head.fan, 0, 16);
-        enc.copy_buffer_to_buffer(&g.given, GIVEN as u64, &self.ple_in, 0, (d * 4) as u64);
-        if checked {
-            // After a run of one position its residual is `last` already (`step_inner`).
-            enc.copy_buffer_to_buffer(&g.given, 32, &g.row, 0, 16);
-            dispatch(&mut enc.begin_compute_pass(&Default::default()), &self.pipes, std::slice::from_ref(&g.last_row), 1);
-        }
-        self.step_kernels(&mut enc, g.events[2]);
+        };
         let chained = chain.is_some();
         // After the first step, the chain's (`Chain`): after each step its ten into RAM and what the
         // next one needs, then the next step on the workgroups k::HEAD_NEXT gave it; encoded ahead
@@ -1057,7 +1177,7 @@ impl Qwen4 {
             None => vec![],
         };
         let held = self.behind_last.take().unwrap_or_default();
-        self.gpu.submit(held.into_iter().chain([enc.finish()]).chain(rest));
+        self.gpu.submit(held.into_iter().chain([first]).chain(rest));
     }
 
     /// While the CPU would wait for the GPU: a step more of the next chain's commands (`Chain::ahead`),
@@ -1247,6 +1367,16 @@ impl Qwen4 {
             queue.write_buffer(&head.params, 0, &k::run(pos, count, shift, 0));
             queue.write_buffer(&head.fan, 0, &k::pos(pos, 4 * count));
         }
+        // A catch-up's commands made during the run (`Behind`), held or submitted as below.
+        if !whole && mode == 0 {
+            if let Some((_, commands)) = self.behind_made.as_mut().and_then(|b| b.head.take()).filter(|(of, _)| *of == (count, keep, back)) {
+                match self.behind_last.as_mut() {
+                    Some(held) => held.push(commands),
+                    None => _ = queue.submit([commands]),
+                }
+                return;
+            }
+        }
         // A draft step's commands encoded while the CPU waited for the one before (`Head::ahead`).
         if let (Some(commands), Some((_, event))) = (ahead, head.top_host) {
             self.gpu.reset(event);
@@ -1281,28 +1411,8 @@ impl Qwen4 {
                 }
             }
             None => {
-                {
-                    let mut pass = enc.begin_compute_pass(&Default::default());
-                    if back > 0 {
-                        dispatch(&mut pass, &self.pipes, &self.output_all[..1], back);
-                    }
-                    if count > 0 {
-                        dispatch(&mut pass, &self.pipes, &head.jobs[0], count);
-                    }
-                }
-                match keep {
-                    Some(ALL) => enc.copy_buffer_to_buffer(&head.x, 0, &head.saved, 0, (count + 1) as u64 * row),
-                    Some(at) => enc.copy_buffer_to_buffer(&head.x, at as u64 * row, &head.last, 0, row),
-                    None => {}
-                }
-                if count > 0 {
-                    let mut pass = enc.begin_compute_pass(&Default::default());
-                    dispatch(&mut pass, &self.pipes, &head.jobs[1], 4 * count);
-                    dispatch(&mut pass, &self.pipes, &head.jobs[2], count);
-                    if whole {
-                        dispatch(&mut pass, &self.pipes, &head.jobs[3], count);
-                    }
-                }
+                let parts = BehindParts { jobs: &head.jobs, x: &head.x, saved: &head.saved, last: &head.last, best: None, step: None };
+                catch_up(&mut enc, &self.pipes, &self.output_all, &parts, row, count, keep, back, whole);
                 if let Some(p) = profiled {
                     place += 1;
                     self.gpu.stamp(&mut enc, p, place, None);
