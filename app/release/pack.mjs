@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { KEYHOLE } from "../common.mjs";
+import { LIST } from "../host/update-install.mjs";
 import { VERSION } from "../version.mjs";
 
 const NODE = { version: "26.13.1", sha256: "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7" }; // nodejs.org/dist/v26.13.1/SHASUMS256.txt
@@ -74,6 +75,10 @@ fs.writeFileSync(path.join(out, "models", "README.txt"), "The models' files go h
 // Nothing of the builder's own folder goes out: its path, in any case, as UTF-8 or UTF-16 (a program keeps the paths
 // of the sources it was built from; a build's own files keep more).
 const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+// The release's list of its own files (app/host/update-install.mjs, LIST), itself in it: what a later update replaces in
+// this folder, and what it moves away where the later release has it no more.
+const own = walk(out).map(f => path.relative(out, f).split(path.sep).join("/"));
+fs.writeFileSync(path.join(out, LIST), [...new Set([...own, LIST])].sort().join("\r\n") + "\r\n");
 const files = walk(out), home = os.homedir(), user = path.basename(home).toLowerCase();
 const marks = [`\\users\\${user}`, `/users/${user}`].flatMap(s => [Buffer.from(s, "utf8"), Buffer.from(s, "utf16le")]);
 const lower = b => { const low = Buffer.from(b); for (let i = 0; i < low.length; i++) if (low[i] >= 65 && low[i] <= 90) low[i] += 32; return low; };

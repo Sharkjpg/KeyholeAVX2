@@ -2,8 +2,8 @@
 // its version; What's new, the release's notes drawn as a reply is (as text, never as HTML); Download, the release's page
 // in the default browser, as every link that leads away from the app opens; and a button that dismisses it for that
 // version. In a release's folder, Update too (app/host/update-install.mjs): the zip downloaded with its progress,
-// checked, and unpacked beside this folder; then "Restart into X.Y.Z". The top bar has a sign of it that leads here
-// (ui/top.js).
+// checked and unpacked to wait in this folder's .update; then "Restart to update" puts it in place in this same folder.
+// The top bar has a sign of it that leads here (ui/top.js).
 import { prose } from "../ui/blocks.js";
 import { el, sign } from "../ui/dom.js";
 import { page, post, redraw } from "../ui/page.js";
@@ -13,7 +13,7 @@ let open = false, said = ""; // What's new, open or folded, kept while the scree
 const mb = bytes => `${Math.round(bytes / 1e6).toLocaleString("en-US")} MB`;
 const act = async (route, body) => { const answer = await post(route, body); said = answer.status === 200 ? "" : `Not done: ${answer.error}.`; redraw.screens(); };
 
-/** How the update stands, under the notice's row: its progress, or where the new version is and the restart into it. */
+/** How the update stands, under the notice's row: its progress, or that the new version waits for the restart. */
 function progress(u) {
     const p = u.progress ?? { phase: "idle" };
     if (p.phase === "downloading" || p.phase === "checking") {
@@ -23,12 +23,11 @@ function progress(u) {
             el("div", { class: "update-bar", role: "progressbar", "aria-label": "The update's download", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.floor(100 * share)) },
                 el("span", { style: `width: ${(100 * share).toFixed(1)}%` })));
     }
-    if (p.phase === "unpacking") return el("div", { class: "update-progress" }, el("span", { class: "update-words" }, `Unpacking Keyhole ${p.version} beside this folder…`),
+    if (p.phase === "unpacking") return el("div", { class: "update-progress" }, el("span", { class: "update-words" }, `Unpacking Keyhole ${p.version}…`),
         el("div", { class: "update-bar busy", role: "progressbar", "aria-label": "The update's unpacking" }, el("span", {})));
     if (p.phase === "ready") return el("div", { class: "update-progress ready" },
-        el("p", { class: "update-words" }, `Keyhole ${p.version} is ready in `, el("code", { class: "path", title: p.folder }, p.folder),
-            ". This folder stays as it is; your settings, conversations and models are shared."),
-        el("button", { type: "button", class: "btn small primary", "data-name": "update-restart", onclick: () => act("/api/app/update-restart") }, `Restart into ${p.version}`));
+        el("p", { class: "update-words" }, `Keyhole ${p.version} is downloaded and checked. The restart puts it in place in this folder; your settings, conversations and models stay as they are.`),
+        el("button", { type: "button", class: "btn small primary", "data-name": "update-restart", onclick: () => act("/api/app/update-restart") }, "Restart to update"));
     if (p.phase === "failed") return el("p", { class: "update-words bad", role: "alert" }, `The update did not finish: ${p.why}. `);
     return null;
 }
@@ -42,7 +41,7 @@ export function updateNotice(app) {
     const toggle = el("button", { type: "button", class: "link", "data-name": "update-notes", "aria-expanded": String(open), "aria-controls": "update-notes",
         onclick: e => { open = !open; notes.hidden = !open; e.currentTarget.setAttribute("aria-expanded", String(open)); } }, "What's new");
     const update = u.can && !busy && p.phase !== "ready" && el("button", { type: "button", class: "btn small primary", "data-name": "update-install",
-        title: `Download Keyhole ${u.version}, check it and unpack it beside this folder; this one stays${running || page.state.busy ? ". The engine keeps running until the restart" : ""}`,
+        title: `Download Keyhole ${u.version} and check it; the restart then puts it in place in this folder${running || page.state.busy ? ". The engine keeps running until the restart" : ""}`,
         onclick: () => act("/api/app/update") }, p.phase === "failed" ? "Try again" : "Update");
     return el("section", { class: "notice calm update", "aria-label": `Keyhole ${u.version} is out` },
         el("div", { class: "update-row" }, sign("save", 15), el("b", {}, `Keyhole ${u.version} is out`), toggle, el("span", { class: "grow" }), update,

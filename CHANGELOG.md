@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.7 (2026-12-10)
 
 ### The engine and the lab
 
@@ -49,8 +49,9 @@
   each launch, and says on the Start page when a newer one is out, with its notes and a Download link;
   the notice can be dismissed for that version. The app's version is in one place, `app/version.mjs`.
 - **Update in one click**, in a release's folder: the zip downloaded with its progress, checked against the
-  release's SHA-256, and unpacked beside the folder that runs (never over it); the models' folder kept; then
-  **Restart into X.Y.Z**. The old folder stays.
+  release's SHA-256 and unpacked into the folder's `.update`; then **Restart to update** puts it in place in the
+  same folder (the old files moved aside, the new ones moved in, every move undone if one fails) and starts it from
+  the same path. The models, the settings and anything else of yours stay where they are.
 - **Background commands.** The tool Bash takes `background`: the command, asked for as every command is, runs on
   in the host's job while the model works, its output in a file of the app's own (10 MB at most) that the model reads
   with Read; the new tool Stop ends one. At most 4 at once. When one ends, the model is told with its next tool result

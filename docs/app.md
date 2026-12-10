@@ -450,15 +450,19 @@ updated by git, and there the notice keeps Download alone), installs the release
 
 1. It downloads the release's zip, `Keyhole-X.Y.Z-windows-x64.zip`, with its progress shown, and checks its SHA-256
    against the one GitHub gives for it (the asset's `digest`). A zip that differs is deleted and nothing is unpacked.
-2. It unpacks the zip with Windows' own `tar.exe` beside the folder the app runs from, into the zip's own top
-   folder, `Keyhole-X.Y.Z`, first under the name `Keyhole-X.Y.Z.part` until it is whole. Every name in the zip must be
-   inside that one folder. The folder that runs is never written to; a folder of the new name that is there already
-   is taken as the update if it holds Keyhole whole, and refused otherwise.
-3. Where the setting **Model files** names no folder, it is set to this folder's `models`, so the new version finds
-   the same files. The settings and the conversations are in `%LOCALAPPDATA%\Keyhole` and are shared already.
-4. **Restart into X.Y.Z** closes the window; the app stops the engine and ends as it does when the window is
-   closed, and the new `Keyhole.exe` starts once the old one has ended. The old folder stays as it was: delete it
-   when the new version works, or start its `Keyhole.exe` again to go back.
+2. It unpacks the zip with Windows' own `tar.exe` into the folder's `.update\Keyhole-X.Y.Z`, first into
+   `.update\part` until it is whole. Every name in the zip must be inside its one top folder. The files that run are
+   not touched yet; a version unpacked whole before, and not yet put in place, is taken as it is.
+3. **Restart to update** puts the new version in place in this same folder. Each file of the new release, and each
+   file of the old release's list (`files.txt`, which every release from 0.1.7 holds) that the new one no longer
+   has, is first moved aside into `.update\old`, then the new file is moved in: Windows lets a running program's
+   file be moved, though not deleted, so this needs no helper. Nothing else in the folder is touched: the models
+   in `models`, the logs, anything you keep there; the settings and the conversations are in
+   `%LOCALAPPDATA%\Keyhole`. If a move fails, every move made is undone and the old version runs on as it was.
+4. The app then stops the engine and ends as it does when the window is closed, and the new `Keyhole.exe`, at the
+   same path, starts once the old one has ended; shortcuts to it keep working. The plan of the moves is kept in
+   `.update\journal.json`: a start that finds it unfinished (the PC went off midway) finishes the update, and a
+   start that finds it done deletes what was moved aside.
 
 The app's version is in one place, `app/version.mjs`: the update check compares with it, the MCP server and
 client name themselves by it, and `app/release/pack.mjs` names the zip by it and refuses to pack while
@@ -868,7 +872,7 @@ node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome w
 node app/tests/app-page.mjs      # the app's screens the same way: Start, the Settings screen and its filter, the Engine screen, the models, a stop, an engine that ends, the notice of a newer release
 node app/tests/pane.mjs [--shots DIR]   # the preview pane: the host's record of changes, a file's text, a save over a change not seen, an undo that asks, nothing outside the folder, the preview's server and its refusals, the watch, Show, a reply's code block, the network switched off; then the Files list, Open, Code, Edit, a change under an edit, Changes, Esc, the live preview (sandbox, console, widths, a reload, Markdown, a picture), the code blocks' Preview, the network switch, JSON, CSV and a PDF, in the browser
 node app/tests/shell.mjs         # the host's link to Keyhole.exe: its address, the dialogs it asks for and their answers, its end when the link ends
-node app/tests/updates.mjs       # the check for a newer release, with a fake GitHub: versions, the answer read, the setting off, failures, a dismissed release; the update in one click with a zip made there (a release's folder only, a checksum that differs refused, unpacked beside, the models' folder, the host's restart into it)
+node app/tests/updates.mjs       # the check for a newer release, with a fake GitHub: versions, the answer read, the setting off, failures, a dismissed release; the update in one click with a zip made there (a release's folder only, a checksum that differs refused, put in place in the same folder with the person's files untouched, a failed move undone, an update cut short finished at the next start, the host's restart into it)
 node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at the window's first size (1240 by 860), at 760 by 860 and at the least (480 by 560), the side bars over the chat, and at a zoom of 125%, with the scripted engine's demo; under each, a text under 4.5:1, one cut with no sign, or a control past the window's edge; with --native in Keyhole.exe's window
 node app/tests/measure-app.mjs [--native app/native/target/release/Keyhole.exe]   # what the window (Edge's, or Keyhole.exe's) and the host take of memory and the GPU
 node app/mcp.mjs count NAME      # an MCP server of ~/.claude.json: its tools, their definitions' characters, what the model is offered

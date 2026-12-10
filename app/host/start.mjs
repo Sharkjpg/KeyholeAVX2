@@ -32,7 +32,7 @@ import { reader } from "./status.mjs";
 import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
 import { jobs } from "./jobs.mjs";
-import { installer } from "./update-install.mjs";
+import { installer, releaseHome, tidy } from "./update-install.mjs";
 import { updateChecker } from "./updates.mjs";
 import { watcher } from "./watch.mjs";
 import { toolJob } from "../tools/job.mjs";
@@ -109,11 +109,18 @@ export async function start(opts) {
 
     // A newer release of Keyhole (updates.mjs), with the app alone: asked for once a launch, only where the app was given a
     // way to ask (main.mjs gives it the network's fetch; the checks give a fake one, or none), while the setting is on. In a release's
-    // folder it can be installed beside this one (update-install.mjs); the restart into it starts the new Keyhole.exe once
-    // this app's window is gone (one Keyhole.exe runs at a time: started while this window is open, it would bring this
-    // window to the front and end) and quits as the window's close makes the app quit, the engine stopped first.
+    // folder it is installed in this same folder (update-install.mjs): unpacked into .update, then put in place at the
+    // restart, which starts the new Keyhole.exe once this app's window is gone (one Keyhole.exe runs at a time: started
+    // while this window is open, it would bring this window to the front and end) and quits as the window's close makes
+    // the app quit, the engine stopped first. Each start in a release's folder finishes an update cut short and deletes
+    // what the last one moved aside, again a minute later for what the old version still held at the start.
     const told = () => h.app && tell.emit({ type: "app", app: h.app.view() });
-    const install = opts.app && installer({ home: opts.app.home ?? KEYHOLE, fetch: opts.app.fetch, settings: opts.app.settings, tell: told, say: line => h.log(line),
+    const home = opts.app?.home ?? KEYHOLE;
+    if (opts.app && releaseHome(home)) {
+        tidy(home, { say: line => h.log(line) });
+        setTimeout(() => tidy(home, { say: line => h.log(line) }), 60_000).unref();
+    }
+    const install = opts.app && installer({ home, fetch: opts.app.fetch, tell: told, say: line => h.log(line),
         restart: opts.app.restart ?? (exe => { h.next = exe; if (!shellClose(false)) setTimeout(h.quit, 50); }) }); // the page's call answered first
     const updates = opts.app ? updateChecker({ file: path.join(path.dirname(opts.app.settings.file), "updates.json"), fetch: opts.app.fetch, install,
         on: () => opts.app.settings.get().updates !== false, tell: told, say: line => h.log(line) }) : null;
