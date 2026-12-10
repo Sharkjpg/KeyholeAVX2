@@ -217,7 +217,7 @@ impl Chain {
 
     /// The first command buffer `ahead` lacks (`encode`) for chains of at most `steps` steps, of
     /// those a chain of `most` sends; false where none lacks.
-    fn encode_one(&mut self, gpu: &Gpu, pipes: &[ComputePipeline], steps: usize, most: usize) -> bool {
+    pub(super) fn encode_one(&mut self, gpu: &Gpu, pipes: &[ComputePipeline], steps: usize, most: usize) -> bool {
         self.steps(steps);
         match self.ahead[..2 * most - 1].iter().position(|made| made.is_none()) {
             Some(k) => self.encode(gpu, pipes, k),

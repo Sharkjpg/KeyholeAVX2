@@ -30,8 +30,25 @@ fn reap_layers() -> usize {
     *REAP.get_or_init(|| std::env::var("KEYHOLE_REAP").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
 }
 
+/// Whether the thread that makes the next runs' commands also makes the head's chain's
+/// (`draft::Chain`) once it has made those, where they were made after the run's last layer, while
+/// the CPU had the logits to wait for (`Qwen4::guess_step`): some 0.7 ms of a pass's CPU on a Ryzen
+/// 9 5900X. KEYHOLE_CHAIN_AHEAD=0: as before. The chain's command buffers are alike for every
+/// chain, so the commands and the bits are the same.
+fn chain_by_maker() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_CHAIN_AHEAD").map_or(true, |v| v != "0"))
+}
+
 /// `Enc` given to the thread that makes the next runs' commands (`step_inner`).
 struct Making<'a>(Enc<'a>);
+
+/// The head's chain given to that thread (`chain_by_maker`).
+struct ChainMaking<'a>(&'a mut draft::Chain);
+
+// Safety: the chain's pointers are to RAM that only the run's own thread reads and writes
+// outside `Chain::encode`, which touches none of them; the thread has the chain alone meanwhile.
+unsafe impl Send for ChainMaking<'_> {}
 
 // Safety: every field of `Enc` is Sync, the cache warm-up's too (`WarmUp`).
 unsafe impl Send for Making<'_> {}
@@ -425,17 +442,23 @@ impl Qwen4 {
                     true => {
                         let stop = std::sync::atomic::AtomicBool::new(false);
                         let (done, made, makes) = {
+                            let steps = self.draft.min(self.short.saturating_sub(1));
                             let making = Making(enc!(self));
                             let mut cpu = cpu_view!(self);
+                            let chain = self.head.as_mut().and_then(|head| head.chain.as_mut()).filter(|_| chain_by_maker() && steps > 1).map(ChainMaking);
                             std::thread::scope(|scope| {
                                 let maker = scope.spawn(|| {
-                                    let (making, mut next, mut makes) = (making, next, vec![]);
+                                    let (making, mut next, mut makes, mut chain) = (making, next, vec![], chain);
                                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                                         let one = Instant::now();
                                         if !making.0.ahead_one(&mut next, clock) {
                                             break;
                                         }
                                         makes.push(one.elapsed().as_secs_f64());
+                                    }
+                                    // The head's chain, as far as a chain may go (`chain_by_maker`).
+                                    if let Some(ChainMaking(c)) = chain.as_mut() {
+                                        while !stop.load(std::sync::atomic::Ordering::Relaxed) && c.encode_one(making.0.gpu, making.0.pipes, steps, steps) {}
                                     }
                                     // The run's first submission let go of here once it is done
                                     // (`reap_layers`), a poll every 20 us until then.
