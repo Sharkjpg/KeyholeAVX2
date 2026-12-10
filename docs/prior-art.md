@@ -31,6 +31,7 @@ Sections:
 - [Strata: another engine for the same model (2026-11-27)](#strata-another-engine-for-the-same-model-2026-11-27)
 - [Basalt: another engine for the same model (2026-12-05)](#basalt-another-engine-for-the-same-model-2026-12-05)
 - [Which model next: candidates for a third family (2026-11-28)](#which-model-next-candidates-for-a-third-family-2026-11-28)
+- [A CPU pool's workers pinned to cores and polling for work (2026-12-10)](#a-cpu-pools-workers-pinned-to-cores-and-polling-for-work-2026-12-10)
 - [Exact products of floating-point numbers on integer matrix units (2026-12-09)](#exact-products-of-floating-point-numbers-on-integer-matrix-units-2026-12-09)
 - [What is taken, what looks open](#what-is-taken-what-looks-open)
 
@@ -1832,6 +1833,22 @@ reasoning-length adapter and refusal edits. The MoE bases' adapters are of two k
 experts only, which are fixed weights in VRAM here, and those on every routed expert (`target_parameters` on
 `mlp.experts`), which a merge at load would have to fold into each expert's 4-bit blocks.
 
+## A CPU pool's workers pinned to cores and polling for work (2026-12-10)
+
+How it was checked:
+- **source**: llama.cpp's pull request https://github.com/ggml-org/llama.cpp/pull/8672 ("Threadpool:
+  take 2", merged 2024-08-29) and its `tools/cli/README.md` on master, fetched on 2026-12-10.
+
+- **llama.cpp's threadpool** has, for each pool, "a CPU mask for threads to be placed on", "strict/relaxed
+  placement: pinning specific threads to specific cores, or letting the OS decide" and "polling/interrupt-driven
+  wait" (the pull request); the flags are `--cpu-mask`, `--cpu-range`, `--cpu-strict` and `--poll` (a polling
+  level from 0 to 100, 50 by default; the README). Its author saw "a minor improvement vs OMP" with all of it on.
+- **What this engine took** (`engine/src/cpu.rs`, `KEYHOLE_POOL_PIN`;
+  [results/rx9070xt-host.md](../results/rx9070xt-host.md)): a worker a core but one, pinned to the core's
+  first thread, every worker polling for 1 ms between calls; 6% more written on a Ryzen 9 5900X. Not new.
+- The four changes that move the commands behind a pass's last layer off the main thread (the same file)
+  were not searched for, and are not called new.
+
 ## Exact products of floating-point numbers on integer matrix units (2026-12-09)
 
 How it was checked:
@@ -1888,6 +1905,7 @@ How it was checked:
 | Reading a model's tool calls in shapes next to its template's, and writing a reply again once when it ends in markup that is no call | Taken: Strata's `tool_call_recovery` and `tool_markup_retry`, from a corpus of another model's turns as a coding agent. |
 | Expert slots lent to a prompt's buffers while it is read, and refilled after | Taken: Strata's prompt path (`docs/PREFILL_HEAD_ALIAS.md`). |
 | A place kept where the system prompt and the tools end, so that every conversation that starts so is read from there | Taken: Strata's conversation cache keeps its oldest checkpoint, at the end of the system prompt, for good; llama.cpp's server reuses the prefix a request shares with the last (`cache_prompt`) and keeps context checkpoints (`--ctx-checkpoints`); Anthropic's prompt caching caches the prefix that ends at a breakpoint, `tools` and `system` first. Here one checkpoint of the recurrent state, among the engine's eight, that the server pins. |
+| A CPU pool's threads pinned a core each and polling for work | Taken: llama.cpp's threadpool (`--cpu-mask`, `--cpu-strict`, `--poll`). |
 | A drafting head over a list of tokens, its experts in 2 bits | Taken: Strata (`--draft-vocab`, `mtp_pack.py`). |
 | Scoring a trick against harder quantization at equal bytes | Not seen in the parts read. This is our Rule 2. |
 | A fixed per-token time budget that picks what to read | Not found. |
