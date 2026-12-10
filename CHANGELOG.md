@@ -1,46 +1,47 @@
 # Changelog
 
-## Unreleased
+## 0.1.6 (2026-12-10)
+
+A long conversation on Qwen4-35B-A3B's 4-bit-experts file keeps its writing speed past 131,072 tokens, making room
+in a full context keeps its summary again, and the app reads skills, lets the model ask with options and shows the
+engine in a new panel.
 
 ### The app (`app/`)
 
+- **Making room keeps the summary.** In 0.1.5 the request for the summary turned thinking off at the effort medium,
+  which on Qwen4-35B-A3B changes the prompt's first line: the whole conversation was read again (255,155 tokens in
+  238.6 s), and the model, not thinking, called a tool and wrote no summary. The request now keeps the
+  conversation's effort with room for its thinking, and where no summary is written all the same, the person's own
+  messages of the part replaced stand in for it.
 - **Skills**, as Claude Code reads them: its enabled plugins', `~/.claude/skills` and the working folder's
   `.claude/skills`. `/NAME` at the start of a message sends a skill's instructions with it, and `/` opens a list of
-  them in the message box; a skill's name in a message sends it once a conversation (written as it is, or beside the
-  word "skill"). The setting **Let the model pick skills** (off) tells the model every skill's name and what it is
-  for, and offers it the tool Skill (`docs/app.md`, "Skills").
+  all of them in the message box; a skill's name in a message sends it once a conversation. The setting **Let the
+  model pick skills** (off) tells the model every skill's name and what it is for, and offers it the tool Skill
+  (`docs/app.md`, "Skills").
 - **The model can ask you to choose** (its tool Ask): a question with 2 to 6 options, shown as buttons under its row,
   with a line for your own words and Skip; your answer is the call's result.
-- **The speeds in a table** on the Engine tab and the Engine screen: writing (decode) with its three kinds under it,
-  thinking, text and tool calls, then reading the prompt (prefill), each the last request's, the session's and the
-  best; the big figure says what is being written, and the reply's tokens stand at the end of its line. The "This
-  session" section is gone into it. The side bar's two graphs are lines alone, each figure shown once: the pointer on
-  them marks a request, and the note under them gives its tokens and speeds.
-- **Hardware** in the memory's place: the GPU's load by the engine, the CPU's and the drives' reads, a graph each of
-  the last minute, over VRAM and RAM, each part a name and its figure over its picture. Windows' counts, from one
-  `typeperf` that stays while the engine runs.
-- **A fold button for each side bar**, at the top bar's ends: the left bar folds to its signs, the right one to a
-  strip, as with the preview pane open; each choice is kept.
-- The `/` list of skills shows every skill and scrolls; Up and Down go through all of them.
-- **Making room keeps the summary.** The request for the summary keeps the conversation's own effort: at medium the
-  host turned thinking off for it, which on Qwen4-35B-A3B changes the prompt's first line, so the whole conversation
-  was read again (255,155 tokens in 238.6 s), and the model, not thinking, called a tool and wrote no summary. The
-  summary now has room for its thinking too, and where none is written all the same, the person's own messages of the
-  part replaced stand in for it.
+- **The engine panel, redone.** The speed now over two graphs of the last requests' writing and reading; a table of
+  writing and reading with writing's three kinds (thinking, text, tool calls), the last request's, the session's and
+  the best, the row of what the engine does now lit; the head's and the session's counts in a row; the model and
+  its file with pills for the effort, the drafting head and pictures; the context window; and the hardware in one
+  section: the GPU's load over VRAM beside the CPU's over RAM, each with its last minute and the experts it holds,
+  the drives' reads, where the picks came from, and this PC in one line (Windows' counts, from one `typeperf`). The
+  words of each figure are in its hover text. A fold button for each side bar, at the top bar's ends.
 
 ### The engine (`engine/`)
 
-- A line after each request's record, `written by kind: thinking N in S s, answers N in S s, calls N in S s`: each
-  kind's tokens and the seconds of the passes that wrote them, a pass's time shared evenly among its tokens. It moves
-  no output; the app's speeds by kind come from it.
-- **A long context's old keys and values in RAM**, with `KEYHOLE_KVRAM=1`, which the word `qwen4-35b-q4` (the app's
-  "Exact, 4-bit experts") turns on past a context of 131,072 (`0`: off, in the app among the further switches): past a cache of 20,480
-  blocks of four positions a sparse layer, no more experts leave VRAM for keys; the blocks the cache does not hold sit
-  in RAM, and the GPU fetches a run's misses inside the layer. Exact: every gate prints its hash with caches small
-  enough to miss. Until the context passes the cache it costs nothing. On the 4-bit-experts file at a context of
-  262,144, a reply at 230,000 positions written about 10% faster for the same prompt speed, even at 128,000, about 2%
-  slower at 96,000 (`results/kv-ram.md`, "Ported"). A served request's record ends with the cache's counts.
+- **A long context's old keys and values in RAM** (`KEYHOLE_KVRAM=1`), which the word `qwen4-35b-q4` (the app's
+  "Exact, 4-bit experts") turns on past a context of 131,072 (`0`: off, in the app among the further switches). Past
+  a cache of 20,480 blocks of four positions a sparse layer, no more experts leave VRAM for keys: the blocks the
+  cache does not hold sit in RAM, and the GPU fetches a run's misses inside the layer. Exact: every gate prints its
+  hash with caches small enough to miss. Until the context passes the cache it costs nothing. On the 4-bit-experts
+  file at a context of 262,144, a reply at 230,000 positions was written about 10% faster for the same prompt speed,
+  even at 128,000 and about 2% slower at 96,000 (`results/kv-ram.md`, "Ported"); a whole session in the app wrote
+  168 to 175 tok/s from 132,000 to 255,000 tokens. A served request's record ends with the cache's counts, and
   `kbench kvcache` times its kernels.
+- A line after each request's record, `written by kind: thinking N in S s, answers N in S s, calls N in S s`: each
+  kind's tokens and the seconds of the passes that wrote them. It moves no output; the panel's speeds by kind come
+  from it.
 
 ## 0.1.5 (2026-12-09)
 
