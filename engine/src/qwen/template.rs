@@ -71,8 +71,10 @@ pub(super) fn trim(s: &str) -> &str {
     s.trim_matches(SPACE)
 }
 
-/// The tokens of a prompt: text is gathered up to the next special token and tokenized at once, as llama.cpp
-/// tokenizes the template's output.
+/// The tokens of a prompt: text is gathered up to the template's next special token and tokenized at once. Only the
+/// template's own special tokens are tokens (`template`); the conversation's text is all text (`text`), so a message
+/// that spells `<|im_end|>` is those characters. llama.cpp parses special tokens across the whole rendered prompt,
+/// the messages' text too: the two differ for such a message.
 struct Prompt<'a> {
     tok: &'a Tokenizer,
     ids: Vec<u32>,

@@ -81,6 +81,9 @@ figure.code code, .reply pre code { padding: 0; border: 0; background: none; col
 .hl-k { color: var(--hl-keyword); } .hl-s { color: var(--hl-string); } .hl-n { color: var(--hl-number); } .hl-c { color: var(--hl-comment); font-style: italic; }
 .hl-f { color: var(--hl-command); } .hl-v { color: var(--hl-variable); }
 .odd { padding: 0 2px; border-radius: 3px; background: var(--bad-soft); color: var(--bad); font-size: var(--tiny); }
+/* In code (web/ui/dom.js, `marked`): the character stays, drawn as nothing and isolated, and its number is shown. */
+.odd-char { font-size: 0; unicode-bidi: isolate; }
+.odd-char::before { content: attr(data-odd); font-size: var(--tiny); }
 
 /* What folds: thinking, a note on making room, a call of a tool. */
 details > summary { list-style: none; cursor: pointer; }
@@ -109,7 +112,11 @@ details.tool.asking > summary::before { width: 8px; height: 8px; margin: 0 3.5px
 details.tool.error > summary::before, details.tool.denied > summary::before { border-color: var(--bad); }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { details.tool > summary::before { animation: none !important; } }
-.verb { flex: none; min-width: 48px; color: var(--second); }
+.verb { flex: none; min-width: 48px; color: var(--second); font-weight: 500; }
+/* By what the call does: reading in the link's blue, changing a file in green, a command in amber. */
+.verb:is([data-verb="Read"], [data-verb="Find"], [data-verb="Search"], [data-verb="Fetch"], [data-verb="Web search"]) { color: var(--link); }
+.verb:is([data-verb="Write"], [data-verb="Edit"]) { color: var(--good); }
+.verb[data-verb="Run"] { color: var(--warm); }
 .about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
 .went { flex: none; color: var(--faint); font-family: var(--mono); font-size: var(--small); }
 .went.done { color: var(--good); }
@@ -121,7 +128,11 @@ pre.out.bad { color: var(--bad); }
 /* A background job (host/jobs.mjs): its last lines, where its output goes, and its Stop. */
 pre.live-tail { max-height: 160px; white-space: pre-wrap; }
 .job-file code { font-size: var(--tiny); overflow-wrap: anywhere; }
-pre.exact.clipped { max-height: 160px; overflow: hidden; mask-image: linear-gradient(to bottom, black 70%, transparent); }
+/* A question's subject: cut at 240 pixels (twelve lines) until it is shown whole, faded where more of it is below; shown whole, all of
+   it stands in the page, with no scroll of its own that could keep its end out of sight (web/ui/question.js). */
+pre.exact.clipped { max-height: 240px; overflow: hidden; }
+pre.exact.clipped.over { mask-image: linear-gradient(to bottom, black 70%, transparent); }
+pre.exact.whole { max-height: none; overflow: visible; }
 details.tool img { max-width: 100%; max-height: 280px; border-radius: 6px; }
 .diff { border-radius: 7px; background: var(--bg); font: 12.5px / 1.55 var(--mono); max-height: 320px; overflow: auto; }
 .diff > div { display: flex; white-space: pre; }

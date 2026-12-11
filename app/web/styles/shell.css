@@ -11,9 +11,13 @@ body.no-side .side { display: none; }
 .top { display: flex; align-items: center; gap: 10px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); background: var(--bar); min-width: 0; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: -0.01em; }
 .brand svg { stroke: var(--accent); }
+.brand-version { color: var(--faint); font: 500 var(--tiny) var(--mono); letter-spacing: 0; }
+.brand-version:empty { display: none; }
 .running-chip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 28px; margin-left: 8px; padding: 0 12px; border: 1px solid var(--edge); border-radius: var(--r-control); background: var(--raised); color: var(--second); font: var(--small) var(--font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .running-chip:hover { border-color: var(--faint); color: var(--text); }
 .running-chip .dot { color: var(--faint); }
+.running-chip .chip-model { color: var(--text); font-weight: 500; }
+.running-chip .chip-mode { color: var(--link); }
 /* A newer release is out (ui/top.js): a small pill that leads to its notice on the Start page. */
 .update-pill { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 24px; padding: 0 10px; border: 1px solid transparent; border-radius: 999px; background: var(--accent-soft); color: var(--text); font: var(--small) var(--font); white-space: nowrap; cursor: pointer; }
 .update-pill:hover { border-color: var(--accent); }
@@ -22,6 +26,9 @@ body.no-side .side { display: none; }
 .top .grow { flex: 1; }
 .top-state { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--small); white-space: nowrap; }
 .top-state .rate { font-family: var(--mono); color: var(--text); }
+.top-state .rate.write { color: var(--link); }
+.top-state .rate.last { color: var(--muted); } /* the last reply's, once it is written */
+.top-state .rate:empty { display: none; }
 
 /* The left bar. */
 .rail { display: flex; flex-direction: column; gap: 10px; min-height: 0; padding: 12px 10px; background: var(--bar); border-right: 1px solid var(--line); }
@@ -33,7 +40,7 @@ body.no-side .side { display: none; }
 .chats h2 { padding: 8px 8px 3px; }
 .chat { display: flex; align-items: center; border-radius: 7px; }
 .chat:hover { background: var(--hover); }
-.chat.here { background: var(--here); }
+.chat.here { background: var(--here); box-shadow: inset 2px 0 0 var(--accent); }
 .chat .open { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 0; background: none; color: var(--second); font: var(--size) var(--font); text-align: left; cursor: pointer; }
 .chat.here .open { color: var(--text); }
 .chat .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -46,7 +53,7 @@ body.no-side .side { display: none; }
 .places { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .place { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 4px; height: 30px; padding: 0 4px; white-space: nowrap; border: 0; border-radius: 7px; background: none; color: var(--muted); font: 500 12.5px var(--font); cursor: pointer; }
 .place:hover { color: var(--text); }
-.place[aria-current="page"] { background: var(--here); color: var(--text); }
+.place[aria-current="page"] { background: var(--here); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .place .lamp { width: 6px; height: 6px; box-shadow: none; }
 
 /* The middle. */

@@ -2,8 +2,8 @@
 //!
 //! - `gguf`: where each tensor sits in the model's file or files
 //! - `lora`: with KEYHOLE_LORA, a LoRA adapter merged into the tensors it names as they load
-//! - `mxfp4`: the CPU kernels that turn packed IQ4_NL and Q8_0 experts into dot products, and the layout the GPU reads packed weights in
-//! - `kquants`: ggml's K-quants Q4_K and Q6_K and their products on the CPU; their GPU kernels and VRAM layout in `kquant_kernels`
+//! - `mxfp4`: the CPU kernels that turn packed IQ4_NL and Q8_0 experts into dot products, the 3-bit form `--small-ram` keeps 4-bit experts in, and the layout the GPU reads packed weights in
+//! - `kquants`: ggml's K-quants Q4_K, Q5_K and Q6_K, and IQ4_XS, and their products on the CPU; their GPU kernels and VRAM layout in `kquant_kernels`
 //! - `store`: experts in RAM, backed by the model file on the SSD
 //! - `cpu`: the CPU's share of a layer
 //! - `gpu`: the Vulkan device

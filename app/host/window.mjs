@@ -18,8 +18,14 @@ export function appBrowser() {
 // page's one (16 processes and 414 to 482 MB private at the start, against 9 and about 310 without them), and
 // drawing without the GPU leaves the GPU's memory to the engine (60 to 97 MB with it, none without) and took no more
 // processor time over a reply.
+// PAGE_FLAGS keep a page in the preview from sending what no content security policy governs (preview.mjs, CLOSED):
+// a `<link rel=prerender>` page fetched ahead (with NoStatePrefetchHoldback on, it is not), and WebRTC's packets to a
+// STUN or TURN server over UDP (with the policy disable_non_proxied_udp, there are none). Measured in headless Edge 158
+// against a server of this PC standing in for a site: without them both reached it, with them neither did
+// (app/tests/pane.mjs). Keyhole.exe gives WebView2 the same (app/native/src/window.rs, SWITCHES).
+export const PAGE_FLAGS = ["--enable-features=NoStatePrefetchHoldback", "--webrtc-ip-handling-policy=disable_non_proxied_udp"];
 export const WINDOW_FLAGS = ["--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-mode", "--disable-extensions", "--window-size=1240,860",
-    "--disable-component-extensions-with-background-pages", "--disable-gpu"];
+    "--disable-component-extensions-with-background-pages", "--disable-gpu", ...PAGE_FLAGS];
 export function show(address, profile) {
     const browser = appBrowser();
     if (browser) return spawn(browser, [`--app=${address}`, `--user-data-dir=${profile}`, ...WINDOW_FLAGS], { stdio: "ignore" });

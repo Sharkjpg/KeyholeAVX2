@@ -38,7 +38,7 @@ Windows' folder and file dialogs, which the window opens in front of itself (in 
 through PowerShell 7). When the window closes, `Keyhole.exe` ends the host's standard input; the host stops the engine
 and ends, and `Keyhole.exe` after it. A link in a reply opens in the default browser. `Keyhole.exe` runs once at a time:
 started again, it brings its window to the front; started while the first one still stops its engine, it waits for
-that one to end (up to 40 s). If the host ends before the window can show it, `results\cache\app.log` says why.
+that one to end (up to 40 s). If the host ends before the window can show it, the end of `results\cache\app.log` says why.
 
 What the window costs (`results/client.md`, "What the app's window and host take"): 7 processes and 124 MB of private
 memory on the Start page, 188 MB while a long reply streams, and no GPU memory; the Edge window was 9 processes, 168 to
@@ -46,10 +46,12 @@ memory on the Start page, 188 MB while a long reply streams, and no GPU memory; 
 
 ## The window
 
-- **The top bar**: what runs (the model, its mode's word, the effort, the context), which opens the Engine screen;
+- **The top bar**: Keyhole's name with this copy's version beside it; what runs (the model, its mode's word, the effort,
+  the context), which opens the Engine screen;
   **Open in Claude Code** where Claude Code is installed; a sign when a newer release is out; and the engine's state,
   a lamp and a word (lit for ready, reading, writing and waiting for your answer; a ring while it loads or nothing
-  runs; red when it stopped), with the speed while it reads a prompt or writes. At each end a **fold** for that side's
+  runs; red when it stopped), with the speed while it reads a prompt or writes, and after a reply the speed it was
+  written at, so that it shows with the engine's panel folded too. At each end a **fold** for that side's
   bar; each choice is kept. A folded bar's signs bring it back over the chat; a click outside it, or Esc, folds it again.
 - **The left bar**: the app's places, **Chat**, **Engine**, **Models** and **Settings**; then **New chat**, a search
   through the conversations' titles, and the conversations by day (a second click on the cross deletes one).
@@ -61,11 +63,13 @@ memory on the Start page, 188 MB while a long reply streams, and no GPU memory; 
 **The message box.** Enter sends, Shift+Enter starts a new line, Esc stops a reply. A picture can be pasted, dropped on
 the window or picked with the button, up to 8 a message, while the model sees pictures; each is scaled to at most 1,568
 pixels on its longer side and sent as a PNG. `/` at the start opens the list of skills ("Skills" below). The switch
-beside it, **Ask first** or **Asks nothing**, is the same as **Allow everything** ("What it may do" below); it starts as
+beside it, **Ask first** or **Ask first: off**, is the same as **Allow everything** ("What it may do" below); it starts as
 the setting **Asks before commands** says.
 
 **Replies** are drawn from their Markdown as text, never as HTML (`app/web/text.js`): headings, lists, tables, quotes,
-and code blocks under a bar with the language's name and **Copy**. Code is coloured by its language. Under each message
+and code blocks under a bar with the language's name and **Copy**. Code is coloured by its language. In code, here and
+in the preview pane, a character that cannot be seen or that turns the direction of writing is shown as its number, as
+in a question (`U+2067`), and turns nothing around it; **Copy** takes the code as it is, those characters included. Under each message
 you send, its time; under the last item of a turn, its time, how long the turn took and how fast its replies were
 written (`05:31 · 48.2 s · 180 tok/s`); the whole date and the tokens are in the hover text. The sign at the end of a
 turn's line copies what the model wrote in that turn (its replies' Markdown, not its thinking or its calls); the sign
@@ -150,9 +154,10 @@ start". On the PC of the records Windows 11 wrote no 4101 for its resets, only t
 
 ## Models
 
-Every file the app knows, a card a model. Each file and each extra (the drafting head, its 4-bit copy, the vision file)
-is a row: a dot for whether this PC has it (a ring where part of it came), its name and packing, its tags, its size,
-whether it fits, and what can be done:
+Every file the app knows, a card a model, its files a table. Each file and each extra (the drafting head, its 4-bit
+copy, the vision file) is a row: a dot for whether this PC has it (a ring where part of it came), its name, its size and
+what can be done, and its packing, its tags and whether it fits (a column each where the card is wide, a second line
+under the name where it is not):
 
 - **Download**; queued, its place, **Pause** and **Cancel**; while it comes, its progress, **Pause** and **Cancel**;
   paused or failed, **Resume** or **Retry**, and **Cancel**.
@@ -166,13 +171,15 @@ by its SHA-256 before it takes its name: one that differs is deleted and never u
 already has here (two files' second parts that are one n-gram table, such as UD-Q4_K_M's and UD-IQ4_XS's) is a hard
 link to it, not fetched again. One file downloads at a time; a file asked for meanwhile waits its turn. A download is
 refused at once where the drive lacks room for what is still to come of it and of the downloads before it, with 2 GB
-to spare.
+to spare. A connection that carries no byte for 60 s, or a server that sends more than a shard has, ends the download
+with an error that says so; **Retry** goes on from what came.
 
 **An earlier release.** A file may have a newer release at the same name and size (Qwen4-35B-A3B's drafting head:
 unsloth's of 2026-12-07). The app reads such a file once, while no engine runs, to learn which release it is, and keeps
 what it read in `sums.json` by the file's path, size and time of writing. An earlier release is marked so, with
-**Update**: the newer one comes as any download does and takes the file's name once checked (not while an engine runs;
-**Cancel** keeps the earlier one). A file made on this PC from it (the head's 4-bit copy) is made again after.
+**Update**: the newer one comes as any download does and takes the file's name once checked (it begins only while no
+engine runs; **Cancel** keeps the earlier one). A file made on this PC from it (the head's 4-bit copy) is made again
+after.
 
 **Made on this PC.** Qwen4-35B-A3B's IQ4_NL-experts files (the stock model's and the uncensored copy's) and the head's
 4-bit copy are not downloaded: **Make** has the engine make one (`keyhole-engine make`) from its source, once that is
@@ -187,8 +194,9 @@ same).
 **Write anew**: on some drives a model's file reads at half the drive's rate after some days, and a copy written in one
 go reads at its full rate again ([setup.md](setup.md), "Write the large file anew, in order"). The app copies each file
 over 1 GB with robocopy's unbuffered copy, checks the copy by its SHA-256, and gives it the file's name; a part another
-file shares is linked to the copy for both. Not while the engine runs. When the last load read the file under 4 GB/s,
-the screen says so.
+file shares is linked to the copy for both. Not while the engine runs. **Stop**, or closing the app, ends robocopy and
+deletes its copy, and the file stays as it was; a copy left by an app that did not end (the PC went off) is deleted at
+the next start. When the last load read the file under 4 GB/s, the screen says so.
 
 A model whose starts would go without its drafting head or its vision file says so over its files, with **Download
 them**. The uncensored copy's starts use the stock model's head and vision file; its card says whether they are here.
@@ -250,9 +258,9 @@ system text the model gets names the folder, the day and how to work there (`app
 | Read | a file's text with line numbers; a picture (png, jpg, gif, bmp); a PDF's pages as pictures | 400 lines or 16,000 characters a call, a line cut at 2,000; no text file over 32 MB; a picture up to 8 MB; 4 PDF pages a call, only where Poppler's `pdftoppm` is on the PATH ([setup.md](setup.md)); pictures and PDFs only where the model sees pictures |
 | Write | creates a file, appends to one, or replaces one | inside the working folder only; a create never overwrites a file from before (a file this session wrote is written anew); a replace by less than half of the file asks the model again |
 | Edit | replaces a text in a file by another | the old text must be in the file exactly once, unless it says "all" |
-| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running ends with the app; on Windows its result also says what began or stopped listening on a port, with the program and its command line; with `background`, it runs on ("Background commands" below) |
+| Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running ends with the app; a program named without its path, also in a line cmd runs (npm's scripts), is looked for on the PATH alone, never in the working folder first; on Windows its result also says what began or stopped listening on a port, with the program, and its command line where that names a file of the working folder; with `background`, it runs on ("Background commands" below) |
 | Stop | ends a background command by its job's number, with all it started | this conversation's jobs |
-| Glob, Grep | lists files by a pattern; finds lines by a regular expression | 200 files, 100 lines; `.git`, `node_modules`, `target`, `__pycache__` and `.venv` are passed over |
+| Glob, Grep | lists files by a pattern; finds lines by a regular expression | 200 files, 100 lines; a search stops after 30 s; `.git`, `node_modules`, `target`, `__pycache__` and `.venv` are passed over |
 | WebSearch | a search's first 8 results (DuckDuckGo's HTML page) | may be refused by the search engine |
 | WebFetch | a web page as text | 6,000 characters a call; http and https only |
 | Show | puts a file of the folder in the preview pane: as it is, its text, or its changes | inside the working folder; once a reply; never asked; offered while **Let the model open the preview** is on |
@@ -281,19 +289,24 @@ next tool result while it works, else with your next message. No turn starts by 
 | read, list or search inside the working folder | it does, without asking |
 | read outside the working folder, or through a link that leads out of it | you are asked (except the output of this conversation's background commands) |
 | create or change a file inside the working folder | you are asked once in a session, with the folder named |
-| write outside the working folder, through a link out of it, or into `.git` or `.claude` | never, whatever you allowed |
+| write outside the working folder, through a link out of it, or into `.git` or `.claude` (by any of their names, such as Windows' short name `GIT~1`) | never, whatever you allowed |
 | run a command | you are asked, every time, with the command shown |
 | call a tool of the MCP server | you are asked, every time, with the server, the tool and its arguments shown |
 | find tools of the MCP server, or read one's description | it does: nothing is called |
 | load a skill, ask you a question, show a file in the preview pane | it does (a skill's scripts run as commands, which are asked) |
 | search the web | it does |
 | read a web page | you are asked, site by site |
+| send to a site from a page in the preview pane (one it wrote and shows, or a reply's code block) | never while the pane's **Network** is off, as it is at each start (what still leaves is under **Preview**, below); once you turn it on, for the session, a page loads from and sends to any site without asking, the folder's files it read included |
 | reach this PC or its network through the web tools (`localhost`, `127.0.0.1`, `192.168...`, a name that leads there, the host's, the preview's and the engine's own ports) | never |
 
 **A question** shows its subject whole and exactly as it will be done: the command in a monospaced box, with any
-character that cannot be seen (a control character, a mark that turns the direction of writing) shown as its number,
-such as `U+202E`, since such a character can make a command read as another. A subject of more than 12 lines or 1,200
-characters must be shown to its end before a button that allows it works. No button has the focus, no key in the
+character that cannot be seen (a control character, a mark that turns the direction of writing, a space of no width, a
+tag character) or that looks blank but does not collapse as a space does (a no-break space and its kin) shown as its
+number, such as `U+202E`, since such a character can make a command read as another or push its end out of sight. A
+subject taller than its box as drawn must be shown to its end (**Show all**) before a button that allows it works;
+shown, all of it stands in the conversation, with no scroll of its own. A site's question names the site as the address
+is read, which is what an answer allows: `https://github.com@x.example/` asks "Read from x.example?", and a name in
+another script stands in its ASCII form (`xn--...`). No button has the focus, no key in the
 message box allows anything (Esc stops the reply and with it denies the question), and the buttons are dead for the
 first half second, so that a click on its way elsewhere answers nothing. The answers:
 
@@ -437,10 +450,22 @@ What the model writes can be seen beside the chat, in the preview pane, as it is
 - **Preview**, for a page (HTML, with its CSS and scripts from the folder), Markdown, SVG, pictures, JSON, CSV and TSV,
   and PDF. A page runs in a frame from a second server of the app's, sandboxed with scripts alone, so it cannot reach
   the app or files outside the folder (**Sandboxed** says so); forms, pop-ups and alerts do nothing, and its storage
-  lasts until it is loaded again. It is loaded again when any file of the folder changes. **Network on** (at each start)
-  lets the page load from and send to the internet; off, a content security policy keeps it to the preview's server,
-  though a page can still go to another address itself. **Console** counts the page's errors and warnings and opens
-  their lines. Widths: **Desktop**, **Tablet** (768 pixels) and **Phone** (390). Markdown is drawn as replies are;
+  lasts until it is loaded again. It is loaded again when any file of the folder changes. **Network off**, as it is at
+  each start, keeps the page to the preview's server by a content security policy, and names beside the switch the
+  sites the page tried to reach ("Kept from fonts.googleapis.com"): a page that loads a font or a library from
+  elsewhere looks broken until you turn it on. **Network on**, until the app starts again, lets every page in the
+  preview load from and send to any site as in a browser; that includes what it read of the folder and anything the
+  model wrote into it, so turn it on for pages you trust. With it off, the page reaches no site by a fetch, a socket, a
+  picture, a style, a font, a script, a form, a beacon, a ping, a frame, a page fetched ahead or WebRTC over UDP (the
+  last two by the window's switches, `app/host/window.mjs`); and its frame may go nowhere but the preview's server and
+  `http://localhost:*`. What still leaves: a hint to connect early (`<link rel=preconnect>`) has the browser look up any
+  name and open a connection to it, sending no request, so a page could still spell what it knows in the names it has
+  looked up; WebRTC may still reach a server over TCP, where a TURN server's user name carries what the page puts
+  there; and a page may take its frame to a server of this PC's at `localhost`, with what it knows in the address.
+  **Open in the browser** works only with the network on, since a page in the browser may go to any site; there, as in
+  the pane, the page is sandboxed by its own answer and runs at an origin of its own, not at `127.0.0.1`'s, whose
+  cookies other servers of this PC may have set.
+  **Console** counts the page's errors and warnings and opens their lines. Widths: **Desktop**, **Tablet** (768 pixels) and **Phone** (390). Markdown is drawn as replies are;
   SVG and pictures as pictures (an SVG's scripts do not run); JSON pretty-printed; CSV and TSV as a table of its first
   1,000 rows (a CSV with more semicolons than commas in its first line is split at semicolons); a PDF in the browser's
   own viewer, whose frame is not sandboxed.
@@ -448,12 +473,17 @@ What the model writes can be seen beside the chat, in the preview pane, as it is
   through that tool's dev server. Then a bar over the page says why and lists the servers on this PC that began to
   listen since the app started, each with its program and command line, and takes a port for one that ran before. One
   click shows a server's page in a tab of its own at `http://localhost:PORT/`, with the same widths; its own live
-  reload updates it. Where exactly one of the working folder's own servers runs (its command line names the folder),
+  reload updates it. The switch **Network** does not reach such a page: no policy of the preview's server is on it, and
+  it loads and sends as its server's page does, as the server's program itself may. Its frame is credentialless: what
+  the page stores (storage, cookies, a service worker) lasts only until the app's page is loaded again, so nothing one
+  project's page leaves at `localhost:5173` is there for the next project served at that port. Where exactly one of the working folder's own servers runs (its command line names the folder),
   the pane shows it by itself, once. Where none runs and the nearest `package.json` has a `dev`, `start` or `serve`
-  script, the bar shows the script and offers **Start npm run dev** (pnpm, yarn or bun by the lock file): it runs as
-  the model's commands run, in the package's folder, with `BROWSER=none`; it has 60 s to write its address at
-  localhost, its tab says **Started here**, and **Stop** ends it (else it ends with the app). Nothing is installed. The
-  list is on Windows only.
+  script, the bar shows the script and offers **Start npm run dev** (pnpm, yarn or bun by the lock file). The model may
+  have written that script, so a click asks first, in the question a command gets: the command, its folder, and each
+  script of the package it runs, in order (`predev`, `dev`, `postdev`). **Start it** runs what was shown and nothing
+  else: a package changed since is refused, and shown again. It runs as the model's commands run, in the package's
+  folder, with `BROWSER=none`; it has 60 s to write its address at localhost, its tab says **Started here**, and
+  **Stop** ends it (else it ends with the app). Nothing is installed. The list is on Windows only.
 - **Code**: the file's text, coloured, its lines numbered, with **Wrap** and **Copy**; while the model writes the file,
   its text as it comes. **Edit** makes it editable: **Save** (Ctrl+S) or **Cancel** (Esc); leaving it with changes not
   saved asks first. A file whose lines end in CR LF keeps them. The model is told of your save with your next message.
@@ -502,8 +532,8 @@ window is closed while the terminal is open, the engine stays until the terminal
 
 While **Check for updates** is on, the host asks GitHub's API for the latest release
 (`https://api.github.com/repos/iTroy0/Keyhole/releases/latest`) once at each launch, or once it is turned on, and never
-again while the app stays open (`app/host/updates.mjs`). The request's only header of its own is `User-Agent: Keyhole`.
-A failure says nothing and is asked again at the next launch.
+again while the app stays open (`app/host/updates.mjs`). The request's headers of its own are `User-Agent: Keyhole` and
+`Accept: application/vnd.github+json`. A failure says nothing and is asked again at the next launch.
 
 Where the release is later than the app (`app/version.mjs`), the Start page and the Engine screen show **Keyhole X.Y.Z
 is out**, and the top bar a sign that leads there. **What's new** opens the release's notes, drawn as a reply is;
@@ -512,18 +542,32 @@ is out**, and the top bar a sign that leads there. **What's new** opens the rele
 **Update** is offered in a release's folder only (it holds `Keyhole.exe` and `runtime\node.exe` and no `.git`; a clone
 is updated by git) and for a release whose zip has a SHA-256 on GitHub (`app/host/update-install.mjs`):
 
-1. It downloads `Keyhole-X.Y.Z-windows-x64.zip`, with its progress shown, where the drive has room for three times the
-   zip, and checks its size and SHA-256 against the ones GitHub gives for it. A zip that differs is deleted.
+1. It downloads `Keyhole-X.Y.Z-windows-x64.zip` into the temporary folder, with its progress shown, where that folder's
+   drive has room for the zip and Keyhole's folder's drive for three times the zip, and checks its size and SHA-256
+   against the ones GitHub gives for it. A zip that differs is deleted. A download that gets no byte for 60 s, or more
+   bytes than the zip has, is given up, and **Try again** starts it anew.
 2. It unpacks it with Windows' own `tar.exe` into the folder's `.update\Keyhole-X.Y.Z`, through `.update\part`. Every
    name in the zip must be inside its one top folder. The engine keeps running.
-3. **Restart to update** puts the new version in place in this same folder. Each file of the new release, and each file
-   of the old release's list (`files.txt`, in every release from 0.1.7) that the new one no longer has, is first moved
-   aside into `.update\old`, then the new file is moved in (Windows lets a running program's file be moved, though not
-   deleted). Nothing else in the folder is touched: the models, the logs, anything you keep there. If a move fails,
-   every move made is undone and the old version runs on.
-4. The app stops the engine and ends, and the new `Keyhole.exe` at the same path starts once the old one has ended. The
-   plan of the moves is kept in `.update\journal.json`: a start that finds it unfinished (the PC went off midway)
-   finishes the update, and one that finds it done deletes what was moved aside.
+3. **Restart to update** puts the new version in place in this same folder; where an edit of a file in the pane is not
+   saved, it asks first (save it, drop it, or keep editing, which restarts nothing). Each file of the new release, and
+   each file of the old release's list (`files.txt`, in every release from 0.1.7) that the new one no longer has, is
+   first moved aside into `.update\old`, then the new file is moved in (Windows lets a running program's file be moved,
+   though not deleted). Nothing else in the folder is touched: the models, the logs, anything you keep there. If a
+   move fails, every move made is undone and the old version runs on; where a move cannot be undone either, the next
+   start of Keyhole finishes the update, and **Update** waits for it.
+4. The app stops the engine and ends. The new `Keyhole.exe` at the same path is started as the window closes and waits
+   for the old one to end, at most 40 s, before it starts its host. The plan of the moves is kept in
+   `.update\journal.json`, flushed to the drive before the first move: a start that finds it unfinished (the PC went off
+   midway) finishes the update, and one that finds it done deletes what was moved aside. `Keyhole.exe` makes the moves
+   that are left before it starts the host (`app/native/src/update.rs`), so that a host whose files are half old and
+   half new never starts; a `Keyhole.exe` of 0.1.8 or earlier leaves them to the host. A plan that cannot be read keeps
+   everything in `.update`, and the app's log says how to put the release in place by hand.
+
+**What the update trusts.** GitHub's answer, over HTTPS: the zip's address, size and SHA-256 all come from it, and
+nothing is signed. The check catches a download cut short or damaged; it does not catch a zip replaced on GitHub by
+someone who can publish this repository's releases, nor a proxy whose certificate this PC trusts. That is the same
+trust as downloading the zip from the releases page by hand, and after the restart the new version runs with your
+rights ([SECURITY.md](../SECURITY.md), "Downloads").
 
 ## Where things are kept
 
@@ -540,7 +584,7 @@ is updated by git) and for a release whose zip has a SHA-256 on GitHub (`app/hos
 | the window's data | `%LOCALAPPDATA%\Keyhole\window\` (`Keyhole.exe`) and `chat-window\` (the Edge window) | the page's storage (the pane's width, Wrap, Unified or Side by side, the right bar's tab, the folds) and cache; no extensions, no account |
 | the models' files | `models\` in Keyhole's folder, or the folder **Model files** names | each model in a folder of its own, as its repository names it |
 | the engine's log | `results\cache\code.log` in Keyhole's folder | counts and seconds of each request, never what was said; emptied at each start of the engine, the last one first copied to `results\cache\logs\code-DATE-TIME.log` (the newest 40 kept) |
-| the app's log | `results\cache\app.log` in Keyhole's folder | the host's lines: counts of requests, tokens and calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours |
+| the app's log | `results\cache\app.log` in Keyhole's folder | the host's lines: counts of requests, tokens and calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours (the line of a failed update or make carries the error's own words, which may name a file of Keyhole's folder or of the temporary folder); emptied at each start of the app, the last one first copied to `results\cache\logs\app-DATE-TIME.log` (the newest 40 kept) |
 
 A conversation deleted on the page takes its log and its jobs' output with it. Conversations are plain files, readable by
 anyone who can read your files, and are never put into Keyhole's folder. What "for the session" allowed is kept nowhere.
@@ -620,14 +664,14 @@ window", has these rules whole. Besides:
 ```
 node app/tests/host.mjs          # the host: tools, questions, the server's refusals, compaction, background commands, an MCP server
 node app/tests/app.mjs           # the app's hold on the engine: starts, stops, restarts, the rig, the settings' rules, Claude Code's terminal, the GPU's resets
-node app/tests/models.mjs        # downloads (a pause and its range, a shared shard linked, a file that differs, a cancel, the queue, the room refused), a check, a delete, writing anew, a file made by a stand-in of the engine
+node app/tests/models.mjs        # downloads (a pause and its range, a shared shard linked, a file that differs, a server that sends too much or stops, a cancel, the queue, the room refused), a check, a delete, writing anew and its Stop, a file made by a stand-in of the engine
 node app/tests/skills.mjs        # skills: a SKILL.md read, the skills found, what a message asks for, what the model is sent and told
 node app/tests/claude-tools.mjs  # the tools for Claude Code: the web (with a server of its own), the file writer
 node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome without a window, both looks, narrow; tags in what is written stay text
 node app/tests/app-page.mjs      # the app's screens the same way: Start, Settings and its filter, Engine, Models, a stop, an engine that ends, the notice of a newer release
 node app/tests/pane.mjs [--shots DIR]   # the preview pane: the host's record of changes, saves, undo, the preview's server and its refusals, Show, code blocks; then the pane in the browser
 node app/tests/shell.mjs         # the host's link to Keyhole.exe: its address, the dialogs and their answers, its end when the link ends
-node app/tests/updates.mjs       # the check for a newer release with a fake GitHub, and the update in one click with a zip made there
+node app/tests/updates.mjs [--exe PATH]   # the check for a newer release with a fake GitHub, the update in one click with a zip made there, and Keyhole.exe (the build's, or PATH) finishing an update cut short
 node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at 1240 by 860, 760 by 860 and 480 by 560, and at a zoom of 125%; flags text under 4.5:1, a cut with no sign, a control past the window's edge
 node app/tests/measure-app.mjs [--native app/native/target/release/Keyhole.exe]   # what the window and the host take of memory and the GPU
 node app/mcp.mjs count NAME      # an MCP server of ~/.claude.json: its tools, their definitions' characters, what the model is offered

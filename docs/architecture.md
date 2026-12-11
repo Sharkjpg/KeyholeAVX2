@@ -209,7 +209,8 @@ kernels the engine writes as SPIR-V since wgpu's shader language has no cooperat
 so its bits do not depend on the piece it is in. Flash-Next is started with `KEYHOLE_MMA=0`. The indexer's scores of a
 long run have a kernel of their own (`qwen4_kernels/long_scores.rs`, `KEYHOLE_LONG_SCORES=0`), and while a piece of 128
 or more waits for its CPU experts one workgroup keeps the card busy, so that its clock does not drop (`qwen4/busy.rs`,
-`KEYHOLE_BUSY=0`). A long piece's sums follow what RAM holds and how the work is split, so its last bits are not a
+`KEYHOLE_BUSY=0`; only where the card has memory it does not cache, `VK_AMD_device_coherent_memory`, for the CPU's word
+that ends the wait). A long piece's sums follow what RAM holds and how the work is split, so its last bits are not a
 step's; its picks are the model's. `KEYHOLE_LEND=N` (off unless set): pieces of up to N positions, the rows' part past
 1,024 holding experts while no longer piece runs (`room.rs`, `Lend`; `results/qwen-read.md`, "The batch's rows lent to
 experts").
@@ -267,7 +268,7 @@ Files: `qwen4/keep.rs` (`keep`, `rewind`, `restart`), `room.rs` (`leaves`), `eng
 ## Pictures
 
 With `--vision` the server reads the vision part when the first picture comes that it has not seen, and keeps it from
-then on: 834 MB of RAM and some 95 MB of VRAM for Flash-Next's (`docs/qwen4-vision.md`; `server/pictures.rs`, `Eyes`),
+then on: 834 MB of RAM and 224 MB of VRAM for Flash-Next's (`docs/qwen4-vision.md`; `server/pictures.rs`, `Eyes`),
 0.11 to 0.90 s to encode a picture (`results/client.md`, "A picture reaches the model"). A picture is at most 1,024
 tokens (`--picture-tokens`), its rows kept by the hash of its bytes while the conversation sends it again; the text
 model reads them where `<|image_pad|>` stands, turned by M-RoPE positions (`qwen4/picture.rs`). Qwen4-35B-A3B's vision

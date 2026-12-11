@@ -66,7 +66,8 @@ of this page.
 - **The weight types it reads** are those of these files (`engine/src/gguf.rs`, `engine/src/kquants.rs`): F32, F16,
   BF16, Q4_0, Q5_1, Q8_0, IQ4_NL, IQ4_XS, Q4_K, Q5_K and Q6_K. Experts in IQ4_NL or Q8_0 (the models' own 4-bit and
   8-bit files), or in IQ4_XS, Q4_K, Q5_K and Q6_K (unsloth's UD files, [quants.md](quants.md)). A file of another
-  quantization would not load; UD-Q8_K_XL was not tried.
+  quantization (Q3_K, IQ3_S, ...) is refused at the load, with its first such tensor and type named; UD-Q8_K_XL was not
+  tried.
 - **Qwen4-35B-A3B's answers were measured as distances, not as tasks.** Every file was held to the lab's 32-bit
   reference and measured against the model's 8-bit file on two kept replies; no task was answered with any of its
   files. Its drafting head of 2026-12-07 was not held to the lab's, and the never-waiting word (`qwen4-35b`) has no
@@ -98,12 +99,19 @@ of this page.
 
 ## The server
 
-- **One request at a time**, one engine at a time on the PC (`engine/src/server.rs`; the lock of `chat.sh`).
+- **One request at a time**, one engine at a time on the PC (`engine/src/server.rs`; the lock of `chat.sh`). So a
+  request's head must come within 10 s of its connection and its body within 60 s after that, and a write of a reply
+  that waits 60 s for a client that does not read ends the reply as if the client had gone
+  (`engine/src/server/http.rs`, `WAITS` and `WRITE_WAIT`): a client could otherwise hold every other one back.
 - **No authentication.** It listens on 127.0.0.1 only, but any program on the PC can use it
   ([SECURITY.md](../SECURITY.md)).
 - **Programs only, no web pages.** A request with an `Origin` header gets 403, and the server sends no CORS headers,
   so a client that runs inside a browser cannot use it (`results/client.md`, "A web page cannot reach the server"). It
   was not tested with a real browser.
+- **At most 256 pictures in a request** where the server sees pictures (`--vision`): each new one is decoded and held
+  at the size the encoder takes until the prompt's pictures are encoded, so a request with more is refused with a
+  message that says so (`engine/src/server/pictures.rs`, `MOST_PICTURES`). A context of 262,144 tokens holds 255
+  pictures at the cap of 1,024 tokens; smaller pictures could be more.
 - **Not understood:** `n`, `stop`, `response_format`, `logprobs`, and parts of a message that are neither text nor
   pictures (`engine/src/server.rs`). A conversation that ends with an assistant's message is taken as finished, not
   continued.

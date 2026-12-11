@@ -25,8 +25,9 @@ const catalog = [{ id: "m", folder: "A-GGUF", repo: "someone/A-GGUF", revision: 
     { id: "n", folder: "B-GGUF", repo: "someone/A-GGUF", revision: "abc", shards: [{ name: "b.gguf", size: other.length, sha256: sha(other) }, { name: "b-2.gguf", size: small.length, sha256: sha(small) }] }];
 
 // The repository's stand-in: each file by its name, from a byte on if asked for a range; `slow` makes it send in small
-// pieces with a pause between them (for a pause to come in the middle); `wrong` sends other bytes.
-let slow = 0, wrong = false;
+// pieces with a pause between them (for a pause to come in the middle); `wrong` sends other bytes; `endless` sends more
+// than the file, without end; `quiet` sends a first piece and then nothing; `skew` answers a range from the file's start.
+let slow = 0, wrong = false, endless = false, quiet = false, skew = false;
 const asked = [];
 const server = http.createServer(async (req, res) => {
     if (req.url.includes("/hop/")) return res.writeHead(302, { location: req.url.replace("/hop/", "/") }).end();
@@ -34,7 +35,15 @@ const server = http.createServer(async (req, res) => {
     asked.push([name, req.headers.range ?? ""]);
     if (!body) return res.writeHead(404).end();
     const from = +(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0), part = (wrong ? bytes(body.length) : body).subarray(from);
-    res.writeHead(from ? 206 : 200, { "content-length": part.length });
+    if (skew && from) return res.writeHead(206, { "content-range": `bytes 0-${body.length - 1}/${body.length}`, "content-length": body.length }).end(body);
+    res.writeHead(from ? 206 : 200, endless ? {} : { "content-length": part.length, ...(from && { "content-range": `bytes ${from}-${body.length - 1}/${body.length}` }) });
+    if (quiet) return res.write(part.subarray(0, 1000));
+    if (endless) {
+        let open = true;
+        res.on("close", () => (open = false));
+        while (open) { res.write(bytes(64 << 10)); await sleep(1); }
+        return;
+    }
     for (let at = 0; at < part.length; at += 256 << 10) {
         if (!res.writable) return;
         res.write(part.subarray(at, at + (256 << 10)));
@@ -90,12 +99,48 @@ try {
     await d.start("m");
     assert.deepStrictEqual([state().here, asked[1], fs.readFileSync(path.join(dir, "a.gguf")).equals(big)], [true, ["a.gguf", `bytes=${kept}-`], true]);
 
+    // 2b. A resume answered from another byte than the one asked for: nothing of it is written, the part is deleted, and
+    // the next start fetches the file whole.
+    fs.rmSync(dir, { recursive: true });
+    slow = 40;
+    const cut2 = d.start("m");
+    await until(() => state().job?.got > 1 << 20, "a part of the file");
+    d.pause("m");
+    await cut2;
+    [slow, skew, asked.length] = [0, true, 0];
+    await d.start("m");
+    skew = false;
+    assert.deepStrictEqual([state().job.state, state().job.error, fs.existsSync(path.join(dir, "a.gguf.part"))],
+        ["error", "the server sent a.gguf from another byte than the one asked for, so what had come was deleted: start it again", false]);
+    await d.start("m");
+    assert.deepStrictEqual([state().here, asked.at(-2), fs.readFileSync(path.join(dir, "a.gguf")).equals(big)], [true, ["a.gguf", ""], true]);
+
     // 3. Bytes that are not the file's: it is deleted, never named, and the state says why.
     fs.rmSync(dir, { recursive: true });
     wrong = true;
     await d.start("m");
     assert.deepStrictEqual([state().job.state, /is not the file expected \(its SHA-256 differs\), so it was deleted/.test(state().job.error), fs.readdirSync(dir)], ["error", true, []]);
     wrong = false;
+
+    // 3b. A server that sends more than the file has, without end: the download ends with an error once it would pass the
+    // file's size, and nothing past it is written. One that stops sending: the download ends with an error after its
+    // limit (0.3 s here, 60 s in the app), and keeps what came for the next start.
+    fs.rmSync(dir, { recursive: true });
+    endless = true;
+    await Promise.race([d.start("m"), sleep(10000)]);
+    endless = false;
+    const over = state().job;
+    if (over?.state === "downloading") d.cancel("m");
+    assert.deepStrictEqual([over?.state, over?.error, fs.statSync(path.join(dir, "a.gguf.part")).size <= big.length], ["error", `the server sent more than a.gguf's ${big.length} bytes: start it again`, true]);
+    fs.rmSync(dir, { recursive: true });
+    quiet = true;
+    const hushed = downloads({ folder: () => models, tell: () => {}, get: (url, options) => get(url, { ...options, stall: 300 }), catalog });
+    await Promise.race([hushed.start("m"), sleep(10000)]);
+    quiet = false;
+    const still = hushed.view()[0].job;
+    if (still?.state === "downloading") hushed.cancel("m");
+    assert.deepStrictEqual([still?.state, still?.error, fs.statSync(path.join(dir, "a.gguf.part")).size], ["error", "no byte came for 0.3 s: start it again to go on from there", 1000]);
+    fs.rmSync(path.join(dir, "a.gguf.part")); // the folder as 3 left it
 
     // 4. A cancel in the middle deletes what came. A cancel of a file whose first shard came whole and whose second has
     // not come deletes that shard too: what came of the file is gone, not left unseen.
@@ -127,6 +172,22 @@ try {
     assert.deepStrictEqual([r.view().state, fs.readdirSync(dir).sort(), fs.readFileSync(path.join(dir, "a.gguf")).equals(big), fs.readFileSync(shared).equals(small),
         fs.existsSync(path.join(root, "results", "cache", "rig.lock"))], ["done", ["a.gguf", "mmproj-a.gguf"], true, true, false]);
     assert.deepStrictEqual([ino(shared) !== before, ino(linked) === ino(shared), fs.statSync(shared).nlink, fs.readdirSync(path.join(models, "B-GGUF")).sort()], [true, true, 2, ["b-2.gguf", "b.gguf"]]);
+
+    // A Stop while robocopy copies ends robocopy: the file is not replaced, its copy and the rig's lock are gone, and the
+    // stop's promise (which the app's end awaits) resolves once they are. A copy that a run left behind (the app ended in
+    // the middle) is deleted by the next app's rewriter.
+    const kept5 = ino(path.join(dir, "a.gguf"));
+    let stopping = false, stopped = null;
+    const r2 = rewriter({ folder: () => models, root, tell: () => { if (!stopping && r2?.view()?.state === "copying") { stopping = true; setTimeout(() => (stopped = r2.stop())); } }, running: () => false, catalog, big: 1 });
+    r2.start("m");
+    await until(() => stopping && stopped !== null && !r2.busy(), "the stop in the middle of the copy");
+    await stopped;
+    assert.deepStrictEqual([r2.busy(), r2.view().state, r2.view().error, ino(path.join(dir, "a.gguf")) === kept5, fs.existsSync(path.join(dir, "rewrite-tmp")), fs.existsSync(path.join(root, "results", "cache", "rig.lock"))],
+        [false, "error", "stopped: the files are as they were", true, false, false]);
+    fs.mkdirSync(path.join(dir, "rewrite-tmp"));
+    fs.writeFileSync(path.join(dir, "rewrite-tmp", "a.gguf"), "a copy cut short");
+    rewriter({ folder: () => models, root, tell: () => {}, running: () => false, catalog, big: 1 });
+    assert.strictEqual(fs.existsSync(path.join(dir, "rewrite-tmp")), false);
 
     // 6. One download at a time: a file asked for while another downloads is queued, and comes after it, its shared
     // shard linked to the first's, not fetched; one that leaves the queue (a pause) does not come. A download the drive

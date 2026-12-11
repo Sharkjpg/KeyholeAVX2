@@ -13,6 +13,15 @@ let open = false, said = ""; // What's new, open or folded, kept while the scree
 const mb = bytes => `${Math.round(bytes / 1e6).toLocaleString("en-US")} MB`;
 const act = async (route, body) => { const answer = await post(route, body); said = answer.status === 200 ? "" : `Not done: ${answer.error}.`; redraw.screens(); };
 
+/** "Restart to update": the window closes with the restart and asks nothing then, so an edit of a file not saved is
+ *  asked about first (save, drop, or keep editing, which restarts nothing). Once at most: the button is off from the
+ *  click on. */
+async function restart(button) {
+    button.disabled = true;
+    if (!((await redraw.mayLeave?.()) ?? true)) { button.disabled = false; return; }
+    act("/api/app/update-restart");
+}
+
 /** How the update stands, under the notice's row: its progress, or that the new version waits for the restart. */
 function progress(u) {
     const p = u.progress ?? { phase: "idle" };
@@ -27,7 +36,8 @@ function progress(u) {
         el("div", { class: "update-bar busy", role: "progressbar", "aria-label": "The update's unpacking" }, el("span", {})));
     if (p.phase === "ready") return el("div", { class: "update-progress ready" },
         el("p", { class: "update-words" }, `Keyhole ${p.version} is downloaded and checked. The restart puts it in place in this folder; your settings, conversations and models stay as they are.`),
-        el("button", { type: "button", class: "btn small primary", "data-name": "update-restart", onclick: () => act("/api/app/update-restart") }, "Restart to update"));
+        el("button", { type: "button", class: "btn small primary", "data-name": "update-restart", onclick: e => restart(e.currentTarget) }, "Restart to update"));
+    if (p.phase === "restarting") return el("p", { class: "update-words" }, `Putting Keyhole ${p.version} in place and restarting…`);
     if (p.phase === "failed") return el("p", { class: "update-words bad", role: "alert" }, `The update did not finish: ${p.why}. `);
     return null;
 }
@@ -36,11 +46,12 @@ function progress(u) {
 export function updateNotice(app) {
     const u = app?.update;
     if (!u) return null;
-    const p = u.progress ?? { phase: "idle" }, busy = ["downloading", "checking", "unpacking"].includes(p.phase), running = ["loading", "ready", "starting", "waiting"].includes(app.phase);
+    const p = u.progress ?? { phase: "idle" }, busy = ["downloading", "checking", "unpacking", "restarting"].includes(p.phase), running = ["loading", "ready", "starting", "waiting"].includes(app.phase);
     const notes = prose(el("div", { class: "reply update-notes", id: "update-notes", hidden: !open }), u.notes.trim() || "The release says nothing of itself.");
     const toggle = el("button", { type: "button", class: "link", "data-name": "update-notes", "aria-expanded": String(open), "aria-controls": "update-notes",
         onclick: e => { open = !open; notes.hidden = !open; e.currentTarget.setAttribute("aria-expanded", String(open)); } }, "What's new");
-    const update = u.can && !busy && p.phase !== "ready" && el("button", { type: "button", class: "btn small primary", "data-name": "update-install",
+    // No Try again where the moves were cut short: the next start finishes them from the files in .update.
+    const update = u.can && !busy && p.phase !== "ready" && !p.unfinished && el("button", { type: "button", class: "btn small primary", "data-name": "update-install",
         title: `Download Keyhole ${u.version} and check it; the restart then puts it in place in this folder${running || page.state.busy ? ". The engine keeps running until the restart" : ""}`,
         onclick: () => act("/api/app/update") }, p.phase === "failed" ? "Try again" : "Update");
     return el("section", { class: "notice calm update", "aria-label": `Keyhole ${u.version} is out` },

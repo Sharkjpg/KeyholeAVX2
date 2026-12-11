@@ -139,6 +139,7 @@ later section of the same measure.
 | 2026-12-11 | [A written run's experts each read once: down follows its pairs, gate and up gain from six positions (2026-12-11, not built)](#a-written-runs-experts-each-read-once-down-follows-its-pairs-gate-and-up-gain-from-six-positions-2026-12-11-not-built) | under 1% of the reply | negative |
 | 2026-12-11 | [A pass past 8 positions: a capped pass would keep under 2 further drafts (2026-12-11, not built)](#a-pass-past-8-positions-a-capped-pass-would-keep-under-2-further-drafts-2026-12-11-not-built) | 0.5 to 2.2% of the reply | negative |
 | 2026-12-11 | [Where a written pass's time goes on release 0.1.8 (2026-12-11)](#where-a-written-passs-time-goes-on-release-018-2026-12-11) | 251.20 tok/s, 4.22 tokens a pass | holds |
+| 2026-12-11 | [The DFlash 2 draft model of 2026-12-09 against the drafting head: fewer tokens a pass at every depth (2026-12-11, not built)](#the-dflash-2-draft-model-of-2026-12-09-against-the-drafting-head-fewer-tokens-a-pass-at-every-depth-2026-12-11-not-built) | 3.21 tokens a pass on code for the head's 4.15 | negative |
 
 ## The files the gate reads
 
@@ -2862,3 +2863,51 @@ the code prompt's 1,354 tokens went at 998.97 tok/s here, and a read is timed on
 load's first seconds.
 
 **Not checked:** drawn text, the other files, a served session, a second run (one run's spread is about 1%).
+
+## The DFlash 2 draft model of 2026-12-09 against the drafting head: fewer tokens a pass at every depth (2026-12-11, not built)
+
+unsloth's repository of the model gained a second drafter on 2026-12-09: `MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf`
+(240,357,440 bytes, SHA-256 `6105d544...b4ca`, revision `3260a77d6f04`) and a Q8_0 copy, GGUF conversions of
+`RadixArk/Qwen4-35B-A3B-Dflash2` (Apache 2.0). The file's header says what it is: a model of its own of 5 layers of
+width 2,048 (16 query heads and 2 key-value heads of 128, a feed-forward of 6,144, a window of 2,048 positions), 395
+million weights in Q4_K and Q6_K, which reads the main model's states at five layers (`dflash.target_layers` 20, 24,
+28, 32, 36; `fc` [10240, 2048]) at every position and drafts a block of 8 positions in one pass, 7 drafts, with a
+selector of rank 256 over each position's 16 best tokens. It has no embedding and no output matrix: it uses the main
+model's. ([docs/qwen4-mtp.md](../docs/qwen4-mtp.md#5-the-dflash-draft-and-how-it-differs) describes Flash-Next's.) Its
+card reports 4.66 tokens a verification pass greedy and 4.35 at temperature 1 over six sets of tasks (the BF16
+weights, an NVFP4 file of the model in SGLang, thinking on).
+
+Measured in llama.cpp b12977, which runs both drafters, on UD-IQ4_XS, greedy, 7 drafts a pass for both, the requests
+of `lab/qwen4_mtp_llama.py` (200 tokens with thinking off, 300 with it on; the tool request ends after 45), one run
+each:
+
+```
+S=$L/llama-server.exe; D=$MAIN/models/Qwen4-35B-A3B-GGUF
+python -I lab/qwen4_mtp_llama.py $S OUT prose,code 200 -m $MUX -ngl 99 -ncmoe 18 -c 4096 -md $D/dflash-Qwen4-35B-A3B-Q4_K_M.gguf --spec-type draft-dflash --spec-draft-n-max 7 -ngld 99
+python -I lab/qwen4_mtp_llama.py $S OUT prose,code 200 -m $MUX -ngl 99 -ncmoe 18 -c 4096 -md $D/mtp-Qwen4-35B-A3B-Q4_0.gguf --spec-type draft-mtp --spec-draft-n-max 7 -ngld 99
+THINK=1 python -I lab/qwen4_mtp_llama.py $S OUT code,tool 300 ...          # each drafter again, the model thinking
+```
+
+| Request | DFlash 2: drafts kept at depth 1 to 7 | Tokens a pass | The head: drafts kept at depth 1 to 7 | Tokens a pass |
+|---|---|---|---|---|
+| prose | 0.469, 0.124, 0.044, 0.009, 0, 0, 0 | 1.65 | 0.624, 0.301, 0.129, 0.032, 0.022, 0.011, 0.011 | **2.13** |
+| code | 0.790, 0.565, 0.403, 0.226, 0.113, 0.065, 0.048 | 3.21 | 0.875, 0.729, 0.542, 0.354, 0.250, 0.229, 0.167 | **4.15** |
+| code, thinking | 0.772, 0.658, 0.519, 0.342, 0.253, 0.139, 0.101 | 3.78 | 0.918, 0.787, 0.639, 0.525, 0.475, 0.344, 0.213 | **4.90** |
+| a tool call, thinking | 0.579, 0.474, 0.211, 0.053, 0, 0, 0 | 2.32 | 0.900, 0.600, 0.600, 0.400, 0.300, 0.300, 0.300 | **4.40** |
+
+("Kept at depth" and "tokens a pass" are llama.cpp's `acc per pos` and `mean len`. Drafted and kept: DFlash 2 791 and
+73, 419 and 137, 545 and 220, 133 and 25; the head 639 and 105, 325 and 151, 419 and 238, 70 and 34.)
+
+- **The head's drafts are kept more often at every depth of every request**: its first draft at 0.62 to 0.92 for 0.47
+  to 0.79, and a pass writes 1.3 to 1.9 times the tokens.
+- llama.cpp itself wrote faster with DFlash 2 on all four (code 43.09 tok/s for 23.67, prose 16.72 for
+  10.35, code with thinking 34.72 for 29.24, the tool call 34.46 for 28.15), because there the head's seven drafts are
+  seven passes of the head and DFlash 2's are one pass. In the engine the head's three draft steps are 1.42 ms of a pass of four positions, 14.9 ms
+  ([the pass's time](#where-a-written-passs-time-goes-on-release-018-2026-12-11)): a drafter that cost nothing
+  would give a tenth at most, and this one would take 23 to 47% of the tokens a pass writes.
+- A port would be a model of its own in the engine: its file, five layers with a two-tap convolution, the main
+  model's states copied at five layers for every position of every prompt and reply, a selector on the CPU.
+
+Not built. **Not checked:** the drafter's Q8_0 file; drawn text; replies longer than 300 tokens; SGLang's block
+verification, under which its card's figures were made; whether b12977, which is older than the file, runs it as its
+makers' code does (its first draft kept at 0.47 to 0.79 says the states it reads are the right ones).

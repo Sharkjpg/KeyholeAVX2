@@ -71,7 +71,7 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = []) {
         // 262,144, more than the weights leave on a 16 GB card; docs/modes.md, "16-bit keys and values"). Served,
         // pictures through the stock model's vision part where it is there; a LoRA adapter of its own (settings.mjs,
         // lora35), never Flash-Next's. The stock model's head and vision part serve the uncensored copy too. The files
-        // in 4 or 5 bits draft up to 8 tokens a pass, past the third only while the head's confidence stays at 0.9 or
+        // in 4 or 5 bits write up to 8 tokens a pass (7 of them drafts), past the third only while the head's confidence stays at 0.9 or
         // above and never while a reply's text is drawn (--draft 8, KEYHOLE_DEEP; results/qwen4-35b.md, "Deeper drafts with the head of 2026-12-07"),
         // their first three while it stays at 0.5 or above, where a draft taken back costs a pass a position and no read
         // from the drive (KEYHOLE_SURE, KEYHOLE_SURE_DRAWN; results/qwen4-35b.md, "The head's floor on the files VRAM and

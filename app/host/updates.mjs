@@ -1,11 +1,12 @@
 // A newer release of Keyhole. Once at each launch of the app, while the setting "Check for updates" is on (or once it is
 // turned on, if it was off at the launch), the host asks GitHub's API for the latest release of Keyhole's repository and
 // compares its tag with this app's version (version.mjs); never again while the app stays open. The request carries
-// nothing about the person: the address, and the header User-Agent: Keyhole. A failure (no network, GitHub's limit on
-// requests) says nothing on the page, and the next launch asks again. A release
+// nothing about the person: the address, and the headers User-Agent: Keyhole and Accept: application/vnd.github+json.
+// A failure (no network, GitHub's limit on requests) says nothing on the page, and the next launch asks again. A release
 // the person dismissed is not shown again; a later one is. What the answer says is data: the release's notes go to the
 // page as text, which draws them as it draws a reply (never as HTML), and only addresses of the repository's own
-// releases are kept.
+// releases are kept. The answer is also all that the update in one click trusts (update-install.mjs): the zip's address,
+// size and SHA-256 come from it, and nothing is signed.
 import fs from "node:fs";
 import path from "node:path";
 import { VERSION } from "../version.mjs";

@@ -9,11 +9,15 @@
 // - Any origin may read an answer (Access-Control-Allow-Origin: *): a sandboxed page's own origin is opaque, and its
 //   module scripts, its fonts and its fetches of its own files need that. Nothing outside the folder is ever served.
 // - An HTML page gets a short script before its own (PROBE): it sends the page's errors and console.error lines to the
-//   app's page alone (postMessage to the app's origin), which counts them under the preview; and where the sandbox refuses
-//   the page its storage (localStorage, sessionStorage), it gives it one that lasts until the page is loaded again.
+//   app's page alone (postMessage to the app's origin), which counts them under the preview, and the addresses the
+//   network's policy kept it from, which the pane names beside its switch; and where the sandbox refuses the page its
+//   storage (localStorage, sessionStorage), it gives it one that lasts until the page is loaded again.
 // - A reply's code block (HTML, SVG) is served too, as the page sends it (`snippet`), at an address of its own.
-// - With the pane's switch "Network" off, a page or an SVG gets a Content-Security-Policy that lets it load and send
-//   nothing beyond this server (CLOSED).
+// - With the pane's switch "Network" off, as it is at each start, a page or an SVG gets a Content-Security-Policy that
+//   lets it load and send nothing beyond this server (CLOSED).
+// - A page or an SVG is sandboxed by its own answer too (SANDBOX), wherever it is opened: in the browser ("Open in the
+//   browser") or in a frame that has no sandbox of its own (the PDF's), it still runs at an opaque origin, not at
+//   127.0.0.1's, whose cookies other servers of this PC may have set.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -38,6 +42,7 @@ const PROBE = app => `<script>(() => {
     say("error", src ? "could not load " + String(src).split("/").pop() : (e.message || "an error") + (e.filename ? " (" + e.filename.split("/").pop() + ":" + e.lineno + ")" : ""));
   }, true);
   addEventListener("unhandledrejection", e => say("error", "a promise failed: " + text(e.reason)));
+  addEventListener("securitypolicyviolation", e => { if (/^(https?|wss?):/i.test(e.blockedURI)) say("kept", e.blockedURI); }, true);
   for (const kind of ["error", "warn"]) { const was = console[kind].bind(console); console[kind] = (...all) => { say(kind, all.map(text).join(" ")); was(...all); }; }
   for (const name of ["localStorage", "sessionStorage"]) {
     try { void window[name].length; } catch {
@@ -60,9 +65,13 @@ function probed(page, app) {
 }
 
 /** With the network off (the pane's switch, `h.previewNetwork`), what a page may load and send: this server's origin, and
- *  its own inline code, styles and data: and blob: addresses; nothing elsewhere. A page can still go to another address
- *  itself (a link, or its script setting its location), which such a policy cannot stop. */
+ *  its own inline code, styles and data: and blob: addresses; nothing elsewhere. Such a policy does not govern where the
+ *  page's frame goes (a link, or its script setting its location): there the app's page allows this server and
+ *  localhost alone (server.mjs). Nor does it govern a hint to connect early (`<link rel=preconnect>`), which still has
+ *  the browser look up a name and open a connection to it, or WebRTC: docs/app.md says what each of them still lets out. */
 const CLOSED = origin => `default-src ${origin} 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'; base-uri ${origin}`;
+/** The sandbox of every page and SVG, the preview frame's own: scripts, and nothing more. */
+const SANDBOX = "sandbox allow-scripts";
 
 /** A code block of a reply, kept for its preview (`snippet`): at most SNIPPETS of them, the oldest let go, each of at most
  *  1 MB. They are served at the folder's top (`.snippet-ID.html`, `.snippet-ID.svg`), so that what a page there names
@@ -79,7 +88,7 @@ export async function previewServer(h) {
         const send = (code, words) => { res.writeHead(code, { ...HEADERS, "content-type": "text/plain; charset=utf-8" }); res.end(req.method === "HEAD" ? undefined : words); };
         const page = (text, type) => {
             const html = type.startsWith("text/html"), bytes = Buffer.from(html ? probed(text, h.appOrigin ?? "null") : text);
-            res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": bytes.length, ...(h.previewNetwork === false && { "content-security-policy": CLOSED(origin) }) });
+            res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": bytes.length, "content-security-policy": h.previewNetwork === true ? SANDBOX : `${CLOSED(origin)}; ${SANDBOX}` });
             res.end(req.method === "HEAD" ? undefined : bytes);
         };
         try {
@@ -96,7 +105,10 @@ export async function previewServer(h) {
             const root = fs.realpathSync(h.root);
             let target = path.join(root, ...parts), stat = fs.statSync(target, { throwIfNoEntry: false });
             if (stat?.isDirectory()) [target, stat] = [path.join(target, "index.html"), fs.statSync(path.join(target, "index.html"), { throwIfNoEntry: false })];
-            if (!stat?.isFile() || !under(target, root) || !under(fs.realpathSync(target), root)) return send(404, "no such file in the folder");
+            // The file as the file system names it, links followed (ENV~1 is .env, GIT~1/config is .git\config): still the
+            // folder's, and still with no part that begins with a dot.
+            const base = fs.realpathSync.native(root), real = stat?.isFile() ? fs.realpathSync.native(target) : "";
+            if (!real || !under(target, root) || !under(real, base) || path.relative(base, real).split(path.sep).some(p => p.startsWith("."))) return send(404, "no such file in the folder");
             const type = TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream";
             if (type.startsWith("text/html") || type.startsWith("image/svg")) return page(fs.readFileSync(target, "utf8"), type);
             res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": stat.size });

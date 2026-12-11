@@ -39,7 +39,7 @@
 //!   RAM both keep mapped: the GPU waits inside the submission for each layer's
 //!   CPU sum, so no submission or readback sits between layers. Between two submissions this GPU
 //!   spends some 49 µs whatever the CPU does (`kbench gaps`), so a submission a layer, as a step
-//!   was sent before, cost a written token of Ornith-1.5-35B-A3B, a model the engine ran then, 2.2 ms of 9.1 (results/archive/ornith.md, "One
+//!   was sent before, cost a written token of a model the engine ran then 2.2 ms of 9.1 (results/archive/ornith.md, "One
 //!   submission a step"). A run the step before did not make (the first step after a prompt, a
 //!   run of several positions, another mode) still goes a layer a submission, each layer's GPU
 //!   work submitted before the CPU's part of the layer before. A batch reads its picks and h′

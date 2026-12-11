@@ -32,8 +32,11 @@
 //! the recipe's source: its tensors' count, names, shapes and types.
 //!
 //! Progress goes to standard output, a line for each tensor as it is done ("[i/n] NAME ..."), and a
-//! last line "made N tensors, B bytes"; errors go to standard error, with exit status 1 (OUT, partly
-//! written, is removed). --threads N (default: all of the machine's) sets the threads that compute.
+//! last line "made N tensors, B bytes"; errors go to standard error, with exit status 1. OUT is
+//! written as OUT.part and takes OUT's name only once it is whole, so that a make that fails or is
+//! stopped (killed, the PC off) leaves no file under OUT's name; an OUT whose name already ends in
+//! .part is written in place, and removed if the make fails. --threads N (default: all of the
+//! machine's) sets the threads that compute.
 //!
 //! With --against REF, nothing is written: the same bytes go through the same steps into a comparer
 //! that reads REF at the same offsets, and the command says whether they are equal or where they first
@@ -375,12 +378,14 @@ pub fn make(recipe: &Recipe, input: &Path, out: Option<&Path>, against: Option<&
             if path.exists() && same_file(path, input) {
                 return Err("OUT is IN".into());
             }
-            // A file already at OUT loses its name first rather than its bytes: were it a hard link to
-            // IN, truncating it would empty IN.
-            if path.is_file() {
-                std::fs::remove_file(path).map_err(|e| format!("cannot replace OUT ({}): {e}", path.display()))?;
+            // Written under a name of its own (`writing`), which a file left there by a make stopped
+            // before loses first rather than its bytes, as a file at OUT then loses its name to the
+            // whole one: were either a hard link to IN, truncating it would empty IN.
+            let writing = writing(path);
+            if writing.is_file() {
+                std::fs::remove_file(&writing).map_err(|e| format!("cannot replace {}: {e}", writing.display()))?;
             }
-            Sink::Write(BufWriter::with_capacity(1 << 20, File::create(path).map_err(|e| format!("cannot create OUT ({}): {e}", path.display()))?))
+            Sink::Write(BufWriter::with_capacity(1 << 20, File::create(&writing).map_err(|e| format!("cannot create {}: {e}", writing.display()))?))
         }
         (None, Some(path)) => {
             let file = File::open(path).map_err(|e| format!("cannot open REF ({}): {e}", path.display()))?;
@@ -411,11 +416,33 @@ pub fn make(recipe: &Recipe, input: &Path, out: Option<&Path>, against: Option<&
         }
     };
     let outcome = run();
-    if let (Some(path), false) = (out, matches!(outcome, Ok(Outcome::Made { .. }))) {
+    if let Some(path) = out {
         drop(sink);
-        let _ = std::fs::remove_file(path);
+        let writing = writing(path);
+        let named = match outcome {
+            Ok(Outcome::Made { .. }) if writing != path => std::fs::rename(&writing, path).map_err(|e| format!("cannot name the made file OUT ({}): {e}", path.display())),
+            Ok(Outcome::Made { .. }) => Ok(()),
+            _ => Err(String::new()),
+        };
+        if let Err(why) = named {
+            let _ = std::fs::remove_file(&writing);
+            if !why.is_empty() {
+                return Err(why);
+            }
+        }
     }
     outcome.map_err(|e| e.to_string())
+}
+
+/// Where `make` writes OUT until it is whole: OUT.part, or OUT itself where its name already ends
+/// in .part (the app's, app/models/make.mjs, which gives the file its name once it has checked it).
+fn writing(out: &Path) -> PathBuf {
+    if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("part")) {
+        return out.to_path_buf();
+    }
+    let mut name = out.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -811,12 +838,38 @@ mod tests {
         let bytes = std::fs::read(&src).unwrap();
         std::fs::write(&src, &bytes[..bytes.len() - 1000]).unwrap();
         let err = make(&recipe(fp, false), &src, Some(&out), None, None, 2).unwrap_err();
-        assert!(!out.exists(), "{err}");
+        assert!(!out.exists() && !writing(&out).exists(), "{err}");
         assert_eq!(make(&recipe(fp, false), &src, Some(&src), None, None, 2).unwrap_err(), "OUT is IN");
         // OUT a hard link to IN: IN keeps its bytes.
         std::fs::hard_link(&src, &out).unwrap();
         assert!(make(&recipe(fp, false), &src, Some(&out), None, None, 2).is_err());
         assert_eq!(std::fs::read(&src).unwrap(), bytes[..bytes.len() - 1000]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// OUT holds the made file only once it is whole: until then it is OUT.part, which takes OUT's
+    /// name at the end, so that a make stopped half way leaves nothing under OUT's name. Seen from
+    /// another thread while a make runs: every look that finds OUT finds it whole.
+    #[test]
+    fn out_is_there_only_whole() {
+        let d = dir("whole");
+        let (src, out) = (d.join("src.gguf"), d.join("out.gguf"));
+        source(&src, &[], &tensors());
+        let fp = fingerprint(&Header::read(&src).unwrap().infos);
+        let (made, looks) = std::thread::scope(|s| {
+            let making = s.spawn(|| make(&recipe(fp, false), &src, Some(&out), None, None, 1));
+            let mut looks = vec![];
+            while !making.is_finished() {
+                looks.push(std::fs::metadata(&out).ok().map(|m| m.len()));
+            }
+            (making.join().unwrap(), looks)
+        });
+        let Ok(Outcome::Made { bytes, .. }) = made else { panic!("{made:?}") };
+        assert!(looks.iter().all(|&len| len.is_none_or(|len| len == bytes)), "OUT was there before it was whole: {} looks, the first of it {:?}", looks.len(), looks.iter().flatten().next());
+        assert!(std::fs::metadata(&out).unwrap().len() == bytes && !writing(&out).exists());
+        // An OUT named .part is written in place.
+        let part = d.join("made.gguf.part");
+        assert!(matches!(make(&recipe(fp, false), &src, Some(&part), None, None, 1), Ok(Outcome::Made { .. })) && part.exists() && !d.join("made.gguf.part.part").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

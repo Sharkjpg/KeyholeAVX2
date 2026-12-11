@@ -112,3 +112,73 @@ fn a_web_page_is_not_answered() {
         assert!(foreign(Some("127.0.0.1:8080"), Some(origin)).is_some(), "{origin:?}");
     }
 }
+
+/// A connection to a listener of this PC, with what `client` does on the other end in a thread of its own: the
+/// server's end, and the thread.
+fn connection(client: impl FnOnce(std::net::TcpStream) + Send + 'static) -> (std::net::TcpStream, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap();
+    let thread = std::thread::spawn(move || client(std::net::TcpStream::connect(at).unwrap()));
+    (listener.accept().unwrap().0, thread)
+}
+
+/// A web page's request is refused without its body being held: here it says 400 MB and sends 10 bytes, and the
+/// refusal is still 403, where the server made room for 400 MB and then found the body cut off.
+#[test]
+fn a_web_pages_body_is_not_held() {
+    use super::http::{read_request, WAITS};
+    use std::io::Write;
+    let head = "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nOrigin: http://evil.example\r\nContent-Length: 400000000\r\n\r\n0123456789";
+    let (s, client) = connection(move |mut c| c.write_all(head.as_bytes()).unwrap());
+    assert!(matches!(read_request(&s, WAITS), Err((403, _))));
+    client.join().unwrap();
+    // The same request from a program is read as before, and its body cut off is a 400.
+    let head = "POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nContent-Length: 400\r\n\r\n0123456789";
+    let (s, client) = connection(move |mut c| c.write_all(head.as_bytes()).unwrap());
+    assert!(matches!(read_request(&s, WAITS), Err((400, _))));
+    client.join().unwrap();
+}
+
+/// A request that comes a byte at a time is refused once its head's or its body's time is up, however often the
+/// bytes come: the server, which serves one connection at a time, waited for each byte up to 60 s before.
+#[test]
+fn a_request_that_comes_slowly_is_refused_in_time() {
+    use super::http::read_request;
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let short = Duration::from_millis(400);
+    for (fast, slow) in [("POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1", "\r\nX-Slow: 123456789"), ("POST /v1/messages HTTP/1.1\r\nContent-Length: 90\r\n\r\n", "0123456789")] {
+        // A byte every 50 ms for 4 s, unless the server closes the connection.
+        let (s, client) = connection(move |mut c| {
+            c.write_all(fast.as_bytes()).unwrap();
+            for &b in slow.as_bytes().iter().cycle().take(80) {
+                std::thread::sleep(Duration::from_millis(50));
+                if c.write_all(&[b]).is_err() {
+                    break;
+                }
+            }
+        });
+        let t = Instant::now();
+        let read = read_request(&s, [short, short]);
+        assert!(matches!(read, Err((400, _))) && t.elapsed() < 4 * short, "{fast:?}: {read:?} in {:?}", t.elapsed());
+        drop(s);
+        client.join().unwrap();
+    }
+}
+
+/// A reply's write to a client that has stopped reading fails once it has waited `WRITE_WAIT` (here a fifth of a
+/// second), and the reply ends as one whose client has gone: before, the write waited for good.
+#[test]
+fn a_client_that_does_not_read_ends_the_reply() {
+    use super::http::{event, taken, WRITE_WAIT};
+    use std::time::{Duration, Instant};
+    let (stop, wait) = std::sync::mpsc::channel::<()>();
+    let (s, client) = connection(move |_c| _ = wait.recv()); // connected, and never reading
+    taken(&s);
+    assert_eq!(s.write_timeout().unwrap(), Some(WRITE_WAIT));
+    s.set_write_timeout(Some(Duration::from_millis(200))).unwrap();
+    let (piece, t) = ("x".repeat(1 << 16), Instant::now());
+    assert!((0..100_000).try_for_each(|_| event(&s, &piece)).is_err() && t.elapsed() < Duration::from_secs(20));
+    stop.send(()).unwrap();
+    client.join().unwrap();
+}

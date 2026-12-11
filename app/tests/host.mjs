@@ -7,12 +7,13 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { engine } from "./fake.mjs";
-import { APP, KEYHOLE } from "../common.mjs";
+import { APP, KEYHOLE, WINDOWS } from "../common.mjs";
 import { decide } from "../host/allow.mjs";
 import { shed } from "../host/engine-link.mjs";
 import { ceiling, instructions, wide } from "../host/folder.mjs";
+import { jobs } from "../host/jobs.mjs";
 import { start } from "../host/start.mjs";
 import { TOOLS } from "../tools/index.mjs";
 const OFFERED = Object.keys(TOOLS).filter(name => name !== "Skill"); // Skill is offered only with the setting "Let the model pick skills"
@@ -137,17 +138,41 @@ try {
     assert.strictEqual(run("Glob", { pattern: "*.js", path: "sub" }), "sub/x.js");
     assert.strictEqual(run("Glob", { pattern: "*.rs" }), "no files");
     assert.ok(!run("Glob", { pattern: "*.txt" }).includes("secret")); // no link is followed
-    assert.strictEqual(run("Grep", { pattern: "TEAL\\b", ignore_case: true }), "note.txt:1: The colour of the day is teal.\nsub/x.js:1: const teal = 1;");
-    assert.strictEqual(run("Grep", { pattern: "teal", glob: "*.js" }), "sub/x.js:1: const teal = 1;");
-    assert.strictEqual(run("Grep", { pattern: "line 99$", path: "lines.txt" }), "lines.txt:99: line 99");
-    assert.match(run("Grep", { pattern: "^line" }), /(lines\.txt:\d+: line \d+\n){100}\[more matches/);
-    assert.strictEqual(run("Grep", { pattern: "no such words" }), "no matches");
+    assert.strictEqual(await run("Grep", { pattern: "TEAL\\b", ignore_case: true }), "note.txt:1: The colour of the day is teal.\nsub/x.js:1: const teal = 1;");
+    assert.strictEqual(await run("Grep", { pattern: "teal", glob: "*.js" }), "sub/x.js:1: const teal = 1;");
+    assert.strictEqual(await run("Grep", { pattern: "line 99$", path: "lines.txt" }), "lines.txt:99: line 99");
+    assert.match(await run("Grep", { pattern: "^line" }), /(lines\.txt:\d+: line \d+\n){100}\[more matches/);
+    assert.strictEqual(await run("Grep", { pattern: "no such words" }), "no matches");
     assert.throws(() => run("Grep", { pattern: "(" }), /not a regular expression/);
+    // A pattern that backtracks without end runs in a thread of its own: the host goes on (its timers fire), and Stop ends it.
+    fs.writeFileSync("backtrack.txt", "a".repeat(30) + "b\n");
+    const halted = new AbortController(), began = Date.now();
+    let ticks = 0;
+    const ticking = setInterval(() => ticks++, 50);
+    setTimeout(() => halted.abort(), 300);
+    await assert.rejects(run("Grep", { pattern: "(a+)+$", path: "backtrack.txt" }, { signal: halted.signal }), /^Error: stopped by the user$/);
+    clearInterval(ticking);
+    assert.ok(Date.now() - began < 3000 && ticks >= 3, `a search held the host: ${Date.now() - began} ms, ${ticks} ticks`);
+    fs.rmSync("backtrack.txt");
     assert.ok(env.bash, "Git's bash was not found: the commands' checks need it");
     process.env.KEYHOLE_SECRET = "of the host's";
     assert.strictEqual(await run("Bash", { command: "echo hi; echo \"[$KEYHOLE_SECRET]\"; basename \"$PWD\"" }), "hi\n[]\nproject\n"); // in the folder, with nothing of the host's
     await assert.rejects(run("Bash", { command: "echo no >&2; exit 3" }), /^Error: no\n\n\[exit status 3\]$/);
     assert.match(await run("Bash", { command: "seq 1 5000" }), /^1\n2\n[^]*\n\[\.\.\. \d+ characters left out \.\.\.\]\n[^]*\n5000\n$/);
+    // What runs is the command as it was asked, byte for byte (tools/run.mjs, `exactly`): one with no space keeps its quotes
+    // and its newline, and a doubled backslash stays doubled. Read as bash reads it, echo'$(touch$IFS./pwned)' is one quoted
+    // word, a program's path that leads nowhere, so nothing is created. The command's text is not passed on.
+    const exact = async more => {
+        assert.strictEqual(await run("Bash", { command: String.raw`printf '%s|' '\\server\share' "a\\\\b"` }, more), String.raw`\\server\share|a\\b|`);
+        await assert.rejects(run("Bash", { command: "echo'$(touch$IFS./pwned)'" }, more), /: No such file or directory\n\n\[exit status 127\]$/);
+        await assert.rejects(run("Bash", { command: "echo\nexit${IFS}7" }, more), /^Error: \n\n\[exit status 7\]$/);
+        assert.strictEqual(await run("Bash", { command: "printenv KEYHOLE_SHELL_COMMAND || echo none" }, more), "none\n");
+        assert.ok(!fs.existsSync("pwned"), "a command ran otherwise than it was asked");
+    };
+    await exact({});
+    const backgrounded = await new Promise(resolve => jobs({ folder: path.join(home, "exact-jobs"), update: (j, view) => view.state === "running" || resolve(view) })
+        .start(String.raw`printf '%s|' '\\server\share'; echo'$(touch$IFS./pwned)'`, { chat: "exact", call: "x", env }));
+    assert.deepStrictEqual([backgrounded.code, fs.readFileSync(backgrounded.path, "utf8").split("\n")[0].startsWith(String.raw`\\server\share|`), fs.existsSync("pwned")], [127, true, false]); // in the background too
     let t0 = Date.now();
     await assert.rejects(run("Bash", { command: "sleep 20; echo late", timeout: 1 }), /\[killed after 1 s: it took too long\]/);
     const stop = new AbortController();
@@ -173,6 +198,7 @@ try {
         t0 = Date.now();
         assert.strictEqual(await run("Bash", { command: "(sleep 2; echo late > late.txt) & echo started" }, jobbed), "started\n");
         assert.ok(Date.now() - t0 < 3000, `in the job, a command that left a job in the background came back in ${Date.now() - t0} ms`);
+        await exact(jobbed); // through the job's runner, which quotes its arguments by the same rule
         job.end(); // the host's end
         await wait(3500);
         assert.deepStrictEqual(["leak-1.txt", "leak-2.txt", "late.txt"].filter(f => fs.existsSync(f)), [], "what the commands started ended with them, or with the job");
@@ -188,23 +214,45 @@ try {
         `[listening since the app started, as it changed: port 1 now by node.exe (pid 2): ${"x".repeat(200)}…; port 3 no longer (pid 4)]`);
     const ports = listening([]);
     if (ports) {
-        const free = await new Promise(resolve => { const s = http.createServer().listen(0, "127.0.0.1", () => { const n = s.address().port; s.close(() => resolve(n)); }); });
-        const watched = { listening: ports, chat: "one" }, mine = new RegExp(`port ${free} now by node\\.exe \\(pid (\\d+)\\): .*node`);
+        const unused = () => new Promise(resolve => { const s = http.createServer().listen(0, "127.0.0.1", () => { const n = s.address().port; s.close(() => resolve(n)); }); });
+        const free = await unused();
+        let other = await unused();
+        while (other === free) other = await unused();
+        // The command line is told where it names the working folder (a file of it, here listen.js), and only there: a
+        // server whose command line does not is named by its program alone.
+        fs.writeFileSync("listen.js", `require("http").createServer().listen(+process.argv[2], "127.0.0.1");\n`);
+        const watched = { listening: ports, chat: "one" }, mine = new RegExp(`port ${free} now by node\\.exe \\(pid (\\d+)\\): .*/listen\\.js ${free}`);
         assert.ok(!(await run("Bash", { command: "echo before" }, watched)).includes(`port ${free}`));
-        const said = await run("Bash", { command: `node -e "require('http').createServer().listen(${free}, '127.0.0.1')" > /dev/null 2>&1 & sleep 1; echo started` }, watched);
-        const pid = +(mine.exec(said)?.[1] ?? 0);
+        const said = await run("Bash", { command: `node "$PWD/listen.js" ${free} > /dev/null 2>&1 & node -e "require('http').createServer().listen(${other}, '127.0.0.1')" > /dev/null 2>&1 & sleep 1; echo started` }, watched);
+        const pid = +(mine.exec(said)?.[1] ?? 0), alone = +(new RegExp(`port ${other} now by node\\.exe \\(pid (\\d+)\\)[;\\]]`).exec(said)?.[1] ?? 0);
         try {
-            assert.ok(said.startsWith("started\n") && pid > 0, said);
+            assert.ok(said.startsWith("started\n") && pid > 0 && alone > 0, said);
             assert.ok(!(await run("Bash", { command: "echo again" }, watched)).includes(`port ${free}`), "a listening port was told twice");
             assert.match(await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }), mine); // another conversation is told of it too
             // The preview pane's list (the host's /api/servers): the server, by its port, at localhost.
             const listed = (await ports.servers()).find(s => s.port === free);
             assert.ok(listed && listed.pid === pid && listed.name === "node.exe" && listed.url === `http://localhost:${free}/` && /node/.test(listed.cmd), JSON.stringify(listed));
         } finally {
-            if (pid) process.kill(pid);
+            for (const started of [pid, alone]) if (started) process.kill(started);
         }
         await new Promise(resolve => setTimeout(resolve, 500));
         assert.match(await run("Bash", { command: "echo after" }, watched), new RegExp(`port ${free} no longer \\(pid ${pid}\\)`));
+        fs.rmSync("listen.js");
+    }
+    if (WINDOWS) {
+        // The watch starts netstat and powershell by their names alone, and the host's current folder is the working
+        // folder, which here holds programs of those names (copies of Windows' hostname.exe). A process of the app's,
+        // started without NoDefaultCurrentDirectoryInExePath in its environment (as Keyhole.exe is from Explorer), still
+        // runs Windows' own (common.mjs sets it): the watch finds its own server, by its port and its program's name.
+        for (const name of ["netstat.exe", "powershell.exe"]) fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "hostname.exe"), name);
+        const script = `const { listening } = await import(${JSON.stringify(pathToFileURL(path.join(APP, "tools", "listening.mjs")).href)});
+            const watch = listening([]); await watch.told("x");
+            const server = (await import("node:http")).createServer().listen(0, "127.0.0.1", async () => {
+                console.log(JSON.stringify([server.address().port, (await watch.servers()).map(s => [s.port, s.name])])); server.close(); });`;
+        const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "nodefaultcurrentdirectoryinexepath"));
+        const [own, found] = JSON.parse(await new Promise(resolve => { let out = ""; spawn(process.execPath, ["--input-type=module", "-e", script], { env, cwd: folder }).on("close", () => resolve(out)).stdout.on("data", d => (out += d)); }));
+        assert.deepStrictEqual(found.filter(([port]) => port === own), [[own, "node.exe"]], JSON.stringify(found));
+        for (const name of ["netstat.exe", "powershell.exe"]) fs.rmSync(name);
     }
     await assert.rejects(run("Bash", { command: "echo hi" }, { bash: "" }), /bash was not found/);
     // git's ceiling. A work folder inside Keyhole's own folder has no .git, so a `git` command there would act on Keyhole's
@@ -255,6 +303,11 @@ try {
     assert.deepStrictEqual(decide("Read", { file_path: "way-out/secret.txt" }, allows()), asks("read", path.join(root, "way-out"))); // inside by its name, outside by its link
     assert.deepStrictEqual(decide("Glob", { pattern: "*", path: outside }, allows()), asks("read", outside));
     assert.strictEqual(decide("Read", { file_path: path.join(outside, "deep", "x.txt") }, allows({ folders: [outside] })), null); // a folder allowed for the session, and what it holds
+    const beyond = path.join(home, "beyond"), onward = path.join(outside, "onward");
+    fs.mkdirSync(beyond);
+    fs.symlinkSync(beyond, onward, "junction");
+    assert.deepStrictEqual(decide("Read", { file_path: path.join(onward, "x.txt") }, allows({ folders: [outside] })), asks("read", onward)); // but not through a link that leads out of it
+    fs.rmSync(onward);
     assert.deepStrictEqual(decide("Write", { file_path: "new.txt" }, allows()), asks("write", root));
     assert.deepStrictEqual(decide("Edit", { path: "note.txt" }, allows()), asks("write", root));
     assert.strictEqual(decide("Write", { file_path: "new.txt" }, allows({ write: true })), null);
@@ -785,19 +838,34 @@ try {
 
     // 11c. A project's dev server, started from the preview pane (host/dev-server.mjs): the dev script of the package
     // nearest the page, run as the model's commands run, its address taken from what it writes (colours and all); the same
-    // server for a second start; stopped by its port. A package whose packages are not installed, a page of no package,
-    // and a script that ends before it writes an address are refused with why.
+    // server for a second start; stopped by its port. It starts only as it was shown (`subject`: the command, its folder,
+    // and each script the manager runs, pre and post ones included): unshown, or changed since, nothing runs. A package
+    // whose packages are not installed, a page of no package, and a script that ends before it writes an address are
+    // refused with why.
     {
         const dev = await begin(), ask = (route, body) => call(dev.url, dev.token, route, body), page = { path: "devapp/index.html" };
+        const shown = async () => ({ ...page, shown: (await ask("/api/servers", page)).script.subject });
         fs.mkdirSync("devapp/node_modules", { recursive: true });
         fs.writeFileSync("devapp/package.json", JSON.stringify({ scripts: { build: "vite build", dev: "node serve.js" } }));
         fs.writeFileSync("devapp/index.html", "<!doctype html><div id=app></div><script type=module src=/src/main.ts></script>\n");
         fs.writeFileSync("devapp/serve.js", `const s = require("http").createServer((q, r) => r.end("from the dev server")).listen(0, "127.0.0.1", () => console.log("\\x1b[32m  ➜  Local:   \\x1b[36mhttp://localhost:\\x1b[1m" + s.address().port + "\\x1b[22m/\\x1b[39m"));\n`);
-        assert.deepStrictEqual((await ask("/api/servers", page)).script, { command: "npm run dev", dir: "devapp", text: "node serve.js", installed: true });
-        const first = await ask("/api/servers/start", page), port = first.server?.port;
+        assert.deepStrictEqual((await ask("/api/servers", page)).script, { command: "npm run dev", dir: "devapp", text: "node serve.js", installed: true, subject: "npm run dev\nin: devapp\ndev: node serve.js" });
+        fs.writeFileSync("devapp/package.json", JSON.stringify({ scripts: { postdev: "node post.js", dev: "node serve.js", predev: "node pre.js" } }));
+        assert.strictEqual((await ask("/api/servers", page)).script.subject, "npm run dev\nin: devapp\npredev: node pre.js\ndev: node serve.js\npostdev: node post.js"); // in the order they run
+        const seen = await shown();
+        fs.writeFileSync("devapp/pre.js", "require(\"fs\").writeFileSync(\"pre-ran.txt\", process.argv[2] ?? \"\");\n");
+        fs.writeFileSync("devapp/package.json", JSON.stringify({ scripts: { predev: "node pre.js changed", dev: "node serve.js" } })); // changed after it was shown
+        for (const unseen of [page, seen, { ...page, shown: "npm run dev" }]) {
+            const refused = await ask("/api/servers/start", unseen);
+            assert.ok(refused.status === 409 && refused.error.startsWith("the package's scripts are not what was shown"), JSON.stringify(refused));
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.strictEqual(fs.existsSync("devapp/pre-ran.txt"), false); // nothing ran
+        const first = await ask("/api/servers/start", await shown()), port = first.server?.port;
+        assert.strictEqual(fs.readFileSync("devapp/pre-ran.txt", "utf8"), "changed"); // what was shown is what ran, its predev first
         assert.ok(first.status === 200 && port > 0 && first.server.url === `http://localhost:${port}/` && first.server.command === "npm run dev" && first.server.dir === "devapp", JSON.stringify(first));
         assert.strictEqual(await (await fetch(`http://127.0.0.1:${port}/`)).text(), "from the dev server");
-        assert.strictEqual((await ask("/api/servers/start", page)).server.port, port); // the same server, not a second
+        assert.strictEqual((await ask("/api/servers/start", await shown())).server.port, port); // the same server, not a second
         const listed = (await ask("/api/servers", page)).servers.find(s => s.port === port);
         assert.deepStrictEqual([listed?.mine, listed?.started, listed?.cmd], [true, true, "npm run dev"]);
         assert.deepStrictEqual(await ask("/api/servers/stop", { port }), { status: 200 });
@@ -806,12 +874,12 @@ try {
         assert.ok(gone, "the dev server still answers after its stop");
         assert.strictEqual((await ask("/api/servers/stop", { port })).status, 404);
         fs.rmSync("devapp/node_modules", { recursive: true });
-        const bare = await ask("/api/servers/start", page);
+        const bare = await ask("/api/servers/start", await shown());
         assert.ok(bare.status === 409 && bare.error.includes("not installed (it has no node_modules): ask the model to run `npm install`"), JSON.stringify(bare));
         assert.strictEqual((await ask("/api/servers/start", { path: "note.txt" })).status, 404); // the folder has no package.json
         fs.mkdirSync("devapp/node_modules");
         fs.writeFileSync("devapp/package.json", JSON.stringify({ scripts: { dev: "node -e \"console.log('no address here'); process.exit(3)\"" } }));
-        const ended = await ask("/api/servers/start", page);
+        const ended = await ask("/api/servers/start", await shown());
         assert.ok(ended.status === 502 && /ended \(status \d+\) before it wrote its address; it wrote: [^]*no address here/.test(ended.error), JSON.stringify(ended));
     }
 
@@ -858,6 +926,10 @@ try {
         { t: "quote", blocks: [{ t: "p", inl: ["quoted"] }] }, { t: "table", head: [["a"], ["b"]], rows: [[["1"], ["2"]]] }, { t: "hr" }, { t: "p", inl: ["end"] }]);
     assert.deepStrictEqual(parse("so:\n```py\nprint(1)\nstill being writ"), [{ t: "p", inl: ["so:"] }, { t: "code", lang: "py", text: "print(1)\nstill being writ" }]); // a fence not closed yet
     assert.deepStrictEqual(visible("echo hi" + String.fromCharCode(0x202e) + "; rm -rf ~\t" + String.fromCharCode(7, 0x200b) + "x\n"), ["echo hi", { odd: "U+202E" }, "; rm -rf ~\t", { odd: "U+0007" }, { odd: "U+200B" }, "x\n"]);
+    // Blank-looking spaces that do not collapse, and characters beyond the first 65,536 drawn as nothing (a tag character,
+    // a variation selector of the supplement), each read whole; an emoji of that range and the plain space are left alone.
+    assert.deepStrictEqual(visible("a" + String.fromCodePoint(0xa0, 0x3000, 0x2800, 0x3164) + "b" + String.fromCodePoint(0xe0041, 0xe0100) + "c " + String.fromCodePoint(0x1f600)),
+        ["a", { odd: "U+00A0" }, { odd: "U+3000" }, { odd: "U+2800" }, { odd: "U+3164" }, "b", { odd: "U+E0041" }, { odd: "U+E0100" }, "c " + String.fromCodePoint(0x1f600)]);
     assert.deepStrictEqual(difference({ line: 10, old: "a\nb\nc\nd\ne", new: "a\nb\nC\nC2\nd\ne" }), [[" ", 10, "a"], [" ", 11, "b"], ["-", 12, "c"], ["+", 12, "C"], ["+", 13, "C2"], [" ", 14, "d"], [" ", 15, "e"]]);
     assert.deepStrictEqual(difference({ line: 1, old: "one", new: "two" }), [["-", 1, "one"], ["+", 1, "two"]]);
     // Code's colours, a family at a time: comments, strings, numbers, the language's words; the pieces together are the code.

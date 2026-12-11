@@ -38,13 +38,27 @@ export function locate(given) {
     return { root, target, inside, linked };
 }
 
+/** `target` as the file system names it: the nearest part of it that is there, by its own name (`realpathSync.native`
+ *  gives .git for GIT~1, its 8.3 short name, for .GIT and for .git::$INDEX_ALLOCATION, and the place a link or a
+ *  junction leads to), then the parts that are not there yet, as they are written. */
+export function actual(target) {
+    const rest = [];
+    for (let up = path.dirname(target); !fs.existsSync(target) && up !== target; [target, up] = [up, path.dirname(up)]) rest.unshift(path.basename(target));
+    return path.join(fs.realpathSync.native(target), ...rest);
+}
+
 /** The whole path of the file `given` if a tool may write it, with the working folder: a file inside the folder,
  *  not through a link out of it, not in .git or .claude (what is written there can run as code or change what
- *  the model is allowed). Otherwise the refusal, as an error the model reads. */
+ *  the model is allowed), by whatever name the path reaches them. Otherwise the refusal, as an error the model reads.
+ *  On Windows a name holds no ":" (a stream of a file, or .git::$INDEX_ALLOCATION, the folder .git itself) and does
+ *  not end in a dot or a space (which Windows' programs drop, so that ".git." is .git to them). */
 export function writable(given) {
     const { root, target, inside, linked } = locate(given);
     if (!given || !inside || fold(target) === fold(root)) throw new Error(`${given || "no path"}: give a file inside the working folder ${root}`);
-    if (path.relative(root, target).split(path.sep).some(part => /^\.(git|claude)$/i.test(part))) throw new Error("nothing is written into .git or .claude");
+    const parts = path.relative(root, target).split(path.sep);
+    if (WINDOWS && parts.some(part => part.includes(":") || /[. ]$/.test(part))) throw new Error(`${given}: a name on Windows holds no ":" and does not end in a dot or a space`);
+    const real = path.relative(fs.realpathSync.native(root), actual(target)).split(path.sep);
+    if ([...parts, ...real].some(part => /^\.(git|claude)$/i.test(part))) throw new Error("nothing is written into .git or .claude");
     if (linked) throw new Error(`${given}: a link leads out of the working folder`);
     return { root, target };
 }

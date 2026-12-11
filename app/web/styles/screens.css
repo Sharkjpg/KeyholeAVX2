@@ -15,6 +15,9 @@
 .small { font-size: var(--small); }
 .screen .card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); min-width: 0; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+/* A card's name begins with a tick in the accent. */
+.screen .card-head h2 { display: flex; align-items: center; gap: 7px; }
+.screen .card-head h2::before { content: ""; flex: none; width: 3px; height: 11px; border-radius: 2px; background: var(--accent); }
 .card-note { color: var(--faint); font-size: var(--small); }
 .tag { padding: 1px 6px; border-radius: 5px; background: var(--warm-soft); color: var(--warm); font-size: var(--tiny); text-transform: uppercase; letter-spacing: 0.04em; }
 
@@ -135,23 +138,43 @@
 .models-folder .path { min-width: 0; color: var(--second); font-size: var(--small); overflow-wrap: anywhere; }
 .screen .card.model { container-type: inline-size; }
 .model-about { color: var(--muted); font-size: var(--small); }
-.files { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: 9px minmax(0, 1fr) auto auto; column-gap: 10px; }
-.file { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; grid-template-areas: "sign what size do" ". more more more" ". said said said"; align-items: center; row-gap: 2px; min-height: 34px; padding: 4px 0; font-size: var(--small); }
+.files { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: 9px minmax(0, max-content) minmax(0, 1fr) auto auto auto; column-gap: 12px; }
+.file, .file-cols { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
+/* A model's files as a table (screens/models.js). Two lines a file: its name, its size and what can be done; under them its
+   packing and whether it fits this PC. A wide card (below) has a line a file, a column each. */
+.file { grid-template-areas: "sign what what size do do" ". quant quant quant fit fit" ". more more more more more" ". said said said said said"; row-gap: 2px; min-height: 34px; padding: 5px 0; font-size: var(--small); }
+.file-cols { grid-template-areas: "sign what what size do do"; padding-bottom: 5px; border-bottom: 1px solid var(--line); color: var(--faint); font-size: var(--tiny); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.col-what { grid-area: what; }
+.col-size { grid-area: size; text-align: right; }
+.col-quant, .col-fit { display: none; }
 .file + .file { border-top: 1px solid var(--line); }
 .file.checking { opacity: 0.6; }
 .file .check-sign { grid-area: sign; }
 .file-what { grid-area: what; min-width: 0; overflow-wrap: anywhere; }
 .file-what b { font-weight: 600; }
-.file-what .file-quant { color: var(--muted); }
+.file-quant { grid-area: quant; min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.file-quant code { padding: 0; border: 0; background: none; color: var(--link); font: 500 11.5px var(--mono); }
+.file-quant .tag { margin-right: 6px; }
 .file-size { grid-area: size; color: var(--second); text-align: right; white-space: nowrap; }
+.file-fit { grid-area: fit; text-align: right; }
+.file-fit:empty { display: none; }
 .file-do { grid-area: do; display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 6px; }
 .file-said { grid-area: said; overflow-wrap: anywhere; }
 .file-more { grid-area: more; display: flex; flex-direction: column; gap: 4px; min-width: 0; padding-bottom: 2px; }
 .file-more .path { color: var(--second); overflow-wrap: anywhere; }
 .file-more .make { margin: 0; padding: 6px 9px; border-radius: 6px; background: var(--well); color: var(--second); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+@container (min-width: 1000px) {
+    .file { grid-template-areas: "sign what quant size fit do" ". more more more more more" ". said said said said said"; }
+    .file-cols { grid-template-areas: "sign what quant size fit do"; }
+    .col-quant { display: block; grid-area: quant; }
+    .col-fit { display: block; grid-area: fit; text-align: right; }
+    .file-quant { white-space: normal; }
+}
 @container (max-width: 560px) {
-    .files { grid-template-columns: 9px minmax(0, 1fr) auto; }
-    .file { grid-template-areas: "sign what size" ". do do" ". more more" ". said said"; }
+    .file-cols { display: none; }
+    .file { grid-template-areas: "sign what what what what size" ". quant quant quant quant quant" ". fit fit do do do" ". more more more more more" ". said said said said said"; }
+    .file-quant { white-space: normal; }
+    .file-fit { text-align: left; }
     .file-do { justify-content: flex-start; }
 }
 .check-sign.none { border: 1.5px solid var(--faint); }

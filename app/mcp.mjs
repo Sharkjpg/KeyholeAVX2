@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { WINDOWS, fold } from "./common.mjs";
 import { VERSION } from "./version.mjs";
 
 export const ASKED = "2025-06-18"; // the protocol's version this client asks for
@@ -31,7 +32,6 @@ export const SAID = 3000; // of the server's instructions, the characters that g
 export const TEXT = 16000; // of a call's result, as the host's Read gives of a file a call
 const FOUND = 12; // the names a search gives
 const START = 60, CALL = 600; // seconds for a start (its answer and its list of tools), and for a call
-const WINDOWS = process.platform === "win32";
 export const CONFIG = path.join(os.homedir(), ".claude.json");
 export const NAME = /^[A-Za-z0-9_-]{1,64}$/; // a server's name, as Claude Code takes one; it is also part of its tools' names
 const FIND = "find_tools", DESCRIBE = "describe_tool", RUN = "call_tool";
@@ -321,7 +321,6 @@ function serve(name, file) {
     }).on("close", () => kept.close().then(() => process.exit(0)));
 }
 
-const fold = p => (WINDOWS ? p.toLowerCase() : p);
 if (process.argv[1] && fold(fs.realpathSync(process.argv[1])) === fold(fileURLToPath(import.meta.url))) {
     const [what, name] = process.argv.slice(2), at = process.argv.indexOf("--config"), file = at > 0 ? process.argv[at + 1] : CONFIG;
     if (!["serve", "count"].includes(what) || !NAME.test(name ?? "")) {

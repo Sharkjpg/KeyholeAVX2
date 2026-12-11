@@ -194,6 +194,8 @@ button.preview-badge::before { content: ""; width: 6px; height: 6px; border-radi
 button.preview-badge.off::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
 button.preview-badge:hover { color: var(--text); }
 .network-slot { display: contents; }
+/* Beside the switch, while it is off: the sites the page tried to reach and was kept from. One line, cut where it is long. */
+.preview-kept { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--warm); font-size: var(--tiny); text-overflow: ellipsis; white-space: nowrap; cursor: default; }
 /* The servers on this PC a page may be shown from, over the page, on a warm ground: why, the servers, a port to name. */
 .preview-servers { display: flex; flex: none; flex-direction: column; gap: 8px; max-height: 40%; padding: 10px 12px; overflow: auto; border-bottom: 1px solid var(--line); background: var(--warm-soft); color: var(--text); font-size: var(--small); }
 .preview-servers[hidden] { display: none; }
@@ -206,6 +208,7 @@ button.preview-badge:hover { color: var(--text); }
 .server-start { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .server-start:empty { display: none; }
 .server-start .btn { flex: none; }
+.server-start > .ask { flex: 1; min-width: 0; } /* the question before a dev script runs (web/ui/question.js) */
 .server-said { max-height: 120px; margin: 0; overflow: auto; color: var(--text); font: var(--tiny) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .server-said[hidden] { display: none; }
 .server-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

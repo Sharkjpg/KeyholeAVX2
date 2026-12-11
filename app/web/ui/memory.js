@@ -44,8 +44,8 @@ export function memoryRows(m, wide = false) {
     return [v ? row("VRAM", v, vramWords) : e && alone("VRAM", vramWords), r ? row("RAM", r, ramWords) : e && alone("RAM", ramWords)];
 }
 
-/** Where the figures come from, in a few words: Windows' counts every 5 s, or the load's own line. */
-export const memorySource = m => (m.vram?.live ? "Windows' counts, every 5 s" : m.ram?.live ? "RAM: Windows' counts" : "the load's line");
+/** Where the figures come from, in a few words: Windows' counts every 5 s, or what the engine said when it loaded. */
+export const memorySource = m => (m.vram?.live ? "Windows' counts, every 5 s" : m.ram?.live ? "RAM: Windows' counts" : "as the engine loaded");
 
 /** This PC's parts (facts.js, `pcParts`), a line each. */
 export const partsList = rows => el("dl", { class: "parts" }, rows.map(p => el("div", { class: p.bad ? "bad" : "" }, el("dt", {}, p.name), el("dd", {}, p.text))));

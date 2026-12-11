@@ -339,7 +339,8 @@ impl Qwen4 {
         }
         let ahead_took = t0.elapsed().as_secs_f64() - rows_took;
         let t0 = Instant::now();
-        // The run before is done, so its events can be cleared before this run's work goes.
+        // The run before is done (one that failed half way was waited for by `rewind`), so its
+        // events can be cleared before this run's work goes.
         if !cleared {
             for &e in self.events.iter().chain(self.split.iter().filter(|_| split.is_some()).flat_map(|s| s.events.iter())).flatten() {
                 self.gpu.reset(e);
@@ -406,9 +407,9 @@ impl Qwen4 {
         // 49 µs whatever the CPU does (`kbench gaps`), and a layer a submission cost a written
         // token 40 of them. Such a run makes the next step's commands the same way (`ahead_for`),
         // and so does a pass's checking run, for whatever position the pass leaves. One that
-        // finds none made, or made otherwise (`Ahead`), submits a layer at a time, the GPU waiting
-        // for the next layer's commands meanwhile. The commands are the same either way, so are
-        // the bits.
+        // finds none made, or made otherwise (`Ahead`), goes in submissions of 1, 2, 4, 8, ...
+        // layers, the last of what is left, each made while the GPU runs the one before (below).
+        // The commands are the same either way, so are the bits.
         let past = self.kvram.as_ref().is_some_and(|kv| kv.past);
         let key = |pos: Option<usize>, count: usize, checked: bool| Ahead { pos, count, checked, no_wait: self.no_wait, clock, record: self.record, warm: self.warm_now, past };
         let found = self.ahead.iter().position(|m| m.done == layers && (m.of == key(Some(self.pos), count, checked) || m.of == key(None, count, checked)));

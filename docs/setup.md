@@ -112,8 +112,9 @@ keyhole-engine make experts-iq4nl Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf Qwen4-3
 keyhole-engine make uncensored-iq4nl Qwen4-35B-A3B-Uncensored-Q8_0.gguf Qwen4-35B-A3B-Uncensored-Q8_0-experts-IQ4_NL.gguf
 ```
 
-(`engine/target/release/keyhole-engine.exe` in a clone, `bin/keyhole-engine.exe` in the release). Each writes the
-same bytes as llama.cpp's `llama-quantize` (b12977) made from the same file, in 0.85 s, 33 s and 49 s on the project's
+(`engine/target/release/keyhole-engine.exe` in a clone, `bin/keyhole-engine.exe` in the release). Each writes its
+file as NAME.part, which takes the file's name once it is whole, and the same bytes as llama.cpp's `llama-quantize`
+(b12977) made from the same file, in 0.85 s, 33 s and 49 s on the project's
 PC ([results/made-files.md](../results/made-files.md); the llama-quantize commands are in [qwen4-35b.md](qwen4-35b.md),
 sections 9 and 10). The 4-bit-experts file's second part is the 8-bit file's second part, byte for byte: the app
 links it; by hand, link it (`mklink /H`) or copy it under its name. The head's 4-bit copy is optional: where it is

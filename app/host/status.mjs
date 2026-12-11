@@ -16,13 +16,21 @@ export function reader(log, effort, take = null) {
         kinds: [[0, 0], [0, 0], [0, 0]], kindLast: [null, null, null], kindBest: [0, 0, 0] };
     let live = { id: "", reading: 0, written: 0 }, pace = { id: "", points: [] };
     const num = x => Math.round(+x).toLocaleString("en-US"), rate = (count, seconds, digits = 0) => (count / Math.max(+seconds, 0.01)).toFixed(digits);
+    // What the load says the engine runs without, each said once, in the order the engine said them.
+    const note = text => { if (!s.note.includes(text)) s.note = s.note ? `${s.note}; ${text}` : text; };
     const rules = [
         [/^now (msg_\d+): (?:reading (\d+) of \d+ prompt tokens|read \d+ of (\d+) in|written (\d+) in)/, m => { live = { id: m[1], reading: +(m[2] ?? m[3] ?? 0), written: +(m[4] ?? 0) }; }],
         [/^(msg_\d+): \d+ prompt tokens/, m => { if (live.id === m[1]) live = { id: "", reading: 0, written: 0 }; }],
         [/^loaded in [\d.]+ s: \d+ experts in VRAM/, (m, line) => {
             Object.assign(s, { state: "Starting", mode: line.includes("never waits") ? "Never waits for the SSD" : "Exact", head: "off" });
-            if (line.includes("NOT locked")) s.note = "RAM is not locked: Windows may page experts out, and replies slow down";
+            if (line.includes("NOT locked")) note("RAM is not locked: Windows may page experts out, and replies slow down");
         }],
+        // Less locked than asked: the engine asks a GB less at a time, down to three quarters (engine/src/store.rs).
+        [/^\s*RAM: ([\d.]+) GB locked of the ([\d.]+) asked for/, m => {
+            if (m[2] - m[1] >= 0.5) note(`RAM is locked short of what was asked, ${m[1]} of ${m[2]} GB: fewer experts fit in RAM, and more are read from the SSD`);
+        }],
+        [/^\s*a prompt's pieces do not keep the GPU busy/, () => { note("The GPU has no memory it does not cache: it is not kept busy while a prompt waits for the CPU"); }],
+        [/^the GPU is opened as wgpu opens it/, () => { note("The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units"); }],
         [/writing with the head: at most (\d+) drafts a pass/, m => { s.head = `on, up to ${m[1]} drafts a pass`; }],
         [/^\s*KEYHOLE_IQ4:/, () => { n.lean = true; }],
         [/^KEYHOLE_LORA: \d+ tensors merged from (.+?): ranks? /, m => { n.lora = m[1].split(/[\\/]/).pop().replace(/\.gguf$/i, ""); }],

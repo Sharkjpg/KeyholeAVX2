@@ -2,7 +2,8 @@
 //! with the Node.js beside it in runtime\ or the one on the PATH) with no console, shows the host's page in a WebView2
 //! window, opens Windows' folder and file dialogs when the host asks for them, and, when the window is closed, lets go
 //! of the host, which then stops the engine and ends as it does when the Edge window it can open instead is closed.
-//! One app at a time: a second start brings the first one's window to the front.
+//! One app at a time: a second start brings the first one's window to the front. An update the PC cut short is
+//! finished before the host starts (update.rs).
 //!
 //!   Keyhole.exe [ARGS]           the app; ARGS go to app/main.mjs (--settings FILE, --chats DIR)
 //!   Keyhole.exe --url ADDRESS    the window alone, on a host that runs already and waits for its window to claim it
@@ -13,6 +14,7 @@
 
 mod host;
 mod one;
+mod update;
 mod window;
 
 use std::path::PathBuf;
@@ -37,6 +39,8 @@ fn main() {
             let Some(home) = host::home() else {
                 return one::say("Keyhole's files are not beside Keyhole.exe. Unpack the whole zip, and start Keyhole.exe from the folder it made.");
             };
+            // An update cut short is finished first, while this program holds the app, so that the host starts whole.
+            update::finish(&home);
             match host::Host::start(&home, &args) {
                 Ok(host) => (Url::parse("about:blank").unwrap(), Some(host)),
                 Err(why) => return one::say(&why),

@@ -1,4 +1,6 @@
-// The Models screen: the folder the model files are in, and each model's files by their published names, its extras
+// The Models screen: the folder the model files are in, and each model's files as a table by their published names (a
+// file's packing, its size, whether it fits this PC, and what can be done to it: a line a file where the card is wide,
+// the packing and the fit on a second line where it is not), its extras
 // under them with what each gives, and what can be done to one (screens/files.js): download it (one at a time, the
 // others queued), pause, resume or cancel, check it by its SHA-256, write its large shards anew where the drive has
 // slowed on them, delete it; a file made on this PC from another, Make. A model with a file here or coming says which of
@@ -12,6 +14,11 @@ import { card, checkRows, checkSummary, drawn, head, isFile } from "./parts.js";
 let drawnFor = "", said = "", sure = "";
 const minutes = s => (s < 90 ? `${Math.max(5, Math.round(s / 5) * 5)} s` : `${Math.round(s / 60)} minutes`);
 const again = words => { said = words; drawnFor = ""; redraw.screens(); };
+/** A packing in words ("experts Q5_K and Q6_K, the rest Q8_0"), its formats' names set apart as code. */
+const packing = words => String(words ?? "").split(/(IQ[0-9]_[A-Z]+|Q[0-9]_[0-9A-Z_]*[0-9A-Z]|BF16|F16)/).map((part, i) => (i % 2 ? el("code", {}, part) : part));
+/** The table's columns, named once over a model's files. */
+const columns = () => el("li", { class: "file-cols", "aria-hidden": "true" }, el("span", { class: "col-what" }, "File"), el("span", { class: "col-quant" }, "Packing"),
+    el("span", { class: "col-size" }, "Size"), el("span", { class: "col-fit" }, "This PC"));
 const act = async (route, body) => { const answer = await post(route, body); again(answer.status === 200 ? "" : `${answer.error}.`); };
 
 /** A file's or an extra's row: whether it is here, what it is, its packing, its size, its state and what can be done. */
@@ -33,9 +40,11 @@ function row(app, entry, extra) {
         ? el("div", { class: "file-more small" }, extra && entry.about && el("p", { class: "muted" }, entry.about), entry.made && !item?.here && entry.how && el("p", {}, entry.how)) : null;
     return el("li", { class: "file" + (item?.here ? " here" : "") + (entry.checking ? " checking" : ""), "data-file": entry.id },
         el("span", { class: "check-sign " + (item?.here ? "fine" : item?.got ? "some" : "none"), title: item?.here ? "on this PC" : item?.got ? "partly downloaded" : "not on this PC" }),
-        el("span", { class: "file-what" }, el("b", {}, extra ? entry.what : entry.id), !extra && el("span", { class: "file-quant" }, ` · ${entry.quant}`), !extra && [" ", tagsOf(app.fits, entry.id)]),
+        el("span", { class: "file-what" }, el("b", {}, extra ? entry.what : entry.id)),
+        !extra && el("span", { class: "file-quant", title: entry.quant }, tagsOf(app.fits, entry.id), packing(entry.quant)),
         el("span", { class: "file-size num" }, gb(item?.size ?? 0)),
-        el("span", { class: "file-do" }, !extra && fitMark(app.fits?.byFile?.[entry.id]), item?.here && !item.older && !busy ? null : entry.made && !busy ? madeState(app, entry, again) : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools,
+        !extra && el("span", { class: "file-fit" }, fitMark(app.fits?.byFile?.[entry.id])),
+        el("span", { class: "file-do" }, item?.here && !item.older && !busy ? null : entry.made && !busy ? madeState(app, entry, again) : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools,
             anew && ["waiting", "copying", "checking"].includes(anew.state) && el("button", { type: "button", class: "btn small", onclick: () => act("/api/app/rewrite-stop") }, "Stop")),
         more,
         words && el("span", { class: "file-said small " + (bad ? "bad-words" : "muted") }, words));
@@ -83,6 +92,6 @@ export function drawModels(root) {
             el("div", { class: "card-head" }, el("h2", {}, m.name), el("span", { class: "card-note" }, `${m.files.length} files`)),
             el("p", { class: "model-about" }, m.about),
             extrasLine(app, m),
-            el("ul", { class: "files" }, m.files.map(f => row(app, f, false)), m.extras.map(x => row(app, x, true))))),
+            el("ul", { class: "files" }, columns(), m.files.map(f => row(app, f, false)), m.extras.map(x => row(app, x, true))))),
         card("This PC", null, checkSummary(app), rest.length > 0 && checkRows(rest)));
 }

@@ -21,7 +21,9 @@ after this section gives each section's standing.
 - **What a request may hold** (`look`, `picture_text`): a picture in a user's message or in a tool's result, as the
   Messages API's `image` block with a base64 source (how Claude Code sends a Read of a picture file) or as chat
   completions' `image_url` with a `data:` URL. No other URL is fetched. Windows' decoder (WIC) reads it from the
-  request's bytes: PNG, JPEG, GIF, BMP, TIFF (PNG and one JPEG were run, [section 12](#12-not-covered)). One that
+  request's bytes: PNG, JPEG, GIF, WebP, BMP, TIFF, known by their first bytes before WIC sees them, so that no other
+  installed decoder is handed a request's bytes (`decoded_format`; PNG, BMP and one JPEG were run,
+  [section 12](#12-not-covered)). One that
   cannot be read, and every picture where the server has no vision part, is a line of text: a request is not refused
   for a picture. Video is not taken ([section 7](#7-video-what-differs) is read, not built).
 - **Its size** ([section 2](#2-from-a-file-to-pixels); `target_size`): tokens of 32 x 32 pixels, at least 8 and at
@@ -450,7 +452,9 @@ of this section proposed, and where it was built otherwise:
 - **The server** (`engine serve ... --vision MMPROJ.gguf [--picture-tokens N]`,
   `engine/src/server.rs` "Pictures", and `engine/src/server/pictures.rs`): a picture in a user's message or a tool's result (the
   Messages API's `image` block with a base64 source; chat completions' `image_url` with a
-  `data:` URL) is decoded from the request's bytes by WIC, sized, and stands in the prompt as
+  `data:` URL) is decoded from the request's bytes by WIC, resized at once to the size the encoder
+  takes (a request's pictures are held at that size until they are encoded, never all at their
+  own; at most 256 pictures a request, `MOST_PICTURES`, more are refused), and stands in the prompt as
   `<|vision_start|>`, nx · ny times `<|image_pad|>`, `<|vision_end|>`. Rows are kept by a hash
   of the picture's bytes (FNV-1a, 64 bits) while the conversation sends the picture, and what
   the context keeps of a prompt compares a picture by that hash. Without `--vision` a picture
@@ -687,8 +691,8 @@ the bridge and the server's own count agree (`pass` asserts it).
   was held against the lab on the 106-position prompt with a budget of 8, section 10; the
   screenshot's rows were checked, not a prompt with them); an image split across llama.cpp's
   micro-batches.
-- In the engine's server (section 10): JPEG and the other formats WIC decodes (the encoder
-  read one JPEG, the server none); Claude Code itself on a server started with `--vision`; a
+- In the engine's server (section 10): JPEG and the other formats it takes (the encoder
+  read one JPEG, the server none; WebP, GIF and TIFF were never decoded); Claude Code itself on a server started with `--vision`; a
   long session with several screenshots; the head's drafts after a picture, beyond the one
   proof run with it.
 - How close two f32 implementations of the encoder come (ours and a future engine's): not

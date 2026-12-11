@@ -14,17 +14,26 @@ import { sha256 } from "./hash.mjs";
 const MARGIN = 8e9; // bytes left free beyond the copy, as refresh.sh leaves them
 const free = dir => { try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return Infinity; } };
 
-/** Robocopy's copy of one file from `from` into `to`, unbuffered. Gives its status (0 to 7 is a success). */
-const robocopy = (from, to, name) => new Promise(resolve => {
+/** Robocopy's copy of one file from `from` into `to`, unbuffered. Gives its status (0 to 7 is a success); a stop
+ *  (`signal`) ends robocopy, and gives 16. */
+const robocopy = (from, to, name, signal) => new Promise(resolve => {
+    if (signal.aborted) return resolve(16);
     const child = spawn("robocopy", [from, to, name, "/J", "/R:0", "/W:0", "/NP", "/NJH", "/NJS", "/NFL", "/NDL"], { stdio: "ignore", windowsHide: true });
-    child.on("error", () => resolve(16));
-    child.on("exit", code => resolve(code ?? 16));
+    const stop = () => child.kill();
+    signal.addEventListener("abort", stop, { once: true });
+    const end = status => { signal.removeEventListener("abort", stop); resolve(status); };
+    child.on("error", () => end(16));
+    child.on("exit", code => end(code ?? 16));
 });
 
 /** Writing anew: `folder()` the models' folder, `root` Keyhole's (for the rig), `running()` whether the engine runs now;
  *  `catalog` the models and `big` the size from which a file is written anew (CATALOG and 1 GB, but in the checks). */
 export function rewriter({ folder, root, tell, running, say = () => {}, catalog = ITEMS, big = 1e9 }) {
     let job = null; // { id, state, file, got, of, since, error }
+    let ending = null; // the run under way, until it has ended (its copy deleted, the rig freed)
+    // A copy that a run left when it never ended (the PC went off, the app was ended in the middle): nothing else
+    // writes there, and it may hold tens of GB.
+    for (const item of catalog) try { fs.rmSync(path.join(where(folder(), item), "rewrite-tmp"), { recursive: true, force: true }); } catch {}
     const view = () => job && { ...job, abort: undefined };
     /** Checks that a model's files can be written anew now, and begins; what follows is told to the page. */
     function start(id) {
@@ -37,7 +46,7 @@ export function rewriter({ folder, root, tell, running, say = () => {}, catalog 
         const abort = new AbortController();
         job = { id, state: "waiting", file: "", got: 0, of: 0, since: Date.now(), error: "", abort };
         tell();
-        run(id, dir, files, abort);
+        ending = run(id, dir, files, abort).finally(() => (ending = null));
     }
     async function run(id, dir, files, abort) {
         let rig = null;
@@ -45,6 +54,7 @@ export function rewriter({ folder, root, tell, running, say = () => {}, catalog 
             rig = await take(root, { signal: abort.signal });
             if (!rig) throw new Error("stopped");
             for (const file of files) {
+                if (abort.signal.aborted) throw new Error("stopped");
                 const target = path.join(dir, file.name), tmp = path.join(dir, "rewrite-tmp"), copy = path.join(tmp, file.name);
                 if (free(dir) < file.size + MARGIN) throw new Error(`${dir} has ${(free(dir) / 1e9).toFixed(1)} GB free; a copy of ${file.name} needs its ${(file.size / 1e9).toFixed(1)} GB and 8 GB to spare`);
                 // The other names of the same bytes: another file's shard with this SHA-256 that is a link to this one.
@@ -55,7 +65,8 @@ export function rewriter({ folder, root, tell, running, say = () => {}, catalog 
                 fs.rmSync(copy, { force: true });
                 Object.assign(job, { state: "copying", file: file.name, got: 0, of: file.size, since: Date.now() });
                 tell();
-                const status = await robocopy(dir, tmp, file.name);
+                const status = await robocopy(dir, tmp, file.name, abort.signal);
+                if (abort.signal.aborted) throw new Error("stopped");
                 if (status >= 8 || fs.statSync(copy, { throwIfNoEntry: false })?.size !== file.size) throw new Error(`robocopy did not copy ${file.name} (its status ${status}); the file is as it was`);
                 Object.assign(job, { state: "checking", got: 0, since: Date.now() });
                 tell();
@@ -83,6 +94,8 @@ export function rewriter({ folder, root, tell, running, say = () => {}, catalog 
             tell();
         }
     }
-    const stop = () => job?.abort?.abort();
+    /** Stops a run under way: robocopy is ended, its copy deleted, the file left as it was. Resolves once the run has
+     *  ended and freed the rig. */
+    const stop = () => { job?.abort?.abort(); return ending ?? Promise.resolve(); };
     return { view, start, stop, busy: () => !!job && ["waiting", "copying", "checking"].includes(job.state) };
 }

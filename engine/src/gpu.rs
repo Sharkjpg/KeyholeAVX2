@@ -303,7 +303,11 @@ impl Gpu {
         };
         let ((device, queue), uncached, copier, imports, mma) = match opened {
             Some((open, uncached, copier, imports, mma)) => (unsafe { adapter.create_device_from_hal(open, &descriptor, None) }.map_err(|e| e.to_string())?, uncached, copier, imports, mma),
-            None => (pollster::block_on(adapter.request_device(&descriptor, None)).map_err(|e| e.to_string())?, false, None, false, false),
+            None => {
+                // Said at the load, as the app shows it (app/host/status.mjs): each of these is a measured gain lost.
+                eprintln!("the GPU is opened as wgpu opens it, not as the engine asks for it: no copy engine, no RAM the GPU reads in place, no memory it does not cache, no matrix units");
+                (pollster::block_on(adapter.request_device(&descriptor, None)).map_err(|e| e.to_string())?, false, None, false, false)
+            }
         };
         let (raw, memory, instance, physical) = unsafe {
             device.as_hal::<Vulkan, _, _>(|d| {
@@ -1133,8 +1137,11 @@ impl Gpu {
         }
         let source = if self.unrolled { std::borrow::Cow::Owned(crate::unroll::unroll(source, constants)) } else { std::borrow::Cow::Borrowed(source) };
         let desc = wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(source) };
-        // Every index a kernel uses is in range by construction (sizes come from the model
-        // file and are checked when buffers are made), so wgpu's bounds checks are left out.
+        // A kernel indexes within the sizes the load builds it with, from the model file's settings,
+        // so wgpu's bounds checks are left out. The load checks the shapes of the embedding, the
+        // experts, the indexer and the head against those settings, not every weight's: a weight
+        // shorter than its settings say, in a damaged file, is read past its end, which Vulkan's robust
+        // buffer access keeps inside the buffer where the device has it (wgpu asks for it).
         let module = unsafe { self.device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) };
         let constants: HashMap<String, f64> = constants.iter().map(|&(k, v)| (k.to_string(), v)).collect();
         self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

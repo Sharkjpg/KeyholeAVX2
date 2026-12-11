@@ -5,7 +5,7 @@
 //! button has asked the page (window.rs), it says `{"closing": "asking"}` while the person is asked about an edit not
 //! saved, and `{"close": true}` when the window may close. When its standard input ends, the host quits: it stops the
 //! engine and ends (app/host/shell.mjs).
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -37,7 +37,9 @@ impl Host {
         let node = if bundled.exists() { bundled } else { PathBuf::from("node") };
         let logs = home.join("results").join("cache");
         let _ = fs::create_dir_all(&logs);
-        let errors = File::create(logs.join("app.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+        // Opened to append, never emptied here: the host keeps the last run's lines in results\cache\logs and then
+        // empties it (app/logs.mjs, `restartLog`).
+        let errors = OpenOptions::new().create(true).append(true).open(logs.join("app.log")).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
         let mut child = Command::new(&node)
             .arg(home.join("app").join("main.mjs"))
             .args(["--app", "--shell"])

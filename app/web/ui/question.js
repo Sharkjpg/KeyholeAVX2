@@ -36,20 +36,31 @@ function choose(item) {
             el("button", { type: "button", class: "btn small deny apart", disabled: !live, onclick: () => post("/api/answer", { id: item.id, choice: "deny" }) }, "Skip")));
 }
 
-export function question(item) {
+/** The question of a call of the model's (`item`), drawn in its row. `how`, for a question of the page's own (the preview
+ *  pane's start of a dev server, kind "server"): `answer(choice)` in place of the host's /api/answer, and `again()`, which
+ *  draws it anew where it stands. */
+export function question(item, how = {}) {
     if (item.ask.kind === "choose") return choose(item);
     const state = page.state, { kind, key, session } = item.ask, a = item.input ?? {}, id = `${state.chat.id} ${item.id}`;
-    const wide = !session && state.wide; // in a wide folder each read and write is asked, with no answer for the session
+    const wide = !session && state.wide && kind !== "server"; // in a wide folder each read and write is asked, with no answer for the session
     const [title, subject, once, forSession] = {
         command: ["Run this command?", a.command, "Run once", "Allow this exact command for the session"],
-        site: ["Read from this site?", a.url, "Read once", `Allow ${key} for the session`],
+        // The site by the name the host decides by (allow.mjs: the address's host, as the URL parser reads it, in its ASCII
+        // form), not as the model wrote it: "https://github.com@x.example/" is x.example, and a look-alike name stays xn--.
+        site: [`Read from ${key}?`, a.url, "Read once", `Allow ${key} for the session`],
         read: [session ? "Read this, outside the working folder?" : "Read this?", (item.name === "Read" ? a.file_path ?? a.path : a.path) ?? key, "Read once", `Allow reading in ${base(key)} for the session`],
         write: session ? ["Let the model create and change files in this folder?", key, "Only this file", "Allow for the session"] : ["Write this file?", a.file_path ?? a.path, "Write once", ""],
         tool: [`Call ${item.ask.tool}, a tool of the MCP server ${item.ask.server}, with these arguments?`, item.ask.text, "Call once", "Allow this exact call for the session"],
+        server: ["Start this dev server?", a.command, "Start it", ""],
     }[kind];
-    const text = String(subject ?? ""), long = text.split("\n").length > 12 || text.length > 1200, whole = !long || shown.has(id);
-    const answer = choice => () => post("/api/answer", { id: item.id, choice });
-    const again = () => state.chat.items.includes(item) && redraw.place(state.chat.items.indexOf(item));
+    // Whether the person can have seen the whole subject is decided by the box as it is drawn, not by a count of characters
+    // or lines: characters that take room but look blank, or a narrow column, make a short text tall. Until it is shown
+    // whole (`shown`), the box is cut at a height of its own; where the text is taller than that, the buttons that allow
+    // wait for "Show all", after which the box has no height or scroll of its own and the whole text stands in the page.
+    const text = String(subject ?? ""), lines = text.split("\n").length, opened = shown.has(id);
+    let whole = opened;
+    const answer = choice => () => (how.answer ? how.answer(choice) : post("/api/answer", { id: item.id, choice }));
+    const again = how.again ?? (() => state.chat.items.includes(item) && redraw.place(state.chat.items.indexOf(item)));
     // The buttons come alive half a second after the question appears: a click that was on its way to something
     // else cannot answer it. And "Allow everything" takes a second click, as deleting a conversation does.
     const fresh = !asked.has(id);
@@ -61,19 +72,39 @@ export function question(item) {
         [e.target.dataset.sure, e.target.textContent] = ["1", "Stop all questions?"];
         setTimeout(() => { delete e.target.dataset.sure; e.target.textContent = "Allow everything"; }, 3000);
     };
-    const button = (label, choice, more = "") => el("button", { type: "button", class: "btn small " + more, disabled: !live || (!whole && choice !== "deny"), onclick: choice === "all" ? twice(choice) : answer(choice) }, label);
+    const allowing = [];
+    const button = (label, choice, more = "") => {
+        const b = el("button", { type: "button", class: "btn small " + more, disabled: !live || (!whole && choice !== "deny"), onclick: choice === "all" ? twice(choice) : answer(choice) }, label);
+        if (choice !== "deny") allowing.push(b);
+        return b;
+    };
+    const box = el("pre", { class: "exact" + (opened ? " whole" : " clipped") }, exact(text));
+    const showAll = !opened && el("button", { type: "button", class: "btn small", hidden: true, onclick: () => { shown.add(id); again(); } },
+        lines > 1 ? `Show all ${number(lines)} lines before you answer` : "Show all of it before you answer");
+    // Measured once the box is laid out, and again whenever its size changes (the pane opened beside the chat narrows it).
+    if (!opened) {
+        const seen = new ResizeObserver(() => {
+            if (!box.isConnected) return seen.disconnect();
+            whole = box.scrollHeight <= box.clientHeight + 1 && box.scrollWidth <= box.clientWidth + 1;
+            box.classList.toggle("over", !whole);
+            showAll.hidden = whole;
+            for (const b of allowing) b.disabled = !live || !whole;
+        });
+        seen.observe(box);
+    }
     return el("div", { class: "ask" + (fresh ? " arrived" : ""), role: "group", "aria-label": title },
         el("p", { class: "ask-title" }, title),
-        el("pre", { class: "exact" + (whole ? "" : " clipped") }, exact(text)),
-        !whole && el("button", { type: "button", class: "btn small", onclick: () => { shown.add(id); again(); } }, `Show all ${number(text.split("\n").length)} lines before you answer`),
+        box,
+        showAll,
         wide && el("p", { class: "ask-why" }, `The working folder is wide (${state.wide}), so each read and write is asked.`),
         // In the order of their safety: the one call, Deny beside it, the session's; everything apart, at the end.
         el("div", { class: "ask-buttons" },
             button(once, "once", "primary"),
             button("Deny", "deny", "deny"),
             session && button(forSession, "session"),
-            kind !== "write" && button("Allow everything", "all", "risky apart")),
+            kind !== "write" && kind !== "server" && button("Allow everything", "all", "risky apart")),
         kind === "command" && el("p", { class: "ask-why" }, "“For the session” allows this exact text again, whatever the files it runs hold by then. “Allow everything” stops all questions: a command can do anything you can do on this PC."),
         kind === "tool" && el("p", { class: "ask-why" }, "“For the session” allows this tool again with these exact arguments. The server's tool does whatever the server does with them, on this PC and beyond it. “Allow everything” stops all questions, also those before commands."),
-        kind !== "command" && kind !== "write" && kind !== "tool" && el("p", { class: "ask-why" }, "“Allow everything” stops all questions, also those before commands."));
+        kind === "server" && el("p", { class: "ask-why" }, "It runs as the model's commands run, in the package's folder, and ends with the app or with Stop. The package manager runs the scripts listed under its command, in that order, with the package's own programs and settings (node_modules, .npmrc), whatever those files hold by then."),
+        kind !== "command" && kind !== "write" && kind !== "tool" && kind !== "server" && el("p", { class: "ask-why" }, "“Allow everything” stops all questions, also those before commands."));
 }

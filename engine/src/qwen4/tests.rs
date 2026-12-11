@@ -528,3 +528,24 @@ fn a_pictures_places_turn_by_row_and_column() {
     let row: Vec<f32> = rope_row(&inv, [4, 7, 19]).collect();
     assert_eq!([row[0], row[1], row[2], row[3], row[32 + 31]], [(4.0 * inv[0]).cos(), (7.0 * inv[1]).cos(), (19.0 * inv[2]).cos(), (4.0 * inv[3]).cos(), (7.0 * inv[31]).sin()]);
 }
+
+/// A context of 0 positions is refused before anything loads, where it panicked part way through the load.
+#[test]
+fn a_context_of_nothing_is_refused() {
+    let dir = std::env::temp_dir().join(format!("keyhole-qwen4-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::tiers::Trace::write(&dir.join("warm.bin"), 1, 1, 2, &[0]).unwrap();
+    let warm = crate::tiers::Trace::read(&dir.join("warm.bin")).unwrap();
+    let said = super::Qwen4::open_with(&dir.join("no-model.gguf"), &warm, 1e9, 1 << 30, 0, 16, None, true, None).err().unwrap().to_string();
+    assert!(said.contains("a context of 0 positions"), "{said}");
+}
+
+/// KEYHOLE_HEAD_LIST=0 is the whole vocabulary, as the launchers and docs/setup.md take it, where it was a list of the
+/// control and user-defined tokens alone; K is the first K and those.
+#[test]
+fn a_head_list_of_0_is_all_of_the_vocabulary() {
+    let types = [1, 1, 3, 1, 4, 1];
+    assert_eq!(super::open::head_list("0", 6, &types).unwrap(), None);
+    assert_eq!(super::open::head_list("2", 6, &types).unwrap(), Some(vec![0, 1, 2, 4]));
+    assert!(super::open::head_list("64k", 6, &types).err().unwrap().to_string().starts_with("KEYHOLE_HEAD_LIST is \"64k\""));
+}

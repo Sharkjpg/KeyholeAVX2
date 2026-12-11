@@ -78,13 +78,14 @@ export function routes(h, { tell, chats, turns, changes }) {
             const servers = listed.map(s => ({ ...s, started: started.some(d => d.port === s.port), mine: norm(s.cmd).includes(folder) || started.some(d => d.port === s.port) }));
             for (const d of started) if (!servers.some(s => s.port === d.port)) servers.push({ port: d.port, pid: d.pid, name: "", cmd: d.command, url: `http://localhost:${d.port}/`, mine: true, started: true });
             const script = typeof b.path === "string" && b.path ? devScript(h.root, b.path) : null;
-            return { servers: servers.sort((a, z) => z.mine - a.mine || a.port - z.port), script: script && { command: script.command, dir: script.dir, text: script.text, installed: script.installed } };
+            return { servers: servers.sort((a, z) => z.mine - a.mine || a.port - z.port), script: script && { command: script.command, dir: script.dir, text: script.text, installed: script.installed, subject: script.subject } };
         },
-        // The dev script of a page's package, started (dev-server.mjs): its server's address once it has written it.
-        "POST /api/servers/start": async b => ({ server: await h.dev.start(String(b.path ?? "")) }),
+        // The dev script of a page's package, started (dev-server.mjs) once the person has been shown it in a command's
+        // question (`shown`, its subject) and said Start: its server's address once it has written it.
+        "POST /api/servers/start": async b => ({ server: await h.dev.start(String(b.path ?? ""), b.shown) }),
         "POST /api/servers/stop": b => { h.dev.stop(b.port); return {}; },
         // The preview's network: off, a page loads and sends nothing beyond the preview's server (preview.mjs, CLOSED).
-        "POST /api/preview-network": b => { h.previewNetwork = b.on !== false; tell.emit({ type: "network", network: h.previewNetwork }); return {}; },
+        "POST /api/preview-network": b => { h.previewNetwork = b.on === true; tell.emit({ type: "network", network: h.previewNetwork }); return {}; },
         // Keyhole.exe's window may close: the page has asked about an edit not saved (app/web/main.js, `keyholeClosing`).
         "POST /api/close": b => ({ closed: shellClose(b.asking === true) }),
         "POST /api/answer": b => {

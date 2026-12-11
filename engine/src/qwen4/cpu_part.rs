@@ -204,6 +204,22 @@ macro_rules! cpu_view {
 }
 pub(super) use cpu_view;
 
+/// A read that fails where a test asks for it (keep.rs, `a_run_after_a_failed_one_computes_what_a_fresh_one_does`):
+/// the CPU part of layer FAIL - 1 of the next run fails once, as a drive's error would, after the
+/// layer's reads are asked for. 0: none. Only in the tests' build.
+#[cfg(test)]
+pub(super) static FAIL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The failure FAIL asks for, if it is layer `l`'s (`FAIL`).
+#[cfg(test)]
+fn failing(l: usize) -> io::Result<()> {
+    use std::sync::atomic::Ordering::SeqCst;
+    match FAIL.compare_exchange(l + 1, 0, SeqCst, SeqCst) {
+        Ok(_) => Err(io::Error::other(format!("a read of layer {l} failed, as the test asks"))),
+        Err(_) => Ok(()),
+    }
+}
+
 impl Qwen4 {
     /// The CPU's part of layer `l` of a step or short run of `count` positions (`CpuPart::layer`).
     pub(super) fn cpu_part(&mut self, l: usize, count: usize, since: &mut Instant) -> io::Result<()> {
@@ -276,6 +292,8 @@ impl CpuPart<'_> {
         let ids: Vec<u32> = jobs.iter().map(|job| job.0).collect();
         let read = pairs.iter().filter(|pair| !self.store.holds(ids[pair.1])).count(); // picks of experts the SSD is asked for
         let fetched = self.store.ask(&ids).map_err(&release)?;
+        #[cfg(test)]
+        failing(l).map_err(&release)?;
         // Never waiting, the experts the router wanted and did not get: each is read into RAM the
         // `wanted`-th time, behind the layer's own reads, and is held from then on. (After the
         // reads are asked for: a wanted expert the router made a pick of is held by now.)

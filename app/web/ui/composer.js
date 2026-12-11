@@ -84,7 +84,7 @@ export function drawComposer() {
     more.classList.toggle("off", !s.sees);
     more.title = s.sees ? "Add a picture (or paste one, or drop it on the window)" : "This model does not see pictures";
     asks.checked = !state.allow;
-    asksWords.textContent = state.allow ? "Asks nothing" : "Ask first"; // what each means is in the switch's title
+    asksWords.textContent = state.allow ? "Ask first: off" : "Ask first"; // the switch keeps its name; what each state means is in its title
     asksSwitch.title = state.allow ? "Commands run at once, and a command can do whatever you can do on this PC" : "Asks before commands, new sites and files outside this folder";
     asksSwitch.classList.toggle("off", !!state.allow);
     const claude = state.app?.claude?.open;

@@ -148,6 +148,25 @@ try {
     }
     assert.throws(() => write("a/b.txt", "x", "delete"), /mode is/);
     assert(!fs.existsSync(outside) && !fs.existsSync(".git") && !fs.existsSync("x"));
+    if (WINDOWS) {
+        // Windows reaches .git and .claude by other names too: their 8.3 short names (GIT~1, CLAUDE~1, where the drive
+        // makes short names), another case, the folder's own stream, a trailing dot or space, and a junction inside the
+        // folder that leads there. None is written, and nothing is made beside them.
+        fs.mkdirSync(".git/hooks", { recursive: true });
+        fs.mkdirSync(".claude");
+        fs.symlinkSync(path.resolve(".git"), "into-git", "junction");
+        const short = ["GIT~1/hooks/pre-commit", "GIT~1/config", "CLAUDE~1/settings.json"].filter(name => fs.existsSync(name.split("/")[0]));
+        for (const bad of [".GIT/hooks/pre-commit", ".git::$INDEX_ALLOCATION/hooks/pre-commit", ".git./hooks/pre-commit", ".git /hooks/pre-commit", "into-git/hooks/pre-commit", "into-git/config", "notes/x.txt:hidden", ...short]) {
+            assert.throws(() => write(bad, "#!/bin/sh\n", "create"), /^Error: (nothing is written into \.git or \.claude|.*: a name on Windows holds no ":" and does not end in a dot or a space)$/, bad);
+            assert.throws(() => writable(bad), /\.git or \.claude|a name on Windows/, bad);
+        }
+        assert.deepStrictEqual([fs.readdirSync(".git/hooks"), fs.readdirSync(".git"), fs.readdirSync(".claude")], [[], ["hooks"], []]);
+        assert(!fs.readdirSync(".").some(name => /^\.(git|claude)./i.test(name)) && fs.readFileSync("notes/x.txt", "utf8") === "kept\n");
+        console.log(`  the other names of .git and .claude refused (${short.length} short names on this drive)`);
+        fs.rmSync("into-git");
+        fs.rmSync(".git", { recursive: true });
+        fs.rmSync(".claude", { recursive: true });
+    }
     const said = await answer(SERVERS.files, { method: "tools/call", params: { name: "write", arguments: { path: "a/kept.txt", content: "x", mode: "create" } } });
     assert(said.isError && said.content[0].text.startsWith("failed: a/kept.txt exists"));
     // A call with no mode for the file the last call wrote is its next part. One that starts as the file does is the

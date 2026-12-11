@@ -101,9 +101,8 @@ impl RowReads {
             let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(path)?;
             let line = line.clone();
             std::thread::spawn(move || {
-                let mut pages: Vec<Page> = (0..2).map(|_| Page([0; PAGE])).collect(); // a row spans at most two
-                // Safety: the pages are one allocation of plain bytes, aligned as unbuffered reads need.
-                let buffer = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, 2 * PAGE) };
+                // A row of today's models spans two pages at most; a longer one (a wider model's) gets more, kept.
+                let mut pages: Vec<Page> = (0..2).map(|_| Page([0; PAGE])).collect();
                 let mut seen = 0;
                 loop {
                     // Every batch in flight, in order: one that extends another is taken after it,
@@ -124,7 +123,13 @@ impl RowReads {
                             let i = batch.next.fetch_add(1, Ordering::Relaxed);
                             let Some(&(at, n, to)) = batch.reads.get(i) else { break };
                             let skew = (at % PAGE as u64) as usize;
-                            match file.seek_read(&mut buffer[..(skew + n).div_ceil(PAGE) * PAGE], at - skew as u64) {
+                            let span = (skew + n).div_ceil(PAGE);
+                            if span > pages.len() {
+                                pages.resize_with(span, || Page([0; PAGE]));
+                            }
+                            // Safety: the pages are one allocation of plain bytes, aligned as unbuffered reads need.
+                            let buffer = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, span * PAGE) };
+                            match file.seek_read(buffer, at - skew as u64) {
                                 // Safety: these n bytes at `to` are this read's alone (`Batch`).
                                 Ok(got) if got >= skew + n => unsafe { std::ptr::copy_nonoverlapping(buffer[skew..].as_ptr(), batch.at.add(to), n) },
                                 Ok(got) => *batch.failed.lock().unwrap() = Some(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{got} bytes at {at}"))),
@@ -304,6 +309,32 @@ impl Drop for RowReads {
     fn drop(&mut self) {
         self.line.now.lock().unwrap().2 = true;
         self.line.wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows of one byte to five pages long, each at every place in a page that matters (its start, its end,
+    /// past its half), are read as the file holds them. A row longer than two pages less its place in the
+    /// first (4,352 bytes from byte 3,900: an embedding row of a model 4,096 wide in Q8_0) took a reader past
+    /// its pages; the reader stopped, and the read was waited for forever.
+    #[test]
+    fn a_row_of_any_length_is_read() {
+        let dir = std::env::temp_dir().join(format!("keyhole-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows.bin");
+        let bytes: Vec<u8> = (0..8 * PAGE).map(|i| (i * 7 + i / 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let reads = RowReads::new(&path).unwrap();
+        let rows: Vec<(u64, usize)> = [(3900, 4352), (0, 1), (4095, 2), (100, 5 * PAGE), (2 * PAGE as u64 + 7, 2 * PAGE + 3), (4096, 4096)].to_vec();
+        reads.start(&rows);
+        let (send, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(reads.finish().unwrap()).unwrap());
+        let got = got.recv_timeout(std::time::Duration::from_secs(20)).expect("the rows' read ended");
+        let want: Vec<u8> = rows.iter().flat_map(|&(at, n)| bytes[at as usize..at as usize + n].to_vec()).collect();
+        assert!(got == want, "the rows read are not the file's");
     }
 }
 

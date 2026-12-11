@@ -3,24 +3,24 @@
 # Claude Code in the directory this was called from, or, with KEYHOLE_CLIENT=chat, Keyhole's own chat
 # window there (app/main.mjs), and stops the server when that client ends.
 #
-#   bash code.sh [qwen|qwen-lean|qwen-exact|qwen-fixed8|qwen-q8|qwen4-35b|qwen4-35b-exact] [arguments of claude: -p "question", --continue, --tools "Read" ...]
-#   KEYHOLE_CLIENT=chat bash code.sh [the same words] [--effort low|medium|high|xhigh|max]
-#   KEYHOLE_CLIENT=none bash code.sh [the same words] [flags of engine serve]     the Keyhole app's engine: no client
+#   bash code.sh [WORD] [arguments of claude: -p "question", --continue, --tools "Read" ...]
+#   KEYHOLE_CLIENT=chat bash code.sh [WORD] [--effort low|medium|high|xhigh|max]
+#   KEYHOLE_CLIENT=none bash code.sh [WORD] [flags of engine serve]     the Keyhole app's engine: no client
 #
 # With KEYHOLE_CLIENT=none (the app, app/app.mjs, which is the client itself) what follows the word are flags
 # for the engine, after the mode's own; the script's first line on standard output is "shell PID" (this shell,
 # for a stop while it waits for the rig), and "engine WINPID" once the engine runs. The engine runs while
 # standard input stays open: its end (the app's Stop, or the app gone) stops the engine, and the rig is free.
 #
-# The words are chat.sh's (`bash chat.sh models`); no word is qwen. The Keyhole app runs this for its "Open in
-# Claude Code" (KEYHOLE_SERVED=1, below).
+# The words are chat.sh's, every one of them (`bash chat.sh models` lists them); no word is qwen. The Keyhole
+# app runs this for its "Open in Claude Code" (KEYHOLE_SERVED=1, below).
 #
 # Claude Code starts with --bare: no hooks, plugins, memory or long system prompt, so a session starts
 # at about 1,300 tokens, which the engine's context holds. It is not told the context: told a window, it
 # keeps 33,000 tokens of it back (20,000 for the summary's reply, 13,000 as a margin) and below that
 # refuses to send anything. It compacts when the engine says a conversation no longer fits, and
 # CLAUDE_CODE_MAX_OUTPUT_TOKENS is the room it asks the engine to leave for a reply (results/client.md,
-# "How small a window"). The server's log goes to results/cache/code.log. The engine leaves 1.2 GB of the GPU's
+# "How small a window"). The server's log goes to results/cache/code.log. The engine leaves 0.6 GB of the GPU's
 # memory free for other programs unless KEYHOLE_SPARE_GB says otherwise (chat.sh says why and what it costs).
 #
 # What --bare leaves and what is added back (measured, results/client.md "Tuned for a local model"):
@@ -42,13 +42,13 @@ port=${KEYHOLE_PORT:-8080} # the engine's port: 8080, or what the app's setting 
 ctx=16384 # the engine's context unless its flags name one (every word of chat.sh names one)
 effort=
 # The second half's model. At Claude Code's own effort Qwen3.8-Flash-Next thinks five times as long for the
-# same answer (results/client.md), so it is told one: medium unless told otherwise (thinking closed at 2,048
-# tokens; it was low until a real session where low's 1,024 closed the thinking of 16 of 57 replies and the
-# calls after such a close failed twice as often). Its context is the one chat.sh names (--ctx: 32768, or
-# KEYHOLE_CTX, which the app sets; a position costs it 49 KB of VRAM). Qwen4-35B-A3B (the words qwen4-35b and
-# qwen4-35b-exact) is told the same: its template's own
-# efforts are xhigh, high and low, and medium is its high, with medium's cap (docs/qwen4-35b.md, "The chat format");
-# how long it thinks under Claude Code was not measured.
+# same answer (results/client.md), so it is told one: medium unless told otherwise (the effort is the template's
+# instruction alone, with no cap of its own; it was low until a real session where low's cap of then, 1,024
+# tokens, closed the thinking of 16 of 57 replies and the calls after such a close failed twice as often). Its
+# context is the one chat.sh names (--ctx: 32768, or KEYHOLE_CTX, which the app sets; a position costs it 49 KB
+# of VRAM). Qwen4-35B-A3B (the words qwen4-35b and qwen4-35b-exact) is told the same: its template's own efforts
+# are xhigh, high and low, and medium is its high (docs/qwen4-35b.md, "The chat format"); how long it thinks under
+# Claude Code was not measured.
 case "${1:-}" in *Qwen3.8-Flash-Next* | *Qwen4-35B-A3B*) effort="--effort medium" ;; esac
 # KEYHOLE_SERVED=1: Claude Code on an engine that runs already (the Keyhole app's, on KEYHOLE_PORT), in the folder
 # this is called from: no rig is taken and no server started, and what follows are Claude Code's arguments. The

@@ -52,6 +52,7 @@ kbd { padding: 0 5px; border: 1px solid var(--edge); border-radius: 4px; font-si
 }
 .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .icon-btn.off { opacity: 0.4; }
+.icon-btn:disabled { opacity: 0.4; cursor: default; }
 .link { padding: 0; border: 0; background: none; color: var(--link); font: inherit; cursor: pointer; }
 .link:hover:not(:disabled) { color: var(--link-hover); text-decoration: underline; }
 .link:disabled { color: var(--faint); cursor: default; }

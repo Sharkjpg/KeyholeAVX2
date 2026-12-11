@@ -5,6 +5,9 @@
 // it ends with the app), in that package's folder, with BROWSER=none so that it opens no browser of its own. Its address
 // is the first one at localhost that it writes (Vite: "Local: http://localhost:5173/"); it is shown in the pane once
 // written. Nothing is installed: a package whose node_modules is missing is said to need `npm install` first.
+// The model may have written the package's scripts, so a start is a command like any other: the pane shows it in the
+// question a command gets (`subject`: the command, its folder, and each script the manager runs for it, its pre and
+// post scripts included), and `start` runs it only while the package still says exactly what was shown.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,8 +20,11 @@ const ADDRESS = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{
 
 /** The dev script of the page at `rel` in the folder `root`: the package.json nearest the page's folder, up to the root,
  *  that has one of SCRIPTS; its folder (relative, "" for the root), the script's name and text, the command that runs it
- *  by the package's manager (by its lock file: pnpm, yarn, bun, else npm), and whether its packages are installed (a
- *  node_modules beside it or above it, up to the root). Null where there is none. */
+ *  by the package's manager (by its lock file: pnpm, yarn, bun, else npm), whether its packages are installed (a
+ *  node_modules beside it or above it, up to the root), and `subject`, what the person is shown before it runs: the
+ *  command, the folder, and the texts of the scripts `pre<name>`, `<name>` and `post<name>` that the package has (npm,
+ *  Yarn 1 and Bun run all three in that order; a manager that skips the pre and post scripts runs less than is shown).
+ *  Null where there is none. */
 export function devScript(root, rel) {
     const page = path.resolve(root, String(rel ?? ""));
     if (!under(page, root)) return null;
@@ -31,7 +37,9 @@ export function devScript(root, rel) {
             for (let d = dir; ; d = path.dirname(d)) { up.push(d); if (d === root || d === path.dirname(d)) break; }
             const has = file => up.some(d => fs.existsSync(path.join(d, file)));
             const manager = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lockb") || has("bun.lock") ? "bun" : "npm";
-            return { dir: path.relative(root, dir).replaceAll("\\", "/"), script: name, text: pkg.scripts[name], command: `${manager} run ${name}`, manager, installed: has("node_modules") };
+            const rel = path.relative(root, dir).replaceAll("\\", "/"), command = `${manager} run ${name}`;
+            const runs = [`pre${name}`, name, `post${name}`].filter(s => typeof pkg.scripts[s] === "string").map(s => `${s}: ${pkg.scripts[s]}`);
+            return { dir: rel, script: name, text: pkg.scripts[name], command, manager, installed: has("node_modules"), subject: [command, ...(rel ? [`in: ${rel}`] : []), ...runs].join("\n") };
         }
         if (dir === root || dir === path.dirname(dir)) return null;
     }
@@ -43,10 +51,13 @@ export function devServers(h) {
     const running = new Map(); // the package's folder (whole, as Windows compares names) -> { dir, command, port, pid, child, output, ready }
     const key = dir => (WINDOWS ? dir.toLowerCase() : dir);
 
-    function start(rel) {
+    /** Starts the dev script of the page at `rel`, which the person was shown as `shown` (its `subject`): where the
+     *  package says anything else now, nothing runs. */
+    function start(rel, shown) {
         if (!h.env.bash) throw fail(400, "Git for Windows' bash was not found on this PC: no command can run");
         const s = devScript(h.root, rel);
         if (!s) throw fail(404, "no package.json beside the page or above it has a dev, start or serve script");
+        if (shown !== s.subject) throw fail(409, "the package's scripts are not what was shown (they changed since, or nothing was shown): look again, and start it from what is shown then");
         if (!s.installed) throw fail(409, `the project's packages are not installed (it has no node_modules): ask the model to run \`${s.manager} install\`, then start it again`);
         const dir = path.join(h.root, s.dir), held = running.get(key(dir));
         if (held) return held.ready;

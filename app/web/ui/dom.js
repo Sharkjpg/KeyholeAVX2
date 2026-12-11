@@ -28,6 +28,11 @@ export const clock = ms => {
 };
 /** A text exactly as it is, with what cannot be seen shown: a command, a path, an address. */
 export const exact = text => visible(String(text ?? "")).map(part => (typeof part === "string" ? part : el("span", { class: "odd", title: "a character that cannot be seen" }, part.odd)));
+/** Code with what cannot be seen shown, as `exact` shows it, while each such character stays in the page, drawn as
+ *  nothing and isolated from the text around it (styles/chat.css, .odd-char): what is copied from the page, or previewed,
+ *  is the code as it is, and a mark that turns the direction of writing turns nothing around it. */
+export const marked = text => visible(String(text ?? "")).map(part => (typeof part === "string" ? part
+    : el("span", { class: "odd odd-char", "data-odd": part.odd, title: `${part.odd}, a character that cannot be seen` }, String.fromCodePoint(parseInt(part.odd.slice(2), 16)))));
 
 /** An SVG drawing of these shapes, each [tag, attributes]. */
 export function drawing(box, size, shapes, cls = "") {

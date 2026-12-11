@@ -24,6 +24,10 @@ pub(super) struct TradePlan {
     /// Moves that arrive late (`Late`): each one that comes, with the slot it comes into once it
     /// arrives; empty where each is VRAM's at once.
     arrive: Vec<(u32, u32)>,
+    /// A read that failed after the moves of a position before had changed the tables (`trade_plan`
+    /// with `each`): the plan holds the moves made until then, which the caller carries out as any
+    /// plan, and then returns this.
+    pub(super) failed: Option<io::Error>,
 }
 
 /// Whether a step's moves may arrive late (`Late`): KEYHOLE_LATE=0 in the environment makes
@@ -296,16 +300,17 @@ impl Qwen4 {
             return Ok(None);
         }
         let (kept, late) = (std::mem::take(&mut self.moves_due), self.late_on());
-        let plan = self.trade_plan(true, late)?;
+        let mut plan = self.trade_plan(true, late)?;
         (0..kept).for_each(|_| self.store.token());
         if late {
+            let failed = plan.failed.take();
             let moving = self.late_send(plan);
             if let Some(t) = &mut self.times {
                 t.moving += moving;
             }
-            return Ok(None);
+            return failed.map_or(Ok(None), Err);
         }
-        Ok(Some(plan))
+        Ok(Some(plan)) // the caller returns its `failed` once it has carried it out
     }
 
     /// `moves_planned`'s plan counted, once it is packed and submitted (`trade_commands`):
@@ -329,13 +334,14 @@ impl Qwen4 {
         let kept = std::mem::take(&mut self.moves_due);
         if self.late_on() {
             // Settled here, packed and copied by the mover (`Late`).
-            let plan = self.trade_plan(true, true)?;
+            let mut plan = self.trade_plan(true, true)?;
             (0..kept).for_each(|_| self.store.token());
+            let failed = plan.failed.take();
             let moving = self.late_send(plan);
             if let Some(t) = &mut self.times {
                 t.moving += moving;
             }
-            return Ok(());
+            return failed.map_or(Ok(()), Err);
         }
         let moving = self.trade(true)?;
         (0..kept).for_each(|_| self.store.token());
@@ -369,14 +375,15 @@ impl Qwen4 {
     /// one after another, by its own picks, so that a pass of four tokens moves what four steps
     /// move. Returns the seconds it took, counted as the CPU's.
     pub(super) fn trade(&mut self, each: bool) -> io::Result<f64> {
-        let plan = self.trade_plan(each, false)?;
+        let mut plan = self.trade_plan(each, false)?;
         let t0 = Instant::now();
         // Safety: as `TradePlan` says.
         unsafe { plan.pack() };
         if let Some(commands) = self.trade_commands(&plan) {
             self.gpu.submit([commands]);
         }
-        Ok(self.trade_counted(&plan, t0.elapsed().as_secs_f64()))
+        let moving = self.trade_counted(&plan, t0.elapsed().as_secs_f64());
+        plan.failed.take().map_or(Ok(moving), Err)
     }
 
     /// `trade` but for its packing and its GPU commands, which `TradePlan::pack` and
@@ -405,7 +412,7 @@ impl Qwen4 {
             (false, _) => self.moves,
         };
         let (matrix, head, body) = (self.store.matrix_bytes(), self.store.format.head(), self.store.format.body());
-        let mut plan = TradePlan { sources: vec![], places: vec![], copies: vec![], counts: !self.still && moves != 0, took: 0.0, matrix, head, body, kinds: vec![], cols: self.store.cols, ff: self.store.ff, arrive: vec![] };
+        let mut plan = TradePlan { sources: vec![], places: vec![], copies: vec![], counts: !self.still && moves != 0, took: 0.0, matrix, head, body, kinds: vec![], cols: self.store.cols, ff: self.store.ff, arrive: vec![], failed: None };
         let mut moved = 0; // by this call: each mover has a place of its own in the memory they go through
         for group in picks.chunks(if each { 1 } else { picks.len().max(1) }) {
             group.iter().for_each(|token| self.recent.token(token.iter().copied()));
@@ -429,7 +436,17 @@ impl Qwen4 {
                 // Each one that comes is packed from RAM straight into memory the GPU copies from, and
                 // copied into the slot of the one that leaves behind the output, between two tokens.
                 let (one, ups) = (self.store.expert_bytes(), pairs.iter().map(|&(up, _)| up).collect::<Vec<u32>>());
-                self.store.get(&ups)?; // all are in RAM (a read on its way is waited for); past this nothing fails
+                // All are in RAM (a read on its way is waited for); past this nothing fails. The store
+                // reports here a read of any expert that failed, not only of these. Where the moves of a
+                // position before changed the tables, the plan ends with them (`TradePlan::failed`):
+                // dropped, the tables would name slots that their copies never fill.
+                if let Err(e) = self.store.get(&ups) {
+                    if moved == 0 {
+                        return Err(e);
+                    }
+                    plan.failed = Some(e);
+                    break;
+                }
                 if late {
                     // Their bytes stay where they are until they arrive: the CPU computes them from
                     // there meanwhile, and the mover packs them from there.
@@ -444,11 +461,11 @@ impl Qwen4 {
                     plan.kinds.extend(ups.iter().map(|&id| self.store.kinds[id as usize / experts]));
                 }
                 // `back` is free once the copies the moves before made are in RAM, and its event says when these are.
-                if let Some(back) = self.back.as_ref().filter(|_| moved == 0) {
+                if let Some(back) = self.back.as_mut().filter(|_| moved == 0) {
                     let c = Instant::now();
                     self.store.copy_all();
                     self.late.spent[4] += c.elapsed().as_secs_f64();
-                    self.gpu.reset(back.event);
+                    back.reset(&self.gpu);
                 }
                 let tables = Instant::now();
                 for (k, &(up, down)) in pairs.iter().enumerate() {
@@ -846,7 +863,7 @@ impl Qwen4 {
             false => ups.iter().map(|&id| self.store.kinds[id as usize / experts]).collect(),
         };
         let (matrix, head, body) = (self.store.matrix_bytes(), self.store.format.head(), self.store.format.body());
-        let mut plan = TradePlan { sources: pack_sources(&self.store, &ups), places: vec![], copies: vec![], counts: true, took: 0.0, matrix, head, body, kinds, cols: self.store.cols, ff: self.store.ff, arrive: vec![] };
+        let mut plan = TradePlan { sources: pack_sources(&self.store, &ups), places: vec![], copies: vec![], counts: true, took: 0.0, matrix, head, body, kinds, cols: self.store.cols, ff: self.store.ff, arrive: vec![], failed: None };
         for (m, (&up, &(_, down))) in ups.iter().zip(pairs).enumerate() {
             let (down, k) = (l * experts + down, m % (ring * CHUNK));
             let slot = self.slot[down];

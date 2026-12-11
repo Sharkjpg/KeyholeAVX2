@@ -23,6 +23,14 @@ export function gitBash(given) {
     return "";
 }
 
+/** Git's bash's arguments and environment (`env`, the command's own: bash.mjs's `shellEnv`) that make it run `command`
+ *  exactly as it is written. bash is an MSYS program, whose runtime parses its own command line again: a command given
+ *  as an argument was not always the command that ran (one without a space lost its quotes and backslashes, had its *
+ *  and ~ expanded and was cut at a newline, and in any one a doubled backslash was halved). A variable of the
+ *  environment reaches bash as it is: bash takes the command from there and runs it (`eval`), and does not pass the
+ *  variable on to the programs the command starts. */
+export const exactly = (command, env) => ({ args: ["-c", 'declare +x KEYHOLE_SHELL_COMMAND; eval "$KEYHOLE_SHELL_COMMAND"'], env: { ...env, KEYHOLE_SHELL_COMMAND: command } });
+
 /** A program `run` started (or a background job, host/jobs.mjs), ended with everything it started: through its runner's
  *  own job where it is `jobbed`; else, for Git's bash (`shell`), with what Git's own `ps` knows it started (`run` says
  *  why); else by its process id and the tree Windows knows. */

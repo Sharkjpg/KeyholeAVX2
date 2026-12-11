@@ -10,8 +10,9 @@
 // only while no engine runs, to learn which release it is; the SHA-256 read are kept in `sums` by each file's path, size
 // and time of writing, so that a file is read once, not at every start. An earlier release is updated by its download,
 // which comes into NAME.part as any other and takes the file's name over it once checked (refused while an engine
-// runs, as it may read the file). The only requests the app makes of its own are these, and only when the person asks
-// for a file.
+// runs, as it may read the file). These requests are made only when the person asks for a file; the app's only other
+// requests of its own are the check for a newer release of Keyhole and its update (host/updates.mjs,
+// host/update-install.mjs).
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -20,6 +21,7 @@ import { ITEMS, url, where } from "./catalog.mjs";
 import { sha256 } from "./hash.mjs";
 
 const MARGIN = 2e9; // bytes left free on the drive beyond a file's: for Windows and the rest
+const STALL = 60_000; // how long a download's connection may carry no byte before it is given up
 /** The bytes free on the drive of `dir`, or of its nearest folder that is there (a model's folder comes with its first
  *  download); Infinity where none can be read. */
 export const free = dir => {
@@ -37,19 +39,27 @@ export const present = (models, item, shard) => {
     const n = size(path.join(where(models, item), shard.name));
     return item.made ? n != null : n === shard.size;
 };
-/** A GET by node:http(s), its redirects followed, answered as fetch answers where a download reads it: `ok`, `status`
- *  and the body, read as it comes. Not Node's fetch: on the project's PC its body came from Hugging Face's CDN at
+/** A GET by node:http(s), its redirects followed, answered as fetch answers where a download reads it: `ok`, `status`,
+ *  the headers (an object, by lower-case name) and the body, read as it comes. Not Node's fetch: on the project's PC its body came from Hugging Face's CDN at
  *  0.8 MB/s, whatever the request's headers, where this took 15.2 MB/s and curl 15.0 (a ranged request of 60 MB,
- *  2026-12-08). */
-export function httpGet(url, { headers = {}, signal } = {}, hops = 0) {
+ *  2026-12-08). A connection that carries no byte for `stall` ms, before the answer or in its body, is ended with an
+ *  error that says so: a server that stops sending does not hold a download for good. */
+export function httpGet(url, { headers = {}, signal, stall = STALL } = {}, hops = 0) {
     return new Promise((resolve, reject) => {
-        const req = (url.startsWith("https:") ? https : http).get(url, { headers: { "user-agent": "keyhole", ...headers }, signal }, res => {
+        let answer = null;
+        const req = (url.startsWith("https:") ? https : http).get(url, { headers: { "user-agent": "keyhole", ...headers }, signal, timeout: stall }, res => {
+            answer = res;
             const status = res.statusCode ?? 0, to = res.headers.location;
             if (status >= 300 && status < 400 && to && hops < 8) {
                 res.resume();
-                return resolve(httpGet(new URL(to, url).href, { headers, signal }, hops + 1));
+                return resolve(httpGet(new URL(to, url).href, { headers, signal, stall }, hops + 1));
             }
-            resolve({ ok: status >= 200 && status < 300, status, body: res });
+            resolve({ ok: status >= 200 && status < 300, status, headers: res.headers, body: res });
+        });
+        req.on("timeout", () => {
+            const e = new Error(`no byte came for ${stall / 1000} s: start it again to go on from there`);
+            answer?.destroy(e); // the body's reader is given this error, not "aborted"
+            req.destroy(e);
         });
         req.on("error", reject);
     });
@@ -159,12 +169,21 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
             const res = await get(url(item, shard), { headers: have ? { range: `bytes=${have}-` } : {}, signal: job.abort.signal });
             if (!res.ok) throw new Error(`the server answered ${res.status} for ${shard.name}`);
             if (have && res.status !== 206) have = 0; // the server sent the whole file: it is written from its start
+            else if (have && !String(res.headers?.["content-range"] ?? "").startsWith(`bytes ${have}-`)) {
+                // A part of the file from another byte than the one asked for: none of it is written, and the part is
+                // deleted, so that the next start asks for the file whole.
+                res.body?.destroy?.();
+                fs.rmSync(part, { force: true });
+                throw new Error(`the server sent ${shard.name} from another byte than the one asked for, so what had come was deleted: start it again`);
+            }
             const out = fs.createWriteStream(part, { flags: have ? "a" : "w" });
             const closed = new Promise((resolve, reject) => out.on("close", resolve).on("error", reject));
             let mark = { at: Date.now(), got: have };
             job.got = have;
             try {
                 for await (const piece of res.body) {
+                    // A server that sends more than the shard has: nothing past its size is written.
+                    if (job.got + piece.length > shard.size) throw new Error(`the server sent more than ${shard.name}'s ${shard.size} bytes: start it again`);
                     if (!out.write(piece)) await new Promise(resolve => out.once("drain", resolve));
                     job.got += piece.length;
                     const now = Date.now();

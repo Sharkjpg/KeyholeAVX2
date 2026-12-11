@@ -16,6 +16,10 @@ pub enum Json {
 /// the parser, which recurses, would run out of stack.
 const DEPTH: usize = 200;
 
+/// The keys an object may have before the parser keeps where each one stands, in place of looking along them
+/// for every key it reads (`Parser::object`).
+const FEW_KEYS: usize = 16;
+
 impl Json {
     pub fn parse(text: &str) -> Result<Json, String> {
         let mut p = Parser { s: text.as_bytes(), at: 0, depth: 0 };
@@ -247,6 +251,9 @@ impl Parser<'_> {
 
     fn object(&mut self) -> Result<Json, String> {
         let mut members: Vec<(String, Json)> = vec![];
+        // Where each key stands among the members, once there are FEW_KEYS: looking along them for every key took
+        // time as the square of their count, minutes for a body of a million keys.
+        let mut places: std::collections::HashMap<String, usize> = Default::default();
         if self.eat(b'}') {
             return Ok(Json::Object(members));
         }
@@ -261,9 +268,22 @@ impl Parser<'_> {
             }
             let v = self.value()?;
             // A key written twice keeps its first place and its last value, as in Python.
-            match members.iter_mut().find(|(k, _)| *k == key) {
-                Some(m) => m.1 = v,
-                None => members.push((key, v)),
+            let at = if members.len() < FEW_KEYS {
+                members.iter().position(|(k, _)| *k == key)
+            } else {
+                if places.is_empty() {
+                    places = members.iter().enumerate().map(|(at, (k, _))| (k.clone(), at)).collect();
+                }
+                places.get(&key).copied()
+            };
+            match at {
+                Some(at) => members[at].1 = v,
+                None => {
+                    if !places.is_empty() {
+                        places.insert(key.clone(), members.len());
+                    }
+                    members.push((key, v));
+                }
             }
             if self.eat(b'}') {
                 return Ok(Json::Object(members));
@@ -479,6 +499,23 @@ mod tests {
         assert!(Json::parse(&"[".repeat(DEPTH)).unwrap_err().contains("text ends"));
         assert!(Json::parse(&"[".repeat(DEPTH + 1)).unwrap_err().contains("nested deeper"));
         assert_eq!(Json::parse(&format!("{}{}", "[".repeat(DEPTH), "]".repeat(DEPTH))).unwrap().to_string().len(), 2 * DEPTH);
+    }
+
+    /// An object's keys are found in time as their count, not its square: 100,000 keys took some seconds, a million
+    /// minutes. A key written twice keeps its first place and its last value, in a small object and a large one.
+    #[test]
+    fn many_keys() {
+        for n in [3, FEW_KEYS - 1, FEW_KEYS, FEW_KEYS + 1, 100] {
+            let text = format!("{{{},\"k1\":\"again\",\"k0\":\"last\"}}", (0..n).map(|k| format!("\"k{k}\":{k}")).collect::<Vec<_>>().join(","));
+            let Json::Object(members) = Json::parse(&text).unwrap() else { panic!() };
+            assert_eq!(members.len(), n, "{n}");
+            assert_eq!((&members[0], &members[1]), (&("k0".into(), "last".into()), &("k1".into(), "again".into())), "{n}");
+            assert!(members[2..].iter().enumerate().all(|(k, (key, v))| *key == format!("k{}", k + 2) && v.number() == Some((k + 2) as f64)), "{n}");
+        }
+        let text = format!("{{{}}}", (0..100_000).map(|k| format!("\"a{k}\":0")).collect::<Vec<_>>().join(","));
+        let t = std::time::Instant::now();
+        let Json::Object(members) = Json::parse(&text).unwrap() else { panic!() };
+        assert!(members.len() == 100_000 && t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
     }
 
     #[test]

@@ -128,8 +128,8 @@ fn a_picture_the_server_sees_is_its_tokens() {
                                                   {{"type": "text", "text": "And now?"}}]}}]}}"#)).unwrap();
     let eyes = Eyes::new(Default::default(), 1024);
     let mut body = request(DOT);
-    let looks = look(Some(&eyes), &mut body);
-    assert_eq!(looks.iter().map(|l| (l.grid, l.pixels.as_ref().map(|p| (p.0, p.1)))).collect::<Vec<_>>(), [([3, 3], Some((1, 1))); 2]);
+    let looks = look(Some(&eyes), &mut body).unwrap();
+    assert_eq!(looks.iter().map(|l| (l.grid, l.pixels.as_ref().map(|p| (p.0, p.1)))).collect::<Vec<_>>(), [([3, 3], Some((96, 96))); 2]); // held at the encoder's size
     assert_eq!(looks[0].hash, looks[1].hash);
     let (text, picture) = (render(&body), format!("<|vision_start|>{}<|vision_end|>", "<|image_pad|>".repeat(9)));
     assert!(text.contains(&format!("<|im_start|>user\n{picture}What is this?<|im_end|>")), "{text}");
@@ -141,17 +141,17 @@ fn a_picture_the_server_sees_is_its_tokens() {
     assert!(places(&ids, tok.special("<|image_pad|>"), &looks[..1]).is_err(), "a prompt with a picture more than the request's is not run");
     // A picture the server has rows of is not decoded again.
     let kept = Eyes { seen: vec![(looks[0].hash, crate::qwen4::Picture { at: 0, nx: 3, ny: 3, rows: Default::default() })], ..eyes };
-    assert!(look(Some(&kept), &mut request(DOT)).iter().all(|l| l.grid == [3, 3] && l.pixels.is_none()));
+    assert!(look(Some(&kept), &mut request(DOT)).unwrap().iter().all(|l| l.grid == [3, 3] && l.pixels.is_none()));
     // One that cannot be read is said in a line, and without the vision part every picture is, as before.
     let mut bad = request("AAAA");
-    assert!(look(Some(&kept), &mut bad).is_empty());
+    assert!(look(Some(&kept), &mut bad).unwrap().is_empty());
     assert_eq!(render(&bad).matches("[a picture was here; it could not be read]").count(), 2);
     let mut blind = request(DOT);
-    assert!(look(None, &mut blind).is_empty());
+    assert!(look(None, &mut blind).unwrap().is_empty());
     assert!(render(&blind).matches("[a picture was here; this engine cannot see pictures yet]").count() == 2 && !render(&blind).contains("<|image_pad|>"));
     // Through chat completions: a data URL.
     let mut chat = Json::parse(&format!(r#"{{"messages": [{{"role": "user", "content": [{{"type": "text", "text": "Look: "}}, {{"type": "image_url", "image_url": {{"url": "data:image/png;base64,{DOT}"}}}}, {{"type": "text", "text": " What is this?"}}]}}]}}"#)).unwrap();
-    assert_eq!(look(Some(&kept), &mut chat).len(), 1);
+    assert_eq!(look(Some(&kept), &mut chat).unwrap().len(), 1);
     let ids = super::super::prompt(&tok, Format::Qwen, &chat, &mut |_: &[u32], _: &Message| None, 0).unwrap().0;
     assert!(crate::gguf::text(&vocab, &ids).contains(&format!("<|im_start|>user\nLook: {picture} What is this?<|im_end|>")));
 
@@ -233,6 +233,50 @@ fn what_does_not_fit_is_refused_in_the_apis_words() {
     assert_eq!(fits(3073, 1024, 4096).unwrap_err(), "input length and `max_tokens` exceed context limit: 3073 + 1024 > 4096, decrease input length or `max_tokens` and try again");
     assert_eq!(fits(5068, 10, 4096).unwrap_err(), "prompt is too long: 5068 tokens > 4095 maximum");
     assert_eq!(fits(4000, usize::MAX, 4096), Ok(())); // no max_tokens given: the reply ends with the context
+}
+
+/// A request read as the server reads it (`request`), over a vocabulary of 1,000 tokens, the model file's
+/// sampling temperature 1, top_p 0.95 and top_k 20; `fields` are added to a request of one message.
+fn read_with(tok: &Tokenizer, fields: &str) -> Result<super::super::request::Request, String> {
+    let body = Json::parse(&format!(r#"{{"messages": [{{"role": "user", "content": "hi"}}]{fields}}}"#)).unwrap();
+    super::super::request::request(tok, Format::Qwen, (1.0, 0.95, Some(20)), 1000, &body, super::convert::prompt, &mut |_: &[u32], _: &Message| None, (None, Default::default()))
+}
+
+/// A top_k past the vocabulary is the whole vocabulary: one of 1e12 asked the sampler for 4 TB, which ended the engine.
+#[test]
+fn a_top_k_is_at_most_the_vocabulary() {
+    let (tok, _) = bytes_and_tags();
+    let top_k = |fields: &str| read_with(&tok, fields).unwrap().sampler.draws().expect("it draws").top_k();
+    assert_eq!([r#", "top_k": 1e12"#, r#", "top_k": 1e999"#, r#", "top_k": 1000"#, r#", "top_k": 1001"#].map(top_k), [1000; 4]);
+    assert_eq!([r#", "top_k": 40"#, r#", "top_k": 40.7"#, r#", "top_k": 0"#, r#", "top_k": -3"#, ""].map(top_k), [40, 40, 0, 0, 20]); // 0: no top_k
+}
+
+/// Each number of a request in its range, or a refusal that names the field and the range: a temperature of 1e999 drew
+/// every token as likely as the next, and a max_tokens near 2^64 wrapped the sum that `fits` checks.
+#[test]
+fn a_requests_numbers_are_in_their_ranges() {
+    let (tok, _) = bytes_and_tags();
+    let refusal = |fields: &str| read_with(&tok, fields).err();
+    for (fields, refused) in [
+        (r#", "temperature": 1e999"#, "temperature must be at least 0 and at most 2, not inf"),
+        (r#", "temperature": 2.5"#, "temperature must be at least 0 and at most 2, not 2.5"),
+        (r#", "temperature": -1"#, "temperature must be at least 0 and at most 2, not -1"),
+        (r#", "temperature": "hot""#, "temperature must be a number"),
+        (r#", "top_p": 0"#, "top_p must be above 0 and at most 1, not 0"),
+        (r#", "top_p": 1.5"#, "top_p must be above 0 and at most 1, not 1.5"),
+        (r#", "max_tokens": 0"#, "max_tokens must be at least 1, not 0"),
+        (r#", "max_completion_tokens": 0.5, "max_tokens": 9"#, "max_completion_tokens must be at least 1, not 0.5"),
+        (r#", "max_completion_tokens": 9, "max_tokens": "x""#, "max_tokens must be a number"),
+    ] {
+        assert_eq!(refusal(fields).as_deref(), Some(refused), "{fields}");
+    }
+    for fields in [r#", "temperature": 0"#, r#", "temperature": 2"#, r#", "top_p": 1"#, r#", "max_tokens": 1"#, r#", "max_completion_tokens": 9, "max_tokens": 0"#, r#", "seed": -5"#] {
+        assert_eq!(refusal(fields), None, "{fields}");
+    }
+    // A limit too large for a count of tokens is still a limit, and the Messages API refuses it as any limit past the context.
+    let limit = |fields: &str| read_with(&tok, fields).unwrap().limit;
+    assert_eq!([limit(""), limit(r#", "max_tokens": 1e30"#), limit(r#", "max_tokens": 9"#)], [usize::MAX, usize::MAX - 1, 9]);
+    assert!(fits(100, usize::MAX - 1, 4096).is_err() && fits(100, usize::MAX - 16, 4096).is_err() && fits(100, 3996, 4096).is_ok());
 }
 
 #[test]
@@ -400,7 +444,7 @@ fn a_call_the_limit_would_cut_is_ended() {
     use super::super::{request::ending, Turn};
     let (tok, vocab) = bytes_and_tags();
     let end = tok.special("<|im_end|>");
-    // A tool that takes a call cut short, as code-tools.mjs's write declares it, and one that does not.
+    // A tool that takes a call cut short, as app/claude/tools-server.mjs's write declares it, and one that does not.
     let schema = |cut: &str| format!(r#"{{"type": "object", "properties": {{"path": {{"type": "string"}}, "limit": {{"type": "integer"}}, "content": {{"type": "string"}}{cut}}}}}"#);
     let tools = format!(r#""tools": [{{"name": "write", "input_schema": {}}}, {{"name": "plain", "input_schema": {}}}]"#, schema(r#", "cut_by_limit": {"type": "string"}"#), schema(""));
     let body = |messages: &str| Json::parse(&format!(r#"{{{tools}, "messages": [{{"role": "user", "content": "Make a page."}}{messages}]}}"#)).unwrap();
@@ -919,7 +963,7 @@ fn short_forms() {
                      {{"role": "assistant", "content": [{{"type": "tool_use", "id": "u", "name": "Read", "input": {{"file_path": "shot.png"}}}}]}},
                      {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "u", "content": [{image}]}}]}}]}}"#)).unwrap();
     let eyes = Eyes::new(Default::default(), 1024);
-    let looks = look(Some(&eyes), &mut body);
+    let looks = look(Some(&eyes), &mut body).unwrap();
     let (ids, _, cut) = super::prompt(&tok, Format::Qwen, &body, &mut *none, 1).unwrap();
     assert_eq!((looks.len(), &cut.unseen[..]), (3, &[1][..]));
     let t = crate::gguf::text(&vocab, &ids);

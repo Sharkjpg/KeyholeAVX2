@@ -7,7 +7,7 @@
 // commands run: `netstat -ano` at each look (about 70 ms), and for a program not seen before its name and command line
 // from PowerShell (about 0.9 s). Elsewhere nothing is added and nothing listed.
 import { execFile } from "node:child_process";
-import { WINDOWS } from "../common.mjs";
+import { WINDOWS, fold, slash } from "../common.mjs";
 
 const SHOWN = 8, LONG = 200; // programs named in one result, and the characters of a command line
 
@@ -68,7 +68,11 @@ export function listening(own) {
             const began = [...found].filter(([key]) => !was.has(key)).map(([, l]) => l), ended = [...was].filter(([key]) => !found.has(key)).map(([, l]) => l);
             last.set(chat, found);
             await name(began.map(l => l.pid));
-            return told(began.map(l => ({ ...l, ...names.get(l.pid) })), ended);
+            // The model gets a command line only where it names the working folder (a server of the project's, such
+            // as node_modules/vite/bin/vite.js there): a program of the person's own that starts listening meanwhile
+            // (a notebook or a database started with a password or a token on its command line) is named alone.
+            const here = fold(slash(process.cwd())) + "/", shown = cmd => (fold(slash(cmd)).includes(here) ? cmd : "");
+            return told(began.map(l => ({ ...l, ...names.get(l.pid), cmd: shown(names.get(l.pid)?.cmd ?? "") })), ended);
         },
         async servers() {
             const found = [...((await fresh()) ?? new Map()).values()].filter(l => l.local);

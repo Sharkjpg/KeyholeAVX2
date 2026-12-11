@@ -10,7 +10,7 @@ can do and how they ask.
   (`engine/src/cli/serve.rs`, where the listener is bound; `engine/src/server.rs`). Nothing outside the PC
   can reach it unless you forward the port yourself.
 - **It has no authentication.** Any API key is accepted, and any program running on the same PC can
-  send it requests. A request's body may be at most 32 MB.
+  send it requests. A request's body may be at most 512 MB (`engine/src/server/http.rs`, `MAX_BODY`).
 - **It refuses web pages.** A page open in a browser on the same PC can send to 127.0.0.1 too.
   Before this was closed, such a page could make the model write (it could not read the reply, but
   it took the model and the kept context from the program using them), and under a name made to
@@ -20,7 +20,7 @@ can do and how they ask.
   rule that a browser adds `Origin` to a request it sends to another site, which `docs/prior-art.md`
   ("A server on 127.0.0.1 that a web page must not reach") gives as remembered, not read; the
   refusal under rebinding does not rest on it. The server sends no CORS headers, so a client that
-  runs inside a browser page cannot use it (`engine/src/server.rs`, `foreign`; `results/client.md`,
+  runs inside a browser page cannot use it (`engine/src/server/http.rs`, `foreign`; `results/client.md`,
   "A web page cannot reach the server"). It was not tested with a real browser.
 - **`code.sh` checks the port first**: if something already answers there, it stops instead of
   giving Claude Code to that other server.
@@ -35,12 +35,14 @@ can do and how they ask.
   decides whether to run them (`engine/src/server.rs`). A call written without its wrapper counts only
   where the turn ends after it, so an example of the format or a line that begins like a call in the
   middle of an answer is not sent as one; and a call whose value may have been cut short at a closer it quoted goes out with arguments that are not JSON, so that no
-  client runs it (`engine/src/qwen.rs`; `results/client.md`, "Calls the model writes in other
-  shapes").
+  client runs it (`engine/src/qwen/reader.rs` and `engine/src/qwen/markup.rs`; `results/client.md`,
+  "Calls the model writes in other shapes").
 - **Serving, it reads no files but the model's own**: the model's files, the warm-up file, the vision
   file, in `qwen-lean` the 4-bit copies, and in `qwen-fixed8` the file of the 8-bit file's
   always-used tensors. It also looks for the file that `KEYHOLE_STOP` names, which asks it to stop. A
-  picture in a request is decoded in memory from the request's bytes. (Its other commands, such as
+  picture in a request is decoded in memory from the request's bytes by Windows' imaging component (WIC),
+  and only where its first bytes are those of a PNG, JPEG, GIF, WebP, BMP or TIFF file: a request's bytes
+  reach no decoder of another format that a program installed. (Its other commands, such as
   `run`, `verify` and `back`, also read the prompt and check files they are given.)
 - **It opens no network connection.** It only listens.
 - **It writes no files unless told to.** Its log goes to standard error: `code.sh` puts it in
@@ -65,7 +67,8 @@ search and fetch" and "A tool that writes a file", their "Not tested").
   user's rights on the PC.
 - **`mcp__files__write`** (`app/claude/tools-server.mjs files`) writes a text file only inside the folder Claude
   Code works in: no path out of it, none through a link that leads out of it, nothing in `.git` or
-  `.claude`. Creating never overwrites a file from before the session (a file that the tool itself
+  `.claude` by any of their names (Windows' short names `GIT~1` and `CLAUDE~1`, a stream such as
+  `.git::$INDEX_ALLOCATION`, a junction that leads there). Creating never overwrites a file from before the session (a file that the tool itself
   wrote in this session is written anew), and a replace that would drop more than half of a file is
   refused and asked about.
 - **`mcp__web__search`** sends the query to DuckDuckGo's HTML page and returns 8 results.
@@ -101,18 +104,28 @@ folder it is started in. What follows is that file's own rules (its header, and 
   at each start, sent as a header. The window's page asks for it and is given it once; whoever asks
   after that is refused, so the token stands in no address and on no command line, where a command
   could read it from the list of processes. By its content security policy, the page runs scripts and
-  styles from the host alone and connects to nothing else.
+  styles from the host alone and connects to nothing else; in a frame it shows the preview's own server
+  (whose pictures it also shows) and, for a project's own server, `http://localhost`.
 - **What the model may do, and what you are asked first:**
   - reading (Read, Glob, Grep) inside the working folder is free; outside it, or through a link that
     leads out, it is asked, and an answer for the session allows that folder;
   - writing (Write, Edit) inside the folder is asked once a session; outside it, through a link out,
-    or in `.git` or `.claude`, never, whatever was allowed;
-  - every shell command is shown and asked; an answer for the session allows that exact text;
+    or in `.git` or `.claude` by any of their names, never, whatever was allowed;
+  - every shell command is shown and asked; an answer for the session allows that exact text; a
+    project's dev server started from the preview pane is shown and asked too, with every script of
+    its package that the start runs, and runs only while the package says what was shown;
   - every call of a tool of the MCP server the settings name is shown (the server, the tool, the
     arguments) and asked; an answer for the session allows that exact call; the search of its
     tools and their descriptions call nothing and are free;
-  - a fetch from the web is asked once a site; the host's own port and the engine's are never
-    fetched; a web search is free;
+  - a fetch from the web is asked once a site; no address of this PC or its network is fetched,
+    written as such or by a name that leads there, and no site on the port of the engine, the host
+    or the preview; a web search is free;
+  - a page in the preview pane (one the model wrote and shows, or a reply's code block) runs in a
+    sandboxed frame from a server of its own and, while the pane's switch **Network** is off, as it
+    is at each start, is kept to that server by a content security policy and two of the window's
+    switches; turned on, for the session, such a page may send what it read of the folder to any
+    site; `docs/app.md` ("Files beside the chat") says what still leaves with it off: names looked
+    up and connections opened without a request, WebRTC over TCP, and addresses at `localhost`;
   - in a folder that is your home folder, holds it, is a whole drive, belongs to Windows or to
     installed programs, or holds Keyhole itself, every read and every write is asked, one at a time;
   - the page has a switch that stops all asking.
@@ -120,7 +133,9 @@ folder it is started in. What follows is that file's own rules (its header, and 
   one of its own: the host sets `GIT_CEILING_DIRECTORIES` to Keyhole's folder for the commands it
   runs, and `code.sh` sets it for Claude Code, so a model's `git` there cannot add to, commit to or
   reset Keyhole's repository (`node app/tests/host.mjs` proves it on a scratch repository).
-- **Its log** to the terminal is counts and seconds, never what was said, a command or a path.
+- **Its log** to the terminal is counts and seconds, never what was said, a command or a path of
+  your work. The line of a failed update, or of a model file made on this PC that failed, carries
+  the error's own words, which may name a file of Keyhole's folder or of the temporary folder.
   Conversations are kept as files under `%LOCALAPPDATA%\Keyhole\chats`, written by the host alone.
 - **The Keyhole app** (`node app/main.mjs --app`, `Keyhole.cmd`): starting, stopping and
   restarting the engine, choosing a folder, changing a setting and opening Claude Code are calls
@@ -136,17 +151,42 @@ folder it is started in. What follows is that file's own rules (its header, and 
 
 ## Downloads
 
-The engine downloads nothing. The model files are downloaded by hand as `docs/setup.md` says for
-Qwen3.8-Flash-Next and `results/models.md` for the others; poppler (only for PDFs) as `docs/setup.md`
-says, with a SHA-256 to check there; llama.cpp (only to compare against) as `docs/benchmarks.md`
-says, with its zips' SHA-256 in `results/archive/baselines.md`. `qwen-fixed8`'s file of 0.38 GB is fetched,
-when you run it, by `lab/qfixed8.py --fetch` from the model's repository at the revision of
-`docs/setup.md`: range requests that send the file's address and the ranges and nothing else, a
-reply that is not the range asked for stops it, and so does a result without the SHA-256 that
-`docs/setup.md`, step 6, gives.
+The engine downloads nothing. The model files are downloaded by the app (below), or by hand as
+`docs/setup.md` says for Qwen3.8-Flash-Next and `results/models.md` for the others; poppler (only
+for PDFs) as `docs/setup.md` says, with a SHA-256 to check there; llama.cpp (only to compare
+against) as `docs/benchmarks.md` says, with its zips' SHA-256 in `results/archive/baselines.md`.
+`qwen-fixed8`'s file of 0.38 GB is fetched, when you run it, by `lab/qfixed8.py --fetch` from the
+model's repository at the revision of `docs/setup.md`: range requests that send the file's address
+and the ranges and nothing else, a reply that is not the range asked for stops it, and so does a
+result without the SHA-256 that `docs/setup.md`, step 6, gives.
+
+The app's own requests:
+
+- **Model files** (`app/models/download.mjs`), only when you click **Download**, or **Update** on a
+  file that has a newer release: each shard from its model's repository on Hugging Face at the
+  revision the app pins (`app/models/catalog.mjs`), checked against the SHA-256 that the catalog
+  gives for it before it takes its name; a shard that differs is deleted. The SHA-256 are in
+  Keyhole's own code, so a file changed on Hugging Face is refused (`docs/app.md`, "Models").
+- **The check for a newer release** (`app/host/updates.mjs`): while the setting **Check for updates**
+  is on, which it is unless you turn it off, the host asks GitHub's API once a launch for the latest
+  release of `iTroy0/Keyhole`. The request is the address and the headers `User-Agent: Keyhole` and
+  `Accept: application/vnd.github+json`. A release's notes are shown as text, and only addresses
+  under the repository's own releases are kept.
+- **The update in one click** (`app/host/update-install.mjs`), in a release's folder only, when you
+  click **Update**. What it trusts is GitHub's answer over HTTPS: the zip's address, its size and its
+  SHA-256 all come from that one answer (the SHA-256 is the digest GitHub reckons for the file that
+  was uploaded). The check of the size and the SHA-256 catches a download cut short or damaged, and
+  bytes other than the ones GitHub recorded. It does not catch a zip replaced on GitHub by someone
+  who can publish this repository's releases (a stolen token, a taken account), nor the answer of a
+  proxy whose certificate this PC trusts: GitHub, or the proxy, would give the SHA-256 of that zip.
+  Nothing is signed. This is the same trust as downloading the zip from the releases page by hand,
+  and after **Restart to update** the new `Keyhole.exe` and the host's scripts from that zip run
+  with your rights. A zip without a SHA-256 on GitHub is not installed, and one with a name outside
+  its one top folder is not unpacked. With **Check for updates** off, nothing is asked or
+  downloaded.
 
 ## Reporting a problem
 
-Version 0.1.0 is the only version. Please report a security problem through GitHub's private
-vulnerability reporting on this repository (its Security tab), not in a public issue, with what you
-saw and how to repeat it.
+Only the latest release is supported (`app/version.mjs` names the version of a copy): a fix comes in a new
+release. Please report a security problem through GitHub's private vulnerability reporting on this
+repository (its Security tab), not in a public issue, with what you saw and how to repeat it.

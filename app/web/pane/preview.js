@@ -1,8 +1,8 @@
 // The preview pane's Preview view: a file, or a reply's code block, as what it is. A page (HTML, with its CSS and scripts
 // from the folder) runs in a frame from the live preview's own server (host/preview.mjs), sandboxed with scripts alone (no
 // same origin), so that it cannot reach the app, its key or files outside the folder; "Sandboxed" says so, and the switch
-// "Network" says whether it may load and send beyond that server (off: the server gives it a policy that lets it do
-// neither). Markdown is drawn here as replies are (text nodes, never HTML: nothing in it runs); SVG and pictures as
+// "Network" says whether it may load and send beyond that server (off, as at each start: the server gives it a policy
+// that lets it do neither, and the sites it was kept from are named beside the switch). Markdown is drawn here as replies are (text nodes, never HTML: nothing in it runs); SVG and pictures as
 // pictures (an SVG's scripts do not run in one); JSON pretty-printed; CSV and TSV as a table; a PDF in the browser's own
 // viewer. A page is loaded again when a file of the folder changes (host/watch.mjs, pane.js); its errors and console.error
 // lines are counted under it, as its frame alone sends them. Widths: desktop (the pane's own), tablet (768 pixels) and
@@ -14,8 +14,9 @@
 // sandboxed with its own origin, which is never the app's (127.0.0.1), so that the dev server's own modules and live
 // reload work and the app stays out of its reach.
 import { coloured, prose } from "../ui/blocks.js";
-import { base, el, fill, sign } from "../ui/dom.js";
+import { base, el, exact, fill, sign } from "../ui/dom.js";
 import { page, post } from "../ui/page.js";
+import { question } from "../ui/question.js";
 import { endingOf, many, previewOf, sizeOf } from "./paths.js";
 
 const WIDTHS = [["desktop", "Desktop", 0], ["tablet", "Tablet", 768], ["phone", "Phone", 390]];
@@ -35,14 +36,24 @@ const badge = (words, says) => el("span", { class: "preview-badge", title: says 
 const strip = (tab, ...badges) => el("div", { class: "preview-address" }, sign("lock", 13),
     el("span", { class: "preview-path", title: tab.path }, tab.snippet ? `${tab.path}: a code block of a reply in this chat` : `${base(page.state.folder)}/${tab.path}`), badges);
 
-/** The switch of the page's network: on, it loads and sends as in a browser; off, nothing beyond the preview's server. */
-function network() {
-    const on = page.state.network !== false;
-    return el("button", { type: "button", role: "switch", class: "preview-badge network" + (on ? "" : " off"), "aria-checked": String(on), "data-name": "network",
-        title: on ? "The page may load from the internet (fonts, libraries) and send to it, as in a browser. Off: it loads and sends nothing beyond the folder's own server"
-            : "The page loads and sends nothing beyond the folder's own server: what it asks of the internet fails. On: as in a browser",
-        onclick: () => post("/api/preview-network", { on: !on }) }, on ? "Network on" : "Network off");
+/** The switch of the page's network: on, it loads and sends as in a browser; off (at each start), nothing beyond the
+ *  preview's server. Off, the sites the page tried to reach and was kept from (`tab.log.kept`) are named beside it, so
+ *  that a page that looks broken for want of a font or a library says why. */
+function network(tab) {
+    const on = page.state.network === true, kept = on ? [] : [...(tab.log?.kept ?? [])];
+    return [kept.length > 0 && el("span", { class: "preview-kept", "data-name": "kept", title: `The page tried to reach ${kept.join(", ")}: the network is off, so it reached none of them. Turn it on if you trust the page` },
+        `Kept from ${kept.slice(0, 2).join(", ")}${kept.length > 2 ? ` and ${many(kept.length - 2, "other")}` : ""}`),
+    el("button", { type: "button", role: "switch", class: "preview-badge network" + (on ? "" : " off"), "aria-checked": String(on), "data-name": "network",
+        title: on ? "The page may load from the internet (fonts, libraries) and send to it, as in a browser: what it read of the folder too. Off: it loads and sends nothing beyond the folder's own server"
+            : "The page loads and sends nothing beyond the folder's own server: what it asks of the internet fails. On, for this session: it may load and send as in a browser",
+        onclick: () => post("/api/preview-network", { on: !on }) }, on ? "Network on" : "Network off")];
 }
+/** "Open the page in the browser", where the network is on: there no frame holds the page, so nothing keeps it from going
+ *  to another address with what it knows, and the switch's "off" would not hold. */
+const opener = tab => page.state.network === true
+    ? el("a", { class: "icon-btn", href: urlOf(tab), target: "_blank", rel: "noopener noreferrer", "aria-label": "Open the page in the browser", title: "Open the page in the browser" }, sign("external", 15))
+    : el("button", { type: "button", class: "icon-btn", disabled: true, "aria-label": "Open the page in the browser",
+        title: "Turn the network on to open the page in the browser: there nothing would keep it from going to another site with what it read" }, sign("external", 15));
 
 /** The whole view of `tab` in the pane's `parts`; `ctx` is the pane's (pane.js). A page already in the frame stays as it
  *  is (a frame moved or built again would load the page again): only the bar and the foot are drawn anew. */
@@ -130,10 +141,13 @@ function tableView(tab, parts, f, drawn, scroll) {
 /** The frame of a page: the folder's, or a reply's code block, from the preview's server, sandboxed with scripts alone;
  *  a server's (`tab.server`) at its own address, sandboxed with its own origin too (its modules and its live reload need
  *  it), and with its forms. That origin is localhost's, never the app's 127.0.0.1, so the page cannot reach the app's
- *  page; the app's server refuses it (its Host and its origin are not the app's) and wants the token, which it has not. */
+ *  page; the app's server refuses it (its Host and its origin are not the app's) and wants the token, which it has not.
+ *  A server's frame is credentialless: its storage, cookies and service workers last only as long as the app's page, so
+ *  that what one project's page left at localhost:5173 (a service worker, above all) is not there for the next project
+ *  served at that port. */
 function frameOf(tab, title) {
     if (!tab.server) return el("iframe", { class: "preview-frame", title, sandbox: "allow-scripts", referrerPolicy: "no-referrer", src: urlOf(tab) });
-    const frame = el("iframe", { class: "preview-frame", title, sandbox: "allow-scripts allow-same-origin allow-forms", referrerPolicy: "no-referrer", src: tab.server.url });
+    const frame = el("iframe", { class: "preview-frame", title, credentialless: true, sandbox: "allow-scripts allow-same-origin allow-forms", referrerPolicy: "no-referrer", src: tab.server.url });
     frame.addEventListener("load", () => { if (tab.pv?.frame === frame) { tab.log.loaded = Date.now(); serverTold(tab); } });
     return frame;
 }
@@ -158,20 +172,20 @@ function pageView(tab, parts, ctx) {
         const net = el("span", { class: "network-slot" }), servers = el("div", { class: "preview-servers", role: "region", "aria-label": "Servers on this PC", hidden: true });
         v = tab.pv = { root: el("div", { class: "preview-view", "data-key": tab.key },
             strip(tab, badge("Sandboxed", "The page runs apart from the app: it cannot reach the app, its key or files outside the folder"), net), servers, stage, list), frame, device, stage, list, net, servers };
-        tab.log = { errors: 0, warnings: 0, lines: [], loaded: 0, at: Date.now() };
+        tab.log = { errors: 0, warnings: 0, lines: [], kept: new Set(), loaded: 0, at: Date.now() };
         new ResizeObserver(() => fit(tab)).observe(stage);
         fill(parts.body, v.root);
         if (tab.serversOpen) serversBar(tab, true);
     }
     v.ctx = ctx;
     shown = { tab, parts };
-    fill(v.net, network());
+    fill(v.net, network(tab));
     v.serversButton = el("button", { type: "button", class: "icon-btn", "aria-pressed": String(!!tab.serversOpen), "aria-label": "Show a page from a server on this PC",
         title: "Show a page from a server on this PC: a build tool's dev server (Vite's, for one) runs a page's sources, which the folder's own server gives as they are",
         "data-name": "servers", onclick: () => serversBar(tab, !tab.serversOpen) }, sign("server", 15));
     fill(parts.tools, devices(tab, parts), v.serversButton,
         el("button", { type: "button", class: "icon-btn", "aria-label": "Load the page again", title: "Load the page again", onclick: () => reload(tab, []) }, sign("reload", 15)),
-        el("a", { class: "icon-btn", href: urlOf(tab), target: "_blank", rel: "noopener noreferrer", "aria-label": "Open the page in the browser", title: "Open the page in the browser" }, sign("external", 15)));
+        v.opener = opener(tab));
     // The foot's parts are changed in place as the page's messages come, so that the console's button keeps its focus.
     v.says = el("span", { class: "foot-says" });
     v.count = el("button", { type: "button", class: "btn small console-count", "aria-controls": "preview-console", onclick: () => { v.list.hidden = !v.list.hidden; told(tab, parts); } });
@@ -186,14 +200,14 @@ function pageView(tab, parts, ctx) {
 export function reload(tab, after) {
     const old = tab.pv?.frame;
     if (!old?.isConnected) return;
-    tab.log = { errors: 0, warnings: 0, lines: [], loaded: 0, at: Date.now() };
+    tab.log = { errors: 0, warnings: 0, lines: [], kept: new Set(), loaded: 0, at: Date.now() };
     tab.after = after;
     const frame = frameOf(tab, old.title);
     tab.pv.frame = frame; // before the frame is in the page, whose load may be heard at once
     old.replaceWith(frame);
     fit(tab);
     if (tab.server) serverTold(tab);
-    else if (shown?.tab === tab) { fill(tab.pv.net, network()); told(tab, shown.parts); }
+    else if (shown?.tab === tab) { fill(tab.pv.net, network(tab)); tab.pv.opener?.replaceWith(tab.pv.opener = opener(tab)); told(tab, shown.parts); }
 }
 
 /** The bar's lamp and the foot: when the page was loaded and why, and its console's count, which opens its lines. */
@@ -215,8 +229,9 @@ function told(tab, parts) {
 /** The bar of servers over a page (`open`), or none: why a page may need its own server (where a build tool's source of
  *  it could not load, `tab.hinted`); the servers on this PC that began to listen since the app started, the working
  *  folder's own first, each shown in a tab of its own with a click; where none of the folder's runs, the dev script of the
- *  page's package (the host's /api/servers), which a click starts (/api/servers/start) and shows; and a port to name where
- *  the one wanted is not listed. Opened by itself (`auto`), it shows the folder's server at once where exactly one runs. */
+ *  page's package (the host's /api/servers), which a click puts in the question a command gets (the command and every
+ *  script of the package it runs), whose Start starts what was shown (/api/servers/start) and shows it; and a port to
+ *  name where the one wanted is not listed. Opened by itself (`auto`), it shows the folder's server at once where exactly one runs. */
 let asked = 0; // the last list asked for: an answer to an older ask is dropped
 function serversBar(tab, open, { auto = false } = {}) {
     const v = tab.pv;
@@ -237,15 +252,24 @@ function serversBar(tab, open, { auto = false } = {}) {
     const start = el("div", { class: "server-start" }), said = el("p", { class: "server-said", role: "status", hidden: true });
     const port = el("input", { type: "number", min: "1", max: "65535", placeholder: "Port", "aria-label": "A port of this PC", title: "A port of this PC, if the server is not listed: one that ran before the app started",
         onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); show({ port: port.value }); } } });
+    // The start of the page's dev script: first its question, as a command's (ui/question.js), which shows the command
+    // and every script of the package it runs; its Start starts exactly what was shown, which the host checks.
+    const offer = script => fill(start, el("button", { type: "button", class: "btn small primary", "data-name": "server-start", title: `Shows what ${script.command} runs${script.dir ? ` in ${script.dir}` : ""}, before it runs`,
+        onclick: () => ask(script, { id: `server ${Date.now()}`, name: "Bash", input: { command: script.subject }, ask: { kind: "server", key: script.subject, session: false } }) }, `Start ${script.command}`),
+        el("span", { class: "server-what" }, exact(script.dir ? `in ${script.dir}: ${script.text}` : script.text)));
+    const ask = (script, item) => {
+        fill(start, question(item, { again: () => start.isConnected && start.contains(start.querySelector(".ask")) && ask(script, item),
+            answer: choice => (choice === "deny" ? offer(script) : begin(script)) }));
+        start.scrollIntoView({ block: "nearest" }); // in the bar's own scroll, under a long list of servers
+    };
     const begin = script => {
-        const button = start.querySelector("button");
-        if (button) [button.disabled, button.textContent] = [true, `Starting ${script.command}…`];
+        fill(start, el("span", { class: "server-none" }, `Starting ${script.command}…`));
         said.hidden = true;
-        post("/api/servers/start", { path: page }).then(answer => {
+        post("/api/servers/start", { path: page, shown: script.subject }).then(answer => {
             if (answer.status === 200) return show({ ...answer.server, cmd: answer.server.command, started: true });
             if (!said.isConnected) return;
             [said.hidden, said.textContent] = [false, `It did not start: ${answer.error}.`];
-            if (button) [button.disabled, button.textContent] = [false, `Start ${script.command}`];
+            look(); // the package as it is now, which may be other than what was shown
         });
     };
     const look = () => {
@@ -261,11 +285,9 @@ function serversBar(tab, open, { auto = false } = {}) {
                     el("button", { type: "button", class: "btn small", "data-port": String(s.port), title: `Show ${s.url} here`, onclick: () => show(s) }, `localhost:${s.port}`),
                     s.mine && el("span", { class: "server-tag" }, s.started ? "started here" : "this folder's"),
                     el("span", { class: "server-what", title: s.cmd || s.name }, `${s.name || "a program"} (pid ${s.pid})${s.cmd ? ": " + s.cmd : ""}`))));
-            // The page's own dev script, where none of the folder's servers runs: a click starts it.
-            if (script && !mine.length) fill(start, script.installed
-                ? [el("button", { type: "button", class: "btn small primary", "data-name": "server-start", title: `Runs ${script.command}${script.dir ? ` in ${script.dir}` : ""} (${script.text}), as the model's commands run; it ends with the app`,
-                    onclick: () => begin(script) }, `Start ${script.command}`), el("span", { class: "server-what" }, script.dir ? `in ${script.dir}: ${script.text}` : script.text)]
-                : el("span", { class: "server-none" }, `The project has a ${script.command} script, but its packages are not installed: ask the model to install them, then look again.`));
+            // The page's own dev script, where none of the folder's servers runs: a click asks, as a command is asked.
+            if (script && !mine.length) script.installed ? offer(script)
+                : fill(start, el("span", { class: "server-none" }, `The project has a ${script.command} script, but its packages are not installed: ask the model to install them, then look again.`));
             // Opened by itself: the folder's one server is shown at once, without the focus.
             if (auto && !tab.autoShown && mine.length === 1) { tab.autoShown = true; show(mine[0], { focus: false }); }
         });
@@ -330,12 +352,27 @@ function fit(tab) {
     v.device.dataset.scale = v.device.title = scale < 1 ? `${px} pixels wide, shown at ${Math.round(scale * 100)}%` : `${px} pixels wide`;
 }
 
-// The page's own words, from its frame alone (a sandboxed frame's origin is "null"): its errors and warnings, and that it
-// has loaded.
+/** A site the shown page was kept from (its address, from the page's probe or the app's own policy), named beside the
+ *  network's switch: at most 50 a load. */
+function kept(address) {
+    const tab = shown?.tab;
+    let site;
+    try { site = new URL(address).host; } catch { return; }
+    if (!tab?.pv || !site || tab.log.kept.has(site) || tab.log.kept.size >= 50) return;
+    tab.log.kept.add(site);
+    fill(tab.pv.net, network(tab));
+}
+// The app's page keeps a frame from going to any address but the preview's server and localhost (host/server.mjs): the
+// shown page's attempt to go elsewhere is named too.
+document.addEventListener("securitypolicyviolation", e => { if (e.effectiveDirective === "frame-src" && page.state.network !== true) kept(e.blockedURI); });
+
+// The page's own words, from its frame alone (a sandboxed frame's origin is "null"): its errors and warnings, that it
+// has loaded, and the addresses its network's policy kept it from.
 addEventListener("message", e => {
     const tab = shown?.tab;
     if (!tab?.pv || e.source !== tab.pv.frame.contentWindow || e.origin !== "null" || e.data?.keyhole !== "console") return;
     const { kind, text } = e.data;
+    if (kind === "kept") return kept(String(text ?? ""));
     if (kind === "loaded") tab.log.loaded = Date.now();
     else if (kind === "error" || kind === "warn") {
         if (tab.log.lines.length < 200) tab.log.lines.push([kind, String(text ?? "").slice(0, 1000)]);

@@ -143,7 +143,7 @@ function call(item, n) {
         if (item.undone) body.push(el("p", { class: "ask-why" }, "Undone: the file is as it was before this call. The model is told with your next message."));
     }
     const verb = item.name.startsWith("mcp__") ? "MCP" : VERBS[item.name] ?? item.name;
-    const line = [el("span", { class: "verb" }, verb), el("span", { class: "about" }, exact(String(about(item.name, a)).split("\n")[0])),
+    const line = [el("span", { class: "verb", "data-verb": verb }, verb), el("span", { class: "about" }, exact(String(about(item.name, a)).split("\n")[0])),
         el("span", { class: "went " + (item.job && item.state === "done" ? jobKind(item.job) : item.state) + (item.undone ? " undone" : "") }, outcome(item)), opener(item)];
     // Open by itself: a question, a failure, a command while it runs (in the background too), a file while the model writes it.
     const live = item.job?.state === "running";

@@ -19,6 +19,24 @@ pub(super) struct Back {
     pub(super) buffer: Buffer,
     pub(super) at: *const u8,
     pub(super) event: vk::Event,
+    /// The copies of the last call that reset `event` set it once they are done (`reset`).
+    pub(super) owed: bool,
+}
+
+impl Back {
+    /// Readies `event` for a call's copies out of VRAM, which set it behind the last of them:
+    /// once the copies of the call before have set it, resets it. Those may still run on the
+    /// copy engine when the next call comes (`moves_dma`; a call whose experts arrive late has
+    /// them waited for only by the mover), and their set after the reset would tell the store
+    /// that this call's copies are there before they are. Where they are done, as they are by
+    /// the next call but where the copy engine runs late, it waits for nothing.
+    pub(super) fn reset(&mut self, gpu: &Gpu) {
+        while self.owed && !gpu.is_set(self.event) {
+            std::hint::spin_loop();
+        }
+        gpu.reset(self.event);
+        self.owed = true;
+    }
 }
 
 /// A checkpoint that stays whatever `leaves` says (`Qwen4::pin`), for a caller that knows where
@@ -53,8 +71,9 @@ impl Qwen4 {
         }
         self.gpu.submit([enc.finish()]);
         self.kvram_back(0); // KEYHOLE_KVRAM: the attention's own kernels again
-        self.gpu.wait();
+        self.gpu.wait(); // also what a run that failed half way left on the queue (`rewind`)
         (self.pos, self.before, self.broken, self.ring, self.guess) = (0, [None; 2], false, 0, None);
+        self.behind_made = None;
         if let Some(lookup) = &mut self.lookup {
             lookup.cut(0);
         }
@@ -149,8 +168,19 @@ impl Qwen4 {
     /// After a step or batch that failed half way likewise: a checkpoint is all that reset
     /// zeroes, as it was at its position. A position past the current one is already gone back
     /// to.
+    ///
+    /// A run that failed half way returned with its work still on the GPU's queue: the layers
+    /// after the one whose CPU part failed (which `cpu_part` let go by setting their events), and
+    /// where its commands were made ahead, its output. The next run resets the events that work
+    /// waits for and sets, and reads what it writes into RAM, so it is waited for here, before
+    /// this returns; with it the commands made during that run for calls that did not come are
+    /// let go. Only after a failure: going back otherwise waits for nothing.
     pub fn rewind(&mut self, pos: usize) -> usize {
         if pos < self.pos || self.broken {
+            let failed = self.broken;
+            if failed {
+                self.behind_made = None;
+            }
             while self.checkpoints.last().is_some_and(|c| c.pos > pos) {
                 self.spare.extend(self.checkpoints.pop().map(|c| c.state));
             }
@@ -168,6 +198,9 @@ impl Qwen4 {
                 from += one;
             }
             self.gpu.submit([enc.finish()]);
+            if failed {
+                self.gpu.wait(); // `reset` waits too, where there is no checkpoint
+            }
             (self.pos, self.before, self.broken, self.ring, self.guess) = (c.pos, c.before, false, 0, None);
             self.kvram_back(self.pos); // KEYHOLE_KVRAM: the blocks taken back leave the cache
             if let Some(lookup) = &mut self.lookup {
@@ -246,5 +279,83 @@ impl Qwen4 {
         assert!(self.slot.iter().enumerate().all(|(id, &slot)| slot == NONE || slot as usize >= below(self.first, one, self.ones[id / experts]) || Some(self.home[id / experts]) == lent), "an expert is back where the keys go");
         self.lent_right();
         Ok(read + self.store.restore()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Back::reset` resets `back`'s event only once the copies of the call before have set it: the
+    /// first call's copies out of VRAM still on the copy engine (a copy of 256 MiB, some
+    /// milliseconds) when the next call resets the event, the event is not set once they are done.
+    /// Reset at once, the copy engine's set after it would say that the next call's copies are there.
+    #[test]
+    fn backs_event_is_reset_after_the_copies_before_have_set_it() {
+        let gpu = Gpu::new().unwrap();
+        let Some(dma) = gpu.dma.as_ref() else { return }; // no copy engine: the copies out run on wgpu's queue, in order
+        let bytes = 256 << 20;
+        let (Some((a, from, a_memory)), Some((b, to, b_memory))) = (gpu.vram_raw(bytes), gpu.vram_raw(bytes)) else { return };
+        let (buffer, at, _) = gpu.host_raw(4096, true);
+        let mut back = Back { buffer, at: at as *const u8, event: gpu.event(), owed: false };
+        back.reset(&gpu); // the first call: no copies before it
+        // Safety: both buffers live until the copy is waited for below, and nothing else touches them.
+        let first = unsafe { dma.copy(&[(from, 0, to, 0, bytes)], Some(back.event)) };
+        back.reset(&gpu); // the next call, at once
+        dma.wait(first);
+        assert!(!gpu.is_set(back.event), "the first call's copies set the event after the next call reset it");
+        (drop(a), drop(b), gpu.wait());
+        (gpu.free(a_memory), gpu.free(b_memory));
+    }
+
+    /// A written token's run that fails half way, as a drive's error fails it, and the runs after
+    /// it once `rewind` has gone back: the GPU's queue holds nothing of the failed run when `rewind`
+    /// returns, and every token written after it gets the logits a fresh run of the same tokens
+    /// gives, to the bit. Runs whose commands were made ahead (one submission) and runs whose
+    /// commands are made as they go (submissions of 1, 2, 4, ... layers: those made ahead let go
+    /// first), the first token after the prompt and later ones, each failing in an early layer, a
+    /// middle one or the last. With no expert moving
+    /// (`still`), as the gates run. Needs the model, so it runs only when asked:
+    /// KEYHOLE_TEST_MODEL names a file of Qwen4-35B-A3B and KEYHOLE_TEST_WARM its warm-up's routing,
+    /// then `cargo test --release --offline --manifest-path engine/Cargo.toml -- --ignored --exact
+    /// qwen4::keep::tests::a_run_after_a_failed_one_computes_what_a_fresh_one_does --nocapture`.
+    #[test]
+    #[ignore]
+    fn a_run_after_a_failed_one_computes_what_a_fresh_one_does() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let named = |name: &str| std::env::var_os(name).unwrap_or_else(|| panic!("{name} names the file"));
+        let (model, warm) = (named("KEYHOLE_TEST_MODEL"), named("KEYHOLE_TEST_WARM"));
+        let mut m = Qwen4::open(Path::new(&model), &Trace::read(Path::new(&warm)).unwrap(), 9e9, 20_000_000_000, 4096, 64).unwrap();
+        m.still = true;
+        let prompt: Vec<u32> = (0..40).map(|i| 1000 + 997 * i).collect();
+        let next: Vec<u32> = (0..6).map(|i| 2000 + 1009 * i).collect();
+        let written = |m: &mut Qwen4| -> Vec<u64> { next.iter().map(|&t| fnv_f(m.step(t).unwrap())).collect() };
+        let fresh = |m: &mut Qwen4| {
+            m.reset();
+            m.batch(&prompt, false).unwrap();
+            written(m)
+        };
+        let want = fresh(&mut m);
+        assert_eq!(fresh(&mut m), want, "two fresh runs of the same tokens differ: nothing to hold the others against");
+        let last = m.layers - 1;
+        for (k, l, ahead) in [(0, 1, true), (0, last, true), (1, 1, true), (1, 20, true), (1, last, true), (3, 0, true), (0, 1, false), (1, 20, false), (2, last, false)] {
+            m.reset();
+            m.batch(&prompt, false).unwrap();
+            for i in 0..k {
+                assert_eq!(fnv_f(m.step(next[i]).unwrap()), want[i]);
+            }
+            if !ahead {
+                m.ahead.clear();
+            }
+            let made = m.ahead.iter().filter(|a| a.done == m.layers).count();
+            cpu_part::FAIL.store(l + 1, SeqCst);
+            let failed = m.step(next[k]).map(|_| ()).unwrap_err();
+            assert_eq!(cpu_part::FAIL.load(SeqCst), 0, "the run failed before layer {l}: {failed}");
+            let at = m.rewind(m.pos);
+            assert!(m.gpu.device.poll(wgpu::Maintain::Poll).is_queue_empty(), "token {k}, layer {l}: the failed run's work is on the GPU's queue after `rewind`");
+            assert_eq!(at, prompt.len(), "back to where the prompt ends");
+            assert_eq!(written(&mut m), want, "token {k}, layer {l}: the tokens after the failure");
+            println!("token {k} failed in layer {l} ({made} runs' commands made ahead for it): the GPU idle after `rewind`, the {} tokens after it as a fresh run's", next.len());
+        }
     }
 }

@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// The tokens the head drafts over with KEYHOLE_HEAD_LIST=K (`k`): the first K of the vocabulary by number and every
+/// control and user-defined token (the chat format's, the tool calls', the thinking tags); none for 0, which is all of
+/// the vocabulary, as the launchers take it. A token outside the list is never drafted; the model checks every draft,
+/// so the text is the same. The head's output matrix then holds the list's rows alone (`Head::list`). At 65,536 the
+/// code reply gains 3 to 7%, prose and the code reply with the Swift adapter do not (results/qwen.md, "The head's
+/// drafts over a list of tokens").
+pub(super) fn head_list(k: &str, vocab: usize, token_types: &[u32]) -> io::Result<Option<Vec<u32>>> {
+    let k: usize = k.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("KEYHOLE_HEAD_LIST is {k:?}: it takes a number of tokens, such as 65536, or 0 for all")))?;
+    Ok((k > 0).then(|| (0..vocab as u32).filter(|&t| (t as usize) < k || matches!(token_types.get(t as usize), Some(3 | 4))).collect()))
+}
+
 /// Tensors of one type, one after another, as one buffer the kernels read: Q8_0, IQ4_NL and Q4_0
 /// split (kernels::split: the scales behind the codes), F16 widened to f32, f32 and BF16 as stored,
 /// K-quants and IQ4_XS as kquant_kernels::pack lays them out (quants.rs).
@@ -118,6 +129,9 @@ impl Qwen4 {
     /// context (lookup.rs; 0: none).
     #[allow(clippy::too_many_arguments)]
     pub fn open_with(path: &Path, warm: &Trace, vram_bytes: f64, ram_bytes: usize, ctx: usize, batch_max: usize, budget: Option<usize>, by_worth: bool, head: Option<(&Path, usize, usize)>) -> io::Result<Qwen4> {
+        if ctx == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a context of 0 positions: it takes 1 or more"));
+        }
         let mut g = gguf::read(path)?;
         let t_open = Instant::now(); // with KEYHOLE_TIMES, the load says where its time went
         // KEYHOLE_FIXED8=FILE: the tensors FILE holds, in their packing, in place of the model file's. FILE is
@@ -127,7 +141,7 @@ impl Qwen4 {
         // its packing; the experts stay as the file has them. The output moves, towards the 8-bit file's
         // (results/qwen-mixed.md). Unset or 0, nothing here changes.
         if let Some(file) = std::env::var_os("KEYHOLE_FIXED8").filter(|f| !f.is_empty() && f != "0") {
-            let side = gguf::read(Path::new(&file)).map_err(|e| io::Error::other(format!("KEYHOLE_FIXED8: {}: {e}", Path::new(&file).display())))?;
+            let side = gguf::read(Path::new(&file)).map_err(|e| io::Error::new(e.kind(), format!("KEYHOLE_FIXED8: {e}")))?;
             let (held, before) = (side.tensors.len(), g.tensors.len());
             let taken = g.take(side, |name, _, _| !name.contains("_exps."));
             assert!(taken == held && g.tensors.len() == before, "KEYHOLE_FIXED8: {} of the {held} tensors in {} are not tensors of this model but its experts", held - taken, Path::new(&file).display());
@@ -153,6 +167,10 @@ impl Qwen4 {
                 }
             }
             g.lora = Some(lora);
+        }
+        g.readable()?; // a tensor of a type the engine does not read, named here and not part way through the load
+        if head.is_some() {
+            super::draft::check_floors()?; // the head's floors as KEYHOLE_SURE and the others set them, or the variable named
         }
         let ram_given = ram_bytes;
         let ram_bytes = super::kvram::ram_left(&g, ctx, ram_bytes)?; // KEYHOLE_KVRAM: less the keys' pool
@@ -279,7 +297,7 @@ impl Qwen4 {
             gguf::Q8_0 => q8(make, rows, cols),
             gguf::IQ4_NL => iq4(make, rows, cols),
             gguf::BF16 => product(make, "BF16 products", k::bf16s, rows, cols, 1), // unsloth's files' ple_key and ple_value (docs/quants.md)
-            t => panic!("a tensor of ggml type {t} where the engine reads IQ4_NL, Q8_0 or BF16"),
+            t => panic!("a mixer's or the n-gram layer's tensor in {} where the engine reads IQ4_NL, Q8_0 or BF16", gguf::type_name(t)),
         };
         let ffn_down = by_type(&mut make, ffn_down_t, low + inject, dd);
         let up_iq4 = by_type(&mut make, if ffn_up_k.is_some() { out_up_t } else { ffn_up_t }, dd, low); // hc_ffn_up and output_hc_up
@@ -411,7 +429,7 @@ impl Qwen4 {
         let experts_or_cpu = |name: &str| name.ends_with("_exps.weight") || name == "token_embd.weight" || name == "per_layer_token_embd.weight" || beyond(name); // the store's, and the CPU's two tables
         let cpu = |name: &str| name == "token_embd.weight"; // the head's experts are all in VRAM, its table in RAM
         let asked = std::env::var("KEYHOLE_LEND").ok().and_then(|n| n.parse::<usize>().ok()).filter(|_| batch_max >= LEND_FROM).map_or(0, |n| n.min(ctx));
-        let head_file = head.map(|(path, _, _)| gguf::read(path)).transpose()?; // read once: here, and to load the head
+        let head_file = head.map(|(path, _, _)| gguf::read(path).and_then(|g| g.readable().map(|_| g))).transpose()?; // read once: here, and to load the head
         let (weights, head_weights) = if asked > LEND_FROM { (stored(&g, &experts_or_cpu), head_file.as_ref().map(|hg| stored(hg, &cpu))) } else { (0, None) };
         let head_stored = head_file.as_ref().map(|hg| stored(hg, &cpu)); // for KEYHOLE_VRAM_WATCH's ledger
         let (vram, keys_least) = (gpu.vram(), (2 * z.attention * kv_floats * 4) as u64);
@@ -547,16 +565,11 @@ impl Qwen4 {
             None => gguf::Q4_0,
         };
         let head_q8 = head_typ == gguf::Q8_0;
-        // With KEYHOLE_HEAD_LIST=K, the head's logits are those of a list of tokens only: the first
-        // K of the vocabulary by number and every control and user-defined token (the chat format's,
-        // the tool calls', the thinking tags). A token outside the list is never drafted; the model
-        // checks every draft, so the text is the same. Its output matrix then holds the list's rows
-        // alone (`Head::list`). At 65,536 the code reply gains 3 to 7%, prose and the code reply with
-        // the Swift adapter do not (results/qwen.md, "The head's drafts over a list of tokens").
-        let head_list: Option<Vec<u32>> = head.and(std::env::var("KEYHOLE_HEAD_LIST").ok()).map(|k| {
-            let k: usize = k.parse().expect("KEYHOLE_HEAD_LIST takes a number of tokens");
-            (0..vocab as u32).filter(|&t| (t as usize) < k || matches!(g.token_types.get(t as usize), Some(3 | 4))).collect()
-        });
+        // With KEYHOLE_HEAD_LIST=K, the head's logits are those of a list of tokens only (`head_list`).
+        let head_list = match head.and(std::env::var("KEYHOLE_HEAD_LIST").ok()) {
+            Some(k) => head_list(&k, vocab, &g.token_types)?,
+            None => None,
+        };
         let head_rows = head_list.as_ref().map_or(vocab, |list| list.len());
         let head_kernels = head.map(|_| {
             let shapes = [(d, d), (low + inject, dd), (dd, low), (low, dd), (qkv_row, d), (d, heads * dim), (2 * ff, d), (d, ff), (head_rows, d)];
@@ -1626,7 +1639,7 @@ impl Qwen4 {
             false => {
                 let ((buffer, at, raw), event) = (gpu.host_raw((moved_room * one) as u64, true), gpu.event());
                 store.copies_from(gpu.watcher(event));
-                Some((Back { buffer, at: at as *const u8, event }, raw))
+                Some((Back { buffer, at: at as *const u8, event, owed: false }, raw))
             }
         };
         let (back, back_raw) = back.map_or((None, None), |(back, raw)| (Some(back), Some(raw)));

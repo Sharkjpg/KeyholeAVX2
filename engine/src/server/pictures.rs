@@ -20,8 +20,9 @@ use std::time::Instant;
 pub const PICTURE_TOKENS: usize = 1024;
 
 /// What the server sees pictures with (`Server::sees`): the model's vision part, read when the first
-/// picture comes that the server has no rows of and kept from then on (834 MB of RAM, and some 95 MB of VRAM
-/// beside the 1.2 GB the app leaves free; reading it again took 0.33 to 0.61 s a new picture); and the rows of
+/// picture comes that the server has no rows of and kept from then on (834 MB of RAM, and 224 MB of VRAM for
+/// pictures of 1,024 tokens, where the launchers and the app leave 0.6 GB free; when it was let go after each
+/// request, reading it again took 0.33 to 0.61 s a new picture); and the rows of
 /// the last request's pictures, by the hash of their bytes. A client sends the whole conversation every time,
 /// so a picture is encoded once for as long as the conversation holds it. A token's row is 10 KB: 10 MB for a
 /// picture at the cap.
@@ -39,7 +40,7 @@ impl Eyes {
 }
 
 /// A picture of a request, looked at (`look`): the hash of its bytes, its grid of tokens (nx, ny), and its
-/// pixels (width, height, RGB) if the server has no rows of it.
+/// pixels (width, height, RGB) at the size the encoder takes, if the server has no rows of it.
 pub(super) struct Look {
     pub(super) hash: u64,
     pub(super) grid: [usize; 2],
@@ -49,6 +50,17 @@ pub(super) struct Look {
 /// The member `look` writes into a picture's part of a request: its grid of tokens, [nx, ny], or [0, 0] for
 /// one that could not be read. A client's own member of that name is taken out.
 pub(super) const GRID: &str = "keyhole_grid";
+
+/// The most pictures a request may hold where the server sees them. Each one new to the server is decoded (a
+/// second or two for one of 100 megapixels) and held at its size for the encoder (3 MB at 1,024 tokens) until the
+/// prompt's pictures are encoded, and a body of 512 MB holds hundreds of thousands of small ones. 256 is a
+/// context of 262,144 tokens full of pictures at their 1,024 tokens (`PICTURE_TOKENS`), with no room for text.
+pub(super) const MOST_PICTURES: usize = 256;
+
+/// The refusal of a request with `count` pictures, more than `MOST_PICTURES`.
+pub(super) fn too_many(count: usize) -> String {
+    format!("a request may hold at most {MOST_PICTURES} pictures, and this one holds {count}")
+}
 
 /// The bytes of base64 text (RFC 4648, either alphabet), its padding and line breaks left out; None if
 /// anything else is in it.
@@ -161,15 +173,28 @@ fn pictures_in(content: &mut Json, each: &mut dyn FnMut(&mut Json)) {
 /// user's message or a tool's result its grid of tokens (`GRID`), from which the prompt has the picture's
 /// tokens there (`content`, `qwen::render`), and returns them in the prompt's order. A picture the server
 /// has rows of (`Eyes::seen`, by the hash of its bytes) is not decoded again; another is decoded from the
-/// request's bytes, by Windows' decoder, and sized as the encoder will size it (`vision::target_size`, at
-/// most `Eyes::cap` tokens). One that cannot be read (not base64, no format Windows decodes, a strip so
-/// long that the size rule's smallest side takes it past the cap) gets the grid [0, 0] and is a line of
-/// text, as every picture is without `eyes`: a request is not refused for what a tool returned.
-pub(super) fn look(eyes: Option<&Eyes>, body: &mut Json) -> Vec<Look> {
+/// request's bytes, by Windows' decoder, and resized at once to the size the encoder takes
+/// (`vision::target_size`, at most `Eyes::cap` tokens; `vision::resize`, which the encoder would have done),
+/// so that a request's pictures are held at that size, never all at their own. One that cannot be read (not
+/// base64, no format Windows decodes, a strip so long that the size rule's smallest side takes it past the
+/// cap) gets the grid [0, 0] and is a line of text, as every picture is without `eyes`: a request is not
+/// refused for what a tool returned. A request with more than `MOST_PICTURES` pictures for `eyes` is: the
+/// count, before any picture is decoded.
+pub(super) fn look(eyes: Option<&Eyes>, body: &mut Json) -> Result<Vec<Look>, usize> {
     let mut looks = vec![];
-    let Some(Json::Array(messages)) = member(body, "messages") else { return looks };
+    let Some(Json::Array(messages)) = member(body, "messages") else { return Ok(looks) };
+    let sees = |m: &Json| eyes.filter(|_| matches!(m.get("role").and_then(Json::str), Some("user" | "tool")));
+    let mut count = 0;
+    for m in messages.iter_mut().filter(|m| sees(&**m).is_some()) {
+        if let Some(content) = member(m, "content") {
+            pictures_in(content, &mut |_| count += 1);
+        }
+    }
+    if count > MOST_PICTURES {
+        return Err(count);
+    }
     for m in messages {
-        let sees = eyes.filter(|_| matches!(m.get("role").and_then(Json::str), Some("user" | "tool")));
+        let sees = sees(&*m);
         let Some(content) = member(m, "content") else { continue };
         pictures_in(content, &mut |part| {
             let read = sees.and_then(|eyes| {
@@ -186,7 +211,11 @@ pub(super) fn look(eyes: Option<&Eyes>, body: &mut Json) -> Vec<Look> {
                 }
                 let (w, h, rgb) = vision::decode(&bytes).ok()?;
                 let (w2, h2) = vision::target_size(w, h, vision::MIN_TOKENS, eyes.cap);
-                (w2 / 32 * (h2 / 32) <= eyes.cap).then(|| Look { hash, grid: [w2 / 32, h2 / 32], pixels: Some((w, h, rgb)) })
+                if w2 / 32 * (h2 / 32) > eyes.cap {
+                    return None;
+                }
+                let rgb = if (w2, h2) == (w, h) { rgb } else { vision::resize(&rgb, w, h, w2, h2) };
+                Some(Look { hash, grid: [w2 / 32, h2 / 32], pixels: Some((w2, h2, rgb)) })
             });
             let Json::Object(members) = part else { return };
             members.retain(|(k, _)| k != GRID);
@@ -197,7 +226,7 @@ pub(super) fn look(eyes: Option<&Eyes>, body: &mut Json) -> Vec<Look> {
             looks.extend(read);
         });
     }
-    looks
+    Ok(looks)
 }
 
 /// Where each picture of a request stands in its prompt: the places of the runs of the picture's token
@@ -261,7 +290,7 @@ impl Server {
                         eyes.vision = Some(vision?);
                         read_s = Some(t0.elapsed().as_secs_f64());
                     }
-                    let (rows, report) = eyes.vision.as_ref().expect("read above").encode(gpu, rgb, *w, *h, eyes.cap);
+                    let (rows, report) = eyes.vision.as_ref().expect("read above").encode_sized(gpu, rgb, *w, *h);
                     assert!([rows.nx, rows.ny] == l.grid, "the encoder sized a picture otherwise than the prompt has it");
                     peak = peak.max(report.peak_vram);
                     Rc::new(rows.rows)
@@ -290,7 +319,7 @@ impl Server {
     /// A request's body, its pictures looked at (`look`).
     pub(super) fn looked(&self, body: &[u8]) -> Result<(Json, Vec<Look>), String> {
         let mut body = parse(body)?;
-        let looks = look(self.eyes.as_ref(), &mut body);
+        let looks = look(self.eyes.as_ref(), &mut body).map_err(too_many)?;
         Ok((body, looks))
     }
 }
@@ -309,14 +338,71 @@ pub fn picture_costs(body: &[u8]) -> [f64; 3] {
     }).fold(f64::INFINITY, f64::min);
     let parsed = best(&mut |_| drop(std::hint::black_box(parse(body).expect("the body"))));
     let mut eyes = Eyes::new(PathBuf::new(), PICTURE_TOKENS);
-    let first = look(Some(&eyes), &mut json.clone());
+    let first = look(Some(&eyes), &mut json.clone()).expect("pictures the server takes");
     eyes.seen = first.iter().map(|l| (l.hash, Picture { at: 0, nx: l.grid[0], ny: l.grid[1], rows: Default::default() })).collect();
     let bytes = best(&mut |mut copy| {
         TEXTS.lock().expect("the texts").clear();
-        std::hint::black_box(look(Some(&eyes), &mut copy));
+        _ = std::hint::black_box(look(Some(&eyes), &mut copy));
     });
     let texts = best(&mut |mut copy| drop(std::hint::black_box(look(Some(&eyes), &mut copy))));
-    let again: Vec<u64> = look(Some(&eyes), &mut json.clone()).iter().map(|l| l.hash).collect();
+    let again: Vec<u64> = look(Some(&eyes), &mut json.clone()).expect("pictures the server takes").iter().map(|l| l.hash).collect();
     assert_eq!(again, first.iter().map(|l| l.hash).collect::<Vec<u64>>(), "the same pictures by their texts");
     [parsed, bytes, texts]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::qwen4_vision::tests::png;
+
+    /// Base64 text of `bytes`, without padding (`base64` reads it either way).
+    fn base64_of(bytes: &[u8]) -> String {
+        const SIXES: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        bytes.chunks(3).flat_map(|c| {
+            let n = c.iter().fold(0u32, |n, &b| n << 8 | b as u32) << (8 * (3 - c.len()));
+            (0..=c.len()).map(move |k| SIXES[(n >> (18 - 6 * k) & 63) as usize] as char)
+        }).collect()
+    }
+
+    /// A request of one message of `role` with `n` copies of the picture whose base64 text is `data`.
+    fn request(role: &str, data: &str, n: usize) -> Json {
+        let part = format!(r#"{{"type": "image", "source": {{"type": "base64", "media_type": "image/png", "data": "{data}"}}}}"#);
+        Json::parse(&format!(r#"{{"messages": [{{"role": "{role}", "content": [{}]}}]}}"#, vec![part; n].join(", "))).unwrap()
+    }
+
+    /// A picture is held at the size the encoder takes from the moment it is decoded, and those pixels are what
+    /// the encoder made of the whole picture before (`Vision::encode`: `resize` to `target_size`), so a picture the
+    /// server took before is the same rows. Twenty of 10,000 x 10,000 in one request were held whole, 6 GB at once.
+    #[test]
+    fn a_picture_is_held_at_the_size_the_encoder_takes() {
+        let eyes = Eyes::new(PathBuf::new(), 64);
+        for (w, h, sized) in [(400, 300, (288, 192)), (288, 192, (288, 192)), (50, 20, (160, 64))] {
+            let rgb: Vec<u8> = (0..w * h * 3).map(|i| ((i * 7 + i / (w * 3) * 13) % 251) as u8).collect();
+            let file = png(w, h, 3, &rgb);
+            assert_eq!(vision::decode(&file).as_ref(), Ok(&(w, h, rgb.clone())));
+            let (w2, h2) = vision::target_size(w, h, vision::MIN_TOKENS, 64);
+            assert_eq!((w2, h2), sized);
+            let encoders = if (w2, h2) == (w, h) { rgb.clone() } else { vision::resize(&rgb, w, h, w2, h2) };
+            let looks = look(Some(&eyes), &mut request("user", &base64_of(&file), 2)).unwrap();
+            assert_eq!(looks.len(), 2);
+            for l in &looks {
+                assert_eq!(l.grid, [w2 / 32, h2 / 32]);
+                assert!(l.pixels == Some((w2, h2, encoders.clone())), "{w} x {h}: the pixels the encoder took before");
+            }
+        }
+    }
+
+    /// A request's pictures for the vision part are counted before any is decoded, and more than `MOST_PICTURES` are
+    /// refused; without the vision part, or in an assistant's message, a picture is a line of text and costs nothing.
+    #[test]
+    fn a_requests_pictures_have_a_cap() {
+        const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let eyes = Eyes::new(PathBuf::new(), 1024);
+        let count = |eyes: Option<&Eyes>, role: &str, n: usize| look(eyes, &mut request(role, DOT, n)).map(|l| l.len());
+        assert_eq!(count(Some(&eyes), "user", MOST_PICTURES), Ok(MOST_PICTURES));
+        assert_eq!(count(Some(&eyes), "user", MOST_PICTURES + 1), Err(MOST_PICTURES + 1));
+        assert_eq!(count(None, "user", MOST_PICTURES + 1), Ok(0));
+        assert_eq!(count(Some(&eyes), "assistant", MOST_PICTURES + 1), Ok(0));
+        assert_eq!(too_many(300), "a request may hold at most 256 pictures, and this one holds 300");
+    }
 }

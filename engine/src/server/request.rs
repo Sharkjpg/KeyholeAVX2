@@ -3,7 +3,7 @@
 
 use super::conversation::{Call, Message, Role, Tool};
 use super::format::Format;
-use super::pictures::{look, Eyes, GRID};
+use super::pictures::{look, too_many, Eyes, GRID};
 use super::shed::{after, rendered, shorten, Edge, Made, Rendered, Shed};
 use crate::gguf::{self, Gguf};
 use crate::json::Json;
@@ -150,7 +150,7 @@ pub fn prompt(tok: &Tokenizer, format: Format, body: &Json, own: Own, short: usi
 /// of pictures llama.cpp's server renders with the model's vision part (lab/qwenfixture.py `pictures`).
 pub fn prompt_seen(tok: &Tokenizer, format: Format, body: &Json, cap: usize) -> Result<Vec<u32>, String> {
     let (mut body, eyes) = (body.clone(), Eyes::new(PathBuf::new(), cap));
-    look(Some(&eyes), &mut body);
+    look(Some(&eyes), &mut body).map_err(too_many)?;
     prompt(tok, format, &body, &mut |_, _| None, 0).map(|(tokens, _, _)| tokens)
 }
 
@@ -165,7 +165,7 @@ pub(super) struct Request {
     pub(super) marks: Vec<(usize, u64)>,  // and each one's place and hash, for what the context keeps of the prompt
     pub(super) tools: Vec<Tool>, // as declared: a call's arguments are typed by them
     pub(super) sampler: Sampler,
-    pub(super) limit: usize, // tokens to write at most
+    pub(super) limit: usize, // tokens to write at most; usize::MAX: none given
     pub(super) stream: bool,
     pub(super) no_tools: bool, // tool_choice "none" ({"type": "none"} in Anthropic's API)
     pub(super) restart: bool,  // keyhole_restart
@@ -190,8 +190,8 @@ pub(super) fn parse(body: &[u8]) -> Result<Json, String> {
 /// (none with keyhole_restart), or what to refuse it with (an invalid_request_error). `sampling`:
 /// temperature, top_p and top_k where the request gives none. Whether the prompt fits the context is the
 /// caller's to check. `shed`: when stale parts of the history leave and how far the conversation the server
-/// holds is shed (`rendered`); None: never.
-pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Option<usize>), body: &Json, prompt: Render, own: Own, shed: (Option<Shed>, Edge)) -> Result<Request, String> {
+/// holds is shed (`rendered`); None: never. `vocab`: the tokens the model's logits are of.
+pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Option<usize>), vocab: usize, body: &Json, prompt: Render, own: Own, shed: (Option<Shed>, Edge)) -> Result<Request, String> {
     let restart = body.get("keyhole_restart") == Some(&Json::Bool(true));
     let none = &mut |_: &[u32], _: &Message| None;
     let own: Own = if restart { none } else { own };
@@ -200,12 +200,24 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
         None | Some(Json::Null) => Ok(None),
         Some(v) => v.number().map(Some).ok_or(format!("{key} must be a number")),
     };
-    let (temperature, top_p) = (number("temperature")?.unwrap_or(sampling.0), number("top_p")?.unwrap_or(sampling.1));
-    let top_k = number("top_k")?.map_or(sampling.2, |k| (k >= 1.0).then_some(k as usize));
-    let limit = number("max_completion_tokens")?.or(number("max_tokens")?);
-    if temperature < 0.0 || !(top_p > 0.0 && top_p <= 1.0) || limit.is_some_and(|l| l < 1.0) {
-        return Err("temperature must be at least 0, top_p above 0 and at most 1, max_tokens at least 1".into());
-    }
+    // A number the request gives in its range, or a refusal that names the field and the range.
+    let within = |key: &str, v: Option<f64>, ok: fn(f64) -> bool, range: &str| match v {
+        Some(v) if !ok(v) => Err(format!("{key} must be {range}, not {v}")),
+        v => Ok(v),
+    };
+    // Temperature at most 2, as OpenAI's API has it (Anthropic's has 1): above, a draw is all but even over the
+    // tokens it weighs, and an infinite one (1e999) drew each of them as likely as the next.
+    let temperature = within("temperature", number("temperature")?, |t| (0.0..=2.0).contains(&t), "at least 0 and at most 2")?.unwrap_or(sampling.0);
+    let top_p = within("top_p", number("top_p")?, |p| p > 0.0 && p <= 1.0, "above 0 and at most 1")?.unwrap_or(sampling.1);
+    // A top_k past the vocabulary is the whole vocabulary, which draws what no top_k draws: taken as that, as
+    // llama.cpp's sampler cuts it to the tokens it has, and not refused (a client may send any count).
+    let top_k = number("top_k")?.map_or(sampling.2, |k| (k >= 1.0).then_some(k.min(vocab as f64) as usize));
+    // The reply's limit, by the first of its two names that is given. One past the context is taken, and the reply
+    // ends at the context's end; the Messages API refuses it instead (`messages::fits`).
+    let limit = match (number("max_completion_tokens")?, number("max_tokens")?) {
+        (Some(l), _) => within("max_completion_tokens", Some(l), |l| l >= 1.0, "at least 1")?,
+        (None, l) => within("max_tokens", l, |l| l >= 1.0, "at least 1")?,
+    };
     let seed = number("seed")?.map_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64, |s| s as u64);
     Ok(Request {
         prompt,
@@ -213,7 +225,7 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
         marks: vec![],
         tools,
         sampler: Sampler::new(Some(temperature), Some(top_p), top_k, seed),
-        limit: limit.map_or(usize::MAX, |l| l as usize),
+        limit: limit.map_or(usize::MAX, |l| (l as usize).min(usize::MAX - 1)), // a limit given, however large, is not "none given"
         stream: body.get("stream") == Some(&Json::Bool(true)),
         no_tools: body.get("tool_choice").map(|c| c.get("type").unwrap_or(c)).and_then(Json::str) == Some("none"),
         restart,

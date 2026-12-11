@@ -52,6 +52,22 @@ const HALVES: [(&str, &str, &str); 4] = [
     ("hc_ffn_down_inject", "hc_ffn_down", "hc_ffn_inject"),
 ];
 
+/// The rows of the two halves of `whole`, a tensor the model's file holds as one (`HALVES`), from the model's settings:
+/// attn_qkv_gate's q, k and v, then its gate; ssm_beta_alpha's beta, then alpha; a mixer's down, then its inject. None
+/// where the settings do not give them or do not add up to the tensor's rows.
+fn halves_rows(model: &Gguf, whole: &str, rows: u64) -> Option<[u64; 2]> {
+    let arch = model.strings.get("general.architecture")?;
+    let int = |key: &str| model.ints.get(&format!("{arch}.{key}")).copied();
+    let (keys, values, dk) = (int("ssm.group_count"), int("ssm.time_step_rank"), int("ssm.state_size"));
+    let halves = match whole.rsplit('.').nth(1)? {
+        "attn_qkv_gate" => [(2 * keys? + values?) * dk?, values? * dk?],
+        "ssm_beta_alpha" => [values?, values?],
+        "hc_attn_down_inject" | "hc_ffn_down_inject" => [int("hyper_connection.low_rank")?, int("hyper_connection.count")?],
+        _ => return None,
+    };
+    (halves[0] + halves[1] == rows).then_some(halves)
+}
+
 /// The model's tensor that an adapter's name `base` changes, and whether it is that tensor's second half: the tensor of
 /// that name, or the one that holds it as a half.
 fn held(model: &Gguf, base: &str) -> Option<(String, bool)> {
@@ -68,7 +84,7 @@ impl Adapter {
     /// The adapter in `path`, held against the model's header `model`. Each refusal is one line.
     pub fn open(path: &Path, model: &Gguf) -> io::Result<Adapter> {
         let no = |why: String| io::Error::other(format!("KEYHOLE_LORA: {}: {why}", path.display()));
-        let g = gguf::read(path).map_err(|e| no(e.to_string()))?;
+        let g = gguf::read(path).map_err(|e| io::Error::new(e.kind(), format!("KEYHOLE_LORA: {e}")))?;
         let text = |key: &str| g.strings.get(key).map_or("", String::as_str);
         if text("general.type") != "adapter" || text("adapter.type") != "lora" {
             return Err(no(format!("not a LoRA adapter (general.type \"{}\", adapter.type \"{}\")", text("general.type"), text("adapter.type"))));
@@ -89,7 +105,7 @@ impl Adapter {
             let t = &g.tensors[name];
             let raw = match t.typ {
                 gguf::F32 | gguf::F16 | gguf::BF16 => g.bytes(&mut file, name, t.typ)?,
-                typ => return Err(no(format!("{name} is {}: an adapter's tensors are read in F32, F16 or BF16", packing(typ)))),
+                typ => return Err(no(format!("{name} is {}: an adapter's tensors are read in F32, F16 or BF16", gguf::type_name(typ)))),
             };
             let mut values = vec![0f32; raw.len() / if t.typ == gguf::F32 { 4 } else { 2 }];
             decode(t.typ, &raw, &mut values);
@@ -109,12 +125,24 @@ impl Adapter {
                 return Err(no(format!("names {base}, a table the CPU reads row by row from the model file: it is not merged")));
             }
             if !matches!(w.typ, gguf::Q8_0 | gguf::F32 | gguf::F16 | gguf::BF16) {
-                return Err(no(format!("names {base}, which this model holds in {}: the adapter is merged into Q8_0, F32, F16 and BF16", packing(w.typ))));
+                return Err(no(format!("names {base}, which this model holds in {}: the adapter is merged into Q8_0, F32, F16 and BF16", gguf::type_name(w.typ))));
             }
             let (da, db) = (&a.0.dims, &b.0.dims);
-            // A half has fewer rows than the tensor that holds it; the two halves together have all of them (below).
-            if w.dims.len() != 2 || da.len() != 2 || db.len() != 2 || da[0] != w.dims[0] || da[1] != db[0] || da[1] == 0 || if half { db[1] >= w.dims[1] } else { db[1] != w.dims[1] } {
-                let what = if half { format!("{base} is a half of {name}, which is {:?}", w.dims) } else { format!("{base} is {:?}", w.dims) };
+            // A half has its own rows of the tensor that holds it, where the model's settings say how many
+            // (`halves_rows`), and fewer than the tensor's where they do not; the two halves together have all of
+            // them (below).
+            let own = w.dims.get(1).and_then(|&rows| halves_rows(model, &name, rows)).map(|rows| rows[second as usize]);
+            let rows_fit = match (half, own) {
+                (true, Some(own)) => db.get(1) == Some(&own),
+                (true, None) => db.get(1) < w.dims.get(1),
+                (false, _) => db.get(1) == w.dims.get(1),
+            };
+            if w.dims.len() != 2 || da.len() != 2 || db.len() != 2 || da[0] != w.dims[0] || da[1] != db[0] || da[1] == 0 || !rows_fit {
+                let what = match (half, own) {
+                    (true, Some(own)) => format!("{base} is a half of {name}, which is {:?}, and the half is {own} rows of it", w.dims),
+                    (true, None) => format!("{base} is a half of {name}, which is {:?}", w.dims),
+                    (false, _) => format!("{base} is {:?}", w.dims),
+                };
                 return Err(no(format!("{what}, and its A {da:?} and B {db:?} do not fit it (A [cols, rank], B [rank, rows])")));
             }
             let row = if second { (w.dims[1] - db[1]) as usize } else { 0 };
@@ -171,18 +199,6 @@ impl Adapter {
             false => format!("ranks {low} to {high}, scales {} to {}", self.scale(low), self.scale(high)),
         };
         Ok(format!("KEYHOLE_LORA: {} tensors merged from {}: {ranks} (alpha {}), in {:.1} s", self.pairs.len(), self.path.display(), self.alpha, merged.1))
-    }
-}
-
-fn packing(typ: u32) -> String {
-    match typ {
-        gguf::F32 => "F32".into(),
-        gguf::F16 => "F16".into(),
-        gguf::Q4_0 => "Q4_0".into(),
-        gguf::Q8_0 => "Q8_0".into(),
-        gguf::IQ4_NL => "IQ4_NL".into(),
-        gguf::BF16 => "BF16".into(),
-        t => format!("ggml type {t}"),
     }
 }
 
@@ -443,6 +459,30 @@ mod tests {
             write(&d.join("lora.gguf"), &ADAPTER, None, &named(&tensors));
             let said = Adapter::open(&d.join("lora.gguf"), &gguf::read(&path).unwrap()).err().unwrap().to_string();
             assert!(said.contains(why), "{said}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Where the model's settings say how many rows each half of a tensor held as one has, a half given alone must
+    /// have its own: attn_qkv's B of more rows than q, k and v together would merge on into the gate's rows.
+    #[test]
+    fn lora_holds_a_half_alone_to_its_own_rows() {
+        let d = dir("half-alone");
+        let path = d.join("model.gguf");
+        write(&path, &[("general.architecture", MODEL)], None, &[("blk.0.attn_qkv_gate.weight", vec![64, 4], gguf::Q8_0, q8_0(&noise(4 * 64, 20)))]);
+        // One key group and one value head of width 1: q, k and v are rows 0 to 2, the gate row 3.
+        let mut g = gguf::read(&path).unwrap();
+        g.ints.extend([("ssm.group_count", 1), ("ssm.time_step_rank", 1), ("ssm.state_size", 1)].map(|(k, v)| (format!("{MODEL}.{k}"), v)));
+        let pair = |base: &str, rows: usize| vec![(format!("{base}.lora_a"), vec![64, 1], gguf::F32, floats(&noise(64, 21))), (format!("{base}.lora_b"), vec![1, rows as u64], gguf::F32, floats(&noise(rows, 22)))];
+        let (qkv, gate) = ("blk.0.attn_qkv.weight", "blk.0.attn_gate.weight");
+        for (base, rows, taken) in [(qkv, 3, true), (gate, 1, true), (qkv, 2, false), (gate, 2, false), (qkv, 1, false)] {
+            let tensors = pair(base, rows);
+            write(&d.join("lora.gguf"), &ADAPTER, None, &tensors.iter().map(|(n, dims, typ, data)| (n.as_str(), dims.clone(), *typ, data.clone())).collect::<Vec<_>>());
+            let opened = Adapter::open(&d.join("lora.gguf"), &g);
+            assert_eq!(opened.is_ok(), taken, "{base} of {rows} rows");
+            if let Err(e) = opened {
+                assert!(e.to_string().contains(&format!("and the half is {} rows of it", if base == qkv { 3 } else { 1 })), "{e}");
+            }
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

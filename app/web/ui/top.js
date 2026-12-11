@@ -3,7 +3,9 @@
 // it reads a prompt or writes, its speed. At each end, the button that folds that side's bar as the preview pane folds
 // it (styles/pane.css): the left bar to its signs, the right one to a strip; each kept for the next time. In a narrow
 // window, the buttons that bring back the left bar (the conversations) and the right one (the engine). Where a newer
-// release of Keyhole is out, a small sign of it beside what runs.
+// release of Keyhole is out, a small sign of it beside what runs. Beside the name, this copy's version. Once a reply is
+// written its speed stays beside the state, quietly, until the next request: with the engine's panel folded it is the
+// one place that says it.
 import { engineState } from "../facts.js";
 import * as F from "../figures.js";
 import { el, fill, sign } from "./dom.js";
@@ -19,6 +21,7 @@ const claude = el("button", { type: "button", class: "btn small claude", hidden:
 // A newer release of Keyhole (app/host/updates.mjs): a sign of it that leads to its notice on the Start page.
 const updateWords = el("span", {});
 const update = el("button", { type: "button", class: "update-pill", hidden: true, onclick: () => redraw.go("engine") }, sign("save", 13), updateWords);
+const version = el("span", { class: "brand-version" });
 const lamp = el("span", { class: "lamp" }), word = el("span", { class: "state" }), rate = el("span", { class: "rate", "aria-hidden": "true" });
 const state = el("div", { class: "top-state", role: "status" }, lamp, word, rate);
 /** The fold of one side's bar (`bar`: rail, the left; side, the right): body.fold-rail or body.fold-side, kept. */
@@ -38,7 +41,7 @@ const folds = [folder("rail", "rail", "the conversations' bar"), folder("side", 
 export const top = el("header", { class: "top" },
     el("button", { type: "button", class: "icon-btn menu", "aria-label": "Show or hide the conversations", onclick: () => document.body.classList.toggle("show-rail") }, sign("rail")),
     folds[0].button,
-    el("div", { class: "brand" }, sign("keyhole", 18), "Keyhole"),
+    el("div", { class: "brand" }, sign("keyhole", 18), "Keyhole", version),
     chip, update, el("div", { class: "grow" }), claude, state,
     el("button", { type: "button", class: "icon-btn side-toggle", "aria-label": "Show or hide the engine's panel", onclick: () => document.body.classList.toggle("show-side") }, sign("side")),
     folds[1].button);
@@ -66,12 +69,15 @@ export function drawTop() {
         button.title = pane ? "The side bars are folded while the preview pane is open" : `${folded ? "Unfold" : "Fold"} ${words}`;
     }
     const words = running(st);
-    fill(chip, words.length && !idle ? words.flatMap((w, i) => [i > 0 && el("span", { class: "dot", "aria-hidden": "true" }, "·"), w]) : "No engine running");
+    fill(chip, words.length && !idle ? words.flatMap((w, i) => [i > 0 && el("span", { class: "dot", "aria-hidden": "true" }, "·"), el("span", { class: ["chip-model", "chip-mode"][i] ?? "chip-more" }, w)]) : "No engine running");
     lamp.className = "lamp " + (idle ? (st.app.phase === "ended" ? "stop" : "idle") : shape);
     word.textContent = idle ? (st.app.phase === "ended" ? "Stopped by itself" : st.app.phase === "stopping" ? "Stopping" : "Not running") : what;
-    const speed = ["Reading", "Writing"].includes(st.status.state) ? /^[\d.]+/.exec(st.status.speed ?? "")?.[0] : "";
+    // The speed: of the read or the reply under way, and after a reply the one it was written at, until the next request.
+    const live = ["Reading", "Writing"].includes(st.status.state), speed = !idle && (live || st.status.state === "Idle") ? /^[\d.]+/.exec(st.status.speed ?? "")?.[0] : "";
     rate.textContent = speed ? `${speed} tok/s` : "";
-    state.title = `${word.textContent}${now ? `: ${now}` : ""}`;
+    rate.className = "rate " + (!live ? "last" : st.status.state === "Writing" ? "write" : "read");
+    state.title = `${word.textContent}${now ? `: ${now}` : speed ? `: the last reply was written at ${speed} tok/s` : ""}`;
+    [version.textContent, version.title] = [st.version ?? "", st.version ? `Keyhole ${st.version}` : ""];
     const u = st.app?.update;
     update.hidden = !u;
     if (u) [updateWords.textContent, update.title] = [`${u.version} is out`, `Keyhole ${u.version} is out: what is new, and its download, on the Start page`];

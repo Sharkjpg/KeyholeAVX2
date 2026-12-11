@@ -15,6 +15,7 @@ import { plan, wordOf } from "../engine/modes.mjs";
 import { fit } from "../fit.mjs";
 import { STARTS } from "../models/catalog.mjs";
 import { start } from "../host/start.mjs";
+import { reader } from "../host/status.mjs";
 import { lineOf, local, parse, resets } from "../resets.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { scratch } from "./scratch.mjs";
@@ -72,6 +73,21 @@ try {
     assert.deepStrictEqual(loadOf(lines35), { seconds: 12.3, vram: 4833, ram: 8979, locked: true, used: 14.11, budget: 15.31, positions: 262144, kv16: true, stay: 1813, lockedGb: 16,
         drive: { gb: 12.43, file: 42.97, seconds: 2.08, rate: 5.96 } });
     assert.strictEqual(loadOf(lines35.slice(0, 2)), null);
+    // 0a. What a load says the engine runs without, as the engine says it (engine/src/gpu.rs, store.rs, qwen4/busy.rs):
+    // a note of the engine's panel each, in the order said. A lock of all that was asked for, however late, is none.
+    const notes = lines => {
+        const file = path.join(home, "load.log");
+        fs.writeFileSync(file, lines.join("\n") + "\n");
+        const r = reader(file, "medium");
+        r.poll();
+        return r.view().note;
+    };
+    assert.strictEqual(notes(["the GPU is opened as wgpu opens it, not as the engine asks for it: no copy engine, no RAM the GPU reads in place, no memory it does not cache, no matrix units",
+        "  RAM: 15.0 GB locked of the 20.0 asked for, after 10.5 s of asking: the PC had no more free at first",
+        "  a prompt's pieces do not keep the GPU busy while they wait for the CPU: it has no memory it does not cache (VK_AMD_device_coherent_memory)",
+        "loaded in 12.3 s: 4833 experts in VRAM, room for 6735 in RAM (locked)"]),
+        "The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units; RAM is locked short of what was asked, 15.0 of 20.0 GB: fewer experts fit in RAM, and more are read from the SSD; The GPU has no memory it does not cache: it is not kept busy while a prompt waits for the CPU");
+    assert.strictEqual(notes(lines35), "");
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
     // which names its dump by that minute), and sent again a second later; another reset's report sent again then

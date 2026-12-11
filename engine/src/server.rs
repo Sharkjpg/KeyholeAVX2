@@ -112,23 +112,26 @@
 //! `image_url` with a `data:` URL) stands in the prompt as the template writes it, `<|vision_start|>`, an
 //! `<|image_pad|>` for each of its tokens, `<|vision_end|>`, and the model reads the vision encoder's rows at
 //! those places (qwen4_vision.rs, docs/qwen4-vision.md; `Qwen4::see`). The server reads no file for it: the
-//! picture is the request's bytes, decoded in memory (`look`), resized to `PICTURE_TOKENS` at most (or
-//! `--picture-tokens N`). The vision part's weights are read when a picture comes that the server has no rows
-//! of, and let go when that request's pictures are encoded: a session without pictures holds none of them,
-//! and one with pictures holds them for the two or three seconds a new picture takes. Rows are kept by the
-//! hash of the picture's bytes for as long as the conversation sends the picture. What the context keeps of
+//! picture is the request's bytes, decoded in memory (`look`) and resized at once to `PICTURE_TOKENS` at most (or
+//! `--picture-tokens N`), at which size it is held until it is encoded. The vision part's weights are read when
+//! a picture comes that the server has no rows of, and kept from then on (`Eyes`): a session without pictures
+//! holds none of them. Rows are kept by the hash of the picture's bytes for as long as the conversation sends
+//! the picture. What the context keeps of
 //! a prompt counts a picture by that hash, since every picture of one size is the same tokens (`until`). A
 //! picture's tokens are tokens of the prompt in `usage`, in the limits and in the refusals. The log says how
 //! many pictures a prompt holds, how many of its tokens they are, and the seconds and VRAM a new one cost.
 //! Without the vision part a picture is a line of text in the prompt (`PICTURE`), as is one
-//! that cannot be read (`UNREAD`): a request is never refused for a picture.
+//! that cannot be read (`UNREAD`): a request is never refused for a picture, but for holding more than 256 of them
+//! with the vision part (`MOST_PICTURES`), each of which would be decoded; the refusal says so.
 //!
 //! Choices of this server: tool_choice "none" declares no tools to the model (llama.cpp declares them and
 //! drops the calls the model then makes), and a call the model writes all the same ends the reply;
 //! "required" and a named function are taken as "auto". Temperature, top_p and top_k not given are the
 //! model file's (`general.sampling.*`: Qwen3.8-Flash-Next's 1, 0.95 and 20),
-//! and where it has none 1, 1 and no top_k (the APIs' defaults); top_k 0 is no top_k;
-//! the seed is the clock's. A conversation that does not leave room for a
+//! and where it has none 1, 1 and no top_k (the APIs' defaults); top_k 0 is no top_k, and one past the vocabulary
+//! is the whole vocabulary; the seed is the clock's. A temperature outside 0 to 2 (OpenAI's range), a top_p outside
+//! (0, 1] and a max_tokens below 1 are refused with a message that names the field and its range (`request`).
+//! A conversation that does not leave room for a
 //! token in the context (--ctx) is refused with the API's `context_length_exceeded`; a reply that
 //! reaches the end of the context stops there with finish_reason "length". Not understood: `n`, `stop`,
 //! `response_format`, `logprobs`, parts of content that are neither text nor pictures, and a conversation that ends with
@@ -156,7 +159,7 @@
 //! A reply's limit (`max_tokens`, or the context's end) may fall inside a call. A call cut there has half a value,
 //! the client refuses it, and what the model wrote is lost: once a whole file, 16,384 tokens in 498 s
 //! (results/client.md). A tool may say that it takes such a call by declaring the parameter `qwen::CUT`
-//! (code-tools.mjs's `write` does). Where the limit would cut a string value of a Qwen reply's call to such a tool,
+//! (app/claude/tools-server.mjs's `write` does). Where the limit would cut a string value of a Qwen reply's call to such a tool,
 //! the server ends the call instead (`ending`), as the template would have written the rest: the value's end, that
 //! parameter set to the name of the one that was cut, the call's end and the turn's. These tokens are written as the
 //! thinking's close is, so the client, the context and the turn the server remembers hold the same. They are the
@@ -195,7 +198,7 @@ use crate::qwen4::Qwen4;
 use crate::tokenizer::Tokenizer;
 use std::io;
 use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub mod conversation;
 mod format;
@@ -280,13 +283,11 @@ impl Server {
     /// A request read under the server's rule for shedding and what it remembers of the conversation it holds
     /// (`request`, `rendered`); the model's own turns are those the context holds.
     fn read(&self, body: &Json, prompt: Render) -> Result<Request, String> {
-        request(&self.tok, self.format, self.sampling, body, prompt, &mut |before, m| own(&self.turns, &self.held, before, m), (self.shed, self.edge))
+        request(&self.tok, self.format, self.sampling, self.m.vocab, body, prompt, &mut |before, m| own(&self.turns, &self.held, before, m), (self.shed, self.edge))
     }
 
-    /// The request is served: the server remembers how far its conversation is shed, and the pictures that
-    /// the short form no longer shows are not among those the prompt holds (`see`).
-    fn accept(&mut self, r: &Request, looks: Vec<Look>) -> Vec<Look> {
-        self.edge = r.edge;
+    /// The pictures of a request that its prompt holds (`see`): not those that the short form no longer shows.
+    fn accept(&self, r: &Request, looks: Vec<Look>) -> Vec<Look> {
         looks.into_iter().enumerate().filter(|(k, _)| !r.unseen.contains(k)).map(|(_, look)| look).collect()
     }
 
@@ -303,8 +304,7 @@ impl Server {
         for s in listener.incoming() {
             let Ok(s) = s else { continue };
             self.moments.accepted = Some(Instant::now());
-            let _ = s.set_nodelay(true);
-            let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+            http::taken(&s);
             if let Err(e) = self.handle(&s) {
                 eprintln!("a request failed: {e}"); // the client's connection, most often: the server goes on
             }
@@ -315,7 +315,7 @@ impl Server {
     }
 
     fn handle(&mut self, s: &TcpStream) -> io::Result<()> {
-        let (method, path, body) = match read_request(s) {
+        let (method, path, body) = match read_request(s, http::WAITS) {
             Ok(r) => r,
             Err((403, message)) => {
                 eprintln!("a request refused: it came from a web page, or under a name that is not this PC's");

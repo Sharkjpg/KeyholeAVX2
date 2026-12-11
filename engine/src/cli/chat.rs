@@ -17,7 +17,7 @@ use std::time::Instant;
 /// --still.
 pub fn open_qwen(model: &Path, warm: &Path, vram_gb: f64, ram_gb: f64, ctx: usize) -> io::Result<Qwen4> {
     let args: Vec<String> = std::env::args().collect();
-    let batch = args.iter().position(|a| a == "--batch").map_or(1024, |i| args[i + 1].parse().expect("--batch needs a number"));
+    let batch = args.iter().position(|a| a == "--batch").map_or(1024, |i| args.get(i + 1).and_then(|v| v.parse().ok()).expect("--batch needs a number"));
     let t0 = Instant::now();
     // --head FILE [--draft K] [--sure P]: the head that drafts further tokens, and writing with it (qwen4.rs `write`).
     let (head, sure) = keyhole_engine::qwen4::head_flags(&args);
@@ -25,18 +25,18 @@ pub fn open_qwen(model: &Path, warm: &Path, vram_gb: f64, ram_gb: f64, ctx: usiz
     m.sure = sure;
     m.still = args.iter().any(|a| a == "--still");
     if let Some(i) = args.iter().position(|a| a == "--moves") {
-        m.moves = args[i + 1].parse().expect("--moves needs a number"); // experts a written token moves into VRAM (qwen4.rs)
+        m.moves = args.get(i + 1).and_then(|v| v.parse().ok()).expect("--moves needs a number"); // experts a written token moves into VRAM (qwen4.rs)
     }
     if let Some(i) = args.iter().position(|a| a == "--trades") {
-        m.trades = args[i + 1].parse().expect("--trades needs a number"); // a piece of fewer positions trades no experts (qwen4.rs)
+        m.trades = args.get(i + 1).and_then(|v| v.parse().ok()).expect("--trades needs a number"); // a piece of fewer positions trades no experts (qwen4.rs)
     }
     // Never waiting for the SSD while writing, with qwen4::command's flags (its module documentation).
     let never = args.iter().any(|a| a == "--no-wait");
     if never {
-        let number = |name: &str, default: u32| args.iter().position(|a| a == name).map_or(default, |i| args[i + 1].parse().unwrap_or_else(|_| panic!("{name} needs a number")));
+        let number = |name: &str, default: u32| args.iter().position(|a| a == name).map_or(default, |i| args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("{name} needs a number")));
         m.never_wait(number("--no-wait", 0) as usize, number("--wanted", 1) as usize)?;
         (m.stand, m.wait) = (number("--stand", m.stand), number("--wait-heaviest", m.wait));
-        m.share = args.iter().position(|a| a == "--wait-share").map_or(0.0, |i| args[i + 1].parse().expect("--wait-share needs a number"));
+        m.share = args.iter().position(|a| a == "--wait-share").map_or(0.0, |i| args.get(i + 1).and_then(|v| v.parse().ok()).expect("--wait-share needs a number"));
     }
     let (slots, locked) = m.ram();
     println!(

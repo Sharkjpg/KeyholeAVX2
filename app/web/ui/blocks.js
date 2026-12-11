@@ -2,10 +2,10 @@
 // SVG or Markdown has a Preview, which shows it beside the chat as the folder's own pages are (pane/pane.js).
 import { paint, parse } from "../text.js";
 import { copyButton } from "./copy.js";
-import { el } from "./dom.js";
+import { el, marked } from "./dom.js";
 import { redraw } from "./page.js";
 
-export const coloured = (code, lang) => paint(code, lang).map(([kind, text]) => (kind ? el("span", { class: "hl-" + kind }, text) : text));
+export const coloured = (code, lang) => paint(code, lang).flatMap(([kind, text]) => (kind ? [el("span", { class: "hl-" + kind }, marked(text))] : marked(text)));
 const spans = nodes => nodes.map(n => (typeof n === "string" ? n : n.t === "code" ? el("code", {}, n.text)
     : n.t === "a" ? el("a", { href: n.href, title: n.href, target: "_blank", rel: "noopener noreferrer" }, spans(n.inl)) // a link's words are the model's: where it leads shows on hover
     : el(n.t === "b" ? "strong" : "em", {}, spans(n.inl))));

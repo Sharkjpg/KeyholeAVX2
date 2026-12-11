@@ -1,7 +1,8 @@
 // The logs a start empties, kept first: results/cache/code.log, the engine's, emptied at every start of the engine
-// (app/engine/serve.mjs), and app.log, the host's, at every start of the app (app/main.mjs). Each is copied into
-// results/cache/logs/ under the time it was last written, where it holds anything, before it is emptied; the newest
-// KEEP of each name stay there. So a session's log is never lost to the next start.
+// (app/engine/serve.mjs), and app.log, the host's, at every start of the app (app/main.mjs, both under Keyhole.cmd and
+// under Keyhole.exe). Each is copied into results/cache/logs/ under the time it was last written, where it holds
+// anything, before it is emptied; the newest KEEP of each name stay there. So a session's log is never lost to the next
+// start.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -27,4 +28,15 @@ export function keepLog(file) {
     } catch {
         return null;
     }
+}
+
+/** Where this process's standard error is `file` itself (Keyhole.exe gives the host app.log so, opened to append,
+ *  app/native/src/host.rs): its earlier lines are kept (keepLog) and it is emptied, so that this run's lines start at
+ *  its top. A standard error that is anything else (a terminal, a check's pipe) leaves the file as it is. */
+export function restartLog(file) {
+    try {
+        const [err, at] = [fs.fstatSync(2, { bigint: true }), fs.statSync(file, { bigint: true })];
+        if (err.ino !== at.ino || err.dev !== at.dev || !err.isFile()) return;
+        if (keepLog(file)) fs.truncateSync(file, 0); // a copy that failed keeps the lines here
+    } catch {}
 }

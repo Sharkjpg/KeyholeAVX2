@@ -3,13 +3,49 @@
 use crate::json::{object, Json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The largest request body taken, in bytes. A conversation's pictures come with every request, whole: a session
 /// in the app with 36 screenshots sent 34.4 MB, 33.8 MB of it the pictures, past the 32 MB of before (Anthropic's
 /// API's own limit), and every request after was refused. A context of 262,144 tokens holds 256 pictures at their
 /// 1,024 tokens, some 1 MB each as base64, so 512 MB leaves that room twice.
 const MAX_BODY: usize = 512 << 20;
+
+/// How long a request's head may take to come once the server has taken its connection, and then its body. The
+/// server serves one connection at a time, and a socket's own timeout is for one read: a client that sent a byte
+/// every 59 seconds held it for as long as it liked, every other client waiting. A client sends its request as
+/// soon as it connects (one that waited for the server's turn has sent it already); 512 MB through 127.0.0.1 take
+/// a second or two.
+pub(super) const WAITS: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(60)];
+
+/// How long one write of a reply may wait for a client that does not read it: then the write fails and the reply
+/// ends as one whose client has gone. A client that stops reading without closing its end filled the socket's
+/// buffers, and the write waited for good.
+pub(super) const WRITE_WAIT: Duration = Duration::from_secs(60);
+
+/// A connection as the server takes it: no delay for small writes (a stream's events), and `WRITE_WAIT`.
+pub(super) fn taken(s: &TcpStream) {
+    let _ = s.set_nodelay(true);
+    let _ = s.set_write_timeout(Some(WRITE_WAIT));
+}
+
+/// A connection's bytes, each read given what is left of the time until `until`, and none after it (`WAITS`).
+struct Timed<'a> {
+    s: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "it did not come in time"));
+        }
+        self.s.set_read_timeout(Some(left))?;
+        let mut s = self.s;
+        s.read(buf)
+    }
+}
 
 /// Seconds since 1970.
 pub(super) fn now() -> usize {
@@ -65,10 +101,11 @@ pub(super) fn foreign(host: Option<&str>, origin: Option<&str>) -> Option<&'stat
     (!matches!(name, "127.0.0.1" | "localhost" | "[::1]")).then_some("requests are answered under 127.0.0.1, localhost or [::1] only: this one's Host is another name")
 }
 
-/// The method, the path and the body of a request; or the status and the message to refuse it with.
-pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (u16, String)> {
+/// The method, the path and the body of a request, its head within `waits[0]` and then its body within
+/// `waits[1]` (`WAITS`); or the status and the message to refuse it with.
+pub(super) fn read_request(s: &TcpStream, waits: [Duration; 2]) -> Result<(String, String, Vec<u8>), (u16, String)> {
     let bad = |e: io::Error| (400, format!("the request could not be read: {e}"));
-    let mut r = BufReader::new(s);
+    let mut r = BufReader::new(Timed { s, until: Instant::now() + waits[0] });
     let mut lines: Vec<String> = vec![];
     let mut head = (&mut r).take(64 << 10);
     loop {
@@ -83,16 +120,21 @@ pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (
             _ => lines.push(line.to_string()),
         }
     }
+    r.get_mut().until = Instant::now() + waits[1];
     let mut first = lines[0].split(' ');
     let (method, path) = (first.next().unwrap_or("").to_string(), first.next().unwrap_or("").to_string());
     let header = |name: &str| lines[1..].iter().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_ascii_lowercase()));
     if header("expect").as_deref() == Some("100-continue") {
         let _ = (&mut &*s).write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
     }
-    // A body past MAX_BODY is read to its end and dropped before the refusal: a connection closed on unread bytes is
-    // reset, and the client would see that in place of the refusal (the app said "The engine does not answer").
+    // A request from a web page is refused once its body is read, though nothing looks at it: a connection closed on
+    // unread bytes is reset, and the client would see that in place of the refusal. Its body is read and dropped, never
+    // held: a page could otherwise have the server make room for 512 MB with every request it sends.
+    let refused = foreign(header("host").as_deref(), header("origin").as_deref());
+    // A body past MAX_BODY is read to its end and dropped before the refusal, for the same reason (the app said "The
+    // engine does not answer").
     let mut over = false;
-    let skip = |r: &mut BufReader<&TcpStream>, n: usize| io::copy(&mut r.take(n as u64), &mut io::sink()).map_err(bad);
+    let skip = |r: &mut BufReader<Timed>, n: usize| io::copy(&mut r.take(n as u64), &mut io::sink()).map_err(bad);
     let mut body = vec![];
     if header("transfer-encoding").is_some_and(|v| v.contains("chunked")) {
         loop {
@@ -102,7 +144,9 @@ pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (
             if n == 0 {
                 break; // trailers, if any, are not read: the connection closes after the answer
             }
-            if over || n > MAX_BODY - body.len() {
+            if refused.is_some() {
+                skip(&mut r, n)?;
+            } else if over || n > MAX_BODY - body.len() {
                 over = true;
                 skip(&mut r, n)?;
             } else {
@@ -114,7 +158,9 @@ pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (
         }
     } else if let Some(n) = header("content-length") {
         let n: usize = n.parse().map_err(|_| (400, format!("Content-Length is not a number: {n}")))?;
-        if n > MAX_BODY {
+        if refused.is_some() {
+            skip(&mut r, n)?;
+        } else if n > MAX_BODY {
             over = true;
             skip(&mut r, n)?;
         } else {
@@ -122,13 +168,11 @@ pub(super) fn read_request(s: &TcpStream) -> Result<(String, String, Vec<u8>), (
             r.read_exact(&mut body).map_err(bad)?;
         }
     }
+    if let Some(why) = refused {
+        return Err((403, why.into()));
+    }
     if over {
         return Err((413, format!("the request's body is larger than {MAX_BODY} bytes: a conversation's pictures are sent whole with every request")));
     }
-    // Refused once its body is read, though nothing looks at it: a connection closed on unread bytes is reset,
-    // and the client would see that in place of the refusal.
-    match foreign(header("host").as_deref(), header("origin").as_deref()) {
-        Some(why) => Err((403, why.into())),
-        None => Ok((method, path, body)),
-    }
+    Ok((method, path, body))
 }

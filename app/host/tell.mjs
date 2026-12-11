@@ -1,6 +1,7 @@
 // What the page is told. Every open stream of the page gets every event, as one line of JSON: the conversation's
 // items as they come and change, the engine's status, the turn's line, the list of conversations, and a snapshot
 // of it all when a page connects or the conversation changes as a whole.
+import { VERSION } from "../version.mjs";
 
 /** Sets the fields of `patch` on `item`; a field that is null or undefined is deleted. */
 export const change = (item, patch) => {
@@ -46,7 +47,7 @@ export function tell(h) {
 
     const listed = () => emit({ type: "chats", chats: h.chats });
     const snapshot = () => ({ type: "state", chat: { id: h.chat.id, title: h.chat.title, folder: h.chat.folder, items: h.chat.items }, busy: h.busy,
-        allow: h.allowed.all, folder: h.root, wide: h.allowed.wide, effort: h.opts.effort, status: view(), turn: turnView(), chats: h.chats, files: h.files?.() ?? null, preview: h.preview?.base ?? "", network: h.previewNetwork !== false, ...(h.app && { app: h.app.view() }) });
+        allow: h.allowed.all, folder: h.root, wide: h.allowed.wide, effort: h.opts.effort, status: view(), turn: turnView(), chats: h.chats, files: h.files?.() ?? null, preview: h.preview?.base ?? "", network: h.previewNetwork === true, version: VERSION, ...(h.app && { app: h.app.view() }) });
 
     return { emit, add, patch, more, note, view, status, working, turnView, told, listed, snapshot };
 }

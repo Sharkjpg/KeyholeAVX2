@@ -54,6 +54,12 @@ impl Busy {
         if std::env::var("KEYHOLE_BUSY").is_ok_and(|v| v == "0") {
             return None;
         }
+        // In memory the GPU caches, the kernel may keep seeing the word as it first read it (as the
+        // cache warm-up's watcher did, `WarmUp`) and wait out its POLLS while the next layer waits.
+        if !gpu.uncached {
+            println!("  a prompt's pieces do not keep the GPU busy while they wait for the CPU: it has no memory it does not cache (VK_AMD_device_coherent_memory)");
+            return None;
+        }
         let pipe = gpu.kernel(BUSY, &[]);
         let (word_buffer, word) = gpu.host_word(256);
         // Safety: the word is the host buffer's first 4 bytes, mapped for the program's life.

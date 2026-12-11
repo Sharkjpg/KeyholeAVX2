@@ -10,6 +10,11 @@ export const APP = path.dirname(fileURLToPath(import.meta.url));
 export const KEYHOLE = path.dirname(APP);
 
 export const WINDOWS = process.platform === "win32";
+// Windows looks for a program named without a path (git, where, netstat, powershell, tasklist, ...) in the current
+// folder before the PATH, and the host's current folder is the working folder, whose files are not the person's own
+// choice of programs. With this variable set, Node's spawn and the programs started from here (cmd among them) skip
+// the current folder. Every part of the app imports this module before it starts anything.
+if (WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = "1";
 export const fold = p => (WINDOWS ? p.toLowerCase() : p);
 export const under = (p, dir) => fold(p) === fold(dir) || fold(p).startsWith(fold(dir).replace(/[\\/]$/, "") + path.sep);
 export const slash = p => p.replaceAll("\\", "/");

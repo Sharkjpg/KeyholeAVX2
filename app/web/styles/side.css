@@ -163,7 +163,7 @@
 .side-switch { display: grid; flex: none; grid-template-columns: 1fr 1fr; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
 .side-tab { display: flex; align-items: center; justify-content: center; gap: 6px; height: 28px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: var(--size) var(--font); cursor: pointer; }
 .side-tab:hover { color: var(--text); }
-.side-tab[aria-selected="true"] { background: var(--here); color: var(--text); font-weight: 500; }
+.side-tab[aria-selected="true"] { background: var(--here); color: var(--text); font-weight: 500; box-shadow: inset 0 -2px 0 var(--accent); }
 .side-tab .lamp { width: 6px; height: 6px; box-shadow: none; }
 .side-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 600; }
 .side-badge:empty { display: none; }

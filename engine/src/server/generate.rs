@@ -91,7 +91,11 @@ impl Server {
     /// times; the client sees only what follows. Else, and after the last try, the reply ends without the call,
     /// with a line that says so (`HELD_LINE`).
     pub(super) fn generate(&mut self, s: &TcpStream, r: Request, id: &str, say: &mut dyn FnMut(Option<&Event>, usize) -> bool) -> io::Result<Reply> {
-        let Request { prompt, pictures, marks, tools, mut sampler, limit, no_tools, restart, at, made, .. } = r;
+        let Request { prompt, pictures, marks, tools, mut sampler, limit, no_tools, restart, at, made, edge: shed_edge, .. } = r;
+        // The request is served from here: the server remembers how far its conversation is shed. Not before: a request
+        // refused for its pictures, or whose client went before its stream began, would else leave a shed remembered
+        // that no reply reported (`keyhole_shed`), and the same request sent again would be rendered short without it.
+        self.edge = shed_edge;
         let ctx = self.m.ctx;
         // Thinking up to half of the reply's room (`think_cap`): a client that leaves little (Claude Code asks for less
         // as the context fills, down to 3,000 tokens) would else get a reply that thinks to its end and has no room

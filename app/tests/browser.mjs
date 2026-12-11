@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { appBrowser } from "../host/window.mjs";
+import { PAGE_FLAGS, appBrowser } from "../host/window.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -37,7 +37,7 @@ export async function open(address, home, { width = 1440, height = 900, scheme =
     const profile = path.join(home, "browser");
     const child = native
         ? spawn(native, address ? ["--url", address] : args, { stdio: "ignore", env: { ...process.env, WEBVIEW2_USER_DATA_FOLDER: profile, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0" } })
-        : spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+        : spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions", ...PAGE_FLAGS,
             `--window-size=${width},${height}`, "about:blank"], { stdio: "ignore" });
     // The browser writes its port and route into this file: read it until it says both, not the moment it exists.
     let number = "", route = "";

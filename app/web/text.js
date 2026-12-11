@@ -74,20 +74,31 @@ export function parse(text) {
 
 // What cannot be seen in a text, by code point: control characters but the tab and the line's end, the soft
 // hyphen, spaces of no width, the marks that turn the direction of writing around or isolate a part of it, the
-// line and paragraph separators, and the byte order mark.
-const UNSEEN = [[0x00, 0x08], [0x0b, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x2069], [0xfeff, 0xfeff], [0xfff9, 0xfffb]];
+// line and paragraph separators, the byte order mark, and the rest of Unicode's characters that are drawn as nothing
+// (the combining grapheme joiner, the Hangul and Khmer fillers, the Mongolian selectors, the variation selectors,
+// the shorthand and musical format marks, the tag characters). Also the spaces other than the plain one, which look
+// blank but do not collapse or wrap as a space does (the no-break space and its kin, the ideographic space, the
+// Braille blank): a run of them pushes what follows out of sight.
+const UNSEEN = [[0x00, 0x08], [0x0b, 0x1f], [0x7f, 0xa0], [0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160], [0x1680, 0x1680],
+    [0x17b4, 0x17b5], [0x180b, 0x180f], [0x2000, 0x200f], [0x2028, 0x202f], [0x205f, 0x206f], [0x2800, 0x2800], [0x3000, 0x3000], [0x3164, 0x3164],
+    [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfffb], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff]];
+// One test for all of them, so that a text without any (nearly every one) is passed over at once: code is marked too.
+const ANY_UNSEEN = new RegExp(`[${UNSEEN.map(([from, to]) => `\\u{${from.toString(16)}}-\\u{${to.toString(16)}}`).join("")}]`, "u");
 
 /** A text with what cannot be seen made visible: such a character can make a command read as another one.
- *  Gives strings and { odd: "U+202E" }. */
+ *  Gives strings and { odd: "U+202E" }. A character beyond the first 65,536 is read whole, as its code point. */
 export function visible(text) {
+    if (!ANY_UNSEEN.test(text)) return text ? [text] : [];
     const out = [];
     let at = 0;
-    for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        if (!UNSEEN.some(([from, to]) => code >= from && code <= to)) continue;
-        if (i > at) out.push(text.slice(at, i));
-        out.push({ odd: "U+" + code.toString(16).toUpperCase().padStart(4, "0") });
-        at = i + 1;
+    for (let i = 0; i < text.length;) {
+        const code = text.codePointAt(i), size = code > 0xffff ? 2 : 1;
+        if (UNSEEN.some(([from, to]) => code >= from && code <= to)) {
+            if (i > at) out.push(text.slice(at, i));
+            out.push({ odd: "U+" + code.toString(16).toUpperCase().padStart(4, "0") });
+            at = i + size;
+        }
+        i += size;
     }
     if (at < text.length) out.push(text.slice(at));
     return out;

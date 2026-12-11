@@ -205,15 +205,24 @@ pub struct Trace {
 
 impl Trace {
     pub fn read(path: &Path) -> io::Result<Trace> {
-        let bytes = std::fs::read(path)?;
+        let bytes = std::fs::read(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        let not = |why: String| io::Error::new(io::ErrorKind::InvalidData, format!("{} is not a routing trace: {why}", path.display()));
+        if bytes.len() < 16 {
+            return Err(not(format!("{} bytes, where its four counts take 16", bytes.len())));
+        }
         let word = |i: usize| u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap()) as usize;
         let experts = word(3);
-        let data = match experts > 256 {
+        let data: Vec<u16> = match experts > 256 {
             true => bytes[16..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect(),
             false => bytes[16..].iter().map(|&b| b as u16).collect(),
         };
         let t = Trace { layers: word(0), tokens: word(1), used: word(2), experts, data };
-        assert_eq!(t.data.len(), t.layers * t.tokens * t.used, "{} is not a routing trace", path.display());
+        if t.layers.checked_mul(t.tokens).and_then(|n| n.checked_mul(t.used)) != Some(t.data.len()) {
+            return Err(not(format!("its counts ({} layers, {} tokens, {} experts each) and its {} picks do not agree", t.layers, t.tokens, t.used, t.data.len())));
+        }
+        if let Some(e) = t.data.iter().find(|&&e| e as usize >= experts) {
+            return Err(not(format!("it picks expert {e} of layers of {experts}")));
+        }
         Ok(t)
     }
 
@@ -272,6 +281,25 @@ pub fn plan(warm: &Trace, vram: usize) -> (Vec<bool>, Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file too short for its counts, counts its picks do not agree with, and a pick past its layer's experts are
+    /// refused with the file named, where the first panicked on a slice and the last indexed past a layer later.
+    #[test]
+    fn a_broken_trace_is_refused() {
+        let path = std::env::temp_dir().join(format!("keyhole-trace-broken-{}.bin", std::process::id()));
+        let counts = |w: [u32; 4]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        for (bytes, why) in [
+            (vec![1, 0, 0], "3 bytes, where its four counts take 16"),
+            ([counts([1, 2, 2, 8]), vec![0, 1, 2]].concat(), "its counts (1 layers, 2 tokens, 2 experts each) and its 3 picks do not agree"),
+            ([counts([1, 1, 2, 8]), vec![0, 8]].concat(), "it picks expert 8 of layers of 8"),
+            (counts([u32::MAX, u32::MAX, u32::MAX, 8]), "do not agree"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            let said = Trace::read(&path).err().unwrap().to_string();
+            assert!(said.contains("is not a routing trace") && said.contains(why), "{said}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn hot_set_is_the_most_used_and_recent_is_in_order() {

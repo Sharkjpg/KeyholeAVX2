@@ -90,16 +90,22 @@ use std::path::Path;
 
 mod cli;
 
-fn main() -> io::Result<()> {
+/// An error ends the engine with its message on a line of its own, `error: ...`, and status 1.
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The commands that run the model are its own (qwen4/commands.rs); its text side goes on below.
-    if args.len() >= 2 && ["verify", "run", "against", "back", "timing", "mtp", "dump"].contains(&args[0].as_str()) && keyhole_engine::qwen4::runs(Path::new(&args[1])) {
+    if args.len() >= 2 && ["verify", "run", "against", "back", "timing", "mtp", "dump"].contains(&args[0].as_str()) && keyhole_engine::qwen4::runs(Path::new(&args[1]))? {
         return keyhole_engine::qwen4::command(&args);
     }
-    let flag = |name: &str, default: f64| {
-        let at = args.iter().position(|a| a == name);
-        at.map_or(default, |i| args[i + 1].parse().unwrap_or_else(|_| panic!("{name} needs a number")))
-    };
+    let flag = |name: &str, default: f64| flag(&args, name, default);
+    let count = |name: &str, default: usize, least: usize, most: usize| count(&args, name, default, least, most);
     let word = |name: &str| args.iter().position(|a| a == name).map(|i| args.get(i + 1).unwrap_or_else(|| panic!("{name} needs a value")).clone());
     match args.first().map(String::as_str) {
         Some("tokens") if args.len() == 3 || args.len() == 4 => tokens(Path::new(&args[1]), &args[2], args.get(3).map(Path::new)),
@@ -108,9 +114,9 @@ fn main() -> io::Result<()> {
         Some("keep") if args.len() >= 3 => keep(
             Path::new(&args[1]),
             Path::new(&args[2]),
-            flag("--ram", 8642.0) as usize,
-            flag("--vram", 2560.0) as usize,
-            flag("--prompt", 1000.0) as usize,
+            count("--ram", 8642, 0, usize::MAX)?,
+            count("--vram", 2560, 0, usize::MAX)?,
+            count("--prompt", 1000, 0, usize::MAX)?,
             match word("--rule").as_deref() {
                 None | Some("lru") => false,
                 Some("worth") => true,
@@ -126,22 +132,22 @@ fn main() -> io::Result<()> {
         Some("serve") if args.len() >= 3 => serve(
             Path::new(&args[1]),
             Path::new(&args[2]),
-            flag("--port", 8080.0) as u16,
-            flag("--vram-gb", f64::INFINITY),
-            flag("--ram-gb", 20.0),
-            flag("--ctx", 4096.0) as usize,
+            count("--port", 8080, 1, u16::MAX as usize)? as u16,
+            flag("--vram-gb", f64::INFINITY)?,
+            flag("--ram-gb", 20.0)?,
+            count("--ctx", 4096, 1, u32::MAX as usize)?,
         ),
         Some("chat") if args.len() >= 3 => chat(
             Path::new(&args[1]),
             Path::new(&args[2]),
-            flag("--vram-gb", f64::INFINITY),
-            flag("--ram-gb", 20.0),
-            flag("--ctx", 4096.0) as usize,
+            flag("--vram-gb", f64::INFINITY)?,
+            flag("--ram-gb", 20.0)?,
+            count("--ctx", 4096, 1, u32::MAX as usize)?,
             word("--reasoning").as_deref(),
-            flag("--tokens", 1000.0) as usize,
+            count("--tokens", 1000, 0, usize::MAX)?,
             args.iter().any(|a| a == "--show-reasoning"),
             ["--temperature", "--top-p", "--top-k"].map(|f| word(f).map(|v| v.parse().unwrap_or_else(|_| panic!("{f} needs a number")))),
-            flag("--seed", 1.0) as u64,
+            flag("--seed", 1.0)? as u64,
         ),
         _ => {
             eprintln!("usage: engine verify | run | against | back | timing | mtp MODEL.gguf ...   (qwen4/commands.rs)");
@@ -160,5 +166,47 @@ fn main() -> io::Result<()> {
             eprintln!("       --head HEAD.gguf [--draft K] [--sure P]: write with the head that drafts further tokens (qwen4.rs); --batch N: a prompt N tokens at a time");
             std::process::exit(2);
         }
+    }
+}
+
+/// A flag's number, or `default` where the flag is not given; a flag without a number after it is an error that names it.
+fn flag(args: &[String], name: &str, default: f64) -> io::Result<f64> {
+    match args.iter().position(|a| a == name) {
+        None => Ok(default),
+        Some(i) => args.get(i + 1).and_then(|v| v.parse::<f64>().ok()).filter(|v| !v.is_nan()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{name} needs a number after it"))),
+    }
+}
+
+/// A flag's count, or `default` where the flag is not given: a whole number from `least` to `most`, or an error that names
+/// the flag (`--port 70000`, `--ctx 0`).
+fn count(args: &[String], name: &str, default: usize, least: usize, most: usize) -> io::Result<usize> {
+    let n = flag(args, name, default as f64)?;
+    match n.fract() == 0.0 && n >= least as f64 && n <= most as f64 {
+        true => Ok(n as usize),
+        false => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is {n}: it takes a whole number from {least} to {most}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flag_out_of_its_range_or_without_its_number_is_named() {
+        let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(count(&args("serve m w --port 8081 --ctx 32768"), "--port", 8080, 1, 65535).unwrap(), 8081);
+        assert_eq!(count(&args("serve m w"), "--ctx", 4096, 1, 1 << 32).unwrap(), 4096);
+        for (line, name, said) in [
+            ("serve m w --port 70000", "--port", "--port is 70000: it takes a whole number from 1 to 65535"),
+            ("serve m w --ctx 0", "--ctx", "--ctx is 0: it takes a whole number from 1"),
+            ("serve m w --ctx 1.5", "--ctx", "--ctx is 1.5"),
+            ("serve m w --ctx", "--ctx", "--ctx needs a number after it"),
+            ("serve m w --ctx --port", "--ctx", "--ctx needs a number after it"),
+        ] {
+            let e = count(&args(line), name, 1, 1, 65535).unwrap_err().to_string();
+            assert!(e.starts_with(said), "{line}: {e}");
+        }
+        assert_eq!(flag(&args("chat m w --ram-gb 12.5"), "--ram-gb", 20.0).unwrap(), 12.5);
+        assert!(flag(&args("chat m w --ram-gb"), "--ram-gb", 20.0).is_err());
     }
 }

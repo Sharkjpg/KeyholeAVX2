@@ -78,11 +78,6 @@ pub(super) fn piece_layers(warm: bool) -> usize {
     MOST.get_or_init(|| std::env::var("KEYHOLE_PIECES").ok().and_then(|v| v.parse().ok())).unwrap_or(if warm { 2 } else { 3 })
 }
 
-/// The longest pass's checking run whose commands are kept made ahead, or 1 for none of them
-/// (KEYHOLE_MADE_RUNS, to compare). A checking run that finds its commands made goes to the GPU
-/// in one submission, and its CPU does nothing but its parts of the layers: made as it runs, in
-/// six submissions, the GPU lost some 70 us at each of the five later ones and the CPU came late
-/// for its picks, by some 150 us, at 10 to 15% of a checking run's layers.
 /// Whether a run made ahead has its tail apart (`Made`); KEYHOLE_TAIL=0: in its layers' command buffer.
 fn tail_apart() -> bool {
     static APART: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -125,6 +120,11 @@ fn one_pass() -> bool {
     *ON.get_or_init(|| std::env::var_os("KEYHOLE_ONE_PASS").is_none_or(|v| v != "0"))
 }
 
+/// The longest pass's checking run whose commands are kept made ahead, or 1 for none of them
+/// (KEYHOLE_MADE_RUNS, to compare). A checking run that finds its commands made goes to the GPU
+/// in one submission, and its CPU does nothing but its parts of the layers: made as it runs, in
+/// six submissions, the GPU lost some 70 us at each of the five later ones and the CPU came late
+/// for its picks, by some 150 us, at 10 to 15% of a checking run's layers.
 fn made_runs() -> usize {
     static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| std::env::var("KEYHOLE_MADE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(3))

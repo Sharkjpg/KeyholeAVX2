@@ -65,6 +65,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 
 | Idea | How judged | Verdict | The number that decided it | When |
 |---|---|---|---|---|
+| The DFlash 2 draft model in place of Qwen4-35B-A3B's drafting head | measured in llama.cpp | not built | 3.21 tokens a pass on code for 4.15 | 2026-12-11 |
 | A pass past 8 positions | measured | not built | 0.5 to 2.2% of the reply | 2026-12-11 |
 | The head's list with the tokens the model writes | measured | not built | 221.53 and 221.06 tok/s | 2026-12-11 |
 | Qwen4-35B-A3B's drafting head trained on the model's own replies | measured | no gain | +0.7% on average | 2026-12-10 |
@@ -436,6 +437,16 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 
 ## Several tokens a pass
 
+- **The DFlash 2 draft model in place of Qwen4-35B-A3B's drafting head** (measured in llama.cpp, 2026-12-11). unsloth's
+  repository gained `dflash-Qwen4-35B-A3B-*.gguf` on 2026-12-09: a model of its own of 5 layers and 395 million weights
+  that reads the main model's states at five layers and drafts 7 tokens in one pass. In llama.cpp b12977 on UD-IQ4_XS,
+  greedy, 7 drafts a pass for both, its drafts were kept less often than the head's at every depth of every request:
+  a pass wrote 1.65 tokens of prose for the head's 2.13, 3.21 of code for 4.15, 3.78 of code with thinking for 4.90,
+  2.32 of a tool call for 4.40 (first draft kept at 0.47 to 0.79 for 0.62 to 0.92). llama.cpp wrote faster with it all
+  the same (code 43.09 tok/s for 23.67), since there the head's seven drafts are seven passes of the head; in the
+  engine the head's three draft steps are 1.42 ms of a pass of 14.9 ms, so a drafter that cost nothing would give a tenth at most,
+  and this one would take 23 to 47% of the tokens a pass writes. Not built. One run each; its Q8_0 file and
+  drawn text were not tried ([qwen4-35b.md](../results/qwen4-35b.md#the-dflash-2-draft-model-of-2026-12-09-against-the-drafting-head-fewer-tokens-a-pass-at-every-depth-2026-12-11-not-built)).
 - **A pass past 8 positions** (measured, 2026-12-11, Qwen4-35B-A3B, UD-IQ4_XS as the app starts it, the code reply of
   3,000 tokens). 137 of 711 passes made all 7 drafts a run of 8 holds and 92 kept them all, but with the cap lifted to
   16 (a counter not kept in the engine, `KEYHOLE_PAST_CAP=8`: the head's chain, or the copy from the context, going on under the same rule, unchecked,

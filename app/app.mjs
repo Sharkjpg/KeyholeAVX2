@@ -419,6 +419,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, claudeConfig, u
         /** The host's end: a Claude Code that is open keeps the engine until its terminal is closed; then it stops. */
         async end() {
             await makes.stop(); // a file being made is not left half written, nor the engine making it running
+            await anew.stop(); // nor robocopy writing a file anew, its copy left, or the rig held
             if (terminal) { hooks.say("app: the window is closed; the engine stays until Claude Code's terminal is closed"); await new Promise(resolve => closed.push(resolve)); }
             return stop();
         },

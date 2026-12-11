@@ -141,9 +141,7 @@ fn reject() -> bool {
 /// experts VRAM and RAM hold, where a draft taken back costs a pass a position and no read from the
 /// drive.
 fn first_floors(no_wait: bool) -> (f64, f64) {
-    static FLOORS: std::sync::OnceLock<(Option<f64>, Option<f64>)> = std::sync::OnceLock::new();
-    let read = |name: &str| std::env::var(name).ok().map(|v| v.parse().expect("a floor is a number"));
-    let (sure, drawn) = *FLOORS.get_or_init(|| (read("KEYHOLE_SURE"), read("KEYHOLE_SURE_DRAWN")));
+    let [sure, drawn, ..] = floors_set();
     (sure.unwrap_or(SURE[no_wait as usize]), drawn.unwrap_or(SAMPLED[no_wait as usize]))
 }
 
@@ -151,9 +149,36 @@ fn first_floors(no_wait: bool) -> (f64, f64) {
 /// call is being written. For measurement, KEYHOLE_DEEP=P sets the first and KEYHOLE_DEEP_DRAWN=P
 /// the second.
 fn deep_floors() -> (f64, f64) {
-    static FLOORS: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
-    let read = |name: &str| std::env::var(name).ok().map(|v| v.parse().expect("a floor is a number"));
-    *FLOORS.get_or_init(|| (read("KEYHOLE_DEEP").unwrap_or(DEEP), read("KEYHOLE_DEEP_DRAWN").unwrap_or(f64::INFINITY)))
+    let [.., deep, deep_drawn] = floors_set();
+    (deep.unwrap_or(DEEP), deep_drawn.unwrap_or(f64::INFINITY))
+}
+
+/// The floors the variables set, read once: KEYHOLE_SURE, KEYHOLE_SURE_DRAWN, KEYHOLE_DEEP and
+/// KEYHOLE_DEEP_DRAWN, each a number where it is set. A value that is not one (`0,9`) is refused at
+/// the load (`check_floors`), with the variable named, and not at the first reply that drafts.
+fn floors_read() -> &'static Result<[Option<f64>; 4], String> {
+    static FLOORS: std::sync::OnceLock<Result<[Option<f64>; 4], String>> = std::sync::OnceLock::new();
+    FLOORS.get_or_init(|| floors_of(|name| std::env::var(name).ok()))
+}
+
+/// The floors of KEYHOLE_SURE, KEYHOLE_SURE_DRAWN, KEYHOLE_DEEP and KEYHOLE_DEEP_DRAWN as `var` gives them.
+fn floors_of(var: impl Fn(&str) -> Option<String>) -> Result<[Option<f64>; 4], String> {
+    let mut floors = [None; 4];
+    for (floor, name) in floors.iter_mut().zip(["KEYHOLE_SURE", "KEYHOLE_SURE_DRAWN", "KEYHOLE_DEEP", "KEYHOLE_DEEP_DRAWN"]) {
+        if let Some(v) = var(name) {
+            *floor = Some(v.parse::<f64>().ok().filter(|p| !p.is_nan()).ok_or_else(|| format!("{name} is {v:?}: it takes a number, the confidence a draft needs, such as 0.9"))?);
+        }
+    }
+    Ok(floors)
+}
+
+fn floors_set() -> [Option<f64>; 4] {
+    *floors_read().as_ref().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Refuses, at the load, a floor's variable set to what is not a number (`floors_read`).
+pub(super) fn check_floors() -> io::Result<()> {
+    floors_read().as_ref().map(drop).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.clone()))
 }
 
 /// A chain's next step runs on the GPU while the head's confidence there is at the floor less this
@@ -753,7 +778,7 @@ impl Qwen4 {
         }
         self.head_run(self.pos, &[token], 1, true, None, 0);
         let mut clock = Instant::now();
-        let plan = self.moves_planned()?;
+        let mut plan = self.moves_planned()?;
         let into = plan.as_ref().and_then(|p| self.moves_dma(p));
         let commands = plan.as_ref().filter(|_| into.is_none()).and_then(|p| self.trade_commands(p));
         lap(&mut parts, 0, &mut clock);
@@ -868,12 +893,14 @@ impl Qwen4 {
             (t0.elapsed().as_secs_f64(), copying)
         });
         self.ready_ok = false;
-        if let Some(e) = failed {
-            return Err(e);
-        }
+        // A failure while the head drafted (`get_ready`), or a read that failed after part of the
+        // moves' plan was made (`TradePlan::failed`), is returned once the plan is carried out: the
+        // copies the packer gave the copy engine go where the next run waits for them
+        // (`copies_done`), and what it packed into the slots is handed to the queue.
+        let failed = failed.or_else(|| plan.as_mut().and_then(|p| p.failed.take()));
         // The n-gram rows of the run the pass checks, its drafts all known: the read ahead of the
         // drafts before the last, extended by the rest (`rows_ahead`), so that the run finds them begun.
-        if super::encode::between() && super::rows::extending() {
+        if failed.is_none() && super::encode::between() && super::rows::extending() {
             self.rows_ahead(&[&[first][..], &drafts].concat());
         }
         self.copying.extend(copying);
@@ -882,6 +909,9 @@ impl Qwen4 {
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
             self.gpu.host_barrier(&mut enc);
             self.gpu.submit([enc.finish()]);
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         if let Some(t) = &mut self.times {
             (parts[4], parts[6]) = (waited, 1.0);
@@ -1698,6 +1728,23 @@ impl SplitRun<'_> {
             enc.copy_buffer_to_buffer(&s.route.1, 0, &s.route.0, h as u64 * route, n as u64 * route);
             enc.copy_buffer_to_buffer(&s.full, 0, self.params, 0, 16);
             self.stamp(enc, clock, 7 * self.layers);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A floor's variable set to what is not a number is refused with its name; unset, it is none.
+    #[test]
+    fn a_floor_that_is_not_a_number_is_named() {
+        let set = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| v.to_string());
+        assert_eq!(floors_of(set(&[("KEYHOLE_SURE", "0.5"), ("KEYHOLE_DEEP", "0.9")])), Ok([Some(0.5), None, Some(0.9), None]));
+        assert_eq!(floors_of(set(&[])), Ok([None; 4]));
+        for (name, value) in [("KEYHOLE_SURE", "0,9"), ("KEYHOLE_SURE_DRAWN", ""), ("KEYHOLE_DEEP", "high"), ("KEYHOLE_DEEP_DRAWN", "NaN")] {
+            let said = floors_of(|n: &str| (n == name).then(|| value.to_string())).unwrap_err();
+            assert!(said.starts_with(&format!("{name} is \"{value}\"")), "{said}");
         }
     }
 }

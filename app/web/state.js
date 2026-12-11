@@ -3,7 +3,7 @@
 // checked is what the page does. It runs in a browser and in Node alike.
 
 /** The state before the host has said anything. */
-export const empty = () => ({ chat: { id: "", title: "", folder: "", items: [] }, busy: false, allow: false, folder: "", wide: "", effort: "", status: {}, turn: null, chats: [], files: null, preview: "", network: true });
+export const empty = () => ({ chat: { id: "", title: "", folder: "", items: [] }, busy: false, allow: false, folder: "", wide: "", effort: "", status: {}, turn: null, chats: [], files: null, preview: "", network: false, version: "" });
 
 /** One event of the host's applied to the state. Gives the number of the item it touched, if it touched one.
  *  `turn` is the turn the status line tells (host.mjs, `turnView`): null before the conversation's first. */

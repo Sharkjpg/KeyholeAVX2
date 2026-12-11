@@ -61,7 +61,7 @@ fn least(floor: f64) -> f32 {
 /// The `k`-th largest of the logits that are at least `least`, if `k` of them are. A run of 64 that
 /// holds none above the `k` largest so far is passed over at once, as in `at_least`.
 fn kth(logits: &[f32], least: f32, k: usize) -> Option<f32> {
-    let mut most: Vec<f32> = Vec::with_capacity(k + 1); // the largest so far, largest first
+    let mut most: Vec<f32> = Vec::with_capacity(room(k, logits)); // the largest so far, largest first
     for some in logits.chunks(64) {
         let bar = if most.len() == k { most[k - 1] } else { least };
         if !some.iter().fold(false, |any, &l| any | (l > bar)) && most.len() == k {
@@ -77,6 +77,13 @@ fn kth(logits: &[f32], least: f32, k: usize) -> Option<f32> {
     (most.len() == k).then(|| most[k - 1])
 }
 
+/// The places the list of the `k` largest logits so far takes (`kth`, `drawn_in_one_pass`): one more than it
+/// holds, and never more than the logits are. A top-k is any count a request gives, and one of 2^40 would
+/// otherwise reserve 4 TB, and the process ends when that fails; the list never holds more than the logits.
+fn room(k: usize, logits: &[f32]) -> usize {
+    k.min(logits.len()) + 1
+}
+
 /// What a draw with top-k needs of the logits, in one pass over them where `most_likely`, `kth` and
 /// `at_least` took three: the most likely token and its logit (`most_likely`'s, of equal ones the
 /// last, by the same key), and the places of the logits it weighs, in order (`at_least` at 25
@@ -86,7 +93,7 @@ fn kth(logits: &[f32], least: f32, k: usize) -> Option<f32> {
 /// at once. None where a logit is NaN, which `most_likely` orders and a comparison does not: the
 /// three passes then.
 fn drawn_in_one_pass(logits: &[f32], t: f64, k: usize, margin: f64) -> Option<(u32, f32, Vec<u32>)> {
-    let mut most: Vec<f32> = Vec::with_capacity(k + 1); // the largest so far, largest first
+    let mut most: Vec<f32> = Vec::with_capacity(room(k, logits)); // the largest so far, largest first
     let (mut places, mut bar, mut best, mut top) = (vec![], f32::NEG_INFINITY, i64::MIN, f32::NEG_INFINITY);
     for (run, some) in logits.chunks(64).enumerate() {
         if !some.iter().fold(false, |any, &l| any | (l >= bar) | l.is_nan()) {
@@ -514,6 +521,26 @@ mod tests {
         let mut s = Sampler::new(Some(1.0), None, Some(2), 3);
         let picks: Vec<u32> = (0..400).map(|_| s.pick(&logits)).collect();
         assert!(picks.iter().all(|&p| p == 1 || p == 3) && picks.contains(&1) && picks.contains(&3), "only the two most likely");
+    }
+
+    /// A top-k of any size draws, in one pass and in three, and a top-k of the vocabulary or more draws what no
+    /// top-k draws: 2^61 reserved a list past what a process can hold, and 2^40 one of 4 TB.
+    #[test]
+    fn a_top_k_past_the_vocabulary_is_none() {
+        let logits: Vec<f32> = (0..300).map(|i| ((i * 37) % 101) as f32 * 0.04).collect();
+        for seed in 0..20 {
+            let picks = |k: Option<usize>| {
+                let mut s = Sampler::new(Some(1.0), Some(0.95), k, seed);
+                let draws = s.draws().expect("it draws");
+                let picks: Vec<u32> = (0..8).map(|_| s.pick(&logits)).collect();
+                (picks, draws.probabilities(&draws.candidates(&logits)))
+            };
+            let none = picks(None);
+            for k in [1 << 61, logits.len(), logits.len() + 1, 1 << 40, usize::MAX] {
+                assert_eq!(picks(Some(k)), none, "seed {seed}, top_k {k}");
+                assert_eq!(kth(&logits, f32::NEG_INFINITY, k), (k == logits.len()).then_some(0.0), "top_k {k}");
+            }
+        }
     }
 
     /// `drawn_in_one_pass` gives `most_likely`'s token and logit and `kth` then `at_least`'s places: on

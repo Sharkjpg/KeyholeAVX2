@@ -26,7 +26,7 @@ import { show } from "./host/window.mjs";
 import { store } from "./settings.mjs";
 import { gitBash } from "./tools/run.mjs";
 import { EFFORTS } from "./web/figures.js";
-import { keepLog } from "./logs.mjs";
+import { keepLog, restartLog } from "./logs.mjs";
 
 const args = process.argv.slice(2), value = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
 const data = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"), "Keyhole");
@@ -46,6 +46,7 @@ if (!EFFORTS.includes(effort) || !(ctx === 0 || ctx >= 4096)) {
     process.exit(2);
 }
 const shell = args.includes("--shell"), windowed = !shell && !args.includes("--no-window"), bash = gitBash(value("--bash", ""));
+if (shell) restartLog(path.join(KEYHOLE, "results", "cache", "app.log")); // Keyhole.exe's start: the last run's lines kept, as above
 let more = {};
 if (args.includes("--app")) {
     // The app: the engine is started from the page. The tools begin in the folder last started in, or in a

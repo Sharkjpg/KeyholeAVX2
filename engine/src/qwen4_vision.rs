@@ -1,22 +1,22 @@
-//! Qwen3.8-Flash-Next's vision encoder (docs/qwen4-vision.md), and Ornith-1.5's, which is the same
-//! encoder with BF16 weights and another width out (section 13): a picture file in, the rows the
-//! text model reads out, on the GPU.
+//! The vision encoder of Qwen3.8-Flash-Next and of Qwen4-35B-A3B (docs/qwen4-vision.md), one encoder
+//! in two files of other widths and types: a picture file in, the rows the text model reads out, on
+//! the GPU.
 //!
 //! The rows are [image tokens][width] f32, the width the text model's (the projector file's
-//! `projection_dim`: 2560 Flash-Next's, 2048 and 3072 Ornith-1.5-35B-A3B's and 122B's), the tokens
-//! row by row over the picture's ny x nx grid of 32 x 32 pixels (`Rows`): what the text model takes
-//! at the image's places, and with nx and ny all its rotary positions need (section 6).
+//! `projection_dim`: 2560 Flash-Next's, 2048 Qwen4-35B-A3B's), the tokens row by row over the
+//! picture's ny x nx grid of 32 x 32 pixels (`Rows`): what the text model takes at the image's
+//! places, and with nx and ny all its rotary positions need (section 6).
 //!
-//! On the CPU: the picture decoded by Windows' own decoder (WIC: PNG, JPEG, GIF, BMP, TIFF), its
-//! size by llama.cpp's rule, llama.cpp's (Pillow's) bicubic resize, the patches, the resampled
-//! position table and the rotary angles, in lab/qwen4_vision.py's order of operations. On the
-//! GPU, in f32 on weights decoded exactly: the patch embedding, the 27 blocks, the merger; its
-//! own kernels, the text model's `Pos` their uniform. A matrix's weights are read by the products
-//! as the file holds them, Q8_0 or BF16, and an F16 one is widened to f32 at the load (`Kind`).
-//! The weights stay in RAM, prepared (845 MB of Flash-Next's file, its ffn_down widened; 836 MB of
-//! either of Ornith's, as stored), and go to the GPU one block at a time as the encoder reaches it,
-//! so that VRAM holds one block (31 MB) besides the merger (35 MB; Ornith's 61 and 71 MB) and the
-//! picture's work.
+//! On the CPU: the picture decoded by Windows' own decoder (WIC; only PNG, JPEG, GIF, WebP, BMP and
+//! TIFF files, known by their first bytes, reach it: `decoded_format`), its size by llama.cpp's rule,
+//! llama.cpp's (Pillow's) bicubic resize, the patches, the resampled position table and the rotary
+//! angles, in lab/qwen4_vision.py's order of operations. On the GPU, in f32 on weights decoded
+//! exactly: the patch embedding, the 27 blocks, the merger; its own kernels, the text model's `Pos`
+//! their uniform. A matrix's weights are read by the products as the file holds them, Q8_0, BF16 or
+//! F16 (`Kind`); a vector or table in F16 is widened to f32 at the load. The weights stay in RAM,
+//! prepared (576 MB of Flash-Next's file, 836 MB of Qwen4-35B-A3B's: section 14), and go to the GPU
+//! one block at a time as the encoder reaches it, so that VRAM holds one block besides the merger and
+//! the picture's work.
 
 use crate::gguf;
 use crate::gpu::{self, Gpu};
@@ -95,8 +95,10 @@ impl Kind {
 /// columns made 4,320).
 fn matrix(g: &gguf::Gguf, file: &mut File, name: &str, rows: usize, cols: usize) -> io::Result<(Kind, Vec<u8>)> {
     let t = g.tensors.get(name).ok_or_else(|| io::Error::other(format!("the projector has no tensor {name}")))?;
-    let (n_in, n_out) = (t.dims[0] as usize, t.dims[1..].iter().product::<u64>() as usize);
-    assert!(t.dims.len() == 2 && n_in <= cols && n_out <= rows && cols % 32 == 0, "{name} is not a matrix of at most {rows} rows of {cols}");
+    let n_in = match t.dims[..] {
+        [n_in, n_out] if n_in as usize <= cols && n_out as usize <= rows && cols % 32 == 0 => n_in as usize,
+        _ => return Err(io::Error::other(format!("{name} is {:?}, not a matrix of at most {rows} rows of {cols}", t.dims))),
+    };
     let raw = g.bytes(file, name, t.typ)?;
     // Each of its rows of `width` bytes at the start of a row of `wide` bytes, the rest zeros.
     let widen = |raw: &[u8], width: usize, wide: usize| {
@@ -108,7 +110,16 @@ fn matrix(g: &gguf::Gguf, file: &mut File, name: &str, rows: usize, cols: usize)
         gguf::Q8_0 if n_in == cols => Ok((Kind::Q8, split_q8(&widen(&raw, cols / 32 * 34, cols / 32 * 34)))), // rows of zeros: scale 0, codes 0
         gguf::BF16 => Ok((Kind::Bf16, widen(&raw, 2 * n_in, 2 * cols))),
         gguf::F16 => Ok((Kind::F16, widen(&raw, 2 * n_in, 2 * cols))),
-        typ => Err(io::Error::other(format!("{name} is of ggml type {typ} and {n_in} wide: the encoder reads matrices of Q8_0 in whole blocks, BF16 and F16"))),
+        typ => Err(io::Error::other(format!("{name} is {} and {n_in} wide: the encoder reads matrices of Q8_0 in whole blocks, BF16 and F16", gguf::type_name(typ)))),
+    }
+}
+
+/// A projector's vector `v` into its `room`, from the room's start, the rest left as it is: a longer one is refused,
+/// where it ran into the next vector's room or past the end.
+fn put(room: &mut [f32], name: &str, v: &[f32]) -> io::Result<()> {
+    match room.get_mut(..v.len()) {
+        Some(to) => Ok(to.copy_from_slice(v)),
+        None => Err(io::Error::other(format!("{name} holds {} values, where the encoder has room for {}", v.len(), room.len()))),
     }
 }
 
@@ -501,13 +512,25 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 }
 "#;
 
-/// A picture file (PNG, JPEG, GIF, BMP, TIFF: what Windows decodes) as 8-bit RGB: (width, height,
-/// [y][x][3]). A fourth channel is dropped, not blended, as llama.cpp's loader does.
+/// Whether a picture's bytes begin as a file of a format `decode` takes: PNG, JPEG, GIF and WebP, which
+/// Anthropic's API takes and so Claude Code sends; BMP, which the app sends too; and TIFF. Windows hands a
+/// picture to whichever installed decoder claims its first bytes, a program's or a store's among them, and a
+/// picture comes from a request: the bytes of a file a tool read, or of a page. So no other format reaches it.
+fn decoded_format(bytes: &[u8]) -> bool {
+    let webp = bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP";
+    webp || [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"BM", b"II*\0", b"MM\0*"].iter().any(|m| bytes.starts_with(m))
+}
+
+/// A picture file (PNG, JPEG, GIF, WebP, BMP, TIFF: `decoded_format`) as 8-bit RGB: (width, height,
+/// [y][x][3]), by Windows' decoder. A fourth channel is dropped, not blended, as llama.cpp's loader does.
 pub fn decode(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
     fn wic(what: &'static str) -> impl Fn(windows::core::Error) -> String {
         move |e| format!("the picture could not be decoded ({what}: {e})")
+    }
+    if !decoded_format(bytes) {
+        return Err("the picture is not a PNG, JPEG, GIF, WebP, BMP or TIFF file".into());
     }
     // Safety: COM calls on this thread, on interfaces that live to the end of the block.
     unsafe {
@@ -673,7 +696,7 @@ fn bytes_of(v: &[f32]) -> Vec<u8> {
 }
 
 /// The header of a projector file (`mmproj-...gguf`) the encoder reads, Qwen3.8-Flash-Next's or
-/// Ornith-1.5's: a qwen3vl_merger of 27 blocks of 1152 without deepstack features (no
+/// Qwen4-35B-A3B's: a qwen3vl_merger of 27 blocks of 1152 without deepstack features (no
 /// `v.deepstack.*` tensor), of any width out (`width`). None of its weights are read.
 pub fn header(path: &Path) -> io::Result<gguf::Gguf> {
     let g = gguf::read(path)?;
@@ -706,7 +729,7 @@ impl Vision {
             match typ {
                 gguf::F32 => Ok(gguf::f32s(&raw)),
                 gguf::F16 => Ok(raw.chunks_exact(2).map(|h| half(u16::from_le_bytes([h[0], h[1]]))).collect()),
-                typ => Err(io::Error::other(format!("{name} is of ggml type {typ}: the encoder reads its vectors in F32 or F16"))),
+                typ => Err(io::Error::other(format!("{name} is {}: the encoder reads its vectors in F32 or F16", gguf::type_name(typ)))),
             }
         };
 
@@ -721,9 +744,8 @@ impl Vision {
             let these: [Kind; 4] = std::array::from_fn(|i| held[i].0);
             assert!(*kinds.get_or_insert(these) == these, "the projector's blocks hold their matrices in other types");
             let mut small = vec![0f32; SMALL];
-            for (at, name) in [(LN1W, "ln1.weight"), (LN1B, "ln1.bias"), (LN2W, "ln2.weight"), (LN2B, "ln2.bias"), (QKVB, "attn_qkv.bias"), (OUTB, "attn_out.bias"), (UPB, "ffn_up.bias"), (DOWNB, "ffn_down.bias")] {
-                let v = floats(&mut file, &p(name))?;
-                small[at..at + v.len()].copy_from_slice(&v);
+            for (at, room, name) in [(LN1W, C, "ln1.weight"), (LN1B, C, "ln1.bias"), (LN2W, C, "ln2.weight"), (LN2B, C, "ln2.bias"), (QKVB, QKV, "attn_qkv.bias"), (OUTB, C, "attn_out.bias"), (UPB, FFP, "ffn_up.bias"), (DOWNB, C, "ffn_down.bias")] {
+                put(&mut small[at..at + room], &p(name), &floats(&mut file, &p(name))?)?;
             }
             let [qkv, out, up, down]: [Vec<u8>; 4] = held.into_iter().map(|(_, bytes)| bytes).collect::<Vec<_>>().try_into().expect("four matrices");
             blocks.push([qkv, out, up, down, bytes_of(&small)]);
@@ -732,9 +754,8 @@ impl Vision {
         let (w0, w1) = (floats(&mut file, "v.patch_embd.weight")?, floats(&mut file, "v.patch_embd.weight.1")?);
         let patch: Vec<f32> = w0.iter().zip(&w1).map(|(a, b)| a + b).collect();
         let mut fixed = vec![0f32; MM2B + width];
-        for (at, name) in [(PATCHB, "v.patch_embd.bias"), (POSTW, "v.post_ln.weight"), (POSTB, "v.post_ln.bias"), (MM0B, "mm.0.bias"), (MM2B, "mm.2.bias")] {
-            let v = floats(&mut file, name)?;
-            fixed[at..at + v.len()].copy_from_slice(&v);
+        for (at, room, name) in [(PATCHB, C, "v.patch_embd.bias"), (POSTW, C, "v.post_ln.weight"), (POSTB, C, "v.post_ln.bias"), (MM0B, MERGED, "mm.0.bias"), (MM2B, width, "mm.2.bias")] {
+            put(&mut fixed[at..at + room], name, &floats(&mut file, name)?)?;
         }
         let table = floats(&mut file, "v.position_embd.weight")?;
         assert!(table.len() == SIDE * SIDE * C && patch.len() == C * 3 * PATCH * PATCH && fixed.len() == MM2B + width);
@@ -795,6 +816,17 @@ impl Vision {
             resized = resize(rgb, w, h, w2, h2);
             &resized
         };
+        let resize_s = start.elapsed().as_secs_f64();
+        let (rows, report) = self.encode_sized(gpu, rgb, w2, h2);
+        (rows, Report { cpu_s: resize_s + report.cpu_s, ..report })
+    }
+
+    /// The rows of a picture already of the size the encoder takes (`target_size`, as `encode` resizes it): RGB
+    /// [y][x][3], w2 x h2, each side a multiple of 32. The server resizes a picture as soon as it is decoded and
+    /// holds it so until it is encoded (server/pictures.rs, `look`).
+    pub fn encode_sized(&self, gpu: &Gpu, rgb: &[u8], w2: usize, h2: usize) -> (Rows, Report) {
+        let start = Instant::now();
+        assert!(w2 % 32 == 0 && h2 % 32 == 0 && rgb.len() == w2 * h2 * 3, "a picture of {w2} x {h2} is not of a size the encoder takes");
         let (gh, gw) = (h2 / PATCH, w2 / PATCH);
         let (n, tokens) = (gh * gw, gh * gw / 4);
         let order = merge_order(gh, gw);
@@ -993,8 +1025,35 @@ pub fn command(args: &[String]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A projector's vector longer than its room, and a "matrix" of one dimension, are refused, where the first ran into
+    /// the next vector's room and the second panicked.
+    #[test]
+    fn a_projector_of_other_shapes_is_refused() {
+        let mut room = [0f32; 4];
+        put(&mut room[..3], "v.blk.0.ln1.bias", &[1.0, 2.0]).unwrap();
+        assert_eq!(room, [1.0, 2.0, 0.0, 0.0]);
+        assert!(put(&mut room[..3], "v.blk.0.ln1.bias", &[1.0; 4]).err().unwrap().to_string().contains("holds 4 values, where the encoder has room for 3"));
+        let dir = std::env::temp_dir().join(format!("keyhole-vision-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flat.gguf");
+        let mut b = b"GGUF".to_vec();
+        [3u32].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        [1u64, 0].iter().for_each(|v| b.extend(v.to_le_bytes()));
+        b.extend(8u64.to_le_bytes());
+        b.extend(b"mm.0.wei");
+        b.extend(1u32.to_le_bytes());
+        b.extend(32u64.to_le_bytes());
+        b.extend(gguf::F32.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+        b.resize(b.len().div_ceil(32) * 32 + 128, 0);
+        std::fs::write(&path, &b).unwrap();
+        let g = gguf::read(&path).unwrap();
+        let said = matrix(&g, &mut File::open(&path).unwrap(), "mm.0.wei", 64, 64).err().unwrap().to_string();
+        assert!(said.contains("is [32], not a matrix"), "{said}");
+    }
 
     #[test]
     fn sizes_follow_llama_cpp() {
@@ -1051,8 +1110,8 @@ mod tests {
         assert_eq!(r[72 + 36 + 20], th.sin() as f32);
     }
 
-    /// A PNG of 8-bit RGB (3 channels) or RGBA (4), one stored DEFLATE block, rows unfiltered.
-    fn png(w: usize, h: usize, channels: usize, pixels: &[u8]) -> Vec<u8> {
+    /// A PNG of 8-bit RGB (3 channels) or RGBA (4), in stored DEFLATE blocks, rows unfiltered.
+    pub(crate) fn png(w: usize, h: usize, channels: usize, pixels: &[u8]) -> Vec<u8> {
         let crc = |b: &[u8]| {
             let mut c = !0u32;
             for &x in b {
@@ -1066,10 +1125,14 @@ mod tests {
         let raw: Vec<u8> = pixels.chunks_exact(w * channels).flat_map(|row| [&[0u8][..], row].concat()).collect();
         let (mut a, mut b) = (1u32, 0u32);
         raw.iter().for_each(|&x| (a, b) = ((a + x as u32) % 65521, (b + (a + x as u32) % 65521) % 65521));
-        let mut z = vec![0x78, 0x01, 1];
-        z.extend((raw.len() as u16).to_le_bytes());
-        z.extend((!(raw.len() as u16)).to_le_bytes());
-        z.extend(&raw);
+        let mut z = vec![0x78, 0x01];
+        let blocks = raw.chunks(0xffff).count();
+        for (k, block) in raw.chunks(0xffff).enumerate() {
+            z.push((k + 1 == blocks) as u8); // the last block's flag
+            z.extend((block.len() as u16).to_le_bytes());
+            z.extend((!(block.len() as u16)).to_le_bytes());
+            z.extend(block);
+        }
         z.extend((b << 16 | a).to_be_bytes());
         let mut header = (w as u32).to_be_bytes().to_vec();
         header.extend((h as u32).to_be_bytes());
@@ -1091,6 +1154,30 @@ mod tests {
         let rgba: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 128]).collect();
         assert_eq!(decode(&png(3, 2, 4, &rgba)), Ok((3, 2, rgb)));
         assert!(decode(b"not a picture").is_err());
+    }
+
+    /// Only the formats clients send reach Windows' decoders: a BMP is decoded, and an icon, which Windows decodes
+    /// too (here one that holds a PNG), is refused before any decoder sees it.
+    #[test]
+    fn only_the_formats_clients_send_are_decoded() {
+        let rgb: Vec<u8> = (0..3 * 2 * 3).map(|i| (i * 29 % 256) as u8).collect();
+        // A BMP of 24 bits, rows bottom-up in BGR, each padded to four bytes.
+        let rows: Vec<u8> = rgb.chunks_exact(9).rev().flat_map(|row| row.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0]]).chain([0, 0, 0])).collect();
+        let mut bmp = b"BM".to_vec();
+        for v in [54 + rows.len() as u32, 0, 54, 40, 3, 2] {
+            bmp.extend(v.to_le_bytes());
+        }
+        bmp.extend([1, 0, 24, 0]);
+        bmp.extend([0u32, rows.len() as u32, 2835, 2835, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
+        bmp.extend(&rows);
+        assert_eq!(decode(&bmp), Ok((3, 2, rgb.clone())));
+        let inner = png(3, 2, 3, &rgb);
+        let mut icon = vec![0, 0, 1, 0, 1, 0, 3, 2, 0, 0, 1, 0, 24, 0];
+        icon.extend((inner.len() as u32).to_le_bytes());
+        icon.extend(22u32.to_le_bytes());
+        icon.extend(&inner);
+        assert_eq!(decode(&icon), Err("the picture is not a PNG, JPEG, GIF, WebP, BMP or TIFF file".into()));
+        assert!(decoded_format(b"RIFF\0\0\0\0WEBPVP8 ") && !decoded_format(b"RIFF\0\0\0\0WAVEfmt ") && decoded_format(b"GIF89a") && decoded_format(b"MM\0*"));
     }
 
     #[test]

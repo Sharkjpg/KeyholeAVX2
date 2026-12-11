@@ -1,24 +1,26 @@
 // What a call of the model's needs before it may run: nothing, or the person's word.
-import fs from "node:fs";
 import path from "node:path";
 import { file, port, under } from "../common.mjs";
-import { locate, writable } from "../tools/files.mjs";
+import { actual, locate, writable } from "../tools/files.mjs";
 
-/** A path as it really is, links followed, where it is there. */
-const real = p => { try { return fs.realpathSync.native(p); } catch { return p; } };
+/** A path as it really is, links followed: its nearest part that is there by its real name, then the rest (`actual`). */
+const real = p => { try { return actual(p); } catch { return p; } };
 
 /** What a call needs before it may run: nothing (null), or the person's word. A question has a kind (command,
  *  site, read, write), the key that an answer "for the session" allows from then on, and whether that answer
  *  is offered. What is never allowed is thrown, in the words the model reads. `s` is what the session allows:
  *
  *  - Read, Glob, Grep inside the working folder: free. Outside it, or through a link that leads out: asked;
- *    for the session, that folder. Read in the conversation's own folder of background jobs' output (`s.output`,
+ *    for the session, that folder, and what it holds but through a link that leads out of it. Read in the conversation's own folder of background jobs' output (`s.output`,
  *    host/jobs.mjs): free.
  *  - Write, Edit inside the folder: asked once a session. Outside it, through a link out, in .git or .claude:
  *    never, whatever is allowed (`writable`).
  *  - Bash: every command is asked; for the session, that exact text.
- *  - WebFetch: asked by site. Its address is where anything the model has read could be sent to. This
- *    program's port and the engine's are never fetched. WebSearch: free.
+ *  - WebFetch: asked by site. Its address is where anything the model has read could be sent to. No site
+ *    on the port of the engine, the host or the preview (`s.ports`) is fetched: a name can lead to this PC
+ *    between web.mjs's check of its address and the request. That check refuses every local and private
+ *    address. WebSearch: free. (The other way out, a page the model writes and
+ *    shows in the preview, is closed by the preview's network, off until the person turns it on: preview.mjs.)
  *  - In a wide folder (`wide`) every read and write is asked, once at a time.
  *  - "MCP", a tool of the MCP server (`a`: its server, its tool and the arguments), by its own name or through
  *    call_tool: every call is asked, as a command is; for the session, that exact call (the same tool with the same
@@ -45,7 +47,7 @@ export function decide(name, a, s) {
         const { target, inside, linked } = locate(name === "Read" ? file(a) : String(a.path ?? "."));
         if (name === "Read" && s.output && under(target, s.output) && under(real(target), real(s.output))) return null; // not through a link out of it
         if (inside && !linked) return s.wide ? ask("read", target, false) : null;
-        return s.folders.some(f => under(target, f)) ? null : ask("read", name === "Read" ? path.dirname(target) : target);
+        return s.folders.some(f => under(target, f) && under(real(target), real(f))) ? null : ask("read", name === "Read" ? path.dirname(target) : target);
     }
     return null;
 }

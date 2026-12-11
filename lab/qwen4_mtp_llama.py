@@ -5,7 +5,7 @@
 Starts SERVER (llama-server.exe) with SERVER_FLAGS (they name the model, and the draft if any)
 and -lv 5, so that every draft llama.cpp makes is in its log with its three best candidates.
 WHICH is a comma list of the requests below (prose, code, tool). Each is rendered by the
-model's own chat template with thinking off, cut into tokens by the server, and completed from
+model's own chat template with thinking off (on with THINK=1 in the environment), cut into tokens by the server, and completed from
 those tokens at temperature 0 (greedy), N_PREDICT tokens at most. Writes OUT.json (per request:
 prompt tokens, reply tokens, text, llama.cpp's timings) and OUT.log (the server's log), then
 stops the server.
@@ -62,7 +62,7 @@ def run(server, out, which, n_predict, *flags):
         print(f"server ready after {time.time() - t0:.1f} s", flush=True)
         results = {"flags": list(flags), "load_s": time.time() - t0, "requests": {}}
         for name in which.split(","):
-            body = {**REQUESTS[name], "chat_template_kwargs": {"enable_thinking": False}}
+            body = {**REQUESTS[name], "chat_template_kwargs": {"enable_thinking": os.environ.get("THINK") == "1"}}
             text = post("/apply-template", body)["prompt"]
             prompt = post("/tokenize", {"content": text})["tokens"]
             r = post("/completion", {"prompt": prompt, "n_predict": int(n_predict), "temperature": 0, "return_tokens": True, "cache_prompt": False})

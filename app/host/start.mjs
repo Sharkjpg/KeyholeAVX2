@@ -32,7 +32,7 @@ import { reader } from "./status.mjs";
 import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
 import { jobs } from "./jobs.mjs";
-import { installer, releaseHome, tidy } from "./update-install.mjs";
+import { installer, releaseHome } from "./update-install.mjs";
 import { updateChecker } from "./updates.mjs";
 import { watcher } from "./watch.mjs";
 import { toolJob } from "../tools/job.mjs";
@@ -64,7 +64,10 @@ export async function start(opts) {
         // Whether the model is offered the tool Show: the app's setting "Let the model open the preview"; on without the app.
         showing: () => opts.app?.settings?.get().showPreview !== false,
         preview: null, appOrigin: "", // the live preview's own server (preview.mjs), and the app's page's origin, to which it posts
-        previewNetwork: true, // whether a preview's page may load and send beyond that server: the pane's switch, on at each start
+        // Whether a preview's page may load and send beyond that server: the pane's switch, off at each start. A page the
+        // model wrote can read the folder's files and hold anything the model put in it; on, it could send all of that to
+        // any site with no question asked, so it is on only once the person turns it on.
+        previewNetwork: false,
     };
     // Whether the model is offered the tool Skill and told the skills' names: the app's setting "Let the model pick
     // skills"; off without the app. The system text is made again, its day kept, where what it says may have changed:
@@ -113,15 +116,16 @@ export async function start(opts) {
     // restart, which starts the new Keyhole.exe once this app's window is gone (one Keyhole.exe runs at a time: started
     // while this window is open, it would bring this window to the front and end) and quits as the window's close makes
     // the app quit, the engine stopped first. Each start in a release's folder finishes an update cut short and deletes
-    // what the last one moved aside, again a minute later for what the old version still held at the start.
+    // what the last one moved aside, again a minute later for what the old version still held at the start, unless an
+    // update has begun by then.
     const told = () => h.app && tell.emit({ type: "app", app: h.app.view() });
     const home = opts.app?.home ?? KEYHOLE;
-    if (opts.app && releaseHome(home)) {
-        tidy(home, { say: line => h.log(line) });
-        setTimeout(() => tidy(home, { say: line => h.log(line) }), 60_000).unref();
-    }
     const install = opts.app && installer({ home, fetch: opts.app.fetch, tell: told, say: line => h.log(line),
         restart: opts.app.restart ?? (exe => { h.next = exe; if (!shellClose(false)) setTimeout(h.quit, 50); }) }); // the page's call answered first
+    if (install && releaseHome(home)) {
+        install.tidy();
+        setTimeout(() => install.tidy(), 60_000).unref(); // not once an update has begun: it uses .update
+    }
     const updates = opts.app ? updateChecker({ file: path.join(path.dirname(opts.app.settings.file), "updates.json"), fetch: opts.app.fetch, install,
         on: () => opts.app.settings.get().updates !== false, tell: told, say: line => h.log(line) }) : null;
 

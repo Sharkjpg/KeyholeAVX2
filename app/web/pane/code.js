@@ -5,7 +5,7 @@
 // change it has not seen (host/changes.mjs): where the file changed meanwhile, the view says so and the person keeps
 // their text, written over the other, or takes the other and drops theirs. Nothing is overwritten unasked either way.
 import { paint } from "../text.js";
-import { el, fill } from "../ui/dom.js";
+import { el, fill, marked } from "../ui/dom.js";
 import { post } from "../ui/page.js";
 import { ask } from "./ask.js";
 import { endingOf, kindOf, many, sizeOf } from "./paths.js";
@@ -21,7 +21,7 @@ function coloured(text, lang) {
     if (lines.length > 1 && !lines.at(-1).length) lines.pop(); // the last line's end makes no line after it
     return text ? lines : [];
 }
-const pieces = line => line.map(([kind, text]) => (kind ? el("span", { class: "hl-" + kind }, text) : text));
+const pieces = line => line.flatMap(([kind, text]) => (kind ? [el("span", { class: "hl-" + kind }, marked(text))] : marked(text)));
 
 /** The text the view shows: the file's, or, while the model writes it, what has come of the call (after the file's
  *  text where the call adds to its end). */

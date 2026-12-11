@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { WINDOWS } from "../common.mjs";
 import { shellEnv } from "../tools/bash.mjs";
-import { endTree } from "../tools/run.mjs";
+import { endTree, exactly } from "../tools/run.mjs";
 
 export const MOST = 4, CAP = 10 * 1024 * 1024;
 const SHOWN = 6, KEPT = 3, WIDE = 400, AFTER_MS = 250, EVERY_MS = 500;
@@ -73,9 +73,9 @@ export function jobs({ folder, update, cap = CAP }) {
             fs.mkdirSync(at, { recursive: true });
             // Its number: the host's next, and above every file this conversation's folder holds from an earlier run.
             last = Math.max(last, ...fs.readdirSync(at).map(name => parseInt(name)).filter(Number.isInteger)) + 1;
-            const n = last, file = path.join(at, `${n}.log`), shell = shellEnv(env), job = WINDOWS && env.job;
-            const child = job ? spawn(job.exe, ["job", "run", job.name, env.bash, "-c", command], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: shell })
-                : spawn(env.bash, ["-c", command], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: shell, detached: !WINDOWS });
+            const n = last, file = path.join(at, `${n}.log`), { args, env: shell } = exactly(command, shellEnv(env)), job = WINDOWS && env.job;
+            const child = job ? spawn(job.exe, ["job", "run", job.name, env.bash, ...args], { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: shell })
+                : spawn(env.bash, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: shell, detached: !WINDOWS });
             const j = { n, chat, call, command, path: file, state: "running", since: Date.now(), lines: [""], written: 0, out: fs.openSync(file, "w"), child, waiting: [], timer: null, stopping: "",
                 kill: () => endTree(child, { program: env.bash, env: shell, shell: true, jobbed: !!job }) };
             all.set(n, j);

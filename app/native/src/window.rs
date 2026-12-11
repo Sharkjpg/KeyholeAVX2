@@ -25,8 +25,11 @@ const WAITS: Duration = Duration::from_secs(3);
 /// WebView2's switches. wry's own (`--disable-features=...`) are given again, since these take their place; then the
 /// two that keep the Edge window light (results/client.md, "What the app's window and host take"): drawing without the
 /// GPU leaves its memory to the engine, and no built-in extension with a background page is started. WebView2 runs no
-/// extension of the person's (Tauri leaves them off).
-const SWITCHES: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-extensions --disable-component-extensions-with-background-pages";
+/// extension of the person's (Tauri leaves them off). The last two are the Edge window's `PAGE_FLAGS`
+/// (app/host/window.mjs): no page fetched ahead for a `<link rel=prerender>`, and no WebRTC packet over UDP, which a page in
+/// the preview could otherwise send past the content security policy that keeps it to its own server.
+const SWITCHES: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu --disable-extensions --disable-component-extensions-with-background-pages \
+    --enable-features=NoStatePrefetchHoldback --webrtc-ip-handling-policy=disable_non_proxied_udp";
 
 /// The window's outer size in logical pixels, the Edge window's (`--window-size=1240,860`), where the screen has room.
 const SIZE: (f64, f64) = (1240.0, 860.0);

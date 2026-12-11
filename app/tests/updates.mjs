@@ -5,11 +5,18 @@
 // (app/host/update-install.mjs), with a release zip made here: only in a release's folder, never a git checkout; a
 // download whose checksum differs refused; the release unpacked into the folder's .update, then put in place in the
 // same folder at the restart, what the person keeps there untouched and a file the new release dropped moved away; a
-// move that fails undone; a swap cut short finished at the next start; the restart into the same path's Keyhole.exe.
+// move that fails undone; a swap cut short finished at the next start; a second restart refused, and a waiting version
+// that is no longer whole never planned; the plan flushed before the first move, one that cannot be read keeping
+// everything, and Update refused while moves that could not be undone wait for the next start; the restart into the
+// same path's Keyhole.exe; on the page, an edit not saved asked about before the restart. Last, where Keyhole.exe is
+// built: it finishes an update cut short before it starts the host.
 //
-//   node app/tests/updates.mjs
+//   node app/tests/updates.mjs [--exe PATH]
+//
+// --exe: the Keyhole.exe to check, the build's (app/native/target/release) unless another is named; without one built,
+// that last part is skipped and says so.
 import assert from "node:assert";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,8 +27,11 @@ import { store } from "../settings.mjs";
 import { start } from "../host/start.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { apply, call, empty, listen } from "../web/state.js";
+import { open } from "./browser.mjs";
 import { removed, scratch as scratchCopy } from "./scratch.mjs";
 import { VERSION } from "../version.mjs";
+import { pathToFileURL } from "node:url";
+import { APP, KEYHOLE } from "../common.mjs";
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-updates-")), file = path.join(home, "updates.json");
 const SHA = "ab".repeat(32);
@@ -162,6 +172,44 @@ try {
     it.install(ninth("cd".repeat(32)));
     const refused = await done(it);
     assert.deepStrictEqual([refused.phase, /is not the release's zip.*nothing was unpacked/.test(refused.why), fs.existsSync(path.join(current, ".update")), fs.readdirSync(scratch)], ["failed", true, false, []]);
+    // A download that never ends, or that stops sending, is given up and can be tried again, not left "downloading" for
+    // good: bytes past the zip's size are not written, and a stall of `stall` (0.3 s here, 60 s in the app) ends it.
+    const endless = async () => new Response(new ReadableStream({ async pull(c) { await new Promise(r => setTimeout(r, 2)); c.enqueue(new Uint8Array(1000)); } }), { status: 200 });
+    const stalls = async (url, init) => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(1000)); init.signal?.addEventListener("abort", () => c.error(init.signal.reason)); } }), { status: 200 });
+    const spare = release6("Keyhole-s");
+    for (const [fetcher, why] of [[endless, /^the download is longer than the release's zip/], [stalls, /^no byte of the download came for 0\.3 s$/]]) {
+        const its = installer({ home: spare, fetch: fetcher, scratch, stall: 300 });
+        its.install(ninth());
+        const ended = await done(its);
+        assert.deepStrictEqual([ended.phase, why.test(ended.why), fs.readdirSync(scratch)], ["failed", true, []], JSON.stringify(ended));
+    }
+    // The room is looked for on both drives: the temporary folder's, which takes the zip, and this folder's. Here the
+    // temporary folder's drive is said to have 1 kB free.
+    const statfs = fs.statfsSync;
+    fs.statfsSync = (dir, ...rest) => (path.resolve(dir) === path.resolve(scratch) ? { ...statfs(dir, ...rest), bavail: 1, bsize: 1024 } : statfs(dir, ...rest));
+    try {
+        const its = installer({ home: spare, fetch: download, scratch });
+        its.install(ninth());
+        const full = await done(its);
+        assert.deepStrictEqual([full.phase, full.why], ["failed", `the drive the temporary folder is on has less room than the update needs (${Math.ceil(good.bytes.length / 1e6)} MB)`]);
+    } finally {
+        fs.statfsSync = statfs;
+    }
+
+    // The installer's tidy (at a start, and again a minute later) does nothing once an update has begun in this run: an
+    // unpacking under way in .update\part is kept. An installer of a new run tidies.
+    put(path.join(spare, ".update", "part", "Keyhole-9.9.9", "app", "main.mjs"), "// 9.9.9");
+    const its = installer({ home: spare, fetch: stalls, scratch, stall: 300 });
+    its.install(ninth());
+    assert.strictEqual(its.view().phase, "downloading");
+    its.tidy();
+    assert.strictEqual(read(path.join(spare, ".update", "part", "Keyhole-9.9.9", "app", "main.mjs")), "// 9.9.9");
+    assert.strictEqual((await done(its)).phase, "failed");
+    put(path.join(spare, ".update", "old", "app", "main.mjs"), "// 0.1.6");
+    installer({ home: spare, fetch: download, scratch }).tidy();
+    assert.strictEqual(fs.existsSync(path.join(spare, ".update")), false);
+    fs.rmSync(spare, { recursive: true });
+
     // The release's own: downloaded with its progress told, checked, and unpacked into .update, where it waits; the files
     // that run untouched until the restart, no folder beside this one, and GitHub's address asked with nothing but "Keyhole".
     phases.length = 0;
@@ -177,13 +225,18 @@ try {
     // The restart: the new files in place in the same folder, the old ones and the file 9.9.9 dropped moved aside, what
     // the person keeps untouched, the plan marked done, and the host's restart given the same path's Keyhole.exe.
     it.restart();
+    // A second restart (a double click, a held Enter) is refused: no plan is made again on the emptied .update, which
+    // would move every file new in 9.9.9 aside.
+    assert.throws(() => it.restart(), /the restart is under way already/);
+    assert.throws(() => it.install(ninth()), /under way already/);
+    assert.deepStrictEqual(it.view(), { phase: "restarting", version: "9.9.9" });
     const inside = (dir, f) => (fs.existsSync(path.join(dir, f)) ? read(path.join(dir, f)) : null);
     const state = dir => ["Keyhole.exe", "app/main.mjs", "app/new-only.mjs", "app/old-only.mjs", "runtime/node.exe", "models/README.txt", "models/mine.gguf", "notes.txt"].map(f => inside(dir, f));
     const NEW_STATE = ["9.9.9", "// 9.9.9", "// 9.9.9", null, "node 9.9.9", "9.9.9", "weights", "mine"], OLD_STATE = ["0.1.6", "// 0.1.6", null, "// 0.1.6", "0.1.6", "0.1.6", "weights", "mine"];
     const aside = path.join(current, ".update", "old");
     assert.deepStrictEqual(state(current), NEW_STATE);
-    assert.deepStrictEqual([inside(aside, "Keyhole.exe"), inside(aside, "app/old-only.mjs"), inside(aside, "models/mine.gguf"), read(path.join(current, "files.txt")).split("\r\n").filter(Boolean), JSON.parse(read(path.join(current, ".update", "journal.json"))).state],
-        ["0.1.6", "// 0.1.6", null, newList, "done"]);
+    assert.deepStrictEqual([inside(aside, "Keyhole.exe"), inside(aside, "app/old-only.mjs"), inside(aside, "app/new-only.mjs"), inside(aside, "models/mine.gguf"), read(path.join(current, "files.txt")).split("\r\n").filter(Boolean), JSON.parse(read(path.join(current, ".update", "journal.json"))).state],
+        ["0.1.6", "// 0.1.6", null, null, newList, "done"]);
     assert.deepStrictEqual(restarted, [path.join(current, "Keyhole.exe")]);
     // The next start, of 9.9.9: what was moved aside is deleted, and .update with it.
     tidy(current, { version: "9.9.9" });
@@ -219,6 +272,56 @@ try {
     const said = [];
     tidy(third, { version: "0.1.6", say: line => said.push(line) });
     assert.deepStrictEqual([state(third), fs.existsSync(up), /9\.9\.9 put in place at this start/.test(said[0])], [NEW_STATE, false, true]);
+
+    // A version waiting in .update that is no longer whole (its files gone, its folders left) is not planned: the restart
+    // fails, nothing moves, no plan is left, and Update downloads it again.
+    const fifth = release6("Keyhole-e"), it5 = setup(fifth), waiting5 = path.join(fifth, ".update", "Keyhole-9.9.9");
+    it5.install(ninth());
+    assert.strictEqual((await done(it5)).phase, "ready");
+    for (const f of [...Object.keys(NEW), "files.txt"]) fs.rmSync(path.join(waiting5, f));
+    const restarts = restarted.length;
+    it5.restart();
+    assert.deepStrictEqual([it5.view().phase, /is not whole; nothing was changed/.test(it5.view().why), state(fifth), fs.existsSync(path.join(fifth, ".update", "journal.json")), fs.existsSync(path.join(fifth, ".update", "old")), restarted.length],
+        ["failed", true, OLD_STATE, false, false, restarts]);
+    it5.install(ninth());
+    assert.strictEqual((await done(it5)).phase, "ready");
+
+    // The plan is on the drive before the first move: written, flushed, and only then named journal.json.
+    const events = [], fsync = fs.fsyncSync;
+    const it6 = setup(fifth, (from, to) => { events.push("move"); fs.renameSync(from, to); });
+    it6.install(ninth()); // waiting whole already: ready at once
+    fs.fsyncSync = fd => { events.push("flush"); return fsync(fd); };
+    try { it6.restart(); } finally { fs.fsyncSync = fsync; }
+    assert.deepStrictEqual([events[0], events.includes("move"), state(fifth)], ["flush", true, NEW_STATE]);
+
+    // A plan that cannot be read (here, a journal of zeros): no start can tell what it must finish, so nothing in .update
+    // is deleted, the old copies moved aside above all; the log says what to do, and Update is refused.
+    const seventh = release6("Keyhole-g"), it7 = setup(seventh), up7 = path.join(seventh, ".update"), said7 = [];
+    it7.install(ninth());
+    assert.strictEqual((await done(it7)).phase, "ready");
+    put(path.join(up7, "old", "app", "main.mjs"), "// 0.1.6");
+    fs.writeFileSync(path.join(up7, "journal.json"), Buffer.alloc(512));
+    tidy(seventh, { version: "0.1.6", say: line => said7.push(line) });
+    assert.deepStrictEqual([inside(path.join(up7, "old"), "app/main.mjs"), fs.existsSync(path.join(up7, "journal.json")), said7.length, /journal\.json.*cannot be read.*nothing in \.update is deleted/.test(said7[0])],
+        ["// 0.1.6", true, 1, true]);
+    assert.throws(() => setup(seventh).install(ninth()), /cannot be read/);
+
+    // A swap whose moves could not all be undone (every move from the fourth on fails): the page is told it is unfinished
+    // (it offers no Try again), Update is refused (it would delete the old copies and could finish the old plan against
+    // an emptied folder), and the next start finishes it from the files in .update.
+    const eighth = release6("Keyhole-h");
+    let tries = 0;
+    const breaks = (from, to) => { if (++tries >= 4) throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" }); fs.renameSync(from, to); };
+    const it8 = setup(eighth, breaks);
+    it8.install(ninth());
+    assert.strictEqual((await done(it8)).phase, "ready");
+    it8.restart();
+    const stuck8 = it8.view();
+    assert.deepStrictEqual([stuck8.phase, stuck8.unfinished, /start Keyhole again to finish it/.test(stuck8.why), JSON.parse(read(path.join(eighth, ".update", "journal.json"))).state], ["failed", true, true, "swapping"]);
+    assert.throws(() => it8.install(ninth()), /9\.9\.9 is not wholly in place yet: start Keyhole again/);
+    assert.ok(fs.readdirSync(path.join(eighth, ".update", "old")).length > 0, "the old copies moved aside are kept");
+    tidy(eighth, { version: "0.1.6" });
+    assert.deepStrictEqual([state(eighth), fs.existsSync(path.join(eighth, ".update"))], [NEW_STATE, false]);
 
     // A zip with a name outside its one folder is not unpacked; a later version left waiting whole survives a start.
     const stray = zipOf("stray.zip", { "Keyhole-9.9.9/Keyhole.exe": "9.9.9", "Keyhole-9.9.9/app/main.mjs": "x", "elsewhere.txt": "x" });
@@ -260,12 +363,15 @@ try {
         fs.copyFileSync(process.execPath, path.join(waiting, "Keyhole.exe"));
         fs.writeFileSync(marker, `require("fs").writeFileSync(${JSON.stringify(mark)}, JSON.stringify({ cwd: process.cwd(), exe: process.execPath }));\n`);
         process.env.NODE_OPTIONS = `--require ${JSON.stringify(marker)}`;
-        assert.deepStrictEqual(await call(host.url, host.token, "/api/app/update-restart"), { status: 200 });
+        // Two calls at once, as a double click sends them: one restart, the other refused.
+        const twice = await Promise.all([call(host.url, host.token, "/api/app/update-restart"), call(host.url, host.token, "/api/app/update-restart")]);
+        assert.deepStrictEqual(twice.map(a => a.status).sort(), [200, 409], JSON.stringify(twice));
         assert.strictEqual(await Promise.race([host.ended.then(() => "ended"), new Promise(r => setTimeout(r, 12000, "still there"))]), "ended");
         delete process.env.NODE_OPTIONS;
         await until(() => fs.existsSync(mark), "the new version to start");
         assert.deepStrictEqual(JSON.parse(fs.readFileSync(mark, "utf8")), { cwd: release9, exe: path.join(release9, "Keyhole.exe") });
-        assert.deepStrictEqual([read(path.join(release9, "app", "main.mjs")), read(path.join(release9, ".update", "old", "app", "main.mjs"))], ["// 9.9.9", "0.1.6"]);
+        assert.deepStrictEqual([read(path.join(release9, "app", "main.mjs")), read(path.join(release9, ".update", "old", "app", "main.mjs")), read(path.join(release9, "app", "new-only.mjs")), fs.existsSync(path.join(release9, ".update", "old", "app", "new-only.mjs"))],
+            ["// 9.9.9", "0.1.6", "// 9.9.9", false]);
         stop.abort();
     } finally {
         delete process.env.NODE_OPTIONS;
@@ -273,6 +379,112 @@ try {
         await host.ended;
         process.chdir(os.tmpdir());
         await removed(box.home);
+    }
+
+    // 8. "Restart to update" on the page, in this PC's Edge or Chrome without a window (browser.mjs), with an edit of a
+    // file not saved in the pane: the window closes with the restart and asks nothing then, so the pane asks first.
+    // "Keep editing" restarts nothing; "Drop them" restarts. The host's restart is a stand-in that notes the call.
+    {
+        const box2 = await scratchCopy("keyhole-updates-page-"), release10 = path.join(box2.home, "Keyhole"), noted = [];
+        for (const f of ["Keyhole.exe", "runtime/node.exe", "app/main.mjs"]) put(path.join(release10, f), "0.1.6");
+        put(path.join(box2.work, "notes.txt"), "mine\n");
+        process.chdir(box2.work);
+        const host2 = await start({ engine: `http://127.0.0.1:${box2.port}`, ctx: 0, effort: "medium", log: box2.log, bash: gitBash(), chats: path.join(box2.home, "chats"), quiet: true, window: true,
+            app: { repo: box2.repo, bash: gitBash(), settings: store(box2.settings), engine: box2.engine, fetch: github, home: release10, restart: exe => noted.push(exe) } });
+        const page = await open(host2.url + "/", box2.home, { width: 1240, height: 860 });
+        try {
+            const notice = async () => { await page.until(`!document.querySelector(".update-pill").hidden`, "the sign of a newer release"); await page.run(`document.querySelector(".update-pill").click()`); };
+            const button = words => `[...document.querySelectorAll(".pane-ask button")].find(b => b.textContent === ${JSON.stringify(words)})`;
+            await notice();
+            await page.until(`document.querySelector("[data-name=update-install]")`, "Update");
+            await page.run(`document.querySelector("[data-name=update-install]").click()`);
+            await page.until(`document.querySelector("[data-name=update-restart]")`, "Restart to update");
+            // The file opened in the pane from the chat, as a click on its row does, and edited.
+            await page.run(`import("/ui/page.js").then(m => m.redraw.go("")).then(() => import("/pane/pane.js")).then(m => m.openFile("notes.txt")).then(() => true)`);
+            await page.until(`document.querySelector("[data-name=edit]")`, "the file in the pane");
+            await page.run(`document.querySelector("[data-name=edit]").click()`);
+            await page.until(`document.querySelector(".code-input")`, "the field");
+            await page.run(`(() => { const t = document.querySelector(".code-input"); t.value += "more\\n"; t.dispatchEvent(new Event("input")); })()`);
+            for (const answer of ["Keep editing", "Drop them"]) {
+                await notice();
+                await page.until(`document.querySelector("[data-name=update-restart]:not(:disabled)")`, "Restart to update, live");
+                await page.run(`document.querySelector("[data-name=update-restart]").click()`);
+                await page.until(`document.querySelector(".pane-ask p")?.textContent === "Your changes to notes.txt are not saved."`, "the question on the edit not saved");
+                assert.strictEqual(noted.length, 0, "no restart while the person is asked");
+                await page.run(`${button(answer)}.click()`);
+                if (answer === "Keep editing") {
+                    await new Promise(r => setTimeout(r, 500));
+                    assert.deepStrictEqual([noted.length, await page.run(`document.querySelector(".code-input")?.value.endsWith("more\\n")`)], [0, true]);
+                }
+            }
+            for (let i = 0; i < 200 && !noted.length; i++) await new Promise(r => setTimeout(r, 25));
+            assert.deepStrictEqual([noted, read(path.join(release10, "app", "main.mjs")), read(path.join(box2.work, "notes.txt"))], [[path.join(release10, "Keyhole.exe")], "// 9.9.9", "mine\n"]);
+            assert.deepStrictEqual(page.errors, []);
+        } finally {
+            page.close();
+            await page.exited;
+            host2.quit();
+            await host2.ended;
+            process.chdir(os.tmpdir());
+            await removed(box2.home);
+        }
+    }
+
+    // 9. Keyhole.exe (app/native) finishes an update cut short before it starts the host, so that a host whose files are
+    // half old and half new never starts. The cut here came after app\ was placed: the Keyhole.exe that starts is the old
+    // one, and moves itself aside as the plan says. Its runtime\node.exe is no program, so it stops at the host's start
+    // with a message box and opens no window; it is ended there, and what it moved before is what is checked. Then the
+    // host's tidy marks the plan done.
+    const argv = process.argv.slice(2), exe = path.resolve(argv.includes("--exe") ? argv[argv.indexOf("--exe") + 1] : path.join(KEYHOLE, "app", "native", "target", "release", "Keyhole.exe"));
+    const tasks = spawnSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tasklist.exe"), ["/FI", "IMAGENAME eq Keyhole.exe", "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }).stdout ?? "";
+    if (!fs.existsSync(exe)) console.log(`9 skipped: no Keyhole.exe at ${exe} (cargo build --release --offline --manifest-path app/native/Cargo.toml)`);
+    else if (/Keyhole\.exe/i.test(tasks)) console.log("9 skipped: Keyhole runs on this PC now, and one Keyhole runs at a time");
+    else {
+        const native = path.join(desk, "Keyhole-n"), up = path.join(native, ".update"), waiting = path.join(up, "Keyhole-9.9.9");
+        for (const [f, text] of Object.entries(OLD)) put(path.join(native, f), text);
+        put(path.join(native, "files.txt"), [...Object.keys(OLD), "files.txt"].sort().join("\r\n") + "\r\n");
+        put(path.join(native, "models", "mine.gguf"), "weights");
+        put(path.join(native, "notes.txt"), "mine");
+        fs.copyFileSync(exe, path.join(native, "Keyhole.exe"));
+        put(path.join(native, "results", "cache", "app.log"), "update: 9.9.9 put in place; restarting\n"); // the old version's last lines
+        for (const [f, text] of [...Object.entries(NEW), ["files.txt", newList.join("\r\n") + "\r\n"]]) put(path.join(waiting, f), text);
+        // The plan in the order a walk of the folder gives on NTFS (app\ first), cut after three moves.
+        const order = ["app/main.mjs", "app/new-only.mjs", "files.txt", "Keyhole.exe", "models/README.txt", "runtime/node.exe"], cut8 = { files: order, gone: ["app/old-only.mjs"] };
+        fs.writeFileSync(path.join(up, "journal.json"), JSON.stringify({ v: 1, version: "9.9.9", state: "swapping", ...cut8 }));
+        let made8 = 0;
+        assert.throws(() => swap(native, waiting, path.join(up, "old"), cut8, (from, to) => { if (++made8 > 3) throw new Error("the power went off"); fs.renameSync(from, to); }), /the power went off/);
+        assert.deepStrictEqual(state(native).slice(1, 4), ["// 9.9.9", "// 9.9.9", "// 0.1.6"]); // half old, half new
+        const size = fs.statSync(exe).size, child = spawn(path.join(native, "Keyhole.exe"), [], { stdio: "ignore", windowsHide: true });
+        const exited = new Promise(resolve => child.once("exit", resolve));
+        try {
+            for (let i = 0; i < 300 && JSON.stringify(state(native)) !== JSON.stringify(NEW_STATE); i++) await new Promise(r => setTimeout(r, 50));
+        } finally {
+            child.kill();
+            await exited;
+        }
+        assert.deepStrictEqual(state(native), NEW_STATE, "Keyhole.exe did not finish the update cut short: is it built from this checkout?");
+        assert.deepStrictEqual([fs.statSync(path.join(up, "old", "Keyhole.exe")).size, inside(path.join(up, "old"), "app/old-only.mjs"), JSON.parse(read(path.join(up, "journal.json"))).state], [size, "// 0.1.6", "swapping"]);
+        // Keyhole.exe opened app.log for the host without emptying it: the host keeps those lines (10, below).
+        assert.strictEqual(read(path.join(native, "results", "cache", "app.log")), "update: 9.9.9 put in place; restarting\n");
+        const said8 = [];
+        tidy(native, { version: "9.9.9", say: line => said8.push(line) });
+        assert.deepStrictEqual([/9\.9\.9 put in place at this start/.test(said8[0]), fs.existsSync(up)], [true, false], said8.join("\n"));
+    }
+
+    // 10. The host's log under Keyhole.exe, which gives the host app.log opened to append: the last run's lines (the old
+    // version's "put in place" among them) are kept in results/cache/logs, and app.log starts empty for this run. A host
+    // whose standard error is anything else (a terminal, a check's pipe) leaves app.log alone.
+    {
+        const file = path.join(home, "applog", "app.log"), last = "update: 9.9.9 put in place; restarting\n";
+        put(file, last);
+        const host10 = stderr => spawnSync(process.execPath, ["--input-type=module", "-e", `import { restartLog } from ${JSON.stringify(pathToFileURL(path.join(APP, "logs.mjs")).href)};
+restartLog(${JSON.stringify(file)}); process.stderr.write("chat host: listening\\n");`], { stdio: ["ignore", "ignore", stderr] });
+        assert.strictEqual(host10("ignore").status, 0);
+        assert.deepStrictEqual([read(file), fs.existsSync(path.join(home, "applog", "logs"))], [last, false]);
+        const appended = fs.openSync(file, "a");
+        try { assert.strictEqual(host10(appended).status, 0); } finally { fs.closeSync(appended); }
+        const kept = fs.readdirSync(path.join(home, "applog", "logs"));
+        assert.deepStrictEqual([read(file), kept.length, /^app-\d{4}-\d\d-\d\d-\d{6}\.log$/.test(kept[0]), read(path.join(home, "applog", "logs", kept[0]))], ["chat host: listening\n", 1, true, last]);
     }
     console.log("ok");
 } finally {

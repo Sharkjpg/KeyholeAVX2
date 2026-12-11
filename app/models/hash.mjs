@@ -6,6 +6,7 @@ import fs from "node:fs";
 /** The file's SHA-256 in hex. `progress(bytes)` hears how far it has read, `signal` stops it (it then throws). */
 export function sha256(file, { progress = () => {}, signal } = {}) {
     return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(new Error("stopped")); // a signal stopped already fires no more
         const hash = crypto.createHash("sha256"), stream = fs.createReadStream(file, { highWaterMark: 16 << 20 });
         let done = 0;
         const stop = () => { stream.destroy(); reject(new Error("stopped")); };

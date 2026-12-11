@@ -20,8 +20,11 @@ export function shared(root) {
 /** Waits for the rig and takes it. `told(holder)` hears who holds it while this waits (their line in `who`); `signal`
  *  ends the wait. Gives { lock, line, release } once held, or null if the wait was ended. As chat.sh does: a ticket nobody
  *  has touched for 3 minutes belongs to a waiter that is gone, and a lock nobody has touched for 12 to a holder that died
- *  without freeing it; a holder keeps its lock fresh every 30 s. */
+ *  without freeing it; a holder keeps its lock fresh every 30 s. With KEYHOLE_RIG_HELD set in the environment the caller
+ *  holds the rig already (a check that runs inside a job of rig.sh, as chat.sh takes the same variable): nothing is
+ *  waited for, taken or freed. */
 export async function take(root, { told = () => {}, signal } = {}) {
+    if (process.env.KEYHOLE_RIG_HELD) return { lock: "", line: "", release: () => {} };
     const base = shared(root), lock = path.join(base, "rig.lock"), queue = path.join(base, "rig.queue");
     fs.mkdirSync(queue, { recursive: true });
     const ticket = path.join(queue, `${BigInt(Date.now()) * 1000000n + BigInt(process.hrtime()[1] % 1000000)}.owner`);

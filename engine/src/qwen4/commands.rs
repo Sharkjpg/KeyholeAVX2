@@ -8,9 +8,10 @@ pub fn is(path: &Path) -> bool {
     gguf::read(path).is_ok_and(|g| g.strings.get("general.architecture").is_some_and(|a| a == "qwen4exp"))
 }
 
-/// Whether this file's commands (`command`) run the file: a qwen4exp.
-pub fn runs(path: &Path) -> bool {
-    gguf::read(path).is_ok_and(|g| g.strings.get("general.architecture").is_some_and(|a| a == "qwen4exp"))
+/// Whether this file's commands (`command`) run the file: a qwen4exp. A file that cannot be read is an error
+/// that says why.
+pub fn runs(path: &Path) -> io::Result<bool> {
+    Ok(gguf::read(path)?.strings.get("general.architecture").is_some_and(|a| a == "qwen4exp"))
 }
 
 pub(super) fn most_likely(logits: &[f32]) -> u32 {

@@ -5,14 +5,14 @@
 // change as a unified diff.
 import { hunks, unified } from "../diff.js";
 import { paint } from "../text.js";
-import { el, fill, sign } from "../ui/dom.js";
+import { el, fill, marked, sign } from "../ui/dom.js";
 import { page, post } from "../ui/page.js";
 import { ask } from "./ask.js";
 import { endingOf, many, sizeOf, when } from "./paths.js";
 
 let layout = (() => { try { return localStorage.getItem("keyhole.pane.layout") === "split" ? "split" : "unified"; } catch { return "unified"; } })();
 
-const coloured = (text, lang) => paint(text, lang).map(([kind, piece]) => (kind ? el("span", { class: "hl-" + kind }, piece) : piece));
+const coloured = (text, lang) => paint(text, lang).flatMap(([kind, piece]) => (kind ? [el("span", { class: "hl-" + kind }, marked(piece))] : marked(piece)));
 /** What a change was, in a word: the model's write (new where there was no file), its edit, or the person's own. */
 const named = c => (c.by === "you" ? "Your edit" : c.what === "Edit" ? "Edit" : c.before === null ? "Written, new" : "Written");
 const counted = c => (!c.kept ? sizeOf(c.size ?? 0) : c.before === null ? many(c.lines ?? 0, "line") : [el("span", { class: "add" }, `+${c.add}`), " ", el("span", { class: "del" }, `−${c.del}`)]);

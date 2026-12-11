@@ -25,7 +25,8 @@
 //!
 //! Choices: output_config.effort low and medium go to Flash-Next's reasoning effort as they are, high, xhigh and
 //! max as xhigh, none given as xhigh (its template's default), and to Qwen4-35B-A3B's as `qwen::effort_in` maps
-//! them, while the word itself bounds how long it thinks (`server.rs`); `thinking` {"type": "disabled"} turns the
+//! them, the word being the template's instruction alone, with no cap of its own (`server.rs`); `thinking`
+//! {"type": "disabled"} turns the
 //! reasoning off. A tool result with is_error starts with "Error: ".
 //! tool_choice {"type": "none"} declares no tools (as "none" does in server.rs); any, tool and auto are taken as auto.
 //! Ignored: thinking (but for Qwen's off), context_management, metadata, cache_control, stop_sequences, and the model's
@@ -38,7 +39,8 @@
 //! shed). Claude Code's first system block, `x-anthropic-billing-header: ...`,
 //! changes with a session's first message and says nothing to the model: it is left out, so that a new
 //! session in the same directory keeps the start the last one left. Never refused: a picture (the model sees
-//! it where the server was given Qwen's vision part, and it is a line of text otherwise, server.rs "Pictures")
+//! it where the server was given Qwen's vision part, and it is a line of text otherwise, server.rs "Pictures";
+//! a request of more than 256 pictures for the vision part is refused, `pictures::MOST_PICTURES`)
 //! and a block of any other type (a document: a line of text in a user's message, left out of an assistant's),
 //! since a client sends them again with every request. Refused with invalid_request_error:
 //! a conversation that leaves no room for a token in the
@@ -49,8 +51,9 @@
 use convert::{content, prompt, Blocks};
 use super::generate::Reply;
 use super::http::reply;
+use super::pictures::{look, too_many};
 use super::repeats::own;
-use super::request::Own;
+use super::request::{parse, Own};
 use super::shed::rendered;
 use super::Server;
 use crate::json::{object, Json};
@@ -90,7 +93,8 @@ fn call_id(served: usize, k: usize) -> String {
 fn fits(prompt: usize, limit: usize, ctx: usize) -> Result<(), String> {
     if prompt >= ctx {
         Err(format!("prompt is too long: {prompt} tokens > {} maximum", ctx - 1))
-    } else if limit != usize::MAX && prompt + limit > ctx {
+    } else if limit != usize::MAX && limit > ctx - prompt {
+        // (`prompt + limit` would wrap for a limit near usize::MAX, and pass.)
         Err(format!("input length and `max_tokens` exceed context limit: {prompt} + {limit} > {ctx}, decrease input length or `max_tokens` and try again"))
     } else {
         Ok(())
@@ -132,9 +136,13 @@ impl Server {
         };
         let bytes = body.len();
         let t0 = std::time::Instant::now(); // with KEYHOLE_TIMES, what the request costs before its read
-        let (body, looks) = match self.looked(body) {
-            Ok(looked) => looked,
+        let mut body = match parse(body) {
+            Ok(body) => body,
             Err(message) => return refuse(Refused::Body { bytes }, &message),
+        };
+        let looks = match look(self.eyes.as_ref(), &mut body) {
+            Ok(looks) => looks,
+            Err(pictures) => return refuse(Refused::Pictures { pictures }, &too_many(pictures)),
         };
         let messages = match body.get("messages") {
             Some(Json::Array(list)) => list.len(),

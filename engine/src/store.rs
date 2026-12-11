@@ -223,6 +223,11 @@ pub struct Store {
     file_bytes: u64,
 }
 
+/// The refusal of a model whose expert matrix `name` is of ggml type `typ`, which the store does not compute.
+fn other_experts(path: &Path, name: &str, typ: u32, why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{}: {name} is {}: {why}", path.display(), gguf::type_name(typ)))
+}
+
 impl Store {
     /// Opens a GGUF of qwen4exp (any of its files if it is split) and sets aside `ram_bytes` of
     /// RAM for experts: as stored, or with `small` (a table of levels from `python lab/qwen4_lossy.py
@@ -242,10 +247,13 @@ impl Store {
         let first = tensor(0, "gate", "weight");
         let kinds: Vec<[Kq; 3]> = match Kq::of(first.typ) {
             None => vec![],
-            Some(_) => (0..layers).map(|l| PARTS.map(|part| Kq::of(tensor(l, part, "weight").typ).unwrap_or_else(|| panic!("blk.{l}.ffn_{part}_exps.weight is not a packing of 256 weights (kquants.rs), and layer 0's gate is")))).collect(),
+            Some(_) => (0..layers).flat_map(|l| PARTS.map(|part| (l, part))).map(|(l, part)| {
+                let t = tensor(l, part, "weight");
+                Kq::of(t.typ).ok_or_else(|| other_experts(path, &format!("blk.{l}.ffn_{part}_exps.weight"), t.typ, "layer 0's gate is a K-quant or IQ4_XS, and the engine reads every expert matrix so"))
+            }).collect::<io::Result<Vec<Kq>>>()?.chunks_exact(3).map(|k| [k[0], k[1], k[2]]).collect(),
         };
         let format = match kinds.is_empty() {
-            true => Format::of(first.typ).unwrap_or_else(|| panic!("experts stored as ggml type {} are not ones the engine computes", first.typ)),
+            true => Format::of(first.typ).ok_or_else(|| other_experts(path, "blk.0.ffn_gate_exps.weight", first.typ, "the engine computes experts in IQ4_NL, Q8_0, Q4_K, Q5_K, Q6_K and IQ4_XS"))?,
             false => Format::Iq4nl, // not used: `kinds` says what each matrix is
         };
         assert!(small.is_none() || (format != Format::Q8 && kinds.is_empty()), "--small-ram keeps 4-bit experts in 3 bits; this file's experts are Q8_0 or K-quants");
@@ -299,7 +307,9 @@ impl Store {
         // all of its room unlocked, as it always did (the cache still works, it can just be paged out).
         let room = |bytes: usize| -> io::Result<(*mut u8, usize, usize)> {
             let slots = bytes / slot_bytes;
-            assert!(slots > used, "{bytes} bytes of RAM hold fewer experts than one layer uses");
+            if slots <= used {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{:.2} GB of RAM for experts hold {slots}, and a token uses {used} a layer: --ram-gb takes more", bytes as f64 / 1e9)));
+            }
             let size = slots * slot_bytes;
             // Safety: a fresh, page-aligned, zeroed allocation that this Store owns until it is dropped or `release`d below.
             let ram = unsafe { VirtualAlloc(std::ptr::null_mut(), size, 0x3000, 4) }; // commit + reserve, read/write

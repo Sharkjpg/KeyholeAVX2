@@ -179,7 +179,7 @@ try {
     await page.key("Escape");
     await page.until(`!document.body.classList.contains("pane-open")`, "the pane to close");
     // A reply's code blocks with their Preview (an SVG badge, and a page with it, in the same sandbox), the network switched
-    // off, and the shop's data as what it is: CSV as a table, JSON pretty-printed, a PDF in the browser's own viewer.
+    // on, and the shop's data as what it is: CSV as a table, JSON pretty-printed, a PDF in the browser's own viewer.
     const ask = words => page.run(`(() => { const box = document.querySelector(".box"); box.value = ${JSON.stringify(words)}; box.dispatchEvent(new Event("input")); document.querySelector(".send").click(); })()`);
     const lang = name => `[...document.querySelectorAll(".preview-block")].find(b => b.closest(".code").dataset.lang === "${name}")`;
     await ask("Make a badge for the shop, as an SVG, and a page that shows it.");
@@ -190,10 +190,10 @@ try {
     await page.until(`document.querySelector(".pane-status")?.textContent === "Live"`, "the reply's page");
     await every("block-page");
     await page.run(`document.querySelector("[data-name=network]").click()`);
-    await page.until(`document.querySelector("[data-name=network]")?.textContent === "Network off" && document.querySelector(".pane-status").textContent === "Live"`, "the network off");
-    await looks(`block-page-network-off-${SIZES[0][0]}`);
+    await page.until(`document.querySelector("[data-name=network]")?.textContent === "Network on" && document.querySelector(".pane-status").textContent === "Live"`, "the network on");
+    await looks(`block-page-network-on-${SIZES[0][0]}`);
     await page.run(`document.querySelector("[data-name=network]").click()`);
-    await page.until(`document.querySelector("[data-name=network]")?.textContent === "Network on"`, "the network on again");
+    await page.until(`document.querySelector("[data-name=network]")?.textContent === "Network off"`, "the network off again");
     await page.run(`${lang("svg")}.click()`);
     await page.until(`document.querySelector(".preview-picture")?.naturalWidth > 0`, "the reply's SVG");
     await looks(`block-svg-${SIZES[0][0]}`);

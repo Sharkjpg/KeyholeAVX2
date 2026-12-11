@@ -1,7 +1,7 @@
 // The tool Bash: a command in Git's bash, in the working folder.
 import path from "node:path";
 import { WINDOWS } from "../common.mjs";
-import { run } from "./run.mjs";
+import { exactly, run } from "./run.mjs";
 
 /** The environment a command gets: the one this program was started in, without what is the host's or a client's own,
  *  and on Windows with what Git's starter of bash would add (Git's programs on the PATH); git stops below the folder's
@@ -26,7 +26,8 @@ export async function bash(a, env) {
         return env.jobs.start(String(a.command), { chat: env.chat ?? "", call: env.call ?? "", env });
     }
     const seconds = Math.min(600, Math.max(1, Math.trunc(Number(a.timeout) || 120)));
-    const done = await run(env.bash, ["-c", String(a.command)], { seconds, signal: env.signal, env: shellEnv(env), shell: true, job: env.job });
+    const { args, env: shell } = exactly(String(a.command), shellEnv(env));
+    const done = await run(env.bash, args, { seconds, signal: env.signal, env: shell, shell: true, job: env.job });
     const ports = env.listening ? await env.listening.told(env.chat ?? "") : ""; // what began or stopped listening (listening.mjs)
     const text = (done.text || "(no output)") + (done.why ? `\n[${done.why}]` : done.code ? `\n[exit status ${done.code}]` : "") + (ports ? "\n" + ports : "");
     if (done.why || done.code) throw new Error(text);

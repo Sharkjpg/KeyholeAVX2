@@ -218,7 +218,11 @@ pub(crate) fn run_then(tasks: usize, f: &(dyn Fn(usize) + Sync), taken: &dyn Fn(
         w.unpark();
     }
     take();
-    taken();
+    // A panic here, as in a task (`take`), would leave the workers running tasks through the
+    // caller's `f` after its frame is gone.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(taken)).is_err() {
+        std::process::abort();
+    }
     while DONE.load(Acquire) < tasks {
         spin_loop();
     }
@@ -442,5 +446,24 @@ mod tests {
             }
             assert!(hits.iter().all(|h| h.load(Relaxed) == 100), "{tasks} tasks");
         }
+    }
+
+    /// A panic in `run_then`'s `taken` ends the process, as one in a task does: unwound, it left
+    /// `run_then` while workers still ran tasks that read the caller's closure through `JOB`. The
+    /// test runs itself again as a child process, whose `taken` panics while the workers' tasks
+    /// sleep; unwound, the panic would fail the child's test (exit status 101).
+    #[test]
+    fn a_panic_once_every_task_is_taken_ends_the_process() {
+        if std::env::var_os("KEYHOLE_TEST_TAKEN_PANICS").is_some() {
+            let caller = thread::current().id();
+            let nap = |_: usize| thread::sleep(Duration::from_millis(if thread::current().id() == caller { 2 } else { 200 }));
+            run_then(64, &nap, &|| panic!("taken() panics"));
+            return;
+        }
+        let me = std::env::current_exe().unwrap();
+        let child = std::process::Command::new(me).args(["--exact", "cpu::tests::a_panic_once_every_task_is_taken_ends_the_process", "--test-threads=1", "--nocapture"]).env("KEYHOLE_TEST_TAKEN_PANICS", "1").output().unwrap();
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(said.contains("taken() panics"), "the child did not panic where asked: {said}");
+        assert!(!child.status.success() && child.status.code() != Some(101), "the panic was unwound, not ended: {:?}", child.status);
     }
 }
