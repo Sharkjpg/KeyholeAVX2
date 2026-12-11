@@ -26,7 +26,8 @@ app that downloads the model, starts the engine and lets the model work in your 
 - **Fast.** 5.5x llama.cpp's writing speed on Qwen4-35B-A3B and 12x on Qwen3.8-Flash-Next, on the same PC, files and
   prompt (below).
 - **Exact.** In the gates every expert pick matches a 32-bit reference of the model, at a KL of about 1e-9, and
-  drafting never changes the text ([CONTRIBUTING.md](CONTRIBUTING.md), "The gates").
+  drafting never changes the most likely token; a drawn reply keeps the model's own distribution
+  ([CONTRIBUTING.md](CONTRIBUTING.md), "The gates").
 - **Bigger than the card.** Experts live in VRAM, RAM and on the SSD, each where it pays: a 102 GB model runs on a
   16 GB GPU.
 - **Ready to work.** One app downloads (each file checked by SHA-256), starts and chats, with a live preview of what
@@ -77,7 +78,8 @@ SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/v
 4. On **Start**, pick the file and its mode, choose the folder the model works in, and press **Start**. The chat
    opens in 20 to 35 seconds.
 
-**Needs** Windows 11, an AMD GPU with 16 GB, 32 GB of RAM and an NVMe SSD, the only setup tried so far. Building from
+**Tried on** Windows 11 with a 16 GB AMD card (an RX 7900 GRE and an RX 9070 XT), 32 GB of RAM and an NVMe SSD. Other
+setups may well work but are not verified (Limits, below). Building from
 source: [docs/setup.md](docs/setup.md). The app's guide: [docs/app.md](docs/app.md).
 
 ## Models
@@ -94,32 +96,39 @@ SSD holds and keeps the same most likely token at 233 to 244 of 249 positions. E
 ## How it works
 
 A mixture-of-experts model has many small networks, the experts, in each layer, and each token uses a few of them.
-Flash-Next has 512 experts a layer and a token uses 10: it reads 1.33 GB of the experts' 68 GB, about 2%. The whole
-game is to have the right 2% close at hand, and never to wait.
+Qwen4-35B-A3B has 40 layers of 256 experts, and a token uses 8 in each: 320 of the 10,240. The whole game is to have
+those close at hand, and never to wait.
 
 ```
-  one layer of one token
+  one layer of one token, Qwen4-35B-A3B on UD-IQ4_XS
 
-   GPU, 16 GB                        CPU, 32 GB RAM                    NVMe SSD
-   fixed weights, attention          the next most used experts,       every expert,
-   the most used experts             computed where they sit           read on demand
-        |                                  ^                                |
-        |---- the token's expert picks --->|<---- an expert only here ------'
-        |                                  |      (by default: stood in for)
-        |<--------- the CPU's sum ---------'
+   GPU, 16 GB                               CPU, 16 GB of locked RAM
+   fixed weights, attention,                every other expert,
+   the 6,200 most used experts              computed where it sits
+        |                                         ^
+        |------- the token's 8 expert picks ----->|
+        |                                         |
+        |<-------- the CPU's sum of its own ------'
         v
    the next layer
 ```
 
-- **Each expert where it pays.** The most used experts sit in VRAM, the next in locked RAM, the rest on the SSD, and
-  they trade places as the conversation moves on.
+- **Each expert where it pays.** On UD-IQ4_XS, VRAM holds the 6,200 most used of the 10,240 experts and serves 96%
+  of a token's picks; locked RAM holds all the others, so the drive is read only at the load. Experts trade places as
+  the conversation moves on.
 - **GPU and CPU at once.** The GPU computes the attention and its experts while the CPU computes the experts RAM
   holds, in place, with AVX-512 or AVX2 kernels for each weight format. No expert crosses the PCIe bus to be computed.
-- **Several tokens a pass.** The model's own drafting head guesses the next tokens, and drafts are copied from the
-  context where a reply repeats it. One pass checks them all and keeps exactly what the model would have written:
-  214 tok/s on Qwen4-35B-A3B instead of 110, with identical text.
+- **Several tokens a pass.** The model's own drafting head guesses up to 8 tokens ahead, and drafts are copied from
+  the context where a reply repeats it; one pass checks them all and keeps only what the model would have written.
+  On the code reply that is 4.2 tokens a pass: 249 tok/s on UD-IQ4_XS, where it writes 112 without the head.
+- **A tool's result read fast.** The model reads what a command or a file gave in pieces: a piece of 64 tokens or
+  more computes each expert once for all the positions that picked it, with the same output to the bit.
 - **Kernels made for these models.** Hand-written Vulkan kernels for every step of a layer, and CPU kernels for
   IQ4_NL, IQ4_XS, the K-quants and Q8_0 that give the same bits on AVX-512 and AVX2.
+
+The 125-billion-weight Qwen3.8-Flash-Next (48 layers of 512 experts, 102 GB) runs the same way with a third place:
+the experts neither VRAM nor RAM holds are read from the NVMe drive when a token picks them, and its default mode
+stands in for those rather than wait.
 
 [docs/architecture.md](docs/architecture.md) walks through a token in full, file by file.
 
@@ -132,15 +141,17 @@ game is to have the right 2% close at hand, and never to wait.
 
 ## Limits
 
-- Tested on one PC, under Windows, on one AMD card. Other GPUs and Linux are untried.
+- Measured on one PC: an RX 7900 GRE, a Ryzen 7 7800X3D and DDR5. One other has run the engine: a contributor's
+  RX 9070 XT (RDNA4) with an older Ryzen 9 5900X (no AVX-512) and DDR4, where RDNA4's driver needed some kernels
+  compiled another way, now chosen at start. Cards with less VRAM, NVIDIA and Intel cards, less RAM and Linux may
+  work but are not verified.
 - One request at a time.
 - A long context costs speed as it fills, and past 131,072 tokens Qwen4-35B-A3B holds its keys in 16 bits, which
   moves its output a little.
 - A reply's last bits depend on which experts VRAM holds at the load, so a near tie between two tokens can fall
   differently from one load to the next.
-- Flash-Next reads experts from the SSD as it writes, so it is only as fast as the drive: the same file, aged on the
-  drive (read at 5.6 GB/s where it was 6.2 when new), wrote 52 to 56 tok/s on 0.1.5. Writing the file again in order
-  brings the speed back.
+- Qwen3.8-Flash-Next reads experts from the SSD as it writes, so it is only as fast as the drive, and a file that has
+  aged on the drive reads slower; writing it again in order brings the speed back.
 
 The full list: [docs/limits.md](docs/limits.md). What was tried and did not pay, with numbers:
 [docs/negative-results.md](docs/negative-results.md).
@@ -155,6 +166,14 @@ The full list: [docs/limits.md](docs/limits.md). What was tried and did not pay,
 | [docs/modes.md](docs/modes.md), [docs/quants.md](docs/quants.md) | the modes, and unsloth's files: how close and how fast |
 | [docs/README.md](docs/README.md) | every page of the documentation |
 | [AGENTS.md](AGENTS.md), [CONTRIBUTING.md](CONTRIBUTING.md) | the map of the repository, the rules and the gates |
+
+## Contributors
+
+<a href="https://github.com/Sharkjpg" title="Sharkjpg: RDNA4 cards (#1), less of the CPU's time behind a token (#2)"><img src="https://github.com/Sharkjpg.png?size=96" width="48" height="48" alt="Sharkjpg"></a>
+
+Thanks to everyone who has made Keyhole better: each one's changes are in [CHANGELOG.md](CHANGELOG.md), and all of
+them on [GitHub](https://github.com/iTroy0/Keyhole/graphs/contributors). New hardware, fixes and measurements are
+welcome; [CONTRIBUTING.md](CONTRIBUTING.md) says how, and which checks a change must pass.
 
 ## Support
 

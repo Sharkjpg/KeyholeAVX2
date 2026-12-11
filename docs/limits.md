@@ -155,6 +155,10 @@ one MCP server of Claude Code's configuration (`docs/app.md`, "An MCP server"). 
 
 ## What a full context costs
 
+- **Qwen4-35B-A3B** loses less: past 131,072 its exact modes keep the oldest keys and values in RAM, and sessions in
+  the app wrote 168 to 175 tok/s (the 4-bit-experts file) and 127 to 130 (UD-Q6_K_XL) from 132,000 to 255,000 tokens
+  held ([results/kv-ram.md](../results/kv-ram.md), "Two sessions in the app").
+  The points below are Qwen3.8-Flash-Next's.
 - **Speed.** In a real session at 131,072, the replies wrote 40.1 tok/s while the context held up to
   20,500 tokens, and 24 to 29 tok/s at 115,000 to 127,000 tokens held (`results/client.md`). A
   stand-in for a full context (a load that takes the whole context's room at once, then a short
