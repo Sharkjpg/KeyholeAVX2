@@ -34,7 +34,7 @@ Anthropic's API. Windows 11; every number was measured on one PC (`results/rig.j
 | `results/archive/`, `lab/archive/` | Records and scripts of models the engine no longer runs (gpt-oss, Ornith-1.5, the first OLMoE studies), kept as written, each with a README: history, not current. |
 | `results/cache/`, `models/` | Local inputs, outputs and model files. Not in git. |
 | `assets/banners/` | The project's banners: `keyhole/tiers-1280x640.png` (GitHub's link preview) and `tiers-1280x320.png` (a strip for the README), drawn from `src/tiers.html` by `node assets/banners/keyhole/src/render.mjs`. |
-| `assets/screenshots/` | The README's pictures of the app (`start.png`, `chat.png`, `models.png`): the real app against its scripted engine, paths put as stand-ins, drawn by `node assets/screenshots/src/capture.mjs`. |
+| `assets/screenshots/` | The README's pictures of the app (`chat.png`, `engine.png`, `preview.png`, `start.png`, `models.png`): the real app against its scripted engine, which says the lines of a real session's log (`src/session.log`: counts and timings, made by `src/session.mjs`), paths put as stand-ins, drawn by `node assets/screenshots/src/capture.mjs`. |
 
 ## Read next, by task
 

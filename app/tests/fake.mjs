@@ -75,7 +75,8 @@ export async function engine(at = 0) {
 
 /** FAKE_DEMO, for the page's pictures (app/tests/preview.mjs): a session's history in the log, as the engine writes it
  *  (24 requests, with their writing by kind, the head's passes and the tiers of their picks), and one task's replies, which read a file, edit
- *  another and run a command in the working folder. The figures are made up, near the records' (results/now.md). */
+ *  another and run a command in the working folder. The figures are made up, near the records' (results/now.md);
+ *  with FAKE_LOG the history is that log's and none is made up. */
 function demo(api) {
     const lines = [];
     for (let i = 1; i <= 24; i++) {
@@ -89,7 +90,7 @@ function demo(api) {
             `  the ${written} tokens written before this prompt: VRAM ${(58 - i * 0.5).toFixed(1)}%, RAM ${(41.6 + i * 0.5).toFixed(1)}%, SSD 0.4% of their picks; ${(4.1 + i * 0.12).toFixed(1)}% stood in for; `
                 + `${passes} passes, ${Math.round(passes * 2.7)} drafts made, ${Math.round(passes * 2.7 * 0.79)} kept`);
     }
-    console.log(lines.join("\n"));
+    if (!process.env.FAKE_LOG) console.log(lines.join("\n"));
     api.script.push(
         { tokens: 86, blocks: [{ thinking: "The settings page needs a three-way switch. I should read settings.html first to see where Appearance is." }, { text: "I'll add a three-way switch (System, Light, Dark) under Appearance, and save the pick." },
             { name: "Read", input: { file_path: "settings.html" } }] },
@@ -150,10 +151,19 @@ if (process.argv[2] === "serve") {
     api.says.pictures = args.includes("--vision");
     // FAKE_DRIVE: the rate the drive gave the load, said as the engine says it before its "loaded in" (store.rs, `loaded`).
     if (process.env.FAKE_DRIVE) console.log(`  the drive: 28.91 GB read from the model's file of 102.04 GB in ${(28.91 / +process.env.FAKE_DRIVE).toFixed(2)} s of reading: ${(+process.env.FAKE_DRIVE).toFixed(2)} GB/s`);
-    console.log(`loaded in ${(load / 1000).toFixed(1)} s: 3589 experts in VRAM, room for 8642 in RAM (locked)${args.includes("--no-wait") ? "; a reply never waits for the SSD but for a layer's 1 heaviest missing experts" : ""}`);
-    console.log(`  VRAM: 15.06 GB used of a budget of 15.55 GB, keys and values for ${api.says.context} positions, batches of up to 1024`);
-    if (args.includes("--head")) console.log("  writing with the head: at most 3 drafts a pass, while its confidence in them stays at 0.3 or above");
-    console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
+    // FAKE_LOG: a file of lines of a real session's log (the load's and each request's, as app/host/status.mjs reads
+    // them: counts and timings, no text). They are said in place of the made-up ones, the server's own address in the
+    // line that says where it serves, so that a picture shows a session's own figures (assets/screenshots/src).
+    const real = process.env.FAKE_LOG ? (await import("node:fs")).readFileSync(process.env.FAKE_LOG, "utf8").split(/\r?\n/).filter(Boolean) : [];
+    const serving = real.findIndex(line => line.startsWith("serving "));
+    if (serving >= 0) {
+        console.log([...real.slice(0, serving), real[serving].replace(/ on \S+, a context of \d+ tokens/, ` on ${api.url}/v1, a context of ${api.says.context} tokens`), ...real.slice(serving + 1)].join("\n"));
+    } else {
+        console.log(`loaded in ${(load / 1000).toFixed(1)} s: 3589 experts in VRAM, room for 8642 in RAM (locked)${args.includes("--no-wait") ? "; a reply never waits for the SSD but for a layer's 1 heaviest missing experts" : ""}`);
+        console.log(`  VRAM: 15.06 GB used of a budget of 15.55 GB, keys and values for ${api.says.context} positions, batches of up to 1024`);
+        if (args.includes("--head")) console.log("  writing with the head: at most 3 drafts a pass, while its confidence in them stays at 0.3 or above");
+        console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
+    }
     if (process.env.FAKE_DEMO) demo(api);
     if (process.env.FAKE_END_MS) setTimeout(() => { console.log("Error: the device was lost"); process.exit(1); }, +process.env.FAKE_END_MS);
     // A stop asked as the engine takes it (engine/src/gpu.rs, `stop`): the file KEYHOLE_STOP names appears.

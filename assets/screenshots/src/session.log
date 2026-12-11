@@ -1,0 +1,63 @@
+loaded in 10.7 s: 5822 experts in VRAM, room for 6006 in RAM (locked)
+  VRAM: 14.83 GB used of a budget of 15.43 GB, keys and values for 262144 positions in 16 bits, batches of up to 1024
+  writing with the head: at most 7 drafts a pass, while its confidence in them stays at 0.5 or above, and from draft 4 on at 0.9; and up to 7 copied from the context (KEYHOLE_LOOKUP); a drawn reply's drafts drawn from the head's ten and kept by rejection sampling (KEYHOLE_REJECT)
+serving Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002 on http://127.0.0.1:8080/v1, a context of 262144 tokens; unless a request says otherwise, temperature 1, top_p 0.95, top_k Some(20)
+msg_1: 3183 prompt tokens, 0 kept, 3183 run in 3.25 s = 979.0 tok/s; 138 written in 0.75 s = 184.1 tok/s; finish_reason tool_calls
+  msg_1: written by kind: thinking 60 in 0.35 s, answers 0 in 0.00 s, calls 78 in 0.40 s
+  the 138 tokens written before this prompt: VRAM 91.0%, RAM 8.5%, SSD 0.5% of their picks; 34 passes, 117 drafts made, 104 kept; of them 13 copied from the context, 8 kept
+msg_2: 5660 prompt tokens, 3321 kept, 2339 run in 2.17 s = 1075.9 tok/s; 142 written in 0.54 s = 264.3 tok/s; finish_reason tool_calls
+  msg_2: written by kind: thinking 50 in 0.23 s, answers 0 in 0.00 s, calls 92 in 0.31 s
+  the 142 tokens written before this prompt: VRAM 94.9%, RAM 5.0%, SSD 0.1% of their picks; 30 passes, 125 drafts made, 112 kept; of them 54 copied from the context, 45 kept
+msg_3: 10187 prompt tokens, 5802 kept, 4385 run in 3.91 s = 1120.6 tok/s; 183 written in 0.87 s = 210.0 tok/s; finish_reason tool_calls
+  msg_3: written by kind: thinking 102 in 0.57 s, answers 0 in 0.00 s, calls 81 in 0.30 s
+  the 183 tokens written before this prompt: VRAM 96.2%, RAM 3.8%, SSD 0.0% of their picks; 58 passes, 165 drafts made, 125 kept; of them 49 copied from the context, 36 kept
+msg_4: 16023 prompt tokens, 10370 kept, 5653 run in 4.47 s = 1265.3 tok/s; 279 written in 1.53 s = 181.9 tok/s; finish_reason tool_calls
+  msg_4: written by kind: thinking 175 in 1.07 s, answers 23 in 0.15 s, calls 81 in 0.31 s
+  the 279 tokens written before this prompt: VRAM 95.9%, RAM 4.1%, SSD 0.0% of their picks; 115 passes, 212 drafts made, 164 kept; of them 27 copied from the context, 15 kept
+msg_5: 16401 prompt tokens, 16302 kept, 99 run in 0.18 s = 536.0 tok/s; 60 written in 0.22 s = 268.3 tok/s; finish_reason tool_calls
+  msg_5: written by kind: thinking 7 in 0.03 s, answers 0 in 0.00 s, calls 53 in 0.20 s
+  the 60 tokens written before this prompt: VRAM 95.1%, RAM 4.9%, SSD 0.0% of their picks; 13 passes, 52 drafts made, 47 kept; of them 22 copied from the context, 18 kept
+msg_6: 16794 prompt tokens, 16461 kept, 333 run in 0.47 s = 714.4 tok/s; 109 written in 0.44 s = 248.2 tok/s; finish_reason tool_calls
+  msg_6: written by kind: thinking 7 in 0.03 s, answers 0 in 0.00 s, calls 102 in 0.40 s
+  the 109 tokens written before this prompt: VRAM 94.3%, RAM 5.6%, SSD 0.1% of their picks; 19 passes, 114 drafts made, 90 kept; of them 40 copied from the context, 21 kept
+msg_7: 24797 prompt tokens, 16903 kept, 7894 run in 6.28 s = 1257.6 tok/s; 199 written in 0.93 s = 213.9 tok/s; finish_reason tool_calls
+  msg_7: written by kind: thinking 116 in 0.61 s, answers 0 in 0.00 s, calls 83 in 0.32 s
+  the 199 tokens written before this prompt: VRAM 96.2%, RAM 3.8%, SSD 0.0% of their picks; 63 passes, 162 drafts made, 136 kept; of them 27 copied from the context, 17 kept
+msg_8: 27983 prompt tokens, 24996 kept, 2987 run in 2.79 s = 1072.3 tok/s; 151 written in 0.70 s = 217.1 tok/s; finish_reason tool_calls
+  msg_8: written by kind: thinking 71 in 0.39 s, answers 0 in 0.00 s, calls 80 in 0.31 s
+  the 151 tokens written before this prompt: VRAM 95.5%, RAM 4.4%, SSD 0.0% of their picks; 42 passes, 134 drafts made, 109 kept; of them 49 copied from the context, 35 kept
+msg_9: 30194 prompt tokens, 28134 kept, 2060 run in 1.65 s = 1245.8 tok/s; 97 written in 0.34 s = 286.1 tok/s; finish_reason tool_calls
+  msg_9: written by kind: thinking 7 in 0.02 s, answers 0 in 0.00 s, calls 90 in 0.32 s
+  the 97 tokens written before this prompt: VRAM 94.1%, RAM 5.9%, SSD 0.0% of their picks; 15 passes, 94 drafts made, 82 kept; of them 48 copied from the context, 39 kept
+msg_10: 31772 prompt tokens, 30291 kept, 1481 run in 1.65 s = 897.4 tok/s; 347 written in 1.91 s = 181.9 tok/s; finish_reason tool_calls
+  msg_10: written by kind: thinking 210 in 1.32 s, answers 0 in 0.00 s, calls 137 in 0.58 s
+  the 347 tokens written before this prompt: VRAM 93.6%, RAM 6.4%, SSD 0.0% of their picks; 132 passes, 286 drafts made, 215 kept; of them 69 copied from the context, 42 kept
+msg_11: 34602 prompt tokens, 32119 kept, 2483 run in 2.39 s = 1040.8 tok/s; 257 written in 1.35 s = 190.6 tok/s; finish_reason tool_calls
+  msg_11: written by kind: thinking 181 in 1.05 s, answers 0 in 0.00 s, calls 76 in 0.29 s
+  the 257 tokens written before this prompt: VRAM 92.1%, RAM 7.9%, SSD 0.0% of their picks; 87 passes, 215 drafts made, 170 kept; of them 89 copied from the context, 72 kept
+msg_12: 37378 prompt tokens, 34859 kept, 2519 run in 2.45 s = 1026.4 tok/s; 2749 written in 15.51 s = 177.3 tok/s; finish_reason tool_calls
+  msg_12: written by kind: thinking 2385 in 13.72 s, answers 207 in 1.05 s, calls 157 in 0.74 s
+  the 2749 tokens written before this prompt: VRAM 95.1%, RAM 4.8%, SSD 0.0% of their picks; 1124 passes, 2144 drafts made, 1625 kept; of them 203 copied from the context, 85 kept
+msg_13: 40231 prompt tokens, 40127 kept, 104 run in 0.20 s = 530.7 tok/s; 306 written in 1.31 s = 234.0 tok/s; finish_reason tool_calls
+  msg_13: written by kind: thinking 127 in 0.64 s, answers 0 in 0.00 s, calls 179 in 0.66 s
+  the 306 tokens written before this prompt: VRAM 94.7%, RAM 5.3%, SSD 0.0% of their picks; 76 passes, 278 drafts made, 230 kept; of them 69 copied from the context, 49 kept
+msg_14: 40922 prompt tokens, 40537 kept, 385 run in 0.55 s = 696.8 tok/s; 2103 written in 12.11 s = 173.6 tok/s; finish_reason tool_calls
+  msg_14: written by kind: thinking 1988 in 11.53 s, answers 34 in 0.19 s, calls 81 in 0.40 s
+  the 2103 tokens written before this prompt: VRAM 94.5%, RAM 5.5%, SSD 0.0% of their picks; 866 passes, 1652 drafts made, 1237 kept; of them 115 copied from the context, 44 kept
+msg_15: 43140 prompt tokens, 43025 kept, 115 run in 0.21 s = 550.0 tok/s; 233 written in 1.05 s = 222.0 tok/s; finish_reason tool_calls
+  msg_15: written by kind: thinking 17 in 0.09 s, answers 19 in 0.10 s, calls 197 in 0.85 s
+  the 233 tokens written before this prompt: VRAM 92.7%, RAM 7.3%, SSD 0.0% of their picks; 55 passes, 215 drafts made, 178 kept; of them 24 copied from the context, 19 kept
+msg_16: 43440 prompt tokens, 43373 kept, 67 run in 0.13 s = 519.9 tok/s; 2168 written in 9.61 s = 225.6 tok/s; finish_reason tool_calls
+  msg_16: written by kind: thinking 194 in 1.22 s, answers 0 in 0.00 s, calls 1974 in 8.39 s
+  the 2168 tokens written before this prompt: VRAM 93.4%, RAM 6.6%, SSD 0.0% of their picks; 511 passes, 1995 drafts made, 1657 kept; of them 178 copied from the context, 75 kept
+msg_17: 45651 prompt tokens, 45608 kept, 43 run in 0.10 s = 419.3 tok/s; 2902 written in 12.23 s = 237.3 tok/s; finish_reason tool_calls
+  msg_17: written by kind: thinking 7 in 0.04 s, answers 0 in 0.00 s, calls 2895 in 12.19 s
+  the 2902 tokens written before this prompt: VRAM 93.5%, RAM 6.5%, SSD 0.0% of their picks; 571 passes, 2807 drafts made, 2331 kept; of them 490 copied from the context, 255 kept
+msg_18: 48597 prompt tokens, 48553 kept, 44 run in 0.09 s = 464.6 tok/s; 2190 written in 9.42 s = 232.6 tok/s; finish_reason tool_calls
+  msg_18: written by kind: thinking 36 in 0.28 s, answers 0 in 0.00 s, calls 2154 in 9.14 s
+  the 2190 tokens written before this prompt: VRAM 92.9%, RAM 7.1%, SSD 0.0% of their picks; 432 passes, 2238 drafts made, 1758 kept; of them 556 copied from the context, 329 kept
+msg_19: 50831 prompt tokens, 50787 kept, 44 run in 0.11 s = 414.6 tok/s; 2311 written in 9.45 s = 244.6 tok/s; finish_reason tool_calls
+  msg_19: written by kind: thinking 7 in 0.02 s, answers 0 in 0.00 s, calls 2304 in 9.42 s
+  the 2311 tokens written before this prompt: VRAM 92.9%, RAM 7.1%, SSD 0.0% of their picks; 431 passes, 2313 drafts made, 1880 kept; of them 730 copied from the context, 441 kept
+msg_20: 53187 prompt tokens, 53142 kept, 45 run in 0.10 s = 459.7 tok/s; 2572 written in 10.23 s = 251.4 tok/s; the client went away
+  msg_20: written by kind: thinking 7 in 0.02 s, answers 0 in 0.00 s, calls 2565 in 10.21 s

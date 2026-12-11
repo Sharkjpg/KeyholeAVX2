@@ -2,10 +2,14 @@
 // engine (app/tests/fake.mjs: no model runs) and this PC's Edge, headless, as app/tests/preview.mjs draws them; at twice
 // the pixels of the window's first size (1240 by 860). Every path under this PC's user folder is put as a stand-in
 // (D:\Projects\teal-shop, D:\Models), and a picture is refused while the user's name is anywhere in the page's text.
-// The scripted engine's figures are made up, so no picture shows one: the side bar is folded or on its Files, and the
-// chat's clock line is left out.
+// The figures the panels show are a real session's: `session.log` beside this script holds the lines of that session's
+// log that the panels read (session.mjs makes it; counts and timings, no text), and the scripted engine says them in
+// place of made-up ones. What the scripted engine's own process would show is left out: a turn's clock line, the
+// scripted reply's count of tokens, how long the engine has run, Windows' count of its RAM. Without
+// `session.log` the figures are made up, and the pictures that would show them are not taken.
 //
-//   node assets/screenshots/src/capture.mjs      writes start.png, chat.png and models.png into the folder above
+//   node assets/screenshots/src/capture.mjs      writes start.png, models.png, chat.png, engine.png and preview.png
+//                                                into the folder above
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,8 +20,11 @@ import { gitBash } from "../../../app/tools/run.mjs";
 import { open } from "../../../app/tests/browser.mjs";
 import { MODEL_FILES, removed, scratch, sparse } from "../../../app/tests/scratch.mjs";
 
-const out = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-Object.assign(process.env, { FAKE_DEMO: "1", FAKE_LOAD_MS: "1500" });
+const here = path.dirname(fileURLToPath(import.meta.url)), out = path.dirname(here);
+// The session whose figures the pictures show, and the context it was served with.
+const session = path.join(here, "session.log"), real = fs.existsSync(session);
+const served = real ? +(/^serving \S+ on .*a context of (\d+) tokens/m.exec(fs.readFileSync(session, "utf8"))?.[1] ?? 0) : 0;
+Object.assign(process.env, { FAKE_DEMO: "1", FAKE_LOAD_MS: "1500", ...(real && { FAKE_LOG: session }) });
 const box = await scratch("keyhole-screens-");
 process.env.FAKE_LOAD_MS = "1500";
 // The working folder: a shop's settings page, which the live preview shows.
@@ -62,8 +69,10 @@ fs.writeFileSync(path.join(box.work, "settings.html"), `<!doctype html>
 `);
 fs.writeFileSync(path.join(box.work, "app.css"), ":root {\n  --bg: #fff;\n}\n");
 const settings = store(box.settings), models = path.join(box.home, "models");
-sparse(models, MODEL_FILES);
-settings.set({ models });
+// Qwen4-35B-A3B's UD-IQ4_XS, the file the pictures start, with its drafting head (and the head's 4-bit copy) and its
+// vision file, each at its catalog size (app/models/catalog.mjs).
+sparse(models, { ...MODEL_FILES, "Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf": 2006805984, "Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf": 1069870560, "Qwen4-35B-A3B-GGUF/mmproj-F16.gguf": 899283200 });
+settings.set({ models, mode: "qwen4-35b-iq4xs", ...([32768, 49152, 65536, 98304, 131072, 262144].includes(served) && { context: served }) });
 process.chdir(box.work);
 
 // Every spelling of the scratch folders and of the user's folder, longest first, each with its stand-in; kept up as
@@ -79,7 +88,17 @@ const SCRUB = `(() => {
         for (let n; (n = walk.nextNode());) { const v = fix(n.nodeValue); if (v !== n.nodeValue) n.nodeValue = v; }
         for (const i of document.querySelectorAll("input, textarea")) { const v = fix(i.value); if (v !== i.value) i.value = v; }
         for (const e of document.querySelectorAll("[title]")) { const v = fix(e.title); if (v !== e.title) e.title = v; }
-        for (const e of document.querySelectorAll(".status-line, .strip-rate")) if (e.style.visibility !== "hidden") e.style.visibility = "hidden";
+        // What the scripted engine's own process would show, and not the session: a turn's clock line, the tokens of
+        // the scripted reply beside the speed, how long the engine has run, and Windows' count of its RAM.
+        const made = [...document.querySelectorAll(${JSON.stringify(real ? ".status-line, .turn-end, .speed-count" : ".status-line, .turn-end, .speed-count, .strip-rate")}),
+            ...[...document.querySelectorAll(".screen *")].filter(e => !e.children.length && e.textContent.trim() === "Running for").map(e => e.parentElement),
+            ...[...document.querySelectorAll(".screen .mem")].filter(e => e.querySelector(".mem-head b")?.textContent === "RAM")];
+        for (const e of made) if (e.style.visibility !== "hidden") e.style.visibility = "hidden";
+        // A row of the Engine screen that is left out takes no room, and neither does the note on where the RAM's count is from.
+        for (const e of document.querySelectorAll(".screen *")) {
+            if (!e.children.length && e.textContent.trim() === "Running for" && e.parentElement.style.display !== "none") e.parentElement.style.display = "none";
+            if (!e.children.length && e.textContent.trim() === "RAM: Windows' counts" && e.style.visibility !== "hidden") e.style.visibility = "hidden";
+        }
     };
     if (!window.__watching) {
         window.__watching = true;
@@ -122,10 +141,20 @@ try {
     await page.until(`document.querySelector(".screen").hidden && document.querySelector(".top-state .state").textContent === "Ready"`, "the chat, the engine ready");
     await page.run(`(() => { const box = document.querySelector(".box"); box.value = "Add a dark-mode toggle to the settings page. Keep the choice in localStorage and follow the system theme until someone picks one."; box.dispatchEvent(new Event("input")); document.querySelector(".send").click(); })()`);
     await page.until(`!document.querySelector(".stop") && document.querySelectorAll(".reply").length >= 2`, "the task's end");
+    if (real) {
+        // The chat with the engine's panel beside it, then the Engine screen: both show the session's figures.
+        await page.until(`document.querySelector("#side-engine")?.innerText.includes("tok/s")`, "the engine's panel");
+        await shot("chat.png");
+        await go("Engine");
+        await page.until(`document.querySelector(".screen:not([hidden])")?.innerText.includes("Tokens a pass")`, "the Engine screen");
+        await shot("engine.png");
+        await go("Chat");
+        await page.until(`document.querySelector(".screen").hidden`, "the chat again");
+    }
     await page.run(`document.querySelector(".strip-files")?.click() ?? document.querySelector("#side-tab-files").click()`);
     await page.run(`(() => { document.querySelector(".files-read").open = true; document.querySelector('[data-key="read:settings.html"]').click(); })()`);
     await page.until(`document.querySelector(".pane-status")?.textContent === "Live"`, "the page live in the preview");
-    await shot("chat.png");
+    await shot(real ? "preview.png" : "chat.png");
 } finally {
     if (page.errors.length) console.log("the page's errors:\n" + [...new Set(page.errors)].join("\n"));
     page.close();

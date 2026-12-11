@@ -62,11 +62,19 @@ SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/v
 
 ## The app
 
-![The chat: the model reads, writes and runs things in its folder, with the page it builds live beside it](assets/screenshots/chat.png)
+![The chat, with the engine beside it: its speed by kind of writing, the context, and where each pick's expert was](assets/screenshots/chat.png)
+
+| The engine at work: each request's speed, tokens a pass, picks by tier | The page the model builds, live beside the chat |
+|---|---|
+| ![The Engine screen](assets/screenshots/engine.png) | ![The live preview](assets/screenshots/preview.png) |
 
 | Start: a file, its mode, and where its experts will sit | Models: each file checked by SHA-256, what fits marked |
 |---|---|
 | ![The Start page](assets/screenshots/start.png) | ![The Models page](assets/screenshots/models.png) |
+
+The figures in the pictures are a real session's on the reference PC (Qwen4-35B-A3B's UD-IQ4_XS, 0.1.8, a context of
+262,144: 19 requests with thinking and tool calls, written at 210.8 tok/s, read at 1,096): its log's counts and
+timings, shown by the app over a scripted conversation ([assets/screenshots/src](assets/screenshots/src)).
 
 ## Quick start
 
