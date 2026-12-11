@@ -26,14 +26,15 @@
 //! Past a context of LONG (262,144) positions the switch is on unless KEYHOLE_KVRAM=0: every
 //! position's keys and values in VRAM would take 10.7 GB at 524,288 in 16 bits, more than the card
 //! beside the model. There the load also checks what grows with the context and that wgpu 24 does
-//! not: the workgroup memory of the indexer's choice (its bitmap of a row's blocks) and of `resolve`
-//! (its bitmap of the context's blocks) against the card's, and a pool's buffer against its largest
-//! (`long_check`); and the pools' RAM against `--ram-gb` (`ram_left`). Where one does not fit, the
-//! load stops with the largest context that does, where the driver would otherwise be left to fail,
-//! or not. And there the two bitmaps are sized in the kernels' sources rather than by their
-//! overrides (`select_source`, `resolve_source`): at 524,288 positions naga 24, which wgpu 24
-//! compiles a kernel with, panicked on both (an override's array that comes out as a type the kernel
-//! has already). Up to LONG nothing of this runs: the same sources, no command and no bit moves.
+//! not: the workgroup memory of the indexer's choice (k::idx_select_rows: the same up to some 780,000) and
+//! of `resolve` (its bitmap of the context's blocks) against the card's, and a pool's buffer against
+//! its largest (`long_check`); and the pools' RAM against `--ram-gb` (`ram_left`). Where one does not
+//! fit, the load stops with the largest context that does, where the driver would otherwise be left
+//! to fail, or not. And there `resolve`'s bitmap is sized in its source rather than by its override,
+//! and shares its array with the ranks' histogram (`resolve_source`, k::resolve_words): at 524,288
+//! positions naga 24, which wgpu 24 compiles a kernel with, panicked on it (an override's array that
+//! comes out as a type the kernel has already), and the two apart took more than the RX 9070 XT's
+//! 32 KB. Up to LONG `resolve` is as it was.
 
 use super::*;
 
@@ -82,18 +83,8 @@ fn pool_bytes(g: &Gguf, ctx: usize, slots: usize) -> u64 {
     (2 * sparse * 4 * pool_slots(ctx, slots) * int("attention.head_count_kv") * int("attention.key_length") * width) as u64
 }
 
-/// The indexer's choice's source for a context of `ctx` positions: past LONG with its bitmap sized
-/// in the source (`k::idx_select_rows`), which naga 24 would otherwise panic on at 524,288; up to
-/// LONG as it is.
-pub(super) fn select_source(ctx: usize) -> String {
-    match ctx > LONG {
-        true => k::idx_select_rows(k::score_row(ctx)),
-        false => k::idx_select(),
-    }
-}
-
-/// `resolve`'s source for a cache of `slots` in a context of `ctx` positions, likewise
-/// (`k::resolve_words`).
+/// `resolve`'s source for a cache of `slots` in a context of `ctx` positions: past LONG with its
+/// bitmap sized in the source and shared with its histogram (`k::resolve_words`); up to LONG as it is.
 fn resolve_source(ctx: usize, slots: usize) -> String {
     match ctx > LONG {
         true => k::resolve_words(slots, words(ctx)),
@@ -149,12 +140,13 @@ fn workgroup_bytes(source: &str, constants: &[(&str, f64)]) -> Result<u64, Strin
     Ok(module.global_variables.iter().filter(|(_, v)| v.space == naga::AddressSpace::WorkGroup).map(|(_, v)| (layouter[v.ty].size as u64).next_multiple_of(16)).sum())
 }
 
-/// The kernels whose workgroup memory grows with a context of `ctx` positions, and the bytes each
-/// takes: the indexer's choice (a bit for each block of a row of scores, `budget` of them chosen)
-/// and, with a cache of `slots`, `resolve` (a bit for each of the context's blocks).
+/// The kernels whose workgroup memory a context of `ctx` positions sizes, and the bytes each
+/// takes: the indexer's choice (`budget` blocks chosen of a row of scores: the same up to some
+/// 780,000 positions, k::SELECT_POOL, then a bit a block of the row) and, with a cache of `slots`,
+/// `resolve` (a bit for each of the context's blocks).
 fn growing(ctx: usize, budget: usize, slots: Option<usize>) -> Vec<(&'static str, u64)> {
     let f = |v: usize| v as f64;
-    let mut kernels = vec![("the indexer's choice", workgroup_bytes(&select_source(ctx), &[("BUDGET", f(budget)), ("ROW", f(k::score_row(ctx)))]))];
+    let mut kernels = vec![("the indexer's choice", workgroup_bytes(&k::idx_select_rows(k::score_row(ctx)), &[("BUDGET", f(budget)), ("ROW", f(k::score_row(ctx)))]))];
     if let Some(slots) = slots {
         kernels.push(("KEYHOLE_KVRAM's resolve", workgroup_bytes(&resolve_source(ctx, slots), &[("BUDGET", f(budget)), ("SLOTS", f(slots)), ("WORDS", f(words(ctx)))])));
     }
@@ -521,7 +513,7 @@ impl Qwen4 {
 
 #[cfg(test)]
 mod tests {
-    use super::{asked_by, growing, k, largest, long_check, resolve_source, select_source, workgroup_bytes, words, LONG, SLOTS};
+    use super::{asked_by, growing, k, largest, long_check, resolve_source, workgroup_bytes, words, LONG, SLOTS};
 
     /// A card as AMD's give it to wgpu on Vulkan (64 KB of workgroup memory, 4 GB a buffer), or as
     /// NVIDIA's (48 KB).
@@ -550,27 +542,35 @@ mod tests {
         assert_eq!(largest(LONG, 1 << 20, |n| n <= LONG), LONG);
     }
 
-    /// The kernels' workgroup memory as naga lays it out grows by a bit a block, and past some
-    /// 0.9 million positions the indexer's choice no longer fits a 64 KB card: the load says so
-    /// with the largest context that fits, where wgpu 24 would hand the driver the kernel.
+    /// The workgroup memory naga lays out: the indexer's choice the same at every context and under
+    /// the 32 KB the RX 9070 XT gives; `resolve` under it up to 524,288 and a bit a block past it.
+    /// Past what a card gives, the load says so with the largest context that fits, where wgpu 24
+    /// would hand the driver the kernel.
     #[test]
     fn what_grows_with_the_context_is_checked_against_the_card() {
         let budget = 512;
         let bytes = |ctx: usize| growing(ctx, budget, Some(SLOTS));
-        let [(_, select_a), (_, resolve_a)] = bytes(LONG)[..] else { panic!() };
-        let [(_, select_b), (_, resolve_b)] = bytes(2 * LONG)[..] else { panic!() };
-        assert_eq!(select_b - select_a, (LONG / 4 / 8) as u64, "the indexer's choice: a bit a block of a row");
-        assert_eq!(resolve_b - resolve_a, (LONG / 4 / 8) as u64, "resolve: a bit a block of the context");
-        assert!(select_a <= 49_152 && resolve_a <= 49_152, "262,144 fits 48 KB: {select_a} {resolve_a}");
-        assert!(select_b <= 65_536 && select_b > 49_152, "524,288 fits 64 KB, not 48: {select_b}");
-        for (workgroup, ctx) in [(65_536, 1_048_576), (49_152, 524_288)] {
-            let e = long_check(&card(workgroup), ctx, budget, Some(SLOTS), 1024).expect_err("does not fit").to_string();
-            let most: usize = e.rsplit("at most ").next().and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{e}"));
-            assert!(e.contains("the indexer's choice") && most > LONG && most < ctx, "{e}");
-            assert!(long_check(&card(workgroup), most, budget, Some(SLOTS), 1024).is_ok(), "{most} fits");
-            assert!(long_check(&card(workgroup), most + 1024, budget, Some(SLOTS), 1024).is_err(), "{} does not", most + 1024);
+        let [(_, select), _] = bytes(4096)[..] else { panic!() };
+        for ctx in [4096, 131_072, LONG, LONG + 4, 524_288, 1_048_576, 2_097_152] {
+            let [(_, s), (_, r)] = bytes(ctx)[..] else { panic!() };
+            println!("workgroup bytes at {ctx}: the indexer's choice {s}, resolve {r}");
+            if ctx <= 524_288 {
+                assert_eq!(s, select, "the indexer's choice at {ctx}: the same up to 524,288");
+                assert!(s < 32_768 && r < 32_768, "at {ctx}: the indexer's choice {s} bytes, resolve {r}");
+            }
         }
-        assert!(long_check(&card(65_536), 524_288, budget, Some(SLOTS), 1024).is_ok());
+        let [_, (_, resolve_a)] = bytes(524_288)[..] else { panic!() };
+        let [_, (_, resolve_b)] = bytes(1_048_576)[..] else { panic!() };
+        assert_eq!(resolve_b - resolve_a, (524_288 / 4 / 8) as u64, "resolve past 524,288: a bit a block of the context");
+        assert!(long_check(&card(32_768), 524_288, budget, Some(SLOTS), 1024).is_ok(), "524,288 fits 32 KB");
+        let e = long_check(&card(32_768), 1_048_576, budget, Some(SLOTS), 1024).expect_err("does not fit").to_string();
+        let most: usize = e.rsplit("at most ").next().and_then(|t| t.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{e}"));
+        assert!(e.contains("the indexer's choice") && most > 524_288 && most < 1_048_576, "{e}");
+        assert!(long_check(&card(32_768), most, budget, Some(SLOTS), 1024).is_ok(), "{most} fits");
+        assert!(long_check(&card(32_768), most + 1024, budget, Some(SLOTS), 1024).is_err(), "{} does not", most + 1024);
+        assert!(long_check(&card(65_536), 1_048_576, budget, Some(SLOTS), 1024).is_ok());
+        let e = long_check(&card(16_384), 524_288, budget, None, 1024).expect_err("16 KB").to_string();
+        assert!(e.contains("the indexer's choice") && e.contains("at most 262144"), "{e}");
         assert!(long_check(&card(16_384), LONG, budget, Some(SLOTS), 1024).is_ok(), "up to LONG nothing is checked");
         // A pool's buffer of 32-bit keys at 1,048,576 against a card that binds 1 GB at most.
         let small = wgpu::Limits { max_storage_buffer_binding_size: 1 << 30, ..card(1 << 20) };
@@ -579,24 +579,22 @@ mod tests {
         assert!(long_check(&small, 1_048_576, budget, None, 2048).is_ok(), "without the switch no pool");
     }
 
-
-    /// Up to 262,144 positions the kernels' sources are as they were; past it their bitmaps are
-    /// sized in the source, and naga, which panicked at 524,288 on both, takes them at every length
-    /// tried (no GPU: the same `process_overrides` wgpu 24 calls when it makes the pipeline).
+    /// The indexer's choice sizes no array by an override now, and naga, which panicked at 524,288 on
+    /// its bitmap and on `resolve`'s, takes both at every length tried; up to 262,144 `resolve` is as
+    /// it was (no GPU: the same `process_overrides` wgpu 24 calls when it makes the pipeline).
     #[test]
     fn past_long_contexts_the_bitmaps_are_sized_where_naga_panicked() {
-        assert_eq!(select_source(LONG), k::idx_select());
         assert_eq!(resolve_source(LONG, SLOTS), k::resolve(SLOTS));
         let constants = |ctx: usize| ([("BUDGET", 512.0), ("ROW", k::score_row(ctx) as f64)], [("BUDGET", 512.0), ("SLOTS", SLOTS as f64), ("WORDS", words(ctx) as f64)]);
         let quiet = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
-        let (select, resolve) = constants(524_288);
-        let old = [std::panic::catch_unwind(|| workgroup_bytes(&k::idx_select(), &select)).is_err(), std::panic::catch_unwind(|| workgroup_bytes(&k::resolve(SLOTS), &resolve)).is_err()];
+        let (_, resolve) = constants(524_288);
+        let old = std::panic::catch_unwind(|| workgroup_bytes(&k::resolve(SLOTS), &resolve)).is_err();
         std::panic::set_hook(quiet);
-        assert_eq!(old, [true, true], "the sources as they were panic naga at 524,288 positions");
-        for ctx in [LONG + 4, 393_216, 524_160, 524_164, 524_288, 524_292, 786_432, 1_048_576, 2_097_152] {
+        assert!(old, "resolve as it was panics naga at 524,288 positions");
+        for ctx in [4096, LONG, LONG + 4, 393_216, 524_160, 524_164, 524_288, 524_292, 786_432, 1_048_576, 2_097_152] {
             let (select, resolve) = constants(ctx);
-            assert!(workgroup_bytes(&select_source(ctx), &select).is_ok(), "the indexer's choice at {ctx}");
+            assert!(workgroup_bytes(&k::idx_select_rows(k::score_row(ctx)), &select).is_ok(), "the indexer's choice at {ctx}");
             assert!(workgroup_bytes(&resolve_source(ctx, SLOTS), &resolve).is_ok(), "resolve at {ctx}");
         }
     }

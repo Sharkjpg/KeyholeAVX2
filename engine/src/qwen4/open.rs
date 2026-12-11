@@ -462,7 +462,7 @@ impl Qwen4 {
         let [head_idx_prep, head_idx_pool] = [k::idx_prep(), k::idx_pool()].map(|source| make("indexer", (source, vec![("EPS", eps), ("RAW_RING", f(head_ring))])));
         let score_row = k::score_row(ctx); // blocks a position's row of the indexer's scores holds
         let idx_scores = make("indexer", (k::idx_scores(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))]));
-        let idx_select = make("indexer", (super::kvram::select_source(ctx), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))])); // past 262,144 its bitmap sized in the source
+        let idx_select = make("indexer", (k::idx_select_rows(score_row), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))])); // its array sized in the source for the context's rows
         // A batch's piece's scores (k::idx_scores_long): IDX_SCORES's words for a fraction of its
         // reads and workgroups. KEYHOLE_LONG_SCORES=0: IDX_SCORES for every run, as before.
         let idx_scores_long = (std::env::var("KEYHOLE_LONG_SCORES").as_deref() != Ok("0")).then(|| make("indexer", (k::idx_scores_long(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))])));

@@ -445,37 +445,79 @@ Plainly:
 - **1,048,576 does not fit** this PC in either width: the pool alone is 21.5 GB in 16 bits and 43 GB in 32,
   more than the 32 GB leave beside the rest; and the indexer alone would read 1.34 GB a token (2.9 ms).
 
-### Past 262,144 in the engine (2026-12-11; built, checked on the CPU, not yet run on the card)
+### Past 262,144 in the engine (2026-12-11; run on the RX 9070 XT)
 
-Read in the code before a single run past 262,144 positions, three things stood in the way:
+Read in the code before a single run past 262,144 positions, four things stood in the way:
 
 - **naga panicked at 524,288.** `wgpu` 24 fills a kernel's `override`s with naga's `process_overrides`,
   which replaces each array sized by one with its constant length and asserts that no type of that length
-  is in the kernel already (`UniqueArena::replace`). The indexer's choice sizes its bitmap of a row's
+  is in the kernel already (`UniqueArena::replace`). The indexer's choice sized its bitmap of a row's
   blocks by `ROW / 32` and `resolve` its bitmap of the context's blocks by `WORDS`: at a context of
-  524,288 both come to 4,096 words, the length of each kernel's `hist`, and the load would stop in a
-  panic at the first pipeline. Past 262,144 both bitmaps are now sized in the source
-  (`k::idx_select_rows`, `k::resolve_words`; qwen4/kvram.rs `select_source`, `resolve_source`); up to
-  there the sources are as they were, byte for byte. `qwen4::kvram::tests` runs the old sources into the
-  panic at 524,288 and the new ones through naga at 262,148 to 2,097,152 positions.
-- **Workgroup memory nobody checked.** Both bitmaps grow by a bit a block of four positions: the
-  indexer's choice takes 45.1 KB at 262,144, 53.3 KB at 524,288 (by naga's layout) and passes 64 KB
-  (AMD's cards, on Vulkan) at about 0.9 million; on a 48 KB card (NVIDIA's) it passes at about 400,000.
-  wgpu 24 does not check a kernel's workgroup memory against the card's, so the driver was left to fail,
-  or not. Past 262,144 the load now measures both kernels with naga against
-  `max_compute_workgroup_storage_size`, and a layer's pool buffer against the largest the card binds,
-  and stops with the largest context that fits (`long_check`).
+  524,288 both come to 4,096 words, the length of each kernel's `hist`, and the load stopped in a panic at
+  the first pipeline (main on the card: `assertion failed: added && index == self.set.len() - 1`, exit
+  101). The indexer's choice now sizes its one array in the source (`k::idx_select_rows`), and past
+  262,144 so does `resolve` (`k::resolve_words`; qwen4/kvram.rs `resolve_source`). `qwen4::kvram::tests`
+  runs `resolve` as it was into the panic at 524,288 and both kernels through naga at 4,096 to 2,097,152
+  positions.
+- **Workgroup memory over what the card gives.** The RX 9070 XT's driver gives 32,768 bytes
+  (`maxComputeSharedMemorySize`, vulkaninfo, driver 32.0.32029.2010). The indexer's choice took 36,912
+  bytes and a bit a block of the row more (by naga's layout): 41,008 at 131,072, 45,104 at 262,144,
+  53,296 at 524,288, over that at every context, though it ran. Its first round's 4,096 bins, the bitmap,
+  and the bin's kept scores and their blocks (CAP 2,048 each) had an array each; they are now one array
+  of 7,136 words, as none of them is used beside the first round's bins, and the bitmap is cleared once
+  that round is done: **32,688 bytes at every context up to some 780,000 positions.** The kept scores
+  take what the bitmap leaves: CAP stays 2,048 up to some 258,000 positions, 2,032 at 262,144, 1,008 at
+  524,288, and a bin of more scores than that takes the way that reads the scores again, as one of more
+  than CAP always did. The same blocks are chosen, in the same order. `resolve` past 262,144 shares
+  its bitmap with its histogram of the slots' ranks, which it uses only after the last read of the
+  bitmap: 20,576 bytes at 262,148 to 524,288 for some 36.9 KB (up to 262,144 it is as it was, 28,768
+  bytes there). The load measures both kernels with naga against `max_compute_workgroup_storage_size`
+  past 262,144, and a layer's pool buffer against the largest the card binds, and stops with the
+  largest context that fits (`long_check`): on a 32 KB card some 780,000 positions, by the indexer's choice.
 - **The switch had to be asked for.** Every position's keys and values in VRAM take 10.7 GB at 524,288 in
   16 bits: more than the card beside the model. Past 262,144 `KEYHOLE_KVRAM` is on unless 0; the RAM
-  check (`ram_left`) now names the largest context whose pool leaves the experts any RAM. A context past
+  check (`ram_left`) names the largest context whose pool leaves the experts any RAM. A context past
   the model file's header (1,048,576) is said at the load, not refused.
 
-What is left of the table above, for 524,288 on this PC: the head's own layer (1.41 GB in VRAM there)
-and the scores' buffer (0.54 GB at batches of 1,024), which would take an eleventh cache and the batch's
-indexer in parts of 64 positions; and the run itself. The runs to make, on the card
-(`gpuwork/overnight_bench.sh` outside the repository): main and this build at 524,288 positions with a
-prompt of 17,814 tokens (main: the panic; this build: the load, and the text the same as at 262,144), and
-1,048,576 (the RAM check's message).
+**The same choice, and its time** (`kbench indexer 131000 15`: the choice against the CPU's on the new
+scores, with CAP 64, and on six shapes of scores, all four runs "ALL THE SAME"; then us for 12 layers,
+each after 256 MiB of other reads, medians of 15 rounds), main and this build in turn:
+
+| run of | main | this build | this build | main |
+|---|---|---|---|---|
+| 1 | 227.8 | 242.2 | 236.5 | 241.2 |
+| 4 | 260.1 | 237.1 | 257.6 | 259.2 |
+| 8 | 235.1 | 263.2 | 241.0 | 465.4 (a run disturbed by another program) |
+
+About 20 us a layer either way, 0.19 to 0.20 ms a written token over Qwen4-35B-A3B's ten sparse layers.
+A first form that kept a list of the chosen blocks in place of the bitmap, sorted, took 26 to 32 us a
+layer (the list's one counter and the sort); one that always wrote the chosen blocks by reading the
+scores again, 28 to 30. Neither was kept.
+
+**524,288 on the card.** UD-IQ4_XS, `KEYHOLE_KV16=1 KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0
+KEYHOLE_TABLE=1 $E run $MUX $C4/warm-wiki-1200.bin PROMPT --tokens 64 --ctx N --ram-gb 16`, PROMPT
+17,814 tokens of this repository's text, `KEYHOLE_KVRAM=1` at 262,144 (past it the default):
+
+- With the hot set pinned and pieces under the scratch's 512 (`--batch 256 --still --vram-gb 6`, 3,521
+  experts in VRAM in every run), in one job: main at 262,144 twice, this build at 262,144 once and at
+  524,288 twice: **every run the same text** (the `written:` line's md5 `8b7724aa4fb1`). At 524,288 VRAM
+  held 11.26 GB of a budget of 13.57, the pool in RAM 9.06 GB, RAM room for 4,043 experts (7,172 at
+  262,144), and the drive served 0.8% of the picks (0.1%).
+- As the app loads (no pin, batches of 1,024): this build at 524,288 loaded and wrote 73.57 and 76.18 tok/s
+  (the prompt at 1,196 and 1,017 tok/s), 4,237 and 4,182 experts in VRAM; at 262,144 89.25 and 91.42,
+  main 98.47. A read of 17,814 tokens in pieces of 1,024 does not repeat to the bit (`docs/limits.md`):
+  the five runs that loaded gave four texts; one of 524,288's two was a 262,144 run's of the same job
+  (`8b7724aa4fb1`), the other the text the build before wrote at 262,144 the night before (`0626fcce3d4a`).
+- With the cache in use (`KEYHOLE_KVRAM_SLOTS=4096`, 16,384 positions of rows, the same pinned load, 32
+  tokens written), so that `resolve` ran at every sparse layer of 244 runs: main at 262,144, this build at
+  262,144 (`resolve` as it was) and at 524,288 twice (its histogram in its bitmap): **every run the same
+  text** (`1af950faf66a`) and the same `KEYHOLE_KVRAM since the load` line (blocks found in the cache
+  1,053.6 a layer a run, read from RAM 1.56, written to RAM 3.06, new 1.50, 0 faults; the pools 5.03 GB at
+  262,144, 10.40 GB at 524,288).
+- `cargo test --release` on the card: 191 passed, 0 failed.
+
+Not checked: a prompt that fills 524,288 (the runs read 17,814 tokens); the head's own layer (1.41 GB in VRAM at 524,288) and the scores' buffer (0.54 GB at
+batches of 1,024), which still grow with the context; Flash-Next; a 48 KB or 64 KB card.
 
 ## Qwen3.8-Flash-Next
 
