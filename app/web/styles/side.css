@@ -52,10 +52,11 @@
 /* The speeds in a table (ui/speeds.js, `speedTable`): writing (decode) and its three kinds under it, then reading
    (prefill); the last request's, the session's and the best, in tokens a second. */
 .speed-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--small); }
-.speed-table th, .speed-table td { padding: 2px 6px 2px 0; font-weight: 400; }
-.speed-table thead th { padding-bottom: 3px; color: var(--faint); font-size: var(--tiny); font-weight: 500; text-align: right; }
-.speed-table tbody th { padding-left: 8px; color: var(--second); text-align: left; white-space: nowrap; }
-.speed-table td { width: 56px; color: var(--text); text-align: right; white-space: nowrap; }
+.speed-table th, .speed-table td { padding: 2px 3px; font-weight: 400; }
+/* A column's name stands over the middle of its figures: both are centred in the column. */
+.speed-table thead th { padding-bottom: 3px; color: var(--faint); font-size: var(--tiny); font-weight: 500; text-align: center; }
+.speed-table tbody th { padding-left: 8px; padding-right: 6px; color: var(--second); text-align: left; white-space: nowrap; }
+.speed-table td { width: 56px; color: var(--text); font-variant-numeric: tabular-nums; text-align: center; white-space: nowrap; }
 .speed-table .speed-sum th { color: var(--text); font-weight: 500; }
 .speed-table .speed-part th { padding-left: 21px; color: var(--muted); }
 .speed-table .key { width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
@@ -112,9 +113,10 @@
 .speed-svg .drive { stroke: var(--bad); }
 /* The head's and the session's counts in a row, each figure over its words; the reply's tokens at the end of the
    speed's line. */
-.stats { display: flex; justify-content: space-between; gap: 10px; margin-top: 2px; }
+/* The session's counts, a column each of the same width, each figure over the middle of what it counts. */
+.stats { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; margin-top: 2px; }
 .stats:empty { display: none; }
-.stat { display: flex; flex-direction: column; min-width: 0; }
+.stat { display: flex; flex-direction: column; align-items: center; min-width: 0; text-align: center; }
 .stat b { color: var(--text); font-size: 14px; font-weight: 600; line-height: 1.25; }
 .stat span { color: var(--faint); font-size: var(--tiny); white-space: nowrap; }
 .speed-count { margin-left: auto; color: var(--muted); white-space: nowrap; }
