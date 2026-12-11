@@ -419,6 +419,17 @@ pub fn resolve(slots: usize) -> String {
     [POS, &RESOLVE.replace("PER_SLOTS", &slots.div_ceil(1024).to_string())].concat()
 }
 
+/// `resolve` with its bitmap of the context's blocks (`need`) sized in the source, `words` words,
+/// where `resolve` sizes it by WORDS: naga 24 panics where an override's array comes out as a type
+/// the kernel has already, as `need` does `hist`'s at 4,096 words, a context of 524,288
+/// (`idx_select_rows`). For contexts past 262,144 (qwen4/kvram.rs `LONG`).
+pub fn resolve_words(slots: usize, words: usize) -> String {
+    let source = resolve(slots);
+    let sized = source.replace("var<workgroup> need: array<atomic<u32>, WORDS>;", &format!("var<workgroup> need: array<atomic<u32>, {words}u>;"));
+    assert_ne!(sized, source, "resolve's bitmap of the context's blocks");
+    sized
+}
+
 /// The blocks `resolve` listed moved over the card's link, keys and values: the one a slot held
 /// to its slot in the pool, and the one coming in from its slot there, both read before either is
 /// written (they may share the pool's slot). GROUPS workgroups, each listed block by one of them in

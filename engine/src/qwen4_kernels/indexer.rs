@@ -523,6 +523,18 @@ pub fn idx_select() -> String {
 }
 
 /// Blocks a row of IDX_SCORES's `scores` holds for a context of `ctx` positions.
+/// IDX_SELECT with its bitmap of a row's blocks (`marks`) sized in the source, for rows of `row`
+/// blocks, where IDX_SELECT sizes it by ROW. naga 24, which wgpu 24 compiles a kernel with, panics
+/// where an override's array comes out as a type the kernel has already (`process_overrides`:
+/// `UniqueArena::replace`): `marks` comes out as `hist`'s at a row of 131,072 blocks, a context of
+/// 524,288. For contexts past 262,144 (qwen4/kvram.rs `LONG`; up to there IDX_SELECT as it is).
+pub fn idx_select_rows(row: usize) -> String {
+    let source = idx_select();
+    let sized = source.replace("array<atomic<u32>, ROW / 32u>", &format!("array<atomic<u32>, {}u>", row / 32));
+    assert_ne!(sized, source, "IDX_SELECT's bitmap of a row's blocks");
+    sized
+}
+
 pub fn score_row(ctx: usize) -> usize {
     ctx.div_ceil(4).next_multiple_of(64)
 }

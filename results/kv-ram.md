@@ -445,6 +445,38 @@ Plainly:
 - **1,048,576 does not fit** this PC in either width: the pool alone is 21.5 GB in 16 bits and 43 GB in 32,
   more than the 32 GB leave beside the rest; and the indexer alone would read 1.34 GB a token (2.9 ms).
 
+### Past 262,144 in the engine (2026-12-11; built, checked on the CPU, not yet run on the card)
+
+Read in the code before a single run past 262,144 positions, three things stood in the way:
+
+- **naga panicked at 524,288.** `wgpu` 24 fills a kernel's `override`s with naga's `process_overrides`,
+  which replaces each array sized by one with its constant length and asserts that no type of that length
+  is in the kernel already (`UniqueArena::replace`). The indexer's choice sizes its bitmap of a row's
+  blocks by `ROW / 32` and `resolve` its bitmap of the context's blocks by `WORDS`: at a context of
+  524,288 both come to 4,096 words, the length of each kernel's `hist`, and the load would stop in a
+  panic at the first pipeline. Past 262,144 both bitmaps are now sized in the source
+  (`k::idx_select_rows`, `k::resolve_words`; qwen4/kvram.rs `select_source`, `resolve_source`); up to
+  there the sources are as they were, byte for byte. `qwen4::kvram::tests` runs the old sources into the
+  panic at 524,288 and the new ones through naga at 262,148 to 2,097,152 positions.
+- **Workgroup memory nobody checked.** Both bitmaps grow by a bit a block of four positions: the
+  indexer's choice takes 45.1 KB at 262,144, 53.3 KB at 524,288 (by naga's layout) and passes 64 KB
+  (AMD's cards, on Vulkan) at about 0.9 million; on a 48 KB card (NVIDIA's) it passes at about 400,000.
+  wgpu 24 does not check a kernel's workgroup memory against the card's, so the driver was left to fail,
+  or not. Past 262,144 the load now measures both kernels with naga against
+  `max_compute_workgroup_storage_size`, and a layer's pool buffer against the largest the card binds,
+  and stops with the largest context that fits (`long_check`).
+- **The switch had to be asked for.** Every position's keys and values in VRAM take 10.7 GB at 524,288 in
+  16 bits: more than the card beside the model. Past 262,144 `KEYHOLE_KVRAM` is on unless 0; the RAM
+  check (`ram_left`) now names the largest context whose pool leaves the experts any RAM. A context past
+  the model file's header (1,048,576) is said at the load, not refused.
+
+What is left of the table above, for 524,288 on this PC: the head's own layer (1.41 GB in VRAM there)
+and the scores' buffer (0.54 GB at batches of 1,024), which would take an eleventh cache and the batch's
+indexer in parts of 64 positions; and the run itself. The runs to make, on the card
+(`gpuwork/overnight_bench.sh` outside the repository): main and this build at 524,288 positions with a
+prompt of 17,814 tokens (main: the panic; this build: the load, and the text the same as at 262,144), and
+1,048,576 (the RAM check's message).
+
 ## Qwen3.8-Flash-Next
 
 Twelve sparse layers, 32-bit keys by default: 48 KB a position (24 KB in 16 bits); an expert of 2,764,800
