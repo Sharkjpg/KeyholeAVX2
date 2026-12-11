@@ -660,10 +660,21 @@ fn shared(text: String) -> String {
     let end = start + text[start..].find(';').expect("LEVELS' declaration ends") + 1;
     let levels = text[start + "const LEVELS = ".len()..end - 1].to_string();
     let text = format!("{}var<workgroup> LEVELS: array<f32, 16>;{}", &text[..start], &text[end..]);
-    let main = text.find("fn main(").expect("a kernel with a main");
-    let body = main + text[main..].find(") {\n").expect("main's body") + ") {\n".len();
-    format!("{}    if (lane == 0u) {{\n        LEVELS = {levels};\n    }}\n    workgroupBarrier();\n{}", &text[..body], &text[body..])
+    // At main's start, or where a kernel marks it (after a uniform return of workgroups that
+    // decode nothing).
+    let (from, to) = match text.find(LEVELS_HERE) {
+        Some(at) => (at, at + LEVELS_HERE.len()),
+        None => {
+            let main = text.find("fn main(").expect("a kernel with a main");
+            let body = main + text[main..].find(") {\n").expect("main's body") + ") {\n".len();
+            (body, body)
+        }
+    };
+    format!("{}    if (lane == 0u) {{\n        LEVELS = {levels};\n    }}\n    workgroupBarrier();\n{}", &text[..from], &text[to..])
 }
+
+/// Where `shared` puts the fill of IQ4_XS's levels in a kernel that marks it.
+const LEVELS_HERE: &str = "    // the levels\n";
 
 fn decode(kq: Kq) -> &'static str {
     match kq {
@@ -1167,6 +1178,515 @@ pub fn narrow_rows(cols: usize) -> bool {
 pub fn groups_of(rows: usize, count: usize, per: usize) -> (u32, u32, u32) {
     let tiles = rows.div_ceil(per);
     (count as u32, tiles.min(256) as u32, tiles.div_ceil(256) as u32)
+}
+
+/// The most positions a short run may have for its experts to be shared (`run_shares`): a pair's
+/// share is a word of 4-bit fields, one a position.
+pub const SHARE_MOST: usize = 8;
+
+/// Which pairs of a short run's VRAM experts share an expert. For each (position, pick),
+/// `shares[position * 12 + pick]`: where no earlier position of the run picked the pair's expert,
+/// a word of eight 4-bit fields, field p the pick of position p that took the same expert (the
+/// pair's own pick in its own position's field), or 15 where position p did not; else, and for a
+/// pick past its position's n or a position past the run, every bit set. One workgroup of 96
+/// threads, a pair each, the run's slots in workgroup memory; dispatch (1, 1, 1).
+const RUN_SHARES: &str = r#"
+@group(0) @binding(0) var<uniform> pp: Pos;
+@group(0) @binding(1) var<storage, read> routeds: array<Routed>;   // [position]
+@group(0) @binding(2) var<storage, read_write> shares: array<u32>; // [position][12]
+
+var<workgroup> slots: array<u32, 96>; // [position][12]: the pick's slot, every bit set past n
+
+@compute @workgroup_size(96)
+fn main(@builtin(local_invocation_index) lane: u32) {
+    let t = lane / 12u;
+    let j = lane % 12u;
+    var s = 0xffffffffu;
+    if (t < pp.count) {
+        if (j < routeds[t].n) {
+            s = routeds[t].slot[j / 4u][j % 4u];
+        }
+    }
+    slots[lane] = s;
+    workgroupBarrier();
+    var share = 0xffffffffu;
+    if (s != 0xffffffffu) {
+        var first = true;
+        for (var i = 0u; i < 12u * t; i++) {
+            first = first && slots[i] != s;
+        }
+        if (first) {
+            share = insertBits(share, j, 4u * t, 4u);
+            for (var i = 12u * (t + 1u); i < 96u; i++) {
+                if (slots[i] == s) {
+                    share = insertBits(share, i % 12u, 4u * (i / 12u), 4u);
+                }
+            }
+        }
+    }
+    shares[lane] = share;
+}
+"#;
+
+/// Gate, up and their activation for a short run, each expert's rows read once for all the
+/// positions that picked it. EXPERTS_IN's workgroup (R rows of one pick of one position, 32
+/// threads on the gate's rows and 32 on the up's) whose pair is the first of the run to pick its
+/// expert (`shares`) takes every pair that picked it: each thread asks for a unit of the rows and
+/// decodes it once, and adds it into each pair's own sum in EXPERTS_IN's order; each pair's 32
+/// sums are halved as EXPERTS_IN halves them, and its activation written where EXPERTS_IN writes
+/// it. The other pairs' workgroups do nothing. So every activation has EXPERTS_IN's bits.
+/// Dispatch (used, count, FF / R), the positions together as `experts_in_together`.
+const EXPERTS_IN_SHARED: &str = r#"
+override COLS: u32;
+override FF: u32;
+override GATE: u32;
+override EXPERT: u32;
+const R = ROWS_PERu;
+const T = 8u; // SHARE_MOST
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;     // the layer's experts in VRAM
+@group(0) @binding(2) var<storage, read> xin: array<vec4<f32>>;   // [position][COLS / 4]
+@group(0) @binding(3) var<storage, read_write> act: array<f32>;   // [position][12][FF]
+@group(0) @binding(4) var<storage, read> shares: array<u32>;      // [position][12]: RUN_SHARES
+
+var<workgroup> parts: array<f32, 64u * R * T>; // [position * R + row][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.y;
+    let j = group.x;
+    let first = group.z * R;
+    let share = shares[at * 12u + j];
+    let slot = routeds[at].slot[j / 4u][j % 4u]; // asked for beside the share: its place is read only where the share says
+    if (extractBits(share, 4u * at, 4u) == 15u) {
+        return;
+    }
+    // the levels
+    let m = slot * EXPERT + lane / 32u * GATE;
+#DECLS
+    for (var u = lane % 32u; u < COLS / 32u; u += 32u) {
+#ADDS
+    }
+#PARTS
+    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (lane % 32u < half) {
+            for (var s = 0u; s < R * T; s++) {
+                if (extractBits(share, 4u * (s / R), 4u) != 15u) {
+                    parts[s * 64u + lane] += parts[s * 64u + lane + half];
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+    if (lane < R * T) {
+        let t = lane / R;
+        let jt = extractBits(share, 4u * t, 4u);
+        if (jt != 15u) {
+            let gate = parts[lane * 64u];
+            act[(t * 12u + jt) * FF + first + lane % R] = gate / (1.0 + exp(-gate)) * parts[lane * 64u + 32u];
+        }
+    }
+}
+"#;
+
+/// Down for a short run, each expert's rows read once for all the positions that picked it, in
+/// a shape (`Shape`): a workgroup takes 64 / threads * rows rows of down of one pick of one
+/// position, each row walked as EXPERTS_OUT_SHAPED walks it. The workgroup whose pair is the first
+/// of the run to pick its expert (`shares`) takes every pair that picked it: each thread asks for
+/// its units once and adds them into each pair's sums in their order, each pair's 32 sums are
+/// halved in workgroup memory as 32 threads halve them, and each pair's row is written apart into
+/// `downs`; the other pairs' workgroups do nothing. So every pair's row has the bits it has in
+/// EXPERTS_OUT before the weighted sum, which RUN_WEIGHTED then takes in the picks' order.
+/// Dispatch (used, count, COLS / (64 / threads * rows)).
+const EXPERTS_OUT_SHARED: &str = r#"
+override COLS: u32;
+override FF: u32;
+override GATE: u32;
+override EXPERT: u32;
+const P = THREADSu;   // threads a row
+const S = 32u / P;    // sums a thread holds of a row
+const G = 64u / P;    // groups of P threads
+const Q = ROWSu;      // rows a group
+const R = G * Q;      // rows a workgroup
+const T = 8u;         // SHARE_MOST
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> src: array<vec4<f32>>;   // act [position][12][FF / 4]
+@group(0) @binding(3) var<storage, read_write> downs: array<f32>; // [position][12][COLS]
+@group(0) @binding(4) var<storage, read> shares: array<u32>;      // [position][12]: RUN_SHARES
+
+var<workgroup> parts: array<f32, 64u * S * Q * T>; // [((position * Q + row of the group) * S + sum of the thread)][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.y;
+    let j = group.x;
+    let first = group.z * R;
+    let share = shares[at * 12u + j];
+    if (extractBits(share, 4u * at, 4u) == 15u) {
+        return;
+    }
+    let g = lane / P;
+    let k = lane % P;
+    let m = routeds[at].slot[j / 4u][j % 4u] * EXPERT + 2u * GATE;
+    let row = first + g * Q;
+#SUMS
+#HALVING
+    if (lane < R * T) {
+        let t = lane / R;
+        let r = lane % R; // the workgroup's row: of group r / Q, its row r % Q
+        let jt = extractBits(share, 4u * t, 4u);
+        if (jt != 15u) {
+            downs[(t * 12u + jt) * COLS + first + r] = parts[(t * Q + r % Q) * S * 64u + r / Q * P];
+        }
+    }
+}
+"#;
+
+/// mix[position] = the weighted sum of the position's VRAM experts' rows of down in `downs`
+/// (EXPERTS_OUT_SHARED), a fused multiply-add a pick from zero in the order of its picks, as
+/// EXPERTS_OUT sums them; zeros where it has none. Dispatch (COLS / 64, count).
+const RUN_WEIGHTED: &str = r#"
+override COLS: u32;
+
+@group(0) @binding(0) var<storage, read> routeds: array<Routed>;  // [position]
+@group(0) @binding(1) var<storage, read> downs: array<f32>;       // [position][12][COLS]
+@group(0) @binding(2) var<storage, read_write> mix: array<f32>;   // [position][COLS]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.y;
+    let c = group.x * 64u + lane;
+    var sum = 0.0;
+    for (var j = 0u; j < routeds[at].n; j++) {
+        sum = fma(routeds[at].weight[j / 4u][j % 4u], downs[(at * 12u + j) * COLS + c], sum);
+    }
+    mix[at * COLS + c] = sum;
+}
+"#;
+
+/// The kernel of `shares` for a short run of up to SHARE_MOST positions (RUN_SHARES). Bindings:
+/// Pos (its count), the positions' Routed, shares [position][12] (u32).
+pub fn run_shares() -> String {
+    [POS, ROUTED, RUN_SHARES].concat()
+}
+
+/// Gate, up and their activation for a short run of up to SHARE_MOST positions, each expert
+/// read once (EXPERTS_IN_SHARED): `experts_in_together`'s bindings and bits, and the run's shares
+/// (`run_shares`) at binding 4. Dispatch (used, count, FF / ROWS_IN).
+pub fn experts_in_shared(kq: Kq) -> String {
+    // Each position's sums in variables of their own, written out: an array of them, indexed in
+    // a loop the driver does not unroll at 8, would be kept in memory.
+    let (mut decls, mut adds, mut parts) = (String::new(), String::new(), String::new());
+    for t in 0..SHARE_MOST {
+        decls += &format!("    let j{t} = extractBits(share, {}u, 4u);\n", 4 * t);
+        for i in 0..ROWS_IN {
+            decls += &format!("    var acc{t}_{i} = 0.0;\n");
+            parts += &format!("    parts[{}u * 64u + lane] = acc{t}_{i};\n", t * ROWS_IN + i);
+        }
+    }
+    // A unit's 8 vec4 of weights decoded once, then for each pair its 8 vec4 of input asked for
+    // together and added in their order (as `unrolled` writes a unit out).
+    for i in 0..ROWS_IN {
+        adds += &format!("        let n{i} = unit(m, FF, COLS / 256u, first + {i}u, u);\n");
+        for v in 0..8 {
+            adds += &format!("        let w{i}_{v} = weights(n{i}, {v}u);\n");
+        }
+        for t in 0..SHARE_MOST {
+            adds += &format!("        if (j{t} != 15u) {{\n");
+            for v in 0..8 {
+                adds += &format!("            let x{v} = xin[{t}u * (COLS / 4u) + place(u, {v}u)];\n");
+            }
+            for v in 0..8 {
+                adds += &format!("            acc{t}_{i} = dot4(w{i}_{v}, x{v}, acc{t}_{i});\n");
+            }
+            adds += "        }\n";
+        }
+    }
+    let text = swap(&swap(&swap(EXPERTS_IN_SHARED, "#DECLS", &decls), "#ADDS", &adds), "#PARTS", &parts);
+    shared([ROUTED, DOT4, decode(kq), &swap(&text, "ROWS_PER", &ROWS_IN.to_string())].concat())
+}
+
+/// The shape of `experts_out_shared` for rows of down of `ff`: 16 threads a row where a row has 16
+/// units (Qwen4-35B-A3B's 512), else 32; a row a group.
+pub fn shared_out_shape(ff: usize) -> Shape {
+    Shape { threads: (ff / 32).min(32), rows: 1 }
+}
+
+/// Rows a workgroup of `experts_out_shared` takes in `shape`.
+pub fn rows_out_shared(shape: Shape) -> usize {
+    64 / shape.threads * shape.rows
+}
+
+/// Down for a short run of up to SHARE_MOST positions, each expert read once
+/// (EXPERTS_OUT_SHARED), down in `kq` of rows of `ff`, in `shape`. Bindings: the positions'
+/// Routed, the layer's experts, act [position][12][ff], downs [position][12][cols], the run's
+/// shares. Each pair's row of down has the bits `experts_out` gives it before the weighted sum
+/// (`run_weighted`). Dispatch (used, count, cols / rows_out_shared(shape)).
+pub fn experts_out_shared(kq: Kq, ff: usize, shape: Shape) -> String {
+    assert!(rows_out_shared(shape) * SHARE_MOST <= 64, "a workgroup writes each pair's rows with a thread each");
+    let layout = partials(ff / 32, shape.threads);
+    let mut sums = String::new();
+    // Each row's units, asked for and decoded once for every pair.
+    for q in 0..shape.rows {
+        for (s, offs) in layout.iter().enumerate() {
+            for (i, &off) in offs.iter().enumerate() {
+                sums += &format!("    let n{q}_{s}_{i} = unit(m, COLS, FF / 256u, row + {q}u, k + {off}u);\n");
+                for v in 0..8 {
+                    sums += &format!("    let w{q}_{s}_{i}_{v} = weights(n{q}_{s}_{i}, {v}u);\n");
+                }
+            }
+        }
+    }
+    // Each pair's inputs of those units asked for together, then its sums from zero in a row's
+    // order, into its column of `parts`.
+    for t in 0..SHARE_MOST {
+        sums += &format!("    let j{t} = extractBits(share, {}u, 4u);\n    if (j{t} != 15u) {{\n        let xb{t} = ({t}u * 12u + j{t}) * (FF / 4u);\n", 4 * t);
+        for (s, offs) in layout.iter().enumerate() {
+            for (i, &off) in offs.iter().enumerate() {
+                for v in 0..8 {
+                    sums += &format!("        let x{s}_{i}_{v} = src[xb{t} + place(k + {off}u, {v}u)];\n");
+                }
+            }
+        }
+        for q in 0..shape.rows {
+            for (s, offs) in layout.iter().enumerate() {
+                sums += &format!("        var p{t}_{q}_{s} = 0.0;\n");
+                for i in 0..offs.len() {
+                    for v in 0..8 {
+                        sums += &format!("        p{t}_{q}_{s} = dot4(w{q}_{s}_{i}_{v}, x{s}_{i}_{v}, p{t}_{q}_{s});\n");
+                    }
+                }
+                sums += &format!("        parts[(({t}u * Q + {q}u) * S + {s}u) * 64u + lane] = p{t}_{q}_{s};\n");
+            }
+        }
+        sums += "    }\n";
+    }
+    // `halving`'s levels for each pair's rows: (t * Q + r) for `halving`'s r.
+    let halving = "    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        for (var t = 0u; t < T; t++) {
+            if (extractBits(share, 4u * t, 4u) != 15u) {
+                if (half >= P) {
+                    for (var s = 0u; s < half / P; s++) {
+                        for (var r = 0u; r < Q; r++) {
+                            let a = ((t * Q + r) * S + s) * 64u + lane;
+                            parts[a] += parts[a + half / P * 64u];
+                        }
+                    }
+                } else if (k < half) {
+                    for (var r = 0u; r < Q; r++) {
+                        let a = (t * Q + r) * S * 64u + lane;
+                        parts[a] += parts[a + half];
+                    }
+                }
+            }
+        }
+    }
+    workgroupBarrier();
+";
+    let text = swap(&swap(&shaped(EXPERTS_OUT_SHARED, shape), "#SUMS", &sums), "#HALVING", halving);
+    shared([ROUTED, DOT4, decode(kq), &text].concat())
+}
+
+/// The weighted sum of a short run's rows of down (RUN_WEIGHTED). Bindings: the positions'
+/// Routed, downs [position][12][cols], mix [position][cols]; constant COLS. Dispatch (cols / 64,
+/// count).
+pub fn run_weighted() -> String {
+    [ROUTED, RUN_WEIGHTED].concat()
+}
+
+/// A short run's VRAM experts by expert, from its Routed, for kquant_rows' kernels: the run's
+/// experts in the order first picked, a column each (`columns[c]`: the expert's first vec4 in
+/// the layer's buffer, its first pair, its pairs, 0; past the run's experts, up to 96, all 0),
+/// the pairs by column and then by position (`xrow[pair]`: 12 times its position and its place
+/// among the position's VRAM experts, its row of act), `take[position * 12 + pick]`: the
+/// pick's pair, and `dispatch`: (GROUPS, the run's experts, 1), for a dispatch of a workgroup a
+/// GROUPS rows by column. One workgroup of 96 threads, a (position, pick) each; dispatch (1, 1, 1).
+const RUN_COLUMNS: &str = r#"
+override EXPERT: u32; // vec4 of an expert in the layer's buffer
+override GROUPS: u32; // workgroups of rows a column, for `dispatch`
+
+@group(0) @binding(0) var<uniform> pp: Pos;
+@group(0) @binding(1) var<storage, read> routeds: array<Routed>;           // [position]
+@group(0) @binding(2) var<storage, read_write> columns: array<vec4<u32>>;  // [column]
+@group(0) @binding(3) var<storage, read_write> xrow: array<u32>;           // [pair]
+@group(0) @binding(4) var<storage, read_write> take: array<u32>;           // [position][12]
+@group(0) @binding(5) var<storage, read_write> dispatch: array<u32>;       // x, y, z
+
+var<workgroup> slots: array<u32, 96>; // [position][12]: the pick's slot, every bit set past n
+var<workgroup> pairs: array<u32, 96>; // where the pick is its expert's first: the expert's pairs, else 0
+
+@compute @workgroup_size(96)
+fn main(@builtin(local_invocation_index) lane: u32) {
+    let t = lane / 12u;
+    let j = lane % 12u;
+    var s = 0xffffffffu;
+    if (t < pp.count) {
+        if (j < routeds[t].n) {
+            s = routeds[t].slot[j / 4u][j % 4u];
+        }
+    }
+    slots[lane] = s;
+    workgroupBarrier();
+    // The expert's first pick, and the pick's place among the expert's.
+    var lead = lane;
+    var rank = 0u;
+    var many = 0u;
+    for (var i = 0u; i < 96u; i++) {
+        if (s != 0xffffffffu && slots[i] == s) {
+            lead = min(lead, i);
+            rank += select(0u, 1u, i < lane);
+            many += 1u;
+        }
+    }
+    pairs[lane] = select(0u, many, s != 0xffffffffu && lead == lane);
+    workgroupBarrier();
+    var column = 0u;
+    var start = 0u;
+    var experts = 0u;
+    for (var i = 0u; i < 96u; i++) {
+        let firsts = select(0u, 1u, pairs[i] > 0u);
+        experts += firsts;
+        if (i < lead) {
+            column += firsts;
+            start += pairs[i];
+        }
+    }
+    if (s != 0xffffffffu) {
+        xrow[start + rank] = lane;
+        take[lane] = start + rank;
+        if (lead == lane) {
+            // The positions of the expert's pairs, 4 bits each in the pairs' order: the fourth word.
+            var positions = 0u;
+            var k = 0u;
+            for (var i = 0u; i < 96u; i++) {
+                if (slots[i] == s) {
+                    positions = insertBits(positions, i / 12u, 4u * k, 4u);
+                    k += 1u;
+                }
+            }
+            columns[column] = vec4<u32>(s * EXPERT, start, many, FOURTH);
+        }
+    }
+    if (lane >= experts) {
+        columns[lane] = vec4<u32>(0u);
+    }
+    if (lane == 0u) {
+        dispatch[0] = GROUPS;
+        dispatch[1] = experts;
+        dispatch[2] = 1u;
+    }
+}
+"#;
+
+/// Gate, up and their activation for a short run by expert, a column of `run_columns` each:
+/// EXPERTS_IN's workgroup (R rows, 32 threads on the gate's rows and 32 on the up's) for every
+/// pair of the column, each thread asking for a unit of the rows and decoding it once and adding
+/// it into each pair's own sum in EXPERTS_IN's order; each pair's 32 sums are halved as
+/// EXPERTS_IN halves them and its activation written where EXPERTS_IN writes it. So every
+/// activation has EXPERTS_IN's bits. Dispatch (FF / R, the run's experts, 1): `run_columns`'
+/// `dispatch`.
+const EXPERTS_IN_COLUMNS: &str = r#"
+override COLS: u32;
+override FF: u32;
+override GATE: u32;
+override EXPERT: u32;
+const R = ROWS_PERu;
+const T = 8u; // SHARE_MOST
+
+@group(0) @binding(0) var<storage, read> columns: array<vec4<u32>>;  // RUN_COLUMNS'
+@group(0) @binding(1) var<storage, read> w: array<vec4<u32>>;         // the layer's experts in VRAM
+@group(0) @binding(2) var<storage, read> xin: array<vec4<f32>>;       // [position][COLS / 4]
+@group(0) @binding(3) var<storage, read_write> act: array<f32>;       // [position][12][FF]
+@group(0) @binding(4) var<storage, read> xrow: array<u32>;            // [pair]: its row of act, 12 times its position and its pick
+
+var<workgroup> parts: array<f32, 64u * R * T>; // [pair of the column * R + row][thread]
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let column = columns[group.y];
+    let n = column.z;
+    let first = group.x * R;
+    let m = column.x + lane / 32u * GATE;
+#DECLS
+    for (var u = lane % 32u; u < COLS / 32u; u += 32u) {
+#ADDS
+    }
+#PARTS
+    for (var half = 16u; half > 0u; half >>= 1u) {
+        workgroupBarrier();
+        if (lane % 32u < half) {
+            for (var s = 0u; s < R * n; s++) {
+                parts[s * 64u + lane] += parts[s * 64u + lane + half];
+            }
+        }
+    }
+    workgroupBarrier();
+    if (lane < R * n) {
+        let gate = parts[lane * 64u];
+        act[xrow[column.y + lane / R] * FF + first + lane % R] = gate / (1.0 + exp(-gate)) * parts[lane * 64u + 32u];
+    }
+}
+"#;
+
+/// The kernel of a short run's columns (RUN_COLUMNS). Bindings: Pos (its count), the positions'
+/// Routed, columns (96 vec4), xrow (96 u32), take [position][12], dispatch (3 u32, an indirect
+/// dispatch's); constants EXPERT and GROUPS.
+pub fn run_columns() -> String {
+    [POS, ROUTED, &swap(RUN_COLUMNS, "FOURTH", "positions")].concat()
+}
+
+/// `run_columns` with a column's fourth word 0, as kquant_rows' kernels take it.
+pub fn run_columns_zero() -> String {
+    [POS, ROUTED, &swap(RUN_COLUMNS, "FOURTH", "0u")].concat()
+}
+
+/// Gate, up and their activation for a short run by expert (EXPERTS_IN_COLUMNS), gate and up in
+/// `kq`: `experts_in`'s bits. Bindings: `run_columns`' columns, the layer's experts, x
+/// [position][cols], act [position][12][ff], `run_columns`' xrow. Dispatch indirect, from
+/// `run_columns`' `dispatch` with GROUPS = ff / ROWS_IN.
+pub fn experts_in_columns(kq: Kq) -> String {
+    // Each pair's sums in variables of their own; a unit's 8 vec4 of weights decoded once, then
+    // for each pair its 8 vec4 of input asked for together and added in their order.
+    let (mut decls, mut adds, mut parts) = (String::new(), String::new(), String::new());
+    for t in 0..SHARE_MOST {
+        decls += &format!("    let xb{t} = extractBits(column.w, {}u, 4u) * (COLS / 4u);\n", 4 * t);
+        for i in 0..ROWS_IN {
+            decls += &format!("    var acc{t}_{i} = 0.0;\n");
+            parts += &format!("    parts[{}u * 64u + lane] = acc{t}_{i};\n", t * ROWS_IN + i);
+        }
+    }
+    for i in 0..ROWS_IN {
+        adds += &format!("        let n{i} = unit(m, FF, COLS / 256u, first + {i}u, u);\n");
+        for v in 0..8 {
+            adds += &format!("        let w{i}_{v} = weights(n{i}, {v}u);\n");
+        }
+        for t in 0..SHARE_MOST {
+            let open = if t == 0 { "        {\n".to_string() } else { format!("        if ({t}u < n) {{\n") };
+            adds += &open;
+            for v in 0..8 {
+                adds += &format!("            let x{v} = xin[xb{t} + place(u, {v}u)];\n");
+            }
+            for v in 0..8 {
+                adds += &format!("            acc{t}_{i} = dot4(w{i}_{v}, x{v}, acc{t}_{i});\n");
+            }
+            adds += "        }\n";
+        }
+    }
+    let text = swap(&swap(&swap(EXPERTS_IN_COLUMNS, "#DECLS", &decls), "#ADDS", &adds), "#PARTS", &parts);
+    shared([DOT4, decode(kq), &swap(&text, "ROWS_PER", &ROWS_IN.to_string())].concat())
+}
+
+/// RUN_WEIGHTED with each pick's row of down at its pair (`take`, RUN_COLUMNS): mix[position] =
+/// the weighted sum of downs[take[position * 12 + pick]] in the order of its picks, from zero.
+/// Bindings: Routed, downs [pair][cols], mix, take; dispatch (cols / 64, count).
+pub fn run_weighted_taken() -> String {
+    let text = swap(RUN_WEIGHTED, "@group(0) @binding(2) var<storage, read_write> mix: array<f32>;   // [position][COLS]\n", "@group(0) @binding(2) var<storage, read_write> mix: array<f32>;   // [position][COLS]\n@group(0) @binding(3) var<storage, read> take: array<u32>;        // [position][12]: the pick's pair\n");
+    [ROUTED, &swap(&text, "downs[(at * 12u + j) * COLS + c]", "downs[take[at * 12u + j] * COLS + c]")].concat()
 }
 
 #[cfg(test)]

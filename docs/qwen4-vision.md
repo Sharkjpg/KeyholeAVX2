@@ -5,8 +5,72 @@ encoder, the join to the text model, video as far as it differs, and how the eng
 (2026-11-25 and 26). Section 13 (2026-11-28) is the record of Ornith-1.5's vision parts (a model the engine no longer runs), and section 14 (2026-12-04) of Qwen4-35B-A3B's. The model itself is in
 [qwen4exp.md](qwen4exp.md); the costs it gives are measured on this PC and dated where they stand.
 
+## What holds today
+
+As of 2026-12-11, checked against the engine's code (`engine/src/qwen4_vision.rs`, `engine/src/server/pictures.rs`,
+`engine/src/qwen4/picture.rs`) and the launchers (`chat.sh`, `app/engine/modes.mjs`, `app/settings.mjs`); the table
+after this section gives each section's standing.
+
+- **Which models and modes.** Both models the engine runs see still pictures, each through its own vision part:
+  Flash-Next's `mmproj-Qwen3.8-Flash-Next-Q8_0.gguf` (Q8_0, its `ffn_down` F16) and Qwen4-35B-A3B's `mmproj-F16.gguf`
+  (every matrix F16, rows of 2,048; [section 14](#14-f16-matrices-as-stored-and-qwen4-35b-a3bs-vision-part-2026-12-04)),
+  which serves its uncensored copy too. Every launcher word of either model gives the engine `--vision FILE` where the
+  file is there and the model is served (the app, Claude Code, `serve.sh`; not `chat.sh`'s own chat in the terminal),
+  unless `KEYHOLE_VISION=0` or the app's setting "Pictures" is off. Exact and never waiting alike: a picture's rows
+  enter the text model at its embedding and every layer after is the same ([section 6](#6-into-the-text-model)).
+- **What a request may hold** (`look`, `picture_text`): a picture in a user's message or in a tool's result, as the
+  Messages API's `image` block with a base64 source (how Claude Code sends a Read of a picture file) or as chat
+  completions' `image_url` with a `data:` URL. No other URL is fetched. Windows' decoder (WIC) reads it from the
+  request's bytes: PNG, JPEG, GIF, BMP, TIFF (PNG and one JPEG were run, [section 12](#12-not-covered)). One that
+  cannot be read, and every picture where the server has no vision part, is a line of text: a request is not refused
+  for a picture. Video is not taken ([section 7](#7-video-what-differs) is read, not built).
+- **Its size** ([section 2](#2-from-a-file-to-pixels); `target_size`): tokens of 32 x 32 pixels, at least 8 and at
+  most 1,024 unless `serve --picture-tokens N` (`PICTURE_TOKENS`; llama.cpp's cap is 4,096): a 1920 x 1080 screenshot
+  becomes 1344 x 768, 1,008 tokens. It stands in the prompt as `<|vision_start|>`, an `<|image_pad|>` a token,
+  `<|vision_end|>`, and its tokens count as the prompt's in `usage`, in the limits and in the refusals.
+- **The encoder** (`qwen4_vision.rs`, [sections 3 to 5](#3-patches-their-embedding-and-their-place)): the 27 blocks,
+  the merge and the projection on the GPU, in f32 on weights read as the file stores them (Q8_0, BF16, F16). Its
+  weights are read when the first picture comes that the server has no rows of, and kept from then on (834 MB of RAM;
+  since 2026-12-07); all of its VRAM, 224 MB for pictures at the cap, is made then, and no picture after makes any
+  (since 2026-12-08). Where VRAM has no room for it, that request is refused with what was lacking and the engine goes
+  on ([section 10](#10-for-the-engine-and-the-server)).
+- **The join** (`qwen4/picture.rs`: `Qwen4::see`, `pictured`, `rotary`; [section 6](#6-into-the-text-model)): the rows
+  stand at the picture's places, the n-gram layer hashes 248056 there, and the rotary positions are (p0, p0 + row,
+  p0 + column), the text after the picture going on from p0 + max(nx, ny).
+- **Kept between requests**: a picture's rows, by the FNV-1a hash of its bytes, for as long as the conversation sends
+  it; what the context keeps of a prompt compares a picture by that hash (`until`); a picture's base64 text seen lately
+  is known without decoding it again (`KEYHOLE_PICTURE_TEXTS=0`: decoded and hashed every time).
+- **Measured**: the engine's rows against the lab's, 7.8e-6 to 2.8e-5 on Flash-Next's file
+  ([section 13](#13-ornith-15s-vision-parts-the-same-encoder-in-bf16-2026-11-28)) and 9.0e-6 to 2.1e-5 on
+  Qwen4-35B-A3B's (section 14), the gate 1e-4; the join on Flash-Next, all 5,088 picks the lab's, `b3f40095388f8a21`
+  (section 10); in the server, 1.1 to 2.1 s to read the vision part the first time, then 0.11 s to encode 64 tokens and
+  0.90 s for 1,008 (section 10). What was not run is in [section 12](#12-not-covered).
+
+## The sections, by standing
+
+"Holds": what the engine does today, as the section says.
+
+| section | standing |
+|---|---|
+| [1. Names and conventions](#1-names-and-conventions) | holds |
+| [2. From a file to pixels](#2-from-a-file-to-pixels) | holds: the engine sizes by llama.cpp's rule (at least 8 tokens) with the server's cap of 1,024, and decodes with WIC |
+| [3. Patches, their embedding and their place](#3-patches-their-embedding-and-their-place) | holds (`qwen4_vision.rs`) |
+| [4. The 27 blocks](#4-the-27-blocks) | holds (`qwen4_vision.rs`) |
+| [5. The merge and the projection to 2560](#5-the-merge-and-the-projection-to-2560) | holds; Qwen4-35B-A3B's rows are 2,048 wide (section 14) |
+| [6. Into the text model](#6-into-the-text-model) | holds: the join (`qwen4/picture.rs`) |
+| [7. Video: what differs](#7-video-what-differs) | read in the references, not built |
+| [8. Where llama.cpp and transformers differ, for still images](#8-where-llamacpp-and-transformers-differ-for-still-images) | holds as a record of the two references; the engine follows the lab's choices |
+| [9. What an image costs here](#9-what-an-image-costs-here) | a study of 2026-11-25; its advice to keep the weights in RAM was built; today's costs are in section 10 |
+| [10. For the engine and the server](#10-for-the-engine-and-the-server) | holds: what was built, dated; then the plan of its day, as written |
+| [11. How this was checked (2026-11-25)](#11-how-this-was-checked-2026-11-25) | holds: the lab against llama.cpp, the base of the engine's gate |
+| [12. Not covered](#12-not-covered) | of 2026-11-25 and 26, with notes where something was run since |
+| [13. Ornith-1.5's vision parts: the same encoder in BF16 (2026-11-28)](#13-ornith-15s-vision-parts-the-same-encoder-in-bf16-2026-11-28) | history: a model the engine no longer runs; its BF16 products hold |
+| [14. F16 matrices as stored, and Qwen4-35B-A3B's vision part (2026-12-04)](#14-f16-matrices-as-stored-and-qwen4-35b-a3bs-vision-part-2026-12-04) | holds |
+
 Sections:
 
+- [What holds today](#what-holds-today)
+- [The sections, by standing](#the-sections-by-standing)
 - [1. Names and conventions](#1-names-and-conventions)
 - [2. From a file to pixels](#2-from-a-file-to-pixels)
 - [3. Patches, their embedding and their place](#3-patches-their-embedding-and-their-place)
@@ -336,12 +400,13 @@ counted; one run each, other work on the PC):
 
 So on the GPU an encoder as good as llama.cpp's costs about 1 s per screenshot; on the CPU
 half a minute. Our engine's kernels would have to reach llama.cpp's: these are matrix
-products over thousands of rows, where the engine so far has mostly matrix-vector kernels.
+products over thousands of rows, where the engine so far has mostly matrix-vector kernels. (Built since: the engine's encoder takes
+0.90 s for 1,008 tokens, section 10.)
 
 **Context, and the text model's own work, cost far more than the encoder.** A screenshot is
 2,042 positions of context: every one of them runs through all 48 layers of the text model as
-a prompt token (it reads experts like any token). At the 15 tok/s the engine reads prompts
-today, that is 136 s; at the 77 tok/s that gpt-oss-120b's prompt batches reached (a model the engine no longer runs), 27 s
+a prompt token (it reads experts like any token). At the 15 tok/s the engine read prompts
+then, that is 136 s (Flash-Next's code prompt reads at 190.36 tok/s since, [results/now.md](../results/now.md)); at the 77 tok/s that gpt-oss-120b's prompt batches reached (a model the engine no longer runs), 27 s
 (computed, not measured). Against a context of 16,384 to 32,768 tokens, one screenshot is 6% to
 12% of it, and a phone photo at the model's own limit (11,846) most of it: **the server should
 cap an image's tokens** (llama.cpp's 4,096, or lower) and say so.
@@ -357,7 +422,7 @@ file a gate at 1e-4).
 **Built (2026-11-26): the join to the text model, and pictures in the server.** What the rest
 of this section proposed, and where it was built otherwise:
 
-- **The join** (`engine/src/qwen4.rs`: `Qwen4::see`, `Picture`, `pictured`, `rotary`). The caller
+- **The join** (`engine/src/qwen4/picture.rs` today, `engine/src/qwen4.rs` then: `Qwen4::see`, `Picture`, `pictured`, `rotary`). The caller
   names the sequence's pictures by place; a run reads a picture's rows where its tokens stand
   (the caller's token there is 248056, which the n-gram layer hashes), and the rotary table's
   rows of those places are (first, first + row, first + column), the text after it going on
@@ -383,7 +448,7 @@ of this section proposed, and where it was built otherwise:
   106, hash `45611d264a198bd2`: the pooled keys turn by their block's first place as section
   6 says. One run each.
 - **The server** (`engine serve ... --vision MMPROJ.gguf [--picture-tokens N]`,
-  `engine/src/server.rs` "Pictures"): a picture in a user's message or a tool's result (the
+  `engine/src/server.rs` "Pictures", and `engine/src/server/pictures.rs`): a picture in a user's message or a tool's result (the
   Messages API's `image` block with a base64 source; chat completions' `image_url` with a
   `data:` URL) is decoded from the request's bytes by WIC, sized, and stands in the prompt as
   `<|vision_start|>`, nx · ny times `<|image_pad|>`, `<|vision_end|>`. Rows are kept by a hash
@@ -615,9 +680,10 @@ the bridge and the server's own count agree (`pass` asserts it).
 - The model's own processor (torchvision resize, 64 to 16,384 tokens): the lab follows
   llama.cpp's preprocessing so that both read the same pixels. No transformers run at all
   (its weights are not on disk).
-- JPEG, GIF and other formats: only PNG files were made and read; WIC was not tried.
+- JPEG, GIF and other formats: only PNG files were made and read; WIC was not tried in the lab (the engine decodes
+  with it, section 10).
 - More than one image in a prompt (the engine has a unit test of two pictures' positions and
-  no run); an image prompt past 2,050 tokens at the file's own budget (the engine's indexer
+  no run; run since: section 10's proof names ten pictures, and section 13's fixture holds two in one message); an image prompt past 2,050 tokens at the file's own budget (the engine's indexer
   was held against the lab on the 106-position prompt with a budget of 8, section 10; the
   screenshot's rows were checked, not a prompt with them); an image split across llama.cpp's
   micro-batches.
@@ -632,7 +698,7 @@ the bridge and the server's own count agree (`pass` asserts it).
 
 ## 13. Ornith-1.5's vision parts: the same encoder in BF16 (2026-11-28)
 
-This section is a record of a model the engine no longer runs; its launcher words and fixtures are gone with it.
+This section is a record of a model the engine no longer runs; its launcher words and fixtures are gone with it. What the encoder does today is in "What holds today" at the top of this page and in section 14.
 
 Ornith-1.5's two files (architecture `qwen35moe`; the engine no longer runs them since 2026-12-04, `results/archive/ornith.md`) come each with a vision part
 (`results/models.md`): `mmproj-Ornith-1.5-35B-BF16.gguf` (902,822,240 bytes) beside

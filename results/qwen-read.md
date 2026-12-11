@@ -12,6 +12,90 @@ Outputs are in `results/cache/qwen-read/` (not shipped) (a1 to a4 the runs; `run
 engine run's command, `drive.py` splits a run's SSD log by piece, `route.py` counts what pieces of each
 size pick; `session-*.txt` are a real session's count lines, below). Every number is one run.
 
+## What holds today
+
+How the engine reads a prompt as it stands (release 0.1.8, 2026-12-11), in the order a piece goes. The sections below
+are appended by date; where two disagree the later one holds, and the table after this section gives each one's standing.
+
+**The cut.** Pieces of up to 1,024 positions (`--batch`). Two pieces of 512 or more go through the layers as a pair, the
+GPU on one piece's layer up to its picks while the CPU computes the other's experts, the drive reading a layer's experts
+once for both: the default since 2026-12-04 (`KEYHOLE_PAIRS=0` off), Flash-Next's 12,500-token read 24 to 25% shorter
+([2026-12-04](#two-pieces-a-layer-at-a-time-2026-12-04)); a server's call carries a pair, so checkpoints come every 2,048
+positions. A shorter piece of 32 or more goes as its two halves, one half's CPU experts under the other's layer
+(`KEYHOLE_HALVES_FROM=N`, 0: none; [2026-12-06](#what-a-session-reads-2026-12-06)), and since 2026-12-07 one that trades too.
+
+**The path, by length** (a piece read as halves counts a half's positions). Up to 8 positions: as a step goes
+(`step_inner`). 9 to 63: the VRAM experts position by position, with a step's bits. 64 to 511: by expert, each expert's
+rows read once for the positions that picked it, a step's bits still (`KEYHOLE_BY_EXPERT_FROM=N`, 0: by position): all of
+the experts' work on unsloth's K-quant files, UD-IQ4_XS in pieces of 300 at 798.32 tok/s for 524.19
+([2026-12-10](#a-short-pieces-experts-by-expert-with-a-steps-bits-2026-12-10)), gate and up alone on the 4-bit-experts and
+8-bit files, 3.8 to 10.0% on the first ([2026-12-11](#the-4-bit-experts-and-8-bit-files-short-pieces-gate-and-up-by-expert-with-a-steps-bits-2026-12-11));
+Flash-Next keeps the way by position. 512 or more, a long piece: the VRAM experts by expert; RAM's most picked through a
+scratch the GPU lays out from RAM, as many as leave the CPU no longer than the GPU (`KEYHOLE_BALANCE=0`: from 32
+positions); where a pair waits for the GPU and RAM holds every expert VRAM lacks, the CPU takes VRAM's experts that RAM
+holds (`KEYHOLE_VRAM_CPU=0`); the indexer's scores in a kernel of their own (`KEYHOLE_LONG_SCORES=0`); UD-IQ4_XS's
+experts a thread a row (`KEYHOLE_KQ_ROWS=0`; [2026-12-08](#a-long-read-deep-in-a-context-the-scratch-from-ram-the-indexers-scores-the-k-quant-experts-2026-12-08)).
+On Qwen4-35B-A3B the dense products (but the output matrix) and the experts by expert (but UD-IQ4_XS's) go on the
+matrix units (`KEYHOLE_MMA=0` off, `KEYHOLE_MMA_FROM=N`, 512), +13.2 to +24.2% on 50,000 tokens at a full context's load
+([2026-12-09](#a-long-pieces-products-on-the-cards-matrix-units-2026-12-09)); Flash-Next is started with `KEYHOLE_MMA=0`.
+A long piece's last bits are not a step's: its sums follow what RAM holds and how the work is split.
+
+**The speeds that stand**, release 0.1.8 as the app starts each file ([now.md](now.md); [vs-llamacpp.md](vs-llamacpp.md#keyhole-018-three-of-unsloths-files-2026-12-11)),
+tok/s for UD-IQ4_XS, UD-Q4_K_XL and UD-Q6_K_XL: 1,200 tokens in pieces of 150, 669.40, 827.90 and 814.14; in pieces of
+300, 818.39, 865.48 and 788.45; 100,000 tokens at a context of 131,072, 1,276.57, 1,230.12 and 1,158.04. A scripted
+session: 9.2 s on UD-IQ4_XS, 4.5 of it reading. Not measured on 0.1.8, this record's latest: the 4-bit-experts and 8-bit
+files in pieces of 300, 908.38 and 740.09 (2026-12-11); 50,000 tokens at a full context's load (16-bit keys, 262,144),
+the 4-bit-experts file 1,317.58 (2026-12-09). Flash-Next's code prompt:
+last on 0.1.5's engine, 190.36 with the CPU's VRAM experts limited as they now are (2026-12-09).
+
+**Deep in a context**, at a full context's load, UD-IQ4_XS's pair-layer took 46.3-46.9 ms at the start of 100,000 tokens
+and 48.2-49.8 at the end, where before 2026-12-08's six changes it went from 56.9-58.5 to 63.1-64.5. **Right after a
+load** a read waits for the drive, since RAM's experts are still being read from it: the code prompt at 998.97 tok/s on
+0.1.8 ([qwen4-35b.md](qwen4-35b.md), "Where a written pass's time goes on release 0.1.8"). The embedding table (515 MB)
+is read during the load, where a process's first call paid 207 to 225 ms (2026-12-06); where VRAM holds under a third of
+the experts, the first long piece has the driver take the store's RAM, some 5 s, its pairs 4 to 5% slower meanwhile.
+
+**Measured and not built or not kept**: batches of 2,048 as the default, 176.5 tok/s for 150.7 but 247 experts out of
+VRAM; `KEYHOLE_LEND`, reads 17 to 26% shorter but the exact reply after one 3.7 to 6.0% slower ([the refill](#the-refill-that-leaves-ram-whole));
+the scratch from 8 positions, Flash-Next's code prompt 13.7 s for 12.3, and at 1,899 experts from 16 and 8, 653.97 and
+680.40 tok/s for 732.05; neighbouring matrices read together, 1.94 GB/s for 3.61; Flash-Next's experts on the matrix
+units, 1.50 and 1.91 µs a pair for 1.12 and 1.15; the step's gate and up looped pair after pair, 685 tok/s for 804; four
+pieces a layer at a time, estimated at about 80 s for 133.7. [What a written run would need](#a-short-pieces-experts-by-expert-with-a-steps-bits-2026-12-10)
+was priced since and does not pay: down's cost follows its pairs, gate and up gain only from 6 positions ([qwen4-35b.md](qwen4-35b.md#a-written-runs-experts-each-read-once-down-follows-its-pairs-gate-and-up-gain-from-six-positions-2026-12-11-not-built)).
+
+**Overtaken.** The 2026-11-26 study's drive as the floor and its 110.0 tok/s, by [The file written anew](#the-file-written-anew)
+(145.34); its items 1 and 3 and its 20 ms a layer not timed apart, by "Two pieces a layer at a time" (the GPU's own, 66
+to 74 of 70 to 78 ms); the lent rows' first verdict, by [In the launchers' modes](#in-the-launchers-modes); Qwen4-35B-A3B's
+read figures, by each later section (668.82 tok/s on 2026-12-04, 847.97 on 2026-12-06); 2026-12-06's short piece by expert, not taken, by 2026-12-10.
+
+**Not checked**: a real session on the 4-bit-experts and 8-bit files' short path, or deep in a context by expert;
+Flash-Next by expert; the threshold below halves of 32; on 0.1.8, those files' short reads, Flash-Next and a context of
+262,144; why Flash-Next's experts are slower on the matrix units, and whether the units help its read; 254,000 tokens.
+
+## The sections, by date
+
+| Date | Section | Result | Standing |
+|---|---|---|---|
+| 2026-11-26 | [In short](#in-short) | Flash-Next's piece of 1,024: 111 to 165 ms a layer, the drive busy 73 to 97% | overtaken by "The file written anew" and "Two pieces a layer at a time" |
+| 2026-11-26 | [A real session, by its count lines](#a-real-session-by-its-count-lines) | reading 13% of a session, long reads at 138 tok/s | history |
+| 2026-11-26 | [1. The split of a piece of 1,024](#1-the-split-of-a-piece-of-1024) | the code prompt at 110.0 tok/s | overtaken by "The file written anew" and "Two pieces a layer at a time" |
+| 2026-11-26 | [2. What it could become](#2-what-it-could-become) | batches of 2,048: 176.5 tok/s for 150.7, 247 experts out of VRAM | negative (a flag); the pairs took its place |
+| 2026-11-26 | [3. The ranked list](#3-the-ranked-list) | two pieces a layer at a time first, about 102 s for 133.7 | overtaken by "Two pieces a layer at a time" |
+| 2026-11-26 | [What is not tested](#what-is-not-tested) | every number one run | history |
+| 2026-11-27 | [The batch's rows lent to experts](#the-batchs-rows-lent-to-experts-2026-11-27) | `KEYHOLE_LEND`: the exact reply after a lent read 3.7 to 6.0% slower | negative: a switch no launcher sets |
+| 2026-11-29 | [The drive by read size](#the-drive-by-read-size-one-matrix-a-read-stays-2026-11-29) | joined reads 1.94 GB/s for 3.61; the file written anew, 145.34 tok/s | holds (joined reads negative) |
+| 2026-12-04 | [Two pieces a layer at a time](#two-pieces-a-layer-at-a-time-2026-12-04) | a read 24 to 25% shorter | holds: the default |
+| 2026-12-04 | [Qwen4-35B-A3B's read: the GPU's part](#qwen4-35b-a3bs-read-the-gpus-part-2026-12-04) | 483.46 to 668.82 tok/s | holds; its numbers overtaken by the later sections |
+| 2026-12-06 | [Qwen4-35B-A3B's read by length](#qwen4-35b-a3bs-read-by-length-and-where-a-layer-waits-2026-12-06) | its three changes, the n-gram rows read ahead among them: 800.39 to 847.97 tok/s | holds; its numbers overtaken |
+| 2026-12-06 | [What a session reads](#what-a-session-reads-2026-12-06) | halves: a session's reading 6.2 s for 6.7 | holds; its numbers overtaken by 0.1.8's |
+| 2026-12-06 | [A read where VRAM holds few experts](#a-read-where-vram-holds-few-experts-2026-12-06) | at 1,899 experts 755.33 tok/s for 727.91 | holds; overtaken by the tiles and the later sections |
+| 2026-12-06 | [The CPU's product in tiles](#the-cpus-product-of-an-expert-over-its-columns-in-tiles-2026-12-06) | at 1,899 experts 822.29 tok/s for 736.20 | holds |
+| 2026-12-08 | [A long read deep in a context](#a-long-read-deep-in-a-context-the-scratch-from-ram-the-indexers-scores-the-k-quant-experts-2026-12-08) | UD-IQ4_XS, 100,000 tokens: 1,059.98 tok/s for 838.37 | holds; its speeds overtaken by the matrix units |
+| 2026-12-09 | [A long piece's products on the matrix units](#a-long-pieces-products-on-the-cards-matrix-units-2026-12-09) | the 4-bit-experts file 1,317.58 tok/s for 1,116.23 | holds, on Qwen4-35B-A3B |
+| 2026-12-09 | [Flash-Next on the 0.1.5 release's engine](#flash-next-on-the-015-releases-engine-the-cpus-vram-experts-and-the-matrix-units-2026-12-09) | the CPU's VRAM experts limited: 190.36 tok/s for 173.39 | holds |
+| 2026-12-10 | [A short piece's experts by expert](#a-short-pieces-experts-by-expert-with-a-steps-bits-2026-12-10) | pieces of 300: 798.32 tok/s for 524.19 | holds; its written run priced since, negative |
+| 2026-12-11 | [The 4-bit-experts and 8-bit files' short pieces](#the-4-bit-experts-and-8-bit-files-short-pieces-gate-and-up-by-expert-with-a-steps-bits-2026-12-11) | pieces of 300: 908.38 tok/s for 825.58 | holds |
+
 ## In short
 
 - **A piece of 1,024 is three things one after the other, with the drive under all of them**: the
@@ -1898,7 +1982,9 @@ expert's rows once would save some 1.3 ms of a pass of 4 positions and 3.4 of a 
 there: its fixed 0.76 ms a layer is five times a run of 8's whole VRAM experts. It would need one kernel in the
 run's commands, made ahead as they are, that takes an expert's rows and every position of the run that picked it,
 from the picks in the GPU's memory with no table from the CPU, each pair's sums in a step's order and written apart,
-so that the step's sum over the picks stays as it is.
+so that the step's sum over the picks stays as it is. Measured since: the bound above takes down to follow its
+experts' bytes, and it follows its pairs; kernels that read each expert once gain only in gate and up and only from 6
+positions ([qwen4-35b.md](qwen4-35b.md#a-written-runs-experts-each-read-once-down-follows-its-pairs-gate-and-up-gain-from-six-positions-2026-12-11-not-built)).
 
 **Not checked:** a session deep in a context, where the attention's part of a layer is larger and the experts'
 smaller; a real session's reads (in the logs of the real sessions above the reads of 32 to 2,048 tokens averaged

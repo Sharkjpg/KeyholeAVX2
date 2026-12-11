@@ -2,13 +2,21 @@
 
 Every file here is a measurement with the command that made it, a negative result with its
 numbers, or the raw output of a tool. They were written as the work went, in the order it went,
-on one PC (`rig.json`); later sections may correct earlier ones, and say so. A number of record
-names the commit it was measured on.
+on one PC (`rig.json`; a second PC's are `rx9070xt.md` and `rx9070xt-host.md`); later sections may
+correct earlier ones, and say so. A number of record names the commit it was measured on.
+
+**Where to start.** [now.md](now.md) holds the numbers of the day, each with the record it comes
+from. The long records (`qwen4-35b.md`, `qwen.md`, `qwen-read.md`, `qwen-kernels.md`) open with
+"What holds today", what still stands and what was overtaken, and then a table of their sections
+by date with each one's standing: read those before any section. `vs-llamacpp.md` holds each
+release's runs beside llama.cpp's.
 
 ## The names the commands use
 
 Commands are run from the repository's root. A record written in a git worktree names the main
-checkout `MAIN`; in a plain clone `MAIN` is the repository itself.
+checkout `MAIN`; in a plain clone `MAIN` is the repository itself. A record that names other
+variables (`P`, `H`, `U`, ...) defines them at its top or in the section that uses them, and its
+own definition holds there.
 
 ```
 MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
@@ -18,14 +26,17 @@ PY=$MAIN/.venv-rocm/Scripts/python                             # torch on the GP
 PYCPU=$MAIN/.venv/Scripts/python                               # torch on the CPU, numpy (docs/setup.md, step 3)
 LLAMA=$MAIN/tools/llama.cpp/b12675-vulkan                      # llama.cpp's prebuilt tools, the baseline and the reference
 MFLASH=$MAIN/models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf   # 102 GB in two shards; name either
-MQ8=$MAIN/models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-Q8_0-00001-of-00002.gguf       # the same model's 8-bit file, 163 GB (results/qwen-q8.md)
+MQ8=$MAIN/models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-Q8_0-00001-of-00002.gguf       # the same model's 8-bit file, 162.6 GB (results/qwen-q8.md)
+HEAD=$MAIN/models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_0.gguf                # its drafting head
 WARMQ=$C/qwen-engine/warm-wiki-1200.bin                        # warm-up routing for Qwen3.8-Flash-Next
+F=engine/fixtures                                              # tracked inputs: warm-ups, prompts, the tokenizer's and chat format's fixtures
+L=$MAIN/tools/llama.cpp/b12977-vulkan                          # llama.cpp b12977, the build of vs-llamacpp.md (b12675 does not know Qwen4-35B-A3B's pre-tokenizer)
 MQ4=$MAIN/models/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf   # Qwen4-35B-A3B (qwen4exp), 60 GB in two shards (results/qwen4-35b.md)
 HEAD4=$MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf           # its drafting head
 HEAD4Q=$MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf          # the head's 4-bit copy, made on this PC (results/models.md)
 MQ4E=$MAIN/models/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf   # its 4-bit-experts file, made on this PC (results/models.md)
 C4=$C/qwen4-35b                                                              # its gate's files
-MU4=$MAIN/models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf   # unsloth's files of it (docs/quants.md); also MU5 (UD-Q5_K_M), MUX (UD-IQ4_XS)
+MU4=$MAIN/models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf   # unsloth's files of it (docs/quants.md); also MU5 (UD-Q5_K_M), MUX (UD-IQ4_XS); the XL files are named in full
 CQ=$C/quants                                                                 # their gate's files
 VFLASH=$MAIN/models/Qwen3.8-Flash-Next-GGUF/mmproj-Qwen3.8-Flash-Next-Q8_0.gguf    # Flash-Next's vision part (docs/qwen4-vision.md; MMPROJ in older records)
 ```
@@ -131,6 +142,7 @@ $E verify $MQ4 $C4/warm-wiki-300.bin $C4/model-check-prose-written.bin --vram-gb
 $E mtp $MQ4 $C4/warm-wiki-300.bin $HEAD4 $C4/mtp-check-prose.bin --vram-gb 9 --ram-gb 10                # 15: its head
 $E check $MQ4 $C4/expert-check.bin                                                                     # 1
 $E verify $MQ4E $C4/warm-wiki-300.bin $C4/iq4/model-check-prose.bin --vram-gb 9 --still [--batch 46]    # the 4-bit-experts file (results/qwen4-35b.md, "The experts in 4 bits")
+KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=4 $E back $MQ4 $C4/warm-wiki-300.bin engine/fixtures/qwen-ref-code-tokens.bin --vram-gb 9 --still --batch 4 --tokens 8 --at 40 --top-k 8 --head $HEAD4   # the old keys in RAM: 9 of 9 rows, 9aef1ff30e0ac980 (kv-ram.md, "The gates")
 $E verify $MU4 $C4/warm-wiki-300.bin $CQ/q4km/model-check-prose.bin --vram-gb 9 --still [--batch 46]  # 12: unsloth's files (also $MU5 with q5km, $MUX with iq4xs, the XL files with q4kxl, q5kxl, q6kxl)
 KEYHOLE_KQ_FIXTURE=$CQ/q4km/fixture.bin cargo test --release --offline --manifest-path engine/Cargo.toml kquant   # 1: their packings on real rows (also iq4xs/)
 $PYCPU -I lab/qwen4.py selfcheck                                                                       # no rig
@@ -181,10 +193,11 @@ apart on one; two exact implementations are 7e-12 apart).
   Compare two builds back to back in one rig job, in both orders, never against a number from
   another hour.
 - The drive's speed moves from day to day (on gpt-oss-120b's file, archived, 5.5 GB/s one day, 3.6 the next:
-  `results/archive/engine.md` section 13). `rigprobe --only model --model FILE` says which drive a number
-  was taken on.
+  `results/archive/engine.md` section 13), and a model's file reads slower as it ages on the drive (`qwen-read.md`,
+  "The file written anew"). Each load prints the rate it got; `rigprobe --only model --model FILE` says which drive a
+  number was taken on.
 - A simulated number (`lab/sim.py`, `results/archive/sim.md`) is what is worth building, never a result.
-- "No control was run": Rule 2's control (the small model that fits in VRAM) was paused on
+- "No control was run": the early records' control (a small model that fits in VRAM) was stopped on
   2026-11-26; a record says so where a result would have needed it.
 
 ## The drawn runs' budget: a fault until 2026-12-06
@@ -234,9 +247,18 @@ drafted less of. `run` now opens the model with the file's budget whatever its `
 
 | file | what it holds |
 |---|---|
+| `now.md` | where things stand: the numbers of the day for both models, each with its record, and the launchers' defaults; read it first |
+| `vs-llamacpp.md` | Keyhole and llama.cpp in one sitting on the same files and prompt (Qwen4-35B-A3B's UD-IQ4_XS, Qwen3.8-Flash-Next's IQ4_NL), llama.cpp at the best of its placements tried; then each release's runs (0.1.3, 0.1.4, 0.1.5, 0.1.8) |
 | `rig.json` | this PC measured: RAM, drives, GPU, the per-token budget (`rigprobe`) |
-| `models.md` | the downloaded models and their sizes |
-| `qwen.md` | Qwen3.8-Flash-Next: the numbers, stage by stage |
+| `models.md` | the model files the engine runs, with their revisions, sizes and SHA-256, and the files made on this PC from them |
+| `made-files.md` | `engine make`: the files made on this PC, byte for byte as llama-quantize makes them, its gate and its time |
+| `qwen4-35b.md` | Qwen4-35B-A3B on the engine: its gate against the lab, its head, its 4-bit-experts and uncensored files, and every round on its speed; opens with "What holds today" |
+| `quants.md` | unsloth's GGUF files of Qwen4-35B-A3B (UD-IQ4_XS, UD-Q4_K_M and _XL, UD-Q5_K_M and _XL, UD-Q6_K_XL): their decoders against the lab's and the 8-bit file's weights, their gate, how far each is from the 8-bit file, their speeds against the IQ4_NL-experts file like for like, the CPU's and the by-expert kernels on them |
+| `kv-ram.md` | a long context's old keys and values in RAM (`KEYHOLE_KVRAM`): how the indexer's choices repeat, the design, its gates and its speed, and the sessions with it |
+| `avx2.md` | the CPU's kernels with AVX2 where a processor has no AVX-512: why they give the AVX-512 kernels' bits, the gates both ways, their speed on the reference PC, and a decode tried and dropped |
+| `rx9070xt.md` | a second PC (RX 9070 XT, Ryzen 9 5900X without AVX-512): its matrix units, five GPU tests that failed on its driver and the change that makes them pass, its RAM and PCIe |
+| `rx9070xt-host.md` | the same PC: where a written token's CPU time went, the changes that moved commands off the critical path, and the same changes on the reference PC |
+| `qwen.md` | Qwen3.8-Flash-Next: the numbers, stage by stage; opens with "What holds today" |
 | `qwen-quality.md` | the yardstick for Qwen3.8-Flash-Next against its control |
 | `qwen-code-by-mode.md` | code and exact copying by mode and temperature (`lab/qquality.py`, whose prompts are tracked files as they were in one commit) |
 | `qwen-lossy.md` | what fewer bits cost this model's output |
@@ -245,18 +267,14 @@ drafted less of. `run` now opens the model with the file's budget whatever its `
 | `qwen-mixed.md` | the 4-bit and the 8-bit file mixed: where the 4-bit file's distance from the 8-bit file is (the always-used tensors), `KEYHOLE_FIXED8` and `qwen-fixed8`, and what experts in 8 bits would give and cost |
 | `qwen-keep.md` | which experts RAM should keep |
 | `qwen-hot.md` | which experts VRAM should hold in a session, and with what warm-up |
-| `qwen-kernels.md` | the GPU's and the CPU's part of a written token, kernel by kernel |
+| `qwen-kernels.md` | the GPU's and the CPU's part of a written token, kernel by kernel, at both models' shapes; opens with "What holds today" |
 | `kernels-kq.md` | the kernels for ggml's Q4_K and Q6_K (written for the Ornith-1.5 files, whose records are archived; unsloth's files of Qwen4-35B-A3B use them now): their skeleton, their order of sums, their tests, their speed against the memory's floor, and the interface a forward pass calls |
-| `qwen-read.md` | where a prompt's time goes, and what could halve it |
+| `qwen-read.md` | where a prompt's time goes on both models, and what was built for it; opens with "What holds today" |
 | `qwen-served.md` | a served token against the benchmark's; the drive's waits |
 | `qwen-vram.md` | another program's GPU memory beside the engine, the spare the launchers leave for it, and how an engine ends without a GPU reset |
 | `qwen-ahead.md` | reading experts ahead in exact mode by the router's runners-up, and its scores in what RAM keeps |
-| `qwen-check.md` | a release check of main 57da17f |
-| `qwen4-35b.md` | Qwen4-35B-A3B (Flash-Next's architecture smaller) on the engine: its gate against the lab, its head's check, its first speeds exact and never waiting with and without the head, and its experts in mapped VRAM |
-| `quants.md` | unsloth's GGUF files of Qwen4-35B-A3B (UD-IQ4_XS, UD-Q4_K_M and _XL, UD-Q5_K_M and _XL, UD-Q6_K_XL): their decoders against the lab's and the 8-bit file's weights, their gate, how far each is from the 8-bit file, their speeds against the IQ4_NL-experts file like for like, the CPU's and the by-expert kernels on them |
-| `avx2.md` | the CPU's kernels with AVX2 where a processor has no AVX-512: why they give the AVX-512 kernels' bits, the gates both ways, their speed on the reference PC, and a decode tried and dropped |
+| `qwen-check.md` | a release check of main 57da17f (Flash-Next) |
 | `client.md` | Claude Code as the client: what it sends, what the server does, the real sessions |
-| `vs-llamacpp.md` | Keyhole and llama.cpp in one sitting on the same files and prompt: Qwen4-35B-A3B's UD-IQ4_XS and Qwen3.8-Flash-Next's IQ4_NL, llama.cpp at the best of its placements tried |
 
 ## Archive
 
@@ -266,6 +284,8 @@ commands name code and files of their time, which may no longer exist.
 
 | file | what it holds |
 |---|---|
+| `archive/README.md` | what each archived file holds, and the variables of that time (`M20`, `M120`, `M27`, `MORN`, ...) |
+| `archive/now-qwen4-35b-to-0.1.7.md` | now.md's Qwen4-35B-A3B section as it stood on 2026-12-10, round by round from 2026-12-05 |
 | `archive/targets.md` | what gpt-oss reads per token, against the rig's budget |
 | `archive/frontier.csv` | the OLMoE lab: bytes per token against output drift, per trick |
 | `archive/reference.md` | whether the lab's gpt-oss is right |

@@ -1,8 +1,113 @@
 # The GPU's part of a written token, kernel by kernel
 
-**Status:** Nineteen passes (2026-11-26 to 2026-12-07), each appended after the one before, on the GPU's part of a written token kernel by kernel, then on the drive, the RAM, the CPU and a prompt's pieces, and from the ninth on at Qwen4-35B-A3B's shapes (the seventeenth and eighteenth on a prompt's piece there, the nineteenth on a written pass). Later passes correct earlier ones where they say so: the second pass finds that the first's "nearly mined out" did not hold, and "The RAM's rate" shows that the RAM's 63 GB/s is not set by the fabric clock. Numbers of the day: [now.md](now.md).
+**Status:** Twenty-two passes (2026-11-26 to 2026-12-08), and between the twentieth and the twenty-first a study of a written pass's hand-off, each appended after the one before, on the GPU's part of a written token kernel by kernel, then on the drive, the RAM, the CPU and a prompt's pieces: the first eight at Qwen3.8-Flash-Next's shapes, the ninth on at Qwen4-35B-A3B's (the seventeenth and eighteenth on a prompt's piece, the nineteenth on a written pass, the twenty-second also on unsloth's UD-IQ4_XS). Later passes correct earlier ones where they say so. [What holds today](#what-holds-today) says what the record supports as of its last pass and which claims were corrected; [The passes, by date](#the-passes-by-date) gives each pass's question and result, and whether a later pass corrected it. The opening that follows them is the first pass's, kept as written. Numbers of the day: [now.md](now.md).
 
 In this file: [In short](#in-short) · [the second pass](#the-second-pass) · [the RAM's rate](#the-rams-rate-63-gbs-whatever-reads-it) · [the third pass](#the-third-pass-vram-for-experts-and-the-code-reply-at-50-toks-behind-two-switches) · [the fourth pass](#the-fourth-pass-the-contexts-positions-take-vram-only-as-the-context-fills) · [the fifth pass](#the-fifth-pass-the-drive-under-a-written-token-and-the-moves-leavers-taken-back-from-vram) · [the sixth pass](#the-sixth-pass-the-cpus-idle-for-its-cache-the-encoding-and-two-prices) · [the seventh pass](#the-seventh-pass-reading-a-prompt) · [the eighth pass](#the-eighth-pass-a-piece-with-the-drive-at-6-gbs) · [the ninth pass](#the-ninth-pass-qwen4-35b-a3bs-shapes) · [the tenth pass](#the-tenth-pass-fewer-dispatches-up-to-the-picks) · [the seventeenth pass](#the-seventeenth-pass-a-prompts-piece-kernel-by-kernel-and-its-attention-by-key-head) · [the eighteenth pass](#the-eighteenth-pass-a-pieces-products-and-its-delta-rules-norms) · [the nineteenth pass](#the-nineteenth-pass-a-written-passs-delta-rule-by-a-relay-down-its-rows-and-its-attention-by-class) · [a written pass's hand-off without its copies](#a-written-passs-hand-off-without-its-copies)
+
+## What holds today
+
+What this record supports as of its last pass (2026-12-08), at Qwen4-35B-A3B's shapes unless a line says Flash-Next's, on
+the builds each pass names; release 0.1.8's numbers (2026-12-11), of a later engine, are in [now.md](now.md).
+
+- **The card's memory.** A plain read gets 565 to 568 GB/s of the rated 576, the step's Q8_0 kernel 547 to 561 on a
+  matrix of 36 MB or more ([In short](#in-short), Flash-Next's shapes), distinct matrices in a row 534: a product's floor
+  is taken at 540 ([the GPU's side](#the-gpus-side-a-pass-of-its-own)). The large products run at it: the linear layers'
+  input 1.519 ms a step for 1.493 (the twenty-first), the output matrix 0.97 for 1.00 ([the profile of a step](#the-profile-of-a-step)).
+- **A pass.** kbench: a step's layers up to their picks 5.64 ms, its shared and VRAM experts 1.89 to 1.90 (the
+  twenty-first), its output 1.01 ([the profile](#the-profile), the fourteenth). The engine, the 4-bit-experts file at the
+  word's load: a pass of one position 5.44 and 5.45 ms up to the picks and 1.89 of experts, of four 7.85 and 3.73
+  ([the engine](#the-engine-4)); on UD-IQ4_XS, of eight 9.96 to 9.47 up to the picks ([runs of five to eight](#runs-of-five-to-eight-positions)).
+  Release 0.1.8 on UD-IQ4_XS, a pass of four, 14.9 ms: 7.19 up to the picks, the experts 4.08, drafting 1.42, the
+  output 0.92, the wait for the CPU's sums 0.47 ([now.md](now.md#where-a-passs-time-goes)).
+- **Above the floor of their bytes**, a step's 40 layers in the step (`kbench kinds 10300`, the twenty-first pass): the
+  delta rule 0.562 ms (0.233 of bytes), the four mixer products 0.933 (0.66), the indexer's five kernels 0.333 (0.073),
+  the attention's scores, classes and join 0.402, the router's product 0.272 (0.078) and its picks 0.189, the two
+  write-backs 0.207 (0.023), the linear layers' output product 0.590 (0.495).
+- **The VRAM experts' gate and up** read 195 GB/s, 1.69 ms of a step for 0.61 of bytes, until the ninth pass asked for
+  a thread's whole walk at once ([the profile of a step](#the-profile-of-a-step)) and the sixteenth took the levels from
+  workgroup memory, 8 to 12% off ([why the constant array was slow](#why-the-constant-array-was-slow-kbench-isa)). In a
+  run of four on UD-IQ4_XS, the positions together, 50.7 us a layer where each expert read once would take 49.8; down
+  does not wait on the experts' bytes ([on real routing](#a-short-runs-vram-experts-on-real-routing)).
+- **A prompt's piece** of 1,024 at 8,192, up to its picks in kbench: 816.93 and 820.18 ms to 662.37 and 662.29 by the
+  attention by key head ([the seventeenth](#built-a-pieces-attention-by-key-head-kattend_group)), 624.04 and 626.84 with
+  the halving by pairs and the norms eight at a time ([the eighteenth](#the-eighteenth-pass-a-pieces-products-and-its-delta-rules-norms)).
+  Since 2026-12-09 runs of 512 positions or more take the card's matrix units for their dense products but the output
+  ([qwen-read.md](qwen-read.md#a-long-pieces-products-on-the-cards-matrix-units-2026-12-09)): the batch's kernel serves shorter pieces.
+- **The RAM** gives 63 GB/s to whatever reads it from two threads on, a Flash-Next expert at least 44.0 us
+  ([the RAM's rate](#the-rams-rate-63-gbs-whatever-reads-it)); not the fabric clock (2,000 to 2,133 MHz, the rate stayed);
+  what holds it is not known. All of 2026-12-04 it read 66.3 to 66.9, why is not known, with no drift in 33 minutes and
+  the drive at 5.3 to 6 GB/s taking about 4.8 of it ([whether the rate drifts](#whether-the-rate-drifts-in-a-sitting-and-the-drives-share-of-it-2026-12-04)); now.md gives 61 to 63.
+- **Built and on**, each switch turning its change off: `KEYHOLE_BACK=0` (the leavers back from VRAM); `KEYHOLE_HEAD_AHEAD=0`,
+  `KEYHOLE_BEHIND=0`, `KEYHOLE_GUESS=0` (the head's draft step encoded ahead, its catch-up behind the output, the first
+  step on a guess); `KEYHOLE_LEVELS=0` (the levels in workgroup memory); `KEYHOLE_GROUP=0`, `KEYHOLE_TRADE=0`,
+  `KEYHOLE_NORMS=0` (a piece's attention by key head, halving by pairs, norms eight at a time); `KEYHOLE_RELAY=0`,
+  `KEYHOLE_HOIST=0`, `KEYHOLE_RELAY_SHORT=0` (the delta rule's relay, its norms outside the walk, runs to eight);
+  `KEYHOLE_CLASS=0` (the attention by class); `KEYHOLE_QUAD_AHEAD=0`; `KEYHOLE_HAND=0`, `KEYHOLE_JOIN=0` (the hand-off);
+  `KEYHOLE_FETCH=0`, `KEYHOLE_ONE_PASS=0`; `KEYHOLE_TOGETHER=0`, `KEYHOLE_NARROW=0`, `KEYHOLE_FIVE_SIX=0`,
+  `KEYHOLE_REPLAY=0` (the twenty-second's). With no switch in the engine (kbench keeps what they replaced): the first,
+  second, seventh, ninth, tenth, fourteenth and fifteenth passes' kernels, exact-size memory, the experts in the keys'
+  buffers. Off unless set: `KEYHOLE_IQ4`, and `KEYHOLE_KV16`, which the app sets for Qwen4-35B-A3B past 131,072 (now.md).
+- **The standing verdict.** "Nothing here was found that takes 0.4 ms off a step with its bits kept": each small kernel
+  is a few microseconds a dependent dispatch pays, forty times a step (the twentieth). The twenty-first then took 0.30
+  ms off a pass of one position's layers up to their picks, no kernel's arithmetic changed. Getting h′ and the picks
+  into RAM costs 4 to 5 us a layer however it is done ([the hand-off](#a-written-passs-hand-off-without-its-copies)).
+  Where the CPU's experts set the pass, what the GPU gives back becomes a longer wait for their sums. Flash-Next's last
+  profile is the second pass's, 3.1 ms of 10.4 above the floor ([its verdict](#what-is-left-above-the-floor-on-the-gpus-side-and-the-verdict)).
+
+**Corrected since** (the earlier claim, then where it was overturned):
+- "Nearly mined out" ([the first pass](#what-is-left-and-where-at-10065-positions-after-the-four-rewrites)): four more rewrites, 11.9 to 10.4 ms ([the second](#the-gpus-side-a-pass-of-its-own)).
+- The levels in workgroup memory, 0.6 ms slower ([the first](#what-was-tried-and-did-not-help)): kept, 8 to 12% off a pass's experts ([the sixteenth](#why-the-constant-array-was-slow-kbench-isa)).
+- RAM's 62.8 GB/s, 44.0 us an expert ([the second](#the-rams-rate-63-gbs-whatever-reads-it)): 66.3 to 66.9 and 41.3 to 41.7 on 2026-12-04 ([its later section](#whether-the-rate-drifts-in-a-sitting-and-the-drives-share-of-it-2026-12-04)).
+- A context's size taking its VRAM at load ([the second](#a-context-of-up-to-131072-positions-and-what-a-size-costs)): taken as it fills, 3,470 experts for 1,165 at 131,072 ([the fourth](#the-gain)).
+- Runs of 7 and 8 on the kernel of 4, not built ([the ninth](#not-done-not-checked-the-ninth-pass)): built ([the tenth](#runs-of-7-and-8)).
+- A step's attention cut by columns, nothing ([the ninth](#built-and-dropped-a-steps-attention-in-parts)): by class, 0.298 and 0.312 ms to 0.214 ([the nineteenth](#the-attention-by-class-kattend_class-kattend_join)).
+- The write-backs asked for at once moved bits ([the tenth](#built-and-not-kept-the-write-backs-asked-for-at-once)): built with them ([the fourteenth](#built-the-write-backs-asked-for-at-once-kafter_moe_at-kafter_mixer_at)).
+- No faster step's delta rule ([the fourteenth](#built-the-delta-rule-of-runs-in-registers-kdelta_runs), [the fifteenth](#measured-and-priced-again)): the relay, 0.730 to 0.521 ms ([the nineteenth](#the-delta-rule-by-a-relay-kdelta_relay)); later runs to eight, where `delta_runs` served ([the twenty-second](#runs-of-five-to-eight-positions)).
+- The first draft step behind the output, 0.38 ms (2.8%) and 0.49 (3.6%) a pass ([the eleventh](#priced-not-built-the-first-draft-step-behind-a-checking-runs-output), [the twelfth](#priced-not-built)): built, 1 to 2% ([the thirteenth](#where-the-049-ms-went)).
+- The delta rule's copies behind the hand-off, at most 0.27 ms ([the sixteenth](#priced-not-built-2)): written behind the picks they cost as much ([the nineteenth](#built-and-not-kept)).
+- h′ and the picks written by their kernels, 0.159 ms ([the twentieth](#priced-not-built-3)): the copies' time moved and did not come off whole ([the hand-off](#a-written-passs-hand-off-without-its-copies)).
+- The twelfth's and thirteenth's drawn tok/s: not the model's, the attention's budget 20 positions for 2,048 ([the twelfth](#built-a-passs-work-behind-its-output-keyhole_behind), [the thirteenth](#main-against-the-branch)).
+
+**Not checked**, from the last passes' own lists ([twenty-first](#not-done-not-checked-the-twenty-first-pass), [twenty-second](#not-done-not-checked-the-twenty-second-pass)):
+Flash-Next's speed with the nineteenth to twenty-second passes' changes (its gates ran); with the twenty-first's and
+twenty-second's, drawn text, a served session, never waiting, the other files' speeds, the fetches elsewhere; why down
+does not wait on the experts' bytes; the replay's own time; what holds the RAM at 63 GB/s and what moved it on
+2026-12-04; why kbench reads a step 0.5 to 0.8 ms above the engine (the ninth); why a first draft step begins about
+0.15 ms late after an idle (the twelfth); the machine code on another driver than AMD 26.11.2 (the fourteenth).
+
+## The passes, by date
+
+A row a pass, linked to its first section; the unnumbered study of a written pass's hand-off sits between the twentieth
+and the twenty-first. A date is the pass's own where it gives one, otherwise the day the pass was added to this file.
+"Later" names a pass that corrected the row or carried its work on.
+
+| pass | date | shapes | the question | the main result | later |
+|---|---|---|---|---|---|
+| [first](#in-short) | 2026-11-26 | Flash-Next | where the GPU's part of a written token goes | four rewrites with the bits: the layers up to their picks 17.51 to 11.93 ms at 10,065 positions (kbench) | the second ("nearly mined out"), the sixteenth (the levels in workgroup memory) |
+| [second](#the-second-pass) | 2026-11-26 | Flash-Next | the CPU's experts, the wait rule, the GPU again, contexts to 131,072 | RAM 63 GB/s whatever reads it, 44.0 us an expert; the layers up to their picks 11.8 to 10.4 ms | its section of 2026-12-04 (the RAM that day), the fourth (a context's VRAM) |
+| [third](#the-third-pass-vram-for-experts-and-the-code-reply-at-50-toks-behind-two-switches) | 2026-11-26 | Flash-Next | VRAM for experts, toward 50 tok/s on the code reply | exact-size memory: 3,013 experts for 2,891, 44.0 tok/s for 41.9; 50.0 and 51.0 behind two switches | |
+| [fourth](#the-fourth-pass-the-contexts-positions-take-vram-only-as-the-context-fills) | 2026-11-26 | Flash-Next | the context's positions taking VRAM only as it fills | 3,470 experts for 1,165 at a context of 131,072; 44.4 tok/s for 36.6 | |
+| [fifth](#the-fifth-pass-the-drive-under-a-written-token-and-the-moves-leavers-taken-back-from-vram) | 2026-11-28 | Flash-Next | the drive under a written token | the moves' leavers taken back from VRAM: the scripted session 30.9 to 33.6 tok/s | |
+| [sixth](#the-sixth-pass-the-cpus-idle-for-its-cache-the-encoding-and-two-prices) | 2026-11-28 | Flash-Next | the CPU's idle for its cache, the encoding | the pull of 3 experts a layer 1.9% by tok/s for 3.7% priced; not kept | |
+| [seventh](#the-seventh-pass-reading-a-prompt) | 2026-11-29 | Flash-Next | a prompt's batch kernels | a piece's products 1,685 to 1,089 ms (kbench); the prompt no faster, the drive's | the eighth (the drive at 6 GB/s); the matrix units from 512 positions ([qwen-read.md](qwen-read.md#a-long-pieces-products-on-the-cards-matrix-units-2026-12-09)) |
+| [eighth](#the-eighth-pass-a-piece-with-the-drive-at-6-gbs) | 2026-11-29 | Flash-Next | a piece with the drive at 6 GB/s | still the drive's: busy 6.18 s of 6.5 at 5.73 GB/s | |
+| [ninth](#the-ninth-pass-qwen4-35b-a3bs-shapes) | 2026-12-04 | Qwen4-35B-A3B | its shapes' profile | the VRAM experts' gate and up asking for a thread's whole walk: 2.46 to 2.03 ms a pass of one position; the code prompt 120.59 to 128.67 tok/s | the tenth (runs of 7 and 8), the nineteenth (a step's attention) |
+| [tenth](#the-tenth-pass-fewer-dispatches-up-to-the-picks) | 2026-12-04 | Qwen4-35B-A3B | fewer dispatches up to the picks | the mixers in one kernel, the picks: the code prompt 129.45 to 131.28 tok/s | the fourteenth (the write-backs) |
+| [eleventh](#the-eleventh-pass-the-heads-draft-step) | 2026-12-04 | Qwen4-35B-A3B, the head | the head's draft step | some 0.44 ms on the GPU against 0.25 of bytes; encoded ahead, about 0.07 ms a later step | the thirteenth (its price) |
+| [twelfth](#the-twelfth-pass-what-a-passs-first-draft-step-waits-for) | 2026-12-04 | Qwen4-35B-A3B, the head | what a pass's first draft step waits for | the GPU begins about 0.15 ms late after an idle; work behind the output, about 0.07 ms a pass | the thirteenth (its price); its drawn runs' budget |
+| [thirteenth](#the-thirteenth-pass-the-next-passs-first-draft-step-on-a-guess-behind-the-output) | 2026-12-05 | Qwen4-35B-A3B, the head | the first draft step on a guess | its wait 0.47 to 0.56 ms a pass to 0.01; 1 to 2% for the 3.6% priced | its drawn runs' budget |
+| [fourteenth](#the-fourteenth-pass-a-kernels-machine-code-and-two-rewrites-with-their-bits) | 2026-12-05 | Qwen4-35B-A3B | the driver's machine code | the delta rule of runs and the write-backs with their bits: `chat.bin` 115.60 and 116.26 to 118.96 tok/s, prompts read 16 to 20% faster | the nineteenth (a step's delta rule), the twenty-second (runs to eight on the relay) |
+| [fifteenth](#the-fifteenth-pass-the-routers-picks-and-what-was-priced-after-the-fourteenth) | 2026-12-05 | Qwen4-35B-A3B | the router's picks | by ranks and merges: 0.246 and 0.252 to 0.181 and 0.191 ms a step in the step | |
+| [sixteenth](#the-sixteenth-pass-what-a-pass-waits-for-after-its-picks-and-the-iq4_nl-levels-in-workgroup-memory) | 2026-12-06 | Qwen4-35B-A3B | what a pass waits for after its picks | the IQ4_NL levels in workgroup memory: a pass's shared and VRAM experts 8 to 12% shorter | the nineteenth (its price of the copies) |
+| [seventeenth](#the-seventeenth-pass-a-prompts-piece-kernel-by-kernel-and-its-attention-by-key-head) | 2026-12-06 | Qwen4-35B-A3B, a prompt's piece | a piece kernel by kernel | the attention by key head: the chat prompt 822.69 to 935.65 tok/s | the eighteenth |
+| [eighteenth](#the-eighteenth-pass-a-pieces-products-and-its-delta-rules-norms) | 2026-12-06 | Qwen4-35B-A3B, a prompt's piece | a piece's products and its delta rule's norms | the halving by pairs, the norms eight at a time: 974.44 to 997.85 tok/s | the matrix units from 512 positions ([qwen-read.md](qwen-read.md#a-long-pieces-products-on-the-cards-matrix-units-2026-12-09)) |
+| [nineteenth](#the-nineteenth-pass-a-written-passs-delta-rule-by-a-relay-down-its-rows-and-its-attention-by-class) | 2026-12-07 | Qwen4-35B-A3B | a written pass's delta rule and attention | the relay, 0.730 to 0.521 ms of a step in the step; with the attention by class, 106.40 to 109.16 tok/s | the twentieth and the twenty-second (the relay's later forms) |
+| [twentieth](#the-twentieth-pass-a-short-runs-mixers-down-products-asking-ahead-and-the-delta-rules-relay-with-a-runs-norms-outside-its-walk) | 2026-12-07 | Qwen4-35B-A3B | what is left above the floor up to the picks | runs of three and four 0.21 to 0.36 ms less up to the picks; nothing found that takes 0.4 ms off a step | the hand-off (its price of h′ and the picks) |
+| [the hand-off](#a-written-passs-hand-off-without-its-copies) | 2026-12-07 | Qwen4-35B-A3B | a layer's hand-off between the GPU and the CPU | the picks written by their kernel, the CPU's sum into VRAM: 115.78 and 115.54 to 117.29 tok/s at the word's load | |
+| [twenty-first](#the-twenty-first-pass-weights-read-into-the-cards-cache-beside-the-kernels-that-wait-and-a-layers-mixer-and-the-rest-in-one-compute-pass) | 2026-12-08 | Qwen4-35B-A3B | weights read into the cache beside the kernels that wait; one pass a layer | a pass of one position's layers up to their picks 5.74 and 5.75 to 5.44 and 5.45 ms | |
+| [twenty-second](#the-twenty-second-pass-a-short-runs-experts-with-its-positions-together-and-unsloths-short-rows-by-eight-threads) | 2026-12-08 | Qwen4-35B-A3B, UD-IQ4_XS and the 4-bit-experts file | a short run's experts, short rows, runs of five to eight, the state's copies | written 3.9 to 4.1% more on UD-IQ4_XS; 6,297 to 6,512 experts in VRAM with the state in two copies | |
+
+From here to its "Not done" is the first pass as it was written on 2026-11-26, at Qwen3.8-Flash-Next's shapes: its "In short" and "A written token on main now" are that day's summary, kept as written, and [What holds today](#what-holds-today) is what holds now.
 
 A study of 2026-11-26. The question:
 where the GPU's part of a written token goes, which kernels run above the floor their bytes

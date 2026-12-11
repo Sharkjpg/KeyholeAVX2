@@ -1763,7 +1763,8 @@ For us:
   assume Qwen3.8-Flash-Next's); a web-development number for Laguna S 2.1, and Qwen3.8-Flash-Next's WebDev score (the
   page as read gave none); the full terms of `qwen-community-1.0` and `minimax-community`; and whether the cap on thinking
   matters: the makers' numbers are taken with thinking on at their default efforts (xhigh, max) and contexts of 256K to
-  512K, where the server caps thinking at 1,024 to 4,096 tokens by effort (`docs/architecture.md`), and with thinking on
+  512K, where the server then capped thinking at 1,024 to 4,096 tokens by effort (since removed: a reply now thinks up to
+  half of its room, `engine/src/server.rs`), and with thinking on
   the default passed 7 of 10 modules where it passed 2 of 10 without (`results/qwen-code-by-mode.md`). Any model would be
   judged here under the same cap.
 - The supply of LoRA adapters (below), weighed only to break a tie, does not change this: Laguna S 2.1 has one, gated.

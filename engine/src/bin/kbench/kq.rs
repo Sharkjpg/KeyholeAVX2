@@ -381,18 +381,35 @@ pub fn pass(enc: &mut wgpu::CommandEncoder, steps: &[(&ComputePipeline, &wgpu::B
     }
 }
 
+/// `pass`, where a step's grid (0, 0, k) is a dispatch indirect from `args[k]`.
+fn pass_args(enc: &mut wgpu::CommandEncoder, steps: &[(&ComputePipeline, &wgpu::BindGroup, (u32, u32, u32))], args: &[wgpu::Buffer]) {
+    let mut pass = enc.begin_compute_pass(&Default::default());
+    for (kernel, bind, g) in steps {
+        pass.set_pipeline(kernel);
+        pass.set_bind_group(0, *bind, &[]);
+        match g {
+            (0, 0, k) => pass.dispatch_workgroups_indirect(&args[*k as usize], 0),
+            _ => pass.dispatch_workgroups(g.0, g.1, g.2),
+        }
+    }
+}
+
 /// A short run's VRAM experts on real routing: the experts of eight layers of the file from `layer`
 /// on, all of them in VRAM, and windows of a run's length taken from consecutive tokens of a routing
 /// trace (tiers.rs `Trace`, the warm-up's) at those layers, a window's layer the next of the eight
 /// each time: a window's experts were last read seven windows before (some 200 MB of other experts),
 /// not in the card's 64 MB cache, as in a pass, where a layer's experts were last read a pass before.
-/// Each run of 1 to 4 positions four ways: as built (gate and up's grid (rows, pick, position)); with
-/// the positions together (kquant_kernels::experts_in_together, the engine's unless
-/// KEYHOLE_TOGETHER=0: (pick, position, rows)), checked for every word of the windows' sums against
-/// as built; with only the picks no earlier position of the run made (fewer pairs, wrong numbers:
-/// what the run would cost if each expert it picked were read once); and with the positions after
-/// the first picking at random (few repeats). us a layer on the GPU's clock, gate and up, down, and
-/// both, each case in turn round after round.
+/// Each run of 1 to 8 positions in several ways: as built (gate and up's grid (rows, pick,
+/// position)); with the positions together (kquant_kernels::experts_in_together, the engine's unless
+/// KEYHOLE_TOGETHER=0: (pick, position, rows)); with each expert read once for all the positions
+/// that picked it (`shared`: kquant_kernels::run_shares, experts_in_shared, experts_out_shared and
+/// run_weighted; KBENCH_DOWN_SHARED=THREADSxROWS: down's shape), and the same with gate and up
+/// together and down shared (`down shared`), each checked for every word of the windows' sums
+/// against as built; with only the picks no earlier position of the run made (fewer pairs, wrong
+/// numbers: what the run would cost if each expert it picked were read once by today's kernels);
+/// and with the positions after the first picking at random (few repeats). us a layer on the GPU's
+/// clock, gate and up (with the shares' kernel), down (with the weighted sum), and both, each case
+/// in turn round after round.
 pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
     let gpu = Gpu::new().expect("a GPU");
     let stamps = gpu.stamps(2);
@@ -419,26 +436,64 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
     let t_in = gpu.kernel(&kk::experts_in_together(kinds[0]), &constants);
     // With the positions together, KBENCH_DOWN=THREADSxROWS: down in that shape
     // (kquant_kernels::experts_out_as), the positions in y. The same bits as down's.
-    let shaped_out: Option<(ComputePipeline, usize, bool)> = std::env::var("KBENCH_DOWN").ok().map(|v| {
+    let shaped_out: Option<(ComputePipeline, usize)> = std::env::var("KBENCH_DOWN").ok().map(|v| {
         let (t, r) = v.split_once('x').expect("KBENCH_DOWN=THREADSxROWS");
         let shape = kk::Shape { threads: t.parse().expect("threads"), rows: r.parse().expect("rows") };
-        (gpu.kernel(&kk::experts_out_as(kinds[2], ff, shape), &constants), shape.rows, false)
+        (gpu.kernel(&kk::experts_out_as(kinds[2], ff, shape), &constants), shape.rows)
     });
+    // Each expert read once: the shares, gate and up, down in its shape, the weighted sum.
+    let down_shape = std::env::var("KBENCH_DOWN_SHARED").ok().map_or(kk::shared_out_shape(ff), |v| {
+        let (t, r) = v.split_once('x').expect("KBENCH_DOWN_SHARED=THREADSxROWS");
+        kk::Shape { threads: t.parse().expect("threads"), rows: r.parse().expect("rows") }
+    });
+    let k_shares = gpu.kernel(&kk::run_shares(), &[]);
+    let s_in = gpu.kernel(&kk::experts_in_shared(kinds[0]), &constants);
+    let s_out = gpu.kernel(&kk::experts_out_shared(kinds[2], ff, down_shape), &constants);
+    let k_weighted = gpu.kernel(&kk::run_weighted(), &[("COLS", cols as f64)]);
+    // Down by expert, a thread a row (kquant_rows::run_rows), on the run's columns made on the GPU.
+    let k_zero = gpu.kernel(&kk::run_columns_zero(), &[("EXPERT", (layout.bytes() / 16) as f64), ("GROUPS", (ff / kk::ROWS_IN) as f64)]);
+    let k_columns = gpu.kernel(&kk::run_columns(), &[("EXPERT", (layout.bytes() / 16) as f64), ("GROUPS", (ff / kk::ROWS_IN) as f64)]);
+    let c_in = gpu.kernel(&kk::experts_in_columns(kinds[0]), &constants);
+    let k_rows = gpu.kernel(&keyhole_engine::kquant_rows::run_rows(kinds[2], ff, kk::SHARE_MOST), &[("ROWS", cols as f64), ("BLOCKS", (ff / 256) as f64), ("AT", (2 * layout.gate) as f64)]);
+    let k_taken = gpu.kernel(&kk::run_weighted_taken(), &[("COLS", cols as f64)]);
     let t = std::fs::read(trace).expect("the routing trace");
     let word = |i: usize| u32::from_le_bytes(t[4 * i..4 * i + 4].try_into().unwrap()) as usize;
     let (layers, tokens, used) = (word(0), word(1), word(2));
     assert!(word(3) == experts && word(3) <= 256 && used == USED && layer + 8 <= layers, "a trace of this model's routing");
     let picks = |token: usize, l: usize| -> Vec<u32> { t[16 + (token * layers + l) * used..][..used].iter().map(|&e| e as u32).collect() };
     const WINDOWS: usize = 64;
-    println!("{}'s layers {layer} to {}: gate and up {}, down {}, {:.2} MB an expert; {WINDOWS} runs of consecutive tokens of {} ({tokens} tokens), us a layer on the GPU's clock (median of {rounds} rounds, each the best of 3)", path.file_name().unwrap().to_string_lossy(), layer + 7, kinds[0].name(), kinds[2].name(), layout.bytes() as f64 / 1e6, trace.file_name().unwrap().to_string_lossy());
+    println!("{}'s layers {layer} to {}: gate and up {}, down {}, {:.2} MB an expert; {WINDOWS} runs of consecutive tokens of {} ({tokens} tokens), us a layer on the GPU's clock (median of {rounds} rounds, each the best of 3); down shared in {}x{}", path.file_name().unwrap().to_string_lossy(), layer + 7, kinds[0].name(), kinds[2].name(), layout.bytes() as f64 / 1e6, trace.file_name().unwrap().to_string_lossy(), down_shape.threads, down_shape.rows);
     let xin = gpu.weights(bytes(&crate::cpu::floats(8 * cols, 3)));
     let (act, mix) = (gpu.storage((8 * 12 * ff * 4) as u64), gpu.storage((8 * cols * 4) as u64));
+    // Each window's shares in a buffer of its own, so that down timed alone reads its window's.
+    let shares: Vec<wgpu::Buffer> = (0..WINDOWS).map(|_| gpu.storage((8 * 12 * 4) as u64)).collect();
+    let downs = gpu.storage((8 * 12 * cols * 4) as u64);
+    // Each window's columns, rows of act and pairs of its picks (kquant_kernels::run_columns).
+    let tables: Vec<[wgpu::Buffer; 3]> = (0..WINDOWS).map(|_| [gpu.storage(96 * 16), gpu.storage(96 * 4), gpu.storage(96 * 4)]).collect();
+    let args: Vec<wgpu::Buffer> = (0..WINDOWS).map(|_| gpu.buffer(16, BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_DST)).collect();
     let mut r = Rng::new(7);
-    type Case<'a> = (&'a str, &'a ComputePipeline, (u32, u32, u32), Vec<(wgpu::BindGroup, wgpu::BindGroup)>, f64, f64, &'a ComputePipeline, (u32, u32, u32));
-    for count in [1usize, 2, 3, 4, 5, 6, 8] {
-        let cases: &[&str] = if count == 1 { &["as built", "positions together"] } else { &["as built", "positions together", "each expert once", "random"] };
+    // A case: its name, pairs and experts a layer, and each window's dispatches, each with its part
+    // (0: gate and up, 1: down).
+    type Step = (usize, usize, wgpu::BindGroup, (u32, u32, u32));
+    struct Case<'a> {
+        name: &'a str,
+        pairs: f64,
+        distinct: f64,
+        windows: Vec<Vec<Step>>,
+    }
+    let kernels: Vec<&ComputePipeline> = vec![&k_in, &k_out, &t_in, &k_shares, &s_in, &s_out, &k_weighted, shaped_out.as_ref().map_or(&k_out, |s| &s.0), &k_columns, &k_rows, &k_taken, &c_in, &k_zero];
+    let [kin, kout, tin, kshares, sin, sout, kweighted, kshaped, kcolumns, krows, ktaken, cin, kzero] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    // KBENCH_COUNTS=4,8: only those runs' lengths.
+    let counts: Vec<usize> = std::env::var("KBENCH_COUNTS").map_or(vec![1, 2, 3, 4, 5, 6, 8], |v| v.split(',').map(|c| c.parse().expect("KBENCH_COUNTS=4,8")).collect());
+    for count in counts {
+        // KBENCH_CASES=a,b: only those cases (as built is always first: the bits are checked against it).
+        let all: &[&str] = if count == 1 { &["as built", "positions together"] } else { &["as built", "positions together", "shared", "shared up", "columns", "down shared", "rows down", "each expert once", "random", "together again"] };
+        let wanted = std::env::var("KBENCH_CASES").ok();
+        let cases: Vec<&str> = all.iter().copied().filter(|c| *c == "as built" || wanted.as_ref().is_none_or(|w| w.split(',').any(|x| x == *c))).collect();
         let mut made: Vec<Case> = vec![];
-        for &case in cases {
+        let pos = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+        gpu.load(&pos, 0, &keyhole_engine::qwen4_kernels::pos(0, count));
+        for &case in &cases {
             let (mut pairs, mut distinct) = (0usize, 0usize);
             let routeds: Vec<wgpu::Buffer> = (0..WINDOWS)
                 .map(|k| {
@@ -467,24 +522,64 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
                     gpu.weights(&v)
                 })
                 .collect();
-            let (ki, grid_in) = match case {
-                "positions together" => (&t_in, (USED as u32, count as u32, (ff / kk::ROWS_IN) as u32)),
-                _ => (&k_in, ((ff / kk::ROWS_IN) as u32, USED as u32, count as u32)),
-            };
-            let (ko, grid_out) = match (case, &shaped_out) {
-                ("positions together", Some((k, rows, true))) if count > 1 => (k, (count as u32, (cols / rows) as u32, 1)),
-                ("positions together", Some((k, rows, false))) => (k, ((cols / rows) as u32, count as u32, 1)),
-                _ => (&k_out, ((cols / rows_out) as u32, count as u32, 1)),
-            };
-            let binds = routeds.iter().enumerate().map(|(k, b)| (gpu.bind(ki, &[b, &hots[k % 8].1, &xin, &act]), gpu.bind(ko, &[b, &hots[k % 8].1, &act, &mix]))).collect();
-            made.push((case, ki, grid_in, binds, pairs as f64 / WINDOWS as f64, distinct as f64 / WINDOWS as f64, ko, grid_out));
+            let in_grid = (USED as u32, count as u32, (ff / kk::ROWS_IN) as u32);
+            let out_grid = ((cols / rows_out) as u32, count as u32, 1);
+            let shared_out_grid = (USED as u32, count as u32, (cols / kk::rows_out_shared(down_shape)) as u32);
+            let windows = routeds
+                .iter()
+                .enumerate()
+                .map(|(k, b)| {
+                    let (hot, shares, [columns, xrow, take], args) = (&hots[k % 8].1, &shares[k], &tables[k], &args[k]);
+                    let bind = |kernel: usize, buffers: &[&wgpu::Buffer]| gpu.bind(kernels[kernel], buffers);
+                    match case {
+                        // Gate and up shared, down as built.
+                        "shared up" => vec![
+                            (0, kshares, bind(kshares, &[&pos, b, shares]), (1, 1, 1)),
+                            (0, sin, bind(sin, &[b, hot, &xin, &act, shares]), in_grid),
+                            (1, kout, bind(kout, &[b, hot, &act, &mix]), out_grid),
+                        ],
+                        "positions together" | "together again" => match &shaped_out {
+                            Some((_, rows)) => vec![(0, tin, bind(tin, &[b, hot, &xin, &act]), in_grid), (1, kshaped, bind(kshaped, &[b, hot, &act, &mix]), ((cols / rows) as u32, count as u32, 1))],
+                            None => vec![(0, tin, bind(tin, &[b, hot, &xin, &act]), in_grid), (1, kout, bind(kout, &[b, hot, &act, &mix]), out_grid)],
+                        },
+                        "shared" => vec![
+                            (0, kshares, bind(kshares, &[&pos, b, shares]), (1, 1, 1)),
+                            (0, sin, bind(sin, &[b, hot, &xin, &act, shares]), in_grid),
+                            (1, sout, bind(sout, &[b, hot, &act, &downs, shares]), shared_out_grid),
+                            (1, kweighted, bind(kweighted, &[b, &downs, &mix]), ((cols / 64) as u32, count as u32, 1)),
+                        ],
+                        // Gate and up by the run's experts, dispatched as many as there are
+                        // (an indirect dispatch: its y is 0 in the step's tuple); down as built.
+                        "columns" => vec![
+                            (0, kcolumns, bind(kcolumns, &[&pos, b, columns, xrow, take, args]), (1, 1, 1)),
+                            (0, cin, bind(cin, &[columns, hot, &xin, &act, xrow]), (0, 0, k as u32)),
+                            (1, kout, bind(kout, &[b, hot, &act, &mix]), out_grid),
+                        ],
+                        "rows down" => vec![
+                            (0, kshares, bind(kshares, &[&pos, b, shares]), (1, 1, 1)),
+                            (0, sin, bind(sin, &[b, hot, &xin, &act, shares]), in_grid),
+                            (1, kzero, bind(kzero, &[&pos, b, columns, xrow, take, args]), (1, 1, 1)),
+                            (1, krows, bind(krows, &[columns, hot, &act, &downs, xrow]), ((count * USED) as u32, (cols / 64) as u32, 1)),
+                            (1, ktaken, bind(ktaken, &[b, &downs, &mix, take]), ((cols / 64) as u32, count as u32, 1)),
+                        ],
+                        "down shared" => vec![
+                            (0, kshares, bind(kshares, &[&pos, b, shares]), (1, 1, 1)),
+                            (0, tin, bind(tin, &[b, hot, &xin, &act]), in_grid),
+                            (1, sout, bind(sout, &[b, hot, &act, &downs, shares]), shared_out_grid),
+                            (1, kweighted, bind(kweighted, &[b, &downs, &mix]), ((cols / 64) as u32, count as u32, 1)),
+                        ],
+                        _ => vec![(0, kin, bind(kin, &[b, hot, &xin, &act]), ((ff / kk::ROWS_IN) as u32, USED as u32, count as u32)), (1, kout, bind(kout, &[b, hot, &act, &mix]), out_grid)],
+                    }
+                })
+                .collect();
+            made.push(Case { name: case, pairs: pairs as f64 / WINDOWS as f64, distinct: distinct as f64 / WINDOWS as f64, windows });
         }
-        // Every window's sums as built and with the positions together: the same bits.
+        // Every window's sums against as built's: the same bits.
         let sums = |m: &Case| -> Vec<u32> {
             let mut all = vec![];
-            for (i, o) in &m.3 {
+            for steps in &m.windows {
                 let mut enc = gpu.device.create_command_encoder(&Default::default());
-                pass(&mut enc, &[(m.1, i, m.2), (m.6, o, m.7)]);
+                pass_args(&mut enc, &steps.iter().map(|(_, k, b, g)| (kernels[*k], b, *g)).collect::<Vec<_>>(), &args);
                 let mut out = vec![0f32; count * cols];
                 gpu.finish(enc, &mix, &gpu.staging((count * cols * 4) as u64), &mut out);
                 all.extend(out.iter().map(|v| v.to_bits()));
@@ -496,27 +591,21 @@ pub fn runs(path: &Path, trace: &Path, layer: usize, rounds: usize) {
         // [case][gate and up, down, both] samples
         let mut times = vec![[vec![], vec![], vec![]]; made.len()];
         for _ in 0..rounds {
-            for (c, (_, ki, grid_in, binds, _, _, ko, grid_out)) in made.iter().enumerate() {
+            for (c, case) in made.iter().enumerate() {
                 for part in 0..3 {
-                    let steps: Vec<(&ComputePipeline, &wgpu::BindGroup, (u32, u32, u32))> = binds
-                        .iter()
-                        .flat_map(|(i, o)| [(*ki, i, *grid_in), (*ko, o, *grid_out)])
-                        .enumerate()
-                        .filter(|(s, _)| part == 2 || s % 2 == part)
-                        .map(|(_, s)| s)
-                        .collect();
-                    times[c][part].push(timed(&gpu, stamps, 3, |enc| pass(enc, &steps)).0 / WINDOWS as f64);
+                    let steps: Vec<(&ComputePipeline, &wgpu::BindGroup, (u32, u32, u32))> = case.windows.iter().flatten().filter(|s| part == 2 || s.0 == part).map(|(_, k, b, g)| (kernels[*k], b, *g)).collect();
+                    times[c][part].push(timed(&gpu, stamps, 3, |enc| pass_args(enc, &steps, &args)).0 / WINDOWS as f64);
                 }
             }
         }
-        for (c, (case, _, _, _, pairs, distinct, _, _)) in made.iter().enumerate() {
+        for (c, case) in made.iter().enumerate() {
             let [a, b, both] = [0, 1, 2].map(|p| median(&times[c][p]) * 1e6);
-            let bits = match (*case, same[c]) {
+            let bits = match (case.name, same[c]) {
                 ("as built" | "each expert once" | "random", _) => "",
                 (_, true) => ", the same bits",
                 (_, false) => ", NOT THE BITS",
             };
-            println!("  {count} position(s), {case}: {pairs:.1} pairs ({distinct:.1} experts) a layer; gate and up {a:.1}, down {b:.1}, both {both:.1} us ({:.2} us a pair){bits}", both / pairs);
+            println!("  {count} position(s), {}: {:.1} pairs ({:.1} experts) a layer; gate and up {a:.1}, down {b:.1}, both {both:.1} us ({:.2} us a pair){bits}", case.name, case.pairs, case.distinct, both / case.pairs);
         }
     }
 }

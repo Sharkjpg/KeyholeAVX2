@@ -1,9 +1,9 @@
 # Qwen4-35B-A3B on the engine: the gate and the first speeds
 
-**Status:** measured on 2026-12-04, one rig job at a time on the PC of `rig.json`, on the files of
-[docs/qwen4-35b.md](../docs/qwen4-35b.md) section 1. The engine runs the model exactly against the
-lab's reference, with and without its drafting head, and never waiting. The speeds are first
-measurements of each mode, not a speed of record; no control was run.
+**Status:** measured from 2026-12-04 to 2026-12-11, each later section dated in its title, one rig job at a time on
+the PC of `rig.json`, on the files of [docs/qwen4-35b.md](../docs/qwen4-35b.md) section 1. The engine runs the model
+exactly against the lab's reference, with and without its drafting head, and never waiting. The first sections'
+speeds are first measurements of each mode, not a speed of record; no control was run.
 
 The model is Flash-Next's architecture smaller ([docs/qwen4-35b.md](../docs/qwen4-35b.md)). Variables
 as in [README.md](README.md), and:
@@ -13,6 +13,132 @@ MQ4=$MAIN/models/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
 HEAD4=$MAIN/models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q8_0.gguf
 C4=$C/qwen4-35b
 ```
+
+## What holds today
+
+As of release 0.1.8 (2026-12-11), following [now.md](now.md); the table after this section gives each section's
+standing, and a number not of release 0.1.8 names its build or date. **The model:** 40 layers of 256 experts, 8 of them
+a token, 35 billion weights; block 40 is the drafting layer, which the engine reads from the head's own file.
+
+**The files and their gates** (`verify ... --vram-gb 9 --still`, every pick the lab's; [The gate](#the-gate)): the 8-bit
+file `c01cb1a95f03ab1d` (its head's cache `eed15236e4922751`, the budget of 8 `ab9d8fa397960c8b`, the engine's reply
+`46df262d3e0cafc5`); the 4-bit-experts file made on this PC (its routed experts in IQ4_NL) `7b1ae35bde8da98a`, with
+experts moving `8186ed5c33755dce`; unsloth's UD-Q4_K_M `60a33d67c58763ac`, UD-Q5_K_M `bca5f6ec7b18dfa3`, UD-IQ4_XS
+`ccedd55e2892fec9`, UD-Q4_K_XL `381635b3faf68f69`, UD-Q5_K_XL `5cf04e8ebdc5db2d`, UD-Q6_K_XL `0327825f23a1ce3d`
+([quants.md](quants.md)). The uncensored copy of the 4-bit-experts file has no gate hash in this record.
+
+**The speeds that stand**, release 0.1.8, the most likely token, a context of 32,768, each file as the app starts it
+([now.md](now.md), [vs-llamacpp.md](vs-llamacpp.md#keyhole-018-three-of-unsloths-files-2026-12-11)):
+- The code prompt's reply of 3,000 tokens: UD-IQ4_XS 249.40 and 249.32 tok/s (250.41 by the release's own build),
+  UD-Q4_K_XL 244.56, UD-Q6_K_XL 188.15; llama.cpp (b12977) 45.5 on UD-IQ4_XS. This record's last section, one run:
+  251.20 tok/s, 711 passes of 16.8 ms, 4.22 tokens a pass, VRAM serving 96.5% of the picks; 111.82 without the head.
+- Reads, the same three files: 1,200 tokens in pieces of 300 at 818.39, 865.48 and 788.45 tok/s; 100,000 tokens at a
+  context of 131,072 at 1,276.57, 1,230.12 and 1,158.04.
+- Drawn text keeps fewer drafts: 142 to 174 tok/s, 1.8 to 2.2 tokens a pass, on the 4-bit-experts file ([now.md](now.md)).
+  That file and the 8-bit file were not measured on 0.1.8; the 8-bit file's exact word, drawn on the code reply on
+  2026-12-11: 98.89 tok/s, and 104.65 with `KEYHOLE_REJECT=1` (two texts).
+
+**The launch settings** of the app and `chat.sh` ("4 to 6 bits" is now.md's; sections of 2026-12-08 say 4 or 5):
+
+| setting | files | measured | section |
+|---|---|---|---|
+| `KEYHOLE_BAR=0`, the experts' VRAM not mapped for the CPU | all | 72.90 tok/s for 52.68 mapped | [VRAM the CPU writes](#vram-the-cpu-writes) |
+| the head's list of 65,536 tokens; a checking run in one piece (`KEYHOLE_HALVES=0`) | all; 4 to 6 bits | 120.30 tok/s for 110.81; 98.46 for 94.36 | [The experts in 4 bits](#the-experts-in-4-bits-and-what-a-pass-needs-98-to-120-toks-2026-12-04) |
+| `KEYHOLE_WARM=64`, the 8-bit head, three drafts a pass, 24 GB of RAM | 8 bits | 77.28 tok/s for 66.54 | the same |
+| `KEYHOLE_WARM=share`, the cache warm-up by the CPU's share | 4 to 6 bits | 4.4 and 5.5% at a full context's load | [The cache warm-up](#the-cache-warm-up-where-vram-holds-few-experts-5-more-written-at-a-full-contexts-load-2026-12-07) |
+| `--draft 8`, past the third draft at 0.9 (`KEYHOLE_DEEP`) | 4 to 6 bits | 220.48 and 216.86 tok/s for 211.45 and 212.39 | [Deeper drafts](#deeper-drafts-with-the-head-of-2026-12-07-up-to-8-a-pass-where-the-head-is-sure-2026-12-08) |
+| the first three drafts from 0.5 (`KEYHOLE_SURE`, `KEYHOLE_SURE_DRAWN`) | 4 to 6 bits | 165.2 tok/s for 158.8, the same text | [The head's floor](#the-heads-floor-on-the-files-vram-and-ram-hold-05-2026-12-09) |
+| `KEYHOLE_FEW=1`, only the logits a pick needs into RAM | 4 to 6 bits | 194.39 tok/s for 189.57 drawn | [The logits a pick needs](#the-logits-a-pick-needs-sent-into-ram-alone-2026-12-08-night) |
+| `KEYHOLE_REJECT=1`, drafts kept by rejection sampling where the text is drawn (since 2026-12-11) | exact, with the head | some 2.5% on the same passes | [built](#the-heads-drafts-kept-by-rejection-sampling-built-some-25-on-the-same-passes-inside-the-spread-of-direct-runs-2026-12-10) |
+| `KEYHOLE_KV16=1` past a context of 131,072 | all | 95.2% the same most likely token, KL 8.31e-3 | [16-bit keys](#16-bit-keys-and-values-at-120000-positions-952-the-same-most-likely-token-kl-83e-3-2026-12-05) |
+| `KEYHOLE_KVRAM=1` past 131,072, old positions' keys in RAM | exact | in [kv-ram.md](kv-ram.md) | |
+
+What the other sections built is on in the engine unless the section says otherwise, with the switch named there.
+
+**The drafting head**: unsloth's release of 2026-12-07 (revision `252c8a4`) and its 4-bit copy, 13.8% more written on a
+drawn chat reply than the release before; on the code reply at 0.1.8, 2,289 of its 2,796 drafts kept. Trained on the
+model's own replies it kept under a point more (77.99% for 77.14%) and wrote no faster; the app keeps the stock head.
+
+**A long context's cost.** Before the old keys went to RAM, a session at 262,144 (2026-12-05) wrote 130.60 tok/s at
+prompts under 16k and 115.22 from 100k, and a full context left the 4-bit-experts file 1,899 experts in VRAM. With them
+in RAM, two sessions at 262,144 wrote 168 to 175 tok/s on that file and 127 to 130 on UD-Q6_K_XL from 132,000 to
+255,000 tokens ([now.md](now.md)). A request is rendered before its read: 79 ms at 250,000 tokens, 5 with tokens kept.
+
+**Measured and not built** (also in [docs/negative-results.md](../docs/negative-results.md), "Several tokens a pass"):
+- The draw's number as the draft: where the head drafts nothing its most likely is written at 12.1%; 32% breaks even.
+- The draw's number in the drafting rule: about 0.6%. A head trained on the model's replies: +0.7%, inside the spread.
+- The matrix units on runs of 1 to 8 positions: 714 us for the engine's 121 on a product of 12352 x 2048.
+- A written run's experts each read once: under 1% of the reply. A pass past 8 positions: 0.5 to 2.2%.
+
+**Overtaken** (the later section holds):
+- "Speeds" (the 8-bit file, 71.6 to 72.4 tok/s on code) and "The experts in 4 bits" (120.30 on code; a fault in its
+  drawn runs, which it records): by "After the ninth kernel pass" (103.73 and 129.86); the 4-bit file and settings hold.
+- "A session on the 4-bit word" (deeper drafts did not pay, 121.87 at three): by "Deeper drafts with the head of
+  2026-12-07"; the 0.7 and 0.8 floors there and in "The drafting head of 2026-12-07": by "The head's floor" (0.5).
+- The rounds, each by the next on a kept drawn reply: "A round on reading and writing" (107.51 written), "A second
+  round" (109.81), "A fourth round" (114.73), "Weights read into the card's cache" (122.18).
+- "Not checked" of 2026-12-04 (no session, no long context): by "What a long context costs a token".
+- "...rejection sampling: a few points" (not built): by "..., built"; "The scratch's experts from RAM without the
+  CPU's packing" (taken at the load): by "The scratch's RAM taken when a read first needs it" (on by default).
+
+**Not checked** ([now.md](now.md), the latest sections): on 0.1.8 drawn text, the other files, a served session, a second
+run; rejection sampling when never waiting; answers on tasks; the gates at a long context; the uncensored copy's quality.
+
+## The sections, by date
+
+A row a section, in the file's order. "Holds": its result stands as the engine runs today. "Overtaken": a later
+section replaced its numbers. "Negative": measured and not built. "History": of an earlier build or setting, with no
+later section of the same measure.
+
+| date | section | result | standing |
+|---|---|---|---|
+| 2026-12-04 | [The files the gate reads](#the-files-the-gate-reads) | the lab's 32-bit check files; a pass of 46 tokens in 17 s | holds |
+| 2026-12-04 | [The gate](#the-gate) | the 8-bit file exact: all 1,840 picks the lab's, `c01cb1a95f03ab1d` | holds |
+| 2026-12-04 | [Speeds](#speeds) | the 8-bit file, exact, 71.6 to 72.4 tok/s on code | overtaken by "After the ninth kernel pass" |
+| 2026-12-04 | [VRAM the CPU writes](#vram-the-cpu-writes) | mapped VRAM experts 52.68 tok/s, not mapped 72.90 | holds (`KEYHOLE_BAR=0`) |
+| 2026-12-04 | [Two sessions in the app, exact mode: 75.5 and 67.4 tok/s (2026-12-04)](#two-sessions-in-the-app-exact-mode-755-and-674-toks-2026-12-04) | two sessions of the 8-bit word, 75.53 and 67.35 tok/s | history |
+| 2026-12-04 | [The experts in 4 bits, and what a pass needs: 98 to 120 tok/s (2026-12-04)](#the-experts-in-4-bits-and-what-a-pass-needs-98-to-120-toks-2026-12-04) | the 4-bit-experts file and its settings, 120.30 tok/s on code | file, gate and settings hold; speeds overtaken by "After the ninth kernel pass" |
+| 2026-12-04 | [A session on the 4-bit word: 115.8 tok/s (2026-12-04)](#a-session-on-the-4-bit-word-1158-toks-2026-12-04) | 115.84 tok/s; deeper drafts did not pay (121.87 at three) | overtaken by "Deeper drafts with the head of 2026-12-07" |
+| 2026-12-04 | [After the ninth kernel pass and drafts copied from the context: 7.70 ms a token on code (2026-12-04)](#after-the-ninth-kernel-pass-and-drafts-copied-from-the-context-770-ms-a-token-on-code-2026-12-04) | 129.86 tok/s on code; 267.94 on a file written again | copied drafts hold; speeds overtaken by "A round on reading and writing" |
+| 2026-12-04 | [On llama.cpp](#on-llamacpp) | llama.cpp b12977 on the 8-bit file, 13.8 tok/s, 19.0 with the head | history ([vs-llamacpp.md](vs-llamacpp.md)) |
+| 2026-12-04 | [Not checked](#not-checked) | sessions, a long context and answers not run | overtaken by "What a long context costs a token"; answers still not checked |
+| 2026-12-04 | [A LoRA adapter on the 4-bit-experts file (2026-12-04)](#a-lora-adapter-on-the-4-bit-experts-file-2026-12-04) | rank 3, merged in 0.2 s, 132.58 tok/s | holds (one run) |
+| 2026-12-04 | [An uncensored copy in the 4-bit-experts layout: 138.5 and 139.9 tok/s (2026-12-04)](#an-uncensored-copy-in-the-4-bit-experts-layout-1385-and-1399-toks-2026-12-04) | the same cost a token as the stock file (129.37 tok/s on another text) | holds |
+| 2026-12-05 | [16-bit keys and values at 120,000 positions: 95.2% the same most likely token, KL 8.3e-3 (2026-12-05)](#16-bit-keys-and-values-at-120000-positions-952-the-same-most-likely-token-kl-83e-3-2026-12-05) | KL 8.31e-3; written 89.47 tok/s for 80.06 | holds (`KEYHOLE_KV16=1`) |
+| 2026-12-05 | [What a long context costs a token: the experts the keys push out of VRAM (2026-12-05)](#what-a-long-context-costs-a-token-the-experts-the-keys-push-out-of-vram-2026-12-05) | 130.60 tok/s under 16k, 115.22 from 100k | history: the exact words now hold old keys in RAM ([kv-ram.md](kv-ram.md)) |
+| 2026-12-06 | [A round on reading and writing: 848 tok/s read, 5% more written, like for like (2026-12-06)](#a-round-on-reading-and-writing-848-toks-read-5-more-written-like-for-like-2026-12-06) | 848.05 tok/s read, 107.51 written | overtaken by "A second round on reading and writing" |
+| 2026-12-06 | [The moves that arrive late (2026-12-06)](#the-moves-that-arrive-late-2026-12-06) | 8 moves a step, late: 112.90 tok/s for 107.84 | holds |
+| 2026-12-06 | [A checking run's commands made ahead, and the logits no longer held up (2026-12-06)](#a-checking-runs-commands-made-ahead-and-the-logits-no-longer-held-up-2026-12-06) | 111.00 and 108.05 tok/s for 108.04 | holds |
+| 2026-12-06, evening | [The head's drafts against the sampler's draws: the head is the limit (2026-12-06, evening)](#the-heads-drafts-against-the-samplers-draws-the-head-is-the-limit-2026-12-06-evening) | undrafted steps: the head's most likely written at 12.1% | negative |
+| 2026-12-06, night | [What a drawn pass spends around its layers: three fixed costs down (2026-12-06, night)](#what-a-drawn-pass-spends-around-its-layers-three-fixed-costs-down-2026-12-06-night) | the guess drawn: 106.14 tok/s for 104.24 | holds |
+| 2026-12-06 | [A prompt's moves off the read's critical path (2026-12-06)](#a-prompts-moves-off-the-reads-critical-path-2026-12-06) | a read's pairs 0.1 to 3.2 ms a layer shorter, about 1% | holds |
+| 2026-12-06 | [What the moves cost a written pass, and a cheaper planning (2026-12-06)](#what-the-moves-cost-a-written-pass-and-a-cheaper-planning-2026-12-06) | read 993.70 tok/s for 976.99 | holds |
+| 2026-12-06, night | [What a served request costs before its read: 79 ms at 250,000 tokens, 5 with the last render's tokens kept (2026-12-06, night)](#what-a-served-request-costs-before-its-read-79-ms-at-250000-tokens-5-with-the-last-renders-tokens-kept-2026-12-06-night) | a turn more rendered in 6.4 ms for 101.2 from nothing | holds |
+| 2026-12-06, night | [A second round on reading and writing: 1,029 tok/s read, 2% more written, like for like (2026-12-06, night)](#a-second-round-on-reading-and-writing-1029-toks-read-2-more-written-like-for-like-2026-12-06-night) | 1,028.95 tok/s read, 109.81 written | overtaken by "A fourth round on reading and writing" |
+| 2026-12-07 | [A served session's account of its runs, reply by reply (2026-12-07)](#a-served-sessions-account-of-its-runs-reply-by-reply-2026-12-07) | no line a draft step: a log of 160,240 bytes for 364,678 | holds |
+| 2026-12-07 | [A pass's CPU side between two runs: the clock's places, the logits under an event, the n-gram rows read ahead (2026-12-07)](#a-passs-cpu-side-between-two-runs-the-clocks-places-the-logits-under-an-event-the-n-gram-rows-read-ahead-2026-12-07) | a pass of one position 0.22 to 0.29 ms shorter | holds |
+| 2026-12-07 | [A lone piece of a prompt as its halves, the card kept busy while it waits, and a request's pictures known by their text (2026-12-07)](#a-lone-piece-of-a-prompt-as-its-halves-the-card-kept-busy-while-it-waits-and-a-requests-pictures-known-by-their-text-2026-12-07) | a lone piece of 757: 30.4 ms a layer for 42.5 | holds |
+| 2026-12-07 | [The cache warm-up where VRAM holds few experts: 5% more written at a full context's load (2026-12-07)](#the-cache-warm-up-where-vram-holds-few-experts-5-more-written-at-a-full-contexts-load-2026-12-07) | 4.4 and 5.5% more written at a full context's load | holds (`KEYHOLE_WARM=share`) |
+| 2026-12-07 | [The scratch's experts from RAM without the CPU's packing (2026-12-07)](#the-scratchs-experts-from-ram-without-the-cpus-packing-2026-12-07) | read 927.16 tok/s for 861.73, the RAM taken at the load | overtaken by "The scratch's RAM taken when a read first needs it" |
+| 2026-12-07, morning | [A fourth round on reading and writing: 10.6% more written at a full context's load, like for like (2026-12-07, morning)](#a-fourth-round-on-reading-and-writing-106-more-written-at-a-full-contexts-load-like-for-like-2026-12-07-morning) | 114.73 tok/s written, 102.21 at a full context's load | overtaken by "Weights read into the card's cache beside the kernels that wait" |
+| 2026-12-07 | [The scratch's RAM taken when a read first needs it (2026-12-07)](#the-scratchs-ram-taken-when-a-read-first-needs-it-2026-12-07) | on by default: read 908.86 tok/s for 890.97 | holds |
+| 2026-12-08 | [The drafting head of 2026-12-07: 7 to 14% more written where the text is drawn (2026-12-08)](#the-drafting-head-of-2026-12-07-7-to-14-more-written-where-the-text-is-drawn-2026-12-08) | 147.26 tok/s on the chat for 129.85 | holds; its floor overtaken by "The head's floor" |
+| 2026-12-08 | [Weights read into the card's cache beside the kernels that wait: 5% off the layers up to their picks (2026-12-08)](#weights-read-into-the-cards-cache-beside-the-kernels-that-wait-5-off-the-layers-up-to-their-picks-2026-12-08) | the layers up to their picks 5.2% shorter; 122.18 tok/s for 117.29 | holds |
+| 2026-12-08 | [A short run's experts with its positions together, and UD-IQ4_XS's short rows by eight threads: 4% more written (2026-12-08)](#a-short-runs-experts-with-its-positions-together-and-ud-iq4_xss-short-rows-by-eight-threads-4-more-written-2026-12-08) | 3.9 to 4.1% more written on UD-IQ4_XS | holds |
+| 2026-12-08 | [Deeper drafts with the head of 2026-12-07: up to 8 a pass where the head is sure (2026-12-08)](#deeper-drafts-with-the-head-of-2026-12-07-up-to-8-a-pass-where-the-head-is-sure-2026-12-08) | 220.48 and 216.86 tok/s for 211.45 and 212.39 | holds (`--draft 8`); its 0.7 floor overtaken by "The head's floor" |
+| 2026-12-08 | [Deep passes as cheap a position as short ones, and the recurrent state in two copies (2026-12-08)](#deep-passes-as-cheap-a-position-as-short-ones-and-the-recurrent-state-in-two-copies-2026-12-08) | 6,512 experts in VRAM for 6,297; 206.64 tok/s for 203.46 | holds |
+| 2026-12-08 | [A pass's draft steps in a chain on the GPU, and the turnaround between two passes (2026-12-08)](#a-passs-draft-steps-in-a-chain-on-the-gpu-and-the-turnaround-between-two-passes-2026-12-08) | 212.01 and 211.23 tok/s for 210.75 and 210.15 | holds |
+| 2026-12-08, night | [The logits a pick needs sent into RAM alone (2026-12-08, night)](#the-logits-a-pick-needs-sent-into-ram-alone-2026-12-08-night) | drawn, 194.39 tok/s for 189.57 | holds (`KEYHOLE_FEW=1`) |
+| 2026-12-08, night | [A pass's n-gram rows read ahead draft by draft (2026-12-08, night)](#a-passs-n-gram-rows-read-ahead-draft-by-draft-2026-12-08-night) | 236.32 tok/s for 234.36 | holds |
+| 2026-12-09 | [The head's floor on the files VRAM and RAM hold: 0.5 (2026-12-09)](#the-heads-floor-on-the-files-vram-and-ram-hold-05-2026-12-09) | 165.2 tok/s for 158.8 on one drawn text | holds |
+| 2026-12-09 | [The head's drafts kept by rejection sampling: a few points, where the head is unsure (2026-12-09, not built)](#the-heads-drafts-kept-by-rejection-sampling-a-few-points-where-the-head-is-unsure-2026-12-09-not-built) | kept 67.8% for 63.0% on average | overtaken by "The head's drafts kept by rejection sampling, built" |
+| 2026-12-10 | [The draw's number in the drafting rule: about 0.6%, not built (2026-12-10)](#the-draws-number-in-the-drafting-rule-about-06-not-built-2026-12-10) | about 0.6% | negative |
+| 2026-12-10 | [What a pass's further positions cost, and the matrix units on short runs: 6 times slower (2026-12-10)](#what-a-passs-further-positions-cost-and-the-matrix-units-on-short-runs-6-times-slower-2026-12-10) | 714 us for 121 on 12352 x 2048 | negative |
+| 2026-12-10 | [The drafting head trained on the model's own replies: drafts kept a point more, no faster (2026-12-10)](#the-drafting-head-trained-on-the-models-own-replies-drafts-kept-a-point-more-no-faster-2026-12-10) | +0.7% on average, inside one run's spread | negative |
+| 2026-12-10 | [The head's drafts kept by rejection sampling, built: some 2.5% on the same passes, inside the spread of direct runs (2026-12-10)](#the-heads-drafts-kept-by-rejection-sampling-built-some-25-on-the-same-passes-inside-the-spread-of-direct-runs-2026-12-10) | some 2.5% on the same passes | holds (`KEYHOLE_REJECT=1` in the exact words since 2026-12-11) |
+| 2026-12-11 | [A written run's experts each read once: down follows its pairs, gate and up gain from six positions (2026-12-11, not built)](#a-written-runs-experts-each-read-once-down-follows-its-pairs-gate-and-up-gain-from-six-positions-2026-12-11-not-built) | under 1% of the reply | negative |
+| 2026-12-11 | [A pass past 8 positions: a capped pass would keep under 2 further drafts (2026-12-11, not built)](#a-pass-past-8-positions-a-capped-pass-would-keep-under-2-further-drafts-2026-12-11-not-built) | 0.5 to 2.2% of the reply | negative |
+| 2026-12-11 | [Where a written pass's time goes on release 0.1.8 (2026-12-11)](#where-a-written-passs-time-goes-on-release-018-2026-12-11) | 251.20 tok/s, 4.22 tokens a pass | holds |
 
 ## The files the gate reads
 
@@ -2530,7 +2656,7 @@ Most of it is the shorter run: where the draw takes another token than the head'
 have followed it, kept seldom where the head is unsure, are not checked. Only 7.2% of the drafts were another token
 (345 of 4,800 on the code reply), and 45% of those were kept.
 
-The switch stays off: the gain is a few percent by the estimate and within the spread of the direct runs, and a seed's
+In the engine the switch stays off unless set (`chat.sh` and the app set it for this model's exact words, as said above): the gain is a few percent by the estimate and within the spread of the direct runs, and a seed's
 text changes with it.
 
 **A served session with calls.** `lab/session.py session` (eight requests as Claude Code sends them, with its three
@@ -2577,3 +2703,162 @@ Since that day `chat.sh` and the app set the switch for the model's exact words;
 temperatures and top-k 0 in a run; never waiting; a long served session. The server's lines do not count the rule's
 drafts (only `run`'s summary does). The estimate takes the passes to begin where the engine's rule began them; under
 the rule, a pass begins after a token drawn from what the model has above the head, where the head may be less sure.
+
+## A written run's experts each read once: down follows its pairs, gate and up gain from six positions (2026-12-11, not built)
+
+A checking run of 2 to 8 positions computes each (position, pick) of its VRAM experts apart, and consecutive positions
+share experts. On the warm-up's routing of consecutive tokens at layers 16 to 23, a run of 4 has 32 pairs a layer on
+17.3 experts and a run of 8 has 64 on 26.1. Computing only each expert's first pair (wrong numbers: what the run
+would cost if each expert it picked were read once by today's kernels) takes a run of 4's VRAM experts from 88.1 us a
+layer to 75.3 and a run of 8's from 171.2 to 112.8, some 0.5 ms of a pass of 4 and 2.3 of a pass of 8
+([qwen-read.md](qwen-read.md#a-short-pieces-experts-by-expert-with-a-steps-bits-2026-12-10), "What a written run would
+need", put it at 1.3 and 3.4 ms from the check files' sharing). Several kernels that read each expert once were written
+and priced against today's (gate and up with the positions together, down as built) before any went into the engine.
+Every one gives today's bits: kqruns compares every word of every window's sums with today's kernels at every length.
+
+    K=engine/target/release/kbench.exe
+    MUX=models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+    $K kqruns $MUX $C4/warm-wiki-1200.bin 16 9
+    KBENCH_COUNTS=2,3,4,5,6,8 KBENCH_CASES="positions together,shared up,columns,each expert once,together again" $K kqruns $MUX $C4/warm-wiki-1200.bin 16 9
+
+UD-IQ4_XS's experts (gate and up IQ4_XS, down Q4_K), 64 windows of consecutive tokens a length, each window's experts
+read cold; us a layer on the GPU's clock, the median of 9 rounds. "At random": the positions after the first pick at
+random, so they share almost nothing.
+
+| run | pairs (experts) | together: gate and up, down | each expert once: gate and up, down | at random (experts): gate and up, down |
+|---|---|---|---|---|
+| 2 | 16 (11.8) | 34.4, 19.4 | 35.7, 15.7 | (15.7) 44.2, 21.2 |
+| 3 | 24 (14.8) | 41.7, 28.5 | 43.7, 20.3 | (23.3) 59.9, 31.0 |
+| 4 | 32 (17.3) | 50.7, 37.3 | 49.9, 24.8 | (30.4) 75.1, 39.3 |
+| 5 | 40 (19.4) | 59.8, 46.6 | 54.5, 29.3 | (37.8) 90.2, 47.9 |
+| 6 | 48 (21.9) | 73.9, 55.6 | 61.3, 33.6 | (44.5) 104.9, 56.4 |
+| 8 | 64 (26.1) | 97.9, 73.5 | 72.4, 41.4 | (57.5) 134.5, 73.1 |
+
+**Down follows its pairs, not its experts' bytes.** 32 pairs on 17.3 experts took 37.3 us, and 32 pairs on 30.4 experts
+39.3, 7.7 MB more read for 2 us; at 8 positions 73.5 on 26.1 experts and 73.1 on 57.5. The bound's 24.8 is the cost of
+17.3 pairs, not of 17.3 experts read for 32 pairs: a down that reads each expert once still has every pair's inputs,
+products and sums to make. **Gate and up with the positions together are at the bound up to 4 positions** (50.7 for
+49.9), as the twenty-second pass found ([qwen-kernels.md](qwen-kernels.md)): the card serves a second position's
+reads of an expert from its cache. From 5 positions they are above it (97.9 for 72.4 at 8).
+
+**The forms tried**, each against today's in the same job (us a layer):
+
+| form | 2 | 3 | 4 | 5 | 6 | 8 |
+|---|---|---|---|---|---|---|
+| gate and up shared (`experts_in_shared`), each position's sums in an array in a loop | 47.8 | 59.8 | 71.3 | 98.3 | 100.1 | 135.7 |
+| the same, each position's sums in variables of their own, a unit decoded once, a pair's 8 inputs asked for together | 35.6 | 43.0 | 50.0 | 66.2 | 66.0 | 82.4 |
+| gate and up by the run's experts as columns, dispatched indirect (`experts_in_columns`) | 43.9 | 53.5 | 62.6 | 69.9 | 78.6 | 94.9 |
+| gate and up together, in the same job | 34.4 | 41.7 | 50.8 | 60.1 | 74.1 | 98.4 |
+| down a pair a workgroup, 16 threads a row, its rows written apart and summed by a kernel after it (`experts_out_shared`, `run_weighted`) | 27.4 | | 52.6 | 65.5 | 75.9 | 97.5 |
+| down a thread a row on the run's experts as columns (`kquant_rows::run_rows`, `run_weighted_taken`) | 53.1 | | 92.0 | 108.1 | 125.7 | 155.0 |
+| down as built, in the same job | 18.8 | | 37.7 | 46.9 | 57.3 | 74.9 |
+
+Which pairs share an expert is found on the GPU from the picks, in a kernel of one workgroup after them (`run_shares`,
+or `run_columns` for the columns): gate and up together took 34.3, 50.8 and 95.3 us at 2, 4 and 8 positions with it
+before them, 34.3, 50.8 and 98.3 without, so it costs nothing that shows. Down a pair a workgroup with two rows a thread
+took 47.7, 91.1 and 181.1 at 2, 4 and 8. Gate and up shared with each position's sums in an array indexed in a loop (which the driver
+writes out at 4 sums and not at 8, `kquant_kernels::unrolled`; its registers were not looked at); written out, with each
+pair's input asked for inside its own branch and used at once, it took 42.5, 66.7 and 131.2 at 2, 4 and 8, and with a
+pair's 8 inputs asked for together the row above (89 registers, none put aside, `kbench isascan`). The do-nothing workgroups of the pairs whose expert an earlier
+position picked leave before IQ4_XS's levels are put in workgroup memory.
+
+**The form a build would take**, gate and up shared and down as built, both together on the GPU's clock (us a layer,
+one job; "together again" is the first column's case run again at the end of each length's cases):
+
+| run | together | gate and up shared | together again |
+|---|---|---|---|
+| 2 | 55.3 | 56.6 | 54.9 |
+| 3 | 71.1 | 71.8 | 69.7 |
+| 4 | 88.7 | 87.5 | 86.7 |
+| 5 | 107.1 | 111.0 | 104.7 |
+| 6 | 130.0 | 121.3 | 127.1 |
+| 8 | 171.3 | 154.1 | 169.0 |
+
+A form's place among the cases moves it by 2 to 3 us (down as built 74.1 first and 71.6 last at 8 positions). From 6
+positions on, gate and up shared take 6 to 17 us a layer off; at 2 to 5 they tie or lose. On the README's writing
+benchmark (release 0.1.8's engine, `KEYHOLE_TIMES=1`) passes that checked 6, 7 and 8 positions were 69, 37 and 137 of
+711: at some 0.3, 0.45 and 0.65 ms a pass, about 0.1 s of the reply's 11.9 s, under 1%, before the layers where the
+CPU's experts outlast the GPU's give part of it back as waiting. A run of 4 cannot get 0.3 ms by reading its experts
+once: gate and up's bound is some 1 us a layer under today's, and down does not follow its experts' bytes. Not built.
+
+**Not checked:** any form in the engine (no end-to-end run); runs of 7 in kbench; the 4-bit-experts and 8-bit files'
+kernels (IQ4_NL and Q8_0, whose step is another walk) and Flash-Next; deep in a context; why down's time follows its
+pairs (its inputs' reads, its decoding and its halving a pair were not timed apart); a down that reads each pair's
+input once for more than two rows of a thread without holding them all.
+
+## A pass past 8 positions: a capped pass would keep under 2 further drafts (2026-12-11, not built)
+
+A pass checks at most 8 positions: the head's 7 drafts and the token it drafts from (`SHORT`). On the README's writing
+benchmark (UD-IQ4_XS as the app starts it, the code prompt, 3,000 tokens of the most likely token, release 0.1.8's
+engine with `KEYHOLE_TIMES=1`), 137 of 711 passes made all 7 drafts and 94 of them kept all 7. Passes of 1 to 8
+positions took 10.1 to 22.3 ms, some 1.75 ms a further position, so two passes of 8 (44.6 ms) would be one of 16 at
+some 37: up to 8 ms for each capped pass that went on to keep 8 more drafts. That bound is reached only if those passes
+go on far, and a chain's later steps run on the head's own residual.
+
+**Measured.** With a counter built for this count and not kept in the engine (`KEYHOLE_PAST_CAP=N`, in draft.rs), where a pass's drafts stop only at the cap (its last draft
+the head's, with the confidence still at the floor; or the copy from the context going on to the cap), the head's chain
+goes on for up to N more drafts under the same rule (the product of the drafts' probabilities at 0.9 or above from the
+fourth draft on), each step on the head's own residual as in a longer run, or the copy goes on by its own rule. Nothing
+checks them; `run` scores them against the text it wrote. N = 8, a run of up to 16 positions:
+
+    KEYHOLE_PAST_CAP=8 KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_REJECT=1 \
+        $E run $MUX $C4/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD --draft 8
+
+| run: experts in VRAM, text | passes stopped only by the cap (by the copy) | of them, kept every draft | further drafts a pass made | further drafts a pass kept |
+|---|---|---|---|---|
+| 6,355, `ddb992be7a3c` | 137 (32) | 92 | 2.54 | 1.83 |
+| 6,354, `0498570cb82c` | 137 (29) | 94 | 2.35 | 1.67 |
+
+In the first run, the 92 passes by the further drafts they made, 0 to 8: 22, 20, 12, 11, 7, 6, 5, 3 and 6; by those that
+were the text: 28, 21, 17, 11, 5, 6, 1, 0 and 3. Of the passes that kept every draft, 22 would have made no eighth (its
+step's probability took the confidence under the floor), and 3 would have kept all eight more. Counted on the passes
+where no copy was found (the count's first form, `ddb992be7a3c`): 51 passes, 2.88 made, 2.20 kept. The two texts are
+the two loads' (6,354 and 6,355 experts in VRAM part at a near tie); with the count off and on in turn in one job, at
+6,355 experts both, the same 713 passes and the same text.
+
+**What it would give.** A further draft kept saves what a token costs where it would otherwise be written, some 2.8
+ms in passes of 8 and 4.0 on the reply's average, less the 1.75 ms of its position; a further draft made and not kept
+costs its position. At 1.83 kept and 0.71 not: 0.7 to 2.9 ms a capped pass, 0.06 to 0.26 s of the reply's 11.9 s, 0.5
+to 2.2%, the upper end valuing each token saved at the reply's average, where the text after a capped pass that kept
+every draft is mostly written in long passes; and before what runs past 8 positions would take (larger buffers, fewer
+experts in VRAM, kernels made for up to 16 positions, a slope past the eighth position not measured). Not built; the cost of a run of 12 and 16 on the short run's kernels was not priced.
+
+**Not checked:** drawn text (no draft past the third there); other prompts and a served session (in a real session's
+log, passes of 8 wrote 6.97 tokens each and 28% of all tokens, on UD-Q6_K_XL deep in a context); Flash-Next; a floor
+of its own for drafts past the seventh.
+
+## Where a written pass's time goes on release 0.1.8 (2026-12-11)
+
+The 0.1.8 release's engine, UD-IQ4_XS as the app starts it, the code prompt's reply of 3,000 tokens at the most likely
+token, with `KEYHOLE_TIMES=1`, one run; and the same reply without the drafting head.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_REJECT=1 \
+  $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share \
+  $E run $MUX $C/qwen4-35b/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16
+```
+
+With the head: 251.20 tok/s, 6,381 experts in VRAM serving 96.5% of the picks (RAM 3.4%, the drive 0.1%), 711 passes
+of 16.8 ms and 4.22 tokens a pass, 2,796 drafts made and 2,289 kept. Without it: 111.82 tok/s, 6,880 experts in VRAM
+(the head's file takes the room of some 500). The passes by the positions they checked, and on the GPU's clock the
+layers up to their picks, the shared and VRAM experts, the wait for the CPU's sums and the output, in ms:
+
+| positions | passes | tokens a pass | ms a pass | up to the picks | experts | idle for the CPU | output | drafting |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 33 | 1.00 | 10.1 | 5.33 | 2.11 | 0.61 | 0.85 | 0.46 |
+| 2 | 31 | 1.68 | 11.7 | 5.82 | 2.77 | 0.62 | 0.86 | 0.74 |
+| 3 | 44 | 2.64 | 13.7 | 6.60 | 3.37 | 0.77 | 0.91 | 1.19 |
+| 4 | 289 | 3.26 | 14.9 | 7.19 | 4.08 | 0.47 | 0.92 | 1.42 |
+| 5 | 71 | 4.56 | 16.9 | 7.84 | 4.92 | 0.48 | 0.91 | 2.04 |
+| 6 | 69 | 5.19 | 18.8 | 8.51 | 5.80 | 0.41 | 0.96 | 2.26 |
+| 7 | 37 | 5.70 | 20.7 | 9.30 | 6.65 | 0.33 | 0.99 | 2.62 |
+| 8 | 137 | 7.03 | 22.3 | 9.79 | 7.65 | 0.29 | 1.02 | 2.75 |
+
+A pass costs some 8.3 ms and 1.75 ms a position. The layers up to their picks are half of a pass of four and the VRAM
+experts a quarter (22 us a layer and 2.7 us an expert). 137 passes made all 7 drafts a run of 8 holds, and 94 of them
+kept every one. A prompt read right after a load waits for the drive, since RAM's experts are still being read then:
+the code prompt's 1,354 tokens went at 998.97 tok/s here, and a read is timed on text the warm-up covers or after the
+load's first seconds.
+
+**Not checked:** drawn text, the other files, a served session, a second run (one run's spread is about 1%).

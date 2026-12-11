@@ -321,3 +321,22 @@ fn fill(kernel: &str, kq: Kq, pairs: usize) -> String {
 pub fn rows_tiles(rows: usize) -> [u32; 2] {
     [(rows / ROWS_A_GROUP) as u32, 1]
 }
+
+/// `experts_rows_for` for a short run's columns (kquant_kernels::run_columns): a column of no
+/// pairs does nothing, and a pair past its column's pairs adds nothing, where a long piece's
+/// column computes its last pair again in their place. Every pair it writes has the sums
+/// `experts_rows_for` gives it.
+pub fn run_rows(kq: Kq, cols: usize, pairs: usize) -> String {
+    let zero = "    let zero = column.w;\n";
+    let mut text = experts_rows_for(kq, cols, pairs);
+    assert_eq!(text.matches(zero).count(), 1, "the kernel's source no longer takes its column's zero once");
+    text = text.replace(zero, &format!("{zero}    if (n == 0u) {{\n        return;\n    }}\n"));
+    for t in 1..pairs {
+        for v in 0..8 {
+            let line = format!("                p{t} = dot4(wv, x[xb{t} + place(u, {v}u)], p{t});\n");
+            assert_eq!(text.matches(&line).count(), 2, "a unit's add of pair {t} written twice, for units j and j + 32");
+            text = text.replace(&line, &format!("                if ({t}u < n) {{\n    {line}                }}\n"));
+        }
+    }
+    text
+}

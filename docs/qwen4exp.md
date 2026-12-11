@@ -6,8 +6,82 @@ the lab's reference and the engine were checked against it (2026-11-25); it does
 engine's speed does. For current speeds see [results/now.md](../results/now.md); the head and the vision
 encoder have their own pages ([qwen4-mtp.md](qwen4-mtp.md), [qwen4-vision.md](qwen4-vision.md)).
 
+## What holds today
+
+As of 2026-12-11, checked against the engine's code. The sections below are the model's reference as written and
+checked on 2026-11-25; the table after this section gives each one's standing. Two models have this architecture
+(`qwen4exp`) and the engine runs both on one path: Qwen3.8-Flash-Next and Qwen4-35B-A3B, the same layers made smaller
+([qwen4-35b.md](qwen4-35b.md), section 2). Their sizes, from the files' headers:
+
+| | Qwen3.8-Flash-Next | Qwen4-35B-A3B |
+|---|---|---|
+| layers: linear attention, sparse attention (layer l is attention where l mod 4 = 3) | 48: 36, 12 | 40: 30, 10; block 40 of its file is the drafting layer |
+| width; residual streams; the mixers' low rank | 2560; 4; 320 | 2048; 4; 256 |
+| linear attention: key heads, value heads, head size | 16, 48, 128 | 16, 32, 128 |
+| attention: query heads, key-value heads, head size; dims turned by RoPE | 24, 2, 256; 64 | 16, 2, 256; 64 |
+| the indexer: heads of 128; a block; the budget | 4; 4 positions; 2,048 positions | the same |
+| experts a layer; picked a token; an expert's width; the shared expert's | 512; 10; 640; 640 | 256; 8; 512; 512 |
+| the n-gram table: weights a row, type, where | 160, Q4_0, the embedding's file | 128, Q8_0, a file of its own |
+
+- **A layer** ([section 4](#4-one-token-at-position-p-start-to-end)): a mixer of the four streams, the token mixer, a
+  write-back, a second mixer, the MoE, a write-back; the output mixer stands in for the final norm. The mixers are
+  hyper-connections with a sigmoid gate a stream ([section 5](#5-the-mixer-hyper-connections-gated-residual);
+  `engine/src/qwen4_kernels/mixer.rs`).
+- **The linear attention** ([section 6](#6-the-linear-attention-layer-gated-deltanet); `qwen4_kernels/delta.rs`): a
+  convolution over the last four positions, then the gated delta rule on a 128 x 128 state a value head (decay, the
+  β-weighted correction, a sigmoid output gate), value head j reading key head j mod 16. A run of several positions
+  keeps the state after each of them in a ring of copies, so that drafts not kept are taken back (`k::RING`).
+- **The sparse attention** ([section 7](#7-the-sparse-attention-layer-and-its-indexer); `qwen4_kernels/attention.rs`,
+  `indexer.rs`): a query reads the positions of the indexer's 512 best blocks of four and the tail of its own; below
+  2,051 positions it reads every block, dense and causal. Past 2,050 the engine attends as the model does
+  ([results/qwen.md](../results/qwen.md), "The indexer").
+- **The n-gram layer** ([section 8](#8-the-n-gram-lookup-layer-1-only)): at layer 1 only, 16 rows of a hashed table (8
+  heads on the last two tokens, 8 on the last three), gated a stream and convolved with dilation 3. The CPU hashes the
+  tokens and reads the rows from the drive for every token (`qwen4/rows.rs`, `rows_ask`); the GPU computes the update
+  (`qwen4_kernels/ple.rs`).
+- **The MoE** ([section 9](#9-the-moe-every-layer); `qwen4_kernels/router.rs`, `experts.rs`): the router's softmax
+  over every expert, the 10 (8) best renormalized, and the shared expert behind a sigmoid of its own.
+
+**Where it is computed** (the module documentation of `engine/src/qwen4.rs`):
+- **The GPU** (Vulkan through wgpu, `engine/src/qwen4_kernels/`): every fixed weight, all in VRAM (4.61 GB on
+  Flash-Next's 4-bit file, [section 12](#12-what-a-token-costs-here); about 2.5 GB on Qwen4-35B-A3B's 8-bit file);
+  every layer up to the experts' input and the router's picks; the state (the linear attention's matrices and windows,
+  the n-gram layer's history, the keys and values); the shared expert, the experts VRAM holds, the output mixer and
+  the logits.
+- **The CPU**: each token's embedding row and its 16 n-gram rows, read from the model's files (Qwen4-35B-A3B's words
+  keep the embedding table in RAM, `KEYHOLE_TABLE=1`); the experts held in locked RAM (`engine/src/cpu.rs`, with
+  AVX-512 or AVX2, `simd.rs`); and the reads from the drive of the experts neither holds (`store.rs`). On Flash-Next
+  exact mode waits for them and the default mode stands in for them; Qwen4-35B-A3B's files in 4 to 6 bits fit VRAM
+  and RAM, and no token reads the drive ([results/now.md](../results/now.md)).
+- **Keys and values** are kept in 32 bits ([section 11](#11-state)); past a context of 131,072 Qwen4-35B-A3B's words
+  keep them in 16 bits (`KEYHOLE_KV16`), and its exact words keep the old positions' in RAM, which the GPU reads over
+  the card's link (`KEYHOLE_KVRAM`, `engine/src/qwen4/kvram.rs`).
+
+## The sections, by standing
+
+"Holds": what the engine does today, as the section says.
+
+| section | standing |
+|---|---|
+| [1. Names and conventions](#1-names-and-conventions) | holds: the notation the engine's code follows (`qwen4.rs` cites this page's sections) |
+| [2. Formats in the file](#2-formats-in-the-file) | holds for Flash-Next's 4-bit file; the engine reads more types since: the 8-bit files and unsloth's K-quant and IQ4_XS files of Qwen4-35B-A3B ([quants.md](quants.md)) |
+| [3. Constants](#3-constants) | holds for Flash-Next; Qwen4-35B-A3B's sizes are in the table above |
+| [4. One token at position p, start to end](#4-one-token-at-position-p-start-to-end) | holds (`qwen4/step.rs`, `qwen4_kernels/`) |
+| [5. The mixer (hyper-connections, "gated residual")](#5-the-mixer-hyper-connections-gated-residual) | holds (`qwen4_kernels/mixer.rs`) |
+| [6. The linear-attention layer (Gated DeltaNet)](#6-the-linear-attention-layer-gated-deltanet) | holds (`qwen4_kernels/delta.rs`) |
+| [7. The sparse-attention layer and its indexer](#7-the-sparse-attention-layer-and-its-indexer) | holds (`qwen4_kernels/attention.rs`, `indexer.rs`) |
+| [8. The n-gram lookup (layer 1 only)](#8-the-n-gram-lookup-layer-1-only) | holds (`qwen4_kernels/ple.rs`, `qwen4/rows.rs`) |
+| [9. The MoE (every layer)](#9-the-moe-every-layer) | holds (`qwen4_kernels/router.rs`, `experts.rs`, `cpu.rs`) |
+| [10. Where the code left me unsure, and where the two implementations differ](#10-where-the-code-left-me-unsure-and-where-the-two-implementations-differ) | history of 2026-11-25; positions past 2,050 were checked since ([results/qwen.md](../results/qwen.md), "The indexer") |
+| [11. State](#11-state) | holds as sizes; 16-bit keys and values and old ones in RAM past 131,072 on Qwen4-35B-A3B (above) |
+| [12. What a token costs here](#12-what-a-token-costs-here) | holds as Flash-Next's bytes; its times are estimates of 2026-11-25, today's are in [results/now.md](../results/now.md) |
+| [13. For the engine: what to watch](#13-for-the-engine-what-to-watch) | holds: the traps the engine was built around |
+| [14. How this was checked (2026-11-25)](#14-how-this-was-checked-2026-11-25) | holds as the gate's first record; the gates and hashes of today are in [CONTRIBUTING.md](../CONTRIBUTING.md), "The gates" |
+
 Sections:
 
+- [What holds today](#what-holds-today)
+- [The sections, by standing](#the-sections-by-standing)
 - [1. Names and conventions](#1-names-and-conventions)
 - [2. Formats in the file](#2-formats-in-the-file)
 - [3. Constants](#3-constants)
@@ -402,10 +476,11 @@ in the report.)
   experts (1.3 GB) but not this. The engine's Q8_0 kernel reads 540 GB/s from VRAM
   (`results/archive/engine.md`, `engine kernels`), so the fixed weights alone take 8.5 ms a token
   on this card: no token can be faster. From RAM, at the 46 to 58 GB/s the engine's CPU
-  experts reach, it would be 80 to 100 ms, so all of it belongs in VRAM. 4.61 GB of fixed
+  experts reached then (61 to 63 GB/s since: [results/now.md](../results/now.md)), it would be 80 to 100 ms, so all of it belongs in VRAM. 4.61 GB of fixed
   weights plus about 1 GB of state and buffers at 32K positions leaves about 10 GB of
   VRAM for experts: about 3,600 of the 24,576 (15%). A computed estimate, not a
-  measurement.
+  measurement. (Measured since: 2,307 to 2,775 at the loads of 2026-12-04, with the drafting head;
+  [results/qwen.md](../results/qwen.md), "What holds today".)
 - **The experts are small:** 2.76 MB each, 480 a token. One read from the SSD is 2.76 MB;
   gpt-oss-120b's was 13.25 MB.
 - **On the CPU:** the n-gram hash (integer arithmetic on three token ids), the table rows

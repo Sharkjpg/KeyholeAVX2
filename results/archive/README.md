@@ -56,3 +56,9 @@ MORN35=$MAIN/models/Ornith-1.5-35B-A3B-GGUF/Ornith-1.5-35B-Q4_K_M.gguf    # Orni
 VORN=$MAIN/models/Ornith-1.5-122B-GGUF/mmproj-Ornith-1.5-122B-BF16.gguf   # Ornith-1.5-122B's vision part
 VORN35=$MAIN/models/Ornith-1.5-35B-A3B-GGUF/mmproj-Ornith-1.5-35B-BF16.gguf   # Ornith-1.5-35B-A3B's vision part
 ```
+
+## Earlier states of pages that are kept current
+
+| file | what it holds |
+|---|---|
+| [now-qwen4-35b-to-0.1.7.md](now-qwen4-35b-to-0.1.7.md) | the Qwen4-35B-A3B section of [../now.md](../now.md) as it stood on 2026-12-10: the rounds of 2026-12-05 to 2026-12-10, each with its builds and tables |

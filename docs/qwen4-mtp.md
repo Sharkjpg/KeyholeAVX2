@@ -6,8 +6,81 @@ records, and the early ones were written before the engine had the head. Current
 mode `qwen` runs with the head wherever its file is (`KEYHOLE_HEAD=0` turns it off); today's speeds are in
 [results/now.md](../results/now.md) and "The head in a session" in [results/qwen.md](../results/qwen.md).
 
+## What holds today
+
+As of 2026-12-11, checked against the engine's code (`engine/src/qwen4/draft.rs`, `lookup.rs`, `step.rs`, `open.rs`)
+and the launchers (`chat.sh`, `app/engine/modes.mjs`); the numbers are those of [results/now.md](../results/now.md) and of
+"What holds today" in [results/qwen4-35b.md](../results/qwen4-35b.md#what-holds-today) and
+[results/qwen.md](../results/qwen.md#what-holds-today). The table after this section gives each section's standing.
+
+**The head** is one sparse-attention layer with experts of its own, run on the model's last residual and the next
+token's embedding, and again on its own residual for each further draft ([section 3](#3-what-it-computes)). The engine
+runs it on the GPU with the model's own kernels (`head_run`), keeps its cache as an attention layer's, and the CPU
+decodes a token's row of its embedding from the head's file in RAM. Both models have one:
+
+| | Qwen3.8-Flash-Next | Qwen4-35B-A3B |
+|---|---|---|
+| the head's file | `mtp-Qwen3.8-Flash-Next-Q4_0.gguf` ([section 2](#2-the-file)) | `mtp-Qwen4-35B-A3B-Q8_0.gguf`, unsloth's release of 2026-12-07; the words of the files in 4 to 6 bits take its 4-bit copy made on this PC, where it is there ([qwen4-35b.md](qwen4-35b.md) sections 7 and 9) |
+| where it is on | `qwen` (never waiting, the default) and `qwen-exact`, where its file is (`KEYHOLE_HEAD=0`: off) | every word, where its file is |
+| drafts a pass | 3 at most (`DRAFT`, `engine/src/qwen4.rs`) | 3 on the 8-bit files; up to 7 on the files in 4 to 6 bits (`--draft 8`, cut to a run of 8 positions less the pass's own token) |
+| the confidence a pass drafts on at (the product of its drafts' probabilities among the head's ten best) | 0.3 never waiting; exact 0.7, and 0.8 where the reply is drawn and no call is being written (`SURE`, `SAMPLED`) | the 8-bit files as Flash-Next; the files in 4 to 6 bits the first three drafts from 0.5 (`KEYHOLE_SURE`, `KEYHOLE_SURE_DRAWN`), the later ones at 0.9 (`KEYHOLE_DEEP`), and none past the third where the reply is drawn and no call is being written |
+| the head's logits over a list of tokens | no: over all 248,320 (measured, and not kept as the default) | the first 65,536 and the special tokens (`KEYHOLE_HEAD_LIST=65536`) |
+| drafts copied from the context | in `qwen-exact` | in every exact word |
+| rejection sampling where the reply is drawn | off | in the exact words (`KEYHOLE_REJECT=1`) |
+
+- **A pass** ([section 12](#12-the-drivers-rules-for-the-engine); `Qwen4::write` in `step.rs`, `Qwen4::drafts` in
+  `draft.rs`): the head drafts while its confidence holds; the model checks the pass's token and its drafts in one run
+  of up to 8 positions, each with a step's bits ([section 13](#13-a-checking-run-as-the-engine-now-runs-it-and-what-it-shares-2026-11-25-night)).
+  The pass keeps the drafts that the model's own token, or the caller's draw, agrees with, in order, and writes the
+  model's token where they part. What is not kept is taken back: its positions leave the caches, and the recurrent
+  layers' state is the copy kept after the last position that stays, one copy a draft (`k::RING`). With a step's
+  logits and a fixed seed the text is the text without the head ([section 14](#14-the-head-under-the-servers-sampling-and-what-a-pass-costs-where-a-token-never-waits-2026-11-27)).
+  With `KEYHOLE_REJECT=1` a drawn reply's drafts are drawn from the head's ten best and kept by rejection sampling: the
+  reply is distributed as without the head, and a seed gives another text.
+- **Behind the output**: the head's catch-up of a checking run's positions runs on the GPU behind the run's output,
+  while the CPU reads the logits; so does the next pass's first draft step, on a guess of the most likely token
+  (`KEYHOLE_GUESS`, both models; [results/qwen-kernels.md](../results/qwen-kernels.md#built-the-first-draft-step-on-a-guess-keyhole_guess)).
+  Where the head's list is used, its further steps run on the GPU one after another with no word from the CPU between
+  them (`Chain`, `KEYHOLE_CHAIN`; [results/qwen4-35b.md](../results/qwen4-35b.md#a-passs-draft-steps-in-a-chain-on-the-gpu-and-the-turnaround-between-two-passes-2026-12-08)).
+  The CPU keeps by its own rule exactly the drafts it would have made.
+- **Drafts copied from the context** (`lookup.rs`, built on 2026-12-04, section 13): where the context's last 2 to 32
+  tokens were seen before, the tokens that followed are proposed, up to 7 a pass, while the chance the engine counts by
+  the match's length stays at its floor; a long match drafts with no step of the head's.
+
+**The numbers that stand.** Qwen4-35B-A3B's UD-IQ4_XS file, release 0.1.8, the code prompt's reply of 3,000 tokens:
+249.40 tok/s with the head, 111.82 without; 711 passes of 16.8 ms, 4.22 tokens a pass; of a pass of four positions'
+14.9 ms, drafting 1.42; on the code reply at 0.1.8, 2,289 of the head's 2,796 drafts kept. Where the reply is drawn,
+1.8 to 2.2 tokens a pass, 142 to 174 tok/s on the 4-bit-experts file; rejection sampling some 2.5% more on the same
+passes. Flash-Next, release 0.1.3 (2026-12-08): the code reply of 3,000 tokens at 61.47 tok/s never waiting and 36.00
+exact, with the head; Claude Code sessions 53.8 tok/s, 3.19 tokens a pass, 79% of the drafts kept (2026-12-04); the
+code reply of 250 tokens without the head 50.6 to 50.9 (2026-11-30).
+
+## The sections, by standing
+
+"Holds": what the engine does today, as the section says. What lost has its record in
+[negative-results.md](negative-results.md), "Several tokens a pass".
+
+| section | standing |
+|---|---|
+| [1. In one paragraph](#1-in-one-paragraph) | holds as a description of the head; its "In short" is the estimate of 2026-11-25 |
+| [2. The file](#2-the-file) | holds: Flash-Next's head file; Qwen4-35B-A3B's is in [qwen4-35b.md](qwen4-35b.md) section 7 |
+| [3. What it computes](#3-what-it-computes) | holds (`draft.rs`, `head_run`) |
+| [4. How llama.cpp uses it](#4-how-llamacpp-uses-it) | a reading of llama.cpp b12675, which section 12 turned into the engine's rules |
+| [5. The DFlash draft, and how it differs](#5-the-dflash-draft-and-how-it-differs) | a study, not built: measured once in llama.cpp (section 6) and not pursued ([results/models.md](../results/models.md)) |
+| [6. Measured with llama.cpp](#6-measured-with-llamacpp) | history: llama.cpp's runs of 2026-11-25 |
+| [7. The lab's reference of the head, and what our exact model accepts](#7-the-labs-reference-of-the-head-and-what-our-exact-model-accepts) | holds: `lab/qwen4_mtp.py` is the head's reference |
+| [8. What it would buy in our engine, and what it would take](#8-what-it-would-buy-in-our-engine-and-what-it-would-take) | history: the plan of 2026-11-25, built since |
+| [9. Not checked](#9-not-checked) | of 2026-11-25; sampling was measured since (section 14), and rejection sampling built for Qwen4-35B-A3B |
+| [10. Recommendation](#10-recommendation) | history: what was advised before the head was built |
+| [11. The head's check file, for the engine](#11-the-heads-check-file-for-the-engine) | holds: what `engine mtp` meets; Qwen4-35B-A3B's in [qwen4-35b.md](qwen4-35b.md) section 7 |
+| [12. The driver's rules, for the engine](#12-the-drivers-rules-for-the-engine) | holds as the engine's rules; the floors and the depth as above, rejection sampling built where the reply is drawn |
+| [13. A checking run as the engine now runs it, and what it shares (2026-11-25, night)](#13-a-checking-run-as-the-engine-now-runs-it-and-what-it-shares-2026-11-25-night) | its short runs hold; its arithmetic is of its day; the copied drafts it proposed were built on 2026-12-04 (`lookup.rs`) |
+| [14. The head under the server's sampling, and what a pass costs where a token never waits (2026-11-27)](#14-the-head-under-the-servers-sampling-and-what-a-pass-costs-where-a-token-never-waits-2026-11-27) | history: its loss in the default mode was overturned on 2026-11-30; of the lighter head it priced, the list of tokens was built (`KEYHOLE_HEAD_LIST`) and the experts in 2 bits were not |
+
 Sections:
 
+- [What holds today](#what-holds-today)
+- [The sections, by standing](#the-sections-by-standing)
 - [1. In one paragraph](#1-in-one-paragraph)
 - [2. The file](#2-the-file)
 - [3. What it computes](#3-what-it-computes)
@@ -446,6 +519,8 @@ PY=$PYCPU; bash "$MAIN/rig.sh" qwen-mtp 60 $PY -I lab/qwen4_mtp.py accept $C/qwe
 
 ## 8. What it would buy in our engine, and what it would take
 
+*History (2026-11-25): the plan, priced before the head was built; the head is in the engine since, and what it does today is in "What holds today" at the top of this page.*
+
 **Where a token's time goes now** (`results/qwen.md`, the run of stages 2 and 3, exact):
 57 ms, 17.3 tok/s: GPU and hand-offs G = 15.4 ms (8.4 of it the fixed 4.61 GB at 488 GB/s),
 CPU experts C = 17.8 ms (311 experts of RAM), SSD S = 23.8 ms (31 experts read and waited
@@ -606,7 +681,8 @@ python -I lab/qwen4_mtp_check.py speed $C/qwen-mtp/mtp-check-prose.bin $C/qwen-m
   head's forward here is llama.cpp's reading, confirmed only by the lab drafting what
   llama.cpp drafts.
 - Positions past 2,050, where the head's indexer would pick blocks (the lab refuses them).
-- Sampling at a temperature, and `--spec-draft-sampling probabilistic`.
+- Sampling at a temperature, and `--spec-draft-sampling probabilistic`. (Since: the head drawn as the server draws, §14;
+  rejection sampling built for Qwen4-35B-A3B's exact words, "What holds today" above.)
 - Thinking on: every request had thinking off, and a reasoning model writes most of a coding agent's
   tokens as thinking, which reads like prose.
 - Acceptance beyond these short replies: 39 passes of the big model in llama.cpp, 94 reply
@@ -767,7 +843,9 @@ without the head for the same seed (llama.cpp's `common_sampler_sample_and_accep
 rejected draft takes no draw of its own). The other way, rejection sampling against the
 head's distribution (llama.cpp's `--spec-draft-sampling probabilistic`, Leviathan et al. and
 Chen et al. in `docs/prior-art.md`), keeps the distribution too but not the seed's text and
-needs the head's probabilities; not needed. Acceptance at a temperature was not measured.
+needs the head's probabilities; not needed. Acceptance at a temperature was not measured. (Built since
+2026-12-10 behind `KEYHOLE_REJECT=1`, which the app and `chat.sh` set for Qwen4-35B-A3B's exact words with the head:
+some 2.5% more written on the same passes; [results/qwen4-35b.md](../results/qwen4-35b.md), "What holds today".)
 
 *What sampling leaves of it, measured without the head (2026-11-26).* A greedy
 draft can only be accepted where the main model's draw is its most likely token. The
@@ -827,7 +905,8 @@ only accepted positions (refused tokens are not the text).
 ten best (the softmax of `logp_s` of the check file, llama.cpp's `--spec-draft-p-min`
 quantity), says how likely the draft is accepted. Rule: **draft step j while the product of
 p over steps 1 … j stays at 0.7 or above, at most 3; when p₁ is below 0.7, draft nothing and
-take a plain step** (no batch at all).
+take a plain step** (no batch at all). (The engine's floors today: 0.7 exact and 0.3 never waiting (`SURE`), 0.8 exact
+where a drawn reply is not a call (`SAMPLED`), and 0.5 on Qwen4-35B-A3B's files in 4 to 6 bits; "What holds today" above.)
 
 - Why 0.7: a further draft pays when the chance that it and all before it are accepted
   exceeds the time it adds over the time a written token costs in the pass so far. With §8's
@@ -861,7 +940,8 @@ take a plain step** (no batch at all).
   no call is being written. Six drafts so wrote the code reply 5% faster than three, but with the
   Swift adapter 2% slower, and prose and the scripted session no faster; the default stays three.
   On Qwen4-35B-A3B with the head of 2026-12-07, whose later drafts are kept more often, up to 8 at
-  a floor of 0.9 wrote the code reply 3 to 4.6% faster, and the app starts the files in 4 or 5
+  a floor of 0.9 (`--draft 8`; the engine makes 7 at most, a run of 8 positions less the pass's token) wrote the code
+  reply 3 to 4.6% faster, and the app starts the files in 4 to 6
   bits so (`results/qwen4-35b.md`, "Deeper drafts with the head of 2026-12-07"); the engine's
   default stays three.
 
@@ -1142,4 +1222,5 @@ request, against the code reply's 96); the moves' share of the code pass's waits
 beside the default); more than one run of each pair but the code reply's in the default mode
 (each pair there is two texts); the head with fewer than three drafts at most under sampling;
 thinking against calls at the server's sampling; anything past 5,800 positions; the lighter head
-itself (priced above, not built).
+itself (priced above, not built; its output over a list of tokens was built since,
+`KEYHOLE_HEAD_LIST`, on by default for Qwen4-35B-A3B's words only, and its experts in 2 bits were not).

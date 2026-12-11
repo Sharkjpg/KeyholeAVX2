@@ -5,7 +5,8 @@ the same layers in the same order, hyper-connections, the n-gram layer, the spar
 indexer and a drafting head, with fewer and narrower parts. The engine runs it on Flash-Next's path,
 exact and never waiting, with and without its head; this page says what differs from Flash-Next,
 what the engine does about it, how the result was checked against the lab's reference, and what was
-not checked. The speeds are in [results/qwen4-35b.md](../results/qwen4-35b.md). This page cites
+not checked. The speeds of the day are in [results/now.md](../results/now.md); every measurement is in
+[results/qwen4-35b.md](../results/qwen4-35b.md), read from its "What holds today". This page cites
 [qwen4exp.md](qwen4exp.md) as "Flash §n".
 
 Sections:
@@ -40,9 +41,8 @@ Every tensor is Q8_0 but for the norms, the router, the convolutions and the rec
 vectors (F32), the n-gram layer's convolution (`ple_conv1d`, F16) and the indexer's two projections
 (BF16): 553 Q8_0 tensors, 335 F32, 22 BF16 and one F16 in the first file. No type is new to the
 engine: Flash-Next's 8-bit file has the same ones ([results/qwen-q8.md](../results/qwen-q8.md)).
-The same repository's smaller files, unsloth's UD-Q4_K_M, UD-Q5_K_M and UD-IQ4_XS, hold the
-experts and some fixed weights in K-quants and IQ4_XS: [quants.md](quants.md) says how the engine
-runs them.
+The same repository's six smaller files, unsloth's UD files, hold the experts and some fixed weights
+in K-quants and IQ4_XS: [quants.md](quants.md) says what they hold, how close and how fast each is.
 
 `MQ4` in the commands below is the first file, `HEAD4` the head's file, `C4` is
 `results/cache/qwen4-35b`; the other variables are those of [results/README.md](../results/README.md).
@@ -110,8 +110,7 @@ the file of Ornith-1.5-122B (a model the engine no longer runs) had none (result
 Its pre-tokenizer is `qwen4`, which Flash-Next's file names `qwen35`. llama.cpp (master, December 2026)
 splits `qwen4` text with the same expression as `qwen35` and sets `ignore_merges`: a piece that is a
 token of the vocabulary as a whole is that token, without its merges. The engine does the same for
-`qwen4` (`tokenizer.rs`, `whole`). The local llama.cpp (b12675) does not load the file, so its tokens
-were not compared with llama.cpp's; what was compared is in section 9.
+`qwen4` (`tokenizer.rs`, `whole`). Its tokens were not compared with llama.cpp's (section 11).
 
 ## 5. The chat format
 
@@ -140,7 +139,7 @@ by the order of the calls they answer when every result names a call of the turn
 keeps the order they were sent in (clients send them in that order).
 
 When a reply thinks to its cap, the server closes the thinking with Flash-Next's close,
-`\n</think>\n\n` (`qwen::CLOSE`); section 9 says what was not checked about it.
+`\n</think>\n\n` (`qwen::CLOSE`); section 11 says what was not checked about it.
 
 ## 6. The gate
 
@@ -149,7 +148,8 @@ As Flash-Next's (Flash §14, [CONTRIBUTING.md](../CONTRIBUTING.md), "The gates")
 verify` holds the engine's experts' inputs, picks and log-probabilities at every position and layer
 against it. The reference reads every size from the header (section 2); nothing else in it changed.
 The commands, the files' hashes and every result are in
-[results/qwen4-35b.md](../results/qwen4-35b.md), "The gate". In short:
+[results/qwen4-35b.md](../results/qwen4-35b.md), "The gate"; each file's gate hash is in
+[results/now.md](../results/now.md). In short, for the 8-bit file:
 
 - the 46-token prose prompt of Flash-Next's gate: all 1,840 picks of 8 the lab's, the same most
   likely token at 46 of 46, KL −1.2e-9, the experts' input within 1.6e-6 of its size; one token at a
@@ -179,14 +179,20 @@ pinned, the code reply with it and without it are the same 250 tokens.
 What the model accepts, on the same 94 positions (`lab/qwen4_mtp_check.py accept`): α₁ = 41/47 =
 0.872, α₂ = 15/41 = 0.366, α₃ = 3/15 = 0.200; walked along the reply, drafts of one write 1.88
 tokens a pass, of two or three 2.14. Flash-Next's head has 0.766, 0.600 and 0.700 on its own prose
-request ([qwen4-mtp.md](qwen4-mtp.md) §7): this one's first draft is better and its later ones
-much worse. The engine's driver drafts up to three a pass and keeps going while the head is
-confident; it wrote 2.14 tokens a pass in exact mode on the code reply and 2.55 never waiting.
+request ([qwen4-mtp.md](qwen4-mtp.md) §7): this one's first draft was better and its later ones
+much worse.
 
-The head can be trained further on the model's own replies (`lab/headtrain.py`, with the engine's `dump`): on
-held-out replies its drafts were kept a point more often and its confidence came nearer the model's, but the engine
-wrote no faster with it, at the app's floor or at its own ([results/qwen4-35b.md](../results/qwen4-35b.md),
-"The drafting head trained on the model's own replies").
+That check and those figures are of the head's release before 2026-12-07. The release of 2026-12-07, which the app
+downloads (section 1), keeps its later drafts more often: 13.8% more was written on a drawn chat reply than with the
+release before ([results/qwen4-35b.md](../results/qwen4-35b.md), "The drafting head of 2026-12-07"); the record does
+not hold it against the lab's. The words of the files in 4 to 6 bits draft up to 7 tokens a pass while the head is
+confident (`--draft 8`; [results/now.md](../results/now.md), "The defaults"); on release 0.1.8, UD-IQ4_XS's code reply
+kept 2,289 of 2,796 drafts, 4.22 tokens a pass ([results/qwen4-35b.md](../results/qwen4-35b.md), "Where a written
+pass's time goes on release 0.1.8"). The 8-bit file's words draft up to three.
+
+Trained further on the model's own replies (`lab/headtrain.py`, with the engine's `dump`), the head's drafts were kept
+under a point more often (77.99% for 77.14%) and the engine wrote no faster with it; the app keeps the stock head
+([results/qwen4-35b.md](../results/qwen4-35b.md), "What holds today").
 
 ## 8. Pictures
 
@@ -196,11 +202,9 @@ The vision part (`mmproj-F16.gguf`, 899,283,200 bytes) is Flash-Next's encoder (
 tensors); Flash-Next's is Q8_0. The model's chat template writes a picture with Flash-Next's macro,
 `<|vision_start|><|image_pad|><|vision_end|>`, so the server places it as for Flash-Next.
 
-**Built (2026-12-04).** The encoder reads F16 matrices as stored, two weights a word, as it reads
-BF16 ones (`Kind::F16`, `LOAD_F16`: `unpack2x16float`, each weight its exact f32), and vectors in F16
-as well as F32 (the patch embedding). A unit test holds the F16 products to the products of the same
-weights widened to f32, to the bit, subnormal weights included. Served, `chat.sh`'s words and the
-app's give the engine `--vision` where the file is ([qwen4-vision.md](qwen4-vision.md) section 14).
+**Built (2026-12-04).** The encoder reads F16 matrices and vectors as stored, each weight its exact
+f32, held to the bit by a unit test ([qwen4-vision.md](qwen4-vision.md) section 14); `chat.sh`'s words
+and the app's give the engine `--vision` where the file is.
 
 | the four test pictures (tokens) | the engine against the lab: relative difference, smallest cosine |
 |---|---|
@@ -229,56 +233,51 @@ checked there and for this model's text), video, and llama.cpp's rows for this f
 
 The launchers' word `qwen4-35b-q4` (the app's "Exact, 4-bit experts") runs the model from a file made
 once on this PC out of the 8-bit one: the routed experts in IQ4_NL, the packing Flash-Next's own file
-holds its experts in, and every other tensor as the 8-bit file has it. llama.cpp's `llama-quantize`
-makes it (b12977 here; 7 minutes, no download):
+holds its experts in, and every other tensor as the 8-bit file has it: the 123 tensors of the experts
+change and nothing else. Its first part, `Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf`, is
+21.7 GB for the 8-bit file's 38.2, and its second is the 8-bit file's n-gram table, byte for byte.
+The drafting head has a 4-bit copy too, which the word uses where it is there (a draft step 1.0 to 1.2
+ms for 1.7, 5,143 experts in VRAM for 4,758: 385 more).
+
+The engine makes both files itself, and the app's **Make** runs it (no llama.cpp needed): `keyhole-engine
+make experts-iq4nl $D/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf OUT` (33 s here; its second part is the
+8-bit file's own, which the app links) and `keyhole-engine make head-q4 $D/mtp-Qwen4-35B-A3B-Q8_0.gguf
+OUT` (under a second), `D` being `models/Qwen4-35B-A3B-GGUF`. Its IQ4_NL and Q4_0 follow ggml's own C
+code step for step, and each file was compared whole with what llama.cpp's `llama-quantize` (b12977)
+makes from the same file ([results/made-files.md](../results/made-files.md); the files' SHA-256 are in
+[results/models.md](../results/models.md)), by these commands (445 s and 3.5 s):
 
 ```
-D=models/Qwen4-35B-A3B-GGUF
-llama-quantize --allow-requantize --keep-split --tensor-type ffn_gate_exps=iq4_nl --tensor-type ffn_up_exps=iq4_nl     --tensor-type ffn_down_exps=iq4_nl $D/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf $D/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL Q8_0 16
-```
-
-It writes `Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00001-of-00002.gguf` (21.7 GB for the 8-bit file's 38.2)
-and a second part that is the 8-bit file's n-gram table, byte for byte. The drafting head has a 4-bit
-copy too, which the word uses where it is there (a draft step 1.0 to 1.2 ms for 1.7, 385 experts
-more in VRAM; 3 s to make):
-
-```
+llama-quantize --allow-requantize --keep-split --tensor-type ffn_gate_exps=iq4_nl --tensor-type ffn_up_exps=iq4_nl --tensor-type ffn_down_exps=iq4_nl $D/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf $D/Qwen4-35B-A3B-Q8_0-experts-IQ4_NL Q8_0 16
 llama-quantize --allow-requantize --output-tensor-type q4_0 --token-embedding-type q4_0 $D/mtp-Qwen4-35B-A3B-Q8_0.gguf $D/mtp-Qwen4-35B-A3B-Q4_0.gguf Q4_0 16
 ```
- With `--dry-run` it says what
-it would change: the 123 tensors of the experts and nothing else.
-
-The engine makes the same two files itself, byte for byte, and the app's **Make** runs it (no llama.cpp
-needed): `keyhole-engine make experts-iq4nl $D/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf OUT` (33 s here;
-its second part is the 8-bit file's own, which the app links) and `keyhole-engine make head-q4
-$D/mtp-Qwen4-35B-A3B-Q8_0.gguf OUT` (under a second). Its IQ4_NL and Q4_0 follow ggml's own C code step for
-step, and each file was compared whole with llama-quantize's
-([results/made-files.md](../results/made-files.md)).
 
 What it changes for the engine: nothing in the code (it reads IQ4_NL experts as Flash-Next's), and
-where the experts are. An expert is 1.77 MB for 3.34, so VRAM holds about 5,000 of the 10,240 where
-it held 2,600, and serves 86 to 93% of a token's picks for 62 to 77%; RAM holds every other expert in
-16 GB, and no token reads the drive. The CPU, which computed a third of a token's experts at RAM's
-rate, computes a tenth of them, and the reply is written at 98 to 120 tok/s for the 8-bit file's 66
-to 77 (600 tokens after a session-like prompt and after the code prompt;
-[results/qwen4-35b.md](../results/qwen4-35b.md), "The experts in 4 bits").
+where the experts are. An expert is 1.77 MB for 3.34, so VRAM holds 4,758 to 6,047 of the 10,240
+where it held 2,519 to 3,202, and serves 86 to 93% of a token's picks for 62 to 77%; RAM holds every
+other expert in 16 GB, and no token reads the drive. The CPU's experts fell from 6.0 to 6.9 ms a pass
+of one position to 0.7 to 2.3, and on the day it was made the reply was written at 98 to 120 tok/s for
+the 8-bit file's 66 to 77 (600 tokens after a session-like prompt and after the code prompt;
+[results/qwen4-35b.md](../results/qwen4-35b.md), "The experts in 4 bits"). Its speeds since are in
+[results/now.md](../results/now.md).
 
 What it costs: the experts are no longer the 8-bit file's. Against the lab's reference of the same
 file the engine is exact as for any file (the gate: all 1,840 picks, KL 1.3e-9, `7b1ae35bde8da98a`).
 Against the 8-bit file's own run the most likely token is the same at 96.8% of the positions on
-code and 97.6% on prose, with a mean KL of 1.7e-2 and 3.9e-2: about what never waiting costs
-Flash-Next against its exact mode. What that means for the model's work was not measured.
+code and 97.6% on prose, with a mean KL of 1.68e-2 and 3.86e-2: about what never waiting costs
+Flash-Next against its exact mode ([quants.md](quants.md) has it beside unsloth's files, on a later
+kept run). What that means for the model's work was not measured.
 
-With it the word sets two switches of the engine: `KEYHOLE_HALVES=0` (a pass's checking run in one
-piece: with little left for the CPU, a run in two halves reads the layers' weights twice for
-nothing) and, as the 8-bit words do, `KEYHOLE_HEAD_LIST=65536` (the head's drafts over the
-vocabulary's first 65,536 tokens and the special ones: a draft step reads a quarter of its output
-matrix; the model checks every draft, so the text is the same). The 8-bit words set `KEYHOLE_WARM=64`
-in place of the first: there the GPU waits for the CPU in every layer and reads the next layer's
-weights into its cache meanwhile. The files in 4 and 5 bits set `KEYHOLE_WARM=share`: the same
-warm-up, but only in the runs where the CPU computes a fifth of the picks or more, which is where a
-long context's keys have taken most of the experts' VRAM (`results/qwen4-35b.md`, "The cache warm-up
-where VRAM holds few experts"); it changes no bit.
+With it the word sets `KEYHOLE_HALVES=0` (a pass's checking run in one piece: with little left for the
+CPU, a run in two halves reads the layers' weights twice for nothing) and, as the 8-bit words do,
+`KEYHOLE_HEAD_LIST=65536` (the head's drafts over the vocabulary's first 65,536 tokens and the special
+ones: a draft step reads a quarter of its output matrix; the model checks every draft, so the text is
+the same). The 8-bit words set `KEYHOLE_WARM=64`: there the GPU waits for the CPU in every layer and
+reads the next layer's weights into its cache meanwhile. The files in 4 to 6 bits set
+`KEYHOLE_WARM=share`: the same warm-up, but only in the runs where the CPU computes a fifth of the
+picks or more, which is where a long context's keys have taken most of the experts' VRAM
+(`results/qwen4-35b.md`, "The cache warm-up where VRAM holds few experts"); it changes no bit. The
+words' other switches are listed in [results/now.md](../results/now.md), "The defaults".
 
 Past a context of 131,072 the word also sets `KEYHOLE_KVRAM=1`, as every exact mode of this model does: the old
 positions' keys and values in RAM past a cache of 81,920 positions, exact, so that no more experts leave VRAM for
@@ -317,23 +316,24 @@ app's **Make** runs ([results/made-files.md](../results/made-files.md)). A tenso
 882 tensors, 793 are the stock 4-bit file's bytes, and the others are the edit's (the attention's,
 the linear attention's and the shared and routed experts' down projections, in layers 8 to 33 only)
 and `ssm_a`, one unit in the last place apart in a few of its values. The word uses the stock
-model's 4-bit head and vision part. It writes 138 to 140 tok/s on the code reply
-([results/qwen4-35b.md](../results/qwen4-35b.md), "An uncensored copy").
+model's 4-bit head and vision part. It wrote 138.48 and 139.93 tok/s on the code reply on 2026-12-04,
+the stock file 129.37 in the same sitting on another text ([results/qwen4-35b.md](../results/qwen4-35b.md),
+"An uncensored copy"). It has no gate hash of its own in the record.
 
 ## 11. Not checked
 
-- **The tokenizer against llama.cpp or transformers.** The local llama.cpp does not load the file and
-  the model's own tokenizer files were not downloaded. Whether `ignore_merges` gives other ids than
+- **The tokenizer against llama.cpp or transformers.** The model's own tokenizer files were not
+  downloaded, and llama.cpp's tokens were not compared. Whether `ignore_merges` gives other ids than
   Flash-Next's tokenizer on real text was not counted; `tokcheck` was not run on this file.
-- **The head's later drafts.** The lab and the engine agree, but both follow Flash-Next's reading of
-  steps two and three (the head's own residual fed back). That this model's head accepts them so
-  rarely (α₂ 0.37, α₃ 0.20) may be what it is, or a step that another implementation runs
-  otherwise; nothing here could tell which.
+- **The head's later drafts against the lab's**, with the release of 2026-12-07 (section 7). The
+  earlier release's check followed Flash-Next's reading of steps two and three (the head's own
+  residual fed back), as the lab does.
 - **The close of a reply's thinking at its cap.** The server writes Flash-Next's `\n</think>\n\n`; this
   template writes `</think>` with nothing around it. What the model writes there itself was not seen.
 - **The order of tool results** (section 5): the template's sorting is not done.
-- **Long contexts**: every check here is under 1,400 positions; nothing past the indexer's 2,050 (the
-  indexer chose only where its budget was set to 8).
-- **Pictures** (section 8), **sessions**, the chat window, the server and Claude Code with this model:
-  none was run. The `qwen4-35b` words of `chat.sh` were written, not started.
+- **The gates at a long context**: every gate is under 1,400 positions; the indexer chose only where
+  its budget was set to 8. Long contexts were measured for speed and for the 16-bit keys' distance
+  from 32-bit ones at 120,000 positions ([results/qwen4-35b.md](../results/qwen4-35b.md), "What holds
+  today"), and run in sessions to 255,000 tokens ([results/kv-ram.md](../results/kv-ram.md), "Two
+  sessions in the app").
 - **The model's answers**: no task was given to it.

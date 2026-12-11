@@ -49,7 +49,7 @@ halves, as a prompt goes), tok/s; every pair wrote the same 32 tokens after it:
 | UD-Q4_K_XL | 651.62 | **827.90** (+27%) | 639.86 | **865.48** (+35%) |
 | UD-Q6_K_XL | 634.56 | **814.14** (+28%) | 592.91 | **788.45** (+33%) |
 
-**A long read**, the 100,000-token prompt at a context of 131,072, in pieces of 2,048 (by expert before and after):
+**A long read**, the 100,000-token prompt at a context of 131,072, as a long prompt goes (pairs of pieces of up to 1,024, by expert before and after):
 UD-IQ4_XS 1,270.32 tok/s on 0.1.7 and **1,276.57** on `main` (5,556 and 5,554 experts in VRAM); on `main`
 UD-Q4_K_XL **1,230.12** (4,385) and UD-Q6_K_XL **1,158.04** (3,494). One rig job each.
 
