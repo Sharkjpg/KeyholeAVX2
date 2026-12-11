@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.1.9 (2026-12-11)
+
+A release of fixes. The whole code, the app's and the engine's, was reviewed for what a model's output, a web page, a
+model file or a picture could make it do, and what was found is fixed, each fix with a check. No speed changed: the
+gates print the hashes they printed, and the code reply is written at 250.93 tok/s (0.1.8: 251.20).
+
+### The app (`app/`)
+
+- **Write and Edit hold to the folder's real names.** `.git` and `.claude` could be reached through Windows' other
+  names for them (a short name such as `GIT~1`, a stream, a trailing dot or space, a link): once writes were allowed
+  for the session, a hook or a setting could be written with no question. The rule now holds for the folder a write
+  really lands in, and so do the preview's server and a folder allowed for reading.
+- **Windows' own programs are never taken from the working folder.** The host starts `git`, `where`, `powershell`
+  and others by name, and a same-named program in the folder it works in ran in their place.
+- **A command runs exactly as its question showed it.** Git's bash parsed some commands a second time.
+- **The preview's network is off at each start.** A page the model writes and shows could read the folder's files
+  and send them to any site, unasked. With the network off the pane names the sites a page was kept from, beside
+  the switch that turns it on for the session; **Open in the browser** waits for it. `docs/app.md` says what still
+  leaves with it off.
+- **A command's question waits until its whole subject could be seen**, measured as it is drawn; characters that
+  look blank or cannot be seen are shown as their numbers, in code blocks too.
+- **A dev server started from the preview pane is asked as a command is**, with its pre and post scripts, and runs
+  only while the package says what was shown.
+- **Updates.** A restart into an update happens once (a double click moved the new release's files aside). The plan
+  is on the drive before its first move, `Keyhole.exe` finishes an update that was cut short before the host starts,
+  and a plan that cannot be read keeps everything. A download gives up after 60 s without a byte and writes nothing
+  past the release's size. The last run's `app.log` is kept under `Keyhole.exe` too, and **Write anew** stops when told.
+- **Grep runs in a thread of its own**, for 30 s at most: a pattern that backtracks no longer holds the page.
+- **The look.** A model's files are a table. The top bar keeps the speed the last reply was written at and shows the
+  version. The switch beside the message box is **Ask first**, on or off. A call's verb is coloured by what it does.
+  The engine's panel says when RAM was locked short of what was asked, or the card lacks something the engine uses.
+
+### The engine and the lab
+
+- **No request ends or stalls the server.** A `top_k` of any size is taken as the vocabulary at most (one request
+  could end the engine), and each number of a request has a range: a `temperature` above 2 is refused, where it was
+  taken. A request's head has 10 s and its body 60 s, a reply's write 60 s; a web page's request is refused without
+  its body being held; an object's keys are parsed in time as their count.
+- **Pictures.** Each is resized as it is decoded (twenty large ones in a request asked for gigabytes at once), a
+  request holds 256 at most, and only PNG, JPEG, GIF, WebP, BMP and TIFF files reach Windows' decoders.
+- **The tokenizer's merges go by a heap** and give the same tokens: a run of 100,000 of one character, which a
+  tool's result can hold, took 104 s and takes 28 ms.
+- **A model file is checked as it is opened.** The header's lengths are held against the file before anything is
+  allocated, and a file that is cut short, of version 1, of a type the engine does not read (Q3_K, IQ3_S, ...) or
+  missing a part is refused by name with what is wrong; an error ends the engine with `error: ...` and status 1.
+- **After a run that fails half way** (a drive's error) nothing of it is in flight when the next begins: forced in
+  nine places of a written token, the tokens after it are a fresh run's to the bit.
+- **Smaller things.** `KEYHOLE_HEAD_LIST=0` is the whole vocabulary, as the documents said (it was the control tokens
+  alone). A flag's number and the drafting floors' variables are checked at the load. `engine make` writes
+  `OUT.part` and names it OUT once whole. A LoRA half given alone must be of its own rows.
+- **A record:** unsloth's DFlash 2 draft model for Qwen4-35B-A3B (2026-12-09), measured in llama.cpp against the
+  drafting head, writes fewer tokens a pass at every depth (3.21 of code for 4.15) and is not built
+  (`docs/negative-results.md`).
+
 ## 0.1.8 (2026-12-11)
 
 ### The engine and the lab

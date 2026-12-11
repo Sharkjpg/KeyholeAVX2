@@ -59,6 +59,10 @@ SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/v
 > 521 to 652 tok/s), with the same output; where a reply is drawn, the drafting head's drafts are kept by rejection
 > sampling, some 2.5% more written. Writing the most likely token and long reads are as in 0.1.7. The runs:
 > [results/vs-llamacpp.md](results/vs-llamacpp.md), "Keyhole 0.1.8". What changed: [CHANGELOG.md](CHANGELOG.md).
+>
+> **0.1.9** is a release of fixes: the app's and the engine's code was reviewed for what a model's output, a web page, a
+> model file or a picture could make it do, and what was found is fixed ([CHANGELOG.md](CHANGELOG.md)). No speed changed:
+> the same reply is written at 250.93 tok/s, and the gates print the hashes they printed.
 
 ## The app
 

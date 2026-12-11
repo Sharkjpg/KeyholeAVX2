@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "keyhole-engine"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ash",
  "naga",
