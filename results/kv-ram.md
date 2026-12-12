@@ -515,8 +515,15 @@ KEYHOLE_TABLE=1 $E run $MUX $C4/warm-wiki-1200.bin PROMPT --tokens 64 --ctx N --
   1,053.6 a layer a run, read from RAM 1.56, written to RAM 3.06, new 1.50, 0 faults; the pools 5.03 GB at
   262,144, 10.40 GB at 524,288).
 - `cargo test --release` on the card: 191 passed, 0 failed.
+- **A prompt of 300,000 tokens at 524,288** (the same command, PROMPT the first 300,000 tokens of this
+  repository's results, docs and engine sources, `--tokens 128`, no pin, the switch on by itself):
+  loaded, read the prompt in 402.3 s (745.6 tok/s) and wrote 128 tokens at 42.11 tok/s, exit 0. The cache
+  was put in use once and stayed in use for all 5,772 runs: blocks found in the cache 3,759.0 a layer a
+  run, read from RAM 464.90 (3,808.5 KB of keys and values), written to RAM 474.35, new 9.45; 0 faults;
+  the pools 9.06 GB. No text to compare it with: main cannot load 524,288, and 262,144 does not hold the
+  prompt.
 
-Not checked: a prompt that fills 524,288 (the runs read 17,814 tokens); the head's own layer (1.41 GB in VRAM at 524,288) and the scores' buffer (0.54 GB at
+Not checked: the text of a prompt that fills 524,288 against another build's; the head's own layer (1.41 GB in VRAM at 524,288) and the scores' buffer (0.54 GB at
 batches of 1,024), which still grow with the context; Flash-Next; a 48 KB or 64 KB card.
 
 ## Qwen3.8-Flash-Next
