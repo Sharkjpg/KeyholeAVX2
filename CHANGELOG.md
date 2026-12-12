@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.1.10 (2026-12-12)
+
+Faster prompt reads, and a reply's calls shown as they are written. Writing is as in 0.1.9 (the code reply at 246.3 tok/s
+for 246.2, the same text), and every gate prints the hash it printed. A long piece's last bits are its own, as before:
+they may part from 0.1.9's at a near tie.
+
+### The engine (`engine/`)
+
+- **A long piece's delta rule by chunks.** A piece of 512 positions or more computes the linear-attention layers' delta
+  rule in chunks of 32, many workgroups at once (`qwen4_kernels/delta_chunk.rs`; `KEYHOLE_DELTA_CHUNK=0` off): 6.9 to
+  1.7 ms a layer of a piece of 2,048. The pair's balance between the GPU and the CPU is priced at that layer's measured
+  time. A read of 50,000 tokens at a context of 262,144: UD-IQ4_XS 1,456.63 tok/s for 1,252.19, UD-Q5_K_M 1,333.94 for
+  1,202.39 (with the next two changes).
+- **A long piece's moves by the copy engine.** The experts a piece moves into VRAM are copied by the card's copy engine
+  beside its other work, the layer's experts waiting for them on the GPU (`qwen4/moves.rs`, `Pieces`;
+  `KEYHOLE_READ_MOVES_DMA=0` off): every output the same to the bit.
+- **A lone piece and a short last one go as a pair.** A read of 1,025 to 1,535 tokens went as 1,024 alone and a rest read
+  the short way; such reads now go as two even pieces in a pair (`qwen4.rs`, `pieces`; `KEYHOLE_EVEN=0` off). The code
+  prompt in the app's pieces of 1,024: 1,022.53 tok/s for 797.85; reads of 1,300 and 1,500 tokens 18 and 25% faster.
+- **A reply's calls stream where the server sheds nothing.** The server held a reply's short calls back, and all after
+  them, until the turn ended, against copies of a shed's note; it now does so only where it sheds (`server/generate.rs`).
+
+### Records
+
+- `results/qwen-read.md`: the three reads' sections; the matrix units' products measured (limbs made once save some 2%
+  of a read at most: not built).
+- `results/client.md`: the calls' guard. `docs/benchmarks.md`: the GPU's clocks while the engine writes.
+- `docs/negative-results.md`: the night's measured losses; `docs/prior-art.md`: MFlashKV, and four searches for exact
+  speed, priced.
+
 ## 0.1.9 (2026-12-11)
 
 A release of fixes. The whole code, the app's and the engine's, was reviewed for what a model's output, a web page, a

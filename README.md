@@ -63,6 +63,11 @@ SSD holds. Commands, settings and raw output: [results/vs-llamacpp.md](results/v
 > **0.1.9** is a release of fixes: the app's and the engine's code was reviewed for what a model's output, a web page, a
 > model file or a picture could make it do, and what was found is fixed ([CHANGELOG.md](CHANGELOG.md)). No speed changed:
 > the same reply is written at 250.93 tok/s, and the gates print the hashes they printed.
+>
+> **0.1.10** reads prompts faster: on Qwen4-35B-A3B a read of 50,000 tokens at a context of 262,144 goes at 1,457 tok/s
+> on UD-IQ4_XS (0.1.9: 1,252) and 1,334 on UD-Q5_K_M (1,202), the code prompt in the app's pieces at 1,023 (798); and a
+> reply's calls show as they are written ([CHANGELOG.md](CHANGELOG.md)). Writing is as in 0.1.9, the gates print the
+> hashes they printed.
 
 ## The app
 
