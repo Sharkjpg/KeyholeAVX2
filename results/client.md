@@ -3022,8 +3022,8 @@ though the app's page shows a file's text as it comes (`app/web/ui/items.js`, `w
 `--shed` renders a history short, and the app starts it so only where its setting "Stale steps leave from" names a
 mark (0 by default). Now the guard holds back only where the server sheds; elsewhere each piece goes out as it is
 written. A unit test (`a_server_that_sheds_nothing_holds_nothing_back`) holds it; the server's tests: 38 passed. In
-a served session on UD-Q5_K_M, a review that ended in several edits in one reply showed each call's text as it was
-written. With `--shed` the guard is as it was.
+a served session on Qwen4-35B-A3B's 4-bit-experts file (23 requests), a review that ended in several edits in one reply
+showed each call's text as it was written. With `--shed` the guard is as it was.
 
 ## What follows
 

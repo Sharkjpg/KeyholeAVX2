@@ -28,6 +28,12 @@ otherwise ([vs-llamacpp.md](vs-llamacpp.md), "Keyhole 0.1.8"). How they came to 
 | The same in pieces of 300 | 818.39 | 865.48 | 788.45 |
 | A long read: 100,000 tokens at a context of 131,072, tok/s | **1,276.57** | 1,230.12 | 1,158.04 |
 
+- **Reads in 0.1.10** (2026-12-12, against 0.1.9 in one sitting, as the app starts each file): 50,000 tokens at a
+  context of 262,144 at 1,456.63 tok/s on UD-IQ4_XS (0.1.9: 1,252.19) and 1,333.94 on UD-Q5_K_M (1,202.39); the code
+  prompt in the app's pieces of 1,024 at 1,022.53 (797.85); pieces of 300 as before (587.51 for 587.42); writing as
+  before (the code reply 248.92, the same text). What changed: a long piece's delta rule by chunks, its moves by the
+  copy engine, a lone piece and a short last one read as a pair ([qwen-read.md](qwen-read.md), the sections of
+  2026-12-12).
 - **Against llama.cpp** (b12977, the same file and PC, its best setting): 45.5 tok/s written on UD-IQ4_XS, so 5.5
   times ([vs-llamacpp.md](vs-llamacpp.md)). Without its drafting head the engine writes that reply at 111.82 tok/s.
 - **A scripted agent session** of eight requests with tools' results: 9.2 s on UD-IQ4_XS (4.5 reading, 4.5 writing),
