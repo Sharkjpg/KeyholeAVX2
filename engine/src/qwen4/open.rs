@@ -359,7 +359,14 @@ impl Qwen4 {
         // "The VRAM a session takes after the load"). KEYHOLE_CHUNKS=0: delta_pieces, as before.
         let apart = pieces && std::env::var_os("KEYHOLE_CHUNKS").is_none_or(|v| v != "0");
         let delta_runs = make("delta rule", (if pieces && !apart { k::delta_pieces() } else { k::delta_runs() }, delta_constants.clone()));
-        let delta_chunks = apart.then(|| make("delta rule", (k::delta_chunks(), delta_constants)));
+        let delta_chunks = apart.then(|| make("delta rule", (k::delta_chunks(), delta_constants.clone())));
+        // Runs of delta_chunk_from() positions or more (512) compute the delta rule by chunks, many
+        // workgroups at once (k::delta_chunk_prep, k::delta_chunk_walk, k::delta_chunk_norm;
+        // KEYHOLE_DELTA_CHUNK=0: never), the shorter ones as before. The chunks' numbers go over the
+        // projection's q, k and v and U over the convolved v, which nothing reads after the delta rule,
+        // so they take no VRAM of their own: where the projection has the room for them.
+        let chunked = super::delta_chunk_from().filter(|_| dk == 128 && row % 4 == 0 && values * k::delta_chunk_room(dk) <= (2 * keys + values) * dk);
+        let chunked = chunked.map(|from| (from, [k::delta_chunk_prep(), k::delta_chunk_walk(), k::delta_chunk_norm()].map(|source| make("delta rule", (source, delta_constants.clone())))));
         let linear_out = q8(&mut make, d, values * dk);
         let attn_in = q8(&mut make, qkv_row, d);
         // With KEYHOLE_IQ4=DIR in the environment the two projections into the token mixers,
@@ -846,12 +853,18 @@ impl Qwen4 {
                 if let (Some(kernel), Some(saved)) = (replay_kernel, &saved) {
                     replay_binds.push(bind(kernel, &[&replay_params, saved, &s]));
                 }
+                let longest = chunked.map_or(usize::MAX, |(from, _)| from - 1); // the longest run before the chunks
                 match delta_chunks {
                     Some(chunks) => {
                         rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Between(few, SHORT)));
-                        rest.push(job(chunks, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Past(SHORT)));
+                        rest.push(job(chunks, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Between(SHORT, longest)));
                     }
-                    None => rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Past(few))),
+                    None => rest.push(job(delta_runs, &[&params, &u, &p, &a_neg, &dt, &norm, &s, &o], [values as u32, 1, 1], Per::Between(few, longest))),
+                }
+                if let Some((from, [prep, walk, norms])) = chunked {
+                    rest.push(job(prep, &[&params, &u, &p, &a_neg, &dt], [values as u32, 1, 1], Per::PastBy(from - 1, k::DELTA_CHUNK, held - 1)));
+                    rest.push(job(walk, &[&params, &u, &p, &s, &o], [(values * dk / k::DELTA_BLOCK) as u32, 1, 1], Per::Past(from - 1)));
+                    rest.push(job(norms, &[&p, &norm, &o], [values as u32, 1, 1], Per::PastBy(from - 1, 1, 0)));
                 }
                 if fetches() {
                     rest.push(fetch_job(fetch_out, &w_out, FETCH_OUT));
@@ -1659,6 +1672,7 @@ impl Qwen4 {
         gpu.own = false;
         let m = Qwen4 {
             late: super::moves::Late::default(),
+            pieces: None,
             direct,
             head,
             in_vram: ids.len(),

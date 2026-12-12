@@ -549,3 +549,29 @@ fn a_head_list_of_0_is_all_of_the_vocabulary() {
     assert_eq!(super::open::head_list("2", 6, &types).unwrap(), Some(vec![0, 1, 2, 4]));
     assert!(super::open::head_list("64k", 6, &types).err().unwrap().to_string().starts_with("KEYHOLE_HEAD_LIST is \"64k\""));
 }
+
+/// A prompt's pieces (`pieces`): of `most` at a time, but a lone piece of `most` before a last one too short to pair is
+/// cut with it into two even pieces; nothing else moves.
+#[test]
+fn a_lone_piece_and_a_short_last_one_go_as_two_even_pieces() {
+    let lengths = |n: usize, most: usize| -> Vec<usize> {
+        let items: Vec<u32> = (0..n as u32).collect();
+        let cut = super::pieces(&items, most, 512);
+        assert_eq!(cut.concat(), items, "the pieces hold the tokens in order");
+        cut.iter().map(|piece| piece.len()).collect()
+    };
+    assert_eq!(lengths(1_300, 1_024), [650, 650]);
+    assert_eq!(lengths(1_025, 1_024), [513, 512]);
+    assert_eq!(lengths(1_500, 1_024), [750, 750]);
+    assert_eq!(lengths(3_300, 1_024), [1_024, 1_024, 626, 626]);
+    // Pairs already, or a short last piece after a pair, or one piece: as before.
+    assert_eq!(lengths(1_600, 1_024), [1_024, 576]);
+    assert_eq!(lengths(2_103, 1_024), [1_024, 1_024, 55]);
+    assert_eq!(lengths(1_024, 1_024), [1_024]);
+    assert_eq!(lengths(600, 1_024), [600]);
+    assert_eq!(lengths(46, 46), [46]);
+    assert_eq!(lengths(46, 8), [8, 8, 8, 8, 8, 6]);
+    assert!(lengths(0, 1_024).is_empty());
+    // Pieces too short to pair once cut: as before.
+    assert_eq!(lengths(700, 650), [650, 50]);
+}

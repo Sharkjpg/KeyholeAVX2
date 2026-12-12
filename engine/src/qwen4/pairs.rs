@@ -97,16 +97,22 @@ impl Qwen4 {
         RECORDED.min(self.made * if self.pair.is_some() { 2 } else { 1 })
     }
 
-    /// How many tokens a server's call of `batch` should carry: two pieces where they go in
-    /// pairs, so that a pair is made; one otherwise. A checkpoint comes where a call ends.
-    pub fn call_size(&self) -> usize {
-        self.batch_max * if self.pair.is_some() { 2 } else { 1 }
+    /// How many pieces a server's call of `batch` should carry: two where they go in pairs, so that
+    /// a pair is made; one otherwise. And how `batch` cuts a call (`pieces`): a piece's positions at
+    /// most (`most`) and the shortest piece that goes in a pair. A checkpoint comes where a call ends.
+    pub fn call_pieces(&self) -> (usize, usize, usize) {
+        (if self.pair.is_some() { 2 } else { 1 }, self.most(), self.pair_from())
+    }
+
+    /// The shortest piece that goes in a pair (`pairs_with`).
+    pub(super) fn pair_from(&self) -> usize {
+        self.long.max(self.short + 1)
     }
 
     /// Whether pieces `a` and `b`, one after the other, go as a pair: both long (`long`), and
     /// with `record` their positions in the record buffer.
     pub(super) fn pairs_with(&self, a: &[u32], b: &[u32]) -> bool {
-        self.pair.is_some() && [a, b].iter().all(|run| run.len() >= self.long.max(self.short + 1)) && (!self.record || a.len() + b.len() <= self.recorded())
+        self.pair.is_some() && [a, b].iter().all(|run| run.len() >= self.pair_from()) && (!self.record || a.len() + b.len() <= self.recorded())
     }
 
     /// Where a piece too short for pairs is cut into two that go as a pair, if it is: a piece of

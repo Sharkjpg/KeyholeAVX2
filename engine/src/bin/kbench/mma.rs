@@ -82,8 +82,10 @@ const PRODUCTS: [(&str, usize, usize, usize); 8] = [
 /// position's numbers of 1 times a scale of 2^-6 to 2^6, one in 64 of them 30 times larger); each
 /// kernel's outputs at eight positions against the CPU in f64, as the largest error over the sum of
 /// the products' magnitudes; the matrix units' bits run again, and with the positions moved by 5
-/// (a position's bits whatever the tile it falls in); us a matrix at the median of ROUNDS rounds in
-/// alternation. The largest product alone unless ALL.
+/// (a position's bits whatever the tile it falls in); then the limbs made ahead (mma::limbs) and the
+/// product copying them in (`made`) in several shapes, every output's bits against the engine's
+/// shape's; us a matrix at the median of ROUNDS rounds in alternation. The largest product alone
+/// unless ALL.
 pub fn q8(count: usize, rounds: usize, all: bool) {
     use crate::kq::{alternation, pass};
     use crate::model::Rng;
@@ -96,7 +98,9 @@ pub fn q8(count: usize, rounds: usize, all: bool) {
     gpu.queue.write_buffer(&params, 0, &k::pos(0, count));
     let shapes = [mma::SHAPE, mma::Shape { rt: 128, pt: 64, tr: 4, tp: 2 }, mma::Shape { rt: 64, pt: 128, tr: 2, tp: 4 }, mma::Shape { rt: 128, pt: 128, tr: 4, tp: 4 }];
     println!("a piece of {count} positions; us a matrix at the median of {rounds} rounds in alternation, and T multiply-adds a second");
-    let mut piece = vec![0f64; 1 + shapes.len()];
+    // The limbs made ahead (mma::limbs) for the product in these shapes.
+    let made_shapes = [mma::SHAPE, mma::Shape { rt: 64, pt: 64, tr: 4, tp: 1 }, mma::Shape { rt: 128, pt: 64, tr: 4, tp: 2 }, mma::Shape { rt: 128, pt: 64, tr: 8, tp: 1 }, mma::Shape { rt: 64, pt: 128, tr: 2, tp: 4 }];
+    let mut piece = vec![0f64; 1 + shapes.len() + made_shapes.len()];
     for (seed, &(name, rows, cols, runs)) in PRODUCTS.iter().enumerate().filter(|(_, p)| all || p.1 == 12352) {
         let blocks = cols / 32;
         let mut r = Rng::new(31 + seed as u64);
@@ -132,6 +136,21 @@ pub fn q8(count: usize, rounds: usize, all: bool) {
         let grids: Vec<(u32, u32, u32)> = shapes.iter().map(|sh| sh.grid(rows, count)).map(|g| (g[0], g[1], g[2])).collect();
         let got: Vec<Vec<u32>> = (0..shapes.len()).map(|s| read_back(&gpu, &[(&kernels[s], &binds[s], grids[s])], &y, count * rows)).collect();
         let again = read_back(&gpu, &[(&kernels[0], &binds[0], grids[0])], &y, count * rows);
+        // The limbs made ahead (mma::limbs), then the product copying them in (`made`), by shape.
+        let made_buf = gpu.storage((count * blocks * mma::RECORD as usize * 16) as u64);
+        let limbs = gpu.spirv_kernel(&mma::limbs(blocks as u32, false), &[true, false, false]);
+        let limbs_bind = gpu.bind(&limbs, &[&params, &x, &made_buf]);
+        let (rows_a_group, groups_y) = mma::limbs_grid(blocks);
+        let limbs_grid = (count.div_ceil(rows_a_group) as u32, groups_y, 1);
+        let made: Vec<wgpu::ComputePipeline> = made_shapes.iter().map(|&sh| gpu.spirv_kernel(&mma::product(rows as u32, blocks as u32, sh, mma::Codes::Q8, mma::Rows::Run { row: rows as u32, at: 0 }, true), &[true, false, false, false])).collect();
+        let made_binds: Vec<wgpu::BindGroup> = made.iter().map(|kn| gpu.bind(kn, &[&params, &w, &made_buf, &y])).collect();
+        let made_grids: Vec<(u32, u32, u32)> = made_shapes.iter().map(|sh| sh.grid(rows, count)).map(|g| (g[0], g[1], g[2])).collect();
+        let same_made: Vec<usize> = (0..made.len())
+            .map(|m| {
+                let got_made = read_back(&gpu, &[(&limbs, &limbs_bind, limbs_grid), (&made[m], &made_binds[m], made_grids[m])], &y, count * rows);
+                (0..count * rows).filter(|&o| got_made[o] == got[0][o]).count()
+            })
+            .collect();
         let params_moved = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         gpu.queue.write_buffer(&params_moved, 0, &k::pos(0, count - shift));
         let bind_moved = gpu.bind(&kernels[0], &[&params_moved, &w, &x_moved, &y]);
@@ -166,21 +185,128 @@ pub fn q8(count: usize, rounds: usize, all: bool) {
         let all_ = [&[old.clone()][..], &kernels[..]].concat();
         let all_binds = [&[old_bind.clone()][..], &binds[..]].concat();
         let all_grids = [&[old_grid][..], &grids[..]].concat();
-        let t = alternation(&gpu, stamps, rounds, all_.len(), |enc, i| pass(enc, &[(&all_[i], &all_binds[i], all_grids[i])]), |enc, i| pass(enc, &[(&all_[i], &all_binds[i], all_grids[i])]));
+        let n = all_.len();
+        let job = |enc: &mut wgpu::CommandEncoder, i: usize| match i {
+            _ if i < n => pass(enc, &[(&all_[i], &all_binds[i], all_grids[i])]),
+            _ if i < n + made.len() => pass(enc, &[(&limbs, &limbs_bind, limbs_grid), (&made[i - n], &made_binds[i - n], made_grids[i - n])]),
+            _ => pass(enc, &[(&limbs, &limbs_bind, limbs_grid)]),
+        };
+        let t = alternation(&gpu, stamps, rounds, n + made.len() + 1, job, job);
         let us: Vec<f64> = t.iter().map(|(m, _)| m * 1e6).collect();
         let macs = (rows * cols * count) as f64;
         println!("  {name}, {rows} x {cols}, {runs} a piece:");
         let label = |i: usize| if i == 0 { "the batch's kernel".to_string() } else { format!("matrix units {:?}", shapes[i - 1]) };
-        for i in 0..all_.len() {
+        for i in 0..n {
             let same = i == 0 || got[i - 1] == got[0];
             println!("    {}: {:.0} us ({:.2} T), error over the products' size: largest {:.2e}, mean {:.2e}{}", label(i), us[i], macs / us[i] / 1e6, worst[i], mean[i], if same { "" } else { ", NOT the bits of the first shape" });
             piece[i] += runs as f64 * us[i];
+        }
+        for (m, sh) in made_shapes.iter().enumerate() {
+            println!("    the limbs made ahead ({:.0} us), then {sh:?} copying them in: {:.0} us ({:.2} T) in all; the bits of the first shape at {} of {} outputs", us[n + made.len()], us[n + m], macs / us[n + m] / 1e6, same_made[m], count * rows);
+            piece[n + m] += runs as f64 * us[n + m];
         }
         println!("    the matrix units' bits run again: {}; with the positions moved by {shift}: {}; their error no larger than the batch kernel's at {} of {} outputs", if again == got[0] { "the same" } else { "OTHER" }, if same_moved { "the same" } else { "OTHER" }, closer, check.len() * rows);
     }
     if all {
         let parts: Vec<String> = (0..piece.len()).map(|i| format!("{:.1}", piece[i] / 1e3)).collect();
-        println!("the piece's Q8_0 products, ms (the batch's kernel, then the shapes): {}", parts.join("; "));
+        println!("the piece's Q8_0 products, ms (the batch's kernel, then the shapes, then the limbs made ahead): {}", parts.join("; "));
+    }
+}
+
+/// kbench mma kq KIND [COUNT] [ROUNDS] [ALL]: a piece's products in a K-quant (Q4_K, Q5_K, Q6_K, IQ4_XS)
+/// on the matrix units at the shapes of Qwen4-35B-A3B's dense products (`PRODUCTS`, the largest
+/// alone unless ALL): random blocks with sane scales, packed as the engine lays them out
+/// (kquant_kernels::pack), inputs as `q8`'s; the engine's kernel (`mma::product`, its shape,
+/// making each tile's limbs itself) against the limbs made ahead (`mma::limbs`) and the product
+/// copying them in, by shape, every output's bits against the engine's kernel; us at the median of
+/// ROUNDS rounds in alternation.
+pub fn kq(kind: &str, count: usize, rounds: usize, all: bool) {
+    use crate::kq::{alternation, pass};
+    use crate::model::Rng;
+    use keyhole_engine::kquant_kernels as kk;
+    use keyhole_engine::kquants::Kq;
+    use keyhole_engine::qwen4_kernels as k;
+    use wgpu::BufferUsages;
+    let kq = *Kq::ALL.iter().find(|q| q.name().eq_ignore_ascii_case(kind)).expect("Q4_K, Q5_K, Q6_K or IQ4_XS");
+    let codes = mma::Codes::of(kq);
+    let mins = matches!(kq, Kq::Q4k | Kq::Q5k);
+    let gpu = Gpu::new().expect("a GPU");
+    assert!(gpu.mma, "the matrix units are not enabled on this device");
+    let stamps = gpu.stamps(2);
+    let params = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&params, 0, &k::pos(0, count));
+    let made_shapes = [mma::SHAPE, mma::Shape { rt: 64, pt: 128, tr: 2, tp: 4 }, mma::Shape { rt: 128, pt: 64, tr: 4, tp: 2 }];
+    println!("{}: a piece of {count} positions; us a matrix at the median of {rounds} rounds in alternation, and T multiply-adds a second", kq.name());
+    let mut piece = vec![0f64; 1 + made_shapes.len()];
+    for (seed, &(name, rows, cols, runs)) in PRODUCTS.iter().enumerate().filter(|(_, p)| all || p.1 == 12352) {
+        let (blocks, big) = (cols / 32, rows * cols / 256);
+        let mut r = Rng::new(77 + seed as u64);
+        let n = kq.block_bytes();
+        let mut file: Vec<u8> = (0..big * n).map(|_| (r.next() >> 56) as u8).collect();
+        for block in file.chunks_exact_mut(n) {
+            let mut sane = || (0x2000u16 | (r.next() >> 54) as u16 & 0x3ff).to_le_bytes();
+            match kq {
+                Kq::Q4k | Kq::Q5k => {
+                    let (d, dmin) = (sane(), sane());
+                    block[..2].copy_from_slice(&d);
+                    block[2..4].copy_from_slice(&dmin);
+                }
+                Kq::Q6k => block[208..210].copy_from_slice(&sane()),
+                Kq::Iq4xs => block[..2].copy_from_slice(&sane()),
+            }
+        }
+        let mut packed = vec![0u8; kk::vram_bytes(kq, rows, cols)];
+        kk::pack(kq, &file, &mut packed);
+        let mut xs = vec![0f32; count * cols];
+        for p in 0..count {
+            let spread = (2f32).powf(r.unit() * 12.0 - 6.0);
+            for v in xs[p * cols..(p + 1) * cols].iter_mut() {
+                let big = if r.next().is_multiple_of(64) { 30.0 } else { 1.0 };
+                *v = (r.unit() * 2.0 - 1.0) * spread * big;
+            }
+        }
+        let xbytes: Vec<u8> = xs.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let (w, x, y) = (gpu.weights(&packed), gpu.weights(&xbytes), gpu.storage((count * rows * 4) as u64));
+        let by = mma::Rows::Run { row: rows as u32, at: 0 };
+        let engine = gpu.spirv_kernel(&mma::product(rows as u32, blocks as u32, mma::SHAPE, codes, by, false), &[true, false, false, false]);
+        let engine_bind = gpu.bind(&engine, &[&params, &w, &x, &y]);
+        let g = mma::SHAPE.grid(rows, count);
+        let engine_grid = (g[0], g[1], g[2]);
+        let want = read_back(&gpu, &[(&engine, &engine_bind, engine_grid)], &y, count * rows);
+        let made_buf = gpu.storage((count * blocks * mma::RECORD as usize * 16) as u64);
+        let limbs = gpu.spirv_kernel(&mma::limbs(blocks as u32, mins), &[true, false, false]);
+        let limbs_bind = gpu.bind(&limbs, &[&params, &x, &made_buf]);
+        let (rows_a_group, groups_y) = mma::limbs_grid(blocks);
+        let limbs_grid = (count.div_ceil(rows_a_group) as u32, groups_y, 1);
+        let made: Vec<wgpu::ComputePipeline> = made_shapes.iter().map(|&sh| gpu.spirv_kernel(&mma::product(rows as u32, blocks as u32, sh, codes, by, true), &[true, false, false, false])).collect();
+        let made_binds: Vec<wgpu::BindGroup> = made.iter().map(|kn| gpu.bind(kn, &[&params, &w, &made_buf, &y])).collect();
+        let made_grids: Vec<(u32, u32, u32)> = made_shapes.iter().map(|sh| sh.grid(rows, count)).map(|g| (g[0], g[1], g[2])).collect();
+        let same: Vec<usize> = (0..made.len())
+            .map(|m| {
+                let got = read_back(&gpu, &[(&limbs, &limbs_bind, limbs_grid), (&made[m], &made_binds[m], made_grids[m])], &y, count * rows);
+                (0..count * rows).filter(|&o| got[o] == want[o]).count()
+            })
+            .collect();
+        let nan = want.iter().filter(|&&v| f32::from_bits(v).is_nan()).count();
+        let job = |enc: &mut wgpu::CommandEncoder, i: usize| match i {
+            0 => pass(enc, &[(&engine, &engine_bind, engine_grid)]),
+            _ if i <= made.len() => pass(enc, &[(&limbs, &limbs_bind, limbs_grid), (&made[i - 1], &made_binds[i - 1], made_grids[i - 1])]),
+            _ => pass(enc, &[(&limbs, &limbs_bind, limbs_grid)]),
+        };
+        let t = alternation(&gpu, stamps, rounds, made.len() + 2, job, job);
+        let us: Vec<f64> = t.iter().map(|(m, _)| m * 1e6).collect();
+        let macs = (rows * cols * count) as f64;
+        println!("  {name}, {rows} x {cols}, {runs} a piece ({nan} outputs NaN):");
+        println!("    the engine's kernel {:?}: {:.0} us ({:.2} T)", mma::SHAPE, us[0], macs / us[0] / 1e6);
+        piece[0] += runs as f64 * us[0];
+        for (m, sh) in made_shapes.iter().enumerate() {
+            println!("    the limbs made ahead ({:.0} us), then {sh:?} copying them in: {:.0} us ({:.2} T) in all; the engine's bits at {} of {} outputs", us[1 + made.len()], us[1 + m], macs / us[1 + m] / 1e6, same[m], count * rows);
+            piece[1 + m] += runs as f64 * us[1 + m];
+        }
+    }
+    if all {
+        let parts: Vec<String> = piece.iter().map(|t| format!("{:.1}", t / 1e3)).collect();
+        println!("the piece's products in {}, ms (the engine's kernel, then the limbs made ahead by shape): {}", kq.name(), parts.join("; "));
     }
 }
 
@@ -271,17 +397,32 @@ pub fn rate(rounds: usize, chains: usize) {
     }
 }
 
-/// kbench mma isa [SHAPE]: the machine code of the long piece's Q8_0 product on the matrix units
-/// (12,352 rows of 2,048) as the driver compiles it, through VK_AMD_shader_info on a device of its
-/// own with the cooperative matrices enabled: the disassembly on stdout, its registers on stderr.
-/// SHAPE: rt,pt,tr,tp (128,64,4,2 unless given).
-pub fn isa(shape: Option<&str>) {
+/// kbench mma isa [SHAPE] [WAY] [CODES]: the machine code of the long piece's product on the matrix
+/// units (12,352 rows of 2,048) as the driver compiles it, through VK_AMD_shader_info on a device of
+/// its own with the cooperative matrices enabled: the disassembly on stdout, its registers on stderr.
+/// SHAPE: rt,pt,tr,tp (the engine's unless given or `-`); WAY: `made` for the product that copies
+/// limbs made ahead in, `limbs` for the kernel that makes them (mma::limbs); CODES: Q8 unless given
+/// (Iq4, Iq4xs, Q4k, Q5k, Q6k).
+pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
     use ash::vk;
-    let sh = shape.map_or(mma::SHAPE, |s| {
+    let sh = shape.filter(|s| *s != "-").map_or(mma::SHAPE, |s| {
         let v: Vec<u32> = s.split(',').map(|n| n.parse().expect("a number")).collect();
         mma::Shape { rt: v[0], pt: v[1], tr: v[2], tp: v[3] }
     });
-    let words = mma::q8(12352, 64, sh);
+    let codes = match codes.unwrap_or("Q8") {
+        "Iq4" => mma::Codes::Iq4,
+        "Iq4xs" => mma::Codes::Iq4xs,
+        "Q4k" => mma::Codes::Q4k,
+        "Q5k" => mma::Codes::Q5k,
+        "Q6k" => mma::Codes::Q6k,
+        _ => mma::Codes::Q8,
+    };
+    let mins = matches!(codes, mma::Codes::Q4k | mma::Codes::Q5k);
+    let words = match way {
+        Some("limbs") => mma::limbs(64, mins),
+        _ => mma::product(12352, 64, sh, codes, mma::Rows::Run { row: 12352, at: 0 }, way == Some("made")),
+    };
+    let limbs = way == Some("limbs");
     // Safety: plain Vulkan calls on objects made here and used in order; nothing is freed while in use.
     unsafe {
         let entry = ash::Entry::load().expect("Vulkan");
@@ -297,6 +438,7 @@ pub fn isa(shape: Option<&str>) {
         let device = instance.create_device(physical, &info, None).expect("a device with VK_AMD_shader_info and cooperative matrices");
         let shader = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None).expect("a shader module");
         let kinds = [vk::DescriptorType::UNIFORM_BUFFER, vk::DescriptorType::STORAGE_BUFFER, vk::DescriptorType::STORAGE_BUFFER, vk::DescriptorType::STORAGE_BUFFER];
+        let kinds = &kinds[..if limbs { 3 } else { 4 }];
         let bindings: Vec<vk::DescriptorSetLayoutBinding> = kinds.iter().enumerate().map(|(b, &k)| vk::DescriptorSetLayoutBinding::default().binding(b as u32).descriptor_type(k).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE)).collect();
         let sets = [device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None).expect("a set's layout")];
         let layout = device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sets), None).expect("a pipeline's layout");

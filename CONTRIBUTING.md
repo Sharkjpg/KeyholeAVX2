@@ -90,7 +90,8 @@ it ([results/avx2.md](results/avx2.md)).
 **Why the bits hold.** Every product's multiply-add in the kernels is one explicit `fma` in a fixed
 order, so a batch of positions gives each the bits of a single step (`engine/src/qwen4.rs`,
 "Traps"). The exception is a prompt piece of 512 positions or more whose RAM experts go through the
-GPU's scratch: its sums follow what RAM holds, and its gate is the picks and the KL, not the hash.
+GPU's scratch: its sums follow what RAM holds, and its gate is the picks and the KL, not the hash. Such a
+piece's delta rule also goes by chunks (`KEYHOLE_DELTA_CHUNK_FROM=9` puts the 46-token gates on them).
 A new kernel that should agree with another needs the same. A hash pins only when the hot set is pinned
 (`--vram-gb`) and there is room for it; the engine says when a pin does not hold.
 `KEYHOLE_TIMES=1` prints where a token's time went, and `KEYHOLE_TRACE=FILE` every layer's hashes:

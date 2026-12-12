@@ -542,11 +542,45 @@ const RECORDED: usize = 256;
 /// hand-off (`step_inner`): what the hand-off's memory holds, and a workgroup of a batch's
 /// product (k::TB). A longer run is a batch's piece (`piece`).
 const SHORT: usize = 8;
+/// From how many positions on a run computes the delta rule by chunks (qwen4_kernels/delta_chunk.rs),
+/// or None for never: 512, a prompt's long pieces, where steps, checking runs and shorter pieces keep
+/// the kernels they had, so that every gate prints its hash as before. KEYHOLE_DELTA_CHUNK=0: never;
+/// KEYHOLE_DELTA_CHUNK_FROM=N: from N positions (at least 9, past a short run), to check the chunks'
+/// arithmetic on a short prompt.
+fn delta_chunk_from() -> Option<usize> {
+    static FROM: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *FROM.get_or_init(|| {
+        let on = std::env::var_os("KEYHOLE_DELTA_CHUNK").is_none_or(|v| v != "0");
+        on.then(|| std::env::var("KEYHOLE_DELTA_CHUNK_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(512).max(SHORT + 1))
+    })
+}
 /// From this many positions on, a batch's piece computes its experts on the GPU by expert, the
 /// most picked of RAM's through a scratch (`long_experts`), unless --long says otherwise: such
 /// a piece no longer gives a step's bits. And how many positions must have picked an expert of
 /// RAM for it to go through the scratch (--scratch-from).
 const LONG: usize = 512;
+
+/// `items` cut into pieces as a prompt goes through the model (`Qwen4::batch`) and as the server's calls
+/// take a request's tokens (server/request.rs `feed`): `most` at a time, then the rest, but where that
+/// leaves a piece of `most` with no other to go with it as a pair, followed by a last piece shorter than
+/// `pairs` (the shortest piece that goes in a pair), those two are cut into two even ones instead, which
+/// go through the layers as a pair: 1,300 tokens in pieces of up to 1,024 go as 650 and 650, where 1,024
+/// alone and the last 276 the short way took a fifth longer (results/qwen-read.md, "Even pieces").
+/// KEYHOLE_EVEN=0: as before.
+pub fn pieces<T>(items: &[T], most: usize, pairs: usize) -> Vec<&[T]> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let most = most.max(1);
+    let mut cut: Vec<&[T]> = items.chunks(most).collect();
+    let (full, rest) = (items.len() / most, items.len() % most);
+    let on = *ON.get_or_init(|| std::env::var("KEYHOLE_EVEN").map_or(true, |v| v != "0"));
+    if on && full % 2 == 1 && 0 < rest && rest < pairs && most + rest >= 2 * pairs {
+        let both = &items[items.len() - most - rest..];
+        let (a, b) = both.split_at(both.len().div_ceil(2));
+        cut.truncate(full - 1);
+        cut.extend([a, b]);
+    }
+    cut
+}
 const SCRATCH_FROM: usize = 32;
 /// The same where the copy engine copies the scratch's experts from RAM and the CPU packs none
 /// (qwen4/direct.rs, unless KEYHOLE_SCRATCH_RAM=0), while VRAM holds less than a third of the model's
@@ -663,6 +697,10 @@ enum Per {
     /// As None, for runs of more than the first so many positions and up to the second
     /// (`k::delta_runs` where `k::delta_chunks` takes the longer runs).
     Between(usize, usize),
+    /// In y, for runs of more than the first so many positions alone: the run's positions over the
+    /// second, rounded up, and the third more (k::delta_chunk_prep's chunks, k::delta_chunk_norm's
+    /// positions).
+    PastBy(usize, usize, usize),
 }
 
 /// One kernel run: which pipeline, on which buffers, how many workgroups; the bytes of its
@@ -796,6 +834,7 @@ impl Job {
             Per::Upto(most) => g[1] = if count <= most { g[1] } else { 0 },
             Per::Past(most) => g[1] = if count > most { g[1] } else { 0 },
             Per::Between(least, most) => g[1] = if count > least && count <= most { g[1] } else { 0 },
+            Per::PastBy(most, by, more) => g[1] = if count > most { (count.div_ceil(by) + more) as u32 } else { 0 },
         }
         g
     }
@@ -841,6 +880,9 @@ pub struct Qwen4 {
     /// The moves that arrive late and the thread that packs them (`moves::Late`). First, so that
     /// it is dropped first: its thread is done with the buffers below before they go.
     late: moves::Late,
+    /// A prompt's piece's moves by the copy engine, and the thread that gives it their copies
+    /// (`moves::Pieces`), made at the first piece that trades: dropped early as `late` is.
+    pieces: Option<moves::Pieces>,
     /// The store's RAM as the GPU's own, for the scratch (`direct::Direct`); its memory is given
     /// back before the store's RAM goes (`Drop`).
     direct: Option<direct::Direct>,

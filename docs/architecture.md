@@ -150,7 +150,12 @@ hot set for the read tokens served 19.8% of the written picks (`results/qwen-hot
 1. **A prompt's piece trades by its own counts** once a layer's picks are known: the experts it picked most that VRAM
    lacks take the places of those it picked least (`tiers.rs`, `bulk`), but an expert written tokens used outranks
    every expert they did not (`batch.rs`, `standing`; `KEYHOLE_WRITTEN=0`). A piece of fewer than 256 positions
-   (`TRADES`) trades nothing.
+   (`TRADES`) trades nothing. The CPU packs each move into RAM of the copy engine's own, and the engine copies it into
+   its slot beside the queue's work once a count the queue writes after each layer's experts says the slot is no
+   longer read; the layer's next experts wait for those copies on the GPU (`moves.rs`, `move_up`, `Pieces`;
+   `KEYHOLE_READ_MOVES_DMA=0`: wgpu's queue, in the line before the experts). On UD-Q5_K_M's 50,000 tokens at a full
+   context's load a pair's layer of 39.2 ms took 37.6 (`results/qwen-read.md`, "A long piece's moves by the copy
+   engine").
 2. **A written token moves experts**: a pick RAM holds, used most lately, takes the place of its layer's VRAM expert
    used least lately (`tiers.rs`, `trades`; `moves.rs`, `trade`): 2 a token writing exactly, 8 never waiting (`MOVES`,
    `--moves`). The one that leaves goes back into RAM from VRAM's copy of it, not from the drive (`store/slots.rs`,
@@ -179,7 +184,7 @@ no expert, and the app runs them exact only (`app/models/catalog.mjs`).
 
 ## A prompt: positions in pieces
 
-A prompt is read in pieces of up to 1,024 positions (`--batch`), layer by layer: the fixed weights are read once for
+A prompt is read in pieces of up to 1,024 positions (`--batch`), a piece of 1,024 that would go alone before a last piece too short to pair cut with it into two even pieces that pair (`qwen4.rs`, `pieces`; `KEYHOLE_EVEN=0`), layer by layer: the fixed weights are read once for
 all positions of a piece, each expert once for all positions that picked it. Two pieces of 512 or more go through the
 layers as a pair, the GPU on one piece's layer up to its picks while the CPU computes the other's experts, the drive
 reading a layer's experts once for both (`qwen4/pairs.rs`; `KEYHOLE_PAIRS=0`): Flash-Next's 12,500-token read took 24
@@ -206,8 +211,13 @@ the experts. On Qwen4-35B-A3B the dense products (but the output matrix) and the
 which take a thread a row: `engine/src/kquant_rows.rs`, `KEYHOLE_KQ_ROWS=0`) run on the card's matrix units, in
 kernels the engine writes as SPIR-V since wgpu's shader language has no cooperative matrices (`engine/src/mma.rs`;
 `KEYHOLE_MMA=0`, `KEYHOLE_MMA_FROM`): a position's blocks are summed exactly in int32, then in one fixed order in f32,
-so its bits do not depend on the piece it is in. Flash-Next is started with `KEYHOLE_MMA=0`. The indexer's scores of a
-long run have a kernel of their own (`qwen4_kernels/long_scores.rs`, `KEYHOLE_LONG_SCORES=0`), and while a piece of 128
+so its bits do not depend on the piece it is in. Flash-Next is started with `KEYHOLE_MMA=0`. Its delta rule goes by
+chunks of 32 positions (`qwen4_kernels/delta_chunk.rs`; `KEYHOLE_DELTA_CHUNK=0`, `KEYHOLE_DELTA_CHUNK_FROM`): one kernel
+computes for every value head and chunk at once the part of a chunk that does not depend on the state before it, a
+second walks the chunks in order with a block of 16 of a head's 128 columns of the state a workgroup, and a third takes
+the gated norm; the balance prices the GPU's layer at what it then takes (`BALANCE_UP_CHUNKED`), and 50,000 tokens at a
+full context's load read 17.0% faster on UD-IQ4_XS (UD-Q5_K_M, whose pairs wait for the CPU's experts, no faster) (`results/qwen-read.md`, "A long piece's delta rule by chunks"). The
+indexer's scores of a long run have a kernel of their own (`qwen4_kernels/long_scores.rs`, `KEYHOLE_LONG_SCORES=0`), and while a piece of 128
 or more waits for its CPU experts one workgroup keeps the card busy, so that its clock does not drop (`qwen4/busy.rs`,
 `KEYHOLE_BUSY=0`; only where the card has memory it does not cache, `VK_AMD_device_coherent_memory`, for the CPU's word
 that ends the wait). A long piece's sums follow what RAM holds and how the work is split, so its last bits are not a
@@ -378,7 +388,7 @@ both models, and `qwen.rs` is their chat format. One line a source file of `engi
 | `engine/src/lib.rs` | the list of the engine's modules |
 | `engine/src/qwen4.rs` | the model's type, its constants, and the header that explains the whole path (read it first) |
 | `engine/src/qwen4/` | a part a file: `open.rs` (the load), `layout.rs` (VRAM's layout), `step.rs` (a step or short run, commands made ahead), `encode.rs` (a run's GPU commands), `cpu_part.rs` (the CPU's experts, the read rule), `draft.rs` (the head and its checking run), `replay.rs` (a refused draft's kept positions walked again), `lookup.rs` (drafts copied from the context), `few.rs` (the logits a pick needs), `moves.rs` (experts trading places), `batch.rs` (a prompt in pieces), `pairs.rs` (pieces two at a time, halves), `direct.rs` (the scratch from RAM), `busy.rs` (the card kept busy), `warm.rs` (the cache warm-up), `room.rs` (the keys' room, checkpoints' order, rows lent), `kvram.rs` (old keys and values in RAM), `keep.rs` (checkpoints), `rows.rs` (embeddings and n-gram rows), `quants.rs` (unsloth's files at the load), `picture.rs`, `times.rs` (`KEYHOLE_TIMES`), `commands.rs`; `tests.rs` |
-| `engine/src/qwen4_kernels.rs` and `qwen4_kernels/` | the GPU kernels, in WGSL: `products.rs`, `mixer.rs`, `delta.rs` (the linear attention), `attention.rs`, `indexer.rs`, `long_scores.rs`, `kvram.rs`, `ple.rs` (the n-gram update), `router.rs` (the picks), `experts.rs` (VRAM's experts, a long piece's by expert), `few.rs`; `tests.rs` |
+| `engine/src/qwen4_kernels.rs` and `qwen4_kernels/` | the GPU kernels, in WGSL: `products.rs`, `mixer.rs`, `delta.rs` (the linear attention), `delta_chunk.rs` (a long run's delta rule by chunks), `attention.rs`, `indexer.rs`, `long_scores.rs`, `kvram.rs`, `ple.rs` (the n-gram update), `router.rs` (the picks), `experts.rs` (VRAM's experts, a long piece's by expert), `few.rs`; `tests.rs` |
 | `engine/src/mma.rs` | a long piece's products on the card's matrix units: a small emitter of SPIR-V and the kernels written with it |
 | `engine/src/kernels.rs` | the experts' kernels in VRAM and a Q8_0 product over packed weights, and their layout |
 | `engine/src/kquants.rs`, `kquant_kernels.rs`, `kquant_rows.rs` | the K-quants and IQ4_XS on the CPU (AVX-512 or AVX2), on the GPU with their VRAM layout, and a long piece's by expert a thread a row |

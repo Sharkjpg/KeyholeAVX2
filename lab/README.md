@@ -81,6 +81,7 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | `session_log.py` | what a session's context was made of, from the server's log alone: by request, by kind of token, by the context held; and what taking stale parts out of the history would have cost (arithmetic, not a run) |
 | `logparts.py` | where a served session's written tokens went, from the engine's log: the milliseconds a token by part, by the context held and by the session's thirds |
 | `logpasses.py` | a served session's passes by the positions they checked, its drafts made and kept, and its reads by the tokens run, from the same log |
+| `adlclocks.py` | the GPU's clocks, activity, power and temperatures as its driver reads them, every tenth of a second while a run goes on: whether the card boosts while the engine writes (`docs/benchmarks.md`, "The reference PC") |
 | `agent.py`, `agent.sh` | a yardstick of what a coding agent needs, asked through `engine serve` |
 | `tasks.py` | a yardstick of questions whose answers are known by construction, made from a seed (`check`: its self-check) |
 | `serve-tasks.sh` | sends yardstick tasks to `engine serve` in short jobs |

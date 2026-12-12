@@ -34,6 +34,8 @@ Sections:
 - [A CPU pool's workers pinned to cores and polling for work (2026-12-10)](#a-cpu-pools-workers-pinned-to-cores-and-polling-for-work-2026-12-10)
 - [Exact products of floating-point numbers on integer matrix units (2026-12-09)](#exact-products-of-floating-point-numbers-on-integer-matrix-units-2026-12-09)
 - [Shader compilers that get indexed arrays wrong, and rewriting around them (2026-12-10)](#shader-compilers-that-get-indexed-arrays-wrong-and-rewriting-around-them-2026-12-10)
+- [Sparse attention's old keys and values off the GPU: MFlashKV (2026-12-11)](#sparse-attentions-old-keys-and-values-off-the-gpu-mflashkv-2026-12-11)
+- [Faster decoding for one user, a search of 2026-12-11](#faster-decoding-for-one-user-a-search-of-2026-12-11)
 - [What is taken, what looks open](#what-is-taken-what-looks-open)
 
 Checked 2026-11-24. Rule 3: nothing here may be called new by us.
@@ -1895,6 +1897,91 @@ How it was checked:
   (TOP10's first round against the CPU) finds the driver wrong. Rewriting the shader for a driver's
   bug is Tint's practice and unrolling the forum's answer: not new.
 
+## Sparse attention's old keys and values off the GPU: MFlashKV (2026-12-11)
+
+How it was checked:
+- **source**: the repository https://github.com/MiniMax-AI/MFlashKV (its README, `DESIGN.md`, `API_IOLINK.md`,
+  `target/README.md`; MIT), read through a summarizing fetch tool on 2026-12-11.
+- **read, in part**: its paper, `docs/MFlashKV-MiniMax.pdf` ("MFlashKV: LLM Model and Storage Infrastructure Co-Design
+  for High-Performance Sparse Attention Serving", MiniMax, 2026), converted to text with `pdftotext`: the abstract,
+  parts of sections 1 to 3, the contents, and the evaluation's setup (8.1). The rest was not read.
+
+- **What it is.** Keys and values of a sparse-attention model's long agent histories kept on SSDs, served at the speed
+  of keeping them in GPU memory. The paper applies it to MiniMax-M4 (a model of "the 3T-parameter class"), evaluated
+  on a cluster: "History resides on 32 SSDs across four nodes, accessed at queue depth 1,024", one decode instance of
+  16 data-parallel attention ranks, 429 replayed DeepSWE sessions with prompts of 114.4K tokens on average. It
+  reports "1.5-1.8x the output throughput" of Janus and 48 to 52% less latency per output token.
+- **Its parts.** (1) A trained 2-layer lookahead: a layer's indexer selects its blocks from the state of the layer two
+  before, so that the reads run while two layers compute; the model is trained further for it. (2) A learned
+  compression of the index keys; the paper names Qwen3.8-Flash-Next's pooling of four keys into one as the
+  representative untrained form, and says that 4x average pooling put on an unadapted MiniMax-M4 checkpoint lowered
+  RULER-32K multi-key retrieval "from 81.8% to 28.2%". (3) A block of keys and values laid out as one 4 KiB read. (4) One
+  exact-LRU cache per GPU shared by all layers and requests, warmed from the prompt's selections. (5) GPU-initiated
+  NVMe reads: the library needs Linux, a Hopper or newer GPU with CUDA 12.2 or an Ascend NPU, and a kernel module that
+  takes the NVMe controller from the operating system. The indexer's share of a layer's decode time it gives as "16%
+  at batch size 2 to 56% at batch size 64" at a history of 1M tokens.
+- **What this engine has** (`KEYHOLE_KVRAM`, [results/kv-ram.md](../results/kv-ram.md)): a cache of blocks by choice in
+  VRAM for each sparse-attention layer, the old blocks in RAM, and the misses gathered by a GPU kernel from host memory
+  bound to it, with no CPU work a miss. That is the arrangement the paper gives for its DRAM baseline, HiSparse, which
+  "fetches each layer's misses only after that layer's own selection and gives each layer a fixed cache" (HiSparse
+  itself was not read). A token's misses at 100,000 positions cost some 85 us in 16 bits (results/kv-ram.md, "What a
+  miss costs"): about 1% of a written token there.
+- **Not taken, and why.** The lookahead and the learned index change the model's weights, and this engine runs the
+  files as published. Keys and values on an SSD are not needed at the contexts it serves: Qwen4-35B-A3B's at 262,144
+  positions take 3.69 GB of RAM in 16 bits, where 1,048,576 would take 21.5 GB, past this PC's RAM. GPU-initiated
+  NVMe has no form on Windows, AMD and Vulkan without a driver of one's own. One cache shared by the layers in place of
+  a cache each is open here, and bounded by the misses' 85 us a token.
+
+## Faster decoding for one user, a search of 2026-12-11
+
+What exact speed is left for a written token at batch 1, searched in four parts: how drafts are kept when the reply is
+drawn, drafting without training, what other engines for MoE models on one PC do, and fewer bytes a pass. The pages were
+read by a model with a fetch tool, PDFs converted to text; each source says how far it was read. What each would give
+here is priced in [negative-results.md](negative-results.md) (rows of 2026-12-11).
+
+**Keeping drafts when the reply is drawn**
+- **Block verification**, Sun, Mendlovic, Leviathan et al., https://arxiv.org/abs/2403.10444 (read, the PDF's text): the
+  drafted block is kept by one test over its prefixes, with weights `w_i = min(1, w_(i-1) p_i(x_i) / q_i(x_i))`, and the
+  next token drawn from `max(w p - q, 0)` normalized; the output keeps the model's distribution. Tokens a pass at
+  temperature 1 with its PaLM-2 drafter: +3.5% at 4 drafts, +8.3% at 8; +6.5% of wall clock at 8; nothing when greedy.
+- https://arxiv.org/abs/2602.16961 (read, introduction and background): block verification is optimal among verifiers of
+  a single path.
+- **Hierarchical Speculative Decoding**, https://arxiv.org/abs/2601.05724 (read: abstract, method, tables): claims some
+  1.5% more than block verification, against the optimality result above; an unrefereed preprint.
+
+**Drafting without training**
+- **SuffixDecoding**, https://arxiv.org/html/2411.04975v3 (read): suffix trees over the prompt and over earlier requests'
+  outputs, the continuation scored by how often it was seen; beside EAGLE-3, taken where its score passes a threshold.
+  AgenticSQL 5.3x, SWE-Bench 2.5x (Llama-3.1-8B on an H100, batch 1).
+- llama.cpp's `docs/speculative.md` (read): `ngram-cache` (counts, loadable from files), `ngram-map-k4v` (a draft only where
+  one continuation is much the most frequent), `ngram-mod`; the model's MTP head may be stacked with them.
+- TensorRT-LLM's speculative decoding page (read): a suffix automaton beside MTP or EAGLE-3, its draft taken over theirs
+  from a match of 4 tokens.
+- Hybrid Verified Decoding, https://arxiv.org/pdf/2606.01019 (read: abstract, method): a small trained network predicts a
+  cached draft's kept length. ToolSpec, https://arxiv.org/pdf/2604.13519 (read: introduction, tables): drafts shaped by a
+  tool's schema and past calls, 3.5 to 4.2x. SPECMEM, https://arxiv.org/pdf/2610.31840 (abstract): a live store of verified
+  tool calls keeps 11 to 34% more drafts than a frozen one. A study of drafting on software tasks,
+  https://arxiv.org/pdf/2604.26469 (read): suffix drafting best on repair and editing, EAGLE-3 on new code, small gains on
+  an MoE model. SAM-Decoding (https://arxiv.org/html/2411.10666v3), REST and Token Recycling: search summaries only.
+
+**MoE models on one PC**
+- **KTransformers** (SOSP '25), https://madsys.cs.tsinghua.edu.cn/publication/ktransformers-unleashing-the-full-potential-of-cpu/gpu-hybrid-inference-for-moe-models/SOSP25-chen.pdf
+  (read: sections 4.1, 4.2, 6.3): expert deferral, the experts that come late added in a later layer, up to 1.45x with
+  under 0.5% loss of accuracy; it changes the model's computation.
+- IsoMoE, https://arxiv.org/pdf/2611.27604, and DALI, https://arxiv.org/html/2602.03495v1 (abstract and introduction each):
+  experts placed on the CPU and the GPU by layer and step; IsoMoE asks for bitwise-equal arithmetic on both.
+- IndexCache, https://arxiv.org/abs/2603.12201 (search summary only): layers reuse a neighbour's indexer top-k, 70 to 100%
+  overlap claimed. GVR, https://arxiv.org/pdf/2604.22312 (search summary only): an exact top-k started from the last
+  step's, 1.88x on the selection.
+
+**Fewer bytes**
+- MINE, https://arxiv.org/abs/2611.09424 (read in full): "to date, none of these works provides a speedup using generic
+  entropy coding for single-stream decoding on GPU"; it wins on a checkpoint of 2.1 bits (2.52x on an RTX 4060 Ti,
+  1.48x on an RTX 5090); DFloat11, NeuZip and EntQuant are at least 3.52x slower than it; ZipServ (BF16) gains 2.6% over
+  its vLLM baseline.
+- Chips and Cheese, https://chipsandcheese.com/2024/01/28/examining-amds-rdna-4-changes-in-llvm/ (read): RDNA's GLC, SLC
+  and DLC bits as cache controls.
+
 ## What is taken, what looks open
 
 | Idea | Status |
@@ -1926,6 +2013,11 @@ How it was checked:
 | Token-level routing, lookup layers | Taken; both need training. |
 | Several tokens a pass from the model's own head, verified in one batch | Taken: blockwise parallel decoding, speculative decoding and sampling, Medusa, EAGLE, multi-token prediction, DeepSeek-V3's MTP, DFlash; llama.cpp runs this model's head. |
 | Speculative decoding for MoE with experts offloaded | Taken: SpecMoEOff, Specter, MoE-SpAc; the cost of the extra experts a batch reads: Cascade, MoE-Spec, MoESD. |
+| Old keys and values of sparse attention in RAM, the misses gathered by the GPU from a fixed cache a layer; on SSDs, with a trained lookahead and one cache for all layers | Taken: HiSparse as MFlashKV describes it (the RAM part, as `KEYHOLE_KVRAM` does it); MFlashKV (the SSD part, Linux and CUDA or Ascend, a retrained model). |
+| A drafted block kept by one test over the block, the model's distribution kept | Taken: block verification (Sun et al.), optimal among single-path verifiers (2602.16961). Priced here at +1.3 to 1.7% of drawn text: [negative-results.md](negative-results.md). |
+| Drafts from counted continuations of the prompt and of earlier requests, beside the model's own head | Taken: SuffixDecoding, llama.cpp's `ngram-cache` and `ngram-map-k4v`, TensorRT-LLM's suffix automaton over MTP. |
+| A layer's late experts added in a later layer, for the CPU's and GPU's overlap | Taken: KTransformers' expert deferral (it changes the computation). |
+| Sparse-attention layers sharing one indexer's top-k | Taken: IndexCache (it changes the attention's output). |
 | A managed SSD tier on Vulkan / AMD / Windows | Not found through Vulkan. hipfire is AMD but HIP and Linux; llama.cpp has no SSD tier on master. Strata reads the experts that RAM does not hold from the model's files through HIP, on Windows and Linux (mapped, or a RAM budget by rank). |
 | Reading a model's tool calls in shapes next to its template's, and writing a reply again once when it ends in markup that is no call | Taken: Strata's `tool_call_recovery` and `tool_markup_retry`, from a corpus of another model's turns as a coding agent. |
 | Expert slots lent to a prompt's buffers while it is read, and refilled after | Taken: Strata's prompt path (`docs/PREFILL_HEAD_ALIAS.md`). |

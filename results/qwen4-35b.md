@@ -140,6 +140,7 @@ later section of the same measure.
 | 2026-12-11 | [A pass past 8 positions: a capped pass would keep under 2 further drafts (2026-12-11, not built)](#a-pass-past-8-positions-a-capped-pass-would-keep-under-2-further-drafts-2026-12-11-not-built) | 0.5 to 2.2% of the reply | negative |
 | 2026-12-11 | [Where a written pass's time goes on release 0.1.8 (2026-12-11)](#where-a-written-passs-time-goes-on-release-018-2026-12-11) | 251.20 tok/s, 4.22 tokens a pass | holds |
 | 2026-12-11 | [The DFlash 2 draft model of 2026-12-09 against the drafting head: fewer tokens a pass at every depth (2026-12-11, not built)](#the-dflash-2-draft-model-of-2026-12-09-against-the-drafting-head-fewer-tokens-a-pass-at-every-depth-2026-12-11-not-built) | 3.21 tokens a pass on code for the head's 4.15 | negative |
+| 2026-12-11 | [The experts' VRAM buffers mapped again, on UD-IQ4_XS: the slowdown is gone, and they gain nothing (2026-12-11)](#the-experts-vram-buffers-mapped-again-on-ud-iq4_xs-the-slowdown-is-gone-and-they-gain-nothing-2026-12-11) | 246.24 and 240.28 tok/s mapped, 246.67 and 247.64 not | negative |
 
 ## The files the gate reads
 
@@ -2911,3 +2912,36 @@ THINK=1 python -I lab/qwen4_mtp_llama.py $S OUT code,tool 300 ...          # eac
 Not built. **Not checked:** the drafter's Q8_0 file; drawn text; replies longer than 300 tokens; SGLang's block
 verification, under which its card's figures were made; whether b12977, which is older than the file, runs it as its
 makers' code does (its first draft kept at 0.47 to 0.79 says the states it reads are the right ones).
+
+## The experts' VRAM buffers mapped again, on UD-IQ4_XS: the slowdown is gone, and they gain nothing (2026-12-11)
+
+[VRAM the CPU writes](#vram-the-cpu-writes) found the GPU's experts twice as slow in mapped buffers past about 2,900
+experts of the 8-bit file (9.7 GB), and the app and `chat.sh` start this model with `KEYHOLE_BAR=0` since. Again on
+release 0.1.9's engine, UD-IQ4_XS as the app starts it (`ENV` of [docs/benchmarks.md](../docs/benchmarks.md) with
+`KEYHOLE_BAR` 0 or 1, and `KEYHOLE_TIMES=1`), the code reply of 3,000 tokens, in the order 0, 1, 1, 0, one sitting:
+
+```
+$E run $MUX $C4/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8
+```
+
+| | mapped (`KEYHOLE_BAR=1`) | not mapped (`KEYHOLE_BAR=0`) |
+|---|---|---|
+| experts in VRAM at the load | 6,234 and 6,233 | 6,236 and 6,236 |
+| written, tok/s | 240.28 and 246.24 | 246.67 and 247.64 |
+| passes | 713 and 713 | 711 and 711 |
+| a pass of 4 positions, ms: in all; the layers up to their picks; the shared and VRAM experts | 15.7, 15.2; 7.25, 7.25; 4.08, 4.09 | 15.2, 15.1; 7.26, 7.27; 4.08, 4.09 |
+| a move that arrives late: packed, ms; until its copies are done | 0.95, 0.94; 0.95, 0.94 | 0.87, 0.87; 1.25, 1.25 |
+
+- **The slowdown is gone.** With 6,233 experts mapped (some 10.6 GB, past the 9.7 GB of then), the GPU's experts take
+  what they take unmapped, to the hundredth of a millisecond. What changed since 2026-12-04 (the files' packing, the
+  driver, the engine's layout) was not looked into.
+- **Mapped, nothing is faster.** A move is packed straight into its slot and is there 0.3 ms sooner, but nothing waits
+  for it: this model's moves arrive late, on a thread of their own (4 of 688 jobs were packed while a run's layers were
+  under way). Packing over the link takes 0.08 ms more a move, and the mapped buffers hold 2 or 3 experts fewer.
+- **The text parts at a near tie.** With 2 or 3 experts fewer in VRAM, a few more are the CPU's, whose sums round
+  otherwise, and the reply parts from the other after some 2,000 tokens (713 passes for 711), as a hot set of another size
+  does ([results/qwen.md](qwen.md), "A hot set of another size moves a pick"). The gates, which run with the buffers
+  mapped, print their hashes.
+
+`KEYHOLE_BAR=0` stays in the app's and `chat.sh`'s words for this model: one moving part fewer, for no speed. Outputs
+in `results/cache/lead/bar/` (not shipped).

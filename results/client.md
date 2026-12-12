@@ -3012,6 +3012,19 @@ Flash-Next's sessions (its server's start makes its checkpoints' 945 MB in 83.6 
 `KEYHOLE_TIMES=1 $E serve $MFLASH $WARMQ --ctx 32768 --ram-gb 24`); a scripted session deep in a context;
 the chat-completions API's requests, which print no line of parts.
 
+## A server that sheds nothing holds no call back (2026-12-12)
+
+The server held a call's arguments back while they were shorter than 512 characters (`server/generate.rs`, `Guard`), and
+with them every piece of the reply after the call's start, until the turn ended: a call that copies the mark a shed
+puts in place of a long text must never reach a client ("The server's note in a new call", above). A reply that
+edits a file and then writes two more thus showed nothing after its first short call until its last call was written,
+though the app's page shows a file's text as it comes (`app/web/ui/items.js`, `writing`). Only a server started with
+`--shed` renders a history short, and the app starts it so only where its setting "Stale steps leave from" names a
+mark (0 by default). Now the guard holds back only where the server sheds; elsewhere each piece goes out as it is
+written. A unit test (`a_server_that_sheds_nothing_holds_nothing_back`) holds it; the server's tests: 38 passed. In
+a served session on UD-Q5_K_M, a review that ended in several edits in one reply showed each call's text as it was
+written. With `--shed` the guard is as it was.
+
 ## What follows
 
 1. **A longer context** (built the same day for gpt-oss-120b: 16,384 tokens,

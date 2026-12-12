@@ -37,11 +37,16 @@ const TRIES: usize = 2;
 /// never sent: a client would run it. A call alone in what is held that passes `HOLD` characters, with no such thing
 /// in them yet, goes out as it is written but for its newest piece, which is held until the turn ends: a call that
 /// holds the note further on is then sent without its end, and no client runs arguments that are no JSON.
+/// Only a server that sheds (`serve --shed`) renders those short steps, so only there does the guard hold anything
+/// back (`off`): elsewhere no prompt holds the marks a call could copy, and every piece goes out as it is written. Held
+/// back, a reply's first short call (a command, an edit) kept every piece after it, the next files' text among them,
+/// from the client until the turn ended.
 #[derive(Default)]
 struct Guard {
     held: Vec<(Event, usize)>, // the pieces held back, each with the number of calls the reply had begun at it
     calls: usize,              // the calls begun in this reply, in every attempt: they name the calls the client sees
     flowing: bool,             // the newest call goes out as it is written
+    off: bool,                 // nothing held back: the server sheds nothing (`Server::shed` is None)
 }
 
 impl Guard {
@@ -52,7 +57,7 @@ impl Guard {
             (self.calls, self.flowing) = (self.calls + 1, false);
         }
         let n = self.calls;
-        if self.held.is_empty() && arguments.is_none() {
+        if self.off || (self.held.is_empty() && arguments.is_none()) {
             return vec![(piece, n)];
         }
         self.held.push((piece, n));
@@ -185,7 +190,7 @@ impl Server {
         let t1 = Instant::now();
         let mut told = t1; // when a "now" line last said how far the reply is
         let (vocab, tok) = (&self.vocab, &self.tok);
-        let mut guard = Guard::default();
+        let mut guard = Guard { off: self.shed.is_none(), ..Guard::default() };
         // Each token is said, then run: by a step, or with the head by a pass (`Qwen4::write`),
         // which runs the tokens picked after it too while they are the ones the head drafted,
         // and asks for each in turn as a step's caller would. A pass counts by the kind of
@@ -313,7 +318,8 @@ impl Server {
                 }
             }
             let finish = finish.expect("the reply ended");
-            let marks: Vec<&str> = answer.calls[begun..].iter().filter_map(|c| mark(&c.arguments)).collect();
+            // Where the guard held nothing back, every call has gone out already.
+            let marks: Vec<&str> = answer.calls[begun..].iter().filter_map(|c| mark(&c.arguments)).filter(|_| !guard.off).collect();
             let held = marks.len();
             if finish == "gone" || held == 0 {
                 for (piece, n) in std::mem::take(&mut guard.held) {
@@ -504,5 +510,18 @@ mod tests {
         g.pass(Event::Call("Write".into()), Some(""));
         let marked = format!(r#"{{"content":"{}\n{}"#, super::super::shed::argument_line(97), "y".repeat(3 * HOLD));
         assert!(g.pass(Event::Arguments(marked.clone()), Some(&marked)).is_empty() && !g.flowing);
+    }
+
+    #[test]
+    fn a_server_that_sheds_nothing_holds_nothing_back() {
+        // Without `serve --shed` no prompt holds the server's marks: every piece of every call goes out at once, a
+        // short call and what follows it too, numbered by the calls begun at it.
+        let mut g = Guard { off: true, ..Guard::default() };
+        assert_eq!(g.pass(Event::Call("Edit".into()), Some("")), [(Event::Call("Edit".into()), 1)]);
+        let short = r#"{"file_path":"a.rs","old_string":"x","new_string":"y"}"#;
+        assert_eq!(g.pass(Event::Arguments(short.into()), Some(short)), [(Event::Arguments(short.into()), 1)]);
+        assert_eq!(g.pass(Event::Call("Write".into()), Some("")), [(Event::Call("Write".into()), 2)]);
+        assert_eq!(g.pass(Event::Content("Done.".into()), None), [(Event::Content("Done.".into()), 2)]);
+        assert!(g.held.is_empty());
     }
 }

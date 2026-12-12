@@ -834,12 +834,12 @@ pub fn from_marker(source: &str) -> Option<(Vec<u32>, Option<usize>)> {
         let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
         let (at, rows, blocks, like) = (n(1)?, n(2)?, n(3)?, n(4)?);
         let vec4 = matches!(codes, Codes::Iq4xs | Codes::Q4k | Codes::Q5k | Codes::Q6k);
-        return Some((product(rows, blocks, MANY, codes, Rows::Expert { at, vec4 }), Some(like as usize)));
+        return Some((product(rows, blocks, MANY, codes, Rows::Expert { at, vec4 }, false), Some(like as usize)));
     }
     let v: Vec<&str> = source.strip_prefix("mma run ")?.split(' ').collect();
     let codes = codes_named(v[0])?;
     let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
-    Some((product(n(1)?, n(2)?, SHAPE, codes, Rows::Run { row: n(3)?, at: n(4)? }), None))
+    Some((product(n(1)?, n(2)?, SHAPE, codes, Rows::Run { row: n(3)?, at: n(4)? }, false), None))
 }
 
 /// The shape the engine takes for a run's products.
@@ -923,7 +923,203 @@ const LEVELS: [i32; 16] = [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 
 
 /// `product` of a run's positions over Q8_0 weights: the dense products of a long piece.
 pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
-    product(rows, blocks, sh, Codes::Q8, Rows::Run { row: rows, at: 0 })
+    product(rows, blocks, sh, Codes::Q8, Rows::Run { row: rows, at: 0 }, false)
+}
+
+/// vec4 of a row of x's block of 32 numbers made limbs (`limbs`): its four limbs' bytes, a limb
+/// after the other (32 bytes each, the last signed), then its 2^-S and its Σx (f32), and two words
+/// unused.
+pub const RECORD: u32 = 9;
+
+/// A block's 32 numbers of a row of x made limbs by `limbs`, ahead of the product: the arithmetic
+/// `product` writes in its own loop when it makes them itself (left there word for word as the
+/// engine's kernels have it), the same operations in the same order, so the same bits (`kbench mma
+/// q8` and `kbench mma kq` compare every output).
+struct BlockLimbs {
+    /// Each of the thread's numbers' three low limbs (u32 values of 0 to 255) and its top one (an
+    /// i32 of -128 to 127).
+    bytes: Vec<[u32; 4]>,
+    /// The block's 2^-S.
+    down: u32,
+    /// With `mins`, the block's Σx made from its limbs' integer sums.
+    sum: Option<u32>,
+}
+
+/// The limbs of the numbers `xs` (f32) a thread holds of a block of 32, `per` threads of a cluster
+/// of the subgroup holding the 32 between them: E, the largest exponent among the 32, S = 157 - E
+/// (at most 126), each number's m = x 2^S made an int32 toward zero and cut into its four bytes; and
+/// with `mins` the block's Σx: its limbs' integer sums over the 32 numbers, t = fma(f32(2^8 s3 +
+/// s2), 2^16, f32(2^8 s1 + s0)), Σx = t 2^-S, every thread of the cluster with it.
+fn block_limbs(s: &mut Spv, xs: &[u32], per: u32, mins: bool) -> BlockLimbs {
+    let (u, i, f) = (s.u32t(), s.i32t(), s.f32t());
+    let (c0, zero_i) = (s.cu(0), s.ci(0));
+    let magnitude = s.cu(0x7fff_ffff);
+    let mut most = c0;
+    for &v in xs {
+        let bits = s.bitcast(u, v);
+        let bits = s.op(op::BITWISE_AND, u, &[bits, magnitude]);
+        most = s.umax(most, bits);
+    }
+    if per > 1 {
+        let (scope, cluster) = (s.cu(3), s.cu(per));
+        most = s.op(op::GROUP_NON_UNIFORM_U_MAX, u, &[scope, 3, most, cluster]); // ClusteredReduce
+    }
+    let c23 = s.cu(23);
+    let top = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[most, c23]);
+    let top = s.bitcast(i, top);
+    let k157 = s.ci(157);
+    let shift = s.op(op::I_SUB, i, &[k157, top]);
+    let k126 = s.ci(126);
+    let boolean = s.boolean();
+    let over = s.op(op::S_GREATER_THAN, boolean, &[shift, k126]);
+    let shift = s.select(i, over, k126, shift);
+    let k127 = s.ci(127);
+    let up = s.op(op::I_ADD, i, &[shift, k127]);
+    let up = s.op(op::SHIFT_LEFT_LOGICAL, i, &[up, c23]);
+    let up = s.bitcast(f, up);
+    let down = s.op(op::I_SUB, i, &[k127, shift]);
+    let down = s.op(op::SHIFT_LEFT_LOGICAL, i, &[down, c23]);
+    let down = s.bitcast(f, down);
+    let c24 = s.cu(24);
+    let mut sums = [c0, c0, c0, zero_i]; // the limbs' sums over the thread's numbers (Q4_K's minimums)
+    let mut bytes = vec![];
+    for &v in xs {
+        let scaled = s.fmul(v, up);
+        let m = s.op(op::CONVERT_F_TO_S, i, &[scaled]);
+        let mu = s.bitcast(u, m);
+        let mut four = [0; 4];
+        for j in 0..3usize {
+            four[j] = s.byte(mu, 8 * j as u32);
+            if mins {
+                sums[j] = s.iadd(sums[j], four[j]);
+            }
+        }
+        four[3] = s.op(op::SHIFT_RIGHT_ARITHMETIC, i, &[m, c24]);
+        if mins {
+            sums[3] = s.op(op::I_ADD, i, &[sums[3], four[3]]);
+        }
+        bytes.push(four);
+    }
+    let sum = mins.then(|| {
+        // A position's sum of the block's numbers, from its limbs' sums (exact integers) as its products are made.
+        if per > 1 {
+            let (scope, cluster) = (s.cu(3), s.cu(per));
+            for (j, sum) in sums.iter_mut().enumerate() {
+                let ty = if j == 3 { i } else { u };
+                *sum = s.op(op::GROUP_NON_UNIFORM_I_ADD, ty, &[scope, 3, *sum, cluster]);
+            }
+        }
+        let c8 = s.cu(8);
+        let hi = s.op(op::SHIFT_LEFT_LOGICAL, i, &[sums[3], c8]);
+        let s2 = s.bitcast(i, sums[2]);
+        let hi = s.op(op::I_ADD, i, &[hi, s2]);
+        let lo = s.op(op::SHIFT_LEFT_LOGICAL, u, &[sums[1], c8]);
+        let lo = s.iadd(lo, sums[0]);
+        let hi = s.op(op::CONVERT_S_TO_F, f, &[hi]);
+        let lo = s.op(op::CONVERT_U_TO_F, f, &[lo]);
+        let k16 = s.cf(65536.0);
+        let t = s.fma(hi, k16, lo);
+        s.fmul(t, down)
+    });
+    BlockLimbs { bytes, down, sum }
+}
+
+/// The limbs of rows of x ahead of the products that read them (`product` with `made`): for each
+/// row below the uniform's second word (binding 0) of x [row][blocks * 32] in f32 (binding 1),
+/// its blocks' records of RECORD vec4 into binding 2, each block's numbers made limbs as `product`
+/// makes them (`block_limbs`), with Σx where `mins`. Eight threads a block, each of 4 numbers:
+/// a workgroup takes 32 blocks, of one row (`blocks` of 32 or more: workgroup (r, g) row r's blocks
+/// 32 g on) or of 32 / blocks rows (`limbs_grid`).
+pub fn limbs(blocks: u32, mins: bool) -> Vec<u32> {
+    assert!(blocks.is_multiple_of(32) || 32 % blocks == 0, "a workgroup's 32 blocks are whole rows or of one row");
+    let mut s = Spv::new([THREADS, 1, 1], &[op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_ARITHMETIC, op::GROUP_NON_UNIFORM_CLUSTERED], &[]);
+    let (u, f) = (s.u32t(), s.f32t());
+    let v4 = s.ty(op::TYPE_VECTOR, &[f, 4]);
+    let u3 = s.ty(op::TYPE_VECTOR, &[u, 3]);
+    let pp = s.uniform4(0);
+    let x = s.storage(1, v4, 16);
+    let out = s.storage(2, u, 4);
+    let group = s.builtin(u3, op::WORKGROUP_ID);
+    let tid = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
+    let gx = s.op(op::COMPOSITE_EXTRACT, u, &[group, 0]);
+    let gy = s.op(op::COMPOSITE_EXTRACT, u, &[group, 1]);
+    let (c0, c1, c8) = (s.cu(0), s.cu(1), s.cu(8));
+    let g = s.udiv(tid, c8);
+    let part = s.umod(tid, c8);
+    let (row, b) = if blocks >= 32 {
+        let c32 = s.cu(32);
+        let at = s.imul(gy, c32);
+        (gx, s.iadd(at, g))
+    } else {
+        let (rows_c, blocks_c) = (s.cu(32 / blocks), s.cu(blocks));
+        let r = s.imul(gx, rows_c);
+        let within = s.udiv(g, blocks_c);
+        (s.iadd(r, within), s.umod(g, blocks_c))
+    };
+    // A row past the run is made from the last one, and not written: every thread of a cluster is in it.
+    let count = s.field(pp, 1);
+    let last = s.op(op::I_SUB, u, &[count, c1]);
+    let inside = s.ult(row, count);
+    let row = s.umin(row, last);
+    let blocks_c = s.cu(blocks);
+    let rec = s.imul(row, blocks_c);
+    let rec = s.iadd(rec, b);
+    let at = s.imul(rec, c8);
+    let at = s.iadd(at, part);
+    let px = s.at(op::STORAGE_BUFFER, v4, x, at);
+    let v = s.load(v4, px);
+    let xs: Vec<u32> = (0..4).map(|e| s.op(op::COMPOSITE_EXTRACT, f, &[v, e])).collect();
+    let made = block_limbs(&mut s, &xs, 8, mins);
+    s.when(inside, |s| {
+        // Limb j's word of the thread's four numbers, byte e from number e.
+        let words = s.cu(RECORD * 4);
+        let base = s.imul(rec, words);
+        for j in 0..4usize {
+            let mut word = c0;
+            for (e, four) in made.bytes.iter().enumerate() {
+                let byte = match j {
+                    3 => {
+                        let top = s.bitcast(u, four[3]);
+                        let c255 = s.cu(255);
+                        s.op(op::BITWISE_AND, u, &[top, c255])
+                    }
+                    _ => four[j],
+                };
+                let at = s.cu(8 * e as u32);
+                let byte = s.op(op::SHIFT_LEFT_LOGICAL, u, &[byte, at]);
+                word = s.op(op::BITWISE_OR, u, &[word, byte]);
+            }
+            let cj = s.cu(8 * j as u32);
+            let at = s.iadd(base, cj);
+            let at = s.iadd(at, part);
+            let po = s.at(op::STORAGE_BUFFER, u, out, at);
+            s.store(po, word);
+        }
+        let lead = s.ieq(part, c0);
+        s.when(lead, |s| {
+            let c32 = s.cu(32);
+            let at = s.iadd(base, c32);
+            let po = s.at(op::STORAGE_BUFFER, u, out, at);
+            let down = s.bitcast(u, made.down);
+            s.store(po, down);
+            let c33 = s.cu(33);
+            let at = s.iadd(base, c33);
+            let po = s.at(op::STORAGE_BUFFER, u, out, at);
+            let sum = match made.sum {
+                Some(sum) => s.bitcast(u, sum),
+                None => c0,
+            };
+            s.store(po, sum);
+        });
+    });
+    s.finish()
+}
+
+/// `limbs`' workgroups for `count` rows of `blocks` blocks: x the rows (one a workgroup, or 32 /
+/// blocks), y the row's groups of 32 blocks; and the rows a workgroup takes, as the engine's
+/// grids give it (x = count / that).
+pub fn limbs_grid(blocks: usize) -> (usize, u32) {
+    if blocks >= 32 { (1, (blocks / 32) as u32) } else { (32 / blocks, 1) }
 }
 
 /// The product y = W x of a long piece on the matrix units, for `rows` rows of `blocks` blocks of
@@ -946,7 +1142,14 @@ pub fn q8(rows: u32, blocks: u32, sh: Shape) -> Vec<u32> {
 /// The same numbers in the same order whatever the tile, the workgroup or the number of
 /// positions: a position's output has the same bits however many positions are computed with it.
 /// Each block's numbers are asked of the memory while the block before is multiplied.
-pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec<u32> {
+///
+/// With `made`, x (binding 2) holds the limbs as `limbs` made them ahead, RECORD vec4 a row of x and
+/// block, and the workgroup copies them in; without, it makes them itself from x, the arithmetic of
+/// `block_limbs`, once for each tile of rows. The engine takes the kernels without: made ahead, the
+/// largest products of Q8_0, Q4_K and Q5_K were 10 to 13% faster but those of Q6_K and IQ4_XS not,
+/// some 2% of a read at most (results/qwen-read.md, "A long piece's products on the matrix units:
+/// where the time goes").
+pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows, made: bool) -> Vec<u32> {
     let waves = THREADS / WAVE;
     let (wr, wp) = (sh.rt / (16 * sh.tr), sh.pt / (16 * sh.tp));
     assert!(wr * wp == waves && wr * 16 * sh.tr == sh.rt && wp * 16 * sh.tp == sh.pt, "a shape of four subgroups");
@@ -1019,7 +1222,8 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
     let next_w: Vec<u32> = (0..wn).map(|_| s.local(u)).collect();
     let next_h: Vec<u32> = (0..wn).filter(|_| matches!(codes, Codes::Q5k | Codes::Q6k)).map(|_| s.local(u)).collect(); // Q5_K's fifth bits (Q6_K's high two) of the same weights
     let next_d: Vec<u32> = (0..sw).map(|_| s.local(u)).collect();
-    let next_x: Vec<u32> = (0..vals / 4).map(|_| s.local(v4)).collect();
+    let next_x: Vec<u32> = (0..if made { sh.pt * 8 / THREADS } else { vals / 4 }).map(|_| s.local(v4)).collect(); // with `made`, the thread's chunks of the limbs
+    let next_e = if made { s.local(v4) } else { 0 }; // with `made`, a position's 2^-S and Σx
     s.when(live, |s| {
         let rt_c = s.cu(sh.rt);
         let rbase = s.imul(tile, rt_c);
@@ -1110,6 +1314,51 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
         let q4 = s.cu(vals / 4);
         let pq = s.imul(part, q4);
         let xbase = s.iadd(xbase, pq);
+        // With the limbs made ahead (`limbs`): the row of x of the workgroup's position p, as above; each thread's
+        // chunks of 16 bytes of a block's records, all of one plane (the thread's quarter of the workgroup), and
+        // where they go in it; and the record's 2^-S (and Σx) of position `tid` for the first pt threads.
+        let row_of = |s: &mut Spv, p: u32| match by {
+            Rows::Run { .. } => {
+                let p = s.iadd(first, p);
+                s.umin(p, last_pos)
+            }
+            Rows::Expert { .. } => {
+                let p = s.umin(p, last_pos);
+                let at = s.iadd(first, p);
+                let px = s.at(op::STORAGE_BUFFER, u, xrow, at);
+                s.load(u, px)
+            }
+        };
+        let (mut made_at, mut chunk_at, mut e_at) = (vec![], vec![], c0);
+        if made {
+            let row9 = s.cu(blocks * RECORD);
+            // A subgroup's plane, the same for all its threads, so that the copy's choice of plane is the
+            // subgroup's and not a thread's: the subgroups and their threads cover the chunks once each.
+            let lane = s.builtin(u, op::SUBGROUP_LOCAL_INVOCATION_ID);
+            let plane = wave;
+            let two = s.cu(2);
+            let plane2 = s.imul(plane, two);
+            for k in 0..sh.pt * 8 / THREADS {
+                let ck = s.cu(WAVE * k);
+                let ci = s.iadd(lane, ck);
+                let p = s.udiv(ci, two);
+                let half = s.umod(ci, two);
+                let row = row_of(s, p);
+                let at = s.imul(row, row9);
+                let at = s.iadd(at, plane2);
+                made_at.push(s.iadd(at, half));
+                let c32 = s.cu(32);
+                let at = s.imul(p, c32);
+                let h16 = s.imul(half, c16);
+                chunk_at.push((plane, s.iadd(at, h16)));
+            }
+            let pt_last = s.cu(sh.pt - 1);
+            let p = s.umin(tid, pt_last);
+            let row = row_of(s, p);
+            let at = s.imul(row, row9);
+            let c8_ = s.cu(8);
+            e_at = s.iadd(at, c8_);
+        }
         let row_words = s.cu(blocks * bw);
         let bw_c = s.cu(bw);
         let small = s.ult(tid, rt_c);
@@ -1245,6 +1494,25 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                 let pw = s.at(op::STORAGE_BUFFER, u, w, at);
                 let word = s.load(u, pw);
                 s.store(next_d[k as usize], word);
+            }
+            if made {
+                let c9 = s.cu(RECORD);
+                let b9 = s.imul(b, c9);
+                for (k, &base) in made_at.iter().enumerate() {
+                    let at = s.iadd(base, b9);
+                    let px = s.at(op::STORAGE_BUFFER, v4, x, at);
+                    let v = s.load(v4, px);
+                    s.store(next_x[k], v);
+                }
+                let pt_c = s.cu(sh.pt);
+                let few = s.ult(tid, pt_c);
+                s.when(few, |s| {
+                    let at = s.iadd(e_at, b9);
+                    let px = s.at(op::STORAGE_BUFFER, v4, x, at);
+                    let v = s.load(v4, px);
+                    s.store(next_e, v);
+                });
+                return;
             }
             let b8 = s.imul(b, c8);
             let xb = s.iadd(xbase, b8);
@@ -1479,101 +1747,143 @@ pub fn product(rows: u32, blocks: u32, sh: Shape, codes: Codes, by: Rows) -> Vec
                 let pd = s.at(op::WORKGROUP, f, dl, tid);
                 s.store(pd, d);
             });
-            // The positions' numbers of the block as limbs.
-            let mut xs = vec![];
-            for k4 in 0..vals / 4 {
-                let v = s.load(v4, next_x[k4 as usize]);
-                for e in 0..4 {
-                    xs.push(s.op(op::COMPOSITE_EXTRACT, f, &[v, e]));
-                }
-            }
-            let magnitude = s.cu(0x7fff_ffff);
-            let mut most = c0;
-            for &v in &xs {
-                let bits = s.bitcast(u, v);
-                let bits = s.op(op::BITWISE_AND, u, &[bits, magnitude]);
-                most = s.umax(most, bits);
-            }
-            if per > 1 {
-                let (scope, cluster) = (s.cu(3), s.cu(per));
-                most = s.op(op::GROUP_NON_UNIFORM_U_MAX, u, &[scope, 3, most, cluster]); // ClusteredReduce
-            }
-            let c23 = s.cu(23);
-            let top = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[most, c23]);
-            let top = s.bitcast(i, top);
-            let k157 = s.ci(157);
-            let shift = s.op(op::I_SUB, i, &[k157, top]);
-            let k126 = s.ci(126);
-            let boolean = s.boolean();
-            let over = s.op(op::S_GREATER_THAN, boolean, &[shift, k126]);
-            let shift = s.select(i, over, k126, shift);
-            let k127 = s.ci(127);
-            let up = s.op(op::I_ADD, i, &[shift, k127]);
-            let up = s.op(op::SHIFT_LEFT_LOGICAL, i, &[up, c23]);
-            let up = s.bitcast(f, up);
-            let down = s.op(op::I_SUB, i, &[k127, shift]);
-            let down = s.op(op::SHIFT_LEFT_LOGICAL, i, &[down, c23]);
-            let down = s.bitcast(f, down);
-            let lead = s.ieq(part, c0);
-            s.when(lead, |s| {
-                let pe = s.at(op::WORKGROUP, f, el, pl);
-                s.store(pe, down);
-            });
-            let lst_c = s.cu(lst);
-            let vals_c = s.cu(vals);
-            let dst = s.imul(pl, lst_c);
-            let pv = s.imul(part, vals_c);
-            let dst = s.iadd(dst, pv);
-            let c24 = s.cu(24);
-            let mut sums = [c0, c0, c0, zero_i]; // the limbs' sums over the thread's numbers (Q4_K's minimums)
-            for (k, &v) in xs.iter().enumerate() {
-                let scaled = s.fmul(v, up);
-                let m = s.op(op::CONVERT_F_TO_S, i, &[scaled]);
-                let mu = s.bitcast(u, m);
-                let ck = s.cu(k as u32);
-                let d = s.iadd(dst, ck);
-                for j in 0..3u32 {
-                    let byte = s.byte(mu, 8 * j);
-                    let l = s.op(op::U_CONVERT, u8t, &[byte]);
-                    let pl_ = s.at(op::WORKGROUP, u8t, limbs[j as usize], d);
-                    s.store(pl_, l);
-                    if mins {
-                        sums[j as usize] = s.iadd(sums[j as usize], byte);
+            let lst_c = if made {
+                    // The positions' limbs of the block as `limbs` made them: each thread's chunks of 16 bytes into
+                    // their plane, and the positions' 2^-S (and Σx) by the first pt threads.
+                    for (k, &(plane, at)) in chunk_at.iter().enumerate() {
+                        let v = s.load(v4, next_x[k]);
+                        let words = s.bitcast(u4, v);
+                        for (j, &table) in limbs.iter().enumerate() {
+                            let cj = s.cu(j as u32);
+                            let here = s.ieq(plane, cj);
+                            let comp = if j == 3 { i8t } else { u8t };
+                            s.when(here, |s| {
+                                for wd in 0..4u32 {
+                                    let word = s.op(op::COMPOSITE_EXTRACT, u, &[words, wd]);
+                                    for e in 0..4u32 {
+                                        let byte = s.byte(word, 8 * e);
+                                        let l = s.op(op::U_CONVERT, comp, &[byte]);
+                                        let ce = s.cu(4 * wd + e);
+                                        let d = s.iadd(at, ce);
+                                        let pl_ = s.at(op::WORKGROUP, comp, table, d);
+                                        s.store(pl_, l);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    let pt_c = s.cu(sh.pt);
+                    let few = s.ult(tid, pt_c);
+                    s.when(few, |s| {
+                        let v = s.load(v4, next_e);
+                        let down = s.op(op::COMPOSITE_EXTRACT, f, &[v, 0]);
+                        let pe = s.at(op::WORKGROUP, f, el, tid);
+                        s.store(pe, down);
+                        if mins {
+                            let sum = s.op(op::COMPOSITE_EXTRACT, f, &[v, 1]);
+                            let ps = s.at(op::WORKGROUP, f, sl, tid);
+                            s.store(ps, sum);
+                        }
+                    });
+                s.cu(lst)
+            } else {
+                // The positions' numbers of the block as limbs.
+                let mut xs = vec![];
+                for k4 in 0..vals / 4 {
+                    let v = s.load(v4, next_x[k4 as usize]);
+                    for e in 0..4 {
+                        xs.push(s.op(op::COMPOSITE_EXTRACT, f, &[v, e]));
                     }
                 }
-                let topb = s.op(op::SHIFT_RIGHT_ARITHMETIC, i, &[m, c24]);
-                let l = s.op(op::S_CONVERT, i8t, &[topb]);
-                let pl_ = s.at(op::WORKGROUP, i8t, limbs[3], d);
-                s.store(pl_, l);
-                if mins {
-                    sums[3] = s.op(op::I_ADD, i, &[sums[3], topb]);
+                let magnitude = s.cu(0x7fff_ffff);
+                let mut most = c0;
+                for &v in &xs {
+                    let bits = s.bitcast(u, v);
+                    let bits = s.op(op::BITWISE_AND, u, &[bits, magnitude]);
+                    most = s.umax(most, bits);
                 }
-            }
-            if mins {
-                // A position's sum of the block's numbers, from its limbs' sums (exact integers) as its products are made.
                 if per > 1 {
                     let (scope, cluster) = (s.cu(3), s.cu(per));
-                    for (j, sum) in sums.iter_mut().enumerate() {
-                        let ty = if j == 3 { i } else { u };
-                        *sum = s.op(op::GROUP_NON_UNIFORM_I_ADD, ty, &[scope, 3, *sum, cluster]);
+                    most = s.op(op::GROUP_NON_UNIFORM_U_MAX, u, &[scope, 3, most, cluster]); // ClusteredReduce
+                }
+                let c23 = s.cu(23);
+                let top = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[most, c23]);
+                let top = s.bitcast(i, top);
+                let k157 = s.ci(157);
+                let shift = s.op(op::I_SUB, i, &[k157, top]);
+                let k126 = s.ci(126);
+                let boolean = s.boolean();
+                let over = s.op(op::S_GREATER_THAN, boolean, &[shift, k126]);
+                let shift = s.select(i, over, k126, shift);
+                let k127 = s.ci(127);
+                let up = s.op(op::I_ADD, i, &[shift, k127]);
+                let up = s.op(op::SHIFT_LEFT_LOGICAL, i, &[up, c23]);
+                let up = s.bitcast(f, up);
+                let down = s.op(op::I_SUB, i, &[k127, shift]);
+                let down = s.op(op::SHIFT_LEFT_LOGICAL, i, &[down, c23]);
+                let down = s.bitcast(f, down);
+                let lead = s.ieq(part, c0);
+                s.when(lead, |s| {
+                    let pe = s.at(op::WORKGROUP, f, el, pl);
+                    s.store(pe, down);
+                });
+                let lst_c = s.cu(lst);
+                let vals_c = s.cu(vals);
+                let dst = s.imul(pl, lst_c);
+                let pv = s.imul(part, vals_c);
+                let dst = s.iadd(dst, pv);
+                let c24 = s.cu(24);
+                let mut sums = [c0, c0, c0, zero_i]; // the limbs' sums over the thread's numbers (Q4_K's minimums)
+                for (k, &v) in xs.iter().enumerate() {
+                    let scaled = s.fmul(v, up);
+                    let m = s.op(op::CONVERT_F_TO_S, i, &[scaled]);
+                    let mu = s.bitcast(u, m);
+                    let ck = s.cu(k as u32);
+                    let d = s.iadd(dst, ck);
+                    for j in 0..3u32 {
+                        let byte = s.byte(mu, 8 * j);
+                        let l = s.op(op::U_CONVERT, u8t, &[byte]);
+                        let pl_ = s.at(op::WORKGROUP, u8t, limbs[j as usize], d);
+                        s.store(pl_, l);
+                        if mins {
+                            sums[j as usize] = s.iadd(sums[j as usize], byte);
+                        }
+                    }
+                    let topb = s.op(op::SHIFT_RIGHT_ARITHMETIC, i, &[m, c24]);
+                    let l = s.op(op::S_CONVERT, i8t, &[topb]);
+                    let pl_ = s.at(op::WORKGROUP, i8t, limbs[3], d);
+                    s.store(pl_, l);
+                    if mins {
+                        sums[3] = s.op(op::I_ADD, i, &[sums[3], topb]);
                     }
                 }
-                let c8_ = s.cu(8);
-                let hi = s.op(op::SHIFT_LEFT_LOGICAL, i, &[sums[3], c8_]);
-                let s2 = s.bitcast(i, sums[2]);
-                let hi = s.op(op::I_ADD, i, &[hi, s2]);
-                let lo = s.op(op::SHIFT_LEFT_LOGICAL, u, &[sums[1], c8_]);
-                let lo = s.iadd(lo, sums[0]);
-                let hi = s.op(op::CONVERT_S_TO_F, f, &[hi]);
-                let lo = s.op(op::CONVERT_U_TO_F, f, &[lo]);
-                let k16 = s.cf(65536.0);
-                let t = s.fma(hi, k16, lo);
-                let sum = s.fmul(t, down);
-                s.when(lead, |s| {
-                    let ps = s.at(op::WORKGROUP, f, sl, pl);
-                    s.store(ps, sum);
-                });
-            }
+                if mins {
+                    // A position's sum of the block's numbers, from its limbs' sums (exact integers) as its products are made.
+                    if per > 1 {
+                        let (scope, cluster) = (s.cu(3), s.cu(per));
+                        for (j, sum) in sums.iter_mut().enumerate() {
+                            let ty = if j == 3 { i } else { u };
+                            *sum = s.op(op::GROUP_NON_UNIFORM_I_ADD, ty, &[scope, 3, *sum, cluster]);
+                        }
+                    }
+                    let c8_ = s.cu(8);
+                    let hi = s.op(op::SHIFT_LEFT_LOGICAL, i, &[sums[3], c8_]);
+                    let s2 = s.bitcast(i, sums[2]);
+                    let hi = s.op(op::I_ADD, i, &[hi, s2]);
+                    let lo = s.op(op::SHIFT_LEFT_LOGICAL, u, &[sums[1], c8_]);
+                    let lo = s.iadd(lo, sums[0]);
+                    let hi = s.op(op::CONVERT_S_TO_F, f, &[hi]);
+                    let lo = s.op(op::CONVERT_U_TO_F, f, &[lo]);
+                    let k16 = s.cf(65536.0);
+                    let t = s.fma(hi, k16, lo);
+                    let sum = s.fmul(t, down);
+                    s.when(lead, |s| {
+                        let ps = s.at(op::WORKGROUP, f, sl, pl);
+                        s.store(ps, sum);
+                    });
+                }
+                lst_c
+            };
             s.barrier();
             // The next block's words, asked for now and used after these products.
             let nb = s.iadd(b, c1);

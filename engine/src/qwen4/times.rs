@@ -578,10 +578,10 @@ impl Qwen4 {
             let weights = if kind.ends_with("products") || kind == "router" { format!(", {:.3} GB of weights at {:.0} GB/s", bytes / 1e9, bytes / t / 1e9) } else { String::new() };
             println!("  {kind}: {} runs, {:.2} ms{weights}", these.len(), t * 1e3);
         }
-        // And each pipeline, the products by their shape.
+        // And each pipeline, the products by their shape, and the delta rule's kernels.
         for p in 0..self.pipes.len() {
             let these: Vec<&Job> = all.iter().filter(|j| j.kernel == p).copied().collect();
-            if these.is_empty() || !self.kinds[p].ends_with("products") {
+            if these.is_empty() || !(self.kinds[p].ends_with("products") || self.kinds[p] == "delta rule") {
                 continue;
             }
             let (t, bytes) = (time(&these), these.iter().map(|j| j.bytes).sum::<u64>() as f64);

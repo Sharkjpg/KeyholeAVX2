@@ -1006,6 +1006,21 @@ impl Gpu {
         });
     }
 
+    /// At this point of `encoder` the GPU writes `value` into the first word of `buffer` (a host
+    /// buffer, `host_raw`) once all before it is done, and the CPU then sees it there: a count that
+    /// tells a thread how far the queue has come, which needs no reset, where an event would need
+    /// one that no wait still to come may miss.
+    pub fn write_word(&self, encoder: &mut wgpu::CommandEncoder, buffer: vk::Buffer, value: u32) {
+        let before = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::MEMORY_WRITE).dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+        let after = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+        self.record(encoder, |raw, commands| unsafe {
+            let (every, transfer) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER);
+            raw.cmd_pipeline_barrier(commands, every, transfer, vk::DependencyFlags::empty(), &[before], &[], &[]);
+            raw.cmd_fill_buffer(commands, buffer, 0, 4, value);
+            raw.cmd_pipeline_barrier(commands, transfer, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[after], &[], &[]);
+        });
+    }
+
     /// `signal_cpu` where kernels as well as copies wrote into host buffers (`host_storage`): the
     /// event is set once all before it is done, with what either wrote visible to the CPU.
     pub fn signal_cpu_written(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {

@@ -212,6 +212,196 @@ impl Drop for Mover {
     }
 }
 
+/// Whether a prompt's piece's moves go by the copy engine (`Pieces`): KEYHOLE_READ_MOVES_DMA=0 in the
+/// environment writes them through wgpu's queue, as before.
+fn pieces_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("KEYHOLE_READ_MOVES_DMA").map_or(true, |v| v != "0"))
+}
+
+/// Experts the copy engine's RAM for a piece's moves holds (`Pieces`): a pair of the 35B's pieces of
+/// 1,024 has some 13 moves a piece's layer, and at most four calls' worth wait for their copies at a
+/// time; the first pieces of a read move some 45.
+const PIECE_ROOM: usize = 48;
+
+/// Moves packed at a time into that RAM, each such chunk's copies given to the engine at once.
+const PIECE_CHUNK: usize = 16;
+
+/// A prompt's piece's moves (`move_up`) by the copy engine, beside the queue's work. Through wgpu's
+/// queue, each move was a copy in the queue's line, before the experts that use its slot: on the
+/// GPU's clock some 2.8 ms of a pair's layer of 40 for the 35B's UD-Q5_K_M experts read in pieces of
+/// 1,024 (30 MB a piece's layer). Here the main thread packs each move into RAM of the engine's own
+/// (`ring`, PIECE_ROOM places) and gives its copies to a thread, which has the engine copy them once
+/// the queue has done all it was given before: a word the queue writes after each run's layer of
+/// experts counts that (`mark`). So a slot is written only once every kernel before it in the queue
+/// that might read it is done; and the next experts of the layer wait, on the GPU, for the event the
+/// thread sets once the copies are done (`Qwen4::pieces_wait`). The bytes in each slot and the
+/// tables are the ones the queue's copies wrote, at the same points of the computation. Every move
+/// is copied before anything but a piece's layers reads or moves what VRAM holds (`pieces_done`).
+pub(super) struct Pieces {
+    ring: (wgpu::Buffer, usize, vk::Buffer), // in RAM: the moves packed for VRAM, `stride` bytes a place
+    seen: (wgpu::Buffer, usize, vk::Buffer), // in RAM: the last mark the queue wrote
+    stride: usize,
+    used: Vec<u64>, // [place]: the job that last copies from it
+    next: usize,    // the next place to take
+    given: u64,     // jobs given to the thread
+    waited: u64,    // of them, the ones `pieces_done` waited for
+    done: std::sync::Arc<std::sync::atomic::AtomicU64>, // the thread's: the jobs whose copies are done, in order
+    marks: u32,     // marks given to the queue (`mark`)
+    /// [layer]: the last job that copies into its slots, and its event's place in `events`.
+    layer: Vec<Option<(u64, usize)>>,
+    /// Each event: its last job, and the mark after which the GPU is past every wait for it (`Qwen4::pieces_wait`).
+    events: Vec<(vk::Event, u64, u32)>,
+    jobs: Option<std::sync::mpsc::Sender<PieceJob>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pub(super) armed: bool, // the piece or pair under way trades (`Qwen4::pieces_arm`)
+    /// For KEYHOLE_TIMES: the main thread's waits for room in `ring`, and for every job (`pieces_done`),
+    /// in seconds; the GPU's waits recorded; and the thread's (`tally`): jobs, moves, and the
+    /// microseconds it waited for marks and for the engine.
+    spent: [f64; 2],
+    waits: u64,
+    tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 4]>,
+}
+
+/// A chunk of a piece's moves for `Pieces`' thread: the copies, the mark the queue must have written
+/// before them, the event to set once they are done, and its number.
+struct PieceJob {
+    regions: Regions,
+    after: u32,
+    event: Option<vk::Event>,
+    id: u64,
+}
+
+impl Pieces {
+    /// The engine's RAM for the moves of `layers` layers' experts of `stride` bytes at most, and the
+    /// thread that has the engine copy them.
+    fn new(gpu: &Gpu, layers: usize, stride: usize) -> Pieces {
+        let dma = gpu.dma.clone().expect("the copy engine (`pieces_arm`)");
+        let (ring, at, raw) = gpu.host_raw((PIECE_ROOM * stride) as u64, false);
+        let (seen, word, seen_raw) = gpu.host_raw(64, true); // memory the CPU caches, as it reads it
+        // Safety: the word is mapped and the GPU writes it only once given a mark.
+        unsafe { std::ptr::write_volatile(word as *mut u32, 0) };
+        let (jobs, given) = std::sync::mpsc::channel::<PieceJob>();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 4]> = std::sync::Arc::new(Default::default());
+        let (finished, counts, device, at_word) = (done.clone(), tally.clone(), gpu.raw(), word as usize);
+        let work = move || {
+            use std::sync::atomic::Ordering::{Relaxed, Release};
+            for job in given {
+                let t0 = Instant::now();
+                // Safety: the word stays mapped while `Pieces` lives, and its drop waits for this thread.
+                while unsafe { std::ptr::read_volatile(at_word as *const u32) } < job.after {
+                    std::thread::sleep(std::time::Duration::from_micros(50));
+                }
+                let t1 = Instant::now();
+                // Safety: as `Pieces` says: no kernel before the mark is still at work, none after it
+                // reads the slots before the event, and the places are the job's until `done` says so.
+                let copying = unsafe { dma.copy(&job.regions, None) };
+                dma.wait(copying);
+                if let Some(event) = job.event {
+                    unsafe { device.set_event(event) }.expect("setting an event");
+                }
+                finished.store(job.id, Release);
+                let n = [1, job.regions.len() as u64, (t1 - t0).as_micros() as u64, t1.elapsed().as_micros() as u64];
+                counts.iter().zip(n).for_each(|(c, n)| _ = c.fetch_add(n, Relaxed));
+            }
+        };
+        let thread = std::thread::Builder::new().name("piece moves".into()).spawn(work).expect("a thread for a piece's moves");
+        Pieces {
+            ring: (ring, at as usize, raw),
+            seen: (seen, word as usize, seen_raw),
+            stride,
+            used: vec![0; PIECE_ROOM],
+            next: 0,
+            given: 0,
+            waited: 0,
+            done,
+            marks: 0,
+            layer: vec![None; layers],
+            events: vec![],
+            jobs: Some(jobs),
+            thread: Some(thread),
+            armed: false,
+            spent: [0.0; 2],
+            waits: 0,
+            tally,
+        }
+    }
+
+    /// The last mark the queue has written (`mark`).
+    fn seen(&self) -> u32 {
+        // Safety: the word is mapped while `Pieces` lives.
+        unsafe { std::ptr::read_volatile(self.seen.1 as *const u32) }
+    }
+
+    /// A mark at the end of all the queue was given so far: once the GPU is done with it, the word in
+    /// RAM says `marks`. A job given after this waits for it (`give`).
+    fn mark(&mut self, gpu: &Gpu) {
+        self.marks += 1;
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        gpu.write_word(&mut enc, self.seen.2, self.marks);
+        gpu.submit([enc.finish()]);
+    }
+
+    /// The next place in `ring` for the next job, once the copy engine is done with the one before.
+    fn place(&mut self) -> usize {
+        let k = self.next;
+        self.next = (k + 1) % self.used.len();
+        if self.done.load(std::sync::atomic::Ordering::Acquire) < self.used[k] {
+            let t0 = Instant::now();
+            while self.done.load(std::sync::atomic::Ordering::Acquire) < self.used[k] {
+                std::thread::yield_now();
+            }
+            self.spent[0] += t0.elapsed().as_secs_f64();
+        }
+        self.used[k] = self.given + 1;
+        k
+    }
+
+    /// Gives the thread a chunk of layer `l`'s moves, packed into `places`: their copies wait for the
+    /// last mark given (`mark`). The `last` of a call of `move_up` has an event, which the layer's
+    /// next experts wait for (`Qwen4::pieces_wait`): one free again (its job done, and the GPU past
+    /// every wait for it), or a new one.
+    fn give(&mut self, gpu: &Gpu, l: usize, places: &[usize], regions: Regions, last: bool) {
+        self.given += 1;
+        let id = self.given;
+        debug_assert!(places.iter().all(|&k| self.used[k] == id), "the places are the job's (`place`)");
+        let event = last.then(|| {
+            let (done, seen) = (self.done.load(std::sync::atomic::Ordering::Acquire), self.seen());
+            let i = match self.events.iter().position(|&(_, job, mark)| job <= done && mark <= seen) {
+                Some(i) => {
+                    gpu.reset(self.events[i].0);
+                    i
+                }
+                None => {
+                    self.events.push((gpu.event(), 0, 0));
+                    self.events.len() - 1
+                }
+            };
+            (self.events[i].1, self.events[i].2, self.layer[l]) = (id, 0, Some((id, i)));
+            self.events[i].0
+        });
+        let job = PieceJob { regions, after: self.marks, event, id };
+        self.jobs.as_ref().expect("the thread takes jobs until `Pieces` is dropped").send(job).expect("the thread of a piece's moves");
+    }
+}
+
+impl Drop for Pieces {
+    /// Waits until the thread is done with what it was given: its copies read `ring`, and write into
+    /// buffers that go with the model. With KEYHOLE_TIMES, what the moves on the copy engine took.
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        if std::env::var_os("KEYHOLE_TIMES").is_some() && self.given > 0 {
+            let [jobs, moves, marks, copies] = [0, 1, 2, 3].map(|i| self.tally[i].load(std::sync::atomic::Ordering::Relaxed));
+            let per = |us: u64| us as f64 / 1e3 / jobs.max(1) as f64;
+            println!("a prompt's moves by the copy engine (KEYHOLE_READ_MOVES_DMA): {jobs} chunks of {:.1} moves; a chunk waited {:.3} ms for the queue's mark and {:.3} ms for its copies; the GPU waited for them at {} layers' experts; the main thread waited {:.1} ms in all for room, {:.1} ms for every chunk to be done; {} events", moves as f64 / jobs.max(1) as f64, per(marks), per(copies), self.waits, 1e3 * self.spent[0], 1e3 * self.spent[1], self.events.len());
+        }
+    }
+}
+
 /// The moves' buffers as the copy engine takes them (`Gpu::dma`): each layer's experts in VRAM
 /// (the shared buffer or the rows' block its experts are in), `moved_host`, and `back`'s memory.
 /// And where the CPU writes VRAM (Resizable BAR, `Gpu::vram_mapped`), the address of each layer's
@@ -711,7 +901,8 @@ impl Qwen4 {
     /// The copies given to the copy engine for moves made at once (`moves_dma`), waited for, and
     /// what they wrote seen by all that wgpu's queue runs after: before a run reads the slots they fill.
     fn copies_done(&mut self) {
-        if self.copying.is_empty() {
+        // And a prompt's piece's (`Pieces`).
+        if !self.pieces_done() && self.copying.is_empty() {
             return;
         }
         let (dma, t0) = (self.gpu.dma.as_ref().expect("copies given to a copy engine"), Instant::now());
@@ -751,21 +942,21 @@ impl Qwen4 {
             mover.wake();
         }
         if !later.is_empty() {
-            // The layer's VRAM experts read the slots these moves fill, and nothing waits for them
-            // here: the moves are written through the queue (`move_up`, `write_buffer_with`), after
-            // everything submitted before, behind a barrier wgpu puts between those reads and the
-            // copies. So the GPU still runs the layer while the CPU packs the moves and submits what
-            // comes next, where waiting for it left the card idle until the next layer was submitted
-            // (a pair of the 35B's pieces of 1,024: 108.7 ms a layer, of which the GPU's clock
-            // counted some 83). Where moves arrive late, those of a piece alone and of a pair's
-            // second go by the mover and the copy engine (`move_up_late`): the next piece is the
-            // first to use the layer again, and they arrive before it. A pair's first piece
-            // makes its moves at once: its second uses the layer next. Replayed on the chat
-            // prompt, the first's arriving after the pair would have the CPU compute 11.68% of
-            // the prompt's (expert, position) pairs for 9.17% (5,388 experts in VRAM). Nor do a
-            // piece's last two layers' go late: the mover may copy into a layer's slots only two
-            // layers on (`move_up_late`), and theirs had the next piece wait for the GPU and the
-            // mover at its start (KEYHOLE_TIMES: 12 ms at each of the chat prompt's pairs).
+            // The layer's VRAM experts read the slots these moves fill, and nothing waits for them here: the
+            // moves are copied by the copy engine once the queue's mark says those reads are done (`move_up`,
+            // `Pieces`), or, with KEYHOLE_READ_MOVES_DMA=0, written through the queue (`write_buffer_with`),
+            // after everything submitted before, behind a barrier wgpu puts between those reads and the copies.
+            // So the GPU still runs the layer while the CPU packs the moves and submits what comes next, where
+            // waiting for it left the card idle until the next layer was submitted (a pair of the 35B's pieces
+            // of 1,024: 108.7 ms a layer, of which the GPU's clock counted some 83). Where moves arrive late,
+            // those of a piece alone and of a pair's second go by the mover and the copy engine
+            // (`move_up_late`): the next piece is the first to use the layer again, and they arrive before it.
+            // A pair's first piece makes its moves at once: its second uses the layer next. Replayed on the
+            // chat prompt, the first's arriving after the pair would have the CPU compute 11.68% of the
+            // prompt's (expert, position) pairs for 9.17% (5,388 experts in VRAM). Nor do a piece's last two
+            // layers' go late: the mover may copy into a layer's slots only two layers on (`move_up_late`), and
+            // theirs had the next piece wait for the GPU and the mover at its start (KEYHOLE_TIMES: 12 ms at
+            // each of the chat prompt's pairs).
             match room && l + 2 < layers && self.late_on() && self.late_room(later.len()) && late_prompts() {
                 true => self.move_up_late(l, later)?,
                 false => self.move_up(l, later)?,
@@ -808,21 +999,28 @@ impl Qwen4 {
         let t0 = Instant::now();
         self.store.get(&ups)?;
         let t1 = Instant::now();
+        let by_engine = self.pieces.as_ref().is_some_and(|p| p.armed);
         for (ups, pairs) in ups.chunks(MOVES).zip(pairs.chunks(MOVES)) {
-            // Each packed over the threads straight into the memory wgpu copies it into its slot
-            // from (`write_buffer_with`), where a packing of its own and a write had the main
-            // thread copy it once more (some 100 MB a layer of a long piece of the 35B).
-            let mut views: Vec<wgpu::QueueWriteBufferView> = pairs
-                .iter()
-                .map(|&(_, down)| {
-                    let at = self.slot[l * experts + down] as u64 * one as u64;
-                    self.gpu.queue.write_buffer_with(&self.hot[l], at, wgpu::BufferSize::new(one as u64).expect("an expert has bytes")).expect("staging memory for an expert")
-                })
-                .collect();
-            let places: Vec<usize> = views.iter_mut().map(|view| view.as_mut_ptr() as usize).collect();
-            // Safety: each view is `one` bytes of memory of its own, kept until the packing is done.
-            unsafe { pack_to(&self.store, ups, &places, one) };
-            drop(views);
+            match by_engine {
+                // Packed into the copy engine's RAM, which copies them beside the queue's work (`Pieces`).
+                true => self.move_up_dma(l, ups, pairs),
+                // Each packed over the threads straight into the memory wgpu copies it into its slot
+                // from (`write_buffer_with`), where a packing of its own and a write had the main
+                // thread copy it once more (some 100 MB a layer of a long piece of the 35B).
+                false => {
+                    let mut views: Vec<wgpu::QueueWriteBufferView> = pairs
+                        .iter()
+                        .map(|&(_, down)| {
+                            let at = self.slot[l * experts + down] as u64 * one as u64;
+                            self.gpu.queue.write_buffer_with(&self.hot[l], at, wgpu::BufferSize::new(one as u64).expect("an expert has bytes")).expect("staging memory for an expert")
+                        })
+                        .collect();
+                    let places: Vec<usize> = views.iter_mut().map(|view| view.as_mut_ptr() as usize).collect();
+                    // Safety: each view is `one` bytes of memory of its own, kept until the packing is done.
+                    unsafe { pack_to(&self.store, ups, &places, one) };
+                    drop(views);
+                }
+            }
             for &(up, down) in pairs {
                 let (up, down) = (l * experts + up, l * experts + down);
                 (self.slot[up], self.slot[down]) = (self.slot[down], NONE);
@@ -834,6 +1032,89 @@ impl Qwen4 {
         self.stats.cpu_experts += t1.elapsed().as_secs_f64();
         self.stats.moves += pairs.len();
         Ok(())
+    }
+
+    /// `move_up`'s packing and copies of `ups` into the slots of `pairs`' ones that leave, by the
+    /// copy engine (`Pieces`): packed over the threads into its RAM, PIECE_CHUNK at a time, each
+    /// chunk's copies given to its thread, which has the engine copy them once the GPU is done with
+    /// all it was given before (`Pieces::mark`). The layer's experts wait for them on the GPU
+    /// (`pieces_wait`). The tables are the caller's, as in `move_up`.
+    fn move_up_dma(&mut self, l: usize, ups: &[u32], pairs: &[(usize, usize)]) {
+        let (experts, own) = (self.experts, self.ones[l]);
+        let hot = self.copier.as_ref().expect("the copy engine's part (`pieces_arm`)").hot[l];
+        let p = self.pieces.as_mut().expect("armed (`move_up`)");
+        let count = ups.len();
+        for (c, (ups, pairs)) in ups.chunks(PIECE_CHUNK).zip(pairs.chunks(PIECE_CHUNK)).enumerate() {
+            let places: Vec<usize> = (0..ups.len()).map(|_| p.place()).collect();
+            let at: Vec<usize> = places.iter().map(|&k| p.ring.1 + k * p.stride).collect();
+            // Safety: each place is `stride` bytes of the ring, its own, and no copy reads it (`place`).
+            unsafe { pack_to(&self.store, ups, &at, own) };
+            let regions = pairs.iter().zip(&places).map(|(&(_, down), &k)| (p.ring.2, (k * p.stride) as u64, hot, self.slot[l * experts + down] as u64 * own as u64, own as u64)).collect();
+            p.give(&self.gpu, l, &places, regions, (c + 1) * PIECE_CHUNK >= count);
+        }
+    }
+
+    /// At the end of `pieces_begin`, with the positions of its piece or pair: whether their moves go
+    /// by the copy engine (`Pieces`), which then counts what the queue was given before (`Pieces::mark`).
+    pub(super) fn pieces_arm(&mut self, count: usize) {
+        let on = pieces_wanted() && !self.still && count >= self.trades && self.copier.is_some() && self.gpu.dma.is_some();
+        if on && self.pieces.is_none() {
+            let stride = self.ones.iter().copied().max().unwrap_or(0).max(self.store.expert_bytes());
+            self.pieces = Some(Pieces::new(&self.gpu, self.layers, stride));
+        }
+        if let Some(p) = self.pieces.as_mut() {
+            p.armed = on;
+            if on {
+                p.mark(&self.gpu);
+            }
+        }
+    }
+
+    /// At the start of `enc`, the experts of a piece's layer `l`: before they read its slots, the GPU
+    /// waits for the copies of the last of the layer's moves given to the copy engine, and so of all
+    /// given before it (`Pieces`), unless they are done.
+    pub(super) fn pieces_wait(&mut self, enc: &mut wgpu::CommandEncoder, l: usize) {
+        let Some(p) = self.pieces.as_mut().filter(|p| p.armed) else { return };
+        if let Some((_, i)) = p.layer[l].filter(|&(job, _)| p.done.load(std::sync::atomic::Ordering::Acquire) < job) {
+            self.gpu.wait_for_copies(enc, p.events[i].0);
+            // Once the GPU has written the mark that ends this run's layer (`pieces_mark`), it is past this wait.
+            (p.events[i].2, p.waits) = (p.marks + 1, p.waits + 1);
+        }
+    }
+
+    /// The end of a run's layer, all its GPU's work on the layer's experts given: the queue counts
+    /// it (`Pieces::mark`), where the moves go by the copy engine.
+    pub(super) fn pieces_mark(&mut self) {
+        if let Some(p) = self.pieces.as_mut().filter(|p| p.armed) {
+            p.mark(&self.gpu);
+        }
+    }
+
+    /// The end of a prompt's read (`batch`): every move of its pieces copied by the copy engine
+    /// (`Pieces`), and seen by all that wgpu's queue runs after, so that none outlives the read.
+    pub(super) fn pieces_end(&mut self) {
+        if self.pieces_done() {
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            self.gpu.barrier(&mut enc);
+            self.gpu.submit([enc.finish()]);
+        }
+    }
+
+    /// Waits until the copy engine has copied every move given to it (`Pieces`), and no longer sends
+    /// moves there until `pieces_arm`: before anything other than a piece's layers reads or moves
+    /// what VRAM holds. Returns whether it was given any since the last call.
+    fn pieces_done(&mut self) -> bool {
+        let Some(p) = self.pieces.as_mut() else { return false };
+        p.armed = false;
+        if p.waited == p.given {
+            return false;
+        }
+        let t0 = Instant::now();
+        while p.done.load(std::sync::atomic::Ordering::Acquire) < p.given {
+            std::thread::yield_now();
+        }
+        (p.waited, p.spent[1]) = (p.given, p.spent[1] + t0.elapsed().as_secs_f64());
+        true
     }
 
     /// `move_up` of the moves that wait for their layer (`settle`'s `later`), arriving late

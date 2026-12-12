@@ -39,7 +39,7 @@ fn uniform(gpu: &Gpu, at: usize, count: usize) -> Buffer {
 #[test]
 fn every_kernel_compiles() {
     let gpu = Gpu::new().unwrap();
-    let sources: [(String, &[(&str, f64)]); 47] = [
+    let sources: [(String, &[(&str, f64)]); 50] = [
         (batch(q8(RB, TB), 16480, 2560), &[("ROWS", 16480.0), ("BLOCKS", 80.0), ("PERIOD", 10.0)]),
         (batch(iq4(RB, TB), 10240, 320), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 5.0)]),
         (experts_in_q8(), &[("COLS", 2560.0), ("FF", 640.0)]),
@@ -73,6 +73,9 @@ fn every_kernel_compiles() {
         (delta_runs(), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
         (delta_relay(4), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
         (delta_relay_each(4), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
+        (delta_chunk_prep(), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
+        (delta_chunk_walk(), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
+        (delta_chunk_norm(), &[("KEYS", 16.0), ("VALUES", 48.0), ("EPS", 1e-6), ("SCALE", 0.0883883476), ("ROW", 16480.0)]),
         (ahead(&q8(1, 4), 4).unwrap(), &[("ROWS", 260.0), ("BLOCKS", 256.0)]),
         (prep(), &[("HEADS", 24.0), ("KV", 2.0), ("EPS", 1e-6)]),
         (attend_scores(), &[("HEADS", 24.0), ("KV", 2.0), ("BUDGET", 512.0)]),
@@ -483,6 +486,102 @@ fn delta_rule_as_written_down() {
         }
     }
     assert!(worst < 1e-5, "off by {worst}");
+}
+
+/// The delta rule of a run of 75 positions by chunks (delta_chunk.rs), from a state that is not
+/// zero, in a ring of three copies: its outputs and the copies of the state after its last three
+/// positions against the same steps on the CPU in f64, as close as `delta_runs'` on the same run;
+/// and the same bits run again.
+#[test]
+fn delta_rule_by_chunks_as_written_down() {
+    let gpu = Gpu::new().unwrap();
+    let (keys, values, dk, eps, count, copies, slot) = (16usize, 32usize, 128usize, 1e-6, 75usize, 3usize, 1usize);
+    let (channels, row) = ((2 * keys + values) * dk, (2 * keys + 2 * values) * dk + 2 * values);
+    let scale = 1.0 / (dk as f64).sqrt();
+    let constants = [("KEYS", keys as f64), ("VALUES", values as f64), ("EPS", eps), ("SCALE", scale as f32 as f64), ("ROW", row as f64), ("COPIES", copies as f64), ("SLOT_OF", 1.0)];
+    let [prep, walk, norm, runs] = [delta_chunk_prep(), delta_chunk_walk(), delta_chunk_norm(), delta_runs()].map(|source| gpu.kernel(&source, &constants));
+    let a_neg: Vec<f32> = numbers(values, 4).iter().map(|v| -(v + 1.5)).collect();
+    let dt = numbers(values, 5);
+    let gamma: Vec<f32> = numbers(dk, 6).iter().map(|v| 1.0 + v / 4.0).collect();
+    let (ab, dtb, gb) = (gpu.weights(bytes(&a_neg)), gpu.weights(bytes(&dt)), gpu.weights(bytes(&gamma)));
+    let u: Vec<f32> = (0..count).flat_map(|t| numbers(channels, 10 + t as u64)).collect();
+    let mut p: Vec<f32> = (0..count).flat_map(|t| numbers(row, 200 + t as u64)).collect();
+    for t in 0..count {
+        p[t * row + (2 * keys + 2 * values) * dk + values..][..values].iter_mut().for_each(|a| *a *= 4.0); // a spans the softplus's range
+    }
+    let start: Vec<f32> = numbers(values * dk * dk, 7).iter().map(|v| v / 4.0).collect();
+    let mut states = vec![0f32; copies * values * dk * dk];
+    states[slot * values * dk * dk..][..values * dk * dk].copy_from_slice(&start);
+    let params = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&params, 0, &run(0, count, 0, slot));
+    let read = |buffer: &Buffer, len: usize| {
+        let mut got = vec![0f32; len];
+        gpu.finish(gpu.device.create_command_encoder(&Default::default()), buffer, &gpu.staging(len as u64 * 4), &mut got);
+        got
+    };
+    // The chunked kernels on fresh copies of everything (they write over u and p), then delta_runs.
+    let chunked = || {
+        let (ub, pb, sb, out) = (gpu.weights(bytes(&u)), gpu.weights(bytes(&p)), gpu.weights(bytes(&states)), gpu.storage((count * values * dk * 4) as u64));
+        let binds = [gpu.bind(&prep, &[&params, &ub, &pb, &ab, &dtb]), gpu.bind(&walk, &[&params, &ub, &pb, &sb, &out]), gpu.bind(&norm, &[&pb, &gb, &out])];
+        let grids = [(values as u32, (count.div_ceil(DELTA_CHUNK) + copies - 1) as u32), ((values * dk / DELTA_BLOCK) as u32, 1), (values as u32, count as u32)];
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            for ((kernel, bind), (x, y)) in [&prep, &walk, &norm].into_iter().zip(&binds).zip(grids) {
+                pass.set_pipeline(kernel);
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+        }
+        gpu.queue.submit([enc.finish()]);
+        (read(&out, count * values * dk), read(&sb, copies * values * dk * dk))
+    };
+    let (out, kept) = chunked();
+    let again = chunked();
+    let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert!(bits(&again.0) == bits(&out) && bits(&again.1) == bits(&kept), "the chunks run again gave other bits");
+    let (ub, pb, sb, ob) = (gpu.weights(bytes(&u)), gpu.weights(bytes(&p)), gpu.weights(bytes(&states)), gpu.storage((count * values * dk * 4) as u64));
+    let walked = once(&gpu, &runs, &[&params, &ub, &pb, &ab, &dtb, &gb, &sb, &ob], (values as u32, 1, 1), &ob, count * values * dk);
+    let walked_kept = read(&sb, copies * values * dk * dk);
+    // The steps in f64, keeping the state after each of the last three positions.
+    let mut s: Vec<f64> = start.iter().map(|&v| v as f64).collect(); // [head][row][column]
+    let (mut want, mut want_kept) = (vec![0f64; count * values * dk], vec![vec![]; copies]);
+    for t in 0..count {
+        let (u, p) = (&u[t * channels..][..channels], &p[t * row..][..row]);
+        for j in 0..values {
+            let i = j % keys;
+            let unit = |v: &[f32]| {
+                let norm = (v.iter().map(|&x| x as f64 * x as f64).sum::<f64>() + eps).sqrt();
+                v.iter().map(|&x| x as f64 / norm).collect::<Vec<f64>>()
+            };
+            let (q, k) = (unit(&u[i * dk..][..dk]), unit(&u[(keys + i) * dk..][..dk]));
+            let v = &u[(2 * keys + j) * dk..][..dk];
+            let gates = (2 * keys + 2 * values) * dk;
+            let beta = 1.0 / (1.0 + (-(p[gates + j] as f64)).exp());
+            let x = p[gates + values + j] as f64 + dt[j] as f64;
+            let decay = (a_neg[j] as f64 * (1.0 + x.exp()).ln()).exp();
+            let sj = &mut s[j * dk * dk..][..dk * dk];
+            sj.iter_mut().for_each(|v| *v *= decay);
+            let delta: Vec<f64> = (0..dk).map(|c| (v[c] as f64 - (0..dk).map(|r| sj[r * dk + c] * k[r]).sum::<f64>()) * beta).collect();
+            (0..dk * dk).for_each(|e| sj[e] += k[e / dk] * delta[e % dk]);
+            let o: Vec<f64> = (0..dk).map(|c| (0..dk).map(|r| sj[r * dk + c] * q[r]).sum::<f64>() * scale).collect();
+            let rms = (o.iter().map(|v| v * v).sum::<f64>() / dk as f64 + eps).sqrt();
+            for c in 0..dk {
+                let z = p[(2 * keys + values) * dk + j * dk + c] as f64;
+                want[(t * values + j) * dk + c] = o[c] / rms * gamma[c] as f64 / (1.0 + (-z).exp());
+            }
+        }
+        let first = count - (copies - 1); // RING's ring_first
+        if t + 1 >= first {
+            want_kept[(slot + t + 1 - first) % copies] = s.clone();
+        }
+    }
+    let worst = |got: &[f32], want: &[f64]| got.iter().zip(want).map(|(&g, &w)| (g as f64 - w).abs()).fold(0f64, f64::max);
+    let (by_chunks, by_runs) = (worst(&out, &want), worst(&walked, &want));
+    let state_off = |got: &[f32]| (0..copies).map(|c| worst(&got[c * values * dk * dk..][..values * dk * dk], &want_kept[c])).fold(0f64, f64::max);
+    let (chunks_state, runs_state) = (state_off(&kept), state_off(&walked_kept));
+    println!("outputs off by {by_chunks:.3e} by chunks, {by_runs:.3e} by delta_runs; the kept states by {chunks_state:.3e} and {runs_state:.3e}");
+    assert!(by_chunks < 1e-5 && chunks_state < 1e-6, "the chunks off by {by_chunks} in the outputs, {chunks_state} in the kept states");
 }
 
 /// The ten best of 512, of equal logits the lower number first, and their softmax; those

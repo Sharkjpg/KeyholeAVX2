@@ -8,7 +8,7 @@ use super::shed::{after, rendered, shorten, Edge, Made, Rendered, Shed};
 use crate::gguf::{self, Gguf};
 use crate::json::Json;
 use crate::qwen;
-use crate::qwen4::{Picture, Qwen4, Stay};
+use crate::qwen4::{pieces, Picture, Qwen4, Stay};
 use crate::sampling::Sampler;
 use crate::tokenizer::Tokenizer;
 use std::io;
@@ -236,10 +236,9 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
     })
 }
 
-/// Runs `tokens` through the model, `batch_max` at a time (qwen4/batch.rs), and gives how many ran with the
-/// logits after the last, calling `moment` after each piece with the tokens run so far. The one place a prompt
-/// goes through the model. The pieces go one call each (two where they go in pairs, `Qwen4::call_size`), cut as
-/// its `batch` cuts them (`made` is `batch_max`), so the engine computes the same. At each place of `stays` (not
+/// Runs `tokens` through the model in pieces of up to `batch_max` (qwen4/batch.rs, `pieces`), and gives how many ran with the logits after the last, calling `moment` after each call with
+/// the tokens run so far. The one place a prompt goes through the model. The pieces go one call each (two where
+/// they go in pairs, `Qwen4::call_pieces`), cut as its `batch` cuts them, so the engine computes the same. At each place of `stays` (not
 /// 0, and fewer than the tokens) a piece ends after so many of them and the engine keeps that place
 /// (`Qwen4::pin`): where the system text and the tools end, from which a new conversation is read, and the edge of
 /// what the server has shed, where its next shed will leave the context. Where `moment` says to stop (the client
@@ -247,23 +246,33 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
 /// last piece was the tokens' last; a place of `stays` that the pieces run reached is kept all the same.
 pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 2], moment: &mut dyn FnMut(usize) -> bool) -> io::Result<(usize, Vec<f32>)> {
     assert!(!tokens.is_empty(), "at least the prompt's last token is run");
-    let size = m.call_size(); // two pieces where they go in pairs (KEYHOLE_PAIRS)
+    let (per, most, pairs) = m.call_pieces(); // two pieces a call where they go in pairs (KEYHOLE_PAIRS)
     let mut cuts: Vec<(usize, Option<Stay>)> = stays.into_iter().filter(|&(at, _)| 0 < at && at < tokens.len()).map(|(at, stay)| (at, Some(stay))).collect();
     cuts.sort_by_key(|&(at, _)| at);
     cuts.push((tokens.len(), None));
-    // The call after the one that ends at `end`: up to `size` tokens, never past a cut. The engine
-    // reads its n-gram rows while it runs this one (`Qwen4::batch_next`).
-    let ends: Vec<usize> = cuts.iter().map(|&(at, _)| at).collect();
-    let after = |end: usize| ends.iter().find(|&&to| to > end).map(|&to| &tokens[end..to.min(end + size)]);
-    let (mut logits, mut done) = (vec![], 0);
+    // The calls: the tokens between two cuts in pieces as `batch` cuts them (`pieces`), `per` pieces a
+    // call, so that a call's two go as a pair and `batch` keeps them as they are. The engine reads the next call's n-gram rows while it runs one
+    // (`Qwen4::batch_next`).
+    let (mut calls, mut from) = (vec![], 0);
+    for &(to, _) in &cuts {
+        let mut at = from;
+        for two in pieces(&tokens[from..to], most, pairs).chunks(per) {
+            let length: usize = two.iter().map(|piece| piece.len()).sum();
+            calls.push(&tokens[at..at + length]);
+            at += length;
+        }
+        from = to;
+    }
+    let (mut logits, mut done, mut next) = (vec![], 0, 0);
     for (to, stay) in cuts {
         let mut on = true;
-        for piece in tokens[done..to].chunks(size) {
-            if let Some(next) = after(done + piece.len()) {
-                m.batch_next(next);
+        while done < to {
+            let piece = calls[next];
+            if let Some(after) = calls.get(next + 1) {
+                m.batch_next(after);
             }
             logits = m.batch(piece, false)?;
-            done += piece.len();
+            (done, next) = (done + piece.len(), next + 1);
             on = moment(done); // with the tokens run so far
             if !on {
                 break;

@@ -144,6 +144,20 @@ const BALANCE_UP: f64 = 0.016;
 const BALANCE_DEPTH: f64 = 0.000023;
 const BALANCE_LAID: f64 = 0.010;
 const BALANCE_BESIDE: f64 = 0.005;
+/// BALANCE_UP where the other piece's delta rule goes by chunks (`delta_chunk_from`): its layer up to
+/// its picks took 8.98 us a position early in a read of 50,000 tokens at a full context's load and
+/// 9.57 at 48,000 positions, on UD-IQ4_XS and UD-Q5_K_M alike, where BALANCE_UP and BALANCE_DEPTH
+/// say 16.1 and 17.1 (results/qwen-read.md, "A long piece's delta rule by chunks"): priced so high,
+/// the CPU was given experts the GPU would have finished sooner, and the pair waited for it.
+const BALANCE_UP_CHUNKED: f64 = 0.0088;
+
+/// What the GPU's layer up to its picks costs a position of the other piece, at no context
+/// (`BALANCE_UP`, `BALANCE_UP_CHUNKED`). KEYHOLE_BALANCE_UP=MS: MS for both.
+fn balance_up(other: usize) -> f64 {
+    static UP: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    let set = *UP.get_or_init(|| std::env::var("KEYHOLE_BALANCE_UP").ok().and_then(|v| v.parse().ok()));
+    set.unwrap_or(if super::delta_chunk_from().is_some_and(|from| other >= from) { BALANCE_UP_CHUNKED } else { BALANCE_UP })
+}
 /// What the CPU's predicted time is left short of the GPU's where it takes VRAM's experts (ms): a
 /// misjudged expert there makes the CPU the bound, where the GPU was. KEYHOLE_BALANCE_SLACK=MS sets
 /// another; a negative one gives the CPU every VRAM expert RAM holds whatever the scratch takes,
@@ -185,6 +199,7 @@ pub(super) struct Part {
     guessed: Vec<u32>,   // what the layer before read ahead for this one
     laps: [f64; 10],     // with KEYHOLE_TIMES: where its layers spend their time, and the VRAM experts' pairs
     split: [f64; 2],     // of the CPU's experts (laps[6]): its waits for the drive, and `settle`
+    moved: [usize; 3],   // with KEYHOLE_TIMES: its moves before its layers' experts, after them, and their bytes
     since: Instant,      // when its layer before was done
 }
 
@@ -355,11 +370,11 @@ impl Qwen4 {
         let (mut in_pieces, mut in_head, begun) = (0.0, 0.0, Instant::now());
         let start = self.pos;
         let (mut logits, mut routed, mut inputs, mut mixed) = (vec![], vec![], vec![], vec![]);
-        // Pieces as long as the buffers hold, and with `record` as the record buffer holds. A
-        // short one goes as a step does (`step_inner`): a piece pays some 24 ms of hand-offs
-        // that a step does not (48 round trips of a layer).
-        let most = self.most();
-        let runs: Vec<&[u32]> = tokens.chunks(most).collect();
+        // Pieces as long as the buffers hold, and with `record` as the record buffer holds, a lone one
+        // and a short last one cut into a pair (`pieces`). A short one goes as a step does
+        // (`step_inner`): a piece pays some 24 ms of hand-offs that a step does not (48 round trips
+        // of a layer).
+        let runs: Vec<&[u32]> = pieces(tokens, self.most(), self.pair_from());
         // The tokens the caller's next call starts with (`batch_next`), whose n-gram rows this
         // call's last piece reads ahead.
         let hinted = self.ngram_reader().hinted();
@@ -377,9 +392,10 @@ impl Qwen4 {
             next += 1 + paired.is_some() as usize;
             taken += first.map_or(0, |a| a.len()) + run.len();
             // What the next piece or pair will ask the n-gram rows of (`rows_ahead`).
-            let following = match taken < tokens.len() {
-                true => &tokens[taken..][..self.first_rows(&tokens[taken..])],
-                false => &hinted[..],
+            let following = match (runs.get(next).copied(), runs.get(next + 1).copied()) {
+                (Some(a), Some(b)) if self.pairs_with(a, b) => &tokens[taken..taken + a.len() + b.len()],
+                (Some(a), _) => a,
+                (None, _) => &hinted[..],
             };
             let piece_at = Instant::now();
             let out = match (first, run.len() <= self.short) {
@@ -417,6 +433,7 @@ impl Qwen4 {
             logits.drain(..logits.len() - self.vocab);
         }
         (self.routed, self.inputs, self.mixed) = (routed, inputs, mixed);
+        self.pieces_end(); // the pieces' moves on the copy engine copied (moves.rs `Pieces`)
         if let Some(lookup) = &mut self.lookup {
             lookup.put(start, tokens); // the context's tokens, for copies out of them (lookup.rs)
         }
@@ -503,15 +520,15 @@ impl Qwen4 {
 
     /// Positions a piece of `batch` takes at most: as the buffers hold, and with `record` as the
     /// record buffer holds.
-    fn most(&self) -> usize {
+    pub(super) fn most(&self) -> usize {
         self.batch_max.clamp(1, if self.record { RECORDED.min(self.made) } else { self.made })
     }
 
     /// How many of `tokens` a call of `batch` with them takes into its first piece, or its first
     /// pair: the tokens whose n-gram rows it asks for first.
     fn first_rows(&self, tokens: &[u32]) -> usize {
-        let mut runs = tokens.chunks(self.most());
-        match (runs.next(), runs.next()) {
+        let runs = pieces(tokens, self.most(), self.pair_from());
+        match (runs.first(), runs.get(1)) {
             (Some(a), Some(b)) if self.pairs_with(a, b) => a.len() + b.len(),
             (Some(a), _) => a.len(),
             _ => 0,
@@ -519,7 +536,7 @@ impl Qwen4 {
     }
 
     /// Says what the next call of `batch` will start with, `tokens` from the position where this
-    /// call ends (a server's prompt goes in calls of `call_size`): this call's last piece reads
+    /// call ends (a server's prompt goes in calls of `call_pieces`): this call's last piece reads
     /// their n-gram rows while its layers run (`rows_ahead`). Taken by the next call of `batch`,
     /// whatever it is given; rows read for other tokens are dropped.
     pub fn batch_next(&mut self, tokens: &[u32]) {
@@ -627,10 +644,11 @@ impl Qwen4 {
             self.gpu.queue.write_buffer(params, 0, &k::run(self.pos + first, n, 0, ring));
             let rows = |all: &[f32]| if all.is_empty() { vec![] } else { all[first * d..][..n * d].to_vec() };
             let (embedding, ngram) = (rows(&embedding), rows(&ngram));
-            parts.push(Part { who, pos: self.pos + first, count: n, first, whole: n, other: 0, embedding, ngram, rows_due: due, x: vec![0.0; n * d], picks: vec![0; n * 3 * used], sums: vec![0.0; n * d], guessed: vec![], laps: [0.0; 10], split: [0.0; 2], since });
+            parts.push(Part { who, pos: self.pos + first, count: n, first, whole: n, other: 0, embedding, ngram, rows_due: due, x: vec![0.0; n * d], picks: vec![0; n * 3 * used], sums: vec![0.0; n * d], guessed: vec![], laps: [0.0; 10], split: [0.0; 2], moved: [0; 3], since });
             ring = k::ring(ring, n, n, self.copies);
             first += n;
         }
+        self.pieces_arm(count); // after all that moves or reads VRAM's experts before the first layer
         Ok(parts)
     }
 
@@ -833,6 +851,7 @@ impl Qwen4 {
             }
         };
         let moved = made.as_ref().map_or(!now.is_empty(), |m| m.moved);
+        (p.moved[0], p.moved[2]) = (p.moved[0] + now.len(), p.moved[2] + now.len() * self.ones[l]);
         self.move_up(l, &now)?;
         moment(l, p.who, "moves made");
         // The GPU's experts, while the CPU computes its own. A long piece's by expert, and
@@ -857,6 +876,7 @@ impl Qwen4 {
         let plan = if long { self.scratch_plan(p.who, l, all, p.other, whole.is_some(), chosen.as_ref(), &mut p.laps)? } else { None };
         let (since, planning) = (Instant::now(), planning.elapsed().as_secs_f64()); // the plan's time is the scratch's (laps 3 to 5)
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        self.pieces_wait(&mut enc, l); // the moves' copies on the copy engine (moves.rs `Pieces`)
         if let Some(pool) = clock {
             self.gpu.stamp(&mut enc, pool, 4 * l as u32 + 2, None);
         }
@@ -944,6 +964,7 @@ impl Qwen4 {
         let read: usize = late.iter().map(|&e| uses[e]).sum();
         (self.stats.from_ram, self.stats.from_ssd) = (self.stats.from_ram - read, self.stats.from_ssd + read);
         self.gpu.queue.write_buffer(&self.cpu_in, 0, bytes(&p.sums));
+        self.pieces_mark(); // the GPU's work on the layer's experts given: a move may copy into their slots once it is done
         moment(l, p.who, "the CPU's sum written");
         Ok(Settling { l, moved: now.len(), later, ids, sent, uses: uses.to_vec(), with, ahead, long })
     }
@@ -956,6 +977,7 @@ impl Qwen4 {
     pub(super) fn layer_settle(&mut self, p: &mut Part, s: Settling) -> io::Result<Option<FirstUsed>> {
         let Settling { l, moved, later, ids, sent, uses, with, ahead, long } = s;
         let experts = self.experts;
+        (p.moved[1], p.moved[2]) = (p.moved[1] + later.len(), p.moved[2] + later.len() * self.ones[l]);
         let mark = Instant::now();
         // What the GPU has read from RAM for the scratch frees its slots for the writes below.
         self.scratch_read(p.who);
@@ -1032,6 +1054,8 @@ impl Qwen4 {
             let [read, moves, hot, reads, pack, sent, cpu, late, pairs, room] = p.laps.map(|s| s / layers as f64);
             let [drive, settled] = p.split.map(|s| 1e3 * s / layers as f64);
             println!("  {name}, ms a layer: until the picks are read {:.1}, the moves and the shared expert {:.1}, the VRAM experts' tables {:.1}, for the scratch: reads {:.1}, until the GPU has copied what was packed before {:.1}, packing {:.1}, the copy and tables {:.1} (of all four {:.1} for experts that were still to be read); the CPU's experts {:.1} (waiting for the drive {drive:.1}, computing and adding {:.1}, the moves that waited for the layer and RAM's room {settled:.1})", 1e3 * read, 1e3 * moves, 1e3 * hot, 1e3 * reads, 1e3 * room, 1e3 * pack, 1e3 * sent, 1e3 * late, 1e3 * cpu, 1e3 * cpu - drive - settled);
+            let [before, after, bytes] = p.moved.map(|n| n as f64 / layers as f64);
+            println!("  {name}: moves a layer before its experts {before:.1}, after them {after:.1}; {:.1} MB a layer", bytes / 1e6);
             if p.who > 0 {
                 return; // the GPU's clock is of a pair's first piece
             }
@@ -1277,7 +1301,7 @@ impl Qwen4 {
             let positions = uses.iter().sum::<usize>() / self.used;
             let vram: usize = (0..experts).filter(|&e| self.slot[l * experts + e] != NONE).map(|e| uses[e]).sum();
             let mut cpu: f64 = rest.iter().map(|&e| b.cpu_expert + b.cpu_pair * uses[e] as f64).sum();
-            let up = BALANCE_UP + BALANCE_DEPTH * self.pos as f64 / 1e3;
+            let up = balance_up(other) + BALANCE_DEPTH * self.pos as f64 / 1e3;
             let mut gpu = up * other as f64 + b.gpu_pair * vram as f64 - BALANCE_BESIDE * positions as f64;
             // Where the rows leave the scratch no room (pieces of a few positions, a check's), none.
             let (mut k, most) = (0, if self.grouped.slots == 0 { 0 } else { direct::STAGED });
