@@ -27,6 +27,12 @@ Use `#829794` for comparison bars on charcoal. Orange marks one path or result. 
 - `../assets/`: use a dark media source with light fallback for the hero and architecture. The other panels have opaque backgrounds. Use SVG on GitHub and the double-resolution benchmark PNGs where vectors are unsupported.
 - `social-preview-1280x640.png`: repository social preview. Upload manually after approval. `launch-hero.png`: X announcement. `launch-benchmark.png`: r/LocalLLaMA, with a link to both runs. `launch-architecture.png`: Discord explainer. Keep the source lines and avoid automatic square cropping.
 
+## Motion
+
+Use the animated architecture pair for the README and the original diagrams for slides. The 6-second layer cycle, 4-second draft batch and 8-second conversation switch illustrate independent operations, not hardware timings. The chart animates relative speed for the December 11 comparison; the December 18 replay alternates actual run averages every 14 seconds. Each segment represents 50 tokens. Loading is compressed, not measured.
+
+Keep SVGs self-contained. Use only CSS keyframes, local path references and outlined labels. Keep `../assets/still/` in sync: the outer picture selects these copies for reduced motion even if the browser ignores the media query inside the SVG. The replay counter estimates progress in ten-token steps from the measured means. Verify through an image element in both themes and with reduced motion enabled.
+
 ## Evidence policy
 
 The runtime is a designed summary, not raw stdout. Run 1 used 6,471 of 10,240 experts in VRAM; the remaining 3,769 fit RAM. The two code replies ran at 274.42 and 274.19 tok/s. Do not republish either number as a universal chat rate. When changing measurements, update the image, alt text, launch card and caption together. Keep version, workload, context, selection rule, model, quantization, hardware and date attached.

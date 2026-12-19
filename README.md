@@ -1,5 +1,7 @@
 <div align="center">
 <picture>
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/still/hero-banner-dark.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/hero-banner-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner-dark.svg">
   <img width="100%" src="docs/assets/hero-banner-light.svg" alt="Keyhole — local MoE inference beyond VRAM">
 </picture>
@@ -15,9 +17,12 @@
 
 </div>
 
-![Recorded Qwen4-35B-A3B UD-IQ4_XS run: 6,471 experts in VRAM and 3,769 in RAM. A 1,354-token prompt at 926.74 tok/s followed by 3,000 code tokens at 274.42 tok/s.](docs/assets/runtime-showcase.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/runtime-showcase.svg">
+  <img width="100%" src="docs/assets/runtime-showcase.svg" alt="Recorded Qwen4-35B-A3B UD-IQ4_XS run: 6,471 experts in VRAM and 3,769 in RAM. A 1,354-token prompt at 926.74 tok/s followed by 3,000 code tokens at 274.42 tok/s.">
+</picture>
 
-*Reconstructed from [upstream run 1](https://github.com/iTroy0/Keyhole/blob/a3f86338025887881d19989d14f6abf450fd01c6/results/vs-llamacpp.md) on a 16 GB Radeon RX 7900 GRE. The second run generated 274.19 tok/s.*
+*Timed replay of [two upstream runs](https://github.com/iTroy0/Keyhole/blob/a3f86338025887881d19989d14f6abf450fd01c6/results/vs-llamacpp.md) on a 16 GB Radeon RX 7900 GRE. The readout switches between recorded averages (274.42 and 274.19 tok/s), not instantaneous samples.*
 
 **Fork preview.** This is [Sharkjpg’s RDNA4 / AVX2 fork](https://github.com/Sharkjpg/KeyholeAVX2/blob/2611fc1eb1b7ce60f6a556fca3f5d7ec08bbb1ab/README.md#about-this-fork). The instructions and results below describe [iTroy0/Keyhole](https://github.com/iTroy0/Keyhole), not a separate fork release.
 
@@ -68,7 +73,10 @@ See the [CLI implementation](https://github.com/iTroy0/Keyhole/blob/a3f863380258
 
 ## What fits on one PC?
 
-![Keyhole can split experts across GPU and CPU, use Vulkan on tested Radeon and GeForce hardware, park conversations in RAM and check MTP drafts.](docs/assets/features-bento.svg)
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/features-bento.svg">
+  <img width="100%" src="docs/assets/features-bento.svg" alt="Keyhole can split experts across GPU and CPU, use Vulkan on tested Radeon and GeForce hardware, park conversations in RAM and check MTP drafts.">
+</picture>
 
 **Qwen4-35B-A3B** picks eight of 256 routed experts per layer for each token. On the reference PC, the 4-bit and 5-bit files fit across VRAM and RAM. Once loaded, those runs don’t need to fetch experts from disk.
 
@@ -78,11 +86,23 @@ These are the two supported families, not a general GGUF loader for arbitrary ar
 
 ## Benchmarks
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/benchmarks-animated.svg">
+  <img width="100%" src="docs/assets/benchmarks-animated.svg" alt="On the same Qwen4-35B-A3B code prompt, Keyhole generated 111.82 tok/s without the drafting head and 251.20 tok/s with it.">
+</picture>
+
+**2.25× on this code reply.** In [upstream’s December 11 comparison](https://github.com/iTroy0/Keyhole/blob/a3f86338025887881d19989d14f6abf450fd01c6/results/qwen4-35b.md#L2836-L2850), both runs generated 3,000 tokens. With the drafting head, the main model kept 2,289 of 2,796 proposals. The head also took VRAM: 6,381 experts fit with it, versus 6,880 without it.
+
+<details>
+<summary><strong>Decode across four quantizations · December 18</strong></summary>
+
 The same PC ran four Qwen4-35B-A3B files on **December 18, 2026**, using **Keyhole 0.1.19**. The release badge links to 0.1.20; these measurements are from the earlier binary.
 
 ![Code generation in tok/s: UD-IQ4_XS 274.42, UD-Q4_K_XL 260.51, UD-Q5_K_M 225.73, UD-Q6_K_XL 195.54.](docs/assets/benchmarks-decode.svg)
 
 The chart shows the faster of two greedy code replies per file with a Q4_0 drafting head. These rates include accepted draft tokens. They don’t predict the speed of a sampled chat.
+
+</details>
 
 <details>
 <summary><strong>Long prompt: processing 100,000 input tokens</strong></summary>
@@ -97,14 +117,18 @@ Each file ran once at a context of 131,072. This measures reading the prompt, no
 
 ## Architecture
 
+The diagram shows the in-memory path after loading. Expert placement depends on the file and memory budget. In the December 11 drafting run, 0.1% of picks still came from the drive.
+
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture.svg">
-  <img width="100%" src="docs/assets/architecture-light.svg" alt="Rust loads GGUF weights. The GPU runs VRAM experts while the CPU computes RAM experts. A Vulkan event synchronizes their results before the next layer.">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/assets/still/architecture-animated.svg">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/still/architecture-animated-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-animated.svg">
+  <img width="100%" src="docs/assets/architecture-animated-light.svg" alt="Rust loads GGUF weights. The GPU runs VRAM experts while the CPU computes RAM experts. A Vulkan event synchronizes their results before the next layer.">
 </picture>
 
 The Rust host schedules WGSL kernels through wgpu’s Vulkan backend. Instead of copying each selected expert to the GPU, the CPU computes its contribution in place with AVX2 or AVX-512 and returns the sum.
 
-**Multi-token prediction (MTP)** lets a drafting head propose a sequence for the main model to verify. **Conversation parking** saves inactive state, including the KV cache, in RAM so a returning chat can resume without rereading the whole prompt.
+**Multi-token prediction (MTP)** lets a drafting head propose a sequence for the main model to verify. **Conversation parking** (`KEYHOLE_PARK`) saves inactive state, including the KV cache, in RAM so a returning chat can resume without rereading the whole prompt.
 
 [Execution details](https://github.com/iTroy0/Keyhole/blob/a3f86338025887881d19989d14f6abf450fd01c6/docs/architecture.md) · [Draft verification](https://github.com/iTroy0/Keyhole/blob/a3f86338025887881d19989d14f6abf450fd01c6/docs/qwen4-mtp.md) · [Parking implementation](https://github.com/iTroy0/Keyhole/blob/a3f86338025887881d19989d14f6abf450fd01c6/engine/src/server/park.rs)
 
