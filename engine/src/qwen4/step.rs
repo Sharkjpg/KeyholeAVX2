@@ -40,6 +40,10 @@ fn chain_by_maker() -> bool {
     *ON.get_or_init(|| std::env::var_os("KEYHOLE_CHAIN_AHEAD").map_or(true, |v| v != "0"))
 }
 
+/// Where `writer`'s thread ends a submission, beside the first layer's and the last's: a layer's commands take it some 70
+/// us and the GPU 300, so each is there before the GPU is done with the ones before.
+const WRITTEN: [usize; 2] = [3, 11];
+
 /// `Enc` given to the thread that makes the next runs' commands (`step_inner`).
 struct Making<'a>(Enc<'a>);
 
@@ -52,6 +56,15 @@ unsafe impl Send for ChainMaking<'_> {}
 
 // Safety: every field of `Enc` is Sync, the cache warm-up's too (`WarmUp`).
 unsafe impl Send for Making<'_> {}
+
+/// Whether a checking run that makes its commands as it goes has them made and sent by a thread of its own (`step_inner`),
+/// all but its first layer's, and after them what goes behind its last layer. The main thread made them before, between its
+/// parts of the layers and after them: some 2 ms a run, of which 0.4 to 1.3 came after its last part, longer than the GPU
+/// took to have the logits there. KEYHOLE_WRITER=0: as before. The same commands in the same order: the same bits.
+fn writer() -> bool {
+    static WRITER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WRITER.get_or_init(|| std::env::var_os("KEYHOLE_WRITER").is_none_or(|v| v != "0"))
+}
 
 /// Whether the commands behind a run's last layer (`guess_found`'s, `head_run`'s catch-up and
 /// `guess_step`'s) go in one submission, not three: on an RX 9070 XT a submission of one small
@@ -667,6 +680,87 @@ impl Qwen4 {
                 let _ = encoded;
                 drop(stale); // while the GPU computes the run's last layers and its output
                 (first_sent, layers_done, mark) = (Some(sent), done, Instant::now());
+            }
+            // A checking run whose commands a thread of its own makes and sends (`writer`): the first layer's go at once
+            // from here, the others in submissions of 2, 8 and the rest while the GPU runs the ones before.
+            _ if checked && writer() && (!self.warm_now || self.warm_share) => {
+                let mut enc = encoder(&self.gpu);
+                self.encode_start(&mut enc, rows, early.is_some(), clock);
+                self.encode_layer(&mut enc, 0, count, checked, clock);
+                self.encode_join(&mut enc, 0, rows, clock);
+                if layers == 1 {
+                    self.encode_end(&mut enc, count, wanted, checked, clock);
+                }
+                self.gpu.submit([enc.finish()]);
+                (first_sent, layers_done) = (Some(Instant::now()), None);
+                drop(stale);
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let warm = self.warm_now;
+                let (done, made, behind) = {
+                    let steps = self.draft.min(self.short.saturating_sub(1));
+                    let most = self.floors(self.pos + count).len().min(steps);
+                    let making = Making(enc!(self));
+                    let mut cpu = cpu_view!(self);
+                    let (chain, parts) = match self.head.as_mut() {
+                        Some(draft::Head { chain, jobs, x, saved, last, guessing, params, fan, .. }) => {
+                            let clock = chain.as_ref().and_then(|c| c.clock);
+                            let step = guessing.as_ref().map(|g| draft::StepParts { jobs, params, fan, given: &g.given, row: &g.row, last_row: &g.last_row, events: g.events, clock });
+                            let best = guessing.as_ref().map(|g| (&g.jobs, g.events[0]));
+                            (chain.as_mut().filter(|_| steps > 1).map(ChainMaking), Some(draft::BehindParts { jobs, x, saved, last, best, step }))
+                        }
+                        None => (None, None),
+                    };
+                    let ple_in = &self.ple_in;
+                    std::thread::scope(|scope| {
+                        let writing = scope.spawn(|| {
+                            let (making, mut next, mut chain) = (making, next, chain);
+                            let e = &making.0;
+                            let encoder = || e.gpu.device.create_command_encoder(&Default::default());
+                            let (mut enc, mut pieces, per) = (encoder(), vec![], encode::piece_layers(warm));
+                            for l in 1..layers {
+                                e.encode_layer(&mut enc, l, count, checked, clock);
+                                e.encode_join(&mut enc, l, rows, clock);
+                                if l + 1 == layers {
+                                    e.encode_end(&mut enc, count, wanted, checked, clock);
+                                }
+                                if l + 1 == layers || WRITTEN.contains(&(l + 1)) {
+                                    e.gpu.submit(pieces.drain(..).chain([std::mem::replace(&mut enc, encoder()).finish()]));
+                                } else if per > 0 && (l + 1) % per == 0 {
+                                    pieces.push(std::mem::replace(&mut enc, encoder()).finish());
+                                }
+                            }
+                            let state = chain.as_ref().filter(|_| most > 1).map(|c| &c.0.state);
+                            let behind = parts.map(|p| p.make(e.gpu, e.pipes, e.output_all, ple_in, d, count, checked, false, state));
+                            if let Some(ChainMaking(c)) = chain.as_mut().filter(|_| most > 1) {
+                                while c.encode_one(e.gpu, e.pipes, steps, most) {}
+                            }
+                            while !stop.load(std::sync::atomic::Ordering::Relaxed) && e.ahead_one(&mut next, clock) {}
+                            // What is done of this run's submissions is let go of here, not by the main thread's next one.
+                            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                e.gpu.device.poll(wgpu::Maintain::Poll);
+                                std::thread::park_timeout(std::time::Duration::from_micros(500));
+                            }
+                            (next, behind)
+                        });
+                        let mut done = Ok(());
+                        for l in 0..layers {
+                            encoding += mark.elapsed().as_secs_f64();
+                            if let Err(e) = cpu.layer(l, count, &mut since) {
+                                done = Err(e);
+                                break;
+                            }
+                            mark = Instant::now();
+                            layers_done = Some(mark);
+                        }
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        writing.thread().unpark();
+                        let (made, behind) = writing.join().expect("the thread that makes a run's commands");
+                        (done, made, behind)
+                    })
+                };
+                next = made;
+                self.behind_made = behind;
+                done?;
             }
             _ => {
                 // In a few submissions, each of twice the layers and one more of the last (1, 2,

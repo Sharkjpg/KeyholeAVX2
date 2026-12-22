@@ -270,6 +270,40 @@ pub fn unpack(kq: Kq, src: &[u8], dst: &mut [u8]) {
     unpack_blocks(kq, src, blocks, dst, 0..blocks);
 }
 
+/// Blocks `range` of a matrix as the file stores it (`src`, all of it) into its layout in VRAM (`dst`, where the matrix's
+/// `vram_bytes` begin), as `pack` puts them; the range that ends the matrix fills the layout's own end too. For several
+/// threads, each its blocks.
+///
+/// Safety: `dst` is writable for the whole matrix's bytes, and nothing else reads or writes those of these blocks meanwhile.
+pub unsafe fn pack_blocks(kq: Kq, src: &[u8], dst: *mut u8, range: std::ops::Range<usize>) {
+    let n = kq.block_bytes();
+    let blocks = src.len() / n;
+    // Safety: this function's own; every place below is inside the matrix's bytes.
+    let to = |at: usize, len: usize| unsafe { std::slice::from_raw_parts_mut(dst.add(at), len) };
+    match split_of(kq) {
+        None => to(range.start * n, range.len() * n).copy_from_slice(&src[range.start * n..range.end * n]),
+        Some(s) => {
+            let body = bytes_of(s.body);
+            for b in range.clone() {
+                gather(&src[b * n..][..n], s.body, to(b * body, body));
+            }
+            let mut at = blocks * body;
+            for &(pieces, stride) in s.tails {
+                let (own, end) = (bytes_of(pieces), (blocks * stride).div_ceil(16) * 16);
+                for b in range.clone() {
+                    let tail = to(at + b * stride, stride);
+                    gather(&src[b * n..][..n], pieces, tail);
+                    tail[own..].fill(0);
+                }
+                if range.end == blocks {
+                    to(at + blocks * stride, end - blocks * stride).fill(0);
+                }
+                at += end;
+            }
+        }
+    }
+}
+
 /// Blocks `range` of a matrix of `blocks` blocks in VRAM's layout (`src`, all of it) back as the
 /// file stores them, into the same blocks of `dst` (the whole matrix as the file stores it).
 pub fn unpack_blocks(kq: Kq, src: &[u8], blocks: usize, dst: &mut [u8], range: std::ops::Range<usize>) {
@@ -2405,6 +2439,14 @@ mod tests {
             unpack_blocks(kq, &packed, blocks, &mut pieces, 5..blocks);
             unpack_blocks(kq, &packed, blocks, &mut pieces, 0..5);
             assert_eq!(pieces, file, "{kq:?} in pieces");
+            // And packed in two, as several threads pack one matrix (qwen4.rs `pack_from`).
+            let mut parts = vec![0x55; packed.len()];
+            // Safety: the matrix's own bytes, one range after the other.
+            unsafe {
+                pack_blocks(kq, &file, parts.as_mut_ptr(), 5..blocks);
+                pack_blocks(kq, &file, parts.as_mut_ptr(), 0..5);
+            }
+            assert_eq!(parts, packed, "{kq:?} packed in parts");
         }
         // An expert takes its bytes in the file: Ornith-1.5-122B's 3,072 wide with experts of 1,024,
         // Ornith-1.5-35B-A3B's 2,048 wide with experts of 512, and Qwen4-35B-A3B's of the same

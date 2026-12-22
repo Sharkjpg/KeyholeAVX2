@@ -58,6 +58,18 @@ tokens a pass on both engines, and 11.07 ms a pass for 11.57 at the same passes.
 a drawn token and a served one cost the CPU less now, which `run` with the most likely token does not show
 ([qwen4-35b.md](qwen4-35b.md), "The end of a pass on the CPU").
 
+**GSQ-RCO IQ3_S in the app**, by its *Measure this PC*, one run each, on the same PC and driver: 0.1.23's engine code on
+2026-12-20 (a build from before 0.1.22's version line, 21:00 UTC) and release 0.1.24 on 2026-12-22 (12:42 UTC), 8,596 and 8,606 experts in VRAM:
+
+| | 0.1.23's engine | 0.1.24 | |
+|---|---|---|---|
+| the code reply, written, tok/s (tokens a pass) | 333.74 (6.26) | 367.64 (6.34) | +10.2% |
+| the 1,354-token prompt | 1,515.88 | 1,699.89 | +12.1% |
+| pieces of 300 | 972.12 | 1,430.44 | +47.1% |
+| 16,384 tokens | 1,794.43 | 2,064.67 | +15.1% |
+
+The reply is another text, which drafts 1.3% better, so a pass is 8.8% faster; part of that is the app's window, which draws less.
+
 **The code prompt right after a load waits for the drive.** RAM takes each expert from the drive at its first use, and
 half of that read is the wait for them (`KEYHOLE_TIMES=1`: 0.5 to 0.7 of a token's 1.0 to 1.2 ms). Over six runs each on
 UD-IQ4_XS, the writing's two and four with two tokens written, 0.1.23 read it at 834.63 to 1,020.24 tok/s, 963.94 on

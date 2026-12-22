@@ -1595,8 +1595,23 @@ type Kinds<'a> = Option<(&'a [[crate::kquants::Kq; 3]], usize, usize)>;
 /// writable for an expert's bytes, and no two overlap.
 unsafe fn pack_from(sources: &[(usize, usize)], places: &[usize], matrix: usize, head: usize, body: usize, kq: Kinds) {
     assert!(sources.len() == 3 * places.len() && kq.is_none_or(|(kinds, ..)| kinds.len() == places.len()), "three matrices an expert");
-    cpu::run(sources.len(), &|i| unsafe { pack_task(i, sources, places, matrix, head, body, kq) });
+    match kq {
+        None => cpu::run(sources.len(), &|i| unsafe { pack_task(i, sources, places, matrix, head, body, kq) }),
+        // Each matrix in parts, so that one expert alone keeps the pool's threads busy.
+        Some((kinds, cols, ff)) => cpu::run(PACK_PARTS * sources.len(), &|task| {
+            let (i, part) = (task / PACK_PARTS, task % PACK_PARTS);
+            let ((at, bytes), kind) = (sources[i], kinds[i / 3][i % 3]);
+            let src = unsafe { std::slice::from_raw_parts(at as *const u8, bytes) };
+            let (blocks, gate) = (bytes / kind.block_bytes(), crate::kquant_kernels::Layout::new(cols, ff, kinds[i / 3]).gate);
+            let of = |part: usize| (blocks * part).div_ceil(PACK_PARTS);
+            unsafe { crate::kquant_kernels::pack_blocks(kind, src, (places[i / 3] + i % 3 * 16 * gate) as *mut u8, of(part)..of(part + 1)) };
+            crate::gpu::wrote_host();
+        }),
+    }
 }
+
+/// Tasks `pack_from` makes of a K-quant matrix.
+const PACK_PARTS: usize = 4;
 
 /// `pack_from` on the calling thread alone, one task after another: for the thread that packs a
 /// prompt's moves that arrive late (`moves::Mover`) while the pool computes the CPU's experts.

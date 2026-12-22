@@ -37,6 +37,61 @@ fn late_wanted() -> bool {
     *LATE.get_or_init(|| std::env::var_os("KEYHOLE_LATE").map_or(true, |v| v != "0"))
 }
 
+/// Whether the moves that arrive late are packed in the gaps of the run after their planning (`Gaps`). Packed once its
+/// layers were done, before, a pass of eight positions that kept them all had some twenty of them: the run after it waited
+/// 0.6 ms for the last one, and while the main thread read the logits the pool and RAM's bus were the packing's.
+/// KEYHOLE_GAPS=0: as before.
+fn in_gaps() -> bool {
+    static GAPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GAPS.get_or_init(|| std::env::var_os("KEYHOLE_GAPS").is_none_or(|v| v != "0"))
+}
+
+/// The gaps of a written run (`Late::gap`): from the end of one of its CPU parts to the next layer's picks the GPU computes
+/// and the CPU's pool has nothing to do. There the mover packs, an expert at a time, as many as fit by how long the last
+/// gaps and the last experts took: on this PC a gap is 160 to 310 us by the run's length and an expert some 90.
+struct Gaps {
+    clock: Instant,
+    opened: std::sync::atomic::AtomicU64, // when the last one did, in nanoseconds of `clock`
+    lasts: std::sync::atomic::AtomicU64,  // how long one lasts, in nanoseconds: an average that follows the runs
+}
+
+impl Default for Gaps {
+    fn default() -> Gaps {
+        Gaps { clock: Instant::now(), opened: Default::default(), lasts: Default::default() }
+    }
+}
+
+/// `average` moved towards `took` by one part in `of`, a stall counted as twice the average; `took` itself at first.
+fn towards(average: u64, took: u64, of: u64) -> u64 {
+    match average {
+        0 => took,
+        _ => (average * (of - 1) + took.min(2 * average)) / of,
+    }
+}
+
+impl Gaps {
+    fn now(&self) -> u64 {
+        self.clock.elapsed().as_nanos() as u64
+    }
+
+    fn open(&self) {
+        self.opened.store(self.now(), std::sync::atomic::Ordering::Release);
+    }
+
+    fn over(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let took = self.now().saturating_sub(self.opened.load(Relaxed));
+        self.lasts.store(towards(self.lasts.load(Relaxed), took, 16), Relaxed);
+    }
+
+    /// Whether one has opened since `from`; and whether `need` nanoseconds of the last one are left.
+    fn room(&self, from: u64, need: u64) -> (bool, bool) {
+        use std::sync::atomic::Ordering::{Acquire, Relaxed};
+        let opened = self.opened.load(Acquire);
+        (opened > from, opened > from && self.now().saturating_sub(opened) + need <= self.lasts.load(Relaxed))
+    }
+}
+
 /// How a written token's moves choose (`trade_plan`, tiers::trades), settled at the load (`Rule::of`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Rule {
@@ -118,6 +173,7 @@ pub(super) struct Late {
     /// whatever the runs (`settle_late`): what the mover waits for before it packs a job.
     layered: std::sync::Arc<std::sync::atomic::AtomicU64>,
     hurry: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    gaps: std::sync::Arc<Gaps>,
     /// A run's layers are under way (`arrive` to `Qwen4::layered`): for KEYHOLE_TIMES, the jobs
     /// the mover packed beside them (`Mover::drop`).
     in_layers: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -138,14 +194,16 @@ pub(super) struct Late {
 /// and the head drafts the next pass, over the pool: then the CPU's experts do not run, and
 /// neither they nor a run's rows share RAM's bus or the pool with the packing. Packed at once
 /// on this thread alone, a first version, they did: a pass of one position waited 0.32 ms for
-/// its rows for 0.14. `done`: the jobs it has finished.
+/// its rows for 0.14. Most of a job is packed before that, in the gaps between that run's CPU
+/// parts (`Gaps`), where the CPU's experts do not run either. `done`: the jobs it has finished.
 struct Mover {
     jobs: Option<std::sync::mpsc::Sender<Job>>,
     done: std::sync::Arc<std::sync::atomic::AtomicU64>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// For KEYHOLE_TIMES: the jobs packed while a run's layers were under way, and the
-    /// microseconds of packing and of copying (from the first chunk packed to the last copy done).
-    tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 3]>,
+    /// microseconds of packing and of copying (from the first chunk packed to the last copy done);
+    /// of the experts packed in a run's gaps (`Gaps`), how many, their nanoseconds, and those left for its layers' end.
+    tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 6]>,
     hurry: std::sync::Arc<std::sync::atomic::AtomicU64>, // `Late::hurry`
 }
 
@@ -155,6 +213,9 @@ struct Mover {
 /// (`move_up_late`) is packed at once on the mover's thread alone (`alone`), the pool being the
 /// CPU's experts', and its chunks go round `moved_host`: at most `ring` of their copies on their
 /// way at a time, a chunk's places free again once the copy `ring` chunks before it is done.
+/// With `gaps`, a step's is packed in the gaps that open after that time of theirs, its planning's:
+/// those of a later run, whose first layer the GPU computes only once the run before it is done,
+/// the last to read the slots the job fills.
 struct Job {
     plan: TradePlan,
     chunks: Vec<Chunk>,
@@ -164,6 +225,7 @@ struct Job {
     settles: u64,
     alone: bool,
     ring: usize,
+    gaps: Option<u64>,
 }
 
 impl Mover {
@@ -171,12 +233,13 @@ impl Mover {
         use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
         let (jobs, given) = std::sync::mpsc::channel::<Job>();
         let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 3]> = std::sync::Arc::new(Default::default());
+        let tally: std::sync::Arc<[std::sync::atomic::AtomicU64; 6]> = std::sync::Arc::new(Default::default());
         let (finished, counts, layered, hurry, in_layers) = (done.clone(), tally.clone(), late.layered.clone(), late.hurry.clone(), late.in_layers.clone());
-        let (hurried, settles) = (hurry.clone(), late.settles.clone());
+        let (hurried, settles, gaps) = (hurry.clone(), late.settles.clone(), late.gaps.clone());
         let work = move || {
+            let mut one = 0; // nanoseconds an expert takes the pool to pack, an average
             for job in given {
-                while (layered.load(Acquire) < job.go || settles.load(Acquire) < job.settles) && hurry.load(Acquire) < job.id {
+                while job.gaps.is_none() && (layered.load(Acquire) < job.go || settles.load(Acquire) < job.settles) && hurry.load(Acquire) < job.id {
                     std::thread::park_timeout(std::time::Duration::from_millis(1)); // `Qwen4::layered`, `settle` and `settle_late` wake it
                 }
                 // A job that is waited for (`settle_late`) is packed over the pool: the main thread waits for it.
@@ -202,9 +265,34 @@ impl Mover {
                         if copying.len() == job.ring {
                             dma.wait(copying.pop_front().expect("a copy on its way"));
                         }
-                        match alone {
-                            true => job.plan.pack_part_alone(chunk.moves.clone()),
-                            false => job.plan.pack_part(chunk.moves.clone()),
+                        match (job.gaps, alone) {
+                            (Some(from), _) => {
+                                let mut left = chunk.moves.clone();
+                                while !left.is_empty() {
+                                    // Once the run's layers are done, or the job is waited for, all that is left at once.
+                                    let last = layered.load(Acquire) >= job.go || hurry.load(Acquire) >= job.id;
+                                    let (begun, fits) = gaps.room(from, one);
+                                    if !last && !fits {
+                                        match begun {
+                                            true => std::hint::spin_loop(),
+                                            false => std::thread::park_timeout(std::time::Duration::from_millis(1)), // the run's first gap wakes it
+                                        }
+                                        continue;
+                                    }
+                                    let part = left.start..if last { left.end } else { left.start + 1 };
+                                    let (n, t0) = (part.len() as u64, gaps.now());
+                                    left.start = part.end;
+                                    job.plan.pack_part(part);
+                                    let took = gaps.now() - t0;
+                                    one = towards(one, took / n, 4);
+                                    match last {
+                                        true => _ = counts[5].fetch_add(n, Relaxed),
+                                        false => (_, _) = (counts[3].fetch_add(n, Relaxed), counts[4].fetch_add(took, Relaxed)),
+                                    }
+                                }
+                            }
+                            (None, true) => job.plan.pack_part_alone(chunk.moves.clone()),
+                            (None, false) => job.plan.pack_part(chunk.moves.clone()),
                         }
                         copying.push_back(dma.copy(&chunk.regions, None));
                     }
@@ -223,6 +311,22 @@ impl Mover {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+    }
+}
+
+impl Late {
+    /// A CPU part of the run under way is done, and another comes (`Gaps`). The run's `first` wakes the mover, which
+    /// sleeps between two runs.
+    pub(super) fn gap(&self, first: bool) {
+        self.gaps.open();
+        if let Some(mover) = self.mover.as_ref().filter(|_| first && in_gaps()) {
+            mover.wake();
+        }
+    }
+
+    /// The picks that end the gap are there.
+    pub(super) fn gap_over(&self) {
+        self.gaps.over();
     }
 }
 
@@ -248,9 +352,10 @@ impl Drop for Mover {
             let _ = thread.join();
         }
         if std::env::var_os("KEYHOLE_TIMES").is_some() {
-            let [beside, packing, copied] = [0, 1, 2].map(|i| self.tally[i].load(std::sync::atomic::Ordering::Relaxed));
+            let [beside, packing, copied, in_gaps, ns, left] = [0, 1, 2, 3, 4, 5].map(|i| self.tally[i].load(std::sync::atomic::Ordering::Relaxed));
+            println!("the experts moves pack for a run's gaps: {in_gaps} in them, {:.1} us each; {left} once its layers were done", ns as f64 / 1e3 / in_gaps.max(1) as f64);
             let jobs = self.done.load(std::sync::atomic::Ordering::Relaxed).max(1);
-            println!("the moves that arrive late: {jobs} jobs, {beside} of them packed while a run's layers were under way; {:.3} ms a job packing, {:.3} until its copies were done", packing as f64 / 1e3 / jobs as f64, copied as f64 / 1e3 / jobs as f64);
+            println!("the moves that arrive late: {jobs} jobs, {beside} of them packed while a run's layers were under way; {:.3} ms a job until it was packed, its waits for gaps among them, {:.3} until its copies were done", packing as f64 / 1e3 / jobs as f64, copied as f64 / 1e3 / jobs as f64);
         }
     }
 }
@@ -981,9 +1086,10 @@ impl Qwen4 {
         let late = &mut self.late;
         late.jobs += 1;
         late.coming.push(Coming { ups: plan.arrive.clone(), at: late.runs, job: late.jobs, into_vram, batch: false, settles: 0 });
-        // Packed once the next run's layers are done: the run that begins next, or that has
-        // begun and not yet counted (`moves_made` comes before `arrive`).
-        let job = Job { plan, chunks, outs, id: late.jobs, go: late.runs + 1, settles: 0, alone: false, ring: usize::MAX };
+        // Packed in the next run's gaps, or once its layers are done: the run that begins next, or
+        // that has begun and not yet counted (`moves_made` comes before `arrive`).
+        let gaps = (in_gaps() && !into_vram).then(|| late.gaps.now());
+        let job = Job { plan, chunks, outs, id: late.jobs, go: late.runs + 1, settles: 0, alone: false, ring: usize::MAX, gaps };
         let mover = late.mover.as_ref().expect("made above");
         mover.jobs.as_ref().expect("the mover takes jobs until it is dropped").send(job).expect("the moves' thread");
         moving
@@ -1414,7 +1520,7 @@ impl Qwen4 {
         late.jobs += 1;
         let settles = late.settles.load(std::sync::atomic::Ordering::Relaxed) + 2;
         late.coming.push(Coming { ups: plan.arrive.clone(), at: late.runs, job: late.jobs, into_vram, batch: true, settles });
-        let job = Job { plan, chunks, outs: vec![], id: late.jobs, go: 0, settles, alone: true, ring };
+        let job = Job { plan, chunks, outs: vec![], id: late.jobs, go: 0, settles, alone: true, ring, gaps: None };
         let mover = late.mover.as_ref().expect("made above");
         mover.jobs.as_ref().expect("the mover takes jobs until it is dropped").send(job).expect("the moves' thread");
         self.stats.ssd += (t1 - t0).as_secs_f64();

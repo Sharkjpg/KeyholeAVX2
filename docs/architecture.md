@@ -97,8 +97,10 @@ gives it (`engine/src/qwen4/step.rs`, `step_inner`). Without the head a pass is 
   read from buffers. While the CPU waits for a run's picks, a thread of its own makes the next runs' (`Qwen4::ahead`,
   `ahead_for`; `KEYHOLE_MAKER=0`), the next step's, and with the head the checking runs' of 2 and 3 positions
   (`KEYHOLE_MADE_RUNS`). Such a run goes to the GPU in one submission; a run that finds none made (the first token after a
-  prompt, a longer checking run) goes in submissions of 1, 2, 4, 8 and more layers, each made while the GPU runs the one
-  before (`step_inner`). The commands, and so the bits, are the same. With `KEYHOLE_RAW_RUNS=1` the engine records them
+  prompt) goes in submissions of 1, 2, 4, 8 and more layers, each made while the GPU runs the one before (`step_inner`).
+  A longer checking run's are made and sent while it runs, by a thread of its own, all but its first layer's, and after
+  them what goes behind its last layer (`writer`; `KEYHOLE_WRITER=0`: by the main thread, between its parts of the
+  layers and after them). The commands, and so the bits, are the same. With `KEYHOLE_RAW_RUNS=1` the engine records them
   once for each length, into a command buffer of its own that stays valid, and a run submits one small command buffer of
   wgpu's that plays it (`engine/src/reel.rs`, `qwen4/reels.rs`): 2.4 to 2.6% faster, and off, because on an RX 7900 GRE
   under Windows it had the driver reset the GPU in long chats (`results/qwen4-35b.md`, "A pass's commands recorded once
@@ -132,7 +134,8 @@ draft. What was run past the first refused draft is taken back: the recurrent st
 positions walked again (`qwen4/replay.rs`), and only the positions that stay move experts. Exact, the text and every
 logit are those without the head. Around it, each on unless its switch is 0 (`qwen4/draft.rs`, `step.rs`): the next
 pass's first draft step runs behind a pass's output on a guess (`KEYHOLE_GUESS`) and its further steps follow on the GPU
-with no word from the CPU (`KEYHOLE_CHAIN`); the head's catch-up runs behind the output (`KEYHOLE_BEHIND`).
+with no word from the CPU (`KEYHOLE_CHAIN`; on AMD's and NVIDIA's cards recorded past wgpu, which checks each of their
+kernels' workgroups by a kernel of its own: `calls.rs`, `KEYHOLE_CHAIN_RAW=0`); the head's catch-up runs behind the output (`KEYHOLE_BEHIND`).
 
 The launchers and the app set for Qwen4-35B-A3B, some by file (`chat.sh`, `app/engine/modes.mjs`): the head's drafts
 over the vocabulary's first 65,536 tokens and the special ones (`KEYHOLE_HEAD_LIST`; in the exact words of the files
@@ -186,7 +189,10 @@ into their slots through the window the card opens on its memory (Resizable BAR)
 (`results/qwen4-35b.md`, "VRAM the CPU writes"). Where RAM holds every expert VRAM lacks (Qwen4-35B-A3B in 4 to 6
 bits), **the moves arrive late**: the one that comes stays RAM's, pinned, while a thread of its own packs it and the
 copy engine copies it, and it becomes VRAM's at the start of the second run after the one that moved it; a run waits
-for a copy that is late, so the hot set follows from the tokens alone. A step then moves up to 8 in exact mode too
+for a copy that is late, so the hot set follows from the tokens alone. They are packed in the gaps of that run, from the
+end of one of the CPU's parts to the next layer's picks, where the CPU has nothing else to do: as many as fit by how long
+the last gaps and the last experts took, the rest once its layers are done (`Gaps`; `KEYHOLE_GAPS=0`: all of them then).
+A step then moves up to 8 in exact mode too
 (`LATE_MOVES`; `moves.rs`, `Late`, `move_up_late`; `KEYHOLE_LATE=0`, `KEYHOLE_LATE_PROMPTS=0`), and the two layers whose
 experts share a buffer of VRAM trade with each other: the one that comes takes the place of the least used of both, so a
 layer does not keep for good the number of experts in VRAM that the load gave it (`moves.rs`, `Rule`;

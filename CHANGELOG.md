@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **A reply deep in a long chat is written some 4% faster** ([results/qwen4-35b.md](results/qwen4-35b.md), "A long run's
+  commands, the moves' gaps and a draft step without its checks"). On UD-IQ4_XS and an RX 7900 GRE, writing for five minutes
+  in a chat of 113,000 tokens: 301.4 and 300.1 tok/s for 0.1.24's 289.4, with as many tokens a pass and the same bits. A
+  pass's commands are made and sent by a thread of their own, experts on their way into VRAM are packed while the CPU has
+  nothing else to do, a draft step leaves out checks it does not need (on AMD's cards, as NVIDIA's had it), and two of a
+  layer's kernels are one.
+
 ## 0.1.24 (2026-12-22)
 
 ### The engine (`engine/`)

@@ -1121,6 +1121,74 @@ fn delta_bits(gpu: &Gpu) -> bool {
     all_same
 }
 
+/// CONV with its sum of four products as it was first written, whose multiply-adds the driver fused by its own choice.
+fn conv_unfused() -> String {
+    let fused = "let v = fma(weight[4u * c + 3u], now, fma(weight[4u * c + 2u], s2, fma(weight[4u * c + 1u], s1, weight[4u * c] * s0)));";
+    let source = k::conv();
+    assert_eq!(source.matches(fused).count(), 1, "CONV's sum");
+    source.replace(fused, "let v = weight[4u * c] * s0 + weight[4u * c + 1u] * s1 + weight[4u * c + 2u] * s2 + weight[4u * c + 3u] * now;")
+}
+
+/// A short run's convolution and delta rule in one kernel (qwen4_kernels `delta_relay_conv`) against CONV and then
+/// `delta_relay_once`, on random inputs at Qwen4-35B-A3B's sizes, the window in nine copies and the state in two as the
+/// engine holds them: runs of 1 to 8 positions from the first, a middle and the last copy of the window, every word of the
+/// output, the state, what a replay reads and the window.
+fn delta_conv_bits(gpu: &Gpu) -> bool {
+    let (keys, values, dk, copies) = (16usize, 32usize, 128usize, 9usize);
+    let channels = (2 * keys + values) * dk;
+    let row = channels + values * dk + 2 * values;
+    let once = [("KEYS", keys as f64), ("VALUES", values as f64), ("EPS", 1e-6), ("SCALE", (1.0 / (dk as f64).sqrt()) as f32 as f64), ("ROW", row as f64), ("COPIES", 2.0), ("SLOT_OF", copies as f64)];
+    let conv = gpu.kernel(&conv_unfused(), &[("CHANNELS", channels as f64), ("ROW", row as f64), ("COPIES", copies as f64)]);
+    let mut all_same = true;
+    for groups in [2usize, 4, 8] {
+        let two = gpu.kernel(&k::delta_relay_once(groups), &once);
+        let one = gpu.kernel(&k::delta_relay_conv(groups), &[&once[..], &[("WINDOWS", copies as f64)]].concat());
+        for count in 1..=8usize {
+            let mut differ = [0usize; 4];
+            for (slot, held) in [(0usize, 0usize), (3, 1), (8, 0)] {
+                let seed = 1700 + 10 * count as u64 + slot as u64;
+                let bytes = |buffer: &Buffer| words(gpu, buffer).iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+                let p = filled(gpu, count * row * 4, Fill::Floats(-1.0, 1.0), seed);
+                let weight = filled(gpu, channels * 4 * 4, Fill::Floats(-1.0, 1.0), seed + 1);
+                let a_neg = filled(gpu, values * 4, Fill::Floats(-2.0, -0.1), seed + 2);
+                let dt = filled(gpu, values * 4, Fill::Floats(-1.0, 1.0), seed + 3);
+                let gamma = filled(gpu, dk * 4, Fill::Floats(0.5, 1.5), seed + 4);
+                let state = bytes(&filled(gpu, 2 * values * dk * dk * 4, Fill::Floats(-0.1, 0.1), seed + 5));
+                let window = bytes(&filled(gpu, copies * 3 * channels * 4, Fill::Floats(-1.0, 1.0), seed + 6));
+                let params = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+                gpu.queue.write_buffer(&params, 0, &k::run(0, count, 0, slot + held * copies));
+                let run = |merged: bool| {
+                    let (state, window, u) = (gpu.weights(&state), gpu.weights(&window), gpu.storage((count * channels * 4) as u64));
+                    let (out, saved) = (gpu.storage((count * values * dk * 4) as u64), gpu.storage((8 * values * (2 * dk + 2) * 4) as u64));
+                    let mut enc = gpu.device.create_command_encoder(&Default::default());
+                    {
+                        let mut pass = enc.begin_compute_pass(&Default::default());
+                        if !merged {
+                            pass.set_pipeline(&conv);
+                            pass.set_bind_group(0, &gpu.bind(&conv, &[&params, &p, &weight, &window, &u]), &[]);
+                            pass.dispatch_workgroups(channels.div_ceil(64) as u32, 1, 1);
+                        }
+                        let kernel = if merged { &one } else { &two };
+                        let mut buffers = vec![&params, if merged { &weight } else { &u }, &p, &a_neg, &dt, &gamma, &state, &out, &saved];
+                        buffers.extend(merged.then_some(&window));
+                        pass.set_pipeline(kernel);
+                        pass.set_bind_group(0, &gpu.bind(kernel, &buffers), &[]);
+                        pass.dispatch_workgroups(values as u32, 1, 1);
+                    }
+                    gpu.queue.submit([enc.finish()]);
+                    gpu.wait();
+                    [&out, &state, &saved, &window].map(|buffer| words(gpu, buffer))
+                };
+                let (want, got) = (run(false), run(true));
+                (0..4).for_each(|i| differ[i] += want[i].iter().zip(&got[i]).filter(|(a, b)| a != b).count());
+            }
+            println!("the convolution in the delta rule, {groups} threads a column, {count} positions from three copies: {} words of the output, {} of the state, {} of what a replay reads and {} of the window differ", differ[0], differ[1], differ[2], differ[3]);
+            all_same &= differ == [0; 4];
+        }
+    }
+    all_same
+}
+
 /// A long run's convolution a thread a channel and position, then the state's copies (qwen4_kernels `conv_long`,
 /// `conv_ring`), against CONV's walk, on random inputs at Qwen4-35B-A3B's shapes: runs of 1 to 2,048 positions, from a
 /// state in one copy and in a ring of eight: every word of u and of the state. Prints where they first differ.
@@ -1272,6 +1340,7 @@ pub fn all(args: &[String]) {
     }
     if which == "all" || which == "delta" {
         same &= delta_bits(&gpu);
+        same &= delta_conv_bits(&gpu);
     }
     if which == "all" || which == "experts" {
         same &= expert_bits(&gpu);

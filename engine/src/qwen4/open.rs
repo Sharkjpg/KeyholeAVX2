@@ -352,7 +352,9 @@ impl Qwen4 {
         let f = |v: usize| v as f64;
         let (mut pipes, mut kinds, mut labels): (Vec<wgpu::ComputePipeline>, Vec<&'static str>, Vec<String>) = (vec![], vec![], vec![]);
         let matrix_units = gpu.mma;
-        let raw_chain = head.is_some() && set.step.raw_chain();
+        // A chain's draft steps recorded past wgpu's checks (calls.rs): where a shape says so, and on AMD's cards, by this rule
+        // and not by their shapes, so that a tune made with those stands. KEYHOLE_CHAIN_RAW=0, 1: on none, on any.
+        let raw_chain = head.is_some() && std::env::var("KEYHOLE_CHAIN_RAW").map_or(set.step.raw_chain() || gpu.vendor == 0x1002, |v| v != "0");
         let mut sources: Vec<(String, Vec<(&'static str, f64)>)> = vec![]; // [pipeline], for a chain's calls (calls.rs)
         let mut known: std::collections::HashMap<(&'static str, String, String), usize> = Default::default(); // a kernel asked for twice is one
         let texts: std::cell::RefCell<Vec<(String, Vec<(&'static str, f64)>)>> = Default::default(); // [pipeline]: each kernel's source and constants, for the kernels made of two (`joined_runs`)
@@ -478,13 +480,6 @@ impl Qwen4 {
         let draft = head.map_or(0, |(_, draft, _)| draft.min(SHORT - 1));
         let copied = head.map_or(0, |(_, _, copied)| copied.min(SHORT - 1));
         let copies = draft.max(copied) + 1;
-        let conv = make("convolution", (k::conv(), vec![("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))]));
-        // Runs of conv_long_from() positions or more (512, a prompt's long pieces) convolve a thread a channel and position
-        // (k::conv_long), then write the state's copies (k::conv_ring): every word of k::conv's. KEYHOLE_CONV_LONG=0: never.
-        let conv_long = super::conv_long_from().map(|from| {
-            let constants = vec![("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))];
-            (from, make("convolution", (k::conv_long(), constants.clone())), make("convolution", (k::conv_ring(), constants)))
-        });
         // A step's and a run of up to 4 positions' delta rule with each head's rows among four
         // threads a column (k::delta_relay; KEYHOLE_RELAY=0: a step's DELTA and a run's
         // k::delta_runs, as before): the same bits.
@@ -505,12 +500,28 @@ impl Qwen4 {
             && std::env::var_os("KEYHOLE_HOIST").is_none_or(|v| v != "0")
             && std::env::var_os("KEYHOLE_REPLAY").is_none_or(|v| v != "0")
             && std::env::var("KEYHOLE_HALVES").is_ok_and(|v| v.parse::<usize>() == Ok(0));
+        // A short run's convolution in its delta rule's kernel (k::delta_relay_conv), and the window in a copy more, so that
+        // no run writes the one it reads. KEYHOLE_CONV_IN=0: a kernel each, as before.
+        let conv_in = one_copy && std::env::var_os("KEYHOLE_CONV_IN").is_none_or(|v| v != "0");
+        let copies = if conv_in { SHORT + 1 } else { copies };
+        let conv = make("convolution", (k::conv(), vec![("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))]));
+        // Runs of conv_long_from() positions or more (512, a prompt's long pieces) convolve a thread a channel and position
+        // (k::conv_long), then write the state's copies (k::conv_ring): every word of k::conv's. KEYHOLE_CONV_LONG=0: never.
+        let conv_long = super::conv_long_from().map(|from| {
+            let constants = vec![("CHANNELS", f(channels)), ("ROW", f(row)), ("COPIES", f(copies))];
+            (from, make("convolution", (k::conv_long(), constants.clone())), make("convolution", (k::conv_ring(), constants)))
+        });
         let (held, slot_of) = if one_copy { (2, copies) } else { (copies, 1) };
         let delta_constants = vec![("KEYS", f(keys)), ("VALUES", f(values)), ("EPS", eps), ("SCALE", (1.0 / (dk as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(held)), ("SLOT_OF", f(slot_of))];
         let (delta, few) = match relay {
             true => {
                 let groups = sets.map(|s| s.step.number("delta").unwrap_or(4));
-                (groups.map(|groups| make("delta rule", (if one_copy { k::delta_relay_once(groups) } else { k::delta_relay(groups) }, delta_constants.clone()))), if relay_short { SHORT } else { 4 })
+                let form = |groups| match (conv_in, one_copy) {
+                    (true, _) => (k::delta_relay_conv(groups), [&delta_constants[..], &[("WINDOWS", f(copies))]].concat()),
+                    (false, true) => (k::delta_relay_once(groups), delta_constants.clone()),
+                    (false, false) => (k::delta_relay(groups), delta_constants.clone()),
+                };
+                (groups.map(|groups| make("delta rule", form(groups))), if relay_short { SHORT } else { 4 })
             }
             false => ([make("delta rule", (k::delta(), delta_constants.clone())); 2], 1),
         };
@@ -1403,17 +1414,19 @@ impl Qwen4 {
                 let (window, s) = (floats(copies * 3 * channels), floats(held * values * dk * dk));
                 rest.extend(in_jobs);
                 match conv_long {
+                    None if conv_in => rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), Per::Past(SHORT))),
                     None => rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), Per::None)),
                     Some((from, long, ring)) => {
-                        rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), Per::Upto(from - 1)));
+                        rest.push(job(conv, &[&params, &p, &w_conv, &window, &u], threads(channels), if conv_in { Per::Between(SHORT, from - 1) } else { Per::Upto(from - 1) }));
                         rest.push(job(long, &[&params, &p, &w_conv, &window, &u], [channels.div_ceil(64) as u32, 1, 1], Per::PastBy(from - 1, 4, 0)));
                         rest.push(job(ring, &[&params, &p, &window], threads(channels), Per::Past(from - 1)));
                     }
                 }
                 // With one copy a run, each position's k̂, v, β and decay for the replay.
                 let saved = one_copy.then(|| floats(SHORT * values * (2 * dk + 2)));
-                let mut delta_in = vec![&params, &u, &p, &a_neg, &dt, &norm, &s, &o];
+                let mut delta_in = vec![&params, if conv_in { &w_conv } else { &u }, &p, &a_neg, &dt, &norm, &s, &o];
                 delta_in.extend(saved.as_ref());
+                delta_in.extend(conv_in.then_some(&window));
                 rest.push(job2(delta, &delta_in, [[values as u32, 1, 1]; 2], Per::Upto(few)));
                 if let (Some(kernel), Some(saved)) = (replay_kernel, &saved) {
                     replay_binds.push(bind(kernel, &[&replay_params, saved, &s]));

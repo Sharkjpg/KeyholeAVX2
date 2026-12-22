@@ -31,7 +31,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var s2 = state[old + 2u * CHANNELS];
     for (var t = 0u; t < pp.count; t++) {
         let now = p[t * ROW + c];
-        let v = weight[4u * c] * s0 + weight[4u * c + 1u] * s1 + weight[4u * c + 2u] * s2 + weight[4u * c + 3u] * now;
+        let v = fma(weight[4u * c + 3u], now, fma(weight[4u * c + 2u], s2, fma(weight[4u * c + 1u], s1, weight[4u * c] * s0)));
         u[t * CHANNELS + c] = v / (1.0 + exp(-v));
         s0 = s1;
         s1 = s2;
@@ -87,7 +87,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let s0 = before(old, t, 3u, c);
     let s1 = before(old, t, 2u, c);
     let s2 = before(old, t, 1u, c);
-    let v = weight[4u * c] * s0 + weight[4u * c + 1u] * s1 + weight[4u * c + 2u] * s2 + weight[4u * c + 3u] * now;
+    let v = fma(weight[4u * c + 3u], now, fma(weight[4u * c + 2u], s2, fma(weight[4u * c + 1u], s1, weight[4u * c] * s0)));
     u[t * CHANNELS + c] = v / (1.0 + exp(-v));
 }
 "#;
@@ -487,6 +487,69 @@ pub fn delta_relay_once(groups: usize) -> String {
     let saving = "        workgroupBarrier(); // every q̂, k̂, v, β and decay of the chunk is there\n        if (pp.count > 1u) {\n            for (var e = li; e < n * DK; e += GROUPS * DK) {\n                let rec = ((first + e / DK) * VALUES + j) * RECORD;\n                saved[rec + e % DK] = ks[e];\n                saved[rec + DK + e % DK] = vs[e];\n            }\n            if (li < n) {\n                let rec = ((first + li) * VALUES + j) * RECORD;\n                saved[rec + 2u * DK] = betas[li];\n                saved[rec + 2u * DK + 1u] = decays[li];\n            }\n        }\n";
     let source = swap(&source, "        workgroupBarrier(); // every q̂, k̂, v, β and decay of the chunk is there\n", saving);
     swap(&source, "            if (at + 1u >= ring_first()) {\n", "            if (at + 1u == pp.count) {\n").replace("RECORD", RECORD)
+}
+
+/// What takes the convolution's channels in DELTA_HOISTED's place of `u`: `around`, `convolved` and `leave`.
+const WINDOWED: &str = r#"
+override WINDOWS: u32;  // copies of the window: more than a run's positions, so that no run writes the copy it reads
+
+// (P_{at-3}, P_{at-2}, P_{at-1}, P_at) of channel c: the run's projection, or before the run the window's copy.
+fn around(at: u32, c: u32) -> vec4<f32> {
+    let channels = (2u * KEYS + VALUES) * DK;
+    let old = pp.slot % WINDOWS * 3u * channels + c;
+    return vec4<f32>(
+        select(window[old + min(at, 2u) * channels], p[(max(at, 3u) - 3u) * ROW + c], at >= 3u),
+        select(window[old + (min(at, 1u) + 1u) * channels], p[(max(at, 2u) - 2u) * ROW + c], at >= 2u),
+        select(window[old + 2u * channels], p[(max(at, 1u) - 1u) * ROW + c], at >= 1u),
+        p[at * ROW + c],
+    );
+}
+
+// CONV's u of channel c. Its bits go through an operation on whole numbers, with a zero that the driver does not know for
+// one (a run has fewer than 2^31 positions): CONV's went through memory, and without either the driver makes one product
+// of this division and the norm's factor after it, which rounds once where they round twice.
+fn convolved(near: vec4<f32>, c: u32) -> f32 {
+    let v = fma(weight[c].w, near.w, fma(weight[c].z, near.z, fma(weight[c].y, near.y, weight[c].x * near.x)));
+    return bitcast<f32>(bitcast<u32>(v / (1.0 + exp(-v))) | (pp.count >> 31u));
+}
+
+// The window as CONV leaves it after position `at`, in the copy that is that position's.
+fn leave(at: u32, c: u32, near: vec4<f32>) {
+    let channels = (2u * KEYS + VALUES) * DK;
+    let to = (pp.slot + at + 1u) % WINDOWS * 3u * channels + c;
+    window[to] = near.y;
+    window[to + channels] = near.z;
+    window[to + 2u * channels] = near.w;
+}
+"#;
+
+/// `delta_relay_once` with the convolution before it (CONV) in the same kernel, for a run of at most eight positions: each
+/// thread takes its channels of q, k and v by CONV's own text from the projection and the window of the three positions
+/// before the run, and leaves the window behind each position as CONV does; a key head's channels, which two value heads
+/// read, are left by the first of them. A kernel and a barrier fewer a layer, for loads that wait beside those of the state.
+/// The window is held in one copy more than a run has positions (WINDOWS; qwen4/open.rs `copies`): CONV's one thread a
+/// channel reads the copy a run starts from before it writes it, two value heads' workgroups would not. Every word of the
+/// output, the state, `saved` and the window's copies is CONV's and `delta_relay_once`'s (`kbench rewrites delta`).
+/// Bindings: as `delta_relay_once`, with the convolution's weights ([channel], a vec4) for `u`, and the window
+/// [copy][3][channels] at 9.
+pub fn delta_relay_conv(groups: usize) -> String {
+    let source = delta_relay_once(groups);
+    let source = swap(
+        &source,
+        "@group(0) @binding(1) var<storage, read> u: array<f32>;            // [position][q KEYS DK, k KEYS DK, v VALUES DK]: the convolved channels\n",
+        "@group(0) @binding(1) var<storage, read> weight: array<vec4<f32>>; // [channel]: the convolution's, for P_{p-3} to P_p\n",
+    );
+    let source = swap(&source, "\nvar<workgroup> qs:", &["@group(0) @binding(9) var<storage, read_write> window: array<f32>;  // [copy][3][channel]: P_{p-3}, P_{p-2}, P_{p-1}\n", WINDOWED, "\nvar<workgroup> qs:"].concat());
+    let source = swap(
+        &source,
+        "            vs[e] = u[(first + e / DK) * channels + (2u * KEYS + j) * DK + e % DK];\n",
+        "            let c = (2u * KEYS + j) * DK + e % DK;\n            let near = around(first + e / DK, c);\n            vs[e] = convolved(near, c);\n            leave(first + e / DK, c, near);\n",
+    );
+    swap(
+        &source,
+        "            qk[x] = u[(first + min(norm / 2u, n - 1u)) * channels + (norm % 2u * KEYS + i) * DK + t];\n",
+        "            let at = first + min(norm / 2u, n - 1u);\n            let c = (norm % 2u * KEYS + i) * DK + t;\n            let near = around(at, c);\n            qk[x] = convolved(near, c);\n            if (j < KEYS && norm / 2u < n) {\n                leave(at, c, near);\n            }\n",
+    )
 }
 
 /// The positions a run kept, when it was refused a draft, walked again from the state the run

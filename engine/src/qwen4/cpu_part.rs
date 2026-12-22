@@ -122,6 +122,7 @@ impl ReadRule {
 /// commands meanwhile (`step_inner`).
 pub(super) struct CpuPart<'a> {
     pub(super) gpu: &'a Gpu,
+    pub(super) late: &'a moves::Late,
     pub(super) store: &'a mut Store,
     pub(super) times: &'a mut Option<Times>,
     pub(super) stats: &'a mut Stats,
@@ -164,6 +165,7 @@ macro_rules! cpu_view {
     ($m:expr) => {
         CpuPart {
             gpu: &$m.gpu,
+            late: &$m.late,
             store: &mut $m.store,
             times: &mut $m.times,
             stats: &mut $m.stats,
@@ -248,6 +250,9 @@ impl CpuPart<'_> {
             copying += c.elapsed().as_secs_f64();
         }
         self.gpu.wait_for_gpu(to_cpu);
+        if l > 0 {
+            self.late.gap_over();
+        }
         let t1 = Instant::now();
         // Safety: x_host holds a short run's rows of d floats, then its picks. The GPU wrote
         // them before it set to_cpu and writes them again only after to_gpu.
@@ -433,6 +438,9 @@ impl CpuPart<'_> {
             w.done(l); // the warm-up's read of this layer's wait stops
         }
         self.gpu.set(to_gpu);
+        if l + 1 < layers {
+            self.late.gap(l == 0); // the pool has nothing to do until the next layer's picks
+        }
         if let Some(scores) = self.scores.as_mut() {
             scores.layer(l, &x, &words[count * d..], count)?; // after the hand-off: it changes no number
         }

@@ -146,6 +146,7 @@ later section of the same measure.
 | 2026-12-13 | [The GPU's share of a written pass's RAM experts, built: no gain on the same text (2026-12-13)](#the-gpus-share-of-a-written-passs-ram-experts-built-no-gain-on-the-same-text-2026-12-13) | the same 1,100 tokens 182.27 and 185.81 tok/s with it, 182.24 and 187.20 without | negative |
 | 2026-12-15 | [The drafting head's list with the tokens the context holds (`KEYHOLE_HEAD_SEEN`, 2026-12-15, off unless set)](#the-drafting-heads-list-with-the-tokens-the-context-holds-keyhole_head_seen-2026-12-15-off-unless-set) | 1.0 to 1.5% more written on one text written again, 1.6 to 2.9% deep in a long session | holds, off unless set |
 | 2026-12-22 | [A written pass, on the CPU, on the GPU and in the app's window (2026-12-22)](#a-written-pass-on-the-cpu-on-the-gpu-and-in-the-apps-window-2026-12-22) | drawn replies served at 199.19 tok/s for 184.19; the layers of a pass of four up to their picks 5.76 ms for 6.23; a pass's commands recorded once, 2.4 to 2.6%; the app's Measure without that 282.3 for 257.3 and 261.6 | holds, but for the recorded commands: off, they had the GPU reset in long chats |
+| 2026-12-22 | [A long run's commands, the moves' gaps and a draft step without its checks (2026-12-22)](#a-long-runs-commands-the-moves-gaps-and-a-draft-step-without-its-checks-2026-12-22) | 113,000 tokens deep 301.4 and 300.1 tok/s for release 0.1.24's 289.4, as many tokens a pass, the same bits | holds |
 
 ## The files the gate reads
 
@@ -4366,3 +4367,100 @@ under Linux; Flash-Next and the 8-bit file, whose layers trade by themselves as 
 rule against the one before with as many experts in VRAM as the load gives here (5,511), and the rules in a session of
 drawn replies; the never-waiting mode; `engine tune` with the new shapes; a session in the app with all of it; why the
 kernels were 4 to 10% slower in the app's log than in `run`.
+
+## A long run's commands, the moves' gaps and a draft step without its checks (2026-12-22)
+
+In a long chat the CPU computes more of the experts than in the benchmarks' replies: 8.0% of a session's picks for 3.3%,
+because the context's keys take VRAM from the experts (4,952 of UD-IQ4_XS's stay there at a context of 262,144, where the
+code reply at 32,768 has 6,386). There the CPU has more to do in each pass, and what it did beside the experts came late.
+Three things that waited for it are mended, and a kernel is saved. Every kernel's bits are as they were.
+
+1. **A long run's commands are made and sent by a thread of their own** (`qwen4/step.rs`, `writer`; `KEYHOLE_WRITER=0`: as
+   before). The commands of a run of one to three positions are there before it begins. A run of four to eight made its own
+   as it went: the main thread wrote them between its parts of the layers, and after the last one what goes behind the
+   output, the next pass's first draft step and the chain after it. The GPU has the logits 1.0 ms after the CPU's last
+   sum; the CPU looked for them after 1.1 ms in runs of four and 2.0 in runs of eight. Now the main thread sends the first
+   layer's commands and does the CPU's part of the layers, and a thread beside it makes the rest.
+2. **The moves are packed in the gaps between the CPU's parts** (`qwen4/moves.rs`, `Gaps`; `KEYHOLE_GAPS=0`: as before).
+   From the end of one part to the next layer's picks the CPU has nothing to do, 160 to 310 us by the run's length. An
+   expert on its way into VRAM takes the pool some 90 us to pack, and they were all packed once the run's layers were
+   done, some twelve of them a pass, twenty after a run of eight: the main thread shared the pool and RAM's bus with them
+   while it read the logits, and the next run waited for the last. The gap's length and an expert's time are averages that
+   follow the runs, so that the packing fits another PC's.
+3. **A chain's draft steps go past wgpu's checks on AMD's cards**, as on NVIDIA's (`calls.rs`; `KEYHOLE_CHAIN_RAW=0`: as
+   before). wgpu checks the workgroups of every indirect dispatch by a kernel of its own with a barrier on either side, and
+   a draft step after the first is 33 of them: 319 us on the GPU's clock for the first step's 273.
+4. **A short run's convolution is in its delta rule's kernel** (`qwen4_kernels/delta.rs`, `delta_relay_conv`;
+   `KEYHOLE_CONV_IN=0`: as before): a kernel and a barrier fewer in 30 of the 40 layers. The convolution's window is held in
+   nine copies for eight, since two workgroups read the copy that one of them would write.
+
+**Against release 0.1.24's engine**, writing on for 320 s in a served chat of 113,000 tokens, a program written by a tool's
+call and written again with a change (`lab/writeon.py`; the variables are those of the section above, `KEYHOLE_SAMPLING=model`
+and `KEYHOLE_PARK=2`), one run after another in one sitting, in the order new, 0.1.24, new. The runs were made with the script
+as it was before it went into `lab/`, the same chat, seeds and lengths; the documents in it have changed since, so that
+another run writes another text (45 s with the script as it is: 304.5 tok/s at 5.28 tokens a pass):
+
+```
+python -I lab/writeon.py $E $MUX $C4/warm-wiki-1200.bin $HEAD4Q 320
+```
+
+| | tokens | passes | tokens a pass | ms a pass | tok/s |
+|---|---|---|---|---|---|
+| release 0.1.24 | 85,600 | 17,455 | 4.90 | 16.96 | 289.4 |
+| now | 88,100, 88,100 | 17,963, 17,963 | 4.90 | 16.26, 16.37 | **301.4, 300.1** |
+
+**In a real session** in the app's chat (UD-IQ4_XS at a context of 262,144; 75 requests, 77,398 tokens, contexts up to
+171,751), beside one of the same day on the engine that became release 0.1.24 (37 requests, 56,594 tokens, up to 160,151;
+another task), by `lab/logdepth.py`: calls written at 282.0 tok/s for 268.6, thinking at 194.7 for 187.8, with
+RAM serving 8.4% of the picks for 8.0. A pass of one to three positions took 10.94 ms for 11.31, of four 14.36 for 14.91, of
+five to seven 18.08 for 18.35, of eight 21.53 for 21.68. Its reads of 2,048 tokens and more were as fast as before (1,755
+tok/s for 1,753, and 2,044 for 1,990 from 8,192 on). 19,874 passes, no reset.
+
+**What each is worth.** Two runs of one reply differ by 1 to 3%, more than most of these, and another number of experts in
+VRAM writes another text. So a build that was not kept turned a change off and on every 16 passes inside the same replies
+and noted every pass: its positions, the experts the CPU computed, the time to the next pass. The change's share is fitted
+beside the run's length and the CPU's experts, over the passes that waited for no read of the drive and without the first
+two of each 16; the range is one standard error, from leaving out a twentieth of the passes in turn.
+
+| the change | context, tokens | passes | us a pass | |
+|---|---|---|---|---|
+| 1 and 2 together, as they are | 113,000 | 617 | -828 (±238) of 17,180 | **5.1% (±1.4) shorter** |
+| 1 alone, for the same commands made by the main thread in the run's last layers | 18,000 | 1,487 | -273 (±51) of 16,690 | 1.7% (±0.3) |
+| 2 alone, one expert a gap | 18,000 | 1,487 | -362 (±90) of 16,690 | 2.2% (±0.5) |
+| 3 | 26,000 | 1,631 | -133 (±58) of 14,970 | 0.9% (±0.4) |
+
+The 113,000 tokens of the first row gain more than the whole of `lab/writeon.py`'s run at that depth shows, and the first
+row's range is wide: 4% is the figure to go by. The runs at 18,000 tokens had the cache of the context's old keys in use, as
+a long chat has, at 3,072 blocks a layer, where a run of six to eight positions takes its attention in two parts, some 2.5 ms
+a pass that a long chat does not pay.
+
+The fourth, by the GPU's clock (`KEYHOLE_TIMES=1`; the code prompt's reply, 1,500 drawn tokens, the same 401 passes in all
+four runs, in the order apart, in one, in one, apart), ms up to the picks:
+
+| positions | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| a kernel each | 4.75, 4.73 | 4.93, 4.93 | 5.43, 5.43 | 5.82, 5.83 | 6.26, 6.24 | 6.35, 6.37 | 6.81, 6.80 | 7.02, 7.03 |
+| in one | 4.71, 4.72 | 4.91, 4.90 | 5.38, 5.39 | 5.82, 5.79 | 6.21, 6.21 | 6.30, 6.30 | 6.75, 6.76 | 6.94, 6.91 |
+
+**The bits.** With the experts held in place (`--vram-gb 9 --still`) and `KEYHOLE_TRACE`, release 0.1.24's engine and this one
+wrote the same drawn replies in the same passes, every layer's hashes the same: 24,065 lines for 1,500 tokens after the code
+prompt, 27,999 for 1,200 after 20,000 tokens with old keys coming from RAM (`KEYHOLE_KVRAM_SLOTS=3072`). `kbench rewrites
+delta` has the kernel of the convolution and the delta rule against the two apart: every word of the output, the state, the
+window and what a refused draft is walked again from, for runs of one to eight positions from three copies of the window and
+with two, four and eight threads a column. Two things had to be written out for that. The driver chose which products of the
+convolution's sum of four it fused, so the sum is three `fma` in the order it had chosen, in the three kernels that take it.
+And where the convolved value no longer went through memory, the driver made one product of its division and of the norm's
+factor after it, which rounds once where the two kernels round twice; the value goes through an operation on whole numbers
+with a zero that the driver cannot know for one.
+
+**The GPU was not reset** in the 35,926 passes of the two runs of `lab/writeon.py`, all past 81,920 tokens of context, where a
+pass's commands recorded once and played again had it reset after 400 to 4,702 ("A pass's commands recorded once and played
+again", above). A chain's commands are recorded anew each time.
+
+**What lost** is in [docs/negative-results.md](../docs/negative-results.md) (rows of 2026-12-22): a chain sent in two parts,
+copies in RAM of the experts VRAM holds, lower floors for deep drafts, the moves packed in other places, and more experts in
+VRAM while a reply is written, which is worth 1.8% for 380 of them and was not built.
+
+**Not checked:** other cards, where the fourth and, on AMD's, the third are on unmeasured; a processor
+with few cores, where the thread of the first and the one that waits for the gaps take two of them while a reply is written;
+Flash-Next's speed; files other than UD-IQ4_XS for speed; Linux.
