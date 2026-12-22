@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 import { WINDOWS, slash, under } from "../common.mjs";
-import { locate } from "./files.mjs";
+import { locate, secret } from "./files.mjs";
 
 const GREP_S = 30; // seconds a search may take
 const MATCHES = 100, AROUND = 10, LINES = 400; // of a search: its matches, the lines around each that may be asked for, and the lines it gives with those
@@ -155,12 +155,15 @@ export function grep(a, env = {}) {
 /** The lines of the files under `target` (or of the file) that match, MATCHES at most, as `file:line: text`. With
  *  `context`, that many lines before and after each as well, as grep gives them: a line around a match as
  *  `file-line- text`, lines that follow one another together, and `--` between such groups; LINES at most in all. The
- *  model then need not Read around every match it finds. */
+ *  model then need not Read around every match it finds. A folder's files that hold secrets by their names (`secret`) are
+ *  passed over and named at the end, whether or not one would match: the person is asked about each (host/allow.mjs). */
 function search({ pattern: source, flags, glob, root, target, file, context = 0 }) {
-    const wanted = new RegExp(source, flags), only = glob ? pattern(glob) : null, lines = [], more = "\n[more matches: narrow the pattern, the path or the glob]";
+    const wanted = new RegExp(source, flags), only = glob ? pattern(glob) : null, lines = [], more = "\n[more matches: narrow the pattern, the path or the glob]", passed = [];
+    const given = text => text + (passed.length ? `\n[not searched, since they may hold passwords or keys: ${passed.slice(0, 5).join(", ")}${passed.length > 5 ? ` and ${passed.length - 5} more` : ""}. A Read or Grep of one by its path asks the user]` : "");
     let found = 0;
     for (const f of file ? [target] : walk(target)) {
         if (only && !only.test(slash(path.relative(target, f)))) continue;
+        if (!file && secret(path.basename(f))) { passed.push(slash(under(f, root) ? path.relative(root, f) : f)); continue; }
         let bytes;
         try { bytes = fs.statSync(f).size > 2e6 ? null : fs.readFileSync(f); } catch {}
         if (!bytes || bytes.subarray(0, 8192).includes(0)) continue; // too large, unreadable, or not text
@@ -168,7 +171,7 @@ function search({ pattern: source, flags, glob, root, target, file, context = 0 
         if (!context) {
             for (const [i, line] of all.entries()) {
                 if (!wanted.test(line)) continue;
-                if (lines.length === MATCHES) return lines.join("\n") + more;
+                if (lines.length === MATCHES) return given(lines.join("\n") + more);
                 lines.push(`${name}:${i + 1}: ${line.trim().slice(0, 300)}`);
             }
             continue;
@@ -177,7 +180,7 @@ function search({ pattern: source, flags, glob, root, target, file, context = 0 
         const hits = new Set(all.flatMap((line, i) => (wanted.test(line) ? [i] : [])));
         let shown = -2; // the last line of this file given
         for (const i of hits) {
-            if (found === MATCHES || lines.length >= LINES) return lines.join("\n") + more;
+            if (found === MATCHES || lines.length >= LINES) return given(lines.join("\n") + more);
             found++;
             // From the line after the last one given, so that no line comes twice: a match among the lines after another
             // match is there already, and brings only the lines after itself.
@@ -187,7 +190,7 @@ function search({ pattern: source, flags, glob, root, target, file, context = 0 
             shown = Math.max(shown, to);
         }
     }
-    return lines.join("\n") || "no matches";
+    return given(lines.join("\n") || "no matches");
 }
 
 if (!isMainThread && workerData?.grep) parentPort.postMessage(search(workerData));

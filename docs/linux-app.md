@@ -47,7 +47,8 @@ cd Keyhole-VERSION
 
 It carries its own Node.js (`runtime/bin/node`) and the engine (`bin/keyhole-engine`). It updates itself as on Windows
 ([app.md](app.md#updates)): the Start page says when a later release is out, a preview too, **Update** downloads and
-checks it, and **Restart to update** puts it in place in the same folder. `models/` is left as it is, and may be a link to
+checks it, and **Restart to update** puts it in place in the same folder; `./keyhole-cli update` does it without the
+window. `models/` is left as it is, and may be a link to
 another drive.
 
 A program that fetches the release (an installer, a package) has it at

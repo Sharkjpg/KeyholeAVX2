@@ -248,11 +248,15 @@ app/cli.mjs`), so that the process it holds is the one that serves.
 | `keyhole-cli serve NAME [--port N] [--ctx TOKENS] [--ram-gb N] [--lan]` | serves a file as the app would start it, until Ctrl+C; with `--lan` to the network's other devices too (above). `GET /health` says when the model is loaded. One engine runs at a time: beside the app's, it waits for that one to end, and says so. The engine's lines come through as it prints them, its `tune:` line among them where a tune could make this card faster ([setup.md](setup.md#tune-for-this-card)) |
 | `keyhole-cli tune [NAME] [--check \| --forget] [--json] [--share]` | this card's own kernel shapes for the file, kept where a session writes or reads faster with them than with the defaults: the engine's `tune` ([setup.md](setup.md#tune-for-this-card)) with the file's drafting head, warm-up and switches as `serve` takes them, at a context of 32,768 unless `--ctx` says another (a few minutes). `--check` judges a saved tune again after a driver update (under a minute), `--forget` takes it out (the defaults run). Without NAME, the file the app would start. Refused while an engine answers on the app's port or another job holds the rig, and on a laptop's battery. Its progress is short lines on standard error; with `--json` the engine's lines on standard output, every one passed through as it is (below), and a failure of the command's own (a refusal, a file that is not here, an engine that could not start or ended without its error line) written as an `error` line too, as the engine writes its own. Ctrl+C stops it and changes nothing. `--share` prints, after it, the report of the run and the link that opens GitHub's form for a new issue with it filled in (the "Tune result" template): the card, its driver, the system, Keyhole's version, the file, the verdict and the shapes kept, no path and no name |
 
+| `keyhole-cli update [--check] [--json]` | puts the newest release of Keyhole in place in this folder, as the app's own **Update** does it ([app.md](app.md#updates)): downloaded from GitHub, checked against the SHA-256 GitHub gives for it, unpacked, then each file moved into place, every move undone where one fails; the models' folder, the settings and what else is in the folder stay as they are, and nothing is started after it. With `--check` it only says whether a newer release is out. In a release's folder only: a clone is updated by git. Refused while the app is open, which updates itself, and while an engine or another job holds the rig: stop it first. Its progress is short lines on standard error and its outcome one on standard output; with `--json` it is JSON lines (below) |
+
 A flag comes before the launchers' variable of the same name ([setup.md](setup.md), "The launch scripts' switches"),
 that before the app's setting, and that before this PC's own default. `--models DIR` names the folder of the models'
 files. `serve` ends with status 0 when it was asked to stop, and 1 when the engine ended by itself; ended hard, it leaves
 no engine behind: on Windows the engine ends with it, and elsewhere a watcher stops the engine about a second later.
-`tune` ends with status 0 when the tune ended, whatever it found, and 1 when it failed or was stopped.
+`tune` ends with status 0 when the tune ended, whatever it found, and 1 when it failed or was stopped. `update` ends with
+0 when the newest release is in place, was already, or was only looked for (`--check`), and with 1 when it failed, was
+refused or was stopped; the folder is then as it was.
 
 `list --json` gives `version`, `folder` (where the models' files are) and `models`, each with:
 
@@ -353,6 +357,41 @@ Every line has `event`; the lines between `start` and the verdict have `step` (1
 `--forget` gives `done` alone, with `state` `forgotten`; where the tune file did not read, its `said` says that it was
 kept as `tune.json.bad` and written anew, every tune in it gone. A run on the reference PC, its progress cut to the first and last
 lines, is in [results/tune.md](../results/tune.md).
+
+## The progress of an update, as JSON lines
+
+`keyhole-cli update --json` says what an update of Keyhole does as one JSON object a line on standard output, for a
+program that keeps Keyhole up to date; with `--check` it says whether a newer release is out and changes nothing. The
+last line is always `done` or `error`; an error's words go to standard error too. The question to GitHub carries nothing
+about the PC or the person, and GitHub answers some 60 such questions an hour from one address: a look once a day is
+enough.
+
+| `event` | When | Its fields |
+|---|---|---|
+| `start` | first, once GitHub has answered | `version` (the one in this folder), `latest` (the newest release's), `newer` (whether that one is later), `can` (whether this command can put it here: a release's folder, and a file with a checksum), `bytes` (its download's size), `page` (its page on GitHub), `notes` (its notes, Markdown) |
+| `downloading` | at its start, then about every 0.5 s, and once all of it has come | `name` (the release's file), `done` and `total`, `unit` (`bytes`), `rate` (bytes a second since the line before) |
+| `checking` | its SHA-256 compared with GitHub's | `name` |
+| `unpacking` | the release unpacked beside the files that run | `name` |
+| `installing` | its files moved into place | `latest` |
+| `done` | last, when it ended | `version` (the one in this folder now), `updated` (whether it changed), `was` (the version before, where it did), `exit_code` (0) |
+| `error` | last, when it failed, was refused or was stopped | `message`, `stopped` (true where a stop was asked), `exit_code` (1) |
+
+An update whose release was unpacked before (its moves failed then) goes from `start` to `installing`. On Windows the
+old version's Node.js, which ran the command, stays in `.update` until the next `serve`, `update` or start of the app,
+which deletes it. Should the PC lose power while the files are moved, `Keyhole.exe` started once finishes the update.
+
+These lines are of a copy of 0.1.24's folder that said it was 0.1.23, updated from GitHub in 24 s on the reference PC
+(the notes cut, most of the download's 44 lines left out):
+
+```json
+{"event":"start","version":"0.1.23","latest":"0.1.24","newer":true,"can":true,"bytes":50247071,"page":"https://github.com/iTroy0/Keyhole/releases/tag/v0.1.24","notes":"## What changed..."}
+{"event":"downloading","name":"Keyhole-0.1.24-windows-x64.zip","done":0,"total":50247071,"unit":"bytes","rate":0}
+{"event":"downloading","name":"Keyhole-0.1.24-windows-x64.zip","done":915668,"total":50247071,"unit":"bytes","rate":1644423}
+{"event":"checking","name":"Keyhole-0.1.24-windows-x64.zip"}
+{"event":"unpacking","name":"Keyhole-0.1.24-windows-x64.zip"}
+{"event":"installing","latest":"0.1.24"}
+{"event":"done","version":"0.1.24","was":"0.1.23","updated":true,"exit_code":0}
+```
 
 ## What was checked
 

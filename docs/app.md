@@ -514,7 +514,7 @@ as it is.
 | Edit | replaces a text in a file by another | the old text must be in the file exactly once, unless it says "all"; a file that is not UTF-8 (Windows-1252, UTF-16) is left as it is, and the model is told to ask you, since an edit would turn every character of it that is not ASCII into `�`; the file is written whole beside it and renamed over it, so a program reading it never gets half of it (in place, as before, while another program holds it open on Windows, or where it has other hard links) |
 | Bash | runs a command in Git's bash, in the working folder | 120 s unless it asks for more (600 at most); its output's first 2,000 and last 6,000 characters; what it leaves running ends with the app; a program named without its path, also in a line cmd runs (npm's scripts), is looked for on the PATH alone, never in the working folder first; on Windows its result also says what began or stopped listening on a port, with the program, and its command line where that names a file of the working folder; a command that fails is told the folder it ran in, since each one starts in the working folder; with `background`, it runs on ("Background commands" below) |
 | Stop | ends a background command by its job's number, with all it started | this conversation's jobs |
-| Glob, Grep | lists files by a pattern; finds lines by a regular expression, with up to 10 lines around each where the model asks for them | 200 files; 100 matches, 400 lines with those around them; a pattern of Glob of 256 characters at most; a search stops after 30 s; `.git`, `node_modules`, `target`, `__pycache__` and `.venv` are passed over |
+| Glob, Grep | lists files by a pattern; finds lines by a regular expression, with up to 10 lines around each where the model asks for them | 200 files; 100 matches, 400 lines with those around them; a pattern of Glob of 256 characters at most; a search stops after 30 s; `.git`, `node_modules`, `target`, `__pycache__` and `.venv` are passed over; a search of a folder also passes over the files that hold secrets by their names ("What it may do" below), and says which |
 | WebSearch | a search's first 8 results (DuckDuckGo's HTML page) | may be refused by the search engine |
 | WebFetch | a web page as text | 6,000 characters a call at the least, up to five times that; http and https only |
 | Show | puts a file of the folder in the preview pane: as it is, its text, or its changes; or a page of a server on this PC, by its address (`http://localhost:PORT/...`), in the server's own tab | a file inside the working folder, never asked; a page of the folder's own server unasked, of another server on this PC asked about by its port, as for Look; nothing at a port where nothing answers, and no port of the app's own; once a reply; offered while **Let the model open the preview** is on; of a page the model is told what you will see wrong: files named from its site's root, which the preview shows it without, and what went wrong as the page loaded ("What the model sees of a page" below) |
@@ -557,6 +557,7 @@ next tool result while it works, else with your next message. No turn starts by 
 | The model wants to | By default |
 |---|---|
 | read, list or search inside the working folder | it does, without asking |
+| read or search a file that holds secrets by its name, in the working folder or in one you allowed: an environment file (`.env`, `.env.local`, `prod.env`), a private key (`*.pem`, `*.key`, `*.pfx`, `id_ed25519` and the like), a kept sign-in (`.npmrc`, `.netrc`, `credentials.json`, `secrets.yaml` and the like); not the example that goes with one (`.env.example`) | you are asked, about that file; for the session, that file alone. An edit of one is asked each time. By its name only: a net for the usual ones, not a wall |
 | read outside the working folder, or through a link that leads out of it | you are asked, with the file's whole path and where a link on the way leads (except the output of this conversation's background commands) |
 | create or change a file inside the working folder | you are asked once in a session, with the folder named |
 | write outside the working folder, through a link out of it, or into `.git` or `.claude` (by any of their names, such as Windows' short name `GIT~1`) | never, whatever you allowed |
@@ -605,7 +606,8 @@ first half second, so that a click on its way elsewhere answers nothing. The ans
 **Why a web page is asked about.** A page is text someone else wrote, and it can hold sentences written to steer the
 model. What the web tools return is marked for the model as data, never instructions, but a mark is not a wall: the
 address of a fetch can carry anything the model has read to any site, so each new site is yours to allow. A search is
-not asked about: its words go to DuckDuckGo alone, but they too are the model's to choose. The web tools refuse this PC
+not asked about: its words go to DuckDuckGo alone, but they too are the model's to choose, which is why a file that holds
+secrets by its name is asked about before the model reads it. The web tools refuse this PC
 and its network by the address a name leads to when they look; a name that changes where it leads between that look
 and the request would get through, a known limit (`app/tools/web.mjs`).
 
@@ -927,6 +929,9 @@ the cross dismisses the notice for that version. A small line under it leads to 
 the one way in a folder that is not a release's, and beside **Update** another, gone while the update is under way or
 waits for its restart.
 
+Without the window, `keyhole-cli update` does the same from a terminal or for another program, with nothing started
+after it ([other-tools.md](other-tools.md#a-program-that-starts-the-engine-itself)).
+
 **Update** is offered in a release's folder only (it holds `Keyhole.exe` and `runtime\node.exe` and no `.git`; a clone
 is updated by git) and for a release whose zip has a SHA-256 on GitHub (`app/host/update-install.mjs`). On Linux it is
 the same with `Keyhole-X.Y.Z-linux-x64.tar.gz` for the zip, `Keyhole` for `Keyhole.exe` and `runtime/bin/node`:
@@ -1002,6 +1007,7 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/bench/` | its parts: the runs' lines read (`lines.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), the results kept (`history.mjs`) |
 | `app/tune.mjs` | Tune for this card: the engine's tune of a file with the engine stopped, Re-check, Forget, and each file's tune as `engine inspect` gives it |
 | `app/tune/` | its parts: the engine's `tune` run and its JSON lines read (`run.mjs`), the report to share (`report.mjs`), the shapes a run's load took (`shapes.mjs`), the power state (`power.mjs`), and `keyhole-cli tune` (`command.mjs`) |
+| `app/cli.mjs`, `terminal.mjs` | `keyhole-cli` ([other-tools.md](other-tools.md#a-program-that-starts-the-engine-itself)), and what its commands print; its update is `app/host/update-command.mjs` |
 | `app/web/` | the page, this repository's code alone: `ui/` the frame and the chat, `screens/` the Start page, Engine, Models and Settings, `pane/` the preview pane, `styles/`, `text.js` Markdown as text |
 | `app/claude/tools-server.mjs` | web search, web fetch and a file writer for Claude Code, through `code-mcp.json` |
 | `app/native/` | `Keyhole.exe` (Tauri 2) |
@@ -1029,7 +1035,7 @@ window", has these rules whole. Besides:
 - The preview's server (`app/host/preview.mjs`) is a second one on `127.0.0.1`, which the web tools never fetch. Its
   addresses begin with a random path, new at each start; it refuses another `Host`, only reads (GET and HEAD), serves
   the working folder's files alone (no path out of it, none with a part that begins with a dot such as `.git` or
-  `.env`, no listing). Its answers may be read by any origin, since a sandboxed page's own origin is opaque and its
+  `.env`, none that holds secrets by its name, no listing). Its answers may be read by any origin, since a sandboxed page's own origin is opaque and its
   module scripts and fetches need that. The app's page may frame that origin and `http://localhost:*` and nothing
   else. A dev server's page has localhost's origin, never the app's `127.0.0.1`, and the app's server refuses it. A
   reply's code block is served beside the folder's files under a name with a leading dot, from the app's memory.
@@ -1086,7 +1092,7 @@ node app/tests/pane.mjs [--shots DIR]   # the preview pane: the host's record of
 node app/tests/look.mjs          # the tool Look and what Show tells of a page, with this PC's Edge or Chrome without a window: pictures, screens, widths, what went wrong, the network off and on, another server asked about, Show of a server's page by its address; prints a call's time and the browser's memory
 node app/tests/shell.mjs         # the host's link to Keyhole.exe: its address, the dialogs and their answers, its end when the link ends, no request outside the PC (through a stand-in proxy that refuses each)
 node app/tests/native.mjs [--exe PATH]   # Keyhole.exe with a stand-in host: its window closed while Claude Code's terminal keeps the engine (it waits past its 30 s, and a second start says why it does not open); Windows, about 45 s
-node app/tests/updates.mjs [--exe PATH]   # the check for a newer release with a fake GitHub, the update in one click with a release made there, and Keyhole.exe (the build's, or PATH) finishing an update cut short
+node app/tests/updates.mjs [--exe PATH]   # the check for a newer release with a fake GitHub, the update in one click with a release made there, the same by keyhole-cli update (its JSON lines, what it refuses, a stop), and Keyhole.exe (the build's, or PATH) finishing an update cut short
 node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at 1240 by 860, 760 by 860 and 480 by 560, and at a zoom of 125%; flags text under 4.5:1, a cut with no sign, a control past the window's edge
 node app/tests/measure-app.mjs [--native app/native/target/release/Keyhole.exe]   # what the window and the host take of memory and the GPU
 node app/mcp.mjs count NAME [--ctx N]   # an MCP server of the app's list or ~/.claude.json: its tools, their definitions' characters, what the model is offered

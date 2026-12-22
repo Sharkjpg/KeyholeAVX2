@@ -291,7 +291,8 @@ From a terminal instead: `bash chat.sh WORD` (a chat), `bash serve.sh WORD` (Ope
 folder it is called from). `bash chat.sh models` lists the words; [modes.md](modes.md) says what each promises. Without
 Git, and in a release too: `keyhole-cli list`, `keyhole-cli pull NAME` and `keyhole-cli serve NAME` list, download and
 serve the models with the app's settings ([other-tools.md](other-tools.md), "A program that starts the engine itself";
-`pull --json` gives a download's progress as JSON lines, "The progress of a pull, as JSON lines" there). A
+`pull --json` gives a download's progress as JSON lines, "The progress of a pull, as JSON lines" there), and
+`keyhole-cli update` puts a newer release in place of the one in its folder. A
 client that sizes its conversation by the model's window (an editor's gateway to an OpenAI-compatible server) reads it
 from `GET /v1/models`: `context_length`, `context_window` and `max_model_len` all give the context's tokens.
 [other-tools.md](other-tools.md) has the settings of some coding tools; the app's Engine screen gives them filled in.

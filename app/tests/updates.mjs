@@ -10,7 +10,9 @@
 // move that fails undone; a swap cut short finished at the next start; a second restart refused, and a waiting version
 // that is no longer whole never planned; the plan flushed before the first move, one that cannot be read keeping
 // everything, and Update refused while moves that could not be undone wait for the next start; the restart into the
-// same path's Keyhole.exe (Keyhole on Linux); on the page, an edit not saved asked about before the restart. Last, where
+// same path's Keyhole.exe (Keyhole on Linux); on the page, an edit not saved asked about before the restart. The same
+// update by `keyhole-cli update` (app/host/update-command.mjs), a process of its own: what it says, as words and as JSON
+// lines, what it refuses, a stop, and the files put in place with nothing started. Last, where
 // Keyhole.exe is built: it finishes an update cut short before it starts the host.
 //
 //   node app/tests/updates.mjs [--exe PATH]
@@ -372,6 +374,63 @@ try {
     const withInstall = updateChecker({ file, version: "0.1.6", fetch: async () => reply(answer("9.9.11")), install: setup() });
     await withInstall.start();
     assert.deepStrictEqual([withInstall.view().can, withInstall.view().progress], [true, { phase: "idle" }]);
+
+    // 6b. `keyhole-cli update` (app/host/update-command.mjs), a process of its own as a program runs it, on a release's
+    // folder made here and with the fake GitHub in the network's place: `sha` is what GitHub says of the archive, `ms` how
+    // long each of the download's four pieces takes. A line on its standard input is Ctrl+C in its terminal.
+    const cliHome = release6("Keyhole-cli"), runner = path.join(home, "update-runner.mjs"), archiveFile = path.join(home, "good" + (WINDOWS ? ".zip" : ".tar.gz"));
+    fs.writeFileSync(runner, `import fs from "node:fs";\nimport { main } from ${JSON.stringify(pathToFileURL(path.join(KEYHOLE, "app", "cli.mjs")).href)};\n`
+        + `const { where, version, latest, sha, ms } = JSON.parse(process.env.UPDATE), bytes = fs.readFileSync(${JSON.stringify(archiveFile)});\n`
+        + `process.stdin.on("data", () => process.emit("SIGINT")).unref();\n`
+        + `const release = ${JSON.stringify(answer("9.9.9", { assets: [] }))};\nrelease.tag_name = "v" + latest; release.assets = [{ name: ${JSON.stringify(archive("9.9.9"))}, browser_download_url: ${JSON.stringify(address("9.9.9"))}, size: bytes.length, digest: "sha256:" + sha }];\n`
+        + `const fetched = async (url, init) => {\n    if (url === ${JSON.stringify(LATEST)}) return latest ? new Response(JSON.stringify(${WINDOWS} ? release : [release])) : new Response("", { status: 403 });\n`
+        + `    let at = 0;\n    return new Response(new ReadableStream({ async pull(c) { if (at >= bytes.length) return c.close(); await new Promise(r => setTimeout(r, ms)); if (init.signal.aborted) return c.error(init.signal.reason); c.enqueue(bytes.subarray(at, (at += Math.ceil(bytes.length / 4)))); } }));\n};\n`
+        + `main(process.argv.slice(2), { home: where, version, fetched }).then(code => (process.exitCode = code), e => { console.error(e.message); process.exitCode = 1; });\n`);
+    const command = (args, more = {}, during) => new Promise(resolve => {
+        const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KEYHOLE_")));
+        const child = spawn(process.execPath, [runner, "update", ...args], { env: { ...env, UPDATE: JSON.stringify({ where: cliHome, version: "0.1.6", latest: "9.9.9", sha: good.sha, ms: 5, ...more }) }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        let out = "", err = "";
+        child.stdout.setEncoding("utf8").on("data", chunk => { out += chunk; during?.(out, child); });
+        child.stderr.setEncoding("utf8").on("data", chunk => (err += chunk));
+        child.on("close", code => resolve({ code, out, err, events: args.includes("--json") ? out.trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [] }));
+    });
+    const cliState = () => [state(cliHome), fs.existsSync(path.join(cliHome, ".update"))], untouched = [OLD_STATE, false];
+    const lock = path.join(cliHome, "results", "cache", "rig.lock"), running = path.join(cliHome, "results", "cache", "app.running");
+    // Only a look: whether one is out, its page and its notes, and whether this folder can take it; nothing changes.
+    const [words, looked, none, silent] = await Promise.all([command(["--check"]), command(["--check", "--json"]), command(["--json"], { version: "9.9.9" }), command(["--json"], { latest: "" })]);
+    assert.deepStrictEqual([words.code, words.out, words.err], [0, "Keyhole 9.9.9 is out; this is 0.1.6. keyhole-cli update installs it. What is new: https://github.com/iTroy0/Keyhole/releases/tag/v9.9.9\n", ""]);
+    const start0 = { event: "start", version: "0.1.6", latest: "9.9.9", newer: true, can: true, bytes: good.bytes.length, page: "https://github.com/iTroy0/Keyhole/releases/tag/v9.9.9", notes: "## 9.9.9\n\n- **Faster.**" };
+    assert.deepStrictEqual([looked.code, looked.events], [0, [start0, { event: "done", version: "0.1.6", updated: false, exit_code: 0 }]]);
+    assert.deepStrictEqual([none.code, none.events], [0, [{ ...start0, version: "9.9.9", newer: false }, { event: "done", version: "9.9.9", updated: false, exit_code: 0 }]]); // the latest already: nothing to do
+    assert.deepStrictEqual([silent.code, silent.events, silent.err], [1, [{ event: "error", message: "GitHub did not say what the latest release is (GitHub answered 403)", stopped: false, exit_code: 1 }], "GitHub did not say what the latest release is (GitHub answered 403)\n"]);
+    assert.deepStrictEqual(cliState(), untouched);
+    // Refused while an engine or a job holds the rig, while the app is open (its mark's process runs), in a git checkout,
+    // and for an archive that is not the release's.
+    fs.mkdirSync(lock, { recursive: true });
+    fs.writeFileSync(path.join(lock, "who"), "owner, since 10:00:00: serve\n");
+    const held = await command(["--json"]);
+    fs.rmSync(lock, { recursive: true });
+    fs.writeFileSync(running, JSON.stringify({ pid: process.pid, since: Date.now() - process.uptime() * 1000 + 500 }));
+    const opened = await command([]);
+    fs.writeFileSync(running, JSON.stringify({ pid: process.pid, since: Date.now() - 86400e3 })); // another process has that id now: the mark of a run the PC's end cut short
+    const [cloned, wrong] = [await command([], { where: checkout }), await command(["--json"], { sha: "cd".repeat(32) })];
+    assert.deepStrictEqual([held, opened, cloned, wrong].map(r => [r.code, r.err.trim()]).map(([code, err]) => [code, err.replace(/ \(its SHA-256.*$/, "")]), [
+        [1, "the rig is held (owner, since 10:00:00: serve): an update runs with the engine stopped and no other job running; stop it first, then update"],
+        [1, "Keyhole is open in its window: update it there, or close it first"], [1, "only a release's folder updates itself; a git checkout is updated by git"],
+        [1, `the download is not the release's ${WINDOWS ? "zip" : ".tar.gz"}`]]);
+    assert.deepStrictEqual([wrong.events.at(-1).event, wrong.events.at(-1).stopped, fs.existsSync(lock), cliState()], ["error", false, false, untouched]);
+    // A stop during the download: nothing changed and nothing left.
+    const cutShort = await command(["--json"], { ms: 400 }, (out, child) => { if (out.includes('"downloading"')) child.stdin.write("\n"); });
+    assert.deepStrictEqual([cutShort.code, cutShort.events.at(-1), fs.existsSync(lock), cliState()], [1, { event: "error", message: "stopped: nothing changed", stopped: true, exit_code: 1 }, false, untouched]);
+    // The update: its steps in their order, the download's bytes up to the archive's own; the new files in place, what the
+    // person keeps there untouched, the old version's gone, the rig free, and nothing started.
+    const went = await command(["--json"]), steps6 = went.events.map(e => e.event).filter((e, i, all) => e !== all[i - 1]), loads = went.events.filter(e => e.event === "downloading");
+    assert.deepStrictEqual([went.code, went.err, steps6, went.events.at(-1)], [0, "", ["start", "downloading", "checking", "unpacking", "installing", "done"], { event: "done", version: "9.9.9", was: "0.1.6", updated: true, exit_code: 0 }]);
+    assert.deepStrictEqual([loads[0], loads.at(-1)].map(({ rate, ...e }) => e), [0, good.bytes.length].map(at => ({ event: "downloading", name: archive("9.9.9"), done: at, total: good.bytes.length, unit: "bytes" })));
+    assert.deepStrictEqual([cliState(), fs.existsSync(lock), fs.existsSync(path.join(cliHome, "app", "old-only.mjs"))], [[NEW_STATE, false], false, false]);
+    // In words, on a folder of 0.1.6 again.
+    const spoken = await command([], { where: release6("Keyhole-cli2") });
+    assert.deepStrictEqual([spoken.code, spoken.out], [0, `Keyhole 9.9.9 is in place in ${path.join(desk, "Keyhole-cli2")} (it was 0.1.6). What is new: https://github.com/iTroy0/Keyhole/releases/tag/v9.9.9\n`]);
 
     // 7. The host's own restart, with no window of Keyhole.exe's (host/start.mjs): the page's Update and "Restart to
     // update" through the app's routes; the new version put in place in the same folder, and the host quits and starts

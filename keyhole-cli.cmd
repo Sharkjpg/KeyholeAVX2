@@ -1,5 +1,5 @@
 @echo off
-rem Keyhole without its window, from a terminal (app/cli.mjs, docs/other-tools.md): keyhole-cli list, pull NAME, serve NAME.
+rem Keyhole without its window, from a terminal (app/cli.mjs, docs/other-tools.md): keyhole-cli list, pull NAME, serve NAME, tune, update.
 setlocal
 set "node=node"
 if exist "%~dp0runtime\node.exe" set "node=%~dp0runtime\node.exe"

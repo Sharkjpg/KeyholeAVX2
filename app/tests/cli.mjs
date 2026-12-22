@@ -109,7 +109,7 @@ try {
             { encoding: "utf8", env: { ...env, HOME: top, XDG_DATA_HOME: xdg, LOCALAPPDATA: "" } });
         assert.equal(JSON.parse(data.stdout), path.join(xdg, "Keyhole"), "Linux app data follows XDG_DATA_HOME");
     }
-    for (const args of [[], ["--help"], ["list", "x"], ["serve", IQ4, "x"], ["make"], ["serve", IQ4, "--fast"], ["serve", IQ4, "--json"], ["list", "--lan"]]) assert.deepEqual((await whole(args)).slice(0, 2), [2, ""], args.join(" "));
+    for (const args of [[], ["--help"], ["list", "x"], ["serve", IQ4, "x"], ["make"], ["serve", IQ4, "--fast"], ["serve", IQ4, "--json"], ["list", "--lan"], ["update", IQ4], ["update", "--forget"], ["update", "--check", "--share"], ["update", "--lan"], ["pull", IQ4, "--check"]]) assert.deepEqual((await whole(args)).slice(0, 2), [2, ""], args.join(" "));
     assert.deepEqual(await whole(["serve", IQ4, "--ctx"]), [1, "", "--ctx needs a value after it\n"]);
     assert.deepEqual(await whole(["serve", "qwen4-35b-q5km"]), [1, "", `Qwen4-35B-A3B-UD-Q5_K_M is not in ${folder}: keyhole-cli pull Qwen4-35B-A3B-UD-Q5_K_M brings it\n`]);
 

@@ -11,6 +11,15 @@
   nothing else to do, a draft step leaves out checks it does not need (on AMD's cards, as NVIDIA's had it), and two of a
   layer's kernels are one.
 
+### The app (`app/`)
+
+- **It asks before it reads a file that may hold secrets**: `.env` and the like, private keys, `credentials.json` and other
+  kept sign-ins, also in the working folder. A search of the folder passes such files over and says which; `.env.example`
+  is read as before.
+- **`keyhole-cli update`** puts the newest release in place without the window, checked as the app's own update checks it;
+  `--check` only says whether one is out, and `--json` says what it does as JSON lines, for other programs
+  ([docs/other-tools.md](docs/other-tools.md), "The progress of an update, as JSON lines").
+
 ## 0.1.24 (2026-12-22)
 
 ### The engine (`engine/`)

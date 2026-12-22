@@ -156,15 +156,15 @@ try {
     assert.deepStrictEqual([(await fetch(base + "site/style.css")).headers.get("content-type"), await (await fetch(base + "site/style.css")).text()], ["text/css; charset=utf-8", "h1 { color: teal; }\n"]);
     const refused = async address => (await fetch(address, { redirect: "manual" })).status;
     // A dot file is not served by another of its names either: Windows' short name (ENV~1 for .env, GIT~1 for .git, where
-    // the drive makes short names), or a junction inside the folder that leads into .git.
-    fs.writeFileSync(".env", "TOKEN=secret\n");
+    // the drive makes short names), or a junction inside the folder that leads into .git. Nor is a file that holds secrets by
+    // its name: a page could show it, and a Look give the model its picture.
+    for (const name of [".env", "server.key", "site/credentials.json"]) fs.writeFileSync(name, "TOKEN=secret\n");
     fs.symlinkSync(path.resolve(".git"), "into-git", "junction");
     const others = ["ENV~1", "GIT~1/config"].filter(name => fs.existsSync(name)).map(name => base + name);
     const wrongs = [origin + "/site/index.html", base + "..%2F..%2Felsewhere%2Fsecret.txt", base + "%2E%2E/elsewhere/secret.txt", base + "site%5C..%5C..%5Celsewhere%5Csecret.txt", base + ".git/config",
-        base + "way-out/secret.txt", base + "gone.html", base + "C:%2Fwindows%2Fwin.ini", base + "into-git/config", ...others];
+        base + "way-out/secret.txt", base + "gone.html", base + "C:%2Fwindows%2Fwin.ini", base + "into-git/config", base + "server.key", base + "site/credentials.json", ...others];
     assert.deepStrictEqual(await Promise.all(wrongs.map(refused)), wrongs.map(() => 404), wrongs.join(" "));
-    fs.rmSync("into-git");
-    fs.rmSync(".env");
+    for (const name of ["into-git", ".env", "server.key", "site/credentials.json"]) fs.rmSync(name);
     assert.strictEqual((await fetch(base + "site/index.html", { method: "POST" })).status, 405);
     const otherHost = await new Promise(resolve => http.get({ host: "127.0.0.1", port: new URL(base).port, path: new URL(base).pathname + "site/", headers: { host: "localhost" } }, res => resolve(res.statusCode)));
     assert.strictEqual(otherHost, 403); // a name made to resolve here is refused

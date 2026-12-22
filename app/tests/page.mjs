@@ -217,7 +217,8 @@ try {
     const nextDoor = path.join(home, "next-door"), rootFile = path.join(path.parse(home).root, "keyhole-page-check.txt"); // neither is read: both are denied
     fs.mkdirSync(nextDoor);
     fs.writeFileSync(path.join(nextDoor, "notes.txt"), "next door\n");
-    fake.script.push({ blocks: [{ name: "Read", input: { file_path: "../next-door/notes.txt" } }, { name: "Read", input: { file_path: rootFile } }] }, { blocks: [{ text: "Then I read neither." }] });
+    fake.script.push({ blocks: [{ name: "Read", input: { file_path: "../next-door/notes.txt" } }, { name: "Read", input: { file_path: rootFile } }, { name: "Read", input: { file_path: ".env" } }] }, { blocks: [{ text: "Then I read none of them." }] });
+    fs.writeFileSync(".env", "TOKEN=teal-42\n");
     await page.say("Read the notes next door");
     const readQuestion = async (subject, what) => {
         await page.until(`document.querySelector(".tool.asking .ask .exact")?.textContent === ${JSON.stringify(subject)}`, what);
@@ -250,7 +251,16 @@ try {
     assert.deepStrictEqual(await page.run(contrast(QUESTION)), []);
     await page.shot("3d-asks-to-read-a-drive-dark");
     await page.click("Deny");
-    await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).textContent === "Then I read neither."`, "the turn after the two refusals");
+    // A file of the working folder that holds secrets by its name: why it is asked, and an answer for the session that
+    // allows that file alone. Denied, its text is nowhere on the page.
+    assert.deepStrictEqual(await readQuestion(path.join(fs.realpathSync(process.cwd()), ".env"), "the question before the read of .env"),
+        ["Read this? By its name, it may hold passwords or keys", ["Read once", "Deny", "Allow this file for the session", "Allow everything"],
+            `Its text would be part of this conversation, and the model chooses the words of its web searches. ${everything}`]);
+    await page.shot("3f-asks-to-read-secrets-dark");
+    await page.click("Deny");
+    await page.until(`!document.querySelector(".btn.stop") && [...document.querySelectorAll(".reply")].at(-1).textContent === "Then I read none of them."`, "the turn after the three refusals");
+    assert.strictEqual(await page.run(`document.querySelector(".log").textContent.includes("teal-42")`), false);
+    fs.rmSync(".env");
 
     // 3. A command is shown whole and as it is: a mark that turns the writing around is made visible, and a long one
     // cannot be allowed before it has been shown to its end.
@@ -447,7 +457,7 @@ try {
 
     // 6. A reload keeps the key and shows the conversation again; a second page gets none and says so.
     await page.send("Page.reload");
-    await page.until(`document.querySelectorAll(".tool").length === 13 && document.querySelector(".top-state .state").textContent === "Ready"`, "the page after a reload");
+    await page.until(`document.querySelectorAll(".tool").length === 14 && document.querySelector(".top-state .state").textContent === "Ready"`, "the page after a reload");
     const second = await tab(browser, host.url + "/");
     await second.until(`document.querySelector(".strip")`, "the second page's word");
     assert.deepStrictEqual(await second.run(`[document.querySelector(".strip").textContent, document.querySelectorAll(".tool").length, sessionStorage.getItem("keyhole")]`), ["This window's key was already taken. Close it and open Keyhole again.", 0, ""]);

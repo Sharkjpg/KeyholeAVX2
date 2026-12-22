@@ -23,6 +23,7 @@ import { start } from "../host/start.mjs";
 import { TOOLS } from "../tools/index.mjs";
 const OFFERED = Object.keys(TOOLS).filter(name => name !== "Skill" && name !== "Look"); // Skill is offered only with the setting "Let the model pick skills", Look where the model sees pictures and the host has a browser (app/tests/look.mjs)
 import { gitBash } from "../tools/run.mjs";
+import { secret } from "../tools/files.mjs";
 import { toolJob } from "../tools/job.mjs";
 import { listening, listeners, told as portLine } from "../tools/listening.mjs";
 import { rooted } from "../tools/loaded.mjs";
@@ -424,6 +425,30 @@ try {
     for (const [name, input] of [["Bash", { command: "x" }], ["WebFetch", { url: "https://example.com/" }], ["Read", { file_path: path.join(outside, "secret.txt") }], ["Write", { file_path: "new.txt" }], ["Read", { file_path: "note.txt" }]]) {
         assert.strictEqual(decide(name, input, allows({ all: true, wide: "it is a whole drive" })), null); // the switch: nothing is asked
     }
+    // 2b. A file that holds secrets by its name: its text goes to the model at the person's word alone, for that file, in the
+    // folder or in one allowed for the session; the example that goes with one is read as any file is. "For the session"
+    // allows that file and no other. Its name as the file system has it counts too (ENV~1, where the drive makes short names).
+    assert.deepStrictEqual([".env", ".env.local", ".ENV", "prod.env", ".envrc", "site.pem", "server.key", "id_ed25519", ".npmrc", "credentials", "client_secret_1.json", "secrets.yaml"].filter(n => !secret(n)), []);
+    assert.deepStrictEqual([".env.example", "example.env", ".env.sample.local", "environment.ts", "env.js", "id_ed25519.pub", "keys.js", "secrets.js", "secret.txt", "monkey", "package.json"].filter(secret), []);
+    fs.mkdirSync("keys");
+    for (const [name, text] of [[".env", "TOKEN=teal-1\n"], [".env.example", "TOKEN=teal\n"], ["keys/site.pem", "teal\n"]]) fs.writeFileSync(name, text);
+    fs.writeFileSync(path.join(outside, ".env"), "TOKEN=2\n");
+    const dotenv = path.join(root, ".env"), itself = file => asks("read", file, true, { path: file, secret: true });
+    assert.deepStrictEqual([["Read", { file_path: ".env" }], ["Read", { file_path: "sub/../.env" }], ["Grep", { pattern: "x", path: ".env" }]].map(([name, a]) => decide(name, a, allows())), [itself(dotenv), itself(dotenv), itself(dotenv)]);
+    if (fs.existsSync("ENV~1")) assert.strictEqual(decide("Read", { file_path: "ENV~1" }, allows()).secret, true);
+    assert.deepStrictEqual([["Read", { file_path: ".env.example" }], ["Glob", { pattern: "**/*" }], ["Glob", { pattern: "*", path: "keys" }], ["Grep", { pattern: "teal" }], ["Write", { file_path: ".env", content: "" }]].map(([name, a]) => decide(name, a, allows({ write: true }))),
+        [null, null, null, null, null]);
+    assert.deepStrictEqual([decide("Read", { file_path: ".env" }, allows({ folders: [dotenv] })), decide("Read", { file_path: "keys/site.pem" }, allows({ folders: [dotenv] })), decide("Read", { file_path: ".env" }, allows({ all: true }))],
+        [null, itself(path.join(root, "keys", "site.pem")), null]);
+    assert.deepStrictEqual(decide("Read", { file_path: path.join(realOutside, ".env") }, allows({ folders: [realOutside] })), itself(path.join(realOutside, ".env"))); // in a folder allowed for the session too
+    assert.deepStrictEqual(decide("Read", { file_path: ".env" }, allows({ wide: "it is your home folder" })), asks("read", dotenv, false, { secret: true })); // in a wide folder, once at a time
+    assert.deepStrictEqual(decide("Edit", { file_path: ".env", old_string: "TOKEN=" }, allows({ write: true })), asks("write", ".env", false)); // an Edit's refusals quote the file's lines
+    // A search of the folder passes such files over and names them, whether or not one of them would match: what it says
+    // tells nothing of what they hold. Asked for by its path, one is searched.
+    const passed = "\n[not searched, since they may hold passwords or keys: .env, keys/site.pem. A Read or Grep of one by its path asks the user]";
+    assert.deepStrictEqual([await TOOLS.Grep.run({ pattern: "teal", glob: "*{env,env.example,pem,js}" }, {}), await TOOLS.Grep.run({ pattern: "no such words" }, {}), await TOOLS.Grep.run({ pattern: "TOKEN", path: ".env" }, {}), await TOOLS.Grep.run({ pattern: "teal", path: "sub" }, {})],
+        [".env.example:1: TOKEN=teal\nsub/x.js:1: const teal = 1;" + passed, "no matches" + passed, ".env:1: TOKEN=teal-1", "sub/x.js:1: const teal = 1;"]);
+    for (const gone of [".env", ".env.example", "keys", path.join(outside, ".env")]) fs.rmSync(gone, { recursive: true });
     const mine = path.join(path.parse(root).root, "Users", "someone");
     assert.deepStrictEqual([mine, path.dirname(mine), path.parse(root).root, path.join(mine, "code", "project")].map(dir => wide(dir, mine)), ["it is your home folder", "it holds your home folder", "it holds your home folder", ""]);
     if (process.env.SystemRoot) assert.strictEqual(wide(path.join(process.env.SystemRoot, "Temp"), mine), "it belongs to Windows or to installed programs");

@@ -408,13 +408,13 @@ the model's calls.
   (`app/host/turn.mjs`). The MCP servers switched on in its settings add their tools (`app/mcp/`: where they come from
   `config.mjs`, how each is reached `wire.mjs`, the protocol's client `client.mjs`, the servers that run `pool.mjs`,
   what the model is offered `offer.mjs`; the host's link `app/host/mcp-link.mjs`). Its page is `app/web`. A release
-  updates itself in place (`app/host/updates.mjs`, `update-install.mjs`).
+  updates itself in place (`app/host/updates.mjs`, `update-install.mjs`; from a terminal `update-command.mjs`).
 - **`chat.sh`** turns a mode's word into the engine's files and flags for the terminal (`bash chat.sh models`), takes the
   lock that keeps one engine running at a time (`.git/rig.lock`), and starts the engine: a context of 32,768 unless
   `KEYHOLE_CTX` says more, RAM by file (24 GB for Flash-Next), the vision part when serving.
 - **`keyhole-cli`** (`app/cli.mjs`) is the app's catalog, downloads, settings and starts without its window: the models
-  listed, for a person or as JSON, downloaded and served ([other-tools.md](other-tools.md), "A program that starts the
-  engine itself").
+  listed, for a person or as JSON, downloaded and served, and Keyhole itself updated ([other-tools.md](other-tools.md), "A
+  program that starts the engine itself").
 - **`code.sh`** starts the server, then Claude Code with `--bare` (no plugins, hooks, memory or long system prompt), the
   tools Bash, Edit and Read, and `app/claude/tools-server.mjs`'s `mcp__files__write`, `mcp__web__search` and
   `mcp__web__fetch` (`code-mcp.json`), and with `KEYHOLE_MCP` the MCP servers it names, each through `app/mcp.mjs

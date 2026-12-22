@@ -5,7 +5,9 @@
 // - Every address begins with a random path, new at each start, which a page elsewhere in a browser cannot guess.
 // - Its Host must be this server's own address: a name made to resolve here is refused.
 // - GET and HEAD only. A path is the folder's: none that leads out of it (.., a link out), none with a part that begins
-//   with a dot (.git, .env, .claude), no listing of a folder (a folder gives its index.html).
+//   with a dot (.git, .env, .claude), none that holds secrets by its name (a private key, credentials.json: a page the
+//   model wrote could show it, and Look would give the model its picture unasked), no listing of a folder (a folder gives
+//   its index.html).
 // - Any origin may read an answer (Access-Control-Allow-Origin: *): a sandboxed page's own origin is opaque, and its
 //   module scripts, its fonts and its fetches of its own files need that. Nothing outside the folder is ever served.
 // - An HTML page gets a short script before its own (PROBE): it sends the page's errors and console.error lines to the
@@ -26,6 +28,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { under } from "../common.mjs";
+import { secret } from "../tools/files.mjs";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".xhtml": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".cjs": "text/javascript; charset=utf-8", ".json": "application/json; charset=utf-8",
@@ -127,9 +130,9 @@ export async function previewServer(h) {
             let target = path.join(root, ...parts), stat = fs.statSync(target, { throwIfNoEntry: false });
             if (stat?.isDirectory()) [target, stat] = [path.join(target, "index.html"), fs.statSync(path.join(target, "index.html"), { throwIfNoEntry: false })];
             // The file as the file system names it, links followed (ENV~1 is .env, GIT~1/config is .git\config): still the
-            // folder's, and still with no part that begins with a dot.
+            // folder's, still with no part that begins with a dot, and not one that holds secrets by its name.
             const base = fs.realpathSync.native(root), real = stat?.isFile() ? fs.realpathSync.native(target) : "";
-            if (!real || !under(target, root) || !under(real, base) || path.relative(base, real).split(path.sep).some(p => p.startsWith("."))) return send(404, "no such file in the folder");
+            if (!real || !under(target, root) || !under(real, base) || path.relative(base, real).split(path.sep).some(p => p.startsWith(".")) || secret(path.basename(real))) return send(404, "no such file in the folder");
             const type = TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream";
             if (type.startsWith("text/html") || type.startsWith("image/svg")) return page(fs.readFileSync(target, "utf8"), type);
             res.writeHead(200, { ...HEADERS, "content-type": type, "content-length": stat.size });

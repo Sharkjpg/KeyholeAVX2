@@ -6,32 +6,15 @@
 import { DATA, KEYHOLE } from "../common.mjs";
 import { holder, take } from "../engine/rig.mjs";
 import { answers } from "../engine/serve.mjs";
+import { progress } from "../terminal.mjs";
 import { onBattery, PLUG_IN } from "./power.mjs";
 import { tuneReport } from "./report.mjs";
 import { progressWords, sweepStops, tuneArgs, tuneRun } from "./run.mjs";
 
 const say = line => console.error(line);
 
-/** One line of the progress, over the last one on a terminal; elsewhere a line when the step changes and every 2 s. */
-function progress(out = process.stderr) {
-    let last = "", at = 0;
-    return (step, text) => {
-        if (out.isTTY) out.write(`\r${text}\x1b[K`);
-        else if (step !== last || Date.now() - at > 2000) { out.write(`${text}\n`); at = Date.now(); }
-        last = step;
-    };
-}
-
-/** An error of the command's own, with whether a stop was asked (`stopped`), for its JSON line (`errorLine`). */
+/** An error of the command's own, with whether a stop was asked (`stopped`), for its JSON line (terminal.mjs, `errorLine`). */
 const stopped = (message, asked = true) => Object.assign(new Error(message), { stopped: asked });
-
-/** The JSON line of a failure the command raises itself, where it runs with --json, as the engine writes its own
- *  (docs/other-tools.md): a refusal (the rig held, an engine answering, the battery), a file that is not here, an engine
- *  that could not start or ended without its error line. None where the engine's own was passed on. */
-export function errorLine(e) {
-    if (e.told) return;
-    process.stdout.write(`${JSON.stringify({ event: "error", message: e.message, stopped: !!e.stopped, exit_code: 1 })}\n`);
-}
 
 /** Runs the engine's `tune` of `file` (the catalog's file) with the start's engine arguments `args` (modes.mjs, `plan`)
  *  and variables `env`, on the engine `engine` ([the exe] or a stand-in's [node, script]); `port` is where an engine of the

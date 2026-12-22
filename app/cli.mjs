@@ -22,6 +22,10 @@
 //                                    (docs/other-tools.md, "The progress of a tune, as JSON lines"); --share prints the
 //                                    report and the link to share it (app/tune/command.mjs). Without NAME, the file the
 //                                    app would start; the context is 32,768 unless --ctx says another.
+//   node app/cli.mjs update [--check] [--json]
+//                                    the newest release of Keyhole put in place in this folder, as the app's own update
+//                                    does it (app/host/update-command.mjs); --check only says whether one is out; --json
+//                                    as above (docs/other-tools.md, "The progress of an update, as JSON lines")
 //
 // NAME is a name of the list, which is also the model's id on the server; or a start's word (chat.sh's, such as
 // qwen4-35b-iq4xs), which names the mode too, where a file's name alone is the first mode the app lists for it. With
@@ -36,7 +40,11 @@ import { plan, served } from "./engine/modes.mjs";
 import { shared, take } from "./engine/rig.mjs";
 import { address } from "./engine/lan.mjs";
 import { launch as launchEngine } from "./engine/serve.mjs";
-import { errorLine, tuneCommand } from "./tune/command.mjs";
+import { updateCommand } from "./host/update-command.mjs";
+import { releaseHome, tidy } from "./host/update-install.mjs";
+import { appOpen } from "./logs.mjs";
+import { errorLine, progress } from "./terminal.mjs";
+import { tuneCommand } from "./tune/command.mjs";
 import { earlierFigures, fit, ramVars } from "./fit.mjs";
 import { FILES, ITEMS, STARTS, bytes, where } from "./models/catalog.mjs";
 import { downloads, present } from "./models/download.mjs";
@@ -58,6 +66,9 @@ const USAGE = `Keyhole ${VERSION}, without its window:
                                 minutes, the engine stopped); --check judges a saved tune
                                 again, --forget drops it; --json: its progress as JSON lines;
                                 --share: a report, and the link that shares it on GitHub
+  keyhole-cli update [--check] [--json]
+                                puts the newest release of Keyhole in place in this folder;
+                                --check only says whether one is out; --json: as JSON lines
   --models DIR                  with any of them: the folder of the models' files`;
 /** The flags, each the variable of the launch scripts that says the same. */
 const FLAGS = { "--ctx": "KEYHOLE_CTX", "--port": "KEYHOLE_PORT", "--ram-gb": "KEYHOLE_RAM_GB", "--models": "KEYHOLE_MODELS" };
@@ -106,17 +117,6 @@ export function models({ flags = {}, env = process.env, settings, pc }) {
             ram_gb: vars.KEYHOLE_RAM_GB == null ? null : +vars.KEYHOLE_RAM_GB, fits: fit(f, pc, ctx).fits, modes: f.modes.map(m => ({ word: m.word, name: m.name })) };
     });
     return { version: VERSION, folder: choices(STARTS[0], given).vars.KEYHOLE_MODELS, models: rows };
-}
-
-/** One line of what a pull does now, over the last one on a terminal; elsewhere a line when the file or the step changes
- *  and every 2 s. */
-function progress(out = process.stderr) {
-    let last = "", at = 0;
-    return (step, text) => {
-        if (out.isTTY) out.write(`\r${text}\x1b[K`);
-        else if (step !== last || Date.now() - at > 2000) { out.write(`${text}\n`); at = Date.now(); }
-        last = step;
-    };
 }
 
 /** What a pull of a start brings, item by item in order, each once: the file (after the file it is made from, where it is
@@ -301,6 +301,8 @@ export async function serve(name, given, { engine = [engineExe()] } = {}) {
     for (const sign of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sign, () => { end.abort(); run?.stop(); });
     const rig = await take(KEYHOLE, { signal: end.signal, told: who => who && say(`waiting for the rig: ${who}`) });
     if (!rig) return 0;
+    // What an update left to finish or to delete here: no other update runs while the rig is held, but the app's own.
+    if (releaseHome(KEYHOLE) && !(await appOpen(path.join(KEYHOLE, "results", "cache", "app.running")))) tidy(KEYHOLE, { say });
     if (vars.KEYHOLE_LAN_KEY) say(`other devices on the network reach it at http://${await address()}:${port}/v1, with the API key ${vars.KEYHOLE_LAN_KEY}`);
     run = launchEngine({ root: KEYHOLE, program: engine, args: served(made.args, vars, port), env: { ...process.env, ...vars, ...made.env }, rig });
     if (end.signal.aborted) run.stop(); // asked while the engine was being started
@@ -328,7 +330,19 @@ export async function tune(name, given, { engine = [engineExe()], json = false, 
     }
 }
 
-/** One command; gives its exit status. `own`: the engine's program and the downloads' GET of a check (app/tests/cli.mjs). */
+/** The newest release put in place in this folder, or with `check` only looked for (app/host/update-command.mjs). `fetched`:
+ *  the network's fetch of a check; `home` and `version`: its folder and the version it says it is. */
+export async function update({ json = false, check = false, fetched, home, version } = {}) {
+    try {
+        return await updateCommand({ check, json, home, version, get: fetched });
+    } catch (e) {
+        if (json) errorLine(e);
+        throw e;
+    }
+}
+
+/** One command; gives its exit status. `own`: the engine's program and the downloads' GET of a check (app/tests/cli.mjs),
+ *  and the folder, version and fetch of an update's (app/tests/updates.mjs). */
 export async function main(argv, own = {}) {
     const flags = {}, words = [], asked = new Set();
     let json = false, lan = false;
@@ -342,11 +356,13 @@ export async function main(argv, own = {}) {
         else if (argv[i].startsWith("-")) { words.length = 0; break; } // --help, and a flag there is not
         else words.push(argv[i]);
     }
-    const [command, name, more] = words, run = { pull, serve, tune }[command];
+    const [command, name, more] = words, run = { pull, serve, tune, update }[command];
     // tune's own flags: --check or --forget, not both; --share with neither --forget nor --json (its report goes where
-    // the JSON lines go).
-    const tuneOnly = asked.size > 0 && (command !== "tune" || (asked.has("check") && asked.has("forget")) || (asked.has("share") && (json || asked.has("forget"))));
-    if (more !== undefined || (command === "list" ? name !== undefined : !run || (json && !["pull", "tune"].includes(command))) || (lan && command !== "serve") || tuneOnly) { say(USAGE); return 2; }
+    // the JSON lines go). update's: --check alone.
+    const wrong = asked.size > 0 && !(command === "update" && asked.size === 1 && asked.has("check"))
+        && (command !== "tune" || (asked.has("check") && asked.has("forget")) || (asked.has("share") && (json || asked.has("forget"))));
+    if (more !== undefined || (["list", "update"].includes(command) && name !== undefined) || (command !== "list" && !run) || (json && command === "serve") || (lan && command !== "serve") || wrong) { say(USAGE); return 2; }
+    if (command === "update") return update({ ...own, json, check: asked.has("check") }); // nothing of the models, the settings or this PC's parts
     const kept = store(path.join(DATA, "settings.json")), trouble = kept.trouble();
     if (trouble) say(trouble.says);
     if (lan && !kept.get().lanKey) kept.set({ lanKey: null }); // one is made, and kept for the next start

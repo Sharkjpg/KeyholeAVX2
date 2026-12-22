@@ -125,6 +125,9 @@ folder it is started in. What follows is that file's own rules (its header, and 
     by its name or where a link leads, is a wide one (below: your home folder or one that holds it, a
     drive, Windows' and programs' folders, where programs keep their settings), so that one click cannot
     free the home folder, `~/.ssh` with it;
+  - a file that holds secrets by its name (`.env`, a private key, `credentials.json` and the like, not `.env.example`) is
+    asked about on its own before its text goes to the model, in the working folder too; a search of a folder passes such
+    files over, and an edit of one is asked each time. It goes by the name alone;
   - a skill (`.claude/skills/NAME/SKILL.md`) is sent to the model without a question: by `/NAME`, by its
     name in a message, or by the tool Skill. One of the working folder is read only where its `SKILL.md`,
     links followed, lies inside that folder's `.claude/skills`; one that leads elsewhere is passed over,

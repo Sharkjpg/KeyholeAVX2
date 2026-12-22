@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { began } from "./engine/rig.mjs";
 
 export const KEEP = 40;
 
@@ -56,6 +57,17 @@ export function lastRun(mark, kept) {
     try { was = JSON.parse(fs.readFileSync(mark, "utf8")); } catch (e) { if (e.code !== "ENOENT") was = {}; }
     try { fs.mkdirSync(path.dirname(mark), { recursive: true }); fs.writeFileSync(mark, JSON.stringify({ pid: process.pid, since: Date.now() })); } catch {}
     return was && { since: Number.isFinite(was.since) ? was.since : null, log: kept ?? "" };
+}
+/** Whether the app whose mark that is runs still: its process is there, and it is the one that wrote the mark, soon after
+ *  it began (after a reboot another process can have its id). For what the app must not be open for (host/update-command.mjs). */
+export async function appOpen(mark) {
+    try {
+        const { pid, since } = JSON.parse(fs.readFileSync(mark, "utf8"));
+        if (!Number.isInteger(pid) || pid <= 0) return false;
+        try { process.kill(pid, 0); } catch (e) { if (e.code !== "EPERM") return false; }
+        const at = await began(pid);
+        return at == null || (at <= since + 1000 && since - at < 120000);
+    } catch { return false; } // no mark, or one that cannot be read
 }
 /** The run closed as asked: its mark is removed (`lastRun`). */
 export function closed(mark) {

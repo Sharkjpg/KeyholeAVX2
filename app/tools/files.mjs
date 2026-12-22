@@ -48,6 +48,12 @@ export function locate(given) {
     return { root, target, inside, linked };
 }
 
+/** Whether a file holds secrets, by its name: an environment file (.env, .env.local, prod.env), a private key, a kept
+ *  sign-in. Not the example that goes with one (.env.example). Such a file's text goes to the model only at the person's
+ *  word (host/allow.mjs), and a search of a folder passes it over (find.mjs). A net for the usual names, not a wall. */
+export const secret = name => !/(^|\.)(example|sample|template|dist)(\.|$)/i.test(name)
+    && /^(\.env(rc|\..+)?|.+\.env|.+\.(pem|key|pfx|p12|ppk|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|[._]netrc|\.(pgpass|pypirc|npmrc|htpasswd|git-credentials)|credentials(\.json)?|client_secret.*\.json|secrets?\.(json|ya?ml|toml))$/i.test(name);
+
 /** The codes of a temporary file or a rename refused where the file itself may still be written in place: on Windows a
  *  file that another program holds open without leave to delete it (C's and Python's open() hold files so there) refuses
  *  the rename with EPERM, where a plain write goes through; a folder that takes no new file refuses the temporary one. */

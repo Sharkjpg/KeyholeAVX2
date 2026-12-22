@@ -49,6 +49,16 @@ export function release(r) {
 export const offered = answer => (!Array.isArray(answer) ? release(answer)
     : answer.map(release).filter(r => r?.archive).reduce((best, r) => (best && later(best.version, r.version) ? best : r), null));
 
+/** The latest release that has something for this system, as GitHub says it now; a failure is thrown in words. `fetch`
+ *  asks: the request carries the address and two headers, nothing about the person. */
+export async function latestRelease(fetch) {
+    const res = await fetch(LATEST, { headers: { "user-agent": "Keyhole", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+    const found = offered(await res.json());
+    if (!found) throw new Error("the answer has no release of Keyhole's for this system");
+    return found;
+}
+
 /** The checks of the host: `file` keeps the version the person dismissed; `fetch` asks (none: never asked, as in the app's
  *  checks, which give a fake one when they want an answer); `on`: whether the setting is on; `tell`: the page is told
  *  again; `say`: a line of the host's log; `install`: the update in one click (host/update-install.mjs), where there is one. */
@@ -66,11 +76,7 @@ export function updateChecker({ file, version = VERSION, fetch, on = () => true,
         if (!fetch || (!asked && !on())) return Promise.resolve();
         asked ??= (async () => {
             try {
-                const res = await fetch(LATEST, { headers: { "user-agent": "Keyhole", accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(20000) });
-                if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-                const found = offered(await res.json());
-                if (!found) throw new Error("the answer has no release of Keyhole's for this system");
-                const was = JSON.stringify(latest);
+                const found = await latestRelease(fetch), was = JSON.stringify(latest);
                 latest = found;
                 if (JSON.stringify(latest) !== was) tell();
                 say(`updates: the latest release is ${found.version}; this app is ${version}`);
