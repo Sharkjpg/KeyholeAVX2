@@ -60,6 +60,7 @@
 //! ones; `lab/nemochonk.py --like-llama-cpu` copies that rounding to tell it from a fault (results/nemochonk-nano.md).
 
 pub mod command;
+pub mod kernels;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -779,16 +780,19 @@ pub fn layernorm(x: &[f32], w: &[f32], b: &[f32], eps: f32) -> Vec<f32> {
 }
 
 /// The GDP mixer of every position of a batch, in order, carrying `conv` (the last inputs) and `ssm` (the heads'
-/// states, each column of S a row of `state` values) from position to position.
+/// states, each column of S a row of `state` values) from position to position. The convolution, the norms, beta and
+/// the decay first, for every position (none of them reads the state); then the recurrence, on the GPU where the
+/// device fuses fma (`kernels::GDP`, the CPU's bits there) and on the CPU otherwise.
 fn gdp(p: &Products, c: &Config, g: &Gdp, x: &[Vec<f32>], conv: &mut [f32], ssm: &mut [f32]) -> Vec<Vec<f32>> {
     let (h, d, v, r) = (c.gdp_heads, c.state, c.v_dim, c.updates);
     let ch = c.channels();
+    let n = x.len();
     let (q, k, vv) = (many(p, &g.q, x), many(p, &g.k, x), many(p, &g.v, x));
     let (alpha, beta, gate) = (many(p, &g.alpha, x), many(p, &g.beta, x), many(p, &g.gate, x));
     let scale = 1.0 / (d as f32).sqrt();
-    let mut outs = Vec::with_capacity(x.len());
-    let mut delta = vec![0f32; v];
-    for t in 0..x.len() {
+    // The recurrence's inputs, laid out as kernels::GDP takes them.
+    let (mut qs, mut ks, mut vs, mut bs, mut decays) = (Vec::with_capacity(n * h * d), Vec::with_capacity(n * r * h * d), Vec::with_capacity(n * r * h * v), Vec::with_capacity(n * r * h), Vec::with_capacity(n * h));
+    for t in 0..n {
         let qkv: Vec<f32> = q[t].iter().chain(&k[t]).chain(&vv[t]).copied().collect();
         // The convolution: the 3 inputs before, oldest first, then this one.
         let mut mixed = vec![0f32; ch];
@@ -803,37 +807,60 @@ fn gdp(p: &Products, c: &Config, g: &Gdp, x: &[Vec<f32>], conv: &mut [f32], ssm:
         }
         conv.copy_within(ch.., 0);
         conv[(c.conv - 2) * ch..].copy_from_slice(&qkv);
-        let mut out = vec![0f32; h * v];
         for hd in 0..h {
-            let qh = l2norm(&mixed[hd * d..(hd + 1) * d]);
+            qs.extend(l2norm(&mixed[hd * d..(hd + 1) * d]));
             let gg = softplus(alpha[t][hd] + g.dt[hd]) * g.a[hd];
             let gg = match c.decay_min {
                 Some(lo) if lo < 0.0 => gg.clamp(lo, 0.0),
                 _ => gg,
             };
-            let s = &mut ssm[hd * v * d..(hd + 1) * v * d];
-            let decay = gg.exp();
-            s.iter_mut().for_each(|x| *x *= decay);
-            for u in 0..r {
-                let kk = l2norm(&mixed[h * d + (u * h + hd) * d..h * d + (u * h + hd + 1) * d]);
-                let vs = &mixed[h * d * (1 + r) + (u * h + hd) * v..h * d * (1 + r) + (u * h + hd + 1) * v];
-                let b = sigmoid(beta[t][u * h + hd]);
-                for j in 0..v {
-                    delta[j] = (vs[j] - dot16(&s[j * d..(j + 1) * d], &kk)) * b;
-                }
-                for j in 0..v {
-                    let col = &mut s[j * d..(j + 1) * d];
-                    col.iter_mut().zip(&kk).for_each(|(sv, kv)| *sv = kv.mul_add(delta[j], *sv));
-                }
-            }
-            for j in 0..v {
-                out[hd * v + j] = dot16(&s[j * d..(j + 1) * d], &qh) * scale;
+            decays.push(gg.exp());
+        }
+        for u in 0..r {
+            for hd in 0..h {
+                ks.extend(l2norm(&mixed[h * d + (u * h + hd) * d..h * d + (u * h + hd + 1) * d]));
+                vs.extend_from_slice(&mixed[h * d * (1 + r) + (u * h + hd) * v..h * d * (1 + r) + (u * h + hd + 1) * v]);
+                bs.push(sigmoid(beta[t][u * h + hd]));
             }
         }
-        let gated: Vec<f32> = out.iter().zip(&gate[t]).map(|(o, g)| o * silu(*g)).collect();
-        let normed: Vec<f32> = (0..h).flat_map(|hd| rmsnorm(&gated[hd * v..(hd + 1) * v], &g.norm[hd * v..(hd + 1) * v], c.eps)).collect();
-        outs.push(normed);
     }
+    let out: Vec<f32> = match p.gpu().filter(|g| g.fused && d == 128 && v == 64 && r == 3) {
+        Some(gpu) => kernels::gdp(gpu, h, n, &qs, &ks, &vs, &bs, &decays, ssm),
+        None => {
+            let mut out = vec![0f32; n * h * v];
+            let mut delta = vec![0f32; v];
+            for t in 0..n {
+                for hd in 0..h {
+                    let s = &mut ssm[hd * v * d..(hd + 1) * v * d];
+                    let decay = decays[t * h + hd];
+                    s.iter_mut().for_each(|x| *x *= decay);
+                    for u in 0..r {
+                        let kk = &ks[((t * r + u) * h + hd) * d..((t * r + u) * h + hd + 1) * d];
+                        let vsl = &vs[((t * r + u) * h + hd) * v..((t * r + u) * h + hd + 1) * v];
+                        let b = bs[(t * r + u) * h + hd];
+                        for j in 0..v {
+                            delta[j] = (vsl[j] - dot16(&s[j * d..(j + 1) * d], kk)) * b;
+                        }
+                        for j in 0..v {
+                            let col = &mut s[j * d..(j + 1) * d];
+                            col.iter_mut().zip(kk).for_each(|(sv, kv)| *sv = kv.mul_add(delta[j], *sv));
+                        }
+                    }
+                    let qh = &qs[(t * h + hd) * d..(t * h + hd + 1) * d];
+                    for j in 0..v {
+                        out[(t * h + hd) * v + j] = dot16(&s[j * d..(j + 1) * d], qh) * scale;
+                    }
+                }
+            }
+            out
+        }
+    };
+    let outs: Vec<Vec<f32>> = (0..n)
+        .map(|t| {
+            let gated: Vec<f32> = out[t * h * v..(t + 1) * h * v].iter().zip(&gate[t]).map(|(o, g)| o * silu(*g)).collect();
+            (0..h).flat_map(|hd| rmsnorm(&gated[hd * v..(hd + 1) * v], &g.norm[hd * v..(hd + 1) * v], c.eps)).collect()
+        })
+        .collect();
     many(p, &g.o, &outs)
 }
 

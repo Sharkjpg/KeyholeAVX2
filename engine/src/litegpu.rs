@@ -250,6 +250,9 @@ pub struct Gpu {
     pub name: String,
     /// Whether the device is a software one (llvmpipe): for tests and the cloud VM, not for speed.
     pub soft: bool,
+    /// Whether its fma is fused (one rounding), as the CPU's mul_add: then the kernels that follow the CPU's order give
+    /// its bits (RDNA4 fuses; llvmpipe does not).
+    pub fused: bool,
     pipes: Mutex<HashMap<(u32, usize, usize), Arc<wgpu::ComputePipeline>>>,
     mats: Mutex<HashMap<(usize, usize, usize), Arc<GMat>>>,
     /// Bytes of VRAM the matrices may take, and take.
@@ -270,7 +273,9 @@ impl Gpu {
         let mut limits = adapter.limits();
         limits.max_compute_workgroup_storage_size = limits.max_compute_workgroup_storage_size.min(32768);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { label: Some("lite"), required_features: wgpu::Features::empty(), required_limits: limits, memory_hints: Default::default() }, None)).ok()?;
-        Some(Gpu { device, queue, name: format!("{} ({:?})", info.name, info.device_type), soft: info.device_type == wgpu::DeviceType::Cpu, pipes: Default::default(), mats: Default::default(), budget, used: Mutex::new(0) })
+        let mut g = Gpu { device, queue, name: format!("{} ({:?})", info.name, info.device_type), soft: info.device_type == wgpu::DeviceType::Cpu, fused: false, pipes: Default::default(), mats: Default::default(), budget, used: Mutex::new(0) };
+        g.fused = probe_fma(&g);
+        Some(g)
     }
 
     /// Bytes of VRAM the matrices take.
@@ -408,6 +413,31 @@ pub fn from_args(args: &[String]) -> Result<(Products, usize), String> {
         return Ok((Products::GpuOrder, ram));
     }
     Ok((Products::Exact, ram))
+}
+
+/// Whether the device fuses fma (as RDNA4 does; llvmpipe does not): a + b c with one rounding.
+fn probe_fma(g: &Gpu) -> bool {
+    let src = "@group(0) @binding(0) var<storage, read_write> v: array<f32>;\n@compute @workgroup_size(1)\nfn main() { v[3] = fma(v[0], v[1], v[2]); }\n";
+    let (a, b, c) = (1.0f32 + f32::EPSILON, 1.0f32 - f32::EPSILON, -1.0f32);
+    let data: Vec<u8> = [a, b, c, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let buf = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &data, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC });
+    let module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+    let pipe = g.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+    let bg = g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
+    let back = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+    let mut e = g.device.create_command_encoder(&Default::default());
+    {
+        let mut p = e.begin_compute_pass(&Default::default());
+        p.set_pipeline(&pipe);
+        p.set_bind_group(0, &bg, &[]);
+        p.dispatch_workgroups(1, 1, 1);
+    }
+    e.copy_buffer_to_buffer(&buf, 0, &back, 0, 16);
+    g.queue.submit([e.finish()]);
+    back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    g.device.poll(wgpu::Maintain::Wait);
+    let v = f32::from_le_bytes(back.slice(..).get_mapped_range()[12..16].try_into().unwrap());
+    v == a.mul_add(b, c)
 }
 
 /// Where a model's products run: its exact CPU path's order, or the GPU's (products in VRAM where the matrix is, the
@@ -655,29 +685,8 @@ mod tests {
         }
     }
 
-    /// Whether the device fuses fma (as RDNA4 does; llvmpipe does not).
     fn fuses(g: &Gpu) -> bool {
-        let src = "@group(0) @binding(0) var<storage, read_write> v: array<f32>;\n@compute @workgroup_size(1)\nfn main() { v[3] = fma(v[0], v[1], v[2]); }\n";
-        let (a, b, c) = (1.0f32 + f32::EPSILON, 1.0f32 - f32::EPSILON, -1.0f32);
-        let data: Vec<u8> = [a, b, c, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-        let buf = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: &data, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC });
-        let module = g.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
-        let pipe = g.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
-        let bg = g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &pipe.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }] });
-        let back = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-        let mut e = g.device.create_command_encoder(&Default::default());
-        {
-            let mut p = e.begin_compute_pass(&Default::default());
-            p.set_pipeline(&pipe);
-            p.set_bind_group(0, &bg, &[]);
-            p.dispatch_workgroups(1, 1, 1);
-        }
-        e.copy_buffer_to_buffer(&buf, 0, &back, 0, 16);
-        g.queue.submit([e.finish()]);
-        back.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        g.device.poll(wgpu::Maintain::Wait);
-        let v = f32::from_le_bytes(back.slice(..).get_mapped_range()[12..16].try_into().unwrap());
-        v == a.mul_add(b, c)
+        g.fused
     }
 
     #[test]
