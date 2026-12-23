@@ -47,10 +47,11 @@
 //!   order among equal scores is not fixed; `Picks` says how close the fourth and fifth came).
 
 pub mod command;
+pub mod kernels;
 pub mod mat;
 pub mod plan;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::gguf::{self, Gguf};
 use mat::{dot16, Bytes, Mat};
