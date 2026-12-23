@@ -116,3 +116,19 @@ kept positions, the decay's floor, the files refused).
 step on `t1` (its prompts cut by llama.cpp's tokenizer of the small vocabulary: 71 and 4,026 tokens): the lab's
 reference and the engine's picks, KL and hashes as above; llama.cpp against the lab with its rounding copied, a KL of
 2.8e-7 on the prose prompt. On the real file every line of its summary is TBD.
+
+## Drafts copied from the context
+
+`engine/src/copydraft.rs`, on `t1` and on lab/glm_tiny.py's `tiny-f32` model of GLM-4.7-Flash's shape, a prompt of 140
+tokens that repeats two of its stretches (`default_rng(12)`), 64 tokens written:
+
+```
+$E nemo write $W/t1.gguf $W/rep.bin 64 --drafts 0     64 tokens in 63 passes after the prompt's; 0 drafts, 0 kept; logits hash 408e2b19454ccc75
+$E nemo write $W/t1.gguf $W/rep.bin 64 --drafts 8     64 tokens in 62 passes after the prompt's; 1 drafts, 1 kept; logits hash 408e2b19454ccc75
+$E glm write $W/tiny-f32.gguf $W/rep.bin 64 --drafts 0   64 tokens in 63 passes after the prompt's; 0 drafts, 0 kept; logits hash fe802c29e20bb2cf
+$E glm write $W/tiny-f32.gguf $W/rep.bin 64 --drafts 8   64 tokens in 44 passes after the prompt's; 32 drafts, 19 kept; logits hash fe802c29e20bb2cf
+```
+
+The text and every logit it was picked from are the same bits with and without drafts (one hash each); a random model
+writes little that its prompt holds, so how many drafts a real text keeps is for the real files (the script's `write`
+lines). `cargo test ... copydraft`: the same, on the tests' own models.

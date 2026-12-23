@@ -100,6 +100,8 @@ glm() {
     for b in 1 7 64; do $E glm run "$GLM" "$OUT/glm-code.bin" "$OUT/x.bin" --batch $b 2>/dev/null | log; done
     KEYHOLE_SIMD=scalar $E glm run "$GLM" "$OUT/glm-prose.bin" "$OUT/x.bin" 2>/dev/null | log
     $E glm run "$GLM" "$OUT/glm-prose.bin" "$OUT/x.bin" 2>/dev/null | log
+    say "GLM-4.7-Flash: 64 tokens written after the code prompt, without and with drafts copied from the context (one hash)"
+    for d in 0 8; do $E glm write "$GLM" "$OUT/glm-code.bin" 64 --drafts $d | tail -1 | log; done
     say "GLM-4.7-Flash: summary (fill from the lines above; nothing here is measured until it is)"
     cat <<'TXT' | log
   tokenizer: texts the same as llama.cpp's:            TBD (tokcheck)
@@ -108,6 +110,7 @@ glm() {
   KL from the lab's reference (prose):                 TBD (gate: about 1e-9)
   the same most likely token as llama.cpp (3 prompts): TBD of TBD, margins where not: TBD
   hashes of --batch 1, 7, 64:                          TBD (must be one)
+  write --drafts 0 and 8: hash, passes, drafts kept:    TBD (one hash)
   exact CPU path, seconds a position (not the fast path): TBD
   GPU kernels' scores the CPU's bits on the RX 9070 XT:  TBD (cargo test, 'scores on')
   tok/s of the GPU path:                               not written yet (docs/glm47-flash.md, "What is not done")
@@ -144,6 +147,8 @@ nemochonk() {
     KEYHOLE_SIMD=avx2 $E nemo run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
     KEYHOLE_SIMD=scalar $E nemo run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
     $E nemo run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
+    say "NemoChonk-Nano: 32 tokens written after the code prompt, without and with drafts copied from the context (one hash)"
+    for d in 0 8; do $E nemo write "$NEMO" "$OUT/nemo-code.bin" 32 --drafts $d | tail -1 | log; done
     if [ "${NEMO_LONG:-0}" = 1 ]; then
         say "NemoChonk-Nano: past 2,048 positions, where the indexer starts to choose (slow: some 2,500 positions on the exact path)"
         head -c 10000 docs/architecture.md > "$OUT/nemo-long.txt"
@@ -161,6 +166,7 @@ nemochonk() {
   llama.cpp against the lab with its Q8_0 rounding (prose):    TBD
   the same most likely token as llama.cpp (2 prompts):         TBD of TBD, margins where not: TBD
   hashes of --batch 1, 7 and whole; AVX2, plain, AVX-512:      TBD (must be one each)
+  write --drafts 0 and 8: hash, passes, drafts kept:          TBD (one hash)
   the indexer's ties decided by ggml's heap order (long):      TBD (NEMO_LONG=1)
   exact CPU path, seconds a position (not the fast path):      TBD
   tok/s of a GPU path:                                         not written yet (docs/nemochonk-nano.md, "What is not done")

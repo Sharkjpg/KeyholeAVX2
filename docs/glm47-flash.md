@@ -82,8 +82,10 @@ holds the rest; no expert is on the drive. The numbers for the file itself: TBD 
   its own layers). The two kernels this model needs that Qwen4 has not, MLA's attention and the sigmoid router
   (`glm4lite/kernels.rs`), are written and checked against the CPU on llvmpipe; llvmpipe does not fuse `fma`, so whether
   their scores are the CPU's to the bit is for the RX 9070 XT to say.
-- **Drafts**: copies from the context (`qwen4/lookup.rs`) and the drafting head; the head stays off by default when it is
-  written, as llama.cpp's reports of its throughput and repetitions on this model suggest (not read here).
+- **Drafts on the GPU, and the drafting head**: drafts copied from the context run on the exact CPU path
+  (`engine glm write`, `engine/src/copydraft.rs`: the text and its logits the same bits with and without them), not yet
+  on a GPU pass; the drafting head is not written, and stays off by default when it is, as llama.cpp's reports of its
+  throughput and repetitions on this model suggest (not read here).
 - **The chat format and the server**: GLM's template and its calls of tools; `engine serve` and the app take qwen4exp
   files alone.
 - **A real file**: nothing of the model's 17.5 GB was read here; every check of it is in the verification script

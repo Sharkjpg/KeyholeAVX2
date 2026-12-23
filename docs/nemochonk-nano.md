@@ -74,8 +74,9 @@ llama.cpp's most likely tokens where neither margin is small.
   the experts of VRAM there and those of RAM on the CPU at once; the tiers and the moves. At MXFP4 the 28 MoE blocks'
   14,336 experts are 90.2B weights, 47.9 GB, so most of them live in RAM and on the drive on the reference PC
   (16 GB of VRAM, 32 GB of RAM); the plan for that is not written.
-- **The drafting head (MTP)** and the context's copies as drafts: the state that a refused draft needs back is there
-  (`Nemo::snapshot`, `Nemo::restore`, exact), the drafting is not. The head is listed as a file of its own beside
+- **The drafting head (MTP)**: not written. Drafts copied from the context run on the exact CPU path (`engine nemo
+  write`, `engine/src/copydraft.rs`): a refused draft takes the state back (`Nemo::snapshot`, `Nemo::restore`) and the
+  kept tokens again, so the text and its logits are the same bits with and without drafts. The head is listed as a file of its own beside
   the model's (`mtp-...-Q8_0.gguf`); this path leaves a head inside the model's file unread.
 - **The logit bias space** (`router_bias_space` logit): refused, not checked against llama.cpp.
 - **A real file**: nothing of the model was read here; every check of it is in `scripts/verify_glm47_nemochonk.sh

@@ -10,6 +10,9 @@
 //!       `python -I lab/nemochonk.py run ... --picks` writes the reference's; --kept every attention block's kept
 //!       positions as a byte a position seen (1 kept), as its `--sparse`.
 //!
+//!   engine nemo write MODEL.gguf PROMPT.bin COUNT [--drafts N]
+//!       As `engine glm write`: greedy writing with drafts copied from the context, the text the same for every N.
+//!
 //! `engine glm compare` and `engine glm picks` compare two runs' logits and picks.
 
 use super::{Feed, Mixer, Nemo};
@@ -30,7 +33,8 @@ pub fn command(args: &[String]) -> io::Result<()> {
             let batch = flag("--batch").map(|b| b.parse::<usize>().map_err(|e| bad(format!("--batch {b}: {e}")))).transpose()?;
             run(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), batch, flag("--picks").as_deref().map(Path::new), flag("--kept").as_deref().map(Path::new))
         }
-        _ => Err(bad("usage: engine nemo info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] [--kept K.bin]".into())),
+        Some("write") if args.len() >= 5 => crate::glm4lite::command::write_cmd(&mut Nemo::open(Path::new(&args[2])).map_err(bad)?, args),
+        _ => Err(bad("usage: engine nemo info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] [--kept K.bin] | write MODEL PROMPT.bin COUNT [--drafts N]".into())),
     }
 }
 

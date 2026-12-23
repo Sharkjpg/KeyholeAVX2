@@ -8,6 +8,9 @@
 //!       position), the prompt in batches of N positions (default: all of it at once). Prints a hash of the logits'
 //!       bits, which must not depend on N. --picks writes every layer's picks of every position (u32, the experts'
 //!       numbers in the order picked), as `python -I lab/glm4lite.py run ... --picks` writes the reference's.
+//!   engine glm write MODEL.gguf PROMPT.bin COUNT [--drafts N]
+//!       COUNT tokens written greedily after PROMPT.bin, with up to N drafts a pass copied from the context (default
+//!       8; 0 for none): the tokens, the hash of the logits they were picked from (one for every N), the passes.
 //!   engine glm compare A.bin B.bin VOCAB
 //!       Two runs' logits: the largest difference, the positions whose most likely token differs (each with both
 //!       margins, so a tie shows as one), and the mean KL(A || B).
@@ -32,9 +35,25 @@ pub fn command(args: &[String]) -> io::Result<()> {
             run(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), batch, flag("--picks").as_deref().map(Path::new))
         }
         Some("compare") if args.len() >= 5 => compare(Path::new(&args[2]), Path::new(&args[3]), args[4].parse().map_err(|e| bad(format!("VOCAB: {e}")))?).map(|_| ()),
+        Some("write") if args.len() >= 5 => write_cmd(&mut Glm::open(Path::new(&args[2])).map_err(bad)?, args),
         Some("picks") if args.len() >= 6 => picks(Path::new(&args[2]), Path::new(&args[3]), args[4].parse().map_err(|e| bad(format!("LAYERS: {e}")))?, args[5].parse().map_err(|e| bad(format!("USED: {e}")))?),
-        _ => Err(bad("usage: engine glm info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] | compare A.bin B.bin VOCAB | picks A.bin B.bin LAYERS USED".into())),
+        _ => Err(bad("usage: engine glm info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] | write MODEL PROMPT.bin COUNT [--drafts N] | compare A.bin B.bin VOCAB | picks A.bin B.bin LAYERS USED".into())),
     }
+}
+
+/// `write MODEL PROMPT.bin COUNT [--drafts N]`: COUNT tokens written greedily after the prompt, up to N drafts copied
+/// from the context a pass (default 8; 0 writes a token a pass). Prints the tokens, a hash of the logits they were
+/// picked from (the same for every N), and the passes, drafts and kept drafts.
+pub fn write_cmd<M: crate::copydraft::Drafted>(m: &mut M, args: &[String]) -> io::Result<()> {
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let toks: Vec<u32> = std::fs::read(&args[3])?.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    let count: usize = args[4].parse().map_err(|e| bad(format!("COUNT: {e}")))?;
+    let most: usize = flag("--drafts").map(|v| v.parse().map_err(|e| bad(format!("--drafts: {e}")))).transpose()?.unwrap_or(8);
+    let t0 = std::time::Instant::now();
+    let w = crate::copydraft::write(m, &toks, count, most);
+    println!("tokens: {:?}", w.tokens);
+    println!("{} tokens in {} passes after the prompt's; {} drafts, {} kept; {:.1} s; logits hash {:016x}", w.tokens.len(), w.passes, w.drafted, w.kept, t0.elapsed().as_secs_f64(), hash(&w.logits));
+    Ok(())
 }
 
 /// FNV-1a over the bits, as the engine's other gates print theirs.
