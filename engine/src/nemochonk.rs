@@ -429,6 +429,112 @@ pub struct State {
     keys: Vec<Vec<f32>>,
     values: Vec<Vec<f32>>,
     ikeys: Vec<Vec<f32>>,
+    /// With the MTP block in use: its positions (1 on), keys, values and indexer keys, and the model's final normed
+    /// state of the last position (what the block reads next).
+    mtp_len: usize,
+    mtp_keys: Vec<f32>,
+    mtp_values: Vec<f32>,
+    mtp_ikeys: Vec<f32>,
+    last_h: Vec<f32>,
+}
+
+/// NemoChonk-Nano's MTP block (llama.cpp's build_mtp): at position p it reads the model's final normed state of
+/// position p - 1 and the token at p (each RMS-normed, then joined and projected), runs an attention block with its
+/// indexer and a MoE feed-forward on plain residuals, and its state normed again gives the next token's logits through
+/// the model's output, and stands for the model's in the next draft. Drafts are checked by the model as every draft is.
+pub struct NemoMtp {
+    attn_norm: Vec<f32>,
+    attn: Attn,
+    ffn_norm: Vec<f32>,
+    pre_norm: Option<Vec<f32>>,
+    router: Mat,
+    bias: Vec<f32>,
+    down: Mat,
+    up: Mat,
+    routed_norm: Vec<f32>,
+    up_exps: Mat,
+    down_exps: Mat,
+    sh_up: Mat,
+    sh_down: Mat,
+    enorm: Vec<f32>,
+    hnorm: Vec<f32>,
+    eh_proj: Mat,
+    head_norm: Vec<f32>,
+    _files: Vec<Arc<Bytes>>,
+}
+
+/// The MTP block of block `il` of the file in `g`, checked against the model's settings `c`.
+fn mtp_of(g: &Gguf, il: usize, c: &Config) -> Result<NemoMtp, String> {
+    let p = |s: &str| format!("blk.{il}.{s}");
+    let mut files: HashMap<PathBuf, Arc<Bytes>> = HashMap::new();
+    let mut mat = |name: &str| -> Result<Mat, String> {
+        let t = g.tensors.get(name).ok_or_else(|| format!("the drafting block has no {name}"))?;
+        if !mat::readable(t.typ) {
+            return Err(format!("{name} is {}, which this path does not read", gguf::type_name(t.typ)));
+        }
+        if !files.contains_key(&t.file) {
+            files.insert(t.file.clone(), Bytes::open(&t.file).map_err(|e| format!("{}: {e}", t.file.display()))?);
+        }
+        let cols = t.dims[0] as usize;
+        let rows = (t.dims.iter().product::<u64>() / t.dims[0]) as usize;
+        Mat::new(files[&t.file].clone(), t.offset as usize, t.typ, rows, cols).map_err(|e| format!("{name}: {e}"))
+    };
+    let shape = |name: &str, dims: &[usize]| -> Result<(), String> {
+        let t = g.tensors.get(name).ok_or_else(|| format!("the drafting block has no {name}"))?;
+        let want: Vec<u64> = dims.iter().map(|&d| d as u64).collect();
+        if t.dims != want {
+            return Err(format!("{name} is {:?}, not {want:?}", t.dims));
+        }
+        Ok(())
+    };
+    let (w, hd) = (c.width, c.head_dim);
+    for (name, dims) in [
+        (p("nextn.eh_proj.weight"), vec![2 * w, w]),
+        (p("attn_q.weight"), vec![w, c.heads * hd]),
+        (p("attn_k.weight"), vec![w, hd]),
+        (p("attn_v.weight"), vec![w, hd]),
+        (p("attn_output.weight"), vec![c.heads * hd, w]),
+        (p("indexer.attn_q_b.weight"), vec![w, c.idx_dim * c.idx_heads]),
+        (p("indexer.attn_k.weight"), vec![w, c.idx_dim]),
+        (p("ffn_gate_inp.weight"), vec![w, c.experts]),
+        (p("ffn_latent_down.weight"), vec![w, c.latent]),
+        (p("ffn_up_exps.weight"), vec![c.latent, c.ff_exp, c.experts]),
+        (p("ffn_down_exps.weight"), vec![c.ff_exp, c.latent, c.experts]),
+    ] {
+        shape(&name, &dims)?;
+    }
+    let mut vec = |name: &str| -> Result<Vec<f32>, String> { Ok(mat(name)?.all()) };
+    let m = NemoMtp {
+        attn_norm: vec(&p("attn_norm.weight"))?,
+        ffn_norm: vec(&p("ffn_norm.weight"))?,
+        pre_norm: if g.tensors.contains_key(&p("ffn_pre_exp_norm.weight")) { Some(vec(&p("ffn_pre_exp_norm.weight"))?) } else { None },
+        bias: vec(&p("exp_probs_b.bias"))?,
+        routed_norm: vec(&p("ffn_routed_norm.weight"))?,
+        enorm: vec(&p("nextn.enorm.weight"))?,
+        hnorm: vec(&p("nextn.hnorm.weight"))?,
+        head_norm: vec(&p("nextn.shared_head_norm.weight"))?,
+        attn: Attn {
+            iq_norm: (vec(&p("indexer.q_norm.weight"))?, vec(&p("indexer.q_norm.bias"))?),
+            ik_norm: (vec(&p("indexer.k_norm.weight"))?, vec(&p("indexer.k_norm.bias"))?),
+            q: mat(&p("attn_q.weight"))?,
+            k: mat(&p("attn_k.weight"))?,
+            v: mat(&p("attn_v.weight"))?,
+            o: mat(&p("attn_output.weight"))?,
+            iq: mat(&p("indexer.attn_q_b.weight"))?,
+            ik: mat(&p("indexer.attn_k.weight"))?,
+            iproj: mat(&p("indexer.proj.weight"))?,
+        },
+        router: mat(&p("ffn_gate_inp.weight"))?,
+        down: mat(&p("ffn_latent_down.weight"))?,
+        up: mat(&p("ffn_latent_up.weight"))?,
+        up_exps: mat(&p("ffn_up_exps.weight"))?,
+        down_exps: mat(&p("ffn_down_exps.weight"))?,
+        sh_up: mat(&p("ffn_up_shexp.weight"))?,
+        sh_down: mat(&p("ffn_down_shexp.weight"))?,
+        eh_proj: mat(&p("nextn.eh_proj.weight"))?,
+        _files: vec![],
+    };
+    Ok(NemoMtp { _files: files.into_values().collect(), ..m })
 }
 
 /// The model on the CPU.
@@ -452,6 +558,9 @@ pub struct Nemo {
     pub prod: Products,
     /// Every expert's picks so far, MoE block by MoE block (the tiers' counts).
     pub counts: Vec<u64>,
+    /// The drafting block, where the file has one or `use_mtp` reads one, and whether drafts come from it.
+    pub mtp: Option<NemoMtp>,
+    pub mtp_on: bool,
     _files: Vec<Arc<Bytes>>,
 }
 
@@ -563,9 +672,14 @@ impl Nemo {
             record: false,
             prod: Products::Exact,
             counts: vec![],
+            mtp: None,
+            mtp_on: false,
             _files: files.into_values().collect(),
             cfg,
         };
+        if m.cfg.nextn == 1 && g.tensors.contains_key(&format!("blk.{}.nextn.eh_proj.weight", m.cfg.layers)) {
+            m.mtp = Some(mtp_of(g, m.cfg.layers, &m.cfg)?);
+        }
         m.counts = vec![0; moe_blocks * m.cfg.experts];
         m.reset();
         Ok(m)
@@ -620,10 +734,95 @@ impl Nemo {
             keys: vec![vec![]; c.layers],
             values: vec![vec![]; c.layers],
             ikeys: vec![vec![]; c.layers],
+            ..State::default()
         };
         self.picks.clear();
         self.kept.clear();
         self.ties = 0;
+    }
+
+    /// Drafts from the MTP block from now on (`propose`): the file's own, or the one in `file` (the converter's
+    /// `--mtp` export, a file of its own); an error where there is none. The model starts again from no positions.
+    pub fn use_mtp(&mut self, file: Option<&Path>) -> Result<(), String> {
+        if let Some(f) = file {
+            let g = gguf::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            if !runs(&g) {
+                return Err(format!("{} is not a nemochonk file", f.display()));
+            }
+            let all = g.ints.get(&format!("{ARCH}.block_count")).copied().unwrap_or(0) as usize;
+            let il = all.checked_sub(1).ok_or("the drafting file has no blocks")?;
+            for (k, mine) in [("attention.indexer.head_count", self.cfg.idx_heads), ("attention.indexer.key_length", self.cfg.idx_dim), ("attention.indexer.top_k", self.cfg.top_k)] {
+                if let Some(&v) = g.ints.get(&format!("{ARCH}.{k}")) {
+                    if v as usize != mine {
+                        return Err(format!("the drafting file's {k} is {v}, the model's {mine}: this path runs the block with the model's"));
+                    }
+                }
+            }
+            self.mtp = Some(mtp_of(&g, il, &self.cfg)?);
+        }
+        if self.mtp.is_none() {
+            return Err("the file has no drafting block (nemochonk.nextn_predict_layers): give the converter's --mtp export with --mtp-file".into());
+        }
+        self.reset();
+        self.mtp_on = true;
+        Ok(())
+    }
+
+    /// The MTP block over `pairs` (the model's state before each position, and its token), its keys kept in the state:
+    /// gives the block's normed states.
+    fn mtp_run(&mut self, pairs: &[(Vec<f32>, u32)]) -> Vec<Vec<f32>> {
+        let c = self.cfg.clone();
+        let prod = self.prod.clone();
+        let m = self.mtp.as_ref().unwrap();
+        let x: Vec<Vec<f32>> = pairs
+            .iter()
+            .map(|(h, t)| {
+                let mut e = vec![0f32; c.width];
+                self.embd.row(*t as usize, &mut e);
+                let mut joined = rmsnorm(&e, &m.enorm, c.eps);
+                joined.extend(rmsnorm(h, &m.hnorm, c.eps));
+                joined
+            })
+            .collect();
+        let x = many(&prod, &m.eh_proj, &x);
+        let cur: Vec<Vec<f32>> = x.iter().map(|x| rmsnorm(x, &m.attn_norm, c.eps)).collect();
+        let st = &mut self.state;
+        let (u, _, _) = attention(&prod, &c, &m.attn, &cur, st.mtp_len, &mut st.mtp_keys, &mut st.mtp_values, &mut st.mtp_ikeys);
+        st.mtp_len += pairs.len();
+        let residual: Vec<Vec<f32>> = x.iter().zip(&u).map(|(x, u)| x.iter().zip(u).map(|(x, u)| x + u).collect()).collect();
+        let h: Vec<Vec<f32>> = residual.iter().map(|r| rmsnorm(r, &m.ffn_norm, c.eps)).collect();
+        let routed: Vec<Vec<f32>> = match &m.pre_norm {
+            Some(pn) => x.iter().map(|x| rmsnorm(x, pn, c.eps)).collect(),
+            None => h.clone(),
+        };
+        let w = MoeW { router: &m.router, bias: &m.bias, down: &m.down, up: &m.up, routed_norm: &m.routed_norm, up_exps: &m.up_exps, down_exps: &m.down_exps, sh_up: &m.sh_up, sh_down: &m.sh_down };
+        let (f, _) = moe(&prod, &c, &h, &routed, &w, None);
+        residual.iter().zip(&f).map(|(r, f)| rmsnorm(&r.iter().zip(f).map(|(r, f)| r + f).collect::<Vec<f32>>(), &m.head_norm, c.eps)).collect()
+    }
+
+    /// Up to `most` drafts after `next`, the token about to run, from the MTP block (each the largest of its logits, a
+    /// tie to the lower token; its own state read in place of the model's for the one after). The state is left as it
+    /// was.
+    pub fn mtp_drafts(&mut self, next: u32, most: usize) -> Vec<u32> {
+        if self.state.len == 0 || most == 0 {
+            return vec![];
+        }
+        let (len, nk, nv, ni) = (self.state.mtp_len, self.state.mtp_keys.len(), self.state.mtp_values.len(), self.state.mtp_ikeys.len());
+        let (mut h, mut tok) = (self.state.last_h.clone(), next);
+        let mut out = vec![];
+        for _ in 0..most {
+            let row = self.mtp_run(&[(h, tok)]).pop().unwrap();
+            let logits = many(&self.prod.clone(), &self.output, std::slice::from_ref(&row)).pop().unwrap();
+            tok = crate::copydraft::pick(&logits);
+            out.push(tok);
+            h = row;
+        }
+        let st = &mut self.state;
+        st.mtp_len = len;
+        st.mtp_keys.truncate(nk);
+        st.mtp_values.truncate(nv);
+        st.mtp_ikeys.truncate(ni);
+        out
     }
 
     /// What the model keeps now, to go back to (a draft refused).
@@ -659,7 +858,7 @@ impl Nemo {
         let prod = self.prod.clone();
         let prod = &prod;
         let mut counts = std::mem::take(&mut self.counts);
-        let mut moe = 0;
+        let mut moe_at = 0;
         for (il, l) in self.layers.iter().enumerate() {
             let cur: Vec<Vec<f32>> = s.iter().map(|s| l.attn_s.read(s, &l.attn_norm, c.eps)).collect();
             let routed: Option<Vec<Vec<f32>>> = match &l.ffn {
@@ -682,44 +881,11 @@ impl Nemo {
                 Ffn::None => unreachable!(),
                 Ffn::Dense { up, down } => relu2_ffn(prod, up, down, &h),
                 Ffn::Moe { router, bias, down, up, routed_norm, up_exps, down_exps, sh_up, sh_down, .. } => {
-                    let routed = routed.as_ref().unwrap();
-                    let logits = many(prod, router, routed);
-                    let picks: Vec<Picks> = logits.iter().map(|lg| crate::glm4lite::pick(lg, bias, c.used, c.norm_w, c.scale)).collect();
-                    let z = many(prod, down, routed);
-                    let mut outs: Vec<Vec<Vec<f32>>> = vec![vec![vec![]; c.used]; n];
-                    let mut jobs = vec![];
-                    let mut whos = vec![];
-                    for e in 0..c.experts {
-                        let who: Vec<(usize, usize)> = picks.iter().enumerate().flat_map(|(t, p)| p.ids.iter().position(|&i| i as usize == e).map(|k| (t, k))).collect();
-                        if who.is_empty() {
-                            continue;
-                        }
-                        counts[moe * c.experts + e] += who.len() as u64;
-                        jobs.push((vec![up_exps.rows(e * c.ff_exp, c.ff_exp), down_exps.rows(e * c.latent, c.latent)], who.iter().map(|&(t, _)| z[t].clone()).collect::<Vec<_>>()));
-                        whos.push(who);
-                    }
-                    // The experts of VRAM on the GPU while the CPU computes the others (litegpu::Products::experts).
-                    for (who, out) in whos.into_iter().zip(prod.experts(&jobs, Act::Relu2)) {
-                        for ((t, k), o) in who.into_iter().zip(out) {
-                            outs[t][k] = o;
-                        }
-                    }
-                    moe += 1;
-                    let lat: Vec<Vec<f32>> = picks
-                        .iter()
-                        .enumerate()
-                        .map(|(t, p)| {
-                            let mut acc: Vec<f32> = outs[t][0].iter().map(|v| v * p.weights[0]).collect();
-                            for k in 1..c.used {
-                                acc.iter_mut().zip(&outs[t][k]).for_each(|(a, v)| *a += v * p.weights[k]);
-                            }
-                            rmsnorm(&acc, routed_norm, c.eps)
-                        })
-                        .collect();
-                    let shared = relu2_ffn(prod, sh_up, sh_down, &h);
-                    let back = many(prod, up, &lat);
+                    let w = MoeW { router, bias, down, up, routed_norm, up_exps, down_exps, sh_up, sh_down };
+                    let (out, picks) = moe(prod, &c, &h, routed.as_ref().unwrap(), &w, Some(&mut counts[moe_at * c.experts..(moe_at + 1) * c.experts]));
+                    moe_at += 1;
                     picks.into_iter().enumerate().for_each(|(t, p)| picks_here[t].push(p));
-                    shared.iter().zip(&back).map(|(s, b)| s.iter().zip(b).map(|(s, b)| s + b).collect()).collect()
+                    out
                 }
             };
             s.iter_mut().zip(&f).for_each(|(s, f)| fs.write(s, f));
@@ -731,8 +897,73 @@ impl Nemo {
             self.kept.extend(kept_here);
         }
         let normed: Vec<Vec<f32>> = s.iter().map(|s| rmsnorm(&combine(&self.head_read, s), &self.out_norm, c.eps)).collect();
+        if self.mtp_on {
+            // The block's own positions for these: (the state before, the token) of every one past the first.
+            let pairs: Vec<(Vec<f32>, u32)> = (0..n).filter(|&t| start + t >= 1).map(|t| (if t == 0 { self.state.last_h.clone() } else { normed[t - 1].clone() }, tokens[t])).collect();
+            if !pairs.is_empty() {
+                self.mtp_run(&pairs);
+            }
+            self.state.last_h = normed[n - 1].clone();
+        }
         many(prod, &self.output, &normed)
     }
+}
+
+/// A MoE feed-forward's weights.
+struct MoeW<'a> {
+    router: &'a Mat,
+    bias: &'a [f32],
+    down: &'a Mat,
+    up: &'a Mat,
+    routed_norm: &'a [f32],
+    up_exps: &'a Mat,
+    down_exps: &'a Mat,
+    sh_up: &'a Mat,
+    sh_down: &'a Mat,
+}
+
+/// The MoE feed-forward of a batch (llama.cpp's build_moe): the router and the latent from `routed`, the picked experts
+/// in the latent, their sum normed and projected back, plus the shared expert of `h`. Gives each position's output and
+/// picks; `counts`, where given, the experts' counts of picks.
+fn moe(prod: &Products, c: &Config, h: &[Vec<f32>], routed: &[Vec<f32>], w: &MoeW, mut counts: Option<&mut [u64]>) -> (Vec<Vec<f32>>, Vec<Picks>) {
+    let n = h.len();
+    let logits = many(prod, w.router, routed);
+    let picks: Vec<Picks> = logits.iter().map(|lg| crate::glm4lite::pick(lg, w.bias, c.used, c.norm_w, c.scale)).collect();
+    let z = many(prod, w.down, routed);
+    let mut outs: Vec<Vec<Vec<f32>>> = vec![vec![vec![]; c.used]; n];
+    let mut jobs = vec![];
+    let mut whos = vec![];
+    for e in 0..c.experts {
+        let who: Vec<(usize, usize)> = picks.iter().enumerate().flat_map(|(t, p)| p.ids.iter().position(|&i| i as usize == e).map(|k| (t, k))).collect();
+        if who.is_empty() {
+            continue;
+        }
+        if let Some(counts) = counts.as_deref_mut() {
+            counts[e] += who.len() as u64;
+        }
+        jobs.push((vec![w.up_exps.rows(e * c.ff_exp, c.ff_exp), w.down_exps.rows(e * c.latent, c.latent)], who.iter().map(|&(t, _)| z[t].clone()).collect::<Vec<_>>()));
+        whos.push(who);
+    }
+    // The experts of VRAM on the GPU while the CPU computes the others (litegpu::Products::experts).
+    for (who, out) in whos.into_iter().zip(prod.experts(&jobs, Act::Relu2)) {
+        for ((t, k), o) in who.into_iter().zip(out) {
+            outs[t][k] = o;
+        }
+    }
+    let lat: Vec<Vec<f32>> = picks
+        .iter()
+        .enumerate()
+        .map(|(t, p)| {
+            let mut acc: Vec<f32> = outs[t][0].iter().map(|v| v * p.weights[0]).collect();
+            for k in 1..c.used {
+                acc.iter_mut().zip(&outs[t][k]).for_each(|(a, v)| *a += v * p.weights[k]);
+            }
+            rmsnorm(&acc, w.routed_norm, c.eps)
+        })
+        .collect();
+    let shared = relu2_ffn(prod, w.sh_up, w.sh_down, h);
+    let back = many(prod, w.up, &lat);
+    (shared.iter().zip(&back).map(|(s, b)| s.iter().zip(b).map(|(s, b)| s + b).collect()).collect(), picks)
 }
 
 /// W xs[i] for every i, where `p` says.

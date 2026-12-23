@@ -39,10 +39,13 @@ pub fn command(args: &[String]) -> io::Result<()> {
             let mut m = Glm::open(Path::new(&args[2])).map_err(bad)?;
             let (p, ram) = crate::litegpu::from_args(args).map_err(bad)?;
             report(&m.use_products(p, ram));
+            if args.iter().any(|a| a == "--mtp") {
+                m.use_mtp().map_err(bad)?;
+            }
             write_cmd(&mut m, args)
         }
         Some("picks") if args.len() >= 6 => picks(Path::new(&args[2]), Path::new(&args[3]), args[4].parse().map_err(|e| bad(format!("LAYERS: {e}")))?, args[5].parse().map_err(|e| bad(format!("USED: {e}")))?),
-        _ => Err(bad("usage: engine glm info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] | write MODEL PROMPT.bin COUNT [--drafts N] | compare A.bin B.bin VOCAB | picks A.bin B.bin LAYERS USED".into())),
+        _ => Err(bad("usage: engine glm info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] | write MODEL PROMPT.bin COUNT [--drafts N] [--mtp] | compare A.bin B.bin VOCAB | picks A.bin B.bin LAYERS USED".into())),
     }
 }
 
@@ -53,7 +56,8 @@ pub fn write_cmd<M: crate::copydraft::Drafted>(m: &mut M, args: &[String]) -> io
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let toks: Vec<u32> = std::fs::read(&args[3])?.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
     let count: usize = args[4].parse().map_err(|e| bad(format!("COUNT: {e}")))?;
-    let most: usize = flag("--drafts").map(|v| v.parse().map_err(|e| bad(format!("--drafts: {e}")))).transpose()?.unwrap_or(8);
+    let default = if args.iter().any(|a| a == "--mtp") { 3 } else { 8 };
+    let most: usize = flag("--drafts").map(|v| v.parse().map_err(|e| bad(format!("--drafts: {e}")))).transpose()?.unwrap_or(default);
     let t0 = std::time::Instant::now();
     let w = crate::copydraft::write(m, &toks, count, most);
     println!("tokens: {:?}", w.tokens);

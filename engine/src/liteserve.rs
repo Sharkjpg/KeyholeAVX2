@@ -1,8 +1,8 @@
 //! `engine lite serve MODEL.gguf`: an OpenAI-compatible chat server for the lite paths, GLM-4.7-Flash (`glm4lite`) and
 //! NemoChonk-Nano (`nemochonk`), on 127.0.0.1 by default.
 //!
-//!   engine lite serve MODEL.gguf [--host H] [--port P] [--ctx N] [--drafts N] [--gpu | --soft-gpu | --gpu-order]
-//!                                [--vram GB] [--ram GB] [--alias NAME]
+//!   engine lite serve MODEL.gguf [--host H] [--port P] [--ctx N] [--drafts N] [--mtp [--mtp-file MTP.gguf]]
+//!                                [--gpu | --soft-gpu | --gpu-order] [--vram GB] [--ram GB] [--alias NAME]
 //!   engine lite prompt MODEL.gguf REQUESTS.json
 //!       The prompt tokens the server makes of each chat request in REQUESTS.json (a JSON array), one JSON line a
 //!       request: what `python -I lab/chatcases.py` holds against llama.cpp's server code.
@@ -10,7 +10,8 @@
 //! GET /health, GET /v1/models, POST /v1/chat/completions (streamed as server-sent events with `"stream": true`).
 //! The prompt is the model's chat format as llama.cpp's server renders it (`litechat`), the text is written greedily
 //! (the largest logit, a tie to the lower token: `temperature` and the other sampling settings are not used), with
-//! drafts copied from the context (`copydraft`, `--drafts` a pass, default 8; 0 none), which change how many passes a
+//! drafts copied from the context (`copydraft`, `--drafts` a pass, default 8; 0 none) or, with `--mtp`, from the model's
+//! own MTP block (`--mtp-file` for NemoChonk's when it is a file of its own; default 3 a pass), which change how many passes a
 //! text takes and never the text. A request that begins as the last one did reuses the positions they share: GLM's
 //! cache is cut back to them, NemoChonk's state taken back from where the last prompt ended. Between requests the
 //! experts move between VRAM, RAM and the drive by how often they were picked (`litegpu::Placement::place`).
@@ -132,6 +133,9 @@ fn write_from<M: Drafted>(m: &mut M, prompt: &[u32], from: usize, count: usize, 
             let skip = std::mem::take(&mut self.skip);
             self.m.run(&tokens[skip..])
         }
+        fn propose(&mut self, context: &[u32], most: usize) -> Option<Vec<u32>> {
+            self.m.propose(context, most)
+        }
     }
     copydraft::write_each(&mut Ahead { m, skip: from }, prompt, count, drafts, false, on)
 }
@@ -156,7 +160,8 @@ pub fn command(args: &[String]) -> io::Result<()> {
     let num = |name: &str, default: usize| -> io::Result<usize> { flag(name).map_or(Ok(default), |v| v.parse().map_err(|e| bad(format!("{name} {v}: {e}")))) };
     match args.get(1).map(String::as_str) {
         Some("serve") if args.len() >= 3 => {
-            let mut s = open(Path::new(&args[2]), args, num("--ctx", 16384)?, num("--drafts", 8)?)?;
+            let default = if args.iter().any(|a| a == "--mtp") { 3 } else { 8 };
+            let mut s = open(Path::new(&args[2]), args, num("--ctx", 16384)?, num("--drafts", default)?)?;
             let addr = format!("{}:{}", flag("--host").unwrap_or_else(|| "127.0.0.1".into()), num("--port", 8080)?);
             if let Some(a) = flag("--alias") {
                 s.name = a;
@@ -227,6 +232,13 @@ fn open(path: &Path, args: &[String], ctx: usize, drafts: usize) -> io::Result<S
         return Err(bad("the file is neither GLM-4.7-Flash nor NemoChonk-Nano (engine lite serves those two)"));
     };
     let placement = model.placement(ram, prod);
+    if args.iter().any(|a| a == "--mtp") {
+        match &mut model {
+            Lite::Glm(m) => m.use_mtp().map_err(bad)?,
+            Lite::Nemo { m, .. } => m.use_mtp(args.iter().position(|a| a == "--mtp-file").and_then(|i| args.get(i + 1)).map(Path::new)).map_err(bad)?,
+        }
+        eprintln!("drafts from the model's MTP block");
+    }
     crate::glm4lite::command::report(&placement);
     let mut stops: Vec<u32> = g.ints.get("tokenizer.ggml.eos_token_id").map(|&e| e as u32).into_iter().collect();
     let names: &[&str] = match model.family() {

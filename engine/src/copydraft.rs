@@ -22,6 +22,11 @@ pub trait Drafted {
     /// Back to `mark` with `kept` of the pass's tokens kept: the state after those tokens and no others.
     fn keep(&mut self, mark: Self::Mark, kept: &[u32]);
     fn run(&mut self, tokens: &[u32]) -> Vec<Vec<f32>>;
+    /// Drafts of the model's own after `context` (its last token the one about to run), where it has a drafting head
+    /// in use; None: drafts are copied from the context.
+    fn propose(&mut self, _context: &[u32], _most: usize) -> Option<Vec<u32>> {
+        None
+    }
 }
 
 /// The drafts for a context: the tokens after the latest earlier place where the longest run of its last tokens ends.
@@ -90,7 +95,8 @@ pub fn write_each<M: Drafted>(m: &mut M, prompt: &[u32], count: usize, most: usi
     }
     while w.tokens.len() < count {
         context.push(next);
-        let drafts = if most > 0 { copy(&context, most.min(count - w.tokens.len())) } else { vec![] };
+        let room = most.min(count - w.tokens.len());
+        let drafts = if most > 0 { m.propose(&context, room).unwrap_or_else(|| copy(&context, room)) } else { vec![] };
         let mark = m.mark();
         let mut pass = vec![next];
         pass.extend(&drafts);
@@ -144,6 +150,9 @@ impl Drafted for crate::glm4lite::Glm {
     fn run(&mut self, tokens: &[u32]) -> Vec<Vec<f32>> {
         crate::glm4lite::Glm::run(self, tokens)
     }
+    fn propose(&mut self, context: &[u32], most: usize) -> Option<Vec<u32>> {
+        self.mtp_on.then(|| self.mtp_drafts(*context.last().unwrap(), most))
+    }
 }
 
 impl Drafted for crate::nemochonk::Nemo {
@@ -159,6 +168,9 @@ impl Drafted for crate::nemochonk::Nemo {
     }
     fn run(&mut self, tokens: &[u32]) -> Vec<Vec<f32>> {
         crate::nemochonk::Nemo::run(self, tokens)
+    }
+    fn propose(&mut self, context: &[u32], most: usize) -> Option<Vec<u32>> {
+        self.mtp_on.then(|| self.mtp_drafts(*context.last().unwrap(), most))
     }
 }
 

@@ -10,8 +10,9 @@
 //!       `python -I lab/nemochonk.py run ... --picks` writes the reference's; --kept every attention block's kept
 //!       positions as a byte a position seen (1 kept), as its `--sparse`.
 //!
-//!   engine nemo write MODEL.gguf PROMPT.bin COUNT [--drafts N]
-//!       As `engine glm write`: greedy writing with drafts copied from the context, the text the same for every N.
+//!   engine nemo write MODEL.gguf PROMPT.bin COUNT [--drafts N] [--mtp [--mtp-file MTP.gguf]]
+//!       As `engine glm write`: greedy writing with drafts copied from the context, or from the MTP block with --mtp
+//!       (the file's own, or the converter's --mtp export), the text the same for every N.
 //!
 //! `engine glm compare` and `engine glm picks` compare two runs' logits and picks.
 
@@ -37,9 +38,12 @@ pub fn command(args: &[String]) -> io::Result<()> {
             let mut m = Nemo::open(Path::new(&args[2])).map_err(bad)?;
             let (p, ram) = crate::litegpu::from_args(args).map_err(bad)?;
             crate::glm4lite::command::report(&m.use_products(p, ram));
+            if args.iter().any(|a| a == "--mtp") {
+                m.use_mtp(flag("--mtp-file").as_deref().map(Path::new)).map_err(bad)?;
+            }
             crate::glm4lite::command::write_cmd(&mut m, args)
         }
-        _ => Err(bad("usage: engine nemo info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] [--kept K.bin] | write MODEL PROMPT.bin COUNT [--drafts N]".into())),
+        _ => Err(bad("usage: engine nemo info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] [--kept K.bin] | write MODEL PROMPT.bin COUNT [--drafts N] [--mtp [--mtp-file MTP.gguf]]".into())),
     }
 }
 

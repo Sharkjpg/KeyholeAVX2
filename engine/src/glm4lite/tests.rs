@@ -393,3 +393,38 @@ fn the_rotation_is_ggmls_norm_rope() {
     let scale = 1_000_000f32.powf(-2.0 / 64.0);
     assert_eq!(t[1], ((3.0 * scale).cos(), (3.0 * scale).sin()));
 }
+
+/// The MTP block's cache is kept as one batch would keep it whatever the passes and the drafts taken back (`back`): the
+/// drafts after a run of passes are the drafts after the same tokens run at once, the block's keys the same bits; and
+/// the text is the same with the block's drafts as without.
+#[test]
+fn the_drafting_block_keeps_its_cache_as_one_batch() {
+    let path = tiny_model("mtp", &Tiny { nextn: 1, ..Tiny::default() }, 41);
+    let toks = tokens(40, 512, 42);
+    let mut a = Glm::open(&path).unwrap();
+    a.use_mtp().unwrap();
+    a.run(&toks[..10]);
+    a.run(&toks[10..20]);
+    a.back(15);
+    a.run(&toks[15..30]);
+    let da = a.mtp_drafts(toks[30], 4);
+    let mut b = Glm::open(&path).unwrap();
+    b.use_mtp().unwrap();
+    b.run(&toks[..30]);
+    let db = b.mtp_drafts(toks[30], 4);
+    assert_eq!(da, db);
+    let (ka, kb) = (a.mtp.as_ref().unwrap().keys_bits(), b.mtp.as_ref().unwrap().keys_bits());
+    assert_eq!(ka.len(), 29 * a.cfg.key_len());
+    assert_eq!(ka, kb);
+    let plain = {
+        let mut m = Glm::open(&path).unwrap();
+        crate::copydraft::write(&mut m, &toks[..20], 24, 0)
+    };
+    let mut m = Glm::open(&path).unwrap();
+    m.use_mtp().unwrap();
+    let drafted = crate::copydraft::write(&mut m, &toks[..20], 24, 3);
+    assert_eq!(plain.tokens, drafted.tokens);
+    let bits = |rows: &[Vec<f32>]| rows.iter().flatten().map(|v| v.to_bits()).collect::<Vec<u32>>();
+    assert_eq!(bits(&plain.logits), bits(&drafted.logits));
+    assert!(drafted.drafted > 0);
+}

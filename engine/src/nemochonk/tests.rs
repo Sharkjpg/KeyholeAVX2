@@ -20,11 +20,13 @@ pub struct Tiny {
     /// The latent and the experts' width (128 each by default; 256 for products the GPU's kernel takes).
     pub lat: usize,
     pub fe: usize,
+    /// A drafting block (MTP) after the others, as the converter writes it.
+    pub mtp: bool,
 }
 
 impl Default for Tiny {
     fn default() -> Tiny {
-        Tiny { pattern: "M*EMEM-*E", top_k: 4, experts: 16, used: 4, decay_min: None, lat: 128, fe: 128 }
+        Tiny { pattern: "M*EMEM-*E", top_k: 4, experts: 16, used: 4, decay_min: None, lat: 128, fe: 128, mtp: false }
     }
 }
 
@@ -76,7 +78,11 @@ pub fn tiny_model(name: &str, t: &Tiny, seed: u64) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("keyhole-nemo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.gguf"));
-    let blocks = blocks_of(t.pattern).unwrap();
+    let mut blocks = blocks_of(t.pattern).unwrap();
+    let trunk = blocks.len();
+    if t.mtp {
+        blocks.push((Mixer::Attention, Feed::Moe));
+    }
     let (w, hg, hq, hdim, ih, idim, lat, fe, ff, vocab) = (256usize, 2usize, 4usize, 64usize, 2usize, 32usize, t.lat, t.fe, 256usize, 512usize);
     let (ds, dv, upd) = (128usize, 64usize, 3usize);
     let e = t.experts;
@@ -115,6 +121,9 @@ pub fn tiny_model(name: &str, t: &Tiny, seed: u64) -> PathBuf {
     if let Some(d) = t.decay_min {
         settings.push(s("ssm.decay_min", Val::F32(d)));
     }
+    if t.mtp {
+        settings.push(s("nextn_predict_layers", Val::U32(1)));
+    }
     let mut ts: Tensors = vec![];
     let tv = &mut ts;
     tv.push(("token_embd.weight".into(), vec![w as u64, vocab as u64], gguf::F32, f32s(&mut r, w * vocab, 1.0)));
@@ -123,8 +132,16 @@ pub fn tiny_model(name: &str, t: &Tiny, seed: u64) -> PathBuf {
     vector(tv, "hc_head_read.weight".into(), (0..3).flat_map(|_| sig(r.normal()).to_le_bytes()).collect());
     for (il, &(m, ffk)) in blocks.iter().enumerate() {
         let p = format!("blk.{il}.");
+        let draft = il >= trunk;
         vector(tv, format!("{p}attn_norm.weight"), around(&mut r, w, 1.0, 0.1));
-        streams(&mut r, tv, &p, "attn");
+        if draft {
+            mat(&mut r, tv, format!("{p}nextn.eh_proj.weight"), 2 * w, w);
+            vector(tv, format!("{p}nextn.enorm.weight"), around(&mut r, w, 1.0, 0.1));
+            vector(tv, format!("{p}nextn.hnorm.weight"), around(&mut r, w, 1.0, 0.1));
+            vector(tv, format!("{p}nextn.shared_head_norm.weight"), around(&mut r, w, 1.0, 0.1));
+        } else {
+            streams(&mut r, tv, &p, "attn");
+        }
         match m {
             Mixer::Gdp => {
                 let (d, v) = (ds * hg, dv * hg);
@@ -159,13 +176,17 @@ pub fn tiny_model(name: &str, t: &Tiny, seed: u64) -> PathBuf {
             continue;
         }
         vector(tv, format!("{p}ffn_norm.weight"), around(&mut r, w, 1.0, 0.1));
-        streams(&mut r, tv, &p, "ffn");
+        if !draft {
+            streams(&mut r, tv, &p, "ffn");
+        }
         if ffk == Feed::Dense {
             mat(&mut r, tv, format!("{p}ffn_up.weight"), w, ff);
             mat(&mut r, tv, format!("{p}ffn_down.weight"), ff, w);
             continue;
         }
-        vector(tv, format!("{p}hc_moe_read.weight"), (0..3).flat_map(|_| sig(r.normal()).to_le_bytes()).collect());
+        if !draft {
+            vector(tv, format!("{p}hc_moe_read.weight"), (0..3).flat_map(|_| sig(r.normal()).to_le_bytes()).collect());
+        }
         vector(tv, format!("{p}ffn_pre_exp_norm.weight"), around(&mut r, w, 1.0, 0.1));
         tv.push((format!("{p}ffn_gate_inp.weight"), vec![w as u64, e as u64], gguf::F32, f32s(&mut r, w * e, 2.0 / (w as f32).sqrt())));
         vector(tv, format!("{p}exp_probs_b.bias"), f32s(&mut r, e, 0.05));
@@ -368,4 +389,39 @@ fn files_it_does_not_compute_are_refused() {
     let mut g = gguf::read(&path).unwrap();
     g.strings.insert("general.architecture".into(), "qwen4exp".into());
     assert!(Nemo::from(&g).is_err());
+}
+
+/// The MTP block's cache is kept as one batch would keep it whatever the passes and the drafts taken back: drafts after a
+/// run of passes, some refused (a state restored, the kept tokens run again), are the drafts after the same tokens run
+/// at once, and the block's keys the same bits; and the text is the same with the block's drafts as without.
+#[test]
+fn the_drafting_block_keeps_its_cache_as_one_batch() {
+    let path = tiny_model("mtp", &Tiny { mtp: true, ..Tiny::default() }, 31);
+    let toks = tokens(40, 32);
+    let mut a = Nemo::open(&path).unwrap();
+    a.use_mtp(None).unwrap();
+    a.run(&toks[..10]);
+    let s = a.snapshot();
+    a.run(&toks[10..20]);
+    a.restore(s);
+    a.run(&toks[10..15]);
+    a.run(&toks[15..30]);
+    let da = a.mtp_drafts(toks[30], 4);
+    let mut b = Nemo::open(&path).unwrap();
+    b.use_mtp(None).unwrap();
+    b.run(&toks[..30]);
+    let db = b.mtp_drafts(toks[30], 4);
+    assert_eq!(da, db);
+    assert_eq!((a.state.mtp_len, a.state.mtp_keys.len()), (29, 29 * 64));
+    assert_eq!(bits(&[a.state.mtp_keys.clone(), a.state.mtp_values.clone(), a.state.mtp_ikeys.clone(), a.state.last_h.clone()]), bits(&[b.state.mtp_keys.clone(), b.state.mtp_values.clone(), b.state.mtp_ikeys.clone(), b.state.last_h.clone()]));
+    let plain = {
+        let mut m = Nemo::open(&path).unwrap();
+        crate::copydraft::write(&mut m, &toks[..20], 24, 0)
+    };
+    let mut m = Nemo::open(&path).unwrap();
+    m.use_mtp(None).unwrap();
+    let drafted = crate::copydraft::write(&mut m, &toks[..20], 24, 3);
+    assert_eq!(plain.tokens, drafted.tokens);
+    assert_eq!(bits(&plain.logits), bits(&drafted.logits));
+    assert!(drafted.drafted > 0);
 }

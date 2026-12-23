@@ -36,6 +36,7 @@ ap.add_argument("--type", default="f32")
 ap.add_argument("--decay-min", type=float, default=None)
 ap.add_argument("--bias-space", default="score")
 ap.add_argument("--exp-type", default="mxfp4", help="mxfp4, or f32 to tell the format from the graph")
+ap.add_argument("--mtp", action="store_true", help="a drafting block (MTP) after the others, as the converter writes it")
 a = ap.parse_args()
 sys.path.insert(0, a.llama + "/gguf-py")
 import gguf
@@ -43,11 +44,15 @@ import gguf
 rng = np.random.default_rng(a.seed)
 blocks = a.pattern.split(",")
 NL = len(blocks)
+if a.mtp:
+    blocks = blocks + ["*E"]
 W, HG, HQ, HD = a.width, a.gdp_heads, a.heads, a.head_dim
 DS, DV, R, K = 128, 64, 3, 4
 E, LAT, FE, FF = a.experts, a.latent, a.ff_exp, a.ff
 w = gguf.GGUFWriter(a.out, "nemochonk")
-w.add_block_count(NL)
+w.add_block_count(len(blocks))
+if a.mtp:
+    w.add_nextn_predict_layers(1)
 w.add_context_length(8192)
 w.add_embedding_length(W)
 w.add_feed_forward_length([FF if b.endswith("-") else 0 for b in blocks])
@@ -146,10 +151,17 @@ mat("output.weight", a.vocab, W)
 stream("hc_head_read.weight", "read")
 for il, b in enumerate(blocks):
     p = f"blk.{il}."
+    draft = il >= NL
     norm(p + "attn_norm.weight", W)
-    stream(p + "hc_attn_read.weight", "read")
-    stream(p + "hc_attn_write.weight", "write")
-    stream(p + "hc_attn_mix.weight", "mix")
+    if draft:
+        mat(p + "nextn.eh_proj.weight", W, 2 * W)
+        norm(p + "nextn.enorm.weight", W)
+        norm(p + "nextn.hnorm.weight", W)
+        norm(p + "nextn.shared_head_norm.weight", W)
+    else:
+        stream(p + "hc_attn_read.weight", "read")
+        stream(p + "hc_attn_write.weight", "write")
+        stream(p + "hc_attn_mix.weight", "mix")
     if b.startswith("M"):
         D, V = DS * HG, DV * HG
         mat(p + "attn_q.weight", D, W)
@@ -176,14 +188,16 @@ for il, b in enumerate(blocks):
     if len(b) == 1:
         continue
     norm(p + "ffn_norm.weight", W)
-    stream(p + "hc_ffn_read.weight", "read")
-    stream(p + "hc_ffn_write.weight", "write")
-    stream(p + "hc_ffn_mix.weight", "mix")
+    if not draft:
+        stream(p + "hc_ffn_read.weight", "read")
+        stream(p + "hc_ffn_write.weight", "write")
+        stream(p + "hc_ffn_mix.weight", "mix")
     if b.endswith("-"):
         mat(p + "ffn_up.weight", FF, W)
         mat(p + "ffn_down.weight", W, FF)
     else:
-        stream(p + "hc_moe_read.weight", "read")
+        if not draft:
+            stream(p + "hc_moe_read.weight", "read")
         norm(p + "ffn_pre_exp_norm.weight", W)
         mat(p + "ffn_gate_inp.weight", E, W, scale=2.0 / np.sqrt(W), force32=True)
         w.add_tensor(p + "exp_probs_b.bias", (0.05 * rng.standard_normal(E)).astype(np.float32))
