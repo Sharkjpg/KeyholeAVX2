@@ -65,13 +65,29 @@ pub struct Written {
 
 /// Writes `count` tokens after `prompt` greedily, copying up to `most` drafts a pass (0: one token a pass).
 pub fn write<M: Drafted>(m: &mut M, prompt: &[u32], count: usize, most: usize) -> Written {
+    write_each(m, prompt, count, most, true, &mut |_| true).0
+}
+
+/// `write`, each token given to `on` as it is written, in order; writing stops after a token `on` gives false for (a
+/// stop token, a client gone). `logits`: whether to keep every token's logits. Also gives how many of the written tokens
+/// the model has run, its state then the prompt's and theirs: the last token written is run only when drafts after it
+/// were (and stays, the state being cut back to the kept tokens).
+pub fn write_each<M: Drafted>(m: &mut M, prompt: &[u32], count: usize, most: usize, logits: bool, on: &mut dyn FnMut(u32) -> bool) -> (Written, usize) {
     assert!(!prompt.is_empty());
     let mut w = Written::default();
+    if count == 0 {
+        return (w, 0);
+    }
     let first = m.run(prompt).pop().unwrap();
     let mut context = prompt.to_vec();
     let mut next = pick(&first);
     w.tokens.push(next);
-    w.logits.push(first);
+    if logits {
+        w.logits.push(first);
+    }
+    if !on(next) {
+        return (w, 0);
+    }
     while w.tokens.len() < count {
         context.push(next);
         let drafts = if most > 0 { copy(&context, most.min(count - w.tokens.len())) } else { vec![] };
@@ -82,27 +98,38 @@ pub fn write<M: Drafted>(m: &mut M, prompt: &[u32], count: usize, most: usize) -
         w.passes += 1;
         w.drafted += drafts.len();
         // Keep each draft while it is the token the model picks after the one before it.
-        let mut kept = 0;
+        let (mut kept, mut stop) = (0, false);
         while kept < drafts.len() && pick(&rows[kept]) == drafts[kept] && w.tokens.len() < count {
             w.tokens.push(drafts[kept]);
-            w.logits.push(rows[kept].clone());
+            if logits {
+                w.logits.push(rows[kept].clone());
+            }
             context.push(drafts[kept]);
             kept += 1;
+            if !on(drafts[kept - 1]) {
+                stop = true;
+                break;
+            }
         }
         w.kept += kept;
         if kept < drafts.len() {
             m.keep(mark, &pass[..kept + 1]);
         }
-        if w.tokens.len() >= count {
-            break;
+        if stop || w.tokens.len() >= count {
+            let ran = w.tokens.len();
+            return (w, ran);
         }
         next = pick(&rows[kept]);
         w.tokens.push(next);
-        w.logits.push(rows[kept].clone());
+        if logits {
+            w.logits.push(rows[kept].clone());
+        }
+        if !on(next) {
+            break;
+        }
     }
-    w.tokens.truncate(count);
-    w.logits.truncate(count);
-    w
+    let ran = w.tokens.len() - 1;
+    (w, ran)
 }
 
 impl Drafted for crate::glm4lite::Glm {

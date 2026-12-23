@@ -345,7 +345,7 @@ pub fn nemo(r: &Request) -> Result<Vec<Part>, String> {
                 results.push(m);
                 if last {
                     let ids: Vec<&str> = calls.iter().map(|c| c.id.as_str()).collect();
-                    let mut put = |o: &mut Out, res: &Msg| -> Result<(), String> {
+                    let put = |o: &mut Out, res: &Msg| -> Result<(), String> {
                         o.t("[TOOL_RESULTS]");
                         nemo_content(o, res, &mut false)?;
                         o.t("[/TOOL_RESULTS]");

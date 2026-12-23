@@ -32,6 +32,8 @@
 //!       families of commands that take another architecture than qwen4exp.
 //!
 //!   engine nemo info | run | write ...
+//!   engine lite serve MODEL.gguf [--port P] [--drafts N] [--gpu] ... | prompt MODEL.gguf REQUESTS.json
+//!       An OpenAI-compatible chat server for GLM-4.7-Flash and NemoChonk-Nano (liteserve.rs).
 //!       NemoChonk-Nano (llama.cpp's nemochonk architecture) on the CPU, exact (nemochonk.rs, nemochonk/command.rs);
 //!       `engine glm compare` and `engine glm picks` compare its runs too.
 //!
@@ -174,6 +176,7 @@ fn run() -> io::Result<()> {
         Some("vision") => keyhole_engine::qwen4_vision::command(&args),
         Some("glm") => keyhole_engine::glm4lite::command::command(&args),
         Some("nemo") => keyhole_engine::nemochonk::command::command(&args),
+        Some("lite") => keyhole_engine::liteserve::command(&args),
         Some("make") => keyhole_engine::make::command(&args),
         Some("job") => job(&args),
         Some("gpu") if args.len() == 1 => gpu(),
@@ -209,6 +212,7 @@ fn run() -> io::Result<()> {
             eprintln!("       engine vision ...   (qwen4_vision.rs)");
             eprintln!("       engine glm info | run | write | compare | picks ...   (GLM-4.7-Flash on the CPU: glm4lite/command.rs)");
             eprintln!("       engine nemo info | run | write ...   (NemoChonk-Nano on the CPU: nemochonk/command.rs)");
+            eprintln!("       engine lite serve MODEL.gguf [--port P] [--drafts N] [--gpu] ...   (GLM-4.7-Flash and NemoChonk-Nano chat server: liteserve.rs)");
             eprintln!("       engine tokens MODEL.gguf TEXT|@FILE [OUT.bin]");
             eprintln!("       engine tokcheck MODEL.gguf FILE.bin...");
             eprintln!("       engine chat MODEL.gguf WARM.bin [--reasoning none|low|medium|high|xhigh] [--temperature T] [--top-p P] [--top-k K] [--seed S] [--tokens N] [--show-reasoning] [--ctx N] ...");

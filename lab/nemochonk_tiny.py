@@ -17,6 +17,7 @@ import numpy as np
 ap = argparse.ArgumentParser()
 ap.add_argument("llama"); ap.add_argument("out")
 ap.add_argument("--seed", type=int, default=1)
+ap.add_argument("--chat", action="store_true", help="the chat format's special tokens and the real pre-tokenizer, for `engine lite serve`")
 ap.add_argument("--pattern", default="M,M-,ME,*E,ME,*E")
 ap.add_argument("--width", type=int, default=256)
 ap.add_argument("--gdp-heads", type=int, default=2)
@@ -85,13 +86,20 @@ for b in range(256):
         bs.append(b); cs.append(256 + n); n += 1
 byte_tok = {b: chr(c) for b, c in zip(bs, cs)}
 tokens = [byte_tok[b] for b in range(256)] + ["\u0120\u0120"] + [f"<x{i}>" for i in range(a.vocab - 257)]
+types = [1] * a.vocab
+SPECIALS = ["<unk>", "<s>", "</s>", "[INST]", "[/INST]", "[AVAILABLE_TOOLS]", "[/AVAILABLE_TOOLS]", "[TOOL_RESULTS]", "[/TOOL_RESULTS]", "[TOOL_CALLS]", "[ARGS]", "[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]", "[THINK]", "[/THINK]", "[MODEL_SETTINGS]", "[/MODEL_SETTINGS]"]
+if a.chat:  # the format's tokens in place of the first extra ones, control tokens as the real vocabulary's
+    for i, t in enumerate(SPECIALS):
+        tokens[257 + i], types[257 + i] = t, 3
 w.add_tokenizer_model("gpt2")
-w.add_tokenizer_pre("default")
+w.add_tokenizer_pre("tekken" if a.chat else "default")
 w.add_token_list(tokens)
-w.add_token_types([1] * a.vocab)
+w.add_token_types(types)
 w.add_token_merges(["\u0120 \u0120"])
-w.add_bos_token_id(0)
-w.add_eos_token_id(1)
+w.add_bos_token_id(tokens.index("<s>") if a.chat else 0)
+w.add_eos_token_id(tokens.index("</s>") if a.chat else 1)
+if a.chat:
+    w.add_add_bos_token(True)
 
 qtype = {"f32": gguf.GGMLQuantizationType.F32, "f16": gguf.GGMLQuantizationType.F16, "q8_0": gguf.GGMLQuantizationType.Q8_0}[a.type]
 
