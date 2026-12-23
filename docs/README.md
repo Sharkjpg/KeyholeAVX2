@@ -21,6 +21,7 @@ today", which says what still stands and which of its sections a later one overt
 | [qwen4-vision.md](qwen4-vision.md) | Pictures: the vision part and how its rows join the text | reference, long |
 | [qwen4-35b.md](qwen4-35b.md) | Qwen4-35B-A3B, Flash-Next's architecture smaller: its files, what differs, its chat format, its gate, its 4-bit-experts and uncensored files | reference |
 | [glm47-flash.md](glm47-flash.md) | GLM-4.7-Flash (llama.cpp's deepseek2 file): the model, its exact CPU path and `engine glm`, its pre-tokenizer, where its weights would sit, and what is not done yet | reference |
+| [nemochonk-nano.md](nemochonk-nano.md) | NemoChonk-Nano (llama.cpp's nemochonk file): the model, its exact CPU path and `engine nemo`, MXFP4, the indexer's choice among ties, and what is not done yet | reference |
 | [custom-models.md](custom-models.md) | Other people's files of the same models (fine-tunes): the n-gram table apart (`--ple`), packings repacked as they load, the drafting head chosen (`--mtp`), `engine inspect` | how things are |
 | [quants.md](quants.md) | unsloth's GGUF files of Qwen4-35B-A3B (UD-IQ4_XS, UD-Q4_K_M and _XL, UD-Q5_K_M and _XL, UD-Q6_K_XL), and the files with packings under 4 bits (three more of unsloth's, ISTA-DASLab's GSQ-RCO builds): what they hold, how close and how fast each is, how to run them | how things are |
 | [prior-art.md](prior-art.md) | Who had each idea first, with sources | reference, very long: search it |

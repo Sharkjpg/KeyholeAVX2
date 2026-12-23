@@ -7,7 +7,8 @@
 #   bash scripts/verify_glm47_nemochonk.sh llama         # llama.cpp at the commit the records name, CPU, and the lab's tools
 #   bash scripts/verify_glm47_nemochonk.sh engine        # the engine and every unit test, the GPU's included
 #   bash scripts/verify_glm47_nemochonk.sh glm           # GLM-4.7-Flash's gates against llama.cpp and the lab
-#   bash scripts/verify_glm47_nemochonk.sh all
+#   bash scripts/verify_glm47_nemochonk.sh nemochonk     # NemoChonk-Nano's (feat/nemochonk-nano; NEMOCHONK=1 downloads it)
+#   bash scripts/verify_glm47_nemochonk.sh all           # all of the above; NemoChonk's only with NEMOCHONK=1
 #
 # Everything it writes goes to $OUT (results/cache/verify by default; not in git), and every number it prints is
 # measured there: the summary's TBD lines are filled from those outputs by hand, never by guess.
@@ -114,7 +115,56 @@ TXT
 }
 
 nemochonk() {
-    echo "NemoChonk's checks are on its branch (feat/nemochonk-nano): docs/nemochonk.md there says what they are."
+    [ -f "$NEMO" ] || { echo "no $NEMO: run NEMOCHONK=1 bash $0 download"; exit 1; }
+    local V=${NEMO_VOCAB:-262144} MOE=${NEMO_MOE_BLOCKS:-28} USED=${NEMO_USED:-10}
+    say "NemoChonk-Nano: the file (both parts), its blocks and packings"
+    $E nemo info "$NEMO" | log
+    say "NemoChonk-Nano: the prompts, cut by llama.cpp (the engine has no tekken pre-tokenizer yet: docs/nemochonk-nano.md)"
+    printf 'The history of the printing press begins in the fifteenth century, when' > "$OUT/nemo-prose.txt"
+    sed -n 1,40p engine/src/nemochonk.rs > "$OUT/nemo-code.txt"
+    for p in prose code; do
+        "$LLAMA_DIR/build-cpu/bin/llama-tokenize" -m "$NEMO" -f "$OUT/nemo-$p.txt" --ids --log-disable 2>/dev/null | tail -1 \
+            | python3 -c "import json,struct,sys; ids=json.load(sys.stdin); open(sys.argv[1],'wb').write(struct.pack(f'<{len(ids)}I',*ids)); print(sys.argv[1], len(ids), 'tokens')" "$OUT/nemo-$p.bin" | log
+    done
+    say "NemoChonk-Nano: llama.cpp's logits (CPU, caches in f32) against the engine's exact path"
+    for p in prose code; do
+        "$OUT/llama_logits" "$NEMO" "$OUT/nemo-$p.bin" "$OUT/nemo-$p.llama.bin" 2>/dev/null
+        $E nemo run "$NEMO" "$OUT/nemo-$p.bin" "$OUT/nemo-$p.engine.bin" --picks "$OUT/nemo-$p.engine-picks.bin" 2>&1 | tail -4 | log
+        $E glm compare "$OUT/nemo-$p.llama.bin" "$OUT/nemo-$p.engine.bin" $V | log
+    done
+    say "NemoChonk-Nano: the gate on the prose prompt against the lab's 32-bit reference (slow: numpy), and with llama.cpp's Q8_0 rounding of the experts' inputs"
+    $PY lab/nemochonk.py run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/nemo-prose.lab.bin" --picks "$OUT/nemo-prose.lab-picks.bin" | log
+    $E glm compare "$OUT/nemo-prose.lab.bin" "$OUT/nemo-prose.engine.bin" $V | log      # KL about 1e-9 or less
+    $E glm picks "$OUT/nemo-prose.lab-picks.bin" "$OUT/nemo-prose.engine-picks.bin" $MOE $USED | log   # 28 MoE blocks, 10 picks
+    $PY lab/nemochonk.py run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/nemo-prose.lab-like.bin" --like-llama-cpu | log
+    $E glm compare "$OUT/nemo-prose.llama.bin" "$OUT/nemo-prose.lab-like.bin" $V | log   # small where the experts are MXFP4
+    say "NemoChonk-Nano: a batch gives a step's bits (the hashes must be one), and AVX2's and the plain path's are AVX-512's"
+    for b in 1 7; do $E nemo run "$NEMO" "$OUT/nemo-code.bin" "$OUT/x.bin" --batch $b 2>/dev/null | tail -1 | log; done
+    $E nemo run "$NEMO" "$OUT/nemo-code.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
+    KEYHOLE_SIMD=avx2 $E nemo run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
+    KEYHOLE_SIMD=scalar $E nemo run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
+    $E nemo run "$NEMO" "$OUT/nemo-prose.bin" "$OUT/x.bin" 2>/dev/null | tail -1 | log
+    if [ "${NEMO_LONG:-0}" = 1 ]; then
+        say "NemoChonk-Nano: past 2,048 positions, where the indexer starts to choose (slow: some 2,500 positions on the exact path)"
+        head -c 10000 docs/architecture.md > "$OUT/nemo-long.txt"
+        "$LLAMA_DIR/build-cpu/bin/llama-tokenize" -m "$NEMO" -f "$OUT/nemo-long.txt" --ids --log-disable 2>/dev/null | tail -1 \
+            | python3 -c "import json,struct,sys; ids=json.load(sys.stdin); open(sys.argv[1],'wb').write(struct.pack(f'<{len(ids)}I',*ids)); print(sys.argv[1], len(ids), 'tokens')" "$OUT/nemo-long.bin" | log
+        "$OUT/llama_logits" "$NEMO" "$OUT/nemo-long.bin" "$OUT/nemo-long.llama.bin" 2>/dev/null
+        $E nemo run "$NEMO" "$OUT/nemo-long.bin" "$OUT/nemo-long.engine.bin" 2>&1 | tail -3 | log
+        $E glm compare "$OUT/nemo-long.llama.bin" "$OUT/nemo-long.engine.bin" $V | log
+    fi
+    say "NemoChonk-Nano: summary (fill from the lines above; nothing here is measured until it is)"
+    cat <<'TXT' | log
+  the file: NemoChonk-Nano's numbers, its experts' packing:   TBD (engine nemo info)
+  picks the same as the lab's (prose):                         TBD of TBD
+  KL from the lab's reference (prose):                         TBD (gate: about 1e-9)
+  llama.cpp against the lab with its Q8_0 rounding (prose):    TBD
+  the same most likely token as llama.cpp (2 prompts):         TBD of TBD, margins where not: TBD
+  hashes of --batch 1, 7 and whole; AVX2, plain, AVX-512:      TBD (must be one each)
+  the indexer's ties decided by ggml's heap order (long):      TBD (NEMO_LONG=1)
+  exact CPU path, seconds a position (not the fast path):      TBD
+  tok/s of a GPU path:                                         not written yet (docs/nemochonk-nano.md, "What is not done")
+TXT
 }
 
 case "${1:-all}" in
@@ -123,6 +173,6 @@ case "${1:-all}" in
     engine) engine ;;
     glm) glm ;;
     nemochonk) nemochonk ;;
-    all) download; llama; engine; glm ;;
+    all) download; llama; engine; glm; if [ "${NEMOCHONK:-0}" = 1 ]; then nemochonk; fi ;;
     *) sed -n 2,13p "$0"; exit 2 ;;
 esac

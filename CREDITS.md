@@ -23,6 +23,7 @@ possible.
 | **gpt-oss-120b, gpt-oss-20b** (run by the engine until 2026-12-04; `results/archive/engine.md`) | OpenAI (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`); GGUF by ggml-org, "automatically converted using https://github.com/ggml-org/convert", as the cards downloaded with the files state | `ggml-org/gpt-oss-120b-GGUF`, `ggml-org/gpt-oss-20b-GGUF`, MXFP4 | Apache-2.0 on OpenAI's cards, and on the GGUF repositories' cards as downloaded with the files | the second model family the engine runs (`engine/src/model.rs`, `batch.rs`, `harmony.rs`) |
 | **OLMoE-1B-7B-0125** | the Allen Institute for AI (`allenai`) | the full repository, fp32 | Apache-2.0, as the card downloaded with the files states | the lab's first studies of tricks (`lab/archive/lab.py`, `lab/archive/frontier.py`) |
 | **GLM-4.7-Flash** | Z.ai (`zai-org/GLM-4.7-Flash`); GGUF by Unsloth (`unsloth/GLM-4.7-Flash-GGUF`) | no file of it was read yet: its `config.json` (read 2026-12-23) and llama.cpp's converter and graph for it ([docs/glm47-flash.md](docs/glm47-flash.md)) | MIT, on its card | the engine's exact CPU path for it (`engine/src/glm4lite.rs`), its pre-tokenizer `glm4` (`tokenizer.rs`), `lab/glm4lite.py` |
+| **NemoChonk-Nano-95B-A7B-Preview** | Mistral AI (`mistralai/NemoChonk-Nano-95B-A7B-Preview`); GGUF by Unsloth (`unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`) | no file of it was read yet: its `params.json` (read 2026-12-23) and llama.cpp's converter and graph for it ([docs/nemochonk-nano.md](docs/nemochonk-nano.md)) | not read here: TBD from its card before a file of it is shipped or recommended | the engine's exact CPU path for it (`engine/src/nemochonk.rs`), MXFP4 in `engine/src/glm4lite/mat.rs`, `lab/nemochonk.py` |
 | DFlash 2 draft model | Inco AI (`incoai/Qwen3.8-Flash-Next-DFlash2`; its card cites the DFlash paper of Chen, Liang and Liu) | `dflash-Qwen3.8-Flash-Next-Q4_0.gguf`, from ggml-org's repository | Apache-2.0 | measured once and not pursued |
 | A LoRA adapter for Qwen3.8-Flash-Next | the repository `nazeshinjite/Qwen3.8-Flash-Next-Abliterated-LoRA` | `HUIHUI-V2-Qwen3.8-Flash-Next-LoRA-F32.gguf`, revision `dee8e0177e4e` | tag "other", `qwen-community-1.0`, as its card states | the adapter `KEYHOLE_LORA` was checked with (`results/qwen-lora.md`); not needed to run the engine |
 
@@ -83,6 +84,14 @@ resizes:
   `5c9cd37`); its pre-tokenizer `glm4` in `engine/src/tokenizer.rs` follows `unicode_split_llama3` step for step.
   `lab/llama_logits.cpp` and `lab/llama_split.cpp` call llama.cpp's own functions (`include/llama.h`,
   `src/unicode.h`) as a reference; `lab/glm_tiny.py` writes its small models with llama.cpp's `gguf-py`.
+- NemoChonk-Nano's exact path (`engine/src/nemochonk.rs`) and its lab reference (`lab/nemochonk.py`) compute the model
+  as llama.cpp's `src/models/nemochonk.cpp` (PR #35028), `src/models/delta-net-base.cpp`, `build_moe_ffn` and
+  `build_relu_clamp` in `src/llama-graph.cpp` and ggml-cpu's `ssm_conv`, `gated_delta_net` and `lightning_indexer`
+  compute it, and decode MXFP4 as ggml-quants.c's `dequantize_row_mxfp4` and `ggml_e8m0_to_fp32_half` do (ggml-org
+  `5c9cd37`). `top_k_set` copies the choice of ggml-cpu's `top_k` among equal scores, which is the order of libstdc++'s
+  heap (`std::partial_sort`: `__heap_select`, `__make_heap`, `__adjust_heap`, `__push_heap`, GPL-3.0 with the GCC
+  Runtime Library Exception), written again from its steps, not copied. `lab/nemochonk_tiny.py` writes its small models
+  with llama.cpp's `gguf-py`.
 - The lab's roundings in `lab/qwen4_lossy.py` follow llama.cpp's `quantize_row_q4_0_ref`,
   `quantize_row_q8_0_ref` and `quantize_row_iq4_nl_impl`; `lab/qwen4_finer.py` searches a block's
   scale the same way; and `lab/qwen4.py`'s `q8` rounds a product's input as ggml-cpu's
