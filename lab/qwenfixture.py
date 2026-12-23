@@ -7,7 +7,7 @@
     python -I lab/qwenfixture.py show MODEL.gguf FILE.bin ...            # a file of token sequences as text, to stdout
     python -I lab/qwenfixture.py same A.gguf B.gguf                      # what the text side reads of two files, compared
 
-letters: the classes of characters the pre-tokenizer `qwen35` tells apart (letters and marks, numbers), as
+letters: the classes of characters the pre-tokenizers `qwen35` and `glm4` tell apart (letters and marks, numbers, marks), as
     tables of where they start and stop, from Python's Unicode data (15.0) and the one range Unicode 15.1 added
     (CJK Extension I), which is the version of llama.cpp's own table. Given llama.cpp's `src/unicode-data.cpp`,
     it also says at how many characters the two disagree (none, when this was written).
@@ -83,16 +83,25 @@ def letters(unicode_data=None):
         for (s, f), (e, _) in zip(pairs, pairs[1:]):
             theirs[s:min(e, N_CODEPOINTS)] = bytes([1 if f & 0x14 else 2 if f & 0x2 else 0]) * (min(e, N_CODEPOINTS) - s)
         print(f"// llama.cpp's table and this one disagree at {sum(a != b for a, b in zip(cls, theirs))} code points", file=sys.stderr)
+        their_marks = bytearray(N_CODEPOINTS)
+        for (s, f), (e, _) in zip(pairs, pairs[1:]):
+            their_marks[s:min(e, N_CODEPOINTS)] = bytes([1 if f & 0x10 else 0]) * (min(e, N_CODEPOINTS) - s)
+        mine = [1 if unicodedata.category(chr(c))[0] == "M" else 0 for c in range(N_CODEPOINTS)]
+        print(f"// and on marks at {sum(a != b for a, b in zip(mine, their_marks))} code points", file=sys.stderr)
 
     def table(name, what, b):
         rows = [", ".join(f"0x{x:05X}" for x in b[i:i + 12]) for i in range(0, len(b), 12)]
         return f"/// {what}\npub(super) const {name}: [u32; {len(b)}] = [\n" + "".join(f"    {r},\n" for r in rows) + "];\n"
 
-    print("//! Classes of characters for the pre-tokenizer `qwen35`, in Unicode 15.1, the version of llama.cpp's table.\n"
+    print("//! Classes of characters for the pre-tokenizers `qwen35` and `glm4`, in Unicode 15.1, the version of llama.cpp's table.\n"
           "//! A character is of a class when an odd number of its table's entries are at or below it.\n"
           "//! Written by `python -I lab/qwenfixture.py letters`.\n")
     print(table("LETTERS", "Letters and marks: \\p{L} and \\p{M}.", bounds(cls, 1)))
-    print(table("NUMBERS", "Numbers: \\p{N}.", bounds(cls, 2)), end="")
+    print(table("NUMBERS", "Numbers: \\p{N}.", bounds(cls, 2)))
+    marks = bytearray(N_CODEPOINTS)
+    for c in range(N_CODEPOINTS):
+        marks[c] = 1 if unicodedata.category(chr(c))[0] == "M" else 0
+    print(table("MARKS", "Marks: \\p{M}, which the pre-tokenizer `glm4` (llama.cpp's llama3 split) does not take for letters.", bounds(marks, 1)), end="")
 
 
 REPO = LAB.parent

@@ -1,6 +1,6 @@
 //! Text -> tokens: byte-level BPE from the vocabulary, merges and token types in the model file, with the
 //! pre-tokenizer it names (`tokenizer.ggml.pre`): `qwen35` for Qwen3.8-Flash-Next, `qwen4`
-//! for Qwen4-35B-A3B. Written to give what llama.cpp gives.
+//! for Qwen4-35B-A3B, `glm4` for GLM-4.7-Flash. Written to give what llama.cpp gives.
 //!
 //! The model file of Flash-Next asks for NFC normalization (`tokenizer.ggml.normalizer.nfc`); llama.cpp
 //! applies it to SentencePiece-unigram vocabularies only, not to BPE, and neither does this tokenizer:
@@ -67,10 +67,18 @@ enum Class {
 }
 
 fn class(cs: &[char], i: usize) -> Class {
+    class_by(cs, i, true)
+}
+
+/// `class`, where `marks` says whether a mark (\p{M}) is a letter: `qwen35`'s rule; llama.cpp's llama3 split, which
+/// the pre-tokenizer `glm4` is, takes a mark for neither letter nor number.
+fn class_by(cs: &[char], i: usize, marks: bool) -> Class {
     let Some(&c) = cs.get(i) else { return Class::End };
     let within = |table: &[u32]| table.partition_point(|&b| b <= c as u32) % 2 == 1;
-    if within(&letters::LETTERS) {
+    if within(&letters::LETTERS) && (marks || !within(&letters::MARKS)) {
         Class::Letter
+    } else if within(&letters::MARKS) {
+        Class::Other
     } else if within(&letters::NUMBERS) {
         Class::Number
     } else if c.is_whitespace() {
@@ -99,6 +107,33 @@ pub fn qwen_pieces(text: &str) -> Vec<String> {
 /// took some 50 bytes of RAM, which a text of digits (one a piece) has for each of its bytes: counting the tokens of
 /// 10 MB of them took 0.5 GB.
 pub fn qwen_pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
+    pieces_each_by(text, each, true, 1)
+}
+
+/// The pieces the pre-tokenizer `glm4` (GLM-4.7-Flash's) cuts `text` into, as llama.cpp's `unicode_split_llama3`
+/// does (llama-vocab.cpp: `glm4` is LLAMA_VOCAB_PRE_TYPE_CHATGLM4, whose regex is llama3's): `qwen35`'s rules but
+/// that a word is letters alone (\p{L}+, a mark is punctuation) and a number is up to three digits (\p{N}{1,3}).
+///   (?i:'s|'t|'re|'ve|'m|'ll|'d)
+///   [^\r\n\p{L}\p{N}]?\p{L}+
+///   \p{N}{1,3}
+///    ?[^\s\p{L}\p{N}]+[\r\n]*
+///   \s*[\r\n]+
+///   \s+(?!\S)
+///   \s+
+pub fn glm_pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
+    pieces_each_by(text, each, false, 3)
+}
+
+/// `glm_pieces_each`'s pieces as strings.
+pub fn glm_pieces(text: &str) -> Vec<String> {
+    let mut out = vec![];
+    glm_pieces_each(text, &mut |piece| out.push(piece.to_string()));
+    out
+}
+
+/// The two splits' one loop: `marks` whether a mark is a letter, `digits` the most numbers a piece takes.
+fn pieces_each_by(text: &str, each: &mut dyn FnMut(&str), marks: bool, digits: usize) {
+    let class = |cs: &[char], i: usize| class_by(cs, i, marks);
     let cs: Vec<char> = text.chars().collect();
     let n = cs.len();
     let (mut start, mut pos, mut at) = (0, 0, 0); // `at`: where the piece begins in `text`, in bytes
@@ -116,7 +151,11 @@ pub fn qwen_pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
             }
             end
         } else if f == Class::Number {
-            pos + 1
+            let mut end = pos + 1;
+            while end - pos < digits && class(&cs, end) == Class::Number {
+                end += 1;
+            }
+            end
         } else if !matches!(if c == ' ' { class(&cs, pos + 1) } else { f }, Class::Space | Class::Letter | Class::Number) {
             let mut end = pos + (c == ' ') as usize;
             while class(&cs, end) == Class::Other {
@@ -142,7 +181,7 @@ pub fn qwen_pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
 
 /// The pre-tokenizers the engine cuts text as (`Tokenizer::new`): the file's `tokenizer.ggml.pre`, and whether it keeps a
 /// run of letters and marks whole (qwen4).
-const PRE: [&str; 2] = ["qwen35", "qwen4"];
+const PRE: [&str; 3] = ["qwen35", "qwen4", "glm4"];
 
 /// Whether `Tokenizer::new` can make the tokenizer of the model in `g`: a vocabulary and its merges, and a pre-tokenizer
 /// the engine knows (`PRE`). Said in words where not, before anything loads: `new` panics on such a file, and a server
@@ -153,8 +192,8 @@ pub fn check(g: &Gguf) -> Result<(), String> {
     }
     match g.strings.get("tokenizer.ggml.pre").map(String::as_str) {
         Some(pre) if PRE.contains(&pre) => Ok(()),
-        Some(pre) => Err(format!("the model file's pre-tokenizer (tokenizer.ggml.pre) is \"{pre}\", which the engine does not know: it cuts text as {} (Qwen4-35B-A3B's and Qwen3.8-Flash-Next's)", PRE.join(" or "))),
-        None => Err(format!("the model file names no pre-tokenizer (tokenizer.ggml.pre): the engine cuts text as {} (Qwen4-35B-A3B's and Qwen3.8-Flash-Next's)", PRE.join(" or "))),
+        Some(pre) => Err(format!("the model file's pre-tokenizer (tokenizer.ggml.pre) is \"{pre}\", which the engine does not know: it cuts text as {} (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's and GLM-4.7-Flash's)", PRE.join(" or "))),
+        None => Err(format!("the model file names no pre-tokenizer (tokenizer.ggml.pre): the engine cuts text as {} (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's and GLM-4.7-Flash's)", PRE.join(" or "))),
     }
 }
 
@@ -171,6 +210,8 @@ impl Tokenizer {
         let (pre, whole) = match g.strings.get("tokenizer.ggml.pre").map(String::as_str) {
             Some("qwen35") => (qwen_pieces_each as fn(&str, &mut dyn FnMut(&str)), false),
             Some("qwen4") => (qwen_pieces_each as fn(&str, &mut dyn FnMut(&str)), true),
+            // GLM-4.7-Flash: llama.cpp sets ignore_merges for `glm4` (llama-vocab.cpp).
+            Some("glm4") => (glm_pieces_each as fn(&str, &mut dyn FnMut(&str)), true),
             _ => unreachable!("`check` takes no other pre-tokenizer"),
         };
         let longest = g.tokens.iter().map(|t| t.chars().count()).max().unwrap_or(1); // a vocabulary character is a byte
@@ -367,7 +408,7 @@ mod tests {
             assert_eq!(check(&g), Ok(()));
         }
         g.strings.insert("tokenizer.ggml.pre".into(), "llama-bpe".into());
-        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 (Qwen4-35B-A3B's and Qwen3.8-Flash-Next's)");
+        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or glm4 (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's and GLM-4.7-Flash's)");
         g.strings.remove("tokenizer.ggml.pre");
         assert!(check(&g).unwrap_err().starts_with("the model file names no pre-tokenizer"));
         g.merges.clear();
@@ -692,5 +733,26 @@ mod tests {
     #[test]
     fn date() {
         assert_eq!(today().len(), 10);
+    }
+
+    /// The pre-tokenizer `glm4` cuts every text of the fixture as llama.cpp's llama3 split does (engine/fixtures/
+    /// glm-pieces.json, from `python -I lab/glm4lite.py pieces`): 421 texts, among them marks, digits past three and
+    /// the chat format's markers. `qwen35`'s split differs from it on those (here, so the fixture tells the two apart).
+    #[test]
+    fn glm4_cuts_as_llama_cpps_llama3_split() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/glm-pieces.json")).unwrap();
+        let crate::json::Json::Array(rows) = crate::json::Json::parse(&text).unwrap() else { panic!("not an array") };
+        let (mut same, mut differ_from_qwen) = (0, 0);
+        for row in &rows {
+            let t = row.get("text").and_then(|t| t.str()).unwrap();
+            let crate::json::Json::Array(want) = row.get("pieces").unwrap() else { panic!("no pieces") };
+            let want: Vec<usize> = want.iter().map(|n| n.number().unwrap() as usize).collect();
+            let got: Vec<usize> = glm_pieces(t).iter().map(String::len).collect();
+            assert_eq!(got, want, "{t:?}");
+            same += 1;
+            differ_from_qwen += (qwen_pieces(t).iter().map(String::len).collect::<Vec<_>>() != want) as usize;
+        }
+        assert_eq!(same, rows.len());
+        assert!(rows.len() >= 400 && differ_from_qwen >= 3, "{} texts, {differ_from_qwen} cut otherwise by qwen35", rows.len());
     }
 }

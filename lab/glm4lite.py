@@ -21,6 +21,12 @@ the file says `general.architecture = deepseek2`, and the graph is src/models/de
     python -I lab/glm4lite.py compare A.bin B.bin VOCAB [--temperature 1]
         Two runs' logits: the largest difference, the positions whose most likely token differs (with the margins
         of both at those positions, so a tie is seen as one), and the mean KL(A || B).
+    python -I lab/glm4lite.py pieces SPLIT.exe OUT.json
+        The pre-tokenizer `glm4`'s pieces of every text of lab/qwenfixture.py (its own texts and the repository's
+        files in chunks) and of a few more that tell it from `qwen35` (marks, runs of digits), as llama.cpp cuts them:
+        SPLIT.exe is a small program built on llama.cpp's src/unicode.cpp that prints `unicode_split_llama3`'s pieces
+        (the recipe is in results/glm47-flash.md). OUT.json (engine/fixtures/glm-pieces.json) is what
+        `cargo test` holds the engine's `glm_pieces` to.
     python -I lab/glm4lite.py selfcheck
 
 A run of a 17.5 GB file reads every layer's fixed weights and four experts' worth of each layer per position, through a
@@ -259,6 +265,35 @@ def compare(a_path, b_path, vocab, temperature=1.0):
     return (ta == tb).all()
 
 
+GLM_TEXTS = [
+    "e\u0301t\u00e9 cafe\u0301 na\u00efve",  # a combining mark after a letter: a piece of its own in llama3's split
+    "\u0928\u092e\u0938\u094d\u0924\u0947 \u0926\u0941\u0928\u093f\u092f\u093e",  # Devanagari: vowel signs are marks
+    "1234567890 12 123 1234 3.14159 0x1F2E3D 2026-12-23",
+    "\u0661\u0662\u0663\u0664 \u0967\u0968\u0969\u096a\u096b",  # other scripts' digits
+    "It's they're we've I'm you'll he'd IT'S",
+    "[gMASK]<sop><|system|>\nYou are a helpful assistant.<|user|>\nhi<|assistant|>\n<think></think>",
+    "fn main() {\r\n    println!(\"{}\", 42);\r\n}\n\n\n\t\tx",
+    "\u4f60\u597d\uff0c\u4e16\u754c\uff01GLM-4.7-Flash \u662f\u4e00\u4e2a\u6a21\u578b\u3002",
+    "\U0001F600\U0001F44D\U0001F3FD \u2764\ufe0f",
+    "   leading spaces and trailing   ",
+]
+
+
+def pieces(split_exe, out):
+    import subprocess
+    lab = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, lab)
+    import qwenfixture
+    texts = GLM_TEXTS + qwenfixture.TEXTS + qwenfixture.repo_chunks()
+    data = b"\0".join(t.encode("utf-8") for t in texts)
+    printed = subprocess.run([split_exe], input=data, capture_output=True, check=True).stdout.decode("utf-8")
+    rows = [line for line in printed.splitlines() if line.startswith("{")]
+    assert len(rows) == len(texts), (len(rows), len(texts))
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("[\n" + ",\n".join(rows) + "\n]\n")
+    print(f"{len(texts)} texts ({len(GLM_TEXTS)} of glm4lite.py's own) cut by llama.cpp's llama3 split into {out}")
+
+
 def selfcheck():
     m = Model.__new__(Model)
     m.dt, m.base, m.eps = np.float32, 1000000.0, 1e-5
@@ -286,6 +321,8 @@ def main(argv):
     elif argv[:1] == ["compare"] and len(argv) >= 4:
         t = float(argv[argv.index("--temperature") + 1]) if "--temperature" in argv else 1.0
         compare(argv[1], argv[2], int(argv[3]), t)
+    elif argv[:1] == ["pieces"] and len(argv) == 3:
+        pieces(argv[1], argv[2])
     elif argv[:1] == ["selfcheck"]:
         selfcheck()
     else:
