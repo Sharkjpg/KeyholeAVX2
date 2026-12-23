@@ -361,7 +361,7 @@ mod tests {
     /// a load: `new` panicked on it, and a server makes its tokenizer after the load.
     #[test]
     fn an_unknown_pre_tokenizer_is_said_before_the_load() {
-        let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens: vec!["a".into(), "b".into()], merges: vec!["a b".into()], token_types: vec![1, 1], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
+        let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), bools: Default::default(), tokens: vec!["a".into(), "b".into()], merges: vec!["a b".into()], token_types: vec![1, 1], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
         for pre in PRE {
             g.strings.insert("tokenizer.ggml.pre".into(), pre.into());
             assert_eq!(check(&g), Ok(()));

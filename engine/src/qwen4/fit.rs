@@ -159,7 +159,7 @@ mod tests {
             }
         }
         names.extend(["blk.1.ple_key.weight", "blk.1.ple_value.weight"].map(String::from));
-        let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens: vec![], merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
+        let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), bools: Default::default(), tokens: vec![], merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
         for name in names {
             let typ = changes.iter().find(|(n, _)| *n == name).map_or(gguf::Q8_0, |(_, t)| *t);
             g.tensors.insert(name, Tensor { dims: vec![256, 4], typ, offset: 0, file: PathBuf::new() });

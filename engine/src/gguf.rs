@@ -105,6 +105,7 @@ pub struct Gguf {
     pub floats: HashMap<String, f64>,     // every float-valued setting
     pub strings: HashMap<String, String>, // every string-valued setting (general.architecture, tokenizer.ggml.pre, ...)
     pub arrays: HashMap<String, Vec<u64>>, // every array of integers but the token types
+    pub bools: HashMap<String, bool>,      // every true-or-false setting (deepseek2.expert_weights_norm, ...)
     pub tokens: Vec<String>,          // the vocabulary, as stored
     pub merges: Vec<String>,          // byte-pair merges, best first, each "left right"
     pub token_types: Vec<u32>,        // per token: 1 normal, 2 unknown, 3 control, 4 user-defined, 6 byte, ...
@@ -355,7 +356,7 @@ impl Header {
         Ok(match t {
             6 => Value::Float(f32::from_le_bytes(b[..4].try_into().unwrap()) as f64),
             12 => Value::Float(f64::from_le_bytes(b)),
-            7 => Value::Other,
+            7 => Value::Bool(b[0] != 0),
             _ => Value::Int(u64::from_le_bytes(b)),
         })
     }
@@ -404,6 +405,7 @@ enum Value {
     Str(String),
     Strings(Vec<String>),
     Ints(Vec<u64>), // an array of integers of any width
+    Bool(bool),
     Other,
 }
 
@@ -441,6 +443,7 @@ pub fn read_split(path: &Path, missing_ok: bool) -> io::Result<(Gguf, Vec<PathBu
             o.floats.into_iter().for_each(|(k, v)| _ = g.floats.entry(k).or_insert(v));
             o.strings.into_iter().for_each(|(k, v)| _ = g.strings.entry(k).or_insert(v));
             o.arrays.into_iter().for_each(|(k, v)| _ = g.arrays.entry(k).or_insert(v));
+            o.bools.into_iter().for_each(|(k, v)| _ = g.bools.entry(k).or_insert(v));
             for (mine, theirs) in [(&mut g.tokens, o.tokens), (&mut g.merges, o.merges)] {
                 if mine.is_empty() {
                     *mine = theirs;
@@ -488,7 +491,7 @@ fn read_file(path: &Path) -> io::Result<Gguf> {
         return Err(invalid(format!("its header counts {n_settings} settings and {n_tensors} tensors, more than its {length} bytes can hold: the file is damaged or not a model's")));
     }
     let (mut ints, mut floats, mut strings, mut tokens) = (HashMap::new(), HashMap::new(), HashMap::new(), vec![]);
-    let (mut merges, mut token_types, mut arrays) = (vec![], vec![], HashMap::new());
+    let (mut merges, mut token_types, mut arrays, mut bools) = (vec![], vec![], HashMap::new(), HashMap::new());
     for _ in 0..n_settings {
         let key = r.string("a setting's name")?;
         let t = r.u32(&key)?;
@@ -500,6 +503,7 @@ fn read_file(path: &Path) -> io::Result<Gguf> {
             Value::Strings(v) if key == "tokenizer.ggml.merges" => merges = v,
             Value::Ints(v) if key == "tokenizer.ggml.token_type" => token_types = v.iter().map(|&t| t as u32).collect(),
             Value::Ints(v) => drop(arrays.insert(key, v)),
+            Value::Bool(v) => drop(bools.insert(key, v)),
             _ => {}
         }
     }
@@ -536,7 +540,7 @@ fn read_file(path: &Path) -> io::Result<Gguf> {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("tensor {name} takes {} bytes from byte {}, and the file ends at byte {length}: it is cut short (is it still downloading?)", t.bytes(), t.offset)));
         }
     }
-    Ok(Gguf { ints, floats, strings, arrays, tokens, merges, token_types, tensors: tensors.into_iter().collect(), taken: HashSet::new(), lora: None, promoted: HashMap::new(), converted: HashMap::new() })
+    Ok(Gguf { ints, floats, strings, arrays, bools, tokens, merges, token_types, tensors: tensors.into_iter().collect(), taken: HashSet::new(), lora: None, promoted: HashMap::new(), converted: HashMap::new() })
 }
 
 #[cfg(test)]

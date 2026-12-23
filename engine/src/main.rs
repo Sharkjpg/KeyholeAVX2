@@ -26,6 +26,11 @@
 //!   engine vision ...
 //!       The vision encoder alone (qwen4_vision.rs).
 //!
+//!   engine glm info | run | compare | picks ...
+//!       GLM-4.7-Flash (llama.cpp's deepseek2 architecture) on the CPU, exact: its file read and checked, the logits
+//!       of a run of tokens, two runs compared (glm4lite.rs, glm4lite/command.rs). The one family of commands that
+//!       takes another architecture than qwen4exp.
+//!
 //!   engine tokens MODEL.gguf TEXT [OUT.bin]
 //!       Prints the tokens of TEXT (@FILE: the text of FILE); special tokens written out in it
 //!       (`<|im_start|>`) are single tokens. With OUT.bin, writes them there too (u32 each), as
@@ -163,6 +168,7 @@ fn run() -> io::Result<()> {
         Some("inspect") if args.len() >= 2 => inspect(Path::new(&args[1]), &args),
         Some("tune") if args.len() >= 2 => cli::tune::tune(&args),
         Some("vision") => keyhole_engine::qwen4_vision::command(&args),
+        Some("glm") => keyhole_engine::glm4lite::command::command(&args),
         Some("make") => keyhole_engine::make::command(&args),
         Some("job") => job(&args),
         Some("gpu") if args.len() == 1 => gpu(),
@@ -196,6 +202,7 @@ fn run() -> io::Result<()> {
             eprintln!("       engine inspect MODEL.gguf [--ple PLE.gguf] [--mtp default|off|FILE | --head FILE] [--vision MMPROJ.gguf] [--warm WARM.bin] [serve's flags] [--json]");
             eprintln!("       engine tune MODEL.gguf [--check | --forget] [--json] [--warm WARM.bin] [--rounds N] [--session-rounds N] [--neighbours] [--search-s S] [serve's flags]   (cli/tune.rs)");
             eprintln!("       engine vision ...   (qwen4_vision.rs)");
+            eprintln!("       engine glm info | run | compare | picks ...   (GLM-4.7-Flash on the CPU: glm4lite/command.rs)");
             eprintln!("       engine tokens MODEL.gguf TEXT|@FILE [OUT.bin]");
             eprintln!("       engine tokcheck MODEL.gguf FILE.bin...");
             eprintln!("       engine chat MODEL.gguf WARM.bin [--reasoning none|low|medium|high|xhigh] [--temperature T] [--top-p P] [--top-k K] [--seed S] [--tokens N] [--show-reasoning] [--ctx N] ...");

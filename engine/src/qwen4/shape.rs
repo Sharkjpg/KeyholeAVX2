@@ -298,7 +298,7 @@ mod tests {
     /// The header of a small qwen4exp as the load reads it: 4 layers (the third an attention layer's, as layer 3 of the
     /// real files is), 8 experts of which 2 a token, a width of 256, the n-gram layer at layer 1, the catalog's packings.
     pub(crate) fn header() -> Gguf {
-        let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens: (0..16).map(|t| t.to_string()).collect(), merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
+        let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), bools: Default::default(), tokens: (0..16).map(|t| t.to_string()).collect(), merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
         g.strings.insert("general.architecture".into(), "qwen4exp".into());
         for (name, n) in [("block_count", 4), ("embedding_length", 256), ("expert_used_count", 2), ("attention.head_count", 4), ("attention.head_count_kv", 2), ("attention.key_length", 256), ("ssm.group_count", 2), ("ssm.time_step_rank", 4), ("ssm.state_size", 128), ("hyper_connection.count", 4), ("hyper_connection.low_rank", 8), ("rope.dimension_count", 64), ("ssm.conv_kernel", 4), ("ple.heads_per_ngram", 4), ("embedding_length_per_layer_input", 32), ("ple.eos_token_id", 1), ("ple.ngram_size", 3), ("ple.conv_kernel", 4), ("attention.indexer.top_k", 2048), ("ple.image_token_id", 2)] {
             g.ints.insert(format!("qwen4exp.{name}"), n);

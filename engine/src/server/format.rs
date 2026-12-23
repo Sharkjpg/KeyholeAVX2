@@ -82,7 +82,7 @@ mod tests {
         let special: Vec<&str> = TOKENS.iter().chain(if pictures { &PICTURE_TOKENS[..] } else { &[] }).copied().filter(|t| *t != left_out).collect();
         tokens.extend(special.iter().map(|t| t.to_string()));
         let token_types = tokens.iter().enumerate().map(|(i, _)| if i >= 2 { 3 } else { 1 }).collect();
-        Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens, merges: vec![], token_types, tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() }
+        Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), bools: Default::default(), tokens, merges: vec![], token_types, tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() }
     }
 
     /// A vocabulary without `<|im_start|>` as a control token (here a plain one) is said before the load: the server
