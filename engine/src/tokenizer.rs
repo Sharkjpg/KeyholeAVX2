@@ -66,11 +66,7 @@ enum Class {
     End,
 }
 
-fn class(cs: &[char], i: usize) -> Class {
-    class_by(cs, i, true)
-}
-
-/// `class`, where `marks` says whether a mark (\p{M}) is a letter: `qwen35`'s rule; llama.cpp's llama3 split, which
+/// The class of character i, where `marks` says whether a mark (\p{M}) is a letter: `qwen35`'s rule; llama.cpp's llama3 split, which
 /// the pre-tokenizer `glm4` is, takes a mark for neither letter nor number.
 fn class_by(cs: &[char], i: usize, marks: bool) -> Class {
     let Some(&c) = cs.get(i) else { return Class::End };
