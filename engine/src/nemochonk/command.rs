@@ -31,9 +31,14 @@ pub fn command(args: &[String]) -> io::Result<()> {
         Some("info") if args.len() >= 3 => info(Path::new(&args[2])),
         Some("run") if args.len() >= 5 => {
             let batch = flag("--batch").map(|b| b.parse::<usize>().map_err(|e| bad(format!("--batch {b}: {e}")))).transpose()?;
-            run(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), batch, flag("--picks").as_deref().map(Path::new), flag("--kept").as_deref().map(Path::new))
+            run(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), batch, flag("--picks").as_deref().map(Path::new), flag("--kept").as_deref().map(Path::new), args)
         }
-        Some("write") if args.len() >= 5 => crate::glm4lite::command::write_cmd(&mut Nemo::open(Path::new(&args[2])).map_err(bad)?, args),
+        Some("write") if args.len() >= 5 => {
+            let mut m = Nemo::open(Path::new(&args[2])).map_err(bad)?;
+            let (p, ram) = crate::litegpu::from_args(args).map_err(bad)?;
+            crate::glm4lite::command::report(&m.use_products(p, ram));
+            crate::glm4lite::command::write_cmd(&mut m, args)
+        }
         _ => Err(bad("usage: engine nemo info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] [--kept K.bin] | write MODEL PROMPT.bin COUNT [--drafts N]".into())),
     }
 }
@@ -87,8 +92,10 @@ fn info(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn run(model: &Path, tokens: &Path, out: &Path, batch: Option<usize>, picks: Option<&Path>, kept: Option<&Path>) -> io::Result<()> {
+fn run(model: &Path, tokens: &Path, out: &Path, batch: Option<usize>, picks: Option<&Path>, kept: Option<&Path>, args: &[String]) -> io::Result<()> {
     let mut m = Nemo::open(model).map_err(bad)?;
+    let (p, ram) = crate::litegpu::from_args(args).map_err(bad)?;
+    crate::glm4lite::command::report(&m.use_products(p, ram));
     m.record = picks.is_some() || kept.is_some();
     let bytes = std::fs::read(tokens)?;
     let toks: Vec<u32> = bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();

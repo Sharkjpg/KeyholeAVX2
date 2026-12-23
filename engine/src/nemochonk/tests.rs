@@ -17,11 +17,14 @@ pub struct Tiny {
     pub experts: usize,
     pub used: usize,
     pub decay_min: Option<f32>,
+    /// The latent and the experts' width (128 each by default; 256 for products the GPU's kernel takes).
+    pub lat: usize,
+    pub fe: usize,
 }
 
 impl Default for Tiny {
     fn default() -> Tiny {
-        Tiny { pattern: "M*EMEM-*E", top_k: 4, experts: 16, used: 4, decay_min: None }
+        Tiny { pattern: "M*EMEM-*E", top_k: 4, experts: 16, used: 4, decay_min: None, lat: 128, fe: 128 }
     }
 }
 
@@ -74,7 +77,7 @@ pub fn tiny_model(name: &str, t: &Tiny, seed: u64) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.gguf"));
     let blocks = blocks_of(t.pattern).unwrap();
-    let (w, hg, hq, hdim, ih, idim, lat, fe, ff, vocab) = (256usize, 2usize, 4usize, 64usize, 2usize, 32usize, 128usize, 128usize, 256usize, 512usize);
+    let (w, hg, hq, hdim, ih, idim, lat, fe, ff, vocab) = (256usize, 2usize, 4usize, 64usize, 2usize, 32usize, t.lat, t.fe, 256usize, 512usize);
     let (ds, dv, upd) = (128usize, 64usize, 3usize);
     let e = t.experts;
     let mut r = Rng::new(seed);

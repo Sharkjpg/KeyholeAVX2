@@ -21,6 +21,7 @@
 //! - `qwen4_vision`: its vision encoder, a picture to the rows the text model reads
 //! - `glm4lite`: GLM-4.7-Flash (llama.cpp's deepseek2 architecture) on the CPU, exact, and its `engine glm` commands
 //! - `nemochonk`: NemoChonk-Nano (llama.cpp's nemochonk architecture) on the CPU, exact, and its `engine nemo` commands
+//! - `litegpu`: those two paths' products on the GPU, their experts of RAM on the CPU beside it, and the tiers
 //! - `copydraft`: greedy writing with drafts copied from the context on those two paths, the text the same without them
 //! - `scores`: with KEYHOLE_SCORES, the router's best experts and their logits, written for a study
 //! - `json`: JSON read and written
@@ -38,6 +39,7 @@ pub mod gguf;
 pub mod glm4lite;
 pub mod nemochonk;
 pub mod copydraft;
+pub mod litegpu;
 pub mod gpu;
 pub mod json;
 pub mod kernels;

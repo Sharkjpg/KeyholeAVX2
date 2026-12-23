@@ -64,6 +64,7 @@ pub mod command;
 pub(crate) mod tests;
 
 use crate::glm4lite::mat::{self, dot16, Bytes, Mat};
+use crate::litegpu::{Act, Placement, Products};
 use crate::glm4lite::{attend_rows, rmsnorm, sigmoid, silu, Picks};
 use crate::gguf::{self, Gguf};
 use std::collections::HashMap;
@@ -446,6 +447,10 @@ pub struct Nemo {
     /// (where ggml's heap, copied by `top_k_set`, decides).
     pub ties: usize,
     pub record: bool,
+    /// Where the products run (`litegpu`): the exact path's order by default.
+    pub prod: Products,
+    /// Every expert's picks so far, MoE block by MoE block (the tiers' counts).
+    pub counts: Vec<u64>,
     _files: Vec<Arc<Bytes>>,
 }
 
@@ -543,6 +548,7 @@ impl Nemo {
                 ffn,
             });
         }
+        let moe_blocks = cfg.blocks.iter().filter(|b| b.1 == Feed::Moe).count();
         let mut m = Nemo {
             embd: mat("token_embd.weight")?,
             out_norm: vec("output_norm.weight")?,
@@ -554,11 +560,52 @@ impl Nemo {
             kept: vec![],
             ties: 0,
             record: false,
+            prod: Products::Exact,
+            counts: vec![],
             _files: files.into_values().collect(),
             cfg,
         };
+        m.counts = vec![0; moe_blocks * m.cfg.experts];
         m.reset();
         Ok(m)
+    }
+
+    /// The model's matrices other than the routed experts (what the GPU holds first), and every routed expert's two.
+    pub fn matrices(&self) -> (Vec<Mat>, Vec<Vec<Mat>>) {
+        let c = &self.cfg;
+        let mut fixed = vec![self.output.clone()];
+        let mut experts = vec![];
+        for l in &self.layers {
+            match &l.mix {
+                Mix::Gdp(g) => fixed.extend([g.q.clone(), g.k.clone(), g.v.clone(), g.o.clone(), g.gate.clone(), g.alpha.clone(), g.beta.clone()]),
+                Mix::Attn(a) => fixed.extend([a.q.clone(), a.k.clone(), a.v.clone(), a.o.clone(), a.iq.clone(), a.ik.clone(), a.iproj.clone()]),
+            }
+            match &l.ffn {
+                Ffn::None => {}
+                Ffn::Dense { up, down } => fixed.extend([up.clone(), down.clone()]),
+                Ffn::Moe { router, down, up, up_exps, down_exps, sh_up, sh_down, .. } => {
+                    fixed.extend([router.clone(), down.clone(), up.clone(), sh_up.clone(), sh_down.clone()]);
+                    experts.extend((0..c.experts).map(|e| vec![up_exps.rows(e * c.ff_exp, c.ff_exp), down_exps.rows(e * c.latent, c.latent)]));
+                }
+            }
+        }
+        (fixed, experts)
+    }
+
+    /// Runs the products on `prod` from now on; with a GPU, its fixed matrices go to VRAM first and the experts to the
+    /// tiers (`ram` bytes for RAM's). Gives the placement, for the moves between requests.
+    pub fn use_products(&mut self, prod: Products, ram: usize) -> Placement {
+        let (fixed, experts) = self.matrices();
+        if let Some(g) = prod.gpu() {
+            fixed.iter().for_each(|w| {
+                g.upload(w);
+            });
+        }
+        let mut p = Placement::new(experts);
+        p.counts = self.counts.clone();
+        p.place(prod.gpu(), ram);
+        self.prod = prod;
+        p
     }
 
     /// Forgets every position.
@@ -608,6 +655,10 @@ impl Nemo {
             .collect();
         let mut picks_here: Vec<Vec<Picks>> = vec![vec![]; n];
         let mut kept_here: Vec<Vec<Vec<u32>>> = vec![vec![]; n];
+        let prod = self.prod.clone();
+        let prod = &prod;
+        let mut counts = std::mem::take(&mut self.counts);
+        let mut moe = 0;
         for (il, l) in self.layers.iter().enumerate() {
             let cur: Vec<Vec<f32>> = s.iter().map(|s| l.attn_s.read(s, &l.attn_norm, c.eps)).collect();
             let routed: Option<Vec<Vec<f32>>> = match &l.ffn {
@@ -615,9 +666,9 @@ impl Nemo {
                 _ => None,
             };
             let u = match &l.mix {
-                Mix::Gdp(g) => gdp(&c, g, &cur, &mut self.state.conv[il], &mut self.state.ssm[il]),
+                Mix::Gdp(g) => gdp(prod, &c, g, &cur, &mut self.state.conv[il], &mut self.state.ssm[il]),
                 Mix::Attn(a) => {
-                    let (u, kept, ties) = attention(&c, a, &cur, start, &mut self.state.keys[il], &mut self.state.values[il], &mut self.state.ikeys[il]);
+                    let (u, kept, ties) = attention(prod, &c, a, &cur, start, &mut self.state.keys[il], &mut self.state.values[il], &mut self.state.ikeys[il]);
                     self.ties += ties;
                     kept.into_iter().enumerate().for_each(|(t, k)| kept_here[t].push(k));
                     u
@@ -628,24 +679,31 @@ impl Nemo {
             let h: Vec<Vec<f32>> = s.iter().map(|s| fs.read(s, &l.ffn_norm, c.eps)).collect();
             let f = match &l.ffn {
                 Ffn::None => unreachable!(),
-                Ffn::Dense { up, down } => relu2_ffn(up, down, &h),
+                Ffn::Dense { up, down } => relu2_ffn(prod, up, down, &h),
                 Ffn::Moe { router, bias, down, up, routed_norm, up_exps, down_exps, sh_up, sh_down, .. } => {
                     let routed = routed.as_ref().unwrap();
-                    let logits = many(router, routed);
+                    let logits = many(prod, router, routed);
                     let picks: Vec<Picks> = logits.iter().map(|lg| crate::glm4lite::pick(lg, bias, c.used, c.norm_w, c.scale)).collect();
-                    let z = many(down, routed);
+                    let z = many(prod, down, routed);
                     let mut outs: Vec<Vec<Vec<f32>>> = vec![vec![vec![]; c.used]; n];
+                    let mut jobs = vec![];
+                    let mut whos = vec![];
                     for e in 0..c.experts {
                         let who: Vec<(usize, usize)> = picks.iter().enumerate().flat_map(|(t, p)| p.ids.iter().position(|&i| i as usize == e).map(|k| (t, k))).collect();
                         if who.is_empty() {
                             continue;
                         }
-                        let (eu, ed) = (up_exps.rows(e * c.ff_exp, c.ff_exp), down_exps.rows(e * c.latent, c.latent));
-                        let zs: Vec<Vec<f32>> = who.iter().map(|&(t, _)| z[t].clone()).collect();
-                        for ((t, k), o) in who.into_iter().zip(relu2_ffn(&eu, &ed, &zs)) {
+                        counts[moe * c.experts + e] += who.len() as u64;
+                        jobs.push((vec![up_exps.rows(e * c.ff_exp, c.ff_exp), down_exps.rows(e * c.latent, c.latent)], who.iter().map(|&(t, _)| z[t].clone()).collect::<Vec<_>>()));
+                        whos.push(who);
+                    }
+                    // The experts of VRAM on the GPU while the CPU computes the others (litegpu::Products::experts).
+                    for (who, out) in whos.into_iter().zip(prod.experts(&jobs, Act::Relu2)) {
+                        for ((t, k), o) in who.into_iter().zip(out) {
                             outs[t][k] = o;
                         }
                     }
+                    moe += 1;
                     let lat: Vec<Vec<f32>> = picks
                         .iter()
                         .enumerate()
@@ -657,31 +715,28 @@ impl Nemo {
                             rmsnorm(&acc, routed_norm, c.eps)
                         })
                         .collect();
-                    let shared = relu2_ffn(sh_up, sh_down, &h);
-                    let back = many(up, &lat);
+                    let shared = relu2_ffn(prod, sh_up, sh_down, &h);
+                    let back = many(prod, up, &lat);
                     picks.into_iter().enumerate().for_each(|(t, p)| picks_here[t].push(p));
                     shared.iter().zip(&back).map(|(s, b)| s.iter().zip(b).map(|(s, b)| s + b).collect()).collect()
                 }
             };
             s.iter_mut().zip(&f).for_each(|(s, f)| fs.write(s, f));
         }
+        self.counts = counts;
         self.state.len += n;
         if self.record {
             self.picks.extend(picks_here);
             self.kept.extend(kept_here);
         }
         let normed: Vec<Vec<f32>> = s.iter().map(|s| rmsnorm(&combine(&self.head_read, s), &self.out_norm, c.eps)).collect();
-        many(&self.output, &normed)
+        many(prod, &self.output, &normed)
     }
 }
 
-/// W xs[i] for every i.
-fn many(w: &Mat, xs: &[Vec<f32>]) -> Vec<Vec<f32>> {
-    let mut ys = vec![vec![0f32; w.rows]; xs.len()];
-    let xr: Vec<&[f32]> = xs.iter().map(|x| x.as_slice()).collect();
-    let mut yr: Vec<&mut [f32]> = ys.iter_mut().map(|y| y.as_mut_slice()).collect();
-    w.gemv_many(&xr, &mut yr);
-    ys
+/// W xs[i] for every i, where `p` says.
+fn many(p: &Products, w: &Mat, xs: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    p.many(w, xs)
 }
 
 /// relu(16 tanh(v / 16))^2, as llama.cpp's build_relu_clamp then ggml_sqr.
@@ -691,9 +746,9 @@ pub fn relu2(v: f32) -> f32 {
 }
 
 /// down(relu2(up h)) for each h.
-fn relu2_ffn(up: &Mat, down: &Mat, h: &[Vec<f32>]) -> Vec<Vec<f32>> {
-    let act: Vec<Vec<f32>> = many(up, h).into_iter().map(|u| u.into_iter().map(relu2).collect()).collect();
-    many(down, &act)
+fn relu2_ffn(p: &Products, up: &Mat, down: &Mat, h: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let act: Vec<Vec<f32>> = many(p, up, h).into_iter().map(|u| u.into_iter().map(relu2).collect()).collect();
+    many(p, down, &act)
 }
 
 /// ggml's softplus: v where v > 20, else log1p(exp(v)).
@@ -725,11 +780,11 @@ pub fn layernorm(x: &[f32], w: &[f32], b: &[f32], eps: f32) -> Vec<f32> {
 
 /// The GDP mixer of every position of a batch, in order, carrying `conv` (the last inputs) and `ssm` (the heads'
 /// states, each column of S a row of `state` values) from position to position.
-fn gdp(c: &Config, g: &Gdp, x: &[Vec<f32>], conv: &mut [f32], ssm: &mut [f32]) -> Vec<Vec<f32>> {
+fn gdp(p: &Products, c: &Config, g: &Gdp, x: &[Vec<f32>], conv: &mut [f32], ssm: &mut [f32]) -> Vec<Vec<f32>> {
     let (h, d, v, r) = (c.gdp_heads, c.state, c.v_dim, c.updates);
     let ch = c.channels();
-    let (q, k, vv) = (many(&g.q, x), many(&g.k, x), many(&g.v, x));
-    let (alpha, beta, gate) = (many(&g.alpha, x), many(&g.beta, x), many(&g.gate, x));
+    let (q, k, vv) = (many(p, &g.q, x), many(p, &g.k, x), many(p, &g.v, x));
+    let (alpha, beta, gate) = (many(p, &g.alpha, x), many(p, &g.beta, x), many(p, &g.gate, x));
     let scale = 1.0 / (d as f32).sqrt();
     let mut outs = Vec::with_capacity(x.len());
     let mut delta = vec![0f32; v];
@@ -779,7 +834,7 @@ fn gdp(c: &Config, g: &Gdp, x: &[Vec<f32>], conv: &mut [f32], ssm: &mut [f32]) -
         let normed: Vec<f32> = (0..h).flat_map(|hd| rmsnorm(&gated[hd * v..(hd + 1) * v], &g.norm[hd * v..(hd + 1) * v], c.eps)).collect();
         outs.push(normed);
     }
-    many(&g.o, &outs)
+    many(p, &g.o, &outs)
 }
 
 /// The positions ggml's CPU top_k keeps of `score` (ggml-cpu ops.cpp, ggml_compute_forward_top_k_f32): std::partial_sort
@@ -839,17 +894,17 @@ pub fn top_k_set(score: &[f32], k: usize) -> Vec<u32> {
 
 /// The attention mixer of every position of a batch, its keys, values and indexer keys added to the block's; each
 /// position's kept positions beside its output.
-fn attention(c: &Config, a: &Attn, x: &[Vec<f32>], start: usize, keys: &mut Vec<f32>, values: &mut Vec<f32>, ikeys: &mut Vec<f32>) -> (Vec<Vec<f32>>, Vec<Vec<u32>>, usize) {
+fn attention(p: &Products, c: &Config, a: &Attn, x: &[Vec<f32>], start: usize, keys: &mut Vec<f32>, values: &mut Vec<f32>, ikeys: &mut Vec<f32>) -> (Vec<Vec<f32>>, Vec<Vec<u32>>, usize) {
     let (hd, n) = (c.head_dim, x.len());
-    let q = many(&a.q, x);
-    many(&a.k, x).into_iter().for_each(|k| keys.extend(k));
-    many(&a.v, x).into_iter().for_each(|v| values.extend(v));
-    many(&a.ik, x).into_iter().for_each(|k| ikeys.extend(layernorm(&k, &a.ik_norm.0, &a.ik_norm.1, c.ln_eps)));
+    let q = many(p, &a.q, x);
+    many(p, &a.k, x).into_iter().for_each(|k| keys.extend(k));
+    many(p, &a.v, x).into_iter().for_each(|v| values.extend(v));
+    many(p, &a.ik, x).into_iter().for_each(|k| ikeys.extend(layernorm(&k, &a.ik_norm.0, &a.ik_norm.1, c.ln_eps)));
     let seen_max = start + n;
     let (iq, iw): (Vec<Vec<f32>>, Vec<Vec<f32>>) = if seen_max > c.top_k {
         let normed: Vec<Vec<f32>> = x.iter().map(|x| layernorm(x, &a.iq_norm.0, &a.iq_norm.1, c.ln_eps)).collect();
         let w_scale = 1.0 / ((c.idx_dim * c.idx_heads) as f32).sqrt();
-        (many(&a.iq, &normed), many(&a.iproj, x).into_iter().map(|w| w.into_iter().map(|v| v * w_scale).collect::<Vec<f32>>()).collect::<Vec<_>>())
+        (many(p, &a.iq, &normed), many(p, &a.iproj, x).into_iter().map(|w| w.into_iter().map(|v| v * w_scale).collect::<Vec<f32>>()).collect::<Vec<_>>())
     } else {
         (vec![], vec![])
     };
@@ -891,5 +946,5 @@ fn attention(c: &Config, a: &Attn, x: &[Vec<f32>], start: usize, keys: &mut Vec<
         outs.push(out);
         kept_all.push(kept);
     }
-    (many(&a.o, &outs), kept_all, ties)
+    (many(p, &a.o, &outs), kept_all, ties)
 }

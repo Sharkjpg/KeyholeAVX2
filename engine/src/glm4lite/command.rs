@@ -32,10 +32,15 @@ pub fn command(args: &[String]) -> io::Result<()> {
         Some("info") if args.len() >= 3 => info(Path::new(&args[2])),
         Some("run") if args.len() >= 5 => {
             let batch = flag("--batch").map(|b| b.parse::<usize>().map_err(|e| bad(format!("--batch {b}: {e}")))).transpose()?;
-            run(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), batch, flag("--picks").as_deref().map(Path::new))
+            run(Path::new(&args[2]), Path::new(&args[3]), Path::new(&args[4]), batch, flag("--picks").as_deref().map(Path::new), args)
         }
         Some("compare") if args.len() >= 5 => compare(Path::new(&args[2]), Path::new(&args[3]), args[4].parse().map_err(|e| bad(format!("VOCAB: {e}")))?).map(|_| ()),
-        Some("write") if args.len() >= 5 => write_cmd(&mut Glm::open(Path::new(&args[2])).map_err(bad)?, args),
+        Some("write") if args.len() >= 5 => {
+            let mut m = Glm::open(Path::new(&args[2])).map_err(bad)?;
+            let (p, ram) = crate::litegpu::from_args(args).map_err(bad)?;
+            report(&m.use_products(p, ram));
+            write_cmd(&mut m, args)
+        }
         Some("picks") if args.len() >= 6 => picks(Path::new(&args[2]), Path::new(&args[3]), args[4].parse().map_err(|e| bad(format!("LAYERS: {e}")))?, args[5].parse().map_err(|e| bad(format!("USED: {e}")))?),
         _ => Err(bad("usage: engine glm info MODEL | run MODEL TOKENS.bin OUT.bin [--batch N] [--picks P.bin] | write MODEL PROMPT.bin COUNT [--drafts N] | compare A.bin B.bin VOCAB | picks A.bin B.bin LAYERS USED".into())),
     }
@@ -107,8 +112,18 @@ fn info(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn run(model: &Path, tokens: &Path, out: &Path, batch: Option<usize>, picks: Option<&Path>) -> io::Result<()> {
+/// Where the experts went.
+pub fn report(p: &crate::litegpu::Placement) {
+    let t = &p.tiers;
+    if !p.experts.is_empty() {
+        eprintln!("experts: {} in VRAM ({:.2} GB), {} in RAM ({:.2} GB), {} on the drive ({:.2} GB)", t.vram.len(), t.vram_bytes as f64 / 1e9, t.ram.len(), t.ram_bytes as f64 / 1e9, t.drive.len(), t.drive_bytes as f64 / 1e9);
+    }
+}
+
+fn run(model: &Path, tokens: &Path, out: &Path, batch: Option<usize>, picks: Option<&Path>, args: &[String]) -> io::Result<()> {
     let mut m = Glm::open(model).map_err(bad)?;
+    let (p, ram) = crate::litegpu::from_args(args).map_err(bad)?;
+    report(&m.use_products(p, ram));
     m.record = picks.is_some();
     let bytes = std::fs::read(tokens)?;
     let toks: Vec<u32> = bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();

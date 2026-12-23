@@ -62,6 +62,37 @@ impl Bytes {
         }
     }
 
+    /// Tells the kernel how a span of the map is to be used (Linux; elsewhere the file is in RAM already): `ram` to read
+    /// it in now and keep it (MADV_WILLNEED, then mlock where the limit allows), else to read it on demand a page at a
+    /// time (MADV_RANDOM: the tier on the drive). Gives whether the span is locked in RAM.
+    pub fn advise(&self, start: usize, len: usize, ram: bool) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if len == 0 || start + len > self.len {
+                return false;
+            }
+            let page = 4096usize;
+            let a = start / page * page;
+            let l = start + len - a;
+            // Safety: a span of the live read-only map, page-aligned.
+            unsafe {
+                let p = self.ptr.add(a) as *mut libc::c_void;
+                if ram {
+                    libc::madvise(p, l, libc::MADV_WILLNEED);
+                    return libc::mlock(p, l) == 0;
+                }
+                libc::munlock(p, l);
+                libc::madvise(p, l, libc::MADV_RANDOM);
+            }
+            false
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (start, len);
+            ram
+        }
+    }
+
     pub fn get(&self, start: usize, len: usize) -> &[u8] {
         assert!(start.checked_add(len).is_some_and(|end| end <= self.len), "bytes {start}..{} past the file's {}", start + len, self.len);
         // Safety: in bounds (checked above) of a map that lives as long as self.
@@ -126,6 +157,16 @@ impl Mat {
         assert!(first + count <= self.rows, "rows {first}..{} of {}", first + count, self.rows);
         let row = row_bytes(self.typ, self.cols).unwrap();
         Mat { typ: self.typ, rows: count, cols: self.cols, bytes: self.bytes.clone(), start: self.start + first * row }
+    }
+
+    /// Which matrix of which mapped file it is: the map's address, its first byte, its rows (a GPU's copy is found by it).
+    pub fn key(&self) -> (usize, usize, usize) {
+        (Arc::as_ptr(&self.bytes) as usize, self.start, self.rows)
+    }
+
+    /// The mapped file it lies in, and where (the tiers advise the kernel of its pages by them).
+    pub fn span(&self) -> (Arc<Bytes>, usize, usize) {
+        (self.bytes.clone(), self.start, row_bytes(self.typ, self.cols).unwrap() * self.rows)
     }
 
     /// Its bytes as stored.

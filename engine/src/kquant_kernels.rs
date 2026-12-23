@@ -1365,6 +1365,14 @@ pub fn product(kq: Kq, rows: usize, positions: usize) -> String {
     product_of(kq, rows, positions, DENSE)
 }
 
+/// `product`'s skeleton, bindings, constants and dispatch over a decode step given as text (`unit`, `weights` and
+/// `place` on the binding `w`): the packings another path lays out itself (litegpu.rs's MXFP4 and Q8_0).
+pub fn product_with_decode(decode: &str, rows: usize, positions: usize) -> String {
+    let text = swap(&swap(PRODUCT, "ROWS_PER", &rows.to_string()), "POSITIONS_PER", &positions.to_string());
+    let text = swap(&swap(&swap(&text, "#BINDING", DENSE[0]), "#FIRST", DENSE[1]), "#WRITE", DENSE[2]);
+    [POS, DOT4, decode, &text].concat()
+}
+
 /// PRODUCT over plain f32 rows (a unit's 8 vec4 of weights one after another, as the input's):
 /// the skeleton with no decoding, for what this card gives a product of a batch (kbench kqbatch).
 const PLAIN: &str = r#"

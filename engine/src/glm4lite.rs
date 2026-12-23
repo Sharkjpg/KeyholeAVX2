@@ -54,6 +54,7 @@ pub mod plan;
 pub(crate) mod tests;
 
 use crate::gguf::{self, Gguf};
+use crate::litegpu::{Act, Placement, Products};
 use mat::{dot16, Bytes, Mat};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -305,6 +306,10 @@ pub struct Glm {
     /// Every layer's picks of every position run so far, when `record` is set (the gates compare them).
     pub picks: Vec<Vec<Picks>>,
     pub record: bool,
+    /// Where the products run (`litegpu`): the exact path's order by default.
+    pub prod: Products,
+    /// Every expert's picks so far, layer by layer (the tiers' counts).
+    pub counts: Vec<u64>,
     _files: Vec<Arc<Bytes>>,
 }
 
@@ -383,9 +388,48 @@ impl Glm {
             cache: Cache { layers: vec![vec![]; c.layers], len: 0 },
             picks: vec![],
             record: false,
+            prod: Products::Exact,
+            counts: vec![0; c.layers.saturating_sub(c.dense) * c.experts],
             _files: files.into_values().collect(),
             cfg,
         })
+    }
+
+    /// The model's matrices other than the routed experts (what the GPU holds first), and every routed expert's three.
+    pub fn matrices(&self) -> (Vec<Mat>, Vec<Vec<Mat>>) {
+        let mut fixed = vec![self.output.clone()];
+        let mut experts = vec![];
+        for l in &self.layers {
+            fixed.extend([l.q_a.clone(), l.q_b.clone(), l.kv_a.clone(), l.o.clone()]);
+            fixed.extend(l.v_b.iter().cloned());
+            match &l.ffn {
+                Ffn::Dense { gate, up, down } => fixed.extend([gate.clone(), up.clone(), down.clone()]),
+                Ffn::Moe { router, experts: ex, shared, .. } => {
+                    fixed.push(router.clone());
+                    if let Some(s) = shared {
+                        fixed.extend(s.iter().cloned());
+                    }
+                    experts.extend((0..ex.gate.rows / ex.ff).map(|e| ex.of(e).to_vec()));
+                }
+            }
+        }
+        (fixed, experts)
+    }
+
+    /// Runs the products on `prod` from now on; with a GPU, its fixed matrices go to VRAM first and the experts to the
+    /// tiers by `place` (`ram` bytes for RAM's). Gives the placement, for the moves between requests.
+    pub fn use_products(&mut self, prod: Products, ram: usize) -> Placement {
+        let (fixed, experts) = self.matrices();
+        if let Some(g) = prod.gpu() {
+            fixed.iter().for_each(|w| {
+                g.upload(w);
+            });
+        }
+        let mut p = Placement::new(experts);
+        p.counts = self.counts.clone();
+        p.place(prod.gpu(), ram);
+        self.prod = prod;
+        p
     }
 
     /// Forgets every position.
@@ -419,13 +463,16 @@ impl Glm {
         }).collect();
         let mut picks_here: Vec<Vec<Picks>> = vec![vec![]; n];
         let rope = Rope::new(c.rope, c.base);
+        let prod = self.prod.clone();
+        let prod = &prod;
+        let mut counts = std::mem::take(&mut self.counts);
         for (il, l) in self.layers.iter().enumerate() {
             // Attention.
             let h: Vec<Vec<f32>> = x.iter().map(|x| rmsnorm(x, &l.attn_norm, c.eps)).collect();
-            let qa = many(&l.q_a, &h);
+            let qa = many(prod, &l.q_a, &h);
             let qa: Vec<Vec<f32>> = qa.iter().map(|v| rmsnorm(v, &l.q_a_norm, c.eps)).collect();
-            let q = many(&l.q_b, &qa);
-            let kvpe = many(&l.kv_a, &h);
+            let q = many(prod, &l.q_b, &qa);
+            let kvpe = many(prod, &l.kv_a, &h);
             let keys = &mut self.cache.layers[il];
             for (t, kv) in kvpe.iter().enumerate() {
                 let mut row = rmsnorm(&kv[..c.kv_rank], &l.kv_a_norm, c.eps);
@@ -444,10 +491,11 @@ impl Glm {
                 let handles: Vec<_> = (0..c.heads)
                     .map(|hd| {
                         let (q, rope, l, c) = (&q, &rope, l, &c);
+                        let prod = prod;
                         scope.spawn(move || {
                             // The head's absorbed queries, a matrix product over the batch.
                             let nopes: Vec<Vec<f32>> = q.iter().map(|q| q[hd * qk..hd * qk + c.nope].to_vec()).collect();
-                            let absorbed = many(&l.k_b[hd], &nopes);
+                            let absorbed = many(prod, &l.k_b[hd], &nopes);
                             let mut lat: Vec<Vec<f32>> = Vec::with_capacity(n);
                             for t in 0..n {
                                 let mut query = absorbed[t].clone();
@@ -456,7 +504,7 @@ impl Glm {
                                 query.extend(pe);
                                 lat.push(attend(&query, &keys[..(start + t + 1) * kl], kl, c.kv_rank, c.kq_scale()));
                             }
-                            many(&l.v_b[hd], &lat)
+                            many(prod, &l.v_b[hd], &lat)
                         })
                     })
                     .collect();
@@ -467,33 +515,38 @@ impl Glm {
                     heads_out[t][hd * c.v_dim..(hd + 1) * c.v_dim].copy_from_slice(&o[t]);
                 }
             }
-            let attn = many(&l.o, &heads_out);
+            let attn = many(prod, &l.o, &heads_out);
             for (x, a) in x.iter_mut().zip(&attn) {
                 x.iter_mut().zip(a).for_each(|(x, a)| *x = a + *x);
             }
             // The feed-forward.
             let h: Vec<Vec<f32>> = x.iter().map(|x| rmsnorm(x, &l.ffn_norm, c.eps)).collect();
             let f: Vec<Vec<f32>> = match &l.ffn {
-                Ffn::Dense { gate, up, down } => swiglu(gate, up, down, &h),
+                Ffn::Dense { gate, up, down } => swiglu(prod, gate, up, down, &h),
                 Ffn::Moe { router, bias, experts, shared } => {
-                    let logits = many(router, &h);
+                    let logits = many(prod, router, &h);
                     let picks: Vec<Picks> = logits.iter().map(|lg| pick(lg, bias, c.used, c.norm_w, c.scale)).collect();
                     // Each expert once over the positions that picked it (a prompt's batch computes each picked expert
                     // once); each position's output is the same bits as alone.
                     let mut outs: Vec<Vec<Vec<f32>>> = vec![vec![vec![]; c.used]; n];
+                    let mut jobs = vec![];
+                    let mut whos = vec![];
                     for e in 0..c.experts {
                         let who: Vec<(usize, usize)> = picks.iter().enumerate().flat_map(|(t, p)| p.ids.iter().position(|&i| i as usize == e).map(|k| (t, k))).collect();
                         if who.is_empty() {
                             continue;
                         }
-                        let [g, u, d] = experts.of(e);
-                        let hs: Vec<Vec<f32>> = who.iter().map(|&(t, _)| h[t].clone()).collect();
-                        let out = swiglu(&g, &u, &d, &hs);
+                        counts[(il - c.dense) * c.experts + e] += who.len() as u64;
+                        jobs.push((experts.of(e).to_vec(), who.iter().map(|&(t, _)| h[t].clone()).collect::<Vec<_>>()));
+                        whos.push(who);
+                    }
+                    // The experts of VRAM on the GPU while the CPU computes the others (litegpu::Products::experts).
+                    for (who, out) in whos.into_iter().zip(prod.experts(&jobs, Act::SwiGlu)) {
                         for ((t, k), o) in who.into_iter().zip(out) {
                             outs[t][k] = o;
                         }
                     }
-                    let sh = shared.as_ref().map(|[g, u, d]| swiglu(g, u, d, &h));
+                    let sh = shared.as_ref().map(|[g, u, d]| swiglu(prod, g, u, d, &h));
                     let mut f = Vec::with_capacity(n);
                     for (t, p) in picks.into_iter().enumerate() {
                         // ggml_mul by the weights, then ggml_add of the picks in their order, then the shared expert.
@@ -514,30 +567,27 @@ impl Glm {
                 x.iter_mut().zip(f).for_each(|(x, f)| *x = f + *x);
             }
         }
+        self.counts = counts;
         self.cache.len += n;
         if self.record {
             self.picks.extend(picks_here);
         }
         let normed: Vec<Vec<f32>> = x.iter().map(|x| rmsnorm(x, &self.out_norm, c.eps)).collect();
-        many(&self.output, &normed)
+        many(prod, &self.output, &normed)
     }
 }
 
-/// W xs[i] for every i.
-fn many(w: &Mat, xs: &[Vec<f32>]) -> Vec<Vec<f32>> {
-    let mut ys = vec![vec![0f32; w.rows]; xs.len()];
-    let xr: Vec<&[f32]> = xs.iter().map(|x| x.as_slice()).collect();
-    let mut yr: Vec<&mut [f32]> = ys.iter_mut().map(|y| y.as_mut_slice()).collect();
-    w.gemv_many(&xr, &mut yr);
-    ys
+/// W xs[i] for every i, where `p` says.
+fn many(p: &Products, w: &Mat, xs: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    p.many(w, xs)
 }
 
 /// down(silu(gate h) * up h) for each h.
-fn swiglu(gate: &Mat, up: &Mat, down: &Mat, h: &[Vec<f32>]) -> Vec<Vec<f32>> {
-    let g = many(gate, h);
-    let u = many(up, h);
+fn swiglu(p: &Products, gate: &Mat, up: &Mat, down: &Mat, h: &[Vec<f32>]) -> Vec<Vec<f32>> {
+    let g = many(p, gate, h);
+    let u = many(p, up, h);
     let act: Vec<Vec<f32>> = g.iter().zip(&u).map(|(g, u)| g.iter().zip(u).map(|(&g, &u)| silu(g) * u).collect()).collect();
-    many(down, &act)
+    many(p, down, &act)
 }
 
 /// ggml's silu: v / (1 + exp(-v)).
