@@ -1,10 +1,12 @@
 # GLM-4.7-Flash
 
 Z.ai's GLM-4.7-Flash (`zai-org/GLM-4.7-Flash`, `Glm4MoeLiteForCausalLM`; MIT on its card) as the engine reads it: 30B
-weights, 3B of them a token. What runs today is its exact path on the CPU (`engine/src/glm4lite.rs`), its tokenizer's
-pre-tokenizer, two GPU kernels checked on a software Vulkan device, and the plan of where its weights would sit; the
-GPU's whole pass, the tiers, the drafts and the server are not written yet ("What is not done", below). The record of
-what was run is [results/glm47-flash.md](../results/glm47-flash.md).
+weights, 3B of them a token. What runs is its exact path on the CPU (`engine/src/glm4lite.rs`), its tokenizer's
+pre-tokenizer, two GPU kernels checked on a software Vulkan device, and the plan of where its weights would sit; on the
+branch `feat/nemochonk-nano`, which holds this one's commits, also a GPU path with the experts in tiers, its chat format,
+drafts from its MTP layer and a chat server, which it shares with NemoChonk-Nano ([lite-serve.md](lite-serve.md)). The
+records of what was run are [results/glm47-flash.md](../results/glm47-flash.md) and
+[results/lite-gpu.md](../results/lite-gpu.md).
 
 ## The model, as its config and llama.cpp have it
 
@@ -77,16 +79,13 @@ holds the rest; no expert is on the drive. The numbers for the file itself: TBD 
 
 ## What is not done
 
-- **The GPU's pass**: the layers on the GPU, the experts of VRAM there and those of RAM on the CPU at once, their
-  hand-off, the tiers and the moves (Qwen4's `qwen4/encode.rs`, `cpu_part.rs`, `moves.rs`, `tiers.rs` are written for
-  its own layers). The two kernels this model needs that Qwen4 has not, MLA's attention and the sigmoid router
-  (`glm4lite/kernels.rs`), are written and checked against the CPU on llvmpipe; llvmpipe does not fuse `fma`, so whether
-  their scores are the CPU's to the bit is for the RX 9070 XT to say.
-- **Drafts on the GPU, and the drafting head**: drafts copied from the context run on the exact CPU path
-  (`engine glm write`, `engine/src/copydraft.rs`: the text and its logits the same bits with and without them), not yet
-  on a GPU pass; the drafting head is not written, and stays off by default when it is, as llama.cpp's reports of its
-  throughput and repetitions on this model suggest (not read here).
-- **The chat format and the server**: GLM's template and its calls of tools; `engine serve` and the app take qwen4exp
-  files alone.
-- **A real file**: nothing of the model's 17.5 GB was read here; every check of it is in the verification script
-  (`scripts/verify_glm47_nemochonk.sh`).
+On `feat/nemochonk-nano` ([lite-serve.md](lite-serve.md)) the GPU path, the tiers and their moves, the drafting head
+(`--mtp`), the chat format (`GLM-4.7-Flash.jinja`, tools included) and `engine lite serve` are written; what is left:
+
+- **MLA's attention and the router on the GPU**: their kernels (`glm4lite/kernels.rs`) are written and checked against
+  the CPU on llvmpipe, which does not fuse `fma`, so whether their scores are the CPU's to the bit is for the RX 9070 XT
+  to say; the pass computes both on the CPU.
+- **The app**: `engine serve` and the app take qwen4exp files alone; `engine lite serve` is an OpenAI-compatible server
+  of its own, greedy only.
+- **A real file**: nothing of the model's 17.5 GB was read here; every check of it, and every speed, is in the
+  verification script (`scripts/verify_glm47_nemochonk.sh`).

@@ -2,10 +2,11 @@
 
 Mistral AI's NemoChonk-Nano (`mistralai/NemoChonk-Nano-95B-A7B-Preview`) as the engine reads it: 95B weights, 7B of
 them a token, a hybrid of recurrent Gated DeltaProduct mixers, attention with DSA's sparse indexer and a latent MoE. What
-runs today is its exact path on the CPU (`engine/src/nemochonk.rs`), MXFP4's decode in the products every CPU path
-shares (`engine/src/glm4lite/mat.rs`), and the commands `engine nemo info` and `engine nemo run`; its tokenizer, the
-GPU's pass, the tiers, the drafts and the server are not written yet ("What is not done", below). The record of what
-was run is [results/nemochonk-nano.md](../results/nemochonk-nano.md).
+runs is its exact path on the CPU (`engine/src/nemochonk.rs`), MXFP4's decode in the products every CPU path shares
+(`engine/src/glm4lite/mat.rs`), the commands `engine nemo info`, `run` and `write`, its tekken tokenizer and chat
+format, and, as for GLM-4.7-Flash, a GPU path with the experts in tiers, GDP's kernel, drafts copied from the context or
+from its MTP block, and a chat server ([lite-serve.md](lite-serve.md)). The records of what was run are
+[results/nemochonk-nano.md](../results/nemochonk-nano.md) and [results/lite-gpu.md](../results/lite-gpu.md).
 
 ## The model, as its params and llama.cpp have it
 
@@ -63,25 +64,28 @@ in F32 the exact path is llama.cpp's to 3.9e-6, a KL of 2.3e-13, 300 of 300, as 
 own steps. The gate on a real file is therefore the lab's 32-bit reference (picks the same, a KL of about 1e-9), with
 llama.cpp's most likely tokens where neither margin is small.
 
+## The tokenizer and the chat format
+
+llama.cpp's converter writes Mistral's tekken vocabulary as a byte-level BPE (`_set_vocab_mistral`) with the
+pre-tokenizer `tekken`, or `tekken-num3` where tekken.json groups digits by three from the right; llama.cpp sets
+`ignore_merges` and adds BOS for both. `engine/src/tokenizer/tekken.rs` cuts text as llama.cpp's regexes do (a run of
+upper-case letters then one of lower-case, as `HTTPServer` is cut), with the categories llama.cpp gives every code
+point (`tekken_cats.rs`, written by `python -I lab/tekken.py cats` from llama.cpp's own table). The chat format is
+`mistralai-NemoChonk.jinja` (Mistral's v15), rendered by `engine/src/litechat.rs` as llama.cpp's server renders it:
+`[SYSTEM_PROMPT]`, `[MODEL_SETTINGS]` with `reasoning_effort` (low, high or max; high where the request gives none),
+`[AVAILABLE_TOOLS]`, `[INST]`, `[THINK]`, `[TOOL_CALLS]`...`[ARGS]` and `[TOOL_RESULTS]`.
+
 ## What is not done
 
-- **The tokenizer**: llama.cpp's converter writes Mistral's tekken vocabulary (`_set_vocab_mistral`), whose
-  pre-tokenizer `engine/src/tokenizer.rs` does not cut yet (it has `qwen35`, `qwen4`, `glm4`; what the real file says
-  is for `engine nemo info` and llama.cpp's loader on the PC); the verification script feeds the engine llama.cpp's
-  token ids. The chat format
-  (Mistral's v15 template, `mistralai-NemoChonk.jinja`) is not written either.
-- **The GPU's pass and its kernels**: GDP's recurrence, the indexer, sparse attention and MXFP4's products on the GPU;
-  the experts of VRAM there and those of RAM on the CPU at once; the tiers and the moves. At MXFP4 the 28 MoE blocks'
-  14,336 experts are 90.2B weights, 47.9 GB, so most of them live in RAM and on the drive on the reference PC
-  (16 GB of VRAM, 32 GB of RAM); the plan for that is not written.
-- **The drafting head (MTP)**: not written. Drafts copied from the context run on the exact CPU path (`engine nemo
-  write`, `engine/src/copydraft.rs`): a refused draft takes the state back (`Nemo::snapshot`, `Nemo::restore`) and the
-  kept tokens again, so the text and its logits are the same bits with and without drafts. The head is listed as a file of its own beside
-  the model's (`mtp-...-Q8_0.gguf`); this path leaves a head inside the model's file unread.
+- **The indexer and the sparse attention on the GPU**: their kernels are written and checked against the CPU
+  (`nemochonk/kernels.rs`) but the pass runs attention on the CPU; GDP's recurrence runs on the GPU only where the device
+  fuses `fma`. See [lite-serve.md](lite-serve.md) for the rest of the GPU path and the server.
+- **A drafting head inside the model's file**: read where the converter wrote one (`nextn_predict_layers` 1); unsloth's
+  files list it as a file of its own, `mtp-...-Q8_0.gguf`, which `--mtp --mtp-file` reads.
 - **The logit bias space** (`router_bias_space` logit): refused, not checked against llama.cpp.
 - **A real file**: nothing of the model was read here; every check of it is in `scripts/verify_glm47_nemochonk.sh
   nemochonk` (`NEMOCHONK=1` to download it; `NEMO_LONG=1` for a prompt past 2,048 positions, where the indexer starts
   to choose).
 - **Speed**: the exact path is the reference, not the fast path. On the cloud VM's 4 cores a model of the real block
   widths (width 3,072, 24 GDP heads, 16 attention heads, 10 of 32 experts of 4,096 in 768, 4 blocks) took 12.8 s for 200
-  positions against llama.cpp's 1.3 s; on the real model it is TBD on the PC.
+  positions against llama.cpp's 1.3 s; on the real model it is TBD on the PC, and so is every speed of the GPU path.
