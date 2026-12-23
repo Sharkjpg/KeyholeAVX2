@@ -409,7 +409,7 @@ mod tests {
             assert_eq!(check(&g), Ok(()));
         }
         g.strings.insert("tokenizer.ggml.pre".into(), "llama-bpe".into());
-        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or glm4 (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's, GLM-4.7-Flash's and NemoChonk-Nano's)");
+        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or glm4 or tekken or tekken-num3 (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's, GLM-4.7-Flash's and NemoChonk-Nano's)");
         g.strings.remove("tokenizer.ggml.pre");
         assert!(check(&g).unwrap_err().starts_with("the model file names no pre-tokenizer"));
         g.merges.clear();
