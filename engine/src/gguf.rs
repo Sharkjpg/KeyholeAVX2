@@ -16,6 +16,7 @@ pub const Q5_1: u32 = 7;
 pub const Q8_0: u32 = 8;
 pub const IQ4_NL: u32 = 20;
 pub const BF16: u32 = 30;
+pub const MXFP4: u32 = 39;
 pub const Q4_K: u32 = crate::kquants::Q4_K;
 pub const Q5_K: u32 = crate::kquants::Q5_K;
 pub const Q6_K: u32 = crate::kquants::Q6_K;

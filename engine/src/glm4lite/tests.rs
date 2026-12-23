@@ -32,6 +32,7 @@ pub enum Val {
     F32(f32),
     Bool(bool),
     Str(&'static str),
+    U32s(Vec<u32>),
 }
 
 /// Writes a GGUF (version 3, data aligned to 32): settings, then tensors (name, dims innermost first, type, bytes).
@@ -50,6 +51,12 @@ pub fn write_gguf(path: &Path, settings: &[(String, Val)], tensors: &[(String, V
             Val::Str(s) => {
                 b.extend(8u32.to_le_bytes());
                 b.extend(text(s));
+            }
+            Val::U32s(v) => {
+                b.extend(9u32.to_le_bytes());
+                b.extend(4u32.to_le_bytes());
+                b.extend((v.len() as u64).to_le_bytes());
+                v.iter().for_each(|n| b.extend(n.to_le_bytes()));
             }
         }
     }

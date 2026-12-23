@@ -5,9 +5,15 @@
 //! in that order, each by one fused multiply-add from zero, and the 16 are added as l + (l + 8) for l < 8, then
 //! l + (l + 4), l + (l + 2), l + (l + 1). That is kquants.rs's order (its `plain` and its AVX-512 and AVX2 kernels), so
 //! a K-quant matrix goes to `Kq::gemv_many` as it is, and every other packing (F32, F16, BF16, Q8_0, Q4_0, IQ4_NL,
-//! Q5_1) is decoded a row at a time into ggml's f32 values and summed here by the same rule, on the path `simd` picks:
+//! Q5_1, MXFP4) is decoded a row at a time into ggml's f32 values and summed here by the same rule, on the path `simd` picks:
 //! AVX-512 (a vector of 16 lanes is the 16 partials), AVX2 (two vectors of 8) or plain Rust. Each lane is a chain of
 //! fused multiply-adds of its own, so the three paths give the same bits; `tests.rs` holds them to it.
+//!
+//! **MXFP4** (NemoChonk-Nano's experts; ggml-quants.c dequantize_row_mxfp4): 32 weights in 17 bytes, an e8m0 byte e
+//! and 16 bytes of 4-bit codes, the low nibble of byte j weight j and its high nibble weight j + 16; weight =
+//! kvalues_mxfp4[code] times 2^(e - 128) (ggml_e8m0_to_fp32_half, its bit patterns for e < 2 as ggml's). Each decoded
+//! weight is a small integer (at most 12) times a power of two, exact in f32, so the decode has no rounding and the three
+//! paths' products of an MXFP4 row are the same bits as of its f32 weights.
 //!
 //! **A batch of vectors gives each the bits it has alone**: a row's sum depends only on the row and the vector, and the
 //! threads split the work by rows.
@@ -74,7 +80,7 @@ impl Drop for Bytes {
 }
 
 /// The packings a matrix of this model may be in, beside the K-quants: those decoded here a row at a time.
-const SMALL: [u32; 7] = [gguf::F32, gguf::F16, gguf::BF16, gguf::Q8_0, gguf::Q4_0, gguf::IQ4_NL, gguf::Q5_1];
+const SMALL: [u32; 8] = [gguf::F32, gguf::F16, gguf::BF16, gguf::Q8_0, gguf::Q4_0, gguf::IQ4_NL, gguf::Q5_1, gguf::MXFP4];
 
 /// Bytes of a row of `cols` weights of ggml type `typ`, if the engine reads that type here.
 pub fn row_bytes(typ: u32, cols: usize) -> Option<usize> {
@@ -87,6 +93,7 @@ pub fn row_bytes(typ: u32, cols: usize) -> Option<usize> {
         gguf::Q8_0 => (32, 34),
         gguf::Q4_0 | gguf::IQ4_NL => (32, 18),
         gguf::Q5_1 => (32, 24),
+        gguf::MXFP4 => (32, 17),
         _ => return None,
     };
     (cols % per == 0).then_some(cols / per * bytes)
@@ -199,7 +206,29 @@ pub fn decode(typ: u32, b: &[u8], out: &mut [f32]) {
         gguf::Q4_0 => out.copy_from_slice(&q4_row(b)),
         gguf::IQ4_NL => out.copy_from_slice(&iq4nl_row(b)),
         gguf::Q5_1 => out.copy_from_slice(&q5_1_row(b)),
+        gguf::MXFP4 => mxfp4_row(b, out),
         t => panic!("no decode for {}", gguf::type_name(t)),
+    }
+}
+
+/// MXFP4's 16 levels (ggml-common.h kvalues_mxfp4: twice E2M1's values).
+pub const MXFP4_LEVELS: [i8; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12];
+
+/// ggml_e8m0_to_fp32_half: 2^(e - 128) as ggml builds it (e < 2 by its subnormal patterns).
+pub fn e8m0_half(e: u8) -> f32 {
+    f32::from_bits(if e < 2 { 0x0020_0000u32 << e } else { ((e - 1) as u32) << 23 })
+}
+
+/// A row of MXFP4 blocks as ggml's f32 weights (dequantize_row_mxfp4).
+pub fn mxfp4_row(b: &[u8], out: &mut [f32]) {
+    assert_eq!(b.len() / 17 * 32, out.len());
+    for (blk, o) in b.chunks_exact(17).zip(out.chunks_exact_mut(32)) {
+        let d = e8m0_half(blk[0]);
+        for j in 0..16 {
+            let q = blk[1 + j];
+            o[j] = MXFP4_LEVELS[(q & 15) as usize] as f32 * d;
+            o[j + 16] = MXFP4_LEVELS[(q >> 4) as usize] as f32 * d;
+        }
     }
 }
 

@@ -603,6 +603,31 @@ pub fn attend(query: &[f32], keys: &[f32], kl: usize, kv: usize, scale: f32) -> 
     out
 }
 
+/// `attend`'s order over chosen rows: the softmax of query . key times `scale` over `keys`, summing `values`; lanes and
+/// chunks by a row's place in the list (NemoChonk's sparse attention, whose kept positions are listed in order).
+pub fn attend_rows(query: &[f32], keys: &[&[f32]], values: &[&[f32]], scale: f32) -> Vec<f32> {
+    let n = keys.len();
+    let scores: Vec<f32> = keys.iter().map(|k| dot16(query, k) * scale).collect();
+    let m = scores.iter().fold(f32::NEG_INFINITY, |a, &s| a.max(s));
+    let e: Vec<f32> = scores.iter().map(|&s| (s - m).exp()).collect();
+    let mut lanes = [0f32; 16];
+    e.iter().enumerate().for_each(|(j, &v)| lanes[j % 16] += v);
+    let sum = mat::fold(&lanes);
+    let p: Vec<f32> = e.iter().map(|v| v / sum).collect();
+    let mut out = vec![0f32; values.first().map_or(0, |v| v.len())];
+    for chunk in (0..n).step_by(CHUNK) {
+        let end = (chunk + CHUNK).min(n);
+        for (d, o) in out.iter_mut().enumerate() {
+            let mut part = 0f32;
+            for j in chunk..end {
+                part = p[j].mul_add(values[j][d], part);
+            }
+            *o += part;
+        }
+    }
+    out
+}
+
 /// ggml's NORM rotation's table: the cos and sin of each pair's angle at a position.
 pub struct Rope {
     dims: usize,
