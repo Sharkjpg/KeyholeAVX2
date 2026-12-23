@@ -13,6 +13,12 @@
 //!   kbench mma shapes MODEL [ROUNDS]   the units' kernels of the same products in every shape tried for these units,
 //!                                      pieces of 1,024 and 2,048: the fastest for a layer's fixed products and for
 //!                                      its experts, as the variables that give them
+//!   kbench mma held MODEL [ROUNDS] [FORM ...]   the Q8_0 products of few rows (the mixers' down; for MODEL a size as
+//!                                      324x10240: made-up weights) in the placed kernels as
+//!                                      the engine takes them against the kernels whose subgroups each work alone
+//!                                      (mma::held), in each FORM ("4x2": the most tiles of 16 rows a subgroup, the
+//!                                      subgroups a workgroup): every output of pieces of 2,048 and 677 held against
+//!                                      the placed kernel's, then timed in pieces of 150, 512, 1,024 and 2,048
 //!   kbench mma forms MODEL [ROUNDS] [SHAPE ...]   the model's fixed products on the units as the engine takes them
 //!                                      against the experts' form in f32, a thread a row (kquant_many::dense and
 //!                                      dense_q8), in each SHAPE ("16x1x512/w8"; with :y behind it a column's tiles of rows
@@ -891,6 +897,63 @@ pub fn forms(path: &Path, rounds: usize, asked: &[String]) {
         println!("    {name:<24}{}", line(&layer[k + 1]));
     }
     println!("    {:<24}{}", "the fastest of each", line(&layer[shapes.len() + 1]));
+    println!("({:.0} s)", began.elapsed().as_secs_f64());
+}
+
+/// kbench mma held MODEL|ROWSxCOLS [ROUNDS] [FORM ...]: see the module's head.
+pub fn held(path: &Path, rounds: usize, asked: &[String]) {
+    use mma::held::{self, Form};
+    let began = Instant::now();
+    // The products: their names, sizes and words.
+    let size = path.to_str().and_then(|v| v.split_once('x')).and_then(|(r, c)| Some((r.parse::<usize>().ok()?, c.parse::<usize>().ok()?)));
+    let (gpu, products) = match size {
+        Some((rows, cols)) => (Gpu::new().expect("a GPU"), vec![("made-up weights".to_string(), rows, cols, emulate::random(Codes::Q8, rows, cols, 11, false))]),
+        None => {
+            let Some(mut st) = setup(path) else { return };
+            let served: Vec<&Fixed> = st.products.iter().filter(|p| held::serves(codes_of(p).0, p.rows, p.cols)).collect();
+            let products = served.iter().map(|p| (p.tensor.clone(), p.rows, p.cols, emulate::words(&st.model.packed(&p.tensor)))).collect();
+            (st.gpu, products)
+        }
+    };
+    let gpu = &gpu;
+    println!("{}: a thread holds the parts of an int8 matrix these kernels are written for: {}", gpu.name, held::as_written(gpu));
+    let forms: Vec<Form> = match asked.is_empty() {
+        true => ["2x2", "3x2", "4x1", "4x2", "4x4", "5x2", "6x2"].iter().map(|f| f.parse().expect("a form")).collect(),
+        false => asked.iter().map(|f| f.parse().unwrap_or_else(|e| panic!("{e}"))).collect(),
+    };
+    let most = COUNTS[3];
+    for (seed, (tensor, rows, cols, words)) in products.into_iter().enumerate() {
+        let (codes, blocks) = (Codes::Q8, cols / 32);
+        let x = emulate::inputs(most, cols, 300 + seed as u64);
+        let (wb, xb) = (buffer(gpu, &words), floats(gpu, &x));
+        let y = gpu.storage((most * rows * 4) as u64);
+        let sh = mma::placed::shape_for(codes, rows as u32, blocks as u32);
+        let mut words = vec![mma::placed::product(rows as u32, blocks as u32, sh, codes, rows as u32, 0, false)];
+        words.extend(forms.iter().map(|&form| held::product(rows as u32, blocks as u32, form, rows as u32, 0, None)));
+        let kernels = compiled(gpu, &words, &[true, false, false, false]);
+        let over = |c: usize, count: usize| -> (u32, u32, u32) {
+            let [positions, gy, gz] = if c == 0 { [sh.pt, 256, rows.div_ceil(sh.rt as usize).div_ceil(256) as u32] } else { held::grid(rows, forms[c - 1]) };
+            (count.div_ceil(positions as usize) as u32, gy, gz)
+        };
+        let params: Vec<Buffer> = COUNTS.iter().map(|&n| uniform(gpu, n)).collect();
+        let odd = uniform(gpu, 677);
+        let outputs: Vec<[Vec<u32>; 2]> = kernels.iter().enumerate().map(|(c, kernel)| [(&params[3], most), (&odd, 677)].map(|(pp, n)| read_back(gpu, &[(kernel, &gpu.bind(kernel, &[pp, &wb, &xb, &y]), over(c, n))], &y, n * rows))).collect();
+        let all: Vec<Timed> = kernels
+            .into_iter()
+            .enumerate()
+            .map(|(c, kernel)| {
+                let runs = (0..4).map(|n| (gpu.bind(&kernel, &[&params[n], &wb, &xb, &y]), over(c, COUNTS[n]))).collect();
+                Timed { name: if c == 0 { format!("placed {sh}") } else { format!("held {}", forms[c - 1]) }, kernel, runs, pre: None }
+            })
+            .collect();
+        let t = times(gpu, &all, rounds);
+        println!("q8@{cols}: {tensor} ({rows} x {cols}); ms a piece of {COUNTS:?} (T multiply-adds a second)");
+        for (c, timed) in all.iter().enumerate() {
+            let line: Vec<String> = (0..4).map(|n| format!("{:>8.3} ({:>5.2})", t[c][n] * 1e3, (rows * cols * COUNTS[n]) as f64 / t[c][n] / 1e12)).collect();
+            let other: usize = (0..2).map(|k| outputs[c][k].iter().zip(&outputs[0][k]).filter(|(a, b)| a != b).count()).sum();
+            println!("    {:<20}{}{}", timed.name, line.join(" "), if other == 0 { "  every output the placed kernel's".to_string() } else { format!("  {other} of {} outputs OTHERS", (most + 677) * rows) });
+        }
+    }
     println!("({:.0} s)", began.elapsed().as_secs_f64());
 }
 

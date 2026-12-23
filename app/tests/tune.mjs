@@ -14,7 +14,7 @@ import { store } from "../settings.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { linuxBattery, PLUG_IN } from "../tune/power.mjs";
 import { tuneReport } from "../tune/report.mjs";
-import { A_PATH, scrub } from "../tune/run.mjs";
+import { A_PATH, progressWords, scrub } from "../tune/run.mjs";
 import { apply, call, empty, listen } from "../web/state.js";
 import { MODEL_FILES, removed, scratch, sparse } from "./scratch.mjs";
 
@@ -40,6 +40,7 @@ const note = `the defaults are best here (the tune file did not read: it is kept
 const r = tuneReport({ start: begun, verdict: { event: "verdict", state: "checked", writes: { gain: 0, noise: 0.003, runs: 9, kept: false }, reads: { gain: 0, noise: 0.004, runs: 9, kept: false }, kept: [], said: note, searched: null } });
 for (const own of [os.homedir(), os.homedir().replaceAll("\\", "\\\\"), path.basename(os.homedir())]) assert.ok(!r.text.includes(own) && !decodeURIComponent(r.url).includes(own), own);
 assert.ok(r.text.includes(`kept as ${A_PATH}, and written anew`) && r.text.includes('"name":"AMD Radeon RX 7900 GRE"'), r.text);
+assert.ok(!r.text.includes("Judged twice"));
 
 // 0b. On the battery, as Linux's files say it (app/tune/power.mjs): a device's battery (a wireless mouse's: its scope is
 // Device) is not the PC's; a charger on USB-C is from the wall.
@@ -122,8 +123,31 @@ try {
     assert.deepEqual([job().done.state, job().verdict.extensions, /^could not tell: .+: the interval spans 2%, after one round more of the session; nothing changed\. /.test(job().done.said), fs.readFileSync(tunes, "utf8"), account().state],
         ["none", 1, true, tunedBefore, "tuned"]);
     assert.ok(job().report.text.includes("; the session went on for 1 round more, a part being undecided") && job().report.text.includes("| Writing | **-0.12%** | 5.20% | 134 | no | no |"), job().report.text);
-    delete process.env.FAKE_TUNE_VERDICT;
     delete process.env.FAKE_TUNE_GROW;
+
+    // 4c. Judged twice, writing lost beside reading's gain: a third step, its count anew and marked so, on the page and in a
+    // terminal's words; the verdict of the second judging, with the first's beside it in the report; its shapes written. A
+    // stop during the second judging changes nothing; a re-check that judges twice has two steps.
+    Object.assign(process.env, { FAKE_TUNE_VERDICT: "again", FAKE_TUNE_MS: "1500" });
+    assert.equal((await post("/api/app/tune", { word: WORD })).status, 200);
+    await until(s => s.app.tune.job?.state === "running" && s.app.tune.job.step?.step === 2, "the first judging");
+    assert.deepEqual([job().step.steps, job().step.again], [2, false]);
+    await until(s => s.app.tune.job?.step?.again, "the second judging");
+    const second = job().step;
+    assert.deepEqual([second.event, second.step, second.steps, second.total, second.done < second.total], ["deciding", 3, 3, 14070, true]);
+    assert.deepEqual([progressWords({ ...second, done: 0 }), progressWords({ event: "deciding", unit: "tokens", done: 0, total: 14070 })], ["deciding once more: tokens 0 of 14,070", "deciding: tokens 0 of 14,070"]);
+    await until(s => s.app.tune.job?.state === "done", "the end of a verdict judged twice");
+    assert.deepEqual([job().verdict.step, job().verdict.steps, job().verdict.reads.kept, job().verdict.writes.kept, job().verdict.first.writes.gain, kept().entry.verdict.reads], [3, 3, true, false, -0.041, 0.265]);
+    assert.ok(job().report.text.includes("Judged twice: with every shape proposed in place, writing -4.10% (noise 0.90%), reading +27.00% (noise 2.00%): one part clearly lost, so the table is of the shapes of reading alone.")
+        && job().report.text.includes("| Reading | **+26.50%** |"), job().report.text);
+    const twiceKept = fs.readFileSync(tunes, "utf8");
+    process.env.FAKE_TUNE_MS = "6000";
+    assert.equal((await post("/api/app/tune", { word: WORD, check: true })).status, 200);
+    await until(s => s.app.tune.job?.check && s.app.tune.job.step?.again, "a re-check's second judging");
+    assert.deepEqual([job().step.step, job().step.steps], [2, 2]);
+    assert.equal((await post("/api/app/tune-stop")).status, 200);
+    assert.deepEqual([job().state, fs.readFileSync(tunes, "utf8")], ["stopped", twiceKept]);
+    delete process.env.FAKE_TUNE_VERDICT;
 
     // 5. Stopped in its search: nothing changes. A failure: its words, nothing changes.
     const before = fs.readFileSync(tunes, "utf8");
@@ -164,7 +188,7 @@ try {
     assert.match(account().note, /^tune: the driver changed since this card was tuned \(D2 to D3\): the defaults run/);
     await post("/api/app/stop");
     await until(s => s.app.phase === "idle", "the engine stopped");
-    console.log("ok: each file's account, refusals, a tune, a re-check, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update");
+    console.log("ok: each file's account, refusals, a tune, a re-check, a verdict judged twice, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update");
 } finally {
     stop.abort();
     host.quit();

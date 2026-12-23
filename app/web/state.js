@@ -3,18 +3,20 @@
 // checked is what the page does. It runs in a browser and in Node alike.
 
 /** The state before the host has said anything. */
-export const empty = () => ({ chat: { id: "", title: "", folder: "", items: [] }, busy: false, allow: false, folder: "", wide: "", effort: "", status: {}, turn: null, chats: [], files: null, preview: "", network: false, version: "" });
+export const empty = () => ({ chat: { id: "", title: "", folder: "", items: [] }, busy: false, allow: false, folder: "", wide: "", effort: "", status: {}, turn: null, chats: [], files: null, preview: "", network: false, version: "", last: null });
 
 /** One event of the host's applied to the state. Gives the number of the item it touched, if it touched one.
- *  `turn` is the turn the status line tells (host.mjs, `turnView`): null before the conversation's first. */
+ *  `turn` is the turn the status line tells (host.mjs, `turnView`): null before the conversation's first. `last`: the item of
+ *  the message that can be sent again or edited, or null (host/message.mjs). */
 export function apply(state, e) {
     const item = state.chat.items[e.n];
     if (e.type === "state") Object.assign(state, e);
     else if (e.type === "item") state.chat.items[e.n] = e.item;
+    else if (e.type === "again") [state.chat.items.length, state.last] = [e.n, null]; // the last message is sent again: what comes next takes the place of what was there from it on
     else if (e.type === "delta") item[e.key] += e.text;
     else if (e.type === "patch") for (const [key, value] of Object.entries(e.patch)) if (value == null) delete item[key]; else item[key] = value;
     else if (e.type === "hw") { if (state.app) Object.assign(state.app, { hw: e.hw, usage: e.usage }); } // the engine's figures, twice a second (app.mjs)
-    else state[e.type] = e[e.type]; // busy, allow, status, chats, files, changed, show, network
+    else state[e.type] = e[e.type]; // busy, allow, status, chats, files, changed, show, network, last
     return e.n;
 }
 

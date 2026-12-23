@@ -12,14 +12,15 @@ export function driveOf(lines) {
  *  for experts (`ram`, as many as RAM can hold: those VRAM does not hold, up to that); whether RAM is locked; VRAM used
  *  and the budget, in GB of 1e9 bytes as the engine says them; the context's keys and values (`positions`, `kv16` where
  *  they are in 16 bits); of VRAM's experts, how many stay once the context is full (`stay`, where some leave as it
- *  fills); RAM locked where the engine says it locked less than asked or took long to (`lockedGb`); and the drive. */
+ *  fills); RAM locked where the engine says it locked less than asked or took long to, or kept less because VRAM holds every
+ *  expert (`lockedGb`); and the drive. */
 export function loadOf(lines) {
     const find = rule => lines.map(line => rule.exec(line)).find(Boolean);
     const loaded = find(/^loaded in ([\d.]+) s: (\d+) experts in VRAM, room for (\d+) in RAM( \(NOT locked\))?/);
     if (!loaded) return null;
     const vram = find(/^\s*VRAM: ([\d.]+) GB used of a budget of ([\d.]+) GB(?:, keys and values for (\d+) positions( in 16 bits)?)?/);
     const leave = find(/^\s*\d+ of the experts in VRAM are where a full context's keys and values go: .* and (\d+) stay/);
-    const locked = find(/^\s*RAM: ([\d.]+) GB locked of the [\d.]+ asked for/);
+    const locked = find(/^\s*RAM: VRAM holds every expert: ([\d.]+) GB of the /) ?? find(/^\s*RAM: ([\d.]+) GB locked of the [\d.]+ asked for/);
     const drive = driveOf(lines);
     return { seconds: +loaded[1], vram: +loaded[2], ram: +loaded[3], locked: !loaded[4],
         ...(vram && { used: +vram[1], budget: +vram[2], ...(vram[3] && { positions: +vram[3] }), ...(vram[4] && { kv16: true }) }),

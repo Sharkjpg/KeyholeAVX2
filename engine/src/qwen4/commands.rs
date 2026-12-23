@@ -8,6 +8,58 @@ pub fn is(path: &Path) -> bool {
     crate::sources::read_model(path).is_ok_and(|g| g.strings.get("general.architecture").is_some_and(|a| a == "qwen4exp"))
 }
 
+/// `run` with KEYHOLE_PARK_PROBE and KEYHOLE_SAVED_PROBE: the prompt's context as a saved one's files, in memory, `other` read
+/// from position 0, and the prompt's taken back from those bytes.
+fn saved_probe(m: &mut Qwen4, prompt: &[u32], other: &[u32]) -> io::Result<()> {
+    let plan = m.plan().map_err(|why| io::Error::other(format!("the context was not saved: {why}")))?;
+    let t = Instant::now();
+    m.rows_whole()?;
+    let (blocks, mut rows) = (m.pos.div_ceil(4), vec![0u8; plan.rows(m.pos) as usize]);
+    for from in (0..blocks).step_by(CHUNK / 4) {
+        m.rows_out(&plan, from..(from + CHUNK / 4).min(blocks), &mut |at, bytes| {
+            rows[at as usize..][..bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        })?;
+    }
+    let mut states = m.states();
+    let ended = states.last().is_some_and(|s| s.pos == m.pos); // a checkpoint at the end is the end's state
+    if !ended {
+        states.push(m.end());
+    }
+    let mut files = vec![];
+    for (k, s) in states.iter().enumerate() {
+        let mut file = vec![0u8; plan.state_bytes() as usize];
+        m.state_out((ended || k + 1 < states.len()).then_some(s.serial), &mut |at, bytes| {
+            file[at as usize..][..bytes.len()].copy_from_slice(bytes);
+            Ok(())
+        })?;
+        files.push(file);
+    }
+    let (pos, pictures, saved_s) = (m.pos, m.pictures_held(), t.elapsed().as_secs_f64());
+    let t = Instant::now();
+    m.reset();
+    m.batch(other, false)?;
+    let other_s = t.elapsed().as_secs_f64();
+    let t = Instant::now();
+    m.take_saved(&plan, &states, &pictures, prompt, &mut |piece, out| {
+        let (file, at) = match piece {
+            Piece::Rows(at) => (&rows, at as usize),
+            Piece::State(k, at) => (&files[k], at as usize),
+        };
+        out.copy_from_slice(&file[at..][..out.len()]);
+        Ok(())
+    })?;
+    println!(
+        "saved: {pos} positions, {:.3} GB of rows and {} states of {:.1} MB, in {saved_s:.3} s; another conversation's {} tokens read in {other_s:.2} s; taken back in {:.3} s",
+        rows.len() as f64 / 1e9,
+        states.len(),
+        plan.state_bytes() as f64 / 1e6,
+        other.len(),
+        t.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// Whether this file's commands (`command`) run the file: a qwen4exp. A file that cannot be read is an error
 /// that says why.
 pub fn runs(path: &Path) -> io::Result<bool> {
@@ -828,9 +880,13 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     }
     // KEYHOLE_PARK_PROBE=FILE (park.rs): the prompt's context parked, another conversation (FILE's tokens) read from
     // position 0, and the prompt's taken back before anything is written; with --follow against a run without it, the
-    // logits of every written token are the same to the bit where parking is exact.
+    // logits of every written token are the same to the bit where parking is exact. With KEYHOLE_SAVED_PROBE set too, the
+    // context goes the way of a saved one (saved.rs), its files held in memory here.
     if let Some(other) = std::env::var_os("KEYHOLE_PARK_PROBE") {
         let other: Vec<u32> = std::fs::read(&other)?.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+        if std::env::var_os("KEYHOLE_SAVED_PROBE").is_some() {
+            saved_probe(&mut m, &prompt, &other)?;
+        } else {
         let t = Instant::now();
         let parked = m.park(0).ok_or_else(|| io::Error::other(format!("the context was not parked: {}", m.park_refused().unwrap_or("?"))))?;
         m.gpu.wait();
@@ -848,6 +904,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             other.len(),
             t.elapsed().as_secs_f64()
         );
+        }
     }
     // --foresight OUT.bin: h′, the picks and VRAM's experts of every written position (foresight.rs);
     // the record from here on, the prompt read as without it.

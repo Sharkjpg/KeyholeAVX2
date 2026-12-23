@@ -215,7 +215,8 @@ use crate::qwen4::Qwen4;
 use crate::tokenizer::Tokenizer;
 use std::io::{self, Write};
 use std::net::TcpStream;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub mod conversation;
 mod door;
@@ -227,6 +228,7 @@ mod park;
 mod pictures;
 mod repeats;
 mod request;
+mod saved;
 mod shed;
 #[cfg(test)]
 mod tests;
@@ -236,7 +238,7 @@ pub use format::{not_served, Format};
 pub use pictures::{picture_costs, PICTURE_TOKENS};
 pub use request::{model_sampling, prompt, prompt_seen, sampling, Own};
 pub use shed::{Cut, Rendered, Shed, WHOLE, WHOLE_TOKENS};
-use door::To;
+use door::{Next, To};
 use http::{error, event, reply};
 use pictures::{Eyes, Look};
 use repeats::Turn;
@@ -262,6 +264,9 @@ pub struct Server {
     moments: Moments, // with KEYHOLE_TIMES, a request's moments for its line of parts (`Moments::line`)
     files: Vec<(&'static str, Json)>, // what /v1/models says of the files the model came from (`files`)
     parked: Vec<park::Slot>, // conversations parked in RAM (KEYHOLE_PARK, server/park.rs)
+    live: Option<saved::Live>,   // the chat whose conversation the context holds, where its client named it (server/saved.rs)
+    shelf: Option<saved::Shelf>, // chats kept on the drive (KEYHOLE_SAVED, server/saved.rs), while they are
+    shelves: Option<(PathBuf, Vec<PathBuf>)>, // where they would be, and the files the model came from (`saves`)
 }
 
 /// The API a request came by.
@@ -354,7 +359,7 @@ impl Server {
         // A render tokenizes no more text than a prompt of the context could hold (`Tokenizer::bound`).
         let mut tok = Tokenizer::new(g);
         tok.bound(m.ctx);
-        Server { m, tok, format, sampling: sampling(g), model_sampling: model_sampling(), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, start: drawn(), moments: Moments::default(), parked: vec![], files: vec![] }
+        Server { m, tok, format, sampling: sampling(g), model_sampling: model_sampling(), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, start: drawn(), moments: Moments::default(), parked: vec![], live: None, shelf: None, shelves: None, files: vec![] }
     }
 
     /// The engine failed while it wrote the reply to `id`, of `api`, streamed or not (a read of the drive, the GPU, a
@@ -366,6 +371,7 @@ impl Server {
     pub(super) fn failed(&mut self, s: &TcpStream, id: &str, api: Api, stream: bool, e: io::Error) -> io::Result<()> {
         eprintln!("{id}: the engine failed while it wrote the reply ({e}); the client is told so, and the context is forgotten: the next request is read whole");
         (self.held.clear(), self.pictured.clear(), self.turns.clear());
+        self.claim(None);
         failure(s, api, stream, &format!("the engine failed while it wrote the reply: {e}"))
     }
 
@@ -415,13 +421,44 @@ impl Server {
         }
         self.park_said();
         door.loaded(self.models(), self.m.tune.word());
-        while let Some(asked) = door.next() {
+        let mut idle = false; // the context's chat was saved, or found saved, since the last request
+        loop {
+            // With chats kept on the drive the wait ends too where nobody has asked for a while, and at the engine's end.
+            let asked = match self.shelf.is_some() {
+                false => door.next(),
+                true => match door.next_within((!idle).then_some(saved::IDLE)) {
+                    Next::Asked(asked) => Some(asked),
+                    Next::Idle => {
+                        let said = self.save(&|| door.waits());
+                        idle = !door.waits();
+                        said.into_iter().for_each(|line| eprintln!("{line}"));
+                        continue;
+                    }
+                    Next::Ending => {
+                        self.save(&|| false).into_iter().for_each(|line| eprintln!("{line}"));
+                        crate::gpu::stop::ready();
+                        std::thread::sleep(Duration::from_secs(60)); // the watcher ends the process
+                        return Ok(());
+                    }
+                    Next::Closed => None,
+                },
+            };
+            let Some(asked) = asked else { break };
+            idle = false;
             self.moments.accepted = Some(self.moments.ended.map_or(asked.taken, |ended| ended.max(asked.taken)));
             self.moments.handled = Some(Instant::now());
             let answered = match asked.to {
                 To::Chat => self.chat(&asked.s, &asked.body),
                 To::Messages => self.messages(&asked.s, &asked.body),
                 To::Count => self.count_tokens(&asked.s, &asked.body),
+                To::Forget => {
+                    let (status, said) = self.forget(&asked.body);
+                    reply(&asked.s, status, &said)
+                }
+                To::Saved => {
+                    let (status, said) = self.saved(&asked.body);
+                    reply(&asked.s, status, &said)
+                }
             };
             if let Err(e) = answered {
                 eprintln!("a request failed: {e}"); // the client's connection, most often: the server goes on

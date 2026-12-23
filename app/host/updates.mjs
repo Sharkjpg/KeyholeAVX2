@@ -7,12 +7,13 @@
 // A failure (no network, GitHub's limit on requests) says nothing on the page, and the next launch asks again. A release
 // the person dismissed is not shown again; a later one is. What the answer says is data: the release's notes go to the
 // page as text, which draws them as it draws a reply (never as HTML), and only addresses of the repository's own
-// releases are kept. The answer is also all that the update in one click trusts (update-install.mjs): the address, size
-// and SHA-256 of the release's file for this system come from it, and nothing is signed.
+// releases are kept. The update in one click (update-install.mjs) takes from the answer the address, size and SHA-256 of the
+// release's file for this system, and the address of its signature, which is checked with the project's own keys.
 import fs from "node:fs";
 import path from "node:path";
 import { WINDOWS } from "../common.mjs";
 import { VERSION } from "../version.mjs";
+import { SIG } from "./update-key.mjs";
 
 /** What the host asks: the latest release, or on Linux the ten newest. */
 export const LATEST = "https://api.github.com/repos/iTroy0/Keyhole/releases" + (WINDOWS ? "/latest" : "?per_page=10");
@@ -30,17 +31,20 @@ export function later(a, b) {
     return false;
 }
 
+/** An asset's address, "" where it is not under the repository's own downloads. */
+const address = asset => { const url = String(asset?.browser_download_url ?? ""); return url.startsWith(FILES) ? url : ""; };
 /** What GitHub says of a release, read: its version, its notes (Markdown, as text), its page, and its archive for this
  *  system (`Keyhole-X.Y.Z-windows-x64.zip` or `Keyhole-X.Y.Z-linux-x64.tar.gz`: its name, address, size and SHA-256, which
- *  GitHub gives as the asset's digest), or no archive where the release has none of that name. Null where it is not a
- *  release of this repository, or on Windows a pre-release. */
+ *  GitHub gives as the asset's digest, and the address of its signature, the asset NAME.sig, "" where there is none), or
+ *  no archive where the release has none of that name. Null where it is not a release of this repository, or on Windows a
+ *  pre-release. */
 export function release(r) {
     const n = numbers(r?.tag_name), page = String(r?.html_url ?? "");
     if (!n || !page.startsWith(PAGES) || r.draft || (WINDOWS && r.prerelease)) return null;
     const version = n.join("."), name = `Keyhole-${version}-${WINDOWS ? "windows-x64.zip" : "linux-x64.tar.gz"}`;
-    const asset = (Array.isArray(r.assets) ? r.assets : []).find(a => a?.name === name);
-    const url = String(asset?.browser_download_url ?? ""), sha = /^sha256:([0-9a-f]{64})$/.exec(String(asset?.digest ?? ""))?.[1] ?? "";
-    const archive = asset && url.startsWith(FILES) && Number.isSafeInteger(asset.size) && asset.size > 0 ? { name, url, size: asset.size, sha } : null;
+    const named = file => (Array.isArray(r.assets) ? r.assets : []).find(a => a?.name === file);
+    const asset = named(name), url = address(asset), sha = /^sha256:([0-9a-f]{64})$/.exec(String(asset?.digest ?? ""))?.[1] ?? "";
+    const archive = url && Number.isSafeInteger(asset.size) && asset.size > 0 ? { name, url, size: asset.size, sha, sig: address(named(name + SIG)) } : null;
     return { version, notes: String(r.body ?? "").slice(0, NOTES), page, archive };
 }
 

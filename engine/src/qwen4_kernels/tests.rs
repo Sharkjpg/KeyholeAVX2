@@ -1024,3 +1024,14 @@ fn shaped_write_backs_and_attention_give_the_same() {
         }
     }
 }
+
+/// A turn's write-back is made of every form a load takes the kernel in: its position once, from FROM on.
+#[test]
+fn a_write_back_begins_at_a_turns_first_position() {
+    for d in [2048, 2560] {
+        for kernel in [Some(after_moe()), Some(after_mixer()), after_moe_at(d), after_mixer_at(d), after_moe_four(d), after_mixer_four(d)].into_iter().flatten() {
+            let turn = back_from(&kernel);
+            assert!(turn.starts_with("override FROM: u32;\n") && turn.contains("let t = group.y + FROM;") && turn.matches("group.y").count() == 1);
+        }
+    }
+}

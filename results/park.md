@@ -115,6 +115,14 @@ right after them lost it again: 1,327 and 1,266 tok/s for 1,413 and 1,327, each 
 so that the eighteen requests took 44.85 and 46.53 s for 44.85 and 46.91. With one thread copying the reads ran at 1,402
 again. Why the reads lose was not found. One thread copies on Windows, as before.
 
+**With pictures too, since 2026-12-23.** A context that holds pictures was never parked, and the first picture after a park
+turned parking off for good, since the rotary table's rows are then the pictures' own. A run reads that table only for the
+block of four positions its end is in (`k::IDX_POOL`), so those few rows are written again when a context comes back
+(`engine/src/qwen4/picture.rs`, `turn_ends`), and a parked conversation keeps where its pictures stand. Served at a context
+of 65,536 with `--still` on the reference PC (UD-IQ4_XS, the app's switches), a chat with two pictures and another chat in
+turn: the chat with the pictures was taken back twice, with 7,811 and 8,881 tokens, and its four replies are those of the
+same chat alone. One park of the run was refused for RAM (some 2 GB were free beside the engine).
+
 The record below is of 2026-12-13.
 
 A served context holds one conversation. A client that interleaves two of them has each switch read the other's whole
@@ -152,7 +160,8 @@ default, is the server as before. A parked conversation's own turns render its r
 **Where it never parks**, said once at the server's start: `--shed` (its edge is the conversation the context holds),
 `KEYHOLE_KVRAM` in use (old positions live in its own pools, which this does not copy), and the never-waiting mode. A
 picture seen after a park turns parking off from then on and lets the parked contexts go (the rotary table's rows
-follow the pictures' places for good); a context that holds pictures is not parked. Each is logged.
+follow the pictures' places for good); a context that holds pictures is not parked. Each is logged. (Since then the first
+and the last are gone but for `--shed`: above.)
 
 ## The same bits
 

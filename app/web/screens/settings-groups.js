@@ -19,7 +19,7 @@ export const ADVANCED = ["Exact mode", "Making room", "Never waiting", "Further 
 export function grouped(schema) {
     const of = group => schema.filter(item => item.group === group);
     const known = [...IN_VIEW, ...ADVANCED], loose = schema.filter(item => !known.includes(item.group));
-    const view = IN_VIEW.map(group => [group, group === "Chat" ? [ASKS] : group === "Window" ? [LOOK] : group === "Updates" ? [UPDATES] : of(group)]);
+    const view = IN_VIEW.map(group => [group, group === "Chat" ? [ASKS, ...of(group)] : group === "Window" ? [LOOK] : group === "Updates" ? [UPDATES] : of(group)]);
     if (loose.length) view.splice(2, 0, ["Model files", loose]);
     return { view, advanced: ADVANCED.map(group => [group, of(group)]) };
 }

@@ -98,6 +98,7 @@ not compare. Other PCs that have run the engine: [limits.md](limits.md).
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | The reference PC: RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB of DDR5 | 0.1.24, UD-IQ4_XS | 290.96 | 4.22 | 841.3 | 1,485.01 | 2,088.07 | 6,386 | above |
+| The same PC | 0.1.24, UD-Q4_K_XL | 268.25 | 4.69 | 980.9 | 1,271.45 | 1,960.06 | 5,058 | above |
 | The same PC | 0.1.19, UD-IQ4_XS | 274.42 | 4.22 | 926.7 | 973.54 | 1,880.87 (below) | 6,471 | [vs-llamacpp.md](../results/vs-llamacpp.md), "Keyhole 0.1.19" |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 63 GB of RAM | 0.1.19, UD-IQ4_XS | **328.3** | 4.21 | **1,166.6** | **1,201.1** | – | 5,432 | [issue #14](https://github.com/iTroy0/Keyhole/issues/14#issuecomment-7825975093) |
 | The same PC | 0.1.21, UD-IQ4_XS, the card's own tune | **336.7** | 4.21 | **1,481.7** | **1,342.8** | – | 5,830 | [issue #14](https://github.com/iTroy0/Keyhole/issues/14#issuecomment-7876504961) |
@@ -105,6 +106,7 @@ not compare. Other PCs that have run the engine: [limits.md](limits.md).
 | RX 9070 XT 16 GB (Mesa 26.3.2), Ryzen 9 5900X, 31 GB of DDR4, Linux | 0.1.20, UD-IQ4_XS | **274.1** | 4.22 | **899.1** | **1,162.5** | – | 6,652 | [issue #24](https://github.com/iTroy0/Keyhole/issues/24) |
 | Radeon 890M, integrated in a Ryzen AI 9 HX PRO 370, 62 GB of RAM (the GPU up to 42 GB of it), Linux | 0.1.22, UD-IQ2_XXS, the card's own tune | **73.1** | 4.87 | **281.9** | **254.4** | **262.4** | 10,240 | [issue #17](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7915450344) |
 | Radeon 890M, integrated in a Ryzen AI 9 HX PRO 370, one 48 GB module of RAM (16 GB of it set aside for the GPU), Linux | 0.1.22, UD-IQ2_XXS, the card's own tune | **40.8** | 4.87 | **205.2** | **194.7** | **178.7** | 10,240 | [issue #28](https://github.com/iTroy0/Keyhole/issues/28) |
+| RX 7900 XTX 24 GB (driver 32.0.32031.5009), Ryzen 9 7950X, 64 GB of RAM | 0.1.24, UD-Q4_K_XL | **352.1** | 4.74 | **902.4** | **1,582.2** | **2,474.1** | 8,663 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29) |
 
 The long read is the first 16,384 tokens of the README's long prompt (`engine/fixtures/qwen-long-16k.bin`: `p100k.bin`'s
 first 16,384, [results/rtx4070.md](../results/rtx4070.md) says how that is made), read in the engine's own pieces of up to
@@ -129,6 +131,14 @@ matrix units on), the same PC wrote 2.6% faster than with 0.1.19, read the code 
 11.8% faster, with 398 more experts in VRAM. On the reference PC the release's prompt kernels gave 11.8% and 4.5% on those
 two reads, without a tune ([results/qwen-read.md](../results/qwen-read.md), "The four sections of 2026-12-19 together").
 How much of the RX 9070 XT's gain is the kernels', the tune's and the extra experts' is not measured apart.
+
+The RX 7900 XTX is the first card of 24 GB in the table. Against the reference PC on the same release and file it wrote 31%
+faster with nearly the same tokens a pass (4.74 for 4.69), so its passes took 23% less time, and read the pieces of 300 24%
+and the 16,384 tokens 26% faster. It held 8,663 of the experts in VRAM for the reference PC's 5,058, and 99.0% of a written
+token's picks came from there; its report names the GPU itself as the limit. By the makers' ratings it moves 960 GB/s to the
+RX 7900 GRE's 576. The code prompt was read 8% slower: that read comes right after the load and waits for the drive for half
+of its time on the reference PC (above), and this PC's drive gave the load 2.88 GB/s. How much of the difference is the
+drive's is not measured.
 
 The Radeon 890M has no memory of its own: it holds all 10,240 experts, but in the PC's RAM, which moves at most 89.6 GB/s by its
 rating to the RX 7900 GRE's 576. So its passes take 5.8 times as long (on 0.1.18, without 0.1.19's kernel shapes for AMD's cards). Before 32 GB were set aside for it in the BIOS and the

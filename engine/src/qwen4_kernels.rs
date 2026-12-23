@@ -33,7 +33,7 @@ mod joined; // two products' kernels as one
 
 pub use products::{q8, ahead, iq4, q4_0, q4, mixer_up, mixer_up_bf16, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
-pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, head_in, lowrank, combine};
+pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, back_from, head_in, lowrank, combine};
 pub use delta::{conv, conv_long, conv_ring, delta, delta_held, delta_runs, delta_pieces, delta_chunks, delta_relay, delta_relay_each, delta_relay_hoisted, delta_relay_conv, delta_relay_once, delta_replay};
 pub use delta_chunk::{DELTA_CHUNK, DELTA_BLOCK, delta_chunk_room, delta_chunk_prep, delta_chunk_prep_staged, delta_chunk_walk, delta_chunk_walk_mixed, delta_chunk_norm};
 pub use attention::{prep, attend, attend_scores, attend_groups, attend_group, attend_class, attend_join, kv16};
@@ -45,7 +45,7 @@ pub use ple::{ple_c, ple_x, ple_hist};
 pub use joined::{joined, threads, widened, SECOND};
 pub use shaped::{q8_as, q4_as, bf16_as, glu_as, Tile, after_moe_four, after_mixer_four, attend_scores_by, attend_scores_fit, attend_scores_groups, attend_class_by, attend_class_early};
 pub use few::{few_prep, few_max, few_hist, few_threshold, few_pick, few_out, FEW_STATE, FEW_MOST, FEW_DENSE, FEW_GROUPS};
-pub use kvram::{resolve, resolve_words, gather, clear, stage, unstage, kvram_prep, kvram_attend, GATHER_GROUPS};
+pub use kvram::{resolve, resolve_words, gather, save, clear, stage, unstage, kvram_prep, kvram_attend, GATHER_GROUPS};
 
 /// What every kernel of a run is told: the position of its first token, and how many follow.
 /// And what two kinds of run add: the head's, how many rows before its own a position's

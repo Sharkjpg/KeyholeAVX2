@@ -245,7 +245,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             const before = results.last(word);
             try { results.add(entry); } catch (e) { say(`bench: the result was not kept (${e.code ?? e.message})`); }
             Object.assign(job, { state: "done", since: Date.now(), step: "", got, verdict: told, where: why, before, changed: since(entry, before),
-                report: report({ word, got, pc: parts, ram: limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first, runEnv), own: own?.name ?? null }) });
+                report: report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first, runEnv), own: own?.name ?? null }) });
             say(`bench: ${job.file} wrote ${got.writing} tok/s (${got.pass ?? "?"} tokens a pass), read the prompt at ${got.prompt}, the pieces at ${got.tool}, the long prompt at ${got.long}; ${got.vram} experts in VRAM. ${told.line}`);
         } catch (e) {
             Object.assign(job, { state: abort.signal.aborted ? "stopped" : "error", since: Date.now(), step: "", error: abort.signal.aborted ? "" : e.message });

@@ -1790,3 +1790,78 @@ counts of loads at other contexts on that laptop; cards other than these two.
 ### What did not work
 
 Nothing failed: every `--save` and `--follow` ran to its end and every load to its first token.
+
+## RAM where VRAM holds every expert (2026-12-23)
+
+A Radeon 890M that may use 17 GB, in a PC of 31 GB, held all 10,240 experts of UD-IQ2_XXS in its memory at a context of
+32,768, and 8 GB of the PC's RAM were locked for experts all the same
+([issue 28](https://github.com/iTroy0/Keyhole/issues/28), Keyhole 0.1.22). RAM then holds copies of experts that the GPU
+computes from its own memory: nothing reads them.
+
+**Why.** The app reckons what a load will hold before it starts one. On an integrated GPU where every expert fits, with the
+context full too, it asks for two layers' experts and 1 GB instead of its floor of 8 (`app/fit.mjs`). It reckons from the
+catalog's `fit.vram`, the experts the records' 16 GB card held, less the slots a full context's keys take. Of UD-IQ2_XXS that
+card held all 10,240, with room left: the count is the file's own, not the card's, and the keys taken from it (1,471 slots at
+32,768) left 8,769, so that no card near 16 GB could ever hold them all. This PC's own last load did not mend it: a load that
+held them all, and said of none that it leaves, was reckoned the same way. The Models page also said that PC lacked 3 GB of
+RAM to load the file, against the floor of 8. And the engine locked what it was asked for, whatever its load then found.
+
+**What changed.**
+
+- The engine, once VRAM is sized: where VRAM holds every expert, the store gives back the slots it does not need, before an
+  expert enters one (`Store::shrink`, engine/src/store.rs; engine/src/qwen4/open.rs). `--ram-gb` is then the most, not the
+  amount. What stays: for each layer, as many as the most any shared buffer loses to a full context's keys (a layer may lose
+  all that its buffer does, and a piece keeps every layer an equal share of RAM), a batch's two layers, and twice a pass's
+  moves. Where one expert is not in VRAM, nothing is given back.
+- The app: the catalog gives the two files whose every expert the records' card held the experts that card had room for
+  beside a full context's keys (`room`): 12,200 for UD-IQ2_XXS (its load above left 0.50 GB of the budget past the spare,
+  550 experts, beside 10,240 and the keys' 1,471 slots, rounded down) and 10,800 for GSQ-RCO IQ2_S (9,971 stay of a load
+  below, of a budget of 15.65 GB, and 1,351 slots of keys, less 464 experts for 0.46 GB: other programs held 0.54 GB beside
+  the load above, of 15.63, where the reckoning takes 1.0). It is used
+  only to tell whether every expert fits. A load of this PC's own that held them all, none said to leave, counts as such.
+
+`fit()` of `app/fit.mjs` for that PC, `{ ram: 31 * 2 ** 30, gpu: { bytes: 17e9, integrated: true } }`, UD-IQ2_XXS at 32,768:
+RAM 8 GB before and 2 now, the RAM it lacks to load 3 GB before and 0 now. Over 356,400 made-up cases (every file of the
+catalog, 9 sizes of RAM, 11 of a GPU's memory, integrated or not, other programs' VRAM, 8 contexts, with and without a load of
+this PC's own) the reckoning differs from release 0.1.24's only where VRAM holds every expert with the context full.
+
+**On the reference PC**, whose 16 GB card holds every expert of UD-IQ2_XXS at the load at each context below. The
+engine before this change and with it, with the app's variables:
+
+```
+KEYHOLE_TUNED=0 KEYHOLE_SPARE_GB=0.6 KEYHOLE_SAMPLING=model KEYHOLE_REJECT=1 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=32768 KEYHOLE_HEAD_SEEN=4096 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share \
+  $E run $MAIN/models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf engine/fixtures/qwen4-35b-warm-wiki-1200.bin PROMPT --tokens N --ctx CTX --ram-gb G --head $HEAD4Q --draft 8
+```
+
+RAM locked for experts as the engine says it; the working set is the process's, as `engine watch` reads it from Windows while
+the reply is written. One run each; the replies are drawn, so their speeds are of different texts.
+
+| context, `--ram-gb` | experts that leave VRAM as it fills | locked for experts, GB: before, now | working set, GB: before, now | prompt read, tok/s: before, now | written, tok/s: before, now |
+|---|---:|---:|---:|---:|---:|
+| 32,768, 8 (the code prompt, 400 tokens) | 0 | 8.00, **0.71** | 10.05, 2.70 | 2,010, 1,997 | 267.2, 264.1 |
+| 32,768, 2 | 0 | not run, 0.71 | not run, 2.70 | not run, 2,117 | not run, 266.6 |
+| 65,536, 8 (60,000 tokens read, 1,500 written) | 1,444 and 1,384 | 8.00, **4.14** | 10.43, 6.51 | 2,038, 2,038 | 245.9, 245.2 |
+
+No token's pick was read from the drive in any of them (0.0 a token, as the engine rounds it). A read of 16,384 tokens at
+32,768: 2,015 and 2,057 tok/s before and 1,992 and 2,083 now at `--ram-gb 16`, in both orders, and 2,081 before and 2,039 now at
+8, one run each. Other loads with the change: at 262,144 with `KEYHOLE_KV16=1 KEYHOLE_KVRAM=1` and 8 GB, the old positions' pool
+takes 3.69 GB, and of the 4.31 left for experts 2.75 stay (812 leave); GSQ-RCO IQ2_S at 32,768 keeps 3.08 of 8 (269 leave);
+UD-IQ2_XXS at 65,536 with `KEYHOLE_RAM_ROOMS=1` 3.32 of 8. With `--vram-gb 9` (8,386 experts in VRAM) all 8 GB stay.
+
+**The bits.** `$E verify` of UD-IQ2_XXS with every expert in VRAM (`--ctx 32768 --ram-gb 8`, no `--vram-gb`), a step at a time and
+with `--batch 46`, with `--still` and without: `7e46e979f69dbdfb` in all four, before (room for 7,370 experts in RAM) and with the
+change (544). The gates print what they print: UD-IQ4_XS `ccedd55e2892fec9`, UD-IQ2_XXS `acb35a8928417615`, the 8-bit file
+`e93550f604997915`, each a step at a time and with `--batch 46`; Flash-Next `16771c64595339a2`, and with experts moving
+`a18b7017a82183b6`.
+
+**What did not work.** Room for just as many experts as leave in all, a batch's layers and the moves: at a context of 131,072
+with 100,000 tokens read (4,920 of the 10,240 leave) 6.05 of the 8 GB stayed, and the reply of 1,500 tokens read 0.3 picks a
+token from the drive, where the engine before read 0.1. With each layer given the most a buffer loses, that load keeps the
+whole 8 GB.
+
+**Not checked**: an integrated GPU, for which this was made: the 2 GB the app asks for there and what the engine then keeps
+were run on a card of its own alone; Linux, where the same calls give the pages back (their test on their own passes there, a
+load was not run); a PC where the RAM could not be locked; which of the two causes, a layer's share or the copies RAM no
+longer holds, the 0.3 picks came of. An integrated GPU with memory the BIOS set aside for it has that memory beside the RAM
+the system counts, and the reckoning still takes it out of that RAM: the PC above is given 5 GB for experts where it has some
+20, which matters for a file whose experts do not all fit its GPU.

@@ -134,6 +134,10 @@ function grown(node, item) {
     else return false;
     return true;
 }
+/** Takes away the nodes of items that are no longer there: a reply dropped, its message sent again (again.js). */
+export const trim = () => { while (items.children.length > page.state.chat.items.length) items.lastChild.remove(); };
+/** The node of the `n`th item. */
+export const nodeOf = n => items.children[n];
 redraw.place = place;
 redraw.blank = drawBlank;
 

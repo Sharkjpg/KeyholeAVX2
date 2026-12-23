@@ -75,13 +75,14 @@ function verdictWords(job) {
 }
 
 /** The line of a run under way: waiting (for the engine to stop, or for the job that holds the GPU), then the engine's
- *  step, its count and its total, as the engine gives them (a total may grow while the verdict is undecided). */
+ *  step, its count and its total, as the engine gives them (a total may grow while the verdict is undecided, and a second
+ *  judging counts anew). */
 function progressText(job) {
     const step = job.step, n = x => Number(x ?? 0).toLocaleString("en-US");
     if (job.state === "waiting") return job.holder ? `Waiting for the GPU: ${job.holder}…` : "Waiting for the engine to stop and the GPU to be free…";
     if (!step) return `${job.check ? "Re-checking" : "Tuning"}: loading…`;
     const unit = step.event === "searching" ? "kernel" : step.unit === "tokens" ? "token" : step.unit ?? "";
-    return `${step.event === "searching" ? "Searching" : "Deciding"}: ${unit} ${n(step.done)} of ${n(step.total)}`;
+    return `${step.event === "searching" ? "Searching" : step.again ? "Deciding once more" : "Deciding"}: ${unit} ${n(step.done)} of ${n(step.total)}`;
 }
 
 /** What the screens are drawn again for: the tune's state without its progress, which `freshen` writes in place, so that

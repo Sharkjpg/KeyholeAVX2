@@ -1079,6 +1079,11 @@ pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
         if places {
             way.placed = true;
             way.floats = floats::wanted(gpu.vendor, gpu.device_id);
+            let wanted = held::wanted(gpu.vendor, gpu.device_id);
+            way.held = wanted && held::holds(gpu);
+            if wanted && !way.held {
+                eprintln!("the matrix units' threads hold other parts of an int8 matrix than the kernels of the mixers' down products are written for: the placed kernels take those");
+            }
             let floats = if way.floats { "; those the shader computes faster in f32, and K-quant experts, off them (KEYHOLE_MMA_FLOATS=0: on them)" } else { "" };
             eprintln!("the matrix units: a run's products in the kernels placed for AMD's threads (KEYHOLE_MMA_PLACED=0: the engine's own){floats}");
         } else {
@@ -1175,6 +1180,9 @@ pub struct Way {
     /// Whether the products of a long piece that the shader computes faster than these units take its kernels in f32
     /// (`floats`), and its K-quant experts by expert kquant_many's: where `placed`, on RDNA3's cards.
     pub floats: bool,
+    /// Whether a long piece's Q8_0 products of few rows take the kernels whose subgroups each work by themselves (`held`)
+    /// where no tune says: where `placed`, on RDNA3's cards whose threads hold what they are written for (held::holds).
+    pub held: bool,
 }
 
 static WAY: OnceLock<Way> = OnceLock::new();
@@ -1182,7 +1190,7 @@ static WAY: OnceLock<Way> = OnceLock::new();
 /// This process's `Way`: that of the device's units once `as_written` found them; AMD's units in the
 /// engine's SHAPE and MANY where it did not (or before).
 pub fn way() -> Way {
-    *WAY.get_or_init(|| Way { units: AMD, dense: SHAPE, many: MANY, placed: false, floats: false })
+    *WAY.get_or_init(|| Way { units: AMD, dense: SHAPE, many: MANY, placed: false, floats: false, held: false })
 }
 
 /// The `Way` of units `units`: their shapes (subgroups of 64 threads AMD's, of 32 `WIDE`'s), or KEYHOLE_MMA_SHAPE's
@@ -1200,7 +1208,7 @@ pub fn choose(units: Units) -> Way {
         }
         Err(_) => default,
     };
-    Way { units, dense: asked("KEYHOLE_MMA_SHAPE", dense), many: asked("KEYHOLE_MMA_MANY", many), placed: false, floats: false }
+    Way { units, dense: asked("KEYHOLE_MMA_SHAPE", dense), many: asked("KEYHOLE_MMA_MANY", many), placed: false, floats: false, held: false }
 }
 
 /// Whether a long piece's experts by expert take the units also where the experts' row kernel would read them
@@ -1298,10 +1306,26 @@ pub fn mixer_in(asked: &placed::Asked, codes: Codes, rows: usize, cols: usize) -
 /// `row`, as a load with the placed kernels' shapes `asked` takes it: the shader's in f32 where the card takes this product
 /// so (`Way::floats`, floats::rule), else the units' (`run_in`).
 pub fn long_in(asked: &placed::Asked, codes: Codes, rows: usize, cols: usize, row: usize, at: usize) -> floats::Kernel {
-    way().floats.then(|| floats::product(codes, rows, cols, row, at)).flatten().unwrap_or_else(|| {
+    let shader = way().floats.then(|| floats::product(codes, rows, cols, row, at)).flatten();
+    let held = || held_in(asked, codes, rows, cols).map(|form| held::kernel(form, rows, cols, row, at, None));
+    shader.or_else(held).unwrap_or_else(|| {
         let (marker, shape) = run_in(asked, codes, rows, cols, row, at);
         ((marker, vec![]), [shape.pt, 256, rows.div_ceil(shape.rt as usize).div_ceil(256) as u32])
     })
+}
+
+/// The form of the kernels of `held` that a load with the placed kernels' shapes `asked` takes a product over `rows` rows of
+/// `cols` in `codes` in, where there is such a kernel for it: the one `asked` names; where it names nothing for the product,
+/// held::form_for's on a card that takes them so (`Way::held`).
+pub fn held_in(asked: &placed::Asked, codes: Codes, rows: usize, cols: usize) -> Option<held::Form> {
+    if !held::known() || !held::serves(codes, rows, cols) {
+        return None;
+    }
+    match asked.take(codes, rows as u32, cols as u32) {
+        Some(placed::Take::Held(form)) => Some(form),
+        Some(placed::Take::Placed(_)) => None,
+        None => way().held.then(|| held::form_for(rows)),
+    }
 }
 
 /// A long piece's kernel of a mixer's up product over 4 `d` rows of `low` in `codes` with the mixer's output in one, taken
@@ -1342,6 +1366,9 @@ pub fn from_marker_on(source: &str, way: Way) -> Option<(Vec<u32>, Option<usize>
         let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
         let (rows, blocks) = (n(1)?, n(2)?);
         return Some((placed::mixer(rows, blocks, v.get(3)?.parse::<Shape>().ok()?, codes), None));
+    }
+    if let Some(rest) = source.strip_prefix("mma held ") {
+        return Some((held::from_marker(rest)?, None));
     }
     let v: Vec<&str> = source.strip_prefix("mma run ")?.split(' ').collect();
     let codes = codes_named(v[0])?;
@@ -3417,6 +3444,7 @@ pub fn rate_int8(rounds: u32, chains: u32, inner: u32) -> Vec<u32> {
 
 pub mod check;
 pub mod floats;
+pub mod held;
 pub mod placed;
 
 #[cfg(test)]

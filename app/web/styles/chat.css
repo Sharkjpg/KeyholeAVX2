@@ -32,12 +32,32 @@
 .user-foot { display: flex; align-items: center; gap: 4px; padding: 0 2px; }
 .user .stamp { padding: 0 2px; }
 /* A whole message's copy (ui/copy.js): a small sign, faint; the person's own shows it on hover and on keyboard focus. */
-.msg-copy { display: inline-flex; align-items: center; gap: 4px; height: 22px; min-width: 22px; padding: 0 4px; justify-content: center; border: 0; border-radius: 5px; background: none; color: var(--faint); font: var(--tiny) var(--font); cursor: pointer; }
-.msg-copy:hover { background: var(--hover); color: var(--text); }
-.user .msg-copy { opacity: 0; transition: opacity 0.12s; }
-.user:hover .msg-copy, .user .msg-copy:focus-visible, .user .msg-copy.said { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .user .msg-copy { transition: none; } }
+.msg-copy, .msg-act { display: inline-flex; align-items: center; gap: 4px; height: 22px; min-width: 22px; padding: 0 4px; justify-content: center; border: 0; border-radius: 5px; background: none; color: var(--faint); font: var(--tiny) var(--font); cursor: pointer; }
+.msg-copy:hover, .msg-act:hover { background: var(--hover); color: var(--text); }
+.user :is(.msg-copy, .msg-act), .msg-act.again { transition: opacity 0.12s; }
+@media (hover: hover) {
+    .user:not(:hover) :is(.msg-copy, .msg-act):not(:focus-visible, .said) { opacity: 0; }
+    /* Try again under a reply that ended with its answer; one that failed, was stopped or never came shows it at once. */
+    .turn-last:has(> .reply):not(:hover) > .turn-end:not(.bare) > .msg-act:not(:focus-visible) { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .user :is(.msg-copy, .msg-act), .msg-act.again { transition: none; } }
 .turn-end { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; color: var(--faint); font-size: var(--tiny); font-variant-numeric: tabular-nums; }
+.turn-last:has(> .user) { display: flex; flex-direction: column; } /* a message whose reply never came, with the line of its Try again */
+
+/* The person's last message being edited (ui/again.js): a box where its words were, of their measure and their place, so
+   that nothing else moves; its pictures over it, each with its cross; Cancel and Send in the room the line of its time
+   had. And what is asked before a reply that changed files is dropped, in that box or under the reply. */
+.user.editing { width: 80%; }
+.user.editing > :not(.edit-message) { display: none; }
+.edit-message { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: 100%; }
+.edit-message .shot img { width: auto; height: auto; }
+.edit-box { width: 100%; padding: 9px 7px 7px 13px; border: 1px solid var(--edge); border-radius: 14px 14px 4px 14px; background: var(--card); }
+.edit-box:focus-within { border-color: var(--accent); }
+.edit-text { display: block; width: 100%; max-height: 50vh; padding: 0 6px 0 0; border: 0; border-radius: 0; background: transparent; font-size: var(--reply); line-height: 1.55; resize: none; }
+.edit-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 4px; }
+.edit-message:has(> .again-ask:not([hidden])) .edit-acts { display: none; } /* the question has its own */
+.edit-message > .again-ask { margin-top: 0; }
+.again-ask { width: 100%; margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: var(--warm-soft); font-size: var(--small); }
 
 /* What the model wrote: Markdown, as text nodes, at the reply's size; its lines of text about 70 characters long, its
    code and tables the column's width. */

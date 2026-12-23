@@ -51,12 +51,19 @@ can do and how they ask.
   "Calls the model writes in other shapes").
 - **Serving, it reads no files but the model's own**: the model's files, the warm-up file, the vision
   file, in `qwen-lean` the 4-bit copies, and in `qwen-fixed8` the file of the 8-bit file's
-  always-used tensors. It also looks for the file that `KEYHOLE_STOP` names, which asks it to stop. A
+  always-used tensors; and the chats it keeps on the drive, where it does (below). It also looks for the
+  file that `KEYHOLE_STOP` names, which asks it to stop. A
   picture in a request is decoded in memory from the request's bytes by Windows' imaging component (WIC),
   and only where its first bytes are those of a PNG, JPEG, GIF, WebP, BMP or TIFF file: a request's bytes
   reach no decoder of another format that a program installed. (Its other commands, such as
   `run`, `verify` and `back`, also read the prompt and check files they are given.)
 - **It opens no network connection.** It only listens.
+- **It keeps chats on the drive only where it is told to**: `KEYHOLE_SAVED`, which the app gives it with the
+  setting **Keep long chats ready**, off by default ([docs/app.md](docs/app.md), "Long chats kept ready"). It
+  then writes what it has read of each chat its client names, the chat's words among it, into that one
+  folder, in plain files. No request names a path: a chat's name is letters, digits and hyphens, and is
+  a folder's name there (`engine/src/server/saved.rs`, `named`). Only this PC's own programs may turn it on or
+  off, set its size or have a chat deleted (`POST /keyhole/saved`, `POST /keyhole/forget`).
 - **It writes no files unless told to.** Its log goes to standard error: `code.sh` puts it in
   `results/cache/code.log`, while `serve.sh`, `chat.sh` and `keyhole-cli` print it in the terminal. Files are written
   only where a flag, an argument or an environment variable names one: `--save`, `--record`,
@@ -176,7 +183,8 @@ folder it is started in. What follows is that file's own rules (its header, and 
 - **Its log** to the terminal is counts and seconds, never what was said, a command or a path of
   your work. The line of a failed update, or of a model file made on this PC that failed, carries
   the error's own words, which may name a file of Keyhole's folder or of the temporary folder.
-  Conversations are kept as files under `%LOCALAPPDATA%\Keyhole\chats`, written by the host alone.
+  Conversations are kept as files under `%LOCALAPPDATA%\Keyhole\chats`, written by the host alone; what the
+  engine keeps of the long ones, where that setting is on, is beside them in `saved`.
 - **The Keyhole app** (`node app/main.mjs --app`, `Keyhole.cmd`): starting, stopping and
   restarting the engine, choosing a folder, changing a setting and opening Claude Code are calls
   like any other, and need the token. A value is checked by its setting's rule
@@ -213,17 +221,55 @@ The app's own requests:
   `Accept: application/vnd.github+json`. A release's notes are shown as text, and only addresses
   under the repository's own releases are kept.
 - **The update in one click** (`app/host/update-install.mjs`), in a release's folder only, when you
-  click **Update**. What it trusts is GitHub's answer over HTTPS: the zip's (on Linux the `.tar.gz`'s) address, its size and its
-  SHA-256 all come from that one answer (the SHA-256 is the digest GitHub reckons for the file that
-  was uploaded). The check of the size and the SHA-256 catches a download cut short or damaged, and
-  bytes other than the ones GitHub recorded. It does not catch a zip replaced on GitHub by someone
-  who can publish this repository's releases (a stolen token, a taken account), nor the answer of a
-  proxy whose certificate this PC trusts: GitHub, or the proxy, would give the SHA-256 of that zip.
-  Nothing is signed. This is the same trust as downloading the zip from the releases page by hand,
-  and after **Restart to update** the new `Keyhole.exe` and the host's scripts from that zip run
-  with your rights. A zip without a SHA-256 on GitHub is not installed, and one with a name outside
-  its one top folder is not unpacked. With **Check for updates** off, nothing is asked or
-  downloaded.
+  click **Update** or run `keyhole-cli update`. The zip's (on Linux the `.tar.gz`'s) address, its size
+  and its SHA-256 come from GitHub's answer over HTTPS; they catch a download cut short or damaged. A
+  signature by a key of the project's own catches the rest ("The signature of an update", below): a zip
+  without a good one is deleted before anything is unpacked or run. A zip without a SHA-256 on GitHub is
+  not installed either, and one with a name outside its one top folder is not unpacked. After **Restart
+  to update** the new `Keyhole.exe` and the host's scripts from that zip run with your rights. With
+  **Check for updates** off, the app asks and downloads nothing.
+
+### The signature of an update
+
+Each file of a release has a signature beside it on the release's page, `NAME.sig`: Ed25519, made on the
+PC that makes the releases with a private key that is never on GitHub. The public keys are in the app's
+own code (`KEYS` in `app/host/update-key.mjs`: the key in use, and a spare one where there is one). What is
+signed is a text of four lines: the project, the version, the file's name and its SHA-256. So the
+signature of an earlier release, of the other system's file, or of another file is no good for this one.
+No setting, flag or variable turns the check off.
+
+**What it protects against:** a file put up in a release by someone who got into the GitHub account or
+stole a token, and one given by a proxy whose certificate this PC trusts. GitHub, or the proxy, gives
+the right SHA-256 of such a file; neither can sign it.
+
+**What it does not protect against:**
+
+- **The first download**, by hand, which nothing checks for you. You can check it yourself (below).
+- **A stolen private key.** Whoever has the key and can also publish a release can sign one. A copy of
+  Keyhole trusts the keys it was released with until an update brings it another list.
+- **Versions up to 0.1.24.** They check no signature, so an update from one of them still rests on GitHub alone.
+- **What was built.** The Linux file is built on GitHub's machines. Its signature says that the
+  project put out that file, not that those machines or the sources were clean.
+- **A release held back.** Someone in the account can take a release down, or change its notes and its
+  page. An earlier release is never installed over a later one.
+- **A clone**, which `git` updates, and a program that already runs on this PC with your rights.
+
+**Checking a file by hand**, with OpenSSL 3 (Git for Windows' Git Bash has it), in the folder that holds
+the release's file and its `.sig`. `key` is a line of `KEYS` in `app/host/update-key.mjs`: take it from a
+copy of Keyhole you already had where you can, since someone in the GitHub account could change the one there.
+
+```sh
+f=Keyhole-X.Y.Z-windows-x64.zip       # or Keyhole-X.Y.Z-linux-x64.tar.gz
+key=MCowBQYDK2VwAyEA...               # the whole line's text between its quotes
+v=${f#Keyhole-}; v=${v%%-*}
+printf '%s\n' '-----BEGIN PUBLIC KEY-----' "$key" '-----END PUBLIC KEY-----' > keyhole.pem
+printf 'Keyhole release\nversion %s\nfile %s\nsha256 %s\n' "$v" "$f" "$(sha256sum "$f" | cut -d' ' -f1)" > signed.txt
+base64 -d "$f.sig" > signature.bin
+openssl pkeyutl -verify -pubin -inkey keyhole.pem -rawin -in signed.txt -sigfile signature.bin
+```
+
+It prints `Signature Verified Successfully`, or `Signature Verification Failure` for a file that is not
+the one signed; then try the other key of the list before you call the file wrong.
 
 ## Reporting a problem
 

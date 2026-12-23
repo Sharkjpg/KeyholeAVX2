@@ -23,11 +23,12 @@ const seconds = ms => Math.round(ms / 1000);
 /** The background jobs of a host: `folder` holds each conversation's output files; `update(job, view)` tells the page and
  *  the conversation how a job stands (`view`, as the call's item keeps it under `job`). */
 export function jobs({ folder, update, cap = CAP }) {
-    const all = new Map(), notes = new Map(); // the jobs by number; what each conversation's model is yet to be told
+    const all = new Map(), notes = new Map(); // the jobs by number; what each conversation's model is yet to be told, each line with its job's call
+    const said = new Map(); // and what it was told since the person's last message
     let last = 0;
     const view = j => ({ n: j.n, path: j.path, state: j.state, since: j.since, tail: j.lines.slice(-SHOWN).join("\n").trimEnd(), ...(j.state !== "running" && { ms: j.ms, code: j.code }) });
     const running = () => [...all.values()].filter(j => j.state === "running");
-    const told = (chat, line) => notes.set(chat, [...(notes.get(chat) ?? []), line]);
+    const tell = (j, line) => notes.set(j.chat, [...(notes.get(j.chat) ?? []), { call: j.call, line }]);
     /** The folder of a conversation's output files. */
     const place = chat => path.join(folder, chat);
 
@@ -53,11 +54,20 @@ export function jobs({ folder, update, cap = CAP }) {
         Object.assign(j, { state: j.stopping ? "stopped" : "ended", code: code ?? null, ms: Date.now() - j.since });
         try { fs.closeSync(j.out); } catch {}
         const lasts = j.lines.filter(line => line.trim()).slice(-KEPT).map(line => "  " + line).join("\n");
-        // The model's own Stop says how it went in its result; any other end is told.
-        if (j.stopping !== "model") told(j.chat, `Background job ${j.n} (${short(j.command)}) ${j.stopping ? `was stopped by the user after ${seconds(j.ms)} s` : `ended: exit ${j.code} after ${seconds(j.ms)} s`}; output: ${j.path}`
+        // The model's own Stop says how it went in its result, and a job of a reply that was dropped is not known to it; any
+        // other end is told.
+        if (j.stopping !== "model" && j.stopping !== "dropped") tell(j, `Background job ${j.n} (${short(j.command)}) ${j.stopping ? `was stopped by the user after ${seconds(j.ms)} s` : `ended: exit ${j.code} after ${seconds(j.ms)} s`}; output: ${j.path}`
             + (lasts ? `\n${lasts}` : ""));
         update(j, view(j));
         for (const done of j.waiting.splice(0)) done();
+    }
+
+    /** Ends the job `j` with all it started, and waits for its end, 5 s at most. */
+    function finish(j, by) {
+        j.stopping = by;
+        const gone = new Promise(resolve => j.waiting.push(resolve));
+        j.kill();
+        return Promise.race([gone, new Promise(resolve => setTimeout(resolve, 5000))]);
     }
 
     return {
@@ -96,14 +106,27 @@ export function jobs({ folder, update, cap = CAP }) {
             const j = all.get(n);
             if (!j || j.chat !== chat) throw new Error(`there is no background job ${n} in this conversation`);
             if (j.state !== "running") return `Background job ${n} had ended already: exit ${j.code} after ${seconds(j.ms)} s; output: ${j.path}`;
-            j.stopping = by;
-            const gone = new Promise(resolve => j.waiting.push(resolve));
-            j.kill();
-            await Promise.race([gone, new Promise(resolve => setTimeout(resolve, 5000))]);
+            await finish(j, by);
             return `Background job ${n} stopped after ${seconds(Date.now() - j.since)} s; output: ${j.path}`;
         },
-        /** What the model of the conversation `chat` is yet to be told of its jobs' ends, once: lines, or "". */
-        told(chat) { const lines = notes.get(chat) ?? []; notes.delete(chat); return lines.join("\n"); },
+        /** What the model of the conversation `chat` is yet to be told of its jobs' ends, once: lines, or "". `message`: with
+         *  the person's message, else with a tool's result. */
+        told(chat, message = false) {
+            const lines = notes.get(chat) ?? [];
+            notes.delete(chat);
+            said.set(chat, message ? [] : [...(said.get(chat) ?? []), ...lines]);
+            return lines.map(({ line }) => line).join("\n");
+        },
+        /** The jobs that these calls (their ids) of the conversation `chat` started and that still run. */
+        of: (chat, calls) => running().filter(j => j.chat === chat && calls.has(j.call)),
+        /** The reply that made `calls` is dropped from the conversation `chat` (message.mjs): its jobs that still run end, and
+         *  the model is told of none of them; what it was told of other jobs in that reply it is told again. Resolves once
+         *  they have ended. */
+        drop(chat, calls) {
+            notes.set(chat, [...(said.get(chat) ?? []), ...(notes.get(chat) ?? [])].filter(note => !calls.has(note.call)));
+            said.delete(chat);
+            return Promise.all(this.of(chat, calls).map(j => finish(j, "dropped")));
+        },
         /** A conversation opened again: a job its items say runs that is not this host's any more ended with the app. */
         settle(chat) {
             for (const item of chat.items) {

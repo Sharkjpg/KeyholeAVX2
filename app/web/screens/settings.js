@@ -26,7 +26,8 @@ const refilter = root => filter(root, words(), folds());
 
 /** A group's card. */
 function block([group, items], at) {
-    return el("section", { class: "card setting-group", "aria-label": group }, el("h2", {}, group), items.map(item => {
+    // A setting that counts only while another is on (`with`) is shown while it is.
+    return el("section", { class: "card setting-group", "aria-label": group }, el("h2", {}, group), items.filter(item => !item.with || at.s[item.with]).map(item => {
         const row = settingRow(item, at);
         // What the filter reads: the name, the group, what it does with its default and range, the words of its choices,
         // and "next start" where the setting waits for it.
@@ -44,7 +45,7 @@ export function drawSettings(root, word) {
     const running = ["waiting", "starting", "loading", "ready"].includes(app.phase), pick = (app.modes ?? []).find(m => m.word === word);
     // The MCP servers' states move by themselves: while a field of their card is typed in, they wait for its end.
     if (!typing()) servers = JSON.stringify(app.mcp);
-    const key = JSON.stringify([s, app.absent, schema, word, settingsVersion(), app.fits?.byFile, servers, app.switches, app.stale, running, sure, pick?.file, app.phase, tuneKey(app), page.state.status?.served?.tune, page.state.busy,
+    const key = JSON.stringify([s, app.saved, app.absent, schema, word, settingsVersion(), app.fits?.byFile, servers, app.switches, app.stale, running, sure, pick?.file, app.phase, tuneKey(app), page.state.status?.served?.tune, page.state.busy,
         (app.models ?? []).filter(i => i.here).map(i => i.id)]);
     freshen(app); // a tune's progress, in place (screens/tune.js)
     if (root.dataset.screen === "settings" && key === drawnFor) return; // drawn already, and the screen is still this one

@@ -1,12 +1,16 @@
 // Keyhole's update in one click, in a release only: the folder the app runs from holds Keyhole.exe and runtime\node.exe
 // (on Linux Keyhole and runtime/bin/node) and no .git (a git checkout is updated by git, never here). The release's
-// archive (host/updates.mjs found it: a zip, on Linux a .tar.gz) is downloaded with its progress told, checked against
-// the SHA-256 GitHub gives for it, and unpacked by tar (Windows' own tar.exe: Git Bash's reads no zip) into this folder's
-// .update\Keyhole-X.Y.Z, first into .update\part until it is whole. At the person's word the new version takes the old
-// one's place in this same folder (`swap`): each file of the new release, and each file the old release listed (LIST)
-// that the new one has not, is first moved aside into .update\old (Windows lets a running program's file be moved,
-// though not deleted), then the new file is moved in. Nothing else in the folder is touched: the models' folder, the
-// logs, whatever the person keeps there; the settings and conversations are in the app's data folder (common.mjs, DATA).
+// archive (host/updates.mjs found it: a zip, on Linux a .tar.gz) is downloaded with its progress told and checked: its
+// SHA-256 is the one GitHub gives for it, and the signature beside it in the release is one of the project's own keys' for
+// this version, this file and the SHA-256 of the bytes that came (update-key.mjs). An archive without such a signature is
+// deleted, never unpacked. One that has it is unpacked by tar (Windows' own tar.exe: Git Bash's reads no zip) into this
+// folder's .update\Keyhole-X.Y.Z, first into .update\part until it is whole, and its signature is kept beside that folder,
+// written last: a version waiting there without a good one (an earlier Keyhole unpacked it, which checked none) is
+// downloaded anew. At the person's word the new version takes the old one's place in this same folder (`swap`): each file
+// of the new release, and each file the old release listed (LIST) that the new one has not, is first moved aside into
+// .update\old (Windows lets a running program's file be moved, though not deleted), then the new file is moved in. Nothing
+// else in the folder is touched: the models' folder, the logs, whatever the person keeps there; the settings and
+// conversations are in the app's data folder (common.mjs, DATA).
 // A move that fails undoes every move made, and this version runs on as it was; where a move
 // back fails too, the plan stays for the next start, which finishes it, and Update waits for that start. The plan is
 // written to .update\journal.json and flushed to the drive before the first move, and marked done after the last, so
@@ -24,6 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { WINDOWS, fold } from "../common.mjs";
 import { VERSION } from "../version.mjs";
+import { KEYS, SIG, signed } from "./update-key.mjs";
 import { later, numbers } from "./updates.mjs";
 
 const TAR = WINDOWS ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -63,11 +68,11 @@ function listed(dir) {
     try { text = fs.readFileSync(path.join(dir, LIST), "utf8"); } catch { return []; }
     return text.split(/\r?\n/).map(l => l.trim()).filter(inside);
 }
-/** The update's places in `home` for `version`: its folder, where the archive is unpacked, where that version waits, where
- *  the old files go, and the plan of the moves. */
+/** The update's places in `home` for `version`: its folder, where the archive is unpacked, where that version waits and the
+ *  signature it came with, where the old files go, and the plan of the moves. */
 function places(home, version) {
     const dir = path.join(home, DIR);
-    return { dir, part: path.join(dir, "part"), staged: path.join(dir, `Keyhole-${version}`), old: path.join(dir, "old"), journal: path.join(dir, "journal.json") };
+    return { dir, part: path.join(dir, "part"), staged: path.join(dir, `Keyhole-${version}`), signature: path.join(dir, `Keyhole-${version}${SIG}`), old: path.join(dir, "old"), journal: path.join(dir, "journal.json") };
 }
 /** `value` written to `file` as JSON: flushed to the drive under another name first, then given the name, so that a power
  *  cut leaves the file as it was or as it is now, never half written or read as zeros. */
@@ -153,9 +158,9 @@ export function undo(home, staged, old, made, rename = fs.renameSync) {
 }
 
 /** At a start of the app in a release's folder: an update cut short (its journal not marked done) is finished; then
- *  what is in .update goes, but a later version waiting whole, which the next Update takes at once. What is still in
- *  use (the old version's programs may still be ending) is left for the next try. A journal that cannot be read keeps
- *  everything in .update, and the log says so. */
+ *  what is in .update goes, but a later version waiting whole, with its signature, which the next Update takes at once
+ *  where that signature is good. What is still in use (the old version's programs may still be ending) is left for the
+ *  next try. A journal that cannot be read keeps everything in .update, and the log says so. */
 export function tidy(home, { version = VERSION, say = () => {}, rename = fs.renameSync } = {}) {
     const dir = path.join(home, DIR);
     if (!fs.existsSync(dir)) return;
@@ -173,8 +178,8 @@ export function tidy(home, { version = VERSION, say = () => {}, rename = fs.rena
         }
     }
     for (const name of fs.readdirSync(dir)) {
-        const v = /^Keyhole-(.+)$/.exec(name)?.[1];
-        if (v && later(v, version) && whole(path.join(dir, name))) continue;
+        const v = /^Keyhole-(\d+\.\d+\.\d+)(?:\.sig)?$/.exec(name)?.[1];
+        if (v && later(v, version) && whole(places(home, v).staged)) continue;
         try {
             fs.rmSync(path.join(dir, name), { recursive: true, force: true });
         } catch {
@@ -187,12 +192,15 @@ export function tidy(home, { version = VERSION, say = () => {}, rename = fs.rena
 /** The update of the release in `home`: `fetch` downloads, `scratch` takes the archive while it is checked (on Linux this
  *  folder's .update: the temporary folder is every user's there, and often held in RAM), `tell` tells the page, `say`
  *  writes a line of the host's log, and `restart(exe)` starts the new version and quits this one. `rename` moves a file
- *  (the checks give one that fails); `stall` is how long the download may go without a byte. */
-export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.join(home, DIR), tar = TAR, tell = () => {}, say = () => {}, restart, rename = fs.renameSync, stall = STALL }) {
+ *  (the checks give one that fails); `stall` is how long the download may go without a byte; `keys` are the public keys
+ *  whose signature is taken, the app's own list but in the checks, which sign with keys they make. */
+export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.join(home, DIR), tar = TAR, tell = () => {}, say = () => {}, restart, rename = fs.renameSync, stall = STALL, keys = KEYS }) {
     let now = { phase: "idle" }; // idle, downloading, checking, unpacking, ready, restarting, failed
     const set = fields => { now = fields; tell(); };
     /** Whether the release `r` can be installed here: a release's folder, and an archive with its SHA-256. */
     const can = r => !!(r?.archive?.sha && fetch && releaseHome(home));
+    /** Whether `signature` is the project's for the release `r`'s archive, whose SHA-256 is `sha`. */
+    const ours = (r, sha, signature) => signed({ version: r.version, name: r.archive.name, sha }, signature, keys);
     return {
         can,
         /** Where it stands: its phase; while it downloads, the bytes got of all; why it failed. */
@@ -221,7 +229,9 @@ export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.
                     throw refuse(409, "the last update's old files are still in use: start Keyhole again, then update");
                 }
             }
-            if (whole(at.staged)) return set({ phase: "ready", version: r.version }); // unpacked whole before
+            let kept = "";
+            try { kept = fs.readFileSync(at.signature, "utf8"); } catch {}
+            if (whole(at.staged) && ours(r, r.archive.sha, kept)) return set({ phase: "ready", version: r.version }); // checked and unpacked whole before
             go(r, at).catch(e => {
                 say(`update: failed (${e.message})`);
                 set({ phase: "failed", version: r.version, why: e.message });
@@ -262,10 +272,27 @@ export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.
         },
     };
 
-    async function go(r, at) {
-        const { url, size, sha: given } = r.archive, top = `Keyhole-${r.version}`, file = path.join(scratch, `keyhole-update-${r.version}${WINDOWS ? ".zip" : ".tar.gz"}`);
-        fs.mkdirSync(scratch, { recursive: true });
+    /** The text of the release's signature file at `url`, which is one line: no more than 1,000 characters are read. */
+    async function signatureAt(url) {
         try {
+            const res = await fetch(url, { headers: { "user-agent": "Keyhole" }, redirect: "follow", signal: AbortSignal.timeout(stall) });
+            if (!res.ok || !res.body) throw new Error(`answered ${res.status}`);
+            let text = "";
+            for await (const chunk of res.body) if ((text += Buffer.from(chunk).toString("latin1")).length > 1000) break;
+            return text;
+        } catch (e) {
+            throw new Error(`the signature of the release's ${ARCHIVE} could not be fetched (${e.message}): nothing was installed`);
+        }
+    }
+
+    async function go(r, at) {
+        const { name, url, size, sha: given, sig } = r.archive, top = `Keyhole-${r.version}`, file = path.join(scratch, `keyhole-update-${r.version}${WINDOWS ? ".zip" : ".tar.gz"}`);
+        fs.mkdirSync(scratch, { recursive: true });
+        const stays = "The version here stays as it is; the release's page has the file for those who want to look at it";
+        try {
+            // What waits there is not whole, or has no signature that is good (install, above).
+            for (const old of [at.staged, at.signature]) fs.rmSync(old, { recursive: true, force: true });
+            if (!sig) throw new Error(`Keyhole ${r.version} was not installed, because its release has no signature of the project's (${name}${SIG}), so nothing shows that the project made that file. ${stays}`);
             // Room on this folder's drive for the version unpacked, under three times the archive, and the archive with it on
             // Linux; and for the archive where it is downloaded (Windows' temporary folder may be on another drive).
             for (const [dir, need, which] of [[home, (WINDOWS ? 3 : 4) * size, "this folder"], [scratch, size, "the temporary folder"]]) {
@@ -275,6 +302,7 @@ export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.
             // The download, its SHA-256 reckoned as it comes. It is given up where no byte comes for `stall`, and where
             // more bytes come than the release's archive has, before they are written.
             set({ phase: "downloading", version: r.version, got: 0, of: size });
+            const signature = await signatureAt(sig);
             const stop = new AbortController();
             let idle;
             const wake = () => { clearTimeout(idle); idle = setTimeout(() => stop.abort(new Error(`no byte of the download came for ${stall / 1000} s`)), stall); };
@@ -304,6 +332,7 @@ export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.
             set({ phase: "checking", version: r.version, got, of: size });
             const sha = hash.digest("hex");
             if (got !== size || sha !== given) throw new Error(`the download is not the release's ${ARCHIVE} (its SHA-256 ${sha.slice(0, 12)}…, ${got} bytes; the release's ${given.slice(0, 12)}…, ${size}): nothing was unpacked`);
+            if (!ours(r, sha, signature)) throw new Error(`Keyhole ${r.version} was not installed, because the signature beside its file (${name}${SIG}) is not the project's for that file, so the project may not have made it. ${stays}`);
             // Every name in the archive under its one top folder, and none that climbs out of it.
             const listing = await run(tar, ["-t", "-f", file]);
             if (!listing.ok) throw new Error(`tar could not read the ${ARCHIVE}: ${listing.err.trim().split("\n")[0]}`);
@@ -315,8 +344,8 @@ export function installer({ home, fetch, scratch = WINDOWS ? os.tmpdir() : path.
             const unpacked = await run(tar, ["-x", "-f", file, "-C", at.part]);
             if (!unpacked.ok) throw new Error(`tar could not unpack the ${ARCHIVE}: ${unpacked.err.trim().split("\n")[0]}`);
             if (!whole(path.join(at.part, top))) throw new Error(`the ${ARCHIVE} does not hold Keyhole: no ${PROGRAM} to run or no ${path.join("app", "main.mjs")} in it`);
-            fs.rmSync(at.staged, { recursive: true, force: true }); // a copy of that version that was not whole
             fs.renameSync(path.join(at.part, top), at.staged);
+            fs.writeFileSync(at.signature, signature);
             set({ phase: "ready", version: r.version });
         } finally {
             fs.rmSync(file, { force: true });

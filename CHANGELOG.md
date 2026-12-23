@@ -10,15 +10,55 @@
   pass's commands are made and sent by a thread of their own, experts on their way into VRAM are packed while the CPU has
   nothing else to do, a draft step leaves out checks it does not need (on AMD's cards, as NVIDIA's had it), and two of a
   layer's kernels are one.
+- **A long text is read 1 to 2% faster** on RDNA3's cards (RX 7000), with the same bits
+  ([results/qwen-read.md](results/qwen-read.md), "The mixers' down products"). On UD-IQ4_XS and an RX 7900 GRE 16,384 tokens go at
+  2,080 tok/s for 2,029 (means of nine runs each; 1.8% by the GPU's clock), 100,000 tokens at 2,147 for 2,127 (of two).
+- **A chat can be kept on the drive** (`KEYHOLE_SAVED=DIR`, off unless set; [results/saved.md](results/saved.md)): what the
+  engine has read of it is written when another chat takes its place, after two minutes without a request and as the engine
+  ends, and taken back when it goes on. On an RX 7900 GRE 125,000 tokens came back in 0.9 s where the read took 62 s, with
+  the same bits, and a chat's pictures are not encoded again. A request names its chat (`keyhole_chat`); other programs'
+  conversations are not written.
+- **Conversations with pictures are parked in RAM too** (`KEYHOLE_PARK`), as those without have been.
+- **The second new chat of a session starts at once.** A checkpoint stays where the person's last message begins, so the
+  next new chat reads its own message alone, 25 tokens in 0.11 s for 2,062 in 1.23 on an RX 7900 GRE at a context of 262,144,
+  and a last message sent again is not read with what came before it. Every later message is read some 15 ms slower for it.
+- **RAM is no longer locked for experts that are all in the GPU's memory** (#28; [results/quants.md](results/quants.md),
+  "RAM where VRAM holds every expert"). Where the GPU's memory holds every expert of the file, the load gives back the RAM
+  it was given but for the experts that leave as a long context fills, and a batch's: UD-IQ2_XXS on a 16 GB card at a
+  context of 32,768 keeps 0.71 GB locked of the 8, at 65,536 4.14, at the same speed and with the same bits. `--ram-gb`
+  (**RAM for experts**) is then the most, not the amount. Where not every expert fits, nothing changes.
+- **Tune keeps the part that gains** (#17; [results/tune.md](results/tune.md), "Judged once more"). Where a card's shapes
+  gained clearly in one part, reading say, and lost clearly in another, a tune kept none of them. It now judges the shapes
+  of what gained once more, alone, and keeps them if they still gain and nothing clearly loses; the sentence at the end says
+  what was kept and what lost. Programs that read a tune's JSON lines find a step more and what the first judging found
+  ([docs/other-tools.md](docs/other-tools.md), "The progress of a tune, as JSON lines").
 
 ### The app (`app/`)
 
+- **Keep long chats ready**, a setting, off by default: a long chat opened again, after Keyhole was closed or after other
+  chats, goes on at once instead of being read again. 100,000 tokens take some 2.7 GB on the drive at a context of 262,144
+  (5 GB up to 131,072); you set how much all of them may take (20 GB), the ones used longest ago leave first, and turning
+  it off deletes what was kept, never the chats ([docs/app.md](docs/app.md), "Long chats kept ready").
+- **Try again and Edit.** The last reply has a button that drops it and sends your message again, also after a reply that
+  was stopped, failed or never came; your last message has one that lets you change it in its place and send it anew.
+  Where the dropped reply changed files, the app says how many and asks whether to keep those changes or undo them; the
+  background commands it left running are stopped ([docs/app.md](docs/app.md), "The window").
+- **The instructions the model is given name the working folder and the day in their last line**, so that all before it is the
+  same in every chat and the engine reads it once.
 - **It asks before it reads a file that may hold secrets**: `.env` and the like, private keys, `credentials.json` and other
   kept sign-ins, also in the working folder. A search of the folder passes such files over and says which; `.env.example`
   is read as before.
+- **An update is installed only if the project signed it.** Each file of a release has a signature beside it, made with a
+  key that is never on GitHub; the app checks it before it unpacks anything, and refuses a release without a good one,
+  saying why, with the version you have left as it is. So someone who got into the project's GitHub account could no
+  longer send you a program of theirs through **Update**. This version checks the updates after it; the update to it from
+  0.1.24 is still checked by GitHub's SHA-256 alone. [SECURITY.md](SECURITY.md#the-signature-of-an-update) says what the
+  signature does not cover, and how to check a file by hand.
 - **`keyhole-cli update`** puts the newest release in place without the window, checked as the app's own update checks it;
   `--check` only says whether one is out, and `--json` says what it does as JSON lines, for other programs
   ([docs/other-tools.md](docs/other-tools.md), "The progress of an update, as JSON lines").
+- **On an integrated GPU that holds every expert of UD-IQ2_XXS** a start asks for 2 GB of RAM for experts, not 8, and the
+  Models page no longer says that the PC lacks RAM to load the file (#28: a Radeon 890M that may use 17 GB in a PC of 31).
 
 ## 0.1.24 (2026-12-22)
 

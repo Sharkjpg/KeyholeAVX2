@@ -14,7 +14,7 @@
 //!   a block takes one barrier.
 //! - The packed codes are unpacked four weights at a time in a word.
 
-use super::{op, Codes, Shape, Spv, LEVELS};
+use super::{held, op, Codes, Shape, Spv, LEVELS};
 
 /// Whether a run's products take the placed kernels where AMD's units are as they are written for (`super::as_written`):
 /// unless KEYHOLE_MMA_PLACED=0, or KEYHOLE_MMA_SHAPE names a shape for the engine's own kernels.
@@ -123,44 +123,124 @@ pub fn key(codes: Codes, cols: u32, class: Class) -> String {
     format!("{}@{cols}:{}", name_of(codes), class.word())
 }
 
+/// What an entry of a list gives a kind of product: a shape of the placed kernels, or a form of the kernels whose
+/// subgroups each work by themselves (`super::held`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Take {
+    Placed(Shape),
+    Held(held::Form),
+}
+
+impl Take {
+    /// The words of its kernel for a product of `rows` rows of `blocks` blocks in `codes`.
+    pub fn words(self, rows: u32, blocks: u32, codes: Codes) -> Vec<u32> {
+        match self {
+            Take::Placed(sh) => product(rows, blocks, sh, codes, rows, 0, false),
+            Take::Held(form) => held::product(rows, blocks, form, rows, 0, None),
+        }
+    }
+
+    /// Its kernel's workgroups for `rows` rows and `count` positions.
+    pub fn grid(self, rows: usize, count: usize) -> [u32; 3] {
+        match self {
+            Take::Placed(sh) => sh.grid(rows, count),
+            Take::Held(form) => {
+                let [positions, y, z] = held::grid(rows, form);
+                [count.div_ceil(positions as usize) as u32, y, z]
+            }
+        }
+    }
+
+    /// The threads of its workgroups, and their workgroup memory in bytes.
+    pub fn takes(self, codes: Codes) -> (u32, u32) {
+        match self {
+            Take::Placed(sh) => (sh.threads(super::AMD), lds_bytes(sh, codes, false)),
+            Take::Held(form) => held::takes(form),
+        }
+    }
+
+    /// Whether there is such a kernel for a product of `rows` rows of `cols` weights in `codes`.
+    pub fn serves(self, codes: Codes, rows: usize, cols: usize) -> Result<(), String> {
+        match self {
+            Take::Placed(sh) => fits(sh, (cols / 32) as u32, codes, false),
+            Take::Held(_) if held::serves(codes, rows, cols) => Ok(()),
+            Take::Held(_) => Err("a held form is for Q8_0's products of fewer than 512 rows, of an even number of blocks".into()),
+        }
+    }
+}
+
+/// As a list writes it: a shape as `written`, a form with "held" before it ("held4x2").
+impl std::fmt::Display for Take {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Take::Placed(sh) => f.write_str(&written(*sh)),
+            Take::Held(form) => write!(f, "held{form}"),
+        }
+    }
+}
+
+impl std::str::FromStr for Take {
+    type Err = String;
+    fn from_str(text: &str) -> Result<Take, String> {
+        match text.strip_prefix("held") {
+            Some(form) => form.parse().map(Take::Held),
+            None => shape_of(text).map(Take::Placed),
+        }
+    }
+}
+
 /// Shapes of the placed kernels in the place of `rule`'s, each for the products of one packing, length of row and class
 /// of rows (`Class`), as a tune names them (crate::tune::Set): "q8@8192:few=64x16x2x1,q5k@2048:tall=128x64x2x2", a shape
-/// as rows and positions a workgroup and tiles of 16 x 16 a subgroup along each. None: `rule`'s for every product.
+/// as rows and positions a workgroup and tiles of 16 x 16 a subgroup along each; or for Q8_0's few rows a form of
+/// `super::held`'s kernels, "q8@8192:few=held4x2". None: `rule`'s for every product, and on the cards that take them so
+/// (super::Way::held) `super::held`'s for few rows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Asked {
-    entries: Vec<(Codes, u32, Class, Shape)>,
+    entries: Vec<(Codes, u32, Class, Take)>,
 }
 
 impl Asked {
-    /// The shape it names for a product of `rows` rows of `cols` weights in `codes`, if it names one.
+    /// The placed kernels' shape it names for a product of `rows` rows of `cols` weights in `codes`, if it names one.
     pub fn of(&self, codes: Codes, rows: u32, cols: u32) -> Option<Shape> {
+        match self.take(codes, rows, cols) {
+            Some(Take::Placed(sh)) => Some(sh),
+            _ => None,
+        }
+    }
+
+    /// What it names for a product of `rows` rows of `cols` weights in `codes`, if anything.
+    pub fn take(&self, codes: Codes, rows: u32, cols: u32) -> Option<Take> {
         let class = Class::of(rows);
         self.entries.iter().find(|e| (e.0, e.1, e.2) == (codes, cols, class)).map(|e| e.3)
     }
 
     /// This list with `over`'s entries in the place of its own of the same products.
     pub fn merged(&self, over: &Asked) -> Asked {
-        let mut entries: Vec<(Codes, u32, Class, Shape)> = self.entries.iter().filter(|e| !over.entries.iter().any(|o| (o.0, o.1, o.2) == (e.0, e.1, e.2))).copied().collect();
+        let mut entries: Vec<(Codes, u32, Class, Take)> = self.entries.iter().filter(|e| !over.entries.iter().any(|o| (o.0, o.1, o.2) == (e.0, e.1, e.2))).copied().collect();
         entries.extend(over.entries.iter().copied());
         Asked { entries }
     }
 
     /// Its entries, each as the list writes it.
     pub fn entries(&self) -> Vec<String> {
-        self.entries.iter().map(|&(codes, cols, class, sh)| format!("{}={}", key(codes, cols, class), written(sh))).collect()
+        self.entries.iter().map(|&(codes, cols, class, take)| format!("{}={take}", key(codes, cols, class))).collect()
     }
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    /// Whether it names a form of `super::held`'s kernels for any product.
+    pub fn names_held(&self) -> bool {
+        self.entries.iter().any(|e| matches!(e.3, Take::Held(_)))
+    }
+
     /// What keeps a card of these limits from running a shape it names, if anything does: its threads a workgroup, or its
     /// workgroup memory.
     pub fn too_large(&self, limits: &wgpu::Limits) -> Option<String> {
-        self.entries.iter().find_map(|&(codes, cols, class, sh)| {
-            let threads = sh.threads(super::AMD);
-            let bytes = lds_bytes(sh, codes, false);
-            (threads > limits.max_compute_invocations_per_workgroup.min(limits.max_compute_workgroup_size_x) || bytes > limits.max_compute_workgroup_storage_size).then(|| format!("{}={} takes {threads} threads a workgroup and {bytes} bytes of workgroup memory, more than this card has", key(codes, cols, class), written(sh)))
+        self.entries.iter().find_map(|&(codes, cols, class, take)| {
+            let (threads, bytes) = take.takes(codes);
+            (threads > limits.max_compute_invocations_per_workgroup.min(limits.max_compute_workgroup_size_x) || bytes > limits.max_compute_workgroup_storage_size).then(|| format!("{}={take} takes {threads} threads a workgroup and {bytes} bytes of workgroup memory, more than this card has", key(codes, cols, class)))
         })
     }
 }
@@ -183,7 +263,7 @@ pub fn shape_of(text: &str) -> Result<Shape, String> {
 impl std::str::FromStr for Asked {
     type Err = String;
     fn from_str(s: &str) -> Result<Asked, String> {
-        let mut entries: Vec<(Codes, u32, Class, Shape)> = vec![];
+        let mut entries: Vec<(Codes, u32, Class, Take)> = vec![];
         for entry in s.split(',').map(str::trim).filter(|e| !e.is_empty()) {
             let bad = || format!("{entry}: an entry is KIND@COLS:CLASS=SHAPE, as q5k@2048:tall=128x32x2x2 (KIND q8, iq4, iq4xs, q4k, q5k or q6k; CLASS few, mid or tall)");
             let (what, shape) = entry.split_once('=').ok_or_else(bad)?;
@@ -192,12 +272,12 @@ impl std::str::FromStr for Asked {
             let codes = codes_of(kind).ok_or_else(bad)?;
             let cols: u32 = cols.parse().map_err(|_| bad())?;
             let class = [Class::Few, Class::Mid, Class::Tall].into_iter().find(|c| c.word() == class).ok_or_else(bad)?;
-            let sh = shape_of(shape)?;
-            fits(sh, cols / 32, codes, false).map_err(|why| format!("{entry}: {why}"))?;
+            let take: Take = shape.parse()?;
+            take.serves(codes, class.rows() as usize, cols as usize).map_err(|why| format!("{entry}: {why}"))?;
             if cols % 32 != 0 || entries.iter().any(|e| (e.0, e.1, e.2) == (codes, cols, class)) {
                 return Err(format!("{entry}: rows of a whole number of blocks of 32, and one entry for each kind of product"));
             }
-            entries.push((codes, cols, class, sh));
+            entries.push((codes, cols, class, take));
         }
         Ok(Asked { entries })
     }

@@ -65,8 +65,9 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
     const push = (role, content) => (h.chat.messages.at(-1)?.role === role ? h.chat.messages.at(-1).content.push(...content) : h.chat.messages.push({ role, content }));
     // A call's id, unused in this conversation. The engine numbers its requests from 1 at each start (`toolu_N_K`), so a
     // conversation that goes on after the engine was started again, or that is opened again in a later session, would
-    // otherwise hold two calls of one id, and an undo or an answer would find the other one. A repeat gets a suffix.
-    const unused = id => { let name = String(id || "toolu"); for (let k = 2; h.chat.items.some(item => item.id === name); k++) name = `${id}_${k}`; return name; };
+    // otherwise hold two calls of one id, and an undo or an answer would find the other one. A repeat gets a suffix, also one
+    // of a call that was dropped with its reply (message.mjs): its changes to files are still listed under its id.
+    const unused = id => { let name = String(id || "toolu"); for (let k = 2; h.chat.items.some(item => item.id === name) || h.chat.dropped?.includes(name); k++) name = `${id}_${k}`; return name; };
 
     /** One reply, streamed. Its blocks go into `content` as they come, so that a reply stopped half-way keeps what
      *  it had. The page gets an item for each block, or, with `into`, the reply's text goes into that item (a
@@ -194,6 +195,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         h.chat.messages = tail[0].role === "user" ? [{ role: "user", content: [head, ...tail[0].content] }, ...tail.slice(1)] : [{ role: "user", content: [head] }, ...tail];
         tell.patch(n, { state: "reading", ms: Date.now() - t0, ...(!written && { text: summary }) });
         h.chat.skills = []; // a skill's instructions may be gone with what was summarised: named again, it is sent again
+        if (h.chat.before) h.chat.before.skills = [];
         h.settle = { n, since: Date.now() };
         h.tally.compactions++;
         chats.save();
@@ -282,13 +284,16 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         }
     }
 
-    /** A turn: replies and the calls they make, until a reply makes none, the person stops it, or something fails. */
-    async function turn() {
+    /** A turn: replies and the calls they make, until a reply makes none, the person stops it, or something fails. `dropped`,
+     *  where the message is sent again (message.mjs): resolves once the background commands of the reply dropped have ended,
+     *  so that this one can start them anew at the same ports. */
+    async function turn(dropped) {
         const signal = (h.abort = new AbortController()).signal, t0 = Date.now(), first = h.chat.items.length; // the turn's items begin there
         const tally = (h.tally = { since: t0, requests: 0, written: 0, wrote: 0, calls: {}, failed: {}, asked: 0, denied: 0, compactions: 0, sheds: 0 });
         tell.told();
         tell.working(true);
         try {
+            await dropped;
             await mcp.prepare(signal); // the MCP servers switched on: started where they are not running, and what is offered of them
             h.resystem?.(); // a skill installed since the last turn, where the model is told of them (start.mjs)
             if (signal.aborted) throw new Error("stopped");
@@ -348,7 +353,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 [tally.how, tally.took] = [tally.how ?? "done", Date.now() - t0];
                 const calls = Object.entries(tally.calls).map(([name, times]) => `${name} ${times}${tally.failed[name] ? ` (${tally.failed[name]} failed)` : ""}`).join(", ") || "none";
                 const line = `turn: ${tally.requests} requests, ${tally.written} tokens written in ${(tally.wrote / 1000).toFixed(1)} s, calls: ${calls}; ${tally.asked} asked, `
-                    + `${tally.denied} denied, ${tally.compactions} compactions, ${tally.sheds} sheds, ${h.used} tokens held, ${(tally.took / 1000).toFixed(1)} s`;
+                    + `${tally.denied} denied, ${tally.compactions} compactions, ${tally.sheds} sheds, ${h.used} tokens held, ${(tally.took / 1000).toFixed(1)} s${dropped ? "; the message was sent again, the reply before this one dropped" : ""}`;
                 h.log(line);
                 keep?.take(line + "\n"); // and in the conversation's log, among the engine's lines (chat-log.mjs)
                 // The turn's end on its last item, which the page shows under it: when it ended, how long it took, and the tokens

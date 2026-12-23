@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { APP, WINDOWS } from "../common.mjs";
 import { decide } from "../host/allow.mjs";
-import { instructions } from "../host/folder.mjs";
+import { instructions, told as toldWith } from "../host/folder.mjs";
 import { start } from "../host/start.mjs";
 import { NEWEST, OLDER, SPOKEN, connect } from "../mcp/client.mjs";
 import { expand, fromForm, kept, pasted, servers, shown } from "../mcp/config.mjs";
@@ -287,7 +287,7 @@ try {
             "The MCP server late is still starting: its tools come with a later message.", `The MCP server nowhere could not be used: its command was not found (${path.join(home, "no-such-program.exe")}). The model goes on without it.`]);
         assert.deepStrictEqual(sent.tools.map(t => t.name), [...OFFERED, ...["echo", "fail", "mixed", "long", "slow", "cancelled", "env", "pid", "answers", "exit", "picture", "change", "asks", "again"].map(t => "mcp__fake__" + t),
             "mcp__keyhole__find_tools", "mcp__keyhole__describe_tool", "mcp__keyhole__call_tool"]);
-        assert.ok(sent.system.startsWith(instructions(root, /Today is (\S+)\.\n/.exec(sent.system)[1])) && sent.system.includes("\n\nThe MCP servers fake and many are connected"), "their words after the system text");
+        assert.ok(sent.system.includes("\n\nThe MCP servers fake and many are connected") && sent.system === toldWith(instructions(root, /Today is (\S+)\.$/.exec(sent.system)[1]), sent.system.split("\n\n").slice(1, -1).join("\n\n")), "their words in the system text, before its last line");
         // Asked, and answered "in this chat": that tool with other arguments is not asked again; another tool is.
         const call = (name, input) => fake.script.push({ blocks: [{ name, input }] }, { blocks: [{ text: "so" }] });
         const ask = async (text, choice) => {

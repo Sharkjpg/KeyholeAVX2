@@ -76,8 +76,8 @@ at 210.8 tok/s and read at 1,096), shown over a [scripted conversation](assets/s
 4. On **Engine**, pick the file, its mode and the folder to work in, and press **Start**. The chat opens in 10 to 25
    seconds.
 
-Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 7900 GRE, RX 9070 XT, RTX 3090, RTX 4070,
-and on the integrated Radeon 890M and 880M. From source: [docs/setup.md](docs/setup.md).
+Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 7900 GRE, RX 7900 XTX, RX 9070 XT, RTX 3090,
+RTX 4070, and on the integrated Radeon 890M and 880M. From source: [docs/setup.md](docs/setup.md).
 
 ### Linux, a preview
 

@@ -22,9 +22,10 @@
 //! submission ("Not enough memory left", results/park.md). They go through one staging buffer of STAGE
 //! bytes each way.
 //!
-//! Not parked: a context that has seen a picture since the load (the rotary table's rows then follow the
-//! pictures' places, which the other conversation overwrites), and the never-waiting mode (its `restart`
-//! puts VRAM back to the switch). `park_refused` says which.
+//! Not parked: the never-waiting mode's (its `restart` puts VRAM back to the switch); `park_refused` says so. A
+//! context with pictures parks as any: their rows are in its keys and values, and beside them it keeps where each stands,
+//! by which the rotary table's rows that its next runs read are written again (picture.rs `turn_ends`), since the runs
+//! of another conversation write the table by its own pictures.
 //!
 //! With KEYHOLE_KVRAM a context that has not passed the cache's rows has every position's keys and values
 //! at its own row of the shared buffers, as without the switch (kvram.rs), so it is parked and taken back
@@ -39,6 +40,14 @@
 use super::keep::{goes_on_from, Checkpoint};
 use super::*;
 
+/// A checkpoint of a parked context: its place, n-gram tokens, number and its state's bytes.
+struct Held {
+    pos: usize,
+    before: [Option<u32>; 2],
+    serial: u64,
+    bytes: u64,
+}
+
 /// A context parked in RAM (`Qwen4::park`).
 pub struct Parked {
     /// Its positions: the next token was at this one.
@@ -50,7 +59,8 @@ pub struct Parked {
     bytes_held: Vec<u8>,
     /// With KEYHOLE_KVRAM's cache in use when it was parked: the pools' slots it took of them (`KvRam::parts`).
     past: Option<usize>,
-    checkpoints: Vec<(usize, [Option<u32>; 2], u64)>, // each checkpoint kept: its place, n-gram tokens, state's bytes
+    checkpoints: Vec<Held>, // each checkpoint kept
+    pictures: Vec<[usize; 3]>, // where its pictures stand (`Qwen4::places_upto`)
     pinned: [Option<usize>; keep::STAYS],
     /// The RAM it takes.
     pub bytes: u64,
@@ -61,24 +71,17 @@ impl Parked {
     /// for a prompt that kept a part of it, it left the checkpoints of that part with the context (`Qwen4::park`): a
     /// prompt that shares no more than that part is read whole with it, however many tokens they share.
     pub fn goes_on_from(&self, shared: usize) -> usize {
-        goes_on_from(self.checkpoints.iter().map(|c| c.0), self.pos, shared)
+        goes_on_from(self.checkpoints.iter().map(|c| c.pos), self.pos, shared)
     }
 }
 
 /// The staging buffer's bytes through which parked bytes go, each way.
-const STAGE: u64 = 64 << 20;
+pub(super) const STAGE: u64 = 64 << 20;
 
-/// Why no context can be parked or taken back, or None: a picture seen since the load (`turned`: the
-/// rotary table's rows follow the pictures' places from then on, for good), the never-waiting mode
-/// (`no_wait`: its `restart` puts VRAM back to the switch).
-pub(super) fn refused(turned: bool, no_wait: bool) -> Option<&'static str> {
-    if turned {
-        Some("a picture has been seen since the load")
-    } else if no_wait {
-        Some("the never-waiting mode")
-    } else {
-        None
-    }
+/// Why no context can be parked or taken back, or None: the never-waiting mode (`no_wait`: its `restart` puts VRAM
+/// back to the switch).
+pub(super) fn refused(no_wait: bool) -> Option<&'static str> {
+    no_wait.then_some("the never-waiting mode")
 }
 
 /// Copies `n` bytes, off Windows on the CPU pool's threads: on a Ryzen 9 5950X under Linux a park copied on one thread,
@@ -120,19 +123,18 @@ impl Qwen4 {
     /// Why the context cannot be parked or taken back now, or None (`refused`). `park` and `unpark`
     /// check it themselves: neither changes anything where it says why.
     pub fn park_refused(&self) -> Option<&'static str> {
-        refused(self.turned, self.no_wait)
+        refused(self.no_wait)
     }
 
     /// With KEYHOLE_KVRAM's cache in use, the pools' slots a park of the context takes of them: one past the
     /// highest slot any block of it is in by the tables (read back), each pool's slots being given from the
     /// lowest; None where the cache is not in use.
-    fn pool_used(&self) -> Option<usize> {
+    pub(super) fn pool_used(&self) -> Option<usize> {
         let kv = self.kvram.as_ref().filter(|kv| kv.past)?;
         let mut words = Vec::new();
         self.read_out(&kv.tables().into_iter().map(|t| (t, 0, t.size())).collect::<Vec<_>>(), &mut words);
-        const POOL: u32 = 0x4000_0000; // in a table: the block's slot in the pool follows (qwen4_kernels/kvram.rs)
         let slot = |w: &[u8]| u32::from_le_bytes(w.try_into().expect("a word"));
-        Some(words.chunks_exact(4).map(slot).filter(|&e| e != NONE && e & POOL != 0).map(|e| (e & !POOL) as usize + 1).max().unwrap_or(0))
+        Some(words.chunks_exact(4).map(slot).filter(|&e| e != NONE && e & kvram::POOL != 0).map(|e| (e & !kvram::POOL) as usize + 1).max().unwrap_or(0))
     }
 
     /// The parts of KEYHOLE_KVRAM's cache a context past its rows parks, by `pool_used`.
@@ -170,9 +172,17 @@ impl Qwen4 {
         state + filed + cache + self.checkpoints.iter().filter(|c| c.pos > shared).map(|c| c.size()).sum::<u64>()
     }
 
+    /// The memory of a checkpoint of `bytes`: the spare's of that size, or new.
+    pub(super) fn state_room(&mut self, bytes: u64) -> Buffer {
+        match self.spare.iter().position(|s| s.size() == bytes) {
+            Some(i) => self.spare.swap_remove(i),
+            None => self.gpu.host(bytes, false).0,
+        }
+    }
+
     /// The staging buffer of STAGE bytes for copies out (`read`, memory the CPU caches) or in, made the first time
     /// and kept: `Gpu::host`'s memory is never freed.
-    fn stage(&self, read: bool) -> (&Buffer, *mut u8) {
+    pub(super) fn stage(&self, read: bool) -> (&Buffer, *mut u8) {
         let (buffer, at) = self.stages[read as usize].get_or_init(|| {
             let (buffer, at) = self.gpu.host(STAGE, read);
             (buffer, at as usize)
@@ -182,7 +192,7 @@ impl Qwen4 {
 
     /// Copies `parts` (a buffer, the offset in it, the bytes) out of GPU-visible memory into `out`, in their
     /// order, through a staging buffer of STAGE bytes: each chunk copied by the GPU and waited for.
-    fn read_out(&self, parts: &[(&Buffer, u64, u64)], out: &mut Vec<u8>) {
+    pub(super) fn read_out(&self, parts: &[(&Buffer, u64, u64)], out: &mut Vec<u8>) {
         let (stage, at) = self.stage(true);
         for &(buffer, from, bytes) in parts {
             let mut done = 0;
@@ -242,20 +252,20 @@ impl Qwen4 {
         self.gpu.wait();
         let past = self.pool_used();
         let after = self.checkpoints.iter().position(|c| c.pos > shared).unwrap_or(self.checkpoints.len());
-        let leaving: Vec<(usize, [Option<u32>; 2], Buffer)> = self.checkpoints.split_off(after).into_iter().map(|c| c.parts()).collect();
+        let leaving: Vec<Checkpoint> = self.checkpoints.split_off(after);
         {
             let mut parts: Vec<(&Buffer, u64, u64)> = self.carried(pos).map(|(buffer, one, from, _)| (buffer, from, one)).collect();
             parts.extend(self.filed_upto(pos).into_iter().map(|(buffer, bytes)| (buffer, 0, bytes)));
             parts.extend(self.cache_parts(past));
-            parts.extend(leaving.iter().map(|(_, _, state)| (state, 0, state.size())));
+            parts.extend(leaving.iter().map(|c| (&c.state, 0, c.size())));
             self.read_out(&parts, &mut held);
         }
-        let checkpoints = leaving.iter().map(|(p, b, state)| (*p, *b, state.size())).collect::<Vec<_>>();
-        self.spare.extend(leaving.into_iter().map(|(_, _, state)| state));
-        let pinned = self.pinned.map(|stay| stay.filter(|&p| checkpoints.iter().any(|c| c.0 == p)));
+        let checkpoints: Vec<Held> = leaving.iter().map(|c| Held { pos: c.pos, before: c.before, serial: c.serial, bytes: c.size() }).collect();
+        self.spare.extend(leaving.into_iter().map(|c| c.state));
+        let pinned = self.pinned.map(|stay| stay.filter(|&p| checkpoints.iter().any(|c| c.pos == p)));
         self.pinned = self.pinned.map(|stay| stay.filter(|&p| p <= shared));
         let bytes = held.len() as u64;
-        Some(Parked { pos, before: self.before, bytes_held: held, past, checkpoints, pinned, bytes })
+        Some(Parked { pos, before: self.before, bytes_held: held, past, checkpoints, pictures: self.places_upto(pos), pinned, bytes })
     }
 
     /// Takes back a parked context, whatever the engine holds now (it is forgotten, as by
@@ -283,11 +293,7 @@ impl Qwen4 {
             kv.taken_back_past();
         }
         self.make_room(parked.pos)?;
-        // Its checkpoints' memory: the spare's, of their size, or new.
-        let states: Vec<Buffer> = parked.checkpoints.iter().map(|&(_, _, size)| match self.spare.iter().position(|s| s.size() == size) {
-            Some(i) => self.spare.swap_remove(i),
-            None => self.gpu.host(size, false).0,
-        }).collect();
+        let states: Vec<Buffer> = parked.checkpoints.iter().map(|c| self.state_room(c.bytes)).collect();
         self.gpu.wait();
         {
             // Each buffer's first copy gets the parked state, as `rewind` puts a checkpoint's.
@@ -297,9 +303,11 @@ impl Qwen4 {
             parts.extend(states.iter().map(|s| (s, 0, s.size())));
             self.write_in(&parts, &parked.bytes_held);
         }
+        self.turn_ends(&parked.pictures, parked.checkpoints.iter().map(|c| c.pos).chain([parked.pos]));
         (self.before, self.ring, self.guess, self.broken) = (parked.before, 0, None, false);
-        self.checkpoints = parked.checkpoints.iter().zip(states).map(|(&(pos, before, _), state)| Checkpoint::from_parts(pos, before, state)).collect();
+        self.checkpoints = parked.checkpoints.iter().zip(states).map(|(c, state)| Checkpoint { pos: c.pos, before: c.before, state, serial: c.serial }).collect();
         self.pinned = parked.pinned;
+        self.went_back = usize::MAX; // every row is as it was parked
         if let Some(lookup) = &mut self.lookup {
             lookup.put(0, tokens);
         }

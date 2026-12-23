@@ -449,7 +449,7 @@ impl Qwen4 {
             size[b] = self.ones[id / experts];
             held[b] = (held[b].0 + 1, (self.hot[id / experts].size() / size[b] as u64) as usize);
         }
-        let stay: usize = held.iter().zip(&size).enumerate().map(|(b, (&(count, slots), &size))| count.min(slots.saturating_sub(below(full_of(b), one, size)))).sum();
+        let stay: usize = held.iter().zip(&size).enumerate().map(|(b, (&(count, slots), &size))| staying(count, slots, below(full_of(b), one, size))).sum();
         let under = keyed.iter().filter(|&&id| (self.slot[id] as usize) < below(full_of(self.home[id / experts]), one, self.ones[id / experts])).count();
         let keys = match stay < keyed.len() {
             true => Some(format!("  {} of the experts in VRAM are where a full context's keys and values go: they leave as it fills, a buffer's one every {} positions, and {stay} stay", keyed.len() - stay, one / self.key_bytes)),

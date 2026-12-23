@@ -15,25 +15,36 @@
 //! What the context shares with the prompt stays where it is either way. The model's own turns of a
 //! parked conversation render its requests as they do the context's (`own`).
 //!
-//! Not parked: a context that holds pictures, or any where the engine refuses (`Qwen4::park_refused`: a
-//! picture seen since the load, the never-waiting mode); nothing is with --shed, whose edge is of the
-//! conversation the context holds. With KEYHOLE_KVRAM a context past the positions its VRAM cache holds parks
+//! A conversation with pictures parks as any other, with each picture's place and hash (`Slot::pictured`), so that a
+//! prompt that has another picture at the same place, whose tokens are the same, leaves it there (`until`). Not parked:
+//! any where the engine refuses (`Qwen4::park_refused`: the never-waiting mode); nothing is with --shed, whose edge is of
+//! the conversation the context holds. With KEYHOLE_KVRAM a context past the positions its VRAM cache holds parks
 //! the cache's slots and the pools' blocks too (qwen4/park.rs). Each parked conversation takes its keys and values in the process's pageable RAM (fitted on the
 //! parks of a served session with the head, results/park.md: some 50 KB a position with 32-bit keys and 30 with
 //! KEYHOLE_KV16, beside some 0.4 GB); all of them together at most KEYHOLE_PARK_GB
 //! (8), and a park leaves MARGIN of RAM free, the oldest parked leaving first where it would not (`room`);
 //! where even that is not enough the context is not parked, which the log says.
 
+use super::pictures::until;
 use super::repeats::Turn;
 use super::*;
 use crate::qwen4::Parked;
 
-/// A conversation parked: its tokens and turns as the context held them, and the engine's copy of it.
+/// A conversation parked: its tokens, turns and pictures as the context held them, and the engine's copy of it.
 pub(super) struct Slot {
     pub(super) held: Vec<u32>,
     pub(super) turns: Vec<Turn>,
+    pictured: Vec<(usize, u64)>, // its pictures: each one's first place and hash (`Server::pictured`)
     parked: Parked,
     used: Instant,
+    pub(super) live: Option<super::saved::Live>, // the chat it is on the drive too, with what the drive has of it
+}
+
+impl Slot {
+    /// Where a read of `prompt` goes on from it: its end, or its latest checkpoint at or before the place where the two part.
+    pub(super) fn begins(&self, prompt: &[u32], marks: &[(usize, u64)]) -> usize {
+        self.parked.goes_on_from(holds(&self.held, &self.pictured, prompt, marks))
+    }
 }
 
 /// How many conversations stay parked at most: KEYHOLE_PARK=N; 0 (the default), none.
@@ -105,6 +116,12 @@ pub(super) fn common(held: &[u32], prompt: &[u32]) -> usize {
     held.iter().zip(prompt).take_while(|(a, b)| a == b).count()
 }
 
+/// How many of a prompt's first tokens a conversation holds, by its tokens `held` and its pictures `pictured`, where the
+/// prompt's are `marks`: at most all but the prompt's last token, which is always run.
+pub(super) fn holds(held: &[u32], pictured: &[(usize, u64)], prompt: &[u32], marks: &[(usize, u64)]) -> usize {
+    until(common(held, prompt).min(prompt.len() - 1), marks, pictured)
+}
+
 /// Which parked conversation to take back for a prompt, if any (`switch`), of `parked`, each one's index and where the
 /// prompt would go on from with it: the furthest, where that is LEAST tokens further than with the context (`live`); of
 /// equals the first.
@@ -138,8 +155,8 @@ pub(super) struct Plan {
 
 /// The switch before a prompt's read (the module's documentation), from the context's `held` tokens, the `kept` of
 /// them the prompt shares and where it would go on from with them (`live`), and each parked conversation's index and
-/// where the prompt would go on from with that one (`parked`). `why`: why the context itself cannot be parked (it holds
-/// pictures, or the engine is not where its tokens end), or None.
+/// where the prompt would go on from with that one (`parked`). `why`: why the context itself cannot be parked (the engine
+/// is not where its tokens end), or None.
 pub(super) fn plan(parked: &[(usize, usize)], held: usize, kept: usize, live: usize, why: Option<&'static str>) -> Plan {
     let away = held >= LEAST && held - kept.min(held) >= LEAST;
     Plan { back: best(parked, live), park: away && why.is_none(), not_parked: why.filter(|_| away) }
@@ -158,27 +175,14 @@ impl Server {
 
     /// Before the read of `prompt` (the module's documentation): parks the context and takes back a parked
     /// conversation where that holds more of it, or parks the context where the prompt throws much of it away.
-    /// Where parking is off it does nothing, but for freeing parked conversations the engine can no longer take
-    /// back (a picture seen since they were parked), which it says. Returns a line for the log, or None.
-    pub(super) fn switch(&mut self, prompt: &[u32], marks: &[(usize, u64)]) -> io::Result<Option<String>> {
-        if let Some(why) = off(slots(), self.shed.is_some(), self.m.park_refused()) {
-            if self.parked.is_empty() {
-                return Ok(None);
-            }
-            let gone: usize = self.parked.drain(..).map(|s| s.held.len()).sum();
-            return Ok(Some(format!("parking is off from here on ({why}): the parked conversations' {gone} tokens are let go")));
+    /// Where parking is off it does nothing. Returns a line for the log, or None.
+    pub(super) fn switch(&mut self, prompt: &[u32], marks: &[(usize, u64)], chat: Option<&str>) -> io::Result<Option<String>> {
+        if off(slots(), self.shed.is_some(), self.m.park_refused()).is_some() {
+            return Ok(None);
         }
         let kept = self.kept(prompt, marks);
-        // A parked conversation holds no picture, so it shares the prompt up to the first one; and the last token is always run.
-        let upto = marks.first().map_or(prompt.len() - 1, |m| m.0).min(prompt.len() - 1);
-        let why = if !self.pictured.is_empty() {
-            Some("the context holds pictures")
-        } else if self.m.pos != self.held.len() {
-            Some("the engine is not where the context's tokens end")
-        } else {
-            None
-        };
-        let listed: Vec<(usize, usize)> = self.parked.iter().enumerate().map(|(i, s)| (i, s.parked.goes_on_from(common(&s.held, prompt).min(upto)))).collect();
+        let why = (self.m.pos != self.held.len()).then_some("the engine is not where the context's tokens end");
+        let listed: Vec<(usize, usize)> = self.parked.iter().enumerate().map(|(i, s)| (i, s.begins(prompt, marks))).collect();
         let Plan { back, park, not_parked } = plan(&listed, self.held.len(), kept, self.m.goes_on_from(kept), why);
         let mut said = vec![];
         if let Some(why) = not_parked {
@@ -211,11 +215,11 @@ impl Server {
                     for old in self.parked.drain(..gone) {
                         said.push(format!("the one parked with {} tokens leaves for RAM", old.held.len()));
                     }
+                    let live = self.set_aside(chat);
                     match self.m.park(kept) {
                         Some(parked) => {
                             said.push(format!("the context's {} tokens parked ({:.2} GB)", self.held.len(), parked.bytes as f64 / 1e9));
-                            let turns = self.turns.clone();
-                            self.parked.push(Slot { held: self.held.clone(), turns, parked, used: Instant::now() });
+                            self.parked.push(Slot { held: self.held.clone(), turns: self.turns.clone(), pictured: self.pictured.clone(), parked, used: Instant::now(), live });
                         }
                         None => said.push(format!("the context's {} tokens are not parked: no RAM for {:.2} GB", self.held.len(), need as f64 / 1e9)),
                     }
@@ -223,14 +227,14 @@ impl Server {
             }
         }
         if let Some(slot) = taken {
-            let n = common(&slot.held, prompt);
+            let n = holds(&slot.held, &slot.pictured, prompt, marks);
             let len = slot.held.len();
             // `unpark` refuses before it changes anything; the context then goes on as it is.
             match self.m.unpark(slot.parked, &slot.held) {
                 Ok(()) => {
                     said.push(format!("a parked conversation of {len} tokens taken back, which holds {n} of the prompt where the context held {kept}"));
-                    (self.held, self.turns) = (slot.held, slot.turns);
-                    self.pictured.clear();
+                    (self.held, self.turns, self.pictured) = (slot.held, slot.turns, slot.pictured);
+                    self.live = slot.live;
                 }
                 Err(e) => said.push(format!("a parked conversation of {len} tokens let go, not taken back: {e}")),
             }
@@ -239,23 +243,24 @@ impl Server {
         Ok(Some(format!("{} in {:.3} s", said.join("; "), t0.elapsed().as_secs_f64())))
     }
 
-    /// The most tokens of `prompt` any conversation the server holds shares with it, the context's or a parked
-    /// one's: where programs that send one long head with many endings part (`Stay::Branch`).
+    /// The most tokens of `prompt` any conversation the server holds shares with it, the context's, a parked one's or a
+    /// chat's kept on the drive: where programs that send one long head with many endings part (`Stay::Branch`).
     pub(super) fn shared(&self, prompt: &[u32], marks: &[(usize, u64)]) -> usize {
-        let upto = marks.first().map_or(prompt.len() - 1, |m| m.0).min(prompt.len() - 1);
-        self.parked.iter().map(|s| common(&s.held, prompt).min(upto)).fold(self.kept(prompt, marks), usize::max)
+        let kept = self.shelf.as_ref().map_or(0, |shelf| shelf.shared(prompt, marks));
+        self.parked.iter().map(|s| holds(&s.held, &s.pictured, prompt, marks)).fold(self.kept(prompt, marks).max(kept), usize::max)
     }
 
-    /// The model's own turn for message `m` after `before`: the context's, or a parked conversation's
-    /// (`repeats::own`), so that a request of a parked conversation renders as the context would have it.
+    /// The model's own turn for message `m` after `before`: the context's, a parked conversation's or a chat's kept on the
+    /// drive (`repeats::own`), so that a request of any of them renders as the context would have it.
     pub(super) fn own_turn(&self, before: &[u32], m: &conversation::Message) -> Option<Vec<u32>> {
-        super::repeats::own(&self.turns, &self.held, before, m).or_else(|| self.parked.iter().find_map(|s| super::repeats::own(&s.turns, &s.held, before, m)))
+        let parked = || self.parked.iter().find_map(|s| super::repeats::own(&s.turns, &s.held, before, m));
+        super::repeats::own(&self.turns, &self.held, before, m).or_else(parked).or_else(|| self.shelf.as_ref()?.own(before, m))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{best, common, off, plan, room, Plan, LEAST};
+    use super::{best, common, holds, off, plan, room, Plan, LEAST};
 
     #[test]
     fn a_park_never_passes_the_cap_or_the_free_ram() {
@@ -279,17 +284,30 @@ mod tests {
         assert_eq!(off(1, false, None), None);
         assert!(off(0, false, None).is_some());
         assert!(off(2, true, None).unwrap().contains("--shed"));
-        assert!(off(1, false, Some("KEYHOLE_KVRAM keeps old positions in its own pools")).unwrap().contains("KEYHOLE_KVRAM"));
-        assert!(off(1, false, Some("a picture has been seen since the load")).unwrap().contains("picture"));
+        assert!(off(1, false, Some("the never-waiting mode")).unwrap().contains("never-waiting"));
+    }
+
+    /// Two pictures of one size are the same tokens: a conversation holds a prompt up to a picture that it has not, or
+    /// another of, at that place.
+    #[test]
+    fn a_conversation_with_pictures_holds_a_prompt_up_to_another_picture() {
+        let (text, pad) = (|n: usize| (0..n as u32).collect::<Vec<u32>>(), vec![7_777u32; 300]);
+        let with = |tail: u32| -> Vec<u32> { [text(2000), pad.clone(), vec![tail; 50]].concat() };
+        let (held, a, b) = (with(1), (2000, 0xaaaa), (2000, 0xbbbb));
+        assert_eq!(holds(&held, &[a], &with(1), &[a]), 2349, "the same conversation: all but the last token, which is run");
+        assert_eq!(holds(&held, &[a], &with(2), &[a]), 2300, "another end behind the same picture");
+        assert_eq!(holds(&held, &[a], &with(1), &[b]), 2000, "another picture");
+        assert_eq!(holds(&held, &[], &with(1), &[a]), 2000, "a picture the conversation has not");
+        assert_eq!(holds(&held, &[a], &text(2500), &[]), 2000, "a text without one");
     }
 
     #[test]
-    fn a_context_that_holds_pictures_is_never_parked() {
+    fn a_context_the_engine_is_not_at_the_end_of_is_not_parked() {
         // The prompt throws the context's 5,000 tokens away: parked where they can be,
         assert_eq!(plan(&[], 5000, 0, 0, None), Plan { back: None, park: true, not_parked: None });
-        // and not where it holds pictures, which is said: the context is overwritten as without parking.
-        let p = plan(&[], 5000, 0, 0, Some("the context holds pictures"));
-        assert_eq!(p, Plan { back: None, park: false, not_parked: Some("the context holds pictures") });
+        // and not where the engine is elsewhere, which is said: the context is overwritten as without parking.
+        let p = plan(&[], 5000, 0, 0, Some("the engine is not where the context's tokens end"));
+        assert_eq!(p, Plan { back: None, park: false, not_parked: Some("the engine is not where the context's tokens end") });
         // A short context, or one the prompt keeps, is neither parked nor said.
         assert_eq!(plan(&[], LEAST - 1, 0, 0, Some("x")), Plan { back: None, park: false, not_parked: None });
         assert_eq!(plan(&[], 5000, 4999, 4096, None), Plan { back: None, park: false, not_parked: None });

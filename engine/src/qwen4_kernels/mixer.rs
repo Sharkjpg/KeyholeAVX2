@@ -114,6 +114,13 @@ pub fn after_mixer() -> String {
     [FOLD, AFTER_MIXER].concat().replace("FIVE", five.trim_end()).replace("NORM", &norm())
 }
 
+/// A write-back's kernel (`after_moe`, `after_mixer` and their other forms) for the run's positions from FROM on, a turn of a
+/// long piece: the same work on each position, in its own rows.
+pub fn back_from(kernel: &str) -> String {
+    assert_eq!(kernel.matches("let t = group.y;").count(), 1, "a write-back's position");
+    ["override FROM: u32;\n", &kernel.replace("let t = group.y;", "let t = group.y + FROM;")].concat()
+}
+
 /// The order in which the driver adds a thread's squares in AFTER_MOE and AFTER_MIXER at width
 /// `d`, as their machine code shows it (VK_AMD_shader_info): where the walk of five elements
 /// runs once (8 elements a thread, Qwen4-35B-A3B), it starts from the second element's square

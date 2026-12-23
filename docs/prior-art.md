@@ -1883,6 +1883,20 @@ How it was checked:
   four int8 slices of an int32 (24 bits from the block's largest), whose products with the weights the
   card's units sum exactly in int32. Not new.
 
+## A mixer's down product that reads its input once: Loom (2026-12-23)
+
+AMD's Loom project (github.com/loom-fun/loom-skills, MIT) keeps notes on its kernels for this model family, read on
+2026-12-23 (`skills/loom-kb/arch/llm/moe/qwen4exp/README.md` and `skills/loom-kb/device/rdna3/prefill.md`). Among what it kept on a
+Strix Halo: "Prefill HC down GEMM over full K with 64x320 tiles for passes above 2048 rows (...; input read once instead of
+5x): pp2k +4.2 %", where splits of 64 x 160 and tiles of 128 x 320 were level. Its kernels multiply 16-bit floats on the units.
+
+`engine/src/mma/held.rs` takes the idea, not the code: a mixer's down product whose input comes from VRAM once. With the exact
+mode's arithmetic (int8 limbs summed in int32) one workgroup of all the rows had lost here
+([negative-results.md](negative-results.md), "Workgroups of 256 and 320 rows"); what gained was the five shares of the rows as
+subgroups that never wait for each other, started one after another, and the kernel before it in the same turns of 1,024
+positions, so that the input is still in the card's last cache. Processing a large array in pieces that fit a cache from
+one step to the next is loop blocking, textbook knowledge; no other engine's notes on it for these mixers were looked for.
+
 ## Shader compilers that get indexed arrays wrong, and rewriting around them (2026-12-10)
 
 How it was checked:
@@ -2135,6 +2149,7 @@ How it was checked:
 | Expert slots lent to a prompt's buffers while it is read, and refilled after | Taken: Strata's prompt path (`docs/PREFILL_HEAD_ALIAS.md`). |
 | A place kept where the system prompt and the tools end, so that every conversation that starts so is read from there | Taken: Strata's conversation cache keeps its oldest checkpoint, at the end of the system prompt, for good; llama.cpp's server reuses the prefix a request shares with the last (`cache_prompt`) and keeps context checkpoints (`--ctx-checkpoints`); Anthropic's prompt caching caches the prefix that ends at a breakpoint, `tools` and `system` first. Here one checkpoint of the recurrent state, among the engine's eight, that the server pins. |
 | A conversation's keys, values and recurrent state parked in RAM when another conversation comes, and put back when it returns | Taken: llama.cpp's server keeps a prompt cache in RAM (`--cache-ram N`, "set the maximum cache size in MiB (default: 8192 ...)"; `--cache-idle-slots`, "save idle slots to the prompt cache on new task"), and saves or restores a slot's cache to a file (`--slot-save-path`, `POST /slots/{id}?action=save|restore`); its `tools/server/README.md` on master read on 2026-12-13. vLLM's automatic prefix caching and SGLang's RadixAttention keep prefixes across requests (from memory, not read for this). Here one or N whole contexts in the process's pageable RAM, put back into the same places, so the bits are a never-parked context's ([results/park.md](../results/park.md)). |
+| A chat's context kept on the drive by itself, so that it goes on after the engine was started again | Taken in kind: llama.cpp's server saves and restores a slot's cache to a file where a client asks it to (the row above). Here the server writes each named chat by itself, only what is new since the last time, and takes it back where a prompt goes on from it, also part of the way, with the recurrent layers' states it goes on from ([results/saved.md](../results/saved.md)). |
 | A CPU pool's threads pinned a core each and polling for work | Taken: llama.cpp's threadpool (`--cpu-mask`, `--cpu-strict`, `--poll`). |
 | A drafting head over a list of tokens, its experts in 2 bits | Taken: Strata (`--draft-vocab`, `mtp_pack.py`). |
 | Drafts copied from a view of the context without the line numbers Claude Code's Read puts in | Taken in kind: tenyak's shadow views of the context (its pull request 61). Here replayed: at most 1.3% ([negative-results.md](negative-results.md)). |

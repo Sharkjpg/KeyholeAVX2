@@ -16,7 +16,9 @@
 // Each file's `quant` is one line of what its weights are packed in, by the files' headers (results/quants.md,
 // docs/qwen4-35b.md); `kind` is the engine's flags for it (app/engine/modes.mjs); `fit` the figures this PC's defaults
 // are reckoned from (app/fit.mjs): its experts, the bytes a slot of VRAM or RAM takes for one (the largest expert's),
-// the experts the records' loads held in VRAM on a 16 GB card at a context of 32,768, and its distance from the
+// the experts the records' loads held in VRAM on a 16 GB card at a context of 32,768 (of a file whose every expert that
+// card held, `room` beside it: how many its VRAM had the room for, a full context's keys in theirs, since the file's own count
+// says nothing of what was left; results/quants.md, "RAM where VRAM holds every expert"), and its distance from the
 // 8-bit file of its own model (the KL on the code reply, results/quants.md; 0 for an 8-bit file itself), and `tps` the tok/s it wrote the IQ4_NL-experts file's own
 // reply at, each file following that reply with the 4-bit word's settings (results/quants.md, "The CPU's experts of
 // several inputs, and an AVX2 path", the latest such table). A file's `ram` is its word's RAM in chat.sh where it is not its kind's. Each mode is a word of
@@ -117,7 +119,7 @@ export const MODELS = [
                     sizes: [[1372160, 16], [1265664, 24]] } },
             { id: "Qwen4-35B-A3B-UD-IQ2_XXS", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_LOW, kind: "q35-4bit", low: true, quant: "experts IQ2_XXS to IQ3_XXS by layer, the rest Q8_0 and Q4_K, the attention Q6_K",
                 shards: ud("UD-IQ2_XXS", [11876524128, 11520258240], ["a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
-                modes: [EXACT("qwen4-35b-iq2xxs")], fit: { experts: N35, slot: 1085440, mean: 909312, vram: 10240, kl: 6.78e-2,
+                modes: [EXACT("qwen4-35b-iq2xxs")], fit: { experts: N35, slot: 1085440, mean: 909312, vram: 10240, room: 12200, kl: 6.78e-2,
                     sizes: [[1085440, 8], [954368, 8], [856064, 24]] } },
         ],
     },
@@ -160,7 +162,7 @@ export const MODELS = [
                     sizes: [[1363968, 7], [1249280, 1], [1216512, 1], [1183744, 1], [1134592, 8], [1118208, 1], [1085440, 2], [1069056, 4], [1019904, 1], [1003520, 5], [954368, 4], [921600, 1], [888832, 1], [823296, 1], [757760, 1], [692224, 1]] } },
             { id: "Qwen4-35B-A3B-GSQ-RCO-IQ2_S", folder: "Qwen4-35B-A3B-GSQ-RCO-GGUF", ...GSQ, kind: "q35-4bit", quant: "experts IQ1_S to IQ3_S by layer, the rest IQ4_XS to Q6_K and BF16",
                 shards: gsq("IQ2_S", 13386391840, "d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11"),
-                modes: [EXACT("qwen4-35b-gsq-iq2s")], fit: { experts: N35, slot: 1363968, mean: 990412, vram: 10240, kl: 1.06e-1,
+                modes: [EXACT("qwen4-35b-gsq-iq2s")], fit: { experts: N35, slot: 1363968, mean: 990412, vram: 10240, room: 10800, kl: 1.06e-1,
                     sizes: [[1363968, 3], [1314816, 1], [1249280, 1], [1216512, 2], [1134592, 2], [1069056, 6], [1019904, 2], [1003520, 5], [921600, 2], [888832, 5], [856064, 5], [806912, 1], [774144, 1], [757760, 1], [741376, 1], [692224, 2]] } },
         ],
     },

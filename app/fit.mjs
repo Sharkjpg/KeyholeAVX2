@@ -50,11 +50,12 @@ const BESIDE = 5248;
 /** This PC's defaults for `file` (a catalog file) at a context of `ctx` positions (0 or none: `context`, the auto one),
  *  given `pc` ({ ram, gpu: { bytes, integrated, others } }, null where not read) and `seen`, this PC's own last load of the
  *  file at that context (app.mjs's loads.json: { vram, stay, when }; `fitHere` finds it): `ram` the GB to lock (whole, 8 to `ramMost`; less on
- *  an integrated GPU that holds every expert, where only what the load needs beside them is locked), `need` the GB that
+ *  an integrated GPU that holds every expert with the context full, where only what the load needs beside them is locked;
+ *  on any GPU the engine gives back what it finds it does not need: engine/src/qwen4/open.rs), `need` the GB that
  *  hold every expert VRAM does not once the context is full, `room` what this PC leaves the engine, `fits` (every expert
  *  in VRAM or RAM: the RAM locked holds every expert VRAM lacks with the context full), `drive` the GB of experts held nowhere, read from the drive when a token picks them (exact mode waits
  *  for them, never waiting stands in for them), `more` the GB of RAM it lacks to load at all (where this PC leaves the
- *  engine less than the 8 GB it locks at least), `context` the longest context, `vram` the GB the engine takes (all but
+ *  engine less than the 8 GB it locks at least, or than that integrated GPU's start locks), `context` the longest context, `vram` the GB the engine takes (all but
  *  the 0.6 GB left to other programs), `pool` the GB of the RAM locked that the old positions' keys and values take past
  *  131,072 (0 below), `lacks` the experts VRAM does not hold once the context is full (`loaded`: those a load holds there before the context
  *  fills; `full`: that context), `rooms` whether RAM keeps each of
@@ -85,8 +86,14 @@ export function fit(file, pc, ctx = 0, seen = null) {
     // this card's bytes and by the VRAM this PC's other programs hold in place of the records' OTHERS (an integrated
     // GPU's are the PC's RAM, whose reserve takes them).
     const others = pc.gpu.integrated ? OTHERS : pc.gpu.others ?? OTHERS;
-    const loaded = seen?.vram ?? Math.max(0, Math.round(f.vram + (card - CARD + OTHERS - others) / inCard));
-    const inVram = seen?.stay ?? Math.max(0, loaded - Math.ceil(keys / inCard)), lacks = Math.max(0, f.experts - inVram);
+    const beside = (card - CARD + OTHERS - others) / inCard, taking = Math.ceil(keys / inCard);
+    const loaded = seen?.vram ?? Math.max(0, Math.round(f.vram + beside));
+    // Whether VRAM holds every expert with the context full too: this PC's own load held them all and said of none that it
+    // leaves (it says how many stay where some do), or, reckoned, the card has the room, by what the records' card had room
+    // for (`room`) where that card held every expert of the file: its count is then the file's own 10,240, and the keys
+    // taken from it made every card look too small for them.
+    const whole = seen ? seen.vram >= f.experts && seen.stay == null : Math.round((f.room ?? f.vram) + beside) - taking >= f.experts;
+    const inVram = whole ? f.experts : seen?.stay ?? Math.max(0, loaded - taking), lacks = Math.max(0, f.experts - inVram);
     // RAM holds the experts VRAM lacks in slots of the largest one's size. A file whose layers' experts differ (`sizes`)
     // can have each kept at its own size instead (KEYHOLE_RAM_ROOMS=1: `ramVars`), which takes up to a third less RAM
     // and a little time at each expert that enters: so only where whole slots do not fit this PC.
@@ -97,14 +104,14 @@ export function fit(file, pc, ctx = 0, seen = null) {
     // values past 131,072 (`pool`) and two layers' experts (a batch's layer and the next one's, read ahead:
     // engine/src/qwen4/open.rs refuses less), and 1 GB more. Not run on such a PC: a figure too small is refused at the
     // load in words (the engine's "RAM for N experts is too little"), not a crash.
-    const layer = f.experts / (flash ? 48 : 40), all = pc.gpu?.integrated && inVram >= f.experts;
+    const layer = f.experts / (flash ? 48 : 40), all = pc.gpu?.integrated && whole;
     const ram = all ? Math.min(room, Math.max(need, Math.ceil((pool + ramTakes(f, 2 * layer, rooms)) / GB) + 1)) : Math.max(8, Math.min(room, need));
     // It fits where the RAM locked holds every expert VRAM lacks: the GB more that `need` asks for sets the RAM default
     // where this PC has the room, and is no part of whether the experts fit (UD-IQ2_XXS's 10,240 take 9.5 GB, and an
     // 8 GB laptop's 10 GB of room held them all, where `need` said 11 and the page "reads 1 GB from the drive").
     const over = left - ram * GB, fits = !f.drive && over <= 0;
-    return { ram, need, room, fits, more: Math.max(0, 8 - free), drive: fits ? 0 : Math.max(1, Math.round(over / GB)),
-        context, vram: Math.round((card / GIB - 0.6) * 10) / 10, pool: Math.round(pool / GB * 100) / 100, lacks, rooms, loaded: Math.min(loaded, f.experts), full, seen: seen ? seen.when ?? 0 : null };
+    return { ram, need, room, fits, more: Math.max(0, (all ? ram : 8) - free), drive: fits ? 0 : Math.max(1, Math.round(over / GB)),
+        context, vram: Math.round((card / GIB - 0.6) * 10) / 10, pool: Math.round(pool / GB * 100) / 100, lacks, rooms, loaded: whole ? f.experts : Math.min(loaded, f.experts), full, seen: seen ? seen.when ?? 0 : null };
 }
 
 /** This PC's last load of `file` at a context of `ctx`, of any of its modes, the latest: app.mjs keeps them by mode and

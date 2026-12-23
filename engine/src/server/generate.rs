@@ -3,7 +3,7 @@
 use super::conversation::{Call, Event};
 use super::http::{alive, error, event, gone, now, reply, Outbox, PING};
 use super::repeats::{markup, Repeats, Turn, LOOP_REPLY, LOOP_THINKING};
-use super::request::{closing, ending, feed, prompt, system_end, think_cap, unrendered, Refused, Request};
+use super::request::{asked_at, closing, ending, feed, prompt, system_end, think_cap, unrendered, Refused, Request};
 use super::shed::{mark, noted, Made, HELD, HELD_LINE};
 use super::{call_id, Api, Server};
 use crate::gguf;
@@ -101,7 +101,7 @@ impl Server {
     /// times; the client sees only what follows. Else, and after the last try, the reply ends without the call,
     /// with a line that says so (`HELD_LINE`).
     pub(super) fn generate(&mut self, s: &TcpStream, r: Request, id: &str, say: &mut dyn FnMut(Option<&Event>, usize) -> bool) -> io::Result<Reply> {
-        let Request { prompt, pictures, marks, tools, mut sampler, limit, no_tools, restart, at, made, edge: shed_edge, asked, .. } = r;
+        let Request { prompt, mut pictures, marks, tools, mut sampler, limit, no_tools, restart, at, made, edge: shed_edge, asked, chat, .. } = r;
         // The request is served from here: the server remembers how far its conversation is shed. Not before: a request
         // refused for its pictures, or whose client went before its stream began, would else leave a shed remembered
         // that no reply reported (`keyhole_shed`), and the same request sent again would be rendered short without it.
@@ -119,13 +119,25 @@ impl Server {
         } else {
             String::new()
         };
+        // Chats kept on the drive (saved.rs): what it lacks of the one the context holds is written before another takes
+        // its place.
+        if let Some(line) = self.leave(chat.as_deref()) {
+            eprintln!("{id}: {line}");
+        }
         // Where the prompt leaves the conversations the server holds, the parked ones too (`Stay::Branch`, below).
         let shared = self.shared(&prompt, &marks);
         // KEYHOLE_PARK (park.rs): a parked conversation that holds more of this prompt is taken back, or the context
         // is parked where the prompt throws much of it away.
-        if let Some(line) = self.switch(&prompt, &marks)? {
+        if let Some(line) = self.switch(&prompt, &marks, chat.as_deref())? {
             eprintln!("{id}: {line}");
         }
+        // And one kept on the drive, where that goes on further still.
+        let here = self.m.goes_on_from(self.kept(&prompt, &marks));
+        if let Some(line) = self.fetch(&prompt, &marks, here)? {
+            eprintln!("{id}: {line}");
+        }
+        self.claim(chat.as_deref());
+        let saving = self.shelf.is_some(); // the engine's end then waits for the last save, and a reply under way for neither
         // Keep what the context holds of this prompt; run the rest.
         let kept = self.kept(&prompt, &marks);
         self.turns.retain(|t| t.to <= kept); // in the prompt as the context holds them, run again or not
@@ -142,6 +154,7 @@ impl Server {
         // The pictures that start before where the context now ends are the prompt's own (`kept`), and one
         // that the end cuts goes on from there with its own rows: the model files everything by place.
         self.pictured.retain(|p| p.0 < same);
+        self.rows_from(id, &mut pictures, &marks, same).map_err(io::Error::other)?; // they are there but where the read begins earlier than was reckoned (`see`)
         self.m.see(pictures);
         let (mut answer, mut written, mut alive) = (Answer::default(), 0, true);
         let t0 = Instant::now();
@@ -170,12 +183,18 @@ impl Server {
         if branch > 0 {
             eprintln!("{id}: a conversation held shares the first {shared} tokens, where a checkpoint stays for the next that does");
         }
+        // Where the person's last message begins, if what is read holds it: a checkpoint stays there, from which the same
+        // message sent again, or another in its place, is read.
+        let said = asked_at(&prompt, &self.vocab, self.tok.special("<|im_start|>")).filter(|&at| at >= same);
+        if said == Some(same) {
+            self.m.pin(Stay::Asked);
+        }
         // A client that has gone while the prompt is read (a stop, or its end) ends the read after the piece that runs:
         // the next request waited for the rest before (a stopped conversation's 170,832 tokens held a new one's first
         // reply for 3 minutes), and a later request of the same conversation goes on from what the context keeps.
-        let (run, logits) = feed(&mut self.m, &prompt[same..], [(start.saturating_sub(same), Stay::Start), (edge, Stay::Edge), (branch, Stay::Branch)], &mut |done| {
+        let (run, logits) = feed(&mut self.m, &prompt[same..], [(start.saturating_sub(same), Stay::Start), (edge, Stay::Edge), (branch, Stay::Branch), (said.map_or(0, |at| at - same), Stay::Asked)], &mut |done| {
             eprintln!("now {id}: read {done} of {fresh} in {:.1} s", t0.elapsed().as_secs_f64());
-            say(None, 0) && !gone(s)
+            say(None, 0) && !gone(s) && !(saving && crate::gpu::stop::begun())
         })?;
         if run < fresh {
             self.held.extend(&prompt[same..same + run]);
@@ -201,6 +220,9 @@ impl Server {
         self.pictured = marks;
         let prompt_s = t0.elapsed().as_secs_f64();
         self.moments.first = Some(Instant::now());
+        if let Some(shelf) = &mut self.shelf {
+            shelf.read_in(fresh, prompt_s);
+        }
 
         // The reply, token by token, until the model ends its turn (<|im_end|>), the limit, the end of the
         // context, or the client's leaving.
@@ -300,7 +322,7 @@ impl Server {
             let mut finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced);
             while finish.is_none() {
                 // What the tokens said goes out before each pass, in one write, and there the client is looked for.
-                alive = alive && say(None, 0) && !gone(s);
+                alive = alive && say(None, 0) && !gone(s) && !(saving && crate::gpu::stop::begun());
                 if !alive {
                     finish = Some("gone");
                     break;
@@ -370,7 +392,7 @@ impl Server {
             // The model's turn ends where it ended it, the server's answer follows, and a new turn begins after it,
             // its thinking closed: the call the model meant is the next thing it writes.
             tries += 1;
-            let (_, logits) = feed(&mut self.m, &inject, [(0, Stay::Start), (0, Stay::Edge), (0, Stay::Branch)], &mut |_| true)?;
+            let (_, logits) = feed(&mut self.m, &inject, [(0, Stay::Start), (0, Stay::Edge), (0, Stay::Branch), (0, Stay::Asked)], &mut |_| true)?;
             self.held.extend(&inject);
             next = sampler.pick(&logits);
             first = most_likely(&logits) == next;

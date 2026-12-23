@@ -16,7 +16,7 @@ import { APP, KEYHOLE, WINDOWS } from "../common.mjs";
 import { decide } from "../host/allow.mjs";
 import { chats as chatFiles, titled } from "../host/chats.mjs";
 import { shed } from "../host/engine-link.mjs";
-import { ceiling, instructions, settingsFolders, wide } from "../host/folder.mjs";
+import { ceiling, instructions, settingsFolders, told as toldWith, wide } from "../host/folder.mjs";
 import { jobs } from "../host/jobs.mjs";
 import { probed } from "../host/preview.mjs";
 import { start } from "../host/start.mjs";
@@ -536,8 +536,12 @@ try {
     // A reply's room by the effort, low to max: at xhigh and max twice the effort's cap, never more than half of the context.
     assert.deepStrictEqual([32768, 65536, 131072].map(c => EFFORTS.map(e => reply(c, e))), [[8192, 8192, 8192, 16384, 16384], [16384, 16384, 16384, 16384, 32768], [32768, 32768, 32768, 32768, 32768]]);
     assert.deepStrictEqual(Object.keys(first.tools[1].input_schema.properties), ["file_path", "mode", "content", "cut_by_limit"]); // the path and the mode before the content; the engine's mark declared
-    assert.ok(first.system.includes(`Your working folder is ${root} `) && /Today is \d{4}-\d\d-\d\d\.\n/.test(first.system));
-    assert.strictEqual(first.system, instructions(root, /Today is (\S+)\.\n/.exec(first.system)[1])); // nothing in it but the folder and the day
+    assert.ok(first.system.includes(`Your working folder is ${root} `) && /Today is \d{4}-\d\d-\d\d\.$/.test(first.system));
+    assert.strictEqual(first.system, instructions(root, /Today is (\S+)\.$/.exec(first.system)[1])); // nothing in it but the folder and the day
+    // Which are its last line, with whatever else is said before them: the engine reads the rest once for every folder and day.
+    const placed = [root, path.join(root, "x")].map((dir, i) => toldWith(instructions(dir, `2027-01-0${i + 1}`), "More.")), head = text => text.slice(0, text.lastIndexOf("\n"));
+    assert.ok(placed[0] !== placed[1] && placed.every(text => head(text) === head(first.system) + "\n\nMore.\n"));
+    assert.strictEqual(first.keyhole_chat, p.state.chat.id); // the name by which the engine keeps the conversation on the drive
 
     for (const said of ["Do what was asked, fully, in the simplest form that works, and add nothing that was not asked for.", "Before you change a file, Read the part that will change, and quote old_string from what Read shows.",
         "never through a shell command or a script that patches them", "Older steps of this conversation may be shown to you shortened: take a file's text from the file, not from what you wrote earlier.",
@@ -796,13 +800,15 @@ try {
     {
         const other = await begin(), q = await page(other);
         await q.post("/api/allow", { all: true });
-        background("sleep 2; echo late > late.txt", { blocks: [{ text: "later" }] });
+        const from9 = Date.now();
+        background("sleep 6; echo late > late.txt", { blocks: [{ text: "later" }] }); // longer than a busy PC takes to end the host
         const lateOut = startedBy((await q.turn("a job, then the end"))[1].result)[1];
         assert.strictEqual((await q.post("/api/delete", { id: q.state.chat.id })).status, 200); // its conversation goes, and its jobs' output with it once it can
         q.close();
         other.quit();
         await other.ended;
-        await sleep(3000);
+        assert.ok(Date.now() - from9 < 6000, "the host took longer to end than the job runs: this PC is too busy for this check");
+        await sleep(from9 + 7000 - Date.now());
         assert.strictEqual(fs.existsSync("late.txt"), false, "a background job outlived its host");
         assert.ok(!fs.readdirSync(chats).some(name => name.startsWith(path.basename(path.dirname(lateOut)))), "the deleted conversation's file");
     }
@@ -872,6 +878,164 @@ try {
         fs.rmSync(path.join(chats, id + ".json"));
     }
     assert.strictEqual(p.state.chat.id, shownNow);
+
+    // 9c. The last message sent again (message.mjs), as it was ("Try again") or edited: the reply to it leaves the
+    // conversation, on the page, in its file and in what the model is sent, and what came before stays to the letter.
+    {
+        const raw = () => JSON.parse(fs.readFileSync(path.join(chats, p.state.chat.id + ".json"), "utf8")), sentLast = () => fake.seen.at(-1).messages;
+        /** Sends the last message again and waits for its turn's end; gives the items from that message on. */
+        const again = async (more = {}) => {
+            const n = p.state.last, was = p.items()[n];
+            assert.deepStrictEqual(await p.post("/api/again", { id: p.state.chat.id, n, ...more }), { status: 200, done: true });
+            await p.until(s => s.chat.items[n] && s.chat.items[n] !== was && s.last !== null && !s.busy, "the end of the message sent again");
+            return p.items().slice(n);
+        };
+        const kinds = items => items.map(i => i.kind ?? i.name ?? i.t);
+        await p.post("/api/allow", { all: true });
+        assert.deepStrictEqual([p.state.last, await p.post("/api/again", { id: p.state.chat.id, n: 0 })], [null, { status: 409, error: "the last message is no longer there to go back to" }]); // nothing said yet
+        fake.script.push({ blocks: [{ text: "first answer" }] });
+        await p.turn("the first question");
+        fake.script.push({ blocks: [{ thinking: "hm" }, { name: "Read", input: { file_path: "note.txt" } }] }, { blocks: [{ text: "second answer" }] });
+        await p.turn("the second question");
+        const firstTime = JSON.stringify(fake.seen.at(-2));
+        assert.strictEqual(p.state.last, 2);
+        for (const n of [0, 3, undefined, "2"]) assert.deepStrictEqual(await p.post("/api/again", { id: p.state.chat.id, n }), { status: 409, error: "it is no longer the last message" }); // only the last one, and only as the page shows it
+        assert.strictEqual((await p.post("/api/again", { id: "abc123-0123abcd", n: 2 })).status, 409); // nor one of another conversation
+        assert.deepStrictEqual(await p.post("/api/again", { id: p.state.chat.id, n: 2, text: " " }), { status: 400, error: "nothing to send" });
+        fake.script.push({ blocks: [{ text: "another answer" }] });
+        let now = await again();
+        assert.strictEqual(JSON.stringify(fake.seen.at(-1)), firstTime); // the same request to the byte as the first time
+        assert.deepStrictEqual([now.map(i => i.text), p.items().map(i => i.text), !!now[1].end], [["the second question", "another answer"], ["the first question", "first answer", "the second question", "another answer"], true]);
+        assert.deepStrictEqual([raw().items.length, raw().messages.length, raw().title, raw().reads], [4, 4, "the first question", []]); // the file it read is no longer one the model knows
+        // Edited: other words in its place, the messages before it as they were.
+        const before = JSON.stringify(sentLast().slice(0, 2));
+        fake.script.push({ blocks: [{ text: "a third" }] });
+        now = await again({ text: "the second question, better put" });
+        assert.deepStrictEqual([JSON.stringify(sentLast().slice(0, 2)), sentLast().slice(2)], [before, [{ role: "user", content: [{ type: "text", text: "the second question, better put" }] }]]);
+        assert.deepStrictEqual([now.map(i => i.text), raw().title], [["the second question, better put", "a third"], "the first question"]);
+        // Opened again later, as it was kept; one that an earlier version kept too, which says nothing of what the model had.
+        const id = p.state.chat.id;
+        await p.post("/api/new");
+        const older = raw => { const { before, ...rest } = raw; return rest; };
+        fs.writeFileSync(path.join(chats, id + ".json"), JSON.stringify(older(JSON.parse(fs.readFileSync(path.join(chats, id + ".json"), "utf8")))));
+        await p.post("/api/open", { id });
+        await p.until(s => s.chat.id === id && s.last === 2, "the conversation again");
+        fake.script.push({ blocks: [{ text: "after a while" }] });
+        assert.deepStrictEqual((await again()).map(i => i.text), ["the second question, better put", "after a while"]);
+
+        // While a reply is written, or a question waits, it is refused, whatever the page sends. A reply that was stopped, or
+        // that failed before a word, is dropped as any other, and the message is there once.
+        let let9;
+        fake.script.push({ blocks: [{ text: "half" , hold: new Promise(resolve => (let9 = resolve)) }, { text: "more" }] });
+        await p.post("/api/send", { text: "a slow one" });
+        await p.until(s => s.busy && s.chat.items.at(-1).text === "half", "the slow reply");
+        assert.deepStrictEqual(await p.post("/api/again", { id: p.state.chat.id, n: 4 }), { status: 409, error: "a reply is being written: stop it first" });
+        await p.post("/api/stop");
+        await p.until(s => !s.busy, "the stop");
+        let9();
+        assert.deepStrictEqual([kinds(p.items().slice(4)), p.state.last], [["user", "text", "stopped"], 4]);
+        fake.script.push({ refuse: "no room" });
+        assert.deepStrictEqual(kinds(await again()), ["user", "error"]);
+        assert.deepStrictEqual(sentLast().slice(4), [{ role: "user", content: [{ type: "text", text: "a slow one" }] }]);
+        fake.script.push({ blocks: [{ text: "at last" }] });
+        assert.deepStrictEqual(kinds(await again()), ["user", "text"]);
+        assert.deepStrictEqual(sentLast().slice(4), [{ role: "user", content: [{ type: "text", text: "a slow one" }] }]);
+        await p.post("/api/allow", { all: false });
+        fake.script.push({ blocks: [{ name: "Bash", input: { command: "echo asked" } }] });
+        await p.post("/api/send", { text: "ask me" });
+        await p.until(s => s.chat.items.at(-1).state === "asking", "the question");
+        assert.strictEqual((await p.post("/api/again", { id: p.state.chat.id, n: 6 })).status, 409);
+        await p.post("/api/stop");
+        await p.until(s => !s.busy, "the stop");
+        await p.post("/api/allow", { all: true });
+
+        // The reply changed files: nothing is done until the person has said whether the changes stay. Undone in one go: each
+        // file as it was before the reply, one it made is gone, and the model is told nothing of a reply it does not know.
+        const write = (file, content, mode = "replace") => ({ name: "Write", input: { file_path: file, content, mode } });
+        fs.writeFileSync("kept.md", "# Before\n");
+        const changing = () => fake.script.push({ blocks: [write("kept.md", "# One\n"), { name: "Edit", input: { file_path: "kept.md", old_string: "One", new_string: "Two" } }, write("new/made.md", "made\n", "create"), { name: "Read", input: { file_path: "crlf.txt" } }] }, { blocks: [{ text: "changed" }] });
+        changing();
+        await p.turn("change two files");
+        const shown = JSON.stringify(p.items()), n = p.state.last;
+        assert.deepStrictEqual(await p.post("/api/again", { id: p.state.chat.id, n }), { status: 200, done: false, files: 2, why: "", jobs: 0 });
+        assert.deepStrictEqual([JSON.stringify(p.items()), p.state.busy, fs.readFileSync("kept.md", "utf8")], [shown, false, "# Two\n"]);
+        assert.strictEqual((await p.post("/api/undo", { id: p.items().findLast(i => i.name === "Edit").id })).status, 200); // one undone by hand before: what is left goes back too
+        fake.script.push({ blocks: [write("kept.md", "# Blind\n", "create"), write("crlf.txt", "x\n", "create")] }, { blocks: [{ text: "asked twice" }] });
+        now = await again({ changes: "undo" });
+        assert.deepStrictEqual([fs.readFileSync("kept.md", "utf8"), fs.existsSync("new/made.md")], ["# Before\n", false]);
+        assert.deepStrictEqual(sentLast().at(-3).content.map(b => b.text ?? b.type), ["tool_result", "change two files"]); // behind the last call's result, and no word of the undo
+        // What the dropped reply had read or written whole is no longer the model's own: a create over it is refused as over any file.
+        assert.deepStrictEqual(now.filter(i => i.name === "Write").map(i => [i.state, /and mode "create" never overwrites/.test(i.result)]), [["error", true], ["error", true]]);
+        assert.deepStrictEqual(p.state.files.changed.filter(f => ["kept.md", "new/made.md"].includes(f.path)).map(f => f.undone), [true, true]);
+        // Kept: the files stay as they are, and the model, which no longer knows it changed them, is told so before the words.
+        changing();
+        await p.turn("change them again");
+        fake.script.push({ blocks: [{ text: "seen" }] });
+        await again({ changes: "keep" });
+        const note = "[The user dropped an earlier reply of yours to this message and kept its changes to these files: kept.md, new/made.md. Read them before you change them.]";
+        assert.deepStrictEqual([fs.readFileSync("kept.md", "utf8"), fs.readFileSync("new/made.md", "utf8"), sentLast().at(-1).content.map(b => b.text)], ["# Two\n", "made\n", [note, "change them again"]]);
+        fake.script.push({ blocks: [write("kept.md", "# Three\n")] }, { blocks: [{ text: "once more" }] });
+        assert.deepStrictEqual((await again({ text: "and once more" })).map(i => i.t), ["user", "tool", "text"]); // no file changed since: no question
+        assert.deepStrictEqual(sentLast().at(-3).content.map(b => b.text), [note, "and once more"]); // what the message was told before its words stays with it
+        const listed = (await p.post("/api/changes", { path: "new/made.md" })).changes[0];
+        assert.deepStrictEqual(await p.post("/api/revert", { id: listed.id, sure: true }), { status: 200, done: true }); // a change kept is still undone from the pane
+        assert.strictEqual(fs.existsSync("new/made.md"), false);
+        // A file changed since by another hand cannot go back with the rest: the answer says which, and an undo is refused whole.
+        fs.writeFileSync("kept.md", "# Mine\n");
+        const why = "kept.md has changed since";
+        assert.deepStrictEqual(await p.post("/api/again", { id: p.state.chat.id, n: p.state.last }), { status: 200, done: false, files: 1, why, jobs: 0 });
+        assert.deepStrictEqual([await p.post("/api/again", { id: p.state.chat.id, n: p.state.last, changes: "undo" }), fs.readFileSync("kept.md", "utf8"), p.items().at(-1).text], [{ status: 409, error: `the changes were not undone: ${why}` }, "# Mine\n", "once more"]);
+
+        // Background commands: those the dropped reply started end with it, and the model is told nothing of them; the end of
+        // another's, told in the dropped reply, is told again with the message.
+        fake.script.push({ blocks: [{ name: "Bash", input: { command: "until test -e go; do sleep 0.1; done; echo gone", background: true } }] }, { blocks: [{ text: "started" }] });
+        const other = (await p.turn("start one"))[1];
+        fake.script.push({ blocks: [{ name: "Bash", input: { command: "touch go; sleep 1.5; rm go", background: false } }, { name: "Bash", input: { command: "sleep 40", background: true } }] }, { blocks: [{ text: "one ended, one runs" }] });
+        const mine = (await p.turn("start another")).filter(i => i.name === "Bash")[1];
+        const ended = sentLast().at(-1).content.at(-1).content.split("\n\n").at(-1);
+        assert.match(ended, /^Background job \d+ \(until test -e go; do sleep 0\.1; done; echo gone\) ended: exit 0 after \d+ s; output: .+\n  gone$/);
+        assert.deepStrictEqual([other.job.state, mine.job.state], ["ended", "running"]);
+        fake.script.push({ blocks: [{ name: "Stop", input: { job: mine.job.n } }] }, { blocks: [{ text: "again" }] });
+        t0 = Date.now();
+        now = await again();
+        assert.ok(Date.now() - t0 < 6000);
+        assert.deepStrictEqual([sentLast().at(-3).content.map(b => b.text), /^Background job \d+ had ended already/.test(now[1].result)], [[ended, "start another"], true]); // stopped before the reply began
+        fake.script.push({ blocks: [{ text: "nothing new" }] });
+        await p.turn("and now?");
+        const stopping = [], both = ["a", "b"].map(chat => ({ chat, call: "toolu_1_0" })); // two conversations' jobs whose calls have one id
+        const pair = jobs({ folder: path.join(home, "pair-jobs"), update: (j, view) => view.state !== "running" && stopping.push([j.chat, view.state]) });
+        for (const j of both) pair.start("sleep 20", { ...j, env: { bash: gitBash() } });
+        await pair.drop("a", new Set(["toolu_1_0"]));
+        assert.deepStrictEqual([stopping, pair.of("b", new Set(["toolu_1_0"])).length], [[["a", "stopped"]], 1]);
+        await pair.end();
+        assert.deepStrictEqual(sentLast().at(-1).content.map(b => b.text), ["and now?"]);
+
+        // An engine started again counts its calls from 1: a call takes no id of one that was dropped, by which its change to a
+        // file is still listed.
+        fake.script.push({ blocks: [write("ids.md", "one\n", "create")] }, { blocks: [{ text: "one" }] });
+        const dropped = (await p.turn("write ids"))[1].id, at = fake.seen.length - 2;
+        fake.script.push({ blocks: [write("ids.md", "two\n")] }, { blocks: [{ text: "two" }] });
+        const heard = fake.seen.splice(at); // the engine's count as it was before that turn
+        const id2 = (await again({ changes: "keep" }))[1].id;
+        fake.seen.unshift(...heard);
+        assert.deepStrictEqual([id2, (await p.post("/api/changes", { path: "ids.md" })).changes.map(c => c.id)], [dropped + "_2", [dropped + "_2", dropped]]);
+
+        // A skill goes with the message again; and the first message edited gives the conversation another title, in the list too.
+        await p.post("/api/new");
+        await p.until(s => !s.chat.items.length, "a new conversation");
+        fs.mkdirSync(".claude/skills/page-style", { recursive: true });
+        fs.writeFileSync(".claude/skills/page-style/SKILL.md", "---\nname: page-style\ndescription: How pages look here.\n---\nUse teal headings.\n");
+        fake.script.push({ blocks: [{ text: "teal" }] });
+        await p.turn("a page with page-style");
+        const whole = JSON.stringify(sentLast());
+        fake.script.push({ blocks: [{ text: "teal again" }] });
+        assert.deepStrictEqual([kinds(await again()), JSON.stringify(sentLast())], [["user", "skill", "text"], whole]);
+        fake.script.push({ blocks: [{ text: "plain" }] });
+        assert.deepStrictEqual(kinds(await again({ text: "a page as you like" })), ["user", "text"]);
+        assert.deepStrictEqual([sentLast(), p.state.chats[0].title, raw().title, raw().skills], [[{ role: "user", content: [{ type: "text", text: "a page as you like" }] }], "a page as you like", "a page as you like", []]);
+        fs.rmSync(".claude", { recursive: true, force: true });
+        await p.post("/api/allow", { all: false });
+    }
     p.close();
 
     // 10. The engine's log as the page shows it, and pictures: taken where the model sees them, refused where not.
@@ -958,6 +1122,23 @@ try {
         assert.deepStrictEqual([".json", ".pictures"].map(end => fs.existsSync(path.join(chats, old.id + end))), [false, false]);
         assert.deepStrictEqual(await q.post("/api/open", { id: pid }), { status: 200 });
         await q.until(s => s.chat.id === pid, "the conversation with pictures, once more");
+        // The last message sent again keeps its pictures; one the person takes off as they edit it is sent no more, and its
+        // file leaves the conversation's folder, where the others stay (message.mjs).
+        const two = ["the first", "the second"].map(text => ({ media_type: "image/png", data: Buffer.from(text).toString("base64") }));
+        fake.script.push({ blocks: [{ text: "two dots" }] });
+        await q.turn("and these?", [], { images: two });
+        const both = fs.readdirSync(beside).sort(), n = q.state.last, sent = pictures => pictures.map(p => ({ type: "image", source: { type: "base64", ...p } }));
+        for (const [more, words, left, files] of [[{}, "and these?", two, both], [{ text: "and this one?", pictures: [1] }, "and this one?", two.slice(1), 2], [{ text: "", pictures: [0] }, "", two.slice(1), 2]]) {
+            const was = q.items()[n];
+            fake.script.push({ blocks: [{ text: "seen" }] });
+            assert.deepStrictEqual(await q.post("/api/again", { id: q.state.chat.id, n, ...more }), { status: 200, done: true });
+            await q.until(s => s.chat.items[n] && s.chat.items[n] !== was && s.last === n && !s.busy, "the end of the message sent again");
+            assert.deepStrictEqual([fake.seen.at(-1).messages.at(-1).content, q.items()[n].pictures], [[...sent(left), ...(words ? [{ type: "text", text: words }] : [])], left]);
+            assert.deepStrictEqual(typeof files === "number" ? fs.readdirSync(beside).length : fs.readdirSync(beside).sort(), files);
+        }
+        fake.says.pictures = false; // for the hosts begun from here on
+        assert.deepStrictEqual(await q.post("/api/again", { id: q.state.chat.id, n, text: "", pictures: [] }), { status: 400, error: "nothing to send" });
+        fake.says.pictures = true;
     }
     // What that saves: a conversation of 31 pictures of a page (260 KB each, as a session's were), as one file and as it
     // is kept now. A save happens at every step of a turn.
@@ -1012,7 +1193,8 @@ try {
     const id = q.state.chat.id, logged = fs.readFileSync(path.join(chats, `${id}.log`), "utf8");
     assert.ok(logged.startsWith("KEYHOLE_IQ4: attn_qkv_gate or attn_q in IQ4_NL"), "the start's own lines first");
     assert.ok(logged.includes(`now ${flying}: written 120 in 1.0 s\n`) && logged.endsWith("error: the engine has ended\n"), "the turns' lines, and the engine's end");
-    assert.strictEqual(logged.match(/^turn: \d+ requests/gm)?.length, 4);
+    // A message sent again adds its turn's line and says so; the lines of the reply it dropped stay, as the engine did that work.
+    assert.deepStrictEqual([/^turn: \d+ requests/gm, /^turn: .+ s; the message was sent again, the reply before this one dropped$/gm].map(line => logged.match(line)?.length), [8, 3]);
     await q.post("/api/delete", { id });
     await q.until(s => s.chat.id !== id, "the deletion");
     assert.deepStrictEqual([".json", ".log", ".pictures"].map(end => fs.existsSync(path.join(chats, id + end))), [false, false, false]);
@@ -1070,6 +1252,16 @@ try {
     assert.match(nearly[0].text, /^This conversation holds [\d,]+ tokens\. At about 2,816 of the context's 4,096, its older part is replaced/);
     assert.ok(requests.every(body => !JSON.stringify(body.messages).includes("This conversation holds")), "the model was sent the note");
     assert.ok(r.items().filter(item => item.t === "user").length >= 3 && r.items()[0].text === "question 1"); // the page keeps the whole conversation
+    // The last message is still held word for word after the summary: sent again (message.mjs), it comes after the summary,
+    // whose note stays on the page, now before it.
+    {
+        const was = r.items()[r.state.last], at = r.state.last, first = JSON.stringify(next.messages[0]);
+        fake.script.push({ blocks: [{ text: "after the summary" }] });
+        assert.deepStrictEqual(await r.post("/api/again", { id: r.state.chat.id, n: at }), { status: 200, done: true });
+        await r.until(s => s.chat.items[at + 1]?.text === was.text && s.last === at + 1 && !s.busy, "the end of the message sent again");
+        assert.deepStrictEqual(r.items().slice(at).map(i => i.text), ["THE SUMMARY", was.text, "after the summary"]);
+        assert.deepStrictEqual([JSON.stringify(fake.seen.at(-1).messages[0]), fake.seen.at(-1).messages.at(-1).content.at(-1).text], [first, was.text]);
+    }
     // A summary's answer that holds no text (the model called a tool): the person's own messages of the part replaced stand
     // in for it, the first (here the summary before) and the latest, and the note says so.
     fake.summary = { blocks: [{ name: "Read", input: { file_path: "long.txt" } }] };
@@ -1083,6 +1275,16 @@ try {
     assert.match(stood.messages[0].content[0].text, /^\[The conversation up to here was replaced by this summary of it, to make room\.\]\n\n\(No summary was written: the model's answer held none\. [^\n]+\n\nThe person wrote:\n\[The conversation up to here was replaced by this summary of it, to make room\.\]\n\nTHE SUMMARY[\s\S]*\n\nThe person wrote:\nquestion \d+$/);
     assert.ok(twice.state === "done" && twice.text.startsWith("(No summary was written"), "the note says what stands in for the summary");
     fake.summary = { blocks: [{ text: "THE SUMMARY" }] };
+    // A turn so long that its own message went into the summary: there is nothing to go back to, until the next message.
+    for (let i = 0; i < 24; i++) fake.script.push({ blocks: [{ thinking: "step " + i }, { name: "Read", input: { file_path: "long.txt", limit: 20 } }] });
+    fake.script.push({ blocks: [{ text: "a long way" }] });
+    const far = r.items().length;
+    await r.turn("a long task");
+    assert.ok(r.items().slice(far).some(item => item.kind === "compact"), "no summary in a turn of 24 steps");
+    assert.deepStrictEqual([r.state.last, await r.post("/api/again", { id: r.state.chat.id, n: far })], [null, { status: 409, error: "the last message is no longer there to go back to" }]);
+    fake.script.push({ blocks: [{ text: "here" }] });
+    await r.turn("one more");
+    assert.strictEqual(r.items()[r.state.last].text, "one more");
     r.close();
 
     // 11b. An engine that makes room by itself (started with --shed): its count is of the shed prompt, so the host starts

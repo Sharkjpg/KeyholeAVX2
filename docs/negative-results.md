@@ -243,6 +243,10 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | UD-IQ4_XS's VRAM experts with their rows turned, as the linear layers' input matrix is | priced in kbench | not built | a layer 69.2 us for 72.3 at 4 positions, 102.9 for 125.8 at 8, but 32.3 for 31.2 at 1 and 48.7 for 44.6 at 2; a read's 0.347 us a pair for 0.334: some 0.2 to 0.4% of the writing | 2026-12-22 |
 | Other parts of the next weights read beside a mixer's down product | measured | lost | 5.78 to 6.00 ms up to the picks for 5.75 beside the up product and 5.84 with none | 2026-12-22 |
 | The mixers' down products with 2 or 4 rows a workgroup in a short run | measured | no gain | 7.5 us for 7.6 at 4 positions, 9.9 for 9.5 at 8 | 2026-12-22 |
+| The units' tall products with their workgroups in blocks of 4 to 32 tiles of positions | measured | lost | 2,048 x 4,096 in 2.05 to 2.84 ms for 2.06 | 2026-12-23 |
+| The mixers' down product in other forms of the kernel that took it (`mma/held.rs`) | measured | lost or no gain | each thread making its column's limbs 0.887 ms for 0.715; the input asked for 4 to 32 blocks ahead 0.811 to 0.936 for 0.698 | 2026-12-23 |
+| That kernel for the units' products of 2,048 rows by 4,096 | measured | no gain | 2.034 ms for the placed kernel's 2.036 | 2026-12-23 |
+| A mixer's four kernels in turns of 512 or 256 positions, or its last two in turns of 1,024 | measured | lost | 1.703 and 2.535 ms for 1.465 | 2026-12-23 |
 
 The unnamed lists at the head of this area, one a pass of kernel rewrites that kept the bits and did not pay, have no title and no row here.
 
@@ -1932,6 +1936,24 @@ kept"):
   kept): gate and up in four parts 1.626 ms for 1.850 in Q4_K and 1.740 for 1.984 in Q5_K (pieces of 2,048), but eight
   parts with a unit's number kept in the loop over the sums are as fast there and faster in short pieces; every other
   packing was slower by it (down in Q6_K 2.070 and 3.328 for 1.824, the gate in IQ4_XS 2.077 and 1.980 for 1.611).
+- **The mixers' down product in other forms of the kernel that took it** (measured, 2026-12-23, `kbench mma held`, builds not
+  kept, ms a piece of 2,048 positions; [results/qwen-read.md](../results/qwen-read.md#the-mixers-down-products-each-subgroup-by-itself-and-a-mixers-first-two-kernels-in-turns-2026-12-23)).
+  Every thread making the limbs of its whole column, nothing through workgroup memory: 0.887 for 0.715 with four tiles of
+  rows a subgroup, 2.008 with nine. Each position's input asked for 512 bytes at once, 4, 8, 16 and 32 blocks ahead, into the
+  caches alone: 0.929, 0.835, 0.811 and 0.936 for 0.698. A block's largest number taken as floats, and the limbs stored two
+  bytes at a time for the byte shuffles that saves (the compiler joins the stores again): 0.643 each for 0.643. The same
+  kernel for `ssm_out`'s 2,048 rows of 4,096: 2.034 at best for the placed kernel's 2.036, and 3.0 to 4.8 with a tile of
+  positions' shares of the rows one after another, which the 260 rows gain from.
+- **The units' tall products with their workgroups in blocks** (measured, 2026-12-23, `kbench mma placed $MUX 7`, a build not
+  kept). A placed kernel takes all the positions of a tile of rows before the next rows; in between lies the order that takes
+  P tiles of 32 positions through all the rows, then the next P, so that both inputs come from nearer caches. `ssm_out`'s 2,048
+  x 4,096 took 2.840 ms with P = 4, 2.585 and 2.739 with 8, 2.151 and 2.113 with 16, 2.052 with 32 for 2.058 and 2.069; the
+  Q5_K and Q8_0 products of 2,048 weights a row were within 3% of theirs, but for P = 4 (Q8_0's 4.507 for 4.081).
+- **A mixer's kernels in shorter turns** (measured, 2026-12-23, `kbench mma mixer $MUX 21 4x2`, a piece of 2,048). In turns of
+  1,024 positions the four kernels of a mixer took 1.465 ms for 1.770 at once, in turns of 512 1.703 and of 256 2.535: the
+  down product has too few workgroups there for the card's compute units. The gain is the down product's alone: the up
+  product with the output took 0.493 ms in turns for 0.479, so it and the low-rank step keep the whole piece. All turns'
+  normed streams in one part of the buffer: the same (1.475).
 - **A unit's number kept in that loop for the packings that do not need it** (measured, 2026-12-22, a build not kept): 1 to
   6% slower on the gate in IQ4_XS, Q6_K, Q2_0, IQ1_M, IQ2_XXS and IQ3_XXS and down in eight packings.
 - **Gate and up in one kernel for a short piece** (measured, 2026-12-22): 0.640 us a pair for 0.480 in pieces of 75.

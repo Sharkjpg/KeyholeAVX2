@@ -1,10 +1,10 @@
 // The notice of a newer release of Keyhole (app/host/updates.mjs), at the top of the Start page and of the Engine screen:
 // its version; What's new, the release's notes drawn as a reply is (as text, never as HTML); and a button that dismisses
 // it for that version. In a release's folder, Update too (app/host/update-install.mjs): its archive downloaded with its
-// progress, checked and unpacked to wait in this folder's .update; then "Restart to update" puts it in place in this
-// same folder. Under them a small line leads to the release's page, in the default browser, as every link that leads
-// away from the app opens: the one way to it in a folder that is not a release's, and another beside Update, gone while
-// the update is under way or waits for its restart.
+// progress, checked (its signature too) and unpacked to wait in this folder's .update; then "Restart to update" puts it in
+// place in this same folder. Under them a small line leads to the release's page, in the default browser, as every link
+// that leads away from the app opens: the one way to it in a folder that is not a release's, and another beside Update,
+// gone while the update is under way or waits for its restart.
 // The top bar has a sign of it that leads here (ui/top.js).
 import { prose } from "../ui/blocks.js";
 import { el, sign } from "../ui/dom.js";
@@ -30,7 +30,7 @@ function progress(u) {
     if (p.phase === "downloading" || p.phase === "checking") {
         const share = p.of ? Math.min(1, p.got / p.of) : 0;
         return el("div", { class: "update-progress" },
-            el("span", { class: "update-words" }, p.phase === "checking" ? "Checking the download's SHA-256…" : `Downloading ${Math.floor(100 * share)}%`, el("span", { class: "muted" }, ` · ${mb(p.got)} of ${mb(p.of)}`)),
+            el("span", { class: "update-words" }, p.phase === "checking" ? "Checking the download's SHA-256 and signature…" : `Downloading ${Math.floor(100 * share)}%`, el("span", { class: "muted" }, ` · ${mb(p.got)} of ${mb(p.of)}`)),
             el("div", { class: "update-bar", role: "progressbar", "aria-label": "The update's download", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.floor(100 * share)) },
                 el("span", { style: `width: ${(100 * share).toFixed(1)}%` })));
     }

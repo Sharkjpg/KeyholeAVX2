@@ -78,11 +78,12 @@ export function tuneRun({ program, args, env, cwd, folder, signal, heard = () =>
  *  verdicts after which nothing more is offered. */
 export const OFFERED = ["none", "unverified"];
 
-/** A progress event as one short line: "searching: kernel 12 of 106", "deciding: tokens 6,612 of 14,070". */
+/** A progress event as one short line: "searching: kernel 12 of 106", "deciding: tokens 6,612 of 14,070"; of a second
+ *  judging "deciding once more: tokens ...". */
 export function progressWords(event) {
     const n = x => Number(x ?? 0).toLocaleString("en-US");
     const unit = event.unit === "kernels" ? "kernel" : event.unit ?? "";
-    return `${event.event}: ${unit} ${n(event.done)} of ${n(event.total)}`;
+    return `${event.event}${event.again ? " once more" : ""}: ${unit} ${n(event.done)} of ${n(event.total)}`;
 }
 
 /** What stands for a folder of this PC in a report. */

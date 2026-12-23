@@ -77,6 +77,8 @@
 //!   kbench mma exact [COUNT]            every kind of the units' kernel against the CPU's arithmetic, bit for bit (units.rs, mma/check.rs)
 //!   kbench mma read MODEL [ROUNDS]      the model's long products on the units against the kernels a read takes now (units.rs)
 //!   kbench mma shapes MODEL [ROUNDS]    the units' kernels of those products in every shape, and the fastest (units.rs)
+//!   kbench mma held MODEL [ROUNDS] [FORM ...]   the mixers' down products in the placed kernel against mma/held.rs's in each form (units.rs)
+//!   kbench mma mixer MODEL [ROUNDS] [FORM ...]   a long piece's whole mixer, its positions at once and in turns (mixer.rs)
 //!   kbench mma parts MODEL [ROUNDS]     where the units' time goes in those products: limbs made ahead, parts cut out (units.rs)
 //!   kbench xpeak | xtile                the card's pace of fused multiply-adds in the experts' form (xmany.rs)
 //!   kbench xmany MODEL [ROUNDS] [SHAPE ...]   a layer's experts by expert in kquant_many's kernels against the read's (xmany.rs)
@@ -209,6 +211,7 @@ mod linux;
 mod mem;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod mixer;
 mod mma;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -348,6 +351,8 @@ fn main() {
         Some("xmany") => xmany::many(std::path::Path::new(&args[1]), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("mma") if args.get(1).is_some_and(|a| a == "forms") => units::forms(std::path::Path::new(&args[2]), num(3, 5), args.get(4..).unwrap_or(&[])),
         Some("mma") if args.get(1).is_some_and(|a| a == "placed") => units::placed(std::path::Path::new(&args[2]), num(3, 5)),
+        Some("mma") if args.get(1).is_some_and(|a| a == "mixer") => mixer::mixer(std::path::Path::new(&args[2]), num(3, 9), args.get(4..).unwrap_or(&[])),
+        Some("mma") if args.get(1).is_some_and(|a| a == "held") => units::held(std::path::Path::new(&args[2]), num(3, 5), args.get(4..).unwrap_or(&[])),
         Some("walk") => walk::walk(num(1, 2048), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("attn") => attn::attn(std::path::Path::new(&args[1]), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("attnscores") => attn::scores(std::path::Path::new(&args[1]), num(2, 5), args.get(3..).unwrap_or(&[])),

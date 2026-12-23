@@ -52,8 +52,9 @@ export function changes(h, { tell, chats }) {
     }
     /** The file as `text` (null: no file). */
     const put = (target, text) => (text === null ? fs.rmSync(target, { force: true }) : fs.writeFileSync(target, text));
-    /** The note the model gets with the person's next message, in place of an earlier one about the same file and kind. */
-    const tellModel = (key, words) => { h.notes = h.notes.filter(note => !note.startsWith(key)); h.notes.push(key + words); };
+    /** The note the model gets with the person's next message, in place of an earlier one about the same file and kind; `call`:
+     *  the call of the model's it is about, if it is about one. */
+    const tellModel = (key, words, call) => { h.notes = h.notes.filter(note => !note.text.startsWith(key)); h.notes.push({ text: key + words, call }); };
 
     /** A file of the folder the tools work in, by its path there as the pane names it: its whole path and its name. Not a
      *  file of a conversation held in another folder, outside the folder, or through a link out of it. */
@@ -106,9 +107,50 @@ export function changes(h, { tell, chats }) {
         put(target, kept.before);
         if (r) r.undone = Date.now(); else delete chat.undo[id];
         tell.patch(n, { undo: null, undone: true });
-        h.notes.push(`[The user undid your ${chat.items[n].name} of ${slash(path.relative(h.root, target))}: the file is as it was before that call${kept.before === null ? ", which is not there" : ""}.]`);
+        h.notes.push({ call: id, text: `[The user undid your ${chat.items[n].name} of ${slash(path.relative(h.root, target))}: the file is as it was before that call${kept.before === null ? ", which is not there" : ""}.]` });
         chats.save();
         told();
+    }
+
+    /** Marks changes as undone, a call's on its row too. */
+    function mark(undone) {
+        const when = Date.now();
+        for (const c of undone) {
+            list().find(x => x.id === c.id).undone = when;
+            const n = c.by === "model" ? h.chat.items.findIndex(item => item.id === c.id) : -1;
+            if (n >= 0) tell.patch(n, { undo: null, undone: true });
+        }
+    }
+
+    /** What the model's calls `calls` (their ids) changed that still stands, a file each: its name, the file, its text before
+     *  them (`was`), the changes, and why it cannot be put back as it was then ("" where it can): a later change is not theirs
+     *  (the person's, or one made outside the conversation), its text was not kept, or it is in another folder. */
+    function stands(calls) {
+        const files = new Map();
+        for (const r of list()) {
+            if (r.by !== "model" || r.undone || !calls.has(r.id) || files.has(fold(r.path))) continue;
+            const name = named(r.path), all = of(r.path), at = all.findIndex(c => c.id === r.id), since = all.slice(at).filter(c => !c.undone), was = all[at].before;
+            let target = r.path, why = "";
+            try { ({ target } = writable(r.path)); } catch { why = `${name} is not in the folder the tools work in now`; }
+            const bytes = bytesOf(target);
+            if (!why && was === undefined) why = `${name} was larger than 1 MB, or not text, before, so it was not kept`;
+            else if (!why && (since.some(c => !calls.has(c.id)) || (bytes ? sum(bytes) : "") !== since.at(-1).sum)) why = `${name} has changed since`;
+            files.set(fold(r.path), { name, target, was, since, why });
+        }
+        return [...files.values()];
+    }
+    /** Puts all of these files (`stands`) back in one go, or none where one of them cannot be. The model is told nothing: the
+     *  reply that changed them is dropped (message.mjs). A write that fails ends it there, with the files before it put back. */
+    function takeBack(files) {
+        const not = files.find(f => f.why);
+        if (not) throw fail(409, `the changes were not undone: ${not.why}`);
+        try {
+            for (const f of files) {
+                try { put(f.target, f.was); } catch (e) { throw fail(409, `${f.name} could not be put back: ${e.message}`); }
+                mark(f.since);
+                if (f.was !== null) (h.chat.putBack ??= []).push(f.target); // start.mjs, `own`
+            }
+        } finally { chats.save(); told(); }
     }
 
     /** "Undo this edit", in the pane: the file as it was before the change `id`, with the changes after it undone too.
@@ -126,14 +168,10 @@ export function changes(h, { tell, chats }) {
         const outside = (bytes ? sum(bytes) : "") !== (later.at(-1) ?? r).sum;
         if (!sure && (later.length || outside || was === null)) return { done: false, later: later.length, outside, removes: was === null };
         put(target, was);
-        const when = Date.now(), name = slash(path.relative(h.root, target)), more = later.length ? ` and the ${later.length} later change${later.length === 1 ? "" : "s"} of it` : "";
-        for (const c of [r, ...later]) {
-            list().find(x => x.id === c.id).undone = when;
-            const n = c.by === "model" ? h.chat.items.findIndex(item => item.id === c.id) : -1;
-            if (n >= 0) tell.patch(n, { undo: null, undone: true });
-        }
+        const name = slash(path.relative(h.root, target)), more = later.length ? ` and the ${later.length} later change${later.length === 1 ? "" : "s"} of it` : "";
+        mark([r, ...later]);
         tellModel(`[The user put ${name} back `, r.by === "model" ? `as it was before your ${r.what} of it${more}${was === null ? ", which is not there" : ""}: read it again before you change it.]`
-            : `as it was before their own edit of it${more}: read it again before you change it.]`);
+            : `as it was before their own edit of it${more}: read it again before you change it.]`, r.by === "model" ? id : undefined);
         chats.save();
         told();
         return { done: true };
@@ -212,5 +250,5 @@ export function changes(h, { tell, chats }) {
         "POST /api/undo": b => { undo(String(b.id ?? "")); return {}; },
         "POST /api/reveal": b => { reveal(b.path ? String(b.path) : ""); return {}; },
     };
-    return { before, after, summary, routes };
+    return { before, after, summary, stands, takeBack, routes };
 }

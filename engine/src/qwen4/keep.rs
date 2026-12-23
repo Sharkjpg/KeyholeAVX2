@@ -7,8 +7,21 @@ use super::*;
 /// that `rewind` can go back there.
 pub(super) struct Checkpoint {
     pub(super) pos: usize,
-    before: [Option<u32>; 2], // the n-gram layer's two tokens
-    state: Buffer,            // in RAM (`Gpu::host`): one copy of each buffer of `carried`, end to end
+    pub(super) before: [Option<u32>; 2], // the n-gram layer's two tokens
+    pub(super) state: Buffer,            // in RAM (`Gpu::host`): one copy of each buffer of `carried`, end to end
+    /// Its number (`serial`): the same bytes have it wherever they are, in RAM with a parked context or on the drive
+    /// with a saved one (park.rs, saved.rs).
+    pub(super) serial: u64,
+}
+
+/// A number no other checkpoint has, of this process or of one before (a saved context's checkpoints come back with
+/// theirs): counted on from one drawn from the system's randomness at the first.
+pub(super) fn serial() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    static FIRST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let first = *FIRST.get_or_init(|| std::collections::hash_map::RandomState::new().build_hasher().finish());
+    first.wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 impl Checkpoint {
@@ -17,15 +30,6 @@ impl Checkpoint {
         self.state.size()
     }
 
-    /// Its parts for `park`: where it is, the n-gram tokens, and its memory.
-    pub(super) fn parts(self) -> (usize, [Option<u32>; 2], Buffer) {
-        (self.pos, self.before, self.state)
-    }
-
-    /// One made again from `parts` (`unpark`).
-    pub(super) fn from_parts(pos: usize, before: [Option<u32>; 2], state: Buffer) -> Checkpoint {
-        Checkpoint { pos, before, state }
-    }
 }
 
 /// Where a step's moves have the GPU copy the experts they take out of VRAM (`Qwen4::back`):
@@ -69,10 +73,13 @@ pub enum Stay {
     /// Where the prompt left a conversation the server held, context or parked (server/generate.rs): the next
     /// prompt that starts with the same long head, as a program's requests from one template do, is read from there.
     Branch = 2,
+    /// Where the person's last message begins (server/generate.rs): the same message sent again, or another in its place,
+    /// is read from there, however many turns of tools the reply to it took.
+    Asked = 3,
 }
 
 /// The kinds of `Stay`.
-pub(super) const STAYS: usize = 3;
+pub(super) const STAYS: usize = 4;
 
 /// Whether the head's layer keeps the indexer's raw keys in a ring as the model's attention
 /// layers do (k::raw_ring: the positions of a run and a block more), where it filed every
@@ -110,7 +117,7 @@ impl Qwen4 {
         self.gpu.submit([enc.finish()]);
         self.kvram_back(0); // KEYHOLE_KVRAM: the attention's own kernels again
         self.gpu.wait(); // also what a run that failed half way left on the queue (`rewind`)
-        (self.pos, self.before, self.broken, self.ring, self.guess) = (0, [None; 2], false, 0, None);
+        (self.pos, self.before, self.broken, self.ring, self.guess, self.went_back) = (0, [None; 2], false, 0, None, 0);
         self.behind_made = None;
         if let Some(lookup) = &mut self.lookup {
             lookup.cut(0);
@@ -169,7 +176,7 @@ impl Qwen4 {
             filled += one;
         }
         self.gpu.submit([enc.finish()]);
-        self.checkpoints.push(Checkpoint { pos: self.pos, before: self.before, state });
+        self.checkpoints.push(Checkpoint { pos: self.pos, before: self.before, state, serial: serial() });
     }
 
     /// Makes the memory of every checkpoint the engine will keep (CHECKPOINTS), so that no read
@@ -239,7 +246,7 @@ impl Qwen4 {
             if failed {
                 self.gpu.wait(); // `reset` waits too, where there is no checkpoint
             }
-            (self.pos, self.before, self.broken, self.ring, self.guess) = (c.pos, c.before, false, 0, None);
+            (self.pos, self.before, self.broken, self.ring, self.guess, self.went_back) = (c.pos, c.before, false, 0, None, self.went_back.min(c.pos));
             self.kvram_back(self.pos); // KEYHOLE_KVRAM: the blocks taken back leave the cache
             if let Some(lookup) = &mut self.lookup {
                 lookup.cut(self.pos);

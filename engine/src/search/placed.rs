@@ -1,7 +1,8 @@
 //! The placed kernels' shapes (mma/placed.rs): a long piece's fixed products on AMD's matrix units, in the shape a load
 //! takes for each without a tune (`placed::shape_for`, the rule's) and in the others `kbench mma placed` times, for the
 //! products a load gives the units (qwen4::shape::runs) by kind: their packing, row length and class of rows
-//! (`placed::key`). Each kind is timed on its product of the most multiply-adds, with made-up weights and inputs (a
+//! (`placed::key`), and for the mixers' down products the forms of the kernels whose subgroups each work by themselves
+//! (mma/held.rs), which RDNA3's cards take without a tune. Each kind is timed on its product of the most multiply-adds, with made-up weights and inputs (a
 //! shape's time does not depend on them): every shape checked for the bits of the rule's, timed in alternation over
 //! pieces of COUNTS, and judged against the default (search.rs `judge`). Only where the card's units take the placed
 //! kernels (crate::mma::way).
@@ -15,7 +16,8 @@
 use super::bench::{alternation, extreme, pass, read_back, same, Stamps};
 use super::{judge, line, Plan, Proposal, Searched, Unit};
 use crate::gpu::{bytes, Gpu};
-use crate::mma::placed::{self, Class};
+use crate::mma::held;
+use crate::mma::placed::{self, Class, Take};
 use crate::mma::{check, Codes, Shape};
 use crate::qwen4::shape::Run;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,7 +121,8 @@ struct Bench<'a, 'p> {
 }
 
 impl Bench<'_, '_> {
-    /// One kind's race: the rule's shape (as built), the default's, the known families' and SHAPES, those the card runs.
+    /// One kind's race: what a load takes without a tune (as built), the default's, the known families', SHAPES and for few
+    /// rows held::FORMS, those the card runs.
     fn kind(&mut self, kind: &Kind) {
         let key = kind.key();
         if !self.plan.wanted(&key, 0) {
@@ -129,20 +132,25 @@ impl Bench<'_, '_> {
         let (codes, rows, cols) = (kind.codes, kind.rows, kind.cols);
         let blocks = (cols / 32) as u32;
         let limits = crate::tune::limits(gpu);
-        let runs_on = |sh: &Shape| placed::fits(*sh, blocks, codes, false).is_ok() && sh.threads(crate::mma::AMD) <= limits.max_compute_invocations_per_workgroup.min(limits.max_compute_workgroup_size_x) && placed::lds_bytes(*sh, codes, false) <= limits.max_compute_workgroup_storage_size;
-        let named = |text: &str| text.parse::<placed::Asked>().ok().and_then(|a| a.of(codes, rows as u32, cols as u32));
-        let built = placed::shape_for(codes, rows as u32, blocks);
+        let runs_on = |take: &Take| {
+            let (threads, bytes) = take.takes(codes);
+            let form = matches!(take, Take::Held(_));
+            take.serves(codes, rows, cols).is_ok() && (!form || held::known()) && threads <= limits.max_compute_invocations_per_workgroup.min(limits.max_compute_workgroup_size_x) && bytes <= limits.max_compute_workgroup_storage_size
+        };
+        let named = |text: &str| text.parse::<placed::Asked>().ok().and_then(|a| a.take(codes, rows as u32, cols as u32));
+        let built = crate::mma::held_in(&Default::default(), codes, rows, cols).map_or_else(|| Take::Placed(placed::shape_for(codes, rows as u32, blocks)), Take::Held);
         let default = named(self.plan.defaults).filter(runs_on).unwrap_or(built);
-        let mut shapes: Vec<Shape> = vec![built, default];
+        let mut shapes: Vec<Take> = vec![built, default];
         shapes.extend(self.plan.known.iter().filter_map(|k| named(k)));
-        shapes.extend(SHAPES);
-        let mut seen: Vec<Shape> = vec![];
+        shapes.extend(SHAPES.map(Take::Placed));
+        shapes.extend(held::FORMS.map(Take::Held));
+        let mut seen: Vec<Take> = vec![];
         shapes.retain(|s| runs_on(s) && !seen.contains(s) && {
             seen.push(*s);
             true
         });
         let d = shapes.iter().position(|s| *s == default).unwrap_or(0);
-        let kernels = compiled(gpu, &shapes.iter().map(|&sh| placed::product(rows as u32, blocks, sh, codes, rows as u32, 0, false)).collect::<Vec<_>>());
+        let kernels = compiled(gpu, &shapes.iter().map(|take| take.words(rows as u32, blocks, codes)).collect::<Vec<_>>());
         self.kernels += kernels.len();
         // Made-up weights and inputs, random and extreme, and a uniform for each length of piece.
         let most = COUNTS[2];
@@ -184,14 +192,14 @@ impl Bench<'_, '_> {
         let mut again = |set: &[usize]| time(set);
         let mut bits = |c: usize| [(COUNTS[0], 1), (ODD, 0), (ODD, 1), (COUNTS[2], 0)].iter().all(|&(n, input)| same(&written(c, n, input), &written(0, n, input)));
         let (sure, default_right) = judge(&mut us, &mut right, d, false, &mut again, &mut bits);
-        let names: Vec<String> = shapes.iter().enumerate().map(|(c, &sh)| if c == 0 { String::new() } else { placed::written(sh) }).collect();
-        let entry = |c: usize| format!("{key}={}", placed::written(shapes[c]));
+        let names: Vec<String> = shapes.iter().enumerate().map(|(c, &sh)| if c == 0 { String::new() } else { sh.to_string() }).collect();
+        let entry = |c: usize| format!("{key}={}", shapes[c]);
         self.not_bits.extend((1..names.len()).filter(|&c| !right[c] && c != d).map(entry));
         if !default_right {
             self.not_bits.push(format!("{} (the default)", entry(d)));
         }
         let unit = Unit { kernel: key.clone(), length: 0, shapes: names, us, right, sure, default: d, weight: kind.weight };
-        (self.plan.say)(line(&format!("{key} ({rows} rows)"), None, &unit, false).replace(" as built", &format!(" as built ({})", placed::written(built))));
+        (self.plan.say)(line(&format!("{key} ({rows} rows)"), None, &unit, false).replace(" as built", &format!(" as built ({built})")));
         (self.plan.done)();
         self.units.push(unit);
     }
@@ -202,6 +210,7 @@ impl Bench<'_, '_> {
 pub fn search(gpu: &Gpu, runs: &[Run], plan: Plan) -> Searched {
     let mut b = Bench { gpu, stamps: Stamps::new(gpu, 2), plan, units: vec![], kernels: 0, not_bits: vec![] };
     if crate::mma::way().placed {
+        held::holds(gpu);
         for kind in kinds(runs) {
             b.kind(&kind);
         }

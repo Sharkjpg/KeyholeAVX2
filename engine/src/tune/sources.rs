@@ -230,8 +230,8 @@ fn experts(d: &Dims, entry: &str) -> Option<String> {
     Some(text)
 }
 
-/// The words of a placed kernels' entry (mma/placed.rs): the kernel in the entry's shape for a product of its class, and
-/// in the rule's in its place (`placed::rule`), SPIR-V as this engine writes it.
+/// The words of a placed kernels' entry (mma/placed.rs): the kernel in the entry's shape (or form, mma/held.rs) for a
+/// product of its class, and in the rule's in its place (`placed::rule`), SPIR-V as this engine writes it.
 fn placed(entry: &str) -> Option<String> {
     let asked: crate::mma::placed::Asked = entry.parse().ok()?;
     let (what, _) = entry.split_once('=')?;
@@ -241,8 +241,8 @@ fn placed(entry: &str) -> Option<String> {
     let codes = [crate::mma::Codes::Q8, crate::mma::Codes::Iq4, crate::mma::Codes::Iq4xs, crate::mma::Codes::Q4k, crate::mma::Codes::Q5k, crate::mma::Codes::Q6k].into_iter().find(|&c| crate::mma::placed::name_of(c) == kind)?;
     let rows = [crate::mma::placed::Class::Few, crate::mma::placed::Class::Mid, crate::mma::placed::Class::Tall].into_iter().find(|c| c.word() == class)?.rows();
     let blocks = cols / 32;
-    let words = |sh: crate::mma::Shape| crate::mma::placed::product(rows, blocks, sh, codes, rows, 0, false);
-    let all = [words(crate::mma::placed::rule(codes, rows)), words(asked.of(codes, rows, cols)?)].concat();
+    let rule = crate::mma::placed::Take::Placed(crate::mma::placed::rule(codes, rows));
+    let all = [rule, asked.take(codes, rows, cols)?].map(|take| take.words(rows, blocks, codes)).concat();
     Some(all.iter().map(|w| format!("{w:08x}")).collect())
 }
 

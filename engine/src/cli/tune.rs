@@ -11,13 +11,16 @@
 //!    the defaults with the proposals over them, a fixed session run with the two in turn, pass by pass and piece by
 //!    piece, on the GPU's clock, and the defaults again as a third arm for the noise; then the session's tokens and every
 //!    layer's numbers under both sets compared.
+//!    Where one part clearly loses and another clearly gains, the verdict runs once more, a process of its own again, with
+//!    the gaining parts' entries alone over the defaults: a loss may come of the set as a whole, so that what gained is
+//!    judged as it would run (`Judgment::alone`). It is kept where it still gains and nothing clearly loses.
 //! 3. The tune file (keyhole_engine::tune::file): writing and reading kept apart, each where its gain's interval clears
 //!    2%; where nothing is kept and both parts are decided (each kept, or its interval's top under 2%), the verdict that
 //!    the defaults are best here. Where a part is undecided, the session goes on a round at a time (verdict::rounds), and
 //!    where it still is at the end, nothing is written ("could not tell"); where the GPU's clock gave too few timings, an
 //!    error.
 //!
-//! --check runs the verdict alone on the saved tune (after a driver update, under a minute); where nothing is left of the
+//! --check runs the verdict (and its second judging) alone on the saved tune (after a driver update, under a minute); where nothing is left of the
 //! tune to judge, it is forgotten. --forget takes the card's tune of this model out of the file. --search-s bounds the
 //! search's time (240 s): past half of it each kernel is timed in one round, past all of it the kernels not raced keep
 //! their defaults; --rounds are the search's timings of a kernel (3), --session-rounds the verdict's rounds of its
@@ -71,7 +74,7 @@ pub fn tune(args: &[String]) -> io::Result<()> {
 /// the end's where there is none.
 struct Say {
     json: bool,
-    last: std::cell::RefCell<Option<(String, std::time::Instant)>>,
+    last: std::cell::RefCell<Option<((String, String), std::time::Instant)>>, // the event and its step
     said: std::cell::Cell<bool>,
 }
 
@@ -81,11 +84,12 @@ impl Say {
         if matches!(event, "searching" | "deciding") {
             let mut last = self.last.borrow_mut();
             let every = if self.json { 0.5 } else { 2.0 };
-            let due = last.as_ref().is_none_or(|(was, at)| was != event || at.elapsed().as_secs_f64() >= every) || get("done") == get("total");
+            let of = (event.to_string(), get("step"));
+            let due = last.as_ref().is_none_or(|(was, at)| *was != of || at.elapsed().as_secs_f64() >= every) || get("done") == get("total");
             if !due {
                 return;
             }
-            *last = Some((event.to_string(), std::time::Instant::now()));
+            *last = Some((of, std::time::Instant::now()));
         }
         match self.json {
             true => {
@@ -97,7 +101,7 @@ impl Say {
             }
             false => {
                 let line = match event {
-                    "searching" | "deciding" => format!("tune: {event}, {} {} of {}", get("unit"), get("done"), get("total")),
+                    "searching" | "deciding" => format!("tune: {event}{}, {} {} of {}", if get("again") == "true" { " once more" } else { "" }, get("unit"), get("done"), get("total")),
                     "done" if self.said.get() => return,
                     "verdict" | "done" | "start" => {
                         self.said.set(event == "verdict");
@@ -205,7 +209,7 @@ fn run(model: &Path, args: &[String], say: &Say) -> io::Result<()> {
                         ("forgotten", with_note("this card's tune found the engine's defaults of then best, and they changed since: a check has nothing to judge, and the tune is forgotten; the defaults run, and keyhole-cli tune searches again".to_string(), note))
                     }
                 };
-                say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), &[], &said, None));
+                say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), None, [false; 3], &[], &said, None));
                 say.event("done", vec![("state", state.into()), ("said", said.into()), ("exit_code", 0usize.into())]);
                 return Ok(());
             }
@@ -231,36 +235,31 @@ fn run(model: &Path, args: &[String], say: &Say) -> io::Result<()> {
                 (state, with_note("the search found no shape clearly faster than the defaults: the defaults are best here".to_string(), note))
             }
         };
-        say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), &[], &said, found.as_ref().map(|f| searched(f, &over))));
+        say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), None, [false; 3], &[], &said, found.as_ref().map(|f| searched(f, &over))));
         say.event("done", vec![("state", state.into()), ("said", said.into()), ("exit_code", 0usize.into())]);
         return Ok(());
     }
     stopped(began, "before the verdict")?;
-    let texts = |part: Part| over.iter().filter(|o| o.0 == part).map(|o| o.1.clone()).collect::<Vec<_>>().join(",");
-    let candidate = Json::Object(Part::ALL.into_iter().map(|p| (p.word().to_string(), texts(p).into())).collect());
-    let set_file = file::dir().join("tune-candidate.json");
-    std::fs::write(&set_file, candidate.to_string())?;
-    let judged = part(args, "verdict", &["--set".into(), set_file.display().to_string()], &mut log_file, &mut |unit, done, total| say.event("deciding", vec![("step", decided_step.into()), ("steps", steps.into()), ("unit", unit.into()), ("done", done.into()), ("total", total.into())]))?;
-    let _ = std::fs::remove_file(&set_file);
-    let read_judged = |key: &str| {
-        let j = judged.get(key);
-        let n = |k: &str| j.and_then(|j| j.get(k)).and_then(Json::number).unwrap_or(0.0);
-        Judged { gain: n("gain"), noise: n("noise"), half: n("half"), again: n("again"), runs: n("runs") as usize }
+    let deciding = |step: usize, steps: usize, again: bool, (unit, done, total): (&str, usize, usize)| {
+        let mut fields = vec![("step", step.into()), ("steps", steps.into()), ("unit", unit.into()), ("done", done.into()), ("total", total.into())];
+        fields.extend(again.then_some(("again", Json::Bool(true))));
+        say.event("deciding", fields);
     };
-    // The judgments the verdict ended at (0 the first, more where it went on); the long pieces where it had long rounds.
-    let long = judged.get("long").filter(|l| **l != Json::Null).map(|_| read_judged("long"));
-    let judgment = Judgment { parts: [read_judged("writes"), read_judged("reads")], long, looks: [judged_count(&judged, "extensions"), judged_count(&judged, "long_extensions")] };
-    let [writes, reads] = judgment.parts;
-    if let Some(why) = judged.get("bits_differ").and_then(Json::str) {
-        return Err(io::Error::other(format!("the proposed shapes gave other bits in the session ({why}): nothing changed")));
-    }
-    // No verdict without the GPU's clock: too few runs timed in any part.
-    if !writes.told() || !reads.told() || long.is_some_and(|l| !l.told()) {
-        let of_long = long.map_or(String::new(), |l| format!(", {} of long pieces", l.runs));
-        return Err(io::Error::other(format!("the GPU's clock gave too few timings of the session ({} of writing, {} of reading{of_long}, of {} needed): nothing changed", writes.runs, reads.runs, verdict::FEWEST)));
+    let (mut judgment, mut judged) = judge(args, &over, &mut log_file, &mut |unit, done, total| deciding(decided_step, steps, false, (unit, done, total)))?;
+    // A clear loss beside a clear gain: once more with the entries of the parts that gained, a step more than was said.
+    let (mut first, mut decided_step, mut steps) = (None, decided_step, steps);
+    if let Some(alone) = judgment.alone() {
+        let gained: Vec<(Part, String)> = over.iter().filter(|o| alone[group(o.0)]).cloned().collect();
+        if !gained.is_empty() {
+            stopped(began, "before the second judging")?;
+            (decided_step, steps) = (decided_step + 1, steps + 1);
+            let _ = writeln!(log_file, "one part clearly lost and another clearly gained: judged once more with {} alone", gained.iter().map(|g| g.1.as_str()).collect::<Vec<_>>().join(","));
+            first = Some(judgment);
+            (judgment, judged) = judge(args, &gained, &mut log_file, &mut |unit, done, total| deciding(decided_step, steps, true, (unit, done, total)))?;
+        }
     }
     stopped(began, "before the tune file was written")?;
-    let decision = Decision::of(&judgment);
+    let decision = Decision::of(&judgment, first.as_ref());
     // The step's and the VRAM experts' shapes go with writing, the read's and the experts by expert's with reading, the
     // placed kernels' with the long pieces.
     let kept: Vec<(Part, String)> = over.iter().filter(|o| decision.keep[group(o.0)]).cloned().collect();
@@ -282,9 +281,38 @@ fn run(model: &Path, args: &[String], say: &Say) -> io::Result<()> {
         _ => ("none", decision.said),
     };
     let kept_words: Vec<&str> = kept.iter().map(|k| k.1.as_str()).collect();
-    say.event("verdict", verdict_fields(decided_step, steps, state, &judgment, &kept_words, &said, found.as_ref().map(|f| searched(f, &over))));
+    say.event("verdict", verdict_fields(decided_step, steps, state, &judgment, first.as_ref(), decision.keep, &kept_words, &said, found.as_ref().map(|f| searched(f, &over))));
     say.event("done", vec![("state", state.into()), ("said", said.into()), ("exit_code", 0usize.into())]);
     Ok(())
+}
+
+/// One judging of `over`'s entries over the defaults: the verdict's part run (`part`), and what it judged with the JSON it
+/// wrote. An error where the two sets' bits differ, or the GPU's clock gave too few timings.
+fn judge(args: &[String], over: &[(Part, String)], log: &mut std::fs::File, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<(Judgment, Json)> {
+    let texts = |part: Part| over.iter().filter(|o| o.0 == part).map(|o| o.1.clone()).collect::<Vec<_>>().join(",");
+    let candidate = Json::Object(Part::ALL.into_iter().map(|p| (p.word().to_string(), texts(p).into())).collect());
+    let set_file = file::dir().join("tune-candidate.json");
+    std::fs::write(&set_file, candidate.to_string())?;
+    let judged = part(args, "verdict", &["--set".into(), set_file.display().to_string()], log, progress)?;
+    let _ = std::fs::remove_file(&set_file);
+    let read_judged = |key: &str| {
+        let j = judged.get(key);
+        let n = |k: &str| j.and_then(|j| j.get(k)).and_then(Json::number).unwrap_or(0.0);
+        Judged { gain: n("gain"), noise: n("noise"), half: n("half"), again: n("again"), runs: n("runs") as usize }
+    };
+    // The judgments the verdict ended at (0 the first, more where it went on); the long pieces where it had long rounds.
+    let long = judged.get("long").filter(|l| **l != Json::Null).map(|_| read_judged("long"));
+    let judgment = Judgment { parts: [read_judged("writes"), read_judged("reads")], long, looks: [judged_count(&judged, "extensions"), judged_count(&judged, "long_extensions")] };
+    let [writes, reads] = judgment.parts;
+    if let Some(why) = judged.get("bits_differ").and_then(Json::str) {
+        return Err(io::Error::other(format!("the proposed shapes gave other bits in the session ({why}): nothing changed")));
+    }
+    // No verdict without the GPU's clock: too few runs timed in any part.
+    if !writes.told() || !reads.told() || long.is_some_and(|l| !l.told()) {
+        let of_long = long.map_or(String::new(), |l| format!(", {} of long pieces", l.runs));
+        return Err(io::Error::other(format!("the GPU's clock gave too few timings of the session ({} of writing, {} of reading{of_long}, of {} needed): nothing changed", writes.runs, reads.runs, verdict::FEWEST)));
+    }
+    Ok((judgment, judged))
 }
 
 /// What a verdict judged: writing and reading, the long pieces where the session had long rounds (verdict::Session::long),
@@ -294,6 +322,48 @@ struct Judgment {
     parts: [Judged; 2],
     long: Option<Judged>,
     looks: [usize; 2],
+}
+
+/// The parts of a verdict in words, by `group`.
+const PARTS: [&str; 3] = ["writing", "reading", "long pieces"];
+
+impl Judgment {
+    /// The parts judged: each one's `group`, its judgment and where the verdict of it ended.
+    fn all(&self) -> Vec<(usize, &Judged, usize)> {
+        let ([writes, reads], [look, long_look]) = (&self.parts, self.looks);
+        [(0, writes, look), (1, reads, look)].into_iter().chain(self.long.as_ref().map(|l| (2, l, long_look))).collect()
+    }
+
+    /// The parts `of` says so of, by `group`.
+    fn which(&self, of: impl Fn(&Judged, usize) -> bool) -> [bool; 3] {
+        let mut which = [false; 3];
+        self.all().into_iter().for_each(|(g, j, look)| which[g] = of(j, look));
+        which
+    }
+
+    /// The parts that gained clearly: their gain's interval clears GAIN (`Judged::kept`).
+    fn gained(&self) -> [bool; 3] {
+        self.which(|j, look| j.kept(look))
+    }
+
+    fn lost(&self) -> [bool; 3] {
+        self.which(|j, _| j.lost())
+    }
+
+    /// Where a part clearly lost and another clearly gained: those that gained, whose entries are judged once more alone.
+    fn alone(&self) -> Option<[bool; 3]> {
+        Some(self.gained()).filter(|gained| gained.contains(&true) && self.lost().contains(&true))
+    }
+
+    /// The gains of the parts `which` names, each with its noise: "writing +0.1% (noise 0.3%), reading ...".
+    fn gains(&self, which: [bool; 3]) -> String {
+        self.all().into_iter().filter(|p| which[p.0]).map(|(g, j, _)| format!("{} {:+.1}% (noise {:.1}%)", PARTS[g], 1e2 * j.gain, 1e2 * j.noise)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// The names of the parts `which` marks, as a sentence has them: "writing", "writing and long pieces".
+fn named(which: [bool; 3]) -> String {
+    PARTS.into_iter().zip(which).filter(|p| p.1).map(|p| p.0).collect::<Vec<_>>().join(" and ")
 }
 
 /// Which of a verdict's parts judges a part's entries (`Decision::keep`): the step's and the VRAM experts' shapes writing,
@@ -308,7 +378,9 @@ fn group(part: Part) -> usize {
 
 /// What a verdict comes to, from its judgments where it ended (`Judgment`): which parts' entries are kept (by `group`,
 /// each where its part gained clearly and no other clearly lost), the state to write (`Tuned`, `Checked`, or `None`:
-/// nothing written), and its sentence.
+/// nothing written), and its sentence. Of a second judging (`first` the one before it, whose clear gains alone had their
+/// entries in place), only those parts may be kept, and only theirs left undecided is a part undecided: the others ran the
+/// defaults in every arm. The sentence says which were judged again and what lost before.
 struct Decision {
     keep: [bool; 3],
     state: State,
@@ -316,28 +388,37 @@ struct Decision {
 }
 
 impl Decision {
-    fn of(j: &Judgment) -> Decision {
-        let ([writes, reads], [look, long_look]) = (&j.parts, j.looks);
-        let lost = writes.lost() || reads.lost() || j.long.is_some_and(|l| l.lost());
-        let keep = [writes.kept(look) && !lost, reads.kept(look) && !lost, j.long.is_some_and(|l| l.kept(long_look)) && !lost];
+    fn of(j: &Judgment, first: Option<&Judgment>) -> Decision {
+        let [look, long_look] = j.looks;
+        let running = first.map_or([true; 3], |f| f.gained());
+        let lost = j.lost().contains(&true);
+        let keep = j.which(|part, look| part.kept(look) && !lost);
+        let keep = [0, 1, 2].map(|g| keep[g] && running[g]);
         let went_on = match look + long_look {
             0 => String::new(),
             1 => ", after one round more of the session".to_string(),
             n => format!(", after {n} rounds more of the session"),
         };
-        // The parts judged, each with its judgment where the verdict ended.
-        let parts: Vec<(&str, &Judged, usize)> = [("writing", writes, look), ("reading", reads, look)].into_iter().chain(j.long.as_ref().map(|l| ("long pieces", l, long_look))).collect();
-        let gains = format!("{} of the GPU's time saved{went_on}", parts.iter().map(|(name, j, _)| format!("{name} {:+.1}% (noise {:.1}%)", 1e2 * j.gain, 1e2 * j.noise)).collect::<Vec<_>>().join(", "));
+        let gains = format!("{} of the GPU's time saved{went_on}", j.gains([true; 3]));
         // A part neither kept nor settled where the verdict ended keeps its defaults.
-        let undecided: Vec<&str> = parts.iter().filter(|(_, j, look)| !j.decided(*look)).map(|(name, _, _)| *name).collect();
-        let (state, said) = match (keep.iter().any(|&k| k), undecided.as_slice()) {
-            (false, []) => (State::Checked, format!("the defaults are best here: {gains}")), // no gain of 2%, or a part's gain with a loss in another
-            (false, _) => {
-                let all = parts.iter().map(|(name, j, _)| format!("{name} {:+.1}% \u{b1} {:.1}%", 1e2 * j.gain, 1e2 * j.noise)).collect::<Vec<_>>().join(", ");
-                (State::None, format!("could not tell: {all} of the GPU's time saved: the interval spans 2%{went_on}; nothing changed. Other programs at work make it wider: close them and tune again"))
+        let open = j.which(|part, look| !part.decided(look));
+        let undecided = [0, 1, 2].map(|g| open[g] && running[g]);
+        // Of a second judging: whose shapes it judged, and why.
+        let again = first.map_or(String::new(), |f| format!(", judged again with the shapes of {} alone after {} clearly lost ({})", named(running), named(f.lost()), f.gains([true; 3])));
+        let (state, said) = match (keep.contains(&true), undecided.contains(&true)) {
+            (false, false) => (State::Checked, format!("the defaults are best here: {gains}{again}")), // no gain of 2%, or a part's gain with a loss in another
+            (false, true) => {
+                let all = j.all().into_iter().map(|(g, j, _)| format!("{} {:+.1}% \u{b1} {:.1}%", PARTS[g], 1e2 * j.gain, 1e2 * j.noise)).collect::<Vec<_>>().join(", ");
+                (State::None, format!("could not tell: {all} of the GPU's time saved: the interval spans 2%{went_on}{again}; nothing changed. Other programs at work make it wider: close them and tune again"))
             }
-            (true, []) => (State::Tuned, format!("kept: {gains}")),
-            (true, parts) => (State::Tuned, format!("kept: {gains}; {} could not be told from 2% and keeps its defaults", parts.join(" and "))),
+            (true, _) => {
+                let kept = match first {
+                    None => gains,
+                    Some(f) => format!("the shapes of {} alone, judged again: {gains}; {} clearly lost with every shape in place ({}) and keeps its defaults", named(keep), named(f.lost()), f.gains([true; 3])),
+                };
+                let open = if undecided.contains(&true) { format!("; {} could not be told from 2% and keeps its defaults", named(undecided)) } else { String::new() };
+                (State::Tuned, format!("kept: {kept}{open}"))
+            }
         };
         Decision { keep, state, said }
     }
@@ -353,23 +434,31 @@ fn with_note(said: String, note: Option<String>) -> String {
 
 /// The fields of a `verdict` line, every one on every verdict (docs/other-tools.md): `writes` and `reads` of no runs where
 /// nothing was judged, `long` null where the session had no long rounds, `extensions` and `long_extensions` the rounds the
-/// session went on for (0 where it did not, or none ran), and `searched` null where no search ran (`--check`).
-fn verdict_fields(step: usize, steps: usize, state: &str, judged: &Judgment, kept: &[&str], said: &str, searched: Option<Json>) -> Vec<(&'static str, Json)> {
-    let part = |j: &Judged, look: usize| object([("gain", number(j.gain, 4)), ("noise", number(j.noise, 4)), ("runs", j.runs.into()), ("kept", Json::Bool(j.kept(look))), ("decided", Json::Bool(j.decided(look)))]);
-    let [look, long_look] = judged.looks;
-    vec![
-        ("step", step.into()),
-        ("steps", steps.into()),
-        ("state", state.into()),
-        ("writes", part(&judged.parts[0], look)),
-        ("reads", part(&judged.parts[1], look)),
-        ("long", judged.long.as_ref().map_or(Json::Null, |l| part(l, long_look))),
-        ("extensions", look.into()),
-        ("long_extensions", long_look.into()),
+/// session went on for (0 where it did not, or none ran), and `searched` null where no search ran (`--check`). `keep` is
+/// the decision's: the parts whose entries are kept. `first` is null but where the verdict judged twice: then the judging
+/// before this one, its parts, their rounds more, and as `kept` those whose shapes were judged again.
+#[allow(clippy::too_many_arguments)]
+fn verdict_fields(step: usize, steps: usize, state: &str, judged: &Judgment, first: Option<&Judgment>, keep: [bool; 3], kept: &[&str], said: &str, searched: Option<Json>) -> Vec<(&'static str, Json)> {
+    let parts = |judged: &Judgment, keep: [bool; 3]| {
+        let [look, long_look] = judged.looks;
+        let part = |j: &Judged, look: usize, kept: bool| object([("gain", number(j.gain, 4)), ("noise", number(j.noise, 4)), ("runs", j.runs.into()), ("kept", Json::Bool(kept)), ("decided", Json::Bool(j.decided(look)))]);
+        vec![
+            ("writes", part(&judged.parts[0], look, keep[0])),
+            ("reads", part(&judged.parts[1], look, keep[1])),
+            ("long", judged.long.as_ref().map_or(Json::Null, |l| part(l, long_look, keep[2]))),
+            ("extensions", look.into()),
+            ("long_extensions", long_look.into()),
+        ]
+    };
+    let mut fields = vec![("step", step.into()), ("steps", steps.into()), ("state", state.into())];
+    fields.extend(parts(judged, keep));
+    fields.extend([
         ("kept", Json::Array(kept.iter().map(|k| Json::from(*k)).collect())),
         ("said", said.into()),
         ("searched", searched.unwrap_or(Json::Null)),
-    ]
+        ("first", first.map_or(Json::Null, |f| Json::Object(parts(f, f.gained()).into_iter().map(|(k, v)| (k.to_string(), v)).collect()))),
+    ]);
+    fields
 }
 
 /// What the search did, for the verdict's line.
@@ -584,6 +673,14 @@ fn search_part(model: &Path, args: &[String]) -> io::Result<()> {
         keyhole_engine::search::Texts { step, read, kq, placed, many }
     };
     let defaults = Set::of_card(card.vendor, card.device, &kinds, &limits, subgroups);
+    // A test build's stand-in for what a search finds (engine/Cargo.toml, `tune-test`): KEYHOLE_TEST_PROPOSE=PART:ENTRY;...
+    // are the proposals, and no kernel is searched.
+    #[cfg(feature = "tune-test")]
+    if let Ok(given) = std::env::var("KEYHOLE_TEST_PROPOSE") {
+        let proposals = given.split(';').filter_map(|p| p.split_once(':')).map(|(part, entry)| object([("part", part.into()), ("entry", entry.into())])).collect();
+        let json = object([("card", card_json(&card)), ("defaults", Json::Array(defaults.texts().into_iter().map(Json::from).collect())), ("proposals", Json::Array(proposals)), ("kernels", 0usize.into()), ("seconds", number(0.0, 1))]);
+        return std::fs::write(out, json.to_string());
+    }
     // The known families' sets for this file as written (`Family::written`): the search leaves out each shape this card
     // cannot run, where a load would leave out a whole set (`Set::of_card`).
     let known = tune::FAMILIES
@@ -709,11 +806,12 @@ mod tests {
     /// What a verdict comes to: a part kept with the other undecided keeps that part's entries and says the other could not
     /// be told; both settled, the defaults are best; a gain in one part with a clear loss in the other keeps nothing and is
     /// decided; an undecided part with nothing kept writes nothing and says why; a keep after the session went on takes
-    /// the wider bar (verdict::Z_LATER).
+    /// the wider bar (verdict::Z_LATER). A clear loss beside a clear gain asks for a second judging of what gained, whose
+    /// sentence says what is kept, what lost and what each judging found.
     #[test]
     fn a_verdict_comes_to_a_state() {
         let j = |gain: f64, noise: f64| Judged { gain, noise, half: noise, again: 0.0, runs: 100 };
-        let of = |w: Judged, r: Judged, look: usize| Decision::of(&Judgment { parts: [w, r], long: None, looks: [look, 0] });
+        let of = |w: Judged, r: Judged, look: usize| Decision::of(&Judgment { parts: [w, r], long: None, looks: [look, 0] }, None);
         let kept_one = of(j(0.04, 0.005), j(0.015, 0.01), 0);
         assert!(kept_one.keep == [true, false, false] && kept_one.state == State::Tuned && kept_one.said.ends_with("; reading could not be told from 2% and keeps its defaults"), "{}", kept_one.said);
         let best = of(j(0.001, 0.004), j(-0.008, 0.007), 0);
@@ -726,13 +824,60 @@ mod tests {
         assert!(of(j(0.03, 0.008), j(0.0, 0.003), 0).keep[0] && !of(j(0.03, 0.008), j(0.0, 0.003), 1).keep[0]);
         // The long pieces: kept by their own judgment where no other part clearly lost, at their own judgment's bar; a
         // clear loss of theirs keeps nothing else either.
-        let with_long = |long: Judged, looks: [usize; 2]| Decision::of(&Judgment { parts: [j(0.0, 0.003), j(0.001, 0.004)], long: Some(long), looks });
+        let with_long = |long: Judged, looks: [usize; 2]| Decision::of(&Judgment { parts: [j(0.0, 0.003), j(0.001, 0.004)], long: Some(long), looks }, None);
         let long = with_long(j(0.035, 0.006), [0, 0]);
         assert!(long.keep == [false, false, true] && long.state == State::Tuned && long.said == "kept: writing +0.0% (noise 0.3%), reading +0.1% (noise 0.4%), long pieces +3.5% (noise 0.6%) of the GPU's time saved", "{}", long.said);
         assert!(!with_long(j(0.03, 0.008), [0, 1]).keep[2] && with_long(j(0.03, 0.008), [1, 0]).keep[2]);
-        let lost = Decision::of(&Judgment { parts: [j(0.04, 0.005), j(0.001, 0.004)], long: Some(j(-0.03, 0.005)), looks: [0, 0] });
+        let lost = Decision::of(&Judgment { parts: [j(0.04, 0.005), j(0.001, 0.004)], long: Some(j(-0.03, 0.005)), looks: [0, 0] }, None);
         assert!(lost.keep == [false; 3] && lost.state == State::Checked);
+        // Judged once more with what gained alone: only of a clear loss beside a clear gain (an 880M's tune of UD-IQ4_XS:
+        // writing -4.1%, reading +27.0%), and of the parts that gained.
+        let judged = |w: Judged, r: Judged, long: Option<Judged>, look: usize| Judgment { parts: [w, r], long, looks: [look, 0] };
+        let first = judged(j(-0.041, 0.009), j(0.27, 0.02), Some(j(0.017, 0.01)), 0);
+        assert_eq!(first.alone(), Some([false, true, false]));
+        assert_eq!(judged(j(-0.04, 0.005), j(0.05, 0.005), Some(j(0.06, 0.005)), 0).alone(), Some([false, true, true]));
+        for none in [judged(j(0.05, 0.005), j(-0.01, 0.005), None, 0), judged(j(-0.04, 0.005), j(0.01, 0.005), None, 0), judged(j(-0.04, 0.03), j(0.05, 0.005), None, 0)] {
+            assert_eq!(none.alone(), None); // no clear loss, no clear gain, a loss that is not clear
+        }
+        let again = |w: Judged, r: Judged, look: usize| Decision::of(&judged(w, r, None, look), Some(&first));
+        let before = "writing -4.1% (noise 0.9%), reading +27.0% (noise 2.0%), long pieces +1.7% (noise 1.0%)";
+        // It still gains and nothing loses: kept. Writing, whose shapes are the defaults now, may stay undecided.
+        for writing in [j(0.001, 0.004), j(0.004, 0.03)] {
+            let kept = again(writing, j(0.265, 0.02), 0);
+            assert!(kept.keep == [false, true, false] && kept.state == State::Tuned);
+            assert_eq!(kept.said, format!("kept: the shapes of reading alone, judged again: writing {:+.1}% (noise {:.1}%), reading +26.5% (noise 2.0%) of the GPU's time saved; writing clearly lost with every shape in place ({before}) and keeps its defaults", 1e2 * writing.gain, 1e2 * writing.noise));
+        }
+        // A gain of writing's own, whose shapes were not judged again, keeps none of them.
+        assert_eq!(again(j(0.05, 0.005), j(0.265, 0.02), 0).keep, [false, true, false]);
+        // Something clearly loses again, or the gain is not there any more: the defaults are best here.
+        for (writing, reading) in [(j(-0.04, 0.005), j(0.265, 0.02)), (j(0.0, 0.004), j(0.005, 0.01))] {
+            let none = again(writing, reading, 0);
+            assert!(none.keep == [false; 3] && none.state == State::Checked && none.said.starts_with("the defaults are best here: writing ") && none.said.ends_with(&format!(" of the GPU's time saved, judged again with the shapes of reading alone after writing clearly lost ({before})")), "{}", none.said);
+        }
+        // The gain cannot be told from 2%: nothing is written.
+        let open = again(j(0.0, 0.004), j(0.03, 0.02), 9);
+        assert!(open.state == State::None && open.keep == [false; 3]);
+        assert_eq!(open.said, format!("could not tell: writing +0.0% \u{b1} 0.4%, reading +3.0% \u{b1} 2.0% of the GPU's time saved: the interval spans 2%, after 9 rounds more of the session, judged again with the shapes of reading alone after writing clearly lost ({before}); nothing changed. Other programs at work make it wider: close them and tune again"));
         assert_eq!((group(Part::Step), group(Part::Kq), group(Part::Read), group(Part::Many), group(Part::Placed)), (0, 0, 1, 1, 2));
+    }
+
+    /// The verdict's line: every field on every verdict, `first` null but where the verdict judged twice, when it holds the
+    /// judging before with the parts judged again as its `kept`; a part's `kept` is whether its shapes are kept, so a clear
+    /// gain beside a clear loss is not.
+    #[test]
+    fn a_verdict_s_line_has_every_field() {
+        let j = |gain: f64, noise: f64| Judged { gain, noise, half: noise, again: 0.0, runs: 100 };
+        let line = |judged: &Judgment, first: Option<&Judgment>| Json::Object(verdict_fields(3, 3, "tuned", judged, first, Decision::of(judged, first).keep, &["q8@256=16x4x8"], "said", None).into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let first = Judgment { parts: [j(-0.041, 0.009), j(0.27, 0.02)], long: None, looks: [1, 0] };
+        let once = line(&first, None);
+        let Json::Object(fields) = &once else { panic!("an object") };
+        assert_eq!(fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["step", "steps", "state", "writes", "reads", "long", "extensions", "long_extensions", "kept", "said", "searched", "first"]);
+        let kept = |line: &Json, part: &str| line.get(part).and_then(|p| p.get("kept")).cloned();
+        assert_eq!((once.get("first"), kept(&once, "reads")), (Some(&Json::Null), Some(Json::Bool(false))));
+        let twice = line(&Judgment { parts: [j(0.001, 0.004), j(0.265, 0.02)], long: None, looks: [0, 0] }, Some(&first));
+        let before = twice.get("first").expect("the first judging");
+        assert_eq!((kept(&twice, "writes"), kept(&twice, "reads"), kept(before, "writes"), kept(before, "reads")), (Some(Json::Bool(false)), Some(Json::Bool(true)), Some(Json::Bool(false)), Some(Json::Bool(true))));
+        assert_eq!((before.get("extensions").and_then(Json::number), twice.get("extensions").and_then(Json::number), before.get("long")), (Some(1.0), Some(0.0), Some(&Json::Null)));
     }
 
     /// A stop that reaches the tune while a part runs makes the part's stop file within the watch's 100 ms; once the part

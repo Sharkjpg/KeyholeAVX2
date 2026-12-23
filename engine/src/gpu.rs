@@ -284,12 +284,15 @@ const WINDOWS_KEEPS: u64 = 500_000_000;
 /// hard end some seconds after it asked (code.sh, rig.sh), ends it as before.
 pub mod stop {
     use ash::vk;
-    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
     use std::sync::{Arc, Mutex, Once};
     use std::time::{Duration, Instant};
 
     static ASKED: AtomicBool = AtomicBool::new(false);
     static STOPPING: AtomicBool = AtomicBool::new(false);
+    static BEGUN: AtomicBool = AtomicBool::new(false);
+    static READY: AtomicBool = AtomicBool::new(false);
+    static WAITS: AtomicU64 = AtomicU64::new(0); // milliseconds
     static WATCHED: Once = Once::new();
     static LISTENED: Once = Once::new();
     static BEFORE_END: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
@@ -389,6 +392,22 @@ pub mod stop {
         STOPPING.load(SeqCst)
     }
 
+    /// A stop waits for `ready` from here on, `most` at most, before it releases the GPU: a server saves the chat its
+    /// context holds first (server/saved.rs), which needs the GPU as it is. None: it waits for nothing.
+    pub fn waits(most: Duration) {
+        WAITS.store(most.as_millis() as u64, SeqCst);
+    }
+
+    /// Whether a stop was asked: what `ready` answers.
+    pub fn begun() -> bool {
+        BEGUN.load(SeqCst)
+    }
+
+    /// What a stop waited for is done (`waits`).
+    pub fn ready() {
+        READY.store(true, SeqCst);
+    }
+
     /// Ctrl+C (0), Ctrl+Break (1), the console closing (2), a logoff or shutdown: the first asks for
     /// a stop; a second Ctrl+C or Ctrl+Break goes to the default handler, which ends the process.
     #[cfg(windows)]
@@ -466,6 +485,11 @@ pub mod stop {
                 let asked = || file.as_ref().and_then(|f| f.metadata().ok()).and_then(|m| m.modified().ok()).is_some_and(|at| at >= since);
                 while !ASKED.load(SeqCst) && !asked() {
                     std::thread::sleep(Duration::from_millis(50));
+                }
+                BEGUN.store(true, SeqCst);
+                let t0 = Instant::now();
+                while t0.elapsed() < Duration::from_millis(WAITS.load(SeqCst)) && !READY.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 let t0 = Instant::now();
                 let idle = release(&device, &raw, &events);
@@ -1502,6 +1526,14 @@ impl Gpu {
         let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
         self.record(encoder, |raw, commands| unsafe {
             raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+        });
+    }
+
+    /// `copies_seen` for what kernels wrote into host buffers (`host_storage`).
+    pub fn kernels_seen(&self, encoder: &mut wgpu::CommandEncoder) {
+        let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+        self.record(encoder, |raw, commands| unsafe {
+            raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
         });
     }
 

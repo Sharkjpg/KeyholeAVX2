@@ -10,7 +10,11 @@
 // move that fails undone; a swap cut short finished at the next start; a second restart refused, and a waiting version
 // that is no longer whole never planned; the plan flushed before the first move, one that cannot be read keeping
 // everything, and Update refused while moves that could not be undone wait for the next start; the restart into the
-// same path's Keyhole.exe (Keyhole on Linux); on the page, an edit not saved asked about before the restart. The same
+// same path's Keyhole.exe (Keyhole on Linux); on the page, an edit not saved asked about before the restart. The
+// release's signature (app/host/update-key.mjs), made here by the release's own signer (app/release/sign.mjs) with keys
+// of this check's: none, a wrong one, another key's, another version's, the other system's file's, another file's and
+// one cut off are each refused with nothing left behind, on the page and as a JSON line too; the spare key's is taken; a
+// version unpacked without one is not. The signer: what it makes, and what it refuses. The same
 // update by `keyhole-cli update` (app/host/update-command.mjs), a process of its own: what it says, as words and as JSON
 // lines, what it refuses, a stop, and the files put in place with nothing started. Last, where
 // Keyhole.exe is built: it finishes an update cut short before it starts the host.
@@ -27,6 +31,8 @@ import os from "node:os";
 import path from "node:path";
 import { LATEST, later, numbers, offered, release, updateChecker } from "../host/updates.mjs";
 import { installer, releaseHome, swap, tidy } from "../host/update-install.mjs";
+import { KEYS, keysWrong, signed } from "../host/update-key.mjs";
+import { main as signer } from "../release/sign.mjs";
 import { store } from "../settings.mjs";
 import { start } from "../host/start.mjs";
 import { appBrowser } from "../host/window.mjs";
@@ -46,7 +52,7 @@ const address = (v, name = archive(v)) => `https://github.com/iTroy0/Keyhole/rel
 const asset = (v, name = archive(v), size = 123456, sha = SHA) => ({ name, browser_download_url: address(v, name), size, digest: `sha256:${sha}` });
 /** What GitHub says of a release of version `v`, as its API gives it (the fields read, and some that are not). */
 const answer = (v, more = {}) => ({ tag_name: `v${v}`, name: `Keyhole ${v}`, draft: false, prerelease: false, html_url: `https://github.com/iTroy0/Keyhole/releases/tag/v${v}`, body: `## ${v}\n\n- **Faster.**`,
-    assets: [asset(v, "notes.txt", 10), asset(v), asset(v, archive(v, !WINDOWS), 654321)], ...more });
+    assets: [asset(v, "notes.txt", 10), asset(v, archive(v, !WINDOWS) + ".sig", 89), asset(v, archive(v) + ".sig", 89), asset(v), asset(v, archive(v, !WINDOWS), 654321)], ...more });
 /** GitHub's reply to the host's question: the latest release, on Linux a list of the newest. */
 const reply = r => new Response(JSON.stringify(WINDOWS ? r : [r]), { status: 200 });
 
@@ -57,9 +63,11 @@ try {
 
     // 2. GitHub's answer read: the version, notes, page and this system's archive with its SHA-256. Not a release of
     // Keyhole's (another repository's page, a draft, a tag that is no version): none. An archive elsewhere than the
-    // repository's downloads is no archive; one without a digest has no SHA-256.
+    // repository's downloads is no archive; one without a digest has no SHA-256, and one without a signature beside it, or
+    // with one elsewhere, has none.
     assert.deepStrictEqual(release(answer("0.1.7")), { version: "0.1.7", notes: "## 0.1.7\n\n- **Faster.**", page: "https://github.com/iTroy0/Keyhole/releases/tag/v0.1.7",
-        archive: { name: archive("0.1.7"), url: address("0.1.7"), size: 123456, sha: SHA } });
+        archive: { name: archive("0.1.7"), url: address("0.1.7"), size: 123456, sha: SHA, sig: address("0.1.7") + ".sig" } });
+    for (const sig of [[], [asset("0.1.7", archive("0.1.7", !WINDOWS) + ".sig")], [{ ...asset("0.1.7", archive("0.1.7") + ".sig"), browser_download_url: "https://example.com/x.sig" }]]) assert.strictEqual(release(answer("0.1.7", { assets: [asset("0.1.7"), ...sig] })).archive.sig, "");
     for (const bad of [{ html_url: "https://github.com/someone/Keyhole/releases/tag/v0.1.7" }, { html_url: "https://example.com/" }, { draft: true }, { tag_name: "latest" }]) assert.strictEqual(release(answer("0.1.7", bad)), null, JSON.stringify(bad));
     assert.strictEqual(release(answer("0.1.7", { assets: [{ ...asset("0.1.7"), browser_download_url: `https://example.com/${archive("0.1.7")}` }] })).archive, null);
     assert.strictEqual(release(answer("0.1.7", { assets: [asset("0.1.7", archive("0.1.7", !WINDOWS))] })).archive, null); // the other system's alone
@@ -176,16 +184,22 @@ try {
     const NEW = { [PROGRAM]: "9.9.9", "app/main.mjs": "// 9.9.9", "app/new-only.mjs": "// 9.9.9", [NODE]: "node 9.9.9", "models/README.txt": "9.9.9" };
     const newList = [...Object.keys(NEW), "files.txt"].sort(), moving = newList.filter(f => !f.startsWith("models/"));
     const good = packed("good", Object.fromEntries([...Object.entries(NEW), ["files.txt", newList.join("\r\n") + "\r\n"]].map(([f, t]) => [`Keyhole-9.9.9/${f}`, t])));
-    const served = { bytes: good.bytes, asked: [] };
+    // The keys: made by the release's own signer, the private half in a file of this user's alone, the public one printed as
+    // it goes into the app's list. `signs`: the signature file that the signer writes for these bytes under that name.
+    const pair = name => { const file = path.join(home, name + ".key"), said = []; signer(["--new-key", file], { say: line => said.push(line) }); return { file, pub: /"([^"]+)",$/.exec(said.join("\n"))[1] }; };
+    const signs = (bytes, key = mine, name = archive("9.9.9")) => { const f = path.join(home, "signed", name); put(f, bytes); signer(["--key", key.file, f], { keys: [key.pub], say: () => {} }); return read(f + ".sig"); };
+    const mine = pair("mine"), other = pair("other"), keys = [mine.pub], sigs = { good: signs(good.bytes) };
+    const served = { bytes: good.bytes, sig: sigs.good, asked: [] };
     const download = async (url, init) => {
         served.asked.push([url, init.headers]);
+        if (url.endsWith(".sig")) return new Response(served.sig, { status: served.sig === null ? 404 : 200 });
         const bytes = served.bytes, piece = Math.ceil(bytes.length / 4);
         let at = 0;
         return new Response(new ReadableStream({ async pull(c) { if (at >= bytes.length) return c.close(); await new Promise(r => setTimeout(r, 5)); c.enqueue(bytes.subarray(at, (at += piece))); } }), { status: 200 });
     };
-    const ninth = (sha = good.sha, size = good.bytes.length) => ({ version: "9.9.9", archive: { name: archive("9.9.9"), url: address("9.9.9"), size, sha } });
+    const ninth = (sha = good.sha, size = good.bytes.length) => ({ version: "9.9.9", archive: { name: archive("9.9.9"), url: address("9.9.9"), size, sha, sig: address("9.9.9") + ".sig" } });
     const phases = [], restarted = [];
-    const setup = (where = current, rename) => installer({ home: where, fetch: download, scratch, rename, restart: exe => restarted.push(exe), tell: () => phases.push(setup.it?.view()) });
+    const setup = (where = current, rename) => installer({ home: where, fetch: download, scratch, rename, keys, restart: exe => restarted.push(exe), tell: () => phases.push(setup.it?.view()) });
     const done = async it => { for (let i = 0; i < 400 && !["ready", "failed"].includes(it.view().phase); i++) await new Promise(r => setTimeout(r, 25)); return it.view(); };
     const it = (setup.it = setup());
     // Only a release's folder updates itself: a git checkout (a .git beside app/) never does, nor a folder without
@@ -202,12 +216,19 @@ try {
     // good: bytes past the archive's size are not written, and a stall of `stall` (0.3 s here, 60 s in the app) ends it.
     const endless = async () => new Response(new ReadableStream({ async pull(c) { await new Promise(r => setTimeout(r, 2)); c.enqueue(new Uint8Array(1000)); } }), { status: 200 });
     const stalls = async (url, init) => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(100)); init.signal?.addEventListener("abort", () => c.error(init.signal.reason)); } }), { status: 200 });
-    const spare = release6("Keyhole-s");
+    const spare = release6("Keyhole-s"), first = fetcher => (url, init) => (url.endsWith(".sig") ? download : fetcher)(url, init); // the signature comes first, and comes
     for (const [fetcher, why] of [[endless, /^the download is longer than the release's (zip|\.tar\.gz) /], [stalls, /^no byte of the download came for 0\.3 s$/]]) {
-        const its = installer({ home: spare, fetch: fetcher, scratch, stall: 300 });
+        const its = installer({ home: spare, fetch: first(fetcher), scratch, stall: 300 });
         its.install(ninth());
         const ended = await done(its);
         assert.deepStrictEqual([ended.phase, why.test(ended.why), left(spare)], ["failed", true, []], JSON.stringify(ended));
+    }
+    // A signature that does not come, or is not there after all: given up in its own words.
+    for (const [fetcher, why] of [[stalls, /^the signature of the release's (zip|\.tar\.gz) could not be fetched \(.*timeout\): nothing was installed$/], [async () => new Response(null, { status: 404 }), /could not be fetched \(answered 404\): nothing was installed$/]]) {
+        const its = installer({ home: spare, fetch: fetcher, scratch, stall: 300, keys });
+        its.install(ninth());
+        const ended = await done(its);
+        assert.deepStrictEqual([ended.phase, why.test(ended.why), fs.existsSync(path.join(spare, ".update")), left(spare)], ["failed", true, false, []], JSON.stringify(ended));
     }
     // The room is looked for on this folder's drive, and on the temporary folder's, which takes the zip on Windows (on
     // Linux this folder's drive takes the download too). Here that drive is said to have a byte free.
@@ -225,7 +246,7 @@ try {
     // The installer's tidy (at a start, and again a minute later) does nothing once an update has begun in this run: an
     // unpacking under way in .update\part is kept. An installer of a new run tidies.
     put(path.join(spare, ".update", "part", "Keyhole-9.9.9", "app", "main.mjs"), "// 9.9.9");
-    const its = installer({ home: spare, fetch: stalls, scratch, stall: 300 });
+    const its = installer({ home: spare, fetch: first(stalls), scratch, stall: 300 });
     its.install(ninth());
     assert.strictEqual(its.view().phase, "downloading");
     its.tidy();
@@ -234,7 +255,77 @@ try {
     put(path.join(spare, ".update", "old", "app", "main.mjs"), "// 0.1.6");
     installer({ home: spare, fetch: download, scratch }).tidy();
     assert.strictEqual(fs.existsSync(path.join(spare, ".update")), false);
+
+    // The release's signature, by the project's own key: what comes from GitHub whole, by GitHub's own SHA-256, is still
+    // refused where its signature is missing, is not one, or is a good one of something else: another version, the other
+    // system's file, another file under this name (put up by someone who has the account, but not the key). Nothing is
+    // unpacked, nothing is left, the version here runs on, and no restart is offered.
+    const forged = packed("forged", { [`Keyhole-9.9.9/${PROGRAM}`]: "not the project's", "Keyhole-9.9.9/app/main.mjs": "x" }), flipped = Buffer.from(sigs.good, "base64");
+    flipped[10] ^= 1;
+    const NOT_OURS = /^Keyhole 9\.9\.9 was not installed, because the signature beside its file \(Keyhole-9\.9\.9-\S+\.sig\) is not the project's for that file, .*The version here stays as it is; the release's page has the file /;
+    const refusals = { "a wrong signature": { sig: flipped.toString("base64") + "\n" }, "another key's": { sig: signs(good.bytes, other) }, "another version's": { sig: signs(good.bytes, mine, archive("9.9.8")) },
+        "the other system's file's": { sig: signs(good.bytes, mine, archive("9.9.9", !WINDOWS)) }, "another file under this name": { sig: sigs.good, bytes: forged.bytes, r: ninth(forged.sha, forged.bytes.length) },
+        "one cut off": { sig: sigs.good.slice(0, 40) }, "an empty file": { sig: "" }, "a page": { sig: "<html>".repeat(500) }, "a key the app's own list has not": { sig: sigs.good, keys: undefined } };
+    for (const [what, { sig, bytes = good.bytes, r = ninth(), ...more }] of Object.entries(refusals)) {
+        Object.assign(served, { bytes, sig });
+        const said = [], its = installer({ home: spare, fetch: download, scratch, keys, restart: exe => restarted.push(exe), say: line => said.push(line), ...more });
+        its.install(r);
+        const ended = await done(its);
+        assert.deepStrictEqual([ended.phase, NOT_OURS.test(ended.why), said, fs.existsSync(path.join(spare, ".update")), left(spare), read(path.join(spare, PROGRAM)), restarted],
+            ["failed", true, [`update: failed (${ended.why})`], false, [], "0.1.6", []], `${what}: ${ended.why}`);
+        assert.throws(() => its.restart(), /no update is ready to restart into/);
+    }
+    Object.assign(served, { bytes: good.bytes, sig: sigs.good });
+    // A release with no signature: refused before anything is downloaded; also what an earlier Keyhole, which checked none,
+    // left unpacked for that version goes.
+    const unpacked = path.join(spare, ".update", "Keyhole-9.9.9"), waits = () => { for (const [f, text] of Object.entries(NEW)) put(path.join(unpacked, f), text + ", unsigned"); };
+    waits();
+    const none9 = ninth(), before9 = served.asked.length, it9 = setup(spare);
+    none9.archive.sig = "";
+    it9.install(none9);
+    const unsigned = await done(it9);
+    assert.deepStrictEqual([unsigned.phase, /^Keyhole 9\.9\.9 was not installed, because its release has no signature of the project's \(Keyhole-9\.9\.9-\S+\.sig\), .*The version here stays as it is; the release's page has the file /.test(unsigned.why), served.asked.length, fs.existsSync(path.join(spare, ".update"))], ["failed", true, before9, false], JSON.stringify(unsigned));
+    // Unpacked without a signature, or with one that is not of the file GitHub has now, a waiting version is not taken: it
+    // is downloaded anew. The spare key's signature is as good as the first's.
+    for (const sig of [null, signs(forged.bytes)]) {
+        waits();
+        if (sig) put(unpacked + ".sig", sig);
+        Object.assign(served, { sig: signs(good.bytes, other) });
+        const its = installer({ home: spare, fetch: download, scratch, keys: [mine.pub, other.pub] });
+        its.install(ninth());
+        assert.strictEqual(its.view().phase, "downloading");
+        assert.deepStrictEqual([(await done(its)).phase, read(path.join(unpacked, PROGRAM)), read(unpacked + ".sig")], ["ready", "9.9.9", served.sig]);
+    }
+    served.sig = sigs.good;
     fs.rmSync(spare, { recursive: true });
+
+    // The signer (app/release/sign.mjs). A new key's file is this user's alone to read, is never written over, has a name
+    // that git ignores here, and is in no repository's folder; a key in one is not used. A file is signed only under a
+    // release's name, with a key that the app's own list has; else nothing is written. No key, or no file: said.
+    const quietly = (args, more = {}) => signer(args, { say: () => {}, env: {}, ...more }), secret = read(mine.file), clone = path.join(home, "clone"), zip9 = path.join(home, "to-sign", archive("9.9.9"));
+    if (WINDOWS) {
+        const rights = spawnSync(path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"), [mine.file], { encoding: "utf8", windowsHide: true }).stdout.split(/\r?\n/).filter(line => line.includes(":("));
+        assert.deepStrictEqual([rights.length, rights[0].toLowerCase().includes(`\\${os.userInfo().username.toLowerCase()}:(f)`)], [1, true], rights.join("\n"));
+    } else assert.strictEqual(fs.statSync(mine.file).mode & 0o777, 0o600);
+    assert.throws(() => quietly(["--new-key", mine.file]), /is there already: a key is never written over/);
+    assert.strictEqual(read(mine.file), secret);
+    fs.mkdirSync(path.join(clone, ".git"), { recursive: true });
+    fs.mkdirSync(path.join(clone, "deep"));
+    for (const [file, why] of [[path.join(home, "mine.pem"), /ends in \.key/], [path.join(KEYHOLE, "app", "release", "check.key"), /is in a repository's folder/], [path.join(clone, "deep", "check.key"), /is in a repository's folder/]]) {
+        assert.throws(() => quietly(["--new-key", file]), why);
+        assert.strictEqual(fs.existsSync(file), false);
+    }
+    assert.strictEqual(spawnSync("git", ["-C", KEYHOLE, "check-ignore", "-q", "app/release/check.key"], { windowsHide: true }).status, 0);
+    put(zip9, good.bytes);
+    put(path.join(home, "to-sign", "notes.txt"));
+    fs.copyFileSync(mine.file, path.join(clone, "deep", "mine.key"));
+    for (const [args, more, why] of [[["--key", path.join(clone, "deep", "mine.key"), zip9], { keys }, /is in a repository's folder/], [["--key", other.file, zip9], { keys }, /the app would refuse this signature .* is not in KEYS/], [["--key", mine.file, zip9], { keys: [] }, /KEYS in \S+ is empty/],
+        [["--key", mine.file, zip9, path.join(home, "to-sign", "notes.txt")], { keys }, /notes\.txt is not the name of a release's file/], [[zip9], { keys }, /which key\?/]]) assert.throws(() => quietly(args, more), why);
+    assert.deepStrictEqual([quietly([]), quietly(["--key", mine.file]), quietly(["--new-key"]), fs.readdirSync(path.dirname(zip9)).sort()], [2, 2, 2, [archive("9.9.9"), "notes.txt"]]);
+    assert.strictEqual(quietly([zip9], { keys, env: { KEYHOLE_RELEASE_KEY: mine.file } }), 0);
+    assert.deepStrictEqual([read(zip9 + ".sig"), signed({ version: "9.9.9", name: archive("9.9.9"), sha: good.sha }, sigs.good, keys)], [sigs.good, true]);
+    // The packers pack nothing while the app's list is empty or holds what is no key; the list as it is holds keys alone.
+    assert.deepStrictEqual([/is empty/.test(keysWrong([])), /no Ed25519 public key: x/.test(keysWrong([mine.pub, "x"])), keysWrong(keys), KEYS.length ? keysWrong() : ""], [true, true, "", ""]);
 
     // The release's own: downloaded with its progress told, checked, and unpacked into .update, where it waits; the files
     // that run untouched until the restart, no folder beside this one, and GitHub's address asked with nothing but "Keyhole".
@@ -351,24 +442,27 @@ try {
 
     // An archive with a name outside its one folder is not unpacked; a later version left waiting whole survives a start.
     const stray = packed("stray", { [`Keyhole-9.9.9/${PROGRAM}`]: "9.9.9", "Keyhole-9.9.9/app/main.mjs": "x", "elsewhere.txt": "x" });
-    served.bytes = stray.bytes;
+    Object.assign(served, { bytes: stray.bytes, sig: signs(stray.bytes) });
     const fourth = release6("Keyhole-d"), it4 = setup(fourth);
     it4.install(ninth(stray.sha, stray.bytes.length));
     const strayed = await done(it4);
     assert.deepStrictEqual([strayed.phase, /does not hold one folder Keyhole-9\.9\.9 alone/.test(strayed.why), fs.existsSync(path.join(fourth, ".update", "Keyhole-9.9.9")), fs.existsSync(path.join(fourth, "elsewhere.txt"))], ["failed", true, false, false]);
-    served.bytes = good.bytes;
+    Object.assign(served, { bytes: good.bytes, sig: sigs.good });
     it4.install(ninth());
     assert.strictEqual((await done(it4)).phase, "ready");
     tidy(fourth, { version: "0.1.6" });
-    assert.deepStrictEqual([inside(path.join(fourth, ".update", "Keyhole-9.9.9"), PROGRAM), state(fourth)], ["9.9.9", OLD_STATE]);
+    assert.deepStrictEqual([inside(path.join(fourth, ".update", "Keyhole-9.9.9"), PROGRAM), inside(path.join(fourth, ".update"), "Keyhole-9.9.9.sig"), state(fourth)], ["9.9.9", sigs.good, OLD_STATE]); // its signature with it
+    const asks4 = served.asked.length, next4 = setup(fourth);
+    next4.install(ninth()); // the next run takes it at once, by that signature
+    assert.deepStrictEqual([next4.view().phase, served.asked.length], ["ready", asks4]);
     // On Linux a version whose program this user may not run is not whole: put in place, it would leave the app closed.
     // It is downloaded anew, its modes as the archive has them.
     if (!WINDOWS) {
-        const program = path.join(fourth, ".update", "Keyhole-9.9.9", PROGRAM), it9 = setup(fourth);
+        const program = path.join(fourth, ".update", "Keyhole-9.9.9", PROGRAM), anew = setup(fourth);
         fs.chmodSync(program, 0o644);
-        it9.install(ninth());
-        assert.strictEqual(it9.view().phase, "downloading");
-        assert.deepStrictEqual([(await done(it9)).phase, fs.statSync(program).mode & 0o700, state(fourth)], ["ready", 0o700, OLD_STATE]);
+        anew.install(ninth());
+        assert.strictEqual(anew.view().phase, "downloading");
+        assert.deepStrictEqual([(await done(anew)).phase, fs.statSync(program).mode & 0o700, state(fourth)], ["ready", 0o700, OLD_STATE]);
     }
     // The checker gives the page whether this app can update to the release it shows, and how its update stands.
     const withInstall = updateChecker({ file, version: "0.1.6", fetch: async () => reply(answer("9.9.11")), install: setup() });
@@ -376,19 +470,19 @@ try {
     assert.deepStrictEqual([withInstall.view().can, withInstall.view().progress], [true, { phase: "idle" }]);
 
     // 6b. `keyhole-cli update` (app/host/update-command.mjs), a process of its own as a program runs it, on a release's
-    // folder made here and with the fake GitHub in the network's place: `sha` is what GitHub says of the archive, `ms` how
-    // long each of the download's four pieces takes. A line on its standard input is Ctrl+C in its terminal.
+    // folder made here and with the fake GitHub in the network's place: `sha` is what GitHub says of the archive, `sig` its
+    // signature's file (null: the release has none), `ms` how long each of the download's four pieces takes. A line on its standard input is Ctrl+C in its terminal.
     const cliHome = release6("Keyhole-cli"), runner = path.join(home, "update-runner.mjs"), archiveFile = path.join(home, "good" + (WINDOWS ? ".zip" : ".tar.gz"));
     fs.writeFileSync(runner, `import fs from "node:fs";\nimport { main } from ${JSON.stringify(pathToFileURL(path.join(KEYHOLE, "app", "cli.mjs")).href)};\n`
-        + `const { where, version, latest, sha, ms } = JSON.parse(process.env.UPDATE), bytes = fs.readFileSync(${JSON.stringify(archiveFile)});\n`
+        + `const { where, version, latest, sha, ms, sig } = JSON.parse(process.env.UPDATE), bytes = fs.readFileSync(${JSON.stringify(archiveFile)});\n`
         + `process.stdin.on("data", () => process.emit("SIGINT")).unref();\n`
-        + `const release = ${JSON.stringify(answer("9.9.9", { assets: [] }))};\nrelease.tag_name = "v" + latest; release.assets = [{ name: ${JSON.stringify(archive("9.9.9"))}, browser_download_url: ${JSON.stringify(address("9.9.9"))}, size: bytes.length, digest: "sha256:" + sha }];\n`
-        + `const fetched = async (url, init) => {\n    if (url === ${JSON.stringify(LATEST)}) return latest ? new Response(JSON.stringify(${WINDOWS} ? release : [release])) : new Response("", { status: 403 });\n`
+        + `const release = ${JSON.stringify(answer("9.9.9", { assets: [] }))};\nrelease.tag_name = "v" + latest; release.assets = [{ name: ${JSON.stringify(archive("9.9.9"))}, browser_download_url: ${JSON.stringify(address("9.9.9"))}, size: bytes.length, digest: "sha256:" + sha }];\nif (sig !== null) release.assets.push({ name: ${JSON.stringify(archive("9.9.9") + ".sig")}, browser_download_url: ${JSON.stringify(address("9.9.9") + ".sig")}, size: sig.length });\n`
+        + `const fetched = async (url, init) => {\n    if (url === ${JSON.stringify(LATEST)}) return latest ? new Response(JSON.stringify(${WINDOWS} ? release : [release])) : new Response("", { status: 403 });\n    if (url.endsWith(".sig")) return new Response(sig);\n`
         + `    let at = 0;\n    return new Response(new ReadableStream({ async pull(c) { if (at >= bytes.length) return c.close(); await new Promise(r => setTimeout(r, ms)); if (init.signal.aborted) return c.error(init.signal.reason); c.enqueue(bytes.subarray(at, (at += Math.ceil(bytes.length / 4)))); } }));\n};\n`
-        + `main(process.argv.slice(2), { home: where, version, fetched }).then(code => (process.exitCode = code), e => { console.error(e.message); process.exitCode = 1; });\n`);
+        + `main(process.argv.slice(2), { home: where, version, fetched, keys: ${JSON.stringify(keys)} }).then(code => (process.exitCode = code), e => { console.error(e.message); process.exitCode = 1; });\n`);
     const command = (args, more = {}, during) => new Promise(resolve => {
         const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KEYHOLE_")));
-        const child = spawn(process.execPath, [runner, "update", ...args], { env: { ...env, UPDATE: JSON.stringify({ where: cliHome, version: "0.1.6", latest: "9.9.9", sha: good.sha, ms: 5, ...more }) }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+        const child = spawn(process.execPath, [runner, "update", ...args], { env: { ...env, UPDATE: JSON.stringify({ where: cliHome, version: "0.1.6", latest: "9.9.9", sha: good.sha, sig: sigs.good, ms: 5, ...more }) }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         let out = "", err = "";
         child.stdout.setEncoding("utf8").on("data", chunk => { out += chunk; during?.(out, child); });
         child.stderr.setEncoding("utf8").on("data", chunk => (err += chunk));
@@ -419,6 +513,16 @@ try {
         [1, "Keyhole is open in its window: update it there, or close it first"], [1, "only a release's folder updates itself; a git checkout is updated by git"],
         [1, `the download is not the release's ${WINDOWS ? "zip" : ".tar.gz"}`]]);
     assert.deepStrictEqual([wrong.events.at(-1).event, wrong.events.at(-1).stopped, fs.existsSync(lock), cliState()], ["error", false, false, untouched]);
+    // A release with no signature, and one whose signature is another key's: refused, said in words and as the error line,
+    // the folder as it was. A look says of the first that this command cannot put it here.
+    const [look0, look1, bare, foreign, foreignWords] = [await command(["--check", "--json"], { sig: null }), await command(["--check"], { sig: null }), await command(["--json"], { sig: null }), await command(["--json"], { sig: signs(good.bytes, other) }), await command([], { sig: signs(good.bytes, other) })];
+    assert.deepStrictEqual([look0.events[0], look1.out], [{ ...start0, can: false }, "Keyhole 9.9.9 is out; this is 0.1.6. Its page has the download. What is new: https://github.com/iTroy0/Keyhole/releases/tag/v9.9.9\n"]);
+    const stays = "The version here stays as it is; the release's page has the file for those who want to look at it";
+    const says = [`Keyhole 9.9.9 was not installed, because its release has no signature of the project's (${archive("9.9.9")}.sig), so nothing shows that the project made that file. ${stays}`,
+        `Keyhole 9.9.9 was not installed, because the signature beside its file (${archive("9.9.9")}.sig) is not the project's for that file, so the project may not have made it. ${stays}`];
+    assert.deepStrictEqual([bare, foreign].map(r => [r.code, r.err, r.events.at(-1)]), says.map(message => [1, message + "\n", { event: "error", message, stopped: false, exit_code: 1 }]));
+    assert.deepStrictEqual([bare, foreign].map(r => r.events.map(e => e.event).filter((e, i, all) => e !== all[i - 1])), [["start", "error"], ["start", "downloading", "checking", "error"]]);
+    assert.deepStrictEqual([foreignWords.code, foreignWords.out, foreignWords.err.endsWith(says[1] + "\n"), fs.existsSync(lock), cliState()], [1, "", true, false, untouched]);
     // A stop during the download: nothing changed and nothing left.
     const cutShort = await command(["--json"], { ms: 400 }, (out, child) => { if (out.includes('"downloading"')) child.stdin.write("\n"); });
     assert.deepStrictEqual([cutShort.code, cutShort.events.at(-1), fs.existsSync(lock), cliState()], [1, { event: "error", message: "stopped: nothing changed", stopped: true, exit_code: 1 }, false, untouched]);
@@ -440,9 +544,9 @@ try {
     for (const f of [PROGRAM, NODE, "app/main.mjs"]) put(path.join(release9, f), "0.1.6");
     fs.mkdirSync(path.join(release9, "models"));
     served.bytes = good.bytes;
-    const github = async (url, init) => (url === LATEST ? reply(answer("9.9.9", { assets: [asset("9.9.9", archive("9.9.9"), good.bytes.length, good.sha)] })) : download(url, init));
+    const github = async (url, init) => (url === LATEST ? reply(answer("9.9.9", { assets: [asset("9.9.9", archive("9.9.9"), good.bytes.length, good.sha), asset("9.9.9", archive("9.9.9") + ".sig", 89)] })) : download(url, init));
     const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: false,
-        app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch: github, home: release9 } });
+        app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch: github, keys, home: release9 } });
     try {
         const st = empty(), stop = new AbortController();
         listen(host.url, host.token, e => apply(st, e), stop.signal).catch(() => {});
@@ -478,7 +582,8 @@ try {
 
     // 8. "Restart to update" on the page, in this PC's Edge or Chrome without a window (browser.mjs), with an edit of a
     // file not saved in the pane: the window closes with the restart and asks nothing then, so the pane asks first.
-    // "Keep editing" restarts nothing; "Drop them" restarts. The host's restart is a stand-in that notes the call.
+    // "Keep editing" restarts nothing; "Drop them" restarts. The host's restart is a stand-in that notes the call. Before
+    // it, a signature of another key's: the page says why the update was refused, and offers Try again and the release's page.
     if (!appBrowser()) console.log("8 skipped: no Edge, Chrome or Chromium on this PC");
     else {
         const box2 = await scratchCopy("keyhole-updates-page-"), release10 = path.join(box2.home, "Keyhole"), noted = [];
@@ -486,7 +591,7 @@ try {
         put(path.join(box2.work, "notes.txt"), "mine\n");
         process.chdir(box2.work);
         const host2 = await start({ engine: `http://127.0.0.1:${box2.port}`, ctx: 0, effort: "medium", log: box2.log, bash: gitBash(), chats: path.join(box2.home, "chats"), quiet: true, window: true,
-            app: { repo: box2.repo, bash: gitBash(), settings: store(box2.settings), engine: box2.engine, fetch: github, home: release10, restart: exe => noted.push(exe) } });
+            app: { repo: box2.repo, bash: gitBash(), settings: store(box2.settings), engine: box2.engine, fetch: github, keys, home: release10, restart: exe => noted.push(exe) } });
         const page = await open(host2.url + "/", box2.home, { width: 1240, height: 860 });
         try {
             const notice = async () => { await page.until(`!document.querySelector(".update-pill").hidden`, "the sign of a newer release"); await page.run(`document.querySelector(".update-pill").click()`); };
@@ -495,6 +600,12 @@ try {
             await page.until(`document.querySelector("[data-name=update-install]")`, "Update");
             // Beside Update, a small line to the release's page; once Update is clicked it goes, as the update is under way.
             assert.strictEqual(await page.run(`document.querySelector(".update-get")?.textContent`), "Or download it from its release page on GitHub.");
+            served.sig = signs(good.bytes, other);
+            await page.run(`document.querySelector("[data-name=update-install]").click()`);
+            await page.until(`document.querySelector(".update-words.bad")`, "the refusal");
+            assert.deepStrictEqual(await page.run(`[document.querySelector(".update-words.bad").textContent, document.querySelector("[data-name=update-install]").textContent, !!document.querySelector("[data-name=update-download]"), document.querySelector("[data-name=update-restart]")]`), [`The update did not finish: ${says[1]}. `, "Try again", true, null]);
+            assert.strictEqual(fs.existsSync(path.join(release10, ".update")), false);
+            served.sig = sigs.good;
             await page.run(`document.querySelector("[data-name=update-install]").click()`);
             await page.until(`document.querySelector("[data-name=update-restart]")`, "Restart to update");
             assert.strictEqual(await page.run(`document.querySelector("[data-name=update-download]")`), null);

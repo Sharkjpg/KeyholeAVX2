@@ -101,6 +101,15 @@ function ramShort(at) {
     return el("p", { class: "setting-note warm", "data-name": "ram-short" }, what,
         el("button", { type: "button", class: "link", "data-name": "ram-use", onclick: () => set({ ramGb: best }) }, `Use ${best} GB`));
 }
+/** Under the switch that keeps long chats ready: what a chat takes on the drive (the engine's own figures,
+ *  results/saved.md: Flash-Next's, and Qwen4-35B-A3B's by the bits of its context's keys and values, 16 past 131,072
+ *  positions and 32 up to there), and what the ones kept take now. */
+function savedNote(at) {
+    const { chats = 0, bytes = 0 } = at.app.saved ?? {}, own = at.word === "own" && at.s.own?.find(p => p.id === at.s.ownId)?.family;
+    const flash = own ? own === "Qwen3.8-Flash-Next" : (at.app.catalog ?? []).some(m => m.id === "flash-next" && m.files.some(f => f.modes.some(x => x.word === at.word)));
+    return el("p", { class: "setting-note plain", "data-name": "saved-note" }, `100,000 tokens ≈ ${flash ? "6" : at.ctxNow > 131072 ? "2.7" : "5"} GB on the drive.`,
+        at.s.saved && ` Kept now: ${chats} chat${chats === 1 ? "" : "s"}, ${(bytes / 1e9).toFixed(1)} GB.`);
+}
 /** The further switches: a variable of the engine's process by its name, from the list the engine knows, and a value. */
 function switches(list, known) {
     const rows = list.map((sw, i) => el("span", { class: "switch-line" }, el("code", {}, `${sw.name}=${sw.value}`),
@@ -131,6 +140,7 @@ export function settingRow(item, at, short = "") {
         el("span", { class: "setting-control" }, control(item, at), short && reset),
         item.note && el("span", { class: "setting-note" }, item.note),
         item.key === "ramGb" && ramShort(at),
+        item.key === "saved" && savedNote(at),
         short ? el("p", { class: "setting-says", id: "says-" + item.key }, says) : aboutLines(item.key, says),
         wrong[item.key] && el("p", { class: "setting-wrong", role: "alert" }, `Not changed: ${wrong[item.key]}.`));
 }

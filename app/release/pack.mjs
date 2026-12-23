@@ -11,7 +11,8 @@
 //   RUSTFLAGS="--remap-path-prefix=$USERPROFILE=~" cargo build --release --offline --manifest-path app/native/Cargo.toml --target-dir results/cache/release/target
 // The app's files are those git tracks. Every file packed is looked through for the home folder's path, and nothing
 // is zipped if one holds it. Node.js comes from nodejs.org's own zip of the version pinned below, checked by its
-// SHA-256, kept in results/cache/release after the first time.
+// SHA-256, kept in results/cache/release after the first time. The zip is then signed (sign.mjs): the app updates itself
+// to no other.
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -19,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { KEYHOLE } from "../common.mjs";
 import { LIST } from "../host/update-install.mjs";
+import { keysWrong } from "../host/update-key.mjs";
 import { VERSION } from "../version.mjs";
 
 const NODE = { version: "26.13.1", sha256: "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7" }; // nodejs.org/dist/v26.13.1/SHASUMS256.txt
@@ -30,6 +32,9 @@ for (const manifest of ["engine/Cargo.toml", "app/native/Cargo.toml"]) {
     const said = /^version = "([^"]+)"/m.exec(fs.readFileSync(at(...manifest.split("/")), "utf8"))?.[1];
     if (said !== VERSION) { console.error(`${manifest} says version ${said}, app/version.mjs ${VERSION}: make them the same`); process.exit(1); }
 }
+// A release that knows no key of the project's would refuse every later one.
+const wrong = keysWrong();
+if (wrong) { console.error(`nothing is packed: ${wrong}`); process.exit(1); }
 const cache = at("results", "cache", "release"), name = `Keyhole-${version}`, out = path.join(cache, name), zip = path.join(cache, `${name}-windows-x64.zip`);
 const sha = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const need = (file, how) => { if (!fs.existsSync(file)) { console.error(`${path.relative(KEYHOLE, file)} is not there: ${how}`); process.exit(1); } };
@@ -91,4 +96,4 @@ if (holding.length) {
 // The zip, of the folder by its name, so that it unpacks into one folder.
 const made = spawnSync(TAR, ["-a", "-c", "-f", zip, "-C", cache, name], { encoding: "utf8" });
 if (made.status !== 0) { console.error(`tar could not make the zip: ${made.stderr}`); process.exit(1); }
-console.log(`${zip}\n  ${files.length} files, ${(fs.statSync(zip).size / 1e6).toFixed(1)} MB; SHA-256 ${sha(zip)}`);
+console.log(`${zip}\n  ${files.length} files, ${(fs.statSync(zip).size / 1e6).toFixed(1)} MB; SHA-256 ${sha(zip)}\nSign it before it goes up: node app/release/sign.mjs --key FILE.key ${zip}`);

@@ -12,7 +12,8 @@
 //             └─ keyhole-engine job keep ── the tools' commands and all they start, in one Windows job that ends
 //                                            with the host (app/tools/job.mjs)
 //
-// Stop asks the engine to stop (its stop file), ends it if it is still there 3 s later, and frees the rig; a stop
+// Stop asks the engine to stop (its stop file), ends it if it is still there 3 s later (25 where it keeps chats on the
+// drive and may be writing one, app/engine/serve.mjs), and frees the rig; a stop
 // while the start waits for the rig ends the wait. What it logs is counts and seconds; why a start could not begin
 // (a file that is missing, the port taken) is shown on the page, as it is.
 import { spawn } from "node:child_process";
@@ -29,7 +30,8 @@ import { address, addresses } from "./engine/lan.mjs";
 import { loadOf } from "./engine/load.mjs";
 import { FAMILIES, WORDS, plan, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
-import { answers, launch as launchEngine } from "./engine/serve.mjs";
+import { savedChats } from "./engine/saved.mjs";
+import { answers, launch as launchEngine, patience } from "./engine/serve.mjs";
 import { downloads, httpGet, present } from "./models/download.mjs";
 import { maker } from "./models/make.mjs";
 import { parts, watch as pcWatch } from "./pc.mjs";
@@ -328,7 +330,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     const trouble = settings.trouble?.() ?? null;
     if (trouble) hooks.say(`app: the settings file could not be taken whole: ${trouble.why}; it is kept as ${path.basename(trouble.kept)}`);
     const view = () => ({ phase, holder, why, lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
-        schema: described(), switches: SWITCHES, stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
+        schema: described(), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
         mcp: hooks.mcp?.() ?? null, models: fetched.view(), catalog: SHOWN, fits: fits(pcNow(), settings.get().context, loads), fitsAt: fitsAt(pcNow(), CONTEXTS, loads), make: makes.view(), bench: bench.view(), tune: tunes.view(), starts: startsNow(), reset, update: updates?.view() ?? null,
         own: { contexts: ownContexts, families: Object.keys(FAMILIES), checking } });
     // Where the network's other devices reach the engine started last, the key they need, and this PC's addresses they
@@ -371,8 +373,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                     body: JSON.stringify({ key, at }), signal: AbortSignal.timeout(5000) });
                 const answer = await r.json().catch(() => ({}));
                 if (!r.ok) throw new Error(answer?.error?.message ?? `it answered ${r.status}`);
-                if (key) given.env.KEYHOLE_LAN_KEY = key; else delete given.env.KEYHOLE_LAN_KEY;
-                used = JSON.stringify(given);
+                took("KEYHOLE_LAN_KEY", key);
                 if (startedWith) startedWith = { ...startedWith, lan: now.lan, lanKey: now.lanKey };
                 lanTold = key ? JSON.stringify(at) : "";
                 lan = key ? await lanOf(port, key, found, answer.refused) : null;
@@ -383,6 +384,39 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             tell();
         }).catch(() => {}));
     }
+    /** The engine that runs has taken a variable's new value ("": the variable is gone): its start counts as made with it. */
+    const took = (name, value) => {
+        const given = JSON.parse(used);
+        if (value) given.env[name] = value; else delete given.env[name];
+        used = JSON.stringify(given);
+    };
+    // Chats kept on the drive (engine/saved.mjs), in a folder beside the settings.
+    const saved = savedChats({ folder: path.join(path.dirname(settings.file), "saved"), tell: () => tell() });
+    let savedBusy = Promise.resolve();
+    /** The settings `saved` and `savedGb`, taken at once: by the engine that runs, at the end of the reply it writes
+     *  (engine/src/server/door.rs, POST /keyhole/saved), its context going on, where a start would drop the very chat to
+     *  be kept; and once the setting is off, by the drive. */
+    const switchSaved = () => (savedBusy = savedBusy.then(async () => {
+        const wanted = () => launch(settings.get(), ran?.mode).env.KEYHOLE_SAVED_GB, mine = child;
+        while (mine && child === mine && used && wanted() !== undefined && JSON.parse(used).env.KEYHOLE_SAVED_GB !== wanted()) {
+            if (hooks.busy() || phase !== "ready") { await new Promise(resolve => setTimeout(resolve, 500).unref()); continue; }
+            const gb = wanted();
+            try {
+                const r = await fetch(`http://127.0.0.1:${JSON.parse(used).env.KEYHOLE_PORT ?? 8080}/keyhole/saved`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ gb: +gb }) });
+                const answer = await r.json().catch(() => ({}));
+                if (!r.ok) { hooks.say(`app: the running engine keeps no chats on the drive: ${answer?.error?.message ?? `it answered ${r.status}`}`); break; }
+                if (child !== mine) break;
+                took("KEYHOLE_SAVED_GB", gb);
+                hooks.say(`app: chats are ${+gb ? `kept on the drive, ${gb} GB of them at most` : "no longer kept on the drive"}; the engine runs on`);
+            } catch { await new Promise(resolve => setTimeout(resolve, 3000).unref()); } // another program's reply took longer than a request waits, or the engine is ending
+        }
+        await tidySaved();
+        tell();
+    }).catch(() => {}));
+    /** With the setting off and no engine that still keeps chats, what was kept goes. */
+    const tidySaved = () => (settings.get().saved || (child && +(JSON.parse(used || "{}").env?.KEYHOLE_SAVED_GB ?? 0) > 0) ? saved.look() : saved.empty());
+    tidySaved().catch(() => {});
+    setInterval(() => { if (settings.get().saved) saved.look().catch(() => {}); }, 5000).unref();
     setInterval(() => { switchLan(true); lookNear().catch(() => {}); }, 3000).unref();
     lookNear().catch(() => {});
     /** `lan` for an engine at `port` that lets other devices in with `key` on the open addresses of `found` (lan.mjs,
@@ -575,7 +609,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const port = +(given.env.KEYHOLE_PORT ?? 8080), key = given.env.KEYHOLE_LAN_KEY;
         hooks.port(port);
         const lanAt = await lanStart(port, key);
-        const vars = { ...given.env, ...lanAt, KEYHOLE_CTX: String(choice.context), ...ramVars(STARTS.find(s => s.word === choice.mode)?.file, pcNow(), choice.context, given.env, loads) };
+        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(STARTS.find(s => s.word === choice.mode)?.file, pcNow(), choice.context, given.env, loads) };
         hooks.say(`app: a start for a context of ${choice.context}`);
         tell();
         // A model of one's own is checked again first (its files may have changed since it was saved): a start that would
@@ -601,7 +635,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         reset = { when: "start", since: found[0]?.since ?? null, list: found };
         if (found.length) hooks.say(`app: Windows logged ${found.length} reset${found.length === 1 ? "" : "s"} of the GPU since the app's last look`);
         if (gone()) { pending.unshift(...found); rig.release(); return ended(mine); }
-        const run = (held.run = launchEngine({ root: repo, program: engine, args: served(made.args, vars, port, made.family), env: env({ ...vars, ...made.env }), log, rig, first: found.map(r => r.line + "\n").join("") }));
+        const run = (held.run = launchEngine({ root: repo, program: engine, args: served(made.args, vars, port, made.family), env: env({ ...vars, ...made.env }), log, rig, first: found.map(r => r.line + "\n").join(""),
+            ends: () => patience({ ...vars, ...JSON.parse(used).env }) }));
         [child, winpid, phase, since] = [run, run.child.pid ?? 0, "loading", Date.now()];
         run.ended.then(async code => {
             rig.release();
@@ -619,6 +654,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             else [phase, why, advised] = ["ended", words || `the engine ended with status ${code} before it said anything`, advice(words, adviceAt())];
             if (!asked) look(); // what this PC has, after an engine that ended by itself
             hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${asked ? ", as asked" : ", by itself"}; its process was gone ${(after / 1000).toFixed(1)} s later`);
+            tidySaved().catch(() => {}); // the chat it wrote as it ended, or the last of them where the setting is off
             settle(asked);
             if (!asked) lookAfter(mine); // did Windows reset the GPU?
         }).catch(e => hooks.say(`app: the engine's end was not followed to its last step (${e.code ?? e.name ?? "error"})`));
@@ -650,8 +686,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** What the advice after a start is reckoned from: the settings, this PC, the start's file and its load. */
     const adviceAt = () => ({ settings: settings.get(), pc, file: STARTS.find(s => s.word === ran?.mode)?.file, load });
 
-    // Stop: a start that waits for the rig stops waiting; an engine that runs is asked to stop, and ended 3 s later if it
-    // is still there (app/engine/serve.mjs); the rig is freed once it is gone.
+    // Stop: a start that waits for the rig stops waiting; an engine that runs is asked to stop, and ended if it does not
+    // in time (app/engine/serve.mjs); the rig is freed once it is gone.
     const stopped = [];
     function stop() {
         if (!child && !starting() && phase !== "stopping") return Promise.resolve();
@@ -673,6 +709,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         /** Where the network's other devices reach the engine, and their key; null where the start let none in. */
         lan: () => lan,
         stop,
+        /** The chat `id` was deleted: what the drive keeps of it goes too. */
+        forget: id => saved.forget(id, phase === "ready" ? launch(settings.get()).env.KEYHOLE_PORT ?? 8080 : 0),
         /** Whether Claude Code holds the engine now: then the chat sends nothing. */
         claudeOpen: () => !!terminal,
         /** The host's end: a Claude Code that is open keeps the engine until its terminal is closed; then it stops. */
@@ -774,6 +812,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 hooks.settings?.(now);
                 if (["switches", "models"].some(k => k in (b.set ?? {}))) tunes.look(); // a switch over the shapes, or another folder of files
                 if ("lan" in (b.set ?? {}) || "lanKey" in (b.set ?? {})) { await switchLan(); await lookNear().catch(() => {}); } // at once, where the engine runs
+                if ("saved" in (b.set ?? {}) || "savedGb" in (b.set ?? {})) switchSaved(); // at once too, or at the end of the reply being written
                 tell();
                 return { settings: settings.get() };
             },

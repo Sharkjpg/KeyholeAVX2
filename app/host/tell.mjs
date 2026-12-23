@@ -45,6 +45,8 @@ export function tell(h) {
         if (held) held.text += piece;
         else held = { type: "delta", n, key, text: piece, timer: setTimeout(release, Math.max(0, sent + GATHER - Date.now())) };
     };
+    /** The items from the `n`th on taken away: a reply dropped, its message sent again (message.mjs). */
+    const drop = n => { h.chat.items.length = n; emit({ type: "again", n }); };
     const note = (kind, words) => add({ t: "note", kind, text: words });
 
     // What the page shows of the engine: the log's words, and until the engine answers, how far its start is.
@@ -62,7 +64,9 @@ export function tell(h) {
         const now = JSON.stringify(view());
         if (now !== h.shown) emit({ type: "status", status: JSON.parse((h.shown = now)) });
     };
-    const working = on => { h.busy = on; emit({ type: "busy", busy: h.busy }); };
+    // Which item is the message that can be sent again or edited (message.mjs), if there is one: with each turn's end.
+    const last = () => h.last?.() ?? null;
+    const working = on => { h.busy = on; if (!on) emit({ type: "last", last: last() }); emit({ type: "busy", busy: h.busy }); };
 
     // The turn, as the status line over the message box tells it: when it began; the tokens its replies wrote (each
     // finished reply's by its usage, the one being written by the engine's log, which says so about twice a second);
@@ -80,8 +84,8 @@ export function tell(h) {
     const told = () => { const now = JSON.stringify(turnView()); if (now !== h.toldTurn) emit({ type: "turn", turn: JSON.parse((h.toldTurn = now)) }); };
 
     const listed = () => emit({ type: "chats", chats: h.chats });
-    const snapshot = () => release() ?? ({ type: "state", chat: { id: h.chat.id, title: h.chat.title, folder: h.chat.folder, items: h.chat.items }, busy: h.busy,
+    const snapshot = () => release() ?? ({ type: "state", chat: { id: h.chat.id, title: h.chat.title, folder: h.chat.folder, items: h.chat.items }, last: last(), busy: h.busy,
         allow: h.allowed.all, folder: h.root, wide: h.allowed.wide, effort: h.opts.effort, status: view(), turn: turnView(), chats: h.chats, files: h.files?.() ?? null, preview: h.preview?.base ?? "", network: h.previewNetwork === true, version: VERSION, ...(h.app && { app: h.app.view() }) });
 
-    return { emit, nudge, soon, add, patch, more, note, view, status, working, turnView, told, listed, snapshot };
+    return { emit, nudge, soon, add, patch, more, drop, note, view, status, working, turnView, told, listed, snapshot };
 }

@@ -12,8 +12,8 @@ import { viewable } from "./viewer.js";
 
 const opened = new Map(); // which folded parts the person opened or closed, by item
 export const running = new Map(); // when each call began to run
-/** Forgets what was opened: another conversation is shown. */
-export const forget = () => opened.clear();
+/** Forgets what was opened, of the items from the `n`th on: another conversation is shown, or other items take their place. */
+export const forget = (n = 0) => { for (const key of opened.keys()) if (parseInt(key) >= n) opened.delete(key); };
 
 /** A part that folds: closed or open as the person left it, else as `open` says. */
 function fold(n, part, open, summary, ...body) {

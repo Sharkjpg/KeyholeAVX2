@@ -17,6 +17,13 @@
 //!                    PC's change (another network, a new lease, a VPN), so that neither needs a start of the engine,
 //!                    which would drop the context it holds.
 //!
+//!   POST /keyhole/forget {"chat": ID}, from this PC's own programs alone: the chat, deleted by its client, is no longer
+//!                    kept on the drive (saved.rs); in the model's line, so that no save of it is under way
+//!
+//!   POST /keyhole/saved {"gb": N}, from this PC's own programs alone: chats are kept on the drive from here on, N GB of
+//!                    them at most, or with 0 none, in the folder the engine was started with (KEYHOLE_SAVED), the
+//!                    context it holds going on; in the model's line. The app sends it as its setting changes
+//!
 //! It also refuses what needs no model to refuse: a web page's request, another device's without the key (`http::refused`),
 //! one cut off or too large, an address there is not; and, with 503, a body the server has no room for while it holds
 //! those of the requests before it, or that comes beside as many others as it reads at once (`http::HELD_MOST`,
@@ -26,8 +33,8 @@ use super::http::{self, error, gone, read_request, reply, Bodies, Hold};
 use crate::json::{object, Json};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,6 +44,16 @@ pub(super) enum To {
     Chat,     // POST /v1/chat/completions
     Messages, // POST /v1/messages
     Count,    // POST /v1/messages/count_tokens
+    Forget,   // POST /keyhole/forget
+    Saved,    // POST /keyhole/saved
+}
+
+/// What `Door::next_within` waited for.
+pub(super) enum Next {
+    Asked(Asked),
+    Idle,   // nobody asked for so long
+    Ending, // the engine is asked to end (gpu.rs `stop::begun`)
+    Closed, // no request can come any more
 }
 
 /// A request for the model, read whole, with the connection its answer goes to.
@@ -54,6 +71,7 @@ struct Served {
     models: OnceLock<String>, // the answer to GET /v1/models, there once the model is loaded
     tune: OnceLock<&'static str>, // where the load's kernel shapes came from (crate::tune::State::word)
     busy: AtomicBool,         // a request is with the model
+    line: AtomicUsize,        // requests in the model's line (`Door::waits`)
     bodies: Arc<Bodies>,      // those being read, those in the model's line and the one with the model
 }
 
@@ -158,14 +176,47 @@ impl Door {
     pub(super) fn next(&self) -> Option<Asked> {
         self.served.busy.store(false, Relaxed);
         loop {
-            let asked = self.line.recv().ok()?;
-            if gone(&asked.s) {
-                eprintln!("a request dropped: its client went away while it waited for the one before it");
-                continue;
+            if let Some(asked) = self.taken(self.line.recv().ok()?) {
+                return Some(asked);
             }
-            self.served.busy.store(true, Relaxed);
-            return Some(asked);
         }
+    }
+
+    /// `next`, but for at most `idle` without a request where there is such a time, and until the engine is asked to end.
+    pub(super) fn next_within(&self, idle: Option<Duration>) -> Next {
+        self.served.busy.store(false, Relaxed);
+        let t0 = Instant::now();
+        loop {
+            if crate::gpu::stop::begun() {
+                return Next::Ending;
+            }
+            match self.line.recv_timeout(STEP) {
+                Ok(asked) => {
+                    if let Some(asked) = self.taken(asked) {
+                        return Next::Asked(asked);
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return Next::Closed,
+                Err(RecvTimeoutError::Timeout) if idle.is_some_and(|most| t0.elapsed() >= most) => return Next::Idle,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    /// Whether a request is in the model's line.
+    pub(super) fn waits(&self) -> bool {
+        self.served.line.load(Relaxed) > 0
+    }
+
+    /// A request out of the line, for the model; None where its client went away meanwhile.
+    fn taken(&self, asked: Asked) -> Option<Asked> {
+        self.served.line.fetch_sub(1, Relaxed);
+        if gone(&asked.s) {
+            eprintln!("a request dropped: its client went away while it waited for the one before it");
+            return None;
+        }
+        self.served.busy.store(true, Relaxed);
+        Some(asked)
     }
 }
 
@@ -313,6 +364,8 @@ fn answer(s: TcpStream, taken: Instant, line: &Sender<Asked>, served: &Arc<Serve
             let _ = reply(&s, status, &said);
             return;
         }
+        ("POST", "/keyhole/forget") if s.peer_addr().is_ok_and(|a| a.ip().is_loopback()) => To::Forget,
+        ("POST", "/keyhole/saved") if s.peer_addr().is_ok_and(|a| a.ip().is_loopback()) => To::Saved,
         ("GET", "/health") => {
             let _ = match served.models.get() {
                 Some(_) => reply(&s, 200, &object([("status", "ok".into()), ("busy", Json::Bool(served.busy.load(Relaxed))), ("tune", served.tune.get().copied().unwrap_or("none").into())]).to_string()),
@@ -325,5 +378,6 @@ fn answer(s: TcpStream, taken: Instant, line: &Sender<Asked>, served: &Arc<Serve
             return;
         }
     };
+    served.line.fetch_add(1, Relaxed);
     let _ = line.send(Asked { s, to, body, taken, _held: held });
 }

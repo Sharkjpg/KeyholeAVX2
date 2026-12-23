@@ -109,7 +109,7 @@ try {
             { encoding: "utf8", env: { ...env, HOME: top, XDG_DATA_HOME: xdg, LOCALAPPDATA: "" } });
         assert.equal(JSON.parse(data.stdout), path.join(xdg, "Keyhole"), "Linux app data follows XDG_DATA_HOME");
     }
-    for (const args of [[], ["--help"], ["list", "x"], ["serve", IQ4, "x"], ["make"], ["serve", IQ4, "--fast"], ["serve", IQ4, "--json"], ["list", "--lan"], ["update", IQ4], ["update", "--forget"], ["update", "--check", "--share"], ["update", "--lan"], ["pull", IQ4, "--check"]]) assert.deepEqual((await whole(args)).slice(0, 2), [2, ""], args.join(" "));
+    for (const args of [[], ["--help"], ["list", "x"], ["serve", IQ4, "x"], ["make"], ["serve", IQ4, "--fast"], ["serve", IQ4, "--json"], ["list", "--lan"], ["update", IQ4], ["update", "--forget"], ["update", "--check", "--share"], ["update", "--lan"], ["update", "--unsigned"], ["update", "--key", "x"], ["pull", IQ4, "--check"]]) assert.deepEqual((await whole(args)).slice(0, 2), [2, ""], args.join(" "));
     assert.deepEqual(await whole(["serve", IQ4, "--ctx"]), [1, "", "--ctx needs a value after it\n"]);
     assert.deepEqual(await whole(["serve", "qwen4-35b-q5km"]), [1, "", `Qwen4-35B-A3B-UD-Q5_K_M is not in ${folder}: keyhole-cli pull Qwen4-35B-A3B-UD-Q5_K_M brings it\n`]);
 
@@ -308,6 +308,15 @@ try {
         [code, out, err] = await whole(["tune", IQ4], { ...T, FAKE_TUNE_VERDICT: "none" });
         assert.ok(code === 0 && err.endsWith("tune: could not tell: writing -0.1% \u00b1 5.2%, reading -1.4% \u00b1 6.1% of the GPU's time saved: the interval spans 2%; nothing changed. Other programs at work make it wider: close them and tune again\n"), err);
         assert.equal(fs.readFileSync(tunes, "utf8"), beforeNone);
+        // Judged twice (one part lost, another gained): a step more, its lines marked, one verdict with the first judging in it;
+        // without --json its progress in words of its own.
+        [code, out] = await whole(["tune", IQ4, "--json"], { ...T, FAKE_TUNE_VERDICT: "again" });
+        events = lines(out);
+        const deciding = events.filter(e => e.event === "deciding");
+        assert.deepEqual([code, phases(events), [...new Set(deciding.map(e => `${e.step} of ${e.steps}${e.again ? ", again" : ""}`))], deciding.filter(e => e.done === 0).length, events.at(-2).first.reads.kept],
+            [0, ["start", "searching", "deciding", "verdict", "done"], ["2 of 2", "3 of 3, again"], 2, true]);
+        [code, out, err] = await whole(["tune", IQ4], { ...T, FAKE_TUNE_VERDICT: "again" });
+        assert.ok(code === 0 && err.includes("tune: deciding: tokens 0 of 14,070\n") && err.includes("tune: deciding once more: tokens 0 of 14,070\n") && err.includes("tune: kept: the shapes of reading alone, judged again: "), err);
         // --check judges the saved tune again: one step, no search; --forget takes it out; a check then has nothing to judge.
         [code, out] = await whole(["tune", IQ4, "--check", "--json"], T);
         events = lines(out);

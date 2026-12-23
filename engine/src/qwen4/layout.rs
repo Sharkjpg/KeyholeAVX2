@@ -139,6 +139,12 @@ pub(super) fn vacate(held: &[(u32, u32)], need: u32, slots: u32) -> (usize, Vec<
     (stay, moves)
 }
 
+/// Of `held` experts in a shared buffer of `slots` slots, how many stay in VRAM once a full context's keys have its first
+/// `full` slots (`vacate`'s count): what a load says of them (`Qwen4::leaving`), and what RAM must have room for beside.
+pub(super) fn staying(held: usize, slots: usize, full: usize) -> usize {
+    held.min(slots.saturating_sub(full))
+}
+
 /// The experts that come back into a shared buffer of `slots` slots, each with its slot, when
 /// a context starts again and the keys have `first` of them (`Qwen4::come_back`). `taken`:
 /// the slots of its experts in VRAM, all at or above `first`; `load`: how many experts the

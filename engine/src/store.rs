@@ -205,6 +205,22 @@ pub(crate) fn open_unbuffered(path: &Path) -> io::Result<File> {
     }
 }
 
+/// A file opened for unbuffered writes, made where it is not there: whole pages at a page's place, from memory that begins
+/// at one, as `open_unbuffered`'s reads. Through the system's cache the same file was written at 0.6 to 2.3 GB/s where
+/// this wrote at 5.1 to 5.6 (results/saved.md). A filesystem that refuses it is written through the cache.
+pub(crate) fn write_unbuffered(path: &Path) -> io::Result<File> {
+    let options = || {
+        let mut o = OpenOptions::new();
+        o.create(true).truncate(false).write(true);
+        o
+    };
+    match options().custom_flags(FILE_FLAG_NO_BUFFERING).open(path) {
+        #[cfg(target_os = "linux")]
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => options().open(path),
+        opened => opened,
+    }
+}
+
 /// The store's RAM as its lock and the GPU's driver keep it in place (`Store::holder`): a thread of
 /// its own may own it, and it is used only while the store's RAM lives (qwen4/direct.rs waits for
 /// that thread before the store goes).
@@ -597,6 +613,38 @@ impl Store {
             },
             file_bytes,
         })
+    }
+
+    /// Gives back all but the first `slots` slots of a store that holds no expert yet (qwen4/open.rs, once VRAM is sized
+    /// and holds every expert): their pages go, and the lock on them, and the store has `slots` slots from here on.
+    /// Nothing where it has no more than that. As in `Holder::holds`, of the working set only the least follows.
+    pub fn shrink(&mut self, slots: usize) {
+        if slots >= self.slots {
+            return;
+        }
+        assert!(self.owner.iter().all(|&id| id == NONE), "a store gives back slots only before an expert enters one");
+        let (kept, all) = (slots * self.slot_bytes(), self.slots * self.slot_bytes());
+        // Safety: the slots past the first `slots`, inside the store's own allocation; none holds anything, and no read or
+        // copy is on its way into one. Where a slot keeps only its expert's pages (`rooms`), none has been taken yet.
+        unsafe {
+            if self.rooms.is_empty() {
+                if self.locked {
+                    VirtualUnlock(self.ram.add(kept), all - kept);
+                }
+                VirtualFree(self.ram.add(kept), all - kept, 0x4000); // the pages go back, the addresses stay
+            }
+            if self.locked {
+                SetProcessWorkingSetSize(GetCurrentProcess(), kept + (1 << 30), all + (2 << 30));
+            }
+        }
+        self.slots = slots;
+        self.rooms.truncate(slots);
+        self.owner.truncate(slots);
+        self.used.truncate(slots);
+        self.pending.truncate(slots);
+        self.ahead.truncate(slots);
+        self.pinned.truncate(slots);
+        self.gpu_reads.truncate(slots);
     }
 
     /// Says what the drive gave the load, once the load's reads are done: the GB its matrices took of the file that

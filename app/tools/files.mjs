@@ -31,6 +31,12 @@ const made = new Set();
 // was to be replaced by one of 354, refused, a call for another file ran, and the same replace in the next reply was
 // refused again; the file was never written.
 const refused = new Map();
+/** A reply of the model's was dropped (host/message.mjs): it is in the middle of no file, and what that reply wrote to the
+ *  files `targets` is no longer the model's own to write anew. */
+export function forget(targets) {
+    kept = tail = last = null;
+    for (const target of targets) { made.delete(fold(target)); refused.delete(fold(target)); }
+}
 /** What the model is told of `write`'s modes, where the tool is declared (here, and by the chat window's host). */
 export const MODES = "create: a new file (one you wrote or read earlier is written anew); append: add to a file's end; replace: overwrite a file. With no mode: create, or the next part of the file your last call wrote";
 

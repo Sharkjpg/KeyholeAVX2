@@ -331,10 +331,11 @@ export async function tune(name, given, { engine = [engineExe()], json = false, 
 }
 
 /** The newest release put in place in this folder, or with `check` only looked for (app/host/update-command.mjs). `fetched`:
- *  the network's fetch of a check; `home` and `version`: its folder and the version it says it is. */
-export async function update({ json = false, check = false, fetched, home, version } = {}) {
+ *  the network's fetch of a check; `home`, `version` and `keys`: its folder, the version it says it is, and the public keys
+ *  of its own signatures. */
+export async function update({ json = false, check = false, fetched, home, version, keys } = {}) {
     try {
-        return await updateCommand({ check, json, home, version, get: fetched });
+        return await updateCommand({ check, json, home, version, get: fetched, keys });
     } catch (e) {
         if (json) errorLine(e);
         throw e;
@@ -342,7 +343,7 @@ export async function update({ json = false, check = false, fetched, home, versi
 }
 
 /** One command; gives its exit status. `own`: the engine's program and the downloads' GET of a check (app/tests/cli.mjs),
- *  and the folder, version and fetch of an update's (app/tests/updates.mjs). */
+ *  and the folder, version, fetch and public keys of an update's (app/tests/updates.mjs). */
 export async function main(argv, own = {}) {
     const flags = {}, words = [], asked = new Set();
     let json = false, lan = false;

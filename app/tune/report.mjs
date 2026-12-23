@@ -1,7 +1,7 @@
 // The report of a finished tune, to share: what the app's Share on GitHub opens (GitHub's form for a new issue under the
 // "Tune result" template, filled in, for the person to read and send) and what `keyhole-cli tune --share` prints. It holds
 // the card (its name, maker and device by their PCI numbers, its driver), the system, Keyhole's version, the model file and
-// its packings, the verdict (each part's gain, noise and runs, kept or not), the shapes kept, the search's time and
+// its packings, the verdict (each part's gain, noise and runs, kept or not; of one judged twice the first judging's too), the shapes kept, the search's time and
 // kernels, and the bits' check; and the engine's own lines of the start and the verdict, as JSON, for the release that
 // folds the reports in. No path and no name of the person's: every text that comes from the engine is scrubbed
 // (app/tune/run.mjs, `scrub`), the JSON lines string by string before they are written out.
@@ -29,6 +29,8 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
     const yes = b => (b == null ? "–" : b ? "yes" : "no");
     const row = (what, part) => `| ${what} | ${part.runs ? `**${pct(part.gain)}**` : "–"} | ${part.runs ? pct(part.noise, false) : "–"} | ${part.runs ?? 0} | ${part.runs ? yes(part.decided) : "–"} | ${yes(!!part.kept)} |`;
     const more = Number(v.extensions ?? 0);
+    // Judged twice (the engine's `first`): what the first judging, with every shape proposed, found of each part.
+    const before = v.first && [["writing", v.first.writes], ["reading", v.first.reads], ["long pieces", v.first.long]].filter(([, part]) => part);
     const s = v.searched;
     const title = scrub(`Tune result: ${card.name}, ${short}, Keyhole ${VERSION}`, own);
     const text = [
@@ -44,6 +46,7 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
         "",
         "The gains are of the GPU's own time against the defaults', the noise the half width of the gain's interval; a part is decided where it is kept (its gain less its noise is 2% or more) or settled as no gain of 2%, and one left undecided keeps its defaults.",
         "",
+        ...(before ? [`Judged twice: with every shape ${check ? "of the tune" : "proposed"} in place, ${before.map(([name, part]) => `${name} ${pct(part.gain)} (noise ${pct(part.noise, false)})`).join(", ")}: one part clearly lost, so the table is of the shapes of ${before.filter(([, part]) => part.kept).map(([name]) => name).join(" and ")} alone.`, ""] : []),
         `- The card: ${scrub(cardLine(card), own)}`,
         `- The system: ${platformLine()}`,
         `- Keyhole ${start?.version ?? VERSION}, ${scrub(name, own)}${file?.quant ? ` (${file.quant})` : ""}`,

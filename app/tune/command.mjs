@@ -40,7 +40,7 @@ export async function tuneCommand({ file, args, env, port, engine, check = false
     const heard = event => {
         seen[event.event] = event;
         if (json) return;
-        if (event.event === "searching" || event.event === "deciding") return show(event.event, `tune: ${progressWords(event)}`);
+        if (event.event === "searching" || event.event === "deciding") return show(`${event.event} ${event.step}`, `tune: ${progressWords(event)}`);
         if (process.stderr.isTTY && (event.event === "verdict" || event.event === "done" || event.event === "error")) process.stderr.write("\r\x1b[K");
         if (event.event === "start" || event.event === "verdict" || (event.event === "done" && !said)) say(`tune: ${event.said}`);
         if (event.event === "verdict") said = true;

@@ -25,6 +25,11 @@ pub type Kernel = ((String, Vec<(&'static str, f64)>), [u32; 3]);
 /// 32 (RX 7700 XT and 7800 XT), Navi 33 (RX 7600 and 7700S, Pro W7600).
 const CARDS: [u32; 3] = [0x744C, 0x747E, 0x7480];
 
+/// Whether a card of `vendor` and PCI `device` is one of `CARDS`.
+pub fn of_rdna3(vendor: u32, device: u32) -> bool {
+    vendor == 0x1002 && CARDS.contains(&device)
+}
+
 /// Whether a card of `vendor` and PCI `device` takes them: one of `CARDS`, unless KEYHOLE_MMA_FLOATS=0 (every product on the
 /// units, as before: to compare) or KEYHOLE_MMA_PLACED names the units' shape for every product; with KEYHOLE_MMA_FLOATS=1
 /// any card.
@@ -32,7 +37,7 @@ pub fn wanted(vendor: u32, device: u32) -> bool {
     match std::env::var("KEYHOLE_MMA_FLOATS").ok().as_deref() {
         Some("0") => false,
         Some(_) => true,
-        None => vendor == 0x1002 && CARDS.contains(&device) && std::env::var_os("KEYHOLE_MMA_PLACED").is_none(),
+        None => of_rdna3(vendor, device) && std::env::var_os("KEYHOLE_MMA_PLACED").is_none(),
     }
 }
 

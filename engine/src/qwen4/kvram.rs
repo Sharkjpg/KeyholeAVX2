@@ -66,6 +66,9 @@ fn asked_by(var: Option<&str>, slots: usize, ctx: usize) -> Option<usize> {
     (on && 4 * slots < ctx).then_some(slots)
 }
 
+/// In a layer's table: the block's slot in the pool follows (qwen4_kernels/kvram.rs); without it, a slot of the cache.
+pub(super) const POOL: u32 = 0x4000_0000;
+
 /// The pool's slots for a context of `ctx` positions and a cache of `slots`: every block the cache
 /// does not hold, and at least as many as it holds, for going back within its rows (`unstage`).
 fn pool_slots(ctx: usize, slots: usize) -> usize {
@@ -264,6 +267,15 @@ pub(super) struct KvRam {
     /// within them (`spill`, `back`). What a run's commands are made of depends on it (`Ahead`).
     pub(super) past: bool,
     spills: usize,
+    saver: std::sync::OnceLock<Saver>,
+}
+
+/// What brings the rows of a context that is saved out of the cache and the pool (`KvRam::rows_out`), made at the first
+/// save: the kernel (k::save), the memory in RAM it writes, and of each layer's keys and values its uniform and bind group.
+struct Saver {
+    kernel: ComputePipeline,
+    out: (Buffer, usize),
+    binds: Vec<(Buffer, BindGroup)>,
 }
 
 impl KvRam {
@@ -294,7 +306,7 @@ impl KvRam {
         let uniform = || gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         let subs = [0, 1].map(|_| (0..most.div_ceil(part)).map(|_| uniform()).collect());
         println!("  KEYHOLE_KVRAM: in VRAM a cache of {slots} blocks of 4 positions a layer, {:.0} MB in all, in use once the context passes {} positions; in RAM the blocks it does not hold, {:.2} GB; a run's attention there in parts of {part} positions", (2 * sparse * slots * 4 * key_bytes) as f64 / 1e6, 4 * slots, pool as f64 / 1e9);
-        KvRam { kernels, slots, pool_slots, part, caches, of: vec![None; layers], subs, parts: [vec![], vec![]], written: Default::default(), forget: uniform(), pool, key_bytes, blocks, past: false, spills: 0 }
+        KvRam { kernels, slots, pool_slots, part, caches, of: vec![None; layers], subs, parts: [vec![], vec![]], written: Default::default(), forget: uniform(), pool, key_bytes, blocks, past: false, spills: 0, saver: std::sync::OnceLock::new() }
     }
 
     /// Positions a layer's keys take in VRAM from the first on at most: the cache's rows.
@@ -317,6 +329,62 @@ impl KvRam {
             .flat_map(|c| [&c.table, &c.owner, &c.stamp, &c.state, &c.list, &c.free, &c.queue].into_iter().map(|b| (b, 0, b.size())).chain(c.pool.iter().map(move |p| (p, 0, used as u64 * block))))
             .filter(|&(_, _, bytes)| bytes > 0)
             .collect()
+    }
+
+    /// Into `enc`, with the cache in use: the rows of the context's `blocks`, all filed, of each of `shared` (the layers'
+    /// keys and values in VRAM, two a layer) from wherever each block is, to RAM the CPU caches. Returns that memory: the
+    /// blocks of the i-th of `shared` are from block i x `most` of it on, `most` the blocks of one call at most. Seen by
+    /// the CPU once the submission is done.
+    pub(super) fn rows_out(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder, shared: &[Buffer], blocks: std::ops::Range<usize>, most: usize) -> *const u8 {
+        let block = 4 * self.key_bytes;
+        let saver = self.saver.get_or_init(|| {
+            let kernel = gpu.kernel(&k::save(), &[("VEC", (block / 16) as f64)]);
+            let (out, at) = gpu.host_storage((shared.len() * most * block) as u64, true);
+            let binds = shared.iter().enumerate().map(|(i, rows)| {
+                let (which, c) = (gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST), &self.caches[i / 2]);
+                let bind = gpu.bind(&kernel, &[&which, &c.table, rows, &c.pool[i % 2], &out]);
+                (which, bind)
+            }).collect();
+            Saver { kernel, out: (out, at as usize), binds }
+        });
+        assert!(blocks.len() <= most && (saver.out.0.size() as usize) == shared.len() * most * block, "a save's blocks at a time");
+        for (i, (which, _)) in saver.binds.iter().enumerate() {
+            let words = [blocks.start as u32, (i * most) as u32, 0, 0];
+            gpu.queue.write_buffer(which, 0, &words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&saver.kernel);
+            for (_, bind) in &saver.binds {
+                pass.set_bind_group(0, bind, &[]);
+                pass.dispatch_workgroups(blocks.len() as u32, 1, 1);
+            }
+        }
+        gpu.kernels_seen(enc);
+        saver.out.1 as *const u8
+    }
+
+    /// The pool in RAM of sparse layer `layer`'s keys (`half` 0) or values (1).
+    pub(super) fn pool(&self, layer: usize, half: usize) -> &Buffer {
+        &self.caches[layer].pool[half]
+    }
+
+    /// Where `lay` puts the blocks of a context of `blocks`: the first one that the cache holds, in its slot 0, with those
+    /// after it in the slots behind; each one before it is in the pool, at its own number.
+    pub(super) fn laid(&self, blocks: usize) -> usize {
+        blocks - self.slots
+    }
+
+    /// The cache in use for a context of `blocks` blocks that comes from the drive (saved.rs), more than it has slots:
+    /// its last blocks have the slots and the ones before them the pool's first (`laid`), none read lately.
+    pub(super) fn lay(&mut self, gpu: &Gpu, blocks: usize) {
+        let first = self.laid(blocks);
+        let words = |n: usize, word: &dyn Fn(usize) -> u32| -> Vec<u8> { (0..n).flat_map(|i| word(i).to_le_bytes()).collect() };
+        let table = words(self.blocks, &|b| if b < first { POOL | b as u32 } else if b < blocks { (b - first) as u32 } else { NONE });
+        let owner = words(self.slots, &|s| (first + s) as u32);
+        let left = self.pool_slots - first; // the pool's free slots, a stack whose top is the lowest (`spill`)
+        let free = words(self.pool_slots, &|i| if i < left { (self.pool_slots - 1 - i) as u32 } else { 0 });
+        self.begin(gpu, &table, &owner, &free, self.slots, left);
     }
 
     /// The cache in use again for a context taken back past its rows (park.rs), whose parts give its every buffer
@@ -393,15 +461,21 @@ impl KvRam {
         let words = |n: usize, held: usize| -> Vec<u8> { (0..n).flat_map(|b| if b < held { b as u32 } else { NONE }.to_le_bytes()).collect() };
         let (table, owner) = (words(self.blocks, blocks), words(self.slots, blocks));
         let free: Vec<u8> = (0..self.pool_slots).rev().flat_map(|s| (s as u32).to_le_bytes()).collect(); // the stack's top the lowest
-        let state: Vec<u8> = [0u32, blocks as u32, 0].iter().flat_map(|w| w.to_le_bytes()).collect(); // the clock, the slots given so far, the list's length
+        self.begin(gpu, &table, &owner, &free, blocks, self.pool_slots);
+    }
+
+    /// Every layer's cache in use with these words of its `table`, `owner` and `free`, of which the first `left` are the
+    /// pool's free slots, and `given` slots of the cache given so far: no slot read lately, nothing moved.
+    fn begin(&mut self, gpu: &Gpu, table: &[u8], owner: &[u8], free: &[u8], given: usize, left: usize) {
+        let state: Vec<u8> = [0u32, given as u32, 0].iter().flat_map(|w| w.to_le_bytes()).collect(); // the clock, the slots given so far, the list's length
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         for c in &self.caches {
             enc.clear_buffer(&c.stamp, 0, None);
-            gpu.queue.write_buffer(&c.table, 0, &table);
-            gpu.queue.write_buffer(&c.owner, 0, &owner);
-            gpu.queue.write_buffer(&c.free, 0, &free);
+            gpu.queue.write_buffer(&c.table, 0, table);
+            gpu.queue.write_buffer(&c.owner, 0, owner);
+            gpu.queue.write_buffer(&c.free, 0, free);
             gpu.queue.write_buffer(&c.state, 0, &state);
-            gpu.queue.write_buffer(&c.state, 32, &(self.pool_slots as u32).to_le_bytes());
+            gpu.queue.write_buffer(&c.state, 32, &(left as u32).to_le_bytes());
             gpu.queue.write_buffer(&c.state, 40, &[0u8; 12]); // no queue of slots to give: the first run makes it
         }
         gpu.submit([enc.finish()]);

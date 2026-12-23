@@ -1,6 +1,6 @@
 [package]
 name = "keyhole-engine"
-version = "0.1.24"
+version = "0.1.25"
 edition = "2021"
 description = "An engine that runs a large mixture-of-experts language model on one consumer PC, its experts in VRAM, in RAM and on the SSD"
 license = "Apache-2.0"
@@ -9,7 +9,8 @@ publish = false
 
 [features]
 # A test seam of `engine tune` (engine/src/tune.rs `seam`): KEYHOLE_TEST_CARD, KEYHOLE_TEST_LIMITS and KEYHOLE_TEST_FREE_MB
-# make a build with it take this PC's card for another. No release is built with it.
+# make a build with it take this PC's card for another, and KEYHOLE_TEST_PROPOSE gives a tune's proposals in the search's
+# place. No release is built with it.
 tune-test = []
 
 [dependencies]

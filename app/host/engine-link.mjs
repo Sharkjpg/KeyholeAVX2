@@ -1,6 +1,7 @@
 // The engine's Messages API as the host uses it: a request, the engine's refusal in its own words, a count of a
 // prompt, the events of a streamed reply, and what the engine says of a shed.
 import { DECLARED } from "../tools/index.mjs";
+import { told } from "./folder.mjs";
 
 /** What the engine says of a shed, in a count's answer or in a reply's usage (their member `keyhole_shed`), or
  *  null. Started with `--shed`, the engine makes room by itself: where a prompt has grown past its mark it holds
@@ -37,8 +38,10 @@ export function link(h) {
     // the app's setting lets the model pick skills (`picking`), and Look where the model sees pictures and the host has a
     // browser to look with (`looking`): the same for as long as one engine runs.
     const tools = () => DECLARED.filter(t => (t.name !== "Show" || h.showing?.() !== false) && (t.name !== "Skill" || h.picking?.() === true) && (t.name !== "Look" || h.looking?.() === true));
-    const base = () => ({ model: "keyhole", system: h.mcp?.offer ? `${h.system}\n\n${h.mcp.offer.instructions}` : h.system,
-        tools: h.mcp?.offer ? [...tools(), ...h.mcp.offer.declared] : tools(), messages: h.chat.messages, output_config: { effort: h.opts.effort } });
+    // `keyhole_chat` names the conversation to the engine, which keeps what it has read of it on the drive under that name
+    // where the setting says so (engine/src/server/saved.rs).
+    const base = () => ({ model: "keyhole", system: h.mcp?.offer ? told(h.system, h.mcp.offer.instructions) : h.system,
+        tools: h.mcp?.offer ? [...tools(), ...h.mcp.offer.declared] : tools(), messages: h.chat.messages, output_config: { effort: h.opts.effort }, keyhole_chat: h.chat.id });
     async function count(signal) {
         const res = await post("/v1/messages/count_tokens", base(), signal);
         if (!res.ok) throw new Error(await refusal(res));

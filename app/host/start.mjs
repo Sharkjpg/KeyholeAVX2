@@ -22,8 +22,9 @@ import { devServers } from "./dev-server.mjs";
 import { chats as chatFiles, fresh, kept } from "./chats.mjs";
 import { link as engineLink } from "./engine-link.mjs";
 import { changes } from "./changes.mjs";
-import { ceiling, instructions, wide } from "./folder.mjs";
+import { ceiling, instructions, told, wide } from "./folder.mjs";
 import { mcpLink } from "./mcp-link.mjs";
+import { lastSent } from "./message.mjs";
 import { previewServer } from "./preview.mjs";
 import { routes } from "./routes.mjs";
 import { serve } from "./server.mjs";
@@ -59,7 +60,7 @@ export async function start(opts) {
         status: null, // the engine's log as the page shows it, read anew from its start for each engine the app starts (below)
         pages: new Set(), asks: new Map(), env: { bash: opts.bash, ports: allowed.ports, sees: false, signal: null, ceiling: ceiling(root), job: opts.job === undefined ? toolJob() : opts.job,
             listening: opts.listening === undefined ? listening(allowed.ports) : opts.listening },
-        notes: [], // what the model is told with the person's next message: a change of its own that was undone
+        notes: [], // what the model is told with the person's next message, each { text, call }: a change of its own that was undone (`call`: the call that made it)
         chat: fresh(root), chats: kept(opts.chats), busy: false, abort: null, ready: false, used: 0, shown: "", settle: null, tally: null, flying: null, toldTurn: "",
         leaving: null, mcp: null, app: null, next: null, // next: the new version's Keyhole.exe, started as this app quits (an update's restart)
         unclaimed: !!opts.window, // without a window the token goes to whoever started the host, on its standard output
@@ -74,10 +75,13 @@ export async function start(opts) {
         previewNetwork: false,
     };
     // A file the conversation at hand may write anew with no question (tools/files.mjs, `known`): one made since its
-    // first message was sent (what a command of it made: a scaffold's files, a build's), or one the model has read in it.
+    // first message was sent (what a command of it made: a scaffold's files, a build's), or one the model has read in it. A
+    // file put back as it was before a dropped reply (changes.mjs, `takeBack`) is as new by its time and one the model does
+    // not know: it has to be read.
     h.env.own = target => {
         const began = h.chat.items.find(item => item.t === "user")?.at ?? Infinity, born = fs.statSync(target, { throwIfNoEntry: false })?.birthtimeMs ?? 0;
-        return born >= began || (h.chat.reads ?? []).some(p => fold(p) === fold(target));
+        const among = list => (list ?? []).some(p => fold(p) === fold(target));
+        return among(h.chat.reads) || (born >= began && !among(h.chat.putBack));
     };
     // How many times their base sizes a Read and a WebFetch give in a call (tools/sizes.mjs): by the context, and by how
     // fast this engine has read in this session, which its log says once its first request has ended (read here, since
@@ -99,7 +103,7 @@ export async function start(opts) {
     h.picking = () => opts.app?.settings?.get().pickSkills === true;
     h.resystem = (show = h.showing(), pick = h.picking()) => {
         const day = /Today is (\S+)\./.exec(h.system)?.[1], list = pick ? listed(skills(h.root)) : "";
-        const now = instructions(h.root, day, show, h.looking()) + (list && "\n" + list);
+        const plain = instructions(h.root, day, show, h.looking()), now = list ? told(plain, list) : plain;
         if (now !== h.system) h.system = now;
     };
     h.resystem();
@@ -126,6 +130,7 @@ export async function start(opts) {
     h.env.jobs = h.jobs;
     const files = changes(h, { tell, chats });
     h.files = files.summary; // the side bar's list of files, in every snapshot (tell.mjs)
+    h.last = () => lastSent(h.chat)?.n; // the item of the message that can be sent again, there and with each turn's end
     const turns = turnsOf(h, { tell, chats, link, mcp, keep, changes: files });
     // The live preview: the folder served at an origin of its own, and watched, so that a page in the preview is loaded
     // again when one of its files changes.
@@ -144,7 +149,7 @@ export async function start(opts) {
     // update has begun by then.
     const told = () => h.app && tell.emit({ type: "app", app: h.app.view() });
     const home = opts.app?.home ?? KEYHOLE;
-    const install = opts.app && installer({ home, fetch: opts.app.fetch, tell: told, say: line => h.log(line),
+    const install = opts.app && installer({ home, fetch: opts.app.fetch, keys: opts.app.keys, tell: told, say: line => h.log(line),
         restart: opts.app.restart ?? (exe => { h.next = exe; if (!shellClose(false)) setTimeout(h.quit, 50); }) }); // the page's call answered first
     if (install && releaseHome(home)) {
         install.tidy();

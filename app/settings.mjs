@@ -141,6 +141,7 @@ export const ONLY = {
     flash: { says: "Qwen3.8-Flash-Next only.", words: FLASH },
     q35: { says: "Qwen4-35B-A3B only.", words: Q35 },
     served: { says: "Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: [...FLASH, ...Q35, OWN] },
+    exact: { says: "Exact modes only.", words: [...wordsOf(s => s.mode.name === "Exact"), OWN] },
     head: { says: "Exact modes only.", words: [...wordsOf(s => s.mode.name === "Exact" && s.file.kind !== "flash-q8"), OWN] },
     qwen: { says: "qwen and qwen4-35b only.", words: wordsOf(s => s.mode.name === "Never waiting") },
     never: { says: "The never-waiting modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: wordsOf(s => s.mode.name === "Never waiting") },
@@ -162,7 +163,7 @@ export const SWITCHES = [
     { name: "KEYHOLE_KQ_SHAPE", only: ONLY.q35, says: "the VRAM experts' kernels of unsloth's files, to compare them: 0: as built; 1: with fewer threads a row; two shapes, as 32x4/gather+16x2: with each input read once for several rows; unless this is set the engine chooses by card and file; the same text" },
     { name: "KEYHOLE_WRITTEN", only: ONLY.served, says: "0: a prompt's batch trades experts between RAM and VRAM by its own counts alone, as the engine did before" },
     { name: "KEYHOLE_SHED_PIN", only: ONLY.served, says: "0: a shed keeps no checkpoint at its edge (for measuring what the checkpoint saves)" },
-    { name: "KEYHOLE_PARK", only: ONLY.served, says: "0: no conversation parked; N: up to N other conversations kept in RAM while one is served (the exact modes have 2 where they can park), each put back when it comes again, so that a program that sends requests of its own between a conversation's turns (VS Code's, Claude Code's) does not make the engine read the conversation again; the same bits. Not with pictures, never waiting, or with a shed (results/park.md)" },
+    { name: "KEYHOLE_PARK", only: ONLY.served, says: "0: no conversation parked; N: up to N other conversations kept in RAM while one is served (the exact modes have 2 where they can park), each put back when it comes again, so that a program that sends requests of its own between a conversation's turns (VS Code's, Claude Code's) does not make the engine read the conversation again; the same bits. Not never waiting, or with a shed (results/park.md)" },
     { name: "KEYHOLE_SAMPLING", only: ONLY.served, says: "model (set by the app): every request is drawn at the model's own temperature, top_p and top_k, whatever the program that sends it asks; request: as it asks. VS Code's Copilot asks for nearly the most likely token at every step, which makes the model repeat itself without end (docs/other-tools.md)" },
     { name: "KEYHOLE_SSD_LOG", says: "a file: every expert read from the SSD is written to it, for ssdprobe/ssdlog.py" },
 ];
@@ -184,6 +185,11 @@ function switches(v) {
 const RAM_MOST = ramMost(os.totalmem());
 
 export const ADVANCED = {
+    // What the model has read of a chat, kept on the drive (engine/saved.mjs). The engine that runs takes both at once.
+    saved: { group: "Chat", label: "Keep long chats ready", kind: "bool", default: false, only: ONLY.exact, check: yes("whether long chats are kept ready"),
+        says: "What the model has read of a chat is kept on the drive, so that a long chat you open again goes on at once instead of being read again. A chat of 125,000 tokens came back in 1 second where reading it took 62, with the same replies. It is written when you go to another chat, after two minutes without a message and as Keyhole closes; short chats, which are read in a few seconds, are not. It is as private as the chats themselves, and beside them. Off: what was kept is deleted, and your chats stay. Not while stale steps leave (Making room). Taken at once." },
+    savedGb: { group: "Chat", label: "Room for them, at most", unit: "GB", min: 2, max: 1000, default: 20, only: ONLY.exact, with: "saved", check: whole(2, 1000, "the room for chats"),
+        says: "The most the chats kept ready take on the drive: the ones used longest ago leave first, and 10 GB of the drive always stay free. Taken at once." },
     shed: { group: "Making room", label: "Stale steps leave from", unit: "tokens", min: 0, max: 262144, step: 1024, default: 0, only: ONLY.served, restart: true, check: whole(0, 262144, "the mark"),
         says: "From this many tokens in the prompt on, the engine holds a session's older steps in a short form and reads again what follows them (engine serve --shed). 0, the default: never; a step held short is a step the model no longer sees whole." },
     shedWhole: { group: "Making room", label: "Steps left whole", min: 1, max: 16, by: "2 (4 from 131,072 on)", only: ONLY.served, restart: true, check: whole(1, 16, "the steps left whole"),
@@ -242,6 +248,7 @@ export function launch(set, word) {
     if (s.vision === false) env.KEYHOLE_VISION = "0";
     if (s.port != null) env.KEYHOLE_PORT = String(s.port);
     if (s.lan && s.lanKey) env.KEYHOLE_LAN_KEY = s.lanKey;
+    if (s.saved != null) env.KEYHOLE_SAVED_GB = s.saved ? String(s.savedGb) : "0"; // in the folder app.mjs names (KEYHOLE_SAVED); 0: none until the setting is on
     if (s.models) env.KEYHOLE_MODELS = s.models;
     if (s.lora) env.KEYHOLE_LORA = s.lora;
     if (s.lora35) env.KEYHOLE_LORA = s.lora35; // the two never reach one start (ONLY)

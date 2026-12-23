@@ -17,6 +17,9 @@ of this page.
 - **A second RX 9070 XT, with a Ryzen 7 9800X3D** (Zen 5, AVX-512) and 63 GB of RAM, ran release 0.1.19 from the
   app. There **Measure this PC** wrote UD-IQ4_XS's code reply at 328.3 tok/s where the reference PC wrote 274.42 with 0.1.19
   ([benchmarks.md](benchmarks.md), "Other PCs"). Its unit tests and gates were not run there.
+- **An RX 7900 XTX** (RDNA3, 24 GB) with a Ryzen 9 7950X ran release 0.1.24 from the zip under Windows 11 and measured
+  UD-Q4_K_XL ([issue #29](https://github.com/iTroy0/Keyhole/issues/29)); its numbers are in [benchmarks.md](benchmarks.md). It
+  ran no gate.
 - **NVIDIA:** an RTX 3090 ran 0.1.19's kernels in test runs, the same text as here, and wrote a code reply of 1,500
   tokens at 245.5 and 249.2 tok/s ([results/rtx3090.md](../results/rtx3090.md));
   an RTX 4070 ran an earlier version ([results/rtx4070.md](../results/rtx4070.md)). No NVIDIA card ran the gates.
@@ -206,7 +209,9 @@ switched on (`docs/app.md`, "MCP servers"). Within limits:
   overwrites the first's positions (`results/qwen.md`), unless `KEYHOLE_PARK=N` parks them in RAM (the launchers set 2 for the exact modes, since 2026-12-16;
   [results/park.md](../results/park.md): the same bits, a switch in 0.3 to 1.4 s, 50 KB of RAM a position, 30 with
   `KEYHOLE_KV16`; it parks only where 1.5 GB of RAM stays free, which on a 32 GB PC took `--ram-gb 12`; not with
-  `--shed` or after a picture; with `KEYHOLE_KVRAM`, the cache's slots and the pools' blocks are parked too).
+  `--shed`; with `KEYHOLE_KVRAM`, the cache's slots and the pools' blocks are parked too), or `KEYHOLE_SAVED` keeps them on
+  the drive, as the app's **Keep long chats ready** does, for a start after this one too
+  ([results/saved.md](../results/saved.md)).
 
 ## What a compaction costs
 

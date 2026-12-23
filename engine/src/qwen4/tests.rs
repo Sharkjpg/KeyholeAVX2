@@ -209,7 +209,7 @@ fn walk(seed: &mut u64, n: usize) -> usize {
 /// two experts in one slot.
 #[test]
 fn whoever_stays_has_a_slot_of_its_own_above_the_keys() {
-    use super::vacate;
+    use super::{staying, vacate};
     let mut seed = 0x9e37_79b9_7f4a_7c15;
     for _ in 0..20_000 {
         let slots = 1 + walk(&mut seed, 40);
@@ -220,6 +220,7 @@ fn whoever_stays_has_a_slot_of_its_own_above_the_keys() {
         let held: Vec<(u32, u32)> = (0..count).map(|id| (id as u32, free.swap_remove(walk(&mut seed, free.len())))).collect();
         let (stay, moves) = vacate(&held, need as u32, slots as u32);
         assert_eq!(stay, slots.saturating_sub(need).min(count), "{held:?} at a reach of {need} of {slots}");
+        assert_eq!(stay, staying(count, slots, need)); // what a load reckons before any leaves
         let mut at: Vec<u32> = held[..stay].iter().map(|h| h.1).collect();
         for &(i, to) in &moves {
             assert!(i < stay && (held[i].1 as usize) < need, "{held:?} at a reach of {need} of {slots}: {moves:?}");
@@ -597,16 +598,12 @@ fn a_prompt_goes_on_from_the_end_or_a_checkpoint() {
     assert_eq!([6079, 6078, 4496, 4139].map(|shared| goes_on_from([6028].into_iter(), 6079, shared)), [6079, 6028, 0, 0]);
 }
 
-/// Parking refuses every engine state it cannot copy whole (`park::refused`): KEYHOLE_KVRAM, a picture
-/// seen, never waiting; and only those.
+/// Parking refuses the one engine state it cannot copy whole (`park::refused`), never waiting, and no other.
 #[test]
 fn parking_refuses_what_it_cannot_copy() {
     use super::park::refused;
-    assert_eq!(refused(false, false), None);
-    for (turned, no_wait) in [(true, false), (false, true), (true, true)] {
-        assert!(refused(turned, no_wait).is_some(), "{turned} {no_wait}");
-    }
-    assert!(refused(true, true).unwrap().contains("picture"), "the first reason is said");
+    assert_eq!(refused(false), None);
+    assert!(refused(true).unwrap().contains("never-waiting"));
 }
 
 /// The head's buffers take whole layers with fewest experts in VRAM first, as many as fit

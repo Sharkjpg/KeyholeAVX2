@@ -6,8 +6,8 @@ shows each step and asks before anything that could do harm. Claude Code can be 
 
 The model, the conversation and your files stay on this PC. What leaves it: a model's files when you ask for a
 download (from its repository on Hugging Face), a search's words to the search engine, a page read from a site you
-allowed, and, while **Check for updates** is on, one question to GitHub for Keyhole's latest release, and its zip when
-you click **Update** ("Updates" below).
+allowed, and, while **Check for updates** is on, one question to GitHub for Keyhole's latest release, and its zip and
+the zip's signature when you click **Update** ("Updates" below).
 
 ## Starting it
 
@@ -82,6 +82,28 @@ you send, its time; under the last item of a turn, its time, how long the turn t
 and how fast (`05:31 · 48.2 s · 7,340 tokens · 180 tok/s`); the whole date is in the hover text. The sign at the end of a
 turn's line copies what the model wrote in that turn (its replies' Markdown, not its thinking or its calls); the sign
 beside a message's time copies the message.
+
+**The last message again.** While no reply is written and the engine is ready, the last reply and your last message each
+have one sign more, shown under the pointer and when Tab reaches it (always on a touch screen, and under a reply that
+failed, was stopped or never came). **Try again**, on the line under the last reply, drops that reply, all that came after
+your message, and sends the message again as it was, with its pictures and skills. **Edit your message**, beside its time,
+makes the message a box in its place: **Send** or Enter sends what it holds in place of the message and drops the reply,
+**Cancel** or Esc leaves both as they were, and a picture's cross takes that picture off. Only the last message can be sent
+again, and no version of a dropped reply is kept. The model is sent what came before the message to the letter, and nothing
+the dropped reply said or saw (`app/host/message.mjs`). What that reply did besides:
+
+- **Files it wrote or edited.** Before anything is dropped, a line in place says how many files the reply changed and asks:
+  **Keep the changes** (the model is told which files they are, since it no longer knows that it changed them), **Undo the
+  changes** (each file goes back to what it was before the reply, and one the reply made is removed) or **Cancel**. The undo
+  is for all of them or none: where a file has changed since, or was not kept (over 1 MB, or not text), the line names it
+  and offers no undo. Changes that were kept can still be undone one by one in the pane's Changes. A reply that changed no
+  file is dropped with no question.
+- **Its background commands** that still run are stopped before the new reply begins, with all they started: their rows,
+  with **Stop**, go with the reply, and a server it started would hold the port the new reply wants. The line about the
+  files says so where both hold.
+- **What its other commands did** stays, as with **Undo**, and so does what you allowed.
+
+Neither sign is there once the message itself has gone into a summary ("Making room" below).
 
 ## The Start page
 
@@ -177,9 +199,12 @@ leaves, so a few GB of their experts are read from the drive.
   more), within what Windows and the other programs leave: all but 12 GB of RAM, or all but three
   eighths of a smaller PC's; 8 GB at least, and at most all of the PC's RAM but 4 GB (28 on a 32 GB PC, 60 on a
   64 GB one). On an integrated GPU, whose memory is the PC's RAM and whose size is the engine's own budget of it (not the
-  part the BIOS sets aside), where it holds every expert the start locks only what the load needs beside them: two
-  layers' experts and 1 GB, and past 131,072 the old positions' keys and values (2 GB for UD-IQ4_XS at 131,072, 11 at
-  524,288). That figure was not yet run on such a PC. On a PC of 32 GB with a 16 GB card, at 131,072 or 262,144: 20
+  part the BIOS sets aside), where it holds every expert, with the context full too, the start asks only for what the load
+  needs beside them: two layers' experts and 1 GB, and past 131,072 the old positions' keys and values (2 GB for UD-IQ4_XS
+  at 131,072, 11 at 524,288; 2 for UD-IQ2_XXS at 32,768 on a GPU that may use 17 GB). That figure was not yet run on such a
+  PC. On any PC the figure is the most a start locks: where the load finds that VRAM holds every expert, the engine gives
+  back what the experts that leave as the context fills, and a batch, do not need (UD-IQ2_XXS at 32,768 on a 16 GB card:
+  0.71 GB of the 8 stay locked), and the log says so. On a PC of 32 GB with a 16 GB card, at 131,072 or 262,144: 20
   GB for UD-Q5_K_M, 15 for the IQ4_NL-experts file, 14 for UD-IQ4_XS, and 21 for the 8-bit files and Flash-Next (whose
   launch scripts lock 24); at 32,768: 16, 11 and 10. A file **fits** where the RAM locked holds every expert VRAM lacks
   with the context full: the 1 GB more is for the default, where this PC has the room, and no part of the fit. A laptop
@@ -424,13 +449,14 @@ A tune (`app/tune.mjs`) is the engine's `tune` of the file with its drafting hea
 PC" runs it (a context of 32,768, no LoRA adapter). It is refused at once, before anything is stopped, while another job
 holds the rig (its line is said) and on a laptop's battery. An engine that serves is stopped first (the click asks it;
 where a reply is being written, the line asks first whether to stop it), the rig is held, and one line says how far it is,
-as the engine counts it ("Searching: kernel 40 of 106", then "Deciding: token 6,612 of 14,070", a total that may grow),
+as the engine counts it ("Searching: kernel 40 of 106", then "Deciding: token 6,612 of 14,070", a total that may grow, and
+where one part clearly lost and another clearly gained "Deciding once more: token 0 of 14,070", what gained judged alone),
 written in place, so that a field being typed in elsewhere on the screen keeps its text; **Stop** changes nothing. Then
 the verdict: a head by its state (Tuned, Checked, Nothing written, Forgotten) and the engine's own sentence, and **Share on GitHub**: GitHub's form for a new issue
 under the "Tune result" template, filled in, for the person to read and send, or **Copy** its Markdown. The report holds
 the card's name, maker and device by their PCI numbers, its driver, the system, Keyhole's version, the file and its
-packings, the verdict of each part (its gain, noise and runs, decided or not, kept or not) and the rounds the session went
-on for, the shapes kept, the search's time and
+packings, the verdict of each part (its gain, noise and runs, decided or not, kept or not; where it judged twice, what the
+first judging found too) and the rounds the session went on for, the shapes kept, the search's time and
 kernels, the bits' check, and the engine's lines of the start and the verdict; no path and no name. Each one helps
 choose the shapes a release builds in for that card and driver; every text of the engine's in it has each absolute path
 put as "[a path]", and the user's name only where it is a folder's name. A laptop on its battery is told to plug in first
@@ -460,7 +486,9 @@ default and the range that `app/settings.mjs` checks:
 |---|---|---|---|
 | Asks before commands | yes | yes or no | whether the model asks first when the app opens |
 | MCP servers | none switched on | the app's own list, Claude Code's servers for the folder and its own | a card of its own over the groups: "MCP servers" below |
-| RAM for experts | this PC's figure | 8 GB to all of the PC's RAM but 4 (28 on a 32 GB PC) | the RAM the engine locks for experts (`KEYHOLE_RAM_GB`; the scripts' own is 24) |
+| Keep long chats ready (exact modes) | off | on or off | whether what the engine has read of a long chat is kept on the drive ("Long chats kept ready" below; `KEYHOLE_SAVED`) |
+| Room for them, at most (while it is on) | 20 GB | 2 to 1,000 GB | what the chats kept ready take on the drive at most (`KEYHOLE_SAVED_GB`) |
+| RAM for experts | this PC's figure | 8 GB to all of the PC's RAM but 4 (28 on a 32 GB PC) | the RAM the engine locks for experts (`KEYHOLE_RAM_GB`; the scripts' own is 24), less where VRAM holds every one |
 | VRAM for experts, at most | all the driver gives | 1 to 16 GB, steps of 0.5 | a cap on the VRAM the experts take (`--vram-gb`) |
 | Room left on the GPU for other programs | 0.6 GB | 0.5 to 4 GB, steps of 0.1 | the GPU memory left free at a start (`KEYHOLE_SPARE_GB`; [modes.md](modes.md)) |
 | Stale steps leave from | 0 (off) | 0 to 262,144 tokens, steps of 1,024 | where the engine holds a session's older steps in a short form (`KEYHOLE_SHED`) |
@@ -491,7 +519,8 @@ written as text) gives that setting's default. In each case the file as it was i
 (`settings.json.v3` for a later version's form 3), before anything is written over it, and the Start page says so. A row's **reset** puts
 that setting back to its default; **N changed · reset**, in the screen's head, puts every setting back at a second click. The look, the questions and the check for updates change at
 once; Show, skills and the MCP servers at the next message (a server switched on starts at once, and one switched off
-ends at once); the rest at the engine's next start.
+ends at once); **Keep long chats ready** and its room, and **Other devices on the network**, at once in the engine that
+runs; the rest at the engine's next start.
 
 ## A conversation
 
@@ -548,7 +577,8 @@ to, `%LOCALAPPDATA%\Keyhole\jobs\ID\N.log` (`ID` the conversation's), which the 
 asked. The file stops growing at 10 MB. At most 4 jobs run at once; a fifth is refused before you are asked.
 
 The command's row shows the job: its last lines, where its output goes and **Stop job N** while it runs; then `exit X ·
-S s`, or that it was stopped. A turn's end does not end a job; the app's end does. When a job ends, the model is told in
+S s`, or that it was stopped. A turn's end does not end a job; the app's end does, and so does dropping the reply that
+started it ("The last message again" above). When a job ends, the model is told in
 one line, `Background job N (COMMAND) ended: exit X after S s; output: PATH`, with its last 3 lines of output: with the
 next tool result while it works, else with your next message. No turn starts by itself.
 
@@ -631,7 +661,7 @@ The context is chosen on the Start page; what each size costs, and what changes 
 [modes.md](modes.md), "Context". A reply may be a quarter of the context; at the effort xhigh at least 16,384 tokens and
 at max 32,768; never more than half of the context. The engine closes its thinking at half of that room unless the
 setting **Thinking cap** says otherwise ([modes.md](modes.md), "Effort"). Every request also carries the system text,
-about 1,440 characters, and the tools' definitions, about 3,980 characters as JSON with the default settings
+about 1,500 characters, and the tools' definitions, about 4,900 characters as JSON with the default settings
 (`app/host/folder.mjs`, `app/tools/index.mjs`); the MCP servers add their own. The meter in the side panel shows how full
 the context is.
 
@@ -657,6 +687,29 @@ An engine started with a mark in **Stale steps leave from** (off by default) mak
 it holds the conversation's older steps in a short form and reads again what follows them, leaving the newest steps
 whole (as many as **Steps left whole** says, and only as many as leave 4,096 tokens or fewer out). The host shows a
 "Making room" note while the engine reads again, then one folded line; the summary above stays the last resort.
+
+### Long chats kept ready
+
+What the engine has read of a chat is in the GPU's memory, and gone once Keyhole closes or other chats take its place: the
+chat is then read again at its next message, 47 s for 100,000 tokens on the reference PC. **Keep long chats ready** (Settings,
+Chat; off by default) keeps it on the drive. A long chat you open again goes on at once: one of 125,000 tokens came back in
+0.9 s where reading it took 62, and its next message was answered 2 s after it was sent
+([results/saved.md](../results/saved.md)).
+
+- **What it takes.** 100,000 tokens take some 2.7 GB on the drive at a context past 131,072, 5 GB up to there, and 6 GB with
+  Qwen3.8-Flash-Next; the setting says it for the chosen start, and what the chats kept now take. **Room for them, at most**
+  is 20 GB unless you set another: the ones used longest ago leave first, and 10 GB of the drive always stay free.
+- **When a chat is written.** When another chat takes its place, after two minutes without a message, and as Keyhole closes;
+  each time only what is new. A message you send meanwhile does not wait for it. The engine may run on for some seconds after
+  the window has closed, 20 at most. A chat that is read again in some 3 seconds is not kept, but the start that all of them
+  have in common is.
+- **When it is used.** Where the model file is the same and so is the text: a chat whose last message you changed, or whose
+  older part became a summary, goes on from the last place that is as it was, and the rest is read. An exact mode, and
+  **Stale steps leave from** at 0.
+- **Switching it.** The engine that runs takes the switch and the room at once, at the end of a reply under way, with its
+  context kept. Turning it off deletes what was kept; your chats stay. Deleting a chat deletes what was kept of it.
+- **Where, and how private.** In `%LOCALAPPDATA%\Keyhole\saved\`, a folder a chat. It holds the chat's words as numbers and
+  text, so it is as private as the chats' own files beside it. Other programs' conversations are not kept.
 
 ## Skills
 
@@ -936,14 +989,19 @@ after it ([other-tools.md](other-tools.md#a-program-that-starts-the-engine-itsel
 is updated by git) and for a release whose zip has a SHA-256 on GitHub (`app/host/update-install.mjs`). On Linux it is
 the same with `Keyhole-X.Y.Z-linux-x64.tar.gz` for the zip, `Keyhole` for `Keyhole.exe` and `runtime/bin/node`:
 
-1. It downloads `Keyhole-X.Y.Z-windows-x64.zip` into the temporary folder (on Linux into Keyhole's own `.update`, since
+1. It fetches the zip's signature, then downloads `Keyhole-X.Y.Z-windows-x64.zip` into the temporary folder (on Linux into Keyhole's own `.update`, since
    the temporary folder there is every user's and often held in RAM), with its progress shown, where there is room for
    it and, on Keyhole's folder's drive, for three times the zip (four on Linux, the download with it), and checks its size and SHA-256
    against the ones GitHub gives for it. A zip that differs is deleted. A download that gets no byte for 60 s, or more
    bytes than the zip has, is given up, and **Try again** starts it anew.
-2. It unpacks it with `tar` (Windows' own `tar.exe`) into the folder's `.update\Keyhole-X.Y.Z`, through `.update\part`.
+2. It checks the signature (`Keyhole-X.Y.Z-windows-x64.zip.sig` in the release) with the project's public keys, which are
+   in the app (`app/host/update-key.mjs`). A release without a signature is refused before its zip is downloaded, and a
+   zip whose signature is not the project's for that version and that very file is deleted before anything is unpacked.
+   The notice then says why, this version stays as it is, and the release's page has the file for those who want to
+   look. No setting turns this off.
+3. It unpacks it with `tar` (Windows' own `tar.exe`) into the folder's `.update\Keyhole-X.Y.Z`, through `.update\part`.
    Every name in the zip must be inside its one top folder. The engine keeps running.
-3. **Restart to update** puts the new version in place in this same folder; where an edit of a file in the pane is not
+4. **Restart to update** puts the new version in place in this same folder; where an edit of a file in the pane is not
    saved, it asks first (save it, drop it, or keep editing, which restarts nothing). Each file of the new release, and
    each file of the old release's list (`files.txt`, in every release from 0.1.7) that the new one no longer has, is
    first moved aside into `.update\old`, then the new file is moved in (Windows lets a running program's file be moved,
@@ -951,7 +1009,7 @@ the same with `Keyhole-X.Y.Z-linux-x64.tar.gz` for the zip, `Keyhole` for `Keyho
    the logs, anything you keep there. If a
    move fails, every move made is undone and the old version runs on; where a move cannot be undone either, the next
    start of Keyhole finishes the update, and **Update** waits for it.
-4. The app stops the engine and ends. The new `Keyhole.exe` at the same path is started as the window closes and waits
+5. The app stops the engine and ends. The new `Keyhole.exe` at the same path is started as the window closes and waits
    for the old one to end, at most 40 s, before it starts its host. The plan of the moves is kept in
    `.update\journal.json`, flushed to the drive before the first move: a start that finds it unfinished (the PC went off
    midway) finishes the update, and one that finds it done deletes what was moved aside. `Keyhole.exe` makes the moves
@@ -959,11 +1017,11 @@ the same with `Keyhole-X.Y.Z-linux-x64.tar.gz` for the zip, `Keyhole` for `Keyho
    half new never starts; a `Keyhole.exe` of 0.1.8 or earlier leaves them to the host. A plan that cannot be read keeps
    everything in `.update`, and the app's log says how to put the release in place by hand.
 
-**What the update trusts.** GitHub's answer, over HTTPS: the zip's address, size and SHA-256 all come from it, and
-nothing is signed. The check catches a download cut short or damaged; it does not catch a zip replaced on GitHub by
-someone who can publish this repository's releases, nor a proxy whose certificate this PC trusts. That is the same
-trust as downloading the zip from the releases page by hand, and after the restart the new version runs with your
-rights ([SECURITY.md](../SECURITY.md), "Downloads").
+**What the update trusts.** The project's own key, whose private half is never on GitHub. The zip's address, size and
+SHA-256 come from GitHub's answer and catch a download cut short or damaged; the signature catches a zip put up by
+someone who got into the project's GitHub account, or given by a proxy whose certificate this PC trusts. It does not
+cover the first download, which you can check by hand, nor a stolen key, and versions up to 0.1.24 check no signature.
+After the restart the new version runs with your rights ([SECURITY.md](../SECURITY.md#the-signature-of-an-update)).
 
 ## Where things are kept
 
@@ -972,6 +1030,7 @@ rights ([SECURITY.md](../SECURITY.md), "Downloads").
 | conversations | `%LOCALAPPDATA%\Keyhole\chats\`, one `.json` file each | what you and the model wrote, the tools' results, the names of its pictures; for each write and edit and each save of yours, the file's text before and after (for undo and Changes); the paths of the files the model read |
 | a conversation's pictures | beside its file, in `ID.pictures\` | the pictures you sent and the ones a tool gave the model (a file read, a page looked at), each a file named by its content, written once |
 | a conversation's engine log | beside its file, `ID.log` | the engine's lines of its turns, each engine start's own lines first, and the host's line of each turn: counts and seconds, never what was said; `python -I lab/logparts.py` reads it |
+| the chats kept ready | `%LOCALAPPDATA%\Keyhole\saved\`, a folder each | while **Keep long chats ready** is on, what the engine has read of each long chat, its words among it ("Long chats kept ready") |
 | background commands' output | `%LOCALAPPDATA%\Keyhole\jobs\ID\N.log` | what each job wrote, 10 MB at most a job |
 | the settings | `%LOCALAPPDATA%\Keyhole\settings.json` | the last start's choices, the folders started in, the settings; beside it `settings.json.bad` (or `.v3`, ...) where a file the app could not take whole was kept as it was |
 | this PC's loads | `%LOCALAPPDATA%\Keyhole\loads.json` | the last load's line for each mode and context: experts in VRAM and RAM, the VRAM budget, seconds, the drive's rate |
@@ -984,7 +1043,7 @@ rights ([SECURITY.md](../SECURITY.md), "Downloads").
 | the engine's log | `results\cache\code.log` in Keyhole's folder | counts and seconds of each request, never what was said; emptied at each start of the engine, the last one first copied to `results\cache\logs\code-DATE-TIME.log` (the newest 40 kept) |
 | the app's log | `results\cache\app.log` in Keyhole's folder | the host's lines: counts of requests, tokens and calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours (the line of a failed update or make, or the stack of a failure that ended the host, carries the error's own words, which may name a file of Keyhole's folder or of the temporary folder); your home folder is written as `~` in every line; emptied at each start of the app, the last one first copied to `results\cache\logs\app-DATE-TIME.log` (the newest 40 kept), and offered on the Start page where that run did not close |
 
-A conversation deleted on the page takes its log, its pictures and its jobs' output with it. Conversations are plain files, readable by
+A conversation deleted on the page takes its log, its pictures, its jobs' output and what was kept ready of it with it. Conversations are plain files, readable by
 anyone who can read your files, and are never put into Keyhole's folder. What "for the session" allowed is kept nowhere.
 
 ## How the app is made
@@ -996,9 +1055,9 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/main.mjs` | starts the host: `--app` (the Keyhole app), `--shell` (inside `Keyhole.exe`), `--detach` (`Keyhole.cmd`), or the chat window alone on an engine that runs (`code.sh`) |
 | `app/app.mjs` | the app's hold on the engine: starts, stops and restarts, the rig, Claude Code's terminal, what the page is told of it |
 | `app/settings.mjs`, `fit.mjs`, `pc.mjs`, `checks.mjs`, `resets.mjs` | the settings and their rules, this PC's defaults, its parts and loads, the look at this PC, the GPU's resets |
-| `app/engine/` | the launch table (`modes.mjs`: a word to the engine's files and flags, as `chat.sh` has them), the rig's lock (`rig.mjs`), the engine's process and log (`serve.mjs`, `load.mjs`), its watcher (`watch.mjs`), the key for the network's other devices, this PC's addresses they are let in on and those left closed, and the one shown (`lan.mjs`) |
+| `app/engine/` | the launch table (`modes.mjs`: a word to the engine's files and flags, as `chat.sh` has them), the rig's lock (`rig.mjs`), the engine's process and log (`serve.mjs`, `load.mjs`), its watcher (`watch.mjs`), the chats kept ready on the drive (`saved.mjs`), the key for the network's other devices, this PC's addresses they are let in on and those left closed, and the one shown (`lan.mjs`) |
 | `app/models/` | the catalog, downloads, SHA-256, files made on this PC (`make.mjs`) |
-| `app/host/` | the host: `start.mjs` wires the parts; `server.mjs` and `routes.mjs` the page's calls; `turn.mjs` a turn and making room; `allow.mjs` what is asked; `chats.mjs`, `chat-log.mjs` the conversations; `changes.mjs`, `preview.mjs`, `watch.mjs`, `dev-server.mjs`, `servers.mjs` the preview pane; `browser.mjs` the host's own browser without a window, for Look and Show; `jobs.mjs`, `skills.mjs`, `mcp-link.mjs`, `status.mjs` (the engine's log as the page shows it), `tell.mjs` (what the page is told), `updates.mjs`, `update-install.mjs`, `shell.mjs` (`Keyhole.exe`'s link), `window.mjs` (the Edge window) |
+| `app/host/` | the host: `start.mjs` wires the parts; `server.mjs` and `routes.mjs` the page's calls; `message.mjs` your message, sent and sent again; `turn.mjs` a turn and making room; `allow.mjs` what is asked; `chats.mjs`, `chat-log.mjs` the conversations; `changes.mjs`, `preview.mjs`, `watch.mjs`, `dev-server.mjs`, `servers.mjs` the preview pane; `browser.mjs` the host's own browser without a window, for Look and Show; `jobs.mjs`, `skills.mjs`, `mcp-link.mjs`, `status.mjs` (the engine's log as the page shows it), `tell.mjs` (what the page is told), `updates.mjs`, `update-install.mjs`, `update-key.mjs` (the signature of an update), `shell.mjs` (`Keyhole.exe`'s link), `window.mjs` (the Edge window) |
 | `app/tools/` | the model's tools, one a file; `index.mjs` declares them; `run.mjs` runs a program and ends it with all it started; `job.mjs` the Windows job they run in; `listening.mjs` the ports listened on; `loaded.mjs` what the model is told of a page beyond its picture |
 | `app/mcp/` | the MCP servers: where they come from and what of them the page sees (`config.mjs`), how each is reached (`wire.mjs`: a program, streamable HTTP, the older SSE), the protocol's client (`client.mjs`), the servers that run and how each stands (`pool.mjs`), what the model is offered and what a call gives back (`offer.mjs`) |
 | `app/mcp.mjs` | `serve` for Claude Code (a server a process) and `count` for measuring a server |
@@ -1011,7 +1070,8 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/web/` | the page, this repository's code alone: `ui/` the frame and the chat, `screens/` the Start page, Engine, Models and Settings, `pane/` the preview pane, `styles/`, `text.js` Markdown as text |
 | `app/claude/tools-server.mjs` | web search, web fetch and a file writer for Claude Code, through `code-mcp.json` |
 | `app/native/` | `Keyhole.exe` (Tauri 2) |
-| `app/release/pack.mjs` | the release's zip, named by `app/version.mjs`, refused while `engine/Cargo.toml` or `app/native/Cargo.toml` says another version |
+| `app/release/pack.mjs` | the release's zip, named by `app/version.mjs`, refused while `engine/Cargo.toml` or `app/native/Cargo.toml` says another version, or while the app has no public key to check updates with |
+| `app/release/sign.mjs` | the signature beside each file of a release, and a new pair of keys ([CONTRIBUTING.md](../CONTRIBUTING.md#signing-a-release)) |
 
 ### How the host is kept to its own page
 
@@ -1075,7 +1135,7 @@ window", has these rules whole. Besides:
 ### Checking it
 
 ```
-node app/tests/host.mjs          # the host: tools, questions, the server's refusals, compaction, background commands, a dev server started and ended by its Stop and by the quit
+node app/tests/host.mjs          # the host: tools, questions, the server's refusals, the last message sent again or edited, compaction, background commands, a dev server started and ended by its Stop and by the quit
 node app/tests/mcp.mjs           # MCP servers: where they come from, ${VAR}, a pasted snippet; the client by stdio, streamable HTTP and SSE, of each revision; the offer and its search; several in a host; the server for Claude Code
 node app/tests/app.mjs           # the app's hold on the engine: starts, stops, restarts, the rig, the settings' rules, Claude Code's terminal, the GPU's resets, the addresses other devices are let in on as they change
 node app/tests/own.mjs           # a model of one's own: its settings, its flags beside the catalog's unchanged, the engine's check of its files, the host's calls, a start and a refused one, chat.sh's word own
@@ -1086,13 +1146,13 @@ node app/tests/bench.mjs         # Measure this PC: a run's lines read, a start'
 node app/tests/cli.mjs           # keyhole-cli: the list, the names a start takes, a start's choices, a serve with the scripted engine (stopped, its caller ended, its engine's own end, refused, its tune line), a pull, a pull's JSON lines (a download stopped and resumed, its check, files here, a make), and a tune (its JSON lines, its short lines, --share, --check, --forget, a stop, refused while an engine answers and on the battery)
 node app/tests/tune.mjs          # Tune for this card in the app: each file's account from engine inspect, refusals, a tune, a re-check, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update
 node app/tests/claude-tools.mjs  # the tools for Claude Code: the web (with a server of its own), the file writer
-node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome without a window, both looks, narrow; tags in what is written stay text; an MCP tool's question
+node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome without a window, both looks, narrow; tags in what is written stay text; Try again and Edit; an MCP tool's question
 node app/tests/app-page.mjs      # the app's screens the same way: Start, Settings and its filter, the MCP servers' card, Engine (and its settings for other programs, the switch for other devices, its addresses and its restart, OpenCode set up and undone, a selection held while it is drawn, Measure this PC and its report, Tune for this card from the Start page and Settings), Models, a stop, an engine that ends, the notice of a newer release
 node app/tests/pane.mjs [--shots DIR]   # the preview pane: the host's record of changes, saves, undo, the preview's server and its refusals, Show, code blocks; then the pane in the browser
 node app/tests/look.mjs          # the tool Look and what Show tells of a page, with this PC's Edge or Chrome without a window: pictures, screens, widths, what went wrong, the network off and on, another server asked about, Show of a server's page by its address; prints a call's time and the browser's memory
 node app/tests/shell.mjs         # the host's link to Keyhole.exe: its address, the dialogs and their answers, its end when the link ends, no request outside the PC (through a stand-in proxy that refuses each)
 node app/tests/native.mjs [--exe PATH]   # Keyhole.exe with a stand-in host: its window closed while Claude Code's terminal keeps the engine (it waits past its 30 s, and a second start says why it does not open); Windows, about 45 s
-node app/tests/updates.mjs [--exe PATH]   # the check for a newer release with a fake GitHub, the update in one click with a release made there, the same by keyhole-cli update (its JSON lines, what it refuses, a stop), and Keyhole.exe (the build's, or PATH) finishing an update cut short
+node app/tests/updates.mjs [--exe PATH]   # the check for a newer release with a fake GitHub, the update in one click with a release made and signed there, the signatures it refuses, the signer, the same by keyhole-cli update (its JSON lines, what it refuses, a stop), and Keyhole.exe (the build's, or PATH) finishing an update cut short
 node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at 1240 by 860, 760 by 860 and 480 by 560, and at a zoom of 125%; flags text under 4.5:1, a cut with no sign, a control past the window's edge
 node app/tests/measure-app.mjs [--native app/native/target/release/Keyhole.exe]   # what the window and the host take of memory and the GPU
 node app/mcp.mjs count NAME [--ctx N]   # an MCP server of the app's list or ~/.claude.json: its tools, their definitions' characters, what the model is offered

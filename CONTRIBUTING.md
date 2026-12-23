@@ -166,6 +166,35 @@ of yours). From a terminal in Keyhole's folder, `node app/bench.mjs` prints the 
 Open an issue with the logs, or a pull request with a record of its own in `results/`, as
 `results/rtx4070.md` is.
 
+## Signing a release
+
+The app updates itself only to a file signed with the project's own key ([SECURITY.md](SECURITY.md#the-signature-of-an-update)),
+so a release's files are signed before they go up, on the PC that makes the releases:
+
+```
+node app/release/sign.mjs --new-key D:/keys/keyhole.key                 # once: the private key's file, and the public key's line, printed
+node app/release/sign.mjs --key D:/keys/keyhole.key FILE FILE ...       # each release: FILE.sig beside each file (or KEYHOLE_RELEASE_KEY names the key)
+```
+
+1. **The key, once.** `--new-key` writes the private key into a file that this user alone can read, and never over a
+   file that is there. Its line goes into `KEYS` in `app/host/update-key.mjs`; while that list is empty, `pack.mjs` and
+   `pack-linux.mjs` pack nothing. A second pair, made the same way and kept in another place, is the spare: its line
+   goes into `KEYS` too, so that it can sign if the first is lost. The signer neither writes nor uses a private key in a
+   repository's folder, and git ignores `*.key` here.
+2. **Each release.** Sign the Windows zip and the Linux `.tar.gz`; compare the SHA-256 that is printed for the Linux file
+   with the one the Build workflow's log says. The signer checks each signature as the app does, with the app's own list,
+   and writes nothing where the app would refuse it.
+3. **Put each `.sig` up with its file**, before the release is published: a release without one is refused by every copy
+   of the app that checks. Leave the names as they are, since the name is part of what is signed.
+4. **A change of keys.** A copy of the app knows the keys it was released with. A new key therefore goes out first in a
+   release that is signed with a key of the old list; only a later release may be signed with the new one. Before a list
+   with a new line goes out, sign a file with each key of it: the packers see that a line is a key, not that its private
+   half is at hand.
+5. **What copies out there hold a release to**, so that a change of any of it ends their updates: the four lines that are
+   signed and the form of a `.sig` (`app/host/update-key.mjs`), the names of the two files, and the repository's address
+   (`app/host/updates.mjs`). A mistake in the check itself shows only at the release after: before one goes out, let its
+   packed file update itself to a made-up next one, signed, with GitHub stood in for, and delete that one after.
+
 ## Changing the documentation
 
 A change to a Markdown file must pass `node docs/check-links.mjs`, run from anywhere in the

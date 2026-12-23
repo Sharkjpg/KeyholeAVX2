@@ -96,11 +96,17 @@ at once, make the engine read a conversation again from where the two differ: at
 on the reference PC ([results/now.md](../results/now.md)), a conversation of 50,000 tokens takes 40 to 50 s.
 `KEYHOLE_PARK=N` keeps up to N other conversations in RAM and puts each back when it comes again, in about a second
 ([setup.md](setup.md)). The launchers and the app set `KEYHOLE_PARK=2` for the exact modes where it can park
-(`KEYHOLE_PARK=0` under the app's "Further switches" turns it off); it parks no context that holds pictures, none in
+(`KEYHOLE_PARK=0` under the app's "Further switches" turns it off); it parks none in
 the never-waiting mode or with `--shed`; past a context of 131,072, where the launchers keep the old keys in RAM
 (`KEYHOLE_KVRAM`), it parks those too. The engine's log has a line for every request
 (`results\cache\code.log` in the app): where the tokens it kept are far fewer than the prompt's, the program changed its
 prompt from the request before.
+
+A program of your own can have its long conversations kept on the drive, as the app's are
+([app.md](app.md), "Long chats kept ready"), so that they go on after a new start of the engine without being read again:
+start the engine with `KEYHOLE_SAVED=DIR` ([setup.md](setup.md)) and name the conversation in each request's body,
+`"keyhole_chat": "ID"`, up to 64 letters, digits and hyphens, on either API. When it is deleted, `POST /keyhole/forget
+{"chat": "ID"}` deletes what was kept of it. A request without a name works as ever and is never written to the drive.
 
 ## VS Code: Copilot Chat through GitHub Copilot LLM Gateway
 
@@ -248,7 +254,7 @@ app/cli.mjs`), so that the process it holds is the one that serves.
 | `keyhole-cli serve NAME [--port N] [--ctx TOKENS] [--ram-gb N] [--lan]` | serves a file as the app would start it, until Ctrl+C; with `--lan` to the network's other devices too (above). `GET /health` says when the model is loaded. One engine runs at a time: beside the app's, it waits for that one to end, and says so. The engine's lines come through as it prints them, its `tune:` line among them where a tune could make this card faster ([setup.md](setup.md#tune-for-this-card)) |
 | `keyhole-cli tune [NAME] [--check \| --forget] [--json] [--share]` | this card's own kernel shapes for the file, kept where a session writes or reads faster with them than with the defaults: the engine's `tune` ([setup.md](setup.md#tune-for-this-card)) with the file's drafting head, warm-up and switches as `serve` takes them, at a context of 32,768 unless `--ctx` says another (a few minutes). `--check` judges a saved tune again after a driver update (under a minute), `--forget` takes it out (the defaults run). Without NAME, the file the app would start. Refused while an engine answers on the app's port or another job holds the rig, and on a laptop's battery. Its progress is short lines on standard error; with `--json` the engine's lines on standard output, every one passed through as it is (below), and a failure of the command's own (a refusal, a file that is not here, an engine that could not start or ended without its error line) written as an `error` line too, as the engine writes its own. Ctrl+C stops it and changes nothing. `--share` prints, after it, the report of the run and the link that opens GitHub's form for a new issue with it filled in (the "Tune result" template): the card, its driver, the system, Keyhole's version, the file, the verdict and the shapes kept, no path and no name |
 
-| `keyhole-cli update [--check] [--json]` | puts the newest release of Keyhole in place in this folder, as the app's own **Update** does it ([app.md](app.md#updates)): downloaded from GitHub, checked against the SHA-256 GitHub gives for it, unpacked, then each file moved into place, every move undone where one fails; the models' folder, the settings and what else is in the folder stay as they are, and nothing is started after it. With `--check` it only says whether a newer release is out. In a release's folder only: a clone is updated by git. Refused while the app is open, which updates itself, and while an engine or another job holds the rig: stop it first. Its progress is short lines on standard error and its outcome one on standard output; with `--json` it is JSON lines (below) |
+| `keyhole-cli update [--check] [--json]` | puts the newest release of Keyhole in place in this folder, as the app's own **Update** does it ([app.md](app.md#updates)): downloaded from GitHub, checked against the SHA-256 GitHub gives for it and by its signature with the project's own key ([SECURITY.md](../SECURITY.md#the-signature-of-an-update)), unpacked, then each file moved into place, every move undone where one fails; the models' folder, the settings and what else is in the folder stay as they are, and nothing is started after it. With `--check` it only says whether a newer release is out. In a release's folder only: a clone is updated by git. Refused while the app is open, which updates itself, and while an engine or another job holds the rig: stop it first. Its progress is short lines on standard error and its outcome one on standard output; with `--json` it is JSON lines (below) |
 
 A flag comes before the launchers' variable of the same name ([setup.md](setup.md), "The launch scripts' switches"),
 that before the app's setting, and that before this PC's own default. `--models DIR` names the folder of the models'
@@ -267,7 +273,7 @@ refused or was stopped; the folder is then as it was.
 | `size`, `installed` | its bytes, and whether all of it is in the folder |
 | `url`, `made_from` | its repository on Hugging Face; or no `url` and the name of the file it is made from on this PC, which `pull` makes |
 | `context`, `context_max` | the tokens of context a `serve` of it takes unless told, and the most it takes |
-| `ram_gb`, `fits` | the RAM it locks for experts, in GB; whether VRAM and RAM hold all of them at that context, so that no token waits for the drive |
+| `ram_gb`, `fits` | the RAM it locks for experts at most, in GB (less where the load finds that VRAM holds every expert); whether VRAM and RAM hold all of them at that context, so that no token waits for the drive |
 | `modes` | the word that starts it in each of its modes ([modes.md](modes.md)); its name alone starts the first |
 
 ## The progress of a pull, as JSON lines
@@ -345,12 +351,19 @@ the last line is always `done` or `error`); what its two parts print goes to
 Every line has `event`; the lines between `start` and the verdict have `step` (1 the search, 2 the verdict; with
 `--check`, 1 the verdict) of `steps`.
 
+**A second judging.** Where writing, reading or the long pieces clearly lost and another of them clearly gained, the
+verdict judges once more, with only the shapes of the parts that gained over the defaults, and keeps them where they still
+gain and nothing clearly loses. It adds one step, which no line before it announces: its `deciding` lines have `step` 3 of
+`steps` 3 (with `--check`, 2 of 2) and `again` true, and count `done` from 0 to a `total` of their own. A program that
+draws the progress takes `steps` from each line, not from `start`. There is one `verdict` line all the same, of the second
+judging, with the first in its `first`. A stop during it changes nothing, as at any other time.
+
 | `event` | When | Its fields besides those above |
 |---|---|---|
 | `start` | first, once | `version`, `model`, `card` (`name`, `vendor` and `device` by their PCI numbers, `driver`, `subgroups`: the threads of a subgroup whose operations the kernels use, 0 where they use none), `mode` (`tune` or `check`), `said` (a sentence to show) |
 | `searching` | the search's kernels: at its first and last, and about every 0.5 s between | `done` and `total`, `unit` (`kernels`) |
-| `deciding` | the verdict's session: likewise | `done` and `total`, `unit` (`tokens`, read and written); `total` grows where the session goes on (a part undecided after a judgment): each round more adds its tokens, up to four times the session's rounds |
-| `verdict` | once the verdict is in | `state`: `tuned` (shapes kept), `checked` (the defaults are best here), `none` (could not tell: a part's interval still spanned 2% where the session ended; nothing written) or, of `--check`, `forgotten` (nothing of the tune was left to judge: every kernel it named changed since, or the defaults it found best are no longer the engine's; its entry is taken out of the file and the defaults run); `writes` and `reads`, each with `gain` and `noise` (fractions of the GPU's time; the noise is the half width of the gain's interval), `runs`, `kept` and `decided` (kept, or settled as no gain of 2%), with `runs` 0 where no session ran; `long`, the same of the long pieces where the session judged the placed kernels' shapes on them, else null; `extensions` (the rounds the session went on for, 0 where it did not or none ran) and `long_extensions` (its long rounds' likewise); `kept` (the entries kept); `said`; and `searched` (`kernels`, `seconds`, `proposed`), null where no search ran (`--check`) |
+| `deciding` | the verdict's session: likewise | `done` and `total`, `unit` (`tokens`, read and written); `total` grows where the session goes on (a part undecided after a judgment): each round more adds its tokens, up to four times the session's rounds; `again` (true) on the lines of a second judging alone |
+| `verdict` | once the verdict is in | `state`: `tuned` (shapes kept), `checked` (the defaults are best here), `none` (could not tell: a part's interval still spanned 2% where the session ended; nothing written) or, of `--check`, `forgotten` (nothing of the tune was left to judge: every kernel it named changed since, or the defaults it found best are no longer the engine's; its entry is taken out of the file and the defaults run); `writes` and `reads`, each with `gain` and `noise` (fractions of the GPU's time; the noise is the half width of the gain's interval), `runs`, `kept` (its shapes are kept: false for a part that gained while another clearly lost) and `decided` (its gain told from 2%, either way), with `runs` 0 where no session ran; `long`, the same of the long pieces where the session judged the placed kernels' shapes on them, else null; `extensions` (the rounds the session went on for, 0 where it did not or none ran) and `long_extensions` (its long rounds' likewise); `kept` (the entries kept); `said`; `searched` (`kernels`, `seconds`, `proposed`), null where no search ran (`--check`); and `first`, null where the verdict judged once: else what the first judging, with every shape in place, found, its `writes`, `reads`, `long`, `extensions` and `long_extensions` as above, `kept` there saying which parts' shapes were judged again |
 | `done` | last, when it ended | `state`, `said`, `exit_code` (0) |
 | `error` | last, when it failed or was stopped | `message`, `stopped` (true where a stop was asked: Ctrl+C, or the file `KEYHOLE_STOP` names; the tune waits for its part to end first), `exit_code` (1) |
 
@@ -368,15 +381,23 @@ enough.
 
 | `event` | When | Its fields |
 |---|---|---|
-| `start` | first, once GitHub has answered | `version` (the one in this folder), `latest` (the newest release's), `newer` (whether that one is later), `can` (whether this command can put it here: a release's folder, and a file with a checksum), `bytes` (its download's size), `page` (its page on GitHub), `notes` (its notes, Markdown) |
+| `start` | first, once GitHub has answered | `version` (the one in this folder), `latest` (the newest release's), `newer` (whether that one is later), `can` (whether this command can put it here: a release's folder, and a file with a checksum and a signature), `bytes` (its download's size), `page` (its page on GitHub), `notes` (its notes, Markdown) |
 | `downloading` | at its start, then about every 0.5 s, and once all of it has come | `name` (the release's file), `done` and `total`, `unit` (`bytes`), `rate` (bytes a second since the line before) |
-| `checking` | its SHA-256 compared with GitHub's | `name` |
+| `checking` | its SHA-256 compared with GitHub's, and its signature checked with the project's key | `name` |
 | `unpacking` | the release unpacked beside the files that run | `name` |
 | `installing` | its files moved into place | `latest` |
 | `done` | last, when it ended | `version` (the one in this folder now), `updated` (whether it changed), `was` (the version before, where it did), `exit_code` (0) |
 | `error` | last, when it failed, was refused or was stopped | `message`, `stopped` (true where a stop was asked), `exit_code` (1) |
 
-An update whose release was unpacked before (its moves failed then) goes from `start` to `installing`. On Windows the
+A release without a signature, or with one that is not the project's for that file, ends with `error` before anything is
+unpacked, and the folder stays as it was; no flag turns the check off. Its `message` is a sentence to show, as in this
+line of a copy whose release's file was replaced for the check:
+
+```json
+{"event":"error","message":"Keyhole 0.1.25 was not installed, because the signature beside its file (Keyhole-0.1.25-windows-x64.zip.sig) is not the project's for that file, so the project may not have made it. The version here stays as it is; the release's page has the file for those who want to look at it","stopped":false,"exit_code":1}
+```
+
+An update whose release was checked and unpacked before (its moves failed then) goes from `start` to `installing`. On Windows the
 old version's Node.js, which ran the command, stays in `.update` until the next `serve`, `update` or start of the app,
 which deletes it. Should the PC lose power while the files are moved, `Keyhole.exe` started once finishes the update.
 

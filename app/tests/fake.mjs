@@ -38,6 +38,12 @@ export async function engine(at = 0) {
                 console.error(key ? `other devices of the network: let in on ${where.length} of this PC's addresses at port ${server.address().port}, with the key` : "other devices of the network: shut out");
                 return res.end(JSON.stringify({ lan: !!key, at: where.map(a => `${a}:${server.address().port}`), refused: [] }));
             }
+            // The chats kept on the drive switched on, off or to another room, and a chat deleted (engine/src/server/saved.rs, POST
+            // /keyhole/saved and /keyhole/forget): each such request is a JSON line of the file FAKE_SAVED names.
+            if (req.method === "POST" && ["/keyhole/saved", "/keyhole/forget"].includes(req.url)) {
+                if (process.env.FAKE_SAVED) (await import("node:fs")).appendFileSync(process.env.FAKE_SAVED, raw + "\n");
+                return res.end(JSON.stringify(req.url === "/keyhole/saved" ? { saved: JSON.parse(raw).gb > 0 } : { forgotten: true }));
+            }
             const body = JSON.parse(raw), whole = Math.ceil(JSON.stringify([body.system, body.tools, body.messages]).length / 4);
             const head = JSON.stringify(body.messages[0]), held = head === edge.head ? edge : { head, cut: 0, left: 0 }; // another start: nothing of it is in a short form
             let tokens = whole - held.cut, made;
@@ -260,7 +266,8 @@ if (process.argv[2] === "run") {
 // `tune MODEL [--check | --forget] [--json] [flags]` (engine/src/cli/tune.rs): its JSON lines with --json (docs/other-tools.md),
 // else the said lines on standard error; the search and the verdict over FAKE_TUNE_MS (400), each step's progress in five
 // lines; the verdict FAKE_TUNE_VERDICT (tuned, the default; tuned-one: writing kept, reading undecided at its defaults;
-// checked; none: could not tell), each with the engine's words of 0.1.20's verdict by intervals, written into the tune file (FAKE_TUNE) where it
+// checked; none: could not tell; again: writing lost beside reading's gain, judged once more with reading's shapes alone, a
+// step more, and kept), each with the engine's words of 0.1.20's verdict by intervals, written into the tune file (FAKE_TUNE) where it
 // keeps something; FAKE_TUNE_FAIL: it fails with these words before its verdict; FAKE_TUNE_CRASH: it ends with status 3
 // after its search and says nothing more, as a crash would; FAKE_TUNE_GROW: the verdict's total grows halfway, as one
 // still undecided extends its session; FAKE_TUNE_RAW: a blank line and a line that is not JSON among its lines, and its
@@ -284,25 +291,28 @@ if (process.argv[2] === "tune") {
     if (check && !t.entry) fail("this card has no tune of this model to check: keyhole-cli tune makes one");
     out({ event: "start", version: "0.1.20", model: name, card, mode: check ? "check" : "tune", step: 0, steps, said: `${name} (${card.name}, driver ${card.driver}) ${check ? "checks this card's tune again" : "searches this card's kernel shapes, then judges them in a session"}` });
     const ms = +(process.env.FAKE_TUNE_MS ?? 400);
-    for (const [event, unit, first, step] of check ? [["deciding", "tokens", 14070, 1]] : [["searching", "kernels", 106, 1], ["deciding", "tokens", 14070, 2]]) {
+    const twice = process.env.FAKE_TUNE_VERDICT === "again", parts = check ? [["deciding", "tokens", 14070, 1]] : [["searching", "kernels", 106, 1], ["deciding", "tokens", 14070, 2]];
+    if (twice) parts.push(["deciding", "tokens", 14070, steps + 1, true]);
+    for (const [event, unit, first, step, again] of parts) {
         for (let i = 0; i <= 4; i++) {
-            await sleep(ms / (steps * 5));
+            await sleep(ms / (parts.length * 5));
             if (stop && fs.existsSync(stop)) fail(`stopped during the ${event === "searching" ? "search" : "verdict"}: nothing changed`, true);
             const total = event === "deciding" && process.env.FAKE_TUNE_GROW && i >= 2 ? 20000 : first;
-            out({ event, step, steps, unit, done: Math.round((total * i) / 4), total });
+            out({ event, step, steps: Math.max(step, steps), unit, done: Math.round((total * i) / 4), total, ...(again && { again }) });
         }
         if (event === "searching" && process.env.FAKE_TUNE_CRASH) process.exit(3);
         if (event === "searching" && process.env.FAKE_TUNE_RAW) process.stdout.write("\nnot a JSON line\n");
     }
     if (process.env.FAKE_TUNE_FAIL) fail(process.env.FAKE_TUNE_FAIL);
-    const asked = process.env.FAKE_TUNE_VERDICT ?? "tuned", state = asked === "tuned-one" ? "tuned" : asked, kept = state === "tuned" ? ["q5k@2048=1x1x16g128"] : [];
+    const asked = process.env.FAKE_TUNE_VERDICT ?? "tuned", state = asked === "tuned-one" || twice ? "tuned" : asked, kept = state === "tuned" ? ["q5k@2048=1x1x16g128"] : [];
     const extensions = process.env.FAKE_TUNE_GROW ? 1 : 0, went = extensions ? ", after one round more of the session" : "";
-    const writes = { gain: state === "tuned" ? 0.031 : -0.0012, noise: state === "none" ? 0.052 : 0.0029, runs: 134, kept: state === "tuned", decided: state !== "none" };
-    const reads = { gain: state === "tuned" ? 0.006 : -0.0139, noise: state === "none" ? 0.061 : 0.0043, runs: 18, kept: false, decided: state !== "none" && asked !== "tuned-one" };
+    const writes = { gain: twice ? 0.0008 : state === "tuned" ? 0.031 : -0.0012, noise: state === "none" ? 0.052 : 0.0029, runs: 134, kept: state === "tuned" && !twice, decided: state !== "none" };
+    const reads = { gain: twice ? 0.265 : state === "tuned" ? 0.006 : -0.0139, noise: state === "none" ? 0.061 : 0.0043, runs: 18, kept: twice, decided: state !== "none" && asked !== "tuned-one" };
+    const first = twice ? { writes: { gain: -0.041, noise: 0.009, runs: 134, kept: false, decided: true }, reads: { gain: 0.27, noise: 0.02, runs: 18, kept: true, decided: true }, long: null, extensions: 0, long_extensions: 0 } : null;
     const p = x => `${x >= 0 ? "+" : ""}${(100 * x).toFixed(1)}%`, gains = `writing ${p(writes.gain)} (noise ${(100 * writes.noise).toFixed(1)}%), reading ${p(reads.gain)} (noise ${(100 * reads.noise).toFixed(1)}%) of the GPU's time saved${went}`;
-    const said = asked === "tuned-one" ? `kept: ${gains}; reading could not be told from 2% and keeps its defaults` : state === "tuned" ? `kept: ${gains}` : state === "checked" ? `the defaults are best here: ${gains}`
+    const said = twice ? `kept: the shapes of reading alone, judged again: ${gains}; writing clearly lost with every shape in place (writing -4.1% (noise 0.9%), reading +27.0% (noise 2.0%)) and keeps its defaults` : asked === "tuned-one" ? `kept: ${gains}; reading could not be told from 2% and keeps its defaults` : state === "tuned" ? `kept: ${gains}` : state === "checked" ? `the defaults are best here: ${gains}`
         : `could not tell: writing ${p(writes.gain)} \u00b1 ${(100 * writes.noise).toFixed(1)}%, reading ${p(reads.gain)} \u00b1 ${(100 * reads.noise).toFixed(1)}% of the GPU's time saved: the interval spans 2%${went}; nothing changed. Other programs at work make it wider: close them and tune again`;
-    out({ event: "verdict", step: steps, steps, state, writes, reads, extensions, kept, said, searched: check ? null : { kernels: 285, seconds: 10.4, proposed: ["q5k@2048=1x1x16g128"] } });
+    out({ event: "verdict", step: parts.at(-1)[3], steps: parts.at(-1)[3], state, writes, reads, long: null, extensions, long_extensions: 0, kept, said, searched: check ? null : { kernels: 285, seconds: 10.4, proposed: ["q5k@2048=1x1x16g128"] }, first });
     if (process.env.FAKE_TUNE && state !== "none") {
         const day = new Date().toISOString().slice(0, 10);
         write({ card: t.card, driver: t.driver, model: "0123456789abcdef", file: model.split(/[\\/]/).pop(), state, step: [], read: [], kq: kept.map(entry => ({ entry, source: "00" })), defaults: ["", "", ""],

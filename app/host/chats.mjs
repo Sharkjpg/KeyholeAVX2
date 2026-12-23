@@ -100,15 +100,17 @@ export function chats(h, tell) {
     /** Writes the conversation at hand, unless nothing is in it yet. A write that fails (a full drive, the file held by an
      *  antivirus or a backup program) is the page's note, once until a write succeeds again, and the log's line: the
      *  conversation stays whole in memory and is written again at its next change, and the turn that saves it goes on and
-     *  ends as it would. Gives whether it was written. */
+     *  ends as it would. Gives whether it was written. `less`: something was taken out of it (message.mjs): pictures it no
+     *  longer names leave its folder. */
     let unsaved = "";
-    function save() {
-        const chat = h.chat;
+    function save(less = false) {
+        const chat = h.chat, dir = picturesOf(chat.id);
+        let text;
         if (!chat.items.length) return true;
         try {
             chat.updated = Date.now();
             fs.mkdirSync(h.opts.chats, { recursive: true });
-            fs.writeFileSync(place(chat.id) + ".part", written(chat, picturesOf(chat.id)));
+            fs.writeFileSync(place(chat.id) + ".part", (text = written(chat, dir)));
             fs.renameSync(place(chat.id) + ".part", place(chat.id));
         } catch (e) {
             h.log(`chats: a conversation could not be saved (${e.code ?? e.name ?? "error"})`);
@@ -119,6 +121,7 @@ export function chats(h, tell) {
             return false;
         }
         if (unsaved === chat.id) unsaved = "";
+        if (less) try { for (const name of fs.readdirSync(dir)) if (!text.includes(name)) fs.rmSync(path.join(dir, name)); } catch {} // no pictures, or one a program holds
         h.chats = [brief(chat), ...h.chats.filter(c => c.id !== chat.id)];
         tell.listed();
         return true;
@@ -163,6 +166,7 @@ export function chats(h, tell) {
         fs.rmSync(picturesOf(String(id)), { recursive: true, force: true });
         try { fs.rmSync(path.join(path.dirname(h.opts.chats), "jobs", String(id)), { recursive: true, force: true }); } catch {} // its background jobs' output, but a file a job still writes
         h.chats = h.chats.filter(c => c.id !== id);
+        h.app?.forget(String(id)).catch(() => {}); // what the drive keeps of it (engine/saved.mjs)
     }
     return { save, load, remove, append, change };
 }

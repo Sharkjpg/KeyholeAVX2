@@ -172,6 +172,7 @@ pub(super) struct Request {
     pub(super) stream: bool,
     pub(super) no_tools: bool, // tool_choice "none" ({"type": "none"} in Anthropic's API)
     pub(super) restart: bool,  // keyhole_restart
+    pub(super) chat: Option<String>, // keyhole_chat: the client's name for the conversation, by which it is kept on the drive (saved.rs)
     pub(super) edge: Edge,           // how far the conversation is shed in this prompt: the server's to remember once it serves the request
     pub(super) at: usize,            // the prompt's tokens before the first step left whole, where a checkpoint is to stay (0: nowhere)
     pub(super) made: Option<Made>,   // what this request shed
@@ -266,6 +267,7 @@ pub(super) fn parse(body: &[u8], ctx: usize) -> Result<Json, (Refused, String)> 
 /// holds is shed (`rendered`); None: never. `vocab`: the tokens the model's logits are of.
 pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Option<usize>), model_sampling: bool, vocab: usize, body: &Json, prompt: Render, own: Own, shed: (Option<Shed>, Edge)) -> Result<Request, String> {
     let restart = body.get("keyhole_restart") == Some(&Json::Bool(true));
+    let chat = body.get("keyhole_chat").and_then(Json::str).filter(|id| super::saved::named(id)).map(str::to_string);
     let none = &mut |_: &[u32], _: &Message| None;
     let own: Own = if restart { none } else { own };
     let ((prompt, tools, cut), edge, made) = rendered(shed.0, shed.1, &mut |short| prompt(tok, format, body, &mut *own, short))?;
@@ -306,6 +308,7 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
         stream: body.get("stream") == Some(&Json::Bool(true)),
         no_tools: body.get("tool_choice").map(|c| c.get("type").unwrap_or(c)).and_then(Json::str) == Some("none"),
         restart,
+        chat,
         edge,
         at: cut.at,
         made,
@@ -322,7 +325,7 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: (f64, f64, Opti
 /// what the server has shed, where its next shed will leave the context. Where `moment` says to stop (the client
 /// has gone), no piece runs after that one: the count is of the tokens run, and the logits are none, unless the
 /// last piece was the tokens' last; a place of `stays` that the pieces run reached is kept all the same.
-pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 3], moment: &mut dyn FnMut(usize) -> bool) -> io::Result<(usize, Vec<f32>)> {
+pub(super) fn feed(m: &mut Qwen4, tokens: &[u32], stays: [(usize, Stay); 4], moment: &mut dyn FnMut(usize) -> bool) -> io::Result<(usize, Vec<f32>)> {
     assert!(!tokens.is_empty(), "at least the prompt's last token is run");
     let (per, most, pairs) = m.call_pieces(); // two pieces a call where they go in pairs (KEYHOLE_PAIRS)
     let mut cuts: Vec<(usize, Option<Stay>)> = stays.into_iter().filter(|&(at, _)| 0 < at && at < tokens.len()).map(|(at, stay)| (at, Some(stay))).collect();
@@ -376,6 +379,16 @@ pub(super) fn system_end(prompt: &[u32], vocab: &[String], im_start: u32) -> usi
         Some(next) if prompt[0] == im_start && gguf::bytes(vocab, &prompt[1..(next + 1).min(8)]).starts_with(b"system\n") => next + 1,
         _ => 0,
     }
+}
+
+/// Where the person's last message begins in a Qwen prompt: the place of its turn's `<|im_start|>`, a turn of tools' results
+/// that goes under the same name (`<tool_response>` first) passed over. None where the prompt has no such turn.
+pub(super) fn asked_at(prompt: &[u32], vocab: &[String], im_start: u32) -> Option<usize> {
+    let says = |i: usize| gguf::bytes(vocab, &prompt[i + 1..(i + 9).min(prompt.len())]);
+    (0..prompt.len()).rev().filter(|&i| prompt[i] == im_start).find(|&i| {
+        let first = says(i);
+        first.starts_with(b"user\n") && !first.starts_with(b"user\n<tool_response>")
+    })
 }
 
 /// How many tokens a Qwen reply may think before the server closes its thinking: half of the reply's room (`limit`,

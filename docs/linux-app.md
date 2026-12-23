@@ -46,14 +46,16 @@ cd Keyhole-VERSION
 ```
 
 It carries its own Node.js (`runtime/bin/node`) and the engine (`bin/keyhole-engine`). It updates itself as on Windows
-([app.md](app.md#updates)): the Start page says when a later release is out, a preview too, **Update** downloads and
-checks it, and **Restart to update** puts it in place in the same folder; `./keyhole-cli update` does it without the
-window. `models/` is left as it is, and may be a link to
-another drive.
+([app.md](app.md#updates)): the Start page says when a later release is out, a preview too, **Update** downloads it
+and checks it, by its signature with the project's own key too, and **Restart to update** puts it in place in the same
+folder; `./keyhole-cli update` does it without the window. `models/` is left as it is, and may be a link to another
+drive.
 
 A program that fetches the release (an installer, a package) has it at
 `https://github.com/iTroy0/Keyhole/releases/download/vX.Y.Z/Keyhole-X.Y.Z-linux-x64.tar.gz`, with no login; it holds one
-folder, `Keyhole-X.Y.Z`.
+folder, `Keyhole-X.Y.Z`. Its signature is at the same address with `.sig` after it, and
+[SECURITY.md](../SECURITY.md#the-signature-of-an-update) says how to check it with OpenSSL. The files the Build workflow
+keeps are not signed.
 
 ## From a clone
 
@@ -74,7 +76,8 @@ cargo build --release --manifest-path app/native/Cargo.toml
 app/native/target/release/Keyhole
 ```
 
-`node app/release/pack-linux.mjs` makes the release from those builds (see its first lines).
+`node app/release/pack-linux.mjs` makes the release from those builds (see its first lines); it is signed on the PC that
+makes the releases ([CONTRIBUTING.md](../CONTRIBUTING.md#signing-a-release)).
 
 ## CLI and HTTP API
 

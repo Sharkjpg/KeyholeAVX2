@@ -342,6 +342,9 @@ impl Qwen4 {
         }
         let sets: Two<&crate::tune::Set> = [&set, twin.as_ref().unwrap_or(&set)];
         let two = twin.is_some();
+        if gpu.mma && crate::mma::way().placed && sets.iter().any(|s| s.placed.names_held()) {
+            crate::mma::held::holds(&gpu); // a tune names one of those kernels (crate::mma::held_in)
+        }
         let (output, binding) = (tensor("output.weight").bytes() as u64, gpu.device.limits().max_storage_buffer_binding_size as u64);
         if output > binding {
             return Err(io::Error::other(format!("{}: its output matrix takes {output} bytes, and this GPU binds {binding} at most to a kernel: it cannot run this file", path.display())));
@@ -370,7 +373,9 @@ impl Qwen4 {
                 None if crate::kquant_reads::uncleared(&source) => gpu.kernel_as(&source, &constants, false),
                 None => gpu.kernel(&source, &constants),
             };
-            (pipes.push(pipe), kinds.push(kind), labels.push(format!("{constants:?}")));
+            // Its name in the times (KEYHOLE_TIMES=3): its constants, or for a kernel written for the units its marker.
+            let label = if source.starts_with("mma ") { source.clone() } else { format!("{constants:?}") };
+            (pipes.push(pipe), kinds.push(kind), labels.push(label));
             texts.borrow_mut().push((source.clone(), constants.clone()));
             if raw_chain {
                 sources.push((source, constants));
@@ -654,6 +659,26 @@ impl Qwen4 {
         let fits = probe.is_some_and(|(holding, _)| holding.is_ok_and(|(budget, used)| used as f64 + margin <= budget as f64));
         let lend_to = if fits { asked } else { 0 };
         let max = if lend_to > LEND_FROM { lend_to } else { batch_max.clamp(1, ctx) };
+        // A long piece's first two kernels of a mixer, the write-back with the norm and the down product, in turns of TURN
+        // positions (crate::mma::held): a piece of 2,048 writes 67 MB of normed streams and reads them again, more than the
+        // card's last cache holds, and 1,024 positions' stay in it from the one kernel to the other. By turn the three
+        // write-backs (the first layer's, a layer's after the MoE, after the token mixer) and the product.
+        // KEYHOLE_MIXER_TURNS=0: all of a piece's positions at once, as before.
+        use crate::mma::held::TURN;
+        let turns_past = crate::mma::held::turns_past(dd * 4);
+        let turning = matrix_units && !two && max > turns_past && std::env::var("KEYHOLE_MIXER_TURNS").map_or(true, |v| v != "0");
+        let turning = crate::mma::held_in(&set.placed, crate::mma::Codes::Q8, low + inject, dd).filter(|_| turning);
+        let mixer_turns: Vec<([usize; 3], usize, [u32; 3])> = turning.map_or(vec![], |form| {
+            (0..max.div_ceil(TURN))
+                .map(|i| {
+                    let from = i * TURN;
+                    let constants = |first: Option<f64>| [vec![("D", f(d)), ("EPS", eps)], first.map_or(vec![], |first| vec![("FIRST", first), ("GATE", f(experts))]), vec![("FROM", f(from))]].concat();
+                    let backs = [(moe_back(four[0]), Some(1.0)), (moe_back(four[0]), Some(0.0)), (mixer_back(four[0]), None)].map(|(kernel, first)| make(small, (k::back_from(&kernel), constants(first))));
+                    let (kernel, grid) = crate::mma::held::kernel(form, low + inject, dd, low + inject, 0, Some((from, TURN)));
+                    (backs, make(q8_, kernel), grid)
+                })
+                .collect()
+        });
         let reckoned = vram.map_or(0, |(_, used)| used) + reckon(lend_to); // against what the card holds when the shared buffers are sized, with KEYHOLE_TIMES
         // The indexer's raw keys are read once, when their block of four is pooled: a layer keeps
         // them in a ring (k::raw_ring), 512 bytes a position of the context less in each of
@@ -1230,6 +1255,19 @@ impl Qwen4 {
         // so no barrier goes between them, and the choice, one workgroup a position whose barriers follow one another (12
         // to 15 us), waits while the product reads the card's memory. KEYHOLE_BESIDE=0: the product before the indexer.
         let beside = std::env::var_os("KEYHOLE_BESIDE").is_none_or(|v| v != "0");
+        // A long piece's turns through a mixer's first two kernels (`mixer_turns`), on the bindings of the write-back's kernel (0: the
+        // first layer's, 1: after the MoE, 2: after the token mixer) and the down product's weights: behind those two jobs,
+        // which are then left without such pieces.
+        let in_turns = |which: usize, back: &[&Buffer], down: &Buffer| -> Vec<Job> {
+            (mixer_turns.iter().enumerate())
+                .flat_map(|(i, (backs, product, grid))| {
+                    let on = bind(*product, &[&params, down, &n, &c]);
+                    let batch = vec![(turns_past, *product, on.clone(), [1, 0, 0]), (usize::MAX, *product, on.clone(), *grid)];
+                    [job(backs[which], back, streams_, Per::Turn(turns_past, i * TURN, TURN)), Job { kernel: *product, bind: on, grid: [1, 0, 0], per: Per::None, bytes: 0, batch: Some(batch), alt: None }]
+                })
+                .collect()
+        };
+        let but_turns = |j: Job| j.not_for(turns_past, usize::MAX);
         let (mut layer, mut routers, mut hist_at) = (vec![], vec![], (0, 0));
         let mut reads = vec![]; // [layer]: the weights its kernels up to the picks read, in their order (`WarmUp`)
         for l in 0..layers {
@@ -1241,7 +1279,8 @@ impl Qwen4 {
             // Steps 1 and 2: the write-back of the MoE before (or the embedding), the n-gram
             // update at layer 1, the first mixer.
             let attn_norm = weights(&["hc_attn_norm.weight"], gguf::F32)?;
-            let mut mixer = vec![job2(if l == 0 { first } else { after_moe }, &[&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &attn_norm, &n], [streams_; 2], Per::Y)];
+            let back = [&x, &fsh, &route_out, &moe_gpu, &cpu_in, &w_ffn, &attn_norm, &n];
+            let mut mixer = vec![job2(if l == 0 { first } else { after_moe }, &back, [streams_; 2], Per::Y)];
             if l == ple_layer {
                 let kv_weights = weights(&["ple_key.weight", "ple_value.weight"], ple_t)?;
                 let norms = weights(&["ple_norm_key.weight", "ple_norm_query.weight", "ple_norm_conv.weight", "hc_attn_norm.weight"], gguf::F32)?;
@@ -1255,6 +1294,10 @@ impl Qwen4 {
             }
             let (down, up) = (weights(&["hc_attn_down_inject.weight"], gguf::Q8_0)?, weights(&["hc_attn_up.weight"], attn_up_k.map_or(gguf::Q8_0, |(kind, _)| kind.typ()))?);
             mixer.push(prod(attn_down, &down, &n, &c));
+            // (Not in the n-gram layer, whose update stands between the two.)
+            if !mixer_turns.is_empty() && l != ple_layer {
+                mixer = mixer.into_iter().map(but_turns).chain(in_turns((l > 0) as usize, &back, &down)).collect();
+            }
             let after_down = mixer.len(); // where the indexer's fetch goes (`fetches`)
             match attn_up_k {
                 None => {
@@ -1465,11 +1508,18 @@ impl Qwen4 {
             let (shared_gu, shared_down) = (weights(&["ffn_gate_shexp.weight", "ffn_up_shexp.weight"], gu_t)?, weights(&["ffn_down_shexp.weight"], down_t)?);
             let (router, halved) = load_halved(&g, &mut file, &gpu, &["ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"].map(|s| format!("blk.{l}.{s}")))?;
             let route = route[halved as usize];
-            rest.push(job2(after_mixer, &[&x, &y, &w_attn, &ffn_norm, &n], [streams_; 2], Per::Y));
+            let turned = !mixer_turns.is_empty() && ffn_down_t == gguf::Q8_0;
+            let back = [&x, &y, &w_attn, &ffn_norm, &n];
+            let written = job2(after_mixer, &back, [streams_; 2], Per::Y);
+            rest.push(if turned { but_turns(written) } else { written });
             if fetches() {
                 rest.push(fetch_job(fetch, &router, usize::MAX));
             }
-            rest.push(prod(ffn_down, &down, &n, &c));
+            let product = prod(ffn_down, &down, &n, &c);
+            match turned {
+                true => rest.extend(std::iter::once(but_turns(product)).chain(in_turns(2, &back, &down))),
+                false => rest.push(product),
+            }
             match ffn_up_k {
                 None => {
                     let long = *ffn_checked.get_or_insert_with(|| both(two, |i| fused_same([None, up_iq4[i].mma], ffn_long[i], &up)));
@@ -2063,6 +2113,27 @@ impl Qwen4 {
             }
         };
         let t_made = t_open.elapsed().as_secs_f64();
+        // Where VRAM holds every expert, RAM is for those that leave it as a full context's keys take their slots
+        // (`make_room`; of the head's two buffers and the lent rows' block, every one may), with the room a batch's layer and
+        // the next one's need beside them, and a pass's moves on their way (`late_on`). A layer may lose all that its buffer
+        // does, and a piece keeps every layer an equal share of RAM (`settle`), so each has the room of the most one loses.
+        // What --ram-gb gave past that would hold copies of VRAM's experts and is given back, before an expert enters RAM
+        // (results/quants.md, "RAM where VRAM holds every expert").
+        let (ram_slots, moved_room) = (store.slots, MOVED.max(MOVES[1] * copies));
+        if hot.iter().all(|&h| h) {
+            let full = reach(key_room(ctx), ctx, key_bytes, one);
+            // [buffer]: how many of its experts leave.
+            let leave: Vec<usize> = held.iter().enumerate().map(|(b, &held)| {
+                let own = (0..layers).find(|&l| home[l] == b).map_or(one, |l| ones[l]);
+                let slots = if b < shared { (shared_buffers[b].size() / own as u64) as usize } else { 0 };
+                held - staying(held, slots, below(full, one, own))
+            }).collect();
+            store.shrink(layers * leave.iter().max().unwrap_or(&0) + 2 * experts + 2 * moved_room);
+            if store.slots < ram_slots {
+                let gb = |slots: usize| (slots * store.slot_bytes()).min(ram_bytes) as f64 / 1e9;
+                println!("  RAM: VRAM holds every expert: {:.2} GB of the {:.2} for experts stay {}, room for {} ({} leave VRAM as the context fills; the rest for a batch's layers and the moves)", gb(store.slots), gb(ram_slots), if store.locked { "locked" } else { "taken" }, store.slots, leave.iter().sum::<usize>());
+            }
+        }
         let hot_buffers: Vec<Buffer> = home.iter().map(|&b| shared_buffers[b].clone()).collect();
         let hot_raw: Vec<vk::Buffer> = match gpu.dma.is_some() {
             true => home.iter().map(|&b| shared_raw[b]).collect(),
@@ -2408,7 +2479,7 @@ impl Qwen4 {
 
         // The scratch's experts laid out by the GPU from the store's RAM, without the CPU's packing
         // (direct.rs; KEYHOLE_SCRATCH_RAM=0 turns it off): the RAM is taken once a long read needs it, not here.
-        let given = store.slots + (ram_given - ram_bytes) / one; // the experts the RAM given holds, the pool's share among them
+        let given = ram_slots + (ram_given - ram_bytes) / one; // the experts the RAM given holds, the pool's share among them
         let direct = super::direct::Direct::new(&gpu, &mut store, (grouped.to.size() as usize / one).max(grouped.big_slots), given);
         if let Some((gb, pieces)) = direct.as_ref().and_then(|d| d.asked()).filter(|_| std::env::var_os("KEYHOLE_TIMES").is_some()) {
             println!("  the scratch: its experts to be laid out by the GPU from {gb:.1} GB of the store's RAM in {pieces} pieces, taken on a thread of its own once a long read first needs it");
@@ -2430,7 +2501,6 @@ impl Qwen4 {
         }
         let (start_host, start_out) = gpu.host((short * 2 * d) as u64 * 4, false);
         let (mask_host, mask_out) = gpu.host(layers as u64 * MASKS, false);
-        let moved_room = MOVED.max(MOVES[1] * copies);
         let (moved_host, moved_out, moved_raw) = gpu.host_raw((moved_room * one) as u64, false);
         // Where the moves' leavers go back into RAM from (`Back`): memory the CPU caches, as it reads it.
         let back = match std::env::var_os("KEYHOLE_BACK").is_some_and(|v| v == "0") {
@@ -2606,6 +2676,7 @@ impl Qwen4 {
             filed: shared_buffers[..2 * late.len()].to_vec(),
             attn_rows: [q.clone(), qkv.clone(), att.clone(), chosen.clone()],
             raw_ring,
+            went_back: usize::MAX,
             checkpoints: vec![],
             pinned: [None; keep::STAYS],
             spare: vec![],

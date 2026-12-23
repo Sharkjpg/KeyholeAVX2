@@ -184,8 +184,8 @@ fn a_picture_the_server_sees_is_its_tokens() {
     let at = places(&ids, tok.special("<|image_pad|>"), &looks).unwrap();
     assert!(at.len() == 2 && at.iter().all(|&a| ids[a - 1] == tok.special("<|vision_start|>") && ids[a + 9] == tok.special("<|vision_end|>")));
     assert!(places(&ids, tok.special("<|image_pad|>"), &looks[..1]).is_err(), "a prompt with a picture more than the request's is not run");
-    // A picture the server has rows of is not decoded again.
-    let kept = Eyes { seen: vec![(looks[0].hash, crate::qwen4::Picture { at: 0, nx: 3, ny: 3, rows: Default::default() })], ..eyes };
+    // A picture the server holds is not decoded again.
+    let kept = Eyes { seen: vec![super::super::pictures::Seen::known(&looks[0])], ..eyes };
     assert!(look(Some(&kept), &mut request(DOT), &|| false).unwrap().iter().all(|l| l.grid == [3, 3] && l.pixels.is_none()));
     // One that cannot be read is said in a line, and without the vision part every picture is, as before.
     let mut bad = request("AAAA");

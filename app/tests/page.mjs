@@ -351,7 +351,7 @@ try {
         messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }, { role: "assistant", content: [{ type: "text", text: "Hello." }] }], items: [{ t: "user", text: "hi" }, { t: "text", text: "Hello." }] }));
     assert.strictEqual(await page.run(OPEN(older)), 200);
     await page.until(`document.querySelector(".user-text")?.textContent === "hi"`, "the older conversation");
-    assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".user").length, document.querySelectorAll(".stamp, .turn-end").length]`), [1, 0]);
+    assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".user").length, document.querySelectorAll(".stamp, .turn-end:not(.bare)").length]`), [1, 0]);
     assert.strictEqual(await page.run(OPEN(id)), 200);
     await page.until(`document.querySelectorAll(".user").length > 1`, "the conversation again");
     fs.rmSync(path.join(home, "chats", older + ".json"));
@@ -514,6 +514,147 @@ try {
     await page.until(`/^stopped · \\d+ s$/.test(${JOB}.querySelector(".went").textContent)`, "the job stopped from its row", 8000);
     assert.deepStrictEqual(await page.run(`[${JOB}.querySelector(".went").className, ${JOB}.querySelector(".live-tail").textContent]`), ["went stopped", "No output."]);
     await page.shot("6c-background-stopped-dark");
+
+    // The last message sent again (ui/again.js). In a conversation of its own: neither button while a reply is written; then
+    // Try again on the line under the last reply and Edit beside the time of the last message, and nowhere else, each a
+    // button with a name, shown on hover and on keyboard focus, and at once under a reply that was stopped.
+    {
+        const AGAIN = `[...document.querySelectorAll(".msg-act")].map(b => [b.getAttribute("aria-label"), b.tabIndex, getComputedStyle(b).opacity, [...document.querySelectorAll(".user, .turn-last")].indexOf(b.closest(".user, .turn-last"))])`;
+        const TEXTS9 = `[...document.querySelectorAll(".user-text, .reply")].map(n => n.textContent)`, ended = what => page.until(`!document.querySelector(".btn.stop") && document.querySelector(".turn-end .again")`, what);
+        const over = async selector => { const [x, y] = selector ? await page.run(`(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`) : [5, 5]; await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }); await sleep(200); };
+        const places = () => page.run(`[...document.querySelectorAll(".log .column:first-child > *")].map(n => n.getBoundingClientRect().top)`);
+        await page.click("New chat");
+        await page.until(`!document.querySelector(".user")`, "a new conversation");
+        fake.script.push({ blocks: [{ text: "One." }] });
+        await page.say("The first");
+        await ended("the first turn's end");
+        let let9;
+        fake.script.push({ blocks: [{ text: "Two, half", hold: new Promise(resolve => (let9 = resolve)) }] });
+        await page.say("The second, which\nhas two lines");
+        await page.until(`${TEXTS9}.at(-1) === "Two, half"`, "the reply under way");
+        assert.deepStrictEqual(await page.run(AGAIN), []);
+        await page.key("Escape");
+        await ended("the stop");
+        let9();
+        await over("");
+        assert.deepStrictEqual(await page.run(AGAIN), [["Edit your message", 0, "0", 2], ["Try again", 0, "1", 3]]);
+        fake.script.push({ blocks: [{ thinking: "Once more." }, { text: "Two, whole." }] });
+        await page.run(`document.querySelector(".again").click()`);
+        await page.until(`${TEXTS9}.at(-1) === "Two, whole."`, "the reply to the message sent again");
+        await ended("its end");
+        assert.deepStrictEqual(await page.run(TEXTS9), ["The first", "One.", "The second, which\nhas two lines", "Two, whole."]);
+        assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".note.stopped").length, document.querySelector(".turn-end .again").parentElement.querySelectorAll(".msg-copy").length]`), [0, 1]);
+        assert.deepStrictEqual((await page.run(AGAIN)).map(b => b[2]), ["0", "0"]);
+        await over(".turn-last .again");
+        assert.deepStrictEqual((await page.run(AGAIN)).map(b => b[2]), ["0", "1"]);
+        await over(".user .edit");
+        assert.deepStrictEqual((await page.run(AGAIN)).map(b => b[2]), ["1", "0"]);
+        await over("");
+        await page.run(`document.querySelector(".box").focus()`);
+        for (const [cls, label] of [["edit", "Edit your message"], ["again", "Try again"]]) { // by Tab from the button before it, as the keyboard comes to it
+            await page.run(`(all => all[all.indexOf(document.querySelector(".${cls}")) - 1].focus())([...document.querySelectorAll("button, a, summary, textarea, [tabindex='0']")].filter(n => n.getClientRects().length))`);
+            await page.key("Tab");
+            await sleep(200);
+            assert.deepStrictEqual(await page.run(`[document.activeElement.getAttribute("aria-label"), getComputedStyle(document.activeElement).opacity]`), [label, "1"]);
+        }
+
+        // Edit: the message is a box in its place, with its words and the caret at their end, and nothing around it moves. Esc
+        // puts it back as it was, and the focus on Edit; Shift+Enter is a new line; Enter sends.
+        const was = await places();
+        await page.run(`document.querySelector(".edit").click()`);
+        await page.until(`document.activeElement.matches(".edit-text")`, "the box");
+        assert.ok((await places()).every((top, i) => Math.abs(top - was[i]) <= 1), "the box moves nothing");
+        assert.deepStrictEqual(await page.run(`[document.activeElement.value, document.activeElement.selectionStart, document.querySelectorAll(".user").length, document.querySelector(".user.editing .user-text").getClientRects().length, [...document.querySelectorAll(".edit-acts button")].map(b => b.textContent)]`),
+            ["The second, which\nhas two lines", 31, 2, 0, ["Cancel", "Send"]]);
+        for (const which of ["dark", "light"]) { await look(page, which); await sleep(200); assert.deepStrictEqual(await page.run(contrast([".edit-text", ".edit-acts .quiet", ".edit-acts .primary"])), [], which); await page.shot("18-edit-" + which); }
+        await look(page, "dark");
+        await page.key("Escape");
+        assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".edit-message, .editing").length, document.activeElement.getAttribute("aria-label"), ${TEXTS9}[2]]`), [0, "Edit your message", "The second, which\nhas two lines"]);
+        await page.run(`document.querySelector(".edit").click()`);
+        const write = words => page.run(`(f => { f.value = ${JSON.stringify(words)}; f.dispatchEvent(new Event("input")); })(document.querySelector(".edit-text"))`);
+        await write(" ");
+        assert.strictEqual(await page.run(`document.querySelector(".edit-acts .primary").disabled`), true); // nothing to send
+        await write("The second, better");
+        // The host's figures and a whole redraw meanwhile leave the box, its words and the focus.
+        fs.appendFileSync(log, "now msg_990: reading 5000 of 9219 prompt tokens\n");
+        await page.until(`document.querySelector(".top-state .state").textContent === "Reading"`, "the engine's figures");
+        fs.appendFileSync(log, "msg_990: 9219 prompt tokens, 4219 kept, 5000 run in 9.00 s = 555.6 tok/s; 120 written in 3.00 s = 40.0 tok/s; finish_reason stop\n");
+        assert.deepStrictEqual(await page.run(`[document.activeElement.className, document.activeElement.value]`), ["edit-text", "The second, better"]);
+
+        // The reply changed files: asked in place, with how many, before anything goes; the focus is on Cancel, and Esc gives it.
+        fs.writeFileSync("ground.css", "a\n");
+        const changing = () => fake.script.push({ blocks: [{ name: "Edit", input: { file_path: "ground.css", old_string: "a", new_string: "b" } }] }, { blocks: [{ text: "Changed." }] });
+        changing();
+        await page.key("Enter", "\r");
+        await page.until(`${TEXTS9}.at(-1) === "Changed."`, "the reply to the edited message");
+        await ended("its end");
+        assert.deepStrictEqual([await page.run(TEXTS9), fs.readFileSync("ground.css", "utf8")], [["The first", "One.", "The second, better", "Changed."], "b\n"]);
+        const ASKED = `(q => q && [q.querySelector("p").textContent, [...q.querySelectorAll("button")].map(b => b.textContent), document.activeElement.textContent])(document.querySelector(".again-ask:not([hidden]) .pane-ask"))`;
+        await page.run(`document.querySelector(".again").click()`);
+        await page.until(ASKED, "the question about the files");
+        assert.deepStrictEqual(await page.run(ASKED), ["The last reply changed 1 file.", ["Keep the changes", "Undo the changes", "Cancel"], "Cancel"]);
+        assert.deepStrictEqual(await page.run(contrast([".again-ask p", ".again-ask .btn", ".again-ask .quiet"])), []);
+        await page.shot("19-again-asks-dark");
+        await page.key("Escape");
+        await page.until(`!${ASKED}`, "the question to go");
+        assert.deepStrictEqual([(await page.run(TEXTS9)).at(-1), fs.readFileSync("ground.css", "utf8")], ["Changed.", "b\n"]);
+        changing();
+        await page.run(`window.dropped = [...document.querySelectorAll(".reply")].at(-1); document.querySelector(".again").click()`);
+        await page.click("Undo the changes"); // the edit finds the file as it was, and changes it again
+        await page.until(`!window.dropped.isConnected && ${TEXTS9}.at(-1) === "Changed."`, "another reply in its place");
+        await ended("the reply after the undo");
+        assert.deepStrictEqual([await page.run(`[...document.querySelectorAll(".tool .went")].map(w => w.textContent)`), fs.readFileSync("ground.css", "utf8")], [["+1 −1"], "b\n"]);
+        // From the box, the words are sent as they are when the question is answered; a file changed since cannot go back.
+        fs.writeFileSync("ground.css", "c\n");
+        await page.run(`document.querySelector(".edit").click()`);
+        await write("The second");
+        await page.key("Enter", "\r");
+        await page.until(ASKED, "the question in the box");
+        assert.deepStrictEqual(await page.run(`[...${ASKED}, document.querySelector(".edit-acts").getClientRects().length]`), ["The last reply changed 1 file. They cannot be undone in one go: ground.css has changed since.", ["Keep the changes", "Cancel"], "Cancel", 0]);
+        await write("The second, last");
+        fake.script.push({ blocks: [{ text: "Kept." }] });
+        await page.click("Keep the changes");
+        await page.until(`${TEXTS9}.at(-1) === "Kept."`, "the reply after the changes were kept");
+        await ended("its end");
+        assert.deepStrictEqual([await page.run(TEXTS9), fs.readFileSync("ground.css", "utf8")], [["The first", "One.", "The second, last", "Kept."], "c\n"]);
+        // Narrow, the box and the question stay inside the window; the message box goes on as ever: what is sent there while the
+        // last message is being edited ends the edit.
+        await page.run(`document.querySelector(".edit").click()`);
+        await page.resize(480, 700);
+        await sleep(300);
+        assert.deepStrictEqual(await page.run(`(r => [r.left >= 0, r.right <= innerWidth, document.querySelector(".edit-text").scrollHeight <= document.querySelector(".edit-text").clientHeight + 1])(document.querySelector(".edit-box").getBoundingClientRect())`), [true, true, true]);
+        await page.shot("20-edit-narrow-dark");
+        await page.resize(1240, 860);
+        fake.script.push({ blocks: [{ text: "Three." }] });
+        await page.say("The third");
+        await page.until(`${TEXTS9}.at(-1) === "Three."`, "the third reply");
+        await ended("its end");
+        assert.deepStrictEqual(await page.run(`[document.querySelectorAll(".edit-message").length, document.querySelector(".edit").closest(".user").querySelector(".user-text").textContent, document.querySelectorAll(".msg-act").length]`), [0, "The third", 2]);
+        // The question about the files is that reply's alone: another conversation opened meanwhile answers it with Cancel.
+        fs.writeFileSync("ground.css", "a\n");
+        changing();
+        await page.say("Change it");
+        await page.until(`${TEXTS9}.at(-1) === "Changed."`, "a change");
+        await ended("its end");
+        await page.run(`document.querySelector(".again").click()`);
+        await page.until(ASKED, "the question again");
+        await page.click("New chat");
+        await page.until(`!document.querySelector(".user")`, "a new conversation");
+        assert.deepStrictEqual([await page.run(`document.querySelectorAll(".pane-ask").length`), fs.readFileSync("ground.css", "utf8")], [0, "b\n"]);
+        // A message whose reply never came (the app ended first), opened again: Try again under it, on a line of its own.
+        const alone = "abc999-00000000";
+        fs.writeFileSync(path.join(home, "chats", alone + ".json"), JSON.stringify({ v: 1, id: alone, title: "Alone", created: 1, updated: 1, folder: fs.realpathSync(folder), undo: {},
+            messages: [{ role: "user", content: [{ type: "text", text: "Anyone?" }] }], items: [{ t: "user", text: "Anyone?", at: 1765000000000 }] }));
+        assert.strictEqual(await page.run(OPEN(alone)), 200);
+        await page.until(`document.querySelector(".turn-last > .user + .turn-end.bare > .again")`, "Try again under a message alone");
+        await over("");
+        assert.deepStrictEqual(await page.run(`[getComputedStyle(document.querySelector(".again")).opacity, Math.round(document.querySelector(".user").getBoundingClientRect().right - document.querySelector(".turn-last").getBoundingClientRect().right)]`), ["1", 0]);
+        fake.script.push({ blocks: [{ text: "Here." }] });
+        await page.run(`document.querySelector(".again").click()`);
+        await page.until(`${TEXTS9}.at(-1) === "Here."`, "its reply");
+        await ended("its end");
+        assert.deepStrictEqual(await page.run(`[${TEXTS9}, document.querySelectorAll(".turn-end").length, document.querySelectorAll(".turn-end.bare").length]`), [["Anyone?", "Here."], 1, 0]);
+    }
 
     // The host's events redraw the left bar only when what it shows has changed: a conversation's row that has the
     // focus keeps it while the events come.

@@ -515,6 +515,7 @@ mod rows; // embedding and n-gram rows
 mod quants; // unsloth's files: K-quants and IQ4_XS at the load
 mod keep; // checkpoints, rewind, restart
 mod park; // a conversation's context parked in RAM and taken back
+mod saved; // a conversation's context on the drive and back
 mod replay; // a refused draft's kept positions walked again in the recurrent layers
 mod picture; // pictures and their places
 mod times; // where the time goes
@@ -525,7 +526,7 @@ mod kvram; // old positions' keys and values in RAM (KEYHOLE_KVRAM)
 mod foresight; // run --foresight: h′, picks and VRAM's experts of every written position, for lab/foresight.py
 mod twin; // two sets of kernel shapes in one load, run in turn (engine tune's verdict)
 
-use layout::{spare, reach, head_reach, fewest, below, slot_sizes, deal_by_size, spare_slots, vacate, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
+use layout::{spare, reach, head_reach, fewest, below, slot_sizes, deal_by_size, spare_slots, vacate, staying, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
 use encode::{chosen, enc, Ahead, Enc, Made, dispatch};
 use warm::{WarmUp, WARM_MIB};
 use cpu_part::{cpu_view, CpuPart, CpuSplit, ReadRule};
@@ -536,6 +537,7 @@ use batch::Grouped;
 use rows::{early, Next, PAGE, RowReads, Ngram, Rows};
 pub use keep::Stay;
 pub use park::Parked;
+pub use saved::{Piece, Plan, Saved, CHUNK};
 use keep::{Checkpoint, Back};
 pub use picture::Picture;
 use picture::{frequencies, rope_table};
@@ -760,6 +762,9 @@ enum Per {
     /// second, rounded up, and the third more (k::delta_chunk_prep's chunks, k::delta_chunk_norm's
     /// positions).
     PastBy(usize, usize, usize),
+    /// In y, for runs of more than the first so many positions alone: those from the second on, at most the third (a
+    /// turn of a long piece, crate::mma::held::TURN).
+    Turn(usize, usize, usize),
 }
 
 /// One kernel run: which pipeline, on which buffers, how many workgroups; the bytes of its
@@ -1122,6 +1127,7 @@ impl Job {
             Per::Of(lengths) => g[1] = if lengths >> if count > SHORT { 0 } else { count } & 1 == 1 { count as u32 } else { 0 },
             Per::OfBut(lengths, from, to) => g[1] = if lengths >> if count > SHORT { 0 } else { count } & 1 == 1 && !(count > from && count <= to) { count as u32 } else { 0 },
             Per::PastBy(most, by, more) => g[1] = if count > most { (count.div_ceil(by) + more) as u32 } else { 0 },
+            Per::Turn(past, from, most) => g[1] = if count > past { count.saturating_sub(from).min(most) as u32 } else { 0 },
         }
         g
     }
@@ -1467,6 +1473,9 @@ pub struct Qwen4 {
     filed: Vec<Buffer>,  // the shared buffers that hold the attention layers' keys and values from byte 0 on, `key_bytes` a position: for `park`
     attn_rows: [Buffer; 4], // the attention's rows of a run: q, qkv, att and the indexer's choice (KEYHOLE_DUMP_ATTN)
     raw_ring: usize,
+    /// The first position the context went back to since the server last asked (`went_back`): what is filed from there
+    /// on is no longer what it was, and before it is.
+    went_back: usize,
     checkpoints: Vec<Checkpoint>, // of the sequence so far, by position (`keep`, `rewind`)
     pinned: [Option<usize>; keep::STAYS],   // the positions of those among them that stay whatever `leaves` says, by `Stay` (`pin`)
     spare: Vec<Buffer>,           // the memory of checkpoints that are gone, for the next ones

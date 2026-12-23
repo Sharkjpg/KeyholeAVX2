@@ -75,6 +75,8 @@ const HOME = { ...LOOPBACK, Ethernet: [nic("192.168.1.23", "9c:6b:00:01:02:03")]
 let adapters = HOME;
 const lanFile = path.join(home, "lan.jsonl"), lanSaid = () => (fs.existsSync(lanFile) ? fs.readFileSync(lanFile, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : []);
 process.env.FAKE_LAN = lanFile;
+// And each POST /keyhole/saved and /keyhole/forget in the file FAKE_SAVED names.
+const savedFile = (process.env.FAKE_SAVED = path.join(home, "saved.jsonl")), savedSaid = () => (fs.existsSync(savedFile) ? fs.readFileSync(savedFile, "utf8").trim().split("\n").map(line => JSON.parse(line)) : []);
 // The app's last run, as one that did not close leaves it (app/logs.mjs, `lastRun`): its log kept under results/cache/logs.
 // What the page has opened on this PC is noted here, in place of Explorer or the desktop's file manager.
 const crashLog = path.join(repo, "results", "cache", "logs", "app-2026-12-18-120000.log"), crashSince = Date.parse("2026-12-18T09:00:00Z"), shown = [];
@@ -110,6 +112,13 @@ try {
     assert.deepStrictEqual(loadOf(lines35), { seconds: 12.3, vram: 4833, ram: 8979, locked: true, used: 14.11, budget: 15.31, positions: 262144, kv16: true, stay: 1813, lockedGb: 16,
         drive: { gb: 12.43, file: 42.97, seconds: 2.08, rate: 5.96 } });
     assert.strictEqual(loadOf(lines35.slice(0, 2)), null);
+    // Every expert in VRAM, and RAM given back (engine/src/qwen4/open.rs): what stays locked, and no `stay`, as none leaves;
+    // UD-IQ2_XXS at 32,768 on an RX 7900 GRE.
+    const linesAll = ["  RAM: 8.0 GB locked of the 8.0 asked for, after 1.5 s of asking: the PC had no more free at first",
+        "  RAM: VRAM holds every expert: 0.71 GB of the 8.00 for experts stay locked, room for 656 (0 leave VRAM as the context fills; the rest for a batch's layers and the moves)",
+        "loaded in 8.4 s: 10240 experts in VRAM, room for 656 in RAM (locked)", "  VRAM: 14.42 GB used of a budget of 15.66 GB, keys and values for 32768 positions, batches of up to 1354",
+        "  1436 of the experts in VRAM are where a full context's keys and values go: each has a slot to move to as it fills, and all 10240 stay"];
+    assert.deepStrictEqual(loadOf(linesAll), { seconds: 8.4, vram: 10240, ram: 656, locked: true, used: 14.42, budget: 15.66, positions: 32768, lockedGb: 0.71 });
     // 0a. What a load says the engine runs without, as the engine says it (engine/src/gpu.rs, store.rs, qwen4/busy.rs):
     // a note of the engine's panel each, in the order said. A lock of all that was asked for, however late, is none; nor
     // is a card without memory it does not cache (VK_AMD_device_coherent_memory: NVIDIA's cards, for one), since nothing
@@ -127,6 +136,7 @@ try {
         "loaded in 12.3 s: 4833 experts in VRAM, room for 6735 in RAM (locked)"]),
         "The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units; RAM is locked short of what was asked, 15.0 of 20.0 GB: fewer experts fit in RAM, and more are read from the SSD");
     assert.strictEqual(notes(lines35), "");
+    assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
     // which names its dump by that minute), and sent again a second later; another reset's report sent again then
@@ -233,13 +243,24 @@ try {
     const iq4 = FILES.find(f => f.id === "Qwen4-35B-A3B-UD-IQ4_XS"), own = (ram, bytes, integrated = true, file = iq4, ctx = 0) => { const f = fit(file, { ram, gpu: { bytes, integrated } }, ctx); return [f.ram, f.context, f.fits]; };
     assert.deepStrictEqual([own(99.9e9, 54e9), own(99.9e9, 50.2e9, true, iq4, 524288), own(99.9e9, 54e9, true, FILES.find(f => f.id === "Qwen4-35B-A3B-Q8_0")), own(99.9e9, 2 ** 30, false), own(33e9, 11.5e9)],
         [[2, 131072, true], [11, 131072, true], [3, 131072, true], [19, 32768, true], [10, 98304, false]]);
+    // A Radeon 890M that may use 17 GB in a PC of 31 GB held all 10,240 experts of UD-IQ2_XXS at 32,768, and 8 GB of RAM were
+    // locked for experts and the page said the PC lacked 3 GB to load it: the records' card held all 10,240 too, so its count
+    // is the file's, and the context's keys taken from it left 8,769. By the room that card had, every expert stays, and 2
+    // GB are asked for; at 131,072, where the keys take the room of some, and with a card that has less, as before. This
+    // PC's own load says it by itself: all of them there and none said to leave, or some.
+    const iq2 = FILES.find(f => f.id === "Qwen4-35B-A3B-UD-IQ2_XXS"), m890 = { ram: 31 * 2 ** 30, gpu: { bytes: 17e9, integrated: true } };
+    const small = (ctx, seen = null, pc = m890) => { const f = fit(iq2, pc, ctx, seen); return [f.ram, f.more, f.lacks, f.loaded, f.fits]; };
+    assert.deepStrictEqual([small(32768), small(131072), small(32768, null, { ...m890, gpu: { ...m890.gpu, bytes: 15e9 } })], [[2, 0, 0, 10240, true], [8, 3, 6082, 10042, true], [8, 1, 3868, 7843, true]]);
+    assert.deepStrictEqual([small(32768, { vram: 10240 }), small(65536, { vram: 10240, stay: 8876 }), small(32768, { vram: 9000 })].map(f => f.slice(0, 3)), [[2, 0, 0], [8, 3, 1364], [8, 3, 2711]]);
+    // On a card of its own the 8 GB stay the most a start asks for, and the engine gives back what it finds it does not need.
+    assert.deepStrictEqual([small(32768, null, { ram: 32 * 2 ** 30, gpu: { bytes: 2 ** 34 } }), small(32768, { vram: 10240 }, { ram: 32 * 2 ** 30, gpu: { bytes: 2 ** 34 } })].map(f => f.slice(0, 3)), [[8, 0, 0], [8, 0, 0]]);
     // A laptop of 16 GB with an 8 GB card (an RTX 3070 Laptop GPU's). Where its card is not read, no file is said to fit
     // or not, the context is the shortest and the RAM default all it leaves the engine. A read card's count follows the
     // VRAM other programs hold on it (gpu.others, in place of the 1.0 GB the records' card had: 1,118 where they are not
     // measured, 1,705 where they hold none, for the 1,746 its load held), and this PC's own last load of the file at that
     // context where there is one (`fitHere`). Its 10 GB hold UD-IQ2_XXS's 10,240 experts (9.5 GB): that file fits, by its
     // experts alone, with nothing from the drive; and with one file that fits, no tag (a tag compares).
-    const laptop = others => ({ ram: 15.7 * 2 ** 30, gpu: { bytes: 8 * 2 ** 30, ...(others != null && { others }) } }), iq2 = FILES.find(f => f.id === "Qwen4-35B-A3B-UD-IQ2_XXS");
+    const laptop = others => ({ ram: 15.7 * 2 ** 30, gpu: { bytes: 8 * 2 ** 30, ...(others != null && { others }) } });
     const unread = fit(iq4, { ram: 15.7 * 2 ** 30, gpu: null });
     assert.deepStrictEqual([unread.fits, unread.drive, unread.loaded, unread.context, unread.ram], [null, null, null, 32768, 10]);
     assert.deepStrictEqual([fit(iq4, laptop()).loaded, fit(iq4, laptop(0)).loaded, fitHere(iq4, laptop(0), 0, { "qwen4-35b-iq4xs 49152": { vram: 1746, when: 1 } }).loaded, fitHere(iq4, laptop(0), 0, { "qwen4-35b-iq4xs 49152": { vram: 1746, when: 1 } }).seen],
@@ -602,6 +623,29 @@ try {
     assert.deepStrictEqual([/^[A-Za-z0-9_-]{32}$/.test(state.app.settings.lanKey), since().slice(3), state.app.stale], [true, [{ key: true, at: ["192.168.1.23"] }], false]);
     await post("/api/app/settings", { set: { lanKey: key } });
     await until(s => s.status.served?.lan?.key === key && s.app.stale === false, "the key it was started with");
+    // Chats kept on the drive: off, the engine is given the folder and keeps none; switched on and given more room while it
+    // runs, it is told at once, with no start; what they take is counted; a chat deleted is the engine's to forget and its
+    // folder goes; switched off, the engine is told and what was kept goes, a file that is not the engine's left alone.
+    const shelf = path.join(path.dirname(settings.file), "saved"), begun = starts().length;
+    assert.deepStrictEqual([set.env.KEYHOLE_SAVED, set.env.KEYHOLE_SAVED_GB, savedSaid(), state.app.saved], [shelf, "0", [], { chats: 0, bytes: 0 }]);
+    await post("/api/app/settings", { set: { saved: true } });
+    await until(() => savedSaid().length === 1, "the engine told to keep chats");
+    await post("/api/app/settings", { set: { savedGb: 50 } });
+    await until(s => savedSaid().length === 2 && s.app.stale === false, "the engine told of the room");
+    const [one, two] = ["m3k2af9x-1a2b3c4d", "m3k2af9y-1a2b3c4d"];
+    for (const [chat, files] of [[one, { rows: 9000, "state-01": 500, index: 100 }], [two, { rows: 4000, index: 100 }], ["_start", { rows: 1000, index: 50 }]]) {
+        fs.mkdirSync(path.join(shelf, chat), { recursive: true });
+        for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(shelf, chat, name), Buffer.alloc(bytes));
+    }
+    fs.writeFileSync(path.join(shelf, two, "mine.txt"), "x");
+    await until(s => s.app.saved.chats === 2, "the chats kept to be counted");
+    assert.deepStrictEqual(state.app.saved, { chats: 2, bytes: 14750 });
+    await post("/api/delete", { id: one });
+    await until(s => s.app.saved.chats === 1, "the deleted chat to leave the drive");
+    assert.deepStrictEqual([savedSaid(), fs.existsSync(path.join(shelf, one)), state.app.saved.bytes], [[{ gb: 20 }, { gb: 50 }, { chat: one }], false, 5150]);
+    await post("/api/app/settings", { set: { saved: false, savedGb: null } });
+    await until(s => savedSaid().length === 4 && s.app.saved.bytes === 0 && s.app.stale === false, "what was kept to go");
+    assert.deepStrictEqual([savedSaid().at(-1), fs.readdirSync(shelf), fs.readdirSync(path.join(shelf, two)), starts().length], [{ gb: 0 }, [two], ["mine.txt"], begun]);
     await post("/api/app/settings", { set: { ramGb: null, vision: null } }); // changed while it runs: said to take effect at the next start
     await until(s => s.app.stale === true, "the settings to be said changed since the start");
     await post("/api/app/restart", { mode: "qwen", folder: other });

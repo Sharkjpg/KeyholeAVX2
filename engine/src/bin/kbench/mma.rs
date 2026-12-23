@@ -456,7 +456,7 @@ pub fn mix(rounds: usize) {
 /// (Iq4, Iq4xs, Q4k, Q5k, Q6k).
 pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
     use ash::vk;
-    let sh = shape.filter(|s| *s != "-").map_or(mma::SHAPE, |s| {
+    let sh = shape.filter(|s| *s != "-" && way != Some("held")).map_or(mma::SHAPE, |s| {
         let v: Vec<u32> = s.split(',').map(|n| n.parse().expect("a number")).collect();
         mma::Shape { rt: v[0], pt: v[1], tr: v[2], tp: v[3] }
     });
@@ -471,7 +471,10 @@ pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
     let mins = matches!(codes, mma::Codes::Q4k | mma::Codes::Q5k);
     // KBENCH_ROWS: the product's rows for the placed kernels (12,352 unless given).
     let rows: u32 = std::env::var("KBENCH_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(12352);
+    // KBENCH_COLS: the weights a row of `held` (8,192 unless given), whose SHAPE is an `mma::held::Form`.
+    let cols: u32 = std::env::var("KBENCH_COLS").ok().and_then(|v| v.parse().ok()).unwrap_or(8192);
     let words = match way {
+        Some("held") => mma::held::product(rows, cols / 32, shape.unwrap_or("4x2").parse().unwrap_or_else(|e| panic!("{e}")), rows, 0, None),
         Some("limbs") => mma::limbs(64, mins),
         Some("placed") => mma::placed::product(rows, 64, sh, codes, rows, 0, true),
         Some("placed1") => mma::placed::product(rows, 64, sh, codes, rows, 0, false),

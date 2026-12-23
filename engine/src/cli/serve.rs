@@ -82,6 +82,7 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
     if let Some((file, _)) = &serving.vision {
         vision_fits(file, model, &g)?;
     }
+    let head = loading.head.0.as_ref().map(|h| h.0.clone());
     let m = open_qwen(model, &trace, vram_gb, ram_gb, ctx, loading)?;
     let name = serving.name.unwrap_or_else(|| keyhole_engine::sources::display_name(model));
     let mut server = Server::new(m, &g, format, name);
@@ -99,6 +100,16 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
         server.sheds(mark, whole, tokens);
         let bound = if tokens > 0 && whole > 1 { format!(", as many of them as leave {tokens} tokens or fewer out of their short form (the newest one whatever it holds)") } else { String::new() };
         println!("  stale parts of a history leave: a prompt of {mark} tokens or more is shed to its last {whole} steps at most{bound}, and a short form of the others");
+    }
+    // KEYHOLE_SAVED=DIR [KEYHOLE_SAVED_GB=N]: the chats that requests name are kept there (server/saved.rs); with 0, none
+    // until POST /keyhole/saved says so.
+    if let Some(dir) = std::env::var_os("KEYHOLE_SAVED").filter(|d| !d.is_empty()) {
+        let gb = std::env::var("KEYHOLE_SAVED_GB").ok().and_then(|v| v.parse::<f64>().ok()).filter(|g| *g >= 0.0).unwrap_or(20.0);
+        let mut files = keyhole_engine::gguf::read_split(model, true)?.1;
+        files.extend(keyhole_engine::sources::ple().map(Path::to_path_buf));
+        files.extend(head);
+        files.extend(std::env::var_os("KEYHOLE_LORA").filter(|l| !l.is_empty()).map(PathBuf::from));
+        server.saves(Path::new(&dir), (gb * 1e9) as u64, files);
     }
     server.run(door)
 }

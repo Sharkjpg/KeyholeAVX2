@@ -134,6 +134,7 @@ Flash-Next by expert; the threshold below halves of 32; on 0.1.8, those files' s
 | 2026-12-19 | [The four sections together](#the-four-sections-of-2026-12-19-together) | 100,000 tokens 1,857.82 and 1,856.99 tok/s for 1,531.67 and 1,547.84 (+20.0 to +21.3%), the app's configuration +19.4%, pieces of 150 and 300 +4.9 and +4.5%, UD-Q5_K_M's long read +7.7%, writing as before; every gate as before | holds: the default |
 | 2026-12-22 | [Short pieces in the experts' form, and long pieces in f32](#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22) | on UD-IQ4_XS, UD-Q5_K_M, UD-Q4_K_M and GSQ-RCO Q3_K pieces of 150 19 to 26% faster with the same bits, 16,384 tokens 10 to 25% with other last bits; a chat's reads of 96 and 330 tokens 28 and 21% shorter | holds: the default on AMD's cards, the long pieces' on RDNA3's |
 | 2026-12-22 | [A prompt's n-gram rows: held, asked for first, and before the experts that leave](#a-prompts-n-gram-rows-held-asked-for-first-and-before-the-experts-that-leave-2026-12-22) | a chat's reads of 330 and 700 tokens 7 and 6% shorter, waiting 12 and 33 ms for their rows for 29 and 61; 16,384 tokens 0.5%; where a served long read is slower than `run`'s | holds: the default |
+| 2026-12-23 | [The mixers' down products, and a mixer's first two kernels in turns](#the-mixers-down-products-each-subgroup-by-itself-and-a-mixers-first-two-kernels-in-turns-2026-12-23) | the down products 30.4 us a position for 40.1 with every bit as before; 16,384 tokens 2,080 tok/s for 2,029 (the mean of nine runs each), 100,000 tokens 0.9% faster | holds: the default on RDNA3's cards |
 
 ## In short
 
@@ -4917,3 +4918,159 @@ runs each and 4 to 5% apart, and a whole conversation in pieces of 2,048 was not
 same, and the conversation's tokens were not kept, so this says where the time goes and not why. `run` on a prompt
 read past 80,000 positions would tell: 28 to 30 ms a layer for a pair there would put it on the experts that leave
 VRAM for the keys. Replies longer than 300 tokens and reads past 25,000 positions were not tried in the three cases.
+
+## The mixers' down products: each subgroup by itself, and a mixer's first two kernels in turns (2026-12-23)
+
+The slowest of a long piece's products was the mixers' down product (Q8_0, 260 rows of 8,192 inputs, two a layer): 4.4 to
+6.3 T multiply-adds a second on the matrix units, where most of the others make about 10 T in f32. The placed kernels cut
+its rows into five tiles, and each reads a position's 8,192 inputs and makes their limbs again. AMD's Loom project had read
+2,048 tokens of the same model family 4.2% faster with a kernel that reads that input once for all the rows
+([prior-art.md](../docs/prior-art.md#a-mixers-down-product-that-reads-its-input-once-loom-2026-12-23)). This section takes that
+idea into kernels of our own, with the units' arithmetic of 2026-12-09, so that no bit moves.
+
+The variables are those of "The four sections of 2026-12-19 together" (`KEYHOLE_TUNED=0`), the file UD-IQ4_XS, the card an RX
+7900 GRE. "Before" is the engine of commit ee526fc0.
+
+```
+$K mma held $MUX 21            # the product alone: the placed kernel against mma/held.rs's in seven forms, every output held against the placed kernel's
+$K mma held 324x10240 11       # the same of Flash-Next's size, with made-up weights
+$K mma mixer $MUX 21 4x2       # a mixer's kernels one after another, a piece of 2,048 (KBENCH_COUNT) at once and in turns
+$K search $MUX 7 placed        # the race of `engine tune` for the products the units keep
+env $ENV KEYHOLE_TIMES=3 $E run $MUX $C4/warm-wiki-1200.bin $F/qwen-long-16k.bin --tokens 2 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8   # kernel by kernel; =1 for the speeds
+env $ENV KEYHOLE_TIMES=1 $E run $MUX $C4/warm-wiki-1200.bin $C/lead/p100k.bin --tokens 2 --ctx 131072 --ram-gb 16 --head $HEAD4Q --draft 8     # the long read
+```
+
+**In short:**
+- **The kernel** (`engine/src/mma/held.rs`): 0.216, 0.326 and 0.627 ms in pieces of 512, 1,024 and 2,048 for the placed kernel's
+  0.250, 0.406 and 0.702 (-14%, -20%, -11%), every output the same.
+- **In the engine the product was slower than in kbench**, 40.1 us a position of the read for 27: a piece of 2,048 writes 67
+  MB of normed streams and reads them again, and the card's last cache holds 64 MB. The write-back with the norm and the
+  down product now take such a piece in two turns of 1,024 positions, so that what the first writes is still in the cache
+  when the second reads it.
+- **Together**: the down products 30.4 us a position for 40.1, a piece's layers up to their picks 290.3 and 291.0 for 298.8
+  and 300.3. The 16,384 tokens at 2,080 tok/s for 2,029 (the mean of nine runs each; 1.8% by the GPU's clock), the 100,000
+  tokens at 2,160.83 and 2,133.54 for 2,130.58 and 2,124.00.
+- **The bits** are as they were, a real read's saved numbers byte for byte.
+- **Switches**: `KEYHOLE_MMA_HELD=0` keeps the placed kernel (`=1`, or a form such as `4x2`: the new ones on any AMD card with
+  matrix units), `KEYHOLE_MIXER_TURNS=0` keeps a piece's positions together.
+
+### The kernel
+
+A form TILESxSUBGROUPS gives the most tiles of 16 rows a subgroup takes and the subgroups of a workgroup, each with 16
+positions of its own. ms a piece, the median of 21 rounds (T multiply-adds a second):
+
+| | 150 positions | 512 | 1,024 | 2,048 |
+|---|---|---|---|---|
+| the placed kernel, 64 x 16 | 0.185 (1.72) | 0.250 (4.37) | 0.406 (5.37) | 0.702 (6.21) |
+| **4x2**, the engine's | 0.209 (1.53) | **0.216** (5.04) | **0.326** (6.69) | **0.627** (6.96) |
+| 2x2 | 0.133 (2.41) | 0.203 (5.36) | 0.369 (5.92) | 0.694 (6.29) |
+| 3x2 | 0.172 (1.86) | 0.273 (3.99) | 0.391 (5.58) | 0.646 (6.75) |
+| 4x1 | 0.210 (1.52) | 0.314 (3.47) | 0.466 (4.68) | 0.688 (6.34) |
+| 4x4 | 0.336 (0.95) | 0.344 (3.17) | 0.357 (6.10) | 0.636 (6.85) |
+| 5x2 | 0.245 (1.30) | 0.250 (4.36) | 0.419 (5.20) | 0.799 (5.46) |
+| 6x2 | 0.283 (1.13) | 0.288 (3.79) | 0.480 (4.54) | 0.719 (6.07) |
+
+What it took, in the order it was found:
+
+- **Nothing staged.** On these units a thread of a subgroup of 64 holds a whole row of an int8 matrix of 16 x 16, 16 bytes,
+  the same in four threads (`held::probe`, new). A row's 16 codes of Q8_0 lie side by side in VRAM, so the units load them from
+  there. The limbs go from the four threads that make a position's to the four that hold its column through workgroup
+  memory of the subgroup's own. So no subgroup waits for another, and a block has no barrier of the workgroup.
+- **The loads kept ahead.** The driver's compiler moves each block's loads down to where their values are used: they stand in
+  basic blocks of their own, behind conditions that always hold and that the compiler cannot know to. It is worth little: with
+  the final kernel a mixer in turns took 1.454 and 1.458 ms for 1.491 and 1.494 without those blocks, the product alone 0.605
+  for 0.615 at 2,048 positions.
+- **Two subgroups a workgroup.** With one, 160 of them, one for each of the card's SIMDs, took twice the time of 50: the
+  device had put two on some. A workgroup's two go to the two SIMDs of a compute unit: 0.213 ms for 0.333 at 512 positions
+  and 0.350 for 0.453 at 1,024 (one job). Four of them share the two SIMDs.
+- **The rows in five shares**, 17 tiles as 4, 4, 3, 3 and 3: 160 workgroups for 1,024 positions and 320 for 2,048, two and
+  four for each of 80 compute units. For Flash-Next's 324 rows that is `5x2`: 0.330, 0.518 and 0.958 ms for the placed
+  kernel's 0.366, 0.565 and 1.110. Another card has other compute units: `engine tune` races five forms.
+- **A tile of positions' five shares one after another**, not a share's positions: their input then comes from VRAM once.
+  0.348 ms for 0.387 at 1,024 positions, 0.673 for 0.698 at 2,048 (one job). The largest share is another one's turn at each
+  tile; without that a compute unit got shares of one size (0.719).
+- **The sums as floats.** Each limb's int32 sum is begun at the bits of 1.5 2^23, which makes it that number plus the sum
+  as an f32: 0.340 ms for 0.343. The placed kernels had no gain from it (`docs/negative-results.md`).
+
+At 2,048 positions the kernel with the input's reads left out took 0.595 ms for 0.697, with the codes' 0.640, with the
+outputs' sums 0.644, with all but the products 0.490; with the input read from the same 8 MB for every position, 0.611.
+
+### The turns
+
+`kbench mma mixer`, the four kernels of a mixer after 128 MB of other reads, ms (each kernel's own time from runs with the
+clock between them):
+
+| positions | at once: all four | the norm, the down product | in turns of 1,024: all four | the norm, the down product |
+|---|---|---|---|---|
+| 1,792 | 1.319 | 0.263, 0.625 | 1.346 | 0.272, 0.635 |
+| 1,856 | 1.362 | 0.274, 0.694 | 1.382 | 0.281, 0.670 |
+| 1,920 | 1.451 | 0.288, 0.724 | 1.410 | 0.291, 0.648 |
+| 1,984 | 1.589 | 0.302, 0.875 | 1.431 | 0.299, 0.649 |
+| 2,048 | 1.770 | 0.319, 0.986 | **1.465** | 0.308, 0.659 |
+| 2,048, the placed kernel | 1.754 | 0.317, 0.974 | 1.619 | 0.309, 0.807 |
+
+So a piece whose normed streams take more than 60 MB goes in turns (`held::turns_past`: 1,831 positions here), and a shorter
+one at once. In turns of 512 the four took 1.703 ms, of 256 2.535: too few workgroups for the card. The low-rank step and the up
+product, whose kernel reads the streams again, gain nothing from turns, and take the whole piece in the engine. A
+turn's write-back is the same kernel with the first position as a constant, and its down product the same with the first
+position and the most of them, all on the piece's own buffers. The n-gram layer's first mixer, whose update stands between
+the two kernels, keeps them whole.
+
+### The read
+
+Kernel by kernel, us a position of the 16,384 tokens:
+
+| | before | the kernel alone (`KEYHOLE_MIXER_TURNS=0`) | with the turns |
+|---|---|---|---|
+| the layers up to their picks and the shared expert | 298.78, 300.31 | 297.03 | 290.34, 291.01 |
+| the mixers' down products | 40.19, 40.11 | 37.97 | 30.37, 30.40 |
+| the write-backs with their norms | 14.19, 14.22 | 14.23 | 13.86, 13.89 |
+
+Of the two Q8_0 products left on the units, the one of 45.3 us is `ssm_out` and `attn_output` (2,048 rows of 4,096), not
+changed here. The kernels on the units now have their markers for a name in these lines.
+
+The speeds, tok/s, a line for each rig job, its runs in alternation:
+
+| read | before | after |
+|---|---|---|
+| 16,384 tokens | 1,985.74, 2,077.73, 2,079.72, 1,990.82 | 1,978.96, 2,115.54, 2,113.43, 2,042.65 |
+| | 1,989.76, 2,068.15, 2,010.81 | 2,087.54, 2,099.75, 2,071.32 |
+| | 2,040.81, 2,015.52 | 2,102.43, 2,110.25 |
+| 100,000 tokens at 131,072 | 2,130.58 | 2,160.83 |
+| | 2,124.00 | 2,133.54 |
+
+(The first line's build had the same kernels and turned pieces of more than 1,536 positions; these have 2,048.) Each run of
+16,384 tokens waits 0.05 to 0.23 s of its 8 for the drive, which is most of the spread. The long read gains less than
+the 8.8 us a position would give (1.9%): 0.9% over its two pairs. Why was not looked into.
+
+### The bits
+
+- `kbench mma held`: every output of pieces of 2,048 and 677 the placed kernel's, in every form, for 260 rows of 8,192 (the
+  file's) and 324 of 10,240 (made up). `mma::held::tests` holds the kernels against the CPU's arithmetic (`mma::check`) in six
+  forms, for 260, 324 and 256 rows, runs that end inside a workgroup, outputs in a wider row, and a run in turns.
+- The first 8,830 tokens of the long prompt and 16 tokens written (`--ctx 32768 --vram-gb 9 --ram-gb 16 --save RUN.bin`, without
+  `KEYHOLE_REJECT` to `KEYHOLE_PARK`): the saved file's SHA-256 begins `8decd1a4b93a7657` with the engine before, with this build
+  twice, with `KEYHOLE_MIXER_TURNS=0` and with `KEYHOLE_MMA_HELD=0`. Its pieces of 2,048 go in turns.
+- The gates: UD-IQ4_XS `ccedd55e2892fec9` a token at a time and with `--batch 46`. With every product in the long pieces' kernels
+  (`KEYHOLE_MMA_FROM=16 ... --batch 46 --long 1`) UD-IQ4_XS `8f8134b1e8640777`, and with `KEYHOLE_MMA_FLOATS=0`
+  `4bfc8bdcc1a1ae7e`; UD-Q5_K_M `4571eb81cb520eb3`; the 8-bit file `3b5addfe27f26683`; Flash-Next `de6f68694a8b33ab`: the hashes of
+  record, all picks the lab's. These runs of 46 positions never go in turns; the read above does.
+- `cargo test --release --offline --manifest-path engine/Cargo.toml`: 338 and 13 passed, 0 failed, 1 ignored.
+
+### A tune
+
+A tune's list may name a form for these products (`q8@8192:few=held4x2`), and the search races five beside the placed
+shapes on any AMD card whose threads hold the matrices as written. Nothing that a saved tune is held against has changed: the
+rule's shapes and the defaults' texts are as they were (`mma::tests::placed_words_as_before`), so a saved tune stands, and one
+that names a placed shape for these products keeps it. On this card the race took the new kernel as the default and proposed
+nothing; with `KEYHOLE_MMA_HELD=0`, as on an AMD card that does not take it unasked, `held4x2` won its race (0.3 us a position
+for 0.4), 5.8% of the units' time, short of the 8% that a long piece's 2% asks for where the other products are in f32.
+
+### Not done, not checked
+
+- Any card but the RX 7900 GRE. RDNA3's others take the kernel and the turns unmeasured; the RX 7900 XT's and XTX's last
+  caches are larger, and there a piece of 2,048 may be better whole (at 1,792 positions, where the streams fit this card's,
+  the turns cost 2% of a mixer). RDNA4's and the integrated GPUs keep the placed kernels.
+- Flash-Next's read with them: its gate and its product's size in kbench alone.
+- A load with two sets of shapes (the tune's verdict) keeps a piece's positions together.
+- The other files' reads, the app's configuration, reads past 100,000 tokens and Linux.

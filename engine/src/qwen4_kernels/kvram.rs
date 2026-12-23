@@ -493,6 +493,39 @@ pub fn gather() -> String {
     GATHER.to_string()
 }
 
+/// The rows of blocks one behind another out of a layer's keys or values, each from its slot in the cache or in the pool,
+/// into `out`, for a context that is saved (qwen4/saved.rs): `which` has the first block and the block of `out` that takes
+/// it. Copied one by one instead, 65,000 blocks took a second. VEC: the vec4s of a block. A workgroup a block, all of them
+/// filed. Dispatch (blocks).
+const SAVE: &str = r#"
+override VEC: u32;
+const POOL = 0x40000000u;
+
+@group(0) @binding(0) var<uniform> which: vec4<u32>;
+@group(0) @binding(1) var<storage, read> table: array<u32>;
+@group(0) @binding(2) var<storage, read> rows: array<vec4<u32>>;          // [slot] in VRAM
+@group(0) @binding(3) var<storage, read> pool: array<vec4<u32>>;          // [slot in the pool] in RAM
+@group(0) @binding(4) var<storage, read_write> out: array<vec4<u32>>;     // [block] in RAM
+
+@compute @workgroup_size(64)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let t = table[which.x + group.x];
+    let at = (t & ~POOL) * VEC;
+    let to = (which.y + group.x) * VEC;
+    for (var i = lane; i < VEC; i += 64u) {
+        if ((t & POOL) != 0u) {
+            out[to + i] = pool[at + i];
+        } else {
+            out[to + i] = rows[at + i];
+        }
+    }
+}
+"#;
+
+pub fn save() -> String {
+    SAVE.to_string()
+}
+
 /// Workgroups `gather` is dispatched with.
 pub const GATHER_GROUPS: u32 = 256;
 

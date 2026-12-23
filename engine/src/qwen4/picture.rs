@@ -61,16 +61,42 @@ impl Qwen4 {
     /// The pictures of the sequence, in order and apart (docs/qwen4-vision.md section 6): what
     /// the runs from here on read at their places (`pictured`). They stand until the next
     /// call; a place already run keeps what it was run with, so the caller goes back
-    /// (`rewind`) before a place whose picture changes.
+    /// (`rewind`) before a place whose picture changes. One whose places are all run already may come without rows.
     pub fn see(&mut self, pictures: Vec<Picture>) {
         let apart = pictures.windows(2).all(|w| w[0].at + w[0].nx * w[0].ny <= w[1].at);
-        assert!(apart && pictures.iter().all(|p| p.rows.len() == p.nx * p.ny * self.d), "pictures out of order, or rows of another size than their grids");
+        let whole = |p: &Picture| p.rows.len() == p.nx * p.ny * self.d || (p.rows.is_empty() && p.at + p.nx * p.ny <= self.pos);
+        assert!(apart && pictures.iter().all(whole), "pictures out of order, or rows of another size than their grids");
         self.pictures = pictures;
     }
 
     /// The device the model runs on, for the vision encoder between two of its runs.
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
+    }
+
+    /// Where the sequence's pictures that begin before `pos` stand, [first place, columns, rows] each: what a parked
+    /// context keeps of them (park.rs), their rows being in its keys and values.
+    pub(super) fn places_upto(&self, pos: usize) -> Vec<[usize; 3]> {
+        self.pictures.iter().filter(|p| p.at < pos).map(|p| [p.at, p.nx, p.ny]).collect()
+    }
+
+    /// The rotary table's rows that the runs after a context taken back read of places before their own, written as
+    /// those places stand among its `pictures` (`places_upto`): of the block of four that the context ends in, at each
+    /// of `ends` (its end and its checkpoints, where it may go back to), since a block's pooled key is turned by its
+    /// first place once its last is run (k::IDX_POOL). Another conversation's runs may have written them otherwise
+    /// (`pictured`). Keys are filed turned, so no run reads the row of an older place. Nothing is written while no
+    /// picture has been seen since the load, this context's own included: the table is then a text's.
+    pub(super) fn turn_ends(&mut self, pictures: &[[usize; 3]], ends: impl Iterator<Item = usize>) {
+        self.turned |= !pictures.is_empty();
+        if !self.turned {
+            return;
+        }
+        let pictures: Vec<Picture> = pictures.iter().map(|&[at, nx, ny]| Picture { at, nx, ny, rows: Default::default() }).collect();
+        for end in ends.filter(|end| end % 4 != 0) {
+            let from = end / 4 * 4;
+            let rows: Vec<f32> = (from..end).flat_map(|s| rope_row(&self.turns, rotary(&pictures, s)).collect::<Vec<_>>()).collect();
+            self.gpu.queue.write_buffer(&self.rope, (from * 2 * self.turns.len() * 4) as u64, bytes(&rows));
+        }
     }
 
     /// What a picture changes in a run of `tokens` from the current position (`see`): at its

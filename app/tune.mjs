@@ -55,7 +55,7 @@ export function inspectTune({ program, model, env, cwd }) {
 export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars, env = v => ({ ...process.env, ...v }), running = () => false, pc = () => null, tell = () => {}, say = () => {} }) {
     // job: { word, file, check, state, since, step, card, said, verdict, done, error, report, abort }: `state` waiting (for
     // the engine to stop and the rig), running, done, stopped or error; `step` the last progress event (searching or
-    // deciding, its done and total), `card` the start event's card, `verdict` and `done` the engine's events.
+    // deciding, its done and total, and whether it is of a second judging: `again`), `card` the start event's card, `verdict` and `done` the engine's events.
     let job = null, under = Promise.resolve(), files = {}, looking = null, more = false, forgetting = false, starting = false;
     // `starting`: a tune's checks are under way (the rig's holder, the battery: PowerShell takes up to 10 s), and nothing
     // else may begin meanwhile.
@@ -136,7 +136,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
             const ran = await tuneRun({ program: engine, args: tuneArgs(p.args, { check: job.check }), env: p.env, cwd: root, folder: stops, signal: abort.signal, rig,
                 heard: e => {
                     if (e.event === "start") Object.assign(job, { card: e.card, said: e.said, startEvent: e });
-                    else if (e.event === "searching" || e.event === "deciding") job.step = { event: e.event, done: e.done, total: e.total, unit: e.unit, step: e.step, steps: e.steps };
+                    else if (e.event === "searching" || e.event === "deciding") job.step = { event: e.event, done: e.done, total: e.total, unit: e.unit, step: e.step, steps: e.steps, again: e.again === true };
                     else if (e.event === "verdict") job.verdict = e;
                     else if (e.event === "done") job.done = e;
                     else if (e.event === "error") job.error = e.message;

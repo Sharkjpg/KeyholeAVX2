@@ -189,7 +189,8 @@ off by a normal share), `cargo test --release --offline --manifest-path engine/C
 
 The decision and its sentences (cli/tune.rs, `a_verdict_comes_to_a_state`): a part kept with the other undecided keeps
 that part's entries and says `...; reading could not be told from 2% and keeps its defaults`; a gain in one part with a
-clear loss in the other keeps nothing and writes `checked`; an undecided part with nothing kept writes nothing.
+clear loss in the other keeps nothing and writes `checked` (since 2026-12-23 the part that gained is judged once more alone:
+"Judged once more", below); an undecided part with nothing kept writes nothing.
 
 On this PC, `tune` three times (each in a rig job of its own, `KEYHOLE_TUNE_FILE` in a scratch folder, the command of
 "The runs" above):
@@ -479,6 +480,56 @@ AMD's as before.
 whether the 880M gives 0x150E; the files under 4 bits other than UD-IQ2_XXS, whose step's and read's entries match their
 kernels only where those have the same packing and shape; a session's speed at the clock (the gains above are of the
 GPU's own time, which is not all of a token's).
+
+## Judged once more: the part that gains, where another loses (2026-12-23)
+
+A Radeon 880M was tuned three times on UD-IQ4_XS (the table above): reading gained 27.0%, 24.9% and 27.8% of the GPU's time,
+writing lost 4.1%, 0.6% and 4.8%, and in the two runs where writing's loss was clear nothing was kept. The verdict judges the
+defaults against one set, every proposal in place, so a loss may come of a part's own shapes or of the set as a whole, and
+what gained was never run without what lost.
+
+Now, where one part clearly lost (the interval of its gain at or under -2%) and another clearly gained (kept by the rule of
+"A verdict decided by its intervals"), the verdict runs once more as a process of its own, a load and a session, with the
+entries of the parts that gained alone over the defaults (`Judgment::alone` and `Decision::of` in engine/src/cli/tune.rs).
+They are kept where they still gain and nothing clearly loses then, and the tune file gets that second judging's gains;
+where something loses again, or the gain is not there, the defaults are best here; where the gain cannot be told from 2%,
+nothing is written. A part whose shapes are not judged again runs the defaults in every arm: it may be left undecided, and
+keeps nothing whatever it measures. `--check` does the same with a saved tune. The bits are compared in both judgings.
+
+**A run that judges twice**, on this PC as a card of a maker with no set of its own (`KEYHOLE_TEST_CARD=8086:56a0`, "Other
+cards, stood in for on this one", above: the defaults are the kernels as built, so AMD's read shapes gain), its proposals
+given by hand in the search's place, eight of AMD's read shapes and three shapes of a written token's largest products slower
+than the kernels as built (`KEYHOLE_TEST_PROPOSE`, of the `tune-test` build alone):
+
+```
+export KEYHOLE_TEST_CARD=8086:56a0 KEYHOLE_TUNE_FILE=$S/tune.json
+export KEYHOLE_TEST_PROPOSE="read:q4k@2048=1x1x16g512/w8/from16;read:q5k@2048=1x1x16g512/w8/from16;read:q6k@2048=1x1x16g512/w8/from16;read:q6k@4096=1x1x16g512/w8/from16;read:q5k@512=1x1x16g512/w8/from16;read:q8@256=8x4x8;read:q8@2048=16x4x8g128;read:q8@4096=32x4x8g128/exp;step:q6k:248320x2048=4x2;step:q5k:12288x2048=4x2;step:q6k:9216x2048=4x2"
+$ET tune $MUX --json --head $HEAD4Q --ctx 32768 --ram-gb 16
+```
+
+| judging | step of steps | writing | reading |
+|---|---|---:|---:|
+| every proposal in place | 2 of 2 | -10.1% (noise 0.7%), 134 runs | +9.8% (noise 1.6%), 18 runs |
+| reading's shapes alone | 3 of 3 | -0.1% (noise 0.4%), 134 runs | +10.1% (noise 1.4%), 18 runs |
+
+104.1 s in all, no search among them. The bits were the same under both sets in each. The end: `kept: the shapes of reading
+alone, judged again: writing -0.1% (noise 0.4%), reading +10.1% (noise 1.4%) of the GPU's time saved; writing clearly lost
+with every shape in place (writing -10.1% (noise 0.7%), reading +9.8% (noise 1.6%)) and keeps its defaults`, `state` `tuned`,
+the eight read entries in the tune file and none of the three others. By the rule before, nothing would have been kept.
+
+**A stop during the second judging** (the same command, the file `KEYHOLE_STOP` names made at its sixth progress line):
+`{"event":"error","message":"stopped during the verdict: nothing changed","stopped":true,"exit_code":1}` 1.4 s after, the tune
+file the same bytes, no engine left.
+
+**Tests.** `a_verdict_comes_to_a_state` (cli/tune.rs): a second judging is asked for only of a clear loss beside a clear
+gain, and of the parts that gained; kept, lost again, no gain any more and could not tell, each with its sentence.
+`a_verdict_s_line_has_every_field`: every field on every verdict line, `first` null where it judged once. `node
+app/tests/tune.mjs` and `node app/tests/cli.mjs`, on a scripted engine: a third step whose count begins anew, the report with
+both judgings, a re-check of two steps, a stop during the second judging that changes nothing.
+
+**Not checked**: an 880M, or any card where a search's own proposals lose in one part and gain in another; a second judging
+of `--check` on a GPU (its steps are checked on the scripted engine); one with the long pieces among the parts, but in the
+unit tests; how often noise alone brings a second judging about.
 
 ## Through keyhole-cli
 

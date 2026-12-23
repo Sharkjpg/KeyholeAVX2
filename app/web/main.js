@@ -3,11 +3,12 @@
 // the engine's panel) and screens/ (the engine, the models, the settings); this file starts them and hands them the
 // host's events.
 import { apply, call, listen } from "./state.js";
+import { drawAgain } from "./ui/again.js";
 import { composer, drawComposer, focusBox } from "./ui/composer.js";
 import { el } from "./ui/dom.js";
-import { jobWords, running, seconds } from "./ui/items.js";
+import { forget, jobWords, running, seconds } from "./ui/items.js";
 import { drawLine, soon } from "./ui/line.js";
-import { change, chatHead, drawHead, drawLog, log, place, runningRows, strips } from "./ui/log.js";
+import { change, chatHead, drawHead, drawLog, log, place, runningRows, strips, trim } from "./ui/log.js";
 import { divider, heard, live, pane, unsaved } from "./pane/pane.js";
 import { page, post, redraw } from "./ui/page.js";
 import { drawRail, rail } from "./ui/rail.js";
@@ -39,7 +40,7 @@ redraw.focus = focusBox;
 // item. The bars and the screens are drawn again for every event but those of the conversation's items.
 const touched = new Map();
 function flush() {
-    change(() => { for (const [n, how] of touched) place(n, how); });
+    change(() => { trim(); for (const [n, how] of touched) place(n, how); drawAgain(); });
     touched.clear();
     live(); // a file the model writes, shown in the pane as it comes
     drawTop(); // the engine's word follows the conversation's items too: a question, a note on making room
@@ -59,6 +60,7 @@ function on(e) {
     if (e.type === "state") { drawHead(); drawRail(); drawLog(); drawComposer(); redraw.marks?.(); if (document.activeElement === document.body) focusBox(); }
     else if (n !== undefined) {
         if (e.type === "patch" && e.patch.state) e.patch.state === "running" ? running.set(st.chat.items[n].id, Date.now()) : running.delete(st.chat.items[n].id); // a call's start, kept while it runs
+        if (e.type === "again") forget(n);
         touch(n, e.type === "delta" ? "grew" : e.type === "patch" && Object.keys(e.patch).join() === "end" ? "end" : "whole");
         if (asking) said.textContent = "The model asks for your permission.";
         return soon();
@@ -72,7 +74,8 @@ function on(e) {
     }
     else if (e.type === "status") { redraw.blank(); drawComposer(); }
     else if (e.type === "chats") { drawRail(); drawHead(); }
-    else if (e.type !== "turn") { drawHead(); drawRail(); drawComposer(); } // allow, app
+    else if (e.type !== "turn" && e.type !== "last") { drawHead(); drawRail(); drawComposer(); } // allow, app
+    if (e.type !== "turn" && !touched.size) drawAgain(); // items yet to be drawn: with them, at the next frame
     drawTop();
     drawScreens(); // before the right bar, which folds away over a screen: the first state chooses the screen the window opens on
     drawSide();
