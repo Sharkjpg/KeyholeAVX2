@@ -437,19 +437,32 @@ impl Glm {
             let kl = c.key_len();
             let qk = c.nope + c.rope;
             let mut heads_out: Vec<Vec<f32>> = vec![vec![0f32; c.heads * c.v_dim]; n];
-            for hd in 0..c.heads {
-                // The heads' absorbed queries, a matrix product over the batch.
-                let nopes: Vec<Vec<f32>> = q.iter().map(|q| q[hd * qk..hd * qk + c.nope].to_vec()).collect();
-                let absorbed = many(&l.k_b[hd], &nopes);
-                let mut lat: Vec<Vec<f32>> = Vec::with_capacity(n);
-                for t in 0..n {
-                    let mut query = absorbed[t].clone();
-                    let mut pe = q[t][hd * qk + c.nope..(hd + 1) * qk].to_vec();
-                    rope.rotate(&mut pe, start + t);
-                    query.extend(pe);
-                    lat.push(attend(&query, &keys[..(start + t + 1) * kl], kl, c.kv_rank, c.kq_scale()));
-                }
-                let o = many(&l.v_b[hd], &lat);
+            // The heads on threads of their own: each head's numbers are computed as alone, so their bits do not depend
+            // on how many threads there are.
+            let keys: &[f32] = keys;
+            let per_head: Vec<Vec<Vec<f32>>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..c.heads)
+                    .map(|hd| {
+                        let (q, rope, l, c) = (&q, &rope, l, &c);
+                        scope.spawn(move || {
+                            // The head's absorbed queries, a matrix product over the batch.
+                            let nopes: Vec<Vec<f32>> = q.iter().map(|q| q[hd * qk..hd * qk + c.nope].to_vec()).collect();
+                            let absorbed = many(&l.k_b[hd], &nopes);
+                            let mut lat: Vec<Vec<f32>> = Vec::with_capacity(n);
+                            for t in 0..n {
+                                let mut query = absorbed[t].clone();
+                                let mut pe = q[t][hd * qk + c.nope..(hd + 1) * qk].to_vec();
+                                rope.rotate(&mut pe, start + t);
+                                query.extend(pe);
+                                lat.push(attend(&query, &keys[..(start + t + 1) * kl], kl, c.kv_rank, c.kq_scale()));
+                            }
+                            many(&l.v_b[hd], &lat)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for (hd, o) in per_head.iter().enumerate() {
                 for t in 0..n {
                     heads_out[t][hd * c.v_dim..(hd + 1) * c.v_dim].copy_from_slice(&o[t]);
                 }

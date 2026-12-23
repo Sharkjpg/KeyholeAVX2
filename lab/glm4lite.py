@@ -27,11 +27,15 @@ the file says `general.architecture = deepseek2`, and the graph is src/models/de
         SPLIT.exe is a small program built on llama.cpp's src/unicode.cpp that prints `unicode_split_llama3`'s pieces
         (the recipe is in results/glm47-flash.md). OUT.json (engine/fixtures/glm-pieces.json) is what
         `cargo test` holds the engine's `glm_pieces` to.
+    python -I lab/glm4lite.py texts LLAMA-TOKENIZE.exe MODEL.gguf OUT.bin
+        The same texts as `pieces` (no WikiText, so no pyarrow) cut into tokens by llama.cpp's tool on MODEL's own
+        vocabulary, as the engine's sequence files: `engine tokcheck MODEL.gguf OUT.bin` compares the engine's tokenizer.
     python -I lab/glm4lite.py selfcheck
 
 A run of a 17.5 GB file reads every layer's fixed weights and four experts' worth of each layer per position, through a
 memory map; on the reference PC that is a few seconds a position (not measured yet).
 """
+import json
 import os
 import struct
 import sys
@@ -294,6 +298,28 @@ def pieces(split_exe, out):
     print(f"{len(texts)} texts ({len(GLM_TEXTS)} of glm4lite.py's own) cut by llama.cpp's llama3 split into {out}")
 
 
+def texts(tool, model, out):
+    import subprocess
+    import tempfile
+    lab = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, lab)
+    import qwenfixture
+    decode = qwenfixture.decoder(model)
+    all_texts = GLM_TEXTS + qwenfixture.TEXTS + qwenfixture.repo_chunks()
+    seqs = []
+    with tempfile.TemporaryDirectory() as tmp:
+        f = os.path.join(tmp, "text.txt")
+        for t in all_texts:
+            with open(f, "wb") as fh:
+                fh.write(t.encode("utf-8"))
+            printed = subprocess.run([tool, "-m", model, "-f", f, "--ids", "--no-bos", "--no-escape", "--log-disable"],
+                                     capture_output=True, encoding="utf-8", errors="replace", check=True).stdout
+            seqs.append(json.loads([line for line in printed.splitlines() if line.startswith("[")][-1]))
+            assert decode(seqs[-1]) == t.encode("utf-8"), f"llama.cpp's tokens do not decode to the text: {t[:80]!r}"
+    qwenfixture.write_sequences(out, seqs)
+    print(f"{len(all_texts)} texts -> {sum(map(len, seqs))} tokens in {out}; each decodes to its text")
+
+
 def selfcheck():
     m = Model.__new__(Model)
     m.dt, m.base, m.eps = np.float32, 1000000.0, 1e-5
@@ -323,6 +349,8 @@ def main(argv):
         compare(argv[1], argv[2], int(argv[3]), t)
     elif argv[:1] == ["pieces"] and len(argv) == 3:
         pieces(argv[1], argv[2])
+    elif argv[:1] == ["texts"] and len(argv) == 4:
+        texts(argv[1], argv[2], argv[3])
     elif argv[:1] == ["selfcheck"]:
         selfcheck()
     else:

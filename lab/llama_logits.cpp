@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <algorithm>
+#include <thread>
 int main(int argc, char ** argv) {
     if (argc < 4) { fprintf(stderr, "usage: dump_logits MODEL TOKENS OUT [batch]\n"); return 2; }
     FILE * f = fopen(argv[2], "rb"); std::vector<llama_token> toks; unsigned u;
@@ -17,7 +19,9 @@ int main(int argc, char ** argv) {
     llama_model * model = llama_model_load_from_file(argv[1], mp);
     if (!model) { fprintf(stderr, "load failed\n"); return 1; }
     auto cp = llama_context_default_params();
-    cp.n_ctx = 4096; cp.n_batch = 4096; cp.n_ubatch = 4096; cp.n_threads = 4; cp.n_threads_batch = 4;
+    nb = std::min(nb, 2048);
+    cp.n_ctx = (uint32_t) std::max<size_t>(toks.size() + 16, 256); cp.n_batch = nb; cp.n_ubatch = nb;
+    cp.n_threads = cp.n_threads_batch = (int) std::max(1u, std::thread::hardware_concurrency());
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     if (getenv("KV16") == nullptr) { cp.type_k = GGML_TYPE_F32; cp.type_v = GGML_TYPE_F32; }
     llama_context * ctx = llama_init_from_model(model, cp);
