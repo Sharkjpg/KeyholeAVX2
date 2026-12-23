@@ -1,6 +1,6 @@
 //! Text -> tokens: byte-level BPE from the vocabulary, merges and token types in the model file, with the
 //! pre-tokenizer it names (`tokenizer.ggml.pre`): `qwen35` for Qwen3.8-Flash-Next, `qwen4`
-//! for Qwen4-35B-A3B, `glm4` for GLM-4.7-Flash. Written to give what llama.cpp gives.
+//! for Qwen4-35B-A3B, `glm4` for GLM-4.7-Flash, `tekken` and `tekken-num3` for NemoChonk-Nano. Written to give what llama.cpp gives.
 //!
 //! The model file of Flash-Next asks for NFC normalization (`tokenizer.ggml.normalizer.nfc`); llama.cpp
 //! applies it to SentencePiece-unigram vocabularies only, not to BPE, and neither does this tokenizer:
@@ -12,6 +12,8 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::Mutex;
 
 mod letters;
+mod tekken;
+mod tekken_cats;
 
 pub struct Tokenizer {
     ids: HashMap<String, u32>,  // token as stored (GPT-2 style) -> number
@@ -177,7 +179,7 @@ fn pieces_each_by(text: &str, each: &mut dyn FnMut(&str), marks: bool, digits: u
 
 /// The pre-tokenizers the engine cuts text as (`Tokenizer::new`): the file's `tokenizer.ggml.pre`, and whether it keeps a
 /// run of letters and marks whole (qwen4).
-const PRE: [&str; 3] = ["qwen35", "qwen4", "glm4"];
+const PRE: [&str; 5] = ["qwen35", "qwen4", "glm4", "tekken", "tekken-num3"];
 
 /// Whether `Tokenizer::new` can make the tokenizer of the model in `g`: a vocabulary and its merges, and a pre-tokenizer
 /// the engine knows (`PRE`). Said in words where not, before anything loads: `new` panics on such a file, and a server
@@ -188,8 +190,8 @@ pub fn check(g: &Gguf) -> Result<(), String> {
     }
     match g.strings.get("tokenizer.ggml.pre").map(String::as_str) {
         Some(pre) if PRE.contains(&pre) => Ok(()),
-        Some(pre) => Err(format!("the model file's pre-tokenizer (tokenizer.ggml.pre) is \"{pre}\", which the engine does not know: it cuts text as {} (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's and GLM-4.7-Flash's)", PRE.join(" or "))),
-        None => Err(format!("the model file names no pre-tokenizer (tokenizer.ggml.pre): the engine cuts text as {} (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's and GLM-4.7-Flash's)", PRE.join(" or "))),
+        Some(pre) => Err(format!("the model file's pre-tokenizer (tokenizer.ggml.pre) is \"{pre}\", which the engine does not know: it cuts text as {} (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's, GLM-4.7-Flash's and NemoChonk-Nano's)", PRE.join(" or "))),
+        None => Err(format!("the model file names no pre-tokenizer (tokenizer.ggml.pre): the engine cuts text as {} (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's, GLM-4.7-Flash's and NemoChonk-Nano's)", PRE.join(" or "))),
     }
 }
 
@@ -208,6 +210,9 @@ impl Tokenizer {
             Some("qwen4") => (qwen_pieces_each as fn(&str, &mut dyn FnMut(&str)), true),
             // GLM-4.7-Flash: llama.cpp sets ignore_merges for `glm4` (llama-vocab.cpp).
             Some("glm4") => (glm_pieces_each as fn(&str, &mut dyn FnMut(&str)), true),
+            // NemoChonk-Nano: llama.cpp sets ignore_merges for both tekken splits.
+            Some("tekken") => (tekken::tekken_each as fn(&str, &mut dyn FnMut(&str)), true),
+            Some("tekken-num3") => (tekken::tekken_num3_each as fn(&str, &mut dyn FnMut(&str)), true),
             _ => unreachable!("`check` takes no other pre-tokenizer"),
         };
         let longest = g.tokens.iter().map(|t| t.chars().count()).max().unwrap_or(1); // a vocabulary character is a byte
@@ -404,7 +409,7 @@ mod tests {
             assert_eq!(check(&g), Ok(()));
         }
         g.strings.insert("tokenizer.ggml.pre".into(), "llama-bpe".into());
-        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or glm4 (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's and GLM-4.7-Flash's)");
+        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or glm4 (Qwen4-35B-A3B's, Qwen3.8-Flash-Next's, GLM-4.7-Flash's and NemoChonk-Nano's)");
         g.strings.remove("tokenizer.ggml.pre");
         assert!(check(&g).unwrap_err().starts_with("the model file names no pre-tokenizer"));
         g.merges.clear();

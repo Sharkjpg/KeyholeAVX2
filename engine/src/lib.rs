@@ -39,6 +39,7 @@ pub mod gguf;
 pub mod glm4lite;
 pub mod nemochonk;
 pub mod copydraft;
+pub mod litechat;
 pub mod litegpu;
 pub mod gpu;
 pub mod json;
