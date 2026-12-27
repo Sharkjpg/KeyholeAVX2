@@ -12,7 +12,7 @@
 //! played again").
 //!
 //! wgpu 24 gives no raw handle of a pipeline, a bind group or a buffer. The engine makes the Vulkan device itself
-//! (`Gpu::new`), so `watched` puts functions of its own in place of eight of the device's: each calls the driver's
+//! (`Gpu::new`), so `watched` puts functions of its own in place of nine of the device's: each calls the driver's
 //! and notes what it was given. So the engine knows which buffers a descriptor set binds, which of its bindings a
 //! kernel may write (its SPIR-V says it of the others: NonWritable), and, while a tape runs on a thread (`taped`),
 //! the pipeline, layout and set of every dispatch wgpu records there. The kernels are those wgpu made: none is
@@ -25,13 +25,19 @@
 //! have been used through wgpu before a reel uses it: one that wgpu has not seen used it would clear at its first use.
 //! And what a reel runs on must live as long as the reel: it keeps the bind groups, which keep their buffers; the
 //! pipelines are the caller's to keep.
+//!
+//! A run whose steps the CPU decides on the way, as NemoChonk-Nano's long runs are (nemo/card/long.rs), goes as a `Stream`: each step
+//! gets its barrier, or none, as it comes, in as many submissions as the run takes. And there the submissions need not wait for each
+//! other. wgpu has every submission wait for the one before it by a semaphore, which leaves the GPU without work for 0.15 ms each time
+//! (an RX 7900 GRE under Windows), though the commands of a queue are in one order and a barrier reaches over all submissions before
+//! it. Between `Gpu::loose` and `Gpu::tight` the ninth function, the one that submits, takes those semaphores out.
 
 use crate::gpu::Gpu;
 use ash::vk;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Whether written runs go as reels (module documentation); KEYHOLE_RAW_RUNS=0: through wgpu, as before.
 pub fn wanted() -> bool {
@@ -49,12 +55,13 @@ struct Driver {
     dispatch: vk::PFN_vkCmdDispatch,
     copy: vk::PFN_vkCmdCopyBuffer,
     fill: vk::PFN_vkCmdFillBuffer,
+    submit: vk::PFN_vkQueueSubmit,
 }
 
 impl Driver {
     /// Where they are, to tell another device's from the first one's.
-    fn at(&self) -> [usize; 8] {
-        [self.module as usize, self.pipelines as usize, self.update as usize, self.pipeline as usize, self.sets as usize, self.dispatch as usize, self.copy as usize, self.fill as usize]
+    fn at(&self) -> [usize; 9] {
+        [self.submit as usize, self.module as usize, self.pipelines as usize, self.update as usize, self.pipeline as usize, self.sets as usize, self.dispatch as usize, self.copy as usize, self.fill as usize]
     }
 }
 
@@ -81,6 +88,18 @@ struct Noted {
     modules: HashMap<vk::ShaderModule, u64>,
     kernels: HashMap<vk::Pipeline, u64>,
     sets: HashMap<vk::DescriptorSet, Vec<(u32, Place)>>,
+    /// The queues whose submissions do not wait for each other now.
+    loose: HashMap<vk::Queue, Loose>,
+}
+
+/// Where a queue stands between `Gpu::loose` and `Gpu::tight`: how its next submission hangs together with those around it.
+#[derive(Clone, Copy, PartialEq)]
+enum Loose {
+    /// It waits for the one before it, and those behind it do not wait for it.
+    First,
+    Between,
+    /// It waits for none by a semaphore, and the next one waits for it: its signal comes once all before it is done.
+    Last,
 }
 
 static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
@@ -238,6 +257,36 @@ unsafe extern "system" fn fill(commands: vk::CommandBuffer, buffer: vk::Buffer, 
     (driver().fill)(commands, buffer, from, bytes, word)
 }
 
+unsafe extern "system" fn submit(queue: vk::Queue, count: u32, infos: *const vk::SubmitInfo<'_>, fence: vk::Fence) -> vk::Result {
+    let Some(now) = noted(|n| n.loose.get(&queue).copied()) else { return (driver().submit)(queue, count, infos, fence) };
+    assert!(count == 1, "wgpu gives one list a call");
+    let mut info = *infos;
+    // The numbers of the semaphore by which wgpu counts its submissions; those that chain them have none, for which it writes !0.
+    let mut next = info.p_next as *const vk::BaseInStructure<'_>;
+    while !next.is_null() && (*next).s_type != vk::StructureType::TIMELINE_SEMAPHORE_SUBMIT_INFO {
+        next = (*next).p_next;
+    }
+    if next.is_null() {
+        // A device where wgpu counts by fences: the semaphores cannot be told apart, and all stays as it is.
+        noted(|n| n.loose.remove(&queue));
+        return (driver().submit)(queue, count, infos, fence);
+    }
+    let mut numbers = *(next as *const vk::TimelineSemaphoreSubmitInfo<'_>);
+    let set = std::slice::from_raw_parts(info.p_signal_semaphores, info.signal_semaphore_count as usize);
+    let to = std::slice::from_raw_parts(numbers.p_signal_semaphore_values, numbers.signal_semaphore_value_count as usize);
+    let (kept, kept_to): (Vec<vk::Semaphore>, Vec<u64>) = set.iter().zip(to).filter(|(_, to)| **to != !0).unzip();
+    if now != Loose::Last {
+        (info.p_signal_semaphores, info.signal_semaphore_count) = (kept.as_ptr(), kept.len() as u32);
+        (numbers.p_signal_semaphore_values, numbers.signal_semaphore_value_count) = (kept_to.as_ptr(), kept_to.len() as u32);
+    }
+    if now != Loose::First {
+        (info.wait_semaphore_count, numbers.wait_semaphore_value_count) = (0, 0);
+    }
+    info.p_next = (&raw const numbers).cast();
+    noted(|n| if now == Loose::Last { n.loose.remove(&queue) } else { n.loose.insert(queue, Loose::Between) });
+    (driver().submit)(queue, 1, &info, fence)
+}
+
 /// The bindings of group 0 that a kernel's SPIR-V may write, a bit each: its storage buffers but those it names
 /// NonWritable. Every bit where the words are not understood.
 fn writes(words: &[u32]) -> u64 {
@@ -262,11 +311,11 @@ fn writes(words: &[u32]) -> u64 {
     storage.iter().filter(|v| !fixed.contains(v)).filter_map(|v| binding.get(v)).fold(0, |bits, &b| if b < 64 { bits | 1 << b } else { !0 })
 }
 
-/// `raw` with the engine's functions before eight of the driver's (module documentation); `raw` as it is where another
+/// `raw` with the engine's functions before nine of the driver's (module documentation); `raw` as it is where another
 /// device of this process has other functions than the first one's, which then runs no reels.
 pub fn watched(instance: &ash::Instance, raw: ash::Device) -> (ash::Device, bool) {
     let f = raw.fp_v1_0();
-    let own = Driver { module: f.create_shader_module, pipelines: f.create_compute_pipelines, update: f.update_descriptor_sets, pipeline: f.cmd_bind_pipeline, sets: f.cmd_bind_descriptor_sets, dispatch: f.cmd_dispatch, copy: f.cmd_copy_buffer, fill: f.cmd_fill_buffer };
+    let own = Driver { module: f.create_shader_module, pipelines: f.create_compute_pipelines, update: f.update_descriptor_sets, pipeline: f.cmd_bind_pipeline, sets: f.cmd_bind_descriptor_sets, dispatch: f.cmd_dispatch, copy: f.cmd_copy_buffer, fill: f.cmd_fill_buffer, submit: f.queue_submit };
     if DRIVER.get_or_init(|| own).at() != own.at() {
         return (raw, false);
     }
@@ -280,6 +329,7 @@ pub fn watched(instance: &ash::Instance, raw: ash::Device) -> (ash::Device, bool
             b"vkCmdBindDescriptorSets" => sets as vk::PFN_vkCmdBindDescriptorSets as *const c_void,
             b"vkCmdDispatch" => dispatch as vk::PFN_vkCmdDispatch as *const c_void,
             b"vkCmdFillBuffer" => fill as vk::PFN_vkCmdFillBuffer as *const c_void,
+            b"vkQueueSubmit" => submit as vk::PFN_vkQueueSubmit as *const c_void,
             b"vkCmdCopyBuffer" => copy as vk::PFN_vkCmdCopyBuffer as *const c_void,
             // Safety: the device is the instance's, and the name one of Vulkan's own.
             _ => unsafe { instance.get_device_proc_addr(handle, name.as_ptr()) }.map_or(std::ptr::null(), |f| f as *const c_void),
@@ -405,6 +455,9 @@ pub struct Reel {
     _copied: Vec<wgpu::Buffer>,
 }
 
+/// The two sides of a barrier over all.
+const ALL: (vk::PipelineStageFlags, vk::AccessFlags) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_WRITE);
+const SEES: (vk::PipelineStageFlags, vk::AccessFlags) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::from_raw(vk::AccessFlags::MEMORY_READ.as_raw() | vk::AccessFlags::MEMORY_WRITE.as_raw()));
 const KERNELS: vk::PipelineStageFlags = vk::PipelineStageFlags::COMPUTE_SHADER;
 const COPIES: vk::PipelineStageFlags = vk::PipelineStageFlags::TRANSFER;
 
@@ -422,6 +475,29 @@ struct Reeling {
 }
 
 impl Reeling {
+    fn new() -> Reeling {
+        let way = |name: &str| std::env::var_os("KEYHOLE_RAW_BARRIERS").is_some_and(|v| v == name);
+        Reeling { list: vec![], places: vec![], read: vec![], written: vec![], stages: vk::PipelineStageFlags::empty(), after: false, every: way("every"), whole: way("all"), counts: [0; 2] }
+    }
+
+    /// A kernel, copy or clear, behind the barrier that it needs. `now`: what is bound.
+    fn does(&mut self, u: &Use, now: &mut (vk::Pipeline, vk::PipelineLayout, vk::DescriptorSet)) {
+        self.orders(if u.kernel.is_some() { KERNELS } else { COPIES }, &u.read, &u.written);
+        if let Some(at) = &u.words {
+            self.told(at);
+        }
+        if let Some(kernel) = u.kernel {
+            if now.0 != kernel.0 {
+                self.list.push(Raw::Pipeline(kernel.0));
+            }
+            if (now.1, now.2) != (kernel.1, kernel.2) {
+                self.list.push(Raw::Set(kernel.1, kernel.2));
+            }
+            *now = kernel;
+        }
+        self.list.push(u.raw);
+    }
+
     fn barrier(&mut self, from: (vk::PipelineStageFlags, vk::AccessFlags), to: (vk::PipelineStageFlags, vk::AccessFlags)) {
         self.list.push(Raw::Barrier(from, to));
     }
@@ -475,7 +551,135 @@ impl Reeling {
     }
 }
 
+impl Use {
+    /// A kernel as wgpu recorded it, whose workgroups the words that `told` copies say, where given.
+    fn kernel(n: &Noted, k: &Ran, told: Option<&Copied>) -> Use {
+        let writes = n.kernels.get(&k.pipeline).copied().unwrap_or(!0);
+        let (written, mut read): (Vec<_>, Vec<_>) = n.sets.get(&k.set).expect("a set the device was given").iter().partition(|(binding, _)| writes >> binding & 1 == 1);
+        let words = told.map(|c| Place { buffer: c.from, from: c.region.src_offset, to: c.region.src_offset + c.region.size });
+        read.extend(words.map(|at| (0, at)));
+        let place = |all: Vec<(u32, Place)>| all.into_iter().map(|(_, at)| at).collect();
+        Use { read: place(read), written: place(written), words, kernel: Some((k.pipeline, k.layout, k.set)), raw: told.map_or(Raw::Dispatch(k.groups), |c| Raw::Told(c.from, c.region.src_offset)) }
+    }
+
+    fn copy(from: vk::Buffer, to: vk::Buffer, region: vk::BufferCopy) -> Use {
+        let place = |buffer: vk::Buffer, at: u64| vec![Place { buffer, from: at, to: at + region.size }];
+        Use { read: place(from, region.src_offset), written: place(to, region.dst_offset), words: None, kernel: None, raw: Raw::Copy(from, to, region) }
+    }
+}
+
+/// A kernel on its bindings, or a copy, as the driver is given it. It keeps what it names.
+pub struct Ready {
+    used: Use,
+    _kept: (Option<wgpu::BindGroup>, Vec<wgpu::Buffer>),
+}
+
+/// The commands of a run whose steps are not known beforehand, each recorded as it comes. As in a reel one waits for those before it only where it
+/// has to, whatever submission they came in. The last of them is followed by `all`, for what comes behind the run.
+pub struct Stream {
+    r: Reeling,
+    now: (vk::Pipeline, vk::PipelineLayout, vk::DescriptorSet),
+    kept: Vec<Arc<Ready>>,
+}
+
+impl Stream {
+    /// One whose first step waits for all that the queue was given before.
+    pub fn begun() -> Stream {
+        let mut stream = Stream { r: Reeling::new(), now: Default::default(), kept: vec![] };
+        stream.all();
+        stream
+    }
+
+    /// All before this is done and seen by all behind it.
+    pub fn all(&mut self) {
+        self.r.barrier(ALL, SEES);
+        self.r.since();
+    }
+
+    pub fn step(&mut self, ready: &Arc<Ready>) {
+        self.used(&ready.used);
+        self.kept.push(ready.clone());
+    }
+
+    /// Copies from one buffer into another, which outlive the run.
+    pub fn copies(&mut self, from: vk::Buffer, to: vk::Buffer, regions: &[vk::BufferCopy]) {
+        regions.iter().for_each(|&region| self.used(&Use::copy(from, to, region)));
+    }
+
+    /// The GPU sets the event once all before is done, which does not mean that the CPU sees what it wrote.
+    pub fn tell(&mut self, event: vk::Event) {
+        self.r.list.push(Raw::Tell(event));
+    }
+
+    fn used(&mut self, u: &Use) {
+        self.r.does(u, &mut self.now);
+    }
+
+    /// What came since the last call goes into `encoder`, at this point of it.
+    pub fn into(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder) {
+        // Safety: what the commands name is kept, and the encoder is this thread's.
+        gpu.record(encoder, |raw, commands| unsafe { give(raw, commands, &self.r.list, &self.r.places) });
+        (self.r.list.clear(), self.r.places.clear());
+        self.now = Default::default(); // the next encoder's commands begin with nothing bound
+    }
+
+    /// Kernels and copies, and the barriers before them, so far.
+    pub fn counts(&self) -> [usize; 2] {
+        self.r.counts
+    }
+}
+
 impl Gpu {
+    /// A kernel on its bindings for a `Stream`. The device must be a watched one (`Gpu::reels`).
+    pub fn ready(&self, kernel: &wgpu::ComputePipeline, bind: wgpu::BindGroup, [x, y, z]: [u32; 3]) -> Ready {
+        let tape = taped(|| {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(kernel);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(x, y, z);
+            }
+            drop(enc.finish());
+        });
+        let [ran] = tape.ran[..] else { panic!("the tape has {} kernels, not one", tape.ran.len()) };
+        Ready { used: noted(|n| Use::kernel(n, &ran, None)), _kept: (Some(bind), vec![]) }
+    }
+
+    /// A copy for a `Stream`, on such a device.
+    pub fn ready_copy(&self, from: &wgpu::Buffer, at: u64, to: &wgpu::Buffer, to_at: u64, bytes: u64) -> Ready {
+        let tape = taped(|| {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            enc.copy_buffer_to_buffer(from, at, to, to_at, bytes);
+            drop(enc.finish());
+        });
+        let [copied] = tape.copied[..] else { panic!("the tape has {} copies, not one", tape.copied.len()) };
+        Ready { used: Use::copy(copied.from, copied.to, copied.region), _kept: (None, vec![from.clone(), to.clone()]) }
+    }
+
+    /// From the next submission on none waits for the one before it, but by the barriers in it, until `tight`; where the device is no watched one
+    /// they go on doing so. All of them are streams' commands, or have barriers of their own for what they use of each other's.
+    pub fn loose(&self) {
+        if self.reels {
+            noted(|n| n.loose.insert(self.queue_raw(), Loose::First));
+        }
+    }
+
+    /// Ends this by a submission without commands: the ones behind it wait as before, and so for all that came since `loose`.
+    pub fn tight(&self) {
+        let queue = self.queue_raw();
+        let last = noted(|n| {
+            let some = n.loose.remove(&queue) == Some(Loose::Between);
+            if some {
+                n.loose.insert(queue, Loose::Last);
+            }
+            some
+        });
+        if last {
+            self.submit([]);
+        }
+    }
+
     /// `acts` as a reel (module documentation). None where this device's functions are not watched.
     pub fn reel(&self, acts: Vec<Act>) -> Option<Reel> {
         if !self.reels {
@@ -517,32 +721,19 @@ impl Gpu {
         let copies = of(|a| matches!(a, Act::Copy(..)));
         let given = (of(|a| matches!(a, Act::Run(..) | Act::Told(..))), copies + of(|a| matches!(a, Act::Told(..))), of(|a| matches!(a, Act::Clear(..))));
         assert_eq!((tape.ran.len(), tape.copied.len(), tape.cleared.len()), given, "the tape has every kernel, copy and clear");
-        let all = (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_WRITE);
-        let sees = (vk::PipelineStageFlags::ALL_COMMANDS, vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE);
-        let way = |name: &str| std::env::var_os("KEYHOLE_RAW_BARRIERS").is_some_and(|v| v == name);
-        let (every, whole) = (way("every"), way("all"));
-        let mut r = Reeling { list: vec![], places: vec![], read: vec![], written: vec![], stages: vk::PipelineStageFlags::empty(), after: false, every, whole, counts: [0; 2] };
-        r.barrier(all, sees);
+        let mut r = Reeling::new();
+        r.barrier(ALL, SEES);
         // What each kernel, copy and clear reads and writes, and its command.
         let (copied, told) = tape.copied.split_at(copies);
         let (mut ran, mut copied, mut told, mut cleared) = (tape.ran.iter(), copied.iter(), told.iter(), tape.cleared.iter());
         let uses: Vec<Option<Use>> = noted(|n| {
-            let mut kernel = |words: Option<&Copied>| {
-                let k = ran.next().expect("counted above");
-                let writes = n.kernels.get(&k.pipeline).copied().unwrap_or(!0);
-                let (written, mut read): (Vec<_>, Vec<_>) = n.sets.get(&k.set).expect("a set the device was given").iter().partition(|(binding, _)| writes >> binding & 1 == 1);
-                let words_at = words.map(|c| Place { buffer: c.from, from: c.region.src_offset, to: c.region.src_offset + c.region.size });
-                read.extend(words_at.map(|at| (0, at)));
-                let place = |all: Vec<(u32, Place)>| all.into_iter().map(|(_, at)| at).collect();
-                Use { read: place(read), written: place(written), words: words_at, kernel: Some((k.pipeline, k.layout, k.set)), raw: words.map_or(Raw::Dispatch(k.groups), |c| Raw::Told(c.from, c.region.src_offset)) }
-            };
+            let mut kernel = |words: Option<&Copied>| Use::kernel(n, ran.next().expect("counted above"), words);
             let of = |act: &Act| match act {
                 Act::Run(..) => Some(kernel(None)),
                 Act::Told(..) => Some(kernel(told.next())),
                 Act::Copy(..) => {
                     let c = copied.next().expect("counted above");
-                    let place = |buffer: vk::Buffer, from: u64| vec![Place { buffer, from, to: from + c.region.size }];
-                    Some(Use { read: place(c.from, c.region.src_offset), written: place(c.to, c.region.dst_offset), words: None, kernel: None, raw: Raw::Copy(c.from, c.to, c.region) })
+                    Some(Use::copy(c.from, c.to, c.region))
                 }
                 Act::Clear(..) => {
                     let c = *cleared.next().expect("counted above");
@@ -564,22 +755,11 @@ impl Gpu {
         let mut timed = None;
         for i in order {
             if let Some(u) = &uses[i] {
-                r.orders(if u.kernel.is_some() { KERNELS } else { COPIES }, &u.read, &u.written);
-                if let Some(at) = &u.words {
-                    r.told(at);
+                r.does(u, &mut now);
+                if let Some((pool, place)) = timed.take() {
+                    let act = r.list.pop().expect("the kernel or copy itself");
+                    r.list.extend([Raw::Begun(pool, place), act, Raw::Stamp(pool, place + 1, None)]);
                 }
-                if let Some(kernel) = u.kernel {
-                    if now.0 != kernel.0 {
-                        r.list.push(Raw::Pipeline(kernel.0));
-                    }
-                    if (now.1, now.2) != (kernel.1, kernel.2) {
-                        r.list.push(Raw::Set(kernel.1, kernel.2));
-                    }
-                    now = kernel;
-                }
-                r.list.extend(timed.map(|(pool, place)| Raw::Begun(pool, place)));
-                r.list.push(u.raw);
-                r.list.extend(timed.take().map(|(pool, place)| Raw::Stamp(pool, place + 1, None)));
                 continue;
             }
             match &acts[i] {
@@ -606,7 +786,7 @@ impl Gpu {
                 Act::Sorted(_) | Act::Run(..) | Act::Told(..) | Act::Copy(..) | Act::Clear(..) => {}
             }
         }
-        r.barrier(all, sees);
+        r.barrier(ALL, SEES);
         let (counts, list, places) = (r.counts, r.list, r.places);
         let (mut kept, mut held) = (vec![], vec![]);
         for act in acts {
@@ -665,6 +845,51 @@ mod tests {
                 gpu.finish(enc, &buffers[at], &gpu.staging(1024), &mut got);
                 assert!(got.iter().all(|&v| v == want), "{given} into {at}: {:?} for {want}", &got[..4]);
             }
+        }
+        gpu.wait();
+    }
+
+    /// Kernels and a copy as a stream, a submission each and none waiting for the one before it but by its barrier: every one finds what the last
+    /// wrote, and what comes behind the run finds all of it, whether the run had submissions or none.
+    #[test]
+    fn a_stream_in_loose_submissions() {
+        let Some(gpu) = Gpu::of_a_test() else { return };
+        if !gpu.reels {
+            eprintln!("not run: this device is not watched (KEYHOLE_RAW_RUNS=0, or another device of this process was the first)");
+            return;
+        }
+        let buffers: Vec<wgpu::Buffer> = (0..3).map(|_| gpu.weights(crate::gpu::bytes(&vec![0f32; 256]))).collect();
+        let add = |by: f64, from: usize, to: usize| {
+            let kernel = gpu.kernel(ADD, &[("BY", by)]);
+            let bind = gpu.bind(&kernel, &[&buffers[from], &buffers[to]]);
+            (Arc::new(gpu.ready(&kernel, bind, [4, 1, 1])), kernel)
+        };
+        let (there, back, out) = (add(1.0, 0, 1), add(2.0, 1, 0), Arc::new(gpu.ready_copy(&buffers[0], 0, &buffers[2], 0, 1024)));
+        for turns in [3usize, 0, 400] {
+            gpu.queue.write_buffer(&buffers[0], 0, crate::gpu::bytes(&vec![0f32; 256]));
+            gpu.queue.write_buffer(&buffers[2], 0, crate::gpu::bytes(&vec![0f32; 256]));
+            let mut stream = Stream::begun();
+            let give = |stream: &mut Stream| {
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                stream.into(&gpu, &mut enc);
+                gpu.submit([enc.finish()]);
+            };
+            gpu.loose();
+            for ready in std::iter::repeat_n([&there.0, &back.0], turns).flatten() {
+                stream.step(ready);
+                give(&mut stream);
+            }
+            if turns > 0 {
+                stream.step(&out);
+                stream.all();
+                give(&mut stream);
+                assert_eq!(stream.counts(), [2 * turns + 1, 2 * turns], "each but the first behind a barrier");
+            }
+            gpu.tight();
+            assert!(noted(|n| !n.loose.contains_key(&gpu.queue_raw())));
+            let mut got = vec![0f32; 256];
+            gpu.finish(gpu.device.create_command_encoder(&Default::default()), &buffers[2], &gpu.staging(1024), &mut got);
+            assert!(got.iter().all(|&v| v == 3.0 * turns as f32), "{turns} turns: {:?}", &got[..4]);
         }
         gpu.wait();
     }

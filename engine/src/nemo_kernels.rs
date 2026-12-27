@@ -40,6 +40,7 @@ pub mod products; // a matrix times each position's vector
 pub mod routed; // the ten picks' outputs added up
 pub mod router; // the ten picks
 pub mod streams; // the three residual streams: written back, read, normed
+pub mod zeros; // the routed experts' last matrix without the hidden values that are 0
 
 /// How a kernel uses a binding.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -221,7 +221,7 @@ fn verify(words: &Words) -> io::Result<()> {
 fn stepped(m: &mut Nemo, tokens: &[u32], look: &mut dyn FnMut(&Shape, &Plan, usize, &mut dyn Exec)) -> io::Result<()> {
     let plan = prepared(m, tokens)?;
     for at in 0..plan.steps.len() {
-        let (exec, mut side) = m.sides(Kind::Piece);
+        let (exec, mut side) = m.sides(Kind::Piece, tokens.len());
         exec.step(&plan, at, &mut side)?;
         look(&m.shape, &plan, at, &mut *m.exec);
     }
@@ -525,7 +525,7 @@ fn in_lockstep(words: &Words) -> io::Result<()> {
         let plan = prepared(&mut card, piece)?;
         prepared(&mut twin, piece)?;
         let kernels = std::mem::take(&mut card.kernels);
-        let (exec, mut side) = card.sides(Kind::Piece);
+        let (exec, mut side) = card.sides(Kind::Piece, piece.len());
         let parted = lockstep(&plan, &kernels, [exec, &mut *twin.exec], &mut side)?;
         card.kernels = kernels;
         if let Some(parted) = parted {

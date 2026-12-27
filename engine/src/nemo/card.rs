@@ -27,12 +27,12 @@ use super::room::Block;
 use super::shape::Moe;
 use crate::gpu::{self, Gpu};
 use crate::nemo_kernels::host_words;
-use crate::reel::{Act, Reel};
+use crate::reel::{Act, Ready, Reel};
 use ash::vk::{Buffer, BufferCopy, DeviceMemory, Event, QueryPool};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use wgpu::BufferUsages as U;
@@ -118,6 +118,8 @@ pub struct Card {
     moe: Moe,
     /// By kernel, by what is bound.
     binds: Vec<HashMap<Vec<Slice>, wgpu::BindGroup>>,
+    /// The steps of long runs as a stream takes them.
+    ready: HashMap<Step, Arc<Ready>>,
     /// By stage: the GPU's word that the part may begin, the CPU's that its rows are there.
     events: Vec<[Event; 2]>,
     /// Sets the second of each where the CPU is too long about it; made with them.
@@ -234,7 +236,19 @@ impl Card {
             Staging { buffer, at: Mapped(at), free }
         });
         let (done, given, beside) = (gpu.event(), gpu.event(), gpu.event());
-        Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), kernels: pipelines, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu }
+        let card = Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
+        card.zeroed(buffers);
+        card
+    }
+
+    /// Zeroes those of these buffers that are the GPU's own. wgpu does so by itself at a buffer's first use, but only at one that it records:
+    /// a reel's or a stream's would find what lay there before, and a later one of wgpu's would zero what they had written.
+    fn zeroed(&self, buffers: &[(Buf, u64)]) {
+        let mut commands = Commands::new(&self.gpu);
+        for room in buffers.iter().map(|b| self.room(b.0)).filter(|room| room.seen.is_none()) {
+            commands.encoder().clear_buffer(&room.buffer, 0, None);
+        }
+        self.gpu.submit([commands.finish()]);
     }
 
     /// The buffers of these names are gone, and their memory is free.
@@ -244,6 +258,7 @@ impl Card {
         if self.rooms.len() < before {
             // What holds the old buffers goes with them.
             self.binds.iter_mut().for_each(HashMap::clear);
+            self.ready.clear();
             self.reels.clear();
             self.gpu.wait();
         }
@@ -257,6 +272,7 @@ impl Card {
             assert!(in_ram(buf).is_none() && !matches!(buf, Buf::Back | Buf::Pos | Buf::Scratch), "{buf:?} is memory that does not go back");
             self.rooms.insert(buf, room(&self.gpu, buf, bytes, false));
         }
+        self.zeroed(buffers);
     }
 
     /// Makes the buffers that share memory, all but the experts zeroed. A call again first gives back all that the one before it took.
@@ -318,6 +334,29 @@ impl Card {
         group
     }
 
+    /// A kernel or copy as a stream takes it.
+    fn ready(&mut self, step: &Step) -> Arc<Ready> {
+        if let Some(ready) = self.ready.get(step) {
+            return ready.clone();
+        }
+        let ready = Arc::new(match step {
+            Step::Run { kernel, bind, groups, .. } => {
+                let bind = self.bound(*kernel, bind);
+                self.gpu.ready(&self.kernels[*kernel], bind, *groups)
+            }
+            Step::Copy { from, to } => {
+                assert!(from.bytes == to.bytes && from.buf != to.buf, "a copy from {from:?} to {to:?}");
+                self.gpu.ready_copy(&self.room(from.buf).buffer, from.at, &self.room(to.buf).buffer, to.at, from.bytes)
+            }
+            _ => unreachable!("{step:?} is no kernel or copy"),
+        });
+        if self.ready.len() >= BINDS {
+            self.ready.clear();
+        }
+        self.ready.insert(step.clone(), ready.clone());
+        ready
+    }
+
     fn copied(&self, encoder: &mut wgpu::CommandEncoder, from: &Slice, to: &Slice) {
         assert!(from.bytes == to.bytes && from.buf != to.buf, "a copy from {from:?} to {to:?}");
         encoder.copy_buffer_to_buffer(&self.room(from.buf).buffer, from.at, &self.room(to.buf).buffer, to.at, from.bytes);
@@ -326,16 +365,22 @@ impl Card {
     /// Copies that depend on nothing on its way, and which the kernels behind them wait for: those from one buffer into another as one
     /// command where the driver's own names of the two are known.
     fn all_copied(&self, encoder: &mut wgpu::CommandEncoder, pairs: &[(Slice, Slice)]) {
-        let Some((from, to)) = pairs.first() else { return };
-        match (self.room(from.buf).raw, self.room(to.buf).raw) {
-            (Some(a), Some(b)) if pairs.iter().all(|(f, t)| (f.buf, t.buf) == (from.buf, to.buf)) => {
-                let inside = |s: &Slice| s.at + s.bytes <= self.room(s.buf).bytes;
-                assert!(pairs.iter().all(|(f, t)| f.bytes == t.bytes && inside(f) && inside(t)), "copies from {:?} to {:?}", from.buf, to.buf);
-                let regions: Vec<_> = pairs.iter().map(|(f, t)| BufferCopy { src_offset: f.at, dst_offset: t.at, size: f.bytes }).collect();
-                self.gpu.copy_regions(encoder, a, b, &regions);
-            }
-            _ => pairs.iter().for_each(|(from, to)| self.copied(encoder, from, to)),
+        match self.regions(pairs) {
+            Some((from, to, regions)) => self.gpu.copy_regions(encoder, from, to, &regions),
+            None => pairs.iter().for_each(|(from, to)| self.copied(encoder, from, to)),
         }
+    }
+
+    /// These copies as the driver takes them, if all are from one buffer into one other, and its names of both are known.
+    fn regions(&self, pairs: &[(Slice, Slice)]) -> Option<(Buffer, Buffer, Vec<BufferCopy>)> {
+        let (from, to) = pairs.first()?;
+        let both = (self.room(from.buf).raw?, self.room(to.buf).raw?);
+        if pairs.iter().any(|(f, t)| (f.buf, t.buf) != (from.buf, to.buf)) {
+            return None;
+        }
+        let inside = |s: &Slice| s.at + s.bytes <= self.room(s.buf).bytes;
+        assert!(pairs.iter().all(|(f, t)| f.bytes == t.bytes && inside(f) && inside(t)), "copies from {:?} to {:?}", from.buf, to.buf);
+        Some((both.0, both.1, pairs.iter().map(|(f, t)| BufferCopy { src_offset: f.at, dst_offset: t.at, size: f.bytes }).collect()))
     }
 
     /// One step as commands: the one place that knows how they are given. `Wait` is the GPU's wait inside a submission.

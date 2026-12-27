@@ -17,6 +17,7 @@
 //!                                 and in U with a row a workgroup throughout
 //!   kbench nemo experts [ROUNDS]  28 stages of ten experts in MXFP4 (up 4,096 x 768, down 768 x 4,096) at random places
 //!                                 of 9 GB, in U, by shape; then a long run's, by expert (nemo_experts.rs)
+//!   kbench nemo zeros [ROUNDS] [packings=IQ3_XXS,...]   a long run's last matrix with the hidden values that are 0 and without
 //!   kbench nemo held [ROUNDS]     a kernel as wgpu compiles its WGSL, as the SPIR-V naga makes of it, and as that with
 //!                                 every operation on floats decorated NoContraction, and with denormals asked for
 //!                                 (DenormPreserve): the time and the bits
@@ -1055,6 +1056,10 @@ pub fn nemo(args: &[String]) {
                 println!("{name}");
                 crate::nemo_experts::by_expert(&gpu, rounds.unwrap_or(3), name.parse().unwrap_or_else(|e| panic!("{e}")));
             }
+        }
+        Some("zeros") => {
+            let packings = args.iter().find_map(|a| a.strip_prefix("packings=")).unwrap_or("IQ3_XXS,IQ3_S,IQ2_S");
+            crate::nemo_experts::zeros(rounds.unwrap_or(10), &packings.split(',').map(str::to_string).collect::<Vec<_>>())
         }
         Some("slots") => {
             let list = |of: &str| args.iter().find_map(|a| a.strip_prefix(of)).map(|l| l.split(',').map(str::to_string).collect::<Vec<_>>());

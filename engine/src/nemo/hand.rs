@@ -140,7 +140,7 @@ pub(super) struct Cpu {
 impl Cpu {
     /// Its next answer in stage `s` of a long run (`long::Long::next`).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn next(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, s: usize, seen: &mut Seen, done: Finished, routed: &mut [u32], one: u64, room: (usize, usize)) -> io::Result<Next> {
+    pub(super) fn next(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, s: usize, seen: &mut Seen, done: Finished, routed: &mut [u32], one: (u64, bool), room: (usize, usize)) -> io::Result<Next> {
         self.long.next(m, store, stats, &mut self.work, s, seen, done, routed, one, room)
     }
 

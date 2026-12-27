@@ -8,8 +8,8 @@ use super::nemo::fill;
 use keyhole_engine::gpu::Gpu;
 use keyhole_engine::nemo::shape::Shape as Model;
 use keyhole_engine::nemo_kernels::by_expert::{self, COLUMNS, DEEP, Pair};
-use keyhole_engine::nemo_kernels::experts;
 use keyhole_engine::nemo_kernels::products::{Shape, Weights};
+use keyhole_engine::nemo_kernels::{experts, zeros as without};
 use keyhole_engine::search::bench::{self, Stamps, median};
 
 /// Pairs that the hidden values have room for, and positions of the run.
@@ -36,7 +36,7 @@ pub fn by_expert(gpu: &Gpu, rounds: usize, weights: Weights) {
         .map(|(i, (columns, deep, turn))| {
             let pairs: Vec<Pair> = (0..columns * deep).map(|k| [(k * 37 % ROWS) as u32, (k * 37 % ROWS * m.used + k / ROWS) as u32]).collect();
             let mut words = vec![0u32; by_expert::words(PAIRS)];
-            by_expert::fill(&mut words, pairs.chunks(deep).enumerate().map(|(c, own)| (((turn * COLUMNS + c) * one / 16) as u32, own)));
+            by_expert::fill(&mut words, pairs.chunks(deep).enumerate().map(|(c, own)| (((turn * COLUMNS + c) * one / 16) as u32, own)), false);
             if i >= 8 {
                 // In RAM that both processors see, as an engine has them.
                 let (buffer, at) = gpu.host_storage(4 * words.len() as u64, false);
@@ -73,6 +73,76 @@ pub fn by_expert(gpu: &Gpu, rounds: usize, weights: Weights) {
             }
             let each = median(&times) / helpings[2 * kind].0 as f64;
             line += &format!("  {what} {:>6.3} us, {:>5.2} T", each * 1e6, (m.ff * m.latent) as f64 / each / 1e12);
+        }
+        println!("{line}");
+    }
+}
+
+/// kbench nemo zeros: the last matrix of a long run's experts, us a pair, by packing and by the pairs that an expert has: all through
+/// `by_expert::down`, and the wide columns through the two kernels of `nemo_kernels::zeros`, with what the first then has left. 14 of 100 hidden
+/// values are not 0, as in the model, at random places.
+pub fn zeros(rounds: usize, packings: &[String]) {
+    let gpu = Gpu::new().expect("a GPU");
+    let m = Model::nano().moe;
+    let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let mut values = bench::numbers(PAIRS * m.ff, 1.0, 9);
+    values.iter_mut().zip(bench::floats(PAIRS * m.ff, 21)).for_each(|(v, chance)| *v = if chance.abs() < 0.14 { v.abs().max(1e-3) } else { 0.0 });
+    let full = values.iter().filter(|v| **v != 0.0).count() as f64 / values.len() as f64;
+    let (hidden, outs) = (bench::input(&gpu, &values), gpu.storage((4 * PAIRS * m.latent) as u64));
+    let gathered = gpu.storage(without::bytes(m, PAIRS) as u64);
+    let stamps = Stamps::new(&gpu, 2);
+    println!("the last matrix, {:.1} of 100 hidden values not 0: us a pair, all of them multiplied and then without the zeros (the median of {} runs)", 100.0 * full, 2 * rounds);
+    for name in packings {
+        let weights: Weights = name.parse().unwrap_or_else(|e| panic!("{e}"));
+        let one = experts::bytes(m, [weights; 2]);
+        let pool = gpu.storage((2 * COLUMNS * one) as u64);
+        match weights {
+            Weights::Kq(kq) => super::nemo::fill_packed(&gpu, &pool, one / 2, kq, m.ff, m.latent),
+            _ => fill(&gpu, &pool, one / 2, m.ff * m.latent / 2, true),
+        }
+        let shape = by_expert::shape(weights);
+        let kernels = [by_expert::down(m, [weights; 2], shape), without::rounds(m, PAIRS), without::down(m, [weights; 2], PAIRS)];
+        let [all, gathers, wide] = kernels.map(|k| keyhole_engine::precise::kernel(&gpu, &k.text, &k.constants, &k.access));
+        let mut line = format!("  {name:<8}");
+        for deep in [without::LEAST, 64, 128, 256] {
+            let experts = PAIRS / deep;
+            let pairs: Vec<Pair> = (0..experts * deep).map(|k| [0, k as u32]).collect();
+            // Two helpings, on experts of their own: the card's cache then holds none of the next one's.
+            let helping = |turn: usize, wide: bool| {
+                let mut words = vec![0u32; by_expert::words(PAIRS)];
+                let slot = |e: usize| ((turn * COLUMNS + e) * one / 16) as u32;
+                by_expert::fill(&mut words, pairs.chunks(deep).enumerate().flat_map(|(e, own)| own.chunks(DEEP).map(move |own| (slot(e), own))), wide);
+                gpu.weights(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())
+            };
+            let narrow = by_expert::groups(m.latent, shape).into();
+            let passes = [false, true].map(|without_them| {
+                [0, 1].map(|turn| {
+                    let list = helping(turn, without_them);
+                    let mut steps = vec![(&all, gpu.bind(&all, &[&pos, &pool, &list, &hidden, &outs]), narrow)];
+                    if without_them {
+                        steps.push((&gathers, gpu.bind(&gathers, &[&pos, &list, &hidden, &gathered]), without::ROUNDS.into()));
+                        steps.push((&wide, gpu.bind(&wide, &[&pos, &pool, &list, &gathered, &outs]), without::groups(m).into()));
+                    }
+                    steps
+                })
+            });
+            let us = passes.map(|turns| {
+                let times: Vec<f64> = (0..2 * rounds)
+                    .map(|n| {
+                        let mut enc = gpu.device.create_command_encoder(&Default::default());
+                        bench::pass(&mut enc, &turns[(n + 1) % 2].iter().map(|(p, b, g)| (*p, b, *g)).collect::<Vec<_>>());
+                        gpu.stamp(&mut enc, stamps.pool, 0, Some(2));
+                        bench::pass(&mut enc, &turns[n % 2].iter().map(|(p, b, g)| (*p, b, *g)).collect::<Vec<_>>());
+                        gpu.stamp(&mut enc, stamps.pool, 1, None);
+                        gpu.queue.submit([enc.finish()]);
+                        gpu.wait();
+                        let at = gpu.stamped(stamps.pool, 2);
+                        (at[1] - at[0]) as f64 / 1e3
+                    })
+                    .collect();
+                median(&times) / pairs.len() as f64
+            });
+            line += &format!("  {deep} pairs {:.3} {:.3}", us[0], us[1]);
         }
         println!("{line}");
     }

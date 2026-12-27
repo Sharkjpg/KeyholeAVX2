@@ -103,9 +103,9 @@ pub fn hash(entry: &str) -> Option<String> {
     (!texts.is_empty()).then(|| format!("{:016x}", fnv(texts.concat().as_bytes())))
 }
 
-/// The shapes that a card has as its own beside the defaults: `Shape::Shared` in long runs, on one that takes it.
-pub fn of_card(gpu: Option<&Gpu>, shape: &Shape) -> Shapes {
-    Shapes(if gpu.is_some_and(products::shares) { shared(shape) } else { vec![] })
+/// The shapes that a card has as its own beside the defaults: `Shape::Shared` in long runs, on one that takes it (`products::shares`).
+pub fn of_card(shares: bool, shape: &Shape) -> Shapes {
+    Shapes(if shares { shared(shape) } else { vec![] })
 }
 
 pub(super) fn shared(shape: &Shape) -> Vec<Named> {

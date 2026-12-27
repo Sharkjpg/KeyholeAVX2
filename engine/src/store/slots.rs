@@ -4,9 +4,45 @@
 use super::copy::{ns, Copy, Form};
 use super::readers::{BEHIND, WAITED};
 use super::{keep, room_of, GetCurrentProcess, SetProcessWorkingSetSize, Store, VirtualAlloc, VirtualFree, VirtualUnlock, NONE, PAGE};
+use crate::kquants::Kq;
 use crate::mxfp4::join_streamed;
 use crate::tiers::Worth;
 use std::io::{self, Write as _};
+
+/// Blocks of 256 weights that a thread puts back at a time, some 100 KB.
+const BACK: usize = 1024;
+
+/// Blocks of a matrix of an expert that left VRAM, which lies as VRAM holds it, on their way into its slot, which holds the file's layout.
+struct Back {
+    kq: Kq,
+    /// The whole matrix, its bytes and its blocks.
+    from: *const u8,
+    bytes: usize,
+    blocks: usize,
+    /// Where the first of these blocks goes.
+    to: *mut u8,
+    range: std::ops::Range<usize>,
+}
+
+// Safety: what it reads nothing writes until its copy has left the line, and what it writes is its own.
+unsafe impl Sync for Back {}
+
+impl Back {
+    fn put(&self) {
+        // Safety: `Store::backs` made it, of memory that holds the matrix as the caller of `prefetch_from` promised until this copy has left the
+        // line, and of the store's own, which nothing reads while its expert is on its way (`Store::matrix`).
+        let (from, to) = unsafe { (std::slice::from_raw_parts(self.from, self.bytes), std::slice::from_raw_parts_mut(self.to, self.range.len() * self.kq.block_bytes())) };
+        // Some at a time in a core's first cache, then past the caches: the CPU's experts read RAM's, and these bytes would take their room.
+        const SOME: usize = 32;
+        let mut near = [0; SOME * 256];
+        for (first, to) in self.range.clone().step_by(SOME).zip(to.chunks_mut(SOME * self.kq.block_bytes())) {
+            let near = &mut near[..to.len()];
+            crate::kquant_kernels::unpack_blocks(self.kq, from, self.blocks, near, first..self.range.end.min(first + SOME));
+            crate::mxfp4::streamed(near, to);
+        }
+        crate::mxfp4::all_streamed();
+    }
+}
 
 impl Store {
     /// Puts `id` in the slot unused the longest (of equals, the first; never a pinned one), or
@@ -82,11 +118,12 @@ impl Store {
 
     /// The next slot, but for `but`, whose pages others may have.
     fn next_with_pages(&mut self, but: Option<usize>) -> usize {
-        let free = |s: usize| !self.pinned[s] && Some(s) != but && self.pages_of(s) > 0;
-        if let Some(empty) = (0..self.slots).find(|&s| free(s) && self.owner[s] == NONE) {
+        let kept = |s: usize| self.pinned[s] || Some(s) == but;
+        if let Some(empty) = (0..self.slots).find(|&s| self.owner[s] == NONE && !kept(s) && self.pages_of(s) > 0) {
             return empty;
         }
-        let kept: Vec<bool> = (0..self.slots).map(|s| !free(s)).collect();
+        // Every other that holds none has no pages; one that holds an expert has.
+        let kept: Vec<bool> = (0..self.slots).map(|s| kept(s) || self.owner[s] == NONE).collect();
         self.next_to_go(Some(&kept)).expect("RAM has room for every expert that a call asks for")
     }
 
@@ -227,6 +264,16 @@ impl Store {
         while !copied() {
             std::hint::spin_loop();
         }
+        if !self.kinds.is_empty() {
+            // From the line's end on: each leaves it.
+            let due: Vec<usize> = (0..self.copies.len()).rev().filter(|&at| which(self.copies[at].slot)).collect();
+            let pieces: Vec<Back> = due.iter().flat_map(|&at| self.backs(at, usize::MAX)).collect();
+            match pieces.len() {
+                few if few < 16 => pieces.iter().for_each(Back::put),
+                many => crate::cpu::run(many, &|i| pieces[i].put()),
+            }
+            return due.into_iter().for_each(|at| self.is_back(at));
+        }
         let mut at = 0;
         while at < self.copies.len() {
             match which(self.copies[at].slot) {
@@ -273,6 +320,12 @@ impl Store {
     /// blocks' tails) back into the file's, in its slot's regions. `most` counts blocks of
     /// 32 weights, as for the other formats (COPY_BLOCKS's bytes): an eighth as many of 256.
     fn copy_kq(&mut self, at: usize, most: usize) {
+        self.backs(at, most.div_ceil(8)).iter().for_each(Back::put);
+        self.is_back(at);
+    }
+
+    /// Of the copy at `at` in the line, up to `most` more blocks of 256, in pieces: they count as in place, and the caller puts them there.
+    fn backs(&mut self, at: usize, most: usize) -> Vec<Back> {
         let (slot, from, done) = (self.copies[at].slot, self.copies[at].from, self.copies[at].done);
         if done == 0 {
             self.hold(slot as usize);
@@ -280,25 +333,28 @@ impl Store {
         let (id, kq) = (self.owner[slot as usize], crate::kquant_kernels::vram_bytes);
         let (l, per) = (id as usize / self.experts, self.cols * self.ff / 256); // blocks of 256 in each of the matrices
         let (kinds, gate, all) = (self.kinds[l], self.layout(l).gate, self.parts.len() * per);
-        let end = done.saturating_add(most.div_ceil(8)).min(all);
-        let mut now = done;
+        let end = done.saturating_add(most).min(all);
+        let (mut now, mut pieces) = (done, vec![]);
         while now < end {
             let (nth, first) = (now / per, now % per);
             let part = self.parts.start + nth;
-            let last = per.min(first + (end - now));
+            let last = per.min(first + (end - now).min(BACK));
             let skew = (self.offset(id, part) % PAGE as u64) as usize;
-            // Safety: `from` holds the expert as VRAM holds it, as `prefetch_from`'s caller promised,
-            // until this copy has left the line; the slot's region is this store's, and nothing
-            // reads it while its expert is on its way (`matrix`).
-            let (src, dst) = unsafe {
-                (std::slice::from_raw_parts(from.add(nth * 16 * gate), kq(kinds[part], per, 256)), std::slice::from_raw_parts_mut(self.ram.add(self.region_at(slot as usize, part) + skew), self.layer_bytes(l, part)))
-            };
-            crate::kquant_kernels::unpack_blocks(kinds[part], src, per, dst, first..last);
+            assert_eq!(self.layer_bytes(l, part), per * kinds[part].block_bytes());
+            // Safety: inside the slot's region, and inside what the caller of `prefetch_from` promised.
+            let (from, to) = unsafe { (from.add(nth * 16 * gate), self.ram.add(self.region_at(slot as usize, part) + skew + first * kinds[part].block_bytes())) };
+            pieces.push(Back { kq: kinds[part], from, bytes: kq(kinds[part], per, 256), blocks: per, to, range: first..last });
             now += last - first;
         }
         self.copies[at].done = now;
-        if now == all {
-            self.pending[slot as usize] = 0;
+        pieces
+    }
+
+    /// The copy at `at` in the line leaves it if all of its blocks are in place.
+    fn is_back(&mut self, at: usize) {
+        let slot = self.copies[at].slot as usize;
+        if self.copies[at].done == self.parts.len() * (self.cols * self.ff / 256) {
+            self.pending[slot] = 0;
             self.copies.remove(at);
         }
     }

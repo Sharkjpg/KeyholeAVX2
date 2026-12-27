@@ -3,8 +3,9 @@
 //! every pick stands in one. Where the CPU cannot write VRAM an expert is laid out in `Buf::Passing`, and the card copies it.
 //!
 //! But those that few of the run's positions picked it computes itself. The link takes as long for an expert whoever picked it, the CPU
-//! a little longer for each position, and which is the shorter the last ones say (`Prices`). It does so where it has nothing to lay out or no
-//! place for it: while the card is at the mixer, and `Scratch` is full. The outputs go into `Buf::Back`, and the card copies them to the others'.
+//! a little longer for each position: what either takes the last ones say (`Prices`). Three threads fill the link, and the others compute
+//! meanwhile, as many experts as they are through with by the time the rest is laid out. The outputs go into `Buf::Back`, and the card
+//! copies them to the others'.
 //!
 //! What makes it safe is kept here alone: a slot of `Scratch` and a place of `Lists` are written again only when every helping that
 //! named them is done, a place of `Passing` when its copy is, and a helping names no expert that has not landed or whose copy could
@@ -24,6 +25,7 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::io;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 #[cfg(test)]
@@ -31,7 +33,7 @@ mod tests;
 
 #[cfg(test)]
 thread_local! {
-    /// For the tests of the whole model: what `Prices::few` says on this thread, whatever the prices are.
+    /// For the tests of the whole model: the CPU computes the experts of so many positions at most, whatever the prices are.
     pub(in super::super) static FEW: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -46,6 +48,8 @@ const AHEAD: usize = 3;
 const PART: usize = 3;
 /// Experts that the CPU computes at a time: work for all of its threads for half a millisecond.
 const COMPUTED: usize = 8;
+/// Threads that lay experts out while the others compute some: three fill the link (`kbench nemo direct`: 21.9 GB/s, two 20.5, all 22.5).
+const LAYING: usize = 3;
 /// What each further position that picked an expert takes the CPU, of what the first one does: the weights are read and decoded once.
 const FURTHER: f64 = 0.26;
 
@@ -59,13 +63,31 @@ struct Prices {
 }
 
 impl Prices {
-    /// The most positions of an expert that the CPU computes sooner than it lays it out; 0: the link is the faster whoever picked it.
-    fn few(self) -> usize {
+    /// What the CPU takes for an expert that so many positions picked, on all of its threads.
+    fn of(self, positions: usize) -> f64 {
+        self.own * (1.0 + FURTHER * (positions - 1) as f64)
+    }
+
+    /// How many of the experts that a stage lacks in VRAM the CPU computes itself: the last of them, which so many positions `picked` each, those
+    /// of the most first. As many as the threads that the link leaves it are through with by the time the others are laid out, and as `rows` has
+    /// room for their outputs. So that both prices go on being learned the first is laid out whatever it costs, and the last computed if a single
+    /// position picked it. Before there are both prices, those of four positions at most.
+    fn own(self, picked: &[usize], mut rows: usize, threads: usize) -> usize {
+        let few = if self.link == 0.0 || self.own == 0.0 { Some(4) } else { None };
         #[cfg(test)]
-        if let Some(few) = FEW.get() {
-            return few;
+        let few = FEW.get().or(few);
+        let share = threads.saturating_sub(LAYING) as f64 / threads as f64;
+        let (mut laid, mut computed) = (self.link * picked.len() as f64, 0.0);
+        let mut count = 0;
+        for &positions in picked.iter().skip(1).rev() {
+            (laid, computed) = (laid - self.link, computed + self.of(positions) / share);
+            let sooner = few.map_or(computed <= laid, |few| positions <= few);
+            if positions > rows || !(sooner || count == 0 && positions == 1) {
+                break;
+            }
+            (rows, count) = (rows - positions, count + 1);
         }
-        if self.link == 0.0 || self.own == 0.0 { 4 } else { (1.0 + (self.link / self.own - 1.0) / FURTHER) as usize }
+        count
     }
 }
 
@@ -145,9 +167,10 @@ impl Long {
         (self.stage, self.waits, self.times) = (None, None, Times::default());
     }
 
-    /// The next answer for stage `s` (`exec::Hand::next`). `routed` is the run's, [row][stage][pick].
+    /// The next answer for stage `s` (`exec::Hand::next`). `routed` is the run's, [row][stage][pick]; an expert of the stage has so many bytes in VRAM, and
+    /// its helpings have wide columns or not; `room`: the experts of `Scratch` and the pairs of a helping.
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn next(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, work: &mut lanes::Work, s: usize, seen: &mut Seen, done: Finished, routed: &mut [u32], one: u64, room: (usize, usize)) -> io::Result<Next> {
+    pub(in super::super) fn next(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, work: &mut lanes::Work, s: usize, seen: &mut Seen, done: Finished, routed: &mut [u32], (one, wide): (u64, bool), room: (usize, usize)) -> io::Result<Next> {
         if let Some((since, picks)) = self.waits.take() {
             *(if picks { &mut self.times.picks } else { &mut self.times.card }) += since.elapsed().as_secs_f64();
         }
@@ -159,11 +182,11 @@ impl Long {
         }
         loop {
             store.prefetch(&[])?; // takes the drive's reports and waits for none
-            let sent = self.send(m, store, stats, seen, done, one)?;
+            let sent = self.send(m, store, stats, seen, work, done, one)?;
             if let Some(copies) = sent.as_ref().filter(|copies| !copies.is_empty()) {
                 return Ok(Next::Copy(copies.clone()));
             }
-            if let Some(place) = self.help(seen.lists, done, pairs) {
+            if let Some(place) = self.help(seen.lists, done, pairs, wide) {
                 return Ok(Next::Help(place));
             }
             if sent.is_some() {
@@ -175,7 +198,9 @@ impl Long {
                 if std::mem::take(&mut self.unsent) {
                     return Ok(Next::Send);
                 }
-                self.compute(m, store, stats, seen, work, &own)?;
+                let experts: Vec<Away> = own.iter().rev().map(|&i| self.away.remove(i)).collect();
+                self.compute(m, store, stats, seen.rows, seen.back, work, &experts, crate::cpu::run)?;
+                self.are_done(store, stats, &experts)?;
                 return Ok(Next::Again);
             }
             if self.home.is_empty() && self.away.is_empty() && self.later.is_empty() && self.sent.is_empty() {
@@ -234,21 +259,18 @@ impl Long {
         let (home, away): (Vec<_>, Vec<_>) = picked.into_iter().partition(|(e, _)| slot[*e] != NONE);
         self.home = home.into_iter().map(|(e, pairs)| Left { at: slot[e], pairs }).collect();
         let mut away: Vec<Away> = away.into_iter().map(|(e, pairs)| (((s * m.experts) + e) as u32, pairs)).map(|(id, pairs)| Away { id, pairs, read: !store.holds(id), own: false }).collect();
-        // Those of the fewest positions stand last. So that both prices go on being learned the first is laid out whatever it costs, and the last
-        // computed if a single position picked it: by a processor that is slower than the link no other.
-        let (few, mut rows) = (self.prices.few(), seen.back.len() / m.latent);
-        for (_, a) in away.iter_mut().skip(1).rev().enumerate().take_while(|(i, a)| a.pairs.len() <= if *i == 0 { few.max(1) } else { few }) {
-            a.own = a.pairs.len() <= rows;
-            rows -= if a.own { a.pairs.len() } else { 0 };
-        }
+        // Those of the fewest positions stand last.
+        let picked: Vec<usize> = away.iter().map(|a| a.pairs.len()).collect();
+        let own = self.prices.own(&picked, seen.back.len() / m.latent, crate::cpu::threads());
+        let sent = away.len() - own;
+        away[sent..].iter_mut().for_each(|a| a.own = true);
         away.sort_by_key(|a| a.read); // where RAM has fewer places than the stage needs, none it holds is let go of before its turn
         let picks = |read: bool| away.iter().filter(|a| a.read == read).map(|a| a.pairs.len()).sum::<usize>();
         let (from_ram, from_ssd) = (picks(false), picks(true));
         stats.from_ram += from_ram;
         stats.from_ssd += from_ssd;
         stats.from_vram += count * m.used - from_ram - from_ssd;
-        let own = away.iter().filter(|a| a.own).count();
-        (self.times.home, self.times.sent, self.times.own) = (self.times.home + self.home.len(), self.times.sent + away.len() - own, self.times.own + own);
+        (self.times.home, self.times.sent, self.times.own) = (self.times.home + self.home.len(), self.times.sent + sent, self.times.own + own);
         self.times.read += away.iter().filter(|a| a.read).count();
 
         self.sent.clear();
@@ -270,8 +292,10 @@ impl Long {
     }
 
     /// Lays out experts that have arrived, where there are places for them, those most picked first, and says how the card copies them:
-    /// not at all where they lie in `Scratch` already. None if there was nothing to lay out.
-    fn send(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, seen: &mut Seen, done: Finished, one: u64) -> io::Result<Option<Vec<(Slice, Slice)>>> {
+    /// not at all where they lie in `Scratch` already. None if there was nothing to lay out. The threads that the link has no use for
+    /// compute some of the CPU's own meanwhile (`beside`).
+    #[allow(clippy::too_many_arguments)]
+    fn send(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, seen: &mut Seen, work: &mut lanes::Work, done: Finished, one: u64) -> io::Result<Option<Vec<(Slice, Slice)>>> {
         let free = |of: &[usize], done: usize| (0..of.len()).filter(|&i| of[i] <= done).take(TOGETHER).collect::<Vec<_>>();
         let direct = self.passing.is_empty();
         let to = free(&self.scratch, done.helps);
@@ -282,13 +306,26 @@ impl Long {
             return Ok(None);
         }
         let t = Instant::now();
-        let experts: Vec<Away> = here.iter().rev().map(|&i| self.away.remove(i)).collect();
+        let mut taken = [&here[..], &self.beside(store, here.len())].concat();
+        taken.sort_unstable();
+        let (own, experts): (Vec<Away>, Vec<Away>) = taken.into_iter().rev().map(|i| self.away.remove(i)).partition(|a| a.own);
         let ids: Vec<u32> = experts.iter().map(|a| a.id).collect();
         let rooms = if direct { &mut *seen.scratch } else { &mut *seen.passing };
         let rooms = rooms.chunks_exact_mut(one as usize).enumerate().filter(|(place, _)| from[..ids.len()].contains(place)).map(|(_, room)| room).collect();
-        packed(store, m, &ids, rooms)?;
-        // One read for a single row would else count as used just now, and push out those that later stages pick a hundred times.
-        store.age(&experts.iter().filter(|a| a.read).map(|a| a.id).collect::<Vec<_>>());
+        let (laid, mut computed, held) = (AtomicU64::new(0), Ok(()), &*store);
+        packed(held, m, &ids, rooms, |tasks, lay| {
+            let lay = |task| {
+                lay(task);
+                laid.fetch_max(t.elapsed().as_nanos() as u64, Relaxed);
+            };
+            if own.is_empty() {
+                return crate::cpu::run(tasks, &lay);
+            }
+            computed = self.compute(m, held, stats, seen.rows, seen.back, work, &own, |others, compute| crate::cpu::run_both((tasks, &lay), LAYING, (others, compute)));
+        })?;
+        computed?;
+        self.are_done(store, stats, own.iter().chain(&experts))?;
+        let took = laid.into_inner() as f64 * 1e-9;
         let place = |buf: Buf, i: usize| Slice { buf, at: i as u64 * one, bytes: one };
         let mut copies = vec![];
         if !direct {
@@ -303,13 +340,35 @@ impl Long {
             self.scratch[to] = usize::MAX;
             self.sent.push_back((if direct { 0 } else { self.copies }, to, Left { at: (to as u64 * one / 16) as u32, pairs: expert.pairs }));
         }
-        if self.away.is_empty() && !self.later.is_empty() {
-            self.ask(store, stats)?;
-        }
-        let took = t.elapsed().as_secs_f64();
         (self.times.packing, stats.cpu_experts) = (self.times.packing + took, stats.cpu_experts + took);
         learned(&mut self.prices.link, took / ids.len() as f64);
         Ok(Some(copies))
+    }
+
+    /// These have been laid out or computed. One read for a single row would count as used just now, and push out those that later stages pick a hundred
+    /// times.
+    fn are_done<'a>(&mut self, store: &mut Store, stats: &mut Stats, experts: impl IntoIterator<Item = &'a Away>) -> io::Result<()> {
+        store.age(&experts.into_iter().filter(|a| a.read).map(|a| a.id).collect::<Vec<_>>());
+        if self.away.is_empty() && !self.later.is_empty() {
+            self.ask(store, stats)?;
+        }
+        Ok(())
+    }
+
+    /// Which of the experts that the CPU computes and that have arrived it computes while it lays out so many, by their places in `away`: as many as
+    /// the threads that the link leaves it have time for. None before there are both prices: each kind is then timed alone.
+    fn beside(&self, store: &Store, laid: usize) -> Vec<usize> {
+        let (threads, Prices { link, own }) = (crate::cpu::threads(), self.prices);
+        if threads <= LAYING || link == 0.0 || own == 0.0 {
+            return vec![];
+        }
+        let mut left = link * laid as f64 * (threads - LAYING) as f64 / threads as f64;
+        let fits = |&i: &usize| {
+            let fits = left > 0.0;
+            left -= self.prices.of(self.away[i].pairs.len());
+            fits
+        };
+        self.there(store).into_iter().take_while(fits).collect()
     }
 
     /// Some of the experts that the CPU computes and that have arrived, by their places in `away`.
@@ -317,15 +376,15 @@ impl Long {
         (0..self.away.len()).filter(|&i| self.away[i].own && store.arrived(self.away[i].id)).take(COMPUTED).collect()
     }
 
-    /// Computes these of the experts that few positions picked (`there`).
-    fn compute(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, seen: &mut Seen, work: &mut lanes::Work, here: &[usize]) -> io::Result<()> {
-        let t = Instant::now();
-        let experts: Vec<Away> = here.iter().rev().map(|&i| self.away.remove(i)).collect();
+    /// Computes these of the experts that few positions picked (`there`), by tasks that the caller `runs`, all of them.
+    #[allow(clippy::too_many_arguments)]
+    fn compute(&mut self, m: &Moe, store: &Store, stats: &mut Stats, inputs: &[u32], back: &mut [f32], work: &mut lanes::Work, experts: &[Away], runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> io::Result<()> {
+        let spent = AtomicU64::new(0);
         let (words, bytes, first) = (host_words(m.latent, m.used), 4 * m.latent as u64, self.outputs.len());
         let row = |buf: Buf, row: usize| Slice { buf, at: row as u64 * bytes, bytes };
         self.z.clear();
         for &[from, to] in experts.iter().flat_map(|a| &self.pairs[a.pairs.clone()]) {
-            self.z.extend(seen.rows[from as usize * words..][..m.latent].iter().map(|&w| f32::from_bits(w)));
+            self.z.extend(inputs[from as usize * words..][..m.latent].iter().map(|&w| f32::from_bits(w)));
             self.outputs.push((row(Buf::Back, self.outputs.len()), row(Buf::Outs, to as usize)));
         }
         // An output's row is its input's.
@@ -338,17 +397,20 @@ impl Long {
                 job(store, m, a.id, own, own)
             })
             .collect();
-        if let Err(at) = lanes::experts(&jobs, &self.z, &mut seen.back[first * m.latent..self.outputs.len() * m.latent], work) {
+        let done = lanes::experts_beside(&jobs, &self.z, &mut back[first * m.latent..self.outputs.len() * m.latent], work, |tasks, f| {
+            runs(tasks, &|task| {
+                let t = Instant::now();
+                f(task);
+                spent.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+            })
+        });
+        if let Err(at) = done {
             return Err(refused(store, m, experts[at].id));
         }
-        drop(jobs);
-        store.age(&experts.iter().filter(|a| a.read).map(|a| a.id).collect::<Vec<_>>()); // as those laid out
-        if self.away.is_empty() && !self.later.is_empty() {
-            self.ask(store, stats)?;
-        }
-        let took = t.elapsed().as_secs_f64();
+        // What it takes all threads, whether it had them all or not.
+        let took = spent.into_inner() as f64 * 1e-9 / crate::cpu::threads() as f64;
         (self.times.computing, stats.cpu_experts) = (self.times.computing + took, stats.cpu_experts + took);
-        learned(&mut self.prices.own, took / experts.iter().map(|a| 1.0 + FURTHER * (a.pairs.len() - 1) as f64).sum::<f64>());
+        learned(&mut self.prices.own, took / experts.iter().map(|a| Prices { link: 0.0, own: 1.0 }.of(a.pairs.len())).sum::<f64>());
         Ok(())
     }
 
@@ -356,7 +418,7 @@ impl Long {
     /// the same pairs in several, so those sent wait for others until they fill one, but where it has nothing else to do, no other is on
     /// its way or they hold a third of the places (`PART`): a prompt of 6,579 tokens was read at 1,129 a second so for 1,090 on an RX 7900 GRE, in 1,550
     /// helpings for 2,763.
-    fn help(&mut self, lists: &mut [u32], done: Finished, room: usize) -> Option<u8> {
+    fn help(&mut self, lists: &mut [u32], done: Finished, room: usize, wide: bool) -> Option<u8> {
         let free = |of: Range<usize>, places: &[usize]| of.into_iter().find(|&p| places[p] <= done.helps);
         let there = self.sent.iter().take_while(|(copy, ..)| *copy <= done.ready).count();
         let pairs = self.sent.iter().take(there).map(|(.., left)| left.pairs.len()).sum::<usize>();
@@ -387,7 +449,7 @@ impl Long {
             }
         }
         let each = lists.len() / (2 * PLACES);
-        by_expert::fill(&mut lists[place * each..][..by_expert::words(room)], columns.iter().map(|(at, own)| (*at, &self.pairs[own.clone()])));
+        by_expert::fill(&mut lists[place * each..][..by_expert::words(room)], columns.iter().map(|(at, own)| (*at, &self.pairs[own.clone()])), wide);
         self.places[place] = self.helps;
         self.times.helpings += 1;
         self.unsent = true;

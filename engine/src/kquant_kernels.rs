@@ -492,30 +492,31 @@ pub fn pack_piece(kq: Kq, src: &[u8], first: usize, blocks: usize, out: &mut Vec
 }
 
 /// Blocks `range` of a matrix of `blocks` blocks in VRAM's layout (`src`, all of it) back as the
-/// file stores them, into the same blocks of `dst` (the whole matrix as the file stores it).
+/// file stores them, into `dst`, which is these blocks' bytes alone.
 pub fn unpack_blocks(kq: Kq, src: &[u8], blocks: usize, dst: &mut [u8], range: std::ops::Range<usize>) {
-    let n = kq.block_bytes();
+    let (n, first) = (kq.block_bytes(), range.start);
+    assert_eq!(dst.len(), range.len() * n);
     if kq == Kq::Mxfp4 {
         let (codes, exponents) = src.split_at(blocks * 128);
-        return mx_together(&codes[range.start * 128..range.end * 128], &exponents[range.start * 8..range.end * 8], &mut dst[range.start * n..range.end * n]);
+        return mx_together(&codes[range.start * 128..range.end * 128], &exponents[range.start * 8..range.end * 8], dst);
     }
     match split_of(kq) {
-        None => dst[range.start * n..range.end * n].copy_from_slice(&src[range.start * n..range.end * n]),
+        None => dst.copy_from_slice(&src[range.start * n..range.end * n]),
         Some(s) => {
-            assert!(range.end <= blocks && src.len() >= vram_bytes(kq, blocks, 256) && dst.len() == blocks * n);
-            // Safety: the whole matrix in either layout, as just asked. VRAM's bytes are only read.
-            if unsafe { moved::<true>(kq, dst.as_mut_ptr(), src.as_ptr().cast_mut(), blocks, range.clone()) } {
+            assert!(range.end <= blocks && src.len() >= vram_bytes(kq, blocks, 256));
+            // Safety: the whole matrix as VRAM has it, whose bytes are only read, and these blocks as the file has them, as just asked.
+            if unsafe { moved::<true>(kq, dst.as_mut_ptr().wrapping_sub(first * n), src.as_ptr().cast_mut(), blocks, range.clone()) } {
                 return;
             }
             let body = bytes_of(s.body);
             for b in range.clone() {
-                scatter(&src[b * body..][..body], s.body, &mut dst[b * n..][..n]);
+                scatter(&src[b * body..][..body], s.body, &mut dst[(b - first) * n..][..n]);
             }
             let mut at = blocks * body;
             for &(pieces, stride) in s.tails {
                 let own = bytes_of(pieces);
                 for b in range.clone() {
-                    scatter(&src[at + b * stride..][..own], pieces, &mut dst[b * n..][..n]);
+                    scatter(&src[at + b * stride..][..own], pieces, &mut dst[(b - first) * n..][..n]);
                 }
                 at += (blocks * stride).div_ceil(16) * 16;
             }
@@ -2711,8 +2712,8 @@ mod tests {
             assert_eq!(back, file, "{kq:?}");
             // And in two pieces, as a copy back from VRAM goes (store.rs `copy_kq`).
             let mut pieces = vec![0; file.len()];
-            unpack_blocks(kq, &packed, blocks, &mut pieces, 5..blocks);
-            unpack_blocks(kq, &packed, blocks, &mut pieces, 0..5);
+            unpack_blocks(kq, &packed, blocks, &mut pieces[5 * kq.block_bytes()..], 5..blocks);
+            unpack_blocks(kq, &packed, blocks, &mut pieces[..5 * kq.block_bytes()], 0..5);
             assert_eq!(pieces, file, "{kq:?} in pieces");
             // And packed in two, as several threads pack one matrix (qwen4.rs `pack_from`).
             let mut parts = vec![0x55; packed.len()];

@@ -20,6 +20,8 @@ Where a section further down says otherwise, this list is the later word. What w
 - Where RAM holds every expert VRAM lacks, a piece of fewer than 1,024 positions trades none; its moves go by the card's copy engine ([a session's reads](#a-sessions-reads-after-its-replies-2026-12-14), [the moves](#a-long-pieces-moves-by-the-copy-engine-2026-12-12)).
 - The n-gram rows read lately are held in 64 MB of RAM ([the rows](#a-prompts-n-gram-rows-held-asked-for-first-and-before-the-experts-that-leave-2026-12-22)).
 - NemoChonk-Nano's large products decode a weight once for 64 positions too on the RX 7700 XT to the RX 7900 XTX: IQ3_XXS reads 12,177 tokens at 1,448 tok/s for 1,384, the same bits ([its form](#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27); `KEYHOLE_SHARED=0`).
+- NemoChonk-Nano's long runs leave the card without a pause between their submissions, the CPU computes some experts while it lays out others, and in runs of 1,024 positions and more an expert's last matrix leaves out the hidden values
+  that are 0: IQ3_XXS reads 400 tokens at 832 tok/s for 650, 1,060 at 1,292 for 1,095 and 12,177 at 1,565 for 1,463, the same bits ([how](#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27); `KEYHOLE_RAW_RUNS=0`, `KEYHOLE_ZEROS=0`).
 - Judge a change on a replay of a session with its replies written (`KEYHOLE_READS=@KINDS`): one without them misled ([how](#a-sessions-reads-after-its-replies-2026-12-14)).
 
 ## Where a prompt's time goes, and what could halve it
@@ -4145,3 +4147,79 @@ shape they had. Why was not found; other buffers lie around the matrix there, an
 those at the ends of what the packings hold.
 
 **Not checked:** any card but the RX 7900 GRE; Linux; the other five files in the engine (their packings are raced above). What did not pay is in [negative-results.md](../docs/negative-results.md#nemochonk-nano).
+
+## NemoChonk-Nano's long runs: a card that no longer stands still, and experts without their zeros (2026-12-27)
+
+IQ3_XXS on the PC of `rig.json` as the app starts the engine but for the context, one job on the machine at a time. "Before" is commit 05eec4a3, which has the products of the section above; both engines were run in one sitting.
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 $E run $MNG $F/nemo-warm-1200.bin PROMPT.bin --tokens 2 --ctx 131072 --ram-gb 21   # KEYHOLE_ZEROS=0: every hidden value multiplied; KEYHOLE_RAW_RUNS=0: the commands through wgpu
+$K nemo zeros 3 packings=IQ3_XXS,IQ3_S,IQ2_S                                                                              # us a pair of an expert and a position, with the zeros and without them
+```
+
+**In short:**
+
+| tokens | before, tok/s | now, tok/s | |
+|---:|---:|---:|---:|
+| 160 | 377 | 461 | +22% |
+| 200 | 406 | 503 | +24% |
+| 300 | 558 | 699 | +25% |
+| 400 | 650, 658 | 832, 828 | +27% |
+| 600 | 794 | 997 | +26% |
+| 1,000 | 1,055 | 1,252 | +19% |
+| 1,060 | 1,095, 1,087 | 1,292, 1,280 | +18% |
+| 1,500 | 1,184 | 1,354 | +14% |
+| 6,579 | 1,440, 1,428 | 1,564 | +9% |
+| 12,177 | 1,463, 1,458 | 1,565 | +7% |
+
+Pieces of 160 to 1,000 tokens are what a tool's results are. Writing is as it was: 600 tokens behind the prompt of 1,060 at 127.1 tok/s for 126.7.
+
+#### Where a read's time went
+
+In ms, one run each, by the engine's own clocks:
+
+| | 1,060 tokens, before | now | 6,579 tokens, before | now |
+|---|---:|---:|---:|---:|
+| the card at work | 686 | 661 | 4,074 | 3,882 |
+| the card standing still within the run | 173 | 69 | 184 | 84 |
+| experts leaving VRAM before it | 44 | 27 | 125 | 73 |
+| experts coming back behind it | 47 | 41 | 119 | 109 |
+
+#### What was done
+
+- **The card's pauses.** A long run goes to the card in some 370 submissions (1,060 tokens) to 1,800 (12,177), for the CPU decides on the way what the next one holds. wgpu has each submission wait for the one before it by a semaphore, and on this driver the card had nothing to do for
+  0.15 ms each time. But the commands of one queue are in one order in any case, and a barrier reaches over the submissions before it. So a long run's commands are a *stream* now (`Stream` in `engine/src/reel.rs`): the engine notes which places each kernel and copy
+  reads and writes, whichever submission holds it, and puts a barrier only where one needs what another wrote; the submissions go without semaphores from the run's first to its last (`Gpu::loose`, `Gpu::tight`). A run of 6,579 tokens: +3.6%. One of 1,060 gained nothing by
+  this alone, because there the card waited for the CPU.
+- **The CPU's two jobs beside each other.** The CPU lays experts out for the card and computes those that few positions picked. It did one after the other, each with all threads. Three threads fill the link, so the others compute meanwhile. How many experts the CPU
+  takes for itself follows from what both ways took lately, so that both end together (`Prices::own` in `nemo/hand/long.rs`): +13.5% at 1,060 and at 400 tokens, +6% at 200. With the balance moved to 0.8 and 1.3 times that point a run of 1,060 took 1,225 and
+  1,222 tok/s for 1,252, and 1,178 without any of it.
+- **Hidden values that are 0.** 83 to 88 in a hundred of an expert's 4,096 hidden values are exactly 0. The CPU had left them out from the start; the card multiplied them all. A sum begins at +0 and an input of 0 leaves it as it is, so the other values alone give the
+  same bits. Two kernels (`nemo_kernels/zeros.rs`): one lists for eight positions at a time which values are not 0 and where their weights lie, the other decodes a piece of the matrix into workgroup memory once for 64 positions and goes through the lists. The lists need
+  50 MB of the memory that belongs to a run's rows, which a run has whole from 1,024 positions on.
+- **Weights asked for apart from the arithmetic on them.** A kernel asks for its next weights early so that it does not wait for them later. Where arithmetic on them stood beside the asking, the driver's compiler had it wait there after all. The loads and the
+  arithmetic are two functions now (`nemo_kernels/products/packed.rs`): the products of 9,216 x 3,072 in five IQ packings together 11.70 ms for 11.95. With the zeros +2.6% at 6,579 tokens.
+- **Experts that make room.** Before a run some experts leave VRAM, and behind it others come. The card copies one half of a buffer while the CPU puts the other half into RAM, by all threads, with stores that go past its caches (`nemo/moves.rs`, `store/slots.rs`).
+- **The embeddings** of a prompt are made by all threads: 29 ms for 38 at 6,579 tokens.
+
+#### The zeros by packing
+
+us a pair of an expert and a position, 14 of 100 values not 0, the lists' making counted (`kbench nemo zeros`):
+
+| pairs of an expert | 44 | 64 | 128 | 256 |
+|---|---:|---:|---:|---:|
+| IQ3_XXS | 0.375 for 0.403 | 0.268 for 0.368 | 0.226 for 0.362 | 0.219 for 0.358 |
+| IQ3_S | 0.475 for 0.457 | 0.312 for 0.435 | 0.237 for 0.427 | 0.227 for 0.417 |
+| IQ2_S | 0.383 for 0.417 | 0.270 for 0.385 | 0.228 for 0.380 | 0.223 for 0.378 |
+
+So an expert that fewer than 44 positions picked goes the old way. In MXFP4, the 53 GB file's packing, all do: its table of levels has no room in this form.
+
+**The bits.** Both engines wrote the same tokens behind each of the prompts above, 24 behind those of up to 1,500 tokens and two behind the others, and the same 600 behind 1,060. `cargo test` holds both new kernels to their twins, and the model's gates print what they
+printed (`node check.mjs gates`: those of the 53 GB file, IQ3_XXS and IQ2_XXS). A run's memory is lent to experts row by row, so a kernel of a run of N positions may bind only what N rows own. The test that asks this of every step of every plan
+(`nemo/room.rs`) went over shapes with one packing for all experts, and so it had not seen that the first form of the lists wrote over experts in runs of fewer than 1,024 positions, whose text was wrong (no release had it). It goes over files
+with a packing for each matrix too now, and fails on that form.
+
+**Qwen4-35B-A3B** has one part of this, the way experts of a K-quant file are put back into RAM. UD-IQ4_XS as the app starts it wrote 700 tokens of code at 183.20 and 179.45 tok/s for 183.04 and 179.81, the same tokens.
+
+**Not checked:** any card but the RX 7900 GRE; Linux, whose drivers may lose more or less between submissions; the speed of the other five files; `KEYHOLE_RAW_RUNS=0` with the finished engine (the path through wgpu gave the same tokens in the builds on the way). What
+did not pay is in [negative-results.md](../docs/negative-results.md#nemochonk-nano).

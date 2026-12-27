@@ -7,8 +7,10 @@
   ([results/writing.md](results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). On Linux and on integrated graphics the copies stay where they were, and the gain is under 1%.
 - **A model is loaded sooner**: NemoChonk-Nano's IQ3_XXS in 11 s for 17, Qwen4-35B-A3B's UD-IQ4_XS in 10.7 for 13.5, on a Ryzen 7 7800X3D with 32 GB of RAM. The RAM for the experts is brought in by all threads before it is
   locked, and the drive reads the next experts while the last are packed ([results/placement.md](results/placement.md#a-shorter-load-ram-brought-in-by-all-threads-and-a-drive-that-does-not-wait-2026-12-26)). The same bits.
-- **NemoChonk-Nano reads a prompt 4.6% faster** on the RX 7700 XT to the RX 7900 XTX, the same bits: IQ3_XXS 12,177 tokens at 1,448 tokens a second for 1,384 on an RX 7900 GRE. Its large products
-  decode each weight once for 64 positions ([results/reading.md](results/reading.md#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27)).
+- **NemoChonk-Nano reads a prompt 14 to 27% faster**, the short ones most, the same text: IQ3_XXS 1,060 tokens at 1,292 tokens a second for 1,107, 6,579 at 1,564 for 1,354 and 12,177 at 1,565 for 1,377, on an RX 7900 GRE with 21 GB of RAM for experts. A tool's
+  result of 400 tokens, which took over 0.6 s, takes 0.48. The card no longer stands still between the hundreds of submissions of a prompt; the processor computes some experts while it lays out others for the card; the card leaves out the hidden values that are 0 where
+  a prompt has 1,024 tokens or more; and on the RX 7700 XT to the RX 7900 XTX the model's large products decode each weight once for 64 positions
+  ([results/reading.md](results/reading.md#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27), and [the products](results/reading.md#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27)).
 - **A picture is encoded for NemoChonk-Nano in 2.1 s for 3.7** (1920 x 1080 pixels), 1.7 for 3.0 (1280 x 800), on an RX 7900 GRE, the same bits
   ([docs/nemochonk.md](docs/nemochonk.md#13-pictures)).
 - **One lost connection no longer ends a turn.** The app said "The engine does not answer" and stopped in the middle of a task though the engine ran on, after a single request whose

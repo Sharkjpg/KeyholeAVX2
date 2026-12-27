@@ -42,7 +42,7 @@ pub fn kernels(args: &[String]) {
     let file = args.first().expect("kbench nemo kernels FILE dir=DIR | time");
     let shape = shape_of(file);
     let (ctx, rows) = (number("ctx", 131_072), number("rows", 1024));
-    let sizes = Sizes { ctx, rows, long: rows, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false };
+    let sizes = Sizes { ctx, rows, long: rows, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 1 << 16, seen: 2048, record: false };
     let all = Kernels::of(&shape, &sizes).list;
     if let Some(dir) = word("dir") {
         let dir = Path::new(&dir);

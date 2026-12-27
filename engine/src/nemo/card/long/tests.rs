@@ -55,7 +55,7 @@ impl Hand for Writes<'_> {
         let pairs: Vec<Pair> = (0..self.pairs).map(|k| [((self.turn + k) % ROWS) as u32, (self.turn * self.pairs + k) as u32]).collect();
         let place = PLACES + list;
         let each = seen.lists.len() / (2 * PLACES);
-        by_expert::fill(&mut seen.lists[place * each..][..by_expert::words(self.pairs)], [((slot * one / 16) as u32, &pairs[..])]);
+        by_expert::fill(&mut seen.lists[place * each..][..by_expert::words(self.pairs)], [((slot * one / 16) as u32, &pairs[..])], false);
         self.turn += 1;
         self.beside += (done.helps + 1 < self.turn) as usize;
         (self.slots[slot], self.lists[list]) = (self.turn, self.turn);

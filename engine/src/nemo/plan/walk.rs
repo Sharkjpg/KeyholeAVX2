@@ -423,15 +423,29 @@ pub(super) fn walk(shape: &Shape, sizes: &Sizes, kernels: &Kernels, plan: &Plan)
                             let Ffn::Experts(s) = shape.blocks[b].ffn else { return Err(format!("experts in block {b}")) };
                             let experts = if place < 8 { Buf::Experts(s) } else { Buf::Scratch };
                             let pairs = sizes.chunk * m.used;
-                            w.whole(bind[1], experts)?;
-                            let list = (4 * (128 * 4 + 2 * pairs)).next_multiple_of(256);
-                            ask(long && bind[2] == Slice { buf: Buf::Lists, at: (place * list) as u64, bytes: list as u64 }, || format!("place {place} is read from {:?}", bind[2]))?;
+                            if !name.starts_with("helping rounds") {
+                                w.whole(bind[1], experts)?;
+                            }
+                            let list = (4 * ((128 + 32) * 4 + 2 * pairs)).next_multiple_of(256);
+                            let at = if name.starts_with("helping rounds") { 1 } else { 2 };
+                            ask(long && bind[at] == Slice { buf: Buf::Lists, at: (place * list) as u64, bytes: list as u64 }, || format!("place {place} is read from {:?}", bind[at]))?;
                             ask((first, n) == (0, count), || format!("{name} serves rows {first} to {}", first + n))?;
                             if name.starts_with("helping up") {
                                 bufs(&[experts, Buf::Lists, Buf::Z, Buf::Hidden])?;
                                 w.get(bind[3], m.latent, 0, count, ("z", b))?;
                                 dispatch([16 / by_expert::SHAPE.positions(), m.ff.div_ceil(by_expert::SHAPE.rows()), 128])?;
                                 w.put(bind[4], m.ff, 0, pairs, ("hidden by pairs", 100 * b + place))
+                            } else if name.starts_with("helping rounds") {
+                                bufs(&[Buf::Lists, Buf::Hidden, Buf::Wide])?;
+                                ask(count >= sizes.rows, || format!("a run of {count} leaves zeros out, but has not all of {:?}", bind[3].buf))?;
+                                w.get(bind[2], m.ff, 0, pairs, ("hidden by pairs", 100 * b + place))?;
+                                dispatch([8 * 32, 32, 1])?;
+                                w.put(bind[3], bind[3].bytes as usize / 4, 0, 1, ("what is not 0", 100 * b + place))
+                            } else if name.starts_with("helping wide") {
+                                bufs(&[experts, Buf::Lists, Buf::Wide, Buf::Outs])?;
+                                w.get(bind[3], bind[3].bytes as usize / 4, 0, 1, ("what is not 0", 100 * b + place))?;
+                                dispatch([1, m.latent.div_ceil(64), 32])?;
+                                ask(bind[4] == Slice { buf: Buf::Outs, at: 0, bytes: (4 * count * m.used * m.latent) as u64 }, || format!("the outputs go to {:?}", bind[4]))
                             } else {
                                 bufs(&[experts, Buf::Lists, Buf::Hidden, Buf::Outs])?;
                                 w.get(bind[3], m.ff, 0, pairs, ("hidden by pairs", 100 * b + place))?;

@@ -26,7 +26,7 @@ use super::shape::Shape;
 use crate::nemo_kernels::experts::Two;
 use crate::nemo_kernels::products::{self, End, Part, Weights};
 use crate::nemo_kernels::streams::{self, Written as Write};
-use crate::nemo_kernels::{attention as attend, by_expert, carry, choice, delta, experts as routed_experts, fetch, few, indexer, routed, router};
+use crate::nemo_kernels::{attention as attend, by_expert, carry, choice, delta, experts as routed_experts, fetch, few, indexer, routed, router, zeros};
 use crate::nemo_kernels::{Access, Kernel, Pos};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -112,6 +112,8 @@ pub struct Sizes {
     pub floats: Weights,
     /// The shapes of the products (`products::Shapes`).
     pub shapes: products::Shapes,
+    /// Whether the experts of a long run may leave out hidden values that are 0 (`ledger::without_zeros`).
+    pub zeros: bool,
     /// With a drafting head: it drafts among so many tokens, the first of the vocabulary, and among so many others at most, which the text
     /// held last (`head::Seen`).
     pub list: usize,
@@ -310,7 +312,7 @@ pub struct Slice {
     pub bytes: u64,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Step {
     /// A kernel (its place in `Kernels::list`) on its bindings, for a block. What waits for what follows from the buffers.
     Run { kernel: usize, bind: Vec<Slice>, groups: [u32; 3], block: u8 },
@@ -445,6 +447,9 @@ enum Use {
     Down(Two),
     HelpingUp(Two),
     HelpingDown(Two),
+    /// Of a helping of so many pairs at most.
+    HelpingRounds(usize),
+    HelpingWide(Two, usize),
     Routed,
     Before,
     Behind,
@@ -475,6 +480,8 @@ impl Use {
             Use::Down(of) => routed_experts::down(shape.moe, of),
             Use::HelpingUp(of) => by_expert::up(shape.moe, of, by_expert::shape(of[0])),
             Use::HelpingDown(of) => by_expert::down(shape.moe, of, by_expert::shape(of[1])),
+            Use::HelpingRounds(pairs) => zeros::rounds(shape.moe, pairs),
+            Use::HelpingWide(of, pairs) => zeros::down(shape.moe, of, pairs),
             Use::Routed => routed::routed(shape.moe, shape.eps_rms),
             Use::Before => carry::before(shape.width),
             Use::Behind => carry::behind(shape.width),
@@ -507,7 +514,9 @@ impl Kernels {
         }
         for count in 1..=sizes.rows.min(sizes.ctx) {
             let shapes = matrices.iter().map(|&(weights, rows, cols)| sizes.shapes.of(weights, rows, cols, count)).chain((count <= SHORT).then(|| products::joint_shape(count)));
-            let kind = (shapes.collect::<Vec<_>>(), indexer::score_rows(count.min(sizes.round)), attend::way(count.min(sizes.round)), goes_long(sizes, count));
+            // One that fills a turn leaves out zeros (`ledger::without_zeros`).
+            let fills = sizes.zeros && count == sizes.rows;
+            let kind = (shapes.collect::<Vec<_>>(), indexer::score_rows(count.min(sizes.round)), attend::way(count.min(sizes.round)), goes_long(sizes, count), fills);
             if kinds.contains(&kind) {
                 continue;
             }
@@ -762,7 +771,8 @@ impl Written {
 /// buffer); nothing read of a run's rows that this plan has not written; every stage from the first on signalled, then waited for, one
 /// at a time and in order, and between the two nothing, kernel or copy, that writes `Buf::HostIn` or `Buf::Back` or reads `Buf::Back`,
 /// which are then the CPU's; groups within Vulkan's limit. Of a stage of a long run: helpings and what is free of them in between,
-/// places in their order, and neither writes what the other reads or writes, so that any order of the two gives the same numbers.
+/// places in their order, and neither writes what the other reads or writes, so that any order of the two gives the same numbers. (But for `Buf::Wide`,
+/// in which every part finds only what it wrote itself.)
 pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> Result<(), String> {
     let mut written: HashMap<Buf, Written> = HashMap::new();
     let (mut signalled, mut stages) = (None, plan.stages().start as u8);
@@ -773,7 +783,7 @@ pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> R
         let theirs = |b: Buf| matches!(b, Hidden | Outs | Lists | Scratch | Experts(_));
         match free {
             true if reads.iter().chain(writes).any(|s| theirs(s.buf)) || writes.iter().any(|s| matches!(s.buf, Z | Picked | HostIn)) => Err("a step free of the helpings touches what is theirs".into()),
-            false if reads.iter().any(|s| s.buf != Z && s.buf != Hidden && !matches!(s.buf, Lists | Scratch | Experts(_))) || writes.iter().any(|s| s.buf != Hidden && s.buf != Outs) => Err("a helping touches what is not its own".into()),
+            false if reads.iter().any(|s| !matches!(s.buf, Z | Hidden | Wide | Lists | Scratch | Experts(_))) || writes.iter().any(|s| !matches!(s.buf, Hidden | Wide | Outs)) => Err("a helping touches what is not its own".into()),
             _ => Ok(()),
         }
     };
@@ -866,6 +876,7 @@ pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> R
                         written.remove(&Buf::Outs); // the helpings write all of the stage's
                     }
                     side = Some(matches!(step, Step::Free(_)));
+                    written.remove(&Buf::Wide);
                     if let Step::Help(_, place) = step {
                         if *place != helps {
                             return Err(format!("{step:?} behind {helps} others"));
@@ -881,6 +892,7 @@ pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> R
                     (side, helps) = (None, 0);
                     stages += 1;
                     written.remove(&Buf::HostIn);
+                    written.remove(&Buf::Wide);
                     outs.drain(..).for_each(|s: &Slice| written.entry(Buf::Outs).or_default().add(s.at, s.at + s.bytes));
                 }
             }
@@ -968,6 +980,7 @@ mod tests {
             (mixer(), run(Buf::Hidden, Buf::U), 16, "not its own"),
             (mixer(), run(Buf::X, Buf::Outs), 16, "not its own"),
             (mixer(), run(Buf::Z, Buf::Hidden), 16, "reads bytes 0 to 512 of Outs, not all written"),
+            (mixer(), run(Buf::Wide, Buf::Outs), 16, "reads bytes 0 to 512 of Wide, not all written"),
         ] {
             let e = stage(free, help, places).unwrap_err();
             assert!(e.contains(words), "{e}, not {words}");
@@ -984,7 +997,7 @@ mod tests {
         let floats = if shape.width == 256 { Weights::F32 } else { Weights::Bf16 };
         // Long runs from 128 positions on as a load has them, or from two on.
         let (long, long_from) = (if record { 1024 } else { 4096 }, if round == 64 { 128 } else { 2 });
-        Sizes { ctx: 32_768, rows: 1024, long, long_from, scratch: 48, direct: true, aside: false, round, chunk, logits: 16, experts: ledger::apart(shape, shape.moe.used), floats, shapes: Default::default(), list: shape.vocab / 4, seen: if shape.head { 8 } else { 0 }, record }
+        Sizes { ctx: 32_768, rows: 1024, long, long_from, scratch: 48, direct: true, aside: false, round, chunk, logits: 16, experts: ledger::apart(shape, shape.moe.used), floats, shapes: Default::default(), zeros: true, list: shape.vocab / 4, seen: if shape.head { 8 } else { 0 }, record }
     }
 
     /// Runs of every kind: one position, a few, across a round's and a chunk's edge, across the edge where the attention

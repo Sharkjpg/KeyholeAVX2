@@ -5,10 +5,13 @@
 //! `DEEP` pairs of one expert, a **helping** up to `COLUMNS` columns, whose hidden values lie one behind another in the order of
 //! their pairs. An expert of more pairs takes several columns, in one helping or in several. The text is the product's
 //! (`super::products`) for a column's expert and its pairs' vectors, so each output has the bits that the kernels by position give it.
+//!
+//! Where an expert's columns have pairs enough together their last matrix goes without the hidden values that are 0 (`super::zeros`): the
+//! helping then has them as a **wide column** too, and `down` passes over them.
 
 use super::experts::Two;
 use super::products::{self, Around, End, Shape, Weights};
-use super::{Access, Bound, Kernel};
+use super::{Access, Bound, Kernel, zeros};
 use crate::lanes::{Matrix, product_all};
 use crate::nemo::shape::Moe;
 use std::sync::Arc;
@@ -16,6 +19,8 @@ use std::sync::Arc;
 /// Columns of a helping, and pairs of a column.
 pub const COLUMNS: usize = 128;
 pub const DEEP: usize = 16;
+/// Wide columns of a helping.
+pub const WIDE_COLUMNS: usize = 32;
 
 /// How a workgroup divides a column. T multiply-adds a second of `up` and `down` on an RX 7900 GRE (`kbench nemo experts`), for 80 experts
 /// of 16 positions each and for 128 of three: this shape 10.0 and 7.8, 2.3 and 2.0; `ahead` 10.5 and 5.6, 2.3 and 1.7; `Many` of 8
@@ -33,21 +38,36 @@ pub fn shape(weights: Weights) -> Shape {
 /// A row of the run, and the row of the outputs [row of the run][pick] where its result goes.
 pub type Pair = [u32; 2];
 
-/// Words of a helping with room for so many pairs: the columns, [the expert's slot (`super::experts`), its first pair, its pairs, 0] each, then the
-/// pairs.
+/// Words of a helping with room for so many pairs: the columns, [the expert's slot (`super::experts`), its first pair, its pairs, whether a wide
+/// column has them] each; the wide columns, [the slot, its first pair, its pairs, its first squad (`super::zeros`)]; then the pairs.
 pub const fn words(pairs: usize) -> usize {
-    4 * COLUMNS + 2 * pairs
+    4 * (COLUMNS + WIDE_COLUMNS) + 2 * pairs
 }
 
-/// Writes a helping: of each column its expert's slot and its pairs.
-pub fn fill<'a>(helping: &mut [u32], columns: impl IntoIterator<Item = (u32, &'a [Pair])>) {
-    let (heads, pairs) = helping.split_at_mut(4 * COLUMNS);
-    let (mut all, mut first) = ([0; 4 * COLUMNS], 0);
+/// Writes a helping: of each column its expert's slot and its pairs, an expert's columns one behind another and full but for the last. With `wide` those
+/// that have pairs enough together stand as wide columns too.
+pub fn fill<'a>(helping: &mut [u32], columns: impl IntoIterator<Item = (u32, &'a [Pair])>, wide: bool) {
+    let (heads, pairs) = helping.split_at_mut(4 * (COLUMNS + WIDE_COLUMNS));
+    let (mut all, mut first, mut used) = ([0; 4 * (COLUMNS + WIDE_COLUMNS)], 0, 0);
     for (n, (slot, own)) in columns.into_iter().enumerate() {
         assert!(n < COLUMNS && (1..=DEEP).contains(&own.len()), "column {n} of {} pairs", own.len());
         all[4 * n..][..3].copy_from_slice(&[slot, first as u32, own.len() as u32]);
         pairs[2 * first..][..2 * own.len()].copy_from_slice(own.as_flattened());
-        first += own.len();
+        (first, used) = (first + own.len(), n + 1);
+    }
+    let (narrow, broad) = all.split_at_mut(4 * COLUMNS);
+    let (mut broad, mut squads) = (broad.chunks_exact_mut(4), 0);
+    let whole = |c: &[u32]| c[2] as usize == DEEP;
+    let experts = narrow[..4 * used].as_chunks_mut::<4>().0.chunk_by_mut(|a, b| a[0] == b[0] && whole(a));
+    for some in experts.flat_map(|expert| expert.chunks_mut(zeros::WIDE / DEEP)) {
+        let count: u32 = some.iter().map(|c| c[2]).sum();
+        if !wide || (count as usize) < zeros::LEAST {
+            continue;
+        }
+        let Some(to) = broad.next() else { break };
+        to.copy_from_slice(&[some[0][0], some[0][1], count, squads]);
+        squads += count.div_ceil(8);
+        some.iter_mut().for_each(|c| c[3] = 1);
     }
     heads.copy_from_slice(&all); // in one go, and the columns not used too: the memory may be one the CPU only writes well
 }
@@ -92,15 +112,16 @@ fn half(m: Moe, of: Two, shape: Shape, down: bool) -> Kernel {
 @group(0) @binding(4) var<storage, read_write> y: array<f32>;
 
 fn pair(k: u32) -> vec2<u32> {{
-    let two = helping[{COLUMNS}u + k / 2u];
+    let two = helping[{}u + k / 2u];
     return select(two.xy, two.zw, k % 2u == 1u);
 }}
-"
+",
+            COLUMNS + WIDE_COLUMNS
         ),
         place: &format!(
-            "    let column = helping[group.z]; // the expert's slot, its first pair, its pairs
+            "    let column = helping[group.z]; // the expert's slot, its first pair, its pairs, whether a wide column has them
     let first = group.x * T;
-    if (first >= column.z) {{
+    if (first >= column.z{}) {{
         return;
     }}
     let tile = group.y;
@@ -110,6 +131,7 @@ fn pair(k: u32) -> vec2<u32> {{
         xb[t] = {} * UNITS * 8u;
     }}
 ",
+            if down { " || column.w != 0u" } else { "" },
             at / 16,
             if down { "k" } else { "pair(k).x" }
         ),
@@ -125,8 +147,8 @@ fn pair(k: u32) -> vec2<u32> {{
         there: "",
     });
     let twin = move |b: &Bound, _: [u32; 3]| {
-        let (heads, pairs) = b.u32s(2).split_at(4 * COLUMNS);
-        for column in heads.chunks_exact(4).filter(|c| c[2] > 0) {
+        let (heads, pairs) = b.u32s(2).split_at(4 * (COLUMNS + WIDE_COLUMNS));
+        for column in heads[..4 * COLUMNS].chunks_exact(4).filter(|c| c[2] > 0 && !(down && c[3] > 0)) {
             let [slot, first, count] = [0, 1, 2].map(|i| column[i] as usize);
             let own = first..first + count;
             let x: Vec<f32> = own.clone().flat_map(|k| &b.f32s(3)[if down { k } else { pairs[2 * k] as usize } * cols..][..cols]).copied().collect();
@@ -205,7 +227,7 @@ mod tests {
             .chunks(PAIRS / DEEP)
             .map(|some| {
                 let mut helping = vec![0xdead; words(PAIRS)];
-                fill(&mut helping, some.iter().copied());
+                fill(&mut helping, some.iter().copied(), false);
                 helping
             })
             .collect()
@@ -256,9 +278,31 @@ mod tests {
     #[test]
     fn a_helping() {
         let mut helping = vec![9; words(4)];
-        fill(&mut helping, [(7, &[[1, 2]][..]), (3, &[[5, 6], [8, 9]][..])]);
+        fill(&mut helping, [(7, &[[1, 2]][..]), (3, &[[5, 6], [8, 9]][..])], true);
         assert_eq!(helping[..12], [7, 0, 1, 0, 3, 1, 2, 0, 0, 0, 0, 0]);
-        assert_eq!(helping[4 * COLUMNS..], [1, 2, 5, 6, 8, 9, 9, 9]);
+        assert_eq!(helping[4 * COLUMNS..], [&[0; 4 * WIDE_COLUMNS][..], &[1, 2, 5, 6, 8, 9, 9, 9]].concat());
+    }
+
+    /// An expert's columns as wide ones: up to four of them, where they have 44 pairs together, and never two experts' though they lie in one place one after the other.
+    #[test]
+    fn the_wide_columns_of_a_helping() {
+        let pairs: Vec<Pair> = (0..400).map(|k| [k, 400 - k]).collect();
+        let (mut columns, mut from) = (vec![], 0);
+        for (slot, count) in [(7, 150), (9, 43), (2, 44), (2, 16), (5, 64)] {
+            columns.extend(pairs[from..from + count].chunks(DEEP).map(|own| (slot, own)));
+            from += count;
+        }
+        let of = |wide: bool| {
+            let mut helping = vec![9; words(400)];
+            fill(&mut helping, columns.iter().copied(), wide);
+            helping
+        };
+        let (plain, wide) = (of(false), of(true));
+        assert!(plain[4 * COLUMNS..][..4 * WIDE_COLUMNS].iter().all(|&w| w == 0) && plain[..4 * COLUMNS].chunks(4).all(|c| c[3] == 0));
+        assert_eq!(wide[4 * COLUMNS..][..20], [7, 0, 64, 0, 7, 64, 64, 8, 2, 193, 44, 16, 5, 253, 64, 22, 0, 0, 0, 0]);
+        let taken: Vec<u32> = wide[..4 * COLUMNS].chunks(4).map(|c| c[3]).collect();
+        assert_eq!(taken[..22], [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0]);
+        assert!(wide.iter().zip(&plain).enumerate().all(|(i, (a, b))| a == b || i < 4 * COLUMNS && i % 4 == 3 || (4 * COLUMNS..4 * (COLUMNS + WIDE_COLUMNS)).contains(&i)));
     }
 
     /// Experts that 1 to 1,281 positions picked: the words that the kernels by position write, and nothing beside them.

@@ -721,7 +721,6 @@ fn join_run(heads: &[u8], bodies: &[u8], dst: &mut [u8], head: usize, body: usiz
 /// later, which in the caches would take their room and go to memory while they compute.
 /// The same bytes as `join` (a test).
 pub fn join_streamed(src: &[u8], dst: &mut [u8], head: usize, body: usize, blocks: std::ops::Range<usize>) {
-    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_sfence, _mm_stream_si128};
     const ROOM: usize = 9216; // a multiple of 16, of 18 and of 34: whole blocks of every format
     let all = src.len() / (head + body);
     assert!(src.len() == all * (head + body) && dst.len() == src.len() && blocks.start <= blocks.end && blocks.end <= all, "not a whole number of blocks");
@@ -736,22 +735,32 @@ pub fn join_streamed(src: &[u8], dst: &mut [u8], head: usize, body: usize, block
         let joined: &mut [u8] = if n <= ROOM { &mut scratch[..n] } else { whole.resize(n, 0); &mut whole };
         let (bodies, heads) = src.split_at(all * body);
         join_run(&heads[first * head..last * head], &bodies[first * body..last * body], joined, head, body);
-        // Then out: what lies before a 16-byte boundary of the place and after the last one as
-        // ordinary stores, the rest 16 bytes a store.
-        let to = &mut dst[first * each..last * each];
-        let lead = (to.as_ptr() as usize).wrapping_neg() % 16;
-        let lead = lead.min(n);
-        let middle = (n - lead) / 16 * 16;
-        to[..lead].copy_from_slice(&joined[..lead]);
-        for at in (lead..lead + middle).step_by(16) {
-            // Safety: `at` is inside both, and the place is 16-byte aligned there by `lead`.
-            unsafe { _mm_stream_si128(to.as_mut_ptr().add(at) as *mut __m128i, _mm_loadu_si128(joined.as_ptr().add(at) as *const __m128i)) };
-        }
-        to[lead + middle..].copy_from_slice(&joined[lead + middle..]);
+        streamed(joined, &mut dst[first * each..last * each]);
         first = last;
     }
-    // Safety: SSE2, which every x86-64 processor has.
-    unsafe { _mm_sfence() };
+    all_streamed();
+}
+
+/// `from` into its place past the processor's caches: what lies before a 16-byte boundary of the
+/// place and after the last one as ordinary stores, the rest 16 bytes a store. Other threads see
+/// it once this one has called `all_streamed`.
+pub(crate) fn streamed(from: &[u8], to: &mut [u8]) {
+    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_stream_si128};
+    assert_eq!(from.len(), to.len());
+    let lead = ((to.as_ptr() as usize).wrapping_neg() % 16).min(from.len());
+    let middle = (from.len() - lead) / 16 * 16;
+    to[..lead].copy_from_slice(&from[..lead]);
+    for at in (lead..lead + middle).step_by(16) {
+        // Safety: `at` is inside both, and the place is 16-byte aligned there by `lead`.
+        unsafe { _mm_stream_si128(to.as_mut_ptr().add(at) as *mut __m128i, _mm_loadu_si128(from.as_ptr().add(at) as *const __m128i)) };
+    }
+    to[lead + middle..].copy_from_slice(&from[lead + middle..]);
+}
+
+/// The fence behind this thread's `streamed`.
+pub(crate) fn all_streamed() {
+    // Safety: SSE, which every x86-64 processor has.
+    unsafe { std::arch::x86_64::_mm_sfence() };
 }
 
 /// `join`'s blocks of H bytes of head and B of body (H + B = HB).

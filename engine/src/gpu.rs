@@ -2006,6 +2006,11 @@ impl Gpu {
         }
     }
 
+    /// The queue that wgpu submits to, as the driver has it.
+    pub(crate) fn queue_raw(&self) -> vk::Queue {
+        unsafe { self.raw.get_device_queue(0, 0) }
+    }
+
     /// `submit` of a reel's commands (crate::reel).
     #[track_caller]
     pub fn submit_reel(&self, commands: wgpu::CommandBuffer) {

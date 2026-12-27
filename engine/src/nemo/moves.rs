@@ -47,19 +47,19 @@ pub(super) fn le(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
-/// Experts from RAM, their matrices up and down with their packings, each as VRAM holds it at the beginning of its room, on all threads, and
-/// all there when it returns. Says whether the kernels can compute them all: it may be that nothing has looked at one yet.
+/// Experts from RAM, their matrices up and down with their packings, each as VRAM holds it at the beginning of its room, by tasks that the caller
+/// runs, and all there when it returns. Says whether the kernels can compute them all: it may be that nothing has looked at one yet.
 ///
 /// An expert goes in several pieces, a task each: a matrix that stands by its columns takes a core longer than it takes RAM to give
 /// it, and all cores together do not.
-fn lay_out(experts: &[[(Part, Kq); 2]], m: &Moe, rooms: Vec<&mut [u8]>) -> bool {
+fn lay_out(experts: &[[(Part, Kq); 2]], m: &Moe, rooms: Vec<&mut [u8]>, runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> bool {
     assert_eq!(experts.len(), rooms.len());
     let bytes = |of: &[(Part, Kq); 2]| of.iter().map(|(_, kq)| vram_bytes(*kq, m.ff, m.latent)).sum::<usize>(); // as many blocks in either matrix
     assert!(experts.iter().zip(&rooms).all(|(of, room)| bytes(of) <= room.len()), "room for each expert");
     let (blocks, some) = (m.ff * m.latent / 256, 2 * LINE * m.ff / 256);
     let pieces = 2 * blocks.div_ceil(some); // the first half of `up`
     let (rooms, sound) = (rooms.into_iter().map(|room| Shared(room.as_mut_ptr())).collect::<Vec<_>>(), AtomicBool::new(true));
-    crate::cpu::run(experts.len() * pieces, &|task| {
+    runs(experts.len() * pieces, &|task| {
         let (matrix, first) = (task % pieces * 2 / pieces, task % pieces % (pieces / 2) * some);
         let (of, (part, kq)) = (&experts[task / pieces], experts[task / pieces][matrix]);
         let (end, to) = (blocks.min(first + some), rooms[task / pieces].at(matrix * vram_bytes(of[UP - 1].1, m.ff, m.latent)));
@@ -77,10 +77,10 @@ fn lay_out(experts: &[[(Part, Kq); 2]], m: &Moe, rooms: Vec<&mut [u8]>) -> bool 
     sound.into_inner()
 }
 
-/// These experts, which RAM holds, each as VRAM holds it at the beginning of its room.
-pub(super) fn packed(store: &Store, m: &Moe, ids: &[u32], rooms: Vec<&mut [u8]>) -> io::Result<()> {
+/// These experts, which RAM holds, each as VRAM holds it at the beginning of its room (`lay_out`).
+pub(super) fn packed(store: &Store, m: &Moe, ids: &[u32], rooms: Vec<&mut [u8]>, runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> io::Result<()> {
     let experts: Vec<_> = ids.iter().map(|&id| [UP, DOWN].map(|p| (part(store, m, id, p), kind(store, id, p)))).collect();
-    if lay_out(&experts, m, rooms) {
+    if lay_out(&experts, m, rooms, runs) {
         return Ok(());
     }
     Err(ids.iter().find_map(|&id| unsound(store, m, id)).expect("a block that none may have"))
@@ -211,12 +211,8 @@ impl Nemo {
         }
         self.all_landed(); // what of the last trades is still in `Leaving`, before it is written again
         self.room_again();
-        for s in self.shape.all_stages() {
-            for some in self.for_the_reply(s).chunks(MOVING) {
-                self.lay_out_and_give(some)?;
-                self.all_landed();
-            }
-        }
+        let moves: Vec<Move> = self.shape.all_stages().flat_map(|s| self.for_the_reply(s)).collect();
+        self.trade_now(&moves)?;
         self.cpu.turn_all(&m, &mut self.store);
         Ok(())
     }
@@ -298,14 +294,39 @@ impl Nemo {
         moves
     }
 
-    /// Lays out those that come, and gives the moves to the card. An error of the first leaves everything where it was. An expert that the
-    /// kernels cannot compute is one only if the text used it: another stays in RAM, where a token that picks it is refused, and the slot empty.
-    fn lay_out_and_give(&mut self, moves: &[Move]) -> io::Result<()> {
+    /// Makes these moves while nothing else runs on the card, all of them done when this returns: experts that leave before a prompt, and those
+    /// that trade places at its end. Where `Buf::Leaving` has two halves the processor puts what lies in one into its places in RAM while the card
+    /// fills the other. An error leaves the moves behind it undone, each expert where it was.
+    pub(super) fn trade_now(&mut self, moves: &[Move]) -> io::Result<()> {
+        let mut went = vec![];
+        for (k, some) in moves.chunks(MOVING).enumerate() {
+            let some = self.laid_out(some);
+            let last = std::mem::take(&mut went);
+            let (first, beside, half) = if self.sizes.aside && some.is_ok() { (vec![], last, k % 2) } else { (last, vec![], 0) };
+            self.into_ram(&first)?;
+            went = self.swap(&some?, half, false);
+            let done = self.into_ram(&beside);
+            self.exec.settle();
+            done?;
+        }
+        self.into_ram(&went)
+    }
+
+    /// Experts that left VRAM, from where they lie into their places in RAM.
+    fn into_ram(&mut self, went: &[(u32, Option<*const u8>)]) -> io::Result<()> {
+        self.went(went)?;
+        self.store.copy_all();
+        Ok(())
+    }
+
+    /// Lays out those that come in `Buf::Coming`, which the card does not use, and says which moves stand. An expert that the kernels cannot
+    /// compute is an error only if the text used it: another stays in RAM, where a token that picks it is refused, and the slot empty.
+    fn laid_out(&mut self, moves: &[Move]) -> io::Result<Vec<Move>> {
         let (one, m, mut moves) = (ledger::largest_expert(&self.shape), self.shape.moe, moves.to_vec());
         loop {
             let up: Vec<u32> = moves.iter().filter_map(|m| m.comes).collect();
             let coming = self.exec.host(Slice { buf: Buf::Coming, at: 0, bytes: up.len() as u64 * one });
-            let Err(e) = packed(&self.store, &m, &up, coming.chunks_exact_mut(one as usize).collect()) else { return self.give(&moves, None) };
+            let Err(e) = packed(&self.store, &m, &up, coming.chunks_exact_mut(one as usize).collect(), crate::cpu::run) else { return Ok(moves) };
             moves.retain(|it| !it.comes.is_some_and(|up| self.recent.of(up) == 0.0 && unsound(&self.store, &m, up).is_some()));
             if moves.len() == up.len() {
                 return Err(e);
@@ -319,47 +340,52 @@ impl Nemo {
         if moves.is_empty() {
             return Ok(());
         }
+        self.landed.set(out.is_some());
+        self.free.set(false);
+        self.half = out.unwrap_or(0);
+        let went = self.swap(moves, self.half, out.is_some());
+        self.went(&went)
+    }
+
+    /// Experts that left VRAM, and where they lie or will: they get places in RAM, into which the store copies them from there.
+    fn went(&mut self, went: &[(u32, Option<*const u8>)]) -> io::Result<()> {
+        self.cpu.to_turn(&self.shape.moe, &self.store, went.iter().map(|w| w.0));
+        self.store.prefetch_from(went)
+    }
+
+    /// The card's part of `give`. Those that go are copied into that half of `Buf::Leaving` first, unless they are `there`; says which they are, and
+    /// where each will lie.
+    fn swap(&mut self, moves: &[Move], half: usize, there: bool) -> Vec<(u32, Option<*const u8>)> {
         let one = ledger::largest_expert(&self.shape);
         let place = |buf: Buf, k: usize, stage: usize| Slice { buf, at: k as u64 * one, bytes: ledger::expert_bytes(&self.shape, stage) };
         let (mut copies, mut coming, mut gone) = (vec![], 0, vec![]);
         for (k, m) in moves.iter().enumerate() {
-            let there = Slice { at: self.room.at(m.stage, m.slot), ..place(Buf::Experts(m.stage as u8), 0, m.stage) };
+            let slot = Slice { at: self.room.at(m.stage, m.slot), ..place(Buf::Experts(m.stage as u8), 0, m.stage) };
             if let Some(down) = m.goes {
                 self.slot[down as usize] = NONE;
-                let to = place(Buf::Leaving, out.unwrap_or(0) * MOVING + k, m.stage);
+                let to = place(Buf::Leaving, half * MOVING + k, m.stage);
                 gone.push((down, to));
-                if out.is_none() {
-                    copies.push((there, to));
+                if !there {
+                    copies.push((slot, to));
                 }
             }
             if let Some(up) = m.comes {
                 self.slot[up as usize] = m.slot;
-                copies.push((place(Buf::Coming, coming, m.stage), there));
+                copies.push((place(Buf::Coming, coming, m.stage), slot));
                 coming += 1;
                 self.store.give(up);
             }
         }
-        self.landed.set(out.is_some());
-        self.free.set(false);
-        self.half = out.unwrap_or(0);
-        match out {
-            Some(_) => self.exec.copy_late(&copies),
-            None => self.exec.copy(&copies),
+        match there {
+            true => self.exec.copy_late(&copies),
+            false => self.exec.copy(&copies),
         }
         let mut stages: Vec<usize> = moves.iter().map(|m| m.stage).collect();
         stages.sort_unstable();
         stages.dedup();
         self.slots_written(&stages);
-        if coming == 0 {
-            // None left a place in RAM: the store may have to put one that goes there in order to let go of it for the next.
-            self.exec.settle();
-            self.landed.set(true);
-            self.free.set(true);
-        }
         self.stats.moves += coming;
-        self.cpu.to_turn(&self.shape.moe, &self.store, gone.iter().map(|&(down, _)| down));
-        let gone: Vec<(u32, Option<*const u8>)> = gone.into_iter().map(|(down, at)| (down, Some(self.exec.host(at).as_ptr()))).collect();
-        self.store.prefetch_from(&gone)
+        gone.into_iter().map(|(down, at)| (down, Some(self.exec.host(at).as_ptr()))).collect()
     }
 
     /// The GPU's tables of these stages' experts: where in its stage's buffer each begins that `slot` gives one, in vec4s.
@@ -405,7 +431,7 @@ mod tests {
                                 [Part::Stored(up), if form.starts_with("as") { Part::Stored(down) } else { Part::Turned(down) }].map(|part| (part, Kq::Mxfp4))
                             };
                             let rooms = rooms.chunks_exact_mut(one).skip(first % 48).take(together).collect();
-                            assert!(lay_out(&(0..together).map(expert).collect::<Vec<_>>(), &m, rooms));
+                            assert!(lay_out(&(0..together).map(expert).collect::<Vec<_>>(), &m, rooms, crate::cpu::run));
                         }
                         began.elapsed().as_secs_f64() / (experts / 48 * 48) as f64
                     })

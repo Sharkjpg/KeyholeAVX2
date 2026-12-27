@@ -228,6 +228,8 @@ The routed experts work on 768 numbers, not on the model's 3,072: an expert is t
 takes 3,342,336 bytes in UD-Q4_K_XL, and 1.3 to 2.7 MB in the GSQ-RCO files, by its block. The dense part of blocks 0, 1, 38 and 39 is `down phi(up y)` with 12,288 hidden values. `phi` is
 0 for every hidden value that is not above 0; over the 4,096 tokens of the coding session 83.6% of a picked expert's were,
 over the article's 88.5% (`python -I lab/nemochonk.py counts STATE_DIR`).
+An input of 0 leaves a sum as it is, so `down` needs only the others, and the bits are the same. The CPU leaves them out (section 9, "RAM"), and so does the GPU in runs of 1,024 positions and more, for experts that 44 or more
+of them picked, in the GSQ-RCO files (`nemo_kernels/zeros.rs`; `KEYHOLE_ZEROS=0`: it multiplies them all).
 
 ## 8. What exact means here
 
@@ -326,8 +328,8 @@ The figures below are the 53 GB file's.
 - **VRAM, the context.** The eight attention blocks keep 20,480 bytes a position, in 32-bit floats. Their room is made at the load, and
   **experts lie in it until the text comes** (`nemo/room.rs`): the buffers of keys, of a run's rows and of experts share eight blocks of
   memory (nine with the drafting head), and before each run the experts in its way leave for RAM, one for every 163 positions the text grows by. At the end of a prompt
-  the slots that are free again are filled from RAM, with the experts used most lately. A run of 1,060 positions took back 75 slots in 29 ms, one of
-  4,096 takes some 160 and one of 16,384 some 500. So a longer context costs experts only as it fills: after a prompt of 1,060 tokens, with 21 GB of RAM, 300 tokens
+  the slots that are free again are filled from RAM, with the experts used most lately. In IQ3_XXS a run of 1,060 positions has 129 experts leave,
+  in 27 ms, and one of 6,579 has 385, in 73. So a longer context costs experts only as it fills: after a prompt of 1,060 tokens, with 21 GB of RAM, 300 tokens
   were written at 59.4 a second for 54.5 without this at a context of 65,536 with the drafting head, and at 56.6 for 45.0 at 262,144 without it,
   the same tokens (`engine run MODEL WARM TOKENS.bin --tokens 300 --ctx 65536 --ram-gb 21 --head HEAD`; one run each). `--still` loads
   without it, for an expert there cannot stay where the load put it. So does a card on which the blocks, of some 1.4 GB, are longer than a kernel may bind.
@@ -380,16 +382,19 @@ where the GPU reads it. Then the GPU adds the ten rows.
 positions that picked it, its weights read once for sixteen of them: those that VRAM holds in their places, others in a room
 for 48 beside them (`Buf::Scratch`), which the CPU fills from RAM or the drive while the mixer runs (`nemo/hand/long.rs`,
 `nemo/card/long.rs`). An expert takes the same time over the link however many positions picked it, 110 microseconds of `IQ3_XXS`'s, and the CPU computes one for a single position in 42 and
-for each further one in some 11 more. So the CPU computes those that few positions picked itself, wherever it has nothing to send or no room for it, and the card copies their outputs to the others'. How few
-follows from what the last ones took each way, so it fits the file and the PC: a processor slower than the link computes a single expert a stage, by which it goes on to learn. The bits are the same. Pieces of 240, 605 and 1,119 tokens of `IQ3_XXS`, as tools' results are, were read
-in 0.47, 0.76 and 1.09 s so, in 0.76, 1.14 and 1.59 with all of them over the link and in 0.51, 1.17 and 1.96 with all on the CPU. (With the kernels of long runs that came after, `delta/long.rs`, `attention/many.rs` and the walks of `products.rs`, the first way takes 0.43, 0.67 and 0.96 s.) With Resizable BAR that room is VRAM that the CPU writes itself; without it an expert is laid out in RAM
+for each further one in some 11 more. So the CPU computes those that few positions picked itself, and the card copies their outputs to the others'. It does both at once: three threads lay experts out, which fills the link, and the others compute. How many experts they compute
+follows from what the last ones took each way, so that both ways end together on any file and PC: a processor slower than the link computes a single expert a stage, by which it goes on to learn. The bits are the same. Pieces of 240, 605 and 1,119 tokens of `IQ3_XXS`, as tools' results are, were read
+in 0.47, 0.76 and 1.09 s so, in 0.76, 1.14 and 1.59 with all of them over the link and in 0.51, 1.17 and 1.96 with all on the CPU. (That was with one job of the CPU behind the other. With the kernels of long runs that came after, `delta/long.rs`, `attention/many.rs` and the walks of `products.rs`, the first way took 0.43, 0.67 and 0.96 s.) With Resizable BAR that room is VRAM that the CPU writes itself; without it an expert is laid out in RAM
 (`Buf::Passing`), and the GPU copies it in.
 
 **A written pass** is one submission to the driver, in which the GPU waits for the CPU on events. **A prompt** goes in
 runs of up to 16,384 positions, and a long run goes through each stage in turns of 1,024: the picks of all turns, then one set of
 helpings for all of them, so that an expert travels once for the whole run. That is what a longer run is for: with 21 GB of RAM at a context of 65,536,
-other jobs beside it, prompts of 6,579, 12,177 and 18,756 tokens were read at 1,023, 1,183 and 1,056 tokens a second, and in runs of 4,096 at 576, 849 and 748. A run of more than four positions is cut into a submission a stage, and a long run into some sixty or seventy a stage, because
+other jobs beside it, prompts of 6,579, 12,177 and 18,756 tokens were read at 1,023, 1,183 and 1,056 tokens a second, and in runs of 4,096 at 576, 849 and 748. A run of more than four positions is cut into a submission a stage, and a long run into some thirteen a stage at 1,060 tokens and some sixty at 12,177, because
 the drive may take more than a second for a stage, and Windows resets a card whose work lasts past two.
+The submissions of a long run do not wait for each other: its commands are one stream (`reel.rs`), in which a kernel waits for those that wrote what it reads, whichever submission holds them. So prompts of 400, 1,060 and 12,177 tokens of `IQ3_XXS`
+are read at 832, 1,292 and 1,565 tokens a second on an RX 7900 GRE at a context of 131,072
+([reading.md](../results/reading.md#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27); `KEYHOLE_RAW_RUNS=0`: through wgpu, one submission behind the other).
 
 Of a pass's logits the processor gets a few. Two kernels behind the output's product find each position's greatest logit and write those within 6 of it into RAM with their tokens, four a position on average at the model's own settings
 (`nemo_kernels/few.rs`); the rows themselves, a megabyte each, stay on the card. The pick is the same: the sampler says how far below the greatest it can look, and where that is further, or a row has more such tokens

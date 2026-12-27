@@ -106,6 +106,25 @@ impl Weights {
         }
         all
     }
+
+    /// `packed::apart` of its packing.
+    fn apart(self) -> Option<String> {
+        match self {
+            Weights::Kq(kq) => packed::apart(kq),
+            _ => None,
+        }
+    }
+
+    /// Whether its decode step comes in two.
+    pub(super) fn comes_in_two(self) -> bool {
+        matches!(self, Weights::Kq(kq) if packed::in_two(kq).is_some())
+    }
+
+    /// The decode step of `Shape::Shared` in two, with all that it needs around it, for a kernel of another module.
+    pub(super) fn in_two(self) -> String {
+        let decode = self.decode(Shape::Shared, false);
+        decode.declared.concat() + &decode.step + &self.apart().expect("a step in two")
+    }
 }
 
 /// Whether a unit of Qwen4's decode step is 32 weights in a row, as order U has them.
@@ -851,7 +870,7 @@ const STEP: usize = 16;
 /// have the same 64 rows. For each step of two units the 512 threads decode a row's 64 weights together, eight each, into workgroup
 /// memory, and then every subgroup multiplies from there. The next step's weights are decoded before the barrier that ends this
 /// one, into the other half of that memory; their words were asked for in the middle of the step before, where half of its weights have left their
-/// registers.
+/// registers. (Where the packing's step comes in two, `packed::apart`, nothing is done with them there: five packings' 9,216 x 3,072 took 11.70 ms so for 11.95.)
 ///
 /// An RX 7900 GRE takes a fused multiply-add of an input that a whole subgroup shares in one cycle for 64 threads, and an integer operation or a
 /// conversion in two; a weight's decoding is some ten of those, which `many` does again for every 16 or 32 positions.
@@ -870,8 +889,8 @@ const STEP: usize = 16;
 /// subgroups, as in `many`, it took 1,222 us for 1,117 on 4,096 x 3,072 in Q8_0. Registers are what decides: past 96 a thread a compute unit
 /// holds one workgroup for two, and the kernel takes a third longer.
 ///
-/// `vector` is the first vec4 of position t's vector, `there` whether there is one, both in t.
-fn shared(units: usize, vector: &str, there: &str) -> String {
+/// `vector` is the first vec4 of position t's vector, `there` whether there is one, both in t; `in_two`: the decode step comes so.
+fn shared(units: usize, vector: &str, there: &str, in_two: bool) -> String {
     assert!(units % 32 == 0, "rows of {units} units");
     let each = |line: &dyn Fn(usize) -> String| -> String { (0..SQUAD).map(|t| format!("        {}\n", line(t))).collect() };
     let (steps, own, share) = (units / 2, units / 32, STEP / SQUADS); // own: the units of a sum, the steps of a pair
@@ -886,10 +905,11 @@ fn shared(units: usize, vector: &str, there: &str) -> String {
     b += if apart { "    let turn = tile / 12u % 16u;\n" } else { "    let turn = 0u;\n" };
     b += &each(&|t| format!("var p{t} = none; var q{t} = none;"));
     (0..4).for_each(|l| b += &each(&|t| format!("var a{l}_{t} = none;")));
-    let ask = |n: &str| format!("unit(m, r, unit_of({n}, part / {}u, turn))", SQUADS / 2);
+    let ask = |n: &str| format!("{}(m, r, unit_of({n}, part / {}u, turn))", if in_two { "ask" } else { "unit" }, SQUADS / 2);
     let decode = |n: &str| {
         let mut b = format!("    {{\n        let to = ({n} & 1u) * {}u + part * {}u + own;\n", STEP * 64, share * 64);
-        (0..share).for_each(|v| b += &format!("        made[to + {}u] = weights(raw, part % {}u * {share}u + {v}u);\n", v * 64, SQUADS / 2));
+        b += &if in_two { format!("        let here = made_of(raw, r, unit_of({n}, part / {}u, turn));\n", SQUADS / 2) } else { "        let here = raw;\n".into() };
+        (0..share).for_each(|v| b += &format!("        made[to + {}u] = weights(here, part % {}u * {share}u + {v}u);\n", v * 64, SQUADS / 2));
         b + "    }\n"
     };
     b += &format!("    var raw = {};\n{}    raw = {};\n    workgroupBarrier();\n", ask("0u"), decode("0u"), ask("1u"));
@@ -1024,7 +1044,7 @@ fn main_of(weights: Weights, units: usize, shape: Shape, filled: &str, [vector, 
         }
         Shape::Many { positions, ahead } => many(units, positions, walk(weights, units, ahead)),
         Shape::Teams { teams: n, rows, positions } => teams(units, n, rows, positions, filled),
-        Shape::Shared => shared(units, vector, there),
+        Shape::Shared => shared(units, vector, there, weights.comes_in_two()),
     };
     text.replace("#LEVELS#", filled)
 }
@@ -1038,14 +1058,14 @@ pub(super) fn text(weights: Weights, rows: usize, cols: usize, end: End, shape: 
         End::Plain => ("", "sum"),
         End::Phi => (functions::wgsl(), "phi_(sum)"),
     };
-    let mark = if shape == Shape::Shared { crate::kquant_shared::BY_SUBGROUP } else { "" };
+    let (mark, apart) = if shape == Shape::Shared { (crate::kquant_shared::BY_SUBGROUP, weights.apart().unwrap_or_default()) } else { ("", String::new()) };
     let mut text = [mark, POS, functions, HEAD, &main].concat();
     for (name, with) in [
         ("#BINDINGS#", around.bindings),
         ("#PLACE#", around.place),
         ("#WRITE#", around.write),
         ("#END#", end),
-        ("#DECODE#", &(decode.declared.concat() + &decode.step)),
+        ("#DECODE#", &(decode.declared.concat() + &decode.step + &apart)),
         ("#ROWS#", &rows.to_string()),
         ("#UNITS#", &(cols / 32).to_string()),
         ("#T#", &shape.positions().to_string()),

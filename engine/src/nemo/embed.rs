@@ -45,6 +45,8 @@ impl Pages {
 const KEPT: usize = 16_384;
 /// Rows read at once, each on a handle of its own: Windows makes the reads of one handle wait for each other.
 const READERS: usize = 16;
+/// Rows that a thread makes f32 of at a time.
+const AT_ONCE: usize = 32;
 
 struct Reader {
     file: File,
@@ -97,21 +99,31 @@ impl Embedding {
             read.push(std::mem::replace(&mut reader.get_mut().unwrap().got, Ok(vec![]))?);
         }
         let of_fresh = |i: usize| &read[i % READERS][i / READERS * row..][..row];
-        for (token, out) in tokens.iter().zip(out.chunks_exact_mut(if self.halves { 2 * row } else { row / 34 * 32 * 4 })) {
-            let stored = match self.place.get(token) {
-                Some(&place) => {
-                    self.used[place] = true;
-                    &self.rows[place * row..][..row]
-                }
-                None => of_fresh(fresh.binary_search(token).expect("read above")),
-            };
-            if self.halves {
-                // A number's upper half; the lower one is zero.
-                stored.chunks_exact(2).zip(out.chunks_exact_mut(4)).for_each(|(half, out)| out.copy_from_slice(&[0, 0, half[0], half[1]]));
-            } else {
-                out.copy_from_slice(crate::gpu::bytes(&crate::cpu::q8_row(stored)));
+        let stored = tokens.iter().map(|token| match self.place.get(token) {
+            Some(&place) => {
+                self.used[place] = true;
+                &self.rows[place * row..][..row]
             }
+            None => of_fresh(fresh.binary_search(token).expect("read above")),
+        });
+        let (stored, one, halves): (Vec<&[u8]>, _, _) = (stored.collect(), if self.halves { 2 * row } else { row / 34 * 32 * 4 }, self.halves);
+        let tasks: Vec<_> = stored.chunks(AT_ONCE).zip(out.chunks_mut(AT_ONCE * one)).map(Mutex::new).collect();
+        let task = |t: usize| {
+            let (stored, out) = &mut *tasks[t].lock().unwrap();
+            for (stored, out) in stored.iter().zip(out.chunks_exact_mut(one)) {
+                if halves {
+                    // A number's upper half; the lower one is zero.
+                    stored.chunks_exact(2).zip(out.chunks_exact_mut(4)).for_each(|(half, out)| out.copy_from_slice(&[0, 0, half[0], half[1]]));
+                } else {
+                    out.copy_from_slice(crate::gpu::bytes(&crate::cpu::q8_row(stored)));
+                }
+            }
+        };
+        match tasks.len() {
+            0 | 1 => (0..tasks.len()).for_each(task),
+            some => crate::cpu::run(some, &task),
         }
+        drop(tasks);
         for (i, &token) in fresh.iter().enumerate() {
             let place = self.room();
             self.place.insert(token, place);

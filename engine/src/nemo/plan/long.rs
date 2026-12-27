@@ -79,6 +79,14 @@ impl Making<'_> {
         let experts = self.whole(if place < PLACES { Buf::Experts(s as u8) } else { Buf::Scratch });
         let (list, hidden) = (ledger::helping(self.shape, self.sizes, place), self.whole(Buf::Hidden));
         self.run(Use::HelpingUp(of), run, [experts, list, row(Buf::Z, m.latent, run), hidden], by_expert::groups(m.ff, by_expert::SHAPE));
-        self.run(Use::HelpingDown(of), run, [experts, list, hidden, row(Buf::Outs, m.used * m.latent, run)], by_expert::groups(m.latent, by_expert::SHAPE));
+        let outs = row(Buf::Outs, m.used * m.latent, run);
+        self.run(Use::HelpingDown(of), run, [experts, list, hidden, outs], by_expert::groups(m.latent, by_expert::SHAPE));
+        if ledger::without_zeros(self.shape, self.sizes, s, run.count) {
+            // The wide columns', which that kernel passes over; what they need is made beside it.
+            let pairs = ledger::pairs(self.shape, self.sizes);
+            let rounds = Slice { buf: Buf::Wide, at: 0, bytes: zeros::bytes(m, pairs) as u64 };
+            self.run(Use::HelpingRounds(pairs), run, [list, hidden, rounds], zeros::ROUNDS);
+            self.run(Use::HelpingWide(of, pairs), run, [experts, list, rounds, outs], zeros::groups(m));
+        }
     }
 }

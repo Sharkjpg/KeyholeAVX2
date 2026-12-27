@@ -5,7 +5,7 @@ use super::shape::{Ffn, Mixer, Shape};
 use crate::nemo_kernels::carry::BEFORE;
 use crate::nemo_kernels::delta::COPIES;
 use crate::nemo_kernels::products::{self, Part, Weights};
-use crate::nemo_kernels::{attention, by_expert, experts, few, host_words, picked_words};
+use crate::nemo_kernels::{attention, by_expert, experts, few, host_words, picked_words, zeros};
 
 /// VRAM beside the buffers: tables, command memory, what the driver keeps of its own. Not measured.
 pub const COMMANDS: u64 = 150_000_000;
@@ -54,6 +54,13 @@ pub fn pairs(shape: &Shape, sizes: &Sizes) -> usize {
 pub fn helping(shape: &Shape, sizes: &Sizes, place: usize) -> Slice {
     let bytes = (4 * by_expert::words(pairs(shape, sizes)) as u64).next_multiple_of(256);
     Slice { buf: Buf::Lists, at: place as u64 * bytes, bytes }
+}
+
+/// Whether the wide columns of a stage's helpings go without the hidden values that are 0 in a run of `count` positions. What says which are not lies in
+/// `Buf::Wide`, which no part of a stage leaves anything in for another. A run that fills a turn has all of it (`room`); for a shorter one more experts would
+/// leave VRAM, and few of its experts have a column's worth of pairs: 160 to 500 positions were read 2 to 3% slower so.
+pub fn without_zeros(shape: &Shape, sizes: &Sizes, stage: usize, count: usize) -> bool {
+    sizes.zeros && count >= sizes.rows && zeros::takes(shape.moe, shape.two(stage)[1]) && zeros::bytes(shape.moe, pairs(shape, sizes)) as u64 <= bytes(shape, sizes, Buf::Wide)
 }
 
 /// Rows of `Buf::Back` at least, for the outputs that the CPU computes in a long run: the short runs of a small model may have one alone.
@@ -228,7 +235,7 @@ mod tests {
     use crate::gguf;
 
     fn sizes(ctx: usize) -> Sizes {
-        Sizes { ctx, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: apart(&Shape::nano(), 97), floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false }
+        Sizes { ctx, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: apart(&Shape::nano(), 97), floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 1 << 16, seen: 2048, record: false }
     }
 
     /// The sizes worked out apart from this file, by tensor and by row, for the real model.
@@ -243,7 +250,7 @@ mod tests {
         assert_eq!([R, Y, Wide, Mid, V, IdxQuery, IdxWeight, Chosen, Logit, Sum].map(of).iter().sum::<u64>(), 1024 * (268_808 - 95_352 - 30_720));
         // The CPU's outputs have rows for the longest run whose experts it all computes.
         assert_eq!((of(HostIn), of(Back)), (4096 * 3192, 127 * 30_720));
-        assert_eq!((of(Scratch), of(Lists)), (48 * 3_342_336, 16 * (128 * 16 + 1280 * 8)));
+        assert_eq!((of(Scratch), of(Lists)), (48 * 3_342_336, 16 * ((128 + 32) * 16 + 1280 * 8)));
         assert_eq!((of(Coming), of(Passing), bytes(&shape, &Sizes { direct: false, ..s.clone() }, Passing)), (MOVING as u64 * 3_342_336, 0, of(Scratch)));
         assert_eq!((of(Hidden), of(Keys), of(Soft) + of(Total) + of(Classes)), (20_971_520, 8_388_608, 64 * (16 * 2048 + 16 * 4 * 256 + 16) * 4));
         assert_eq!(of(HostLogits), 16 * 1_048_576);

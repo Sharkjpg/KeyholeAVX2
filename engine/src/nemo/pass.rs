@@ -47,8 +47,9 @@ pub(super) struct Side<'a> {
     chosen: &'a mut Chosen,
     /// `Buf::Coming`, and the bytes of a place there.
     coming: (*mut u8, usize),
-    /// For a long run: by stage the bytes of an expert in VRAM, and experts that `Buf::Scratch` has room for and pairs that a helping has.
-    ones: Vec<u64>,
+    /// For a long run: by stage the bytes of an expert in VRAM and whether its helpings have wide columns; experts that `Buf::Scratch` has room for and
+    /// pairs that a helping has.
+    ones: Vec<(u64, bool)>,
     room: (usize, usize),
 }
 
@@ -131,11 +132,11 @@ fn spare(m: &Moe, [landed, free]: [&Cell<bool>; 2], chosen: &mut Chosen, coming:
 }
 
 impl Nemo {
-    /// What carries a plan out, and the CPU's side of a run whose picks go into `routed`.
-    pub(super) fn sides(&mut self, kind: Kind) -> (&mut dyn Exec, Side<'_>) {
+    /// What carries a plan out, and the CPU's side of a run of `count` positions, whose picks go into `routed`.
+    pub(super) fn sides(&mut self, kind: Kind, count: usize) -> (&mut dyn Exec, Side<'_>) {
         let room = (self.sizes.scratch, ledger::pairs(&self.shape, &self.sizes));
         let coming = self.exec.host(Slice { buf: Buf::Coming, at: 0, bytes: ledger::bytes(&self.shape, &self.sizes, Buf::Coming) }).as_mut_ptr();
-        let ones = self.shape.all_stages().map(|s| ledger::expert_bytes(&self.shape, s)).collect();
+        let ones = self.shape.all_stages().map(|s| (ledger::expert_bytes(&self.shape, s), ledger::without_zeros(&self.shape, &self.sizes, s, count))).collect();
         self.cpu.long.start();
         let side = Side { m: self.shape.moe, cpu: &mut self.cpu, store: &mut self.store, counted: self.stats.clone(), stats: &mut self.stats, kind, routed: &mut self.routed, z: &mut self.z, landed: &self.landed, free: &self.free, chosen: &mut self.chosen, coming: (coming, ledger::largest_expert(&self.shape) as usize), ones, room };
         (&mut *self.exec, side)
@@ -272,7 +273,7 @@ impl Nemo {
     /// it is not counted.
     pub(super) fn carry(&mut self, plan: &Plan, kind: Kind, on: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
         let (counted, stages, clock) = (self.stats.clone(), self.shape.stages.len(), self.clock);
-        let (exec, side) = self.sides(kind);
+        let (exec, side) = self.sides(kind, plan.run.count);
         let mut hand = Asked { side, on, stages, stage: None };
         let ran = if clock { exec.clocked(plan, &mut hand) } else { exec.run(plan, &mut hand).map(|()| None) };
         self.worked = *ran.as_ref().unwrap_or(&None);

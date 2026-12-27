@@ -8,7 +8,7 @@ use super::*;
 use crate::kquant_kernels::pack_two;
 use crate::kquants::Kq;
 use crate::lanes::{self, columns};
-use crate::nemo_kernels::by_expert::words;
+use crate::nemo_kernels::by_expert::{WIDE_COLUMNS, words};
 use crate::nemo_kernels::experts;
 use crate::nemo_kernels::products::Weights::Mxfp4;
 use crate::sources::testfile::dir;
@@ -152,7 +152,11 @@ fn stage(made: &Made, long: &mut Long, store: &mut Store, s: usize, of: &Picks, 
                 }
                 Given::Help(place) => {
                     let list = &mut lists[place * each..][..each];
-                    let (heads, listed) = list.split_at(4 * COLUMNS);
+                    let (heads, listed) = list.split_at(4 * (COLUMNS + WIDE_COLUMNS));
+                    let (heads, wide) = heads.split_at(4 * COLUMNS);
+                    // The columns that another kernel is to pass over are those of the wide ones.
+                    let of_wide: Vec<u32> = wide.chunks_exact(4).flat_map(|c| c[1]..c[1] + c[2]).collect();
+                    assert!(heads.chunks_exact(4).filter(|c| c[3] > 0).flat_map(|c| c[1]..c[1] + c[2]).eq(of_wide), "{heads:?}, {wide:?}");
                     let mut seen = 0;
                     for (n, column) in heads.chunks_exact(4).enumerate().filter(|(_, c)| c[2] > 0) {
                         assert!(column[1] as usize == seen && column[2] as usize <= DEEP, "column {n}: {column:?}");
@@ -180,9 +184,10 @@ fn stage(made: &Made, long: &mut Long, store: &mut Store, s: usize, of: &Picks, 
         let first = |of: &[bool]| of.iter().take_while(|done| **done).count();
         let done = Finished { ready: if late.queue { copies.len() } else { first(&copies) }, copies: first(&copies), helps: first(&helps) };
         let mut seen = Seen { rows: &rows, scratch: &mut own, passing: &mut from, lists: &mut lists, back: &mut back };
-        let before = long.times.computing;
-        let answer = long.next(&M, store, &mut stats, &mut work, s, &mut seen, done, &mut routed, one as u64, (scratch, pairs))?;
-        assert!(!unsent || long.times.computing == before, "the CPU computes while the card was not told to begin with what it was given");
+        let before = long.times;
+        let answer = long.next(&M, store, &mut stats, &mut work, s, &mut seen, done, &mut routed, (one as u64, true), (scratch, pairs))?;
+        let alone = long.times.computing > before.computing && long.times.packing == before.packing;
+        assert!(!(unsent && alone), "the CPU computes alone while the card was not told to begin with what it was given");
         unsent = match answer {
             Next::Copy(_) | Next::Help(_) => true,
             Next::Send | Next::Wait => false,
@@ -269,8 +274,10 @@ fn every_pick_is_computed_once_by_its_expert() {
                 kept.iter().for_each(|&id| store.pin(id).unwrap());
                 let count = [1, 2, 13, 16, 17, 128, 129, 1024][next(8)];
                 let of = Picks { picks: picks(next(4), count, &mut next), slot: slots(next(3), &mut next) };
-                // The CPU computes none, those of one position, of a few, or all, as far as there is room for their outputs.
-                long.prices = Prices { link: [1.0, 1.0, 2.0, 1e9][turn / 5 % 4], own: 1.0 };
+                // The CPU computes as many as the prices say, those of one position, of a few, or all, as far as there is room for their outputs;
+                // and at once with the experts it lays out by the prices some, all or, where it knows none yet, none of them.
+                FEW.set([None, Some(1), Some(3), Some(usize::MAX)][turn / 5 % 4]);
+                long.prices = Prices { link: [1.0, 1.0, 0.0, 1e9][(turn / 5 + s) % 4], own: 1.0 };
                 let outputs = [0, 25, 1000, 10 * count][turn / 7 % 4];
                 let got = stage(&made, &mut long, &mut store, s, &of, late, (if direct { 0 } else { room.0.max(4) }, room.0, room.1), outputs).unwrap();
                 most = [most[0].max(got[0]), most[1].max(got[1]), most[2] + got[2]];
@@ -282,28 +289,35 @@ fn every_pick_is_computed_once_by_its_expert() {
             assert!(long.stage.is_none(), "turn {turn}, run {run}");
         }
     }
+    FEW.set(None);
     assert_eq!(most[..2], [COLUMNS, 1280], "helpings full of columns, and of pairs");
     assert!(most[2] > 10_000, "{} picks computed by the CPU", most[2]);
     assert!(by_columns > 0 || !columns::takes(M.latent));
 }
 
-/// The faster a processor is beside the link, the more positions an expert may have that it computes. One that is slower than the link computes a
-/// single expert a stage, by which it goes on to learn what one takes.
+/// The CPU takes the experts that the fewest positions picked, as many as the threads that the link leaves it compute while the others are laid out: never
+/// the first, and one that is slow beside the link a single one a stage, by which it goes on to learn what one takes.
 #[test]
 fn how_many_experts_the_processor_takes() {
-    let few = |link: f64, own: f64| Prices { link, own }.few();
-    assert_eq!([few(0.0, 1.0), few(1.0, 0.0), few(110e-6, 42e-6), few(1.0, 1.0), few(1.0, 1.01), few(1.0, 1e9)], [4, 4, 7, 1, 0, 0]);
-    assert!(few(1.0, 1e-300) > M.experts, "next to no time");
+    let own = |link: f64, own: f64, picked: &[usize], rows: usize| Prices { link, own }.own(picked, rows, LAYING + 5);
+    // Five of eight threads take 1.6 for an expert of one position, 2.0 for one of two, and the link 1 for any.
+    assert_eq!([own(1.0, 1.0, &[1; 14], 99), own(1.0, 1.0, &[9, 9, 8, 7, 5, 2, 1], 99), own(1.0, 1.0, &[1; 14], 3)], [5, 2, 3]);
+    assert_eq!([own(1.0, 1e-9, &[7; 6], 99), own(1.0, 1e-9, &[7; 6], 20), own(1.0, 1e9, &[3, 1, 1], 99), own(1.0, 1e9, &[3, 2, 2], 99)], [5, 2, 1, 0]);
+    // Before there are both prices, those of four positions at most.
+    assert_eq!([own(0.0, 1.0, &[9, 5, 4, 3, 1], 99), own(1.0, 0.0, &[4, 4, 4], 99), own(0.0, 0.0, &[4], 99), own(1.0, 1.0, &[], 99)], [3, 2, 0, 0]);
+    assert_eq!(Prices { link: 1.0, own: 1e-9 }.own(&[1; 5], 99, LAYING), 1, "no thread is left");
     let (made, mut next) = (Made::new("nemo-long-few"), any(9));
     let mut store = made.store(400);
     let of = Picks { picks: picks(0, 13, &mut next), slot: vec![NONE; M.experts] };
-    let mut taken = |link: f64| {
-        let mut long = Long { prices: Prices { link, own: 1.0 }, ..Default::default() };
+    let mut picked: Vec<usize> = (0..M.experts as u32).map(|e| of.picks.iter().filter(|&&p| p == e).count()).filter(|&n| n > 0).collect();
+    picked.sort_unstable_by_key(|&n| Reverse(n));
+    for link in [0.1, 1.0, 1e9] {
+        let prices = Prices { link, own: 1.0 };
+        let mut long = Long { prices, ..Default::default() };
         stage(&made, &mut long, &mut store, 0, &of, Late { queue: true, most: 3, seed: 1 }, (0, 48, 1280), 1000).unwrap();
-        (long.times.own, long.times.sent)
-    };
-    let [slow, even, fast] = [0.1, 1.0, 1e9].map(&mut taken);
-    assert!(slow.0 == 1 && even.0 > 20 && even.1 > 20 && fast.1 == 1, "{slow:?}, {even:?}, {fast:?}");
+        let own = prices.own(&picked, 1000, crate::cpu::threads());
+        assert_eq!((long.times.own, long.times.sent), (own, picked.len() - own), "an expert takes the link {link}");
+    }
 }
 
 /// A drive that ends in the middle of a stage, while copies and helpings are under way: the run ends with its error, and the next one

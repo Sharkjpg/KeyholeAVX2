@@ -310,13 +310,19 @@ struct Progress {
 /// down phi(up z) for every job and position: z [row][up.cols], out [row][down.rows], on the pool's threads. All jobs are of
 /// one shape. An error is the first job with a block that no expert may have (`sound`), whose outputs mean nothing.
 pub fn experts(jobs: &[Job], z: &[f32], out: &mut [f32], work: &mut Work) -> Result<(), usize> {
-    experts_by(simd(), jobs, z, out, work)
+    experts_by(simd(), jobs, z, out, work, run)
+}
+
+/// `experts`, whose tasks the caller runs, beside others of its own: all of them, each taken after those before it. There is a job at least.
+pub(crate) fn experts_beside(jobs: &[Job], z: &[f32], out: &mut [f32], work: &mut Work, runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> Result<(), usize> {
+    assert!(!jobs.is_empty(), "the caller's tasks would not be run");
+    experts_by(simd(), jobs, z, out, work, runs)
 }
 
 /// One list of tasks: every job's `up` in parts of its rows, each with `phi`, then every job's `down` so, all of a job's
 /// positions together, so that its bytes are read from RAM once. The tasks are taken in that order, so a `down` waits, if at
 /// all, only for tasks that are under way.
-fn experts_by(path: Simd, jobs: &[Job], z: &[f32], out: &mut [f32], work: &mut Work) -> Result<(), usize> {
+fn experts_by(path: Simd, jobs: &[Job], z: &[f32], out: &mut [f32], work: &mut Work, runs: impl FnOnce(usize, &(dyn Fn(usize) + Sync))) -> Result<(), usize> {
     let Some(shape) = jobs.first() else { return Ok(()) };
     let (wide_in, hidden, wide_out) = (shape.up.cols, shape.up.rows, shape.down.size().0);
     assert!(wide_in > 0 && hidden > 0 && wide_out > 0);
@@ -359,7 +365,7 @@ fn experts_by(path: Simd, jobs: &[Job], z: &[f32], out: &mut [f32], work: &mut W
     let (acts, laid_acts, out) = (Shared(work.hidden.as_mut_ptr()), Shared(work.laid.room(pairs * one).as_mut_ptr()), Shared(out.as_mut_ptr()));
     let (z, place, progress) = (&*work.z.room(rows * one_in), &work.place, &work.jobs);
     let part = |task: usize, (rows, tasks): (usize, usize), all: usize| task % tasks * rows..((task % tasks + 1) * rows).min(all);
-    run(tasks, &|task| {
+    runs(tasks, &|task| {
         let one_of = if task < ups { task / parts[0].1 } else { progress[..jobs.len()].partition_point(|p| p.down + p.downs <= task) };
         let (job, state) = (&jobs[one_of], &progress[one_of]);
         let n = job.from.len();
@@ -691,7 +697,7 @@ mod tests {
                 for count in [1, 2, 11] {
                     let (from, to): (Vec<u32>, Vec<u32>) = ((0..count).collect(), (0..count).map(|i| all as u32 - 1 - i).collect());
                     let mut out = vec![7f32; all * n];
-                    experts_by(path, &[Job { up, down: if by_lines { Down::ByLines(two[1], n, ff, &turned) } else { Down::ByRows(down) }, from: &from, to: &to }], &z, &mut out, &mut work).unwrap();
+                    experts_by(path, &[Job { up, down: if by_lines { Down::ByLines(two[1], n, ff, &turned) } else { Down::ByRows(down) }, from: &from, to: &to }], &z, &mut out, &mut work, run).unwrap();
                     for i in [0, count - 1] {
                         let (mut hidden, mut y) = (vec![0f32; ff], vec![0f32; n]);
                         plain::product(&up, 0..ff, &z[i as usize * n..][..n], &mut hidden);
@@ -849,7 +855,7 @@ mod tests {
                     .collect();
                 let jobs: Vec<Job> = lists.iter().enumerate().map(|(e, [from, to])| Job { up: up(e), down: if turned >> e & 1 == 1 { Down::ByColumns(n, ff, &columns[e]) } else { Down::ByRows(down(e)) }, from, to }).collect();
                 let mut out = vec![7f32; all * n];
-                experts_by(path, &jobs, &z, &mut out, &mut work).unwrap();
+                experts_by(path, &jobs, &z, &mut out, &mut work, run).unwrap();
                 let mut written = vec![false; all];
                 for (e, job) in jobs.iter().enumerate() {
                     for (&from, &to) in job.from.iter().zip(job.to) {
@@ -887,7 +893,7 @@ mod tests {
                         bytes[1][bad][at] = byte;
                         let (from, to): (Vec<u32>, Vec<Vec<u32>>) = ((0..count as u32).collect(), (0..3).map(|e| (0..count).map(|i| (e * count + i) as u32).collect()).collect());
                         let jobs: Vec<Job> = (0..3).map(|e| Job { up: Matrix::stored(Kind::Mxfp4, ff, n, &bytes[e][0]), down: Down::ByRows(Matrix::stored(Kind::Mxfp4, n, ff, &bytes[e][1])), from: &from, to: &to[e] }).collect();
-                        let done = experts_by(path, &jobs, &z, &mut vec![0f32; 3 * count * n], &mut work);
+                        let done = experts_by(path, &jobs, &z, &mut vec![0f32; 3 * count * n], &mut work, run);
                         assert_eq!(done, if (2..=254).contains(&byte) { Ok(()) } else { Err(1) }, "{path:?}, {count} positions, {byte} at {at} of matrix {bad}");
                     }
                 }

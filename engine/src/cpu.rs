@@ -370,6 +370,24 @@ pub fn run(tasks: usize, f: &(dyn Fn(usize) + Sync)) {
     run_then(tasks, f, &|| {})
 }
 
+/// Tasks 0 to so many, less one.
+pub(crate) type Tasks<'a> = (usize, &'a (dyn Fn(usize) + Sync));
+
+/// Two lists of tasks at once: `most` threads are at the first one's and the others at the second's, until either has none left; then all of them at
+/// what is left of the other. Each list's are taken in its order.
+pub(crate) fn run_both(first: Tasks, most: usize, second: Tasks) {
+    let next = [const { AtomicUsize::new(0) }; 2];
+    run(threads(), &|part| {
+        let own = usize::from(part >= most);
+        for list in [own, 1 - own] {
+            let (tasks, f) = [first, second][list];
+            while let Some(task) = Some(next[list].fetch_add(1, Relaxed)).filter(|&task| task < tasks) {
+                f(task);
+            }
+        }
+    })
+}
+
 /// `run`, and `taken()` on the calling thread once every task is taken: what is left of the call
 /// is then the tasks under way, a task's time at most.
 pub(crate) fn run_then(tasks: usize, f: &(dyn Fn(usize) + Sync), taken: &dyn Fn()) {
@@ -681,6 +699,18 @@ mod tests {
                 });
             }
             assert!(hits.iter().all(|h| h.load(Relaxed) == 100), "{tasks} tasks");
+        }
+    }
+
+    #[test]
+    fn two_lists_at_once_run_every_task_once() {
+        for tasks in [[0, 0], [1, 0], [0, 7], [300, 2], [3, 300], [100, 100]] {
+            for most in [0, 1, 3, threads(), threads() + 9] {
+                let hits = tasks.map(|n| (0..n).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
+                let [first, second] = hits.each_ref().map(|hits| move |t: usize| _ = hits[t].fetch_add(1, Relaxed));
+                run_both((tasks[0], &first), most, (tasks[1], &second));
+                assert!(hits.iter().flatten().all(|h| h.load(Relaxed) == 1), "{tasks:?} tasks, {most} threads at the first");
+            }
         }
     }
 

@@ -10,6 +10,12 @@
 //! **Where a grid stands.** As a constant array it is memory: AMD's driver reads it through the cache of the vectors, in line
 //! behind the weights that the same threads asked for. In workgroup memory it has to be written by each workgroup first, which pays
 //! where many rows share it (`here`).
+//!
+//! **What the compiler knows of a code.** Where it cannot tell that a number is below a grid's length it puts a check and a branch around each look, and
+//! the looks then wait one after another. It sees it in `(x >> s) & 255u`, not in `extractBits(x, s, 8u)` where s is no constant.
+//!
+//! **Asked for early** (`apart`). A kernel that asks for a unit's words before it needs them must do no arithmetic on them there: the driver
+//! waits for the words where the first of it stands.
 
 use crate::kquant_grids as grids;
 use crate::kquants::Kq;
@@ -102,6 +108,133 @@ pub(super) fn packed(kq: Kq) -> Option<Packed> {
     };
     Some(Packed { table, step })
 }
+
+/// A packing's step in two: `ask(m, r, u)`, the words of unit u of row r as they lie in memory, and `made_of(raw, r, u)`, the `Unit` that `unit` makes
+/// of them at once. None for a packing whose words need next to nothing done, or that no kernel asks for so.
+pub(super) fn apart(kq: Kq) -> Option<String> {
+    let step = in_two(kq)?;
+    // Two blocks' half floats lie in a word. (A shift, and no index: one that a loop's counter says an RX 9070 XT's driver gets wrong, `crate::unroll`.)
+    Some(step.replace("#D#", "unpack2x16float(n.d >> (16u * ((r * (UNITS / 8u) + u / 8u) % 2u))).x"))
+}
+
+/// Its text; a plan asks for every helping whether there is one.
+pub(super) fn in_two(kq: Kq) -> Option<&'static str> {
+    Some(match kq {
+        Kq::Iq3s => IQ3S_APART,
+        Kq::Iq3xxs => IQ3XXS_APART,
+        Kq::Iq2s => IQ2S_APART,
+        Kq::Iq2xs => IQ2XS_APART,
+        Kq::Iq2xxs => IQ2XXS_APART,
+        _ => return None,
+    })
+}
+
+const IQ3S_APART: &str = r"
+struct Raw {
+    q: vec2<u32>,
+    high: u32,
+    signs: u32,
+    scales: u32,
+    d: u32,
+}
+
+fn ask(m: u32, r: u32, u: u32) -> Raw {
+    let b = r * (UNITS / 8u) + u / 8u;
+    let a = u % 8u;
+    let c = m + b * 6u;
+    let t = m + ROWS * UNITS / 8u * 6u + b;
+    return Raw(vec2<u32>(w[c + a / 2u][a % 2u * 2u], w[c + a / 2u][a % 2u * 2u + 1u]), w[t][a / 4u], w[c + 4u + a / 4u][a % 4u], w[t].z, w[t].w);
+}
+
+fn made_of(n: Raw, r: u32, u: u32) -> Unit {
+    let a = u % 8u;
+    return Unit(n.q, n.high >> (8u * (a % 4u)), n.signs, unpack2x16float(n.d).x * f32(1u + 2u * ((n.scales >> (4u * a)) & 15u)));
+}
+";
+
+const IQ3XXS_APART: &str = r"
+struct Raw {
+    q: vec2<u32>,
+    signs: u32,
+    d: u32,
+}
+
+fn ask(m: u32, r: u32, u: u32) -> Raw {
+    let b = r * (UNITS / 8u) + u / 8u;
+    let a = u % 8u;
+    let c = m + b * 6u;
+    return Raw(vec2<u32>(w[c + a / 2u][a % 2u * 2u], w[c + a / 2u][a % 2u * 2u + 1u]), w[c + 4u + a / 4u][a % 4u], w[m + ROWS * UNITS / 8u * 6u + b / 8u][b / 2u % 4u]);
+}
+
+fn made_of(n: Raw, r: u32, u: u32) -> Unit {
+    return Unit(n.q, n.signs, #D# * (0.25 + 0.5 * f32(n.signs >> 28u)));
+}
+";
+
+const IQ2XXS_APART: &str = r"
+struct Raw {
+    q: u32,
+    signs: u32,
+    d: u32,
+}
+
+fn ask(m: u32, r: u32, u: u32) -> Raw {
+    let b = r * (UNITS / 8u) + u / 8u;
+    let a = u % 8u;
+    let c = m + b * 4u + a / 2u;
+    return Raw(w[c][a % 2u * 2u], w[c][a % 2u * 2u + 1u], w[m + ROWS * UNITS / 8u * 4u + b / 8u][b / 2u % 4u]);
+}
+
+fn made_of(n: Raw, r: u32, u: u32) -> Unit {
+    return Unit(n.q, n.signs, #D# * (0.125 + 0.25 * f32(n.signs >> 28u)));
+}
+";
+
+const IQ2XS_APART: &str = r"
+struct Raw {
+    q: vec2<u32>,
+    scales: u32,
+    d: u32,
+}
+
+fn ask(m: u32, r: u32, u: u32) -> Raw {
+    let blocks = ROWS * UNITS / 8u;
+    let b = r * (UNITS / 8u) + u / 8u;
+    let a = u % 8u;
+    let c = m + b * 4u + a / 2u;
+    return Raw(vec2<u32>(w[c][a % 2u * 2u], w[c][a % 2u * 2u + 1u]), w[m + blocks * 4u + b / 2u][2u * (b % 2u) + a / 4u], w[m + blocks * 4u + (blocks + 1u) / 2u + b / 8u][b / 2u % 4u]);
+}
+
+fn made_of(n: Raw, r: u32, u: u32) -> Unit {
+    let s = n.scales >> (8u * (u % 4u));
+    return Unit(n.q, #D# * (0.125 + 0.25 * vec2<f32>(vec2<u32>(s & 15u, (s >> 4u) & 15u))));
+}
+";
+
+const IQ2S_APART: &str = r"
+struct Raw {
+    q: u32,
+    high: u32,
+    signs: u32,
+    scales: u32,
+    d: u32,
+}
+
+fn ask(m: u32, r: u32, u: u32) -> Raw {
+    let blocks = ROWS * UNITS / 8u;
+    let b = r * (UNITS / 8u) + u / 8u;
+    let a = u % 8u;
+    let c = m + b * 4u + a / 4u;
+    let t = m + blocks * 4u + b;
+    return Raw(w[c][a % 4u], w[t][a / 4u], w[c + 2u][a % 4u], w[t][2u + a / 4u], w[m + blocks * 5u + b / 8u][b / 2u % 4u]);
+}
+
+fn made_of(n: Raw, r: u32, u: u32) -> Unit {
+    let a = u % 4u;
+    let s = n.scales >> (8u * a);
+    return Unit(n.q, n.high >> (8u * a), n.signs, #D# * (0.125 + 0.25 * vec2<f32>(vec2<u32>(s & 15u, (s >> 4u) & 15u))));
+}
+";
 
 /// IQ4_XS's step with its levels made by `nl_of` from the codes, for a kernel that has no room for the table.
 pub(super) fn levels_made(step: &str) -> String {
@@ -207,7 +340,7 @@ fn unit(m: u32, r: u32, u: u32) -> Unit {
 }
 
 fn weights(n: Unit, v: u32) -> vec4<f32> {
-    let code = extractBits(n.q[v / 4u], 8u * (v % 4u), 8u) | (extractBits(n.high, v, 1u) << 8u);
+    let code = ((n.q[v / 4u] >> (8u * (v % 4u))) & 255u) | (((n.high >> v) & 1u) << 8u);
     return four(n.d, GRID[code], sixteen(n.signs, v / 4u), 4u * (v % 4u));
 }
 ";
@@ -229,7 +362,7 @@ fn unit(m: u32, r: u32, u: u32) -> Unit {
 }
 
 fn weights(n: Unit, v: u32) -> vec4<f32> {
-    let g = GRID[extractBits(n.q[v / 4u], 8u * (v % 4u), 8u)];
+    let g = GRID[(n.q[v / 4u] >> (8u * (v % 4u))) & 255u];
     return four(n.d, g, eight(extractBits(n.signs, 7u * (v / 2u), 7u)), 4u * (v % 2u));
 }
 ";
@@ -251,7 +384,7 @@ fn unit(m: u32, r: u32, u: u32) -> Unit {
 }
 
 fn weights(n: Unit, v: u32) -> vec4<f32> {
-    let g = GRID[extractBits(n.q, 8u * (v / 2u), 8u)];
+    let g = GRID[(n.q >> (8u * (v / 2u))) & 255u];
     return four(n.d, select(g.xy, g.zw, v % 2u == 1u), eight(extractBits(n.signs, 7u * (v / 2u), 7u)), 4u * (v % 2u));
 }
 ";
@@ -276,7 +409,7 @@ fn unit(m: u32, r: u32, u: u32) -> Unit {
 
 fn weights(n: Unit, v: u32) -> vec4<f32> {
     let l = v / 2u;
-    let g = GRID[extractBits(n.q[l / 2u], 16u * (l % 2u), 9u)];
+    let g = GRID[(n.q[l / 2u] >> (16u * (l % 2u))) & 511u];
     return four(n.d[l / 2u], select(g.xy, g.zw, v % 2u == 1u), eight(extractBits(n.q[l / 2u], 16u * (l % 2u) + 9u, 7u)), 4u * (v % 2u));
 }
 ";
@@ -303,7 +436,7 @@ fn unit(m: u32, r: u32, u: u32) -> Unit {
 
 fn weights(n: Unit, v: u32) -> vec4<f32> {
     let l = v / 2u;
-    let g = GRID[extractBits(n.q, 8u * l, 8u) | (extractBits(n.high, 2u * l, 2u) << 8u)];
+    let g = GRID[((n.q >> (8u * l)) & 255u) | (((n.high >> (2u * l)) & 3u) << 8u)];
     return four(n.d[l / 2u], select(g.xy, g.zw, v % 2u == 1u), sixteen(n.signs, v / 4u), 4u * (v % 4u));
 }
 ";

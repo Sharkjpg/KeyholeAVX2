@@ -22,7 +22,7 @@ use crate::gguf::{self, F32, Gguf};
 use crate::gpu::Gpu;
 use crate::kquant_kernels::pack_piece;
 use crate::nemo_kernels::NONE;
-use crate::nemo_kernels::products::Weights;
+use crate::nemo_kernels::products::{self, Weights};
 use crate::report::Stats;
 use crate::server::park::{available, set_aside};
 use crate::store::Store;
@@ -240,6 +240,12 @@ fn lacking(shape: &Shape, layout: &Layout) -> u64 {
     shape.all_stages().map(|s| (shape.moe.experts - lasting(s)) as u64 * pages(s)).sum()
 }
 
+/// Whether a long run's experts leave out the hidden values that are 0 (`nemo_kernels::zeros`), on a card that takes kernels of eight subgroups
+/// (`products::shares`): the same bits sooner. KEYHOLE_ZEROS=0: no, to compare.
+fn without_zeros() -> bool {
+    std::env::var("KEYHOLE_ZEROS").map_or(true, |v| v != "0")
+}
+
 /// Halves the longest run while experts and all else in `free` bytes would leave a stage fewer than `FEW` experts of its own, or half of them; the
 /// bytes of all else.
 fn shorter(shape: &Shape, sizes: &mut Sizes, free: f64, lent: bool) -> f64 {
@@ -266,7 +272,7 @@ fn longest(shape: &Shape, sizes: &Sizes, free: f64) -> Option<usize> {
 pub fn holds(shape: &Shape, ctx: usize, free: f64) -> Option<[usize; 2]> {
     let Pieces { round, chunk, turn, long_from, scratch, direct, lent } = PIECES;
     let long = RUN.min(ctx);
-    let mut sizes = Sizes { ctx, rows: turn.min(long), long, long_from, scratch, direct, aside: false, round, chunk, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: head::LIST, seen: head::SEEN, record: false };
+    let mut sizes = Sizes { ctx, rows: turn.min(long), long, long_from, scratch, direct, aside: false, round, chunk, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: false, list: head::LIST, seen: head::SEEN, record: false };
     let beside = shorter(shape, &mut sizes, free - spare(), lent);
     let own = free - spare() - beside;
     if own < 0.0 {
@@ -396,12 +402,13 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     let card = if how.twin { None } else { Some(Gpu::without_units().map_err(io::Error::other)?) };
     let apart = card.as_ref().map(copies_apart);
     let aside = apart.as_ref().map_or(cfg!(test), Result::is_ok);
-    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), list, seen, record: how.record };
+    let shares = card.as_ref().is_some_and(products::shares);
+    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), zeros: (shares || how.twin) && without_zeros(), list, seen, record: how.record };
     let (shapes, beside, state) = match how.shapes {
         Some([shapes, beside]) => (shapes, Some(beside), State::None),
         None => tune::for_load(card.as_ref(), model_alone).map(|(shapes, state)| (shapes, None, state))?,
     };
-    let own = tune::of_card(card.as_ref(), &shape);
+    let own = tune::of_card(shares, &shape);
     let (shapes, beside) = (tune::with(shapes, &own), beside.map(|beside| tune::with(beside, &own)));
     let mut kernels = Kernels::default();
     for shapes in beside.iter().chain([&shapes]) {
@@ -469,7 +476,7 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
             rooms.push(own);
             rest = after;
         }
-        packed(&store, &m, ids, rooms).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", model.display())))?;
+        packed(&store, &m, ids, rooms, crate::cpu::run).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", model.display())))?;
         exec.write(&to, &laid[..to.iter().map(|to| to.bytes as usize).sum()]);
     }
     // RAM: those used last that VRAM does not hold, the last of all last. The head's, of which the warm-up says nothing, are behind them,
@@ -585,7 +592,7 @@ mod tests {
     #[test]
     fn what_a_card_without_the_room_is_told() {
         let shape = Shape { head: true, ..Shape::nano() };
-        let sizes = Sizes { ctx: 262_144, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: head::LIST, seen: head::SEEN, record: false };
+        let sizes = Sizes { ctx: 262_144, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: false, list: head::LIST, seen: head::SEEN, record: false };
         let beside = |ctx: usize| ledger::beside(&shape, &Sizes { ctx, ..sizes.clone() }) as f64;
         assert_eq!(longest(&shape, &sizes, beside(131_072)), Some(131_072));
         assert_eq!(longest(&shape, &sizes, beside(131_072) - 1.0), Some(65_536));

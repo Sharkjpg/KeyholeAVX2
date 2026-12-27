@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn no_kernel_indexes_an_array_by_a_loops_counter() {
         let shape = crate::nemo::tiny::mixed(Shape { head: true, ..Shape::nano() });
-        let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false };
+        let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 1 << 16, seen: 2048, record: false };
         let mut all = Kernels::of(&shape, &sizes).list;
         all.extend(Kernels::of(&Shape { head: true, ..Shape::nano() }, &sizes).list);
         // And the shapes that a card's tune may name.

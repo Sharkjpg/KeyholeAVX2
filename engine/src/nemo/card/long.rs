@@ -1,12 +1,18 @@
 //! A long run on the card. Its commands go in several submissions a stage, each with an event at its end: what the CPU gives, as it
 //! gives it, and between them the parts of the stage that wait for nobody, one whenever the card is about to run dry. A queue runs
 //! in order: were a stage's mixer given whole before the experts, they would travel behind it.
+//!
+//! On a device whose functions the engine watches (`crate::reel`) the steps are the commands of one `Stream`, whose submissions do not
+//! wait for each other: a kernel waits for those before it that wrote what it reads, whichever submission had them, and for no other.
+//! Through wgpu, as with KEYHOLE_RAW_RUNS=0, the card stands still between two submissions, and there are some thousand in a prompt
+//! of 6,579 tokens.
 
 use super::{Card, Commands};
 use crate::gpu;
 use crate::nemo::exec::{Finished, Hand, Next, Seen};
 use crate::nemo::plan::{Buf, Helpings, Plan, Slice, Step};
 use crate::nemo_kernels::host_words;
+use crate::reel::Stream;
 use ash::vk::{Event, QueryPool};
 use std::collections::VecDeque;
 use std::io;
@@ -33,6 +39,8 @@ pub(super) struct Going {
     /// The seconds between the two, all submissions' of the last run.
     pub(super) worked: Option<f64>,
     submissions: u32,
+    /// The steps of the run under way, where the device is a watched one.
+    stream: Option<Stream>,
 }
 
 impl Card {
@@ -47,30 +55,37 @@ impl Card {
         stages.iter().for_each(|stage| self.gpu.reset(self.events[stage.stage][0]));
         self.gpu.reset(self.done);
         self.uniforms(plan);
+        self.going.stream = self.gpu.reels.then(Stream::begun);
+        self.gpu.loose();
+        let ran = self.stages(plan, stages, hand);
+        self.gpu.tight();
+        match ran {
+            Ok(()) => self.gpu.wait_for_gpu(self.done),
+            Err(_) => self.gpu.wait(), // what is submitted goes on to its end, what is recorded was dropped
+        }
+        self.all_done();
+        let counts = self.going.stream.take().map(|stream| stream.counts());
+        if ran.is_ok() {
+            self.said(counts);
+        }
+        ran
+    }
+
+    fn stages(&mut self, plan: &Plan, stages: &[Helpings], hand: &mut dyn Hand) -> io::Result<()> {
         let mut commands = self.begun();
         let mut at = 0;
         for stage in stages {
             self.steps(&mut commands, plan, at..stage.signal);
+            self.streamed(&mut commands);
             self.gpu.signal_cpu_written(commands.encoder(), self.events[stage.stage][0]);
             self.gives(commands, 0, 0);
-            commands = match self.helped(plan, stage, hand) {
-                Ok(commands) => commands,
-                Err(e) => {
-                    // What is submitted goes on to its end; what is recorded is dropped.
-                    self.gpu.wait();
-                    let under = std::mem::take(&mut self.going.under);
-                    self.going.spare.extend(under.into_iter().map(|u| u.0));
-                    return Err(e);
-                }
-            };
+            commands = self.helped(plan, stage, hand)?;
             at = stage.helped + 1;
         }
         self.steps(&mut commands, plan, at..plan.steps.len());
+        self.all_streamed(&mut commands);
         self.gpu.signal_cpu_written(commands.encoder(), self.done);
         self.gives(commands, 0, 0);
-        self.gpu.wait_for_gpu(self.done);
-        self.all_done();
-        self.said();
         Ok(())
     }
 
@@ -121,7 +136,14 @@ impl Card {
             };
             match hand.next(stage.stage, &mut seen, done)? {
                 Next::Copy(pairs) => {
-                    self.all_copied(commands.encoder(), &pairs);
+                    match (self.regions(&pairs), &mut self.going.stream) {
+                        (Some((from, to, regions)), Some(stream)) => stream.copies(from, to, &regions),
+                        _ => {
+                            self.all_streamed(&mut commands);
+                            self.all_copied(commands.encoder(), &pairs);
+                            self.all_streamed(&mut commands);
+                        }
+                    }
                     (copies, fresh) = (copies + 1, fresh + 1);
                 }
                 Next::Help(place) => {
@@ -162,21 +184,49 @@ impl Card {
 
     fn steps(&mut self, commands: &mut Commands, plan: &Plan, of: Range<usize>) {
         for step in &plan.steps[of] {
-            if !matches!(step, Step::Free(_) | Step::Help(..) | Step::Helped(_)) {
-                self.record(commands, step);
+            match step {
+                Step::Free(_) | Step::Help(..) | Step::Helped(_) => {}
+                Step::Run { .. } | Step::Copy { .. } if self.going.stream.is_some() => {
+                    let ready = self.ready(step);
+                    self.going.stream.as_mut().expect("asked above").step(&ready);
+                }
+                step => self.record(commands, step),
             }
         }
     }
 
+    /// What the stream has so far goes into `commands`, for something else behind it.
+    fn streamed(&mut self, commands: &mut Commands) {
+        if let Some(stream) = &mut self.going.stream {
+            stream.into(&self.gpu, commands.encoder());
+        }
+    }
+
+    /// `streamed`, where the two may use what the other wrote.
+    fn all_streamed(&mut self, commands: &mut Commands) {
+        if let Some(stream) = &mut self.going.stream {
+            stream.all();
+        }
+        self.streamed(commands);
+    }
+
     /// Gives the card these commands, behind which so many copies and helpings of the stage are done, and begins the next.
     fn gives(&mut self, mut commands: Commands, copies: usize, helps: usize) -> Commands {
+        self.streamed(&mut commands);
         if let Some(clock) = self.going.clock.filter(|_| self.going.submissions < STAMPS / 2) {
             self.gpu.stamp(commands.encoder(), clock, 2 * self.going.submissions + 1, None);
         }
         self.going.submissions += 1;
         let event = self.going.spare.pop().unwrap_or_else(|| self.gpu.event());
         self.gpu.reset(event);
-        self.gpu.signal_cpu_written(commands.encoder(), event);
+        match &mut self.going.stream {
+            // This event says only that places may be written again: what the CPU reads another says.
+            Some(stream) => {
+                stream.tell(event);
+                stream.into(&self.gpu, commands.encoder());
+            }
+            None => self.gpu.signal_cpu_written(commands.encoder(), event),
+        }
         gpu::wrote_host(); // experts on their way, helpings
         self.gpu.submit([commands.finish()]);
         self.going.under.push_back((event, copies, helps));
@@ -190,14 +240,15 @@ impl Card {
         }
     }
 
-    /// With KEYHOLE_TIMES: how much of the run's time the GPU was at work.
-    fn said(&mut self) {
+    /// With KEYHOLE_TIMES: how much of the run's time the GPU was at work, and the kernels, copies and barriers of a stream.
+    fn said(&mut self, counts: Option<[usize; 2]>) {
         if let Some(clock) = self.going.clock {
             let at = self.gpu.stamped_from(clock, 0, 2 * self.going.submissions.min(STAMPS / 2));
             let busy: u64 = at.chunks_exact(2).map(|s| s[1] - s[0]).sum();
             let whole = at[at.len() - 1] - at[0];
             self.going.worked = Some(busy as f64 / 1e9);
-            eprintln!("  the card: at work {:.1} ms of {:.1}, in {} submissions", busy as f64 / 1e6, whole as f64 / 1e6, self.going.submissions);
+            let counts = counts.map_or(String::new(), |[steps, barriers]| format!(", {steps} kernels and copies, {barriers} barriers"));
+            eprintln!("  the card: at work {:.1} ms of {:.1}, in {} submissions{counts}", busy as f64 / 1e6, whole as f64 / 1e6, self.going.submissions);
         }
     }
 }

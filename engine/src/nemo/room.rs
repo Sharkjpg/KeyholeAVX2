@@ -23,7 +23,7 @@
 
 use super::ledger;
 use super::moves::Move;
-use super::plan::{Buf, MOVING, SHORT, Sizes};
+use super::plan::{Buf, SHORT, Sizes};
 use super::shape::Shape;
 use super::Nemo;
 use crate::nemo_kernels::NONE;
@@ -369,10 +369,7 @@ impl Nemo {
         if !leave.is_empty() {
             self.chosen.forget(&mut self.store); // the place of one that comes may be among them
         }
-        for some in leave.chunks(MOVING) {
-            self.give(some, None)?;
-            self.all_landed();
-        }
+        self.trade_now(&leave)?;
         self.room.is_clear_of(to);
         if !leave.is_empty() && std::env::var_os("KEYHOLE_TIMES").is_some() {
             eprintln!("  room for {text} positions and a run of {run}: {} experts left VRAM, in {:.1} ms", leave.len(), 1e3 * began.elapsed().as_secs_f64());
@@ -401,11 +398,11 @@ impl Nemo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nemo::plan;
+    use crate::nemo::plan::{self, MOVING};
     use crate::nemo_kernels::products::Weights;
 
     fn sizes(ctx: usize) -> Sizes {
-        Sizes { ctx, rows: 1024, long: crate::nemo::RUN, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 0, seen: 0, record: false }
+        Sizes { ctx, rows: 1024, long: crate::nemo::RUN, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 0, seen: 0, record: false }
     }
 
     /// Rows that a buffer is made for.
@@ -483,7 +480,8 @@ mod tests {
             }
         }
         // No kernel or copy of a run binds a byte of a slot that is free beside it.
-        for shape in [Shape::nano(), Shape { head: true, ..Shape::nano() }, Shape::small(6)] {
+        use crate::nemo::tiny::mixed;
+        for shape in [Shape::nano(), Shape { head: true, ..Shape::nano() }, Shape::small(6), mixed(Shape::nano()), mixed(Shape { head: true, ..Shape::nano() })] {
             for sizes in [sizes(32_768), Sizes { rows: 8, long: 4096, long_from: 2, scratch: 3, round: 4, chunk: 4, ..sizes(8192) }, Sizes { scratch: 0, long: 1024, ..sizes(8192) }] {
                 let (all, sizes) = (shared(&shape, &sizes), Sizes { experts: ledger::apart(&shape, 9), ..sizes });
                 let kernels = plan::Kernels::of(&shape, &sizes);
