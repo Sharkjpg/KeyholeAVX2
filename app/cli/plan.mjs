@@ -11,7 +11,7 @@ import { STARTS, bytes, where } from "../models/catalog.mjs";
 import { present } from "../models/download.mjs";
 import { elsewhere, places } from "../models/elsewhere.mjs";
 import { ADVANCED, OWN, contexts, launch, ownFiles } from "../settings.mjs";
-import { gb } from "../terminal.mjs";
+import { gb, say } from "../terminal.mjs";
 import { VALUES } from "./commands.mjs";
 import { meant, near } from "./near.mjs";
 
@@ -141,12 +141,14 @@ export function notThere(given, folder) {
     return named && !fs.existsSync(folder) ? `there is no folder ${folder}, which ${given.flags?.KEYHOLE_MODELS ? "--models" : "KEYHOLE_MODELS"} names` : "";
 }
 /** What other programs on this PC have of the catalog's files, looked for now (models/elsewhere.mjs), in the folder that
- *  --from names too; `folder`, the models' folder, is left out. */
+ *  --from names too; `folder`, the models' folder, is left out. A folder that this user may not open is said, with what
+ *  opens Lemonade's: tens of GB may be there that a pull would fetch again. */
 export async function othersHere(given, folder) {
     const env = given.env ?? process.env, from = given.flags?.KEYHOLE_ELSEWHERE;
     if (from && !fs.statSync(from, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`there is no folder ${from}, which --from names`);
     const others = elsewhere({ folder: () => folder, list: () => places({ env: from ? { ...env, KEYHOLE_ELSEWHERE: from } : env }) });
     await others.look();
+    for (const { by, dir, todo } of others.closed()) say(`${by === dir ? dir : `${by}, ${dir},`} is closed to your user, so a model that is there already is not seen${todo ? `: ${todo} opens it, once you have logged out and in again` : ""}`);
     return others;
 }
 /** Where a file's parts lie, all of them at their sizes, though not where Keyhole looks: in the models' folder itself, as

@@ -435,7 +435,7 @@ program's files and links to them; it never changes, moves or deletes one. A fol
 In a terminal `keyhole-cli list` names such files under its table and `keyhole-cli pull NAME` links them; `--from DIR` names a folder for either ([other-tools.md](other-tools.md)).
 
 Lemonade's service on Linux keeps its models in `/var/lib/lemonade`, which only the user and the group `lemonade` may open. The
-list under **This PC** then says so, with what lets Keyhole read them: `sudo usermod -aG lemonade $USER`, then log out and in again.
+list under **This PC** then says so, and `keyhole-cli list` and `pull` do, with what lets Keyhole read them: `sudo usermod -aG lemonade $USER`, then log out and in again.
 
 Tried on 2026-12-27 on copies of these folders' layouts, on Windows and Linux, on Windows with the real files; not yet beside a running Lemonade or LM Studio.
 
