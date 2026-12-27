@@ -474,6 +474,7 @@ setInterval(() => {}, 1000);
         put(at(".lmstudio-home-pointer"), `${at("studio")}\n`);
         assert.deepStrictEqual(where2({}), [usual[0], "Lemonade's folder: ggufs", usual[1], `${STUDIO}: lm`, `${STUDIO}: studio/models`, usual[3]]);
         assert.deepStrictEqual(where2({ KEYHOLE_ELSEWHERE: "0" }), []);
+        assert.deepStrictEqual(places({ env: { KEYHOLE_ELSEWHERE: at("mine") }, home: at(), service: "" })[0], { by: at("mine"), dir: at("mine") });
 
         // 8f. A file of one's own chosen in Hugging Face's cache is a link: it keeps its own name, by which the engine finds a
         // split model's other parts, not the name of the file behind it.

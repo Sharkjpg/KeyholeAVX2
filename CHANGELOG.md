@@ -2,11 +2,16 @@
 
 ## Unreleased
 
+### The engine (`engine/`)
+
+- **The RX 5000 and RX 6000 cards on Windows take the linear attention's delta rule in the form that fits their registers**, which the RX 7600 has since 0.1.27, with the same bits. AMD's compiler kept part of it in memory on those chips, at every token written.
+  A few percent faster writing at best; nobody has measured it on such a card yet ([results/cards.md](results/cards.md#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27), [issue #45](https://github.com/iTroy0/Keyhole/issues/45)).
+
 ### The app (`app/`)
 
 - **Model files that another program has already are used, not downloaded again.** The app finds the files it runs in Hugging Face's cache, which Lemonade uses too, in Lemonade's and LM Studio's own folders, and in one you name with
-  **Import from a folder…** on the Models page. **Use it** checks such a file by its SHA-256 and links to it: no download, and no room on the drive. `keyhole-cli pull` does the same
-  ([docs/app.md](docs/app.md#models), [issue #43](https://github.com/iTroy0/Keyhole/issues/43)).
+  **Import from a folder…** on the Models page. **Use it** checks such a file by its SHA-256 and links to it: no download, and no room on the drive. `keyhole-cli pull` does the same,
+  with `--from DIR` from a folder you name, and `keyhole-cli list` names what it found ([docs/app.md](docs/app.md#models), [issue #43](https://github.com/iTroy0/Keyhole/issues/43)).
 - **Use own model takes a split file from Hugging Face's cache.** The files there are links, and the app went by the name of the file behind one, so that the engine did not find the second part.
 
 ## 0.1.29 (2026-12-27)

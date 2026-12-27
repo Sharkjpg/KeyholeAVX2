@@ -519,7 +519,7 @@ impl Qwen4 {
         });
         let (held, slot_of) = if one_copy { (2, copies) } else { (copies, 1) };
         let delta_constants = vec![("KEYS", f(keys)), ("VALUES", f(values)), ("EPS", eps), ("SCALE", (1.0 / (dk as f64).sqrt()) as f32 as f64), ("ROW", f(row)), ("COPIES", f(held)), ("SLOT_OF", f(slot_of))];
-        // On a chip of 1,024 vector registers a SIMD (RX 7600, Radeon 740M to 890M) the relay's kernels in a form that holds
+        // On a chip of 1,024 vector registers a SIMD (RX 5000, 6000 and 7600, Radeon 740M to 890M) the relay's kernels in a form that holds
         // less (qwen4_kernels/delta.rs `hoisted`): the same bits. KEYHOLE_DELTA_FEW=0, 1: on no card, on any.
         let few_registers = relay && k::delta_few_wanted(gpu.registers);
         if few_registers {

@@ -550,8 +550,6 @@ pub struct Registers {
     pub driver: vk::DriverId,
     /// The vector registers of a SIMD, each of 32 threads (VK_AMD_shader_core_properties); 0 where the driver does not say.
     pub simd: u32,
-    /// Signed by unsigned bytes in one dot product: of AMD's chips those from RDNA3 on.
-    pub mixed_dot: bool,
 }
 
 impl Registers {
@@ -563,27 +561,23 @@ impl Registers {
     /// Of the card `physical`, whose device need not be open.
     pub fn of(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Registers {
         let has = |name: &std::ffi::CStr| unsafe { instance.enumerate_device_extension_properties(physical) }.is_ok_and(|all| all.iter().any(|e| e.extension_name_as_c_str() == Ok(name)));
-        let new = unsafe { instance.get_physical_device_properties(physical) }.api_version >= vk::API_VERSION_1_3;
-        let (mut driver, mut dot, mut core) = (vk::PhysicalDeviceDriverProperties::default(), vk::PhysicalDeviceShaderIntegerDotProductProperties::default(), vk::PhysicalDeviceShaderCorePropertiesAMD::default());
+        let (mut driver, mut core) = (vk::PhysicalDeviceDriverProperties::default(), vk::PhysicalDeviceShaderCorePropertiesAMD::default());
         let mut asked = vk::PhysicalDeviceProperties2::default().push_next(&mut driver);
-        if new {
-            asked = asked.push_next(&mut dot);
-        }
         if has(ash::amd::shader_core_properties::NAME) {
             asked = asked.push_next(&mut core);
         }
         unsafe { instance.get_physical_device_properties2(physical, &mut asked) };
-        Registers { driver: driver.driver_id, simd: core.vgprs_per_simd, mixed_dot: dot.integer_dot_product4x8_bit_packed_mixed_signedness_accelerated == vk::TRUE }
+        Registers { driver: driver.driver_id, simd: core.vgprs_per_simd }
     }
 
-    /// Whether a kernel of many threads and registers is to be written for few of them: AMD's own compiler on a chip from
-    /// RDNA3 on with fewer than the 1,536 a SIMD that Navi 31 and 32, Strix Halo and RDNA4 have (1,024 on the RX 7600 and
-    /// the Radeon 740M to 890M). That compiler keeps in memory what does not fit (results/cards.md, "The engine's kernels
-    /// on other Radeon chips, by AMD's compiler"). Not where the driver does not say how many there are; not on RDNA2,
-    /// which has 1,024 too and was not looked at (it has no such dot product); and not with Mesa's driver on Linux,
-    /// another compiler, by which those chips' tunes were made with the kernels as they are.
+    /// Whether a kernel of many threads and registers is to be written for few of them: AMD's own compiler on a chip with
+    /// fewer than the 1,536 a SIMD that Navi 31 and 32, Strix Halo and RDNA4 have: 1,024 on the RX 7600, the Radeon 740M to
+    /// 890M, and RDNA1 and RDNA2 (RX 5000 and 6000). That compiler keeps in memory what does not fit (results/cards.md, "The
+    /// engine's kernels on other Radeon chips, by AMD's compiler" and "An RX 6950 XT"). Not where the driver does not say how
+    /// many there are, nor on older chips, which have 256 for 64 threads and were not looked at; and not with Mesa's driver
+    /// on Linux, another compiler, by which the small chips' tunes were made with the kernels as they are.
     pub fn few(&self) -> bool {
-        matches!(self.driver, vk::DriverId::AMD_PROPRIETARY | vk::DriverId::AMD_OPEN_SOURCE) && self.mixed_dot && (1..1536).contains(&self.simd)
+        matches!(self.driver, vk::DriverId::AMD_PROPRIETARY | vk::DriverId::AMD_OPEN_SOURCE) && (1024..1536).contains(&self.simd)
     }
 }
 
@@ -594,11 +588,12 @@ mod registers_tests {
     /// Which cards take a kernel written for few registers unasked.
     #[test]
     fn the_cards_of_few_registers() {
-        let of = |driver, simd, mixed_dot| Registers { driver, simd, mixed_dot }.few();
+        let of = |driver, simd| Registers { driver, simd }.few();
         let (windows, open, mesa) = (vk::DriverId::AMD_PROPRIETARY, vk::DriverId::AMD_OPEN_SOURCE, vk::DriverId::MESA_RADV);
-        // The RX 7600's and a 780M's chips; an RX 7900 GRE as its driver has it; RDNA2; a driver that does not say; Mesa.
-        assert_eq!([of(windows, 1024, true), of(open, 1024, true)], [true; 2]);
-        assert_eq!([of(windows, 1536, true), of(windows, 1024, false), of(windows, 0, true), of(mesa, 1024, true), of(vk::DriverId::NVIDIA_PROPRIETARY, 0, true)], [false; 5]);
+        // The chips of an RX 7600, a 780M, an RX 6950 XT and an RX 5700 XT; then an RX 7900 GRE as its driver has it, a chip
+        // before RDNA, a driver that does not say, Mesa, and another maker's.
+        assert_eq!([of(windows, 1024), of(open, 1024)], [true; 2]);
+        assert_eq!([of(windows, 1536), of(windows, 256), of(windows, 0), of(mesa, 1024), of(vk::DriverId::NVIDIA_PROPRIETARY, 0)], [false; 5]);
     }
 }
 

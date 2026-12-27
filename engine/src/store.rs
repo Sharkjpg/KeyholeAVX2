@@ -814,6 +814,7 @@ impl Store {
         }
         self.slots = slots;
         self.rooms.truncate(slots);
+        self.locks.truncate(slots);
         self.owner.truncate(slots);
         self.used.truncate(slots);
         self.pending.truncate(slots);

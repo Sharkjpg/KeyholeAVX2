@@ -9,6 +9,7 @@ import { beginNano, earlierFigures, fit, ramVars } from "../fit.mjs";
 import { releaseHome } from "../host/update-install.mjs";
 import { STARTS, bytes, where } from "../models/catalog.mjs";
 import { present } from "../models/download.mjs";
+import { elsewhere, places } from "../models/elsewhere.mjs";
 import { ADVANCED, OWN, contexts, launch, ownFiles } from "../settings.mjs";
 import { gb } from "../terminal.mjs";
 import { VALUES } from "./commands.mjs";
@@ -138,6 +139,15 @@ export function notThere(given, folder) {
     const away = (given.absent ?? []).find(a => a.key === "models"), named = given.flags?.KEYHOLE_MODELS ?? (given.env ?? process.env).KEYHOLE_MODELS;
     if (away && fold(path.resolve(away.path)) === fold(folder)) return `${away.path}, the models' folder of the app's settings, is not there: plug in its drive, or name another with --models`;
     return named && !fs.existsSync(folder) ? `there is no folder ${folder}, which ${given.flags?.KEYHOLE_MODELS ? "--models" : "KEYHOLE_MODELS"} names` : "";
+}
+/** What other programs on this PC have of the catalog's files, looked for now (models/elsewhere.mjs), in the folder that
+ *  --from names too; `folder`, the models' folder, is left out. */
+export async function othersHere(given, folder) {
+    const env = given.env ?? process.env, from = given.flags?.KEYHOLE_ELSEWHERE;
+    if (from && !fs.statSync(from, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`there is no folder ${from}, which --from names`);
+    const others = elsewhere({ folder: () => folder, list: () => places({ env: from ? { ...env, KEYHOLE_ELSEWHERE: from } : env }) });
+    await others.look();
+    return others;
 }
 /** Where a file's parts lie, all of them at their sizes, though not where Keyhole looks: in the models' folder itself, as
  *  one has them who named the file's own folder, or whose other programs keep them so. A sentence, or "". */

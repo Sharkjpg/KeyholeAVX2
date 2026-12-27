@@ -7,8 +7,8 @@ What ran on other cards and PCs, on Linux, and on a processor without AVX-512. T
 Where a section further down says otherwise, this list is the later word. What was replaced or did not pay is in the [history](archive/cards-history.md).
 
 - RDNA4 (RX 9000): the driver computed loops over arrays wrong, so the engine probes for that at the load and writes them out ([the fault](#the-unit-tests-on-this-card-five-of-the-gpus-failed-and-why)). It reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
-- The RX 7600 and the Radeon 740M to 890M have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
-- RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second. One kernel of a written run also runs out of registers there, and the form for few registers, which would fit, is not taken yet ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
+- The RX 7600, the Radeon 740M to 890M and the RX 5000 and RX 6000 cards have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
+- RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
 - NemoChonk-Nano on cards that are not here: no kernel of its three measured files runs out of registers on the smaller chips, none needs what an RX 9070 XT's driver computes wrong, and as on cards of 8, 10 and 12 GB its 2- and 3-bit files load at 131,072 positions ([there](#nemochonk-nano-on-cards-that-are-not-here-2026-12-26)). Not run on such a card.
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
@@ -732,7 +732,7 @@ card: there the form that fits takes about half the time. The older form of a po
 
 **Which cards take it.** The driver says how many registers a SIMD has (`VK_AMD_shader_core_properties`, `vgprsPerSimd`: 1,536 on an RX 7900 GRE), and `kbench registers` prints it with the choice.
 The form is taken where the driver is AMD's own, the number is below 1,536, and the chip multiplies signed by unsigned bytes in one dot product, which AMD's chips do from RDNA3 on. RDNA2 has 1,024
-registers too, and keeps what it had: this compiler's analyzer builds nothing for it (an older one does: [an RX 6950 XT](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)). Where a driver does not say, nothing changes. On Linux with Mesa's driver nothing changes either: its compiler is another
+registers too, and kept what it had then: this compiler's analyzer builds nothing for it. (An older one does, and since 2026-12-27 RDNA1 and RDNA2 take the form as well, without the question of the dot product: [an RX 6950 XT](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27).) Where a driver does not say, nothing changes. On Linux with Mesa's driver nothing changes either: its compiler is another
 one, no kernel is known to run out there, and the one tune that kept shapes of a written run on a Radeon 890M with it (0.1.22, [its set](tune.md#the-radeon-890ms-built-in-set-2026-12-21)) had raced the form of 4 threads
 against 2 and 8 and stayed with 4. A tune of a card that takes the new form drops an older entry for `delta`, since its kernels changed.
 
@@ -771,9 +771,11 @@ takes (1,894.35 with `KEYHOLE_TURN=1`), one run each, in one sitting: 15% slower
 | `conv`, `once`, `relay`: registers and bytes of scratch a thread | 128 and **240** | 121, 120, 116 and 0 | 185, 181, 181 and 0 |
 | `replay` | 128 and **16** | 76 and 0 | 139 and 0 |
 
-So the form made for the RX 7600 fits RDNA2 too, but a load takes it on chips from RDNA3 on alone. What it would give there was not measured: the delta rule is some 4% of the RX 7900 GRE's time for a written pass, so a few percent at best.
+So the form made for the RX 7600 fits RDNA2 too. The other RDNA2 chips (gfx1031, 1032, 1034, 1035) and RDNA1's (gfx1010, 1012: the RX 5000 cards) give the same numbers, but for `relay`'s 113 registers in the new form on RDNA1. Since this
+section every chip of 1,024 registers a SIMD takes the form with AMD's own driver, by that number alone (`Registers::few` in `engine/src/gpu.rs`; release 0.1.29 asked for RDNA3 as well). The same bits: it is the form that such an RDNA3 chip takes since 0.1.27.
+What it gives there is not measured: the delta rule is some 4% of the RX 7900 GRE's time for a written pass, so a few percent at best.
 
-**Not checked:** any of it on an RDNA2 card; what a tune finds there; whether products in 8-bit whole numbers, of which such a chip adds four at once, would be faster than these.
+**Not checked:** any of it on an RDNA1 or RDNA2 card (that the driver says 1,024 is from [a published report](https://www.geeks3d.com/20210913/amd-radeon-software-adrenalin-21-9-1-vulkan-1-2-188-win11) of an RX 6800 XT on Windows); what a tune finds there; whether products in 8-bit whole numbers, of which such a chip adds four at once, would be faster than these.
 
 ## NemoChonk-Nano on cards that are not here (2026-12-26)
 

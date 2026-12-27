@@ -347,6 +347,15 @@ try {
     events = lines(out);
     assert.deepEqual([code, events[0].files[0].how, events[0].bytes_to_download, phases(events), events.at(-1).message, fs.statSync(path.join(hub, its)).size], [1, "link", fromNothing[1] - one.size,
         ["start", "checking", "downloading", "checking", "error"], `${one.name} is not the file expected (its SHA-256 differs), so it was deleted: start the download again`, one.size]);
+    assert.deepEqual(events[0].files.map(f => f.from), ["the Hugging Face cache", undefined, undefined, undefined]);
+    // A folder named with --from: the list says what it has whole that is not here, by the parts here too; a pull from one
+    // that has nothing of the file, or is not there, ends before anything comes.
+    [code, out] = await whole(["list", "--json", "--from", hub]);
+    assert.deepEqual([code, JSON.parse(out).models.filter(m => m.found_in).map(m => [m.name, m.installed, m.found_in])], [0, [[FLASH, false, hub]]]);
+    [code, out] = await whole(["list", "--from", hub]);
+    assert.ok(out.replaceAll("\n", " ").includes(`On this PC already, in ${hub}: ${FLASH}. keyhole-cli pull links it, with no download.`), out);
+    assert.deepEqual(await whole(["pull", "qwen4-35b-q5km", "--from", hub]), [1, "", `no part of Qwen4-35B-A3B-UD-Q5_K_M is in ${hub}, byte for byte: a pull without --from downloads it\n`]);
+    assert.deepEqual(await whole(["pull", FLASH, "--from", path.join(top, "nowhere")]), [1, "", `there is no folder ${path.join(top, "nowhere")}, which --from names\n`]);
     // UD-IQ4_XS with its head and vision file here (5. left them): each told as here, then the head's 4-bit copy made, in
     // the engine's steps, and checked; it is not the file (the scripted engine's), so the pull goes on without it, and ends
     // well.

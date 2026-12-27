@@ -16,16 +16,18 @@ const SERVICE = "/var/lib/lemonade";
 const read = file => { try { return JSON.parse(fs.readFileSync(file, "utf8")) ?? {}; } catch { return {}; } };
 
 /** The folders other programs keep their models in on this PC, whether they are there or not, each once: { by, dir }, `by`
- *  naming it for a person; none with KEYHOLE_ELSEWHERE=0. Hugging Face's own order for its cache (HF_HUB_CACHE, HF_HOME, the user's); Lemonade's by its
- *  config.json (`models_dir`, "auto" for Hugging Face's cache, and `extra_models_dir`), LM Studio's by its settings.json. */
+ *  naming it for a person. First the one that KEYHOLE_ELSEWHERE names; with KEYHOLE_ELSEWHERE=0 none at all. Hugging Face's
+ *  own order for its cache (HF_HUB_CACHE, HF_HOME, the user's); Lemonade's by its config.json (`models_dir`, "auto" for
+ *  Hugging Face's cache, and `extra_models_dir`), LM Studio's by its settings.json. */
 export function places({ env = process.env, home = os.homedir(), service = process.platform === "linux" ? SERVICE : "" } = {}) {
-    if (env.KEYHOLE_ELSEWHERE === "0") return [];
+    const asked = env.KEYHOLE_ELSEWHERE;
+    if (asked === "0") return [];
     const hub = cache => path.join(cache, "huggingface", "hub");
     const lemonade = [path.join(home, ".config", "lemonade"), service].filter(Boolean).map(dir => read(path.join(dir, "config.json")));
     let studio = "";
     try { studio = fs.readFileSync(path.join(home, ".lmstudio-home-pointer"), "utf8").trim(); } catch {}
     studio ||= path.join(home, ".lmstudio");
-    const all = [[HUB, env.HF_HUB_CACHE], [HUB, env.HF_HOME && path.join(env.HF_HOME, "hub")], [HUB, env.XDG_CACHE_HOME && hub(env.XDG_CACHE_HOME)], [HUB, hub(path.join(home, ".cache"))],
+    const all = [[asked, asked], [HUB, env.HF_HUB_CACHE], [HUB, env.HF_HOME && path.join(env.HF_HOME, "hub")], [HUB, env.XDG_CACHE_HOME && hub(env.XDG_CACHE_HOME)], [HUB, hub(path.join(home, ".cache"))],
         ...lemonade.flatMap(set => [set.models_dir, set.extra_models_dir]).map(dir => [LEMONADE, dir]), [LEMONADE, service && hub(path.join(service, ".cache"))],
         [STUDIO, read(path.join(studio, "settings.json")).downloadsFolder], [STUDIO, path.join(studio, "models")], [STUDIO, path.join(home, ".cache", "lm-studio", "models")]];
     const once = new Map();
@@ -48,7 +50,7 @@ export function elsewhere({ catalog = ITEMS, folder = () => "", list = places } 
         wanted.set(s.sha256, w);
         sized.set(s.size, new Set([...(sized.get(s.size) ?? []), w]));
     }
-    let found = new Map(), closed = [], under = null; // found: by SHA-256, [{ file, by, dir }]; closed: the places this user may not open
+    let found = new Map(), closed = [], cut = new Set(), under = null; // found: by SHA-256, [{ file, by, dir }]; closed: the places this user may not open; cut: those of more names than are looked at
     const named = []; // the folders the person named, while the app runs
     const wrong = new Map(); // a file whose SHA-256 was not the one it was found for: its size and time of writing then
     const stat = file => { try { return fs.statSync(file, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; } };
@@ -74,14 +76,14 @@ export function elsewhere({ catalog = ITEMS, folder = () => "", list = places } 
     }
     /** Looks through every place anew, those a person named first; one look at a time. */
     const look = () => (under ??= (async () => {
-        const got = new Map(), shut = [], own = fold(path.resolve(folder() || "."));
+        const got = new Map(), shut = [], long = new Set(), own = fold(path.resolve(folder() || "."));
         for (const place of [...named, ...list()]) {
             if (fold(place.dir) === own) continue;
             const left = { names: MOST, cut: false };
             try { await through(place, got, own, left); } catch (e) { if (["EACCES", "EPERM"].includes(e.code)) shut.push(place); } // not there: nothing is
-            place.cut = left.cut;
+            if (left.cut) long.add(fold(place.dir));
         }
-        [found, closed] = [got, shut];
+        [found, closed, cut] = [got, shut, long];
     })().finally(() => (under = null)));
 
     return {
@@ -93,8 +95,10 @@ export function elsewhere({ catalog = ITEMS, folder = () => "", list = places } 
             if (!named.some(p => fold(p.dir) === fold(dir))) named.unshift({ by: dir, dir });
             await look();
             const has = s => (found.get(s.sha256) ?? []).some(f => fold(f.dir) === fold(dir));
-            return { ids: catalog.filter(i => !i.made && i.shards.some(has)).map(i => i.id), cut: !!named.find(p => fold(p.dir) === fold(dir)).cut };
+            return { ids: catalog.filter(i => !i.made && i.shards.some(has)).map(i => i.id), cut: cut.has(fold(dir)) };
         },
+        /** Whether the place `dir` has more names than are looked at (MOST), so that a file may be there and not be found. */
+        cut: dir => cut.has(fold(dir)),
         /** Another program's file with a shard's bytes, there now at its size: { file, by }; null where there is none. */
         of: shard => (found.get(shard.sha256) ?? []).find(f => { const s = stat(f.file); return !!s && Number(s.size) === shard.size && wrong.get(f.file) !== stamp(s); }) ?? null,
         /** Whose file a shard here at `file` is as well, by a link to it (`by`): "" where it is Keyhole's alone. */

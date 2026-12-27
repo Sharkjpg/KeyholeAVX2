@@ -8,11 +8,10 @@ import { shared } from "../engine/rig.mjs";
 import { fitHere } from "../fit.mjs";
 import { ITEMS, where } from "../models/catalog.mjs";
 import { downloads, free } from "../models/download.mjs";
-import { elsewhere } from "../models/elsewhere.mjs";
 import { maker } from "../models/make.mjs";
 import { SIGNS, gb, progress, say, span } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
-import { choices, here, listed, misplaced, namesNano, nanoStart, noLoad, notThere } from "./plan.mjs";
+import { choices, here, listed, misplaced, namesNano, nanoStart, noLoad, notThere, othersHere } from "./plan.mjs";
 import { inWords, offline, passing } from "./words.mjs";
 
 const SPARE = 2e9; // the bytes a download leaves free on the drive (models/download.mjs, MARGIN)
@@ -65,8 +64,7 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
         if (not) say(not); // said before tens of GB come; another PC may be what they are for
         const running = () => !process.env.KEYHOLE_RIG_HELD && fs.existsSync(lock); // an engine may read the files, or a job holds this PC
         const show = progress(process.stderr, { quiet: json || quiet });
-        const others = elsewhere({ folder: () => folder });
-        await others.look();
+        const others = await othersHere(given, folder), from = given.flags.KEYHOLE_ELSEWHERE ?? ""; // from: the folder that --from names
         const d = downloads({ folder: () => folder, others, tell: () => look(), running, sums: path.join(DATA, "sums.json"), failed: (id, e) => (lost = e), ...(get && { get }) });
         const makes = maker({ folder: () => folder, root: KEYHOLE, engine, tell: () => look(), running, kept: d.keep, older: d.older });
 
@@ -81,9 +79,14 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
                 const v = now.get(id).shards[k], file = path.join(where(folder, it), s.name);
                 const how = v.here && !v.older ? "present" : it.made ? "make" : v.older ? "update" : v.link || v.from ? "link" : "download";
                 const bytes = how === "present" ? fs.statSync(file).size : s.size;
-                files.push({ index: files.length + 1, name: s.name, item: id, role, required, how, bytes, path: file,
+                files.push({ index: files.length + 1, name: s.name, item: id, role, required, how, bytes, path: file, of: how === "link" ? v.from : "",
                     done: how === "present" ? bytes : ["download", "update"].includes(how) ? Math.min(v.part, s.size) : 0, ended: false, seen: false, was: false });
             });
+        }
+        // A folder named for it that has nothing of the model: said before tens of GB come which were meant to be there.
+        const main = files.filter(f => ["model", "source"].includes(f.role));
+        if (from && main.some(f => f.how === "download") && !main.some(f => f.of === from)) {
+            throw new Error(`no part of ${start.file.id} is in ${from}, byte for byte${others.cut(from) ? ", among the first 50,000 names there" : ""}: a pull without --from downloads it`);
         }
         // Overall: the files finished (those here from the start among them, as their bytes are) and the bytes.
         const total = files.reduce((n, f) => n + f.bytes, 0), overall = () => ({ files_done: files.filter(f => (f.ended && !f.failed) || f.how === "present").length,
@@ -91,7 +94,7 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
         const which = f => ({ index: f.index, file_count: files.length, name: f.name, item: f.item });
         line({ event: "start", version: VERSION, model: start.file.id, mode: start.word, folder, file_count: files.length, ...overall(),
             bytes_to_download: files.filter(f => ["download", "update"].includes(f.how)).reduce((n, f) => n + f.bytes - f.done, 0),
-            files: files.map(f => ({ index: f.index, name: f.name, item: f.item, role: f.role, required: f.required, how: f.how, bytes: f.bytes, bytes_done: f.done, path: f.path })) });
+            files: files.map(f => ({ index: f.index, name: f.name, item: f.item, role: f.role, required: f.required, how: f.how, ...(f.of && { from: f.of }), bytes: f.bytes, bytes_done: f.done, path: f.path })) });
 
         // The room for all that must come, looked at before any of it does: each file's own look (download.mjs) would find
         // the last one's missing only after hours of the first.
@@ -103,6 +106,8 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
             const whole = coming.some(f => !item(f.item).extra), what = whole ? `${start.file.id}${source ? `, made here from ${source}` : ""}${extras ? `, with ${extras}` : ""}` : `${extras} of ${start.file.id}`;
             told(`${what}: ${gb(left())} to download into ${folder}`);
         }
+        const theirs = files.filter(f => f.of);
+        if (theirs.length) told(`${gb(theirs.reduce((n, f) => n + f.bytes, 0))} ${coming.length ? "more are" : `of ${start.file.id} and what a start of it uses are`} on this PC already, in ${[...new Set(theirs.map(f => f.of))].join(" and ")}: checked, then linked to`);
 
         /** A file of the pull whose bytes are all here: `how` it came (present, downloaded, linked, made). */
         const finish = (f, how) => {

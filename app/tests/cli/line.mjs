@@ -16,6 +16,7 @@ export function line() {
     assert.deepEqual(of(["serve", "--", "--odd"])[1], "--odd");
     assert.deepEqual([of(["serve", "--ctx", "64k"])[2], of(["serve", "--ctx=256K"])[2], of(["serve", "--ctx", "6k4"])[2]].map(v => v.KEYHOLE_CTX), ["65536", "262144", "6k4"]);
     assert.deepEqual(of(["pull", "m", "--ctx", "8192"]).slice(0, 3), ["pull", "m", { KEYHOLE_CTX: "8192" }], "a value for another command is taken, as before");
+    assert.deepEqual(of(["pull", "m", "--from", "there"]).slice(0, 3), ["pull", "m", { KEYHOLE_ELSEWHERE: path.resolve("there") }], "a folder by its whole path");
     // Help and the version, however they are asked for, whatever else is on the line.
     for (const typed of [["--help"], ["-h"], ["/?"], ["help"]]) assert.deepEqual([of(typed)[0], of(typed)[4]], [null, true], typed.join(" "));
     for (const typed of [["serve", "--help"], ["serve", "m", "--odd", "-h"], ["help", "serve"], ["--help", "serve"]]) assert.deepEqual([of(typed)[0], of(typed)[4]], ["serve", true], typed.join(" "));

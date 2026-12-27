@@ -431,7 +431,8 @@ no room. The link is a hard link where the drive gives one: the file is then the
 another drive, and on Linux for a file of another user's, it is a symbolic link, which ends where that program deletes its file. Windows gives those only with
 its developer mode on or to an administrator; without them, a file on another drive is copied. Where only a part of a split
 file is there, the rest is downloaded. **Delete** takes Keyhole's link alone, and its title says that nothing is freed. Keyhole reads the other
-program's files and links to them; it never changes, moves or deletes one. `KEYHOLE_ELSEWHERE=0` in the environment leaves all this out.
+program's files and links to them; it never changes, moves or deletes one. A folder that `KEYHOLE_ELSEWHERE` names in the environment is looked through at every start; `KEYHOLE_ELSEWHERE=0` leaves all this out.
+In a terminal `keyhole-cli list` names such files under its table and `keyhole-cli pull NAME` links them; `--from DIR` names a folder for either ([other-tools.md](other-tools.md)).
 
 Lemonade's service on Linux keeps its models in `/var/lib/lemonade`, which only the user and the group `lemonade` may open. The
 list under **This PC** then says so, with what lets Keyhole read them: `sudo usermod -aG lemonade $USER`, then log out and in again.

@@ -172,8 +172,37 @@ pub(crate) mod testfile {
         [(t.len() as u64).to_le_bytes().as_slice(), t.as_bytes()].concat()
     }
 
-    /// A folder of the tests' own, emptied.
+    extern "C" {
+        fn atexit(work: extern "C" fn()) -> std::ffi::c_int;
+    }
+
+    /// Deletes what tests have left in the system's temporary folder: every file and folder there named `keyhole-...` of
+    /// which `which` holds, by the parts of its name and how long ago it was written.
+    fn clear(which: impl Fn(&[&str], std::time::Duration) -> bool) {
+        for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            let (name, path) = (entry.file_name().to_string_lossy().into_owned(), entry.path());
+            let age = entry.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
+            if name.starts_with("keyhole-") && which(&name.split(['-', '.']).collect::<Vec<_>>(), age) {
+                let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            }
+        }
+    }
+
+    /// At this process's end: all that its tests made there, theirs by its id in the name.
+    extern "C" fn left() {
+        let id = std::process::id().to_string();
+        clear(|parts, _| parts.contains(&id.as_str()));
+    }
+
+    /// A folder of the tests' own, emptied. It is deleted at the end of the process, with what the other tests left there;
+    /// a run that was ended or failed before that leaves its own, which the first test of a run a day later deletes.
     pub fn dir(name: &str) -> PathBuf {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            clear(|parts, age| parts.get(1) == Some(&"sources") && age.as_secs() > 86400);
+            // Safety: a C library's call that every program has; `left` touches nothing of this one's that ends before it.
+            unsafe { atexit(left) };
+        });
         let d = std::env::temp_dir().join(format!("keyhole-sources-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();

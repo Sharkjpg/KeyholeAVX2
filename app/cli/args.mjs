@@ -24,7 +24,7 @@ export function read(argv) {
             const value = at >= 0 ? typed.slice(at + 1) : argv[i + 1];
             if (!value || (at < 0 && value.startsWith("--"))) { lacks ||= flag; continue; }
             if (at < 0) i++;
-            vars[VALUES[flag].env] = flag === "--models" ? path.resolve(value) : flag === "--ctx" && /^\d+k$/i.test(value) ? String(parseInt(value, 10) * 1024) : value; // 64k, as the app writes a context
+            vars[VALUES[flag].env] = VALUES[flag].value === "DIR" ? path.resolve(value) : flag === "--ctx" && /^\d+k$/i.test(value) ? String(parseInt(value, 10) * 1024) : value; // 64k, as the app writes a context
         } else flags.push([flag, at >= 0]);
     }
     if (words[0] === "help") { help = true; words.shift(); }
@@ -43,7 +43,7 @@ export function read(argv) {
     }
     if (lacks) throw wrong(`${lacks} needs a value after it`, command.name);
     const over = command.takes ? more : name;
-    if (over !== undefined) throw wrong(`${command.name} takes ${command.takes ? "one" : "no"} name: "${over}" is one too many${vars.KEYHOLE_MODELS ? " (a folder with a space in its name goes in quotes)" : ""}`, command.name);
+    if (over !== undefined) throw wrong(`${command.name} takes ${command.takes ? "one" : "no"} name: "${over}" is one too many${vars.KEYHOLE_MODELS || vars.KEYHOLE_ELSEWHERE ? " (a folder with a space in its name goes in quotes)" : ""}`, command.name);
     if (/^\w/.test(command.takes) && !name) throw wrong(command.lacks ?? `which model? ${command.name} needs its name, and keyhole-cli list names them`, command.name);
     const both = command.wrong?.(on);
     if (both) throw wrong(both, command.name);

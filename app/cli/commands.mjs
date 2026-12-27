@@ -8,6 +8,7 @@ export const VALUES = {
     "--port": { value: "N", env: "KEYHOLE_PORT" },
     "--ram-gb": { value: "N", env: "KEYHOLE_RAM_GB" },
     "--models": { value: "DIR", env: "KEYHOLE_MODELS" },
+    "--from": { value: "DIR", env: "KEYHOLE_ELSEWHERE" },
 };
 /** The short forms, and Windows' own way to ask for help. */
 export const SHORT = { "-h": "--help", "-?": "--help", "/?": "--help", "-v": "--version", "-V": "--version", "-q": "--quiet", "-y": "--yes" };
@@ -26,19 +27,21 @@ export const COMMANDS = [
         says: "the model files Keyhole runs: which are here, and which fit this PC",
         help: ["Lists every model file Keyhole runs: its name, its size, whether it is here (or how much of it), whether it fits this PC, and its short name, by which the other commands take it too.",
             "A file fits where VRAM and RAM hold all of its experts, so that no token waits for the drive.",
-            "Below them stand the files of your own that Keyhole's window has by a name (\"Use own model\"): serve and tune take those too."],
-        flags: { "--json": "the same for a program, with more of each file (docs/other-tools.md)", "--models": MODELS },
-        examples: ["keyhole-cli list"],
+            "Below them it says which of those not here another program has on this PC already (Lemonade, LM Studio, Hugging Face's tools): a pull links to such a file and downloads nothing.",
+            "Last stand the files of your own that Keyhole's window has by a name (\"Use own model\"): serve and tune take those too."],
+        flags: { "--json": "the same for a program, with more of each file (docs/other-tools.md)", "--from": "a folder to look through, too, for files that another program has here", "--models": MODELS },
+        examples: ["keyhole-cli list", "keyhole-cli list --from \"D:\\Other models\""],
     },
     {
         pc: true, name: "pull", also: ["download", "install", "get", "add", "fetch"], takes: "NAME",
         says: "downloads a file, with its drafting head and its vision file",
         help: ["Downloads a model file with what a start of it uses, its drafting head and its vision file, checks each by its SHA-256, and makes here what is made of them. What is here already is left as it is.",
+            "A file that Lemonade, LM Studio or Hugging Face's tools have on this PC already is not downloaded: it is checked, then linked to, and stays theirs. --from names another folder to find it in.",
             "NAME is one of the list's; nemochonk alone brings the file of NemoChonk-Nano that suits this PC's VRAM and RAM.",
             "Ctrl+C stops it; the next pull goes on from what came. Where the network drops, it goes on by itself once the network is back.",
             "Behind a proxy it goes by the one that HTTPS_PROXY names, as update does."],
-        flags: { "--quiet": QUIET, "--json": "what it does as one JSON object a line on standard output (docs/other-tools.md)", "--models": MODELS },
-        examples: ["keyhole-cli pull qwen4-35b-iq4xs", "keyhole-cli pull nemochonk", "keyhole-cli pull qwen4-35b-iq4xs --models \"D:\\My models\""],
+        flags: { "--from": "a folder where another program keeps its models: the file is linked from there; where it is not there, nothing is downloaded", "--quiet": QUIET, "--json": "what it does as one JSON object a line on standard output (docs/other-tools.md)", "--models": MODELS },
+        examples: ["keyhole-cli pull qwen4-35b-iq4xs", "keyhole-cli pull nemochonk", "keyhole-cli pull qwen4-35b-iq4xs --from \"D:\\Other models\"", "keyhole-cli pull qwen4-35b-iq4xs --models \"D:\\My models\""],
     },
     {
         pc: true, name: "serve", also: ["run", "start", "up"], takes: "[NAME]",
