@@ -116,6 +116,8 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | The same PC | 0.1.25, UD-IQ4_XS, `KEYHOLE_MMA_FLOATS=1` and `KEYHOLE_TURN=1` | **324.6** | 4.18 | **1,726.2** | **1,645.4** | **2,654.9** | 5,887 | the same |
 | The same PC | 0.1.26, UD-IQ4_XS | **335.6** | 4.16 | **1,231.7** | **1,177.7** | **2,571.1** | 5,744 | [issue #30](https://github.com/iTroy0/Keyhole/issues/30#issuecomment-8043755729) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM | 0.1.27, UD-IQ4_XS | **359.0** | 4.37 | **1,507.5** | **1,655.2** | **2,703.8** | 5,957 | [issue #39](https://github.com/iTroy0/Keyhole/issues/39) |
+| RX 7800 XT 16 GB (driver 32.0.32031.5009; undervolted, its power limit 10% lower), a "Genuine Intel(R) CPU 0000 @ 2.60GHz" of 16 threads, 32 GB of RAM | 0.1.28, UD-Q5_K_M, the defaults, which the card's own tune kept | **143.0** | 6.68 | **310.4** | **1,017.5** | **1,431.0** | 4,482 | [issue #44](https://github.com/iTroy0/Keyhole/issues/44) |
+| RX 6950 XT 16 GB (driver 32.0.21045.35002), Ryzen 7 5700X, 32 GB of RAM | 0.1.29, UD-IQ4_XS | **155.2** | 4.37 | **573.4** | **765.9** | **859.8** | 6,184 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45) |
 | Radeon 740M, integrated in a Ryzen 5 220, 31 GB of RAM (the GPU up to 10 GB of it; driver 32.0.21032.4002) | 0.1.26, UD-Q2_K_XL, the card's own tune | **18.5** | 8.72 | **78.3** | **45.3** | **65.1** | 4,939 | [issue #37](https://github.com/iTroy0/Keyhole/issues/37) |
 
 The long read is the first 16,384 tokens of the README's long prompt (`engine/fixtures/qwen-long-16k.bin`: `p100k.bin`'s
@@ -140,6 +142,10 @@ matrix units on), the same PC wrote 2.6% faster than with 0.1.19, read the code 
 11.8% faster, with 398 more experts in VRAM. On the reference PC the release's prompt kernels gave 11.8% and 4.5% on those
 two reads, without a tune ([reading.md](reading.md#the-four-sections-of-2026-12-19-together), "The four sections of 2026-12-19 together").
 How much of the RX 9070 XT's gain is the kernels', the tune's and the extra experts' is not measured apart.
+
+The RX 6950 XT is the first RDNA2 card in the table. With nearly the reference PC's tokens a pass and experts in VRAM it takes about twice its time everywhere: most of that is the chip's arithmetic
+([cards.md](cards.md#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)). The RX 7800 XT's report blames its processor: the CPU computes the 12.3% of the experts' picks
+that RAM serves, in 53% of a written token's time, where the reference PC writes the same file 1.9 times as fast.
 
 The RX 7900 XTX is the first card of 24 GB in the table, and UD-IQ4_XS on it is the fastest row. All 10,240 of that file's
 experts fit its VRAM, so a token waits for neither the CPU nor the drive: against the reference PC on the same release and

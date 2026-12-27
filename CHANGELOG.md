@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### The app (`app/`)
+
+- **Model files that another program has already are used, not downloaded again.** The app finds the files it runs in Hugging Face's cache, which Lemonade uses too, in Lemonade's and LM Studio's own folders, and in one you name with
+  **Import from a folder…** on the Models page. **Use it** checks such a file by its SHA-256 and links to it: no download, and no room on the drive. `keyhole-cli pull` does the same
+  ([docs/app.md](docs/app.md#models), [issue #43](https://github.com/iTroy0/Keyhole/issues/43)).
+- **Use own model takes a split file from Hugging Face's cache.** The files there are links, and the app went by the name of the file behind one, so that the engine did not find the second part.
+
 ## 0.1.29 (2026-12-27)
 
 ### The engine (`engine/`)

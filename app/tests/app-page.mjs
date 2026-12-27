@@ -15,6 +15,7 @@ import { WINDOWS } from "../common.mjs";
 import { ramMost } from "../fit.mjs";
 import { start } from "../host/start.mjs";
 import { LATEST } from "../host/updates.mjs";
+import { ITEMS } from "../models/catalog.mjs";
 import { store } from "../settings.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { open } from "./browser.mjs";
@@ -620,6 +621,45 @@ try {
     const uses = "Its starts use Qwen4-35B-A3B's drafting head and vision file, listed under Qwen4-35B-A3B.", extrasLines = [];
     for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk"]) { await family(id); extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`)); }
     assert.deepStrictEqual(extrasLines, ["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", uses, uses, without, null, null]);
+    // Files that another program has here already (app/models/elsewhere.mjs; here Hugging Face's cache, of a home of the
+    // check's own): a line names them, with Use it, and so do the file's row or its panel; what a download would fetch does
+    // not count them. One whose bytes are others is read, not used, and said so. Import from a folder looks through a folder
+    // the person names, and says where it has nothing.
+    {
+        const were = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME, KEYHOLE_ELSEWHERE: process.env.KEYHOLE_ELSEWHERE }, hub = path.join(box.home, ".cache", "huggingface", "hub"), empty = path.join(box.home, "empty");
+        Object.assign(process.env, { USERPROFILE: box.home, HOME: box.home, KEYHOLE_ELSEWHERE: "" });
+        fs.mkdirSync(empty);
+        sparse(hub, { "models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/1/mmproj-F16.gguf": 899283200, "models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/1/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf": ITEMS.find(i => i.id === "Qwen4-35B-A3B-UD-Q4_K_M").shards[0].size });
+        const FOUND = `document.querySelector("[data-name=models-found]")`, words = q => page.run(`document.querySelector(${JSON.stringify(q)})?.textContent ?? null`);
+        await family("qwen4-35b");
+        await lookAgain();
+        await page.until(FOUND, "the files another program has");
+        // The file whose second part is UD-IQ4_XS's, here, and its first in the cache: whole on this PC, as the vision file is.
+        assert.deepStrictEqual([await words("[data-name=models-found]"), await words("[data-name='get-Qwen4-35B-A3B-UD-Q4_K_M']"), await words(".model-extras")],
+            ["Already on this PC, in the Hugging Face cache: Qwen4-35B-A3B-UD-Q4_K_M and the vision file of Qwen4-35B-A3B. No download needed. Use them", "Use it",
+                "Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.0 GB"]);
+        await page.run(`document.querySelector("[data-name='found-mmproj-F16']").click()`);
+        await page.until(`document.querySelector("[data-panel='mmproj-F16']")`, "the panel of the vision file");
+        assert.deepStrictEqual([await words(".file-panel .file-state"), await page.run(`[...document.querySelectorAll(".panel-facts dd")][1].textContent`)], ["already on this PCUse it", "nothing: it is in the Hugging Face cache, already here"]);
+        // A file whose parts are in two places says so of each.
+        await shown("Qwen4-35B-A3B-UD-Q4_K_M");
+        assert.strictEqual(await page.run(`[...document.querySelectorAll(".panel-facts dd")][1].textContent`), "nothing: its first part is in the Hugging Face cache and its second part is Qwen4-35B-A3B-UD-IQ4_XS's, already here");
+        await shown("mmproj-F16");
+        await shot("7d-models-found-dark");
+        await page.run(`document.querySelector("[data-name='use-it-mmproj-F16']").click()`);
+        await page.until(`document.querySelector(".file-panel .file-said")`, "the check of its bytes");
+        assert.ok((await words(".file-panel .file-said")).endsWith("mmproj-F16.gguf is not the mmproj-F16.gguf expected (its SHA-256 differs), so it was not used: start the download to fetch it"), await words(".file-panel .file-said"));
+        assert.strictEqual(await words("[data-name=models-found]"), "Already on this PC, in the Hugging Face cache: Qwen4-35B-A3B-UD-Q4_K_M. No download needed. Use it");
+        await page.run(`(() => { const real = window.fetch; window.fetch = (at, o) => String(at).endsWith("/api/app/pick") ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify({ folder: empty }))}, { status: 200 })) : real(at, o); document.querySelector("[data-name=import-models]").click(); setTimeout(() => (window.fetch = real), 500); })()`);
+        await page.until(`document.querySelector("[data-name=import-told]")`, "what the folder has");
+        assert.strictEqual(await words("[data-name=import-told]"), `None of the files listed here is in ${fs.realpathSync.native(empty)}. Keyhole runs these files alone, byte for byte: another build of the same model, or another size of it, is not one of them.`);
+        await page.run(`document.querySelector("[data-name=cancel-mmproj-F16]")?.click()`);
+        fs.rmSync(hub, { recursive: true });
+        for (const [name, was] of Object.entries(were)) if (was === undefined) delete process.env[name]; else process.env[name] = was;
+        await lookAgain();
+        await page.until(`!${FOUND}`, "the line to go");
+        await family("nemochonk");
+    }
     // NemoChonk-Nano's six files: a row each with the score that its makers give it, and a panel with a Download.
     await shown("NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".model tr.file")].map(r => [r.className, r.querySelector(".file-pick b").textContent, r.querySelector(".file-size").textContent, r.querySelector(".file-near").textContent, r.querySelector(".file-do").textContent]),

@@ -1,7 +1,8 @@
 // A model file's state and marks, as the Models screen lists them and the Start page shows the chosen one: its state on
-// this PC (there, a download to make, a download coming or queued, paused, failed, one to make here, being made, being
-// checked) with what can be done (Download; Pause and Cancel; Resume or Retry, and Cancel; Make, and Stop), whether it
-// fits this PC, and whether it is the fastest or the nearest the 8-bit file of those that fit (app/fit.mjs).
+// this PC (there, in another program's folder, a download to make, a download coming or queued, paused, failed, one to
+// make here, being made, being checked) with what can be done (Use it; Download; Pause and Cancel; Resume or Retry, and
+// Cancel; Make, and Stop), whether it fits this PC, and whether it is the fastest or the nearest the 8-bit file of those
+// that fit (app/fit.mjs); and the line of the files that other programs have here.
 import { el, number } from "../ui/dom.js";
 import { post } from "../ui/page.js";
 
@@ -12,6 +13,38 @@ export const itemOf = (app, id) => (app.models ?? []).find(i => i.id === id);
 /** Whether an item's download is under way or waits its turn. */
 export { busy, jobShare } from "../figures.js";
 export const coming = item => ["queued", "starting", "downloading"].includes(item?.job?.state) || (item?.job?.state === "checking" && !item.here);
+/** A shard by its place in its file: "first part", "second part". */
+export const partName = k => `${["first", "second", "third", "fourth"][k] ?? `${k + 1}th`} part`;
+/** The parts of a file not here whose bytes this PC has already, which a download links to instead of fetching them
+ *  (app/models/download.mjs): another file's of the list (`link`), or another program's (`from`); and the bytes left to
+ *  fetch. */
+export const linkedOf = item => (item?.shards ?? []).map((s, k) => ({ ...s, k })).filter(s => s.link || s.from);
+export const toFetch = item => (item?.size ?? 0) - linkedOf(item).reduce((n, s) => n + s.size, 0);
+/** Whether a file not here takes no download: all of it is on this PC already. */
+export const usable = item => !!item && !item.here && item.shards.every(s => s.here || s.link || s.from);
+/** Those parts in words: "its second part is Qwen4-35B-A3B-UD-IQ4_XS's, already here", "it is in the Hugging Face cache,
+ *  already here"; "" where there are none. */
+export function alreadyHere(item) {
+    const linked = linkedOf(item), place = s => (s.link ? `${s.link}'s` : `in ${s.from}`), places = [...new Set(linked.map(place))];
+    if (!linked.length) return "";
+    if (places.length === 1 && linked.length === item.shards.length) return `it is ${places[0]}, already here`;
+    return `${places.map(at => { const parts = linked.filter(s => place(s) === at); return `its ${parts.map(s => partName(s.k)).join(" and ")} ${parts.length === 1 ? "is" : "are"} ${at}`; }).join(" and ")}, already here`;
+}
+/** What Download and Use it say of a file: what comes from its repository, and what is linked to. */
+export const getWords = (item, id) => (usable(item) ? `Use ${id} as it is on this PC: ${alreadyHere(item)}. Its SHA-256 is checked, then it is linked to: nothing is downloaded, and it stays where it is. Where no link to another drive can be made, it is copied`
+    : `Download ${id} from its repository, checked by its SHA-256${alreadyHere(item) ? `; ${alreadyHere(item)}, and linked to it: ${gb(toFetch(item))} to download` : ""}`);
+/** The files that other programs have whole on this PC and Keyhole's folder has not, in a line with a button for each
+ *  (`show(id)`) and, with `use`, one that takes them all; null where there are none. */
+export function foundLine(app, show, use) {
+    const ready = (app.models ?? []).filter(i => usable(i) && i.shards.some(s => s.from) && !coming(i));
+    if (!ready.length) return null;
+    const named = i => { const m = (app.catalog ?? []).find(x => x.extras.some(e => e.id === i.id)); return m ? `${m.extras.find(e => e.id === i.id).what} of ${m.name}` : i.id; };
+    const shown = ready.length > 3 ? ready.slice(0, 2) : ready, places = [...new Set(ready.flatMap(i => i.shards.map(s => s.from)).filter(Boolean))].join(" and ");
+    return el("p", { class: "notice models-found", "data-name": "models-found", role: "status" }, `Already on this PC, in ${places}: `,
+        shown.map((i, k) => [k ? (k === shown.length - 1 && shown.length === ready.length ? " and " : ", ") : "", el("button", { type: "button", class: "link", "data-name": `found-${i.id}`, onclick: () => show(i.id) }, named(i))]),
+        ready.length > shown.length ? ` and ${ready.length - shown.length} more` : "", ". No download needed. ",
+        use && el("button", { type: "button", class: "btn small", "data-name": "use-found", title: "Check by the SHA-256 and link into Keyhole's folder: nothing is downloaded, and nothing moves", onclick: () => use(ready.map(i => i.id)) }, ready.length === 1 ? "Use it" : "Use them"));
+}
 
 /** A file's state and its buttons. A download shows its progress, Pause (what came is kept) and Cancel (what came is
  *  deleted); a queued one, its place, Pause (it leaves the queue) and Cancel; a paused or failed one, how much came,
@@ -19,7 +52,7 @@ export const coming = item => ["queued", "starting", "downloading"].includes(ite
  *  shows its make (`madeState`). */
 export function fileState(item, file, again) {
     const job = item?.job, whole = !!item?.here && !item.older; // an earlier release here comes again, as a file not here
-    const button = (words, route, title) => el("button", { type: "button", class: "btn small", title, "data-name": `${words.toLowerCase()}-${file.id}`, onclick: () => act(route, { file: file.id }, again) }, words);
+    const button = (words, route, title) => el("button", { type: "button", class: "btn small", title, "data-name": `${words.toLowerCase().replaceAll(" ", "-")}-${file.id}`, onclick: () => act(route, { file: file.id }, again) }, words);
     const cancel = () => button("Cancel", "/api/app/cancel", "Stop the download and delete what came of it");
     if (file.checking) return el("span", { class: "file-state faint" }, "being checked");
     if (job?.state === "queued") {
@@ -27,7 +60,7 @@ export function fileState(item, file, again) {
             button("Pause", "/api/app/pause", "Take it out of the queue: what came of it is kept"), cancel());
     }
     if (job && ["starting", "downloading", "checking"].includes(job.state)) {
-        const words = job.state === "checking" ? `checking: ${Math.round((100 * job.got) / Math.max(job.of, 1))}%` : job.state === "downloading" ? `${gb(item.got - item.part + job.got)} of ${gb(item.size)}${job.rate ? `, ${number(job.rate / 1e6)} MB/s` : ""}` : "starting…";
+        const words = job.state === "checking" ? `checking: ${Math.round((100 * job.got) / Math.max(job.of, 1))}%` : job.state === "downloading" ? `${job.copy ? "copying: " : ""}${gb(item.got - item.part + job.got)} of ${gb(item.size)}${job.rate ? `, ${number(job.rate / 1e6)} MB/s` : ""}` : "starting…";
         return el("span", { class: "file-state" }, el("span", { class: "num small" }, words),
             whole ? button("Stop", "/api/app/pause", "Stop the check") : [button("Pause", "/api/app/pause", "Keep what came: Resume goes on from there"), cancel()]);
     }
@@ -38,10 +71,7 @@ export function fileState(item, file, again) {
         button("Resume", "/api/app/download", "Go on from where it stopped"), cancel());
     if (item?.here && item.older) return el("span", { class: "file-state" }, el("span", { class: "small", title: file.news || "" }, "an earlier release"),
         button("Update", "/api/app/download", `${file.news || "A newer release is out"}. Download it over this one, checked by its SHA-256`));
-    // A part whose bytes another file has here is linked to it, not downloaded (app/models/download.mjs): the title says so.
-    const linked = (item?.shards ?? []).filter(s => s.link), parts = linked.map(s => `${["first", "second", "third"][item.shards.indexOf(s)] ?? "a"} part`).join(" and ");
-    const tail = linked.length ? `; its ${parts} ${linked.length === 1 ? "is" : "are"} ${[...new Set(linked.map(s => s.link))].join(" and ")}'s, already here, and linked to it: ${gb(item.size - linked.reduce((n, s) => n + s.size, 0))} to download` : "";
-    return el("span", { class: "file-state" }, button("Download", "/api/app/download", `Download ${file.id} from its repository, checked by its SHA-256${tail}`));
+    return el("span", { class: "file-state" }, usable(item) && el("span", { class: "small muted" }, "already on this PC"), button(usable(item) ? "Use it" : "Download", "/api/app/download", getWords(item, file.id)));
 }
 
 /** A catalog item's name as the screens say it: an extra by what it is, a file by its published name. */

@@ -192,7 +192,7 @@ function tuneLine(t, covers) {
 // answers, with an error line, as an engine that fails does; FAKE_DOOR: it answers from its start, while it loads too.
 if (process.argv[2] === "serve") {
     const args = process.argv.slice(3), flag = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("KEYHOLE_")));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("KEYHOLE_") && name !== "KEYHOLE_ELSEWHERE")); // the check's own switch (scratch.mjs)
     if (process.env.FAKE_SEEN) (await import("node:fs")).appendFileSync(process.env.FAKE_SEEN, JSON.stringify({ args, env, pid: process.pid }) + "\n");
     const load = +(process.env.FAKE_LOAD_MS ?? 300), file = process.env.FAKE_LOAD_FILE;
     const loads = file ? (async () => { while (!(await import("node:fs")).existsSync(file)) await sleep(50); })() : sleep(load);

@@ -39,7 +39,9 @@ export function file(v) {
     let real;
     try { real = fs.realpathSync.native(v); } catch { throw refuse("there is no such file"); }
     if (!fs.statSync(real).isFile()) throw refuse("that is a folder, not a file");
-    return real;
+    // A link keeps its own name: Hugging Face's cache names the file behind one by its SHA-256, and the engine finds the
+    // other parts of a split model by the first one's name.
+    return fs.lstatSync(v).isSymbolicLink() ? path.join(fs.realpathSync.native(path.dirname(v)), path.basename(v)) : real;
 }
 
 /** The mode's word of a start of a file of one's own: `ownId` says which (`own`). */

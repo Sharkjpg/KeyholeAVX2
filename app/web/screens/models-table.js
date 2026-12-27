@@ -1,10 +1,11 @@
 // The Models screen's table of one model's files, a row a file: whether it is here, its name within the model and its
 // tag, its size, its distance from the model's reference, the RAM it takes on this PC (and what of it would come from
-// the drive), and its state in a word with the one thing most often done to it (Download, Make). A row's name is a
+// the drive), and its state in a word with the one thing most often done to it (Download, or Use it where another
+// program has the file here; Make). A row's name is a
 // button that shows the file in the panel beside the table, where everything else about it is (models-detail.js). The
 // columns with numbers sort; the files can be narrowed to those that fit this PC or are on it.
 import { el } from "../ui/dom.js";
-import { gb, itemOf, making, nameOf } from "./files.js";
+import { gb, getWords, itemOf, making, nameOf, usable } from "./files.js";
 import { shortWords } from "./models-picks.js";
 import { bar, distance, distanceWords, nearness, scoreShare, scored, short } from "./models-shared.js";
 
@@ -13,7 +14,7 @@ const THEIRS = "The mean KL from the model's BF16 parent, as its publisher's car
 const SCORE = "The makers' own score of the file, the average of five benchmarks as a share of the full model's: not measured by Keyhole. The file whose experts are as the makers released them has none";
 const RAM = "The RAM a start locks for the experts that VRAM does not hold once the context is full, and what of them would be read from the drive";
 
-/** A file's state in a word or two, for its row, with Download or Make where that is what it waits for. */
+/** A file's state in a word or two, for its row, with Download, Use it or Make where that is what it waits for. */
 function brief(app, m, entry, item, on) {
     const job = item?.job, made = app.make?.id === entry.id && making(app) ? app.make : null;
     const words = (text, cls = "") => el("span", { class: `file-brief ${cls}`.trim() }, text);
@@ -37,7 +38,7 @@ function brief(app, m, entry, item, on) {
             title: running ? "Stop the engine first: making a file keeps every CPU thread busy" : making(app) ? "Another file is being made: one at a time" : `Make it from ${nameOf(app, entry.from)}, with the engine`,
             onclick: () => on.make(entry.id) }, "Make");
     }
-    return el("button", { type: "button", class: "btn small", "data-name": `get-${entry.id}`, title: `Download ${entry.id} from its repository, checked by its SHA-256`, onclick: () => on.get(entry.id) }, "Download");
+    return el("button", { type: "button", class: "btn small", "data-name": `get-${entry.id}`, title: getWords(item, entry.id), onclick: () => on.get(entry.id) }, usable(item) ? "Use it" : "Download");
 }
 
 /** The RAM a file takes on this PC, as a bar on the table's one scale (`whole`, GB) and in words: "14 GB RAM", or

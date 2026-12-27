@@ -8,6 +8,7 @@ Where a section further down says otherwise, this list is the later word. What w
 
 - RDNA4 (RX 9000): the driver computed loops over arrays wrong, so the engine probes for that at the load and writes them out ([the fault](#the-unit-tests-on-this-card-five-of-the-gpus-failed-and-why)). It reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
 - The RX 7600 and the Radeon 740M to 890M have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
+- RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second. One kernel of a written run also runs out of registers there, and the form for few registers, which would fit, is not taken yet ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
 - NemoChonk-Nano on cards that are not here: no kernel of its three measured files runs out of registers on the smaller chips, none needs what an RX 9070 XT's driver computes wrong, and as on cards of 8, 10 and 12 GB its 2- and 3-bit files load at 131,072 positions ([there](#nemochonk-nano-on-cards-that-are-not-here-2026-12-26)). Not run on such a card.
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
@@ -731,13 +732,48 @@ card: there the form that fits takes about half the time. The older form of a po
 
 **Which cards take it.** The driver says how many registers a SIMD has (`VK_AMD_shader_core_properties`, `vgprsPerSimd`: 1,536 on an RX 7900 GRE), and `kbench registers` prints it with the choice.
 The form is taken where the driver is AMD's own, the number is below 1,536, and the chip multiplies signed by unsigned bytes in one dot product, which AMD's chips do from RDNA3 on. RDNA2 has 1,024
-registers too, and keeps what it had: this compiler's analyzer builds nothing for it. Where a driver does not say, nothing changes. On Linux with Mesa's driver nothing changes either: its compiler is another
+registers too, and keeps what it had: this compiler's analyzer builds nothing for it (an older one does: [an RX 6950 XT](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)). Where a driver does not say, nothing changes. On Linux with Mesa's driver nothing changes either: its compiler is another
 one, no kernel is known to run out there, and the one tune that kept shapes of a written run on a Radeon 890M with it (0.1.22, [its set](tune.md#the-radeon-890ms-built-in-set-2026-12-21)) had raced the form of 4 threads
 against 2 and 8 and stayed with 4. A tune of a card that takes the new form drops an older entry for `delta`, since its kernels changed.
 
 **Not checked:** the speed on any card that takes it, and that such a card's driver gives the numbers above; that an RDNA2 card's driver denies the dot product (if one did not, it would take this form, with
 the same bits); Mesa's compiler. Of the kernels of that start one more has 16 bytes of scratch on the small chips, the one that finds old positions their places in VRAM (`qwen4_kernels/kvram.rs`, 1,024
 threads); 41 have as many on gfx1201 alone, most of them far from their limit, so 16 bytes need not mean that registers ran out.
+
+## An RX 6950 XT (RDNA2): half the arithmetic, and one kernel out of registers (2026-12-27)
+
+**Status:** the card's speeds are its owner's, measured with the app ([issue #45](https://github.com/iTroy0/Keyhole/issues/45)); the rest was run on an RX 7900 GRE or read from machine code. Nothing here was measured on an RDNA2 card but those speeds.
+
+UD-IQ4_XS on release 0.1.29, against the RX 7900 GRE's figures that the app compares with (0.1.26):
+
+| | RX 6950 XT | RX 7900 GRE | times |
+|---|---:|---:|---:|
+| writing, tok/s | 155.2 | 308.9 | 2.0 |
+| a tool's result, 1,200 tokens in pieces of 300 | 765.9 | 1,510.9 | 2.0 |
+| a long read, 16,384 tokens | 859.8 | 2,082.9 | 2.4 |
+
+The GPU is what it waits for: 83% of a written token's time, with 96.1% of the experts' picks served from VRAM.
+
+**The matrix units are a small part of it.** The card has none that the engine's kernels fit, so its long reads go another way. The RX 7900 GRE read the same 16,384 tokens at 2,207.29 tok/s as it is, and at 1,876.93 in the way an RDNA2 card
+takes (1,894.35 with `KEYHOLE_TURN=1`), one run each, in one sitting: 15% slower, and still 2.2 times the RX 6950 XT.
+
+```
+[KEYHOLE_MMA=0 KEYHOLE_TURN=0] KEYHOLE_TUNED=0 $E run $MUX $C4/warm-wiki-1200.bin $F/qwen-long-16k.bin --tokens 1 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8   # with the app's variables for UD-IQ4_XS
+```
+
+**The arithmetic is most of it.** By the published ratings the RX 6950 XT does 23.7 T operations a second in 32-bit floats and the RX 7900 GRE 46.0 T, with the same 576 GB/s of memory. The kernels' work is multiply-adds of 32-bit floats, and an RDNA3 chip does one for
+64 threads in 0.92 to 0.98 cycles where the threads share an input ([measured](reading.md#what-an-operation-costs-and-the-cards-power)); an RDNA2 chip needs two cycles for any.
+
+**One kernel runs out of registers.** Radeon GPU Analyzer 2.13 still builds for this chip (gfx1030; 2.15 does not). Of the 262 kernels of a start four keep values in memory there, and two of them are the delta rule of a written run, thirty layers of forty:
+
+| the delta rule, 4 threads a column | gfx1030 as it is | in the form for few registers | gfx1100 as it is |
+|---|---|---|---|
+| `conv`, `once`, `relay`: registers and bytes of scratch a thread | 128 and **240** | 121, 120, 116 and 0 | 185, 181, 181 and 0 |
+| `replay` | 128 and **16** | 76 and 0 | 139 and 0 |
+
+So the form made for the RX 7600 fits RDNA2 too, but a load takes it on chips from RDNA3 on alone. What it would give there was not measured: the delta rule is some 4% of the RX 7900 GRE's time for a written pass, so a few percent at best.
+
+**Not checked:** any of it on an RDNA2 card; what a tune finds there; whether products in 8-bit whole numbers, of which such a chip adds four at once, would be faster than these.
 
 ## NemoChonk-Nano on cards that are not here (2026-12-26)
 

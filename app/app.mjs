@@ -34,6 +34,7 @@ import { take } from "./engine/rig.mjs";
 import { savedChats } from "./engine/saved.mjs";
 import { answers, launch as launchEngine, patience } from "./engine/serve.mjs";
 import { downloads, httpGet, present } from "./models/download.mjs";
+import { elsewhere } from "./models/elsewhere.mjs";
 import { maker } from "./models/make.mjs";
 import { parts, watch as pcWatch } from "./pc.mjs";
 import { resets, wevtutil } from "./resets.mjs";
@@ -398,9 +399,11 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // The models' files: downloads (app/models/download.mjs) into the models' folder of the settings. A finished
     // download looks at this PC again. A file updated to a newer release has the files made here from it made again:
     // they were made from the earlier one. The SHA-256 the app reads of files whose release it must know are kept
-    // beside the settings (sums.json).
+    // beside the settings (sums.json). A file that another program has downloaded (`programs`, app/models/elsewhere.mjs) is
+    // linked to in place of a download.
     const modelsFolder = () => { const named = settings.get().models; return named ? (path.isAbsolute(named) ? named : path.join(repo, named)) : path.join(repo, "models"); };
-    const fetched = downloads({ folder: modelsFolder, tell: () => tell(), done: (id, how) => { if (how?.updated) remake(id); look(); tunes.look(); }, say: line => hooks.say(line), get,
+    const programs = elsewhere({ folder: modelsFolder });
+    const fetched = downloads({ folder: modelsFolder, others: programs, tell: () => tell(), done: (id, how) => { if (how?.updated) remake(id); look(); tunes.look(); }, say: line => hooks.say(line), get,
         running: () => !!child || starting() || phase === "stopping", sums: path.join(path.dirname(settings.file), "sums.json") });
     const remake = id => {
         for (const m of ITEMS.filter(i => i.from === id && i.shards.every(s => present(modelsFolder(), i, s)))) {
@@ -457,12 +460,16 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         if (checked?.busy) return;
         checked = { ...checked, busy: true };
         tell();
+        const searched = programs.look().then(() => tell(), e => hooks.say(`models: other programs' folders were not looked through: ${e.message}`));
         await Promise.race([reading, new Promise(resolve => setTimeout(resolve, 3000).unref())]); // this PC's parts, for the RAM's figure
         readOthers();
         const s = settings.get(), given = launch(s), file = STARTS.find(x => x.word === s.mode)?.file;
         // What the next start of the settings' mode locks for experts: the setting, else this PC's own figure for its file.
         const auto = file && fitHere(file, pcNow(), s.context, loads).ram, ram = s.ramGb != null ? { gb: s.ramGb, file: file?.id ?? s.mode, auto: false } : auto != null ? { gb: auto, file: file.id, auto: true } : null;
         const lines = withDrive(await checks({ repo, bash, env: env(given.env), starts: startsNow(), port: +(given.env.KEYHOLE_PORT ?? 8080), ours: !!child, dialogs: dialog !== pick, engine, ram }).catch(e => [{ what: "The look", ok: false, says: e.message, todo: "" }]));
+        await Promise.race([searched, new Promise(resolve => setTimeout(resolve, 5000).unref())]); // a folder on a drive that does not answer: it is told when it does
+        for (const c of programs.closed()) lines.push({ what: `The models in ${c.by}`, ok: "optional", says: `${c.dir} is closed to your user, so Keyhole cannot see whether a file it runs is there already`,
+            todo: c.todo ? `To let Keyhole read it, run ${c.todo} in a terminal, log out and in again, then look again` : "" });
         checked = { lines, when: Date.now() };
         hooks.say(`app: looked at this PC: ${lines.filter(l => l.ok === true).length} fine, ${lines.filter(l => l.ok === false).length} not fine, ${lines.filter(l => l.ok !== true && l.ok !== false).length} for some uses`);
         tell();
@@ -770,6 +777,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 const dir = real(chosen);
                 return { folder: dir, wide: hooks.wide(dir) };
             },
+            // A folder where another program keeps its models, looked through for the files Keyhole runs.
+            "POST /api/app/elsewhere": async b => { const dir = real(b.folder), seen = await programs.name(dir); tell(); return { folder: dir, ...seen }; },
             "POST /api/app/folder": b => { const dir = real(b.folder); return { folder: dir, wide: hooks.wide(dir) }; },
             "POST /api/app/settings": async b => {
                 const now = settings.set(b.set ?? {});

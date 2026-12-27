@@ -1,5 +1,5 @@
 // keyhole-cli's remove (app/cli/remove.mjs): what goes with a file and what stays for the others here, a part that is one
-// file under two names, what the drive gets back; the question's answers, none without a terminal, and its refusals.
+// file under two names or a link to another program's, what the drive gets back; the question's answers, none without a terminal, and its refusals.
 // app/tests/cli.mjs runs it with its kit, on a copy of the app with a rig and a models' folder of its own.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -54,4 +54,15 @@ export async function removals({ home, whole, folder, sparse, lines, IQ4 }) {
     [code, out, err] = await whole(["remove", "swift", "--yes", "--json"]);
     const gone = [`${at(swift)}.part`, at(swift, 1), ...extras.map(x => at(x))];
     assert.deepEqual([code, lines(out), err, all()], [0, [{ event: "done", model: swift.id, folder, removed: gone, freed: 3000 + swift.shards[1].size + extras.reduce((n, x) => n + bytes(x), 0), exit_code: 0 }], "", 0]);
+    // A part that is a link to another program's file: the link goes and gives nothing back, that file stays; a hard link
+    // the same way, whose other name is not known here.
+    const theirs = path.join(folder, "theirs.gguf");
+    sparse(folder, { "theirs.gguf": iq4.shards[0].size, [`${iq4.folder}/${iq4.shards[1].name}`]: iq4.shards[1].size });
+    fs.linkSync(theirs, at(iq4));
+    l = leaves(iq4, folder);
+    assert.deepEqual([l.files.map(f => f.of), l.freed], [[true, undefined], iq4.shards[1].size]);
+    fs.rmSync(at(iq4));
+    try { fs.symlinkSync(theirs, at(iq4), "file"); } catch { return; } // a user who may make none (Windows without its developer mode)
+    [code, , err] = await whole(["remove", "iq4xs", "--yes"]);
+    assert.deepEqual([code, err.split("\n")[1], err.trim().split("\n").at(-1), all(), fs.existsSync(theirs)], [0, `  ${iq4.shards[0].name}   20.5 GB  a link to ${fs.realpathSync(theirs)}, which stays`, `${IQ4} is deleted: 11.5 GB freed`, 0, true]);
 }

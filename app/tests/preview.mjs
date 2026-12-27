@@ -4,7 +4,7 @@
 //
 //   node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]
 //                                          the pictures go to DIR: each screen (engine-start, chat, engine,
-//                                          restart-choices, models, models-file, settings, settings-filter: its filter in use) in both
+//                                          restart-choices, models, models-file, models-found, settings, settings-filter: its filter in use) in both
 //                                          looks at six sizes, as NAME-LOOK-WIDTH.png:
 //                                          the window's first size (1240 by 860, app/host/window.mjs), a narrow window
 //                                          (760 by 860, where the left bar folds away), the narrowest the page is made
@@ -24,6 +24,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { start } from "../host/start.mjs";
+import { ITEMS } from "../models/catalog.mjs";
 import { store } from "../settings.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { open } from "./browser.mjs";
@@ -233,6 +234,18 @@ try {
     await page.until(`document.querySelector("[data-panel='Qwen4-35B-A3B-Q8_0']")`, "the panel of a file");
     await every("models-file");
     await page.run(`document.querySelector(".top .side-toggle").click()`);
+    // Files that another program has here already, a home of the pictures' own holding Hugging Face's cache.
+    const were = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+    Object.assign(process.env, { USERPROFILE: box.home, HOME: box.home, KEYHOLE_ELSEWHERE: "" });
+    const hub = path.join(box.home, ".cache", "huggingface", "hub");
+    sparse(path.join(hub, "models--unsloth--Qwen4-35B-A3B-GGUF", "snapshots", "1"), { "mmproj-F16.gguf": 899283200, "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf": ITEMS.find(i => i.id === "Qwen4-35B-A3B-UD-Q4_K_M").shards[0].size });
+    await page.click("look again");
+    await page.until(`document.querySelector("[data-name=models-found]")`, "the files another program has");
+    await page.run(`document.querySelector("[data-name='found-Qwen4-35B-A3B-UD-Q4_K_M']").click()`);
+    await page.until(`document.querySelector("[data-panel='Qwen4-35B-A3B-UD-Q4_K_M']")`, "the panel of a file another program has");
+    await every("models-found");
+    fs.rmSync(hub, { recursive: true });
+    for (const [name, was] of Object.entries({ ...were, KEYHOLE_ELSEWHERE: "0" })) if (was === undefined) delete process.env[name]; else process.env[name] = was;
     // The Settings screen, and its filter finding the settings that name the VRAM.
     const find = words => page.run(`(() => { const f = document.querySelector("[data-name=settings-filter]"); f.value = ${JSON.stringify(words)}; f.dispatchEvent(new Event("input")); })()`);
     await go("Settings");

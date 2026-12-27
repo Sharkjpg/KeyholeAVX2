@@ -4,8 +4,8 @@
 // facts (its size, what a download would fetch, its distance, its packing, its words, where it comes from); and what
 // an extra gives, how a file made on this PC is made, and what a file here shares with another.
 import { el, number } from "../ui/dom.js";
-import { gb, itemOf, tagsOf } from "./files.js";
-import { bar, distance, linkedOf, packing, partName, scored, toFetch } from "./models-shared.js";
+import { alreadyHere, gb, itemOf, tagsOf, toFetch } from "./files.js";
+import { bar, distance, packing, scored } from "./models-shared.js";
 
 /** Where a file's experts are on this PC, by app/fit.mjs's reckoning. */
 function fitBlock(entry, f) {
@@ -25,11 +25,9 @@ function fitBlock(entry, f) {
  *  `state` (the file's state and its buttons), `tools` (Check and Delete), `words` (a job's error) and `bad`, `shares`
  *  (what it shares with another file here). */
 export function panel(app, m, entry, extra, parts) {
-    const item = itemOf(app, entry.id), d = extra ? null : distance(entry), linked = linkedOf(item);
+    const item = itemOf(app, entry.id), d = extra ? null : distance(entry), have = alreadyHere(item);
     const fact = (what, ...says) => [el("dt", {}, what), el("dd", {}, says)];
-    const fetch = !item?.here && !entry.made && (linked.length
-        ? `${gb(toFetch(item))}: its ${linked.map(s => partName(s.k)).join(" and ")} ${linked.length === 1 ? "is" : "are"} ${[...new Set(linked.map(s => s.link))].join(" and ")}'s, already here`
-        : gb(item?.size ?? 0));
+    const fetch = !item?.here && !entry.made && `${toFetch(item) > 0 ? gb(toFetch(item)) : "nothing"}${have ? `: ${have}` : ""}`;
     const more = (extra && entry.about) || (entry.made && !item?.here && entry.how) || parts.shares;
     return el("aside", { class: "file-panel", "data-panel": entry.id, "aria-label": `${extra ? entry.what : entry.id}: its state and what can be done` },
         el("div", { class: "file-panel-head" }, el("span", { class: "panel-kind" }, extra ? `${m.name}, a part of it` : m.name), el("h2", {}, extra ? entry.what : entry.id),

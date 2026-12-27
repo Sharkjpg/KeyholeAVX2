@@ -1,4 +1,5 @@
-// The check of the models' downloads and of the files made on this PC (app/models): `node app/tests/models.mjs`. No outside
+// The check of the models' downloads, of the files that other programs have here already and of the files made on this PC
+// (app/models): `node app/tests/models.mjs`. No outside
 // request: a server of its own on 127.0.0.1 stands in for the repositories, and small files of random bytes for the
 // models, in a folder of their own under the system's temporary one.
 import assert from "node:assert";
@@ -11,7 +12,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { APP } from "../common.mjs";
 import { downloads, free, httpGet } from "../models/download.mjs";
+import { elsewhere, places } from "../models/elsewhere.mjs";
 import { maker } from "../models/make.mjs";
+import { file as realFile } from "../settings.mjs";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-models-")), models = path.join(home, "models"), root = path.join(home, "keyhole");
@@ -357,6 +360,131 @@ setInterval(() => {}, 1000);
     hm.start("hc", { again: true });
     await until(() => !hm.busy(), "the file made again");
     assert.deepStrictEqual([hm.view().state, fs.readFileSync(path.join(hdir, "hc.gguf")).equals(back(newer)), hv()], ["done", true, { h: false, hc: false }]);
+
+    {
+        // 8. What other programs have here (elsewhere.mjs). Hugging Face's cache: a file by its SHA-256 under blobs, and links
+        // of its published name to it under snapshots. A file whose every part is there is offered as such, and "downloaded"
+        // with no request: each part's bytes are checked, then linked to, one file under two names; the page hears whose it is
+        // too. A delete takes Keyhole's name alone. (Its links are made where the system lets this user make them.)
+        fs.rmSync(models, { recursive: true, force: true });
+        const hub = path.join(home, "hub"), repo = path.join(hub, "models--someone--A-GGUF"), snapshot = path.join(repo, "snapshots", "0123", "Q4"), studio = path.join(home, "studio");
+        const links = (() => { try { fs.symlinkSync(script, path.join(home, "a-link"), "file"); return true; } catch { return false; } })();
+        for (const dir of [path.join(repo, "blobs"), snapshot, path.join(hub, ".locks"), studio]) fs.mkdirSync(dir, { recursive: true });
+        for (const [name, b] of [["a.gguf", big], ["mmproj-a.gguf", small]]) {
+            fs.writeFileSync(path.join(repo, "blobs", sha(b)), b);
+            if (links) fs.symlinkSync(path.join("..", "..", "..", "blobs", sha(b)), path.join(snapshot, name), "file");
+        }
+        fs.writeFileSync(path.join(repo, "blobs", `${sha(other)}.incomplete`), other.subarray(0, 1000));
+        const HF = "the Hugging Face cache", STUDIO = "LM Studio's folder", list = () => [{ by: HF, dir: hub }, { by: STUDIO, dir: studio }, { by: "nowhere", dir: path.join(home, "none") }];
+        const said = [], others = elsewhere({ catalog, folder: () => models, list });
+        const o = downloads({ folder: () => models, tell: () => {}, say: line => said.push(line), get, catalog, others });
+        const has = (key, k = 0) => o.view()[k].shards.map(s => s[key]);
+        assert.deepStrictEqual(has("from"), ["", ""]); // not looked yet
+        await others.look();
+        assert.deepStrictEqual([has("from"), has("link"), has("from", 1), o.view()[0].got, others.closed()], [[HF, HF], ["", ""], ["", HF], 0, []]);
+        asked.length = 0;
+        const seenStates = new Set(), watching = setInterval(() => seenStates.add(o.view()[0].job?.state), 1);
+        await o.start("m");
+        clearInterval(watching);
+        const blob = path.join(repo, "blobs", sha(big));
+        assert.deepStrictEqual([o.view()[0].here, asked, ino(path.join(dir, "a.gguf")) === ino(blob), fs.readdirSync(dir).sort(), has("lent"), has("from"), seenStates.has("downloading")],
+            [true, [], true, ["a.gguf", "mmproj-a.gguf"], [HF, HF], ["", ""], false]);
+        assert.ok(said.some(line => line === `models: a.gguf linked to ${fs.realpathSync(blob)}`), said.join("\n"));
+        // The other item's second part is the first's, linked to that name as before; its first part is fetched.
+        await o.start("n");
+        assert.deepStrictEqual([asked.map(([name]) => name), has("with", 1), has("lent", 1)], [["b.gguf"], [[], ["m"]], ["", HF]]);
+        o.remove("n");
+        o.remove("m");
+        assert.deepStrictEqual([fs.readdirSync(dir), fs.readFileSync(blob).equals(big), has("from")], [[], true, [HF, HF]]);
+
+        // 8b. A drive that gives no hard link (another drive; on Linux, a file of another user's): a symbolic one, which a
+        // delete takes without the file it names. Neither: a copy, with its progress, that a pause keeps and the next start goes
+        // on from. Both without a request.
+        const { linkSync: hard, symlinkSync: soft } = fs, never = () => { throw Object.assign(new Error("EPERM: operation not permitted, link"), { code: "EPERM" }); };
+        asked.length = 0;
+        fs.linkSync = never;
+        try {
+            if (links) {
+                await o.start("m");
+                assert.deepStrictEqual([o.view()[0].here, fs.lstatSync(path.join(dir, "a.gguf")).isSymbolicLink(), fs.readFileSync(path.join(dir, "a.gguf")).equals(big), has("lent")], [true, true, true, [HF, HF]]);
+                o.remove("m");
+                assert.deepStrictEqual([fs.readdirSync(dir), fs.readFileSync(blob).equals(big)], [[], true]);
+            }
+            fs.symlinkSync = never;
+            const reads = fs.createReadStream, slowly = (file, options) => reads(file, { ...options, highWaterMark: 64 << 10 });
+            fs.createReadStream = slowly;
+            let copying = false;
+            const copied = downloads({ folder: () => models, get, catalog, others, tell: () => { const j = copied.view()[0].job; if (j?.copy && j.got > 0 && !copying) { copying = true; copied.pause("m"); } } });
+            const wait = setInterval(() => { const j = copied.view()[0].job; if (j?.copy && j.got > 0 && !copying) { copying = true; copied.pause("m"); } }, 1);
+            await copied.start("m");
+            clearInterval(wait);
+            fs.createReadStream = reads;
+            const kept = copied.view()[0].part;
+            assert.deepStrictEqual([copying, copied.view()[0].job.state, kept > 0 && kept <= big.length], [true, "paused", true]);
+            await copied.start("m");
+            assert.deepStrictEqual([copied.view()[0].here, fs.readFileSync(path.join(dir, "a.gguf")).equals(big), ino(path.join(dir, "a.gguf")) === ino(blob), copied.view()[0].shards.map(s => s.lent), asked, fs.readdirSync(dir).sort()],
+                [true, true, false, ["", ""], [], ["a.gguf", "mmproj-a.gguf"]]);
+            copied.remove("m");
+        } finally { [fs.linkSync, fs.symlinkSync] = [hard, soft]; }
+
+        // 8c. LM Studio's folder: a file by its size, whatever its name, and by its name too where two files of the catalog have
+        // one size. One of the right size with other bytes is not used, nor offered again: the next start fetches the file.
+        fs.rmSync(hub, { recursive: true });
+        const twinA = bytes(1000), twinB = bytes(1000), more = [...catalog, ...[["p", twinA], ["q", twinB]].map(([id, b]) => ({ id, folder: "P-GGUF", repo: "someone/P-GGUF", revision: "abc", shards: [{ name: `${id}.gguf`, size: b.length, sha256: sha(b) }] }))];
+        fs.mkdirSync(path.join(studio, "someone", "A-GGUF"), { recursive: true });
+        for (const [name, b] of [["renamed.gguf", big], ["mmproj-a.gguf", bytes(small.length)], ["q.gguf", twinB], ["p-renamed.gguf", twinA], ["b.txt", other]]) fs.writeFileSync(path.join(studio, "someone", "A-GGUF", name), b);
+        const theirs2 = elsewhere({ catalog: more, folder: () => models, list }), s2 = downloads({ folder: () => models, tell: () => {}, get, catalog: more, others: theirs2 });
+        await theirs2.look();
+        assert.deepStrictEqual(s2.view().map(v => v.shards.map(s => s.from)), [[STUDIO, STUDIO], ["", STUDIO], [""], [STUDIO]]);
+        asked.length = 0;
+        await s2.start("m");
+        const bad = path.join(studio, "someone", "A-GGUF", "mmproj-a.gguf");
+        assert.deepStrictEqual([s2.view()[0].job.state, s2.view()[0].job.error, s2.view()[0].shards.map(s => [s.here, s.from]), asked, fs.existsSync(bad), fs.readdirSync(dir)],
+            ["error", `${bad} is not the mmproj-a.gguf expected (its SHA-256 differs), so it was not used: start the download to fetch it`, [[true, ""], [false, ""]], [], true, ["a.gguf"]]);
+        await s2.start("m");
+        assert.deepStrictEqual([s2.view()[0].here, asked.map(([name]) => name)], [true, ["mmproj-a.gguf"]]);
+
+        // 8d. A folder that the person names is looked through from then on. One that is closed to this user is said, with what
+        // opens Lemonade's; the models' own folder is left out, and a file that is gone since is not offered.
+        const mine = path.join(home, "mine"), third = elsewhere({ catalog, folder: () => models, list: () => [{ by: "Lemonade's folder", dir: path.join("/var/lib/lemonade", "hub") }, { by: "the models' own", dir: models }] });
+        fs.mkdirSync(path.join(mine, "deep", "deeper"), { recursive: true });
+        fs.writeFileSync(path.join(mine, "deep", "deeper", "B.GGUF"), other);
+        const opendir = fs.promises.opendir;
+        fs.promises.opendir = async dir => { if (String(dir).includes("lemonade")) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); return opendir.call(fs.promises, dir); };
+        try {
+            await third.look();
+            assert.deepStrictEqual([third.of(catalog[0].shards[0]), third.closed().map(c => [c.by, c.todo])], [null, [["Lemonade's folder", process.platform === "win32" ? "" : "sudo usermod -aG lemonade $USER"]]]);
+            assert.deepStrictEqual(await third.name(mine), { ids: ["n"], cut: false });
+            assert.deepStrictEqual(await third.name(models), { ids: [], cut: false });
+        } finally { fs.promises.opendir = opendir; }
+        assert.deepStrictEqual(third.of(catalog[1].shards[0]), { file: path.join(mine, "deep", "deeper", "B.GGUF"), by: mine, dir: mine });
+        fs.rmSync(mine, { recursive: true });
+        assert.strictEqual(third.of(catalog[1].shards[0]), null);
+
+        // 8e. Where the other programs keep their models: Hugging Face's variables before its usual place, Lemonade's and LM
+        // Studio's own settings, each folder once; none with KEYHOLE_ELSEWHERE=0.
+        const at = (...parts) => path.join(home, "user", ...parts), put = (file, what) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, what); };
+        const where2 = env => places({ env, home: at(), service: at("service") }).map(p => `${p.by}: ${path.relative(at(), p.dir).replaceAll("\\", "/")}`);
+        const usual = [`${HF}: .cache/huggingface/hub`, "Lemonade's folder: service/.cache/huggingface/hub", `${STUDIO}: .lmstudio/models`, `${STUDIO}: .cache/lm-studio/models`];
+        assert.deepStrictEqual(where2({}), usual);
+        assert.deepStrictEqual(where2({ HF_HOME: at("hf"), HF_HUB_CACHE: at("cache"), XDG_CACHE_HOME: at(".cache") }), [`${HF}: cache`, `${HF}: hf/hub`, ...usual]);
+        put(at(".config", "lemonade", "config.json"), JSON.stringify({ models_dir: "auto", extra_models_dir: at("ggufs") }));
+        put(at("service", "config.json"), "not json");
+        put(at("studio", "settings.json"), JSON.stringify({ downloadsFolder: at("lm") }));
+        put(at(".lmstudio-home-pointer"), `${at("studio")}\n`);
+        assert.deepStrictEqual(where2({}), [usual[0], "Lemonade's folder: ggufs", usual[1], `${STUDIO}: lm`, `${STUDIO}: studio/models`, usual[3]]);
+        assert.deepStrictEqual(where2({ KEYHOLE_ELSEWHERE: "0" }), []);
+
+        // 8f. A file of one's own chosen in Hugging Face's cache is a link: it keeps its own name, by which the engine finds a
+        // split model's other parts, not the name of the file behind it.
+        if (links) {
+            const real2 = path.join(home, "0a1b"), named2 = path.join(home, "own-00001-of-00002.gguf");
+            fs.writeFileSync(real2, "x");
+            fs.symlinkSync(real2, named2, "file");
+            assert.deepStrictEqual([realFile(named2), realFile(real2)], [path.join(fs.realpathSync.native(home), "own-00001-of-00002.gguf"), fs.realpathSync.native(real2)]);
+        }
+        if (!links) console.log("no symbolic links for this user here: those steps were left out");
+    }
     console.log("ok");
 } finally {
     server.close();

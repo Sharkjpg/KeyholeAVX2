@@ -20,8 +20,9 @@ const stat = file => fs.statSync(file, { bigint: true, throwIfNoEntry: false });
 
 /** What a removal of `file` deletes in `folder`, and what stays: { items, files, freed, stays, by }. `items`: the catalog's
  *  items that go, the file first; `files`: each of their files here, a download's part among them, as { name, path, size,
- *  what, with }, `what` naming an extra and `with` the other files of the list that are the same file under another name
- *  (a hard link: it stays theirs); `freed`: the bytes the drive gets back; `stays`: the extras that are left, for `by`, the
+ *  what, with, of }, `what` naming an extra, `with` the other files of the list that are the same file under another name
+ *  (a hard link: it stays theirs) and `of` another program's file that this one is a link to, or true where that is a hard
+ *  link, whose other name is not known here; `freed`: the bytes the drive gets back; `stays`: the extras that are left, for `by`, the
  *  other files here that use them, or a model of one's own (the settings' `own`) that may. */
 export function leaves(file, folder, own = []) {
     const extras = ITEMS.filter(i => i.extra && i.model === kin(file) && bytesHere(folder, i) > 0), others = FILES.filter(f => f.id !== file.id && kin(f) === kin(file) && bytesHere(folder, f) > 0).map(f => f.id);
@@ -30,12 +31,14 @@ export function leaves(file, folder, own = []) {
     const files = items.flatMap(item => item.shards.flatMap(s => [s.name, `${s.name}.part`].flatMap(name => {
         const at = path.join(where(folder, item), name), here = stat(at);
         if (!here) return [];
+        const linked = fs.lstatSync(at).isSymbolicLink(); // to a file elsewhere on this PC, another program's: it stays
         const twins = ITEMS.filter(o => o !== item && o.shards.some(x => x.sha256 === s.sha256 && x.name !== s.name && (t => t && ident(t) === ident(here))(stat(path.join(where(folder, o), x.name))))).map(o => o.id);
-        return [{ name, path: at, size: Number(here.size), what: item.extra ? item.what : "", with: twins, links: Number(here.nlink), id: ident(here) }];
+        return [{ name, path: at, size: Number(here.size), what: item.extra ? item.what : "", with: twins, ...(linked && { of: fs.realpathSync(at) }), links: linked ? Infinity : Number(here.nlink), id: ident(here) }];
     })));
     // A file with another name on the drive, in the list or not, gives nothing back until its last name goes.
     const freed = [...new Set(files.map(f => f.id))].reduce((n, id) => { const same = files.filter(f => f.id === id); return n + (same.length >= same[0].links ? same[0].size : 0); }, 0);
-    return { items, files: files.map(({ links, id, ...f }) => f), freed, stays: by.length ? extras.map(i => i.what) : [], by };
+    const named = f => files.filter(o => o.id === f.id).length + f.with.length; // the names known here of one file
+    return { items, files: files.map(({ links, id, ...f }) => ({ ...f, ...(!f.of && links > named({ ...f, id }) && { of: true }) })), freed, stays: by.length ? extras.map(i => i.what) : [], by };
 }
 
 /** A question on the terminal; its answer, "" for none (Enter, Ctrl+C, the input's end). */
@@ -65,7 +68,7 @@ export async function remove(name, given, { json = false, yes = false, answer = 
     if (!json) {
         const wide = Math.max(...files.map(f => f.name.length));
         say(`This deletes ${files.length === 1 ? "one file" : `${files.length} files`} in ${folder} and frees ${gb(freed)}:`);
-        for (const f of files) say(`  ${f.name.padEnd(wide)}  ${gb(f.size).padStart(8)}${f.with.length ? `  the same file as ${all(f.with)}'s, which keeps it` : f.what ? `  ${f.what}, which no other file here uses` : ""}`);
+        for (const f of files) say(`  ${f.name.padEnd(wide)}  ${gb(f.size).padStart(8)}${f.of === true ? "  the same file as one elsewhere on this PC, which stays" : f.of ? `  a link to ${f.of}, which stays` : f.with.length ? `  the same file as ${all(f.with)}'s, which keeps it` : f.what ? `  ${f.what}, which no other file here uses` : ""}`);
         if (stays.length) say(`${all(stays).replace(/^t/, "T")} ${stays.length > 1 ? "stay" : "stays"}, which ${all(by)} may use.`);
     }
     if (!yes) {

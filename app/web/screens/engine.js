@@ -11,7 +11,7 @@ import { el, number } from "../ui/dom.js";
 import { hardwareRows, memorySource, partsList } from "../ui/memory.js";
 import { page, post, redraw } from "../ui/page.js";
 import { speedFigures, speedGraphs, speedTable } from "../ui/speeds.js";
-import { coming, gb, itemOf, making, tagsOf } from "./files.js";
+import { coming, foundLine, gb, itemOf, making, tagsOf, toFetch } from "./files.js";
 import { benchCard } from "./bench.js";
 import { connectCard, nearLan } from "./connect.js";
 import { ownCard } from "./own.js";
@@ -186,6 +186,7 @@ function none(app) {
         away ? el("p", {}, el("code", { class: "path", title: away.path }, away.path), " is not there: plug in its drive, or choose another folder on the Models screen.")
             : el("p", { class: "muted" }, "Keyhole found no model file it can start in ", el("code", { class: "path", title: folder }, folder || "the models' folder"),
                 ". Download one on the Models screen, or name there the folder your model files are in."),
+        !away && foundLine(app, () => redraw.go("models")),
         el("p", {}, el("button", { type: "button", class: "btn primary", "data-name": "go-models", onclick: () => redraw.go("models") }, "Go to Models")));
 }
 /** A log opened on this PC (app.mjs, "open-log": the engine's, the last run's, or their folder); a refusal is said by Start. */
@@ -255,12 +256,12 @@ function lacks(app, word) {
     const missing = st.without.map(extra).filter(Boolean), quicker = st.faster.map(extra).filter(Boolean);
     const told = answer => { said = answer.status === 200 ? "" : `${answer.error}.`; again(); };
     if (missing.length) {
-        const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + (itemOf(app, x.id)?.size ?? 0), 0);
+        const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + toFetch(itemOf(app, x.id)), 0);
         return el("p", { class: "start-lacks notice warm" }, `Starts without ${missing.map(x => `${x.what} (${x.lack})`).join(" or ")}. `,
             fetch.length ? el("button", { type: "button", class: "link", "data-name": "get-extras", onclick: async () => {
                 for (const x of fetch) { const answer = await post("/api/app/download", { file: x.id }); if (answer.status !== 200) return told(answer); }
                 told({ status: 200 });
-            } }, `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}`) : el("span", { class: "muted" }, "Downloading: see Models."));
+            } }, size > 0 ? `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}` : `Use ${fetch.length === 1 ? "it" : "them"}, already on this PC`) : el("span", { class: "muted" }, "Downloading: see Models."));
     }
     // An extra this start uses that is an earlier release, or was made from one: the newer one offered.
     const old = st.used.map(extra).filter(Boolean).map(x => [x, x.from ? extra(x.from) : x]).find(([x, src]) => itemOf(app, x.id)?.older || itemOf(app, src?.id)?.older);

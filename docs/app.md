@@ -140,7 +140,8 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
   or PLE table, which a fine-tune's file often leaves out: a file of the table alone, unsloth's
   `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file`, or the `-00002-of-00002.gguf` part of unsloth's split files),
   **Drafting head** (Default: the first `mtp-*.gguf` beside the model or in the folders beside its folder that fits it,
-  else the head inside the model's file; Custom file; Off) and **Vision**, each typed or chosen in Windows' file dialog.
+  else the head inside the model's file; Custom file; Off) and **Vision**, each typed or chosen in Windows' file dialog (a link, as
+  Hugging Face's cache has them, keeps its own name, by which a split file's other parts are found).
   **Check** asks the engine about the files' headers (`keyhole-engine inspect`, no GPU, a second or two) and shows what
   it said: whether a start would stop and why, the family, where the n-gram table comes from (a missing one with what
   to choose), the tensors repacked in Q8_0 as they load, the head chosen or why each was refused, whether the vision
@@ -382,7 +383,7 @@ its output from the 8-bit file's on a code reply, [results/files.md](../results/
 benchmarks that the file's makers measured, which Keyhole has not), a line under NemoChonk-Nano's names that says which PC a file is for, the RAM it takes on this PC as a bar and in
 words (`14 GB RAM`, or `21 GB RAM + 10 GB drive` where the drive would be read), the bars on one scale for the
 model's files, and its state in a word, with
-**Download** or **Make** where that is what it waits for. The columns with numbers sort; **Fits this PC** and **On this
+**Download**, **Use it** or **Make** where that is what it waits for. The columns with numbers sort; **Fits this PC** and **On this
 PC** narrow the table.
 
 A row's name shows the file in the panel beside the table (over it where the window is too narrow for both, and the
@@ -393,6 +394,7 @@ download would fetch, its distance, its packing, its words and its repository. O
 (the drafting head, its 4-bit copy, the vision file), each a button that shows it in the panel, and where a start of
 the model would go without one, a line that says what that costs, with **Download them**. What can be done:
 
+- **Use it**, in place of **Download**, where all of the file is on this PC already in another program's folder (below).
 - **Download**; queued, its place, **Pause** and **Cancel**; while it comes, its progress, **Pause** and **Cancel**;
   paused or failed, **Resume** or **Retry**, and **Cancel**.
 - On this PC: **Check** (each shard read and compared with its SHA-256; one that differs is named, not deleted),
@@ -414,6 +416,27 @@ to spare. A connection that carries no byte for 60 s, or a server that sends mor
 with an error that says so; **Retry** goes on from what came. So does a drive that takes no more of it (full, gone in the
 middle, or a FAT32 drive, which takes no file of 4 GB or more): the error names the drive's own code, such as `ENOSPC`,
 and what came is kept.
+
+**Files that another program has.** Model files that Lemonade, LM Studio or Hugging Face's own tools have downloaded
+need not come again (`app/models/elsewhere.mjs`). At its start, and with **look again**, the app looks through the folders where
+those programs keep them: Hugging Face's cache (`HF_HUB_CACHE`, `HF_HOME`, else `.cache/huggingface/hub` in your home folder),
+which Lemonade uses too, the folders in Lemonade's `config.json` and in LM Studio's settings, and on Linux the folder of
+Lemonade's service. **Import from a folder…**, over the table, looks through one you choose. What it finds stands in a line over the tabs,
+"Already on this PC, in the Hugging Face cache: ...", with **Use it**, and each such file has **Use it** in place of **Download**.
+
+It has to be the very file: Keyhole runs the files of its list, byte for byte, and another build or size of the same model is not
+one of them. A file is found by its SHA-256, which Hugging Face's cache names it by, or by its size to the byte; **Use it** then
+reads all of it against the SHA-256 (45 s for UD-IQ4_XS with its drafting head and vision file, 35 GB, on the project's PC) and links it into the models' folder. Nothing is downloaded, and it takes
+no room. The link is a hard link where the drive gives one: the file is then there until both programs have deleted it. On
+another drive, and on Linux for a file of another user's, it is a symbolic link, which ends where that program deletes its file. Windows gives those only with
+its developer mode on or to an administrator; without them, a file on another drive is copied. Where only a part of a split
+file is there, the rest is downloaded. **Delete** takes Keyhole's link alone, and its title says that nothing is freed. Keyhole reads the other
+program's files and links to them; it never changes, moves or deletes one. `KEYHOLE_ELSEWHERE=0` in the environment leaves all this out.
+
+Lemonade's service on Linux keeps its models in `/var/lib/lemonade`, which only the user and the group `lemonade` may open. The
+list under **This PC** then says so, with what lets Keyhole read them: `sudo usermod -aG lemonade $USER`, then log out and in again.
+
+Tried on 2026-12-27 on copies of these folders' layouts, on Windows and Linux, on Windows with the real files; not yet beside a running Lemonade or LM Studio.
 
 One downloader writes a shard's `NAME.part` at a time, the app or `keyhole-cli pull`: it holds `NAME.part.lock`, which
 names its process. The other is refused with that process's id, and its **Cancel** and **Delete** of that file are refused

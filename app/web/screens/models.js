@@ -4,7 +4,8 @@
 // (models-detail.js), where everything that can be done to it is (screens/files.js): download it (one at a time, the
 // others queued), pause, resume or cancel, check it by its SHA-256, delete it; a file made on this PC from another,
 // Make. A download under way has a line of its own over the tabs, whatever model is shown, and a mark on its model's
-// tab. Over the table the model's extras, each a button that shows it in the panel; a model with a file here or coming
+// tab. So have the files that other programs have here already (app/models/elsewhere.mjs), with Use it; a folder of
+// theirs that Keyhole does not know is named with Import from a folder. Over the table the model's extras, each a button that shows it in the panel; a model with a file here or coming
 // says which of the extras its starts use are not here, with a button that downloads them (the uncensored copy's,
 // Swift's and the GSQ-RCO builds' are the stock model's: they say so). Where the table and the panel cannot sit side by
 // side, the panel is over the table, and a file shown is scrolled to. A file here that shares a part with
@@ -13,19 +14,32 @@
 // has besides, as the host's look found it.
 import { el, number } from "../ui/dom.js";
 import { page, post, redraw } from "../ui/page.js";
-import { busy, coming, fileState, gb, itemOf, jobShare, madeState, making, nameOf } from "./files.js";
+import { busy, coming, fileState, foundLine, gb, itemOf, jobShare, madeState, making, nameOf, toFetch } from "./files.js";
 import { panel } from "./models-detail.js";
 import { picks } from "./models-picks.js";
 import { onDrive, sharedLine, sharedOf, tabName } from "./models-shared.js";
 import { table } from "./models-table.js";
 import { card, checkRows, checkSummary, drawn, isFile } from "./parts.js";
 
-let drawnFor = "", said = "", sure = "";
+let drawnFor = "", said = "", told = "", sure = ""; // said: what went wrong; told: what a look through a folder found
 /** What the person chose on the screen: the model (`fam`, "" until one is chosen: the first with a file here), the file
  *  or extra shown (`sel`), the files left in the table (`only`) and the column it is sorted by. */
 const ui = { fam: "", sel: "", only: "all", sort: "", dir: 1 };
 const ONLY = [["all", "All"], ["fits", "Fits this PC"], ["here", "On this PC"]];
-const again = words => { said = words; drawnFor = ""; redraw.screens(); };
+const again = (words, note = "") => { [said, told, drawnFor] = [words, note, ""]; redraw.screens(); };
+/** Downloads (or links to) each file of `ids`, in turn, up to one that is refused. */
+const getAll = async ids => { for (const id of ids) { const answer = await post("/api/app/download", { file: id }); if (answer.status !== 200) return again(`${answer.error}.`); } again(""); };
+/** A folder the person names, looked through for the files Keyhole runs (app/models/elsewhere.mjs): what was found is in
+ *  the line over the tabs, and what was not is said. */
+async function importFrom() {
+    const picked = await post("/api/app/pick", { from: "" });
+    if (!picked.folder) return again(picked.status === 200 ? "" : `${picked.error}.`); // a dialog closed without a choice says nothing
+    const seen = await post("/api/app/elsewhere", { folder: picked.folder });
+    if (seen.status !== 200) return again(`${seen.error}.`);
+    const had = seen.ids.filter(id => itemOf(page.state.app, id)?.here);
+    again("", seen.ids.length > had.length ? "" : had.length ? `${seen.folder} has ${had.join(" and ")}, which Keyhole has already.`
+        : `None of the files listed here is in ${seen.folder}${seen.cut ? ", of which the first 50,000 names were looked at: choose a folder nearer to the models" : ". Keyhole runs these files alone, byte for byte: another build of the same model, or another size of it, is not one of them"}.`);
+}
 const act = async (route, body) => { const answer = await post(route, body); again(answer.status === 200 ? "" : `${answer.error}.`); };
 
 /** A file's or an extra's state with its buttons, Check and Delete where it is here, a job's error in words, and what it
@@ -34,10 +48,10 @@ function partsOf(app, entry, extra) {
     const item = itemOf(app, entry.id), job = item?.job, running = ["waiting", "starting", "loading", "ready", "stopping"].includes(app.phase);
     const busy = job && ["queued", "starting", "downloading", "checking"].includes(job.state);
     const made = app.make?.id === entry.id ? app.make : null, inMake = !!made && making(app);
-    const shares = sharedLine(item), kept = sharedOf(item).reduce((n, s) => n + s.size, 0);
+    const shares = sharedLine(item), shared = sharedOf(item), kept = shared.reduce((n, s) => n + s.size, 0), lent = [...new Set(shared.map(s => s.lent).filter(Boolean))].join(" and ");
     const tools = item?.here && !busy && !inMake && el("span", { class: "file-tools" },
         entry.sums && el("button", { type: "button", class: "btn small quiet", "data-name": "check-" + entry.id, title: "Read each shard and compare its SHA-256 with the catalog's", onclick: () => act("/api/app/verify", { file: entry.id }) }, "Check"),
-        el("button", { type: "button", class: "btn small quiet", disabled: running, title: running ? "Stop the engine first" : `Delete the file's shards from this PC${shares ? `: frees ${gb(item.size - kept)}; the part it shares stays for the other file` : ""}`, "data-name": "delete-" + entry.id,
+        el("button", { type: "button", class: "btn small quiet", disabled: running, title: running ? "Stop the engine first" : lent ? `Delete Keyhole's link to it: frees ${item.size > kept ? gb(item.size - kept) : "nothing"}, and what is in ${lent} stays there` : `Delete the file's shards from this PC${shares ? `: frees ${gb(item.size - kept)}; the part it shares stays for the other file` : ""}`, "data-name": "delete-" + entry.id,
             onclick: () => { if (sure !== entry.id) { sure = entry.id; again(said); return setTimeout(() => { if (sure === entry.id) { sure = ""; again(said); } }, 3000); } sure = ""; act("/api/app/delete", { file: entry.id }); } }, sure === entry.id ? "Delete it?" : "Delete"));
     return { state: entry.made && !busy ? madeState(app, entry, again) : fileState(item, extra ? { ...entry, modes: [] } : entry, again), tools, shares,
         words: job?.state === "error" ? job.error : made?.state === "error" ? made.error : "", bad: job?.state === "error" || made?.state === "error" };
@@ -55,11 +69,11 @@ function extrasLine(app, m) {
     const named = x => (whose ? `${whose}${x.what.replace(/^the /, "")}` : x.what);
     if (!missing.length) return m.uses ? el("p", { class: "model-extras small muted" }, `Its starts use ${whose}${list(wanted)}: here.`) : null;
     if (!mine) return el("p", { class: "model-extras small muted" }, `Its starts use ${whose}${list(wanted)}, listed under ${owner.name}.`);
-    const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + (itemOf(app, x.id)?.size ?? 0), 0);
+    const fetch = missing.filter(x => !coming(itemOf(app, x.id))), size = fetch.reduce((n, x) => n + toFetch(itemOf(app, x.id)), 0);
     return el("p", { class: "model-extras small notice warm" },
         `Without ${missing.map(x => `${named(x)}, ${x.lack}`).join("; without ")}. `,
-        fetch.length ? el("button", { type: "button", class: "btn small", "data-name": `extras-${m.id}`, onclick: async () => { for (const x of fetch) { const answer = await post("/api/app/download", { file: x.id }); if (answer.status !== 200) return again(`${answer.error}.`); } again(""); } },
-            `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}`) : el("span", { class: "muted" }, "Coming."));
+        fetch.length ? el("button", { type: "button", class: "btn small", "data-name": `extras-${m.id}`, onclick: () => getAll(fetch.map(x => x.id)) },
+            size > 0 ? `Download ${fetch.length === 1 ? "it" : "them"}, ${gb(size)}` : `Use ${fetch.length === 1 ? "it" : "them"}, already on this PC`) : el("span", { class: "muted" }, "Coming."));
 }
 
 /** A model's extras over its table, each a button that shows it in the panel: whether it is here, what it is, its size
@@ -88,7 +102,7 @@ function jobLine(app, folder, show) {
         : "starting…";
     const button = (label, route, title) => el("button", { type: "button", class: "btn small", "data-name": `job-${label.toLowerCase()}`, title, onclick: () => act(route, { file: live.id }) }, label);
     return el("section", { class: "models-job", "data-name": "models-job", "aria-label": "The download under way" },
-        el("div", { class: "models-job-head" }, job.state !== "checking" && el("span", { class: "models-job-sign", "aria-hidden": "true" }, "↓"), el("span", { class: "muted" }, job.state === "checking" ? "Checking" : "Downloading"),
+        el("div", { class: "models-job-head" }, job.state !== "checking" && el("span", { class: "models-job-sign", "aria-hidden": "true" }, "↓"), el("span", { class: "muted" }, job.state === "checking" ? "Checking" : job.copy ? "Copying" : "Downloading"),
             el("button", { type: "button", class: "link models-job-name", title: `Show ${live.id}`, onclick: () => show(live.id) }, nameOf(app, live.id)),
             el("span", { class: "grow" }), queued > 0 && el("span", { class: "faint small" }, `${queued} more queued`),
             job.state === "checking" ? button("Stop", "/api/app/pause", "Stop the check")
@@ -100,7 +114,7 @@ function jobLine(app, folder, show) {
 
 export function drawModels(root) {
     const app = page.state.app, s = app.settings, lines = app.checks?.lines ?? [], catalog = app.catalog ?? [];
-    const key = [JSON.stringify(app.checks), s.models, JSON.stringify(app.absent), app.phase, JSON.stringify(app.models), JSON.stringify(app.fits), JSON.stringify(app.make), said, sure, JSON.stringify(ui),
+    const key = [JSON.stringify(app.checks), s.models, JSON.stringify(app.absent), app.phase, JSON.stringify(app.models), JSON.stringify(app.fits), JSON.stringify(app.make), said, told, sure, JSON.stringify(ui),
         app.make?.state === "making" && Math.floor(Date.now() / 1000)].join("|");
     if (key === drawnFor && root.dataset.screen === "models") return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [key, "models"];
@@ -143,6 +157,8 @@ export function drawModels(root) {
             } }, "Change folder…"))),
         away && el("p", { class: "notice warm", "data-name": "models-away", role: "status" }, el("code", { class: "path", title: away.path }, away.path), " is not there: plug in its drive, or choose another folder."),
         said && el("p", { class: "notice bad", role: "alert" }, said),
+        told && el("p", { class: "notice", role: "status", "data-name": "import-told" }, told),
+        foundLine(app, show, getAll),
         jobLine(app, folder, show),
         picks(app, catalog.flatMap(x => x.files), show, catalog.find(x => x.id === "qwen4-35b")?.files ?? [], m),
         m && el("div", { class: "families", role: "group", "aria-label": "The models" }, catalog.map(x => {
@@ -157,6 +173,7 @@ export function drawModels(root) {
             m.extras.length > 0 && extras(app, m, entry.id, show),
             extrasLine(app, m),
             el("div", { class: "files-bar" }, ONLY.map(([name, words]) => el("button", { type: "button", class: "only", "data-name": `only-${name}`, "aria-pressed": String(ui.only === name), onclick: () => { ui.only = name; again(said); } }, words)),
+                el("button", { type: "button", class: "btn small quiet files-import", "data-name": "import-models", title: "Look through a folder where another program keeps its models: the files Keyhole runs are used from there, without a download. The Hugging Face cache, Lemonade's folder and LM Studio's are looked through without asking", onclick: importFrom }, "Import from a folder…"),
                 el("span", { class: "files-count" }, left === m.files.length ? `${left} ${left === 1 ? "file" : "files"}` : `${left} of ${m.files.length} files`)),
             el("div", { class: "files-split" }, table(app, m, { ...ui, sel: entry.id }, on), panel(app, m, entry, extra, partsOf(app, entry, extra)))),
         card("This PC", null, checkSummary(app), rest.length > 0 && checkRows(rest)));

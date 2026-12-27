@@ -53,6 +53,7 @@ export const MODEL_FILES = {
  *  start, how long its load takes). Gives its folders and files, `starts()` (each start's arguments, the KEYHOLE_
  *  switches and the process id) and `alive(pid)`. */
 export async function scratch(prefix) {
+    process.env.KEYHOLE_ELSEWHERE = "0"; // what other programs on this PC have is not the check's
     const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix)), repo = path.join(home, "Key hole"), work = path.join(home, "work"), other = path.join(home, "other work");
     for (const dir of [path.join(repo, "engine", "target", "release"), work, other]) fs.mkdirSync(dir, { recursive: true });
     for (const name of ["code.sh", "chat.sh"]) fs.copyFileSync(path.join(checkout, name), path.join(repo, name));

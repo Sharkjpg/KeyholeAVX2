@@ -123,7 +123,7 @@ try {
     const starter = (file, root) => fs.writeFileSync(file, `import { main } from ${JSON.stringify(pathToFileURL(path.join(root, "app", "cli.mjs")).href)};\nprocess.stdin.on("data", typed => process.emit(String(typed).startsWith("b") ? "SIGBREAK" : "SIGINT")).unref();\n`
         + `main(process.argv.slice(2), { engine: [process.execPath, ${JSON.stringify(fake)}], get: ${repository}, waits: [+(process.env.GET_WAIT ?? 0.2), 0.3], ...(process.env.ANSWER && { answer: async () => process.env.ANSWER }) }).then(code => (process.exitCode = code), e => { console.error(e.message); process.exitCode = 1; });\n`);
     const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KEYHOLE_"))), HOME: top,
-        ...(process.platform === "win32" ? { LOCALAPPDATA: top } : { XDG_DATA_HOME: top }), KEYHOLE_RIG_HELD: "1", FAKE_SEEN: seen, FAKE_LOAD_MS: "200" };
+        ...(process.platform === "win32" ? { LOCALAPPDATA: top } : { XDG_DATA_HOME: top }), KEYHOLE_RIG_HELD: "1", KEYHOLE_ELSEWHERE: "0", FAKE_SEEN: seen, FAKE_LOAD_MS: "200" };
     const runs = (file, own) => (args, more = {}) => {
         const child = spawn(process.execPath, [file, ...args], { env: { ...own, ...more }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }), r = { child, out: "", err: "" };
         started.add(child);
@@ -339,6 +339,14 @@ try {
     assert.deepEqual((await whole(["pull", FLASH, "--quiet"], { GET_OFFLINE: "1" })).map(x => typeof x === "string" ? x.trim().split("\n").at(-1) : x), [1, "", "huggingface.co was not found: is this PC online?"]);
     [code, out] = await whole(["pull", FLASH, "--json"], { GET_STATUS: "503" });
     assert.deepEqual([code, lines(out).filter(e => e.retry_in).map(e => e.retry_in), lines(out).at(-1).message], [1, [0.2, 0.3], `the server answered 503 for ${one.name}: it is busy or down for now, so try again later`]);
+    // Another program has a file of the first part's name and size (Hugging Face's cache): the pull means to link to it, reads
+    // it, finds other bytes, and downloads the part after all. That program's file stays as it is.
+    const hub = path.join(top, "hub"), its = path.join("models--someone--F-GGUF", "snapshots", "1", one.name);
+    sparse(hub, { [its]: one.size });
+    [code, out] = await whole(["pull", FLASH, "--json"], { KEYHOLE_ELSEWHERE: "", HF_HUB_CACHE: hub, USERPROFILE: top, GET_SIZE: String(one.size), GET_MS: "400" });
+    events = lines(out);
+    assert.deepEqual([code, events[0].files[0].how, events[0].bytes_to_download, phases(events), events.at(-1).message, fs.statSync(path.join(hub, its)).size], [1, "link", fromNothing[1] - one.size,
+        ["start", "checking", "downloading", "checking", "error"], `${one.name} is not the file expected (its SHA-256 differs), so it was deleted: start the download again`, one.size]);
     // UD-IQ4_XS with its head and vision file here (5. left them): each told as here, then the head's 4-bit copy made, in
     // the engine's steps, and checked; it is not the file (the scripted engine's), so the pull goes on without it, and ends
     // well.

@@ -71,7 +71,7 @@ try {
     // 4. chat.sh's word gives the engine what the app gives it: the same line, and the same variables (its engine here a
     // script that prints them).
     const spy = path.join(box.home, "spy.sh"), sh = (env, word = WORD) => new Promise(resolve => execFile(gitBash(), [path.join(KEYHOLE, "chat.sh"), word], { encoding: "utf8", env: shellEnv(gitBash(), { KEYHOLE_RIG_HELD: "1", ...env, KEYHOLE_ENGINE: spy, KEYHOLE_COMMAND: "serve" }) }, (error, out, err) => resolve([out, err, error ? 1 : 0])));
-    fs.writeFileSync(spy, "#!/usr/bin/env bash\necho \"$*\"\nenv | grep ^KEYHOLE_ | grep -vE '^KEYHOLE_(ENGINE|COMMAND|RIG_HELD|MODELS)=' | sort\n", { mode: 0o755 });
+    fs.writeFileSync(spy, "#!/usr/bin/env bash\necho \"$*\"\nenv | grep ^KEYHOLE_ | grep -vE '^KEYHOLE_(ENGINE|COMMAND|RIG_HELD|MODELS|ELSEWHERE)=' | sort\n", { mode: 0o755 });
     // In a models' folder without the drafting head and the vision file, which this checkout's own may have.
     const none = path.join(box.home, "none").replaceAll("\\", "/"), of = line => line.replaceAll("models/", `${none}/`);
     assert.deepStrictEqual(await sh({ KEYHOLE_MODELS: none }), [`serve ${of(words(bare))}\nKEYHOLE_PARK=2\nKEYHOLE_SAMPLING=model\nKEYHOLE_SPARE_GB=0.6\n`, "", 0]);

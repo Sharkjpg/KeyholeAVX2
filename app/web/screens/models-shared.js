@@ -2,7 +2,7 @@
 // packing's words, a file's name within its model, its distance from its model's reference, the parts of files that
 // are one file on the drive, and the bars the table and the panel draw.
 import { el } from "../ui/dom.js";
-import { gb } from "./files.js";
+import { gb, partName } from "./files.js";
 
 /** A packing in words ("experts Q5_K and Q6_K, the rest Q8_0"), its formats' names set apart as code. */
 export const packing = words => String(words ?? "").split(/(IQ[0-9]_[A-Z]+|Q[0-9]_[0-9A-Z_]*[0-9A-Z]|MXFP4|BF16|F16|F32)/).map((part, i) => (i % 2 ? el("code", {}, part) : part));
@@ -17,29 +17,25 @@ export function tabName(catalog, m) {
     const own = x => x.tab || x.short || x.name;
     return rest ? `${own(owner)} ${rest}` : own(m);
 }
-/** A shard by its place in its file: "first part", "second part". */
-export const partName = k => `${["first", "second", "third", "fourth"][k] ?? `${k + 1}th`} part`;
 /** Names in a sentence: "A", "A and B", "A, B and 2 more". */
 export const names = ids => (ids.length <= 2 ? ids.join(" and ") : `${ids.slice(0, 2).join(", ")} and ${ids.length - 2} more`);
-/** A file's shards here that are one file with other files' shards here (download.mjs, `with`), each with its place. */
-export const sharedOf = item => (item?.here ? (item.shards ?? []).map((s, k) => ({ ...s, k })).filter(s => s.here && s.with?.length) : []);
+/** A file's shards here that are one file with other files' shards here (download.mjs, `with`), or with a file in another
+ *  program's folder (`lent`), each with its place. */
+export const sharedOf = item => (item?.here ? (item.shards ?? []).map((s, k) => ({ ...s, k })).filter(s => s.here && (s.with?.length || s.lent)) : []);
 /** What a file here shares with other files here, in a sentence, and what a delete of it frees; "" where it shares nothing. */
 export function sharedLine(item) {
     const shared = sharedOf(item);
     if (!shared.length) return "";
     const which = shared.map(s => partName(s.k)).join(" and "), held = shared.reduce((n, s) => n + s.size, 0);
-    const others = [...new Set(shared.flatMap(s => s.with))];
-    return `Its ${which} (${gb(held)}) ${shared.length === 1 ? "is" : "are"} shared with ${names(others)}: Delete frees ${gb(item.size - held)}, and ${others.length === 1 ? "that file keeps" : "those files keep"} ${shared.length === 1 ? "it" : "them"}.`;
+    const others = [...new Set(shared.flatMap(s => s.with))], lent = [...new Set(shared.map(s => s.lent).filter(Boolean))], one = shared.length === 1;
+    return `${shared.length === item.shards.length && one ? "It" : `Its ${which}`} (${gb(held)}) ${one ? "is" : "are"} shared with ${names([...others, ...lent])}: Delete frees ${item.size > held ? gb(item.size - held) : "nothing"}, and ${
+        lent.length ? `${one ? "it stays" : "they stay"} there` : `${others.length === 1 ? "that file keeps" : "those files keep"} ${one ? "it" : "them"}`}.`;
 }
 /** The bytes the files here take on the drive: a part shared by several of them counted once. */
 export const onDrive = here => {
     const ids = new Set(here.map(i => i.id));
     return here.reduce((n, i) => n + i.shards.reduce((m, s) => m + (s.here ? s.size / (1 + (s.with ?? []).filter(id => ids.has(id)).length) : 0), 0), 0);
 };
-/** The parts of a file not here that a download would link to another file's, already here, instead of fetching them
- *  (app/models/download.mjs), and the bytes left to fetch. */
-export const linkedOf = item => (item?.shards ?? []).map((s, k) => ({ ...s, k })).filter(s => s.link);
-export const toFetch = item => (item?.size ?? 0) - linkedOf(item).reduce((n, s) => n + s.size, 0);
 
 /** A file's distance from its model's reference, as the catalog has it: this project's own (`kl`: from the model's
  *  8-bit file, on the code reply, results/files.md) or, where the records have none, its publisher's (`kld`: the mean

@@ -8,6 +8,7 @@ import { shared } from "../engine/rig.mjs";
 import { fitHere } from "../fit.mjs";
 import { ITEMS, where } from "../models/catalog.mjs";
 import { downloads, free } from "../models/download.mjs";
+import { elsewhere } from "../models/elsewhere.mjs";
 import { maker } from "../models/make.mjs";
 import { SIGNS, gb, progress, say, span } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
@@ -41,14 +42,9 @@ function wanted(start, vars, older = () => false) {
     return list;
 }
 
-/** Whether another file's shard with the same bytes (the catalog's SHA-256) is here at its full size: a download links to
- *  it rather than fetch it again (models/download.mjs). */
-const twin = (folder, shard) => ITEMS.some(o => o.shards.some(s => s !== shard && s.sha256 && s.sha256 === shard.sha256
-    && fs.statSync(path.join(where(folder, o), s.name), { throwIfNoEntry: false })?.size === s.size));
-
 /** Brings a file, then what a start of it uses (its drafting head, its vision file), then what is made here to write
  *  faster (the head's 4-bit copy). A file made on this PC is made from its source, which comes first. What is here
- *  already is left as it is. Refused before anything comes where the drive lacks the room for all of it; a download that the
+ *  already is left as it is, and what another program has here (models/elsewhere.mjs) is linked to. Refused before anything comes where the drive lacks the room for all of it; a download that the
  *  network ends is tried again, from what came. What it does now is said on standard error, its progress not with `quiet`;
  *  with `json`, as one JSON object a line on standard output instead, and nothing else there (docs/other-tools.md, "The
  *  progress of a pull, as JSON lines"). `get` and `engine`: the downloads' and the makes' own, or a check's stand-ins;
@@ -69,18 +65,21 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
         if (not) say(not); // said before tens of GB come; another PC may be what they are for
         const running = () => !process.env.KEYHOLE_RIG_HELD && fs.existsSync(lock); // an engine may read the files, or a job holds this PC
         const show = progress(process.stderr, { quiet: json || quiet });
-        const d = downloads({ folder: () => folder, tell: () => look(), running, sums: path.join(DATA, "sums.json"), failed: (id, e) => (lost = e), ...(get && { get }) });
+        const others = elsewhere({ folder: () => folder });
+        await others.look();
+        const d = downloads({ folder: () => folder, others, tell: () => look(), running, sums: path.join(DATA, "sums.json"), failed: (id, e) => (lost = e), ...(get && { get }) });
         const makes = maker({ folder: () => folder, root: KEYHOLE, engine, tell: () => look(), running, kept: d.keep, older: d.older });
 
         // Every file the pull covers, each shard of each item, as it is now: here already (`present`), to download (or to
-        // `update`, an earlier release here), to `link` to the same bytes here under another file's name, or to `make`.
+        // `update`, an earlier release here), to `link` to the same bytes here (another file's of the list, or another
+        // program's), or to `make`.
         // `done`: its bytes here, a download's part included, from which the download goes on.
         const now = new Map(d.view().map(v => [v.id, v])), list = wanted(start, vars, d.older);
         for (const { id, required } of list) {
             const it = item(id), role = id === start.file.id ? "model" : it.extra ? it.kind : "source";
             it.shards.forEach((s, k) => {
                 const v = now.get(id).shards[k], file = path.join(where(folder, it), s.name);
-                const how = v.here && !v.older ? "present" : it.made ? "make" : v.older ? "update" : twin(folder, s) ? "link" : "download";
+                const how = v.here && !v.older ? "present" : it.made ? "make" : v.older ? "update" : v.link || v.from ? "link" : "download";
                 const bytes = how === "present" ? fs.statSync(file).size : s.size;
                 files.push({ index: files.length + 1, name: s.name, item: id, role, required, how, bytes, path: file,
                     done: how === "present" ? bytes : ["download", "update"].includes(how) ? Math.min(v.part, s.size) : 0, ended: false, seen: false, was: false });
@@ -141,7 +140,7 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
             if (j?.file && ["downloading", "checking"].includes(j.state)) {
                 const f = files.find(x => x.item === it.id && x.name === j.file);
                 if (f) {
-                    f.seen = true;
+                    if (j.state === "downloading") f.seen = j.copy ? "copied" : "downloaded"; // a file that is linked to is checked alone
                     f.done = j.state === "downloading" ? Math.max(f.done, Math.min(j.got, f.bytes)) : f.bytes; // a new try begins a little before the last one's end
                     report(f, j.state, j.state === "downloading" ? f.done : j.got, j.of, "bytes", j.rate);
                 }
@@ -154,7 +153,7 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
             for (const s of v.shards) {
                 const f = files.find(x => x.item === it.id && x.name === s.name);
                 if (!(s.here && !s.older) || !f) break;
-                finish(f, f.was ? "present" : f.seen ? "downloaded" : "linked");
+                finish(f, f.was ? "present" : f.seen || "linked");
             }
         };
         tick = setInterval(() => { try { look(); } catch {} }, 500); // a look that fails is only a line not written
@@ -180,6 +179,13 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
                 show.clear();
                 if (stopped) throw new Error("stopped: the next pull goes on from what came");
                 if (!job?.error) break;
+                const unfit = lost?.unfit && mine.find(x => !x.ended && x.how === "link");
+                if (unfit) { // another program's file of its size, with other bytes: it is fetched after all
+                    told(`${lost.unfit}: it is downloaded`);
+                    unfit.how = "download";
+                    coming.push(unfit);
+                    continue;
+                }
                 // What came by now, as the drive has it: the last look at the download may be half a second old.
                 d.view().find(i => i.id === id).shards.forEach((s, k) => { if (!s.here || s.older) mine[k].done = Math.max(mine[k].done, Math.min(s.part, mine[k].bytes)); });
                 if (left() < had) { tries = 0; came = true; } // bytes came since the last try: the count begins anew
@@ -192,8 +198,8 @@ export async function pull(name, given, { engine = [engineExe()], get, json = fa
                 if (stopped) throw new Error("stopped: the next pull goes on from what came");
             }
             look();
-            for (const f of mine) finish(f, f.was ? "present" : it.made ? "made" : f.seen ? "downloaded" : "linked");
-            told(`${id} ${it.made ? "was made" : "is downloaded"}`);
+            for (const f of mine) finish(f, f.was ? "present" : it.made ? "made" : f.seen || "linked");
+            told(`${id} ${it.made ? "was made" : mine.some(f => f.seen) ? "is downloaded" : "is linked to the bytes already on this PC"}`);
         };
         const stop = () => { stopped = true; d.pause(current); makes.stop(); wake(); };
         for (const sign of SIGNS) process.on(sign, stop);

@@ -3,9 +3,11 @@
 // checked by its SHA-256 before it takes its name: one that differs is deleted, never used. A shard already there at its
 // right size is left alone, and one whose bytes another file of the catalog already has here (the same SHA-256: two
 // files' second parts that are one n-gram table) is made a hard link to it, not fetched again, whichever of the two
-// came first; where the link cannot be made (the other is on another drive), it is fetched. The view says which shards
-// here are one file under two names, and whose, so that the page does not count their bytes twice or promise that a
-// delete frees them. One file downloads at a time: a file asked for meanwhile waits its turn, queued, in the order asked,
+// came first; where the link cannot be made (the other is on another drive), it is fetched. A shard that another program on
+// this PC has already (elsewhere.mjs) is not fetched either: that program's file is read for its SHA-256 and linked to, by a
+// symbolic link where a hard one cannot be made, and copied where neither can. The view says which shards here are one
+// file under two names, and whose, so that the page does not count their bytes twice or promise that a delete frees them.
+// One file downloads at a time: a file asked for meanwhile waits its turn, queued, in the order asked,
 // so that a part two files share comes once. A download is refused at once where the drive lacks room for what is still
 // to come of it and of the downloads before it, with 2 GB to spare. Besides: a file's shards checked against their SHA-256 on demand, and a file deleted.
 // A file here whose shard has earlier releases at its size (catalog.mjs, `older`) is read once, in the background and
@@ -35,7 +37,13 @@ export const free = dir => {
         if (path.dirname(d) === d) return Infinity;
     }
 };
-const size = file => fs.statSync(file, { throwIfNoEntry: false })?.size;
+/** A file's bytes; undefined where it is not there, or is a link to one that this user may not reach. */
+const size = file => { try { return fs.statSync(file, { throwIfNoEntry: false })?.size; } catch { return undefined; } };
+/** A `get` (httpGet) that answers with the bytes of the file `file`, from the byte the request's range begins at. */
+const copied = file => async (_, { headers, signal }) => {
+    const from = +(/^bytes=(\d+)-$/.exec(headers.range ?? "")?.[1] ?? 0);
+    return { ok: true, status: from ? 206 : 200, headers: from ? { "content-range": `bytes ${from}-` } : {}, body: fs.createReadStream(file, { start: from, signal, highWaterMark: 4 << 20 }) };
+};
 const refuse = (status, words) => Object.assign(new Error(words), { status });
 const gb = n => `${(n / 1e9).toFixed(1)} GB`;
 /** Whether an item's shard is here, in the models' folder `models`: at its size, or for a file made on this PC at any
@@ -117,11 +125,12 @@ const UNDER_WAY = ["starting", "downloading", "checking"];
  *  second while bytes come), `done(id, { updated })` hears of a file whose shards are all there (`updated`: it replaced
  *  an earlier release). `get` fetches and `catalog` is what can be downloaded (httpGet and ITEMS, or the checks'
  *  stand-ins). `running()`: whether the engine runs (no delete, update or reading of a file for its release then).
+ *  `others`: what other programs here have of the catalog's files (elsewhere.mjs; none: only Keyhole's own are linked to).
  *  `sums`: the file the SHA-256 read are kept in (none: they are kept while the app runs). `failed(id, e)` hears of a
  *  download or a check that failed with its error itself: its `code` where it is the system's, `answered` where the server
  *  answered a status in place of the file, `passes` where the server only stopped sending. */
-export function downloads({ folder, tell, done = () => {}, say = () => {}, get = httpGet, catalog = ITEMS, running = () => false, sums = null, failed = () => {} }) {
-    const jobs = new Map(); // an item's id: { kind, state, file, got, of, rate, error, abort }
+export function downloads({ folder, tell, done = () => {}, say = () => {}, get = httpGet, catalog = ITEMS, running = () => false, others = null, sums = null, failed = () => {} }) {
+    const jobs = new Map(); // an item's id: { kind, state, file, got, of, rate, copy, error, abort }
     const queue = []; // the ids of the downloads that wait their turn, in the order asked
     let told = 0;
     const soon = (force = false) => { if (force || Date.now() - told > 500) { told = Date.now(); tell(); } };
@@ -173,20 +182,21 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
 
     /** What the page shows: each item, whether its shards are here and whether one is an earlier release, how much of
      *  them came, and its job's state (a queued download with its place in the queue). A shard here that is one file with
-     *  other items' shards (a hard link) names them (`with`); one not here whose bytes another item has here, which a
-     *  download links to, names that item (`link`). */
+     *  other items' shards (a hard link) names them (`with`), and one that is another program's file as well, that program's
+     *  folder (`lent`); one not here whose bytes another item has here, which a download links to, names that item
+     *  (`link`), and one that another program has, its folder (`from`). */
     function view() {
         learn();
         return catalog.map(item => {
             const job = jobs.get(item.id), shards = item.shards.map(s => {
-                const there = here(item, s);
+                const there = here(item, s), link = there ? "" : twinOf(s)?.item.id ?? "";
                 return { name: s.name, size: s.size, here: there, older: olderShard(item, s) === true, part: size(at(item, s) + ".part") ?? 0,
-                    with: there ? sharedWith(item, s) : [], link: there ? "" : twinOf(s)?.item.id ?? "" };
+                    with: there ? sharedWith(item, s) : [], lent: there ? others?.whose(s, at(item, s)) ?? "" : "", link, from: there || link || item.made ? "" : others?.of(s)?.by ?? "" };
             });
             const whole = s => s.here && !s.older; // an earlier release comes again, as a shard not here does
             return { id: item.id, folder: where(folder(), item), here: shards.every(s => s.here), older: shards.some(s => s.older), size: item.shards.reduce((n, s) => n + s.size, 0),
                 got: shards.reduce((n, s) => n + (whole(s) ? s.size : s.part), 0), part: shards.reduce((n, s) => n + (whole(s) ? 0 : s.part), 0), shards,
-                job: job && { state: job.state, file: job.file, got: job.got, of: job.of, rate: job.rate, error: job.error, bad: job.bad, place: job.state === "queued" ? queue.indexOf(item.id) + 1 : 0 } };
+                job: job && { state: job.state, file: job.file, got: job.got, of: job.of, rate: job.rate, copy: !!job.copy, error: job.error, bad: job.bad, place: job.state === "queued" ? queue.indexOf(item.id) + 1 : 0 } };
         });
     }
 
@@ -209,23 +219,60 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
     };
     /** A shard whose download is done: here, and not an earlier release. */
     const fine = (item, shard) => here(item, shard) && !olderShard(item, shard);
-    /** What is still to come of an item: each shard that is not here (or is an earlier release), has no twin here and
-     *  none coming in a download before it (`before`, those items), less what of it came already. */
+    /** What is still to come of an item: each shard that is not here (or is an earlier release), has no twin here, nor
+     *  another program's file, and none coming in a download before it (`before`, those items), less what of it came
+     *  already. (Another program's file on another drive may have to be copied: `into` looks at the room for that.) */
     const owed = (item, before = []) => item.shards.reduce((n, s) => {
-        if (fine(item, s) || twin(s) || before.some(b => b.shards.some(o => o.sha256 === s.sha256 && !fine(b, o)))) return n;
+        if (fine(item, s) || twin(s) || others?.of(s) || before.some(b => b.shards.some(o => o.sha256 === s.sha256 && !fine(b, o)))) return n;
         return n + s.size - Math.min(size(at(item, s) + ".part") ?? 0, s.size);
     }, 0);
     /** Refuses a download the drive has no room for: what is still to come of it and of the downloads before it, and 2 GB
-     *  to spare. */
+     *  to spare. One of which nothing is to come takes no room. */
     function room(item, before) {
         const want = before.reduce((n, b, i) => n + owed(b, before.slice(0, i)), 0) + owed(item, before), has = free(where(folder(), item));
-        if (has < want + MARGIN) {
+        if (want && has < want + MARGIN) {
             throw refuse(507, `${item.id} needs ${gb(want)} more on the drive${before.length ? ", with the downloads before it," : ""} and 2 GB to spare; the drive has ${gb(has)} free`);
         }
     }
 
-    /** One shard: linked to its twin where there is one, else into its .part from where that ends, then checked, then
-     *  named (over an earlier release of it, where that is here). */
+    /** Another program's file with a shard's bytes under the shard's name here: linked to beside that name, its bytes read
+     *  against the catalog's SHA-256, then named. A hard link where the drive gives one, which stays whole whatever that
+     *  program does with its own name; else a symbolic one (another drive; on Linux, another user's file). False where the
+     *  system makes neither: nothing is done then. The link never has the .part's name, which a download writes to. */
+    async function lend(job, item, shard, other) {
+        const target = at(item, shard), link = target + ".link", file = fs.realpathSync(other.file); // Hugging Face's cache has links too
+        fs.rmSync(link, { force: true });
+        try { fs.linkSync(file, link); } catch { try { fs.symlinkSync(file, link, "file"); } catch { return false; } }
+        try {
+            await proven(job, shard, link, other);
+            named(link, target, shard);
+        } finally {
+            fs.rmSync(link, { force: true }); // the link's own name: gone already where it was given the shard's
+        }
+        return true;
+    }
+    /** A shard's bytes at `file` read against the catalog's SHA-256; where they are others, an error, `file` deleted (a
+     *  .part, or a link), and `other`, the program's file they came from, not offered again. */
+    async function proven(job, shard, file, other) {
+        Object.assign(job, { state: "checking", file: shard.name, got: 0, of: shard.size, rate: 0 });
+        soon(true);
+        const hash = await sha256(file, { signal: job.abort.signal, progress: n => { job.got = n; soon(); } });
+        if (hash === shard.sha256) return;
+        fs.rmSync(file, { force: true });
+        if (!other) throw new Error(`${shard.name} is not the file expected (its SHA-256 differs), so it was deleted: start the download again`);
+        others.not(other.file);
+        const why = `${other.file} is not the ${shard.name} expected (its SHA-256 differs), so it was not used`;
+        throw Object.assign(new Error(`${why}: start the download to fetch it`), { unfit: why });
+    }
+    /** Gives a shard's checked bytes at `file` its name, over what stood there. */
+    function named(file, target, shard) {
+        try { fs.renameSync(file, target); } catch (e) {
+            throw new Error(`${shard.name} came whole, but could not take its name (${e.code ?? e.message}): stop whatever reads it, then start it again`);
+        }
+        keep(target, shard.sha256);
+    }
+    /** One shard: linked to its twin where there is one, or to another program's file of it; else into its .part from where
+     *  that ends, then checked, then named (over an earlier release of it, where that is here). */
     async function fetchShard(job, item, shard) {
         const dir = where(folder(), item), target = at(item, shard), part = target + ".part";
         if (fine(item, shard)) return;
@@ -234,37 +281,35 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         if (same && !here(item, shard)) {
             try { fs.linkSync(same, target); say(`models: ${shard.name} linked to the same bytes already here`); return; } catch {} // another drive: fetched
         }
-        const release = hold(part, shard.name);
+        const other = others?.of(shard) ?? null, release = hold(part, shard.name);
         try {
-            await into(job, item, shard, part);
-            Object.assign(job, { state: "checking", file: shard.name, got: 0, of: shard.size, rate: 0 });
-            soon(true);
-            const hash = await sha256(part, { signal: job.abort.signal, progress: n => { job.got = n; soon(); } });
-            if (hash !== shard.sha256) {
-                fs.rmSync(part, { force: true });
-                throw new Error(`${shard.name} is not the file expected (its SHA-256 differs), so it was deleted: start the download again`);
+            if (other && (await lend(job, item, shard, other))) {
+                fs.rmSync(part, { force: true }); // what a download of it had left
+                return say(`models: ${shard.name} linked to ${fs.realpathSync(other.file)}`);
             }
-            try { fs.renameSync(part, target); } catch (e) {
-                throw new Error(`${shard.name} came whole, but could not take its name (${e.code ?? e.message}): stop whatever reads it, then start it again`);
-            }
-            keep(target, hash);
+            await into(job, item, shard, part, other);
+            await proven(job, shard, part, other);
+            named(part, target, shard);
+            if (other) say(`models: ${shard.name} copied from ${other.file}`);
         } finally {
+            job.copy = false;
             release();
         }
     }
-    /** A shard's bytes into its .part, from where the part ends, until the part is the shard's size. The file's writes
+    /** A shard's bytes into its .part, from where the part ends, until the part is the shard's size: from its repository, or
+     *  with `other` from another program's file. The file's writes
      *  and the server's bytes go through one pipeline, so that an error of either (a drive that is full, a drive gone in
      *  the middle, a file larger than a FAT32 drive takes; a server that stops) ends the download with its words, and
      *  what came stays for the next start. */
-    async function into(job, item, shard, part) {
+    async function into(job, item, shard, part, other) {
         let have = size(part) ?? 0;
         if (have > shard.size) { fs.rmSync(part, { force: true }); have = 0; } // none of Keyhole's downloads writes past a shard's end: another program's
         const dir = path.dirname(part);
         if (free(dir) < shard.size - have + MARGIN) throw new Error(`${dir} has ${(free(dir) / 1e9).toFixed(1)} GB free; ${shard.name} needs ${((shard.size - have) / 1e9).toFixed(1)} GB more and 2 GB to spare`);
-        Object.assign(job, { state: "downloading", file: shard.name, got: have, of: shard.size, rate: 0 });
+        Object.assign(job, { state: "downloading", file: shard.name, got: have, of: shard.size, rate: 0, copy: !!other });
         soon(true);
         if (have < shard.size) {
-            const res = await get(url(item, shard), { headers: have ? { range: `bytes=${have}-` } : {}, signal: job.abort.signal });
+            const res = await (other ? copied(other.file) : get)(url(item, shard), { headers: have ? { range: `bytes=${have}-` } : {}, signal: job.abort.signal });
             if (!res.ok) throw Object.assign(new Error(`the server answered ${res.status} for ${shard.name}`), { answered: res.status });
             if (have && res.status !== 206) have = 0; // the server sent the whole file: it is written from its start
             else if (have && !String(res.headers?.["content-range"] ?? "").startsWith(`bytes ${have}-`)) {
@@ -383,14 +428,15 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
             }
         });
     }
-    /** Deletes a file's shards and what came of them (a shard linked from another file stays that file's). */
+    /** Deletes a file's shards and what came of them (a shard linked from another file stays that file's, and one of another
+     *  program's stays there). */
     function remove(id) {
         const item = find(id), j = jobs.get(id);
         if (running()) throw refuse(409, "the engine may read this file: stop it first");
         if (underWay(j) || j?.state === "queued") throw refuse(409, "pause or cancel its download first");
         aloof(item);
         jobs.delete(id);
-        for (const s of item.shards) for (const f of [at(item, s), at(item, s) + ".part"]) fs.rmSync(f, { force: true });
+        for (const s of item.shards) for (const f of [at(item, s), at(item, s) + ".part", at(item, s) + ".link"]) fs.rmSync(f, { force: true });
         say(`models: ${item.id} deleted`);
         soon(true);
     }
