@@ -60,6 +60,19 @@ pub struct Twin {
     /// given, and the parts that wait for nobody at any time between them: in some stages past each other, in others in the order
     /// given, a helping behind every copy given before it, as on a card's queue.
     pub(super) late: u64,
+    /// For the tests: copies that wait for the model's next run (`Exec::copy_late`), and those beside it (`Exec::aside`), done at its end or at that of
+    /// the one after it, by the count of runs. Whether such are taken: else they are the queue's.
+    held: Vec<Held>,
+    beside: Vec<Held>,
+    runs: usize,
+    pub(super) apart: bool,
+}
+
+/// A copy not done yet, and what it has to find.
+struct Held {
+    from: Slice,
+    to: Slice,
+    bytes: Vec<u8>,
 }
 
 /// What the CPU gave of a stage of a long run: copies, or a helping's place.
@@ -72,6 +85,8 @@ enum Given {
 thread_local! {
     /// `Twin::late` of those that this thread makes.
     pub(super) static LATE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// `Twin::apart` of those.
+    pub(super) static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
 impl Twin {
@@ -79,7 +94,7 @@ impl Twin {
     pub fn new(kernels: &Kernels, buffers: &[(Buf, u64)], moe: Moe) -> Twin {
         let of: Vec<Memory> = buffers.iter().map(|&(_, bytes)| Memory::new(bytes)).collect();
         let memory = buffers.iter().zip(&of).map(|(&(buf, _), m)| (buf, m.whole())).collect();
-        Twin { kernels: kernels.list.iter().map(|k| k.twin.clone()).collect(), memory, _of: of, moe, late: Twin::late() }
+        Twin { kernels: kernels.list.iter().map(|k| k.twin.clone()).collect(), memory, _of: of, moe, late: Twin::late(), held: vec![], beside: vec![], runs: 0, apart: Twin::apart() }
     }
 
     /// Makes buffers that share blocks of memory, as the card's do: what one writes another has.
@@ -103,6 +118,43 @@ impl Twin {
     #[cfg(not(test))]
     fn late() -> u64 {
         0
+    }
+
+    #[cfg(test)]
+    fn apart() -> bool {
+        APART.get()
+    }
+
+    #[cfg(not(test))]
+    fn apart() -> bool {
+        false
+    }
+
+    /// Copies to be done later. What they write is wiped until then, and what they read must not change.
+    fn hold(&mut self, pairs: &[(Slice, Slice)]) -> Vec<Held> {
+        let held = pairs.iter().map(|&(from, to)| Held { from, to, bytes: self.bytes(&from).to_vec() }).collect();
+        pairs.iter().for_each(|(_, to)| self.wipe(to));
+        held
+    }
+
+    fn do_held(&mut self, held: Vec<Held>) {
+        for Held { from, to, bytes } in held {
+            assert!(self.bytes(&from) == bytes, "{from:?} was written before it was copied to {to:?}");
+            self.copy_now(&from, &to);
+        }
+    }
+
+    /// The copies that wait for the model's next run.
+    fn caught_up(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        self.do_held(held);
+    }
+
+    fn copy_now(&mut self, from: &Slice, to: &Slice) {
+        assert!(from.bytes == to.bytes && from.buf != to.buf, "a copy from {from:?} to {to:?}");
+        let ((from, bytes), (to, _)) = (self.at(from), self.at(to));
+        // Safety: two buffers, both slices inside theirs.
+        unsafe { std::ptr::copy_nonoverlapping(from, to, bytes) };
     }
 
     /// Where a slice begins, and its bytes: inside its buffer.
@@ -266,6 +318,10 @@ impl Twin {
 
 impl Exec for Twin {
     fn run(&mut self, plan: &Plan, hand: &mut dyn Hand) -> io::Result<()> {
+        let stage = plan.stages().start as u8;
+        if !plan.drafts || self.held.iter().any(|held| held.to.buf == Buf::Experts(stage)) {
+            self.caught_up();
+        }
         if cfg!(test) {
             let rows: Vec<Buf> = self.memory.keys().copied().filter(|b| b.holds() == Holds::FromThisRun).collect();
             rows.into_iter().for_each(|b| self.poison(plan, b));
@@ -282,12 +338,19 @@ impl Exec for Twin {
                 hand.idle(); // nothing here is waited for, and any moment of a short run is one at which the card might be
             }
             self.carry_out(plan, step, hand)
-        })
+        })?;
+        self.runs += !plan.drafts as usize;
+        if !plan.drafts && self.runs % 5 > 0 {
+            let beside = std::mem::take(&mut self.beside);
+            self.do_held(beside);
+        }
+        Ok(())
     }
 
     fn ended(&mut self) {}
 
     fn step(&mut self, plan: &Plan, step: usize, hand: &mut dyn Hand) -> io::Result<()> {
+        self.caught_up();
         self.uniforms(plan);
         match &plan.steps[step] {
             Step::Helped(_) => {
@@ -309,6 +372,7 @@ impl Exec for Twin {
     }
 
     fn read(&mut self, from: &[Slice], into: &mut Vec<u8>) {
+        self.caught_up();
         into.clear();
         from.iter().for_each(|s| into.extend_from_slice(self.bytes(s)));
     }
@@ -319,15 +383,35 @@ impl Exec for Twin {
     }
 
     fn copy(&mut self, pairs: &[(Slice, Slice)]) {
-        for (from, to) in pairs {
-            assert!(from.bytes == to.bytes && from.buf != to.buf, "a copy from {from:?} to {to:?}");
-            let ((from, bytes), (to, _)) = (self.at(from), self.at(to));
-            // Safety: two buffers, both slices inside theirs.
-            unsafe { std::ptr::copy_nonoverlapping(from, to, bytes) };
+        self.caught_up();
+        pairs.iter().for_each(|(from, to)| self.copy_now(from, to));
+    }
+
+    fn copy_late(&mut self, pairs: &[(Slice, Slice)]) {
+        self.copy(if self.apart { &[] } else { pairs });
+        if self.apart {
+            self.held = self.hold(pairs);
         }
     }
 
-    fn settle(&mut self) {}
+    fn aside(&mut self, pairs: &[(Slice, Slice)]) -> bool {
+        if self.apart {
+            let before = std::mem::take(&mut self.beside);
+            self.do_held(before);
+            self.beside = self.hold(pairs);
+        }
+        self.apart
+    }
+
+    fn aside_done(&mut self) -> bool {
+        self.beside.is_empty()
+    }
+
+    fn settle(&mut self) {
+        self.caught_up();
+        let beside = std::mem::take(&mut self.beside);
+        self.do_held(beside);
+    }
 }
 
 #[cfg(test)]

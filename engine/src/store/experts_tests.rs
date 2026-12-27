@@ -1,7 +1,7 @@
 //! `Store::open_as` on experts that are not Qwen4's: made-up files of two parts, two matrices an expert, packings that
 //! differ by layer, a layer whose matrices lie in both files; and the files of the architecture that has such experts.
 
-use super::{Experts, Packing, Place, Rooms, Store, PAGE};
+use super::{Experts, Packing, Place, Rooms, Store, NONE, PAGE};
 use crate::kquant_kernels::{pack_expert, pack_two, Layout};
 use crate::kquants::Kq;
 use crate::nemo::{ledger, shape::{self, Shape}, tiny};
@@ -277,7 +277,9 @@ fn two_matrices_at_their_own_sizes() {
         store.get(&ids).unwrap();
         for id in ids {
             made.check(&store, id);
-            assert_eq!(store.rooms[store.slot_of[id as usize] as usize], pages(id), "step {step}, expert {id}");
+            let slot = store.slot_of[id as usize] as usize;
+            assert_eq!(store.rooms[slot], pages(id), "step {step}, expert {id}");
+            assert!(!store.locked || store.locks[slot] == store.rooms[slot], "step {step}: {:?} of {:?} locked", store.locks[slot], store.rooms[slot]);
         }
     }
     assert!(store.from_vram > 20);
@@ -345,6 +347,9 @@ fn as_many_experts_as_fit() {
         assert_eq!(held(&store), held(&other), "step {step}");
         assert!(taken(&store) <= store.taken && store.taken <= store.budget && store.budget + store.lent_bytes == bytes, "step {step}: {} of {}", store.taken, store.budget);
         assert_eq!(store.taken, (0..store.slots).map(|s| store.rooms[s].iter().sum::<usize>()).sum::<usize>());
+        // A slot with an expert has all of its pages locked, any other none that it does not keep.
+        let locked = |s: usize| if store.owner[s] == NONE { (0..3).all(|part| store.locks[s][part] <= store.rooms[s][part]) } else { store.locks[s] == store.rooms[s] };
+        assert!(!store.locked || (0..store.slots).all(locked), "step {step}");
         most = most.max(held(&store).len());
         pinned.iter().for_each(|&id| made.check(&store, id));
     }
@@ -399,7 +404,7 @@ fn a_pinned_expert_stays_until_it_is_given() {
 /// expert, and taken back they are the first that are filled.
 #[test]
 fn ram_is_lent_and_taken_back() {
-    let (made, what) = Made::write("experts-lent", false, 0);
+    let (made, what) = Made::write("experts-lent-back", false, 0);
     let mut store = open(what, 9);
     let one = store.slot_bytes();
     store.get(&(0..9).collect::<Vec<_>>()).unwrap();

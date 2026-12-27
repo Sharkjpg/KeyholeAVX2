@@ -154,7 +154,7 @@ pub struct Bench {
 impl Bench {
     pub fn new(shape: Shape) -> Bench {
         let gpu = Gpu::new().expect("a GPU");
-        let mut sizes = Sizes { ctx: 32_768, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 0, seen: 0, record: false };
+        let mut sizes = Sizes { ctx: 32_768, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 0, seen: 0, record: false };
         let room = gpu.vram().map_or(u64::MAX, |(budget, used)| budget.saturating_sub(used + 600_000_000));
         let slots = ledger::slots(&shape, room.saturating_sub(ledger::beside(&shape, &sizes))).min(SLOTS);
         sizes.experts = ledger::apart(&shape, slots);

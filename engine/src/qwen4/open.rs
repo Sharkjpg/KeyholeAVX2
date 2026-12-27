@@ -2469,9 +2469,15 @@ impl Qwen4 {
         let mut packed = vec![0u8; 16 * one];
         let ids: Vec<u32> = (0..(layers * experts) as u32).filter(|&id| hot[id as usize]).collect();
         let (mut reading, mut writing, mut into_block) = (0.0, 0.0, (0.0, 0)); // with KEYHOLE_TIMES, below
-        for chunk in ids.chunks(16) {
+        // The drive goes on with the next ones while these are packed, or waited for, where RAM has room for both.
+        let ahead = store.slots >= 64;
+        let mut chunks = ids.chunks(16).peekable();
+        while let Some(chunk) = chunks.next() {
             let t = Instant::now();
             store.get(chunk)?;
+            if let (true, Some(next)) = (ahead, chunks.peek()) {
+                store.prefetch(next)?;
+            }
             let read = t.elapsed().as_secs_f64();
             pack(&store, chunk, &mut packed);
             for (&id, from) in chunk.iter().zip(packed.chunks_exact(one)) {
@@ -2486,10 +2492,15 @@ impl Qwen4 {
             }
         }
         let t_hot = t_open.elapsed().as_secs_f64();
-        for ids in recent[recent.len().saturating_sub(store.slots)..].chunks(16) {
+        let mut chunks = recent[recent.len().saturating_sub(store.slots)..].chunks(16).peekable();
+        while let Some(ids) = chunks.next() {
+            if let (true, Some(next)) = (ahead, chunks.peek()) {
+                store.prefetch(next)?;
+            }
             store.get(ids)?;
         }
         store.loaded();
+        store.read_ahead = [0; 2]; // counts what a text asks for
         if std::env::var_os("KEYHOLE_TIMES").is_some() {
             let probe = probe.map_or(String::new(), |(_, secs)| format!(", {secs:.2} s of it learning the budget"));
             let block = if into_block.1 > 0 { format!(", {:.2} s of it the {} pieces into the rows' block", into_block.0, into_block.1) } else { String::new() };

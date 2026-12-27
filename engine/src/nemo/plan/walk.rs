@@ -87,12 +87,13 @@ pub(super) fn walk(shape: &Shape, sizes: &Sizes, kernels: &Kernels, plan: &Plan)
     let turns = count.div_ceil(sizes.rows);
     // By turn: the joints so far, the blocks whose states were carried on, and the block of the last step.
     let (mut joint, mut states, mut blocks_seen) = (vec![0; turns], vec![vec![]; turns], vec![0; turns]);
-    let (mut logits, mut kept) = (0, HashSet::new());
+    let (mut logits, mut fews, mut kept) = (0, 0, HashSet::new());
     let asked = match plan.run.logits {
         Rows::None => 0..0,
         Rows::Last => count - 1..count,
-        Rows::All => 0..count,
+        Rows::All | Rows::Few => 0..count,
     };
+    let into = if plan.run.logits == Rows::Few { Buf::Logits } else { Buf::HostLogits };
     let stage_of = |s: usize| shape.stages[s] as usize;
     let long = goes_long(sizes, count);
     // Of a long run: how many `Free`s, the place whose helping is walked, and how many helpings were whole.
@@ -201,7 +202,7 @@ pub(super) fn walk(shape: &Shape, sizes: &Sizes, kernels: &Kernels, plan: &Plan)
                             let inner = if delta { d.heads * d.value } else { a.queries * a.head };
                             // From, into, by which (rows, columns), with the activation or not.
                             let (from, x, to, y, rows, cols, end) = match bind[1].buf {
-                                Buf::Output => (Buf::X, ("f", 0), Buf::HostLogits, ("logits", 0), shape.vocab, width, "Plain"),
+                                Buf::Output => (Buf::X, ("f", 0), into, ("logits", 0), shape.vocab, width, "Plain"),
                                 Buf::Weight(of, t) if of as usize == b => match t {
                                     Input => (Buf::X, ("x", b), Buf::Wide, ("projected", b), if delta { d.rows() } else { a.rows() }, width, "Plain"),
                                     Out => (Buf::Mid, ("heads", b), Buf::U, ("mixed", b), width, inner, "Plain"),
@@ -256,13 +257,28 @@ pub(super) fn walk(shape: &Shape, sizes: &Sizes, kernels: &Kernels, plan: &Plan)
                             if under_way.is_some() {
                                 return Ok(());
                             }
-                            if to == Buf::HostLogits {
+                            if to == into {
                                 ask(first == asked.start + logits && bind[3].at == (4 * shape.vocab * logits) as u64, || format!("logits of row {first} to {:?}", bind[3]))?;
                                 logits += n;
                             } else {
                                 whole_turn()?;
                             }
                             w.put(bind[3], rows, first, n, y)
+                        }
+                        "tops" | "few" => {
+                            // A workgroup looks at 4,096 tokens, and has room for 127 of them.
+                            let spans = shape.vocab.div_ceil(4096);
+                            whole_turn()?;
+                            w.get(bind[1], shape.vocab, first, n, ("logits", 0))?;
+                            dispatch([spans, n, 1])?;
+                            if kernel == "tops" {
+                                bufs(&[Buf::Logits, Buf::Tops])?;
+                                return w.put(bind[2], spans, first, n, ("tops", 0));
+                            }
+                            bufs(&[Buf::Logits, Buf::Tops, Buf::Few])?;
+                            w.get(bind[2], spans, first, n, ("tops", 0))?;
+                            fews += n;
+                            w.put(bind[3], spans * 256, first, n, ("few", 0))
                         }
                         "fetch" => {
                             let whole = Slice { bytes: ledger::bytes(shape, sizes, bind[1].buf), at: 0, ..bind[1] };
@@ -447,6 +463,7 @@ pub(super) fn walk(shape: &Shape, sizes: &Sizes, kernels: &Kernels, plan: &Plan)
     let deltas: Vec<usize> = (0..shape.blocks.len()).filter(|&b| shape.blocks[b].mixer == Mixer::Delta).collect();
     ask(states.iter().all(|of| *of == deltas), || format!("the states of blocks {states:?} were carried on"))?;
     ask(logits == asked.len(), || format!("{logits} rows of logits for {asked:?}"))?;
+    ask(fews == if plan.run.logits == Rows::Few { count } else { 0 }, || format!("what a pick can weigh of {fews} rows"))?;
     let records = if sizes.record { shape.blocks.len() + 2 * shape.stages.len() } else { 0 };
     ask(kept.len() == records, || format!("{} parts kept for a check, not {records}", kept.len()))
 }

@@ -81,7 +81,7 @@ pub fn down(m: Moe, of: Two, shape: Shape) -> Kernel {
 fn half(m: Moe, of: Two, shape: Shape, down: bool) -> Kernel {
     use Access::*;
     let weights = of[down as usize];
-    assert!(shape != Shape::Row && DEEP % shape.positions() == 0, "{shape:?} for columns of {DEEP}");
+    assert!(![Shape::Row, Shape::Shared].contains(&shape) && DEEP % shape.positions() == 0, "{shape:?} for columns of {DEEP}");
     let (name, rows, cols, end) = if down { ("down", m.latent, m.ff, End::Plain) } else { ("up", m.ff, m.latent, End::Phi) };
     let at = if down { products::bytes(of[0], m.ff, m.latent) } else { 0 };
     let text = products::text(weights, rows, cols, end, shape, Around {
@@ -121,6 +121,8 @@ fn pair(k: u32) -> vec2<u32> {{
 ",
             if down { "pair(column.y + t).y" } else { "(column.y + t)" }
         ),
+        vector: "",
+        there: "",
     });
     let twin = move |b: &Bound, _: [u32; 3]| {
         let (heads, pairs) = b.u32s(2).split_at(4 * COLUMNS);

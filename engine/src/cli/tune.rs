@@ -152,7 +152,7 @@ struct Kernels {
 impl Kernels {
     fn of(g: &keyhole_engine::gguf::Gguf, card: &Card, limits: &wgpu::Limits, registers: keyhole_engine::gpu::Registers) -> Kernels {
         match nemo_tune::covers(g) {
-            true => Kernels { dims: None, defaults: nemo_tune::defaults(g) },
+            true => Kernels { dims: None, defaults: nemo_tune::defaults(card, g) },
             false => Kernels { dims: Some(tune::sources::Dims::of(g, registers)), defaults: Set::of_card(card.vendor, card.device, &tune::kinds_of(g), limits, card.subgroups > 0).texts() },
         }
     }

@@ -354,31 +354,41 @@ fn beside(served: &Served, n: u64, to: To, body: &[u8]) {
 }
 
 /// Takes the connections of `listener` on a thread of its own, each read and answered on another, until `stop`, where
-/// there is one, is set: such a listener does not wait for a connection, and looks at the flag every `STEP`.
+/// there is one, is set: such a listener does not wait for a connection, and looks at the flag every `STEP`. A connection
+/// that cannot be taken, or gets no thread, is lost to its client, and the log says so.
 fn take(listener: TcpListener, stop: Option<Arc<AtomicBool>>, served: Arc<Served>, lan: Arc<Lan>) -> io::Result<JoinHandle<()>> {
     if stop.is_some() {
         listener.set_nonblocking(true)?;
     }
-    thread::Builder::new().name("door".into()).spawn(move || loop {
-        let ending = || stop.as_ref().is_some_and(|f| f.load(Relaxed));
-        if ending() {
-            break;
-        }
-        let s = match listener.accept() {
-            Ok((s, _)) => s,
-            Err(_) if stop.is_some() => {
-                thread::sleep(STEP); // none waits (WouldBlock), or the address is gone for now
+    thread::Builder::new().name("door".into()).spawn(move || {
+        let mut told = None; // the last failure the log heard of: one that stays is said once
+        loop {
+            let ending = || stop.as_ref().is_some_and(|f| f.load(Relaxed));
+            if ending() {
+                break;
+            }
+            let s = match listener.accept() {
+                Ok((s, _)) => s,
+                Err(e) => {
+                    // With `stop`, none waits (WouldBlock), or the address is gone for now.
+                    if stop.is_none() && told != Some(e.kind()) {
+                        eprintln!("a connection could not be taken: {e}");
+                        told = Some(e.kind());
+                    }
+                    thread::sleep(STEP);
+                    continue;
+                }
+            };
+            // Windows gives a connection its listener's mode: the request is read as on the other listeners.
+            if stop.is_some() && s.set_nonblocking(false).is_err() {
                 continue;
             }
-            Err(_) => continue,
-        };
-        // Windows gives a connection its listener's mode: the request is read as on the other listeners.
-        if stop.is_some() && s.set_nonblocking(false).is_err() {
-            continue;
+            let (taken, served, lan) = (Instant::now(), served.clone(), lan.clone());
+            // A client that sends its request slowly, or nothing at all, holds up nobody but itself (`http::WAITS`).
+            if let Err(e) = thread::Builder::new().name("request".into()).spawn(move || answer(s, taken, &served, &lan)) {
+                eprintln!("a connection closed with no answer: it got no thread ({e})");
+            }
         }
-        let (taken, served, lan) = (Instant::now(), served.clone(), lan.clone());
-        // A client that sends its request slowly, or nothing at all, holds up nobody but itself (`http::WAITS`).
-        let _ = thread::Builder::new().name("request".into()).spawn(move || answer(s, taken, &served, &lan));
     })
 }
 

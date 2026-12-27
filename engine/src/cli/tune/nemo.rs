@@ -23,7 +23,7 @@ pub(super) fn search(g: &Gguf, args: &[String], out: &Path) -> io::Result<()> {
     let matrices = tune::matrices(&shape);
     has_room(&gpu, race::needs(&matrices))?;
     println!("{}, driver {}", gpu.name, gpu.driver);
-    let found = race::race(&gpu, &matrices, shape.vocab, count(args, "--rounds", 3, 1, 100)?, until, &mut |done, total| println!("{PROGRESS}kernels {done} {total}"));
+    let found = race::race(&gpu, &matrices, (shape.vocab, &tune::of_card(Some(&gpu), &shape)), count(args, "--rounds", 3, 1, 100)?, until, &mut |done, total| println!("{PROGRESS}kernels {done} {total}"));
     found.lines.iter().for_each(|l| println!("{l}"));
     found.not_bits.iter().for_each(|n| println!("NOT THE BITS: {n}"));
     let proposals = found.won.iter().map(|w| object([("part", tune::part(&w.named).word().into()), ("entry", w.named.to_string().into()), ("default_us", number(w.default_us, 2)), ("us", number(w.us, 2))])).collect();

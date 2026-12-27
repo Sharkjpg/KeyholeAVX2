@@ -95,7 +95,7 @@ fn a_place_written_again_beside_helpings() {
             steps.push(Step::Run { kernel: down, bind: vec![pos, whole(Buf::Scratch), own, whole(Buf::Hidden), whole(Buf::Outs)], groups: by_expert::groups(latent, SHAPE), block: 0 });
         }
         steps.push(Step::Helped(0));
-        let plan = Plan { run: Run { pos: 0, count, copy: 0, logits: Rows::None }, uniforms: vec![Pos::default()], steps };
+        let plan = Plan { run: Run { pos: 0, count, copy: 0, logits: Rows::None }, drafts: false, uniforms: vec![Pos::default()], steps };
         let made: Vec<Vec<u8>> = (0..EXPERTS as u64).map(|e| [matrix(Mxfp4, ff, latent, 2 * e + 1), matrix(Mxfp4, latent, ff, 2 * e + 2)].concat().iter().flat_map(|w| w.to_le_bytes()).collect()).collect();
         assert_eq!(made[0].len() as u64, one);
         let z = vectors(9, ROWS * latent);

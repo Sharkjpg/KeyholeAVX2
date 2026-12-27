@@ -19,6 +19,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - With the K-quant kernels a short piece computes its experts by expert from 32 positions ([short pieces](#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)), in the submission of the kernels before them; a read or a rest of 17 to 48 tokens goes as written runs of up to 16 ([both](#a-weight-decoded-once-for-64-positions-a-pieces-experts-in-the-submission-before-them-and-small-rests-as-written-runs-2026-12-24)).
 - Where RAM holds every expert VRAM lacks, a piece of fewer than 1,024 positions trades none; its moves go by the card's copy engine ([a session's reads](#a-sessions-reads-after-its-replies-2026-12-14), [the moves](#a-long-pieces-moves-by-the-copy-engine-2026-12-12)).
 - The n-gram rows read lately are held in 64 MB of RAM ([the rows](#a-prompts-n-gram-rows-held-asked-for-first-and-before-the-experts-that-leave-2026-12-22)).
+- NemoChonk-Nano's large products decode a weight once for 64 positions too on the RX 7700 XT to the RX 7900 XTX: IQ3_XXS reads 12,177 tokens at 1,448 tok/s for 1,384, the same bits ([its form](#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27); `KEYHOLE_SHARED=0`).
 - Judge a change on a replay of a session with its replies written (`KEYHOLE_READS=@KINDS`): one without them misled ([how](#a-sessions-reads-after-its-replies-2026-12-14)).
 
 ## Where a prompt's time goes, and what could halve it
@@ -4074,3 +4075,73 @@ this PC nothing changes; on the AVX2 kernels the balance's line says 0.0 of VRAM
 pieces, and 2.4 to 3.9 with `KEYHOLE_VRAM_CPU=1`. On this document's PC that is the 1,396 tok/s of lending off.
 `KEYHOLE_BALANCE_PRICES` stays a choice for a PC's own prices. Not checked here: a PC that has AVX2 alone (this
 PC's CPU on the AVX2 kernels stands in for one), and the reply after a long read.
+
+## NemoChonk-Nano's long products with every weight decoded once for 64 positions (2026-12-27)
+
+IQ3_XXS on the PC of `rig.json` as the app starts the engine but for the context, one job on the machine at a time but where a line says otherwise. "Before" is commit 54c72c3b.
+
+```
+$K nemo many 1 only=9216x3072,3072x1536 packings=IQ3_S,IQ3_XXS,IQ2_S,IQ2_XS,IQ2_XXS,IQ4_XS,Q4_K shapes=m16a,m32,shared counts=1024   # us a product by shape
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 $E run $MNG $F/nemo-warm-1200.bin PROMPT.bin --tokens 20 --ctx 131072 --ram-gb 21                  # KEYHOLE_SHARED=0: without
+$K halves size=4096x3072 count=1024                                                                                                   # the matrix units with halves of 16 bits
+```
+
+**In short:**
+- **A prompt of 12,177 tokens** is read at 1,450.14 and 1,446.33 tok/s for 1,385.95 and 1,382.44 (+4.6%), the card at work for 7.58 s of it for 7.97, the twenty tokens written behind it the same.
+- **The form** (`Shape::Shared` of `engine/src/nemo_kernels/products.rs`) is that of [Qwen4-35B-A3B's products](#a-weight-decoded-once-for-64-positions-a-pieces-experts-in-the-submission-before-them-and-small-rests-as-written-runs-2026-12-24):
+  eight subgroups over the same 64 rows decode a matrix's weights once for the 64 positions they have together, where the shapes before did so again for every 16 or 32. The same sums in the same order, so every bit is the
+  twin's on the CPU.
+- **Which matrices**: rows of 3,072 and 12,288 weights, and of 4,096 in the IQ packings, from 2,048 rows on. **Which cards**: the RX 7700 XT to the RX 7900 XTX, after a check at the load that the kernel gives the CPU's bits there.
+
+#### The form, and what each step of it brought
+
+us for 1,024 positions on 4,096 x 3,072, and the registers a thread takes (builds ran beside the races; by the card's clock):
+
+| form | Q8_0 | IQ4_XS | IQ3_S | registers |
+|---|---:|---:|---:|---|
+| `Many` of 16 `ahead`, as it was | 1,299 | 1,278 | 1,580 | 95, 89, 107 |
+| decoded together, a subgroup's work in its turn of a loop, two units of one sum a step | 1,222 | 1,257 | 1,609 | 88, 89, 97 |
+| a unit of each of two sums a step, the next words asked for a step ahead | 1,654 | 1,190 | 1,740 | 97, 94, 102 |
+| the same with the subgroup's number from the card | 1,117 | 1,070 | 1,177 | 96, 91, 91 |
+
+Past 96 registers a compute unit holds one workgroup for two, which is what the third line shows. The last form has no turns to wait for, and its scalar registers no longer spill into vector ones.
+
+By matrix, us for 1,024 positions beside the faster of `Many` of 16 and of 32:
+
+| matrix | before | the shared form |
+|---|---:|---:|
+| 9,216 x 3,072 in IQ3_S | 3,078 | 2,534 |
+| in IQ3_XXS | 2,916 | 2,379 |
+| in IQ2_S | 3,089 | 2,474 |
+| in IQ2_XS | 2,848 | 2,365 |
+| in IQ2_XXS | 2,785 | 2,214 |
+| in IQ4_XS | 2,839 | 2,265 |
+| in Q4_K | 3,000 | 2,393 |
+| 12,288 x 3,072 in Q8_0 | 3,927 | 3,205 |
+| 768 x 3,072 in Q8_0 | 254 | 265 |
+| 3,072 x 1,536 in IQ3_S | 419 | 481 |
+
+**Rows of 4,096 weights.** Their vectors begin 16 KB apart, on few of the card's memory channels and in one place of its caches. Two things helped: 32 bytes of each vector read at a time in place of 16
+(1,215 us for 1,403 in Q8_0), and every twelve tiles of rows beginning at another pair of sums, whose order is free because a + b is b + a (1,130 for 1,251; 3,072 x 12,288 3,866 for 4,205).
+
+#### In the engine
+
+A prompt of 6,579 tokens with every step timed by the card's clock, each step waiting for the one before (a build made for it; ms in all, two runs in one sitting):
+
+| step | before | now |
+|---|---:|---:|
+| the products of the fixed weights | 2,392 | 2,171 |
+| the routed experts by expert: the last matrix, the first | 750, 624 | 761, 627 |
+| the delta rule | 203 | 209 |
+| the attention with its choice | 182 | 186 |
+| the three streams | 138 | 140 |
+| the picks, the outputs' sums, the norms | 47 | 45 |
+| between the steps | 360 | 456 |
+
+The products gain half of what they gain alone: 8 to 18% on rows of 3,072 weights, 13% on 3,072 x 12,288 in Q8_0, 8% on 3,072 x 4,096 in IQ4_XS. The latter in Q8_0 and Q4_K took 6 and 5% longer there, though 9% less alone, and keep the
+shape they had. Why was not found; other buffers lie around the matrix there, and the packings' rows of 2 and 4 KB fall into the same places of the caches as the vectors.
+
+**The bits.** `cargo test` holds the kernel to its twin in every packing, on rows of 3,072, 4,096 and 12,288 weights, for runs that end inside a workgroup's 64 positions and matrices that end inside its 64 rows, with usual numbers and with
+those at the ends of what the packings hold.
+
+**Not checked:** any card but the RX 7900 GRE; Linux; the other five files in the engine (their packings are raced above). What did not pay is in [negative-results.md](../docs/negative-results.md#nemochonk-nano).

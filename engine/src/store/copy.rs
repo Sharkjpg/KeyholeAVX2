@@ -41,9 +41,9 @@ pub(super) struct Read {
     /// With KEYHOLE_MIX (`Mix`): the same matrix read from the other file instead, in IQ4_NL, and
     /// widened into the bytes `skew..need` above: its offset, length, skew and need there.
     pub(super) other: Option<(u64, usize, usize, usize)>,
-    /// A slot that keeps only its expert's pages (`Store::settle`), in a store that is locked: the pages this read
-    /// fills were taken just now, and the thread that reads locks them first, which is when Windows makes them.
-    pub(super) hold: bool,
+    /// Of a slot that keeps only its expert's pages (`Store::settle`), in a store that is locked: the bytes from `to` on whose pages, or some
+    /// of them, were taken just now, and which the thread that reads locks first (`Store::unlocked`); else 0.
+    pub(super) hold: usize,
 }
 
 /// KEYHOLE_MIX=OTHER.gguf, a file of the same model in another packing, and what KEYHOLE_MIX_TAKE
@@ -133,7 +133,7 @@ pub(super) fn carry_out(file: &File, other: Option<&File>, format: Format, job: 
     // Safety: Store::fill hands every job its own region and reuses it only after the report;
     // `own` is this thread's and at least job.len long.
     // Safety: the job's own pages, taken by `Store::settle` before the job was queued.
-    if job.hold && direct && unsafe { super::VirtualLock(job.to as *mut u8, job.len) } == 0 {
+    if job.hold > 0 && direct && !unsafe { super::keep(job.to as *mut u8, job.hold) } {
         super::LOCK_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let to = unsafe { std::slice::from_raw_parts_mut(if direct { job.to as *mut u8 } else { own.as_mut_ptr() as *mut u8 }, job.len) };

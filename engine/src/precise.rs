@@ -11,6 +11,7 @@
 //! breaks off, or whose count only the run knows. A test holds every kernel of the model to it.
 
 use crate::gpu::Gpu;
+use crate::kquant_shared::BY_SUBGROUP;
 use crate::nemo_kernels::Access;
 use std::collections::HashMap;
 
@@ -32,7 +33,11 @@ const FLOATS: [u32; 7] = [127, 129, 131, 133, 136, 142, 148]; // negate, add, su
 /// below 1.2e-38. The memory a workgroup shares is not zeroed: a kernel writes what it reads there.
 pub fn spirv(source: &str, constants: &[(&str, f64)], denormals: bool) -> Result<Vec<u32>, String> {
     let module = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
-    let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).map_err(|e| e.emit_to_string(source))?;
+    let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all());
+    if source.starts_with(BY_SUBGROUP) {
+        validator.subgroup_stages(naga::valid::ShaderStages::COMPUTE).subgroup_operations(naga::valid::SubgroupOperationSet::all());
+    }
+    let info = validator.validate(&module).map_err(|e| e.emit_to_string(source))?;
     let constants: HashMap<String, f64> = constants.iter().map(|&(k, v)| (k.to_string(), v)).collect();
     let (module, info) = naga::back::pipeline_constants::process_overrides(&module, &info, &constants).map_err(|e| e.to_string())?;
     use naga::proc::BoundsCheckPolicy::Unchecked;
@@ -100,10 +105,11 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
     }
     let written_out = gpu.unrolled.then(|| crate::unroll::unroll(source, constants));
     let words = spirv(written_out.as_deref().unwrap_or(source), constants, gpu.keeps_denormals()).unwrap_or_else(|e| panic!("a kernel of this engine: {e}"));
-    gpu.spirv_kernel_reading(&words, &access.iter().map(|a| match a {
+    let bindings: Vec<_> = access.iter().map(|a| match a {
         Access::Uniform => wgpu::BufferBindingType::Uniform,
         a => wgpu::BufferBindingType::Storage { read_only: *a == Access::Read },
-    }).collect::<Vec<_>>())
+    }).collect();
+    crate::reel::in_subgroups_of(if source.starts_with(BY_SUBGROUP) { 64 } else { 0 }, || gpu.spirv_kernel_reading(&words, &bindings))
 }
 
 #[cfg(test)]
@@ -221,7 +227,7 @@ mod tests {
     #[test]
     fn no_kernel_indexes_an_array_by_a_loops_counter() {
         let shape = crate::nemo::tiny::mixed(Shape { head: true, ..Shape::nano() });
-        let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false };
+        let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false };
         let mut all = Kernels::of(&shape, &sizes).list;
         all.extend(Kernels::of(&Shape { head: true, ..Shape::nano() }, &sizes).list);
         // And the shapes that a card's tune may name.

@@ -126,8 +126,14 @@ pub struct Nemo {
     homes: Homes,
     /// Trades on their way to the card.
     chosen: moves::Chosen,
+    /// What was given to the card while it ended the pass, or why it was not; and what of the last pass's end was put off (`what_is_due`).
+    gave: Option<io::Result<moves::Gave>>,
+    due: Option<moves::Due>,
     /// Whether `Buf::Leaving` holds what the last copies were to bring there, which the store reads it from.
     landed: Rc<Cell<bool>>,
+    /// Whether the last copies out of `Buf::Coming` are done; and the half of `Buf::Leaving` that was filled last (`Sizes::aside`).
+    free: Cell<bool>,
+    half: usize,
     head: Option<head::Head>,
     /// The shapes that the load made kernels for beside those that run, and the plans of short runs with them.
     beside: Option<(Shapes, Vec<plan::Plan>)>,
@@ -146,6 +152,8 @@ pub struct Nemo {
     /// The text's tokens and the copies out of them, where KEYHOLE_LOOKUP leaves them on; what passes made of their drafts.
     lookup: Option<crate::lookup::Lookup>,
     drafted: draft::Drafted,
+    /// How far below a position's greatest logit the picks of a pass look, where that was said (`Model::looking`).
+    reach: Option<f64>,
 
     /// The experts that the last run's tokens picked, those that stand in the text, [row][stage][pick], the best first.
     pub routed: Vec<u32>,

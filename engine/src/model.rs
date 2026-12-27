@@ -115,6 +115,9 @@ pub trait Model {
     /// whether what is being written is a call. `draws`: the next draws, where every token of the pass is drawn.
     fn drawing(&mut self, _sampled: Option<bool>, _draws: Option<Draws>) {}
 
+    /// Said before each pass of `write`: how far below a position's greatest logit its picks look (`Sampler::reach`); None: they may ask for any.
+    fn looking(&mut self, _reach: Option<f64>) {}
+
     /// Whether a drafting head is loaded.
     fn has_head(&self) -> bool {
         false

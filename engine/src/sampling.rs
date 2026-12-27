@@ -403,6 +403,13 @@ impl Sampler {
         Draws { temperature: self.temperature, top_p: self.top_p, top_k: self.top_k, state: self.state }
     }
 
+    /// How far below a position's greatest logit those can lie that a pick weighs (`pick_and_best`), with something to spare for the rounding: a
+    /// row's few that hold all of them give the pick that the row gives.
+    pub fn reach(&self) -> f64 {
+        let min_p = if self.min_p > 0.0 { -self.min_p.ln() } else { f64::INFINITY };
+        0.01 + if self.greedy() { 0.0 } else { min_p.min(25.0 * self.temperature) }
+    }
+
     pub fn pick(&mut self, logits: &[f32]) -> u32 {
         self.pick_and_best(logits).0
     }
@@ -546,6 +553,32 @@ mod tests {
             assert_eq!(Row { logits: &logits, few: None }.most_likely_but(&[best]), Some(most_likely(&rest).0));
             assert_eq!(Row { logits: &[], few: Some(&pairs) }.most_likely_but(&[best]), (pairs.len() > 1).then(|| most_likely(&rest).0));
         }
+    }
+
+    /// Of a row those within `reach` of its greatest give the pick that the whole row gives, with the same numbers, whatever the settings.
+    #[test]
+    fn what_a_pick_weighs_is_within_its_reach() {
+        let mut state = 21u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        for temperature in [0.0, 0.05, 0.2, 0.7, 1.0, 2.0] {
+            for (top_p, top_k) in [(1.0, None), (0.9, None), (0.95, Some(20)), (1.0, Some(1))] {
+                for min_p in [0.0, 0.001, 0.005, 0.1, 1.0] {
+                    let settings = Sampling { temperature, top_p, top_k, min_p };
+                    let (mut whole, mut few) = (settings.sampler(3), settings.sampler(3));
+                    for _ in 0..20 {
+                        let logits: Vec<f32> = (0..60 + next() % 900).map(|_| (next() % 801) as f32 * 0.05 - 20.0).collect(); // some are equal
+                        let floor = logits.iter().copied().fold(f32::MIN, f32::max) as f64 - few.reach();
+                        let near: Vec<(u32, f32)> = (0..).zip(logits.iter().copied()).filter(|l| l.1 as f64 >= floor).collect();
+                        assert_eq!(few.pick_row(Row { logits: &[], few: Some(&near) }), whole.pick_and_best(&logits), "{settings:?}");
+                    }
+                }
+            }
+        }
+        let reach = |temperature, min_p| (Sampling { temperature, top_p: 1.0, top_k: None, min_p }.sampler(1).reach() * 100.0).round();
+        assert_eq!([reach(0.0, 0.0), reach(1.0, 0.0), reach(0.1, 0.005), reach(1.0, 0.005), reach(2.0, 0.005)], [1.0, 2501.0, 251.0, 531.0, 531.0]);
     }
 
     #[test]

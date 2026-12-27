@@ -15,6 +15,7 @@ use super::pass::Kind;
 use super::plan::{Rows, SHORT};
 use crate::lookup::Lookup;
 use crate::mistral::PICTURE_MARKS;
+use crate::nemo_kernels::few;
 use crate::sampling::Row;
 use std::io;
 use std::time::Instant;
@@ -88,22 +89,28 @@ impl Nemo {
     /// One run of at most `SHORT` tokens, of which the first is the text's and the others are if `pick` says so.
     pub(crate) fn check(&mut self, run: &[u32], pick: &mut dyn FnMut(Row) -> (u32, bool)) -> io::Result<()> {
         let (mut run, pos) = (run, self.pos);
+        // The few logits that the picks weigh, where it is said how far down they look and that is no further than the card does.
+        let few = !self.sizes.record && self.reach.is_some_and(|reach| reach <= few::REACH as f64);
         // A draft's expert or embedding that cannot be read is nobody's: the token alone then.
-        if run.len() > 1 && self.run(run, Rows::All, Kind::Written, &mut |_| true).is_err() {
+        if run.len() > 1 && self.run(run, if few { Rows::Few } else { Rows::All }, Kind::Written, &mut |_| true).is_err() {
             run = &run[..1];
             self.lookup.iter_mut().for_each(|lookup| lookup.pending.clear());
         }
         let mut kept = 1;
         let done = if run.len() == 1 {
             // The trades go on while the GPU ends the pass, and nothing was given out that an error of theirs would take back.
-            self.goes_on(run, Rows::Last, Kind::Written, &mut |_| true)?;
-            pick(Row { logits: self.logits(0..1), few: None });
+            self.goes_on(run, if few { Rows::Few } else { Rows::Last }, Kind::Written, &mut |_| true)?;
+            let found = few.then(|| self.few(1));
+            self.asks(0, found.as_deref(), pick);
             Ok(())
         } else {
             let began = Instant::now();
+            // The trades that are ready go to the card while it ends the pass: they wait for nothing that the picks say.
+            self.gave = (!self.still && !self.room.none()).then(|| self.gives());
             self.exec.given();
             self.stats.gpu += began.elapsed().as_secs_f64();
-            while let (next, true) = pick(Row { logits: self.logits(kept - 1..kept), few: None }) {
+            let found = few.then(|| self.few(run.len()));
+            while let (next, true) = self.asks(kept - 1, found.as_deref(), pick) {
                 if kept == run.len() || run[kept] != next {
                     break;
                 }
@@ -118,6 +125,15 @@ impl Nemo {
             lookup.put(pos, &run[..kept]);
         }
         done
+    }
+
+    /// What `pick` says of a row of the last run's logits, by what `found` has of it, or where that has nothing (`few::read`) by the whole row.
+    fn asks(&mut self, row: usize, found: Option<&[Option<Vec<(u32, f32)>>]>, pick: &mut dyn FnMut(Row) -> (u32, bool)) -> (u32, bool) {
+        match found.map(|found| &found[row]) {
+            None => pick(Row { logits: self.logits(row..row + 1), few: None }),
+            Some(Some(few)) => pick(Row { logits: &[], few: Some(few) }),
+            Some(None) => pick(Row { logits: &self.whole_row(row), few: None }),
+        }
     }
 
     /// Runs `token` alone and gives the logits behind it, where the run left them: a copy of the real model's took 0.3 ms.

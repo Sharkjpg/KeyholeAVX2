@@ -4,7 +4,7 @@
 //! A pass spends most of the GPU's time in the products of its fixed weights, and which shape of a product's kernel is fastest differs
 //! by card. The order of every sum follows from the matrix's rows alone, so the bits are the same in every shape, and a set of shapes is
 //! one table: a shape for a matrix and the lengths of run that have one in common (`products::LENGTHS`). The defaults,
-//! `products::shape`, were raced on an RX 7900 GRE.
+//! `products::shape`, were raced on an RX 7900 GRE; a card like it has one more for long runs (`of_card`), under whatever a tune names.
 //!
 //! `keyhole-engine tune` (cli/tune.rs) does for this model what it does for Qwen4's: `race` times the shapes there are on made-up
 //! weights, by the card's clock, and proposes those that clearly beat the default; `verdict` has a load of the real model run both sets
@@ -80,10 +80,12 @@ pub fn part(named: &Named) -> Part {
     if LENGTHS[named.lengths].1 <= SHORT { Part::Step } else { Part::Read }
 }
 
-/// The defaults for the model of this header as an entry's verdict names what it judged against: one hash of them all.
-pub fn defaults(g: &Gguf) -> [String; 5] {
-    let all = Shape::of(g).map_or(vec![], |shape| matrices(&shape));
-    let names: Vec<String> = all.iter().flat_map(|m| (0..LENGTHS.len()).map(|lengths| Named { weights: m.weights, rows: m.rows, cols: m.cols, lengths, shape: products::shape(m.weights, m.rows, m.cols, LENGTHS[lengths].1) }.to_string())).collect();
+/// The defaults for the model of this header on `card` as an entry's verdict names what it judged against: one hash of them all.
+pub fn defaults(card: &Card, g: &Gguf) -> [String; 5] {
+    let shape = Shape::of(g).ok();
+    let own = Shapes(shape.as_ref().filter(|_| crate::kquant_shared::roomy(card.vendor, card.device)).map_or(vec![], shared));
+    let all = shape.map_or(vec![], |shape| matrices(&shape));
+    let names: Vec<String> = all.iter().flat_map(|m| (0..LENGTHS.len()).map(|lengths| Named { weights: m.weights, rows: m.rows, cols: m.cols, lengths, shape: own.of(m.weights, m.rows, m.cols, LENGTHS[lengths].1) }.to_string())).collect();
     [format!("{:016x}", fnv(names.join(",").as_bytes())), String::new(), String::new(), String::new(), String::new()]
 }
 
@@ -101,6 +103,23 @@ pub fn hash(entry: &str) -> Option<String> {
     (!texts.is_empty()).then(|| format!("{:016x}", fnv(texts.concat().as_bytes())))
 }
 
+/// The shapes that a card has as its own beside the defaults: `Shape::Shared` in long runs, on one that takes it.
+pub fn of_card(gpu: Option<&Gpu>, shape: &Shape) -> Shapes {
+    Shapes(if gpu.is_some_and(products::shares) { shared(shape) } else { vec![] })
+}
+
+pub(super) fn shared(shape: &Shape) -> Vec<Named> {
+    let long = LENGTHS.len() - 1;
+    matrices(shape).iter().filter(|m| m.rows != shape.vocab && products::shared_is_faster(m.weights, m.rows, m.cols)).map(|m| Named { weights: m.weights, rows: m.rows, cols: m.cols, lengths: long, shape: products::Shape::Shared }).collect()
+}
+
+/// `shapes` with those of `own` for the products and lengths that it names none for.
+pub fn with(mut shapes: Shapes, own: &Shapes) -> Shapes {
+    let new: Vec<Named> = own.0.iter().filter(|n| !shapes.0.iter().any(|o| (o.weights, o.rows, o.cols, o.lengths) == (n.weights, n.rows, n.cols, n.lengths))).copied().collect();
+    shapes.0.extend(new);
+    shapes
+}
+
 /// The shapes that the switch gives, where it is set.
 fn switched(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Shapes>, String> {
     let read = |text: String| if text == "0" { Ok(Shapes::default()) } else { text.parse().map_err(|e| format!("{SWITCH}: {e}")) };
@@ -111,7 +130,7 @@ fn switched(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Shapes>, Stri
 pub fn chosen(card: &Card, g: &Gguf, limits: &wgpu::Limits) -> Result<Chosen<Shapes>, String> {
     let env = |name: &str| std::env::var(name).ok();
     let (entries, unread) = entries_of(&env);
-    let mut chosen = ruled(card, &signature(g), &defaults(g), limits, &entries, &env)?;
+    let mut chosen = ruled(card, &signature(g), &defaults(card, g), limits, &entries, &env)?;
     chosen.note = unread.or(chosen.note);
     Ok(chosen)
 }

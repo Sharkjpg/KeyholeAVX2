@@ -390,6 +390,7 @@ impl Server {
                 // (none is forced): the pass's guess of the next one is then the draw itself (`Model::drawing`). Not where
                 // a call's beginning gives way to another token (`uncalled`), which may be none of the few a draw weighs.
                 self.m.drawing((!greedy).then_some(began == 2), if forced.is_empty() && !never { sampler.draws() } else { None });
+                self.m.looking((!never).then(|| sampler.reach())); // `uncalled` asks for another token than the best, wherever that one stands
                 let mut followed = false; // a forced token written in this pass
                 self.m.write(next, &mut |row, decided| {
                     self.held.push(next);

@@ -85,6 +85,7 @@
 //!   kbench mma mixer MODEL [ROUNDS] [FORM ...]   a long piece's whole mixer, its positions at once and in turns (mixer.rs)
 //!   kbench mma parts MODEL [ROUNDS]     where the units' time goes in those products: limbs made ahead, parts cut out (units.rs)
 //!   kbench xpeak | xtile                the card's pace of fused multiply-adds in the experts' form (xmany.rs)
+//!   kbench halves [size=ROWSxCOLS,...]    a long product on the matrix units, each number of its input as two halves of 16 bits (halves.rs)
 //!   kbench fma [CASE ...]               the cycles a SIMD spends on each operation of a product's inner loop (fma.rs)
 //!   kbench xmany MODEL [ROUNDS] [SHAPE ...]   a layer's experts by expert in kquant_many's kernels against the read's (xmany.rs)
 //!   kbench attn DIR [ROUNDS] [FORMS...]   a long piece's attention on a real read's numbers (engine run with KEYHOLE_DUMP_ATTN=DIR), by form (attn.rs)
@@ -216,10 +217,14 @@ mod dmashare;
 mod fuse;
 #[cfg(windows)]
 mod lanes;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod packed;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod gaps;
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod halves;
 #[cfg(any(windows, target_os = "linux"))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod gpu2;
@@ -399,6 +404,7 @@ fn main() {
         Some("mma") if args.get(1).is_some_and(|a| a == "read") => units::read(std::path::Path::new(&args[2]), num(3, 5)),
         Some("mma") if args.get(1).is_some_and(|a| a == "shapes") => units::shapes(std::path::Path::new(&args[2]), num(3, 5)),
         Some("mma") if args.get(1).is_some_and(|a| a == "parts") => units::parts(std::path::Path::new(&args[2]), num(3, 5)),
+        Some("halves") => halves::halves(&args[1..]),
         Some("xpeak") => xmany::peak(),
         Some("fma") => fma::run(args.get(1..).unwrap_or(&[])),
         Some("xtile") => xmany::tile(),

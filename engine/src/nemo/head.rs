@@ -299,6 +299,7 @@ impl Nemo {
         let done = self.carry(&plan, Kind::Written, &mut |_| true);
         head.plans.push(plan);
         done?;
+        self.what_is_due()?; // while the card ends the step
         let picked = self.routed.iter().map(|&e| (self.shape.stages.len() * m.experts) as u32 + e);
         // Uses that end no token: the next run of the model does.
         self.recent.also(picked.clone());

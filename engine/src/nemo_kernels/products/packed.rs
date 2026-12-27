@@ -103,6 +103,13 @@ pub(super) fn packed(kq: Kq) -> Option<Packed> {
     Some(Packed { table, step })
 }
 
+/// IQ4_XS's step with its levels made by `nl_of` from the codes, for a kernel that has no room for the table.
+pub(super) fn levels_made(step: &str) -> String {
+    const TABLE: &str = "vec4<f32>(nl[c & 15u], nl[extractBits(c, 8u, 4u)], nl[extractBits(c, 16u, 4u)], nl[extractBits(c, 24u, 4u)])";
+    assert!(step.matches(TABLE).count() == 1, "IQ4_XS's weights are made in another way than this knows");
+    step.replace(TABLE, "nl_of(vec4<f32>(unpack4xU8(c & 0x0f0f0f0fu)))")
+}
+
 /// What the steps below share.
 pub(super) const SHARED: &str = r"
 // The half float d of block b, of those that begin at vec4 `at`.

@@ -455,7 +455,6 @@ pub fn mix(rounds: usize) {
 /// limbs made ahead in, `limbs` for the kernel that makes them (mma::limbs); CODES: Q8 unless given
 /// (Iq4, Iq4xs, Q4k, Q5k, Q6k).
 pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
-    use ash::vk;
     let sh = shape.filter(|s| *s != "-" && way != Some("held")).map_or(mma::SHAPE, |s| {
         let v: Vec<u32> = s.split(',').map(|n| n.parse().expect("a number")).collect();
         mma::Shape { rt: v[0], pt: v[1], tr: v[2], tp: v[3] }
@@ -481,6 +480,12 @@ pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
         _ => mma::product(12352, 64, sh, codes, mma::Rows::Run { row: 12352, at: 0 }, way == Some("made")),
     };
     let limbs = way == Some("limbs");
+    isa_of(&words, if limbs { 3 } else { 4 }, &format!("{sh:?}"));
+}
+
+/// The machine code of a kernel of the units in SPIR-V (`isa`), its bindings a uniform buffer and then storage buffers, `count` in all.
+pub fn isa_of(words: &[u32], count: usize, what: &str) {
+    use ash::vk;
     // Safety: plain Vulkan calls on objects made here and used in order; nothing is freed while in use.
     unsafe {
         let entry = ash::Entry::load().expect("Vulkan");
@@ -494,9 +499,8 @@ pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
         let mut v12 = vk::PhysicalDeviceVulkan12Features::default().shader_float16(true).shader_int8(true);
         let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions).push_next(&mut matrices).push_next(&mut v12);
         let device = instance.create_device(physical, &info, None).expect("a device with VK_AMD_shader_info and cooperative matrices");
-        let shader = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None).expect("a shader module");
-        let kinds = [vk::DescriptorType::UNIFORM_BUFFER, vk::DescriptorType::STORAGE_BUFFER, vk::DescriptorType::STORAGE_BUFFER, vk::DescriptorType::STORAGE_BUFFER];
-        let kinds = &kinds[..if limbs { 3 } else { 4 }];
+        let shader = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None).expect("a shader module");
+        let kinds: Vec<vk::DescriptorType> = (0..count).map(|b| if b == 0 { vk::DescriptorType::UNIFORM_BUFFER } else { vk::DescriptorType::STORAGE_BUFFER }).collect();
         let bindings: Vec<vk::DescriptorSetLayoutBinding> = kinds.iter().enumerate().map(|(b, &k)| vk::DescriptorSetLayoutBinding::default().binding(b as u32).descriptor_type(k).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE)).collect();
         let sets = [device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None).expect("a set's layout")];
         let layout = device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sets), None).expect("a pipeline's layout");
@@ -507,7 +511,7 @@ pub fn isa(shape: Option<&str>, way: Option<&str>, codes: Option<&str>) {
         println!("{}", String::from_utf8_lossy(&text).trim_end_matches('\0'));
         let s = amd.get_shader_info_statistics(pipeline, vk::ShaderStageFlags::COMPUTE).expect("the statistics");
         let r = s.resource_usage;
-        eprintln!("{sh:?}: {} VGPRs, {} SGPRs, {} bytes of workgroup memory, {} of scratch a thread", r.num_used_vgprs, r.num_used_sgprs, r.lds_usage_size_in_bytes, r.scratch_mem_usage_in_bytes);
+        eprintln!("{what}: {} VGPRs, {} SGPRs, {} bytes of workgroup memory, {} of scratch a thread", r.num_used_vgprs, r.num_used_sgprs, r.lds_usage_size_in_bytes, r.scratch_mem_usage_in_bytes);
     }
 }
 

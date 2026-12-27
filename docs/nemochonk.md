@@ -368,6 +368,8 @@ card. The order of a sum follows from the matrix's rows alone (section 8), so ev
 (`nemo/tune.rs`; [setup.md](setup.md#tune-for-this-card)). In a GSQ-RCO file the six matrices that make one product, a mixer's input, are each in a packing of
 their own. They go in one dispatch all the same (`joint`), a workgroup calling the function of its rows' packing: on that card 1.73, 1.92, 2.06 and 2.26 ms for the
 32 DeltaProduct blocks and one to four positions, for 2.06, 2.50, 2.63 and 2.84 with a dispatch a packing (`kbench nemo joint 4 file=LIST counts=1,2,3,4`).
+In runs of 64 positions and more the RX 7700 XT to the RX 7900 XTX have one more shape for the large matrices: a workgroup decodes each weight once for 64 positions, where the others do so again for every 16 or 32
+([reading.md](../results/reading.md#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27); `KEYHOLE_SHARED=0`: without). A load takes it after a check on numbers made there, against the CPU's bits.
 
 **A stage.** The router's kernel picks the ten experts, writes the experts' input and the picks into RAM, and sets an
 event. The GPU goes on with the mixer, the shared expert and the picked experts that VRAM holds. Meanwhile the CPU
@@ -388,6 +390,10 @@ runs of up to 16,384 positions, and a long run goes through each stage in turns 
 helpings for all of them, so that an expert travels once for the whole run. That is what a longer run is for: with 21 GB of RAM at a context of 65,536,
 other jobs beside it, prompts of 6,579, 12,177 and 18,756 tokens were read at 1,023, 1,183 and 1,056 tokens a second, and in runs of 4,096 at 576, 849 and 748. A run of more than four positions is cut into a submission a stage, and a long run into some sixty or seventy a stage, because
 the drive may take more than a second for a stage, and Windows resets a card whose work lasts past two.
+
+Of a pass's logits the processor gets a few. Two kernels behind the output's product find each position's greatest logit and write those within 6 of it into RAM with their tokens, four a position on average at the model's own settings
+(`nemo_kernels/few.rs`); the rows themselves, a megabyte each, stay on the card. The pick is the same: the sampler says how far below the greatest it can look, and where that is further, or a row has more such tokens
+than there is room for, it gets the whole row.
 
 **Drafts copied from the context.** A pass writes the token at the text's end and checks up to three more behind it: those that
 followed the same last tokens where they stood earlier in the context (`lookup.rs`, `nemo/draft.rs`; `KEYHOLE_LOOKUP=0`: none).
@@ -417,6 +423,11 @@ for an expert that cannot be read, costs the pass its drafts: the log says so on
 VRAM's least used ones of their stages, by the uses of the last tokens (a half-life of 32 tokens, a lead of two uses). At a prompt's
 end each stage's most used by the same count come in, with a lead of four; between its pieces nothing moves. The one that leaves goes from
 VRAM to RAM, not back through the drive. No move changes a bit (section 8).
+
+While text is written none of this keeps the card waiting. What a pass chose is laid out beside the next one, in the processor's waits for the card, and the card's copy engine brings those that leave into
+RAM meanwhile. Behind that pass the card copies the others into their slots, after the drafting head's first step, and the processor counts the pass's picks and chooses the next trades beside that step. Between a pass and the
+next draft an RX 7900 GRE stands still for some 160 us so, where it stood still or copied for 720 ([results/writing.md](../results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). A card without such an engine, an
+integrated GPU and any card on Linux make the copies behind the pass, in their one queue; the load says so.
 
 **Going back.** Keys and values lie by position and are written again. The states sum up every position before, so the
 engine keeps copies of them, 32 MB each: at a prompt's end, behind each run of a longer one, and where the
@@ -612,18 +623,36 @@ encoded, for the file cannot be read or VRAM has no room, is refused too, with t
 request fails and the next one is read whole.) Between two readings of the file the server looks whether the client is still there.
 
 **Why 1,536.** Four pages of 48 random numbers each, as an app or a web page has them, written down by the model at temperature 0 through the server on 2026-12-26; how many it
-got wrong, and the encoder's time for each page:
+got wrong, and the encoder's time for each page alone (`$E vision`):
 
 | Page, and the height of its letters | at most 1,024 tokens | 1,536 | 1,792 |
 |---|---:|---:|---:|
-| 1280 x 800, 13 pixels | 0, in 2.0 s | 1, in 2.9 s | 1, in 3.0 s |
-| 1280 x 800, 16 pixels | 0, in 1.9 s | 0, in 2.9 s | 0, in 2.9 s |
-| 1920 x 1080, 14 pixels | 8, in 1.9 s | 0, in 3.7 s | 0, in 4.6 s |
-| 1920 x 1080, 18 pixels | 0, in 1.9 s | 0, in 3.7 s | 0, in 4.8 s |
+| 1280 x 800, 13 pixels | 0, in 1.2 s | 1, in 1.7 s | 1, in 1.8 s |
+| 1280 x 800, 16 pixels | 0, in 1.2 s | 0, in 1.7 s | 0, in 1.8 s |
+| 1920 x 1080, 14 pixels | 8, in 1.2 s | 0, in 2.1 s | 0, in 2.5 s |
+| 1920 x 1080, 18 pixels | 0, in 1.2 s | 0, in 2.1 s | 0, in 2.5 s |
 
-**Its time** alone, on the reference PC with the engine's other work done: 0.65 s for 224 x 224 pixels (64 tokens) and 1.85 s for 1920 x 1080 at 1,024
-tokens, some 0.6 s of it for the file. From the first picture on it holds 359 MB of VRAM, of the 0.6 GB that the app and the launchers leave free, so no expert leaves for it. While it
+**Its time** alone, on the reference PC with the engine's other work done: 1.2 s for 1920 x 1080 at 1,024 tokens and 2.1 s at 1,536. A small picture takes as long as the drive
+takes to give the file, 0.7 to 1.1 s for 224 x 224 pixels (64 tokens). From the first picture on it holds 355 MB of VRAM, of the 0.6 GB that the app and the launchers leave free, so no expert leaves for it. While it
 works it needs some 0.3 GB of RAM: where the PC has less than 0.6 GB free, the experts unused the longest lend theirs until the picture is encoded.
+
+Where it goes on a picture of 1920 x 1080 at 1,508 tokens, ms by the card's clock (`KEYHOLE_VISION_PROFILE=1 $E vision $MNV PICTURE.png`), against version 0.1.28, whose
+rows had the same bits:
+
+| | 0.1.28 | now |
+|---|---:|---:|
+| the attention's scores | 709 | 335 |
+| its softmax | 174 | 151 |
+| its sums of values | 1,343 | 448 |
+| its four matrices, and the turning of queries and keys | 314 | 298 |
+| the feed-forward part | 976 | 672 |
+| the norms, the two ends, the sums between | 46 | 32 |
+| between the kernels: the weights' way to the card, 3.3 GB | 361 | 182 |
+| the picture, by the wall and without the clock | 3.74 s | 2.09 s |
+
+The attention has no more to compute than before, it reads less (`pixtral/kernels.rs`). A thread had a row of the table of scores and 16 of a head's 128 numbers, so the values'
+sums read the table, 25 MB for a round of 64 queries, eight times over; now a thread has two numbers for two rows, and the table is read once. The keys lie so
+that the threads of a subgroup read whole cache lines of them, a matrix is read once for 256 patches in place of 16, and a block's work waits for the card and not the card for it.
 
 **The encoder against a reference** (written in numpy in 64 bits from the same description; not in the repository), five pictures of 100 x 70 to
 2000 x 700 pixels: the rows' distance is 1.2e-6 to 7.9e-6 of their size on three of them. On the other two, 1700 x 200 and 2000 x 700, it is

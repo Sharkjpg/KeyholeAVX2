@@ -23,6 +23,8 @@ use crate::sources::testfile::dir;
 use std::io::{Seek as _, Write as _};
 use std::path::PathBuf;
 
+mod aside;
+mod few;
 mod head;
 mod kept;
 mod packed;
@@ -151,9 +153,8 @@ fn table(nemo: &Nemo, s: usize) -> Vec<u8> {
 fn placed(nemo: &mut Nemo, path: &Path) {
     let file = std::fs::read(path).unwrap();
     let g = gguf::read(path).unwrap();
-    nemo.exec.settle();
-    nemo.landed.set(true);
-    nemo.store.copy_all();
+    nemo.what_is_due().unwrap();
+    nemo.all_landed();
     // Those chosen to come are in RAM and stay there, and nothing else is kept from making room.
     assert_eq!(nemo.store.kept_back(), nemo.chosen.pairs.len());
     assert!(nemo.chosen.pairs.iter().all(|&(up, down)| nemo.store.holds(up) && nemo.slot[up as usize] == NONE && nemo.slot[down as usize] != NONE));
@@ -892,6 +893,7 @@ fn replies_in_any_order(small: &Small, how: Opening, seed: u64, turns: usize) {
                 assert!(breaks && nemo.pos() == at && nemo.drafted == before && carried(&mut nemo) == state && nemo.recent.same(&uses), "{what}: the text before stands");
                 pass(&mut nemo).unwrap();
             }
+            nemo.what_is_due().unwrap(); // as the next step or run would first
             let stand = rows.len();
             text.extend(&reply[at..at + stand]);
             uses.tokens(stand, 3, 3, 12, &nemo.routed);
@@ -918,7 +920,8 @@ fn replies_in_any_order(small: &Small, how: Opening, seed: u64, turns: usize) {
 }
 
 /// A trade behind a pass whose tokens were given out fails, by a read that nobody waited for: the error is told, the text has gone
-/// on by the tokens that stand, and the next pass goes on from there.
+/// on by the tokens that stand, and the next pass goes on from there. Every other pass gives its trades before it is known which tokens stand, as
+/// `check` does.
 fn trades_that_fail(small: &Small, how: Opening) {
     let mut next = any(41, 1 << 16);
     let text: Vec<u32> = (0..150).map(|i| (i / 10 * 7 % VOCAB as u32 + next() % 3) % VOCAB as u32).collect();
@@ -927,7 +930,7 @@ fn trades_that_fail(small: &Small, how: Opening) {
     let whole = std::fs::read(&small.path).unwrap();
     let short = gguf::read(&small.path).unwrap().tensors["blk.5.ffn_up_exps.weight"].offset;
     let mut file = std::fs::OpenOptions::new().write(true).open(&small.path).unwrap();
-    let (mut nemo, mut failed) = (small.open(how, (4, 8, 0)), 0);
+    let (mut nemo, mut failed) = (small.open(how, (4, 8, 0)), [0; 2]);
     while nemo.pos() < 140 {
         let at = nemo.pos();
         let mut asked = 0;
@@ -942,15 +945,18 @@ fn trades_that_fail(small: &Small, how: Opening) {
             file.write_all(&whole[short as usize..]).unwrap();
             asked = 1;
         }
+        let early = at / 3 % 2;
+        nemo.gave = (early == 1).then(|| nemo.gives());
         let done = nemo.ends(4, 3, Kind::Written);
         assert!(done.is_ok() || asked == 1);
-        failed += done.is_err() as usize;
+        assert!(nemo.gave.is_none() && nemo.due.is_some() == (early == 1 && done.is_ok()), "what an error leaves is not for the next pass");
+        failed[early] += done.is_err() as usize;
         assert_eq!((nemo.pos(), nemo.routed.len()), (at + 3, 27));
         // The report of a read that no trade came upon would else end the next run.
         while nemo.store.look().is_err() {}
         assert!(carried(&mut nemo) == states[at + 2], "the state behind position {at}");
     }
-    assert!(failed > 1, "{failed} failed");
+    assert!(failed.iter().all(|&n| n > 0), "{failed:?} failed");
     placed(&mut nemo, &small.path);
 }
 
@@ -958,6 +964,9 @@ fn trades_that_fail(small: &Small, how: Opening) {
 fn a_trade_that_fails_takes_no_token_back() {
     let small = Small::new("trade-fails", 6);
     trades_that_fail(&small, how(4, 9));
+    super::twin::APART.set(false);
+    trades_that_fail(&small, how(4, 9));
+    super::twin::APART.set(true);
     if crate::gpu::Gpu::of_a_test().is_some() {
         trades_that_fail(&small, Opening { twin: false, ..how(4, 9) });
     }
@@ -965,9 +974,12 @@ fn a_trade_that_fails_takes_no_token_back() {
 
 #[test]
 fn replies_that_go_any_way() {
-    for (seed, (top, slots, places)) in [(6, 3, 5), (30, 5, 9)].into_iter().enumerate() {
-        replies_in_any_order(&Small::new(&format!("replies-{top}"), top), how(slots, places), 300 + seed as u64, 120);
+    // With an engine for copies beside the queue, and without.
+    for (seed, (top, slots, places, apart)) in [(6, 3, 5, true), (30, 5, 9, true), (6, 5, 9, false)].into_iter().enumerate() {
+        super::twin::APART.set(apart);
+        replies_in_any_order(&Small::new(&format!("replies-{seed}"), top), how(slots, places), 300 + seed as u64, 120);
     }
+    super::twin::APART.set(true);
 }
 
 #[test]
@@ -1364,7 +1376,7 @@ fn a_whole_stage_trades(small: &Small, how: Opening) {
         let lack = |s: usize| (0..12).filter(|e| before.0[s * 12 + e] == NONE).map(|e| e as u32).collect::<Vec<_>>();
         nemo.routed = (0..40 * 9).map(|i| lack(i / 3 % 3)[(i / 9 * 3 + i % 3) % 6]).collect();
         nemo.exec.settle(); // as behind a run
-        nemo.landed.set(true);
+        (nemo.landed.set(true), nemo.free.set(true));
         nemo.recent = nemo.recent.anew();
         nemo.recent.tokens(40, 3, 3, 12, &nemo.routed);
         nemo.follow(40, Kind::Prompt).unwrap();

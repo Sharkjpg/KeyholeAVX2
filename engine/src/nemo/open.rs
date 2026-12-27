@@ -17,7 +17,7 @@ use super::room::{Layout, Reach, Room};
 use super::shape::{EMBEDDING, OUTPUT, Shape, Stored};
 use super::state::Places;
 use super::twin::Twin;
-use super::{Nemo, Opening, card::Card, ledger, tune};
+use super::{Nemo, Opening, card::Card, card::copies_apart, ledger, tune};
 use crate::gguf::{self, F32, Gguf};
 use crate::gpu::Gpu;
 use crate::kquant_kernels::pack_piece;
@@ -266,7 +266,7 @@ fn longest(shape: &Shape, sizes: &Sizes, free: f64) -> Option<usize> {
 pub fn holds(shape: &Shape, ctx: usize, free: f64) -> Option<[usize; 2]> {
     let Pieces { round, chunk, turn, long_from, scratch, direct, lent } = PIECES;
     let long = RUN.min(ctx);
-    let mut sizes = Sizes { ctx, rows: turn.min(long), long, long_from, scratch, direct, round, chunk, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: head::LIST, seen: head::SEEN, record: false };
+    let mut sizes = Sizes { ctx, rows: turn.min(long), long, long_from, scratch, direct, aside: false, round, chunk, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: head::LIST, seen: head::SEEN, record: false };
     let beside = shorter(shape, &mut sizes, free - spare(), lent);
     let own = free - spare() - beside;
     if own < 0.0 {
@@ -393,12 +393,16 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     let rows = if scratch == 0 { long } else { long.min(turn) };
     let [list, seen] = how.list.unwrap_or([head::LIST, head::SEEN]);
     let (list, seen) = (list.min(shape.vocab), if shape.head && list < shape.vocab { seen } else { 0 });
-    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), list, seen, record: how.record };
     let card = if how.twin { None } else { Some(Gpu::without_units().map_err(io::Error::other)?) };
+    let apart = card.as_ref().map(copies_apart);
+    let aside = apart.as_ref().map_or(cfg!(test), Result::is_ok);
+    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), list, seen, record: how.record };
     let (shapes, beside, state) = match how.shapes {
         Some([shapes, beside]) => (shapes, Some(beside), State::None),
         None => tune::for_load(card.as_ref(), model_alone).map(|(shapes, state)| (shapes, None, state))?,
     };
+    let own = tune::of_card(card.as_ref(), &shape);
+    let (shapes, beside) = (tune::with(shapes, &own), beside.map(|beside| tune::with(beside, &own)));
     let mut kernels = Kernels::default();
     for shapes in beside.iter().chain([&shapes]) {
         sizes.shapes = shapes.clone(); // the load's own at the end
@@ -438,6 +442,7 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     let made = began.elapsed().as_secs_f64();
 
     let mut store = Store::open_as(shape.experts(g), ram, None)?;
+    let locked = began.elapsed().as_secs_f64();
     fixed(&mut *exec, &shape, &sizes, g, &mut files)?;
     drop(files);
     let embed = Embedding::open(&g.tensors[EMBEDDING])?;
@@ -449,8 +454,14 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
         id
     });
     let (hot, mut laid) = (hot.collect::<Vec<u32>>(), vec![0; TOGETHER * ledger::largest_expert(&shape) as usize]);
-    for ids in hot.chunks(TOGETHER.min(store.unpinned())) {
+    // The drive goes on with the next ones while these are laid out, or waited for, where RAM has room for both.
+    let (some, ahead) = (TOGETHER.min(store.unpinned()), store.unpinned() >= 4 * TOGETHER);
+    let mut parts = hot.chunks(some).peekable();
+    while let Some(ids) = parts.next() {
         store.get(ids)?;
+        if let (true, Some(next)) = (ahead, parts.peek()) {
+            store.prefetch(next)?;
+        }
         let to: Vec<Slice> = ids.iter().map(|&id| (id as usize / m.experts, slot[id as usize])).map(|(s, slot)| Slice { buf: Buf::Experts(s as u8), at: room.at(s, slot), bytes: ones[s] }).collect();
         let (mut rooms, mut rest) = (vec![], &mut laid[..]);
         for to in &to {
@@ -466,13 +477,18 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     let (_, recent) = tiers::plan(warm, 0);
     let own = (shape.stages.len() * m.experts) as u32..slot.len() as u32;
     let recent: Vec<u32> = recent.into_iter().chain(own).filter(|&id| slot[id as usize] == NONE).collect();
-    for ids in recent[recent.len() - store.last_that_fit(&recent)..].chunks(TOGETHER.min(store.unpinned())) {
+    let mut parts = recent[recent.len() - store.last_that_fit(&recent)..].chunks(some).peekable();
+    while let Some(ids) = parts.next() {
+        if let (true, Some(next)) = (ahead, parts.peek()) {
+            store.prefetch(next)?;
+        }
         store.get(ids)?;
     }
     let mut cpu = Cpu::default();
     cpu.to_turn(&m, &store, (0..slot.len() as u32).filter(|&id| store.holds(id)));
     cpu.turn_all(&m, &mut store);
     store.loaded();
+    store.read_ahead = [0; 2]; // counts what a text asks for
     store.keep_by_worth(WORTH);
     let landed = Rc::new(Cell::new(true));
     store.copies_from(Box::new({
@@ -496,16 +512,21 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
         pictures: vec![],
         cpu,
         chosen: Chosen::default(),
+        gave: None,
+        due: None,
         store,
         slot,
         room,
         landed,
+        free: Cell::new(true),
+        half: 0,
         still: how.still,
         pos: 0,
         copy: 0,
         places: Places::default(),
         lookup: super::draft::lookup(how.head.is_some()),
         drafted: Default::default(),
+        reach: None,
         routed: vec![],
         z: vec![],
         stats: Stats::default(),
@@ -519,7 +540,7 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     nemo.slots_written(&(0..stages).collect::<Vec<_>>());
     if std::env::var_os("KEYHOLE_TIMES").is_some() {
         let whole = began.elapsed().as_secs_f64();
-        eprintln!("  the load's time: {made:.2} s to the buffers and kernels, {:.2} s for RAM and the fixed weights, {:.2} s for the experts", weights - made, whole - weights);
+        eprintln!("  the load's time: {made:.2} s to the buffers and kernels, {:.2} s for RAM, {:.2} s for the fixed weights, {:.2} s for the experts", locked - made, weights - locked, whole - weights);
     }
     // The app reads this line, `leaving`'s and VRAM's word for word (app/engine/load.mjs).
     let (room, locked) = nemo.ram();
@@ -529,6 +550,11 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     }
     if let Some(line) = nemo.leaving() {
         eprintln!("{line}");
+    }
+    match apart {
+        Some(Ok(())) => eprintln!("  experts that leave VRAM while text is written go out by the card's copy engine, beside the pass"),
+        Some(Err(why)) => eprintln!("  experts that leave VRAM while text is written go out behind the pass, in the card's one queue: {why}"),
+        None => {}
     }
     if let Some((budget, used)) = nemo.vram {
         eprintln!("  VRAM: {:.2} GB used of a budget of {:.2} GB, keys and values for {} positions, batches of up to {}", used as f64 / 1e9, budget as f64 / 1e9, nemo.sizes.ctx, nemo.sizes.long);
@@ -559,7 +585,7 @@ mod tests {
     #[test]
     fn what_a_card_without_the_room_is_told() {
         let shape = Shape { head: true, ..Shape::nano() };
-        let sizes = Sizes { ctx: 262_144, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: head::LIST, seen: head::SEEN, record: false };
+        let sizes = Sizes { ctx: 262_144, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), list: head::LIST, seen: head::SEEN, record: false };
         let beside = |ctx: usize| ledger::beside(&shape, &Sizes { ctx, ..sizes.clone() }) as f64;
         assert_eq!(longest(&shape, &sizes, beside(131_072)), Some(131_072));
         assert_eq!(longest(&shape, &sizes, beside(131_072) - 1.0), Some(65_536));

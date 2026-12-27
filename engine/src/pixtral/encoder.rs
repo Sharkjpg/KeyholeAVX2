@@ -3,8 +3,8 @@
 //!
 //! ```text
 //! begin       the patches' matrix, the norm
-//! a block     q, k, v of all patches, a slice at a time; every picture's q and k turned
-//!             then for each slice of queries, a round at a time: scores, soft, values, join; the slice's output, added
+//! a block     q, k, v of all patches, a slice at a time, its q and k turned
+//!             then for each slice of queries, a round at a time: scores, soft, values; the slice's output, added
 //!             then for each slice: gate and up, gated, down, added
 //! end         the merger's norm; four patches gathered to a row; the merger's matrix, the projection's two with GELU between
 //! ```
@@ -14,24 +14,25 @@
 //! nothing but its own picture's.
 //!
 //! **Memory that is used twice.** Gate and up stand where q and k do, which no query reads any more by then; the patches' pixels where q
-//! will be; behind the last block the normed patches where k was, the gathered rows where q was, and the rows that are given back
-//! where v was. No step reads and writes one buffer but in place.
+//! will be; a slice's keys, until they are turned, and the scores of a round where its output will be; behind the last block the normed
+//! patches where k was, the gathered rows where q was, and the rows that are given back where v was. No step reads and writes one
+//! buffer but in place.
 
 use super::file::{ALIGN, In, Layout, Sizes, Span, Weights};
 use super::{kernels, size};
 use crate::gpu::{self, Gpu};
-use crate::nemo::shape::Attention;
 use crate::nemo_kernels::products::{self, End, Shape, Weights as Packed};
-use crate::nemo_kernels::{Access, Bound, Kernel, Pos, attention};
+use crate::nemo_kernels::{Access, Bound, Kernel, Pos};
 use std::io;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 use wgpu::BufferUsages as U;
 
-/// Rows a product takes at a time, and queries the attention does.
+/// Rows a product takes at a time, and queries the attention does: rounds of 64, 80 and 96 took 33.3, 29.1 and 29.5 ms a block on a full HD
+/// picture, one of 112 took 41.4 (RX 7900 GRE).
 const SLICE: usize = 1024;
-const ROUND: usize = 64;
+const ROUND: usize = 80;
 /// Multiply-adds of a submission: under 0.1 s on an RX 7900 GRE. Windows resets a card whose work runs for 2 s.
 const MOST: u64 = 200_000_000_000;
 /// The shape of every product.
@@ -52,16 +53,15 @@ pub enum Room {
     Q,
     K,
     V,
-    /// A slice's rows, normed; the attention's output.
+    /// A slice's rows, normed; what the attention reads out of the values.
     Y,
-    /// What a part leaves.
+    /// What a part leaves; before that a slice's keys, and the scores of a round.
     U,
-    Scores,
+    /// The softmax's factors of a round.
     Total,
-    Classes,
 }
 
-const ROOMS: usize = Room::Classes as usize + 1;
+const ROOMS: usize = Room::Total as usize + 1;
 
 /// Bytes of a room.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -87,7 +87,6 @@ enum Run {
     Scores,
     Soft,
     Values,
-    Join,
     Added,
     Wide,
     Gated,
@@ -102,7 +101,6 @@ enum Run {
 pub(crate) fn kernels_of(s: &Sizes) -> Vec<Kernel> {
     let product = |weights: Packed, rows: usize, cols: usize| products::product(weights, rows, cols, End::Plain, SHAPE);
     let (w, heads, head) = (s.width, s.heads, s.head());
-    let join = attention::join(Attention { queries: heads, head, idx_heads: 0, idx_key: 0, top: 0 });
     vec![
         product(Packed::F32, w, size::ROW),
         kernels::norm(w, s.eps),
@@ -111,7 +109,6 @@ pub(crate) fn kernels_of(s: &Sizes) -> Vec<Kernel> {
         kernels::scores(heads, head),
         kernels::soft(heads),
         kernels::values(heads, head),
-        join,
         kernels::added(w),
         product(Packed::Bf16, s.hidden, w),
         kernels::gated(s.hidden),
@@ -141,6 +138,13 @@ struct Laid {
     across: usize,
     patches: usize,
     first: usize,
+}
+
+impl Laid {
+    /// Its patches among all.
+    fn all(self) -> Range<usize> {
+        self.first..self.first + self.patches
+    }
 }
 
 /// Where the fixed tensors stand in their room, and its bytes.
@@ -214,6 +218,11 @@ impl List<'_> {
         (0..n).step_by(slice).map(move |from| from..n.min(from + slice))
     }
 
+    /// The pictures that have patches in a slice, and which.
+    fn within(&self, part: &Range<usize>) -> Vec<(Laid, Range<usize>)> {
+        self.pictures.iter().map(|&p| (p, part.start.max(p.first)..part.end.min(p.all().end))).filter(|(_, its)| !its.is_empty()).collect()
+    }
+
     fn begin(&mut self) {
         let w = self.s.width;
         for part in self.slices(self.n) {
@@ -224,30 +233,30 @@ impl List<'_> {
     }
 
     fn block(&mut self) {
-        let (w, heads, head, hidden) = (self.s.width, self.s.heads, self.s.head(), self.s.hidden);
+        let (w, heads, hidden) = (self.s.width, self.s.heads, self.s.hidden);
         for part in self.slices(self.n) {
             let count = part.len();
             self.norm("ln1", rows(Room::Stream, part.clone(), w), self.weight(In::Ln1), rows(Room::Y, 0..count, w), count);
-            for (what, of, room) in [("q", In::Q, Room::Q), ("k", In::K, Room::K), ("v", In::V, Room::V)] {
-                self.product(Run::Square, what, self.weight(of), rows(Room::Y, 0..count, w), rows(room, part.clone(), w), [w, w], count);
+            for (what, of, to) in [("q", In::Q, rows(Room::Q, part.clone(), w)), ("k", In::K, rows(Room::U, 0..count, w)), ("v", In::V, rows(Room::V, part.clone(), w))] {
+                self.product(Run::Square, what, self.weight(of), rows(Room::Y, 0..count, w), to, [w, w], count);
+            }
+            for (p, its) in self.within(&part) {
+                let pos = Pos { pos: (its.start - p.first) as u32, count: its.len() as u32, copy: p.patches as u32, to: p.across as u32 };
+                let keys = rows(Room::U, its.start - part.start..its.end - part.start, w);
+                self.step(Run::Turn, "turn", vec![self.fixed.table.clone(), rows(Room::Q, its.clone(), w), keys, rows(Room::K, p.all(), w)], pos, kernels::turn_groups(heads, its.len()), 4 * its.len() * w);
             }
         }
-        for p in self.pictures.clone() {
-            let (all, pos) = (p.first..p.first + p.patches, Pos { pos: 0, count: p.patches as u32, copy: p.patches as u32, to: p.across as u32 });
-            self.step(Run::Turn, "turn", vec![self.fixed.table.clone(), rows(Room::Q, all.clone(), w), rows(Room::K, all, w)], pos, kernels::groups_by_element(w, p.patches), 4 * p.patches * w);
-        }
         for part in self.slices(self.n) {
-            for p in self.pictures.clone() {
-                let (n, all) = (p.patches, p.first..p.first + p.patches);
-                for from in (part.start.max(all.start)..part.end.min(all.end)).step_by(self.round) {
-                    let round = from..(from + self.round).min(part.end).min(all.end);
+            for (p, its) in self.within(&part) {
+                let n = p.patches;
+                for from in its.clone().step_by(self.round) {
+                    let round = from..(from + self.round).min(its.end);
                     let (count, own) = (round.len(), round.start - part.start..round.end - part.start);
                     let pos = Pos { pos: (round.start - p.first) as u32, count: count as u32, copy: n as u32, to: p.across as u32 };
-                    let (z, t, c) = (rows(Room::Scores, 0..count, heads * n), rows(Room::Total, 0..count, heads), rows(Room::Classes, 0..count, 4 * w));
-                    self.step(Run::Scores, "scores", vec![rows(Room::Q, round, w), rows(Room::K, all.clone(), w), z.clone()], pos, kernels::scores_groups(heads, count, n), count * n * w);
+                    let (z, t) = (rows(Room::U, 0..count, heads * n), rows(Room::Total, 0..count, heads));
+                    self.step(Run::Scores, "scores", vec![rows(Room::Q, round, w), rows(Room::K, p.all(), w), z.clone()], pos, kernels::scores_groups(heads, count, n), count * n * w);
                     self.step(Run::Soft, "soft", vec![z.clone(), t.clone()], pos, [heads as u32, count as u32, 1], 32 * count * heads * n);
-                    self.step(Run::Values, "values", vec![z, rows(Room::V, all.clone(), w), c.clone()], pos, kernels::values_groups(heads, head, count), count * n * w);
-                    self.step(Run::Join, "join", vec![c, t, rows(Room::Y, own, w)], pos, [count as u32, 1, 1], 4 * count * w);
+                    self.step(Run::Values, "values", vec![z, t, rows(Room::V, p.all(), w), rows(Room::Y, own, w)], pos, kernels::values_groups(heads, count), count * n * w);
                 }
             }
             let count = part.len();
@@ -313,10 +322,8 @@ fn bytes(s: &Sizes, layout: &Layout, fixed: &Fixed, cap: usize) -> [usize; ROOMS
         (Room::K, numbers(&[n * w, hidden, cap * s.out])),
         (Room::V, numbers(&[n * w, cap * s.out])),
         (Room::Y, 4 * slice * w),
-        (Room::U, 4 * slice * w),
-        (Room::Scores, 4 * ROUND * s.heads * n),
+        (Room::U, numbers(&[slice * w, ROUND * s.heads * n])),
         (Room::Total, 4 * ROUND * s.heads),
-        (Room::Classes, 4 * ROUND * 4 * w),
     ] {
         b[room as usize] = bytes;
     }
@@ -396,9 +403,9 @@ impl Card<'_> {
         steps.iter().enumerate().map(of).collect()
     }
 
-    /// Submits the steps, `MOST` of work at a time.
-    fn submit(&mut self, steps: &[Step], bound: &[wgpu::BindGroup]) {
-        let mut from = 0;
+    /// Submits the steps, `MOST` of work at a time; the last submission.
+    fn submit(&mut self, steps: &[Step], bound: &[wgpu::BindGroup]) -> wgpu::SubmissionIndex {
+        let (mut from, mut last) = (0, None);
         while from < steps.len() {
             let mut work = 0;
             let fits = steps[from..].iter().take_while(|s| {
@@ -427,17 +434,16 @@ impl Card<'_> {
                     ends.push(steps[at].what);
                 }
             }
-            self.gpu.submit([encoder.finish()]);
+            last = Some(self.gpu.submit([encoder.finish()]));
             from = to;
         }
+        last.expect("a list of steps")
     }
 
-    /// Reads `spans` into the weights' room, while the card computes what was submitted, and waits for that.
+    /// Reads `spans` into the weights' room for the next submission, while the card computes what was submitted.
     fn weights(&self, from: &Weights, spans: &[Span]) -> io::Result<()> {
         let bytes = spans.iter().map(|s| s.to + s.bytes).max().expect("some");
-        from.read(spans, &mut upload(self.gpu, &self.rooms[Room::Weights as usize], bytes)?)?;
-        self.gpu.device.poll(wgpu::Maintain::Wait);
-        Ok(())
+        from.read(spans, &mut upload(self.gpu, &self.rooms[Room::Weights as usize], bytes)?)
     }
 }
 
@@ -577,13 +583,17 @@ impl Encoder {
                 let of_begin = card.bound(&begin, 0);
                 let of_block = card.bound(&block, steps[0]);
                 let of_end = card.bound(&end, steps[0] + steps[1]);
-                card.submit(&begin, &of_begin);
-                for b in 0..self.sizes.blocks {
-                    card.weights(&self.weights, &whole(b))?;
-                    card.submit(&block, &of_block);
+                // A part is submitted behind the one that the card is still at, so that the card does not wait; and the next part's weights are read
+                // when the one before that has ended, so that no more than two parts' stand in RAM.
+                let (mut before, mut last) = (None, card.submit(&begin, &of_begin));
+                for b in 0..=self.sizes.blocks {
+                    if let Some(before) = before {
+                        gpu.device.poll(wgpu::Maintain::WaitForSubmissionIndex(before));
+                    }
+                    let (spans, steps, bound) = if b < self.sizes.blocks { (&whole(b)[..], &block, &of_block) } else { (&self.layout.last[..], &end, &of_end) };
+                    card.weights(&self.weights, spans)?;
+                    before = Some(std::mem::replace(&mut last, card.submit(steps, bound)));
                 }
-                card.weights(&self.weights, &self.layout.last)?;
-                card.submit(&end, &of_end);
                 gpu.finish(gpu.device.create_command_encoder(&Default::default()), &rooms[Room::V as usize], &back, &mut out);
                 if let Some((pool, ends)) = card.clock {
                     let at = gpu.stamped(pool, ends.len() as u32);

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **NemoChonk-Nano writes 4 to 6% faster**, the same text: IQ3_XXS 163.7 tokens a second for 156.5 over three ordinary replies, and 124.8 for 120.4 behind 104,000 tokens, on an RX 7900 GRE with 21 GB of RAM for experts. Experts trade places between VRAM and RAM beside
+  the passes now, by the card's copy engine, where the card stood still for it between them, and of a pass's logits the processor gets the few that a pick can weigh
+  ([results/writing.md](results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). On Linux and on integrated graphics the copies stay where they were, and the gain is under 1%.
+- **A model is loaded sooner**: NemoChonk-Nano's IQ3_XXS in 11 s for 17, Qwen4-35B-A3B's UD-IQ4_XS in 10.7 for 13.5, on a Ryzen 7 7800X3D with 32 GB of RAM. The RAM for the experts is brought in by all threads before it is
+  locked, and the drive reads the next experts while the last are packed ([results/placement.md](results/placement.md#a-shorter-load-ram-brought-in-by-all-threads-and-a-drive-that-does-not-wait-2026-12-26)). The same bits.
+- **NemoChonk-Nano reads a prompt 4.6% faster** on the RX 7700 XT to the RX 7900 XTX, the same bits: IQ3_XXS 12,177 tokens at 1,448 tokens a second for 1,384 on an RX 7900 GRE. Its large products
+  decode each weight once for 64 positions ([results/reading.md](results/reading.md#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27)).
+- **A picture is encoded for NemoChonk-Nano in 2.1 s for 3.7** (1920 x 1080 pixels), 1.7 for 3.0 (1280 x 800), on an RX 7900 GRE, the same bits
+  ([docs/nemochonk.md](docs/nemochonk.md#13-pictures)).
+- **One lost connection no longer ends a turn.** The app said "The engine does not answer" and stopped in the middle of a task though the engine ran on, after a single request whose
+  connection had failed. It sends such a request again now, up to three times within some 1.3 s, and its log says why the connection failed
+  ([results/clients.md](results/clients.md#one-lost-connection-ended-a-turn-2026-12-26)).
 - **NemoChonk-Nano's other three GSQ-RCO files were run and measured**: IQ3_S (40 GB) writes 127 tokens a second, IQ2_S (34 GB) 156 and IQ2_XS (31 GB) 164 on an RX 7900 GRE with 21 GB of RAM for
   experts, each exact against a reference made from the file itself ([docs/benchmarks.md](docs/benchmarks.md#nemochonk-nano-95b-a7b)). The app recommends them now where they suit the PC.
 

@@ -8,8 +8,12 @@
 //! An expert that comes is laid out in `Buf::Coming` from RAM, and its place there is empty then; the one that goes is copied
 //! into `Buf::Leaving` before its slot is written, and from there into RAM, so that nothing is read from the drive for it.
 //!
-//! **While text is written** both are done in the pass's waits for the GPU (`exec::Hand::idle`) and the drive, a piece at a time: what a
-//! pass chose (`Chosen`) is laid out beside the next one, and goes to the card with the one after that.
+//! **While text is written** all of it is done beside the passes. What a pass chose (`Chosen`) is laid out beside the next one, in its waits for the
+//! GPU (`exec::Hand::idle`) and the drive, a piece at a time; and those that go are copied out meanwhile by the card's copy engine, where it has one
+//! (`Exec::aside`), into the half of `Buf::Leaving` that the store does not read. Behind that pass the card is given the copies that bring the
+//! others in (`gives`), which it makes behind the head's first step (`Exec::copy_late`), and the processor counts the picks and chooses the next
+//! trades beside that step (`Nemo::what_is_due`). On an RX 7900 GRE the card stood still or copied for some 720 us between a pass and the next
+//! draft as long as all of this was done there, by one queue and before the draft; 230 are left.
 
 use super::Nemo;
 use super::hand::{DOWN, Part, UP, kind, part, together, unsound};
@@ -91,6 +95,22 @@ pub(super) struct Move {
     pub(super) goes: Option<u32>,
 }
 
+/// What `Nemo::gives` leaves for the choice of the next trades: the picks that the CPU computed, each with its row of the pass, and the experts that
+/// came into VRAM behind it; None where the trades before are not ready yet, and none are chosen.
+pub(super) struct Gave {
+    from_ram: Vec<(usize, u32)>,
+    came: Option<Vec<u32>>,
+}
+
+/// What was put off when a pass ended (`Nemo::what_is_due`): how many of its positions stand, their picks, and what the drafting head would have
+/// in VRAM.
+pub(super) struct Due {
+    pub(super) stand: usize,
+    pub(super) routed: Vec<u32>,
+    pub(super) gave: Gave,
+    pub(super) wanted: Option<u32>,
+}
+
 /// The trades that a pass chose. Until they go to the card, those that come keep their places in RAM and are the
 /// CPU's.
 #[derive(Default)]
@@ -99,6 +119,8 @@ pub(super) struct Chosen {
     pub(super) pairs: Vec<(u32, u32)>,
     /// Blocks laid out in `Buf::Coming` so far, of all those that come, an expert in each place.
     laid: usize,
+    /// The half of `Buf::Leaving` into which those that go are copied beside the pass (`Exec::aside`); None: they are copied behind it.
+    pub(super) out: Option<usize>,
 }
 
 impl Chosen {
@@ -125,7 +147,7 @@ impl Chosen {
     /// Nothing trades places: they stay where they are.
     pub(super) fn forget(&mut self, store: &mut Store) {
         self.pairs.drain(..).for_each(|(up, _)| store.unpin(up));
-        self.laid = 0;
+        (self.laid, self.out) = (0, None);
     }
 }
 
@@ -180,26 +202,12 @@ impl Nemo {
             }
             return Ok(());
         }
-        let id = |s: usize, e: usize| (s * m.experts + e) as u32;
         if kind == Kind::Written {
-            // What the CPU computed, before the trades that are ready make others its own.
-            let picked = self.routed.iter().enumerate().map(|(i, &e)| id(i / m.used % stages, e as usize));
-            let mut up: Vec<u32> = picked.filter(|&id| self.slot[id as usize] == NONE && self.store.holds(id)).collect();
-            up.sort_unstable();
-            up.dedup();
-            up.extend(self.wanted_by_the_head());
-            if !self.chosen.ready(&m) {
-                return Ok(());
-            }
-            let ready = std::mem::take(&mut self.chosen).pairs;
-            self.store.copy_all(); // what of the last trades is still in `Leaving`, before it is written again
-            self.give(&ready.iter().map(|&(up, down)| self.trade(up, down)).collect::<Vec<Move>>())?;
-            up.retain(|&id| self.slot[id as usize] == NONE);
-            let came: Vec<u32> = ready.iter().map(|&(up, _)| up).collect();
-            // Few enough that RAM has places for those a stage waits for.
-            let most = (count * MOVES).min(MOVING).min(self.store.slots / 4);
-            self.chosen.pairs = tiers::trades(&self.recent, &up, &self.slot, &came, m.experts, &self.homes, &mut Least::new(self.shape.all_stages().len()), LEAD, m.used, most);
-            return self.chosen.pairs.iter().try_for_each(|&(up, _)| self.store.pin(up));
+            let gave = match self.gave.take() {
+                Some(gave) => gave?,
+                None => self.gives()?,
+            };
+            return self.chooses(gave, count, self.wanted_by_the_head());
         }
         self.all_landed(); // what of the last trades is still in `Leaving`, before it is written again
         self.room_again();
@@ -213,10 +221,56 @@ impl Nemo {
         Ok(())
     }
 
+    /// Behind a written pass's last stage: which of its picks the CPU computed; and the trades that are ready go to the card, which may still be at
+    /// the pass.
+    pub(super) fn gives(&mut self) -> io::Result<Gave> {
+        let (m, stages) = (self.shape.moe, self.shape.stages.len());
+        // Before those trades make others the CPU's own.
+        let picked = self.routed.iter().enumerate().map(|(i, &e)| (i / m.used / stages, (i / m.used % stages * m.experts) as u32 + e));
+        let from_ram = picked.filter(|&(_, id)| self.slot[id as usize] == NONE && self.store.holds(id)).collect();
+        if !self.chosen.ready(&m) || self.chosen.out.is_some() && !self.exec.aside_done() {
+            return Ok(Gave { from_ram, came: None });
+        }
+        let Chosen { pairs, out, .. } = std::mem::take(&mut self.chosen);
+        self.store.copy_all(); // what of the last trades is still in `Leaving`, before it is written again
+        self.give(&pairs.iter().map(|&(up, down)| self.trade(up, down)).collect::<Vec<Move>>(), out)?;
+        Ok(Gave { from_ram, came: Some(pairs.into_iter().map(|(up, _)| up).collect()) })
+    }
+
+    /// The next trades, by the picks of the first `count` rows of the pass and by what the head would have. Those that go are copied out beside the
+    /// next pass.
+    pub(super) fn chooses(&mut self, gave: Gave, count: usize, wanted: Option<u32>) -> io::Result<()> {
+        let Some(came) = gave.came else { return Ok(()) };
+        let (m, stages) = (self.shape.moe, self.shape.all_stages().len());
+        let mut up: Vec<u32> = gave.from_ram.into_iter().filter(|&(row, _)| row < count).map(|(_, id)| id).collect();
+        up.sort_unstable();
+        up.dedup();
+        up.extend(wanted);
+        up.retain(|&id| self.slot[id as usize] == NONE && self.store.holds(id));
+        // Few enough that RAM has places for those a stage waits for.
+        let most = (count * MOVES).min(MOVING).min(self.store.slots / 4);
+        self.chosen.pairs = tiers::trades(&self.recent, &up, &self.slot, &came, m.experts, &self.homes, &mut Least::new(stages), LEAD, m.used, most);
+        self.chosen.pairs.iter().try_for_each(|&(up, _)| self.store.pin(up))?;
+        if self.sizes.aside && !self.chosen.pairs.is_empty() {
+            // The store still reads the half that was filled last.
+            self.half ^= 1;
+            let one = ledger::largest_expert(&self.shape);
+            let out = self.chosen.pairs.iter().enumerate().map(|(k, &(_, down))| {
+                let stage = down as usize / m.experts;
+                let from = Slice { buf: Buf::Experts(stage as u8), at: self.room.at(stage, self.slot[down as usize]), bytes: ledger::expert_bytes(&self.shape, stage) };
+                (from, Slice { buf: Buf::Leaving, at: (self.half * MOVING + k) as u64 * one, ..from })
+            });
+            let out: Vec<(Slice, Slice)> = out.collect();
+            self.chosen.out = self.exec.aside(&out).then_some(self.half);
+        }
+        Ok(())
+    }
+
     /// Everything given to the card is done, and what left VRAM is in RAM.
     pub(super) fn all_landed(&mut self) {
         self.exec.settle();
         self.landed.set(true);
+        self.free.set(true);
         self.store.copy_all();
     }
 
@@ -251,7 +305,7 @@ impl Nemo {
         loop {
             let up: Vec<u32> = moves.iter().filter_map(|m| m.comes).collect();
             let coming = self.exec.host(Slice { buf: Buf::Coming, at: 0, bytes: up.len() as u64 * one });
-            let Err(e) = packed(&self.store, &m, &up, coming.chunks_exact_mut(one as usize).collect()) else { return self.give(&moves) };
+            let Err(e) = packed(&self.store, &m, &up, coming.chunks_exact_mut(one as usize).collect()) else { return self.give(&moves, None) };
             moves.retain(|it| !it.comes.is_some_and(|up| self.recent.of(up) == 0.0 && unsound(&self.store, &m, up).is_some()));
             if moves.len() == up.len() {
                 return Err(e);
@@ -260,8 +314,8 @@ impl Nemo {
     }
 
     /// Gives moves to the card, `MOVING` at most, whose comers lie in `Buf::Coming` in this order: from the next run on the slots are as they
-    /// say, and what goes is on its way to RAM.
-    pub(super) fn give(&mut self, moves: &[Move]) -> io::Result<()> {
+    /// say, and what goes is on its way to RAM. With `out` all that go lie in that half of `Buf::Leaving` already, in this order.
+    pub(super) fn give(&mut self, moves: &[Move], out: Option<usize>) -> io::Result<()> {
         if moves.is_empty() {
             return Ok(());
         }
@@ -272,8 +326,11 @@ impl Nemo {
             let there = Slice { at: self.room.at(m.stage, m.slot), ..place(Buf::Experts(m.stage as u8), 0, m.stage) };
             if let Some(down) = m.goes {
                 self.slot[down as usize] = NONE;
-                copies.push((there, place(Buf::Leaving, k, m.stage)));
-                gone.push((down, place(Buf::Leaving, k, m.stage)));
+                let to = place(Buf::Leaving, out.unwrap_or(0) * MOVING + k, m.stage);
+                gone.push((down, to));
+                if out.is_none() {
+                    copies.push((there, to));
+                }
             }
             if let Some(up) = m.comes {
                 self.slot[up as usize] = m.slot;
@@ -282,8 +339,13 @@ impl Nemo {
                 self.store.give(up);
             }
         }
-        self.landed.set(false);
-        self.exec.copy(&copies);
+        self.landed.set(out.is_some());
+        self.free.set(false);
+        self.half = out.unwrap_or(0);
+        match out {
+            Some(_) => self.exec.copy_late(&copies),
+            None => self.exec.copy(&copies),
+        }
         let mut stages: Vec<usize> = moves.iter().map(|m| m.stage).collect();
         stages.sort_unstable();
         stages.dedup();
@@ -292,6 +354,7 @@ impl Nemo {
             // None left a place in RAM: the store may have to put one that goes there in order to let go of it for the next.
             self.exec.settle();
             self.landed.set(true);
+            self.free.set(true);
         }
         self.stats.moves += coming;
         self.cpu.to_turn(&self.shape.moe, &self.store, gone.iter().map(|&(down, _)| down));

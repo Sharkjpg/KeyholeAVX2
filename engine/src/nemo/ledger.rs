@@ -1,11 +1,11 @@
 //! Every buffer's bytes, what they come to in VRAM, and how many experts there is room for beside them.
 
-use super::plan::{Buf, Slice, goes_long, Sizes, Tensor, JOINT_BYTES, MOVING, PLACES, UNIFORM};
+use super::plan::{Buf, Slice, goes_long, Sizes, Tensor, JOINT_BYTES, MOVING, PLACES, SHORT, UNIFORM};
 use super::shape::{Ffn, Mixer, Shape};
 use crate::nemo_kernels::carry::BEFORE;
 use crate::nemo_kernels::delta::COPIES;
 use crate::nemo_kernels::products::{self, Part, Weights};
-use crate::nemo_kernels::{attention, by_expert, experts, host_words, picked_words};
+use crate::nemo_kernels::{attention, by_expert, experts, few, host_words, picked_words};
 
 /// VRAM beside the buffers: tables, command memory, what the driver keeps of its own. Not measured.
 pub const COMMANDS: u64 = 150_000_000;
@@ -142,11 +142,16 @@ pub fn bytes(shape: &Shape, sizes: &Sizes, buf: Buf) -> u64 {
         Hidden => sizes.chunk * m.used * m.ff,
         HostIn => rows * host_words(m.latent, m.used),
         HostLogits => logit_rows(sizes) * shape.vocab,
+        Logits => SHORT.min(sizes.rows) * shape.vocab,
+        Tops => SHORT.min(sizes.rows) * few::spans(shape.vocab),
+        Few => SHORT.min(sizes.rows) * few::words(shape.vocab),
         Record if !sizes.record => 0,
         Record => {
             let last = kept(shape, sizes, Kept::Picks(shape.stages.len() - 1));
             return last.at + last.bytes;
         }
+        // Two halves by turns: those that go now, and those of the trades before on their way into the store.
+        Leaving if sizes.aside => return 2 * MOVING as u64 * largest_expert(shape),
         Leaving | Coming => return MOVING as u64 * largest_expert(shape),
         Passing if sizes.direct => 0,
         // An expert sent keeps its slot of the scratch longer than its place here.
@@ -185,7 +190,7 @@ pub fn bytes(shape: &Shape, sizes: &Sizes, buf: Buf) -> u64 {
 pub fn buffers(shape: &Shape, sizes: &Sizes) -> Vec<Buf> {
     use Buf::*;
     let mut all = vec![Pos, Embed, Streams, X, R, Y, Wide, Mid, U, V, IdxQuery, IdxWeight, Chosen, Logit, Z, Picked, Outs, Sum];
-    all.extend([Keys, Soft, Total, Classes, Hidden, HostIn, Back, HostLogits, Record, Leaving, Coming, Passing, Lists, Scratch, Joints, EndNorm, Output, Seen, Slots, Sink]);
+    all.extend([Keys, Soft, Total, Classes, Hidden, HostIn, Back, HostLogits, Logits, Tops, Few, Record, Leaving, Coming, Passing, Lists, Scratch, Joints, EndNorm, Output, Seen, Slots, Sink]);
     for b in shape.all_blocks() {
         let n = b as u8;
         all.extend([State(n), Window(n), K(n), Values(n), I(n)]);
@@ -202,7 +207,7 @@ pub fn buffers(shape: &Shape, sizes: &Sizes) -> Vec<Buf> {
 /// Whether a buffer lies in VRAM, which the CPU writes too where the card lets it (`Coming`); the others are RAM that both
 /// processors see.
 pub fn in_vram(buf: Buf) -> bool {
-    !matches!(buf, Buf::Embed | Buf::HostIn | Buf::Back | Buf::HostLogits | Buf::Record | Buf::Leaving | Buf::Passing | Buf::Lists)
+    !matches!(buf, Buf::Embed | Buf::HostIn | Buf::Back | Buf::HostLogits | Buf::Few | Buf::Record | Buf::Leaving | Buf::Passing | Buf::Lists)
 }
 
 /// VRAM that everything but the experts takes.
@@ -223,7 +228,7 @@ mod tests {
     use crate::gguf;
 
     fn sizes(ctx: usize) -> Sizes {
-        Sizes { ctx, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, round: 64, chunk: 128, logits: 16, experts: apart(&Shape::nano(), 97), floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false }
+        Sizes { ctx, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: apart(&Shape::nano(), 97), floats: Weights::Bf16, shapes: Default::default(), list: 1 << 16, seen: 2048, record: false }
     }
 
     /// The sizes worked out apart from this file, by tensor and by row, for the real model.
@@ -258,7 +263,7 @@ mod tests {
     }
 
     /// 15.42 GB of VRAM with 0.6 GB left to other programs. What stands beside the experts was reckoned apart from this file
-    /// from the same sizes, with the fixed weights as 4,504.1 MB and without the tables of a few KB.
+    /// from the same sizes, with the fixed weights as 4,504.1 MB and without the tables of a few KB; the logits of a short run came later.
     #[test]
     fn experts_beside_everything() {
         let shape = Shape::nano();
@@ -266,7 +271,7 @@ mod tests {
             let s = sizes(ctx);
             // Outside the tests twice as many are on their way in.
             assert_eq!(slots(&shape, 14_820_000_000 - (8 - MOVING as u64) * 3_342_336 - beside(&shape, &s)), a_stage, "{ctx}");
-            let keys = ctx as u64 * 20_480 + MOVING as u64 * 3_342_336; // and the experts on their way in
+            let keys = ctx as u64 * 20_480 + MOVING as u64 * 3_342_336 + 4 * 1_048_576; // and the experts on their way in, and those logits
             assert!((beside(&shape, &s) - keys).abs_diff(reckoned) < 200_000, "{ctx}: {}", beside(&shape, &s) - keys);
         }
         assert_eq!(slots(&shape, 1 << 20), 0);

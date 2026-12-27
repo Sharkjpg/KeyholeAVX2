@@ -92,6 +92,8 @@ pub fn half(m: Moe, of: Two, down: bool, shape: Shape) -> Kernel {
             if down { "pick" } else { "group.x" }
         ),
         write: "        y[pick * ROWS + r] = #END#;\n",
+        vector: "",
+        there: "",
     });
     Kernel {
         name: format!("experts {name} {of:?} {rows}x{cols} {used}"),

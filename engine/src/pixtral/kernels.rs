@@ -1,12 +1,12 @@
 //! The picture encoder's own GPU kernels, each beside its twin, as `crate::nemo_kernels` has the text model's. Its matrix products
-//! and the last step of its attention are that module's as they are (`products::product`, `attention::join`).
+//! are that module's as they are (`products::product`).
 //!
 //! ```text
 //! NORM(x, w)   f = rsqrt(fma(V(x, x), 1/width, eps))        out = mul(mul(x, f), w)
 //! TURN         for a pair (a, b) of neighbours, c and s from the table:   a' = fma(a, c, mul(-b, s))   b' = fma(a, s, mul(b, c))
 //! ATTENTION    z_j = mul(C(q_h, k_jh), 1/sqrt(head))        e_j = exp(sub(z_j, the greatest z))        t = recip(V(e, 1))
 //!              c_m = the sum over j = m, m + 4, m + 8, ... of e_j v_jh by a fused multiply-add from +0, m = 0 .. 3
-//!              (join) a_h = mul(add(add(c_0, c_2), add(c_1, c_3)), t)
+//!              a_h = mul(add(add(c_0, c_2), add(c_1, c_3)), t)
 //! GATED        mul(silu(gate), up)
 //! ADDED        add(x, u)
 //! GATHERED     m[token][4 c + 2 i + j] = y[patch (2 row + i, 2 column + j)][c]
@@ -18,20 +18,32 @@
 //! multiple of 4, and `Pos` says of it: `pos` the patch (of `gathered` the token) of row 0, `count` the rows served, `copy`
 //! the picture's patches, `to` its patches across.
 //!
-//! In `scores` and `values` a thread is a row, and all threads of a workgroup read the same keys or values, at places that do not
-//! depend on the thread: the driver reads them once for all of them.
+//! **What a thread is.** In `scores` a thread has four keys, in `values` two of a head's numbers, for some rows at a time whose queries or
+//! e stand at places that do not depend on the thread: the driver reads those once for all threads of a subgroup. What a thread reads for
+//! itself, a number of its keys or its two of a value, stands beside what its neighbours read, so that a subgroup's load is whole
+//! cache lines: the keys are laid for it (`turn`). And it asks for the next ones all at once, for these kernels wait for the memory more
+//! than for their sums. The other way round, a thread a row, `values` read the whole table of e once for every 16 of a head's
+//! numbers. A full HD picture of 6,032 patches, ms in all of its blocks (RX 7900 GRE, `KEYHOLE_VISION_PROFILE=1 engine vision`):
+//!
+//! | | a thread a row, rounds of 64 | as it is, rounds of 80 |
+//! |---|---|---|
+//! | scores | 709 | 335 |
+//! | softmax | 174 | 151 |
+//! | sums of values | 1,343 | 448 |
 
 use crate::functions::{exp, hex, recip, rsqrt, silu, wgsl};
 use crate::nemo_kernels::{Access, Bound, Kernel, POS, WHOLE_V, fast, sum_v};
 use std::sync::Arc;
 
-/// Rows a workgroup of `scores` and of `values` takes, keys a workgroup of `scores` takes (64 of them took 351 ms of a screenshot for 255
-/// on an RX 7900 GRE), and the classes of a value's sum.
-const ROWS: usize = 64;
+/// Keys that lie side by side, number by number, and that a workgroup of `scores` takes; the rows it takes; and the numbers of a
+/// head that it asks for at once.
 const KEYS: usize = 256;
+const ROWS: usize = 16;
+const AHEAD: usize = 8;
+/// The classes of a value's sum; the rows that a workgroup of `values` takes, and the fours of patches that it asks for at once.
 const CLASSES: usize = 4;
-/// Vec4s of a head's values that a workgroup of `values` takes, at most.
-const PART: usize = 4;
+const PAIR: usize = 2;
+const FOURS: usize = 8;
 
 /// A kernel's text: `Pos`, the functions, its sizes as constants, then `body`.
 fn text(sizes: &[(&str, usize)], numbers: &[(&str, f32)], body: &[&str]) -> String {
@@ -48,6 +60,18 @@ fn root(head: usize) -> f32 {
 fn quarter(n: usize) -> usize {
     assert!(n % 4 == 0 && n > 0, "whole vec4s");
     n / 4
+}
+
+fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
+    (0..n).map(line).collect()
+}
+
+/// Where the first number of key `p` lies among `n` laid keys of `width` numbers, `h` being its head of `head` numbers, and how far on
+/// the next one is. `KEYS` keys, and the last ones that are fewer, lie as [head][number][key].
+fn laid(p: usize, n: usize, width: usize, h: usize, head: usize) -> (usize, usize) {
+    let block = p / KEYS * KEYS;
+    let keys = KEYS.min(n - block);
+    (block * width + h * head * keys + p - block, keys)
 }
 
 /// NORM of each row.
@@ -106,58 +130,80 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 }
 ";
 
-/// TURN of the queries and keys of a picture's patches, in place.
+/// TURN of the queries and keys of some of a picture's patches, whole fours of them: the queries in place, the keys laid as `scores`
+/// reads them.
 ///
 /// | binding | holds | |
 /// |---|---|---|
 /// | 0 | `Pos` | uniform |
 /// | 1 | the table of `size::turns`, [place][head] | read |
 /// | 2 | q, [row][heads][head] | write (read too) |
-/// | 3 | k, [row][heads][head] | write (read too) |
+/// | 3 | k, [row][heads][head] | read |
+/// | 4 | all keys of the picture, laid: [`KEYS` of them][heads][head][key] | write |
 ///
-/// Dispatch `groups_by_element(heads * head, rows)`.
+/// Dispatch `turn_groups`.
 pub fn turn(heads: usize, head: usize) -> Kernel {
     use Access::*;
     assert!(head % 8 == 0, "whole vec4s for the row's half of a head and for the column's");
     let width = heads * head;
     let twin = move |b: &Bound, _: [u32; 3]| {
         let pos = b.pos();
-        crate::cpu::run(pos.count as usize, &|row| {
-            let p = pos.pos as usize + row;
-            let of = |place: usize| &b.f32s(1)[place * head..][..head];
-            let (down, across) = (of(p / pos.to as usize), of(p % pos.to as usize));
-            for binding in [2, 3] {
-                // Safety: each task writes its own row.
-                let v = unsafe { b.f32s_mut(binding, row * width..(row + 1) * width) };
-                fast(|| {
-                    for v in v.chunks_exact_mut(head) {
-                        let table = down[..head / 2].iter().chain(&across[head / 2..]).copied().collect::<Vec<f32>>();
-                        for (v, t) in v.chunks_exact_mut(2).zip(table.chunks_exact(2)) {
-                            let (a, b) = (v[0], v[1]);
-                            v[0] = a.mul_add(t[0], -b * t[1]);
-                            v[1] = a.mul_add(t[1], b * t[0]);
-                        }
-                    }
-                });
+        assert!(pos.pos % 4 == 0 && pos.count % 4 == 0, "whole fours of patches");
+        crate::cpu::run(pos.count as usize / 4 * heads, &|task| {
+            let (first, h) = (4 * (task / heads), task % heads);
+            let mut keys = vec![[0f32; 4]; head];
+            for i in 0..4 {
+                let p = pos.pos as usize + first + i;
+                let of = |place: usize| &b.f32s(1)[place * head..][..head];
+                let (down, across) = (of(p / pos.to as usize), of(p % pos.to as usize));
+                let turned = |v: &[f32], e: usize| {
+                    let (t, of) = (if e < head / 2 { down } else { across }, e / 2 * 2);
+                    if e % 2 == 0 { v[of].mul_add(t[of], -v[of + 1] * t[of + 1]) } else { v[of].mul_add(t[of + 1], v[of + 1] * t[of]) }
+                };
+                let at = (first + i) * width + h * head;
+                // Safety: this row's head is this task's alone.
+                let q = unsafe { b.f32s_mut(2, at..at + head) };
+                let (was, k) = (q.to_vec(), &b.f32s(3)[at..][..head]);
+                fast(|| (0..head).for_each(|e| (q[e], keys[e][i]) = (turned(&was, e), turned(k, e))));
             }
+            let (at, next) = laid(pos.pos as usize + first, pos.copy as usize, width, h, head);
+            // Safety: these four keys' numbers are this task's alone.
+            keys.iter().enumerate().for_each(|(e, four)| unsafe { b.f32s_mut(4, at + e * next..at + e * next + 4) }.copy_from_slice(four));
         });
     };
+    let body = TURN
+        .replace("TURNED\n", &lines(4, |i| {
+            format!("        let k{i} = turned(k[(first + {i}u) * ROW + group.x * EACH + e], p + {i}u, e);\n")
+        }))
+        .replace("WRITES\n", &lines(4, |i| {
+            let e = ["x", "y", "z", "w"][i];
+            format!("        keys[to + (4u * e + {i}u) * fours] = vec4<f32>(k0.{e}, k1.{e}, k2.{e}, k3.{e});\n")
+        }));
     Kernel {
         name: format!("picture turn {heads}x{head}"),
-        text: text(&[("ROW", quarter(width)), ("EACH", quarter(head))], &[], &[TURN]),
+        text: text(&[("ROW", quarter(width)), ("EACH", quarter(head)), ("KEYS", KEYS), ("THREADS", KEYS / 4)], &[], &[&body]),
         constants: vec![],
-        access: vec![Uniform, Read, Write, Write],
+        access: vec![Uniform, Read, Write, Read, Write],
         twin: Arc::new(twin),
     }
 }
 
-/// A vec4 of the table is the cosine and sine of one pair and those of the next, as a vec4 of a head is the one pair and the next.
+/// (heads, groups of `KEYS` rows, 1).
+pub fn turn_groups(heads: usize, rows: usize) -> [u32; 3] {
+    [heads as u32, rows.div_ceil(KEYS) as u32, 1]
+}
+
+/// A workgroup has a head of `KEYS` rows. For the queries its threads stand side by side in the rows, for the keys each has four rows of its
+/// own. A vec4 of the table is the cosine and sine of one pair and those of the next, as a vec4 of a head is the one pair and the next.
 const TURN: &str = "
 @group(0) @binding(1) var<storage, read> table: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> q: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> k: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> k: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> keys: array<vec4<f32>>;
 
-fn turned(v: vec4<f32>, t: vec4<f32>) -> vec4<f32> {
+// Vec4 e of patch p's head.
+fn turned(v: vec4<f32>, p: u32, e: u32) -> vec4<f32> {
+    let t = table[select(p % pp.to, p / pp.to, e < EACH / 2u) * EACH + e];
     return vec4<f32>(
         fma(v.x, t.x, mul_(-v.y, t.y)),
         fma(v.x, t.y, mul_(v.y, t.x)),
@@ -166,18 +212,27 @@ fn turned(v: vec4<f32>, t: vec4<f32>) -> vec4<f32> {
     );
 }
 
-@compute @workgroup_size(256)
+@compute @workgroup_size(THREADS)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let i = group.x * 256u + lane;
-    if (i >= ROW) {
+    for (var i = lane; i < KEYS * EACH; i += THREADS) {
+        let row = group.y * KEYS + i / EACH;
+        if (row < pp.count) {
+            let at = row * ROW + group.x * EACH + i % EACH;
+            q[at] = turned(q[at], pp.pos + row, i % EACH);
+        }
+    }
+    let first = group.y * KEYS + 4u * lane;
+    if (first >= pp.count) {
         return;
     }
-    let p = pp.pos + group.y;
-    let e = i % EACH;
-    let t = table[select(p % pp.to, p / pp.to, e < EACH / 2u) * EACH + e];
-    let at = group.y * ROW + i;
-    q[at] = turned(q[at], t);
-    k[at] = turned(k[at], t);
+    let p = pp.pos + first;
+    let block = p / KEYS * KEYS;
+    let fours = min(KEYS, pp.copy - block) / 4u;
+    let to = block * ROW + group.x * (4u * EACH) * fours + (p - block) / 4u;
+    for (var e = 0u; e < EACH; e++) {
+TURNED
+WRITES
+    }
 }
 ";
 
@@ -187,21 +242,21 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 /// |---|---|---|
 /// | 0 | `Pos` | uniform |
 /// | 1 | q, [row][heads][head] | read |
-/// | 2 | k, [the picture's patch][heads][head] | read |
+/// | 2 | the picture's keys as `turn` lays them | read |
 /// | 3 | z, [row][heads][the picture's patches] | write |
 ///
 /// Dispatch `scores_groups`.
 pub fn scores(heads: usize, head: usize) -> Kernel {
     use Access::*;
+    assert!(head % AHEAD == 0);
     let (width, by) = (heads * head, root(head));
-    let own: String = (0..quarter(head)).map(|d| format!("    let q{d} = q[own + {d}u];\n")).collect();
-    let chain: String = (0..head / 4)
-        .map(|d| {
-            let keys: String = ["a", "b", "c", "d"].iter().enumerate().map(|(i, name)| format!("            let {name} = k[key + {i}u * ROW + {d}u];\n")).collect();
-            let sums: String = ["x", "y", "z", "w"].iter().map(|e| format!("            s = fma(vec4<f32>(q{d}.{e}), vec4<f32>(a.{e}, b.{e}, c.{e}, d.{e}), s);\n")).collect();
-            format!("        {{\n{keys}{sums}        }}\n")
-        })
-        .collect();
+    let first = lines(ROWS, |r| format!("    let row{r} = min(first + {r}u, pp.count - 1u);\n    let q{r} = row{r} * ROW + group.z * EACH;\n    var s{r} = vec4<f32>();\n"));
+    let mut next = lines(AHEAD, |i| format!("        let k{i} = k[key + (d + {i}u) * fours];\n"));
+    for v in 0..AHEAD / 4 {
+        next += &lines(ROWS, |r| format!("        let q{r}_{v} = q[q{r} + d / 4u + {v}u];\n"));
+        next += &lines(4, |e| lines(ROWS, |r| format!("        s{r} = fma(vec4<f32>(q{r}_{v}.{}), k{}, s{r});\n", ["x", "y", "z", "w"][e], 4 * v + e)));
+    }
+    let writes = lines(ROWS, |r| format!("    if (first + {r}u < pp.count) {{\n        z[(row{r} * HEADS + group.z) * (pp.copy / 4u) + block / 4u + lane] = mul4_(s{r}, vec4<f32>(ROOT));\n    }}\n"));
     let twin = move |b: &Bound, _: [u32; 3]| {
         let n = b.pos().copy as usize;
         crate::cpu::run(b.pos().count as usize * heads, &|task| {
@@ -209,52 +264,56 @@ pub fn scores(heads: usize, head: usize) -> Kernel {
             let q = &b.f32s(1)[row * width + h * head..][..head];
             // Safety: this row's head is this task's alone.
             let z = unsafe { b.f32s_mut(3, task * n..(task + 1) * n) };
+            z.fill(0.0);
             fast(|| {
-                for (j, z) in z.chunks_exact_mut(4).enumerate() {
-                    let key = |i: usize| &b.f32s(2)[(4 * j + i) * width + h * head..][..head];
-                    let (k, mut s) = ([key(0), key(1), key(2), key(3)], [0f32; 4]);
-                    for (e, q) in q.iter().enumerate() {
-                        (0..4).for_each(|i| s[i] = q.mul_add(k[i][e], s[i]));
+                for (i, z) in z.chunks_mut(KEYS).enumerate() {
+                    let (at, keys) = laid(i * KEYS, n, width, h, head);
+                    for (q, k) in q.iter().zip(b.f32s(2)[at..].chunks_exact(keys)) {
+                        z.iter_mut().zip(k).for_each(|(z, k)| *z = q.mul_add(*k, *z));
                     }
-                    (0..4).for_each(|i| z[i] = s[i] * by);
+                    z.iter_mut().for_each(|z| *z *= by);
                 }
             });
         });
     };
     Kernel {
         name: format!("picture scores {heads}x{head}"),
-        text: text(&[("HEADS", heads), ("ROW", quarter(width)), ("EACH", quarter(head)), ("ROWS", ROWS), ("KEYS", KEYS)], &[("ROOT", by)], &[&SCORES.replace("OWN\n", &own).replace("CHAIN\n", &chain)]),
+        text: text(
+            &[("HEADS", heads), ("ROW", quarter(width)), ("EACH", quarter(head)), ("ROWS", ROWS), ("KEYS", KEYS), ("THREADS", KEYS / 4), ("AHEAD", AHEAD)],
+            &[("ROOT", by)],
+            &[&SCORES.replace("FIRST\n", &first).replace("NEXT\n", &next).replace("WRITES\n", &writes)],
+        ),
         constants: vec![],
         access: vec![Uniform, Read, Read, Write],
         twin: Arc::new(twin),
     }
 }
 
-/// (stretches of `KEYS` keys, heads, groups of `ROWS` rows).
+/// (groups of `ROWS` rows, stretches of `KEYS` keys, heads): those that read the same keys run at the same time.
 pub fn scores_groups(heads: usize, rows: usize, patches: usize) -> [u32; 3] {
-    [patches.div_ceil(KEYS) as u32, heads as u32, rows.div_ceil(ROWS) as u32]
+    [rows.div_ceil(ROWS) as u32, patches.div_ceil(KEYS) as u32, heads as u32]
 }
 
+/// A row past the last is the last again, and not written.
 const SCORES: &str = "
 @group(0) @binding(1) var<storage, read> q: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> k: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> z: array<vec4<f32>>;
 
-@compute @workgroup_size(ROWS)
+@compute @workgroup_size(THREADS)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let row = group.z * ROWS + lane;
-    let own = min(row, pp.count - 1u) * ROW + group.y * EACH;
-    let out = (row * HEADS + group.y) * (pp.copy / 4u);
-    let end = min((group.x + 1u) * KEYS, pp.copy);
-OWN
-    for (var j = group.x * KEYS; j < end; j += 4u) {
-        let key = j * ROW + group.y * EACH;
-        var s = vec4<f32>();
-CHAIN
-        if (row < pp.count) {
-            z[out + j / 4u] = mul4_(s, vec4<f32>(ROOT));
-        }
+    let first = group.x * ROWS;
+    let block = group.y * KEYS;
+    let fours = min(KEYS, pp.copy - block) / 4u;
+    if (lane >= fours) {
+        return;
     }
+    let key = block * ROW + group.z * (4u * EACH) * fours + lane;
+FIRST
+    for (var d = 0u; d < 4u * EACH; d += AHEAD) {
+NEXT
+    }
+WRITES
 }
 ";
 
@@ -321,77 +380,88 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 }
 ";
 
-/// The four class sums c.
+/// The values' sums in their four classes, joined.
 ///
 /// | binding | holds | |
 /// |---|---|---|
 /// | 0 | `Pos` | uniform |
 /// | 1 | e, [row][heads][the picture's patches] | read |
-/// | 2 | v, [the picture's patch][heads][head] | read |
-/// | 3 | c, [row][heads][4][head] | write |
+/// | 2 | t, [row][heads] | read |
+/// | 3 | v, [the picture's patch][heads][head] | read |
+/// | 4 | a, [row][heads][head] | write |
 ///
 /// Dispatch `values_groups`.
 pub fn values(heads: usize, head: usize) -> Kernel {
     use Access::*;
     let width = heads * head;
-    let part = PART.min(quarter(head));
-    assert!(head / 4 % part == 0, "whole parts of a head");
-    let each = |line: &dyn Fn(usize, usize) -> String| (0..CLASSES).flat_map(|m| (0..part).map(move |d| (m, d))).map(|(m, d)| line(m, d)).collect::<String>();
-    let body = VALUES
-        .replace("SUMS\n", &each(&|m, d| format!("    var c{m}_{d} = vec4<f32>();\n")))
-        .replace("READS\n", &each(&|m, d| format!("        let v{m}_{d} = v[value + {m}u * ROW + {d}u];\n")))
-        .replace("ADDS\n", &each(&|m, d| format!("        c{m}_{d} = fma(vec4<f32>(share.{}), v{m}_{d}, c{m}_{d});\n", ["x", "y", "z", "w"][m])))
-        .replace("WRITES\n", &each(&|m, d| format!("        out[to + {m}u * EACH + {d}u] = c{m}_{d};\n")));
+    let class = ["x", "y", "z", "w"];
+    let first = lines(PAIR, |r| format!("    let row{r} = min(first + {r}u, pp.count - 1u);\n    let e{r} = (row{r} * HEADS + group.x) * fours;\n") + &lines(CLASSES, |m| format!("    var c{r}_{m} = vec2<f32>();\n")));
+    let some = |fours: usize| {
+        lines(fours, |i| lines(CLASSES, |m| format!("        let v{i}_{m} = v[(4u * j + {}u) * ROW + own];\n", 4 * i + m)))
+            + &lines(PAIR, |r| lines(fours, |i| format!("        let e{r}_{i} = e[e{r} + j + {i}u];\n")))
+            + &lines(fours, |i| lines(CLASSES, |m| lines(PAIR, |r| format!("        c{r}_{m} = fma(vec2<f32>(e{r}_{i}.{}), v{i}_{m}, c{r}_{m});\n", class[m]))))
+    };
+    let joined = |r: usize, e: &str| format!("mul_(add_(add_(c{r}_0.{e}, c{r}_2.{e}), add_(c{r}_1.{e}, c{r}_3.{e})), t)");
+    let writes = lines(PAIR, |r| format!("    if (first + {r}u < pp.count) {{\n        let t = total[row{r} * HEADS + group.x];\n        a[row{r} * ROW + own] = vec2<f32>({}, {});\n    }}\n", joined(r, "x"), joined(r, "y")));
     let twin = move |b: &Bound, _: [u32; 3]| {
         let n = b.pos().copy as usize;
         crate::cpu::run(b.pos().count as usize * heads, &|at| {
-            let h = at % heads;
+            let (row, h) = (at / heads, at % heads);
+            let mut c = vec![0f32; CLASSES * head];
             // Safety: this row's head is this task's alone.
-            let c = unsafe { b.f32s_mut(3, at * CLASSES * head..(at + 1) * CLASSES * head) };
-            c.fill(0.0);
+            let a = unsafe { b.f32s_mut(4, row * width + h * head..row * width + (h + 1) * head) };
             fast(|| {
                 for (j, e) in b.f32s(1)[at * n..][..n].iter().enumerate() {
-                    let v = &b.f32s(2)[j * width + h * head..][..head];
+                    let v = &b.f32s(3)[j * width + h * head..][..head];
                     c[j % CLASSES * head..][..head].iter_mut().zip(v).for_each(|(c, v)| *c = e.mul_add(*v, *c));
+                }
+                for (i, a) in a.iter_mut().enumerate() {
+                    let c = |m: usize| c[m * head + i];
+                    *a = ((c(0) + c(2)) + (c(1) + c(3))) * b.f32s(2)[at];
                 }
             });
         });
     };
     Kernel {
         name: format!("picture values {heads}x{head}"),
-        text: text(&[("HEADS", heads), ("ROW", quarter(width)), ("EACH", quarter(head)), ("PART", part), ("ROWS", ROWS)], &[], &[&body]),
+        text: text(
+            &[("HEADS", heads), ("ROW", width / 2), ("THREADS", head / 2), ("ROWS", PAIR), ("AHEAD", FOURS)],
+            &[],
+            &[&VALUES.replace("FIRST\n", &first).replace("WHOLE\n", &some(FOURS)).replace("REST\n", &some(1)).replace("WRITES\n", &writes)],
+        ),
         constants: vec![],
-        access: vec![Uniform, Read, Read, Write],
+        access: vec![Uniform, Read, Read, Read, Write],
         twin: Arc::new(twin),
     }
 }
 
-/// (parts of a head's numbers, heads, groups of `ROWS` rows).
-pub fn values_groups(heads: usize, head: usize, rows: usize) -> [u32; 3] {
-    [(head / 4).div_ceil(PART) as u32, heads as u32, rows.div_ceil(ROWS) as u32]
+/// (heads, groups of `PAIR` rows, 1): the heads by turns, for groups that all read the same values wait for one another: 24 ms a block for 15
+/// on a full HD picture.
+pub fn values_groups(heads: usize, rows: usize) -> [u32; 3] {
+    [heads as u32, rows.div_ceil(PAIR) as u32, 1]
 }
 
+/// A row past the last is the last again, and not written.
 const VALUES: &str = "
-@group(0) @binding(1) var<storage, read> soft: array<vec4<f32>>;
-@group(0) @binding(2) var<storage, read> v: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> out: array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read> e: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> total: array<f32>;
+@group(0) @binding(3) var<storage, read> v: array<vec2<f32>>;
+@group(0) @binding(4) var<storage, read_write> a: array<vec2<f32>>;
 
-@compute @workgroup_size(ROWS)
+@compute @workgroup_size(THREADS)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let row = group.z * ROWS + lane;
-    let own = (min(row, pp.count - 1u) * HEADS + group.y) * (pp.copy / 4u);
-    let part = group.y * EACH + group.x * PART;
-SUMS
-    for (var j = 0u; j < pp.copy; j += 4u) {
-        let share = soft[own + j / 4u];
-        let value = j * ROW + part;
-READS
-ADDS
+    let fours = pp.copy / 4u;
+    let first = group.y * ROWS;
+    let own = group.x * THREADS + lane; // the thread's two numbers of a row
+FIRST
+    var j = 0u; // four patches
+    for (; j + AHEAD <= fours; j += AHEAD) {
+WHOLE
     }
-    if (row < pp.count) {
-        let to = (row * HEADS + group.y) * 4u * EACH + group.x * PART;
+    for (; j < fours; j++) {
+REST
+    }
 WRITES
-    }
 }
 ";
 
@@ -635,9 +705,15 @@ mod tests {
         holds(vec![case(64, 1.0), case(256, 1e-4), case(2048, 3.0), case(2048, 5e4), case(4096, 1.0)]);
     }
 
+    /// Where number `i` of key `p`'s row stands among `n` laid keys: whole stretches of 256 keys before it, then the numbers of its own.
+    fn laid_at(p: usize, i: usize, n: usize, width: usize) -> usize {
+        let first = p - p % 256;
+        first * width + i * (n - first).min(256) + p - first
+    }
+
     #[test]
     fn turned_by_row_and_column() {
-        let case = |heads: usize, head: usize, across: usize, first: usize, rows: usize| {
+        let case = |heads: usize, head: usize, across: usize, n: usize, first: usize, rows: usize| {
             let (width, table) = (heads * head, turns(110, head, 10000.0));
             let (q, k) = (numbers(3, rows * width, 5.0), numbers(4, rows * width, 5.0));
             let turned = |v: &[f32]| (0..v.len()).map(|i| {
@@ -646,17 +722,21 @@ mod tests {
                 let (c, s) = (table[place * head + e / 2 * 2], table[place * head + e / 2 * 2 + 1]);
                 if e % 2 == 0 { v[i].mul_add(c, -v[i + 1] * s) } else { v[i - 1].mul_add(s, v[i] * c) }
             }).collect::<Vec<f32>>();
-            let want = vec![(2, turned(&q)), (3, turned(&k))];
-            Case { kernel: turn(heads, head), room: Room::new(pos(first, rows, 0, across), [floats(&table), floats(&q), floats(&k)]), groups: groups_by_element(width, rows), want }
+            // The keys of these rows in their places, and the places of the others as they were.
+            let mut keys = vec![f32::from_bits(7); n * width];
+            turned(&k).iter().enumerate().for_each(|(i, v)| keys[laid_at(first + i / width, i % width, n, width)] = *v);
+            let want = vec![(2, turned(&q)), (4, keys)];
+            Case { kernel: turn(heads, head), room: Room::new(pos(first, rows, n, across), [floats(&table), floats(&q), floats(&k), blank(n * width)]), groups: turn_groups(heads, rows), want }
         };
-        holds(vec![case(4, 16, 6, 0, 24), case(8, 8, 2, 3, 5), case(16, 128, 110, 109, 5), case(16, 128, 32, 60, 70)]);
+        holds(vec![case(4, 16, 6, 24, 0, 24), case(8, 8, 2, 16, 4, 8), case(16, 128, 110, 220, 108, 8), case(4, 16, 20, 300, 60, 240), case(16, 128, 32, 1024, 0, 1024)]);
     }
 
-    /// Scores, their softmax and the classes on the same made-up patches, as many as stand at an edge of a workgroup or of order V.
+    /// Scores, their softmax and the values' sums on the same made-up patches, as many as stand at an edge of a workgroup, of the laid
+    /// keys or of order V.
     #[test]
     fn attention_over_all_patches() {
         let mut cases = vec![];
-        for (heads, head, n, rows) in [(4, 16, 4, 4), (2, 8, 60, 16), (4, 16, 64, 64), (16, 128, 68, 16), (4, 16, 1020, 68), (16, 128, 1028, 65), (2, 32, 4100, 3)] {
+        for (heads, head, n, rows) in [(4, 16, 4, 4), (2, 8, 60, 16), (4, 16, 64, 64), (16, 128, 68, 16), (4, 16, 256, 5), (4, 16, 1020, 68), (16, 128, 1028, 81), (2, 32, 4100, 3)] {
             let width = heads * head;
             let own = |v: &[f32], p: usize, h: usize| v[p * width + h * head..][..head].to_vec();
             let (mut q, k, v) = (numbers(5, rows * width, 2.0), numbers(6, n * width, 2.0), numbers(7, n * width, 300.0));
@@ -671,14 +751,16 @@ mod tests {
                 z.iter().map(move |z| functions::exp(z - most)).collect::<Vec<_>>()
             }).collect();
             let t: Vec<f32> = e.chunks(n).map(|e| functions::recip(total(e))).collect();
-            let c: Vec<f32> = each.iter().enumerate().flat_map(|(at, &(_, h))| {
-                let (e, v, own) = (&e, &v, &own);
-                (0..4 * head).map(move |i| (i / head..n).step_by(4).fold(0f32, |s, j| e[at * n + j].mul_add(own(v, j, h)[i % head], s))).collect::<Vec<_>>()
+            let a: Vec<f32> = each.iter().enumerate().flat_map(|(at, &(_, h))| {
+                let c: Vec<f32> = (0..4 * head).map(|i| (i / head..n).step_by(4).fold(0f32, |s, j| e[at * n + j].mul_add(own(&v, j, h)[i % head], s))).collect();
+                (0..head).map(|i| ((c[i] + c[2 * head + i]) + (c[head + i] + c[3 * head + i])) * t[at]).collect::<Vec<_>>()
             }).collect();
+            let mut keys = vec![0f32; n * width];
+            k.iter().enumerate().for_each(|(i, v)| keys[laid_at(i / width, i % width, n, width)] = *v);
             let pos = pos(9, rows, n, 2);
-            cases.push(Case { kernel: scores(heads, head), room: Room::new(pos, [floats(&q), floats(&k), blank(each.len() * n)]), groups: scores_groups(heads, rows, n), want: vec![(3, z.clone())] });
-            cases.push(Case { kernel: soft(heads), room: Room::new(pos, [floats(&z), blank(each.len())]), groups: [heads as u32, rows as u32, 1], want: vec![(1, e.clone()), (2, t)] });
-            cases.push(Case { kernel: values(heads, head), room: Room::new(pos, [floats(&e), floats(&v), blank(each.len() * 4 * head)]), groups: values_groups(heads, head, rows), want: vec![(3, c)] });
+            cases.push(Case { kernel: scores(heads, head), room: Room::new(pos, [floats(&q), floats(&keys), blank(each.len() * n)]), groups: scores_groups(heads, rows, n), want: vec![(3, z.clone())] });
+            cases.push(Case { kernel: soft(heads), room: Room::new(pos, [floats(&z), blank(each.len())]), groups: [heads as u32, rows as u32, 1], want: vec![(1, e.clone()), (2, t.clone())] });
+            cases.push(Case { kernel: values(heads, head), room: Room::new(pos, [floats(&e), floats(&t), floats(&v), blank(rows * width)]), groups: values_groups(heads, rows), want: vec![(4, a)] });
         }
         holds(cases);
     }

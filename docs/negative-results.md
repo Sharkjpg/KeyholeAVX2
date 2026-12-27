@@ -433,11 +433,26 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | A prompt's piece of 180 to 1,023 tokens read by the faster of two pure ways, all of VRAM's missing experts on the CPU or all over the link, as a load learns it from its own runs | measured | replaced | 605 tokens in 1.14 and 1.17 s; in 0.76 with those that few positions picked on the CPU and the others over the link ([nemochonk.md](nemochonk.md#10-how-a-run-is-carried-out)) | 2026-12-26 |
 | 96 places for experts of a long run in VRAM in place of 48, a helping waiting for all of them | measured | no gain | 687 tokens in 1.01 s for 0.97 with 48 places and helpings of a third of them | 2026-12-26 |
 | The commands behind a stage of a long run made while its picks are waited for, not at the stage's end | measured | no gain | 981 tok/s for 1,014 and 1,024 on 1,060 tokens, though the card stood still for 1.3 ms a stage there | 2026-12-26 |
-| Experts that leave VRAM before a prompt put back in place in RAM by all threads in place of one | measured | no gain | 127 of them in 50.5 ms for 52 to 53.6 | 2026-12-26 |
+| Experts that leave VRAM before a prompt put back in place in RAM by all threads in place of one | measured | no gain | 127 of them in 50.5 ms for 52 to 53.6; with their pages brought in by all threads too, 379 in 128 and 129 ms for 136 and 154 | 2026-12-26 |
+| A page looked at drawn at seven eighths, 1,000 picture tokens for 1,334 | measured | not taken | 16 of 576 small numbers written down wrong for 8; a picture encoded in 2.1 s for 3.15 | 2026-12-26 |
 | The same attention kernels for rounds of few rows as for rounds of 64 | measured | not taken | 61.7 us for 33.1 at one row, 106.8 for 121.1 at 32 | 2026-12-26 |
 | Two or more rows of the attention's scores a thread, or two keys | measured | no gain | 60.7 to 78 us a round for 65.4; 70 with two keys | 2026-12-26 |
+| A picture's attention one head at a time, its shares through workgroup memory, or its scores with a thread a key over keys as they lie | measured | lost | 34.2 ms a block for 28.1; 13.7 for 10.9; 63 to 101 for 8.2 | 2026-12-26 |
 | All four units of a sum asked for at once in products of rows of 4,096 weights | measured | lost | 2,981 us for 1,377 with two at a time (3,072 rows in Q8_0, 1,024 positions) | 2026-12-26 |
+| A long run's products on the card's matrix units, each number of the input as two halves of 16 bits | measured | not taken | 12.2 T multiply-adds a second at best for 10.2 to 10.7 in f32 that day and 11.5 to 12.1 since, the mean error 1.6 to 1.8 times as large | 2026-12-27 |
+| A long run's experts by expert with each weight decoded once for 64 positions | measured | lost | the last matrix 5.4 to 6.5 T multiply-adds a second for 8.5 to 9.7; the first 10.0 to 11.1 for 9.8 to 10.9, and 7.4 to 8.3 for 9.9 to 10.9 where 32 positions picked an expert | 2026-12-27 |
+| Columns of 64 of an expert's positions in place of 16 | measured | no gain | within 5% either way in eight pairs of runs | 2026-12-27 |
+| Sixteen subgroups a workgroup for eight in an expert's last matrix, each with half of the sums | measured | not taken | IQ3_XXS 0.329 us a position for 0.350, IQ3_S 0.342 for 0.316 and 0.334, IQ2_S 0.565 for 0.485 at 16 positions an expert | 2026-12-27 |
+| The hidden values of a long run's helpings in two buffers in turn, so that one begins while the one before ends | measured | no gain | eight helpings 6.54 and 6.56 ms for 6.64 and 6.53 (`kbench nemo helpings`, IQ3_S) | 2026-12-27 |
+| Vectors of 4,096 numbers 256 bytes to 2 KB further apart in memory | measured | no gain | 1,242 to 1,330 us for 1,214 in Q8_0, 1,075 to 1,089 for 1,079 in IQ4_XS, 1,203 to 1,289 for 1,318 in IQ3_S; 512 bytes 1,793 to 2,209 | 2026-12-27 |
+| The head's drafts at other floors, by the number the next draw takes, or kept by rejection sampling, on IQ3_XXS | replayed | not built | +0.7%, +1.5% and +2.1% written at the best floors found on the same replies, for +15.5% if it were known which drafts stay | 2026-12-27 |
 | IQ3's grids on AVX2 stored once for each pattern of signs | measured | no gain | 75.3 us for 79.1 at one position, slower by columns, for 48 KB of tables | 2026-12-26 |
+| An expert's first matrix summed in whole numbers first, to leave out the rows that the activation makes 0 | measured, built and left out | lost | 162.1 and 162.5 tok/s for 164.0 and 163.9; a call of three experts 3.7% shorter | 2026-12-27 |
+| The logits within a pick's reach found by the processor's threads, not on the card | measured | lost | 170 us for 128 by one thread | 2026-12-27 |
+| Sixteen trades a pass in place of eight, once the copies cost the pass little | measured | no gain | 161.9 tok/s for 162.9; VRAM served 1 point more of the picks | 2026-12-27 |
+| The copies that bring experts in put in front of the next submission, not behind the head's step | measured | no gain | 175.5 tok/s for 176.9 | 2026-12-27 |
+| A pass and the drafting head's first step in one submission | priced | not built | 80 to 100 of 11,600 us a pass | 2026-12-27 |
+| The first draft step begun on a guess while the processor picks | priced | not built | the picks take 7 us, so there is nothing to hide behind | 2026-12-27 |
 
 ## Index by area
 
@@ -460,7 +475,7 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [A picture's encoder](#a-pictures-encoder): the attention through workgroup memory without its rescale, with four keys' sums side by side, with more queries a tile; eight numbers a scalar load; a product's next block asked for early
 - [Tuning a card's kernel shapes](#tuning-a-cards-kernel-shapes): Q5_K's batch product as built on the RX 7900 GRE; the verdict's runs timed as they come after a change of set; the bits compared from the first run after the timed session; the verdict's pieces read once each, at their own depths; every piece read by the three arms.
 - [On an RX 9070 XT and a Ryzen 9 5900X](#on-an-rx-9070-xt-and-a-ryzen-9-5900x): the CPU's pool on fewer threads; UD-IQ4_XS's experts by expert on RDNA4's matrix units; the scratch from RAM at the default load; the scratch's own room in VRAM.
-- [NemoChonk-Nano](#nemochonk-nano): passes of six tokens; joint products in longer runs; the IQ packings' grids in workgroup memory; reading ahead by what a token picked before; the processor's cache filled ahead; an expert's reads in other pieces; the picks handed over without a barrier; products for a few positions at once; more trades a pass; trades between a prompt's short pieces; the drafting head's experts in VRAM and lower floors for its drafts; a picture's attention laid out otherwise; experts laid out, or read, before their stage's picks are known.
+- [NemoChonk-Nano](#nemochonk-nano): passes of six tokens; joint products in longer runs; the IQ packings' grids in workgroup memory; reading ahead by what a token picked before; the processor's cache filled ahead; an expert's reads in other pieces; the picks handed over without a barrier; products for a few positions at once; more trades a pass; trades between a prompt's short pieces; the drafting head's experts in VRAM and lower floors for its drafts; a picture's attention laid out otherwise, one head at a time, or through workgroup memory; long products on the matrix units in halves of 16 bits; experts whose weights are decoded once for 64 positions; experts laid out, or read, before their stage's picks are known; an expert's first matrix in whole numbers first; the few logits found by the processor; sixteen trades a pass; the first draft step in the pass's submission, or on a guess.
 
 ## Reading from the drive
 
@@ -2896,7 +2911,33 @@ to itself unless an entry says otherwise, and of the engine as it was that hour:
   59.1 with 0.85 and 0.7, which were taken (54.9 and 53.8 without the head).
 - **A picture's attention laid out otherwise.** On 1920 x 1080 pixels at 1,024 tokens, by the card's clock, one run each and noisy: with the scores of 64 rows side by side
   the softmax took 558 ms for 180 and the values' sums 587 for 541; those sums with 8 or 32 of a head's numbers a workgroup for 16, 851 and 1,117 ms. Rounds of 256
-  queries for 64 took 432 ms for 541 there and 50 MB more VRAM, which would have been experts': not taken.
+  queries for 64 took 432 ms for 541 there and 50 MB more VRAM, which would have been experts': not taken. All of these had a thread for a row; what won has threads for
+  a head's numbers and for the keys ([nemochonk.md](nemochonk.md#13-pictures)).
+- **A long run's products on the matrix units, each number as two halves of 16 bits** (`kbench halves`, 27 December 2026). The units multiply 16-bit floats into f32 at 47.7 T a second. A position's numbers
+  were scaled by a power of two and each cut into the nearest 16-bit float and the nearest one to what is left, some 22 bits of its 24; the weights' codes are 16-bit floats exactly, and a block's sum
+  times its scale went into the output in f32. On 4,096 x 3,072 in Q8_0 for 1,024 positions it made 12.2 T multiply-adds a second in its best form (128 rows by 64 positions a workgroup, 4 x 4 tiles a
+  subgroup, the four products of a block in a loop that the compiler cannot write out) for 10.2 to 10.7 with the f32 kernel of that day, which the form of
+  [reading.md](../results/reading.md#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27) has since passed with the same bits as ever. With neither weights, inputs nor the sums' end the units made 16.4 T of the 23.9
+  that two halves leave them: they wait for their operands, which the driver loads four times over from workgroup memory (2 KB for a matrix of 512 bytes). More tiles a subgroup spill registers (4.0 T with all loads first).
+  The units do not add as f32 does but cut toward zero, so the mean error against f64 was 1.62e-8 of the products' sizes for 9.0e-9, 1.2e-8 of it to one side, and the CPU cannot repeat the sums: the
+  text would have depended on how a prompt is cut into runs.
+- **A long run's experts by expert in the form that decodes a weight once for 64 positions.** `Shape::Shared` of `nemo_kernels/products.rs`, with columns of 64 of an expert's positions (`kbench nemo helpings`, IQ3_S, IQ3_XXS and IQ2_S). An expert's last
+  matrix has 768 rows, 12 workgroups, so ten experts of 128 positions are 240 workgroups for a card that runs 160 at a time, each of them long: 5.4 to 6.5 T multiply-adds a second for 8.5 to 9.7. The first matrix, 4,096 rows of 768 weights, gained up to
+  7% where 64 or more positions picked the expert and lost a quarter where 32 did.
+- **What the picture's attention lost on the way to its kernels.** One block's scores, softmax and sums alone, on made-up numbers, ms by the card's clock (RX 7900 GRE), all with the
+  same bits. Behind a number stands how many patches it is for: 3,864 are 966 tokens, 6,032 are 1,508.
+  - One head at a time for 1,024 queries in place of 16 heads for 64, so that the head's keys and values stay in the card's cache: 34.2 for 28.1 (3,864) with a thread a row. With
+    the new sums, and keys and values laid head by head, 16.0 to 18.3 for the 13.1 that 16 heads at a time took with the scores as built. Groups that all read the same place wait for
+    one another: the new sums, where one head's groups are dispatched one behind another, took 24.2 for 14.9 (6,032).
+  - The rows' shares through workgroup memory, a tile of 32 patches ahead, in place of loads that a subgroup shares: 13.7 for 10.9 (3,864). It took 11.1 with all of its
+    inputs in the nearest cache, so it was the workgroup memory's own reading that it waited for.
+  - A window of values asked for up to 64 patches ahead: 8.6 to 14.5 for 7.7 (3,864). Loads that bring the shares' cache lines near before they are wanted: 7.7 for 7.6, and 8.5 to 9.7 with
+    a window.
+  - The scores with a thread for a key over keys as the product leaves them: 63 to 101 for 8.2 (3,864), for each load touches 64 cache lines; over keys laid by fours 16 to 33.
+    Laid in blocks of 256, number by number, 5.1.
+  - Rounds of 104 and 112 queries: 34.2 and 41.4 for 29.1 with 80 (6,032).
+  - A softmax that reads its scores once and keeps them in registers: 3.6 for 4.9 (6,032), 0.9 of a block's 29.1 in all, 1% of a picture's time for a longer kernel: not taken.
+  - Whole cache lines of the queries in the scores, 10.8 for 11.3, and values laid head by head, 12.2 for 12.5 (6,032): within 2% of a block, not taken.
 - **The next stage's experts read from the drive before its picks are known.** A run that picks four of five experts of a stage picks nearly all of the next
   one's, so those that neither VRAM nor RAM held were asked of the drive while the card was at the mixer. On a prompt of 12,177 tokens in one run the wait
   for the drive went from 1,416 and 1,446 ms to 49 and 52, but the card, which had worked meanwhile, was waited for longer: 1,221 and 1,220 tokens a second for 1,191 and 1,187,
@@ -2904,6 +2945,11 @@ to itself unless an entry says otherwise, and of the engine as it was that hour:
 - **Experts of the next stage laid out ahead.** By the picks of the run before, 1,218 experts a run were laid out before their stage's picks were known, 29 of
   them for nothing, and the prompt was read as fast: the CPU lays them out in any case, only earlier. Reading ahead from the drive the same way lost 6%, for the
   reads of what was needed at once stood behind it.
+- **Other rules for the head's drafts.** A trial build wrote down the head's three drafts at each of the 4,324 positions of five ordinary replies (IQ3_XXS, temperature 1, min-p 0.005), with the model's distribution there and the number
+  each token was drawn with. Replayed with what a pass of 1, 2, 3 and 4 positions takes (8.28, 10.86, 13.21 and 14.95 ms, a step of the head 0.71), the engine's rule writes 156.3 tokens a second, as it does. The best of 2,160
+  sets of floors writes 157.5. A rule that knows the numbers of the next draws, fitted on four replies and tried on the fifth, 158.7. Drafts drawn from the head's ten and kept by rejection sampling 159.6, and a seed's text
+  would be another. Whoever knew which drafts stay would write 180.6: the head drafts the model's likeliest token at 55 to 87% of the positions, and that is the limit, not the rule. A replay of Qwen4-35B-A3B's floors that promised 3.4%
+  gave nothing in the engine, so none of these was built.
 - **Passes of up to six tokens.** With room for two more copies of the states, and the head going on behind drafts it is surest of (0.95, 0.98, 0.97 and 0.97 together), IQ3_XXS wrote
   1,260 tokens of three ordinary replies at 127.8 tokens a second for 127.0: 1.82 tokens a pass for 1.78, 1.64 steps of the head for 1.52. A program 0.6% faster, a tool's call 0.9% slower,
   a review 1.9% faster. The copies take 63 MB of VRAM.
@@ -2916,3 +2962,21 @@ to itself unless an entry says otherwise, and of the engine as it was that hour:
   for 14.9. Written by literals in place of copies of a constant array, 1,210 us for 481 on a matrix of the output's size.
 - **Hidden values that the CPU could look at sooner.** Finer tasks for an expert's first matrix (two to four times as many): 1 to 3 us less for a call of one expert, 1 to 3 more for two and three. Asking for memory further
   ahead, by 768 to 6,144 bytes: within 0.6 us.
+- **A page looked at drawn smaller.** The app's tool Look gives a page as 1280 x 800 pixels. NemoChonk-Nano's picture tokens are 28 pixels a side where Qwen4-35B-A3B's are 32, so such a picture is 1,334 of them and
+  not 1,000. Drawn by the browser at seven eighths, 1120 x 700 with the page laid out as before, it is 1,000, encoded in 2.1 s for 3.15 on an RX 7900 GRE. Twelve pages of 48 numbers, times and colours, in letters of 12, 13, 14 and
+  16 pixels, dark on light, light on dark and grey, written down by IQ3_XXS at temperature 0 without thinking: 8 of 576 wrong at the full size, 16 at the smaller one. In letters of 12 pixels 7 and 6, of 13 pixels 1 and 7, of
+  14 pixels 0 and 3, of 16 none. Text of 13 and 14 pixels is what pages have, and a misread number costs more than a second.
+- **An expert's first matrix in whole numbers first** (built whole, measured and left out, 2026-12-27, on a Ryzen 7 7800X3D). Behind that matrix the activation makes 0 of 84 to 88 in a hundred of an expert's
+  4,096 numbers. So each row was summed in whole numbers first, the inputs rounded to 8 bits and a sign by a step for each 32 of them, with a proven bound on how far order U's sum can be from that; a row
+  below 0 by more is 0 for certain, and only the others were summed in order U. The bits were the same in every call compared. The bound was good: of 49 million rows of real inputs and experts (IQ3_XXS, the reference's 46 positions) 17.8% had to be summed
+  again. But the first look alone took 0.41 to 0.46 ns for 16 weights on one thread where the whole sum takes 0.70: the grids' look-ups and the signs are the same work in both, and the multiplications that it spares are the
+  cheaper part. Calls of three experts out of cold RAM: 108.6 us for 112.8 at one position each, 137.1 for 136.1 at two, 170.1 for 202.6 at three (which the kernel in use takes as two and one), 211.3 for 202.1 at four. With 7 bits and a
+  sign, so that a further position costs one instruction for 64 weights, 27.3% were summed again and it was no faster. In the engine, three replies of 900 tokens there and back: 162.1 and 162.5 tokens a second with it, 164.0 and 163.9 without.
+- **What is left between a pass and the drafting head's first step** (measured and priced, 2026-12-27, IQ3_XXS on an RX 7900 GRE, once the trades go beside the passes, [results/writing.md](../results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). The card stands still for 161 us there:
+  the few logits read and the picks take 9, the token's embedding 50 (it comes off the drive at a token's first use in a chat, 5 later), the submission 40, and the card begins some 60 us behind it.
+  - *Both in one submission*, the step waiting on an event as a stage's experts do, would save 80 to 100 of a pass's 11,600 us, 0.7 to 0.9%. The step begins from the row behind the last draft that stands, which is not known when its commands are recorded,
+    and where a pass's drafts are copied from the context or the reply ends it would have to be left out, or run 470 us for nothing. Not built.
+  - *The step begun on a guess* while the processor picks: the guess had 80 to 120 us to hide behind when the processor looked through whole rows, and now has 7. Not built.
+  - *The few logits found by the processor's threads*, in place of two kernels: 170 us for a pass's rows where one thread took 128, for the threads slept.
+  - *The copies that bring experts in* in front of the head's step, in its submission: 175.5 tokens a second for 176.9 with a submission of their own. Behind the step they cost it nothing.
+  - *Sixteen trades a pass* for eight: 161.9 tokens a second for 162.9 over three replies. VRAM served 85.6, 83.8 and 73.9% of the picks for 84.6, 83.1 and 73.5%, but one trade in four or five was not laid out in time.

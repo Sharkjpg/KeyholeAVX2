@@ -34,6 +34,7 @@ pub mod choice; // which positions the attention reads
 pub mod delta; // the Gated DeltaProduct
 pub mod experts; // the routed experts that lie in VRAM
 pub mod fetch; // weights read ahead
+pub mod few; // the logits that a pick can weigh
 pub mod indexer; // the indexer: its norm, its keys, its scores
 pub mod products; // a matrix times each position's vector
 pub mod routed; // the ten picks' outputs added up

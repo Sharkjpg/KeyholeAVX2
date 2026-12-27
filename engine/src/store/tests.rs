@@ -1,4 +1,4 @@
-use super::{held, own_rooms, smaller};
+use super::{held, keep, own_rooms, smaller, GetCurrentProcess, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, PAGE};
 use crate::kquants::Kq;
 
 #[test]
@@ -38,6 +38,37 @@ fn only_files_under_four_bits_keep_experts_at_their_own_sizes() {
     assert!(!own_rooms(&[low, low], &[100, 100], true)); // under 4 bits, every layer of one size
     assert!(own_rooms(&[four, low], &[200, 100], true));
     assert!(!own_rooms(&[four, low], &[200, 100], false)); // and only where it is asked for
+}
+
+/// A lock writes to the pages it is given and to none beside them, in one piece and in many.
+#[test]
+fn a_lock_writes_to_its_own_pages_alone() {
+    for pages in [1, 3, 9_000] {
+        let bytes = (pages + 2) * PAGE;
+        unsafe {
+            let ram = VirtualAlloc(std::ptr::null_mut(), bytes, 0x3000, 4);
+            assert!(!ram.is_null());
+            let all = std::slice::from_raw_parts_mut(ram, bytes);
+            all.fill(7);
+            // The working set is the whole process's: the lock of a test beside this one may have it otherwise just now, and then this asks again.
+            let lock = || {
+                SetProcessWorkingSetSize(GetCurrentProcess(), bytes + (1 << 30), bytes + (2 << 30));
+                keep(ram.add(PAGE), pages * PAGE)
+            };
+            let times = if cfg!(windows) { 100 } else { 1 };
+            // Where the system lets a process lock less (Linux, 8 MiB as a rule) nothing is written.
+            let kept = (0..times).any(|again| {
+                std::thread::sleep(std::time::Duration::from_millis(20 * (again > 0) as u64));
+                lock()
+            });
+            for (i, page) in all.chunks_exact(PAGE).enumerate() {
+                let own = (1..=pages).contains(&i);
+                assert!(page[1..].iter().all(|&b| b == 7) && (page[0] == 7 || own) && (page[0] == 0 || !own || !kept), "page {i} of {pages}: {}", page[0]);
+            }
+            assert!(kept || cfg!(target_os = "linux"));
+            VirtualFree(ram, 0, 0x8000);
+        }
+    }
 }
 
 /// The Linux memory and file calls, on their own: no model and no GPU.

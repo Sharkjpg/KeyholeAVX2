@@ -50,21 +50,29 @@ impl Making<'_> {
         self.fetch(then, fetch::BESIDE_A_JOINT);
     }
 
-    /// The logits of the rows asked for, `Sizes::logits` at a time or as many as a turn has, into RAM.
+    /// The logits of the rows asked for, `Sizes::logits` at a time or as many as a turn has, into RAM; for `Rows::Few` into VRAM, and what a
+    /// pick can weigh of them from there into RAM.
     pub(super) fn logits(&mut self) {
         let asked = match self.run.logits {
             Rows::None => return,
             Rows::Last => self.run.count - 1..self.run.count,
-            Rows::All => 0..self.run.count,
+            Rows::All | Rows::Few => 0..self.run.count,
         };
+        let into = if self.run.logits == Rows::Few { Buf::Logits } else { Buf::HostLogits };
         let (width, vocab) = (self.shape.width, self.shape.vocab);
         let most = self.sizes.logits.min(self.sizes.rows);
         for first in asked.clone().step_by(most) {
             let of = self.serve(first, most.min(asked.end - first));
             // Straight into RAM: a copy behind the product took another 0.1 ms.
-            let to = row(Buf::HostLogits, vocab, Served { within: first - asked.start, ..of });
+            let to = row(into, vocab, Served { within: first - asked.start, ..of });
             let whole = Part { weights: self.shape.output(), rows: vocab, at: 0, first: 0 };
             self.multiply(self.whole(Buf::Output), vec![whole], (vocab, width, End::Plain), of, row(Buf::X, width, of), to);
+        }
+        if into == Buf::Logits {
+            let (of, groups) = (self.all(), few::groups(vocab, asked.len()));
+            let (logits, tops) = (row(Buf::Logits, vocab, of), row(Buf::Tops, few::spans(vocab), of));
+            self.run(Use::Tops, of, [logits, tops], groups);
+            self.run(Use::Few, of, [logits, tops, row(Buf::Few, few::words(vocab), of)], groups);
         }
     }
 }

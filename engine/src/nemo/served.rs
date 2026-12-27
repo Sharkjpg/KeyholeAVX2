@@ -92,6 +92,10 @@ impl Model for Nemo {
         Nemo::has_head(self)
     }
 
+    fn looking(&mut self, reach: Option<f64>) {
+        self.reach = reach;
+    }
+
     fn rewind(&mut self, pos: usize) -> usize {
         Nemo::rewind(self, pos)
     }

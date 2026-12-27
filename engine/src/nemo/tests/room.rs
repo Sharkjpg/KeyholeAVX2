@@ -6,7 +6,7 @@ use super::kept::{kept_and_taken_back, parked_and_taken_back};
 use super::*;
 
 /// A model whose rows are so long that slots stand in the way of a text of 160 positions every ten or so, and its drafting head's file.
-fn wide(name: &str, top: usize) -> Pair {
+pub(super) fn wide(name: &str, top: usize) -> Pair {
     let dir = dir(&format!("nemo-whole-{name}"));
     tiny::write_wide(&dir.join("small.gguf"), top, 5);
     let head = dir.join("head.gguf");

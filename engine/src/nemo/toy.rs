@@ -186,7 +186,7 @@ impl Toy {
     }
 
     fn of(&self, count: usize, copy: usize, steps: Vec<Step>) -> Plan {
-        let plan = Plan { run: Run { pos: 0, count, copy, logits: Rows::All }, uniforms: vec![Pos { pos: 0, count: count as u32, copy: copy as u32, to: 1 - copy as u32 }], steps };
+        let plan = Plan { run: Run { pos: 0, count, copy, logits: Rows::All }, drafts: false, uniforms: vec![Pos { pos: 0, count: count as u32, copy: copy as u32, to: 1 - copy as u32 }], steps };
         let bytes: std::collections::HashMap<Buf, u64> = self.buffers().into_iter().collect();
         plan::check(&plan, &self.kernels, &|b| bytes[&b]).unwrap();
         plan

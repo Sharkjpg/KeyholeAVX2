@@ -136,6 +136,24 @@ pub struct Card {
     pub reeled: bool,
     pub spent: Spent,
     going: long::Going,
+    /// Copies that wait for the next submission (`Exec::copy_late`), and the buffers they write.
+    late: Option<(wgpu::CommandBuffer, Vec<Buf>)>,
+    /// Copies for the card's copy engine (`Exec::aside`): those that wait for the model's next run, each from a place to a place and its bytes; those that
+    /// the engine was given, and the event that it sets behind them.
+    waiting: Vec<(Buffer, u64, Buffer, u64, u64)>,
+    copying: Option<gpu::Copying>,
+    beside: Event,
+}
+
+/// Whether the card has an engine of its own for copies that go beside a run (`Exec::aside`), or why the queue makes them. Tried on Windows
+/// alone; an integrated GPU's experts are in the PC's RAM wherever they lie, and the engine would take from the processor what it reads.
+pub(super) fn copies_apart(gpu: &Gpu) -> Result<(), &'static str> {
+    match gpu.dma {
+        _ if gpu.integrated => Err("this GPU's memory is the PC's RAM"),
+        _ if !cfg!(windows) => Err("a copy engine is used on Windows alone"),
+        None => Err("this card has no copy engine, or KEYHOLE_DMA is 0"),
+        Some(_) => Ok(()),
+    }
 }
 
 /// Seconds of the caller's thread in the last run beside its waits for the GPU and the part itself.
@@ -215,8 +233,8 @@ impl Card {
             gpu.set(free);
             Staging { buffer, at: Mapped(at), free }
         });
-        let (done, given) = (gpu.event(), gpu.event());
-        Card { binds: pipelines.iter().map(|_| HashMap::new()).collect(), kernels: pipelines, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu }
+        let (done, given, beside) = (gpu.event(), gpu.event(), gpu.event());
+        Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), kernels: pipelines, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu }
     }
 
     /// The buffers of these names are gone, and their memory is free.
@@ -498,12 +516,19 @@ impl Card {
         if whole {
             self.guard().begins();
         }
-        self.gpu.submit(commands.next());
+        match self.late.take() {
+            // The card brings them in while the CPU reads what the head drafted.
+            Some((copies, into)) if plan.drafts && !into.contains(&Buf::Experts(stages.start as u8)) => self.gpu.submit(commands.next().into_iter().chain([copies])),
+            late => self.gpu.submit(late.map(|late| late.0).into_iter().chain(commands.next())),
+        };
         self.spent.submitting = began.elapsed().as_secs_f64();
         if let Some(at) = reel {
             let began = Instant::now();
             self.reels[at].ahead = Some(self.play(at));
             self.spent.ahead = began.elapsed().as_secs_f64();
+        }
+        if !plan.drafts {
+            self.aside_begins();
         }
         for s in stages.clone() {
             self.wait(self.events[s][0], hand);
@@ -525,6 +550,44 @@ impl Card {
         self.guard.as_ref().map(Guard::ends);
         (self.ending, self.giving) = (true, plan.steps.contains(&Step::Given));
         Ok(true)
+    }
+
+    /// Copies that waited for the next submission go now: something else than a run comes first.
+    fn caught_up(&mut self) {
+        if let Some((copies, _)) = self.late.take() {
+            self.gpu.submit([copies]);
+        }
+    }
+
+    /// The commands of these copies.
+    fn copies(&self, pairs: &[(Slice, Slice)]) -> wgpu::CommandBuffer {
+        let mut commands = Commands::new(&self.gpu);
+        pairs.iter().for_each(|(from, to)| self.copied(commands.encoder(), from, to));
+        // Experts on their way in: the last word of each is there.
+        for (from, _) in pairs.iter().filter(|(from, _)| from.buf == Buf::Coming && from.bytes >= 4) {
+            // Safety: inside the buffer.
+            unsafe { gpu::landed(self.seen(from).add(from.bytes as usize - 4)) };
+        }
+        commands.finish()
+    }
+
+    /// The copy engine gets what waited for a run of the model, right behind that run: given just before one it kept the run waiting for 120 to
+    /// 190 us (RX 7900 GRE).
+    fn aside_begins(&mut self) {
+        let regions = std::mem::take(&mut self.waiting);
+        if !regions.is_empty() {
+            let engine = self.gpu.dma.as_ref().expect("the engine that `aside` found");
+            // Safety: the caller of `aside` keeps others from them until they are done, and the buffers live as long as the program.
+            self.copying = Some(unsafe { engine.copy(&regions, Some(self.beside)) });
+        }
+    }
+
+    /// Waits until the copy engine has done all that it was to do.
+    fn aside_ends(&mut self) {
+        self.aside_begins();
+        if let Some(work) = self.copying.take() {
+            self.gpu.dma.as_ref().expect("the engine that copied").wait(work);
+        }
     }
 
     /// Waits until the GPU sets `event`, the hand at its own work meanwhile.
@@ -705,6 +768,7 @@ impl Exec for Card {
     }
 
     fn step(&mut self, plan: &Plan, step: usize, hand: &mut dyn Hand) -> io::Result<()> {
+        self.caught_up();
         self.ended();
         match &plan.steps[step] {
             Step::Signal(_) | Step::Given | Step::Free(_) | Step::Help(..) => Ok(()), // the step before is done, and so are its rows
@@ -743,6 +807,7 @@ impl Exec for Card {
             }
             return;
         }
+        self.caught_up();
         let mut from = bytes;
         for group in pieces(to, PIECE as u64) {
             let i = self.next_staging();
@@ -763,6 +828,7 @@ impl Exec for Card {
     }
 
     fn read(&mut self, from: &[Slice], into: &mut Vec<u8>) {
+        self.caught_up();
         self.ended();
         into.clear();
         into.reserve(length(from));
@@ -790,18 +856,40 @@ impl Exec for Card {
     }
 
     fn copy(&mut self, pairs: &[(Slice, Slice)]) {
+        self.caught_up();
         // At once, not with the run: the GPU has nothing else to do while that is made.
-        let mut commands = Commands::new(&self.gpu);
-        pairs.iter().for_each(|(from, to)| self.copied(commands.encoder(), from, to));
-        // Experts on their way in: the last word of each is there.
-        for (from, _) in pairs.iter().filter(|(from, _)| from.buf == Buf::Coming && from.bytes >= 4) {
-            // Safety: inside the buffer.
-            unsafe { gpu::landed(self.seen(from).add(from.bytes as usize - 4)) };
+        self.gpu.submit([self.copies(pairs)]);
+    }
+
+    fn copy_late(&mut self, pairs: &[(Slice, Slice)]) {
+        self.caught_up();
+        // With the run: between two submissions the GPU does nothing for some 60 us.
+        self.late = Some((self.copies(pairs), pairs.iter().map(|(_, to)| to.buf).collect()));
+    }
+
+    fn aside(&mut self, pairs: &[(Slice, Slice)]) -> bool {
+        let regions = pairs.iter().map(|(from, to)| {
+            let (a, b) = (self.room(from.buf), self.room(to.buf));
+            assert!(from.bytes == to.bytes && from.at + from.bytes <= a.bytes && to.at + to.bytes <= b.bytes, "a copy from {from:?} to {to:?}");
+            Some((a.raw?, from.at, b.raw?, to.at, from.bytes))
+        });
+        let (Some(regions), Ok(())) = (regions.collect::<Option<Vec<_>>>(), copies_apart(&self.gpu)) else { return false };
+        self.aside_ends(); // those of trades that were given up may still be under way
+        self.gpu.reset(self.beside);
+        self.waiting = regions;
+        true
+    }
+
+    fn aside_done(&mut self) -> bool {
+        if self.copying.is_some() && self.gpu.is_set(self.beside) {
+            self.aside_ends();
         }
-        self.gpu.submit([commands.finish()]);
+        self.waiting.is_empty() && self.copying.is_none()
     }
 
     fn settle(&mut self) {
+        self.caught_up();
+        self.aside_ends();
         self.ended();
         // wgpu knows nothing of two buffers on one memory: what either of them was used for is done and seen behind this barrier.
         let mut commands = Commands::new(&self.gpu);

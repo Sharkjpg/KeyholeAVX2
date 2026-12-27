@@ -16,6 +16,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - The kernels take shapes by the card's maker, every shape with the same bits ([a step's](#a-written-tokens-kernels-in-shapes-of-their-own-2026-12-18), [the experts'](#a-steps-vram-experts)).
 - Another number of experts in VRAM is another text, so compare speeds on the same text or at the same passes ([why](#a-written-pass-on-the-cpu-on-the-gpu-and-in-the-apps-window-2026-12-22)).
 - A top-k draw takes 56 us where weighing and sorting all took 4,456 ([the draw](#the-draw)).
+- NemoChonk-Nano: between a pass and the drafting head's next step the card stood still or copied experts for some 720 us; 230 are left, and IQ3_XXS is written 3.7 to 6% faster ([how](#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)).
 
 ### Where a pass's time goes
 
@@ -3001,3 +3002,53 @@ and 50 of thinking). Session 7 wrote 24,416 tokens of thinking and 66,745 others
 its 2,479 s of writing, 1.5 ms a token on average; 36.8 tok/s would have been about 39. A long reply of 3,000
 tokens that thinks to the cap of effort low (1,024) pays 1.8 ms a token, one of 6,000 1.1 ms. Not run: a
 session with the cure.
+
+## NemoChonk-Nano-95B-A7B
+
+How a pass is carried out: [docs/nemochonk.md](../docs/nemochonk.md#10-how-a-run-is-carried-out).
+
+### Between a pass and the next draft: trades beside the passes, and the few logits a pick weighs (2026-12-27)
+
+**What stood still.** By the card's own clock, stamped at the beginning and the end of every command buffer over a reply of 900 tokens (IQ3_XXS, RX 7900 GRE), a pass's run
+was followed by a rest of 124 to 127 us, by 522 to 525 us of copies, those of the experts that trade places, and by another rest of 67 to 71 us before the drafting head's first step.
+A pass took 12.3 ms. Meanwhile the processor looked through a megabyte of logits for each token, twice (47 to 50 us a row), counted the pass's
+picks and chose the next trades (463 us behind a pass of several tokens, of which the choice was 138 to 157).
+
+**What changed.**
+
+- *The few logits.* Two kernels behind the output's product find each row's greatest logit and write into RAM those within 6 of it with their tokens, four a row on
+  average at the model's own settings (`nemo_kernels/few.rs`). The rows stay in VRAM, 4 MB. A sampler that can look further down has whole rows as before, and one row is read whole where more
+  than 127 of 4,096 tokens in a row are that near or the greatest is no finite number. The picks of a pass take 7 us for 80 to 120.
+- *The experts that leave* are copied out of VRAM beside the next pass by the card's copy engine, into a second half of the memory they leave through (27 MB more of RAM). Given to the engine
+  just before a pass those copies kept the pass waiting for 120 to 190 us; they go right behind it.
+- *Those that come* are copied into their slots behind the head's first step, in its submission, or in front of the next pass where there is no such step.
+- *The rest of a pass's end* is done while the card is at work: the trades that are ready are given while it ends the pass, and the picks are counted and the next trades
+  chosen beside the head's step. The choice takes 21 to 23 us now, and asking the store how many experts are pinned under 1 us a stage for 10.
+
+Of the 720 us between a pass and the head's step 161 are left, and 69 of copies behind that step.
+
+```
+KEYHOLE_SPARE_GB=0.6 $E serve MODEL engine/fixtures/nemo-warm-1200.bin --ctx 131072 --ram-gb 21 --head HEAD
+three requests to /v1/chat/completions, one after another: max_tokens 900, temperature 1, top_p 1, min_p 0.005, seed 11
+```
+
+MODEL is `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf`, HEAD the makers' drafting head. The builds before and after, there and back in one sitting, tokens a second:
+
+| Request | Before | After |
+|---|---:|---:|
+| a class to write | 169.6 and 169.3 | 176.8 and 177.8 |
+| a page written with a tool | 161.3 and 160.5 | 167.8 and 168.3 |
+| a review of two files, a prompt of 6,107 tokens | 142.1 and 141.5 | 148.5 and 148.5 |
+| all 2,700 tokens | 156.8 and 156.2 | 163.5 and 163.9 (+4.6%) |
+| the review to its own end, 3,096 tokens (max_tokens 4,000), one run each | 150.1 | 159.1 (+6.0%) |
+| a question about a record of 104,229 tokens, max_tokens 1,500 | 120.4 | 124.7 and 124.9 (+3.7%) |
+
+The replies are the same, token for token, and so are the passes: 1.88 tokens a pass in the first three, 1.56 steps of the head. (Another run of the engine before behind the 104,229 tokens
+gave 102.2: its experts on the CPU took half as long again as in the other three runs, so something else was at work on the PC, and it is left out.) Switched on and off every 16 passes inside those three replies, a
+trial of the same without the cheaper choice and the store's part took 379 us less a pass, +- 36, or 3.4% more tokens.
+
+**Without a copy engine**, on Linux and on an integrated GPU the queue makes all these copies behind the pass, as before; the load says which way it is ("experts that leave VRAM while text is
+written go out ..."). With `KEYHOLE_DMA=0` on the same card the three replies were the same, at 157.5 tokens a second.
+
+**Not checked:** other files than IQ3_XXS, a card of NVIDIA's, and Linux on a card. **What is left** between a pass and the head's first step is priced in the
+[negative results](../docs/negative-results.md#nemochonk-nano).

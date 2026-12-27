@@ -26,7 +26,7 @@ use super::shape::Shape;
 use crate::nemo_kernels::experts::Two;
 use crate::nemo_kernels::products::{self, End, Part, Weights};
 use crate::nemo_kernels::streams::{self, Written as Write};
-use crate::nemo_kernels::{attention as attend, by_expert, carry, choice, delta, experts as routed_experts, fetch, indexer, routed, router};
+use crate::nemo_kernels::{attention as attend, by_expert, carry, choice, delta, experts as routed_experts, fetch, few, indexer, routed, router};
 use crate::nemo_kernels::{Access, Kernel, Pos};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -81,6 +81,8 @@ pub enum Rows {
     None,
     Last,
     All,
+    /// Those of a short run, but the CPU gets of each only what a pick can weigh (`nemo_kernels::few`); the rows stay on the card.
+    Few,
 }
 
 /// What the load settled.
@@ -97,6 +99,8 @@ pub struct Sizes {
     /// sees; else they go through `Buf::Passing`.
     pub scratch: usize,
     pub direct: bool,
+    /// Whether experts that leave VRAM while text is written are copied out beside a run (`Exec::aside`): `Buf::Leaving` has room for two trades' then.
+    pub aside: bool,
     /// Positions the attention serves at a time, positions the experts in VRAM serve at a time, rows of logits at a time.
     pub round: usize,
     pub chunk: usize,
@@ -156,6 +160,9 @@ pub enum Buf {
     Picked,
     /// Each pick's output [used][latent]: of the picks in VRAM, in a long run of all.
     Outs,
+    /// For `Rows::Few`: the logits [vocab], and the greatest of each span of them (`few::tops`).
+    Logits,
+    Tops,
     /// The routed sum, normed [latent].
     Sum,
 
@@ -175,6 +182,8 @@ pub enum Buf {
     Back,
     /// The rows of logits asked for, the first asked for in row 0.
     HostLogits,
+    /// Of each row of `Logits` what a pick can weigh (`few::few`).
+    Few,
     /// With `Sizes::record`, where `ledger::kept` says.
     Record,
     /// Experts on their way out of VRAM, and into it (`Coming`: VRAM that the CPU writes, where the card has such).
@@ -257,9 +266,8 @@ pub const UNIFORM: u64 = 256;
 pub const JOINT_BYTES: u64 = 256;
 /// What a slice's first byte is a multiple of, on every card.
 pub const ALIGN: u64 = 32;
-/// Experts that `Buf::Leaving` and `Buf::Coming` have room for: the most that trade places behind a pass, those of a written
-/// position at least. A test's small
-/// stages, of twelve experts, take several turns too.
+/// Experts that `Buf::Coming` has room for, and `Buf::Leaving`, or each half of it (`Sizes::aside`): the most that trade places behind a pass,
+/// those of a written position at least. A test's small stages, of twelve experts, take several turns too.
 pub const MOVING: usize = if cfg!(test) { 4 } else { 8 };
 /// Helpings of a stage that the CPU can have given and not yet seen done, of either kind: places 0 to 7 of `Buf::Lists` are for
 /// experts in their stage's slots, 8 to 15 for those of `Buf::Scratch`.
@@ -340,6 +348,8 @@ pub struct Helpings {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Plan {
     pub run: Run,
+    /// A step of the drafting head's, beside the text, and no run of the model.
+    pub drafts: bool,
     /// What `Buf::Pos` holds, one every `UNIFORM` bytes.
     pub uniforms: Vec<Pos>,
     pub steps: Vec<Step>,
@@ -438,6 +448,8 @@ enum Use {
     Routed,
     Before,
     Behind,
+    Tops,
+    Few,
 }
 
 impl Use {
@@ -466,6 +478,8 @@ impl Use {
             Use::Routed => routed::routed(shape.moe, shape.eps_rms),
             Use::Before => carry::before(shape.width),
             Use::Behind => carry::behind(shape.width),
+            Use::Tops => few::tops(shape.vocab),
+            Use::Few => few::few(shape.vocab),
         }
     }
 }
@@ -507,6 +521,7 @@ impl Kernels {
         for pos in if shape.head { vec![0, sizes.ctx - 1] } else { vec![] } {
             make_draft(shape, sizes, pos, 0, &mut |what| self.made(what, shape, sizes));
         }
+        make(shape, sizes, Run { pos: 0, count: 1, copy: 0, logits: Rows::Few }, &mut |what| self.made(what, shape, sizes));
     }
 
     /// The kernel's place, which is made now if it was not before.
@@ -552,13 +567,14 @@ fn make_draft(shape: &Shape, sizes: &Sizes, pos: usize, copy: usize, place: &mut
     let mut m = Making::of(shape, sizes, Run { pos, count: 1, copy, logits: Rows::None }, place);
     m.at_once();
     m.draft();
-    m.plan()
+    Plan { drafts: true, ..m.plan() }
 }
 
 fn make(shape: &Shape, sizes: &Sizes, run: Run, place: &mut dyn FnMut(Use) -> usize) -> Plan {
     let Run { pos, count, copy, logits } = run;
     let (long, most) = (goes_long(sizes, count), if goes_long(sizes, count) { sizes.long } else { sizes.rows });
     assert!((1..=most).contains(&count) && pos + count <= sizes.ctx && copy < delta::COPIES, "{run:?} in a context of {} and rows for {most}", sizes.ctx);
+    assert!(logits != Rows::Few || count <= SHORT, "{run:?} is too long to have a few of its logits");
     assert!(logits != Rows::All || count <= ledger::logit_rows(sizes), "{run:?} with room for the logits of {} positions", ledger::logit_rows(sizes));
     let mut m = Making::of(shape, sizes, run, place);
     let turns = if long {
@@ -622,7 +638,7 @@ impl<'a> Making<'a> {
     }
 
     fn plan(self) -> Plan {
-        Plan { run: self.run, uniforms: self.uniforms, steps: self.steps }
+        Plan { run: self.run, drafts: false, uniforms: self.uniforms, steps: self.steps }
     }
 
     /// Rows of the run with a uniform of their own.
@@ -893,7 +909,7 @@ mod tests {
 
     /// What `check` says of these steps, on buffers of 1,024 bytes.
     fn said(kernels: &Kernels, steps: Vec<Step>) -> Result<(), String> {
-        let plan = Plan { run: Run { pos: 0, count: 1, copy: 0, logits: Rows::None }, uniforms: vec![Pos::default()], steps };
+        let plan = Plan { run: Run { pos: 0, count: 1, copy: 0, logits: Rows::None }, drafts: false, uniforms: vec![Pos::default()], steps };
         check(&plan, kernels, &|_| 1024)
     }
 
@@ -968,7 +984,7 @@ mod tests {
         let floats = if shape.width == 256 { Weights::F32 } else { Weights::Bf16 };
         // Long runs from 128 positions on as a load has them, or from two on.
         let (long, long_from) = (if record { 1024 } else { 4096 }, if round == 64 { 128 } else { 2 });
-        Sizes { ctx: 32_768, rows: 1024, long, long_from, scratch: 48, direct: true, round, chunk, logits: 16, experts: ledger::apart(shape, shape.moe.used), floats, shapes: Default::default(), list: shape.vocab / 4, seen: if shape.head { 8 } else { 0 }, record }
+        Sizes { ctx: 32_768, rows: 1024, long, long_from, scratch: 48, direct: true, aside: false, round, chunk, logits: 16, experts: ledger::apart(shape, shape.moe.used), floats, shapes: Default::default(), list: shape.vocab / 4, seen: if shape.head { 8 } else { 0 }, record }
     }
 
     /// Runs of every kind: one position, a few, across a round's and a chunk's edge, across the edge where the attention
@@ -1049,16 +1065,38 @@ mod tests {
         }
     }
 
-    /// A run's last turn may have any length: every kernel it takes is there, and it does what a turn of that length has to.
+    /// A run's last turn may have any length: every kernel it takes is there, and it does what a turn of that length has to; with the
+    /// defaults, and with the shapes that some cards have for long runs.
     #[test]
     fn a_last_turn_of_every_length() {
-        let shape = Shape::nano();
-        let sizes = sizes(&shape, 64, 128, false);
-        let kernels = Kernels::of(&shape, &sizes);
-        for (i, last) in (1..=200).chain([255, 256, 257, 511, 513, 1023, 1024]).enumerate() {
-            let run = Run { pos: [0, 1023, 5000][i % 3], count: 1024 * (1 + i % 3) + last, copy: i % delta::COPIES, logits: [Rows::Last, Rows::None][i / 3 % 2] };
-            let plan = plan(&shape, &sizes, &kernels, run);
-            check(&plan, &kernels, &|buf| ledger::bytes(&shape, &sizes, buf)).and_then(|()| walk::walk(&shape, &sizes, &kernels, &plan)).unwrap_or_else(|e| panic!("{run:?}: {e}"));
+        let packed = crate::nemo::tiny::mixed(Shape::nano());
+        let own = |shape: &Shape| products::Shapes(crate::nemo::tune::shared(shape));
+        for (shape, shapes) in [(Shape::nano(), Default::default()), (Shape::nano(), own(&Shape::nano())), (packed.clone(), own(&packed))] {
+            let sizes = Sizes { shapes, ..sizes(&shape, 64, 128, false) };
+            let kernels = Kernels::of(&shape, &sizes);
+            assert_eq!(kernels.list.iter().any(|k| k.name.contains("Shared")), !sizes.shapes.0.is_empty());
+            for (i, last) in (1..=200).chain([255, 256, 257, 511, 513, 1023, 1024]).enumerate().filter(|of| sizes.shapes.0.is_empty() || of.1 % 9 == 0 || of.1 >= 1023) {
+                let run = Run { pos: [0, 1023, 5000][i % 3], count: 1024 * (1 + i % 3) + last, copy: i % delta::COPIES, logits: [Rows::Last, Rows::None][i / 3 % 2] };
+                let plan = plan(&shape, &sizes, &kernels, run);
+                check(&plan, &kernels, &|buf| ledger::bytes(&shape, &sizes, buf)).and_then(|()| walk::walk(&shape, &sizes, &kernels, &plan)).unwrap_or_else(|e| panic!("{run:?}: {e}"));
+            }
+        }
+    }
+
+    /// A run of whose logits the CPU gets a few has the steps of one that gives them all, but the logits stay in VRAM and two kernels pick them out.
+    #[test]
+    fn a_few_of_the_logits() {
+        for shape in [Shape::nano(), Shape::small(6), Shape { head: true, ..Shape::small(6) }] {
+            let sizes = sizes(&shape, 64, 128, false);
+            let kernels = Kernels::of(&shape, &sizes);
+            for (count, pos) in (1..=SHORT).flat_map(|count| [(count, 0), (count, 4000)]) {
+                let [all, few] = [Rows::All, Rows::Few].map(|logits| plan(&shape, &sizes, &kernels, Run { pos, count, copy: 1, logits }));
+                check(&few, &kernels, &|buf| ledger::bytes(&shape, &sizes, buf)).and_then(|()| walk::walk(&shape, &sizes, &kernels, &few)).unwrap_or_else(|e| panic!("{count} at {pos}: {e}"));
+                let into = |plan: &Plan, buf: Buf| plan.steps.iter().position(|step| matches!(step, Step::Run { bind, .. } if bind[bind.len() - 1].buf == buf)).expect("the logits");
+                let at = into(&all, Buf::HostLogits);
+                assert_eq!((into(&few, Buf::Logits), into(&few, Buf::Few)), (at, at + 2));
+                assert!(few.steps[..at] == all.steps[..at] && few.steps[at + 3..] == all.steps[at + 1..]);
+            }
         }
     }
 

@@ -11,7 +11,7 @@
 //!
 //! **The weights stay on the drive** (3.4 GB: `file`). For each new picture they are read once, a block at a time, while the card
 //! computes the block before. Kept in VRAM or RAM they would take the place of experts, and every written token would wait
-//! longer for the drive. VRAM holds one block and the working memory, 359 MB for 1,536 tokens, made when the encoder is opened.
+//! longer for the drive. VRAM holds one block and the working memory, 355 MB for 1,536 tokens, made when the encoder is opened.
 //! Several pictures may share a pass over the file (`Vision::together`).
 
 use crate::gpu::{self, Gpu};
@@ -131,7 +131,6 @@ fn stage(what: &str, binding: usize, b: usize) -> Option<String> {
         ("block", _) => format!("block_{b}"),
         ("q" | "k" | "v", _) if b == 0 => format!("{what}0"),
         ("turn", 2) if b == 0 => "qr0".to_string(),
-        ("turn", 3) if b == 0 => "kr0".to_string(),
         ("attention", _) if b == 0 => "att0".to_string(),
         ("middle", _) if b == 0 => "mid0".to_string(),
         ("feed-forward", _) if b == 0 => "ffn0".to_string(),

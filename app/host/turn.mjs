@@ -7,7 +7,7 @@ import { TOOLS } from "../tools/index.mjs";
 import { words as wordsOf } from "../tools/words.mjs";
 import { reply } from "../web/figures.js";
 import { decide } from "./allow.mjs";
-import { events, shed } from "./engine-link.mjs";
+import { beneath, broke, events, shed } from "./engine-link.mjs";
 import { MOST } from "./jobs.mjs";
 
 /** The ask for a summary of `words` words at most; `kept`: the last messages that stay word for word after it, which it
@@ -376,7 +376,10 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         } catch (e) {
             tally.how = signal.aborted ? "stopped" : "failed";
             if (signal.aborted) tell.note("stopped", "Stopped.");
-            else tell.note("error", /fetch failed|ECONNREFUSED|terminated/.test(e.message) ? `The engine does not answer. If it has stopped, ${h.app ? "start it again on the Engine screen" : "close this window and launch again"}.` : e.message);
+            else {
+                h.log(`turn: it failed (${beneath(e)})`);
+                tell.note("error", broke(e) ? `The engine does not answer. If it has stopped, ${h.app ? "start it again on the Engine screen" : "close this window and launch again"}.` : e.message);
+            }
         } finally {
             // The turn's end, whatever comes of its last save or its lines: the host is no longer busy, and the next
             // message, Stop and New conversation work (a save that fails is the page's note: chats.mjs).

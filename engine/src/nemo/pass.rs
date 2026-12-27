@@ -7,11 +7,11 @@ use super::Nemo;
 use super::exec::{Exec, Finished, Hand, Next, Seen};
 use super::hand::{Cpu, Times};
 use super::ledger;
-use super::moves::{Chosen, PIECE};
+use super::moves::{Chosen, Due, PIECE};
 use super::plan::{self, Buf, Plan, Rows, Run, SHORT, Slice};
 use super::shape::Moe;
 use super::state::EVERY;
-use crate::nemo_kernels::{NONE, host_words};
+use crate::nemo_kernels::{NONE, few, host_words};
 use crate::report::Stats;
 use crate::store::Store;
 use std::cell::Cell;
@@ -41,9 +41,11 @@ pub(super) struct Side<'a> {
     routed: &'a mut [u32],
     /// With `Sizes::record` the experts' input, [row][stage][latent].
     z: &'a mut [f32],
+    /// Whether what left VRAM is in `Buf::Leaving`, and whether the GPU is done with `Buf::Coming` (`Nemo`).
     landed: &'a Cell<bool>,
+    free: &'a Cell<bool>,
     chosen: &'a mut Chosen,
-    /// `Buf::Coming`, which the GPU does not use once the copies have landed, and the bytes of a place there.
+    /// `Buf::Coming`, and the bytes of a place there.
     coming: (*mut u8, usize),
     /// For a long run: by stage the bytes of an expert in VRAM, and experts that `Buf::Scratch` has room for and pairs that a helping has.
     ones: Vec<u64>,
@@ -52,10 +54,14 @@ pub(super) struct Side<'a> {
 
 impl Hand for Side<'_> {
     fn stage(&mut self, s: usize, rows: &[u32], back: &mut [f32]) -> io::Result<()> {
-        self.landed.set(true);
         let m = &self.m;
         let words = host_words(m.latent, m.used);
         let stages = self.routed.len() / (rows.len() / words * m.used);
+        // Every copy given before this run is done, but that a step of the head's, whose stage is behind all of the model's, may have gone before
+        // those that bring experts in (`Exec::copy_late`), which are then the only ones.
+        if !self.landed.replace(true) || s < stages {
+            self.free.set(true);
+        }
         if s % stages == 0 {
             self.stats.clone_from(&self.counted); // a run that goes once more is counted once
         }
@@ -63,19 +69,20 @@ impl Hand for Side<'_> {
             let own = &rows[row * words..][..m.latent];
             z[s * m.latent..][..m.latent].iter_mut().zip(own).for_each(|(z, &w)| *z = f32::from_bits(w));
         }
-        let (landed, chosen, coming) = (self.landed, &mut *self.chosen, self.coming);
+        let (landed, chosen, coming) = ([self.landed, self.free], &mut *self.chosen, self.coming);
         self.cpu.stage(m, self.store, self.stats, self.kind, s, rows, back, self.routed, &mut |cpu, store| spare(m, landed, chosen, coming, store) || cpu.turn_next(m, store))
     }
 
     /// What came into RAM is turned while the drive is waited for, which takes longer than an expert's turning does. Here that would
     /// often keep the GPU waiting, so it is done only if the drive leaves too little time.
     fn idle(&mut self) -> bool {
-        spare(&self.m, self.landed, self.chosen, self.coming, self.store) || self.landed.get() && self.cpu.fresh.len() > UNTURNED && self.cpu.turn_next(&self.m, self.store)
+        spare(&self.m, [self.landed, self.free], self.chosen, self.coming, self.store) || self.landed.get() && self.cpu.fresh.len() > UNTURNED && self.cpu.turn_next(&self.m, self.store)
     }
 
     /// Nothing is laid out for a trade or turned meanwhile: a long run has work for the whole processor.
     fn next(&mut self, s: usize, seen: &mut Seen, done: Finished) -> io::Result<Next> {
         self.landed.set(true);
+        self.free.set(true);
         self.cpu.next(&self.m, self.store, self.stats, s, seen, done, self.routed, self.ones[s], self.room)
     }
 }
@@ -118,9 +125,9 @@ impl Hand for Asked<'_> {
 const UNTURNED: usize = if cfg!(test) { 2 } else { 24 };
 
 /// The last trades' leavers into RAM, then the next trades' comers out of it, a piece at a time. False: nothing was to do.
-fn spare(m: &Moe, landed: &Cell<bool>, chosen: &mut Chosen, coming: (*mut u8, usize), store: &mut Store) -> bool {
-    // Safety: the copies out of `Coming` have landed, and it has room for every trade of a pass.
-    landed.get() && (store.copy_some(8 * PIECE) || unsafe { chosen.lay(store, m, coming, PIECE) })
+fn spare(m: &Moe, [landed, free]: [&Cell<bool>; 2], chosen: &mut Chosen, coming: (*mut u8, usize), store: &mut Store) -> bool {
+    // Safety: the GPU is done with `Coming`, and it has room for every trade of a pass.
+    landed.get() && store.copy_some(8 * PIECE) || free.get() && unsafe { chosen.lay(store, m, coming, PIECE) }
 }
 
 impl Nemo {
@@ -130,7 +137,7 @@ impl Nemo {
         let coming = self.exec.host(Slice { buf: Buf::Coming, at: 0, bytes: ledger::bytes(&self.shape, &self.sizes, Buf::Coming) }).as_mut_ptr();
         let ones = self.shape.all_stages().map(|s| ledger::expert_bytes(&self.shape, s)).collect();
         self.cpu.long.start();
-        let side = Side { m: self.shape.moe, cpu: &mut self.cpu, store: &mut self.store, counted: self.stats.clone(), stats: &mut self.stats, kind, routed: &mut self.routed, z: &mut self.z, landed: &self.landed, chosen: &mut self.chosen, coming: (coming, ledger::largest_expert(&self.shape) as usize), ones, room };
+        let side = Side { m: self.shape.moe, cpu: &mut self.cpu, store: &mut self.store, counted: self.stats.clone(), stats: &mut self.stats, kind, routed: &mut self.routed, z: &mut self.z, landed: &self.landed, free: &self.free, chosen: &mut self.chosen, coming: (coming, ledger::largest_expert(&self.shape) as usize), ones, room };
         (&mut *self.exec, side)
     }
 
@@ -187,6 +194,25 @@ impl Nemo {
         rows
     }
 
+    /// Of each of the `count` rows of logits that a run with `Rows::Few` left what a pick can weigh, once the card has it. None: that row is to be
+    /// looked through whole (`whole_row`).
+    pub(super) fn few(&mut self, count: usize) -> Vec<Option<Vec<(u32, f32)>>> {
+        self.exec.given();
+        let words = few::words(self.shape.vocab);
+        let these = Slice { buf: Buf::Few, at: 0, bytes: 4 * (count * words) as u64 };
+        // Safety: every pattern of bits is a word.
+        let (before, rows, after) = unsafe { self.exec.host(these).align_to::<u32>() };
+        assert!(before.is_empty() && after.is_empty());
+        rows.chunks_exact(words).map(few::read).collect()
+    }
+
+    /// A row of the logits that such a run left on the card.
+    pub(super) fn whole_row(&mut self, row: usize) -> Vec<f32> {
+        let (bytes, mut held) = (4 * self.shape.vocab as u64, vec![]);
+        self.exec.read(&[Slice { buf: Buf::Logits, at: row as u64 * bytes, bytes }], &mut held);
+        held.chunks_exact(4).map(|v| f32::from_le_bytes(v.try_into().expect("four bytes"))).collect()
+    }
+
     /// The plan of a run. A short one's is made once for each list of steps there is, and only told its position.
     fn plan(&mut self, run: Run) -> Plan {
         match self.plans.iter().position(|p| p.has_steps_of(&self.shape, &self.sizes, run)) {
@@ -217,6 +243,7 @@ impl Nemo {
     /// asked before each stage whether to go on.
     pub(super) fn run(&mut self, tokens: &[u32], logits: Rows, kind: Kind, on: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
         let (t0, count, m) = (Instant::now(), tokens.len(), self.shape.moe);
+        self.what_is_due()?;
         self.makes_room(self.pos + count, count)?;
         self.embedded(tokens)?;
         self.head.iter_mut().for_each(|head| head.seen.takes(tokens, &self.sizes));
@@ -253,6 +280,7 @@ impl Nemo {
             // The other reads of the stage may still be on their way, or have failed too: the next run is not told of them.
             self.exec.settle();
             self.landed.set(true);
+            self.free.set(true);
             while self.store.settled().is_err() {}
             self.stats = counted;
             return Err(e);
@@ -264,18 +292,38 @@ impl Nemo {
     /// the experts they picked, some of which may trade places now, by what the run was. An error is one of these trades: the text
     /// has gone on.
     pub(super) fn ends(&mut self, count: usize, stand: usize, kind: Kind) -> io::Result<()> {
-        let (t0, m, stages) = (Instant::now(), self.shape.moe, self.shape.stages.len());
+        let t0 = Instant::now();
         self.stands(count, stand);
-        self.routed.truncate(stand * stages * m.used);
+        self.routed.truncate(stand * self.shape.stages.len() * self.shape.moe.used);
         self.stats.tokens += stand;
-        self.recent.tokens(stand, stages, m.used, m.experts, &self.routed);
-        let slot = &self.slot;
-        self.store.touch_run(stand, &self.routed, Some(&|id| slot[id as usize] == NONE));
+        if let Some(Ok(gave)) = self.gave.take_if(|gave| gave.is_ok()) {
+            // The card has nothing to do until it gets the next draft's commands: the rest is done beside it.
+            self.due = Some(Due { stand, routed: self.routed.clone(), gave, wanted: self.wanted_by_the_head() });
+            return Ok(());
+        }
+        let routed = std::mem::take(&mut self.routed);
+        self.counts(stand, &routed);
+        self.routed = routed;
         // Behind a written token's last stage the GPU has some two milliseconds left, in which this is done.
         let moved = self.follow(stand, kind);
         self.exec.given();
         *(if kind == Kind::Written { &mut self.stats.gpu } else { &mut self.stats.cpu_experts }) += t0.elapsed().as_secs_f64();
         moved
+    }
+
+    /// What was put off when the last pass ended, until now, when the processor would else wait for the card: the pass's picks are counted, and the
+    /// next trades chosen by them.
+    pub(super) fn what_is_due(&mut self) -> io::Result<()> {
+        let Some(Due { stand, routed, gave, wanted }) = self.due.take() else { return Ok(()) };
+        self.counts(stand, &routed);
+        self.chooses(gave, stand, wanted)
+    }
+
+    /// Counts the picks of `stand` positions, for what VRAM and RAM keep.
+    fn counts(&mut self, stand: usize, routed: &[u32]) {
+        let (m, slot) = (self.shape.moe, &self.slot);
+        self.recent.tokens(stand, self.shape.stages.len(), m.used, m.experts, routed);
+        self.store.touch_run(stand, routed, Some(&|id| slot[id as usize] == NONE));
     }
 
     /// Where a long run's time went.

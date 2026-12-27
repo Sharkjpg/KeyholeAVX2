@@ -239,6 +239,42 @@ mod linux_shim {
 }
 #[cfg(target_os = "linux")]
 use linux_shim::*;
+/// Locks `bytes` of RAM from `at` on, whole pages that hold nothing anybody needs. Each is written to first: a lock that has to bring pages in
+/// does so one after another, 0.8 us a page, with the process's other calls for memory waiting. Written to, pages come in by several
+/// threads side by side, and the lock finds them there: 23 GB took 0.5 to 0.7 s for 4.3 to 4.6 on a Ryzen 7 7800X3D under Windows 11.
+/// But for a write a page comes in whatever is free, and other programs' pages go to the page file for it, where a lock gives up: many are
+/// written to only where the PC has as much free.
+///
+/// # Safety
+/// The pages are the caller's, committed, and stay so meanwhile.
+unsafe fn keep(at: *mut u8, bytes: usize) -> bool {
+    // On Linux a lock past its limit is refused at once, and brings in nothing.
+    #[cfg(target_os = "linux")]
+    if memlock_limit().is_some_and(|limit| limit < bytes as u64) {
+        return VirtualLock(at, bytes) != 0;
+    }
+    const PIECE: usize = 16 << 20;
+    if bytes > PIECE && crate::server::park::available().is_some_and(|free| free < bytes as u64) {
+        return VirtualLock(at, bytes) != 0;
+    }
+    let (at, next) = (at as usize, std::sync::atomic::AtomicUsize::new(0));
+    let write = || loop {
+        let from = next.fetch_add(PIECE, std::sync::atomic::Ordering::Relaxed);
+        if from >= bytes {
+            return;
+        }
+        for page in (from..bytes.min(from + PIECE)).step_by(PAGE) {
+            // Safety: the caller's page. Volatile, or the compiler leaves out a write that nobody reads.
+            unsafe { ((at + page) as *mut u8).write_volatile(0) };
+        }
+    };
+    match bytes.div_ceil(PIECE).min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(16) {
+        0 | 1 => write(),
+        threads => std::thread::scope(|scope| (0..threads).for_each(|_| _ = scope.spawn(write))),
+    }
+    VirtualLock(at as *mut u8, bytes) != 0
+}
+
 /// Windows' `seek_read` on Linux: `read_at`, the same for these callers (the cursor's move is not relied on).
 #[cfg(target_os = "linux")]
 pub(crate) trait SeekReadExt {
@@ -348,6 +384,8 @@ pub struct Store {
     /// slot -> the bytes it keeps of each of its regions, from its first: what its expert takes, none while
     /// it holds no expert. Empty where every slot keeps its regions whole (every file but those of `own_rooms`).
     rooms: Vec<[usize; 3]>,
+    /// slot -> how many of those bytes were locked, or are by a read on its way: each page once, when it is new.
+    locks: Vec<[usize; 3]>,
     /// Bytes that `rooms` may take in all, less those lent for a while, and what they take: of `Rooms::Filled`, elsewhere 0. And what
     /// they took when the first of those lent went (`lend`).
     budget: usize,
@@ -623,7 +661,7 @@ impl Store {
             let ram = unsafe { VirtualAlloc(std::ptr::null_mut(), size, 0x3000, 4) }; // commit + reserve, read/write
             if ram.is_null() { Err(io::Error::last_os_error()) } else { Ok((ram, slots, size)) }
         };
-        let lock = |ram: *mut u8, size: usize| unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), size + (1 << 30), size + (2 << 30)) != 0 && VirtualLock(ram, size) != 0 };
+        let lock = |ram: *mut u8, size: usize| unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), size + (1 << 30), size + (2 << 30)) != 0 && keep(ram, size) };
         let release = |ram: *mut u8| unsafe { VirtualFree(ram, 0, 0x8000) }; // MEM_RELEASE: the whole allocation
         let (mut ram, mut slots, mut size) = room(ram_bytes)?;
         // On Linux the lock's bound is known first (RLIMIT_MEMLOCK, 8 MiB unless raised): where even
@@ -642,6 +680,7 @@ impl Store {
         let worth_asking = true;
         let asked = Instant::now();
         let mut locked = worth_asking && lock(ram, size);
+        let at_once = locked;
         while worth_asking && !locked && asked.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(500));
             locked = lock(ram, size);
@@ -660,7 +699,7 @@ impl Store {
         if !locked && bytes != ram_bytes {
             release(ram);
             (ram, slots, size) = room(ram_bytes)?;
-        } else if locked && (bytes != ram_bytes || asked.elapsed().as_secs_f64() > 1.0) {
+        } else if locked && !at_once {
             // Said only when the load was not the usual one: counts and seconds, as everything this engine prints.
             println!("  RAM: {:.1} GB locked of the {:.1} asked for, after {:.1} s of asking: the PC had no more free at first", size as f64 / 1e9, ram_bytes as f64 / 1e9, asked.elapsed().as_secs_f64());
         }
@@ -705,6 +744,7 @@ impl Store {
             sizes,
             regions,
             rooms: if own { vec![[0; 3]; slots] } else { vec![] },
+            locks: if own { vec![[0; 3]; slots] } else { vec![] },
             budget: if filled { size } else { 0 },
             taken: 0,
             lent_bytes: 0,
@@ -899,6 +939,12 @@ impl Store {
         self.offsets[part][l] + (id as usize % self.experts * self.layer_bytes(l, part)) as u64
     }
 
+    /// Bytes of a slot's region that are to be locked before its next expert's matrix `part` comes: all that it keeps, where pages of it are new.
+    fn unlocked(&self, slot: usize, part: usize) -> usize {
+        let kept = self.rooms.get(slot).filter(|_| self.locked).map_or(0, |of| of[part]);
+        if kept > 0 && self.locks[slot][part] < kept { kept } else { 0 }
+    }
+
     /// The read of matrix `part` of `id` from the file, to `to`, for slot `slot`.
     fn read_of(&self, id: u32, part: usize, to: usize, slot: u32, form: Form) -> Read {
         let l = id as usize / self.experts;
@@ -909,7 +955,7 @@ impl Store {
             let skew = (at % PAGE as u64) as usize;
             (at - skew as u64, (skew + m.stored).div_ceil(PAGE) * PAGE, skew, skew + m.stored)
         });
-        Read { file: self.files[l][part], offset: at - skew as u64, len: (skew + stored).div_ceil(PAGE) * PAGE, skew, need: skew + stored, to, slot, part, form, queued: ns(self.t0), kind: 0, other, hold: !self.rooms.is_empty() && self.locked }
+        Read { file: self.files[l][part], offset: at - skew as u64, len: (skew + stored).div_ceil(PAGE) * PAGE, skew, need: skew + stored, to, slot, part, form, queued: ns(self.t0), kind: 0, other, hold: self.unlocked(slot as usize, part) }
     }
 
     /// `out.len()` bytes at `offset` of the model file that holds the experts, the first of them if

@@ -10,6 +10,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - Which experts VRAM holds changes the last bits, so a near tie may fall the other way hundreds of tokens later ([near ties](writing.md#a-written-pass-on-the-cpu-on-the-gpu-and-in-the-apps-window-2026-12-22)).
 - RAM lets go the expert of least worth, by its uses and how long ago the last was, a use fading to half in 400 tokens ([the rule](#the-rule-its-state-and-its-work)). It is built and on.
 - The app and the launchers leave 0.6 GB of the GPU's memory to other programs (`KEYHOLE_SPARE_GB`; [why](#7-the-spare-once-the-session-no-longer-grows-06-gb-2026-12-08)). Beside an engine that left 0.5, 1.07 GB taken by another program filled the card ([the test](#1-memory-taken-beside-a-writing-engine)).
+- A load brings the experts' RAM in by all threads before it locks it: 23 GB in 0.5 to 0.7 s for 4.3 to 4.6 ([how](#a-shorter-load-ram-brought-in-by-all-threads-and-a-drive-that-does-not-wait-2026-12-26)).
 - An engine is asked to stop before it is ended: 10 ends so left no GPU reset, where 2 of 4 hard kills did ([the ends](#3-how-an-engine-ends)).
 - Where VRAM holds every expert, the RAM they would need is given back ([when](#ram-where-vram-holds-every-expert-2026-12-23)).
 - Never waiting, a written token moves 8 experts into VRAM where exact mode keeps 2 ([the moves](#real-sessions-a-reply-starts-with-the-wrong-experts-in-vram)).
@@ -1339,3 +1340,50 @@ log2(1 + count) - 0.5 log2(1 + unused), the same order.) `lab/qkeep.py`'s `Faded
   token read; the engine would name them at the token's start. A victim picked again in
   the same token is then a read: under 0.1 a token by the comparison with `qtiers.py`
   above, which lets an expert go at each read.
+
+## A shorter load: RAM brought in by all threads, and a drive that does not wait (2026-12-26)
+
+**Status:** On for every load. The same bits; NemoChonk-Nano's IQ3_XXS is loaded in 10.9 to 11.4 s for 17.2 and Qwen4-35B-A3B's UD-IQ4_XS in 10.3 to 11.1 for 13.0 and 13.9, on a Ryzen 7 7800X3D with 32 GB of RAM and an NVMe
+drive under Windows 11.
+
+**The lock.** A load locks the RAM that it sets aside for experts, so that Windows never pages it out. `VirtualLock` brings in the pages that are not there one after another, on the thread that calls it: 0.8 us
+a page of 4 KB, whatever the number of threads that lock pieces of their own, for the process has one lock over its memory. Pages that a thread writes to come in without that lock, side by side.
+So `keep` (`engine/src/store.rs`) writes a byte to every page first, by up to 16 threads, and locks then what is there already. A small program of the same calls, 23 GB, one thread that locks alone and
+then N threads that write first, in turn:
+
+| | s |
+|---|---:|
+| locked alone | 4.32, 4.64 |
+| written to by 4 threads, then locked | 1.10 |
+| by 8 | 0.46 |
+| by 16 | 0.72, 0.50 |
+
+A file whose experts differ in size locks its RAM twice: once whole, to see how much of it the PC has, and once an expert at a time as the threads that read the file fill it. Those threads stood behind each other at the
+process's lock, so reading the experts gained too.
+
+**The drive.** Experts are read 16 at a time, and those for VRAM are packed and copied before the next 16 were asked for: the drive stood still meanwhile, some 1 s of a load. Now it is given the next 16 as soon as the last have come.
+
+Release 0.1.28 and these two in turn, the machine to itself, 40 tokens written after each load, the same tokens by both:
+
+```
+env KEYHOLE_SPARE_GB=0.6 KEYHOLE_TIMES=1 $E run NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf engine/fixtures/nemo-warm-1200.bin PROMPT.bin --tokens 40 --ctx 131072 --ram-gb 23 --head mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+env KEYHOLE_SPARE_GB=0.6 KEYHOLE_TIMES=1 KEYHOLE_KV16=1 KEYHOLE_KVRAM=1 $E run $MUX $C4/warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 40 --ctx 262144 --ram-gb 14
+```
+
+| seconds | 0.1.28 | the lock alone | both |
+|---|---:|---:|---:|
+| NemoChonk-Nano, IQ3_XXS, the whole load | 17.2, 17.2 | 11.5, 11.5, 12.0 | 11.4, 10.9, 11.2 |
+| its RAM and its fixed weights | 6.52, 6.60 | 2.47, 2.44, 2.68 | 2.55, 2.52, 2.70 |
+| its experts, 34 GB read from the drive | 8.83, 8.89 | 7.27, 7.29, 7.48 | 6.98, 6.61, 6.64 |
+| Qwen4-35B-A3B, UD-IQ4_XS, the whole load | 13.0, 13.9 | 11.1, 12.0 | 10.3, 11.1, 10.7 |
+| VRAM's experts of it | 4.41, 4.65 | 4.36, 4.39 | 3.26, 3.35, 3.71 |
+
+(The first load of a new build takes some 10 s longer, for the driver compiles its kernels: left out.) The line `RAM: ... GB locked of the ... asked for` had come with every load of more than some 5 GB, for it went by the
+time; it comes now only where the PC refused at first.
+
+What is left of NemoChonk-Nano's load is the drive: it gives 5.5 GB/s for 6.2 of the 11 s.
+
+Since 27 December 2026 the pages are written to ahead of the lock only where the PC has as many bytes of RAM free as the store asks for: a write brings its page in whatever is free, and other programs' pages go to the page
+file for it, where a lock gives up. And a slot that keeps only its expert's pages has them locked once, when it takes them, not for every expert that comes into it.
+
+**Not checked:** a PC with less RAM free than was asked for; Linux with a limit high enough for the lock, where `mlock` brings pages in the same way; a PC with 96 GB of RAM or more; a hard disk or a SATA drive.

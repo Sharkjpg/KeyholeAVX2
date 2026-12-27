@@ -256,11 +256,12 @@ impl Homes {
 pub struct Least {
     since: u32,
     of: Vec<Option<(u32, u32)>>, // [layer]: the bits of its score, its number
+    keys: Vec<u32>,              // a layer's experts as they are searched
 }
 
 impl Least {
     pub fn new(layers: usize) -> Least {
-        Least { since: 0, of: vec![None; layers] }
+        Least { since: 0, of: vec![None; layers], keys: vec![] }
     }
 
     /// Layer `l`'s, of the experts with a slot (`slot`: by expert, EMPTY without one) that are not among `but`,
@@ -280,16 +281,17 @@ impl Least {
         // A score is no less than 0, so its bits order as it does; without a slot, all ones, past every score.
         let key = |i: usize| score[i].to_bits() | 0u32.wrapping_sub((slot[i] == EMPTY) as u32);
         let inside = |id: &u32| *id >= first && *id < first + experts as u32;
-        if but.iter().any(inside) {
-            let i = (0..experts).filter(|&i| slot[i] != EMPTY && !but.contains(&(first + i as u32))).min_by_key(|&i| (key(i), i))?;
-            return Some((score[i], first + i as u32));
-        }
-        let least = (0..experts).map(key).fold(u32::MAX, u32::min); // over whole vectors
+        self.keys.clear();
+        self.keys.extend((0..experts).map(key)); // over whole vectors, as the two that follow
+        but.iter().filter(|&id| inside(id)).for_each(|id| self.keys[(id - first) as usize] = u32::MAX);
+        let least = self.keys.iter().copied().fold(u32::MAX, u32::min);
         if least == u32::MAX {
             return None;
         }
-        let i = (0..experts).position(|i| key(i) == least).expect("the least is one of them");
-        self.of[l] = Some((least, first + i as u32));
+        let i = self.keys.iter().position(|&k| k == least).expect("the least is one of them");
+        if !but.iter().any(inside) {
+            self.of[l] = Some((least, first + i as u32));
+        }
         Some((score[i], first + i as u32))
     }
 }

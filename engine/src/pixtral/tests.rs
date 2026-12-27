@@ -22,7 +22,7 @@ fn rows_do_not_depend_on_how_the_work_is_cut() {
     let gpu = Gpu::of_a_test();
     let mut want = None;
     for on in [None, gpu.as_ref()].into_iter().take(1 + gpu.is_some() as usize) {
-        for (slice, round) in [(1024, 64), (256, 64), (1024, 16), (64, 4)] {
+        for (slice, round) in [(1024, 80), (256, 80), (1024, 16), (64, 4)] {
             let mut vision = Vision::open(&path, on, 400).unwrap();
             vision.encoder.cut(slice, round);
             let grids = [(56, 28), (100, 70), (300, 500), (1, 90)].map(|(w, h)| vision.grid(w, h));

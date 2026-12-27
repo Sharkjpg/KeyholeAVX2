@@ -81,7 +81,7 @@ pub trait Exec {
     fn run(&mut self, plan: &Plan, hand: &mut dyn Hand) -> io::Result<()>;
 
     /// Waits until all of the last run is done and what it leaves for the CPU is there (`Buf::HostLogits`, `Record`). Every other
-    /// call but `copy`, `write` and `host` waits for that by itself.
+    /// call but `copy`, `copy_late`, `aside`, `write` and `host` waits for that by itself.
     fn ended(&mut self);
 
     /// Waits until what the last run leaves for the CPU is there: where the plan says when (`Step::Given`) the GPU may still be at
@@ -117,6 +117,23 @@ pub trait Exec {
     /// asked for.
     fn copy(&mut self, pairs: &[(Slice, Slice)]);
 
+    /// `copy` before the next run of the model: a step of the drafting head's may go before them, unless they bring an expert that it can pick.
+    fn copy_late(&mut self, pairs: &[(Slice, Slice)]) {
+        self.copy(pairs);
+    }
+
+    /// Copies beside the next run of the model, by an engine of the card's that does nothing else. False: there is none here, or it does not reach
+    /// these buffers, and nothing is copied. Until `aside_done` says so, or behind `settle`, nothing may write what they read or touch what they
+    /// write.
+    fn aside(&mut self, _pairs: &[(Slice, Slice)]) -> bool {
+        false
+    }
+
+    /// Whether what was given `aside` last is done, and seen by the CPU.
+    fn aside_done(&mut self) -> bool {
+        true
+    }
+
     /// Waits until everything given is done, the copies too. Memory that two buffers share (`room::Block`) may be the other one's from here
     /// on, and changes hands nowhere else.
     fn settle(&mut self);
@@ -131,7 +148,7 @@ pub trait Exec {
 /// or only writes it. None: the GPU's own.
 pub(super) fn in_ram(buf: Buf) -> Option<bool> {
     match buf {
-        Buf::HostIn | Buf::Back | Buf::HostLogits | Buf::Record | Buf::Leaving => Some(true),
+        Buf::HostIn | Buf::Back | Buf::HostLogits | Buf::Few | Buf::Record | Buf::Leaving => Some(true),
         Buf::Embed | Buf::Coming | Buf::Passing | Buf::Lists => Some(false),
         _ => None,
     }

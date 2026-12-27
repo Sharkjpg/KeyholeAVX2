@@ -11,6 +11,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - A request too long for the context is refused in the words that make Claude Code compact ([the words](#how-small-a-window-claude-code-can-live-in)).
 - A call the reply's limit would cut, or one that drifts from the template's form, still reaches the client as a whole call ([cut](#a-long-file-in-one-call-cut-by-the-limit-or-sent-without-its-mode-2026-11-26), [drifted](#calls-the-model-writes-in-other-shapes-2026-11-27)).
 - A client that goes ends the prompt's read, and the context keeps what was read ([gone](#a-client-that-goes-ends-the-prompts-read-2026-12-08)).
+- The app sends a request again whose connection failed with no answer, and its log says why it failed ([lost](#one-lost-connection-ended-a-turn-2026-12-26)).
 - Outside the model a served request costs the server 2 to 3 ms ([its share](reading.md#what-a-served-request-costs-outside-its-read-and-its-reply-2026-12-10)).
 - Rendering a history's old steps short (`--shed`) is off in the app and the launchers unless set ([the shed](#stale-parts-of-a-history-leave-the-prompt-engine-serve---shed-2026-11-27)).
 
@@ -1619,6 +1620,25 @@ Exact mode's bits did not move: the six 46-token gates of unsloth's files printe
 tokenizer gave 329 of 329 texts and the chat format 27 of 27 requests as llama.cpp does, and the unit tests passed (278,
 0 failed, 1 ignored; 5 of `main.rs`). Not checked: a body read through the network from another device, the `image`
 crate's decoder on Linux, and an error of the engine in the middle of a served reply.
+
+### One lost connection ended a turn (2026-12-26)
+
+A session in the app with NemoChonk-Nano's IQ3_XXS file: 17 replies and 27,863 tokens written in 308 s, then "The engine does not answer. If it has
+stopped, start it again on the Engine screen". The engine had not stopped. Asked to continue 32 s later, the same process answered with 117,926 of
+the prompt's 117,935 tokens still in its context, and the task was finished. What the logs say of the moment: the request that failed was
+the count before the 18th reply (17 replies were counted as asked for, and the count of tokens held was still the 17th's), the tool before it (Show) had taken
+some 1.4 s, the engine's log has no line about a request refused or dropped, and Windows' own logs hold nothing for that minute. The app had not
+kept what the system said of the failure, so its cause is not known.
+
+It could not be made to happen again: the app's own calls (a streamed reply to its end, then a count) against the engine's server with a scripted
+model, three pairs of programs side by side for 40 s, with bodies of 2.3 MB and of 10 KB and pauses of 0 to 3 ms, made 4,346 requests, a new connection each, and none
+failed. (The server: `KEYHOLE_TEST_SERVE=PORT,SECONDS cargo test --release --offline --manifest-path engine/Cargo.toml -- --ignored serves_the_clients_of_this_pc`.)
+
+What changed: the app sends a request again after 50, 250 and 1,000 ms where its connection fails with no answer, unless the turn was stopped or its engine has
+ended (`app/host/engine-link.mjs`). Nothing is done twice by it, since a count changes nothing and the engine leaves a reply whose client has gone. Its log
+says what the system gave as the reason, and how a turn failed; the engine's log says it where a connection could not be taken or got no thread
+(`engine/src/server/door.rs`). The check: a scripted engine that breaks off the next one, two or four connections
+(`node app/tests/host.mjs`): the turn goes on past one and two, and ends on the note after four.
 
 ## Qwen4-35B-A3B on the engine: the gate and the first speeds
 

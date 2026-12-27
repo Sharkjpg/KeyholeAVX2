@@ -87,6 +87,10 @@ impl Weights {
     fn decode(self, shape: Shape, joint: bool) -> Decode {
         let [declared, filled] = self.levels().map(str::to_string);
         let mut all = Decode { declared: vec![declared], step: self.step().into(), filled };
+        if shape == Shape::Shared && self == Weights::Kq(Kq::Iq4xs) {
+            // This shape's workgroup memory is full: the levels are made by arithmetic.
+            all = Decode { declared: vec![NL_MADE.into()], step: packed::levels_made(&all.step), filled: String::new() };
+        }
         if let Weights::Kq(_) = self {
             all.declared.push(packed::SHARED.into());
         }
@@ -167,6 +171,9 @@ pub enum Shape {
     /// So many teams of 32 threads, each of them so many rows for so many positions, a thread a sum of order U and all units asked for
     /// at once.
     Teams { teams: usize, rows: usize, positions: usize },
+    /// 64 rows for 64 positions, eight subgroups that decode every weight once for all of them (`shared`): for rows whose weights take
+    /// longer to decode than to multiply.
+    Shared,
 }
 
 impl Shape {
@@ -175,7 +182,7 @@ impl Shape {
         match self {
             Shape::Row => 1,
             Shape::Halves(rows, _) => 2 * rows,
-            Shape::Many { .. } => 64,
+            Shape::Many { .. } | Shape::Shared => 64,
             Shape::Teams { teams, rows, .. } => teams * rows,
         }
     }
@@ -185,6 +192,7 @@ impl Shape {
         match self {
             Shape::Row => 1,
             Shape::Halves(_, positions) | Shape::Many { positions, .. } | Shape::Teams { positions, .. } => positions,
+            Shape::Shared => SQUADS * SQUAD,
         }
     }
 
@@ -195,6 +203,7 @@ impl Shape {
             Shape::Halves(..) => 64,
             Shape::Teams { teams, .. } => 32 * teams,
             Shape::Many { .. } => 64 * parts(cols / 32),
+            Shape::Shared => 64 * SQUADS,
         }
     }
 
@@ -211,8 +220,9 @@ impl Shape {
             Shape::Halves(rows, positions) => 64 * rows * positions,
             Shape::Teams { teams, rows, positions } => 32 * teams * (rows / squads(cols / 32, rows)) * positions,
             Shape::Many { positions, .. } => 64 * (parts(cols / 32) - 1) * round(cols / 32, positions),
+            Shape::Shared => 2 * 4 * STEP * 64,
         };
-        let levels = if weights.levels()[0].is_empty() { 0 } else { 4 * 16 };
+        let levels = if weights.levels()[0].is_empty() || self == Shape::Shared { 0 } else { 4 * 16 };
         let grid = if self.has_the_grid() { weights.table().map_or(0, |t| t.bytes()) } else { 0 };
         (self.threads(cols), 4 * sums + levels + grid)
     }
@@ -232,6 +242,7 @@ impl fmt::Display for Shape {
             Shape::Halves(rows, positions) => write!(f, "{rows}x{positions}"),
             Shape::Teams { teams, rows, positions } => write!(f, "{teams}t{rows}x{positions}"),
             Shape::Many { positions, ahead } => write!(f, "m{positions}{}", if *ahead { "a" } else { "" }),
+            Shape::Shared => write!(f, "shared"),
         }
     }
 }
@@ -248,6 +259,7 @@ impl FromStr for Shape {
         };
         let shape = match (text.strip_prefix('m'), text.split_once('x')) {
             _ if text == "row" => Some(Shape::Row),
+            _ if text == "shared" => Some(Shape::Shared),
             _ if text.contains('t') => teams(text),
             (Some(t), _) => count(t.strip_suffix('a').unwrap_or(t)).map(|positions| Shape::Many { positions, ahead: t.ends_with('a') }),
             (_, Some((rows, positions))) => count(rows).zip(count(positions)).filter(|(r, t)| r * t <= 32).map(|(r, t)| Shape::Halves(r, t)),
@@ -479,6 +491,12 @@ const NL_HERE: &str = "    if (lane == 0u) {
     workgroupBarrier();
 ";
 
+/// `NL_HERE`'s levels from their codes: the polynomial is within 0.44 of each, so the whole number nearest to it is the level.
+const NL_MADE: &str = "fn nl_of(c: vec4<f32>) -> vec4<f32> {
+    return round(fma(fma(fma(fma(vec4<f32>(0.00158604), c, vec4<f32>(0.0310864)), c, vec4<f32>(-1.37193)), c, vec4<f32>(24.1738)), c, vec4<f32>(-126.567)));
+}
+";
+
 const BF16: &str = r"
 struct Unit {
     at: u32, // the unit's first vec4
@@ -627,6 +645,67 @@ fn parts(units: usize) -> usize {
     if units > 128 { 16 } else { 8 }
 }
 
+/// Whether a long run's product of such a matrix is faster in `Shape::Shared`, on a card that takes it (`shares`). For 1,024 positions, us on an
+/// RX 7900 GRE (`kbench nemo many`), beside the faster of `Many` of 16 `ahead` and of 32:
+///
+/// | matrix | `Many` | `Shared` |
+/// |---|---|---|
+/// | 9,216 x 3,072 in IQ4_XS | 2,839 | 2,265 |
+/// | in Q4_K | 3,000 | 2,393 |
+/// | in IQ3_S | 3,078 | 2,534 |
+/// | in IQ3_XXS | 2,916 | 2,379 |
+/// | in IQ2_S | 3,089 | 2,474 |
+/// | in IQ2_XS | 2,848 | 2,365 |
+/// | in IQ2_XXS | 2,785 | 2,214 |
+/// | 12,288 x 3,072 in Q8_0 | 3,927 | 3,205 |
+/// | 3,072 x 4,096 in Q8_0 | 1,329 | 1,239, and 1,130 with its turns |
+/// | in Q4_K | 1,282 | 1,162 |
+/// | in IQ4_XS | 1,297 | 1,079 |
+/// | 3,072 x 12,288 in Q8_0 | 4,531 | 4,401, and 4,060 with them |
+/// | 768 x 3,072 in Q8_0 | 254 | 265 |
+/// | 3,072 x 1,536 in IQ3_S | 419 | 481 |
+///
+/// The last takes 99 registers a thread there, and past 96 a compute unit holds one workgroup for two. In a long run of the model, where other
+/// buffers lie around the matrix and its vectors, the gains are 8 to 18% on rows of 3,072 weights, 13% on 12,288 and 8% on 4,096 in IQ4_XS, but
+/// 3,072 x 4,096 in Q8_0 and in Q4_K took 6 and 5% longer: they keep `Many`. The routed experts by expert
+/// (`super::by_expert`) gained nothing: a run gives an expert some hundred positions, and `down`'s 768 rows are too few workgroups.
+pub fn shared_is_faster(weights: Weights, rows: usize, cols: usize) -> bool {
+    rows >= 2048
+        && match (weights, cols) {
+            (Weights::Q8 | Weights::Kq(Kq::Q4k), 4096) => false,
+            (Weights::Q8 | Weights::Kq(_), 3072 | 4096 | 12_288) => true,
+            _ => false,
+        }
+}
+
+/// Whether this card takes `Shape::Shared` for the matrices that it is faster for: one that holds two of its workgroups a compute unit
+/// (`kquant_shared::wanted`: KEYHOLE_SHARED=0 no card, to compare, =1 any of AMD's), runs a kernel in subgroups of 64 threads that know their
+/// numbers, and gives the twin's every bit on a matrix made here.
+pub fn shares(gpu: &crate::gpu::Gpu) -> bool {
+    if gpu.vendor != 0x1002 || !crate::kquant_shared::wanted(gpu.vendor, gpu.device_id) || !gpu.device.features().contains(wgpu::Features::SPIRV_SHADER_PASSTHROUGH) {
+        return false;
+    }
+    use crate::search::bench::{Rng, input, numbers, read_back};
+    let (rows, cols, count) = (130, 3072, 70);
+    let mut random = Rng::new(5);
+    let codes = (0..rows * cols / 8).flat_map(|_| random.next().to_le_bytes());
+    let matrix: Vec<u8> = codes.chain((0..rows * cols / 32).flat_map(|i| (0x1400u16 + (i % 1024) as u16).to_le_bytes())).collect();
+    let vectors = numbers(count * cols, 1.0, 6);
+    let kernel = product(Weights::Q8, rows, cols, End::Plain, Shape::Shared);
+    let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&pos, 0, &super::Pos { count: count as u32, ..Default::default() }.bytes());
+    let (w, x, y) = (gpu.weights(&matrix), input(gpu, &vectors), gpu.storage((count * rows * 4) as u64));
+    let made = crate::precise::kernel(gpu, &kernel.text, &kernel.constants, &kernel.access);
+    let got = read_back(gpu, &[(&made, &gpu.bind(&made, &[&pos, &w, &x, &y]), groups(rows, count, Shape::Shared).into())], &y, count * rows);
+    let mut want = vec![0.0; count * rows];
+    product_all(&Matrix::split(Kind::Q8, rows, cols, &matrix), count, &vectors, &mut want, false);
+    let same = got.iter().zip(&want).all(|(a, b)| *a == b.to_bits());
+    if !same {
+        eprintln!("this card's subgroups are not as the kernel of a long run's products is written for: it takes the one of every card");
+    }
+    same
+}
+
 /// Positions whose sums `Shape::Many` has in workgroup memory at a time, some 15 KB.
 fn round(units: usize, positions: usize) -> usize {
     positions.min(64 / parts(units))
@@ -658,11 +737,13 @@ enum Walk {
 /// | 9,216 x 3,072 in IQ4_XS | 3,145 | 2,831 | |
 /// | in IQ3_S | 3,827 | 3,561 | 4,558 |
 /// | 3,072 x 12,288 in Q8_0 | 6,445 | | 6,078 |
+/// | 2,048 x 6,144 in BF16 | 2,014 | 1,295 | 2,752 |
 fn walk(weights: Weights, units: usize, ahead: bool) -> Walk {
     match weights {
         _ if !ahead => Walk::One,
         Weights::Kq(Kq::Iq4xs) if units == 96 => Walk::Lines,
         Weights::Kq(_) if units == 128 => Walk::Lines,
+        Weights::Bf16 if units >= 128 => Walk::Lines,
         _ if units >= 128 => Walk::Two,
         _ => Walk::All,
     }
@@ -761,6 +842,89 @@ fn many(units: usize, positions: usize, walk: Walk) -> String {
     b + "}\n"
 }
 
+/// The subgroups of 64 threads of `Shape::Shared`, the positions of each, and the vec4s of weights that all of them decode for a step.
+const SQUADS: usize = 8;
+const SQUAD: usize = 8;
+const STEP: usize = 16;
+
+/// The text of `Shape::Shared`, after `crate::kquant_shared`'s: a thread is a row for the eight positions of its subgroup, and the eight subgroups
+/// have the same 64 rows. For each step of two units the 512 threads decode a row's 64 weights together, eight each, into workgroup
+/// memory, and then every subgroup multiplies from there. The next step's weights are decoded before the barrier that ends this
+/// one, into the other half of that memory; their words were asked for in the middle of the step before, where half of its weights have left their
+/// registers.
+///
+/// An RX 7900 GRE takes a fused multiply-add of an input that a whole subgroup shares in one cycle for 64 threads, and an integer operation or a
+/// conversion in two; a weight's decoding is some ten of those, which `many` does again for every 16 or 32 positions.
+///
+/// A step has a unit of each of two sums, `p` and `q`, 16 apart in order U, so that both end behind the same step and are the first pair that
+/// is added up. The pairs come in the order in which few of them wait for one another, their number's four bits turned about.
+///
+/// The vectors of rows of 4,096 weights begin 16 KB apart, as the rows of some packings do 4 KB: on few of the card's memory channels and in one place of
+/// its caches. So there 32 bytes of each vector are read at a time, and every 12 tiles of rows begin at another pair (a + b is b + a, so which of two
+/// goes first is free): 3,072 x 4,096 in Q8_0 took 1,130 and 1,137 us for 1,251 and 1,247 for 940 positions, in IQ3_S 1,153 and 1,161 for 1,249 and 1,237, and
+/// 3,072 x 12,288 in Q8_0 3,866 and 3,876 for 4,205 and 4,178. On rows of 3,072 weights that gained nothing. Two or four columns of positions side
+/// by side, which read the matrix once together, lost 1 to 11%.
+///
+/// The kernel takes its subgroup's number from the card, which has to make subgroups of 64 threads (`crate::precise::kernel` asks for them): what depends on
+/// that number alone, as the place of a position's input, is worked out and read once for the subgroup. In turns of a loop over the
+/// subgroups, as in `many`, it took 1,222 us for 1,117 on 4,096 x 3,072 in Q8_0. Registers are what decides: past 96 a thread a compute unit
+/// holds one workgroup for two, and the kernel takes a third longer.
+///
+/// `vector` is the first vec4 of position t's vector, `there` whether there is one, both in t.
+fn shared(units: usize, vector: &str, there: &str) -> String {
+    assert!(units % 32 == 0, "rows of {units} units");
+    let each = |line: &dyn Fn(usize) -> String| -> String { (0..SQUAD).map(|t| format!("        {}\n", line(t))).collect() };
+    let (steps, own, share) = (units / 2, units / 32, STEP / SQUADS); // own: the units of a sum, the steps of a pair
+    let mut b = format!("var<workgroup> made: array<vec4<f32>, {}>; // [half][vec4 of a step's weights][row]\n\n", 2 * STEP * 64);
+    let apart = units % 128 == 0; // vectors 16 KB apart
+    b += &format!("// The unit of p (0) or of q (1) in step n, where the tile begins at pair `turn`.\nfn unit_of(n: u32, sum: u32, turn: u32) -> u32 {{\n    return (reverseBits((n / {own}u) ^ turn) >> 28u) + n % {own}u * 32u + sum * 16u;\n}}\n\n");
+    b += &format!("@compute @workgroup_size({})\n", 64 * SQUADS);
+    b += "fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>, @builtin(subgroup_id) part: u32, @builtin(subgroup_invocation_id) own: u32) {
+#PLACE#    let r = min(tile * TILE + own, ROWS - 1u); // a row past the end is the last again, and written there again
+    let none = bitcast<f32>(pp.count >> 24u); // 0
+";
+    b += if apart { "    let turn = tile / 12u % 16u;\n" } else { "    let turn = 0u;\n" };
+    b += &each(&|t| format!("var p{t} = none; var q{t} = none;"));
+    (0..4).for_each(|l| b += &each(&|t| format!("var a{l}_{t} = none;")));
+    let ask = |n: &str| format!("unit(m, r, unit_of({n}, part / {}u, turn))", SQUADS / 2);
+    let decode = |n: &str| {
+        let mut b = format!("    {{\n        let to = ({n} & 1u) * {}u + part * {}u + own;\n", STEP * 64, share * 64);
+        (0..share).for_each(|v| b += &format!("        made[to + {}u] = weights(raw, part % {}u * {share}u + {v}u);\n", v * 64, SQUADS / 2));
+        b + "    }\n"
+    };
+    b += &format!("    var raw = {};\n{}    raw = {};\n    workgroupBarrier();\n", ask("0u"), decode("0u"), ask("1u"));
+    b += &format!("    for (var n = 0u; n < {steps}u; n++) {{\n    if (n < {}u) {{\n{}    }}\n", steps - 1, decode("(n + 1u)"));
+    b += &format!("    let held = (n & 1u) * {}u + own;\n", STEP * 64);
+    let line = if apart { 2 } else { 1 }; // vec4s of a vector read together
+    for (rep, sum) in ["p", "q"].iter().enumerate() {
+        let at = |t: usize| format!("(part * {SQUAD}u + {t}u)");
+        b += &format!("    if ({}) {{\n        let u = unit_of(n, {rep}u, turn) * 8u;\n", there.replace("#t#", &at(0)));
+        b += &each(&|t| format!("let at{t} = {} + u;", vector.replace("#t#", &at(t))));
+        for from in (0..8).step_by(line) {
+            let some = from..from + line;
+            b += "        {\n";
+            some.clone().for_each(|v| b += &format!("        let w{v} = made[held + {}u];\n", (rep * 8 + v) * 64));
+            (0..SQUAD).for_each(|t| some.clone().for_each(|v| b += &format!("        let x{t}_{v} = x[at{t} + {v}u];\n")));
+            some.for_each(|v| b += &each(&|t| format!("{sum}{t} = dot4(w{v}, x{t}_{v}, {sum}{t});")));
+            b += "        }\n";
+        }
+        b += "    }\n";
+        if rep == 0 {
+            b += &format!("    if (n + 2u < {steps}u) {{\n        raw = {};\n    }}\n", ask("(n + 2u)"));
+        }
+    }
+    // Behind a pair's last step it is one number, which waits at its level, or is added to the one that waits there and goes a level up; the next
+    // sums begin from +0. Behind the last pair of all it is the row's.
+    let up = (0..4).rev().fold(String::new(), |up, l| {
+        let wait = each(&|t| format!("a{l}_{t} = p{t}; p{t} = none;"));
+        let join = each(&|t| format!("p{t} = a{l}_{t} + p{t};"));
+        format!("        if ((c & {}u) == 0u) {{\n{wait}        }} else {{\n{join}{up}        }}\n", 1 << l)
+    });
+    b += &format!("    if (n % {own}u == {}u) {{\n        let c = n / {own}u;\n{}{up}    }}\n    workgroupBarrier();\n    }}\n", own - 1, each(&|t| format!("p{t} = p{t} + q{t}; q{t} = none;")));
+    b += &(0..SQUAD).map(|t| format!("    {{\n        let s = part * {SQUAD}u + {t}u;\n        let sum = p{t};\n#WRITE#    }}\n")).collect::<String>();
+    b + "}\n"
+}
+
 /// The squads of a team with so many rows of so many units (`teams`).
 fn squads(units: usize, rows: usize) -> usize {
     if units < 32 && units % 8 == 0 && rows % 4 == 0 { 4 } else { 1 }
@@ -843,10 +1007,13 @@ pub(super) struct Around<'a> {
     pub bindings: &'a str,
     pub place: &'a str,
     pub write: &'a str,
+    /// For `Shape::Shared`, both in the workgroup's position `#t#`: the first vec4 of its vector in `x`, and whether there is one.
+    pub vector: &'a str,
+    pub there: &'a str,
 }
 
 /// The text of a shape's workgroup variables and of its `main`.
-fn main_of(weights: Weights, units: usize, shape: Shape, filled: &str) -> String {
+fn main_of(weights: Weights, units: usize, shape: Shape, filled: &str, [vector, there]: [&str; 2]) -> String {
     let text = match shape {
         // Q8_0's units all at once, the others' one by one: on rows of 4,096 weights that is 25.8 us for 28.5 in Q8_0 and
         // 5.2 for 5.8 in MXFP4 (RX 7900 GRE).
@@ -857,6 +1024,7 @@ fn main_of(weights: Weights, units: usize, shape: Shape, filled: &str) -> String
         }
         Shape::Many { positions, ahead } => many(units, positions, walk(weights, units, ahead)),
         Shape::Teams { teams: n, rows, positions } => teams(units, n, rows, positions, filled),
+        Shape::Shared => shared(units, vector, there),
     };
     text.replace("#LEVELS#", filled)
 }
@@ -865,12 +1033,13 @@ fn main_of(weights: Weights, units: usize, shape: Shape, filled: &str) -> String
 pub(super) fn text(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, around: Around) -> String {
     assert!(cols % 32 == 0 && cols > 0 && rows > 0, "rows of whole units");
     let decode = weights.decode(shape, false);
-    let main = main_of(weights, cols / 32, shape, &decode.filled);
+    let main = main_of(weights, cols / 32, shape, &decode.filled, [around.vector, around.there]);
     let (functions, end) = match end {
         End::Plain => ("", "sum"),
         End::Phi => (functions::wgsl(), "phi_(sum)"),
     };
-    let mut text = [POS, functions, HEAD, &main].concat();
+    let mark = if shape == Shape::Shared { crate::kquant_shared::BY_SUBGROUP } else { "" };
+    let mut text = [mark, POS, functions, HEAD, &main].concat();
     for (name, with) in [
         ("#BINDINGS#", around.bindings),
         ("#PLACE#", around.place),
@@ -906,7 +1075,8 @@ pub fn product(weights: Weights, rows: usize, cols: usize, end: End, shape: Shap
 pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, first: usize, all: usize) -> Kernel {
     use Access::*;
     assert!(first + rows <= all, "rows {first} to {} of {all}", first + rows);
-    let place = place(shape, side_by_side(weights, cols, shape)).replace("#TILES#", "(ROWS + TILE - 1u) / TILE").replace("#ROWS_IN_ALL#", "ROWS") + &vectors(0);
+    let vectors = if shape == Shape::Shared { "    let m = 0u;\n".into() } else { vectors(0) };
+    let place = place(shape, side_by_side(weights, rows, cols, shape)).replace("#TILES#", "(ROWS + TILE - 1u) / TILE").replace("#ROWS_IN_ALL#", "ROWS") + &vectors;
     let around = Around {
         bindings: PRODUCTS,
         place: &place,
@@ -915,6 +1085,8 @@ pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, 
             y[t * {all}u + {first}u + r] = #END#;
         }}
 "),
+        vector: "min(first + #t#, pp.count - 1u) * UNITS * 8u", // past the run its last position again, and not written
+        there: "first + #t# < pp.count",
     };
     Kernel {
         name: format!("product {weights:?} {rows}x{cols} {end:?} {shape:?}{}", if all == rows { String::new() } else { format!(" at {first} of {all}") }),
@@ -946,7 +1118,7 @@ pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, 
 /// positions, whose inputs the scalar cache then still holds; with `side` above 1 so many parts of the positions go over the tiles
 /// together, those of a tile side by side, and what is left of the run goes the same way behind them.
 fn place(shape: Shape, side: usize) -> String {
-    if !matches!(shape, Shape::Many { .. }) {
+    if !matches!(shape, Shape::Many { .. } | Shape::Shared) {
         return "    let tile = group.y + 256u * group.z;
     if (TILE * tile >= #ROWS_IN_ALL#) {
         return;
@@ -974,6 +1146,9 @@ fn place(shape: Shape, side: usize) -> String {
 {own}")
 }
 
+/// The bytes of an RX 7900 GRE's cache, the one in front of its memory's.
+const CACHE: usize = 6 << 20;
+
 /// How many parts of a long run's positions go over a matrix together (`place`). A matrix is read anew for every band of them, and
 /// for the packings of many bytes that is what a product waits for as soon as the matrix is greater than the card's cache.
 /// For 1,024 positions, 16 a group, us with 1 and with 16 parts together, on an RX 7900 GRE:
@@ -988,9 +1163,14 @@ fn place(shape: Shape, side: usize) -> String {
 /// | 9,216 x 3,072 in Q4_K | 3,643 | 3,041 |
 /// | 4,096 x 3,072 | 1,572 | 1,305 |
 /// | 9,216 x 3,072 in IQ4_XS | 2,838 | 2,987 |
-fn side_by_side(weights: Weights, cols: usize, shape: Shape) -> usize {
+/// | 6,144 x 2,048 in BF16 | 1,305 | 1,151 |
+/// | 2,048 x 2,048 | 499 | 397 |
+/// | 2,048 x 6,144 | 1,672 | 1,295 |
+/// | 2,048 x 8,192 in F32 | 13,800 | 5,300 |
+fn side_by_side(weights: Weights, rows: usize, cols: usize, shape: Shape) -> usize {
     match (weights, shape) {
         (Weights::Q8 | Weights::Kq(Kq::Q4k), Shape::Many { ahead: true, .. }) if cols >= 3072 => 16,
+        (Weights::Bf16 | Weights::F32, Shape::Many { ahead: true, .. }) if bytes(weights, rows, cols) > CACHE => 16,
         _ => 1,
     }
 }
@@ -1044,7 +1224,8 @@ pub fn joint(parts: &[Part], cols: usize, all: usize, shape: Shape) -> Kernel {
     for (k, p) in parts.iter().enumerate() {
         let decode = p.weights.decode(shape, true);
         decode.declared.into_iter().for_each(&mut once);
-        let main = main_of(p.weights, cols / 32, shape, &decode.filled);
+        assert!(shape != Shape::Shared, "a joint product has none of this shape");
+        let main = main_of(p.weights, cols / 32, shape, &decode.filled, [""; 2]);
         let (variables, main) = main.split_once("@compute").expect("a kernel's main");
         let (size, main) = main.split_once("\nfn main(").expect("its size");
         let (_, body) = main.split_once(") {\n").expect("its body");
@@ -1433,6 +1614,30 @@ mod tests {
         }
     }
 
+    /// `Shared` on a card that takes it: the twin's bits in every packing, for rows of each length that it is used for, runs of a whole number of
+    /// columns and of some and a part, tiles that rows do not fill, usual numbers and those at the ends; and where it is used and where not.
+    #[test]
+    fn shared_on_the_card() {
+        let own = [(Weights::Q8, 4096, 3072), (Weights::Kq(Kq::Iq4xs), 3072, 4096), (Weights::Kq(Kq::Iq3s), 9216, 3072), (Weights::Q8, 3072, 12_288)];
+        assert!(own.into_iter().all(|(w, rows, cols)| shared_is_faster(w, rows, cols)));
+        let others = [(Weights::Mxfp4, 4096, 3072), (Weights::Bf16, 4096, 3072), (Weights::Q8, 3072, 4096), (Weights::Q8, 768, 3072), (Weights::Q8, 4096, 768), (Weights::Q8, 3072, 1536)];
+        assert!(!others.into_iter().any(|(w, rows, cols)| shared_is_faster(w, rows, cols)));
+        for weights in PACKED.into_iter().chain([Weights::Q8]) {
+            [3072, 4096, 12_288].into_iter().for_each(|cols| text_is_sound(&product(weights, 70, cols, End::Phi, Shape::Shared)));
+        }
+        let Some(gpu) = Gpu::of_a_test().filter(shares) else { return };
+        for (i, weights) in PACKED.into_iter().chain([Weights::Q8]).enumerate() {
+            for (k, cols) in [3072, 4096, 12_288].into_iter().enumerate().take(if i % 4 == 0 { 3 } else { 2 }) {
+                let (rows, count, end) = ([70, 64][(i + k) % 2], [70, 64, 129][(i + k) % 3], [End::Plain, End::Phi][k % 2]);
+                let ends = i % 2 == 1;
+                let words = if ends && weights != Weights::Q8 { at_the_ends(weights, rows, cols, 5) } else { matrix(weights, rows, cols, 5) };
+                let x = if ends { vectors_at_the_ends(9, count * cols) } else { vectors(9, count * cols) };
+                let room = Room::new(Pos { pos: 0, count: count as u32, copy: 0, to: 0 }, [words, floats(&x), vec![LEFT; (count + 1) * rows]]);
+                same(&gpu, &product(weights, rows, cols, end, Shape::Shared), room, groups(rows, count, Shape::Shared));
+            }
+        }
+    }
+
     /// Several matrices in one dispatch give what each gives alone, and the numbers between them stay.
     #[test]
     fn a_joint_product_is_its_parts() {
@@ -1527,14 +1732,15 @@ mod tests {
             }
         }
         // What a workgroup takes is what its text says.
-        for shape in [Shape::Row, FEW, Shape::Halves(16, 2), SHAPES[6], SHAPES[8], MANY[0], MANY[2], Shape::Many { positions: 1, ahead: false }] {
-            for cols in [768, 12_288] {
+        for shape in [Shape::Row, FEW, Shape::Halves(16, 2), SHAPES[6], SHAPES[8], MANY[0], MANY[2], Shape::Many { positions: 1, ahead: false }, Shape::Shared] {
+            for cols in [if shape == Shape::Shared { 3072 } else { 768 }, 12_288] {
                 let (text, (threads, bytes)) = (product(Weights::Q8, 64, cols, End::Plain, shape).text, shape.takes(Weights::Q8, cols));
                 assert!(text.contains(&format!("@workgroup_size({threads})")), "{shape}");
                 let words = match shape {
                     Shape::Row => "array<f32, 32>;".to_string(),
                     Shape::Halves(rows, positions) => { assert_eq!(bytes, 256 * rows * positions); "array<f32, R * T * 64u>;".to_string() }
                     Shape::Many { .. } | Shape::Teams { .. } => format!("array<f32, {}>;", bytes / 4),
+                    Shape::Shared => format!("array<vec4<f32>, {}>;", bytes / 16),
                 };
                 assert!(text.contains(&words), "{shape}, {cols}");
             }
@@ -1746,7 +1952,7 @@ mod tests {
     fn walks_and_bands_on_the_card() {
         let Some(gpu) = Gpu::of_a_test() else { return };
         let [q4k, iq4xs, iq3s] = [Kq::Q4k, Kq::Iq4xs, Kq::Iq3s].map(Weights::Kq);
-        let ways = [(Weights::Q8, 128, Walk::Two), (Weights::Q8, 136, Walk::Two), (Weights::Bf16, 172, Walk::Two), (Weights::Q8, 96, Walk::All), (iq4xs, 96, Walk::Lines), (iq3s, 128, Walk::Lines), (q4k, 128, Walk::Lines), (q4k, 96, Walk::All), (iq3s, 136, Walk::Two)];
+        let ways = [(Weights::Q8, 128, Walk::Two), (Weights::Q8, 136, Walk::Two), (Weights::Bf16, 172, Walk::Lines), (Weights::Q8, 96, Walk::All), (iq4xs, 96, Walk::Lines), (iq3s, 128, Walk::Lines), (q4k, 128, Walk::Lines), (q4k, 96, Walk::All), (iq3s, 136, Walk::Two)];
         for (i, (weights, units, how)) in ways.into_iter().enumerate() {
             assert_eq!((walk(weights, units, true), walk(weights, units, false)), (how, Walk::One));
             for positions in [16, 5] {
@@ -1755,7 +1961,8 @@ mod tests {
                 same(&gpu, &product(weights, 130, cols, End::Plain, shape), room(weights, 130, cols, count, &vectors(i as u64, count * cols)), groups(130, count, shape));
             }
         }
-        assert_eq!([Weights::Q8, q4k, iq4xs].map(|w| side_by_side(w, 3072, MANY[0])), [16, 16, 1]);
+        assert_eq!([Weights::Q8, q4k, iq4xs].map(|w| side_by_side(w, 4096, 3072, MANY[0])), [16, 16, 1]);
+        assert_eq!([(512, 3072), (2048, 2048)].map(|(rows, cols)| side_by_side(Weights::Bf16, rows, cols, MANY[0])), [1, 16]);
     }
 
     /// Every length of a run in the shape `shape` gives it, on five tiles of rows and on rows of 3,072 weights: no length is left

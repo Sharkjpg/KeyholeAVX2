@@ -1041,6 +1041,14 @@ pub fn nemo(args: &[String]) {
         Some("head") => crate::nemo_head::head(&args[1..]),
         Some("holds") => crate::nemo_kernels::holds(&args[1..]),
         Some("kernels") => crate::nemo_kernels::kernels(&args[1..]),
+        // One product's SPIR-V into a file, for the compiler of a card that is not here: words PACKING ROWSxCOLS SHAPE FILE.
+        Some("words") => {
+            use keyhole_engine::nemo_kernels::products::{product, End};
+            let (rows, cols) = args[2].split_once('x').map(|(r, c)| (r.parse().unwrap(), c.parse().unwrap())).expect("ROWSxCOLS");
+            let k = product(args[1].parse().unwrap(), rows, cols, End::Plain, args[3].parse().unwrap());
+            let words = keyhole_engine::precise::spirv(&k.text, &k.constants, true).unwrap_or_else(|e| panic!("{e}"));
+            std::fs::write(&args[4], words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).expect("the file");
+        }
         Some("helpings") => {
             let gpu = Gpu::new().expect("a GPU");
             for name in args.iter().find_map(|a| a.strip_prefix("packings=")).unwrap_or("MXFP4").split(',') {

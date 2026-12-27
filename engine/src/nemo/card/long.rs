@@ -37,6 +37,8 @@ pub(super) struct Going {
 
 impl Card {
     pub(super) fn long(&mut self, plan: &Plan, stages: &[Helpings], hand: &mut dyn Hand) -> io::Result<()> {
+        self.caught_up();
+        self.aside_begins();
         self.going.submissions = 0;
         if self.going.clock.is_none() && std::env::var_os("KEYHOLE_TIMES").is_some() {
             self.going.clock = Some(self.gpu.stamps(STAMPS));

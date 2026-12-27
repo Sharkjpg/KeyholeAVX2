@@ -719,6 +719,17 @@ try {
     assert.deepStrictEqual([failed, failedEnd.written], [{ t: "note", kind: "error", text: "prompt is too long: 40000 tokens > 32767 maximum" }, 0]);
     fake.script.push({ stop: "max_tokens", blocks: [{ text: "half an ans" }] });
     assert.deepStrictEqual((await p.turn("a long answer")).at(-1).kind, "cut");
+    // A connection that fails with no answer does not end the turn: the request is sent again, the count and the reply's
+    // alike. An engine that never answers does, after its four tries, and the next message goes on from there.
+    for (const drops of [1, 2]) {
+        [fake.drops] = [drops, fake.script.push({ blocks: [{ text: `past ${drops}` }] })];
+        assert.deepStrictEqual([(await p.turn("go on")).at(-1).text, fake.drops], [`past ${drops}`, 0]);
+    }
+    fake.drops = 4;
+    const { end: lostEnd, ...lost } = (await p.turn("and now")).at(-1);
+    assert.deepStrictEqual([lost.kind, /^The engine does not answer\./.test(lost.text), p.state.turn.how, fake.drops], ["error", true, "failed", 0]);
+    fake.script.push({ blocks: [{ text: "here again" }] });
+    assert.strictEqual((await p.turn("continue?")).at(-1).text, "here again");
 
     // 8. Stop: a reply half written keeps what it said; a command that runs is killed.
     fake.script.push({ slow: 400, blocks: [{ text: "one" }, { text: "two" }, { text: "three" }] });

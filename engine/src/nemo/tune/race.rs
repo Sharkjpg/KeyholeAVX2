@@ -11,7 +11,7 @@ use crate::kquant_kernels as kk;
 use crate::kquants::Kq;
 use crate::lanes;
 use crate::nemo::plan::SHORT;
-use crate::nemo_kernels::products::{self, End, LENGTHS, Named, Shape, Weights};
+use crate::nemo_kernels::products::{self, End, LENGTHS, Named, Shape, Shapes, Weights};
 use crate::nemo_kernels::{Kernel, Pos};
 use crate::search::bench::{self, Stamps, alternation, numbers};
 use crate::search::judge;
@@ -118,9 +118,9 @@ struct Raced {
     binds: Vec<BindGroup>,
 }
 
-/// Races the shapes for `matrices`, those first that a pass spends most of its time in: `vocab` is the output matrix's rows. Past `until`
-/// what is left keeps its default. `rounds` are the timings of a shape; `progress(done, of)` after each matrix at each length.
-pub fn race(gpu: &Gpu, matrices: &[Matrix], vocab: usize, rounds: usize, until: Instant, progress: &mut dyn FnMut(usize, usize)) -> Found {
+/// Races the shapes for `matrices`, those first that a pass spends most of its time in: `vocab` is the output matrix's rows, `own` the shapes that
+/// this card has beside the defaults (`super::of_card`). Past `until` what is left keeps its default. `rounds` are the timings of a shape; `progress(done, of)` after each matrix at each length.
+pub fn race(gpu: &Gpu, matrices: &[Matrix], (vocab, own): (usize, &Shapes), rounds: usize, until: Instant, progress: &mut dyn FnMut(usize, usize)) -> Found {
     let began = Instant::now();
     let (mut found, stamps, limits) = (Found::default(), Stamps::new(gpu, 2), crate::tune::limits(gpu));
     // A part of a matrix in several packings has no kernel of its own in a pass that writes.
@@ -146,7 +146,7 @@ pub fn race(gpu: &Gpu, matrices: &[Matrix], vocab: usize, rounds: usize, until: 
         let shapes: Vec<Vec<Shape>> = lengths
             .iter()
             .map(|&l| {
-                let mut all = vec![products::shape(m.weights, m.rows, m.cols, RACED[l].0)];
+                let mut all = vec![own.of(m.weights, m.rows, m.cols, RACED[l].0)];
                 for shape in RACED[l].2.iter().map(|s| s.parse::<Shape>().expect("a shape")).filter(|s| s.fits(m.weights, m.cols, &limits)) {
                     if !all.contains(&shape) {
                         all.push(shape);
@@ -235,17 +235,17 @@ mod tests {
         let shape = Model::small(6);
         let (all, mut seen) = (super::super::matrices(&shape), vec![]);
         let some = &all[..3];
-        let found = race(&gpu, some, shape.vocab, 1, Instant::now() + Duration::from_secs(60), &mut |done, of| seen.push((done, of)));
+        let found = race(&gpu, some, (shape.vocab, &Shapes::default()), 1, Instant::now() + Duration::from_secs(60), &mut |done, of| seen.push((done, of)));
         assert_eq!((found.not_bits.as_slice(), found.lines.len()), (&[][..], seen.len()), "{found:?}");
         assert!(seen.last().is_some_and(|s| s.0 == s.1 && s.0 >= 2 * LENGTHS.len()));
         assert!(found.won.iter().all(|w| w.us <= 0.97 * w.default_us && w.named.to_string().parse::<products::Shapes>().unwrap().0 == [w.named]));
         // And of a model whose matrices are in ggml's packings, two of them parts of one in several, which are raced for longer runs alone.
         let all = super::super::matrices(&crate::nemo::tiny::mixed(Model::small(6))).into_iter().filter(|m| matches!(m.weights, Weights::Kq(_)) && m.rows != 64);
         let (parts, whole): (Vec<Matrix>, Vec<Matrix>) = all.partition(|m| m.part);
-        let packed = race(&gpu, &[&parts[..2], &whole[..2]].concat(), shape.vocab, 1, Instant::now() + Duration::from_secs(60), &mut |_, _| ());
+        let packed = race(&gpu, &[&parts[..2], &whole[..2]].concat(), (shape.vocab, &Shapes::default()), 1, Instant::now() + Duration::from_secs(60), &mut |_, _| ());
         assert_eq!((packed.not_bits.as_slice(), packed.lines.len()), (&[][..], 2 * LENGTHS.len() + 2 * (LENGTHS.len() - SHORT)), "{packed:?}");
         // A search whose time is over changes nothing.
-        let none = race(&gpu, some, shape.vocab, 1, Instant::now(), &mut |_, _| ());
+        let none = race(&gpu, some, (shape.vocab, &Shapes::default()), 1, Instant::now(), &mut |_, _| ());
         assert_eq!((none.won.len(), none.kernels, none.lines.len()), (0, 0, 1));
     }
 }

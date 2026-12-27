@@ -19,7 +19,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
  *  `shed`, set to { mark, to }, is the engine started with `--shed MARK`: a prompt that holds `mark` tokens or
  *  more, and a quarter of `mark` more than the last shed left, is taken as the share `to` of its tokens from
  *  then on, and the count and the reply's usage say so (`keyhole_shed`: steps, from, to). A count changes
- *  nothing; a request that is served does. `loads`: its model's load, until whose end GET /health says 503 and "loading"
+ *  nothing; a request that is served does. `drops`: how many of the next POSTs lose their connection with no answer.
+ *  `loads`: its model's load, until whose end GET /health says 503 and "loading"
  *  and GET /v1/models waits, as the engine's door has it (engine/src/server/door.rs). */
 export async function engine(at = 0, loads = null) {
     let loading = !!loads;
@@ -30,6 +31,7 @@ export async function engine(at = 0, loads = null) {
         let raw = "";
         req.on("data", chunk => (raw += chunk)).on("end", async () => {
             if (req.headers.origin || req.headers.host !== `127.0.0.1:${server.address().port}`) return res.writeHead(403).end();
+            if (req.method === "POST" && api.drops > 0) { api.drops--; return req.socket.destroy(); }
             if (req.url === "/health") return res.writeHead(loading ? 503 : 200).end(JSON.stringify(loading ? { status: "loading" } : { status: "ok", busy: false }));
             if (req.url === "/v1/models") await loads;
             if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: [{ id: "scripted", object: "model", created: 0, owned_by: "keyhole", keyhole: says }] }));
@@ -90,7 +92,7 @@ export async function engine(at = 0, loads = null) {
         });
     });
     await new Promise((resolve, reject) => server.once("error", reject).listen(at, "127.0.0.1", resolve));
-    const api = { script, seen, says, shed: null, summary: { blocks: [{ text: "THE SUMMARY" }] }, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+    const api = { script, seen, says, shed: null, drops: 0, summary: { blocks: [{ text: "THE SUMMARY" }] }, url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
     return api;
 }
 

@@ -3,7 +3,7 @@
 
 use super::copy::{ns, Copy, Form};
 use super::readers::{BEHIND, WAITED};
-use super::{room_of, GetCurrentProcess, SetProcessWorkingSetSize, Store, VirtualAlloc, VirtualFree, VirtualLock, VirtualUnlock, NONE, PAGE};
+use super::{keep, room_of, GetCurrentProcess, SetProcessWorkingSetSize, Store, VirtualAlloc, VirtualFree, VirtualUnlock, NONE, PAGE};
 use crate::mxfp4::join_streamed;
 use crate::tiers::Worth;
 use std::io::{self, Write as _};
@@ -92,7 +92,7 @@ impl Store {
 
     /// Where a slot keeps only its expert's pages (`rooms`): makes `slot`, which holds no expert and has no read on
     /// its way, keep what an expert of `layer` takes of its regions, or nothing. Pages it lacks are taken
-    /// (and locked by what fills them: the thread that reads them, `carry_out`, or `copy_kq` before its copy);
+    /// (and locked by what fills them first: the thread that reads them, `carry_out`, or `copy_kq` before its copy);
     /// those past the expert's are given back. So RAM's pages are those of the experts it holds, never more than
     /// the room it was opened with (`held`), and those of a slot whose expert left for VRAM (`give`) until the
     /// next expert in takes it, which is the first that comes.
@@ -118,6 +118,7 @@ impl Store {
                 self.taken = self.taken + want - have;
             }
             self.rooms[slot][part] = want;
+            self.locks[slot][part] = self.locks[slot][part].min(want);
         }
         if self.locked && super::LOCK_LOST.load(std::sync::atomic::Ordering::Relaxed) {
             self.locked = false; // said once: the pages that come from here on can be paged out
@@ -126,16 +127,22 @@ impl Store {
         Ok(())
     }
 
-    /// Locks the pages `slot` keeps, before a copy from VRAM fills them (`copy_kq`), where the store is locked.
+    /// Locks the pages that `slot` has taken since it was last filled, before a copy from VRAM fills them (`copy_kq`), where the store is locked.
     fn hold(&mut self, slot: usize) {
-        if self.rooms.is_empty() || !self.locked {
-            return;
-        }
         for part in self.parts.clone() {
-            // Safety: the slot's own pages, taken by `settle`.
-            if unsafe { VirtualLock(self.ram.add(self.region_at(slot, part)), self.rooms[slot][part]) } == 0 {
+            let bytes = self.unlocked(slot, part);
+            // Safety: the slot's own pages, taken by `settle`, for an expert that is not there yet.
+            if bytes > 0 && !unsafe { keep(self.ram.add(self.region_at(slot, part)), bytes) } {
                 super::LOCK_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
             }
+        }
+        self.locks_all(slot);
+    }
+
+    /// All that `slot` keeps is locked, or will be by the reads just made.
+    fn locks_all(&mut self, slot: usize) {
+        if self.locked && !self.rooms.is_empty() {
+            self.locks[slot] = self.rooms[slot];
         }
     }
 
@@ -305,6 +312,7 @@ impl Store {
             let read = || super::copy::Read { kind, ..self.read_of(id, part, self.ram as usize + self.region_at(slot, part), slot as u32, form) };
             self.parts.contains(&part).then(read)
         });
+        self.locks_all(slot);
         self.readers.push(reads, front);
     }
 
@@ -649,11 +657,14 @@ impl Store {
     /// Experts that a call may ask for together, whichever they are: as many as there are slots that are not pinned, or as fit beside
     /// what is.
     pub fn unpinned(&self) -> usize {
-        let free = self.pinned.iter().filter(|&&pinned| !pinned).count();
+        // Few of some thousands are pinned, and every stage of a pass asks: those that are not are passed over 64 at a time.
+        let some = self.pinned.chunks(64).enumerate().filter(|(_, some)| some.iter().fold(false, |any, &pinned| any | pinned));
+        let pinned: Vec<usize> = some.flat_map(|(run, some)| (0..some.len()).filter(|&i| some[i]).map(move |i| 64 * run + i)).collect();
+        let free = self.pinned.len() - pinned.len();
         if self.budget == 0 {
             return free;
         }
-        let kept: usize = (0..self.slots).filter(|&s| self.pinned[s]).map(|s| self.pages_of(s)).sum();
+        let kept: usize = pinned.into_iter().map(|slot| self.pages_of(slot)).sum();
         let largest = (0..self.layers).map(|l| self.room(l)).max().expect("a layer");
         free.min(self.budget.saturating_sub(kept) / largest)
     }
@@ -755,7 +766,7 @@ impl Store {
             // Safety: the slot's own pages, which `lend` gave back.
             let there = unsafe {
                 let at = self.ram.add(slot as usize * one);
-                let there = !VirtualAlloc(at, one, 0x1000, 4).is_null() && (!self.locked || VirtualLock(at, one) != 0);
+                let there = !VirtualAlloc(at, one, 0x1000, 4).is_null() && (!self.locked || keep(at, one));
                 if !there {
                     VirtualFree(at, one, 0x4000);
                 }
@@ -791,7 +802,8 @@ impl Store {
         self.readers.hold(false);
         self.copy_all(); // no reader reports a copy
         assert!(self.take_back() == 0, "RAM lent to the system did not come back");
-        let differ: Vec<usize> = (0..self.slots).filter(|&s| self.owner[s] != self.kept.0[s]).collect();
+        // Those that hold none too: pages that such a slot has taken since then have to go, or the others take more than there may be.
+        let differ: Vec<usize> = (0..self.slots).filter(|&s| self.owner[s] != self.kept.0[s] || self.owner[s] == NONE).collect();
         for &slot in &differ {
             self.empty(slot)?;
             self.settle(slot, None)?;
