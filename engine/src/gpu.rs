@@ -17,6 +17,9 @@ use wgpu::BufferUsages as U;
 /// How long an allocation of VRAM waits for the card to have room (`Gpu::room`).
 const WAIT: Duration = Duration::from_secs(10);
 
+/// How long `Gpu::vram_holding` waits for the budget to count the memory it gave back as free again.
+const SETTLE: Duration = Duration::from_secs(2);
+
 /// The device's copy engine (AMD's DMA engine): a queue of its family that only copies, beside
 /// the one wgpu runs, with its pool of work. The buffers made here (`host_raw`, `vram_raw`,
 /// `alias_raw`) are made for both families (CONCURRENT), so that either queue may use them. A
@@ -1122,6 +1125,9 @@ impl Gpu {
         let types = &self.memory.memory_types[..self.memory.memory_type_count as usize];
         let index = (0..types.len()).find(|&i| types[i].property_flags.contains(M::DEVICE_LOCAL) && !types[i].property_flags.contains(M::HOST_VISIBLE)).ok_or(None)?;
         let t0 = Instant::now();
+        // What the budget leaves free before anything is made here: what it has to leave again once that is given back.
+        let free = || self.vram().map(|(budget, used)| budget.saturating_sub(used));
+        let before = free().ok_or(None)?;
         loop {
             let (mut held, mut left, mut most) = (vec![], bytes, 1 << 30);
             while left > 0 {
@@ -1138,6 +1144,17 @@ impl Gpu {
             }
             let vram = self.vram(); // holding what was made
             held.into_iter().rev().for_each(|memory| unsafe { self.raw.free_memory(memory, None) });
+            // On Linux (radv) the budget can still count that memory as taken for a moment after it is freed, and who reads
+            // it then finds no room: so wait until it is free again, within 256 MiB, for SETTLE at most.
+            let given = Instant::now();
+            let mut waited = false;
+            while free().is_some_and(|now| now + (256 << 20) < before) && given.elapsed() < SETTLE {
+                std::thread::sleep(Duration::from_millis(50));
+                waited = true;
+            }
+            if waited {
+                println!("  VRAM given back after the probe was counted as taken for {:.2} s more", given.elapsed().as_secs_f64());
+            }
             let (budget, used) = vram.ok_or(None)?;
             if left == 0 {
                 return Ok((budget, used));
