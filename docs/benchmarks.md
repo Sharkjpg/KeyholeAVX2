@@ -31,19 +31,20 @@ In a chat, with UD-IQ4_XS:
 
 ## NemoChonk-Nano-95B-A7B
 
-Keyhole 0.1.28, exact, with its drafting head. Not run on llama.cpp.
+Exact, with its drafting head. IQ3_XXS on Keyhole 0.1.29, the other files on 0.1.28. Not run on llama.cpp.
 
 | File | Writes | Slowest to fastest request | Reads 1,060 tokens | Reads 6,579 | Reads 12,177 |
 |---|---:|---:|---:|---:|---:|
-| **GSQ-RCO-IQ3_XXS**, 37 GB | **147** | 128 to 167 | 1,061 | **1,352** | 1,373 |
+| **GSQ-RCO-IQ3_XXS**, 37 GB | **153** | 132 to 175 | 1,292 | **1,564** | 1,565 |
 | GSQ-RCO-IQ3_S, 40 GB | **127** | 108 to 142 | 923 | **1,388** | 1,419 |
 | GSQ-RCO-IQ2_S, 34 GB | **156** | 139 to 171 | 1,120 | **1,379** | 1,405 |
 | GSQ-RCO-IQ2_XS, 31 GB | **164** | 148 to 176 | 1,225 | **1,407** | 1,427 |
 | GSQ-RCO-IQ2_XXS, 28 GB | **171** | 154 to 192 | 1,237 | **1,395** | 1,413 |
 | UD-Q4_K_XL, 53 GB | **63** | 55 to 72 | 325 | **1,230** | 1,347 |
 
-Writes: five ordinary requests, among them a class, a page written with a tool and a review of two files. **Measure this PC** gives
-149 for IQ3_XXS, 198 for IQ2_XXS and 71 for UD-Q4_K_XL.
+Writes: five ordinary requests, among them a class, a page written with a tool and a review of two files. IQ2_XXS writes **179** on 0.1.29. IQ3_XXS's
+reads are without the drafting head, which costs some 4% at 1,060 tokens and under 1% at the others. **Measure this PC** gave, on 0.1.28, 149 for IQ3_XXS,
+198 for IQ2_XXS and 71 for UD-Q4_K_XL.
 
 ## Qwen3.8-Flash-Next
 
@@ -82,6 +83,12 @@ With another of its files:
 
 The 740M copied a part of its reply from its own context, which is faster than writing it anew. Earlier runs, drivers, tunes and what explains the differences:
 [results/benchmarks.md](../results/benchmarks.md#other-pcs).
+
+With GSQ-RCO-IQ3_XXS of NemoChonk-Nano-95B-A7B, where the RX 7900 GRE gave 149, 1,039, 553 and 1,369 on 0.1.28:
+
+| PC | Writes | Reads a code prompt | Reads a tool's result | Reads 15,822 tokens | Keyhole |
+|---|---:|---:|---:|---:|---|
+| **RX 9070 XT 16 GB**, Core Ultra 7 265K, 47 GB of RAM | **155** | 854 | 586 | 1,366 | [0.1.28](https://github.com/iTroy0/Keyhole/issues/40) |
 
 ## The reference PC
 

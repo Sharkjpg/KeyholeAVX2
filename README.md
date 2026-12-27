@@ -24,7 +24,7 @@ written from scratch in Rust, with an app of its own: the app downloads the mode
 folder.
 
 - **Fast.** On a 16 GB Radeon with 32 GB of RAM, Qwen4-35B-A3B writes **309 tok/s**.
-- **Big.** On that PC NemoChonk-Nano, 95 billion weights, writes **147 tok/s**, and Qwen3.8-Flash-Next, 125 billion weights in
+- **Big.** On that PC NemoChonk-Nano, 95 billion weights, writes **153 tok/s**, and Qwen3.8-Flash-Next, 125 billion weights in
   a 102 GB file, **52 tok/s**.
 - **Exact.** In the gates every expert the model picks is the one a 32-bit reference of it picks, and drafting ahead does
   not change what the model is likely to write ([the gates](CONTRIBUTING.md#the-gates)).
@@ -39,7 +39,7 @@ tokens a second (tok/s):
 |---|---:|---:|
 | **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **309 tok/s** | **2,276 tok/s** |
 | **Qwen4-35B-A3B** on an RX 7900 XTX 24 GB<br>UD-IQ4_XS, 32 GB, by [aejii](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) | **419 tok/s** | **2,989 tok/s** |
-| **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **147 tok/s** | **1,352 tok/s** |
+| **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **153 tok/s** | **1,564 tok/s** |
 | **Qwen3.8-Flash-Next**<br>IQ4_NL, 102 GB | **52 tok/s** | **196 tok/s** |
 
 The prompts have 100,000, 16,384, 6,500 and 1,354 tokens, row by row. aejii's PC has a Ryzen 9 7950X and 64 GB of RAM. Every
