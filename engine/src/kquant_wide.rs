@@ -732,7 +732,7 @@ pub fn mixer_up_for(kq: Kq, low: usize, shape: Dense) -> String {
     let sums = zeroes("p", 4 * q * t, used(&w, units)) + &walk_for("p", &steps(units, w.threads), 4 * q, t, &input, &|r, off| format!("unit(0u, ROWS, BLOCKS, min(row + {}u, D - 1u) + {}u * D, k + {off}u)", r / 4, r % 4));
     let end = totals(&w, &names, units);
     let [builtin, places] = places(&w);
-    let streams: String = (0..4).map(|s| format!("        sum += 1.0 / (1.0 + exp(-{})) * ns[{s}];\n", (end.at)(&format!("(k / {t}u * 4u + {s}u) * {t}u + k % {t}u")))).collect();
+    let streams: String = (0..4).map(|s| format!("        sum = fma(1.0 / (1.0 + exp(-{})), ns[{s}], sum);\n", (end.at)(&format!("(k / {t}u * 4u + {s}u) * {t}u + k % {t}u")))).collect();
     let text = format!(
         r#"
 override ROWS: u32;

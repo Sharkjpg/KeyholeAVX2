@@ -2,7 +2,7 @@
 //! made-up weights, and the verdict on what won, in a load of the model with both sets (keyhole_engine::nemo::tune). What they write
 //! for the tune is what Qwen4's parts write.
 
-use super::{PROGRESS, fixture, has_room, judged, number, tokens};
+use super::{Does, PROGRESS, differs, fixture, has_room, judged, number, tokens};
 use crate::cli::flags::{count, flag, word};
 use keyhole_engine::gguf::Gguf;
 use keyhole_engine::gpu::Gpu;
@@ -36,8 +36,9 @@ pub(super) fn search(g: &Gguf, args: &[String], out: &Path) -> io::Result<()> {
     std::fs::write(out, json.to_string())
 }
 
-/// The verdict on the shapes that `lists` name against the defaults, written to `out`.
-pub(super) fn verdict(model: &Path, lists: &[String], args: &[String], out: &Path) -> io::Result<()> {
+/// The verdict on the shapes that `lists` name against the defaults, written to `out`: the session compares the bits of every run as it goes, or for
+/// the bits alone runs none by the clock.
+pub(super) fn verdict(model: &Path, lists: &[String], does: Does, args: &[String], out: &Path) -> io::Result<()> {
     let over: Shapes = lists.join(",").parse().map_err(io::Error::other)?;
     let warm = match word(args, "--warm", "a file (a warm-up trace)")? {
         Some(f) => PathBuf::from(f),
@@ -69,12 +70,13 @@ pub(super) fn verdict(model: &Path, lists: &[String], args: &[String], out: &Pat
     };
     let mut m = nemo::open(model, &keyhole_engine::sources::read_model(model)?, &Trace::read(&warm)?, how)?;
     text.truncate(m.sizes.ctx);
-    let found = verdict::session(&mut m, &text, base, &mut |done, total| println!("{PROGRESS}tokens {done} {total}"), &mut |j, added| {
+    let found = verdict::session(&mut m, &text, base, does != Does::Bits, &mut |done, total| println!("{PROGRESS}tokens {done} {total}"), &mut |j, added| {
         let interval = |i: usize| format!("{:+.2}% \u{b1} {:.2}%", 1e2 * j[i].gain, 1e2 * j[i].noise);
         println!("the session goes on, round {} of at most {}: writing {}, reading {}: an interval spans 2%", base + added[0] + 1, MOST_ROUNDS * base, interval(0), interval(1));
     })?;
     let json = match found {
-        Err(why) => object([("bits_differ", why.into())]),
+        Err(how) => differs(how),
+        Ok(_) if does == Does::Bits => object([]),
         Ok((measured, [writes, reads, _], added)) => {
             println!("the session: {} rounds ({} more), {} tokens written and {} read by every arm, in {:.1} s", base + added[0], added[0], measured.written, measured.read, measured.seconds);
             for (name, j, runs) in [("writing", &writes, &measured.passes), ("reading", &reads, &measured.pieces)] {

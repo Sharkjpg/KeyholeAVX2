@@ -377,7 +377,7 @@ button.model-pick:hover { background: var(--hover); }
 .tune-line > p { margin: 0 0 4px; }
 .tune-run { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 4px 0 0; }
 .tune-run > span { min-width: 0; overflow-wrap: anywhere; }
-.tune-run.notice { display: block; }
+.tune-run.notice { display: block; overflow-wrap: anywhere; } /* a failure's words may hold a file's path */
 .tune-verdict { margin: 4px 0 0; }
 .tune-verdict > p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .tune-verdict b { color: var(--text); font-weight: 600; }

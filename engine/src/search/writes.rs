@@ -60,8 +60,8 @@ impl Uses {
 }
 
 /// A piece of work's buffers for one kernel of a way: the copy of its weights, whether the way is the kernel as built,
-/// the kernel's place in the way, the run's length and the input (0 the random one, 1 the second); whether its matrix is
-/// the turned one (kquant_kernels::turn).
+/// the kernel's place in the way, the run's length and the input (0 the random one, 1 the second, more where the work has
+/// more, `Work::inputs`); whether its matrix is the turned one (kquant_kernels::turn).
 struct Bind {
     turned: bool,
     copy: usize,
@@ -73,9 +73,9 @@ struct Bind {
 
 /// A piece of work to race: its name in the switch and in the lines; how often a pass has it; its copies in VRAM;
 /// whether it has one shape for every length; its kernels as built and in a shape for a run of n positions (None where
-/// the card cannot run that shape), stage 2's shapes for a length; its buffers; what puts back what it changes in place
-/// for an input (each check zeroes what it must leave first); and what it must leave: buffers, words a position and
-/// words besides.
+/// the card cannot run that shape), stage 2's shapes for a length; its buffers, and for how many inputs; what puts back
+/// what it changes in place for an input (each check zeroes what it must leave first); and what it must leave: buffers,
+/// words a position and words besides.
 struct Work<'w> {
     name: String,
     what: String,
@@ -86,6 +86,7 @@ struct Work<'w> {
     shaped: &'w dyn Fn(&str, usize) -> Option<Vec<Dispatch>>,
     tried: &'w dyn Fn(usize) -> Vec<String>,
     binds: &'w dyn Fn(&Bind) -> Vec<Buffer>,
+    inputs: usize,
     reset: &'w dyn Fn(usize),
     out: Vec<(&'w Buffer, usize, usize)>,
 }
@@ -200,12 +201,12 @@ impl Bench<'_, '_> {
         };
         let mut us = time(&(0..names.len()).collect::<Vec<_>>());
         let d = names.iter().position(|s| !s.is_empty() && *s == default).unwrap_or(0);
-        // The bits again at every length the shape serves, and on the second input: (length, input) -> as built's.
+        // The bits again at every length the shape serves, and on every input: (length, input) -> as built's.
         let mut wants: HashMap<(usize, usize), Vec<Vec<u32>>> = HashMap::new();
         wants.insert((count, 0), want);
         let mut bits = |way: usize| -> bool {
             for n in served(count) {
-                for input in [0, 1] {
+                for input in 0..w.inputs {
                     let at = |way: usize, made: &mut Made| {
                         let parts = parts_of(way, n);
                         let pipes = made.of(gpu, &parts.iter().collect::<Vec<_>>());
@@ -519,7 +520,7 @@ impl Bench<'_, '_> {
         };
         let binds = |b: &Bind| vec![pos.at(0, b.count), if b.turned { turned.as_ref().expect("a matrix that turns")[b.copy].clone() } else { ws[b.copy].clone() }, xs[b.input].clone(), y.clone()];
         for &(count, uses) in lengths {
-            let work = Work { name: name.clone(), what: name.clone(), uses, copies: ws.len(), one_shape: false, built: &|n: usize| vec![built(m, n)], shaped: &shaped, tried: &tried, binds: &binds, reset: &|_: usize| (), out: vec![(&y, rows, 0)] };
+            let work = Work { name: name.clone(), what: name.clone(), uses, copies: ws.len(), one_shape: false, built: &|n: usize| vec![built(m, n)], shaped: &shaped, tried: &tried, binds: &binds, inputs: 2, reset: &|_: usize| (), out: vec![(&y, rows, 0)] };
             self.race(&work, count);
         }
     }
@@ -550,7 +551,7 @@ impl Bench<'_, '_> {
             }
         };
         for &(count, uses) in lengths {
-            let work = Work { name: name.clone(), what: name.clone(), uses, copies: ws.len(), one_shape: false, built: &as_built, shaped: &shaped, tried: &tried, binds: &binds, reset: &|_: usize| (), out: vec![(&y, rows, 0)] };
+            let work = Work { name: name.clone(), what: name.clone(), uses, copies: ws.len(), one_shape: false, built: &as_built, shaped: &shaped, tried: &tried, binds: &binds, inputs: 2, reset: &|_: usize| (), out: vec![(&y, rows, 0)] };
             self.race(&work, count);
         }
     }
@@ -591,7 +592,7 @@ impl Bench<'_, '_> {
             list.into_iter().cloned().collect()
         };
         for count in SEARCHED {
-            let work = Work { name: name.clone(), what: name.clone(), uses: Uses::Pass(uses), copies: ws.len(), one_shape: false, built: &as_built, shaped: &shaped, tried: &tried, binds: &binds, reset: &|_: usize| (), out: vec![(&h, d, 0), (&w, inject, 0)] };
+            let work = Work { name: name.clone(), what: name.clone(), uses: Uses::Pass(uses), copies: ws.len(), one_shape: false, built: &as_built, shaped: &shaped, tried: &tried, binds: &binds, inputs: 2, reset: &|_: usize| (), out: vec![(&h, d, 0), (&w, inject, 0)] };
             self.race(&work, count);
         }
     }
@@ -625,7 +626,7 @@ impl Bench<'_, '_> {
                     };
                     list.into_iter().cloned().collect()
                 };
-                let work = Work { name: "back".into(), what: what.into(), uses: Uses::Pass(layers), copies: COPIES, one_shape: true, built: &as_built, shaped: &shaped, tried: &|_: usize| vec!["4".to_string()], binds: &binds, reset: &reset, out: vec![(&x, 4 * d, 0), (&n, 4 * d, 0)] };
+                let work = Work { name: "back".into(), what: what.into(), uses: Uses::Pass(layers), copies: COPIES, one_shape: true, built: &as_built, shaped: &shaped, tried: &|_: usize| vec!["4".to_string()], binds: &binds, inputs: 2, reset: &reset, out: vec![(&x, 4 * d, 0), (&n, 4 * d, 0)] };
                 self.race(&work, count);
             }
         }
@@ -633,10 +634,12 @@ impl Bench<'_, '_> {
 
     /// The attention's scores and sums at position 2,036, where a query reads about all it ever reads, over copies of a
     /// layer's keys and values that fill COLD, as many as the model has attention layers at least: in a pass a layer's
-    /// attention reads them after the other layers' weights, from memory.
+    /// attention reads them after the other layers' weights, from memory. The bits are looked at in runs that end at position
+    /// 64 too, where a class of the sums has 17 values: the 16 that many shapes ask for at once, and one added by itself.
     fn attention(&mut self, heads: usize, kv: usize, layers: usize) {
         const BLOCKS: usize = 512;
         const AT: usize = 2036;
+        const FEW: usize = 65;
         let (scores_name, class_name) = (format!("scores:{heads}x{kv}"), format!("class:{heads}x{kv}"));
         if !self.named(&scores_name) && !self.named(&class_name) {
             return;
@@ -661,7 +664,9 @@ impl Bench<'_, '_> {
         let scores_built = |n: usize| one(k::attend_scores(), k::attend_groups(heads, kv, BLOCKS), kv, n);
         let scores_shaped = |s: &str, n: usize| -> Option<Vec<Dispatch>> { s.parse::<usize>().ok().filter(|own| [1, 2, 4, 8].contains(own) && g % own == 0).map(|own| one(k::attend_scores_by(g, own), k::attend_scores_groups(g, BLOCKS, own), kv, n)) };
         let scores_tried = |_: usize| -> Vec<String> { [1usize, 2, 4, 8].iter().filter(|own| g % **own == 0).map(|own| own.to_string()).collect() };
-        let scores_binds = |b: &Bind| vec![pos.at(AT, b.count), qs[b.input].clone(), cache[b.copy][0].clone(), chosen.clone(), scores.clone()];
+        // Inputs 0 and 1 at position AT, 2 and 3 the same two in a run of the first FEW positions' last.
+        let from = |b: &Bind| pos.at(if b.input < 2 { AT } else { FEW - b.count }, b.count);
+        let scores_binds = |b: &Bind| vec![from(b), qs[b.input % 2].clone(), cache[b.copy][0].clone(), chosen.clone(), scores.clone()];
         let class_built = |n: usize| one(k::attend_class(BLOCKS, 32), 4 * heads, 1, n);
         let class_shaped = |s: &str, n: usize| -> Option<Vec<Dispatch>> {
             // `/p`, to time a kernel's part before its values (its sums then wrong): of the values the first alone.
@@ -672,11 +677,11 @@ impl Bench<'_, '_> {
         };
         let every = self.plan.every;
         let class_tried = |_: usize| -> Vec<String> { [(1usize, 32usize), (1, 16), (1, 8), (2, 32), (2, 16), (2, 8), (4, 32), (4, 16), (4, 8)].iter().filter(|s| g % s.0 == 0).map(|(own, ahead)| format!("{own}a{ahead}")).chain(["1a16e", "1a32e"].map(String::from)).chain(every.then(|| "1a16/p".to_string())).collect() };
-        let class_binds = |b: &Bind| vec![pos.at(AT, b.count), cache[b.copy][1].clone(), chosen.clone(), given[b.input].clone(), parts.clone(), sums.clone()];
+        let class_binds = |b: &Bind| vec![from(b), cache[b.copy][1].clone(), chosen.clone(), given[b.input % 2].clone(), parts.clone(), sums.clone()];
         for count in SEARCHED {
-            let work = Work { name: scores_name.clone(), what: "scores".into(), uses: Uses::Pass(attending as f64), copies: layers, one_shape: true, built: &scores_built, shaped: &scores_shaped, tried: &scores_tried, binds: &scores_binds, reset: &|_: usize| (), out: vec![(&scores, heads * most, 0)] };
+            let work = Work { name: scores_name.clone(), what: "scores".into(), uses: Uses::Pass(attending as f64), copies: layers, one_shape: true, built: &scores_built, shaped: &scores_shaped, tried: &scores_tried, binds: &scores_binds, inputs: 4, reset: &|_: usize| (), out: vec![(&scores, heads * most, 0)] };
             self.race(&work, count);
-            let work = Work { name: class_name.clone(), what: "class".into(), uses: Uses::Pass(attending as f64), copies: layers, one_shape: true, built: &class_built, shaped: &class_shaped, tried: &class_tried, binds: &class_binds, reset: &|_: usize| (), out: vec![(&parts, heads * 4 * 256, 0), (&sums, heads, 0)] };
+            let work = Work { name: class_name.clone(), what: "class".into(), uses: Uses::Pass(attending as f64), copies: layers, one_shape: true, built: &class_built, shaped: &class_shaped, tried: &class_tried, binds: &class_binds, inputs: 4, reset: &|_: usize| (), out: vec![(&parts, heads * 4 * 256, 0), (&sums, heads, 0)] };
             self.race(&work, count);
         }
     }
@@ -709,7 +714,7 @@ impl Bench<'_, '_> {
             [&p, &us[b.input], &ps[b.input], &a_neg, &dt, &gamma, &states[b.copy], &out, &saved].map(|b| b.clone()).to_vec()
         };
         for count in SEARCHED {
-            let work = Work { name: "delta".into(), what: "delta".into(), uses: Uses::Pass(layers as f64), copies: layers, one_shape: true, built: &|_: usize| way(4), shaped: &shaped, tried: &tried, binds: &binds, reset: &reset, out: vec![(&out, values * DK, 0), (&states[0], 0, 2 * one)] };
+            let work = Work { name: "delta".into(), what: "delta".into(), uses: Uses::Pass(layers as f64), copies: layers, one_shape: true, built: &|_: usize| way(4), shaped: &shaped, tried: &tried, binds: &binds, inputs: 2, reset: &reset, out: vec![(&out, values * DK, 0), (&states[0], 0, 2 * one)] };
             self.race(&work, count);
         }
     }

@@ -17,7 +17,7 @@
 //                                          preview-console at 1240; setting-show-preview-1240); then zoom-chat and zoom-restart (the
 //                                          window at a zoom of 125%); and Tune for this card (engine-start-tune: the Start
 //                                          page's line for a card with no tuned shapes, settings-tune: its row, then
-//                                          settings-tune-run and settings-tune-verdict). Under each picture's name, what it may hide: a text
+//                                          settings-tune-run, settings-tune-verdict and settings-tune-failed). Under each picture's name, what it may hide: a text
 //                                          under WCAG AA's contrast, a text cut with no sign, a control past the edge.
 //
 // --native: in Keyhole.exe's own window (WebView2) at the size it opens with, in place of the headless Edge.
@@ -289,6 +289,12 @@ try {
     await every("settings-tune-run");
     await page.until(`document.querySelector("[data-name=tune-verdict]")`, "the tune's verdict", 1200);
     await every("settings-tune-verdict");
+    // One that failed, its words with a file's path in them that is longer than the line.
+    Object.assign(process.env, { FAKE_TUNE_FAIL: `the verdict ended with exit code: 1 (error: the device was lost); what it printed is in ${["D:", "Programs", "a_folder_whose_name_takes_more_than_a_line_by_itself_in_the_narrowest_window_and_most_of_one_in_the_widest", "tune-last.log"].join("\\")}`, FAKE_TUNE_MS: "200" });
+    await page.run(`document.querySelector("[data-name=tune-done]").click()`);
+    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
+    await page.until(`document.querySelector("[data-name=tune-failed]")`, "the tune's failure", 1200);
+    await every("settings-tune-failed");
     await find("");
 } finally {
     if (page.errors.length) console.log("the page's errors:\n" + [...new Set(page.errors)].join("\n"));

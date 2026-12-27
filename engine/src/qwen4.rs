@@ -923,7 +923,8 @@ fn product_shapes(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str
         let kernel = match made.iter().find(|m| m.0 == tile) {
             Some(m) => m.1,
             None => {
-                let source = if row == rows { source(tile) } else { k::into(source(tile), row, at) };
+                let text = crate::tune::seam_odd(&format!("{format}:{rows}x{cols}"), &tile, source(tile));
+                let source = if row == rows { text } else { k::into(text, row, at) };
                 let kernel = make(kind, (source, vec![("ROWS", rows as f64), ("BLOCKS", (cols / 32) as f64), ("PERIOD", period as f64)]));
                 made.push((tile, kernel));
                 kernel

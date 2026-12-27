@@ -9,12 +9,16 @@
   tool's result is read at 817.1 for 155.1. Found, mended and measured by theexitisnear ([results/cards.md](results/cards.md#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27), [issue #46](https://github.com/iTroy0/Keyhole/issues/46), [pull request #47](https://github.com/iTroy0/Keyhole/pull/47)).
 - **The RX 5000 and RX 6000 cards on Windows take the linear attention's delta rule in the form that fits their registers**, which the RX 7600 has since 0.1.27, with the same bits. AMD's compiler kept part of it in memory on those chips, at every token written.
   A few percent faster writing at best; nobody has measured it on such a card yet ([results/cards.md](results/cards.md#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27), [issue #45](https://github.com/iTroy0/Keyhole/issues/45)).
+- **A tune no longer fails because one shape gives other bits** ([issue #45](https://github.com/iTroy0/Keyhole/issues/45)). It compares the bits before it times anything, leaves out the shapes that differ, replaces a default of the card that does, as on
+  an RX 6950 XT, judges the rest and says which they were ([docs/setup.md](docs/setup.md#tune-for-this-card); its JSON lines have new fields for it, [docs/other-tools.md](docs/other-tools.md#the-progress-of-a-tune-as-json-lines)). The two kernels
+  that differed on that card leave its driver less choice in how to round now; whether that is enough there is not known yet. The same bits on an RX 7900 GRE.
 
 ### The app (`app/`)
 
 - **Model files that another program has already are used, not downloaded again.** The app finds the files it runs in Hugging Face's cache, which Lemonade uses too, in Lemonade's and LM Studio's own folders, and in one you name with
   **Import from a folder…** on the Models page. **Use it** checks such a file by its SHA-256 and links to it: no download, and no room on the drive. `keyhole-cli pull` does the same,
   with `--from DIR` from a folder you name, and `keyhole-cli list` names what it found ([docs/app.md](docs/app.md#models), [issue #43](https://github.com/iTroy0/Keyhole/issues/43)).
+- **The words of a tune that failed stay inside their box**, and are short: what happened, and that nothing changed.
 - **Use own model takes a split file from Hugging Face's cache.** The files there are links, and the app went by the name of the file behind one, so that the engine did not find the second part.
 
 ## 0.1.29 (2026-12-27)

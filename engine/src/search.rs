@@ -124,7 +124,21 @@ pub struct Found {
     /// Shapes that gave other bits than the kernel as built, never proposed: "KERNEL=SHAPE", where the default's own
     /// with " (the default)" behind it.
     pub not_bits: Vec<String>,
+    /// The defaults among them, each as its entry: a load of this card takes a shape there whose bits are not those of
+    /// the kernel as built, and whoever compares a proposal with the defaults must know it.
+    pub odd: Vec<(Part, String)>,
     pub seconds: f64,
+}
+
+/// The defaults among a module's shapes with other bits (`not_bits`, " (the default)" behind each), as entries, into `odd`
+/// once each: a kernel with one shape for every length is raced at each.
+fn odd_defaults(odd: &mut Vec<(Part, String)>, part: Part, not_bits: &[String]) {
+    for entry in not_bits.iter().filter_map(|n| n.strip_suffix(" (the default)")) {
+        let one = (part, entry.to_string());
+        if !odd.contains(&one) {
+            odd.push(one);
+        }
+    }
 }
 
 /// A shape is taken where it takes at most this much of its default's time, in both timings.
@@ -408,12 +422,14 @@ pub fn search(gpu: &Gpu, asked: &Asked, progress: &mut dyn FnMut(usize, usize)) 
             let second = run(gpu, part, &mut model, head.as_ref(), &runs, asked, Some(c.clone()), true, &mut lines, &mut count);
             let s = std::mem::replace(&mut finals[i], second);
             found.kernels += s.kernels;
+            odd_defaults(&mut found.odd, part, &s.not_bits);
             found.not_bits.extend(s.not_bits);
         }
     }
     for (i, (part, s)) in parts.into_iter().zip(finals).enumerate() {
         lines.extend(s.notes);
         found.kernels += s.kernels;
+        odd_defaults(&mut found.odd, part, &s.not_bits);
         found.not_bits.extend(s.not_bits);
         let only = staged(part).then_some(chosen[i].as_slice());
         let mut proposals = match part {
@@ -429,6 +445,9 @@ pub fn search(gpu: &Gpu, asked: &Asked, progress: &mut dyn FnMut(usize, usize)) 
     }
     for p in &found.proposals {
         lines.push(format!("proposed: {} ({:.1} for {:.1} us, {:.1}% of its part's time)", p.entry, p.us, p.default_us, 100.0 * p.share));
+    }
+    for (_, entry) in &found.odd {
+        lines.push(format!("a default of this card that gives other bits than its kernel as built: {entry}"));
     }
     found.not_bits.sort();
     found.not_bits.dedup();
@@ -515,6 +534,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A default with other bits than its kernel as built is told apart from the shapes that were only tried, once however
+    /// many lengths it was raced at.
+    #[test]
+    fn the_defaults_with_other_bits_are_told_apart() {
+        let not_bits = ["class:16x2=1a16e (the default)", "class:16x2=1a32e", "class:16x2=1a16e (the default)", "up-q6k:8192x256@4=8x1t2/gather (the default)"].map(String::from);
+        let mut odd = vec![];
+        odd_defaults(&mut odd, Part::Step, &not_bits);
+        odd_defaults(&mut odd, Part::Read, &["q8@2048=built".to_string()]);
+        assert_eq!(odd, [(Part::Step, "class:16x2=1a16e".to_string()), (Part::Step, "up-q6k:8192x256@4=8x1t2/gather".to_string())]);
     }
 
     #[test]

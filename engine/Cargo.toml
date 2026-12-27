@@ -9,8 +9,8 @@ publish = false
 
 [features]
 # A test seam of `engine tune` (engine/src/tune.rs `seam`): KEYHOLE_TEST_CARD, KEYHOLE_TEST_LIMITS and KEYHOLE_TEST_FREE_MB
-# make a build with it take this PC's card for another, and KEYHOLE_TEST_PROPOSE gives a tune's proposals in the search's
-# place. No release is built with it.
+# make a build with it take this PC's card for another, KEYHOLE_TEST_PROPOSE gives a tune's proposals in the search's
+# place, and KEYHOLE_TEST_ODD makes a shape's kernel give other bits. No release is built with it.
 tune-test = []
 
 # A build keeps its parts, so that the next one compiles what changed alone: 6 to 12 s for 133 on the reference PC, with the

@@ -263,7 +263,9 @@ pub fn lowrank() -> String {
 }
 
 /// The mixer's output (section 5): h = (1/4) Σ_s n_s σ(g_s), g = W_u a. One thread per
-/// element. Dispatch (D / 64, count).
+/// element. A stream's term is added by `fma`, as in the kernels that do this step with the ones before it
+/// (kquant_wide::mixer_up_for, kquant_many): left to the driver's compiler, a product and a sum were rounded otherwise in
+/// one text than in another on an RX 6950 XT. Dispatch (D / 64, count).
 const COMBINE: &str = r#"
 override D: u32;
 
@@ -281,7 +283,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = 0.0;
     for (var s = 0u; s < 4u; s++) {
         let at = (t * 4u + s) * D + i;
-        sum += 1.0 / (1.0 + exp(-g[at])) * n[at];
+        sum = fma(1.0 / (1.0 + exp(-g[at])), n[at], sum);
     }
     h[t * D + i] = sum / 4.0;
 }

@@ -150,17 +150,17 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             let v5 = values[kv + whence[i + 5u * s] * KV * D4 + d];
             let v6 = values[kv + whence[i + 6u * s] * KV * D4 + d];
             let v7 = values[kv + whence[i + 7u * s] * KV * D4 + d];
-            acc += numer[i] * v0;
-            acc += numer[i + s] * v1;
-            acc += numer[i + 2u * s] * v2;
-            acc += numer[i + 3u * s] * v3;
-            acc += numer[i + 4u * s] * v4;
-            acc += numer[i + 5u * s] * v5;
-            acc += numer[i + 6u * s] * v6;
-            acc += numer[i + 7u * s] * v7;
+            acc = fma(vec4<f32>(numer[i]), v0, acc);
+            acc = fma(vec4<f32>(numer[i + s]), v1, acc);
+            acc = fma(vec4<f32>(numer[i + 2u * s]), v2, acc);
+            acc = fma(vec4<f32>(numer[i + 3u * s]), v3, acc);
+            acc = fma(vec4<f32>(numer[i + 4u * s]), v4, acc);
+            acc = fma(vec4<f32>(numer[i + 5u * s]), v5, acc);
+            acc = fma(vec4<f32>(numer[i + 6u * s]), v6, acc);
+            acc = fma(vec4<f32>(numer[i + 7u * s]), v7, acc);
         }
         for (; i < m; i += s) {
-            acc += numer[i] * values[kv + whence[i] * KV * D4 + d];
+            acc = fma(vec4<f32>(numer[i]), values[kv + whence[i] * KV * D4 + d], acc);
         }
     }
     sums[lane] = acc;
@@ -281,7 +281,10 @@ pub fn attend_groups(heads: usize, kv: usize, budget: usize) -> usize {
 /// (`kbench rewrites class`), and a head's values are read by four compute units, where ATTEND
 /// reads them by one, eight at a time a thread: at Qwen4-35B-A3B's shapes at position 10,300
 /// (`kbench kinds`, ten layers) ATTEND took 0.298 and 0.312 ms in the step, the two kernels with
-/// AHEAD 32 0.214 and 0.214 (with 16, 0.274 and 0.255). Dispatch (4 HEADS, count) and (HEADS, count).
+/// AHEAD 32 0.214 and 0.214 (with 16, 0.274 and 0.255). The values are added by `fma` here, in ATTEND and in every
+/// other form (shaped.rs, `attend_group`): of a product and a sum AMD's LLPC makes the same, but another of its
+/// compilers (an RX 6950 XT's on Windows) gave one form other last digits than the next. Dispatch (4 HEADS, count) and
+/// (HEADS, count).
 const ATTEND_CLASS: &str = r#"
 override HEADS: u32;
 override KV: u32;
@@ -398,7 +401,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         // ADDS
     }
     for (; k < count; k++) {
-        acc += numer[k] * values[kv + whence[k] * KV * D4 + d];
+        acc = fma(vec4<f32>(numer[k]), values[kv + whence[k] * KV * D4 + d], acc);
     }
     parts[((at * HEADS + head) * 4u + r) * D4 + d] = acc;
 }
@@ -408,7 +411,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 pub fn attend_class(budget: usize, ahead: usize) -> String {
     let most = 4 * budget + 3;
     let loads = (0..ahead).map(|e| format!("        let v{e} = values[kv + whence[k + {e}u] * KV * D4 + d];\n")).collect::<String>();
-    let adds = (0..ahead).map(|e| format!("        acc += numer[k + {e}u] * v{e};\n")).collect::<String>();
+    let adds = (0..ahead).map(|e| format!("        acc = fma(vec4<f32>(numer[k + {e}u]), v{e}, acc);\n")).collect::<String>();
     let source = ATTEND_CLASS
         .replace("SLOTS_N", &format!("{}u", most.div_ceil(64)))
         .replace("CLASS_N", &format!("{}u", most.div_ceil(4)))
@@ -564,7 +567,7 @@ pub fn attend_group(g: usize, most: usize) -> String {
     // The values, a chunk of WIDE positions at a time as ATTEND adds them: eight loaded, then each head's adds.
     let mut chunks = String::new();
     for j in 0..slots {
-        let adds = |v: &str, at: &str| heads(&|h| format!("                acc{h} += numer[{h}u * 256u + {at}] * {v};\n"));
+        let adds = |v: &str, at: &str| heads(&|h| format!("                acc{h} = fma(vec4<f32>(numer[{h}u * 256u + {at}]), {v}, acc{h});\n"));
         let eight: String = (0..8).map(|e| format!("                let v{e} = values[kv + whence[i + {e}u * s] * KV * D4 + d];\n")).collect::<String>() + &(0..8).map(|e| adds(&format!("v{e}"), &format!("i + {e}u * s"))).collect::<String>();
         chunks += &format!(
             "    if ({j}u * WIDE < n) {{\n        let c = {j}u * WIDE;\n        workgroupBarrier(); // the numerators before are used up\n        if (c + lane < n) {{\n{}            whence[lane] = place(at, c + lane, sparse, blocks);\n        }}\n        workgroupBarrier();\n        let m = min(WIDE, n - c);\n        var i = lane / D4;\n        for (; i + 7u * s < m; i += 8u * s) {{\n{eight}        }}\n        for (; i < m; i += s) {{\n            let v = values[kv + whence[i] * KV * D4 + d];\n{}        }}\n    }}\n",

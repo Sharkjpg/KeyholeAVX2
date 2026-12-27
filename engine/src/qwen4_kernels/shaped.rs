@@ -516,7 +516,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     for (; k + {ahead}u <= count; k += {ahead}u) {{
 {}{}    }}
     for (; k < count; k++) {{
-        acc += numer[k] * values[kv + whence[k] * KV * D4 + d];
+        acc = fma(vec4<f32>(numer[k]), values[kv + whence[k] * KV * D4 + d], acc);
     }}
     parts[((at * HEADS + head) * 4u + r) * D4 + d] = acc;
 }}
@@ -529,9 +529,9 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         all(slots, &|j| format!("    top = max(top, select(-3.0e38, s{j}, d + {}u < n));\n", 64 * j)),
         all(slots, &|j| format!("    if (d + {}u < n) {{\n        sum{} += exp(s{j} - top);\n    }}\n", 64 * j, j % 4)),
         all(places, &|e| format!("    if ({} && r + 4u * (d + {}u) < n) {{\n        numer[d + {}u] = exp(t{e} - top);\n    }}\n", mine(e), 64 * e, 64 * e)),
-        all(ahead, &|e| format!("        acc += numer[{e}u] * early{e};\n")),
+        all(ahead, &|e| format!("        acc = fma(vec4<f32>(numer[{e}u]), early{e}, acc);\n")),
         all(ahead, &|e| format!("        let v{e} = {}", value(e, "k + @u"))),
-        all(ahead, &|e| format!("        acc += numer[k + {e}u] * v{e};\n"))
+        all(ahead, &|e| format!("        acc = fma(vec4<f32>(numer[k + {e}u]), v{e}, acc);\n"))
     );
     [POS, &source].concat()
 }
@@ -546,7 +546,7 @@ pub fn attend_class_by(budget: usize, ahead: usize, own: usize) -> String {
     let (start, place) = attention::score_parts();
     let heads = |each: &dyn Fn(usize) -> String| (0..own).map(each).collect::<String>();
     let loads: String = (0..ahead).map(|e| format!("        let v{e} = values[kv + whence[k + {e}u] * KV * D4 + d];\n")).collect();
-    let adds: String = (0..ahead).map(|e| heads(&|h| format!("        acc{h} += numer[{}u + k + {e}u] * v{e};\n", h * class))).collect();
+    let adds: String = (0..ahead).map(|e| heads(&|h| format!("        acc{h} = fma(vec4<f32>(numer[{}u + k + {e}u]), v{e}, acc{h});\n", h * class))).collect();
     let source = format!(
         r#"{start}
 const OWN = {own}u;       // query heads a workgroup takes
@@ -626,7 +626,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         heads(&|h| format!("            red[{0}u + d + 64u] = red[{0}u + d + 64u] + red[{0}u + d + 64u + half];\n", h * 256)),
         heads(&|h| format!("            numer[{}u + k] = exp(scores[sb{h} + g] - top{h});\n", h * class)),
         heads(&|h| format!("    var acc{h} = vec4<f32>(0.0);\n")),
-        heads(&|h| format!("        acc{h} += numer[{}u + k] * v;\n", h * class)),
+        heads(&|h| format!("        acc{h} = fma(vec4<f32>(numer[{}u + k]), v, acc{h});\n", h * class)),
         heads(&|h| format!("    parts[((at * HEADS + head + {h}u) * 4u + r) * D4 + d] = acc{h};\n"))
     );
     [POS, &source].concat()

@@ -8,9 +8,11 @@
 //!    --neighbours) in more; it proposes the shapes that beat the defaults clearly, each with the bits of the kernel as
 //!    built.
 //! 2. The verdict (keyhole_engine::tune::verdict), in a process of its own: a load of the model with the defaults and
-//!    the defaults with the proposals over them, a fixed session run with the two in turn, pass by pass and piece by
-//!    piece, on the GPU's clock, and the defaults again as a third arm for the noise; then the session's tokens and every
-//!    layer's numbers under both sets compared.
+//!    the defaults with the proposals over them; the tokens and every layer's numbers under both sets compared; then a
+//!    fixed session run with the two in turn, pass by pass and piece by piece, on the GPU's clock, and the defaults again
+//!    as a third arm for the noise.
+//!    Where the numbers differ, the shape that gives others is found by more such loads, each a process of its own, and
+//!    left out, and the rest is judged (`odd`); a default of the card that gives others itself fails no proposal.
 //!    Where one part clearly loses and another clearly gains, the verdict runs once more, a process of its own again, with
 //!    the gaining parts' entries alone over the defaults: a loss may come of the set as a whole, so that what gained is
 //!    judged as it would run (`Judgment::alone`). It is kept where it still gains and nothing clearly loses.
@@ -34,13 +36,15 @@
 //! For NemoChonk-Nano the two parts are its own (`nemo`): the shapes of one kind of kernel are all there is to search.
 
 mod nemo;
+mod odd;
 
+use odd::{Does, Entry as Shape, Odd};
 use super::chat::{open_qwen, Loading};
 use super::flags::{count, flag, word};
 use keyhole_engine::json::{object, Json};
 use keyhole_engine::tune::file::{self, Entry, Part, Verdict};
 use keyhole_engine::nemo::tune as nemo_tune;
-use keyhole_engine::tune::verdict::{self, Judged, Session};
+use keyhole_engine::tune::verdict::{self, Differ, Judged, Session};
 use keyhole_engine::tune::{self, Card, Set, State};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -106,7 +110,10 @@ impl Say {
             }
             false => {
                 let line = match event {
-                    "searching" | "deciding" => format!("tune: {event}{}, {} {} of {}", if get("again") == "true" { " once more" } else { "" }, get("unit"), get("done"), get("total")),
+                    "searching" | "deciding" => {
+                        let what = if get("bits") == "true" { "checking the bits" } else { event };
+                        format!("tune: {what}{}, {} {} of {}", if get("again") == "true" { " once more" } else { "" }, get("unit"), get("done"), get("total"))
+                    }
                     "done" if self.said.get() => return,
                     "verdict" | "done" | "start" => {
                         self.said.set(event == "verdict");
@@ -198,26 +205,13 @@ fn run(model: &Path, args: &[String], say: &Say) -> io::Result<()> {
     say.event("start", vec![("version", env!("CARGO_PKG_VERSION").into()), ("model", name.as_str().into()), ("card", card_json(&card)), ("mode", if check { "check" } else { "tune" }.into()), ("step", 0usize.into()), ("steps", steps.into()), ("said", format!("{name} ({}, driver {}) {what}", card.name, card.driver).into())]);
     let log = file::dir().join("tune-last.log");
     std::fs::create_dir_all(file::dir())?;
-    let mut log_file = std::fs::File::create(&log)?;
+    let log_file = std::fs::File::create(&log)?;
     let decided_step = if check { 1 } else { 2 };
     // What goes over the defaults: the search's proposals, or the saved tune's entries.
     let (over, found, old) = match check {
         false => {
-            let found = part(args, "search", &[], &mut log_file, &mut |unit, done, total| say.event("searching", vec![("step", 1usize.into()), ("steps", steps.into()), ("unit", unit.into()), ("done", done.into()), ("total", total.into())]))?;
-            let mut over: Vec<(Part, String)> = vec![];
-            if let Some(Json::Array(all)) = found.get("proposals") {
-                for p in all {
-                    let (Some(part), Some(entry)) = (p.get("part").and_then(Json::str), p.get("entry").and_then(Json::str)) else { continue };
-                    let Some(part) = Part::of(part) else { continue };
-                    // The read's shapes of the experts by expert are not judged: a load of two sets of shapes takes the read's
-                    // one set of them (qwen4/twin.rs), and where kquant_many's kernels take the experts by expert, they do not run.
-                    if part == Part::Read && ["gate=", "down=", "built="].iter().any(|k| entry.starts_with(k)) {
-                        continue;
-                    }
-                    over.push((part, entry.to_string()));
-                }
-            }
-            (over, Some(found), None)
+            let found = part(args, "search", &[], &log_file, &mut |unit, done, total| say.event("searching", vec![("step", 1usize.into()), ("steps", steps.into()), ("unit", unit.into()), ("done", done.into()), ("total", total.into())]))?;
+            (entries(&found, "proposals"), Some(found), None)
         }
         true => {
             let entries = file::read().map_err(|e| io::Error::other(format!("{e}: keyhole-cli tune makes a new tune, and keeps this file as tune.json.bad")))?;
@@ -238,15 +232,17 @@ fn run(model: &Path, args: &[String], say: &Say) -> io::Result<()> {
                         ("forgotten", with_note("this card's tune found the engine's defaults of then best, and they changed since: a check has nothing to judge, and the tune is forgotten; the defaults run, and keyhole-cli tune searches again".to_string(), note))
                     }
                 };
-                say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), None, [false; 3], &[], &said, None));
+                say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), None, [false; 3], &[], &said, None, &Odd::default()));
                 say.event("done", vec![("state", state.into()), ("said", said.into()), ("exit_code", 0usize.into())]);
                 return Ok(());
             }
             // As a load takes them: the entries whose kernels' sources are as they were.
-            let over: Vec<(Part, String)> = entry.entries.iter().filter(|e| kernels.hash(e.0, &e.1).as_deref() == Some(e.2.as_str())).map(|e| (e.0, e.1.clone())).collect();
+            let over: Vec<Shape> = entry.entries.iter().filter(|e| kernels.hash(e.0, &e.1).as_deref() == Some(e.2.as_str())).map(|e| (e.0, e.1.clone())).collect();
             (over, None, Some(entry))
         }
     };
+    // The defaults that the search found to give other bits than their kernels as built, of those that a set can name so.
+    let mut odd = Odd { defaults: found.as_ref().map_or(vec![], |f| entries(f, "odd_defaults")).into_iter().filter(|e| odd::as_built(e).is_some()).collect(), ..Default::default() };
     if over.is_empty() {
         let (state, said) = match &old {
             // A check of a tune whose every entry's kernels changed since: nothing is left of it to judge. It is forgotten,
@@ -260,69 +256,110 @@ fn run(model: &Path, args: &[String], say: &Say) -> io::Result<()> {
             // Nothing beat the defaults in the search: they are best here, by the search alone.
             None => {
                 let (state, note) = save(&card_of(&found, &card), defaults_of(&found).unwrap_or_else(|| defaults_now.clone()), &signature, model, State::Checked, vec![], &Judgment::default(), [0; 3], &kernels, false)?;
-                (state, with_note("the search found no shape clearly faster than the defaults: the defaults are best here".to_string(), note))
+                (state, with_note(format!("the search found no shape clearly faster than the defaults: the defaults are best here{}", odd.said(&|_| false)), note))
             }
         };
-        say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), None, [false; 3], &[], &said, found.as_ref().map(|f| searched(f, &over))));
+        say.event("verdict", verdict_fields(decided_step, steps, state, &Judgment::default(), None, [false; 3], &[], &said, found.as_ref().map(|f| searched(f, &over)), &odd));
         say.event("done", vec![("state", state.into()), ("said", said.into()), ("exit_code", 0usize.into())]);
         return Ok(());
     }
-    stopped(began, "before the verdict")?;
-    let deciding = |step: usize, steps: usize, again: bool, (unit, done, total): (&str, usize, usize)| {
+    let deciding = |step: usize, steps: usize, again: bool, bits: bool, (unit, done, total): (&str, usize, usize)| {
         let mut fields = vec![("step", step.into()), ("steps", steps.into()), ("unit", unit.into()), ("done", done.into()), ("total", total.into())];
         fields.extend(again.then_some(("again", Json::Bool(true))));
+        fields.extend(bits.then_some(("bits", Json::Bool(true))));
         say.event("deciding", fields);
     };
-    let (mut judgment, mut judged) = judge(args, &over, &mut log_file, &mut |unit, done, total| deciding(decided_step, steps, false, (unit, done, total)))?;
+    let long = over.iter().any(|o| o.0 == Part::Placed);
+    let mut load = |does: Does, over: &[Shape], reference: &[Shape]| {
+        stopped(began, "before the verdict")?;
+        judge(args, (does, long), over, reference, &log_file, &mut |unit, done, total| deciding(decided_step, steps, false, does == Does::Bits, (unit, done, total)))
+    };
+    let proposed = over;
+    let settled = odd::settle(&proposed, &mut odd, kernels.dims.is_some(), &mut load, &mut |line| _ = writeln!(&log_file, "{line}"))?;
+    let Some((over, (mut judgment, mut judged))) = settled else {
+        // Every shape gave other bits: nothing is left to judge, and nothing is written.
+        let said = match check {
+            false => "every shape that the search found gave other bits in the session: nothing changed, and the defaults run",
+            true => "every shape of this card's tune gives other bits with this driver: nothing changed, and the defaults run; keyhole-cli tune searches this card's shapes again",
+        }.to_string();
+        say.event("verdict", verdict_fields(decided_step, steps, "none", &Judgment::default(), None, [false; 3], &[], &said, found.as_ref().map(|f| searched(f, &proposed)), &odd));
+        say.event("done", vec![("state", "none".into()), ("said", said.into()), ("exit_code", 0usize.into())]);
+        return Ok(());
+    };
     // A clear loss beside a clear gain: once more with the entries of the parts that gained, a step more than was said.
     let (mut first, mut decided_step, mut steps) = (None, decided_step, steps);
     if let Some(alone) = judgment.alone() {
-        let gained: Vec<(Part, String)> = over.iter().filter(|o| alone[group(o.0)]).cloned().collect();
+        let gained: Vec<Shape> = over.iter().filter(|o| alone[group(o.0)]).cloned().collect();
         if !gained.is_empty() {
             stopped(began, "before the second judging")?;
             (decided_step, steps) = (decided_step + 1, steps + 1);
-            let _ = writeln!(log_file, "one part clearly lost and another clearly gained: judged once more with {} alone", gained.iter().map(|g| g.1.as_str()).collect::<Vec<_>>().join(","));
+            let _ = writeln!(&log_file, "one part clearly lost and another clearly gained: judged once more with {} alone", gained.iter().map(|g| g.1.as_str()).collect::<Vec<_>>().join(","));
             first = Some(judgment);
-            (judgment, judged) = judge(args, &gained, &mut log_file, &mut |unit, done, total| deciding(decided_step, steps, true, (unit, done, total)))?;
+            // Their bits were right among all; held to the defaults again where those can tell.
+            let does = if odd.defaults_differ() { Does::Session } else { Does::Both };
+            let again = judge(args, (does, long), &gained, &[], &log_file, &mut |unit, done, total| deciding(decided_step, steps, true, false, (unit, done, total)))?;
+            (judgment, judged) = again.map_err(|_| io::Error::other("the shapes that gained gave other bits in a second session: nothing changed"))?.expect("a session's judgment");
         }
     }
     stopped(began, "before the tune file was written")?;
     let decision = Decision::of(&judgment, first.as_ref());
     // The step's and the VRAM experts' shapes go with writing, the read's and the experts by expert's with reading, the
     // placed kernels' with the long pieces.
-    let kept: Vec<(Part, String)> = over.iter().filter(|o| decision.keep[group(o.0)]).cloned().collect();
+    let kept: Vec<Shape> = over.iter().filter(|o| decision.keep[group(o.0)]).cloned().collect();
     let counts = [judged_count(&judged, "passes"), judged_count(&judged, "pieces"), judged_count(&judged, "long_pieces")];
     let defaults = defaults_of(&Some(judged.clone())).unwrap_or_else(|| defaults_now.clone());
     let saved_card = match &old {
         Some(e) => Card { driver: card.driver.clone(), ..e.card.clone() },
         None => card_of(&Some(judged.clone()), &card),
     };
+    let said = decision.said + &odd.said(&|part| decision.keep[group(part)]);
     let (state, said) = match decision.state {
         State::Tuned if !kept.is_empty() => {
             let (state, note) = save(&saved_card, defaults, &signature, model, State::Tuned, kept.clone(), &judgment, counts, &kernels, !check && kernels.dims.is_some())?;
-            (state, with_note(decision.said, note))
+            (state, with_note(said, note))
         }
         State::Tuned | State::Checked => {
             let (state, note) = save(&saved_card, defaults, &signature, model, State::Checked, vec![], &judgment, counts, &kernels, false)?;
-            (state, with_note(decision.said, note))
+            (state, with_note(said, note))
         }
-        _ => ("none", decision.said),
+        _ => ("none", said),
     };
     let kept_words: Vec<&str> = kept.iter().map(|k| k.1.as_str()).collect();
-    say.event("verdict", verdict_fields(decided_step, steps, state, &judgment, first.as_ref(), decision.keep, &kept_words, &said, found.as_ref().map(|f| searched(f, &over))));
+    say.event("verdict", verdict_fields(decided_step, steps, state, &judgment, first.as_ref(), decision.keep, &kept_words, &said, found.as_ref().map(|f| searched(f, &proposed)), &odd));
     say.event("done", vec![("state", state.into()), ("said", said.into()), ("exit_code", 0usize.into())]);
     Ok(())
 }
 
-/// One judging of `over`'s entries over the defaults: the verdict's part run (`part`), and what it judged with the JSON it
-/// wrote. An error where the two sets' bits differ, or the GPU's clock gave too few timings.
-fn judge(args: &[String], over: &[(Part, String)], log: &mut std::fs::File, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<(Judgment, Json)> {
-    let texts = |part: Part| over.iter().filter(|o| o.0 == part).map(|o| o.1.clone()).collect::<Vec<_>>().join(",");
-    let candidate = Json::Object(Part::ALL.into_iter().map(|p| (p.word().to_string(), texts(p).into())).collect());
+/// The entries that the search wrote under `key`, but for the read's shapes of the experts by expert. Those are not judged:
+/// a load of two sets of shapes takes the read's one set of them (qwen4/twin.rs), and where kquant_many's kernels take the
+/// experts by expert, they do not run.
+fn entries(found: &Json, key: &str) -> Vec<Shape> {
+    let Some(Json::Array(all)) = found.get(key) else { return vec![] };
+    let one = |e: &Json| Some((Part::of(e.get("part")?.str()?)?, e.get("entry")?.str()?.to_string()));
+    all.iter().filter_map(one).filter(|(part, entry)| *part != Part::Read || !["gate=", "down=", "built="].iter().any(|k| entry.starts_with(k))).collect()
+}
+
+/// One load of the verdict's part (`part`): `over`'s entries over the defaults in one set, `reference`'s in the other, for
+/// what `does` says; `long`: the bits looked at in a piece as long as the matrix units take, too. What it judged with the
+/// JSON it wrote, or nothing of a load for the bits alone; or where the two sets' numbers first differ. An error where the
+/// other set's own numbers differ from one run to the next, or the GPU's clock gave too few timings.
+fn judge(args: &[String], (does, long): (Does, bool), over: &[Shape], reference: &[Shape], log: &std::fs::File, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<Result<Option<(Judgment, Json)>, String>> {
+    let texts = |entries: &[Shape], part: Part| entries.iter().filter(|e| e.0 == part).map(|e| e.1.as_str()).collect::<Vec<_>>().join(",");
+    let lists = |entries: &[Shape]| Json::Object(Part::ALL.into_iter().map(|p| (p.word().to_string(), texts(entries, p).into())).collect());
+    let candidate = object([("does", does.word().into()), ("long", Json::Bool(long)), ("over", lists(over)), ("reference", lists(reference))]);
     let set_file = file::dir().join("tune-candidate.json");
     std::fs::write(&set_file, candidate.to_string())?;
     let judged = part(args, "verdict", &["--set".into(), set_file.display().to_string()], log, progress)?;
     let _ = std::fs::remove_file(&set_file);
+    if judged.get("bits_unsteady").is_some() {
+        return Err(io::Error::other("the session gave other numbers when it ran a second time with the same shapes, so none could be compared: nothing changed"));
+    }
+    if let Some(why) = judged.get("bits_differ").and_then(Json::str) {
+        return Ok(Err(why.to_string()));
+    }
+    if does == Does::Bits {
+        return Ok(Ok(None));
+    }
     let read_judged = |key: &str| {
         let j = judged.get(key);
         let n = |k: &str| j.and_then(|j| j.get(k)).and_then(Json::number).unwrap_or(0.0);
@@ -332,15 +369,12 @@ fn judge(args: &[String], over: &[(Part, String)], log: &mut std::fs::File, prog
     let long = judged.get("long").filter(|l| **l != Json::Null).map(|_| read_judged("long"));
     let judgment = Judgment { parts: [read_judged("writes"), read_judged("reads")], long, looks: [judged_count(&judged, "extensions"), judged_count(&judged, "long_extensions")] };
     let [writes, reads] = judgment.parts;
-    if let Some(why) = judged.get("bits_differ").and_then(Json::str) {
-        return Err(io::Error::other(format!("the proposed shapes gave other bits in the session ({why}): nothing changed")));
-    }
     // No verdict without the GPU's clock: too few runs timed in any part.
     if !writes.told() || !reads.told() || long.is_some_and(|l| !l.told()) {
         let of_long = long.map_or(String::new(), |l| format!(", {} of long pieces", l.runs));
         return Err(io::Error::other(format!("the GPU's clock gave too few timings of the session ({} of writing, {} of reading{of_long}, of {} needed): nothing changed", writes.runs, reads.runs, verdict::FEWEST)));
     }
-    Ok((judgment, judged))
+    Ok(Ok(Some((judgment, judged))))
 }
 
 /// What a verdict judged: writing and reading, the long pieces where the session had long rounds (verdict::Session::long),
@@ -464,9 +498,10 @@ fn with_note(said: String, note: Option<String>) -> String {
 /// nothing was judged, `long` null where the session had no long rounds, `extensions` and `long_extensions` the rounds the
 /// session went on for (0 where it did not, or none ran), and `searched` null where no search ran (`--check`). `keep` is
 /// the decision's: the parts whose entries are kept. `first` is null but where the verdict judged twice: then the judging
-/// before this one, its parts, their rounds more, and as `kept` those whose shapes were judged again.
+/// before this one, its parts, their rounds more, and as `kept` those whose shapes were judged again. `left_out` and
+/// `odd_defaults`: what `odd` holds of shapes with other bits.
 #[allow(clippy::too_many_arguments)]
-fn verdict_fields(step: usize, steps: usize, state: &str, judged: &Judgment, first: Option<&Judgment>, keep: [bool; 3], kept: &[&str], said: &str, searched: Option<Json>) -> Vec<(&'static str, Json)> {
+fn verdict_fields(step: usize, steps: usize, state: &str, judged: &Judgment, first: Option<&Judgment>, keep: [bool; 3], kept: &[&str], said: &str, searched: Option<Json>, odd: &Odd) -> Vec<(&'static str, Json)> {
     let parts = |judged: &Judgment, keep: [bool; 3]| {
         let [look, long_look] = judged.looks;
         let part = |j: &Judged, look: usize, kept: bool| object([("gain", number(j.gain, 4)), ("noise", number(j.noise, 4)), ("runs", j.runs.into()), ("kept", Json::Bool(kept)), ("decided", Json::Bool(j.decided(look)))]);
@@ -480,17 +515,20 @@ fn verdict_fields(step: usize, steps: usize, state: &str, judged: &Judgment, fir
     };
     let mut fields = vec![("step", step.into()), ("steps", steps.into()), ("state", state.into())];
     fields.extend(parts(judged, keep));
+    let texts = |entries: &[Shape]| Json::Array(entries.iter().map(|e| Json::from(e.1.as_str())).collect());
     fields.extend([
         ("kept", Json::Array(kept.iter().map(|k| Json::from(*k)).collect())),
         ("said", said.into()),
         ("searched", searched.unwrap_or(Json::Null)),
         ("first", first.map_or(Json::Null, |f| Json::Object(parts(f, f.gained()).into_iter().map(|(k, v)| (k.to_string(), v)).collect()))),
+        ("left_out", texts(&odd.left)),
+        ("odd_defaults", texts(&odd.defaults)),
     ]);
     fields
 }
 
 /// What the search did, for the verdict's line.
-fn searched(found: &Json, over: &[(Part, String)]) -> Json {
+fn searched(found: &Json, over: &[Shape]) -> Json {
     object([("kernels", found.get("kernels").cloned().unwrap_or(Json::Null)), ("seconds", found.get("seconds").cloned().unwrap_or(Json::Null)), ("proposed", Json::Array(over.iter().map(|o| Json::from(o.1.as_str())).collect()))])
 }
 
@@ -526,7 +564,7 @@ fn defaults_of(part: &Option<Json>) -> Option<[String; 5]> {
 /// word, and the file's note (file::update). `fresh`: a new tune, whose first load runs it once before its crash marker
 /// goes (a check that passes is no new tune, nor is NemoChonk-Nano's, whose verdict ran every kernel of it in a load).
 #[allow(clippy::too_many_arguments)]
-fn save(card: &Card, defaults: [String; 5], signature: &str, model: &Path, state: State, kept: Vec<(Part, String)>, judged: &Judgment, [passes, pieces, long_pieces]: [usize; 3], kernels: &Kernels, fresh: bool) -> io::Result<(&'static str, Option<String>)> {
+fn save(card: &Card, defaults: [String; 5], signature: &str, model: &Path, state: State, kept: Vec<Shape>, judged: &Judgment, [passes, pieces, long_pieces]: [usize; 3], kernels: &Kernels, fresh: bool) -> io::Result<(&'static str, Option<String>)> {
     let entries = kept.into_iter().map(|(part, entry)| {
         let hash = kernels.hash(part, &entry).unwrap_or_default();
         (part, entry, hash)
@@ -569,7 +607,7 @@ fn stop_asked(since: std::time::SystemTime) -> bool {
 /// Runs a part (`--part NAME`) of this tune in a process of its own, with this command's model and flags and `more`: its
 /// progress lines to `progress(unit, done, total)`, everything else it prints into `log`; its findings, the JSON it
 /// writes to the file it is given (`--out`).
-fn part(args: &[String], name: &str, more: &[String], log: &mut std::fs::File, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<Json> {
+fn part(args: &[String], name: &str, more: &[String], mut log: &std::fs::File, progress: &mut dyn FnMut(&str, usize, usize)) -> io::Result<Json> {
     let out = file::dir().join(format!("tune-{name}.json"));
     let _ = std::fs::remove_file(&out);
     let mut given: Vec<String> = vec![args[0].clone(), args[1].clone()];
@@ -695,11 +733,12 @@ fn search_part(model: &Path, args: &[String]) -> io::Result<()> {
     };
     let defaults = Set::of_card(card.vendor, card.device, &kinds, &limits, subgroups);
     // A test build's stand-in for what a search finds (engine/Cargo.toml, `tune-test`): KEYHOLE_TEST_PROPOSE=PART:ENTRY;...
-    // are the proposals, and no kernel is searched.
+    // are the proposals, those with `odd:` before them the defaults that give other bits, and no kernel is searched.
     #[cfg(feature = "tune-test")]
     if let Ok(given) = std::env::var("KEYHOLE_TEST_PROPOSE") {
-        let proposals = given.split(';').filter_map(|p| p.split_once(':')).map(|(part, entry)| object([("part", part.into()), ("entry", entry.into())])).collect();
-        let json = object([("card", card_json(&card)), ("defaults", Json::Array(defaults.texts().into_iter().map(Json::from).collect())), ("proposals", Json::Array(proposals)), ("kernels", 0usize.into()), ("seconds", number(0.0, 1))]);
+        let (odd, proposals): (Vec<&str>, Vec<&str>) = given.split(';').partition(|p| p.starts_with("odd:"));
+        let listed = |all: &[&str]| Json::Array(all.iter().filter_map(|p| p.trim_start_matches("odd:").split_once(':')).map(|(part, entry)| object([("part", part.into()), ("entry", entry.into())])).collect());
+        let json = object([("card", card_json(&card)), ("defaults", Json::Array(defaults.texts().into_iter().map(Json::from).collect())), ("proposals", listed(&proposals)), ("odd_defaults", listed(&odd)), ("kernels", 0usize.into()), ("seconds", number(0.0, 1))]);
         return std::fs::write(out, json.to_string());
     }
     // The known families' sets for this file as written (`Family::written`): the search leaves out each shape this card
@@ -733,10 +772,25 @@ fn search_part(model: &Path, args: &[String]) -> io::Result<()> {
         ("neighbours", Json::Bool(neighbours)),
         ("proposals", Json::Array(proposals)),
         ("not_bits", Json::Array(found.not_bits.iter().map(|s| Json::from(s.as_str())).collect())),
+        ("odd_defaults", Json::Array(found.odd.iter().map(|(part, entry)| object([("part", part_word(*part).into()), ("entry", entry.as_str().into())])).collect())),
         ("kernels", found.kernels.into()),
         ("seconds", number(found.seconds, 1)),
     ]);
     std::fs::write(out, json.to_string())
+}
+
+/// What the verdict's part writes, and prints, where the two sets' numbers differ (`judge` reads it).
+fn differs(how: Differ) -> Json {
+    match how {
+        Differ::Other(why) => {
+            println!("the bits: NOT the same: {why}");
+            object([("bits_differ", why.into())])
+        }
+        Differ::Unsteady(why) => {
+            println!("the bits: other in a second run of the same shapes: {why}");
+            object([("bits_unsteady", why.into())])
+        }
+    }
 }
 
 /// A part's judgment as the verdict's part writes it (`judge` reads it).
@@ -758,18 +812,20 @@ fn has_room(gpu: &keyhole_engine::gpu::Gpu, need: u64) -> io::Result<()> {
     }
 }
 
-/// The verdict, as `tune`'s second part: the model loaded with the defaults and the entries of --set over them, the
-/// session run (`verdict::run`) and the bits compared (`verdict::bits`), what it found written to --out.
+/// The verdict, as `tune`'s second part: the model loaded with the two sets of shapes that --set's file has (`judge`), the
+/// bits compared (`verdict::bits`) and where they are the same the session run (`verdict::run`), or one of the two alone;
+/// what it found written to --out.
 fn verdict_part(model: &Path, args: &[String]) -> io::Result<()> {
     let out = word(args, "--out", "a file")?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--out FILE"))?;
     let set_file = word(args, "--set", "a file")?.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--set FILE"))?;
     let given = Json::parse(&std::fs::read_to_string(set_file)?).map_err(io::Error::other)?;
-    let text = |k: &str| given.get(k).and_then(Json::str).unwrap_or("").to_string();
-    let lists = Part::ALL.map(|p| text(p.word()));
+    let does = given.get("does").and_then(Json::str).and_then(Does::of).unwrap_or(Does::Both);
+    let lists = |key: &str| Part::ALL.map(|p| given.get(key).and_then(|lists| lists.get(p.word())).and_then(Json::str).unwrap_or("").to_string());
     if nemo_tune::covers(&keyhole_engine::sources::read_model(model)?) {
-        return nemo::verdict(model, &lists, args, Path::new(&out));
+        return nemo::verdict(model, &lists("over"), does, args, Path::new(&out));
     }
-    let over = Set::parse([&lists[0], &lists[1], &lists[2], &lists[3], &lists[4]].map(String::as_str)).map_err(io::Error::other)?;
+    let set = |key: &str| Set::parse(lists(key).each_ref().map(String::as_str)).map_err(io::Error::other);
+    let (over, reference) = (set("over")?, set("reference")?);
     let warm_file = match word(args, "--warm", "a file (a warm-up trace)")? {
         Some(f) => PathBuf::from(f),
         None => fixture("qwen4-35b-warm-wiki-1200.bin")?,
@@ -782,8 +838,17 @@ fn verdict_part(model: &Path, args: &[String]) -> io::Result<()> {
     // (verdict::Session::long); none where the card's units do not take the placed kernels (told once it is open).
     let placed = !over.placed.is_empty();
     let mut session = Session { texts, pieces: vec![300, 160, 96], reply, rounds, long: if placed { verdict::LONG_ROUNDS } else { 0 } };
-    println!("{PROGRESS}tokens 0 {}", session.tokens()); // the load first: told, so that a slow one is not taken for a stop
-    tune::twin(over);
+    // The bits in pieces of 9 to 150 positions, and of 2 to 8, which run as short runs do (a step's shapes at those
+    // lengths, as the head's drafts take them); where the shapes compared name the placed kernels' also in a piece of 600,
+    // which the matrix units take; then a reply of 24 tokens a step each, with no drafts (a step's shapes at one position;
+    // verdict::bits).
+    const PIECES: [usize; 12] = [9, 2, 21, 3, 4, 5, 6, 7, 8, 70, 150, 600];
+    const REPLY: usize = 24;
+    let (prompt, pieces) = if given.get("long") == Some(&Json::Bool(true)) { (900, &PIECES[..]) } else { (300, &PIECES[..11]) };
+    let looked = if does == Does::Session { 0 } else { verdict::LOOKS * (prompt + REPLY) };
+    let total = |session: &Session| looked + if does == Does::Bits { 0 } else { session.tokens() };
+    println!("{PROGRESS}tokens 0 {}", total(&session)); // the load first: told, so that a slow one is not taken for a stop
+    tune::twin([reference, over]);
     let loading = Loading::read(args, model)?;
     let mut m = open_qwen(model, &warm, flag(args, "--vram-gb", f64::INFINITY)?, flag(args, "--ram-gb", 16.0)?, count(args, "--ctx", 32768, 1, u32::MAX as usize)?, loading)?;
     if m.shape_sets() != 2 {
@@ -793,9 +858,19 @@ fn verdict_part(model: &Path, args: &[String]) -> io::Result<()> {
         println!("the card's matrix units do not take the placed kernels here: their shapes are not judged");
         session.long = 0;
     }
+    if does != Does::Session {
+        let all = total(&session);
+        match verdict::bits(&mut m, &session.texts[0][..prompt], pieces, REPLY, &file::dir(), &mut |done| println!("{PROGRESS}tokens {} {all}", done.min(looked)))? {
+            Err(how) => return std::fs::write(out, differs(how).to_string()),
+            Ok(lines) => println!("the bits: the same tokens, and every one of {lines} lines of the layers' hashes, under both sets"),
+        }
+        if does == Does::Bits {
+            return std::fs::write(out, object([]).to_string());
+        }
+    }
     // Where a part is undecided, the session goes on a round at a time (verdict::rounds), its total of tokens grown.
     let interval = |j: &Judged| format!("{:+.2}% \u{b1} {:.2}%", 1e2 * j.gain, 1e2 * j.noise);
-    let (measured, [writes, reads, long], added) = verdict::run(&mut m, &session, &mut |done, total| println!("{PROGRESS}tokens {done} {total}"), &mut |j, added| {
+    let (measured, [writes, reads, long], added) = verdict::run(&mut m, &session, &mut |done, total| println!("{PROGRESS}tokens {} {}", looked + done, looked + total), &mut |j, added| {
         let of_long = if session.long > 0 { format!(", long pieces {} (long round {} of at most {})", interval(&j[2]), session.long + added[1] + 1, verdict::MOST_ROUNDS * session.long) } else { String::new() };
         println!("the session goes on, round {} of at most {}: writing {}, reading {}{of_long}: an interval spans 2%", session.rounds + added[0] + 1, verdict::MOST_ROUNDS * session.rounds, interval(&j[0]), interval(&j[1]));
     })?;
@@ -808,19 +883,8 @@ fn verdict_part(model: &Path, args: &[String]) -> io::Result<()> {
     for (name, j) in judged_parts {
         println!("{name}: the candidate {:+.2}% of the GPU's time saved, the noise {:.2}% (the interval's half width {:.2}%, the defaults' second arm {:+.2}%), of {} runs", 1e2 * j.gain, 1e2 * j.noise, 1e2 * j.half, 1e2 * j.again, j.runs);
     }
-    // The bits in pieces of 9 to 150 positions, and of 2 to 8, which run as short runs do (a step's shapes at those
-    // lengths, as the head's drafts take them); with long rounds also in a piece of 600, which the matrix units take;
-    // then a reply of 24 tokens a step each, with no drafts (a step's shapes at one position; verdict::bits).
-    let bits = match session.long > 0 {
-        false => verdict::bits(&mut m, &session.texts[0][..300], &[9, 2, 21, 3, 4, 5, 6, 7, 8, 70, 150], 24, &file::dir())?,
-        true => verdict::bits(&mut m, &session.texts[0][..900], &[9, 2, 21, 3, 4, 5, 6, 7, 8, 70, 150, 600], 24, &file::dir())?,
-    };
-    match &bits {
-        Ok(lines) => println!("the bits: the same tokens, and every one of {lines} lines of the layers' hashes, under both sets"),
-        Err(why) => println!("the bits: NOT the same: {why}"),
-    }
     let defaults = m.shape_set(0).texts();
-    let mut json = vec![
+    let json = object([
         ("card", card_json(&m.card())),
         ("defaults", Json::Array(defaults.into_iter().map(Json::from).collect())),
         ("writes", judged(&writes)),
@@ -832,11 +896,8 @@ fn verdict_part(model: &Path, args: &[String]) -> io::Result<()> {
         ("extensions", added[0].into()),
         ("long_extensions", added[1].into()),
         ("seconds", number(measured.seconds, 1)),
-    ];
-    if let Err(why) = bits {
-        json.push(("bits_differ", why.into()));
-    }
-    std::fs::write(out, Json::Object(json.into_iter().map(|(k, v)| (k.to_string(), v)).collect()).to_string())
+    ]);
+    std::fs::write(out, json.to_string())
 }
 
 #[cfg(test)]
@@ -909,11 +970,13 @@ mod tests {
     #[test]
     fn a_verdict_s_line_has_every_field() {
         let j = |gain: f64, noise: f64| Judged { gain, noise, half: noise, again: 0.0, runs: 100 };
-        let line = |judged: &Judgment, first: Option<&Judgment>| Json::Object(verdict_fields(3, 3, "tuned", judged, first, Decision::of(judged, first).keep, &["q8@256=16x4x8"], "said", None).into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+        let odd = Odd { left: vec![(Part::Step, "delta=2".to_string())], ..Default::default() };
+        let line = |judged: &Judgment, first: Option<&Judgment>| Json::Object(verdict_fields(3, 3, "tuned", judged, first, Decision::of(judged, first).keep, &["q8@256=16x4x8"], "said", None, &odd).into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         let first = Judgment { parts: [j(-0.041, 0.009), j(0.27, 0.02)], long: None, looks: [1, 0] };
         let once = line(&first, None);
         let Json::Object(fields) = &once else { panic!("an object") };
-        assert_eq!(fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["step", "steps", "state", "writes", "reads", "long", "extensions", "long_extensions", "kept", "said", "searched", "first"]);
+        assert_eq!(fields.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["step", "steps", "state", "writes", "reads", "long", "extensions", "long_extensions", "kept", "said", "searched", "first", "left_out", "odd_defaults"]);
+        assert_eq!((once.get("left_out"), once.get("odd_defaults")), (Some(&Json::Array(vec!["delta=2".into()])), Some(&Json::Array(vec![]))));
         let kept = |line: &Json, part: &str| line.get(part).and_then(|p| p.get("kept")).cloned();
         assert_eq!((once.get("first"), kept(&once, "reads")), (Some(&Json::Null), Some(Json::Bool(false))));
         let twice = line(&Judgment { parts: [j(0.001, 0.004), j(0.265, 0.02)], long: None, looks: [0, 0] }, Some(&first));

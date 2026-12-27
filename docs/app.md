@@ -511,8 +511,8 @@ PC" runs it (a context of 32,768, no LoRA adapter). It is refused at once, befor
 holds the rig (its line is said) and on a laptop's battery. An engine that serves is stopped first (the click asks it;
 where a reply is being written, the line asks first whether to stop it), the rig is held, and one line says how far it is,
 as the engine counts it ("Searching: kernel 40 of 106", then "Deciding: token 6,612 of 14,070", a total that may grow, and
-where one part clearly lost and another clearly gained "Deciding once more: token 0 of 14,070", what gained judged alone),
-written in place, so that a field being typed in elsewhere on the screen keeps its text; **Stop** changes nothing. Then
+where one part clearly lost and another clearly gained "Deciding once more: token 0 of 14,070", what gained judged alone;
+where a shape gave other bits "Checking the bits: token 0 of 972", a load that looks for it), written in place, so that a field being typed in elsewhere on the screen keeps its text; **Stop** changes nothing. Then
 the verdict: a head by its state (Tuned, Checked, Nothing written, Forgotten) and the engine's own sentence, and **Share on GitHub**: GitHub's form for a new issue
 under the "Tune result" template, filled in, for the person to read and send, or **Copy** its Markdown. GitHub takes no link of more than some
 6,000 characters from who is not signed in there, and NemoChonk-Nano's report, with a shape for each of its many packings and lengths, makes one of
@@ -521,7 +521,7 @@ asks for it (`app/issue.mjs`). The report holds
 the card's name, maker and device by their PCI numbers, its driver, the system, Keyhole's version, the file and its
 packings, the verdict of each part (its gain, noise and runs, decided or not, kept or not; where it judged twice, what the
 first judging found too) and the rounds the session went on for, the shapes kept, the search's time and
-kernels, the bits' check, and the engine's lines of the start and the verdict; no path and no name. Each one helps
+kernels, the bits' check with the shapes left out for it, and the engine's lines of the start and the verdict; no path and no name. Each one helps
 choose the shapes a release builds in for that card and driver; every text of the engine's in it has each absolute path
 put as "[a path]", and the user's name only where it is a folder's name. A laptop on its battery is told to plug in first
 (where the app can read the power state; on Linux the batteries of devices, a wireless mouse's, do not count, and a charger

@@ -6,12 +6,13 @@
 //! first each time. What is compared is the time the card is at work in a run, by its own clock. How a gain is told from the noise,
 //! and how the session goes on where it cannot be, is Qwen4's rule (`tune::verdict`).
 //!
-//! Every run's picks and logits are compared too: other bits end the verdict.
+//! Every run's picks and logits are compared too: other bits end the verdict. Where it is asked for the bits alone, the same runs go once
+//! with either set and none is timed.
 
 use crate::nemo::Nemo;
 use crate::nemo::pass::Kind;
 use crate::nemo::plan::{Rows, SHORT};
-use crate::tune::verdict::{ARMS, Judged, Measured, Round, Timed, rounds};
+use crate::tune::verdict::{ARMS, Differ, Judged, Measured, Round, Timed, rounds};
 use std::io;
 use std::time::Instant;
 
@@ -50,24 +51,32 @@ impl Nemo {
         left.extend(self.logits(0..rows).iter().map(|v| v.to_bits()));
         Ok((seconds, left))
     }
+
+    /// How the proposed shapes' run of `tokens` differs from `own`, what the load's own shapes left: by them, or by the load's own in one more run
+    /// too, which then tells nothing of the proposed.
+    fn differ(&mut self, tokens: &[u32], own: &[u32], place: String) -> io::Result<Differ> {
+        Ok(if self.once(tokens, 0, false)?.1 == own { Differ::Other(place) } else { Differ::Unsteady(place) })
+    }
 }
 
 /// What a session measured, the last judgment of it (writing, reading, and nothing), and the rounds that it went on for.
 pub type Judgment = (Measured, [Judged; 3], [usize; 2]);
 
 /// Runs the session of `base` rounds on `m` over `text`, from its beginning again where it ends, and judges it. An error of the inner kind:
-/// the two sets gave other bits, and where. `progress(tokens done, of)`, `going_on(judged, rounds added)` before each round more.
-pub fn session(m: &mut Nemo, text: &[u32], base: usize, progress: &mut dyn FnMut(usize, usize), going_on: &mut dyn FnMut(&[Judged; 3], [usize; 2])) -> io::Result<Result<Judgment, String>> {
+/// how the two sets' bits differ. `progress(tokens done, of)`, `going_on(judged, rounds added)` before each round more. With `timed` false,
+/// for the bits alone, each run goes once with either set and nothing is judged.
+pub fn session(m: &mut Nemo, text: &[u32], base: usize, timed: bool, progress: &mut dyn FnMut(usize, usize), going_on: &mut dyn FnMut(&[Judged; 3], [usize; 2])) -> io::Result<Result<Judgment, Differ>> {
     let lengths: Vec<usize> = PIECES.into_iter().chain((0..PASSES).flat_map(|_| 1..=SHORT)).collect();
     let round: usize = lengths.iter().sum();
     assert!(text.len() >= round.max(FIRST[FIRST.len() - 1]) && m.still, "{} tokens for rounds of {round}", text.len());
     let began = Instant::now();
-    let (mut done, mut total) = (0, 2 * FIRST.iter().sum::<usize>() + (1 + ARMS.len()) * round * base);
+    let arms = if timed { ARMS.len() } else { 1 }; // the proposed shapes' alone, beside the run before them with the defaults
+    let (mut done, mut total) = (0, 2 * FIRST.iter().sum::<usize>() + (1 + arms) * round * base);
     m.rewind(0);
     for count in FIRST {
         let [own, other] = [m.once(&text[..count], 0, false)?.1, m.once(&text[..count], 1, false)?.1];
         if own != other {
-            return Ok(Err(format!("a run of {count} positions")));
+            return Ok(Err(m.differ(&text[..count], &own, format!("a run of {count} positions"))?));
         }
         done += 2 * count;
         progress(done, total);
@@ -76,7 +85,7 @@ pub fn session(m: &mut Nemo, text: &[u32], base: usize, progress: &mut dyn FnMut
     let (mut runs, mut differ) = ([0, 0], None);
     let ran = rounds([base, 0], &|| began.elapsed().as_secs_f64(), &mut |r, out| {
         if matches!(r, Round::Pieces { round, .. } if round >= base) {
-            total += (1 + ARMS.len()) * round;
+            total += (1 + arms) * round;
         }
         if m.pos() + round > text.len() {
             m.rewind(0);
@@ -85,19 +94,22 @@ pub fn session(m: &mut Nemo, text: &[u32], base: usize, progress: &mut dyn FnMut
             let at = m.pos();
             let (tokens, writes) = (&text[at..at + count], count <= SHORT);
             let (own, nth) = (m.once(tokens, 0, false)?.1, &mut runs[writes as usize]);
-            for j in 0..ARMS.len() {
-                let arm = (*nth + j) % ARMS.len();
-                let (seconds, left) = m.once(tokens, ARMS[arm], true)?;
+            for j in 0..arms {
+                let arm = if timed { (*nth + j) % ARMS.len() } else { 1 };
+                let (seconds, left) = m.once(tokens, ARMS[arm], timed)?;
                 if left != own {
-                    differ = Some(format!("a run of {count} positions from {at} on, {}", if ARMS[arm] == 0 { "by the defaults themselves in a second run" } else { "by the proposed shapes" }));
+                    let place = format!("a run of {count} positions from {at} on");
+                    differ = Some(if ARMS[arm] == 0 { Differ::Unsteady(place) } else { m.differ(tokens, &own, place)? });
                     return Err(io::Error::other("other bits"));
                 }
-                (if writes { &mut out.passes } else { &mut out.pieces }).push(Timed { arm, seconds, positions: count, piece: Some(*nth) });
+                if timed {
+                    (if writes { &mut out.passes } else { &mut out.pieces }).push(Timed { arm, seconds, positions: count, piece: Some(*nth) });
+                }
             }
             *nth += 1;
             m.ends(count, count, if writes { Kind::Written } else { Kind::Prompt })?;
             *(if writes { &mut out.written } else { &mut out.read }) += count;
-            done += (1 + ARMS.len()) * count;
+            done += (1 + arms) * count;
             progress(done.min(total), total);
         }
         Ok(())

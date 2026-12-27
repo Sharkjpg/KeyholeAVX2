@@ -246,12 +246,17 @@ fn a_tunes_session(twin: bool) {
     let shape = small.open(how.clone(), (64, 64, 0)).shape.clone();
     let mut nemo = small.open(Opening { shapes: Some([Shapes::default(), odd(&shape, 2)]), ..how }, (64, 64, 0));
     let mut seen = vec![];
-    let (measured, judged, added) = super::tune::verdict::session(&mut nemo, &tokens(3, 700), 1, &mut |done, of| seen.push((done, of)), &mut |_, _| ()).unwrap().unwrap();
+    let (measured, judged, added) = super::tune::verdict::session(&mut nemo, &tokens(3, 700), 1, true, &mut |done, of| seen.push((done, of)), &mut |_, _| ()).unwrap().unwrap();
     assert_eq!(nemo.sizes.shapes, Shapes::default(), "the load's own at the end");
     // Of one round there are too few pieces to judge.
     assert_eq!((measured.passes.len(), measured.pieces.len(), judged[1].runs, added), (72, 9, 3, [0, 0]));
     assert!(measured.passes.iter().chain(&measured.pieces).all(|run| run.seconds > 0.0) && seen.last().is_some_and(|s| s.0 == s.1), "{seen:?}");
     assert_eq!((measured.written, measured.read), (60, 376));
+    // For the bits alone the same runs go with either set, and nothing is timed.
+    let mut last = (0, 0);
+    let (looked, judged, _) = super::tune::verdict::session(&mut nemo, &tokens(3, 700), 1, false, &mut |done, of| last = (done, of), &mut |_, _| ()).unwrap().unwrap();
+    assert_eq!((looked.written, looked.read, looked.passes.len(), looked.pieces.len(), judged[0].runs), (60, 376, 0, 0, 0));
+    assert!(last.0 == last.1 && last.1 == seen[0].1 - 2 * (60 + 376), "{last:?} for {:?}", seen[0]);
     // The card says itself how long it was at work, which is less than the run took.
     let mut spent = |clock: bool| {
         nemo.rewind(0);

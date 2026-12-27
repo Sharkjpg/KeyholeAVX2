@@ -41,7 +41,7 @@ const note = `the defaults are best here (the tune file did not read: it is kept
 const r = tuneReport({ start: begun, verdict: { event: "verdict", state: "checked", writes: { gain: 0, noise: 0.003, runs: 9, kept: false }, reads: { gain: 0, noise: 0.004, runs: 9, kept: false }, kept: [], said: note, searched: null } });
 for (const own of [os.homedir(), os.homedir().replaceAll("\\", "\\\\"), path.basename(os.homedir())]) assert.ok(!r.text.includes(own) && !decodeURIComponent(r.url).includes(own), own);
 assert.ok(r.text.includes(`kept as ${A_PATH}, and written anew`) && r.text.includes('"name":"AMD Radeon RX 7900 GRE"'), r.text);
-assert.ok(!r.text.includes("Judged twice"));
+assert.ok(!r.text.includes("Judged twice") && r.text.includes("- Bits: the tokens and every layer's numbers of the session were the same with the shapes judged as with the defaults\n"), r.text);
 
 // 0b. On the battery, as Linux's files say it (app/tune/power.mjs): a device's battery (a wireless mouse's: its scope is
 // Device) is not the PC's; a charger on USB-C is from the wall.
@@ -161,6 +161,18 @@ try {
     assert.deepEqual([job().state, fs.readFileSync(tunes, "utf8")], ["stopped", twiceKept]);
     delete process.env.FAKE_TUNE_VERDICT;
 
+    // 4d. A shape proposed and a default of the card with other bits: a load for the bits alone, marked so, and the verdict of
+    // the rest, with what was left out and which default was replaced in its sentence, its fields and the report.
+    Object.assign(process.env, { FAKE_TUNE_ODD: "1", FAKE_TUNE_MS: "1500" });
+    assert.equal((await post("/api/app/tune", { word: WORD })).status, 200);
+    await until(s => s.app.tune.job?.state === "running" && s.app.tune.job.step?.bits, "the load for the bits alone");
+    assert.deepEqual([job().step.event, job().step.step, job().step.total, progressWords({ ...job().step, done: 0 })], ["deciding", 2, 972, "checking the bits: tokens 0 of 972"]);
+    await until(s => s.app.tune.job?.state === "done", "the verdict without the shape that gave other bits");
+    assert.deepEqual([job().verdict.state, job().verdict.left_out, job().verdict.odd_defaults], ["tuned", ["q8:260x8192@4=2x2a2", "q8:260x8192@6=2x3a1"], ["class:16x2=1a16e"]]);
+    assert.ok(job().report.text.includes("- Bits: the tokens and every layer's numbers of the session were the same with the shapes judged as with the kernels as built; left out, as they gave others: `q8:260x8192@4=2x2a2`, `q8:260x8192@6=2x3a1`; defaults that gave others than their kernels as built: `class:16x2=1a16e`\n")
+        && job().report.text.includes(" of the GPU's time saved. The shapes of q8:260x8192 gave other bits in the session and were left out. The default shape of class:16x2 gives other last digits on this card than the kernel as built, and was replaced.\n"), job().report.text);
+    delete process.env.FAKE_TUNE_ODD;
+
     // 5. Stopped in its search: nothing changes. A failure: its words, nothing changes.
     const before = fs.readFileSync(tunes, "utf8");
     process.env.FAKE_TUNE_MS = "20000";
@@ -168,10 +180,10 @@ try {
     await until(s => s.app.tune.job?.state === "running" && s.app.tune.job.step, "a long tune's progress");
     assert.equal((await post("/api/app/tune-stop")).status, 200);
     assert.deepEqual([job().state, job().error, fs.readFileSync(tunes, "utf8")], ["stopped", "", before]);
-    Object.assign(process.env, { FAKE_TUNE_MS: "300", FAKE_TUNE_FAIL: "the proposed shapes gave other bits in the session (layer 3): nothing changed" });
+    Object.assign(process.env, { FAKE_TUNE_MS: "300", FAKE_TUNE_FAIL: "the session gave other numbers when it ran a second time with the same shapes, so none could be compared: nothing changed" });
     assert.equal((await post("/api/app/tune", { word: WORD })).status, 200);
     await until(s => s.app.tune.job?.state === "error", "the failed tune");
-    assert.deepEqual([job().error, fs.readFileSync(tunes, "utf8")], ["the proposed shapes gave other bits in the session (layer 3): nothing changed", before]);
+    assert.deepEqual([job().error, fs.readFileSync(tunes, "utf8")], [process.env.FAKE_TUNE_FAIL, before]);
     delete process.env.FAKE_TUNE_FAIL;
 
     // 6. A tune while the engine runs: refused unless the click may stop it; then stopped for the tune and started again
@@ -200,7 +212,7 @@ try {
     assert.match(account().note, /^tune: the driver changed since this card was tuned \(D2 to D3\): the defaults run/);
     await post("/api/app/stop");
     await until(s => s.app.phase === "idle", "the engine stopped");
-    console.log("ok: each file's account, refusals, a tune, a re-check, a verdict judged twice, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update");
+    console.log("ok: each file's account, refusals, a tune, a re-check, a verdict judged twice, one without the shapes that gave other bits, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update");
 } finally {
     stop.abort();
     host.quit();

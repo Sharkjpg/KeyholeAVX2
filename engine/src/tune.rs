@@ -541,17 +541,31 @@ pub(crate) fn rule<S>(card: &Card, entry: Option<&file::Entry>, stopped: &dyn Fn
     Chosen { set, state, note, said, fresh, marked: None, entry: entry.cloned() }
 }
 
-static TWIN: std::sync::Mutex<Option<Set>> = std::sync::Mutex::new(None);
+static TWIN: std::sync::Mutex<Option<[Set; 2]>> = std::sync::Mutex::new(None);
 
-/// Asks the next load to make a second set's kernels too, its own set with `set`'s entries over it (`Set::merged`), so that
-/// the two run in turn (qwen4/twin.rs, `Qwen4::use_shapes`): `engine tune`'s verdict.
-pub fn twin(set: Set) {
-    *TWIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
+/// Asks the next load to make two sets' kernels, so that the two run in turn (qwen4/twin.rs, `Qwen4::use_shapes`): the set it
+/// takes by itself with each one's entries over it (`Set::merged`). `engine tune`'s verdict: nothing over the first where the
+/// second is judged against the defaults, and the kernels as built where its bits are held to theirs.
+pub fn twin(sets: [Set; 2]) {
+    *TWIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(sets);
 }
 
-/// The entries of the second set a load is asked for (`twin`), taken: the load after it has one set again.
-pub fn take_twin() -> Option<Set> {
+/// The entries of the two sets a load is asked for (`twin`), taken: the load after it has one set again.
+pub fn take_twin() -> Option<[Set; 2]> {
     TWIN.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// The text of a step's product in a shape as a load makes its kernel (qwen4.rs `product_shapes`): as it is; in a build with
+/// the feature `tune-test`, which no release has, of a kernel and shape that KEYHOLE_TEST_ODD=KERNEL=SHAPE,... names
+/// (`q8:260x8192=2x2a2`) with every product a little too large, to stand in for a shape that gives other bits on some card.
+#[allow(unused_variables)]
+pub fn seam_odd(kernel: &str, shape: &dyn std::fmt::Display, text: String) -> String {
+    #[cfg(feature = "tune-test")]
+    if std::env::var("KEYHOLE_TEST_ODD").is_ok_and(|odd| odd.split(',').any(|o| o == format!("{kernel}={shape}"))) {
+        println!("KEYHOLE_TEST_ODD: {kernel}={shape} gives other bits in this load");
+        return text.replace("y[t * ROWS + r] = ", "y[t * ROWS + r] = 1.0000002 * ");
+    }
+    text
 }
 
 #[cfg(test)]

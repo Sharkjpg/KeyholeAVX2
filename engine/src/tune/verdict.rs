@@ -14,8 +14,8 @@
 //! GAIN) where its top is under it. Where a part is neither after the session's rounds, the session goes on a round at a
 //! time, every piece then by every arm, judged again after each (`rounds`), until both parts are decided, or it has run
 //! MOST_ROUNDS times its rounds, or MOST_SECONDS; a keep after the first judgment takes Z_LATER for Z, so that judging
-//! again keeps no more gains that are not there than one judgment did. The bits (`bits`): the session's tokens, and every
-//! layer's numbers in a trace (KEYHOLE_TRACE's), the same under both sets.
+//! again keeps no more gains that are not there than one judgment did. The bits (`bits`), looked at before the session: the
+//! tokens, and every layer's numbers in a trace (KEYHOLE_TRACE's), the same under both sets.
 //!
 //! Long pieces, a third part: a piece takes the card's matrix units from 512 positions on (crate::mma::from), and the
 //! session's pieces are shorter, so where the candidate names shapes of the placed kernels (mma/placed.rs), which run
@@ -455,45 +455,60 @@ pub fn judge(runs: &[Timed]) -> Judged {
     Judged { gain: 1.0 - c, noise: half.max((1.0 - a).abs()), half, again: 1.0 - a, runs: candidate.len() }
 }
 
-/// The session's bits under both sets: `prompt` read in pieces of `pieces`' lengths and a reply of `reply` tokens
-/// written, from position 0, nothing moving (`still`), every layer's numbers in a trace (`Qwen4::trace_to`, beside
-/// `dir`). A first run with the defaults is not compared: the moves the session made before it that arrive late
-/// (moves.rs `Late`) are VRAM's by its end, so that VRAM holds the same experts in the runs compared, as the hashes need.
-/// Then the defaults and the candidate; where those differ, the defaults again, to tell the candidate's other numbers
-/// from a VRAM that still changed. The lines compared, or what differs where.
+/// How the numbers of two sets in the same runs differ.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Differ {
+    /// The second set gives others than the first: where first.
+    Other(String),
+    /// The first set gave others itself when it ran again, so that nothing can be told of the second: where.
+    Unsteady(String),
+}
+
+/// The runs of `bits`, where the two sets agree.
+pub const LOOKS: usize = 3;
+
+/// The bits under both sets: `prompt` read in pieces of `pieces`' lengths and a reply of `reply` tokens written, from
+/// position 0, nothing moving (`still`), every layer's numbers in a trace (`Qwen4::trace_to`, beside `dir`). A first run
+/// with the first set is not compared: the moves made before it that arrive late (moves.rs `Late`) are VRAM's by its end,
+/// so that VRAM holds the same experts in the runs compared, as the hashes need. Then the first set and the second; where
+/// those differ, the first again, to tell the second's other numbers from a VRAM that still changed. The lines compared,
+/// or how they differ. `progress(tokens done)` after each piece and pass: LOOKS times the prompt and the reply in all, once
+/// more where the two differ.
 ///
 /// The reply is written a token a step, with no drafts (`draft` 0, the head only keeping up): the head's guesses are not
 /// the output, which is the model's alone, and a head whose guess at a place differed from one run to the next stopped
 /// tunes whose model gave the same numbers in every run (issue #17: a fine-tune's file on an RX 9070 XT, the guesses at the
 /// reply's first place other in the defaults' second run). Written so, the reply also judges a step's shapes at one
 /// position, which before only the head's draft steps ran here.
-pub fn bits(m: &mut Qwen4, prompt: &[u32], pieces: &[usize], reply: usize, dir: &Path) -> io::Result<Result<usize, String>> {
+pub fn bits(m: &mut Qwen4, prompt: &[u32], pieces: &[usize], reply: usize, dir: &Path, progress: &mut dyn FnMut(usize)) -> io::Result<Result<usize, Differ>> {
     let (still, draft) = (m.still, m.draft);
     (m.still, m.draft) = (true, 0);
-    let settled = one(m, 0, prompt, pieces, reply, dir).map(|_| ());
-    let (a, b) = match settled.and_then(|_| Ok((one(m, 0, prompt, pieces, reply, dir)?, one(m, 1, prompt, pieces, reply, dir)?))) {
-        Ok(two) => two,
-        Err(e) => {
-            (m.still, m.draft) = (still, draft);
-            return Err(e);
-        }
+    let mut done = 0;
+    let mut run = |m: &mut Qwen4, set: usize| one(m, set, prompt, pieces, reply, dir, &mut |tokens| {
+        done += tokens;
+        progress(done);
+    });
+    let mut look = |m: &mut Qwen4| -> io::Result<Result<usize, Differ>> {
+        run(m, 0)?;
+        let (a, b) = (run(m, 0)?, run(m, 1)?);
+        let Some(why) = differ(&a, &b) else { return Ok(Ok(a.1.len())) };
+        Ok(Err(match differ(&a, &run(m, 0)?) {
+            None => Differ::Other(why),
+            Some(again) => Differ::Unsteady(format!("{again}; under the other set: {why}")),
+        }))
     };
-    let found = match differ(&a, &b) {
-        None => Ok(a.1.len()),
-        Some(why) => match one(m, 0, prompt, pieces, reply, dir).map(|again| differ(&a, &again)) {
-            Ok(None) => Err(why),
-            Ok(Some(again)) => Err(format!("could not compare them: the defaults themselves gave other numbers in a second run ({again}; the proposed shapes' run: {why})")),
-            Err(e) => Err(e.to_string()),
-        },
-    };
+    let found = look(m);
     (m.still, m.draft) = (still, draft);
-    m.use_shapes(0);
-    m.reset();
-    Ok(found)
+    if found.is_ok() {
+        m.use_shapes(0);
+        m.reset();
+    }
+    found
 }
 
-/// One run of `bits` with set `set`: the tokens written and the trace's lines (`numbers`).
-fn one(m: &mut Qwen4, set: usize, prompt: &[u32], pieces: &[usize], reply: usize, dir: &Path) -> io::Result<(Vec<u32>, Vec<String>)> {
+/// One run of `bits` with set `set`: the tokens written and the trace's lines (`numbers`); `went(tokens)` after each piece
+/// and pass.
+fn one(m: &mut Qwen4, set: usize, prompt: &[u32], pieces: &[usize], reply: usize, dir: &Path, went: &mut dyn FnMut(usize)) -> io::Result<(Vec<u32>, Vec<String>)> {
     m.use_shapes(set);
     m.reset();
     let file = dir.join(format!("tune-bits-{set}.trace"));
@@ -503,9 +518,11 @@ fn one(m: &mut Qwen4, set: usize, prompt: &[u32], pieces: &[usize], reply: usize
         let n = pieces[k % pieces.len()].min(prompt.len() - at);
         logits = m.batch(&prompt[at..at + n], false)?;
         (at, k) = (at + n, k + 1);
+        went(n);
     }
     let (mut written, mut run) = (vec![crate::sampling::most_likely(&logits).0], 0);
     while run < reply {
+        let was = run;
         m.write_most_likely(written[run], &mut |best| {
             run += 1;
             if run < reply {
@@ -513,6 +530,7 @@ fn one(m: &mut Qwen4, set: usize, prompt: &[u32], pieces: &[usize], reply: usize
             }
             run < reply
         })?;
+        went(run - was);
     }
     m.trace_to(None);
     let lines = std::fs::read_to_string(&file)?.lines().map(numbers).collect();

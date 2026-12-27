@@ -495,8 +495,7 @@ cycles of three such pieces, each of the three reading first, second and third o
 counts for none of them), and the reply's passes go to the three in turn. Writing and reading are judged apart: a part's
 gain is the median of its runs against the defaults', its noise the half width of that gain's interval from the runs'
 own spread (or the defaults' second run's distance from the first, where that is more), and a part is kept where the
-gain less its noise is 2% or more, and settled as no gain where the gain and its noise come to less than 2%; the tokens
-and every layer's numbers must be the same under both. Where one part clearly loses (its gain and its noise come to -2%
+gain less its noise is 2% or more, and settled as no gain where the gain and its noise come to less than 2%. Where one part clearly loses (its gain and its noise come to -2%
 or less) and another clearly gains, the verdict runs once more with the shapes of the parts that gained alone, and keeps
 those that still gain where nothing clearly loses then: the sentence at the end says what was kept, what lost, and what
 both judgings measured. Where nothing is kept and both parts are settled, the verdict
@@ -515,11 +514,21 @@ clock gave too few timings, nothing is written either. On this PC a run took abo
 best ([results/tune.md](../results/tune.md#tune-for-this-card-keyhole-engine-tune-on-the-reference-pc)); a verdict that judges twice takes some 50 s more there. It takes Qwen4-35B-A3B's files whose experts are in K-quants or IQ4_XS
 (unsloth's), and NemoChonk-Nano's; the others, Flash-Next's, the 8-bit file and the IQ4_NL-experts file, take the engine's own shapes.
 
+**Every shape kept gives the bits of the kernel as built.** The search leaves out those that it sees give others. Before anything is timed, the
+verdict compares the tokens and every layer's numbers of a prompt of 300 tokens and a reply of 24 under the proposals with those under the defaults.
+Where they differ, the tune finds the reason by more loads of the model, some 20 s each on this PC. The first compares the proposals with the
+kernels as built. If those agree, what differed was a default: on some cards the driver rounds one of the engine's own default shapes otherwise, in the last
+digits. That fails no proposal; the shape found for that kernel, or the kernel as built, stands in the default's place in what is judged. If they do not
+agree, halves of the proposals are compared until the kernel is known whose shapes give other bits. Its shapes are left out and the rest is judged; after eight
+such loads every kernel not yet seen to be right is left out. The sentence at the end names what was left out and which defaults were replaced. Where nothing is
+left, nothing is written and the defaults run.
+
 **NemoChonk-Nano's** set is one list, the shape of a matrix's product for a length of run, `ROWSxCOLUMNS@LENGTHS=SHAPE`: `18528x3072@1=row,512x3072@16-63=m8`. The lengths
 are 1, 2, 3, 4, 5-8, 9-15, 16-63 and 64+ positions, a shape `row`, `8x4` (rows and positions of half a workgroup) or `m16` and `m16a` (a thread a row for 16 positions). The search
 times every such shape of its twelve sizes of matrix, on made-up weights that take 1.8 GB of VRAM; the verdict has one load of the model with its experts where they are and
 runs each piece of a session with the defaults, the proposals and the defaults again, those of 1 to 4 positions judged as writing and those of 24, 96 and 256 as reading, by the
-rule above. No run of 5 to 15 positions is timed there: the shapes that won the search at those lengths are kept or left with the rest of reading's. Its drafting head takes no part. All runs' picks and logits must be the same. The defaults were measured on an RX 7900 GRE, and a load on any other card
+rule above. No run of 5 to 15 positions is timed there: the shapes that won the search at those lengths are kept or left with the rest of reading's. Its drafting head takes no part. Every run's picks and logits are compared with the defaults', and
+shapes that give others are found by halves and left out as above. The defaults were measured on an RX 7900 GRE, and a load on any other card
 says that a tune may make it faster. `KEYHOLE_PRODUCT_SHAPES=LIST` gives the shapes itself (`0`: the defaults). On this PC a tune took 74 s, the load in it, and found the
 defaults best ([results/tune.md](../results/tune.md#nemochonk-nanos-products-2026-12-26)).
 

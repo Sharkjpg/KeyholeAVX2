@@ -8,7 +8,7 @@ Where a section further down says otherwise, this list is the later word. What w
 
 - `keyhole-engine tune` searches a card's shapes, judges them in a session and keeps a part only where its gain less its noise is 2% or more ([the search](#what-a-run-does), [the verdict](#a-verdict-decided-by-its-intervals)).
 - Where one part loses and another gains, the one that gains is judged once more alone ([since 0.1.25](#judged-once-more-the-part-that-gains-where-another-loses-2026-12-23)).
-- Every shape is checked against the kernel as built, so a tune never changes the output.
+- Every shape kept gives the bits of the kernel as built. One that does not is left out and the rest is judged; a default of the card that does not fails no proposal and is replaced ([since 2026-12-28](#shapes-that-give-other-bits-2026-12-28)).
 - On the RX 7900 GRE the defaults are the best found ([there](#the-placed-kernels-and-the-experts-by-expert-2026-12-19)). The Radeon 890M has a set of its own: its tunes gained 25 to 29% of the GPU's time in reading ([its set](#the-radeon-890ms-built-in-set-2026-12-21)).
 - NemoChonk-Nano's tune is of its products alone, and finds the defaults best on the RX 7900 GRE too, in 74 s ([its record](#nemochonk-nanos-products-2026-12-26)).
 
@@ -440,6 +440,52 @@ both judgings, a re-check of two steps, a stop during the second judging that ch
 **Not checked**: an 880M, or any card where a search's own proposals lose in one part and gain in another; a second judging
 of `--check` on a GPU (its steps are checked on the scripted engine); one with the long pieces among the parts, but in the
 unit tests; how often noise alone brings a second judging about.
+
+### Shapes that give other bits (2026-12-28)
+
+A tune of UD-IQ4_XS on an RX 6950 XT (Windows, "AMD proprietary shader compiler") found writing 9.1% and reading 7.8% faster in its session, and then ended with an error and nothing changed: the bits were not those of the defaults
+([issue #45](https://github.com/iTroy0/Keyhole/issues/45), with its `tune-last.log`). By its own search nothing that it proposed was wrong. Two of the card's defaults were: the search had marked AMD's shape of the attention's sums (`class:16x2=1a16e`) and its
+shapes of a mixer's up product in one kernel (`up-q6k:8192x256`, at every length of run) as other bits than the kernels as built. It proposed neither, but every load on an AMD card takes them, and the verdict held the proposals to such a load.
+Both summed products whose rounding the kernels' text left to the driver's compiler; which of them it rounds once is not known.
+
+Since then:
+
+- the search says which defaults gave other bits (`Found::odd` in `engine/src/search.rs`), and looks at the attention's bits in runs that end at position 64 too, not at position 2,036 alone;
+- the verdict compares the bits before its session, and where they are the same one load does both, as before;
+- where they are not, or such a default is known, a load compares the proposals with the kernels as built. If they agree, the session is run without a comparison, the default's kernel in the shape found for it, or as built. If they do not, the kernel
+  whose shapes give other bits is found by halves, a load each and eight at most, and left out, and the rest is judged (`engine/src/cli/tune/odd.rs`).
+
+**The rounding is in the kernels' text now.** The attention's sums and the mixers' output are fused multiply-adds by name, as built and in every shape, where the text had a product and a sum. AMD's LLPC makes the same of both: every layer's numbers of a prompt of 1,354 tokens
+and of one of 16,384, with 60 tokens written behind each, are those of the engine before it, with this card's shapes and as built (`KEYHOLE_STEP_SHAPES=0`), the short prompt also with keys and values in 16 bits (`KEYHOLE_KV16=1`). Whether it makes the two defaults right on an
+RX 6000 card is not known; the search says it there.
+
+```
+KEYHOLE_TUNED=0 KEYHOLE_TRACE=FILE [KEYHOLE_STEP_SHAPES=0] [KEYHOLE_KV16=1] $E run $MUX $C4/warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 60 --ctx 32768 --ram-gb 14 --vram-gb 9 --head $HEAD4Q --draft 8 --still   # and $F/qwen-long-16k.bin
+```
+
+**Two runs on this PC**, where every shape gives the right bits, with one made to give others: the `tune-test` build multiplies each product of the shape that `KEYHOLE_TEST_ODD` names by 1.0000002. The proposals were given by hand, no search among them:
+
+```
+export KEYHOLE_TUNE_FILE=$S/tune.json
+# a proposal with other bits, on this PC as a card of a maker with no set of its own
+KEYHOLE_TEST_CARD=8086:56a0 KEYHOLE_TEST_ODD=q8:2048x4096=2x2a2 KEYHOLE_TEST_PROPOSE="read:q5k@2048=1x1x16g512/w8/from16;step:q8:2048x4096@2=2x2a2;step:q8:2048x4096@6=2x3a1/16;read:q8@2048=16x4x8g128;read:q8@4096=32x4x8g128/exp" \
+    $ET tune $MUX --json --head $HEAD4Q --ctx 32768 --ram-gb 16
+# a default with other bits, on this PC as it is
+KEYHOLE_TEST_ODD=q8:260x8192=1x2a8 KEYHOLE_TEST_PROPOSE="odd:step:q8:260x8192@4=1x2a8;step:q8:9216x2048@8=2x4a2;read:q8@4096=64x4x8" $ET tune $MUX --json --head $HEAD4Q --ctx 32768 --ram-gb 16
+```
+
+| | loads | in all | the end |
+|---|---|---:|---|
+| a proposal | with the defaults: others; with the kernels as built: others; two of its four kernels: others; one of them: the same; the other three with the defaults: the same, and the session | 151 s | `kept: writing -0.0% (noise 0.5%), reading +4.2% (noise 0.9%) of the GPU's time saved. The shapes of q8:2048x4096 gave other bits in the session and were left out`, the three read entries in the tune file |
+| a default | with the kernels as built: the same; the session | 58 s | `the defaults are best here: writing -0.1% (noise 0.6%), reading -1.3% (noise 0.3%) of the GPU's time saved. The default shape of q8:260x8192 gives other last digits on this card than the kernel as built, and stays` |
+
+A load that only compares took 20 s in the second run, 4.3 of them the comparison: a prompt of 300 tokens in eleven lengths of piece and a reply of 24, three times.
+
+**Tests.** `cli::tune::odd::tests`: one odd kernel of eight, in each place, found in three loads by halves; two, and five of twelve; a known odd default, one that no search named, and one beside an odd proposal; shapes that are right in every half and not together. The
+session of a small NemoChonk-Nano model for the bits alone (`nemo::tests::a_tunes_session`). `node app/tests/tune.mjs` and `app/tests/app-page.mjs`: the new progress, the fields, the report and the words of a failure, on a scripted engine.
+
+**Not checked**: a card whose driver does this by itself, the RX 6950 XT among them; a search that names an odd default on a GPU (its part of the runs above was given by hand); `--check` of a tune that replaced one; a tune of NemoChonk-Nano with an odd shape; what
+the RX 6950 XT gains with the kernel as built in the place of its mixers' default.
 
 ## NemoChonk-Nano's products (2026-12-26)
 

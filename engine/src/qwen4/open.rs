@@ -312,6 +312,12 @@ impl Qwen4 {
         // A new tune's crash marker (tune/file.rs) goes once this load and its first run are done (the end of this
         // function), and where the load ends in an error of its own before them (`marked` dropped).
         let crate::tune::Chosen { set, state: tune_state, note, said, marked, .. } = chosen;
+        // Two sets of shapes where `engine tune` asks for them (twin.rs): both sets' kernels are made, and every job that
+        // differs in the second holds its other self beside it. What holds kernels beyond the jobs is left out then.
+        let (set, twin) = match crate::tune::take_twin() {
+            Some([first, second]) => (set.merged(&first), Some(set.merged(&second))),
+            None => (set, None),
+        };
         if let Some(note) = &note {
             println!("{note}");
         }
@@ -324,9 +330,6 @@ impl Qwen4 {
         if let Some([gate, down]) = set.many.shapes().filter(|_| !store.kinds.is_empty()) {
             println!("  a piece's K-quant experts by expert a thread a row, each pair's input read once for a subgroup (KEYHOLE_KQ_MANY=0: the read's shapes): gate and up {gate}, down {down}");
         }
-        // A second set of shapes where `engine tune` asks for one (twin.rs): its kernels are made too, and every job that
-        // differs in it holds its other self beside it. What holds kernels beyond the jobs is left out then.
-        let twin = crate::tune::take_twin().map(|over| set.merged(&over));
         if let Some(t) = &twin {
             if let Some(why) = t.too_large(&gpu.device.limits(), gpu.wave > 0) {
                 return Err(io::Error::other(format!("the second set of shapes: {why}")));

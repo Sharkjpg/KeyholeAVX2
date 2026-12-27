@@ -2,7 +2,7 @@
 // "Tune result" template, filled in, for the person to read and send) and what `keyhole-cli tune --share` prints. It holds
 // the card (its name, maker and device by their PCI numbers, its driver), the system, Keyhole's version, the model file and
 // its packings, the verdict (each part's gain, noise and runs, kept or not; of one judged twice the first judging's too), the shapes kept, the search's time and
-// kernels, and the bits' check; and the engine's own lines of the start and the verdict, as JSON, for the release that
+// kernels, and the bits' check with the shapes that gave others; and the engine's own lines of the start and the verdict, as JSON, for the release that
 // folds the reports in. No path and no name of the person's: every text that comes from the engine is scrubbed
 // (app/tune/run.mjs, `scrub`), the JSON lines string by string before they are written out.
 import os from "node:os";
@@ -34,6 +34,9 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
     // Judged twice (the engine's `first`): what the first judging, with every shape proposed, found of each part.
     const before = v.first && [["writing", v.first.writes], ["reading", v.first.reads], ["long pieces", v.first.long]].filter(([, part]) => part);
     const s = v.searched;
+    // Shapes with other bits (the engine's `left_out` and `odd_defaults`, since its verdict that goes on without them).
+    const left = v.left_out ?? [], odd = v.odd_defaults ?? [], some = shapes => shapes.map(shape => `\`${shape}\``).join(", ");
+    const same = ran ? `the tokens and every layer's numbers of the session were the same with the shapes judged as with ${odd.length ? "the kernels as built" : "the defaults"}` : left.length ? "no shape was left to judge" : "no session ran, so none were compared";
     const title = scrub(`Tune result: ${card.name}, ${short}, Keyhole ${VERSION}`, own);
     const verdictPart = [
         `Made with ${how} (the engine's \`tune\`: ${check ? "the verdict alone, on the saved tune" : "a search of the kernels' shapes, then a verdict in a session on the GPU's clock"}).`,
@@ -54,7 +57,7 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
         `- Keyhole ${start?.version ?? VERSION}, ${scrub(name, own)}${file?.quant ? ` (${file.quant})` : ""}`,
         `- The run: ${check ? "a re-check of the saved tune" : "a tune"}${seconds != null ? `, ${Math.round(seconds)} s in all` : ""}${ran ? `; the session ${more ? `went on for ${more} round${more === 1 ? "" : "s"} more, a part being undecided` : "ran its rounds as set"}` : ""}`,
         `- The search: ${s ? `${Number(s.kernels ?? 0).toLocaleString("en-US")} kernels in ${Number(s.seconds ?? 0).toFixed(1)} s` : "none (a re-check)"}`,
-        `- Bits: ${ran ? "the session's tokens and every layer's numbers were the same under both sets (a tune stops where they differ)" : "no session ran, so none were compared"}`,
+        `- Bits: ${same}${left.length ? `; left out, as they gave others: ${some(left)}` : ""}${odd.length ? `; defaults that gave others than their kernels as built: ${some(odd)}` : ""}`,
     ].join("\n");
     const shapes = (what, list) => `**${what}:** ${list?.length ? list.map(shape => `\`${shape}\``).join(", ") : "none"}`;
     const lines = [

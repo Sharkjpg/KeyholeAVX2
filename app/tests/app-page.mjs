@@ -331,6 +331,15 @@ try {
     await page.run(`document.querySelector("[data-name=tune-forget-yes]").click()`);
     await page.until(`${TUNE_STATE} === "Not tuned: this card has no tuned kernel shapes for this file yet." && document.querySelector(".tune-said")?.textContent === "This card's tune of Qwen4-35B-A3B-UD-IQ4_XS is forgotten: the defaults run."`, "the tune forgotten");
     assert.deepStrictEqual(await page.run(`["tune-recheck", "tune-forget"].map(n => document.querySelector(".kind-tune [data-name=" + n + "]").disabled)`), [true, true]); // nothing saved to judge or take out
+    // A tune that failed: its words, a long one among them, stay inside their box, in a narrow window too.
+    const TUNE_FAIL = `the verdict ended with exit code: 1; what it printed is in ${"a_folder_with_a_long_name_".repeat(8)}`;
+    Object.assign(process.env, { FAKE_TUNE_FAIL: TUNE_FAIL, FAKE_TUNE_MS: "200" });
+    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
+    await page.until(`document.querySelector("[data-name=tune-failed]")`, "the failed tune's words");
+    const failedIn = async width => { await page.resize(width, 900); return page.run(`(() => { const n = document.querySelector("[data-name=tune-failed]"); return [n.firstChild.textContent, n.scrollWidth <= n.clientWidth]; })()`); };
+    assert.deepStrictEqual([await failedIn(480), await failedIn(1240)], [[`The tune failed: ${TUNE_FAIL}. `, true], [`The tune failed: ${TUNE_FAIL}. `, true]]);
+    delete process.env.FAKE_TUNE_FAIL;
+    await page.run(`document.querySelector("[data-name=tune-done]").click()`);
     process.env.KEYHOLE_TEST_BATTERY = "1";
     await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
     await page.until(`document.querySelector(".tune-said.bad")?.textContent === "Not tuned: this PC runs on its battery: plug it in first, then tune (on the battery the GPU's clocks are not those it runs at plugged in)."`, "the refusal on the battery");
