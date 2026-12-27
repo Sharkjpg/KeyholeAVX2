@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import "./pc32.mjs";
 import { start } from "../host/start.mjs";
+import { ISSUES, LONGEST, PASTE } from "../issue.mjs";
 import { store } from "../settings.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { linuxBattery, PLUG_IN } from "../tune/power.mjs";
@@ -105,7 +106,18 @@ try {
     assert.deepEqual([asked.tune[0], arg("--warm") !== undefined, arg("--ctx"), asked.tune.includes("--vision"), asked.tune.at(-1), !!asked.env.KEYHOLE_STOP, asked.env.KEYHOLE_LORA],
         [path.join("models", "Qwen4-35B-A3B-UD-GGUF", `${IQ4}-00001-of-00002.gguf`), true, "32768", false, "--json", true, undefined]); // under Keyhole's folder, where it runs
     const form = new URL(j.report.url);
-    assert.deepEqual([form.searchParams.get("template"), j.report.title.startsWith("Tune result: AMD Radeon RX 7900 GRE, IQ4_XS, Keyhole ")], ["results/tune.md", true]);
+    assert.deepEqual([form.searchParams.get("template"), j.report.title.startsWith("Tune result: AMD Radeon RX 7900 GRE, IQ4_XS, Keyhole ")], ["tune.md", true]);
+    assert.deepEqual([form.searchParams.get("body"), j.report.paste, fs.existsSync(new URL(`../../.github/ISSUE_TEMPLATE/${form.searchParams.get("template")}`, import.meta.url))], [j.report.text, "", true]); // a short report goes whole
+    // A report with NemoChonk-Nano's hundreds of shapes: the link has the verdict and stays short enough for GitHub also on
+    // the way to its sign-in page, where it is encoded once more; what it has no room for is what is left to paste, and
+    // the two are the whole report.
+    const many = Array.from({ length: 120 }, (_, i) => `many:9216x3072:iq3_xxs@${i + 1}=16x1x512/w8/alt8`);
+    const long = tuneReport({ start: { card: { name: "A card", vendor: 0x1002, device: 0x7550, driver: "D", subgroups: 64 } }, verdict: { state: "tuned", said: "kept", writes: { gain: 0.05, noise: 0.004, runs: 120, kept: true, decided: true }, reads: { gain: 0.056, noise: 0.02, runs: 15, kept: true, decided: true }, kept: many, searched: { kernels: 2000, seconds: 200, proposed: many } }, file: { id: "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS" } });
+    const first = new URL(long.url).searchParams.get("body");
+    assert.ok(long.url.startsWith(ISSUES) && encodeURIComponent(long.url).length <= LONGEST && long.url.length > 1000, `${long.url.length} characters`);
+    assert.ok(first.endsWith(`\n\n${PASTE}`) && first.includes("| Writing | **+5.00%** |") && long.paste.startsWith("**Kept:** `many:9216x3072"), first);
+    assert.equal(first.replace(PASTE, long.paste), long.text);
+    assert.match(long.title, /^Tune result: A card, NemoChonk-Nano GSQ-RCO-IQ3_XXS, Keyhole /);
     await until(s => s.app.tune.files[IQ4]?.state === "tuned", "the account after the tune");
     assert.deepEqual([account().entry.driver, account().entry.verdict.writes, account().entry.kept, account().entry.defaults, account().note], ["D2", 0.031, ["q5k@2048=1x1x16g128"], undefined, null]);
 

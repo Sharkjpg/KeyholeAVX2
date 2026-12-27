@@ -586,6 +586,8 @@ try {
     windowsLog.Application = "";
     assert.deepStrictEqual([fs.readFileSync(log, "utf8").split("\n")[0], state.app.reset.when, state.app.reset.list.map(r => r.ids)],
         [`app: Windows reset the GPU at ${local(between)}: a GPU engine stopped answering (LiveKernelEvent 141)`, "start", [["a-reset-between-starts"]]]);
+    await post("/api/app/reset-seen"); // Dismiss on its notice
+    await until(s => s.app.reset.list.length === 0, "the notice of the reset put away");
     let set = starts().at(-1);
     assert.deepStrictEqual([...given(set), set.env.KEYHOLE_THINK, set.env.KEYHOLE_WRITTEN, set.env.KEYHOLE_SPARE_GB, set.env.KEYHOLE_LORA, set.args[0].startsWith(models)],
         [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_KVRAM", "KEYHOLE_MMA_FLOATS", "KEYHOLE_TURN"), "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag

@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { REFERENCE } from "../bench.mjs";
+import { PASTE } from "../issue.mjs";
 import { WINDOWS } from "../common.mjs";
 import { ramMost } from "../fit.mjs";
 import { start } from "../host/start.mjs";
@@ -293,7 +294,7 @@ try {
     // asked on the line, a refusal on the battery.
     const tuneFile = path.join(box.home, "tune.json"), TUNE_LINE = `document.querySelector("[data-name=tune-line]")?.textContent ?? ""`;
     fs.writeFileSync(tuneFile, JSON.stringify({ untuned: "none", driver: "D2" }));
-    Object.assign(process.env, { FAKE_TUNE: tuneFile, FAKE_TUNE_MS: "2500", KEYHOLE_TEST_BATTERY: "0" });
+    Object.assign(process.env, { FAKE_TUNE: tuneFile, FAKE_TUNE_MS: "2500", FAKE_TUNE_SHAPES: "200", KEYHOLE_TEST_BATTERY: "0" });
     await pick("file", "Qwen4-35B-A3B-UD-IQ4_XS");
     await lookAgain();
     await page.until(`${TUNE_LINE} === "Tune for this card \u00b7 not tuned yet: a few minutes may make it faster."`, "the Start page's tune line");
@@ -308,7 +309,11 @@ try {
     await page.until(`document.querySelector("[data-name=tune-verdict]")`, "the tune's verdict");
     const tuneShare = new URL(await page.run(`document.querySelector("[data-name=tune-share]").href`));
     assert.deepStrictEqual([await page.run(`document.querySelector("[data-name=tune-verdict] p").textContent`), tuneShare.searchParams.get("template"), /^Tune result: AMD Radeon RX 7900 GRE, IQ4_XS, Keyhole /.test(tuneShare.searchParams.get("title"))],
-        ["Tuned. Kept: writing +3.1% (noise 0.3%), reading +0.6% (noise 0.4%) of the GPU's time saved.", "results/tune.md", true]); // the engine's sentence, as it gave it
+        ["Tuned. Kept: writing +3.1% (noise 0.3%), reading +0.6% (noise 0.4%) of the GPU's time saved.", "tune.md", true]); // the engine's sentence, as it gave it
+    // Its 200 shapes do not fit a link: the card says so, and Share puts what the link lacks on the clipboard as it opens the form.
+    const pasted = await page.run(`(() => { let put = null; navigator.clipboard.writeText = text => { put = text; return Promise.resolve(); }; document.addEventListener("click", e => e.preventDefault(), { once: true });
+        document.querySelector("[data-name=tune-share]").click(); return [put, /It is too long for one link/.test(document.querySelector("[data-name=tune-verdict]").textContent)]; })()`);
+    assert.deepStrictEqual([pasted[0].startsWith("**Kept:** `q5k@2048=1x1x16g128`"), pasted[0].endsWith("</details>"), tuneShare.searchParams.get("body").endsWith(PASTE), pasted[1]], [true, true, true, true]);
     await shot("2d-tune-verdict");
     await page.run(`document.querySelector("[data-name=tune-done]").click()`);
     const TUNE_STATE = `document.querySelector("[data-name=tune-state]").textContent`, today = `new Date(new Date().toISOString().slice(0, 10) + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" })`;

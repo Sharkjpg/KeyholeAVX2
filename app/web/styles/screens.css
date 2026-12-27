@@ -387,5 +387,6 @@ button.model-pick:hover { background: var(--hover); }
 .tune-said { margin: 4px 0 0; color: var(--muted); }
 .tune-said.bad { color: var(--bad); }
 .setting.kind-tune .setting-control { flex-wrap: wrap; justify-content: flex-end; }
+.setting.kind-tune .setting-was { min-width: 0; white-space: normal; overflow-wrap: anywhere; } /* a long file's name stays beside the buttons, not under them */
 .tune-under { grid-column: 1 / -1; }
 .tune-under:empty { display: none; }

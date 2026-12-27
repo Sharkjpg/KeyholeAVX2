@@ -3,7 +3,8 @@
 // covers, the families whose shapes are built in too; and the Settings screen's row "Tune this card", for every card:
 // the state in one line, and Tune, Re-check and Forget. A run under way
 // shows one line of its progress and Stop, in the place it was started from and in the other; a finished one its verdict
-// in a sentence and Share on GitHub (GitHub's form for a new issue, filled in, for the person to read and send).
+// in a sentence and Share on GitHub (GitHub's form for a new issue, filled in, for the person to read and send; what the
+// link has no room for goes on the clipboard, app/issue.mjs).
 //
 // What the state is comes from the engine alone: the running engine's own word (/v1/models' `tune`) where it runs the
 // file, else `engine inspect`'s account (the state, the tune file's entry, whether a tune covers the file). Where neither
@@ -112,9 +113,10 @@ function runOf(app, file, again) {
     return el("div", { class: "tune-verdict", "data-name": "tune-verdict" },
         el("p", { class: "small" }, verdictWords(job)),
         job.report && el("p", { class: "tune-share" },
-            el("a", { class: "btn small primary", href: job.report.url, target: "_blank", rel: "noopener noreferrer", "data-name": "tune-share", title: "GitHub's form for a new issue, filled in: you read it and send it" }, "Share on GitHub"),
+            el("a", { class: "btn small primary", href: job.report.url, target: "_blank", rel: "noopener noreferrer", "data-name": "tune-share", title: "GitHub's form for a new issue, filled in: you read it and send it",
+                onclick: () => { if (job.report.paste) navigator.clipboard.writeText(job.report.paste).catch(() => { said = { file: file.id, text: "The rest of the report could not be put on the clipboard: use Copy, and paste the whole report into GitHub's form.", bad: true }; again(); }); } }, "Share on GitHub"),
             copyButton({ label: "Copy the report", words: true, text: () => `# ${job.report.title}\n\n${job.report.text}` }), away),
-        job.report && el("p", { class: "tiny faint" }, "The report holds the card, its driver and the verdict, no folder or name of yours: each one helps choose the shapes a release builds in."));
+        job.report && el("p", { class: "tiny faint" }, "The report holds the card, its driver and the verdict, no folder or name of yours: each one helps choose the shapes a release builds in.", job.report.paste && " It is too long for one link: Share fills in its first part and copies the rest, for you to paste where GitHub's form asks for it."));
 }
 
 /** The question on the line, where one waits: a reply being written, or Forget. */

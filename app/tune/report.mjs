@@ -6,7 +6,8 @@
 // folds the reports in. No path and no name of the person's: every text that comes from the engine is scrubbed
 // (app/tune/run.mjs, `scrub`), the JSON lines string by string before they are written out.
 import os from "node:os";
-import { ISSUES, platformLine } from "../bench.mjs";
+import { platformLine } from "../bench.mjs";
+import { issueForm } from "../issue.mjs";
 import { VERSION } from "../version.mjs";
 import { scrub, scrubbed } from "./run.mjs";
 
@@ -19,11 +20,12 @@ export const cardLine = c => `${c.name} (${MAKERS[c.vendor] ? `${MAKERS[c.vendor
 
 /** The report of a tune: `start`, `verdict` and `done`, the engine's events (docs/other-tools.md); `file` the model's
  *  catalog file ({ id, quant }), else the engine's name of it; `how` the app's or the command's words; `seconds` the run's
- *  time in all. Its title, its text in Markdown, and the link that opens GitHub's form with both filled in. */
+ *  time in all. Its title, its text in Markdown, the link that opens GitHub's form with both filled in, and `paste`, the end
+ *  of the text that the link has no room for (app/issue.mjs): NemoChonk-Nano's packings have hundreds of shapes. */
 export function tuneReport({ start, verdict, done = null, file = null, how = "the app's \"Tune this card\"", seconds = null }) {
     const card = start?.card ?? { name: "a card", vendor: 0, device: 0, driver: "not read", subgroups: 0 };
     const own = { home: os.homedir(), user: os.userInfo().username };
-    const name = file?.id ?? start?.model ?? "a model", short = name.replace(/^Qwen4-35B-A3B-(UD-)?/, "");
+    const name = file?.id ?? start?.model ?? "a model", short = name.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ");
     const check = start?.mode === "check", v = verdict ?? {}, w = v.writes ?? {}, r = v.reads ?? {}, ran = (w.runs ?? 0) + (r.runs ?? 0) > 0;
     // `decided` (kept, or settled as no gain of 2%) is the engine's since its verdict by intervals; "–" where a line has none.
     const yes = b => (b == null ? "–" : b ? "yes" : "no");
@@ -33,7 +35,7 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
     const before = v.first && [["writing", v.first.writes], ["reading", v.first.reads], ["long pieces", v.first.long]].filter(([, part]) => part);
     const s = v.searched;
     const title = scrub(`Tune result: ${card.name}, ${short}, Keyhole ${VERSION}`, own);
-    const text = [
+    const verdictPart = [
         `Made with ${how} (the engine's \`tune\`: ${check ? "the verdict alone, on the saved tune" : "a search of the kernels' shapes, then a verdict in a session on the GPU's clock"}).`,
         "",
         `**The verdict** (\`${v.state ?? done?.state ?? "?"}\`): ${scrub(v.said ?? done?.said ?? "none was given", own)}.`,
@@ -51,10 +53,11 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
         `- The system: ${platformLine()}`,
         `- Keyhole ${start?.version ?? VERSION}, ${scrub(name, own)}${file?.quant ? ` (${file.quant})` : ""}`,
         `- The run: ${check ? "a re-check of the saved tune" : "a tune"}${seconds != null ? `, ${Math.round(seconds)} s in all` : ""}${ran ? `; the session ${more ? `went on for ${more} round${more === 1 ? "" : "s"} more, a part being undecided` : "ran its rounds as set"}` : ""}`,
-        `- The search: ${s ? `${Number(s.kernels ?? 0).toLocaleString("en-US")} kernels in ${Number(s.seconds ?? 0).toFixed(1)} s; proposed: ${s.proposed?.length ? s.proposed.map(p => `\`${p}\``).join(", ") : "none"}` : "none (a re-check)"}`,
-        `- Kept: ${v.kept?.length ? v.kept.map(k => `\`${k}\``).join(", ") : "none"}`,
+        `- The search: ${s ? `${Number(s.kernels ?? 0).toLocaleString("en-US")} kernels in ${Number(s.seconds ?? 0).toFixed(1)} s` : "none (a re-check)"}`,
         `- Bits: ${ran ? "the session's tokens and every layer's numbers were the same under both sets (a tune stops where they differ)" : "no session ran, so none were compared"}`,
-        "",
+    ].join("\n");
+    const shapes = (what, list) => `**${what}:** ${list?.length ? list.map(shape => `\`${shape}\``).join(", ") : "none"}`;
+    const lines = [
         "<details><summary>The engine's lines of the start and the verdict</summary>",
         "",
         "```json",
@@ -63,5 +66,6 @@ export function tuneReport({ start, verdict, done = null, file = null, how = "th
         "",
         "</details>",
     ].join("\n");
-    return { title, text, url: `${ISSUES}?${new URLSearchParams({ template: "results/tune.md", title, body: text })}` };
+    const parts = [verdictPart, shapes("Kept", v.kept), ...(s ? [shapes("Proposed by the search", s.proposed)] : []), lines];
+    return { title, text: parts.join("\n\n"), ...issueForm("tune.md", title, parts) };
 }

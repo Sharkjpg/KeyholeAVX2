@@ -60,7 +60,7 @@ export async function tuneCommand({ file, args, env, port, engine, check = false
     }
     if (share && seen.start) {
         const r = tuneReport({ start: seen.start, verdict: seen.verdict, done: seen.done, file, how: "`keyhole-cli tune`", seconds: (Date.now() - began) / 1000 });
-        console.log(`# ${r.title}\n\n${r.text}\n\nTo share it, open this link: GitHub's form for a new issue with the report filled in, for you to read and send:\n${r.url}`);
+        console.log(`# ${r.title}\n\n${r.text}\n\nTo share it, open this link: GitHub's form for a new issue with the report filled in, for you to read and send${r.paste ? " (a link has no room for all of it: paste the rest from above where the form asks for it)" : ""}:\n${r.url}`);
     }
     return 0;
 }

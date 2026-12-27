@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DATA, KEYHOLE, engineExe, fold } from "./common.mjs";
+import { issueForm } from "./issue.mjs";
 import { take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
@@ -44,7 +45,6 @@ export const PROMPT = testOf("").code, TOOL = testOf("").tool;
 /** The long read's prompt: the first 16,384 tokens of the README's long one (`p100k.bin`: docs/*.md, then engine/src's
  *  Rust files, each in the order of their names, as main held them at 0.1.12; results/archive/cards-history.md says how it is made). */
 export const LONG = testOf("").long;
-export const ISSUES = "https://github.com/iTroy0/Keyhole/issues/new";
 const refuse = (status, words) => Object.assign(new Error(words), { status });
 const UNDER_WAY = ["waiting", "writing", "reading", "long"];
 
@@ -143,7 +143,7 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         `- The reference PC: ${REFERENCE.pc}, Keyhole ${ref?.version ?? REFERENCE.version} (docs/benchmarks.md)`,
         ...(why.length ? ["", "**Where the time goes**, from the same runs:", "", ...why.map(line => `- ${line}`)] : []),
     ].join("\n");
-    return { title, text, url: `${ISSUES}?${new URLSearchParams({ template: "benchmark.md", title, body: text })}` };
+    return { title, text, url: issueForm("benchmark.md", title, [text]).url };
 }
 
 /** The VRAM other programs hold now, in bytes: what every program holds of the GPU, less what this process holds, from one

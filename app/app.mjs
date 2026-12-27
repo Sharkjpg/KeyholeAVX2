@@ -699,6 +699,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             },
             // The notice of the last run that did not close, put away.
             "POST /api/app/crash-seen": () => { crashed = null; tell(); return {}; },
+            // The notice of the GPU's resets before this start, put away: each is told once, so it does not come back.
+            "POST /api/app/reset-seen": () => { if (reset?.when === "start") reset = { ...reset, list: [] }; tell(); return {}; },
             "POST /api/app/claude": () => { claudeCode(); return {}; },
             "POST /api/app/download": b => { modelsThere(); fetched.start(String(b.file ?? b.model ?? "")); return {}; },
             "POST /api/app/verify": b => { fetched.check(String(b.file ?? "")); return {}; },

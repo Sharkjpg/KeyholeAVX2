@@ -203,6 +203,10 @@ const endedNotice = app => el("p", { class: "notice bad", role: "alert", "data-n
     app.advice && [app.advice, " "], "Its log's last word: ", el("span", { class: "said-words" }, app.why), ". ",
     el("button", { type: "button", class: "link", "data-name": "open-log", onclick: () => openLog("engine") }, "Open the log"),
     app.reset?.when === "end" && app.reset.list.length > 0 && [el("br"), el("b", {}, "Windows reset the GPU: "), resetWords(app.reset.list), "."]);
+/** The GPU's resets between the last engine and this one, as Windows logged them; Dismiss puts the notice away. */
+const resetNotice = app => app.reset?.when === "start" && app.reset.list.length > 0 && el("p", { class: "notice warm", "data-name": "reset", role: "status" },
+    el("b", {}, "Windows reset the GPU before this start: "), resetWords(app.reset.list), ". The engine's log has a line for each. ",
+    el("button", { type: "button", class: "link", "data-name": "reset-seen", onclick: () => post("/api/app/reset-seen") }, "Dismiss"));
 /** What was wrong with the settings' file as the app read it, and where it is kept as it was (app/settings.mjs, `trouble`). */
 const troubleNotice = app => app.trouble && el("p", { class: "notice warm", "data-name": "settings-trouble", role: "status" }, app.trouble.says);
 
@@ -392,7 +396,7 @@ export function drawEngine(root) {
             el("button", { type: "button", class: "btn danger", "data-name": "stop", onclick: () => post("/api/app/stop") }, app.phase === "waiting" ? "Stop waiting" : "Stop")),
         updateNotice(app),
         app.phase === "waiting" && el("p", { class: "notice warm" }, el("b", {}, "Waiting for the rig: "), el("span", { class: "said-words" }, app.holder), ". Two engines do not fit in this PC's memory."),
-        app.reset?.when === "start" && app.reset.list.length > 0 && el("p", { class: "notice warm" }, el("b", {}, "Windows reset the GPU before this start: "), resetWords(app.reset.list), ". The engine's log has a line for each."),
+        resetNotice(app),
         app.stale && changedNotice(app),
         loading && card("Where the experts will sit", null, spread(app)),
         ready && el("div", { class: "kpis" },

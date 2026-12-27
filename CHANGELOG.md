@@ -16,6 +16,9 @@
 - **One lost connection no longer ends a turn.** The app said "The engine does not answer" and stopped in the middle of a task though the engine ran on, after a single request whose
   connection had failed. It sends such a request again now, up to three times within some 1.3 s, and its log says why the connection failed
   ([results/clients.md](results/clients.md#one-lost-connection-ended-a-turn-2026-12-26)).
+- **Share on GitHub works for a tune of NemoChonk-Nano.** Its report made a link that GitHub refused as too long. The form opens with the verdict and the card now, and the rest is on the clipboard, for you to
+  paste where the form asks for it. The form also has the "Tune result" template again, which its link had named wrongly ([docs/app.md](docs/app.md)).
+- **The notice that Windows reset the GPU before a start can be dismissed**, and the name of a long file no longer runs under the buttons of **Tune this card**.
 - **NemoChonk-Nano's other three GSQ-RCO files were run and measured**: IQ3_S (40 GB) writes 127 tokens a second, IQ2_S (34 GB) 156 and IQ2_XS (31 GB) 164 on an RX 7900 GRE with 21 GB of RAM for
   experts, each exact against a reference made from the file itself ([docs/benchmarks.md](docs/benchmarks.md#nemochonk-nano-95b-a7b)). The app recommends them now where they suit the PC.
 

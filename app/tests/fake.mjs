@@ -280,7 +280,7 @@ if (process.argv[2] === "run") {
 // step more, and kept), each with the engine's words of 0.1.20's verdict by intervals, written into the tune file (FAKE_TUNE) where it
 // keeps something; FAKE_TUNE_FAIL: it fails with these words before its verdict; FAKE_TUNE_CRASH: it ends with status 3
 // after its search and says nothing more, as a crash would; FAKE_TUNE_GROW: the verdict's total grows halfway, as one
-// still undecided extends its session; FAKE_TUNE_RAW: a blank line and a line that is not JSON among its lines, and its
+// still undecided extends its session; FAKE_TUNE_SHAPES: so many shapes proposed and kept, as NemoChonk-Nano's packings have; FAKE_TUNE_RAW: a blank line and a line that is not JSON among its lines, and its
 // last line without its newline. A stop is taken as the engine takes it
 // (the file KEYHOLE_STOP names appears): an error, `stopped`, nothing changed. Its arguments and switches are a line of
 // the file FAKE_SEEN names, as a serve's are.
@@ -314,7 +314,8 @@ if (process.argv[2] === "tune") {
         if (event === "searching" && process.env.FAKE_TUNE_RAW) process.stdout.write("\nnot a JSON line\n");
     }
     if (process.env.FAKE_TUNE_FAIL) fail(process.env.FAKE_TUNE_FAIL);
-    const asked = process.env.FAKE_TUNE_VERDICT ?? "tuned", state = asked === "tuned-one" || twice ? "tuned" : asked, kept = state === "tuned" ? ["q5k@2048=1x1x16g128"] : [];
+    const asked = process.env.FAKE_TUNE_VERDICT ?? "tuned", state = asked === "tuned-one" || twice ? "tuned" : asked;
+    const proposed = Array.from({ length: +(process.env.FAKE_TUNE_SHAPES ?? 1) }, (_, i) => `q5k@${2048 + i}=1x1x16g128`), kept = state === "tuned" ? proposed : [];
     const extensions = process.env.FAKE_TUNE_GROW ? 1 : 0, went = extensions ? ", after one round more of the session" : "";
     const writes = { gain: twice ? 0.0008 : state === "tuned" ? 0.031 : -0.0012, noise: state === "none" ? 0.052 : 0.0029, runs: 134, kept: state === "tuned" && !twice, decided: state !== "none" };
     const reads = { gain: twice ? 0.265 : state === "tuned" ? 0.006 : -0.0139, noise: state === "none" ? 0.061 : 0.0043, runs: 18, kept: twice, decided: state !== "none" && asked !== "tuned-one" };
@@ -322,7 +323,7 @@ if (process.argv[2] === "tune") {
     const p = x => `${x >= 0 ? "+" : ""}${(100 * x).toFixed(1)}%`, gains = `writing ${p(writes.gain)} (noise ${(100 * writes.noise).toFixed(1)}%), reading ${p(reads.gain)} (noise ${(100 * reads.noise).toFixed(1)}%) of the GPU's time saved${went}`;
     const said = twice ? `kept: the shapes of reading alone, judged again: ${gains}; writing clearly lost with every shape in place (writing -4.1% (noise 0.9%), reading +27.0% (noise 2.0%)) and keeps its defaults` : asked === "tuned-one" ? `kept: ${gains}; reading could not be told from 2% and keeps its defaults` : state === "tuned" ? `kept: ${gains}` : state === "checked" ? `the defaults are best here: ${gains}`
         : `could not tell: writing ${p(writes.gain)} \u00b1 ${(100 * writes.noise).toFixed(1)}%, reading ${p(reads.gain)} \u00b1 ${(100 * reads.noise).toFixed(1)}% of the GPU's time saved: the interval spans 2%${went}; nothing changed. Other programs at work make it wider: close them and tune again`;
-    out({ event: "verdict", step: parts.at(-1)[3], steps: parts.at(-1)[3], state, writes, reads, long: null, extensions, long_extensions: 0, kept, said, searched: check ? null : { kernels: 285, seconds: 10.4, proposed: ["q5k@2048=1x1x16g128"] }, first });
+    out({ event: "verdict", step: parts.at(-1)[3], steps: parts.at(-1)[3], state, writes, reads, long: null, extensions, long_extensions: 0, kept, said, searched: check ? null : { kernels: 285, seconds: 10.4, proposed }, first });
     if (process.env.FAKE_TUNE && state !== "none") {
         const day = new Date().toISOString().slice(0, 10);
         write({ card: t.card, driver: t.driver, model: "0123456789abcdef", file: model.split(/[\\/]/).pop(), state, step: [], read: [], kq: kept.map(entry => ({ entry, source: "00" })), defaults: ["", "", ""],

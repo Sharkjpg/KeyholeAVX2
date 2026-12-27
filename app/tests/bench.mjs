@@ -10,7 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { ISSUES, LONG, LONG_TOKENS, PIECE, PROMPT, REFERENCE, TOOL, WRITTEN, bencher, measurable, othersNow, parse, report, runArgs } from "../bench.mjs";
+import { LONG, LONG_TOKENS, PIECE, PROMPT, REFERENCE, TOOL, WRITTEN, bencher, measurable, othersNow, parse, report, runArgs } from "../bench.mjs";
+import { ISSUES, LONGEST } from "../issue.mjs";
 import { MOST, history, since } from "../bench/history.mjs";
 import { detail, unitsOf } from "../bench/lines.mjs";
 import { testOf } from "../bench/tests.mjs";
@@ -61,7 +62,7 @@ try {
     const url = new URL(r.url);
     assert.equal(url.origin + url.pathname, ISSUES);
     assert.deepEqual([url.searchParams.get("template"), url.searchParams.get("title"), url.searchParams.get("body")], ["benchmark.md", r.title, r.text]);
-    assert.ok(r.url.length < 8000, `${r.url.length} characters`);
+    assert.ok(encodeURIComponent(r.url).length <= LONGEST, `${r.url.length} characters`); // as GitHub's sign-in page gets it
     const other = report({ word: "qwen4-35b-q4km", got, pc: null }); // no reference, no parts read
     // The kernel shapes the run's load took, as its lines say them (app/tune/shapes.mjs), in the report: shared numbers
     // compare only where they are known.

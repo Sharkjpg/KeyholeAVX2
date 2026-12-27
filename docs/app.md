@@ -362,7 +362,7 @@ Reporting's reports of a `LiveKernelEvent` with code 141 or 117 in the Applicati
 engine and when an engine ends without being asked to (at once, and again 15 s later), and tells each reset once, with
 its time: as a line of the engine's log (`app: Windows reset the GPU at 2026-12-04 22:03:15: a GPU engine stopped
 answering (LiveKernelEvent 141)`), on the Start page under the engine's end, and on the Engine screen as "before this
-start". On the PC of the records Windows 11 wrote no 4101 for its resets, only the reports.
+start", where **Dismiss** puts it away. On the PC of the records Windows 11 wrote no 4101 for its resets, only the reports.
 
 ## Models
 
@@ -490,7 +490,10 @@ as the engine counts it ("Searching: kernel 40 of 106", then "Deciding: token 6,
 where one part clearly lost and another clearly gained "Deciding once more: token 0 of 14,070", what gained judged alone),
 written in place, so that a field being typed in elsewhere on the screen keeps its text; **Stop** changes nothing. Then
 the verdict: a head by its state (Tuned, Checked, Nothing written, Forgotten) and the engine's own sentence, and **Share on GitHub**: GitHub's form for a new issue
-under the "Tune result" template, filled in, for the person to read and send, or **Copy** its Markdown. The report holds
+under the "Tune result" template, filled in, for the person to read and send, or **Copy** its Markdown. GitHub takes no link of more than some
+6,000 characters from who is not signed in there, and NemoChonk-Nano's report, with a shape for each of its many packings and lengths, makes one of
+21,000: then the form has the verdict, the card and what else fits, the card says so, and Share puts the rest on the clipboard, to be pasted where the form
+asks for it (`app/issue.mjs`). The report holds
 the card's name, maker and device by their PCI numbers, its driver, the system, Keyhole's version, the file and its
 packings, the verdict of each part (its gain, noise and runs, decided or not, kept or not; where it judged twice, what the
 first judging found too) and the rounds the session went on for, the shapes kept, the search's time and
@@ -1104,6 +1107,7 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/mcp.mjs` | `serve` for Claude Code (a server a process) and `count` for measuring a server |
 | `app/opencode.mjs` | OpenCode set up for the engine and taken out again, from the Engine screen or a terminal ([other-tools.md](other-tools.md)) |
 | `app/bench.mjs` | Measure this PC: the README's measurement of a file of Qwen4-35B-A3B or NemoChonk-Nano here, and its report to share |
+| `app/issue.mjs` | GitHub's form for a new issue, filled in with a report, or with its first part where a link has no room for all of it |
 | `app/numbers.json` | the reference PC's numbers, for Measure's report, the README and `docs/` alike; `app/release/measure.mjs` measures them at a release, `docs/numbers.mjs` puts them into the pages |
 | `app/bench/` | its parts: the texts of each model and the files measured (`tests.mjs`), the runs' lines read (`lines.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), the results kept (`history.mjs`) |
 | `app/tune.mjs` | Tune for this card: the engine's tune of a file with the engine stopped, Re-check, Forget, and each file's tune as `engine inspect` gives it |
