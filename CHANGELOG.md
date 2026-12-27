@@ -4,6 +4,9 @@
 
 ### The engine (`engine/`)
 
+- **NemoChonk-Nano fills the card on Linux.** Its load tries how much VRAM the card gives, hands that back and then reads what is free, and Mesa's driver went on counting the memory as taken for some 0.2 s: so the load found little room for
+  experts and left over half of the card empty. It waits until the memory counts as free now, for 2 s at most. On an RX 7900 GRE with GSQ-RCO-IQ2_S, 5,383 experts are in VRAM for 1,022, writing goes at 177.1 tokens a second for 82.5, and a
+  tool's result is read at 817.1 for 155.1. Found, mended and measured by theexitisnear ([results/cards.md](results/cards.md#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27), [issue #46](https://github.com/iTroy0/Keyhole/issues/46), [pull request #47](https://github.com/iTroy0/Keyhole/pull/47)).
 - **The RX 5000 and RX 6000 cards on Windows take the linear attention's delta rule in the form that fits their registers**, which the RX 7600 has since 0.1.27, with the same bits. AMD's compiler kept part of it in memory on those chips, at every token written.
   A few percent faster writing at best; nobody has measured it on such a card yet ([results/cards.md](results/cards.md#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27), [issue #45](https://github.com/iTroy0/Keyhole/issues/45)).
 

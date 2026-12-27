@@ -86,11 +86,12 @@ With another of its files:
 The 740M copied a part of its reply from its own context, which is faster than writing it anew. Earlier runs, drivers, tunes and what explains the differences:
 [results/benchmarks.md](../results/benchmarks.md#other-pcs).
 
-With GSQ-RCO-IQ3_XXS of NemoChonk-Nano-95B-A7B, where the RX 7900 GRE gave 149, 1,039, 553 and 1,369 on 0.1.28:
+With a file of NemoChonk-Nano-95B-A7B, of which GSQ-RCO-IQ3_XXS gave 149, 1,039, 553 and 1,369 on the reference PC with 0.1.28:
 
-| PC | Writes | Reads a code prompt | Reads a tool's result | Reads 15,822 tokens | Keyhole |
-|---|---:|---:|---:|---:|---|
-| **RX 9070 XT 16 GB**, Core Ultra 7 265K, 47 GB of RAM | **155** | 854 | 586 | 1,366 | [0.1.28](https://github.com/iTroy0/Keyhole/issues/40) |
+| PC | File | Writes | Reads a code prompt | Reads a tool's result | Reads 15,822 tokens | Keyhole |
+|---|---|---:|---:|---:|---:|---|
+| **RX 7900 GRE 16 GB**, Ryzen 7 9700X, 31 GB of RAM, Linux | GSQ-RCO-IQ2_S | **177** | 1,112 | 817 | 1,306 | [0.1.29 with #47](https://github.com/iTroy0/Keyhole/pull/47) |
+| **RX 9070 XT 16 GB**, Core Ultra 7 265K, 47 GB of RAM | GSQ-RCO-IQ3_XXS | **155** | 854 | 586 | 1,366 | [0.1.28](https://github.com/iTroy0/Keyhole/issues/40) |
 
 ## The reference PC
 

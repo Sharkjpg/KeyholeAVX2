@@ -151,6 +151,7 @@ All of them: [docs/limits.md](docs/limits.md). What did not pay, with numbers:
 <a href="https://github.com/edfriedman1996" title="edfriedman1996: the Linux port (#16)"><img src="https://github.com/edfriedman1996.png?size=96" width="48" height="48" alt="edfriedman1996"></a>
 <a href="https://github.com/Kyszi" title="Kyszi: a checkpoint where prompts part (#16), skills read again only when they change, files written whole (#26)"><img src="https://github.com/Kyszi.png?size=96" width="48" height="48" alt="Kyszi"></a>
 <a href="https://github.com/julianxhokaxhiu" title="julianxhokaxhiu: the RX 9070 XT's and the Radeon 890M's measurements, the reports behind the VS Code fixes, the Linux port's tests (#11 to #15, #17)"><img src="https://github.com/julianxhokaxhiu.png?size=96" width="48" height="48" alt="julianxhokaxhiu"></a>
+<a href="https://github.com/theexitisnear" title="theexitisnear: NemoChonk-Nano's load on Linux, which left most of the card empty (#46, #47)"><img src="https://github.com/theexitisnear.png?size=96" width="48" height="48" alt="theexitisnear"></a>
 
 Thanks to everyone who has made Keyhole better: each one's changes are in [CHANGELOG.md](CHANGELOG.md), and all of
 them on [GitHub](https://github.com/iTroy0/Keyhole/graphs/contributors). New hardware, fixes and measurements are

@@ -10,6 +10,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - The RX 7600, the Radeon 740M to 890M and the RX 5000 and RX 6000 cards have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
 - RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
 - NemoChonk-Nano on cards that are not here: no kernel of its three measured files runs out of registers on the smaller chips, none needs what an RX 9070 XT's driver computes wrong, and as on cards of 8, 10 and 12 GB its 2- and 3-bit files load at 131,072 positions ([there](#nemochonk-nano-on-cards-that-are-not-here-2026-12-26)). Not run on such a card.
+- On Linux NemoChonk-Nano's load read the card's budget before Mesa's driver counted the memory of the load's own trial as free, and left over half of the card empty. It waits for that now, some 0.2 s: 5,383 experts in VRAM for 1,022, and 177.1 tok/s written for 82.5 ([there](#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27)).
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
 - On Linux a card that fills up during a pass can hang and reset the GPU; keeping it from filling makes that rarer, not impossible ([what is left](#what-this-does-not-do)).
@@ -875,6 +876,38 @@ What other cards would hold, from the file's header alone, as a load reckons it 
 
 **Not checked:** any of this on such a card: the bits and speeds of an RX 9070 XT, what Mesa's compiler makes of the kernels, an integrated GPU's load, a real card of 8, 10, 12 or 24 GB, a tune on a slower GPU, whose search ends after 240 s with the
 largest matrices raced first.
+
+## NemoChonk-Nano on Linux: a budget read too soon (an RX 7900 GRE, 2026-12-27)
+
+**Status:** found, mended and measured by [theexitisnear](https://github.com/theexitisnear) on their PC, an RX 7900 GRE 16 GB with a Ryzen 7 9700X and 31 GB of RAM, kernel 7.4.0-6-cachyos, Mesa 26.3.3 (RADV) ([issue #46](https://github.com/iTroy0/Keyhole/issues/46),
+[pull request #47](https://github.com/iTroy0/Keyhole/pull/47)). Run on the reference PC too, which has the same card under Windows.
+
+A load of NemoChonk-Nano first makes as much VRAM as it will hold, to learn what the card really gives, and gives it back at once (`Gpu::vram_holding`). Then it reads the driver's budget again and sizes the experts by it. On Linux the budget still counted that
+memory as taken: it read 0.62 GB, for 15.62 before the trial, and 0.6 GB is what a load leaves free. So it found no room for experts but where keys and values will go, and at 65,536 positions 1,381 were in VRAM, 6.22 GB used of 15.60. The budget was right again
+0.20 s later. The trial now ends only when the budget counts its memory as free, but for 256 MiB, and after 2 s in any case: 5,363 experts at the same load, 14.87 GB used.
+
+**Measure this PC** (`node app/bench.mjs`) with GSQ-RCO-IQ2_S, 32,768 positions and 20 GB of RAM for experts, on release 0.1.29 without and with the change:
+
+| | without | with |
+|---|---:|---:|
+| experts in VRAM, of 14,336 | 1,022 | 5,383 |
+| writing, tok/s | 82.5 | 177.1 |
+| tokens a pass | 2.12 | 2.12 |
+| reading the code prompt, 1,317 tokens | 459.3 | 1,112.4 |
+| a tool's result, 1,197 tokens in pieces of 300 | 155.1 | 817.1 |
+| a long read, 15,822 tokens | 1,298.6 | 1,305.5 |
+
+A chat of 12 turns up to 60,371 tokens, at a context of 65,536, ran for 137 s without an error, with 14.89 GB used of 15.62 at its load.
+
+Under Windows the budget counts the memory as free at once. Three loads of the same file on the reference PC did not wait, and had 5,787 to 5,798 experts in VRAM, where two without the change had 5,798 and 5,807; where the same engine had
+run just before, each loaded in 9.3 s. The same 200 tokens came out, at 137.6 and 137.1 tok/s for 136.4 and 136.2, behind 6,579 tokens read at 1,625 and 1,636 for 1,623 and 1,626; the first run of all was slower, 103.1 and 1,470.
+
+```
+KEYHOLE_SPARE_GB=0.6 KEYHOLE_TIMES=1 $E run NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf engine/fixtures/nemo-warm-1200.bin PROMPT.bin --tokens 200 --ctx 32768 --ram-gb 20   # PROMPT.bin: 6,579 tokens of a real session
+```
+
+**Not checked:** a chat of more than a few minutes on Linux; other cards and other versions of Mesa there; a budget that shrinks in the midst of a load on Linux, where the load gives its experts' memory back, makes fewer and reads the budget as soon.
+The Qwen models' loads make this trial only with `KEYHOLE_LEND`, which the app does not set.
 
 ## The GPU reset on Linux when the card fills during a pass (an RX 9070 XT, 2026-12-17 and 18)
 
