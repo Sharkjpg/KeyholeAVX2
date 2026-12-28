@@ -2022,6 +2022,9 @@ pub struct Many {
     ready: Vec<AtomicUsize>, // [expert of the call]: chunks of its activations done
 }
 
+/// Floats of a cache line.
+const LINE: usize = 16;
+
 /// An expert of a call as its tasks take it.
 struct Plan {
     matrices: [(usize, usize, Kq); 3], // each matrix's address, bytes and packing
@@ -2055,8 +2058,8 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
         work.rows.extend_from_slice(rows);
     }
     let pairs = work.rows.len();
-    work.act.resize(pairs * ff, 0.0);
-    work.up.resize(pairs * ff, 0.0);
+    work.act.resize(pairs * ff + LINE, 0.0);
+    work.up.resize(pairs * ff + LINE, 0.0);
     work.out.resize(pairs * cols, 0.0);
     if work.ready.len() < count {
         work.ready.resize_with(count, || AtomicUsize::new(0));
@@ -2065,7 +2068,10 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
     let (rows_in, rows_out) = (crate::cpu::task_rows(ff), crate::cpu::task_rows(cols));
     let (chunks_in, chunks_out) = (ff.div_ceil(rows_in), cols.div_ceil(rows_out));
     // The threads write disjoint rows of these, so they go as addresses.
-    let (act, up, out) = (work.act.as_mut_ptr() as usize, work.up.as_mut_ptr() as usize, work.out.as_mut_ptr() as usize);
+    // The activations from a cache line's start on: a Vec may start 16 bytes past one, and then every other load of the
+    // down's inputs on AVX2 crosses a line.
+    let line = |v: &mut Vec<f32>| (v.as_mut_ptr() as usize).next_multiple_of(4 * LINE);
+    let (act, up, out) = (line(&mut work.act), line(&mut work.up), work.out.as_mut_ptr() as usize);
     let (plan, rows, ready) = (&work.plan, &work.rows, &work.ready);
     let half = count * chunks_in;
     crate::cpu::run(half + count * chunks_out, &|task| {
