@@ -5,7 +5,8 @@
 // there unasked (host/allow.mjs). The whole output of any other command is kept there too where it is longer than its
 // result gives (`store`), that of the last STORED such commands of a conversation. At most MOST jobs run at once; a file
 // stops growing at CAP, with a line that says so. The tool Stop ends one with all it started, as the page's Stop does; the
-// app's end ends them all, as it ends every command; a turn's end does not. When one ends, the model is told in a line,
+// app's end ends them all, as it ends every command, and so does the first message of a new conversation (left.mjs); a turn's
+// end does not. When one ends, the model is told in a line,
 // with the last lines of its output: with its turn's next tool result, or with the person's next message (no turn starts by
 // itself). The page shows a job in its command's row: its last lines while it runs, then how it ended (`job` on the call's
 // item).
@@ -71,7 +72,7 @@ export function jobs({ folder, update, cap = CAP }) {
         const lasts = j.lines.filter(line => line.trim()).slice(-KEPT).map(line => "  " + line).join("\n");
         // The model's own Stop says how it went in its result, and a job of a reply that was dropped is not known to it; any
         // other end is told.
-        if (j.stopping !== "model" && j.stopping !== "dropped") tell(j, `Background job ${j.n} (${short(j.command)}) ${j.stopping ? `was stopped by the user after ${seconds(j.ms)} s` : `ended: exit ${j.code} after ${seconds(j.ms)} s`}; output: ${j.path}`
+        if (j.stopping !== "model" && j.stopping !== "dropped") tell(j, `Background job ${j.n} (${short(j.command)}) ${j.stopping === "new" ? `was stopped after ${seconds(j.ms)} s, when the user began another conversation` : j.stopping ? `was stopped by the user after ${seconds(j.ms)} s` : `ended: exit ${j.code} after ${seconds(j.ms)} s`}; output: ${j.path}`
             + (lasts ? `\n${lasts}` : ""));
         update(j, view(j));
         for (const done of j.waiting.splice(0)) done();
@@ -122,7 +123,7 @@ export function jobs({ folder, update, cap = CAP }) {
             child.on("error", e => { take(j, `[the command could not start: ${e.message}]\n`); ended(j, 1); });
             // What the command left running holds its output's pipes open: once it has ended, its output is taken a moment
             // more, then the pipes are let go (tools/run.mjs says why).
-            child.on("exit", (code, signal) => setTimeout(() => { rest(); ended(j, code ?? signal); }, AFTER_MS)); // `signal`: the one that ended it, where one did
+            child.on("exit", (code, signal) => { env.job?.leaves?.(child.pid); setTimeout(() => { rest(); ended(j, code ?? signal); }, AFTER_MS); }); // `signal`: the one that ended it, where one did
             update(j, view(j));
             return `Background job ${n} started. Its output goes to ${file}: Read it there. Stop ends the job.`;
         },
@@ -160,6 +161,13 @@ export function jobs({ folder, update, cap = CAP }) {
                 const j = all.get(item.job.n);
                 item.job = j && j.chat === chat.id && j.call === item.id ? view(j) : { ...item.job, state: "gone" };
             }
+        },
+        /** The conversation `chat` begins (left.mjs): the jobs of the others end, and their models are told. Gives their commands, a
+         *  line each, once they have ended. */
+        async others(chat) {
+            const theirs = running().filter(j => j.chat !== chat);
+            await Promise.all(theirs.map(j => finish(j, "new")));
+            return theirs.map(j => short(j.command));
         },
         /** The app's end: every job ends, as every command does; resolves once they are ended with all they started. */
         end: () => Promise.all(running().map(j => { j.stopping = "app"; return j.kill(); })),

@@ -308,7 +308,10 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 if (done.error) return failed(done.text);
                 out = { text: done.text, pictures: done.pictures };
             } else if (own) out = offer.local(call.name, call.input); // a search or a description: nothing is called
-            else out = await TOOLS[call.name].run(call.input, { ...h.env, signal, chat: h.chat.id, call: call.id });
+            else {
+                if (call.name === "Bash") h.left.runs(h.chat.id);
+                out = await TOOLS[call.name].run(call.input, { ...h.env, signal, chat: h.chat.id, call: call.id });
+            }
             const { text, pictures = [], diff, show, after } = typeof out === "string" ? { text: out } : out;
             const undo = !!kept && changes.after(call, kept);
             if (show) { reply.shown = true; tell.emit({ type: "show", show }); } // the page opens it beside the chat, without taking the focus
@@ -331,6 +334,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
         elsewhere();
         try {
             await dropped;
+            await h.left.clear(); // what other conversations left running, where this one begins
             await mcp.prepare(signal); // the MCP servers switched on: started where they are not running, and what is offered of them
             h.resystem?.(); // a skill installed since the last turn, where the model is told of them (start.mjs)
             if (signal.aborted) throw new Error("stopped");

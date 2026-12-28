@@ -2,7 +2,7 @@
 // a browser's debugging port. The tool Bash adds to a command's result what began or stopped listening since the
 // conversation was last told, so that the model does not start a second server on a port that one it started before
 // still holds (the second fails, and a check of the port finds the first one answering), nor take a server that has
-// ended for one that runs. The preview pane lists the same servers, those this PC's own address reaches, so that a page
+// ended for one that runs. What listened before the conversation went on is not told: it is another one's, or the person's own (`begin`). The preview pane lists the same servers, those this PC's own address reaches, so that a page
 // that runs only through its server (a build tool's, such as Vite's) can be shown from there. On Windows, where the
 // commands run: `netstat -ano` at each look (about 70 ms), and for a program not seen before its name and command line
 // from PowerShell (about 0.9 s). Elsewhere nothing is added and nothing listed.
@@ -29,11 +29,14 @@ export function listeners(text) {
 export function told(began, ended) {
     const one = l => `port ${l.port} now by ${l.name || "a program"} (pid ${l.pid})${l.cmd ? `: ${l.cmd.length > LONG ? l.cmd.slice(0, LONG) + "…" : l.cmd}` : ""}`;
     const parts = [...began.slice(0, SHOWN).map(one), ...(began.length > SHOWN ? [`${began.length - SHOWN} more`] : []), ...ended.map(l => `port ${l.port} no longer (pid ${l.pid})`)];
-    return parts.length ? `[listening since the app started, as it changed: ${parts.join("; ")}]` : "";
+    return parts.length ? `[listening on this PC, as it changed: ${parts.join("; ")}]` : "";
 }
 
 /** A watch of the ports, its start taken now: what listens then is no command's. `own` is the app's own ports (the
  *  engine's, the host's, the preview's), a list the host adds to. Null off Windows. Gives
+ *  - `begin(chat)`: the conversation of this id goes on now, for the first time since the app started: it is told only of what
+ *    changes from now on;
+ *  - `open()`: what listens now and did not at the start, each { port, pid }; [] where netstat cannot be run;
  *  - `told(chat)`: for a conversation's id, the line of what changed since that conversation was last told (`told`
  *    above), or "" (also where netstat cannot be run);
  *  - `servers()`: what listens now that did not at the start, where this PC's own address reaches it, each as
@@ -61,10 +64,12 @@ export function listening(own) {
         return new Map([...here].filter(([key, l]) => !before.has(key) && !own.includes(l.port)));
     }
     return {
+        begin(chat) { if (!last.has(chat)) last.set(chat, fresh().then(found => found ?? new Map())); },
+        open: async () => [...((await fresh()) ?? new Map()).values()].map(({ port, pid }) => ({ port, pid })).sort((a, b) => a.port - b.port),
         async told(chat) {
             const found = await fresh();
             if (!found) return "";
-            const was = last.get(chat) ?? new Map();
+            const was = (await last.get(chat)) ?? new Map();
             const began = [...found].filter(([key]) => !was.has(key)).map(([, l]) => l), ended = [...was].filter(([key]) => !found.has(key)).map(([, l]) => l);
             last.set(chat, found);
             await name(began.map(l => l.pid));

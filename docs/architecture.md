@@ -450,7 +450,7 @@ the model's calls.
   `chat.sh` and `rig.sh` (`app/engine/rig.mjs`), and if the host is gone a watcher frees the rig and stops the engine
   (`app/engine/watch.mjs`; on Windows the engine ends with the host's process, which Node.js keeps its children tied to). The host holds the conversation, talks to the Messages API, runs the model's tool calls
   (`app/tools/`; [SECURITY.md](../SECURITY.md) says what it asks first) in Windows jobs that end with the app (`engine
-  job`, `engine/src/cli/job.rs`), and summarises a conversation when a reply would have too little room
+  job`, `engine/src/cli/job.rs`) (a server that they left running also when a new conversation begins, `app/host/left.mjs`), and summarises a conversation when a reply would have too little room
   (`app/host/turn.mjs`). The MCP servers switched on in its settings add their tools (`app/mcp/`: where they come from
   `config.mjs`, how each is reached `wire.mjs`, the protocol's client `client.mjs`, the servers that run `pool.mjs`,
   what the model is offered `offer.mjs`; the host's link `app/host/mcp-link.mjs`). Its page is `app/web`. A release

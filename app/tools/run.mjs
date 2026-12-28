@@ -92,7 +92,8 @@ export function endTree(child, { program, env, shell, jobbed, since = 0 }) {
  *  for), its exit status, or the signal that ended it (`by`), and why it was killed if it was: after `seconds`, or when
  *  `signal` says stop. It is killed by its process id, with everything it started. `job` (job.mjs): on Windows the
  *  program runs through the engine's `job run`, in the host's job and in one of its own, so that killing that
- *  runner ends the program with all it started, and what it leaves running ends with the host. Without a job,
+ *  runner ends the program with all it started, and what it leaves running ends with the host; on Linux the job is told of
+ *  the program's end, for the same (`leaves`). Without a job,
  *  `shell`: the program is Git's bash. What that starts, Windows does not know as its children (a program of Git's
  *  replaces the shell's copy that started it, and the trace of whose child it was goes with that copy), so
  *  `taskkill /T` alone left a `sleep` running; Git's own `ps` knows them: all in the shell's process group, and
@@ -135,6 +136,6 @@ export function run(program, args, { seconds, signal, env, shell, job, keep }) {
         // command from ever coming back (its shell had ended; the server and the shell's copies that started it
         // had not, and a kill at the time limit found no shell left to start from). So the output is taken for a
         // moment more, then the pipes are let go and the run is over; what runs in the background runs on.
-        child.on("exit", (code, signal) => { after = setTimeout(() => done({ code: code ?? 1, by: signal }), AFTER_MS); });
+        child.on("exit", (code, signal) => { job?.leaves?.(child.pid); after = setTimeout(() => done({ code: code ?? 1, by: signal }), AFTER_MS); });
     });
 }

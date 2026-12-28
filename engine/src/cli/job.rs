@@ -12,6 +12,11 @@
 //!       there) and in a job of its own, and exits with its status. Killed, it takes PROGRAM and all it started
 //!       with it (its own job ends them); ended by itself, it leaves what PROGRAM left running to the job NAME.
 //!
+//!   engine job end NAME PID [PID...]
+//!       Ends those of these processes that are in the job NAME, each with what it started, and says which: their ids,
+//!       a line each, once they have ended. A server that an old conversation's command left running (app/host/left.mjs),
+//!       told by its port: one the person started is in no job of the app's, and stays.
+//!
 //! A job here lets no process break away from it: Git's bash (its MSYS runtime) starts its programs breaking away
 //! from any job that lets them, and they were not in the job.
 
@@ -28,6 +33,10 @@ const EXTENDED_LIMITS: i32 = 9; // JobObjectExtendedLimitInformation
 const JOB_ACCESS: u32 = 0x0001 | 0x0010; // JOB_OBJECT_ASSIGN_PROCESS | JOB_OBJECT_SET_ATTRIBUTES
 const CREATE_SUSPENDED: u32 = 0x4;
 const SNAP_THREADS: u32 = 0x4; // TH32CS_SNAPTHREAD
+const SNAP_PROCESSES: u32 = 0x2; // TH32CS_SNAPPROCESS
+const JOB_QUERY: u32 = 0x0004; // JOB_OBJECT_QUERY
+const PROCESS_END: u32 = 0x0001 | 0x1000 | 0x0010_0000; // PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+const END_MS: u32 = 2000; // how long a process's end is waited for
 const THREAD_SUSPEND_RESUME: u32 = 0x2;
 
 /// JOBOBJECT_EXTENDED_LIMIT_INFORMATION, of which only the basic part's flags are set.
@@ -63,6 +72,21 @@ struct ThreadEntry {
     flags: u32,
 }
 
+/// PROCESSENTRY32W.
+#[repr(C)]
+struct ProcessEntry {
+    size: u32,
+    usage: u32,
+    process: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    name: [u16; 260],
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
@@ -72,6 +96,12 @@ extern "system" {
     fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> Handle;
     fn Thread32First(snapshot: Handle, entry: *mut ThreadEntry) -> i32;
     fn Thread32Next(snapshot: Handle, entry: *mut ThreadEntry) -> i32;
+    fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+    fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, process: u32) -> Handle;
+    fn IsProcessInJob(process: Handle, job: Handle, inside: *mut i32) -> i32;
+    fn TerminateProcess(process: Handle, status: u32) -> i32;
+    fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
     fn OpenThread(access: u32, inherit: i32, thread: u32) -> Handle;
     fn ResumeThread(thread: Handle) -> u32;
     fn CloseHandle(handle: Handle) -> i32;
@@ -126,6 +156,35 @@ fn resume(pid: u32) -> io::Result<()> {
     checked(resumed)
 }
 
+/// Each process there is now and the one that started it, by their ids.
+fn parents() -> io::Result<Vec<(u32, u32)>> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(SNAP_PROCESSES, 0) };
+    checked(snapshot as isize != -1)?;
+    let mut entry = ProcessEntry { size: std::mem::size_of::<ProcessEntry>() as u32, usage: 0, process: 0, heap: 0, module: 0, threads: 0, parent: 0, priority: 0, flags: 0, name: [0; 260] };
+    let (mut list, mut more) = (vec![], unsafe { Process32FirstW(snapshot, &mut entry) } != 0);
+    while more {
+        list.push((entry.process, entry.parent));
+        more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+    }
+    unsafe { CloseHandle(snapshot) };
+    Ok(list)
+}
+
+/// Ends the process `pid` where it is in the `job`, and waits for its end; whether it did.
+fn end(pid: u32, job: Handle) -> bool {
+    let process = unsafe { OpenProcess(PROCESS_END, 0, pid) };
+    if process.is_null() {
+        return false; // it has ended, or is not this user's
+    }
+    let mut inside = 0;
+    let ended = unsafe { IsProcessInJob(process, job, &mut inside) } != 0 && inside != 0 && unsafe { TerminateProcess(process, 1) } != 0;
+    if ended {
+        unsafe { WaitForSingleObject(process, END_MS) };
+    }
+    unsafe { CloseHandle(process) };
+    ended
+}
+
 /// Puts `child` in a job of this process's own (`make`, one for all its children): this process holds the job's handle
 /// to its end, however it ends (killed too), and Windows then ends `child` with it. `engine tune`'s parts (cli/tune.rs),
 /// which hold the GPU and locked RAM until they finish. Where Windows refuses, `child` runs as before.
@@ -171,8 +230,30 @@ pub fn job(args: &[String]) -> io::Result<()> {
             }
             std::process::exit(status.code().unwrap_or(1));
         }
+        (Some("end"), Some(name)) if args.len() >= 4 => {
+            let job = unsafe { OpenJobObjectW(JOB_QUERY, 0, wide(name).as_ptr()) };
+            if job.is_null() {
+                return Ok(()); // its keeper has ended, and all that was in it
+            }
+            let all = parents()?;
+            for pid in args[3..].iter().filter_map(|a| a.parse::<u32>().ok()) {
+                // With what it started: a server that starts itself anew at a change hands its port to a process of its own.
+                let mut tree = vec![pid];
+                let mut at = 0;
+                while at < tree.len() {
+                    tree.extend(all.iter().filter(|(p, parent)| *parent == tree[at] && !tree.contains(p)).map(|(p, _)| *p).collect::<Vec<_>>());
+                    at += 1;
+                }
+                if end(pid, job) {
+                    tree[1..].iter().for_each(|&p| _ = end(p, job));
+                    println!("{pid}");
+                }
+            }
+            unsafe { CloseHandle(job) };
+            Ok(())
+        }
         _ => {
-            eprintln!("usage: engine job keep NAME | engine job run NAME PROGRAM [ARGS...]   (cli/job.rs)");
+            eprintln!("usage: engine job keep NAME | engine job run NAME PROGRAM [ARGS...] | engine job end NAME PID [PID...]   (cli/job.rs)");
             std::process::exit(2);
         }
     }

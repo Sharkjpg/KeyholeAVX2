@@ -13,6 +13,8 @@
 ### The app (`app/`)
 
 - **Three settings under Replies**: Presence penalty, Repetition penalty and Keep old thinking, each with the makers' own value as its default ([docs/app.md](docs/app.md#settings)). `keyhole-cli serve` takes them too, and has `--presence-penalty`, `--repetition-penalty` and `--drop-old-thinking`.
+- **A new chat begins without what the old ones left running.** A server that a chat had started ran on until the app was closed. The next chat's model was told of its port, looked at the other chat's page and took it for an example. The first message of a new
+  chat now ends the servers and background commands that the others left running, and says so in a line. A chat is told only of the ports that open while it goes on, and a server that you started yourself stays ([docs/app.md](docs/app.md#background-commands)).
 
 ## 0.1.30 (2026-12-28)
 

@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { engine } from "./fake.mjs";
 import { page } from "./side.mjs";
-import { APP, KEYHOLE, WINDOWS } from "../common.mjs";
+import { APP, KEYHOLE, WINDOWS, engineExe } from "../common.mjs";
 import { decide } from "../host/allow.mjs";
 import { chats as chatFiles, titled } from "../host/chats.mjs";
 import { shed } from "../host/engine-link.mjs";
@@ -270,7 +270,7 @@ try {
         + "  TCP    [::1]:5173   [::]:0   LISTENING   66\r\n").values()], [{ port: 5179, pid: 1234, local: true }, { port: 3000, pid: 55, local: false }, { port: 5173, pid: 66, local: true }]);
     assert.strictEqual(portLine([], []), "");
     assert.strictEqual(portLine([{ port: 1, pid: 2, name: "node.exe", cmd: "x".repeat(300) }], [{ port: 3, pid: 4 }]),
-        `[listening since the app started, as it changed: port 1 now by node.exe (pid 2): ${"x".repeat(200)}…; port 3 no longer (pid 4)]`);
+        `[listening on this PC, as it changed: port 1 now by node.exe (pid 2): ${"x".repeat(200)}…; port 3 no longer (pid 4)]`);
     const ports = listening([]);
     if (ports) {
         // Two ports at which nothing answers, below those that Windows (from 49152) and Linux (from 32768) hand to whoever asks
@@ -288,7 +288,10 @@ try {
         try {
             assert.ok(said.startsWith("started\n") && pid > 0 && alone > 0, said);
             assert.ok(!(await run("Bash", { command: "echo again" }, watched)).includes(`port ${free}`), "a listening port was told twice");
-            assert.match(await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }), mine); // another conversation is told of it too
+            // A conversation that goes on from here on is told of no server that was there before it (`begin`): it is another one's.
+            ports.begin("two");
+            assert.strictEqual(await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }), "elsewhere\n");
+            assert.ok((await ports.open()).some(l => l.port === free && l.pid === pid));
             // The preview pane's list (the host's /api/servers): the server, by its port, at localhost.
             const listed = (await ports.servers()).find(s => s.port === free);
             assert.ok(listed && listed.pid === pid && listed.name === "node.exe" && listed.url === `http://localhost:${free}/` && /node/.test(listed.cmd), JSON.stringify(listed));
@@ -831,6 +834,55 @@ try {
         const late = path.resolve("late.txt");
         atTheEnd(from9 + 7000 - Date.now(), () => assert.strictEqual(fs.existsSync(late), false, "a background job outlived its host"));
         assert.ok(!fs.readdirSync(chats).some(name => name.startsWith(path.basename(path.dirname(lateOut)))), "the deleted conversation's file");
+    }
+    // 8c. A new conversation begins without what the others left running (left.mjs): a server started with `&`, with the program
+    // it started, and a background command. Its page says so, its model is told of no port of theirs, and theirs is told what
+    // ended. What holds no port runs on, and so does a server beside the app, which is the person's; an old conversation that
+    // goes on ends nothing.
+    {
+        const other = await begin({ listening: undefined, chats: path.join(home, "left", "chats") }), q = await page(other), held = !WINDOWS || fs.existsSync(engineExe()); // without a built engine there is no job on Windows
+        await q.post("/api/allow", { all: true });
+        const sent = () => fake.seen.at(-1).messages.at(-1).content, answers = port => new Promise(done => { const c = net.connect(port, "127.0.0.1", () => { c.destroy(); done(true); }).on("error", () => done(false)); });
+        const beats = name => `setInterval(() => require('fs').writeFileSync('${name}', String(Date.now())), 100);`, beating = name => Date.now() - +(fs.readFileSync(name, "utf8") || Date.now()) < 1500;
+        fs.writeFileSync("serves.js", `${beats("child.txt").replace("setInterval", "if (process.argv[2]) setInterval")}
+            if (!process.argv[2]) { require("child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" }); require("http").createServer().listen(0, "127.0.0.1", function () { require("fs").writeFileSync("port.txt", String(this.address().port)); }); }`);
+        fs.writeFileSync("runs.js", beats("runs.txt"));
+        const mine = net.createServer().listen(0, "127.0.0.1"); // a server of the person's own, there since before the task
+        await new Promise(resolve => mine.once("listening", resolve));
+        const serves = "node serves.js > /dev/null 2>&1 & node runs.js > /dev/null 2>&1 & until test -s port.txt && test -s child.txt && test -s runs.txt; do sleep 0.1; done; sleep 0.3; echo up";
+        fake.script.push({ blocks: [{ name: "Bash", input: { command: serves } }] });
+        background("sleep 30", { blocks: [{ text: "both run" }] });
+        const one = await q.turn("a server and a job"), port = +fs.readFileSync("port.txt", "utf8"), job9 = startedBy(one.filter(i => i.name === "Bash")[1].result)[0], id9 = q.state.chat.id;
+        assert.ok(await answers(port), "the server runs on after its command");
+        if (WINDOWS) assert.match(one[1].result, new RegExp(`^up\n\n\\[listening on this PC, as it changed: port ${port} now by node\\.exe`));
+        await q.post("/api/new", {});
+        assert.ok(await answers(port), "a new conversation with nothing said yet ends nothing");
+        fake.script.push({ blocks: [{ name: "Bash", input: { command: "echo hi" } }] }, { blocks: [{ text: "hello" }] });
+        const two = await q.turn("begin"), id10 = q.state.chat.id;
+        if (held) {
+            assert.deepStrictEqual([two[1].kind, two[1].text, two[2].result], ["left", `Stopped what other chats left running: sleep 30, the server at port ${port}.`, "hi\n"]);
+            assert.strictEqual(await answers(port), false, "the server outlived its conversation");
+            await sleep(1700);
+            assert.deepStrictEqual([beating("child.txt"), beating("runs.txt"), await answers(mine.address().port)], [false, true, true], "what the server started, a program without a port, and the person's own server");
+        }
+        background("sleep 31", { blocks: [{ text: "one more" }] });
+        const job10 = startedBy((await q.turn("a job here"))[1].result)[0], row10 = q.items().find(i => i.result?.startsWith(`Background job ${job10} `)).id;
+        // The first conversation goes on: its model is told of its job's end with the message, of the port's with the next command.
+        const opened = async id => { await q.post("/api/open", { id }); await q.until(() => q.state.chat.id === id, "the conversation opened"); };
+        await opened(id9);
+        assert.strictEqual(q.items().find(i => i.result?.startsWith(`Background job ${job9} `)).job.state, "stopped");
+        fake.script.push({ blocks: [{ name: "Bash", input: { command: "echo back" } }] }, { blocks: [{ text: "again" }] });
+        const back = await q.turn("go on"), words9 = fake.seen.at(-2).messages.at(-1).content.map(b => seconds9(b.text));
+        assert.deepStrictEqual([words9.length, words9[0].startsWith(`Background job ${job9} (sleep 30) was stopped after S s, when the user began another conversation; output: `), words9[1]], [2, true, "go on"]);
+        if (held) assert.ok(WINDOWS ? new RegExp(`^back\n\n\\[listening on this PC, as it changed: port ${port} no longer \\(pid \\d+\\)\\]$`).test(back[1].result) : back[1].result === "back\n", back[1].result);
+        await opened(id10);
+        assert.strictEqual(q.items().find(i => i.id === row10).job.state, "running", "an old conversation that went on ended another's job");
+        await q.post("/api/jobs/stop", { n: job10 });
+        q.close();
+        other.quit();
+        await other.ended;
+        mine.close();
+        if (held) atTheEnd(2500, () => { assert.strictEqual(beating("runs.txt"), false, "what a command left running outlived the app"); for (const name of ["port.txt", "child.txt", "runs.txt", "serves.js", "runs.js"]) fs.rmSync(name, { force: true }); });
     }
 
     // 9. Conversations: kept as files, listed, opened again, deleted; a name that is no conversation's is refused.

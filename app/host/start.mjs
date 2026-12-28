@@ -35,6 +35,7 @@ import { reader } from "./status.mjs";
 import { tell as pageEvents } from "./tell.mjs";
 import { turns as turnsOf } from "./turn.mjs";
 import { jobs } from "./jobs.mjs";
+import { left } from "./left.mjs";
 import { installer, releaseHome } from "./update-install.mjs";
 import { updateChecker } from "./updates.mjs";
 import { watcher } from "./watch.mjs";
@@ -128,6 +129,7 @@ export async function start(opts) {
         else if (view.state !== "running") chats.change(job.chat, items => { const item = items.find(i => i.id === job.call); if (item) item.job = view; });
     } });
     h.env.jobs = h.jobs;
+    h.left = left(h, tell); // what the commands of other conversations left running
     const files = changes(h, { tell, chats });
     h.env.stale = files.stale; // a file that is not as the model last saw it, which a Write does not write over unseen (tools/files.mjs)
     h.files = files.summary; // the side bar's list of files, in every snapshot (tell.mjs)
