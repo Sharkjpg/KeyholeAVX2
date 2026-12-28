@@ -3811,6 +3811,51 @@ Q4_K's gate 23.4, Q5_K's down 33.3, Q6_K's down 32.0, IQ4_XS's gate now 19.1 to 
 the gap on those packings. Two ways to shorten it did not
 (`docs/negative-results.md`): other sizes of a call's tasks, and widening the codes within each 128-bit lane.
 
+### On AVX2, a weight decoded once for up to 16 inputs, and activations at a cache line (2026-12-28)
+
+On an RX 9070 XT (16 GB) with a Ryzen 9 5900X and 32 GB of RAM (CachyOS, kernel 7.3.9, Mesa 26.3.2 RADV), beside a light desktop. Two
+changes to `engine/src/kquants.rs`, each with the same bits:
+
+- **Decoded once** (`decoded8`). An expert's product of 9 inputs and more (7 for gate and up) decodes each block of a row once for up
+  to 16 inputs, not once for every six. Not IQ4_XS's, which gained nothing. `KEYHOLE_DECODED=0`: as before. AVX2 only.
+- **The activations at a cache line** (`experts_by`). They were in a `Vec` that may start 16 bytes past one, where every other load of
+  the down's inputs crosses a line. On every path, with no switch.
+
+**Whole reads.** `qwen-long-16k.bin` (16,384 tokens), two builds in turn in both orders, 4 runs each after a warm-up; medians, with the
+least and the most. "Before" is `d0294fd` with `KEYHOLE_DECODED=0`. "Q4_K_M" is a fine-tune's file of Qwen4-35B-A3B with the n-gram table
+of unsloth's (`--ple`). At `KEYHOLE_SPARE_GB=6` the card holds few experts, as a smaller one would.
+
+| file, spare GB, experts in VRAM | read before, tok/s | read after | the CPU's experts, computing and adding, ms a layer |
+|---|---|---|---|
+| Q4_K_M, 6, 573 | 972.38 (968.15 to 974.67) | **1,047.31** (1,045.77 to 1,050.55) | 36.06, 32.09 |
+| Q4_K_M, 0.6, 3,445 | 1,739.05 (1,735.20 to 1,741.50) | 1,731.75 (1,728.05 to 1,735.35) | 20.35, 19.31 |
+| UD-IQ4_XS, 6, 706 (8 runs each) | 1,006.15 (992.27 to 1,032.21) | 1,051.06 (929.82 to 1,128.71) | 32.12, 30.90 |
+| UD-IQ4_XS, 0.6, 3,686 | 1,906.82 (1,903.01 to 1,912.81) | 1,904.26 (1,894.22 to 1,908.27) | 19.39, 19.11 |
+
+So 7.7% on Q4_K_M where the CPU has most of the experts, and no gain where the card has many: there the read does not wait for the CPU.
+Q4_K_M's 3,445 read 0.4% slower at the median, the two ranges barely meeting; whether that is real is not settled.
+UD-IQ4_XS's ranges overlap, so its 4.5% is not shown. Reads of 1,200 tokens in batches of 300 and a reply of 600 tokens did not change
+beyond their spread. The command, from the repository's folder:
+
+```
+KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=6 KEYHOLE_SAMPLING=model KEYHOLE_REJECT=1 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 \
+  KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=32768 KEYHOLE_HEAD_SEEN=4096 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share \
+  $E run FILE engine/fixtures/qwen4-35b-warm-wiki-1200.bin engine/fixtures/qwen-long-16k.bin --tokens 2 --ctx 32768 --ram-gb 16 \
+  --head $HEAD4Q --draft 8     # and --ple FILE for the fine-tune's
+```
+
+**The kernel alone** (`cargo test --release --lib decoded_times -- --ignored --nocapture`, 20 threads, made-up experts from RAM, both with
+the activations at a cache line): times as fast at 8, 12, 16, 24 and 40 inputs, Q4_K 1.07, 1.13, 1.16, 1.12, 1.12; Q5_K 1.08, 1.18, 1.22,
+1.16, 1.18; Q6_K 1.01, 1.06, 1.08, 1.02, 1.04.
+
+**What misled, and what did not help.**
+
+- The timing first took its inputs from a `Vec`, 16 bytes past a cache line, and said up to 1.33. The engine's own inputs start at a line,
+  where the kernel as before is faster. The test now starts them at one too.
+- Smaller tiles, for two threads that share 32 KB of first-level cache: 8 or 12 inputs, 4 to 16 rows a group, or a half or a quarter of a
+  block a step were no faster overall than 16 inputs, 32 rows and a whole block, and most were slower.
+- IQ4_XS decoded once: 0.97 to 1.04 with inputs at a line.
+
 ## What a coding client asks of the engine
 
 ### What a served request costs outside its read and its reply (2026-12-10)
