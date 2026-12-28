@@ -76,7 +76,8 @@ With UD-IQ4_XS of Qwen4-35B-A3B:
 | **RX 9070 XT 16 GB**, Core Ultra 7 265K | **336** | 1,232 | 1,178 | 2,571 | [0.1.26](https://github.com/iTroy0/Keyhole/issues/30#issuecomment-8043755729) |
 | RX 7900 GRE 16 GB, Ryzen 7 7800X3D: the reference PC | **326** | 942 | 1,528 | 2,163 | 0.1.30 |
 | **RX 9070 XT 16 GB**, Ryzen 9 5900X, DDR4, Linux | **274** | 899 | 1,163 | – | [0.1.20](https://github.com/iTroy0/Keyhole/issues/24) |
-| **RX 6950 XT 16 GB**, Ryzen 7 5700X | **155** | 573 | 766 | 860 | [0.1.29](https://github.com/iTroy0/Keyhole/issues/45) |
+| **RX 7800 XT 16 GB**, its power limit 10% lower, a 2.6 GHz Intel processor of 16 threads, DDR4 | **270** | 402 | 1,179 | 1,692 | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54) |
+| **RX 6950 XT 16 GB**, Ryzen 7 5700X | **181** | 757 | 853 | 928 | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
 | **Radeon 890M**, integrated, Ryzen AI 9 HX PRO 370, 96 GB of RAM, Linux | **47** | 187 | 111 | – | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
 
 With another of its files:
@@ -84,7 +85,8 @@ With another of its files:
 | PC | File | Writes | Reads a code prompt | Reads a tool's result | Reads 16,384 tokens | Keyhole |
 |---|---|---:|---:|---:|---:|---|
 | **RX 7900 XTX 24 GB**, Ryzen 9 7950X | UD-Q4_K_XL | **352** | 902 | 1,582 | 2,474 | [0.1.24](https://github.com/iTroy0/Keyhole/issues/29) |
-| **RX 7800 XT 16 GB**, its power limit 10% lower, a 2.6 GHz Intel processor of 16 threads | UD-Q5_K_M | **143** | 310 | 1,018 | 1,431 | [0.1.28](https://github.com/iTroy0/Keyhole/issues/44) |
+| **RX 7800 XT 16 GB**, its power limit 10% lower, a 2.6 GHz Intel processor of 16 threads, DDR4 | Q8_0 with experts in IQ4_NL | **303** | 384 | 590 | 1,406 | [0.1.30](https://github.com/iTroy0/Keyhole/issues/55) |
+| The same PC | UD-Q5_K_M | **143** | 310 | 1,018 | 1,431 | [0.1.28](https://github.com/iTroy0/Keyhole/issues/44) |
 | **Radeon 890M**, integrated, Ryzen AI 9 HX PRO 370, 62 GB of RAM, Linux | UD-IQ2_XXS | **73** | 282 | 254 | 262 | [0.1.22](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7915450344) |
 | **Radeon 890M**, the same processor, one 48 GB module of RAM, Linux | UD-IQ2_XXS | **41** | 205 | 195 | 179 | [0.1.22](https://github.com/iTroy0/Keyhole/issues/28) |
 | **Radeon 740M**, integrated, Ryzen 5 220, 31 GB of RAM | UD-Q2_K_XL | **19** | 78 | 45 | 65 | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |
