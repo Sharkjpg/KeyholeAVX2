@@ -275,6 +275,40 @@ what the earlier caps by effort did). Claude Code's room is a quarter of the con
 up to an eighth of it: 4,096 tokens at 32,768, 32,768 at 262,144. The app gives a reply a quarter of the context, and at a model's highest
 effort at least 65,536 tokens, up to half of the context (`app/web/figures.js`): at 131,072 a reply thinks up to 16,384 tokens, and up to 32,768 at the highest.
 
+### Thinking that goes round in circles
+
+Qwen4-35B-A3B is known to talk itself into a circle now and then, most of all in long sessions with tools: it says over and over that it will
+run the command now, and does not ([a report with counts](https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/123)). Thinking that repeats itself word for
+word is closed by the server; one that says the same in other words goes on to its cap. For that there are two settings, both off:
+
+- **Presence penalty** (`KEYHOLE_PRESENCE_PENALTY`, `presence_penalty` in a request): each token that the reply's thinking has written already loses so much
+  of its logit there. The model's makers allow 0 to 2 against repetition and warn of some mixing of languages. In that report 1.5 with a cap on the thinking
+  ended it, 0.5 to 1.25 left some of it, and single Chinese words came into the thinking of 15 replies in 266, for 2 in 260 without.
+- **Repetition penalty** (`KEYHOLE_REPETITION_PENALTY`, `repetition_penalty`): such a token's logit is divided by it (multiplied, where it is below zero).
+  1.05 is the value people use. No count of it against such circles was found.
+
+Tried here on a public case where the thinking gets stuck on one word, the word ran on in 5 of 80 replies without a penalty and with a presence penalty of 0.5,
+in 2 with 1, and in none of 80 with 1.5 or with a repetition penalty of 1.05 ([results/clients.md](../results/clients.md#penalties-on-repeated-thinking-and-old-thinking-left-out-2026-12-28)).
+
+**They act while the model thinks and nowhere else**, and count this reply's thinking alone. Other servers apply them to the whole answer, and the second to the whole
+prompt too; but code, paths and the text of an edit repeat what stands before them by right. An answer, a file and a call are drawn as without them. The drafts are
+made and judged with the penalty too, so the text is what the model would write with it token by token; they fit a little less often, and the thinking is written
+5 to 7% slower. Without either, not a bit of the output changes.
+
+### Old thinking
+
+A chat keeps all that the model has thought in it, as its makers set it (`preserve_thinking`, on by default); the card of Qwen3.8 recommends it for agents, for consistent decisions and less thinking
+done twice. **Keep old thinking** off (`KEYHOLE_PRESERVE_THINKING=0`, or `preserve_thinking` `false` in a request) does what the models' own templates do then: at each new
+message of yours, the thinking of every reply before it leaves the prompt. Answers, calls and results stay, and so does all thinking inside the task that goes on, however many
+steps it takes: a session of one message and a hundred steps loses nothing. A text that stands beside a tool's result, as Claude Code's reminders do, is no new message.
+
+It frees room, and has two prices:
+
+- **The model thinks less.** Qwen4-35B-A3B's template writes an empty block where thinking was, and the model takes it for a reply that did not think. In
+  [another project's test](https://github.com/vllm-project/vllm/issues/72149) 8 of 12 follow-up questions began without any thinking, for 0 of 12 with it kept; in ours,
+  on another chat, 7 of 180 for 0 of 180 ([results/clients.md](../results/clients.md#penalties-on-repeated-thinking-and-old-thinking-left-out-2026-12-28)).
+- **What stands behind it is read again**, once at each new message: the last task without its thinking. At 2,083 tokens a second that is 7 s for 14,000 tokens, and a minute for 120,000.
+
 On five small tasks the effort made little difference: all solved at every effort (`results/quality.md`, "Tasks
 answered").
 

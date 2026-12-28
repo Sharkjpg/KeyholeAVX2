@@ -2,7 +2,7 @@ use super::*;
 use crate::server::request::effort;
 use super::super::{format::Format, generate::Answer, Rendered};
 use crate::qwen;
-use crate::sampling::Sampling;
+use crate::sampling::{Penalties, Sampling};
 use crate::server::conversation::{Call, Event, Message, Role, Tool};
 use crate::tokenizer::Tokenizer;
 
@@ -17,7 +17,7 @@ fn conversation(body: &Json) -> Result<(Vec<Message>, Vec<Tool>), String> {
 }
 
 /// The settings the model file has in these tests.
-const OWN: Sampling = Sampling { temperature: 1.0, top_p: 0.95, top_k: Some(20), min_p: 0.0 };
+const OWN: Sampling = Sampling { temperature: 1.0, top_p: 0.95, top_k: Some(20), min_p: 0.0, penalties: Penalties::NONE };
 
 /// A request as Claude Code 2.1.332 sent it after the call of a reply that began with a thinking block
 /// (results/cache/client/think/002.json, with its system and the Read tool's schema shortened).
@@ -281,7 +281,7 @@ fn the_effort_as_programs_say_it() {
     assert_eq!(of(r#"{"reasoning_effort": "low", "reasoning": {"effort": "max"}}"#), Ok(Some("low")));
     // No effort at all: the model's default, and the log says so without the request's own word.
     for body in [r#"{"reasoning_effort": "ultra"}"#, r#"{"output_config": {"effort": 3}}"#] {
-        assert_eq!(left_out(&Json::parse(body).unwrap()), ["an effort that it does not know, so the model's default"], "{body}");
+        assert_eq!(left_out(&Json::parse(body).unwrap(), Format::Qwen), ["an effort that it does not know, so the model's default"], "{body}");
     }
 }
 
@@ -313,6 +313,64 @@ fn qwen4_renders_its_own_template() {
     let want = "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nHi.<|im_end|>\n<|im_start|>assistant\n<think>Ping it.</think><tool_call>\n<function=ping>\n<parameter=a>\ntrue\n</parameter>\n<parameter=b>\nnull\n</parameter>\n<parameter=c>\n1e-07\n</parameter>\n<parameter=d>\n0\n</parameter>\n<parameter=e>\n[false]\n</parameter>\n<parameter=s>\n1.0\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n pong \n<|im_end|>\n<|im_start|>tool\nagain\n<|im_end|>\n<|im_start|>assistant\n<think>";
     assert_eq!(render(&format!(r#"{{"messages": [{hi}, {call}, {results}], {tools}}}"#)), want);
     assert_eq!(QWEN4.template(), Some(qwen::Template::Qwen4));
+}
+
+/// `preserve_thinking` false: the replies before the person's last message lose their thinking and nothing else, and are never the model's own
+/// tokens; those of the task that goes on keep it. The texts are what Jinja makes of the two files' own templates for the same conversation
+/// (`render(add_generation_prompt=True, preserve_thinking=False)`): Qwen4-35B-A3B's leaves an empty block, Flash-Next's none.
+#[test]
+fn old_thinking_leaves_as_the_templates_have_it() {
+    const QWEN4: Format = Format::Templated(qwen::Template::Qwen4);
+    let (tok, vocab) = bytes_and_tags();
+    let render = |format: Format, messages: &str, more: &str, own: Own| {
+        let body = Json::parse(&format!(r#"{{"messages": [{messages}], "reasoning_effort": "{}"{more}}}"#, if format == QWEN4 { "low" } else { "medium" })).unwrap();
+        crate::gguf::text(&vocab, &super::super::prompt(&tok, format, &body, own, 0).unwrap().0)
+    };
+    let none = |format: Format, messages: &str, more: &str| render(format, messages, more, &mut |_: &[u32], _: &Message| None);
+    let task = r#"{"role": "user", "content": "One."}, {"role": "assistant", "content": "A.", "reasoning_content": "First."}, {"role": "user", "content": "Two."},
+        {"role": "assistant", "content": "", "reasoning_content": "Second.", "tool_calls": [{"id": "p", "type": "function", "function": {"name": "ping", "arguments": "{\"a\": \"x\"}"}}]}, {"role": "tool", "tool_call_id": "p", "content": "pong"}"#;
+    let done = format!(r#"{task}, {{"role": "assistant", "content": "B.", "reasoning_content": "Third."}}, {{"role": "user", "content": "Three."}}"#);
+    let call = "<tool_call>\n<function=ping>\n<parameter=a>\nx\n</parameter>\n</function>\n</tool_call><|im_end|>\n";
+    // Where a reply begins with its thinking, and with it left out.
+    let qwen4 = |first: &str, second: &str, end: &str| format!("<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nOne.<|im_end|>\n<|im_start|>assistant\n<think>{first}</think>A.<|im_end|>\n<|im_start|>user\nTwo.<|im_end|>\n<|im_start|>assistant\n<think>{second}</think>{call}<|im_start|>tool\npong\n<|im_end|>\n{end}<|im_start|>assistant\n<think>");
+    let flash = |first: &str, second: &str, end: &str| format!("<|im_start|>user\nOne.<|im_end|>\n<|im_start|>assistant\n{first}A.<|im_end|>\n<|im_start|>user\nTwo.<|im_end|>\n<|im_start|>assistant\n{second}{call}<|im_start|>user\n<tool_response>\npong\n</tool_response><|im_end|>\n{end}<|im_start|>assistant\n<think>\n");
+    let ends = |third: &str| format!("<|im_start|>assistant\n{third}B.<|im_end|>\n<|im_start|>user\nThree.<|im_end|>\n");
+    let block = |thought: &str| format!("<think>\n{thought}\n</think>\n\n");
+    for off in [r#", "chat_template_kwargs": {"preserve_thinking": false}"#, r#", "preserve_thinking": false"#, r#", "preserve_thinking": false, "chat_template_kwargs": {"preserve_thinking": true}"#] {
+        assert_eq!(none(QWEN4, task, off), qwen4("", "Second.", ""), "{off}");
+        assert_eq!(none(QWEN4, &done, off), qwen4("", "", &ends("<think></think>")), "{off}");
+        assert_eq!(none(Format::Qwen, task, off), flash("", &block("Second."), ""), "{off}");
+        assert_eq!(none(Format::Qwen, &done, off), flash("", "", &ends("")), "{off}");
+    }
+    for on in ["", r#", "preserve_thinking": true"#, r#", "preserve_thinking": null"#, r#", "chat_template_kwargs": {"preserve_thinking": "no"}"#] {
+        assert_eq!(none(QWEN4, &done, on), qwen4("First.", "Second.", &ends("<think>Third.</think>")), "{on}");
+        assert_eq!(none(Format::Qwen, &done, on), flash(&block("First."), &block("Second."), &ends(&block("Third."))), "{on}");
+    }
+    // The model's own tokens stand in for the replies of the task alone, though the server holds the others too.
+    let held = render(QWEN4, task, r#", "preserve_thinking": false"#, &mut |_: &[u32], m: &Message| Some(tok.encode(&format!("<|im_start|>assistant\nheld {}", m.reasoning))));
+    assert!(held.contains("<think></think>A.") && held.contains("held Second.") && !held.contains("held First."), "{held}");
+    // A conversation with no message of the person's keeps all of it, as the template has it.
+    assert!(none(QWEN4, r#"{"role": "assistant", "content": "A.", "reasoning_content": "First."}"#, r#", "preserve_thinking": false"#).contains("<think>First.</think>A."));
+
+    // Through the Messages API a text beside a tool's result is no new message (a reminder of Claude Code's, the app's ask for a
+    // summary): the task and its thinking go on. A message of its own is one.
+    let message = |last: &str| {
+        let body = Json::parse(&format!(r#"{{"preserve_thinking": false, "messages": [{{"role": "user", "content": "One."}}, {{"role": "assistant", "content": [{{"type": "thinking", "thinking": "First."}}, {{"type": "text", "text": "A."}}]}}, {{"role": "user", "content": "Two."}},
+            {{"role": "assistant", "content": [{{"type": "thinking", "thinking": "Second."}}, {{"type": "tool_use", "id": "p", "name": "ping", "input": {{}}}}]}}, {last}]}}"#)).unwrap();
+        crate::gguf::text(&vocab, &prompt(&tok, QWEN4, &body, &mut |_: &[u32], _: &Message| None).unwrap().0)
+    };
+    let beside = message(r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "p", "content": "pong"}, {"type": "text", "text": "Mind the time."}]}"#);
+    assert!(beside.contains("<think></think>A.") && beside.contains("<think>Second.</think>") && beside.contains("<|im_start|>user\nMind the time."), "{beside}");
+    let new = message(r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "p", "content": "pong"}]}, {"role": "assistant", "content": "B."}, {"role": "user", "content": "Three."}"#);
+    assert!(new.contains("<think></think>A.") && new.contains("<think></think><tool_call>") && !new.contains("Second."), "{new}");
+    // Where the next drop is read from is kept behind a message of the person's, and not behind a tool's result or a text beside one.
+    let fresh = |messages: &str, more: &str| {
+        let body = Json::parse(&format!(r#"{{"messages": [{messages}]{more}}}"#)).unwrap();
+        super::prompt(&tok, QWEN4, &body, &mut |_: &[u32], _: &Message| None, 0).unwrap().2.fresh
+    };
+    let (one, step) = (r#"{"role": "user", "content": "One."}"#, r#"{"role": "assistant", "content": [{"type": "tool_use", "id": "p", "name": "ping", "input": {}}]}, {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "p", "content": "pong"}"#);
+    let off = r#", "preserve_thinking": false"#;
+    assert_eq!([fresh(one, off), fresh(one, ""), fresh(&format!("{one}, {step}]}}"), off), fresh(&format!(r#"{one}, {step}, {{"type": "text", "text": "Mind the time."}}]}}"#), off)], [true, false, false, false]);
 }
 
 #[test]
@@ -350,6 +408,11 @@ fn the_models_sampling_whatever_a_request_asks() {
     let near = read(true, r#", "temperature": 0.1"#).unwrap();
     assert_eq!((near.sampler.draws().unwrap().temperature(), near.asked), (1.0, Some(Sampling { temperature: 0.1, ..OWN })));
     assert_eq!(read(true, "").unwrap().asked, None); // nothing asked: nothing to say
+    // The penalties by either name; a repetition penalty of 0 is none, as some programs send it.
+    let penalties = |fields: &str| read(true, fields).unwrap().asked.map(|a| (a.penalties.presence, a.penalties.repetition));
+    assert_eq!(penalties(r#", "presence_penalty": 1.5, "repetition_penalty": 1.05"#), Some((1.5, 1.05)));
+    assert_eq!(penalties(r#", "repeat_penalty": 1.1"#), Some((0.0, 1.1)));
+    assert_eq!(penalties(r#", "presence_penalty": 0, "repetition_penalty": 0"#), None);
     assert!(read(true, r#", "temperature": 3"#).is_err());
 }
 
@@ -386,7 +449,7 @@ fn a_requests_min_p_is_honoured() {
     }
     // The file's own (`general.sampling.min_p`), and none where it has none.
     let mut g = super::super::scripted::head(&[], "qwen35");
-    assert_eq!(super::super::sampling(&g), Sampling { temperature: 1.0, top_p: 1.0, top_k: None, min_p: 0.0 });
+    assert_eq!(super::super::sampling(&g), Sampling { temperature: 1.0, top_p: 1.0, top_k: None, min_p: 0.0, penalties: Penalties::NONE });
     g.floats.insert("general.sampling.min_p".into(), 0.005);
     assert_eq!(super::super::sampling(&g).min_p, 0.005);
 }
@@ -404,6 +467,9 @@ fn a_requests_numbers_are_in_their_ranges() {
         (r#", "temperature": "hot""#, "temperature must be a number"),
         (r#", "top_p": 0"#, "top_p must be above 0 and at most 1, not 0"),
         (r#", "top_p": 1.5"#, "top_p must be above 0 and at most 1, not 1.5"),
+        (r#", "presence_penalty": 2.5"#, "presence_penalty must be at least -2 and at most 2, not 2.5"),
+        (r#", "repetition_penalty": -1"#, "repetition_penalty must be above 0 and at most 2, not -1"),
+        (r#", "repeat_penalty": 3"#, "repetition_penalty must be above 0 and at most 2, not 3"),
         (r#", "max_tokens": 0"#, "max_tokens must be at least 1, not 0"),
         (r#", "max_completion_tokens": 0.5, "max_tokens": 9"#, "max_completion_tokens must be at least 1, not 0.5"),
         (r#", "max_completion_tokens": 9, "max_tokens": "x""#, "max_tokens must be a number"),
@@ -939,7 +1005,7 @@ fn a_shed_waits_for_growth() {
     let rule = Shed { mark: 4000, whole: 2, tokens: WHOLE_TOKENS };
     let (mut edge, mut shed_at) = (Edge::default(), vec![]);
     for steps in 1..=60 {
-        let mut render = |short: usize| -> Result<Rendered, String> { Ok((vec![0; 500 + 300 * (steps - short) + 250 * short], vec![], Cut { steps, print: 7, unseen: vec![], at: 0 })) };
+        let mut render = |short: usize| -> Result<Rendered, String> { Ok((vec![0; 500 + 300 * (steps - short) + 250 * short], vec![], Cut { steps, print: 7, unseen: vec![], at: 0, fresh: false })) };
         let ((prompt, ..), next, made) = rendered(Some(rule), edge, &mut render).unwrap();
         if let Some(made) = made {
             assert!(made.from >= rule.mark.max(edge.floor + rule.mark / 4) && made.to == prompt.len() && next.floor == made.to && made.steps == next.steps - edge.steps);
@@ -954,7 +1020,7 @@ fn a_shed_waits_for_growth() {
     assert_eq!(shed_at, (12..=60).step_by(10).collect::<Vec<_>>());
     assert!(edge == Edge { steps: 50, print: 7, floor: 500 + 250 * 50 + 600, whole: 2 } && edge.floor > 3 * rule.mark);
     // With fewer steps than the edge and those left whole, nothing is shed however long the prompt.
-    let mut render = |_: usize| -> Result<Rendered, String> { Ok((vec![0; 9000], vec![], Cut { steps: 2, print: 7, unseen: vec![], at: 0 })) };
+    let mut render = |_: usize| -> Result<Rendered, String> { Ok((vec![0; 9000], vec![], Cut { steps: 2, print: 7, unseen: vec![], at: 0, fresh: false })) };
     assert!(rendered(Some(rule), Edge::default(), &mut render).unwrap().2.is_none());
 }
 
@@ -972,7 +1038,7 @@ fn the_steps_left_whole_leave_little_out() {
         let rule = Shed { mark: 12000, whole: 4, tokens };
         let (mut edge, mut sheds, mut again) = (Edge::default(), vec![], 0);
         for steps in 1..=60 {
-            let mut render = |s: usize| -> Result<Rendered, String> { Ok((vec![0; size(s, steps)], vec![], Cut { steps, print: 7, unseen: vec![], at: 0 })) };
+            let mut render = |s: usize| -> Result<Rendered, String> { Ok((vec![0; size(s, steps)], vec![], Cut { steps, print: 7, unseen: vec![], at: 0, fresh: false })) };
             let ((prompt, ..), next, made) = rendered(Some(rule), edge, &mut render).unwrap();
             match made {
                 Some(made) => {
@@ -997,12 +1063,12 @@ fn the_steps_left_whole_leave_little_out() {
     // Fewer steps after the edge than four, the oldest of them large: four steps whole leave nothing to shed, the
     // bound sheds that one.
     let sizes = |s: usize| 500 + [300, 250, 250][..s].iter().sum::<usize>() + [20000, 700, 700][s..].iter().sum::<usize>();
-    let mut render = |s: usize| -> Result<Rendered, String> { Ok((vec![0; sizes(s)], vec![], Cut { steps: 3, print: 7, unseen: vec![], at: 0 })) };
+    let mut render = |s: usize| -> Result<Rendered, String> { Ok((vec![0; sizes(s)], vec![], Cut { steps: 3, print: 7, unseen: vec![], at: 0, fresh: false })) };
     assert!(rendered(Some(Shed { mark: 12000, whole: 4, tokens: 0 }), Edge::default(), &mut render).unwrap().2.is_none());
     let (_, next, made) = rendered(Some(Shed { mark: 12000, whole: 4, tokens: 2000 }), Edge::default(), &mut render).unwrap();
     assert!(made.is_some_and(|made| made.steps == 1 && made.to == sizes(1)) && next == Edge { steps: 1, print: 7, floor: sizes(1), whole: 2 });
     // Taken back to fewer steps after the edge than its shed left whole, the conversation is another one: forgotten.
-    let mut render = |s: usize| -> Result<Rendered, String> { Ok((vec![0; 500 + 300 * s.min(1) + 700], vec![], Cut { steps: 2, print: 7, unseen: vec![], at: 0 })) };
+    let mut render = |s: usize| -> Result<Rendered, String> { Ok((vec![0; 500 + 300 * s.min(1) + 700], vec![], Cut { steps: 2, print: 7, unseen: vec![], at: 0, fresh: false })) };
     assert!(rendered(Some(Shed { mark: 12000, whole: 4, tokens: 2000 }), next, &mut render).unwrap().1 == Edge::default());
 }
 

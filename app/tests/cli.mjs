@@ -93,6 +93,8 @@ try {
     // A value refused is said with where it came from.
     for (const [given, said] of [[{ flags: { KEYHOLE_PORT: "80" } }, "--port 80: the port is a whole number from 1024 to 65535"], [{ env: { KEYHOLE_PORT: "x" } }, "KEYHOLE_PORT=x: the port is a whole number from 1024 to 65535"],
         [{ flags: { KEYHOLE_CTX: "600000" } }, `--ctx 600000: the context of ${IQ4} is a whole number of tokens from 4096 to 524288`]]) assert.throws(() => choices(start, { settings, pc, env: {}, ...given }), { message: said });
+    for (const [given, said] of [[{ flags: { KEYHOLE_PRESENCE_PENALTY: "3" } }, "--presence-penalty 3: the presence penalty is a number from 0 to 2, in steps of 0.05"], [{ env: { KEYHOLE_REPETITION_PENALTY: "x" } }, "KEYHOLE_REPETITION_PENALTY=x: the repetition penalty is a number from 1 to 1.5, in steps of 0.01"]])
+        assert.throws(() => choices(start, { settings, pc, env: {}, ...given }), { message: said });
     assert.throws(() => choices(start, { settings, pc, env: { KEYHOLE_RAM_GB: "4" } }), /^Error: KEYHOLE_RAM_GB=4: the RAM is a whole number from 8 to \d+$/);
     // The RAM by this PC's own last load of the file at that context where the app has kept one, as the app reckons it (its
     // loads.json beside the settings; none, or one that is damaged, is no load); the list says the same.
@@ -191,11 +193,12 @@ try {
 
     // 4. A serve: the app's start of the file, flag for flag, the engine's lines on the command's own output, without the
     // app's switches; the parts that are not here said; asked to stop, the engine ends and the status is 0.
-    let r = run(["serve", IQ4, "--ctx", "8192"]);
+    let r = run(["serve", IQ4, "--ctx", "8192", "--repetition-penalty", "1.05", "--drop-old-thinking"]);
     await until(answers, "the engine's answer");
     const [first] = fs.readFileSync(seen, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual([first.args[0], first.args.slice(-4)], [path.join(folder, "Qwen4-35B-A3B-UD-GGUF", `${IQ4}-00001-of-00002.gguf`), ["--port", String(port), "--ctx", "8192"]]);
     assert.deepEqual([first.env.KEYHOLE_SAMPLING, first.env.KEYHOLE_PARK, first.env.KEYHOLE_HEAD_SEEN, first.env.KEYHOLE_TURNS, first.env.KEYHOLE_TIMES], ["model", "2", "0", undefined, undefined]);
+    assert.deepEqual([first.env.KEYHOLE_PRESENCE_PENALTY, first.env.KEYHOLE_REPETITION_PENALTY, first.env.KEYHOLE_PRESERVE_THINKING], [undefined, "1.05", "0"]);
     r.child.stdin.write("\n");
     assert.deepEqual([await r.ended, alive(first.pid)], [0, false]);
     assert.ok(r.out.includes("serving ") && r.err.includes("the engine stops as asked"), r.out + r.err);

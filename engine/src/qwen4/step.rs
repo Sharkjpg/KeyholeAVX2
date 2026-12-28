@@ -221,13 +221,13 @@ impl Qwen4 {
     /// the head, and at temperature 0 the text is the text without it.
     ///
     /// `pick`'s second argument is the token the pass writes at that position where it decides
-    /// (KEYHOLE_REJECT, a draft kept by rejection sampling or the token drawn in its place:
-    /// `decided`), else None. A caller that draws writes that token in place of its own draw, and
+    /// (KEYHOLE_REJECT, a draft kept by rejection sampling or the token drawn in its place, from
+    /// the distribution of the draws the pass was told, `draws`: `decided`), else None. A caller that draws writes that token in place of its own draw, and
     /// takes its draw's number all the same, so that the draws after it keep their numbers
     /// (`draws`). The token is distributed as the caller's draw.
     pub fn write(&mut self, token: u32, pick: &mut dyn FnMut(Row, Option<u32>) -> (u32, bool)) -> io::Result<()> {
         self.few_for(false);
-        let done = self.pass(token, &mut |m: &Qwen4, at: usize| pick(m.row(at), m.decided(at, &m.logits)));
+        let done = self.pass(token, &mut |m: &Qwen4, drafts: &[u32]| pick(m.row(drafts.len()), m.decided(drafts, &m.logits)));
         self.few_done();
         done
     }
@@ -237,8 +237,8 @@ impl Qwen4 {
     /// on past it.
     pub fn write_most_likely(&mut self, token: u32, go_on: &mut dyn FnMut(u32) -> bool) -> io::Result<()> {
         self.few_for(true);
-        let done = self.pass(token, &mut |m: &Qwen4, at: usize| {
-            let best = m.row(at).most_likely();
+        let done = self.pass(token, &mut |m: &Qwen4, drafts: &[u32]| {
+            let best = m.row(drafts.len()).most_likely();
             (best, go_on(best))
         });
         self.few_done();
@@ -893,7 +893,7 @@ impl Qwen4 {
         let asked = self.gpu.read_ask(&staging);
         // Where the caller's draws are known, the guess is its own draw, from the logits once they
         // are read (`guess_drawn`); else the GPU's most likely token's (`guess_given`).
-        let drawn = self.draws.filter(|_| guessing && guess_drawn());
+        let drawn = self.draws.clone().filter(|_| guessing && guess_drawn());
         if guessing && drawn.is_none() {
             self.guess_given(tokens, checked);
         }
@@ -915,9 +915,9 @@ impl Qwen4 {
                 if few::checking() {
                     // Safety: as below; KEYHOLE_FEW=check copies the whole rows too.
                     let whole = unsafe { std::slice::from_raw_parts(at as *const f32, wanted * vocab) };
-                    self.few_check(wanted, whole, self.draws);
+                    self.few_check(wanted, whole, self.draws.clone());
                 }
-                if let Some(draws) = drawn {
+                if let Some(draws) = &drawn {
                     let logits = std::mem::take(&mut self.logits);
                     self.guess_drawn(tokens, checked, draws, &logits);
                     self.logits = logits;
@@ -927,7 +927,7 @@ impl Qwen4 {
                 // Safety: `wanted` rows of the vocabulary's floats in mapped RAM, written by the run's
                 // last copy before the event; the next run writes them only after this one's are read.
                 let back = unsafe { std::slice::from_raw_parts(at as *const f32, wanted * vocab) };
-                if let Some(draws) = drawn {
+                if let Some(draws) = &drawn {
                     self.guess_drawn(tokens, checked, draws, back);
                     given = Instant::now();
                 }
@@ -956,7 +956,7 @@ impl Qwen4 {
                 }
             }
         });
-        if let Some(draws) = drawn.filter(|_| ram.is_none()) {
+        if let Some(draws) = drawn.as_ref().filter(|_| ram.is_none()) {
             let logits = std::mem::take(&mut self.logits);
             self.guess_drawn(tokens, checked, draws, &logits);
             self.logits = logits;

@@ -558,6 +558,9 @@ default and the range that `app/settings.mjs` checks:
 | Stale steps leave from | 0 (off) | 0 to 262,144 tokens, steps of 1,024 | where the engine holds a session's older steps in a short form (`KEYHOLE_SHED`) |
 | Steps left whole | 2 (4 from a context of 131,072) | 1 to 16 | how many of the last steps a shed leaves whole at most (`KEYHOLE_SHED_WHOLE`) |
 | Thinking cap | half of a reply's room | 0 (none) to 32,768 tokens, steps of 256 | a cap on a reply's thinking at every effort (`KEYHOLE_THINK`) |
+| Presence penalty | 0 (none) | 0 to 2, steps of 0.05 | for thinking that goes round in circles: a token the reply's thinking has written already becomes less likely there; 1.5 is the value to try (`KEYHOLE_PRESENCE_PENALTY`; [modes.md](modes.md#thinking-that-goes-round-in-circles)) |
+| Repetition penalty | 1 (none) | 1 to 1.5, steps of 0.01 | the same purpose by another sum, with 1.05 the value to try; one of the two, not both (`KEYHOLE_REPETITION_PENALTY`) |
+| Keep old thinking (Qwen4-35B-A3B and Flash-Next) | on | on or off | off: at each new message the thinking before it leaves the chat (`KEYHOLE_PRESERVE_THINKING`; [modes.md](modes.md#old-thinking)) |
 | Drafting head (exact modes; the never-waiting modes have a switch of their own) | on | on or off | the model's own head drafts tokens for the model to check (`KEYHOLE_HEAD`) |
 | Drafts a pass (exact modes) | 3 | 1 to 8 | what the head proposes a pass (`--draft`) |
 | Vision | on | on or off | the vision file, read when the first picture comes (`KEYHOLE_VISION`) |

@@ -2,7 +2,7 @@ use super::http::foreign;
 use super::scripted::{self, Script, Scripted};
 use super::{Door, Format, Server};
 use crate::json::Json;
-use crate::sampling::Sampling;
+use crate::sampling::{Penalties, Sampling};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{atomic::Ordering::Relaxed, Arc};
 use std::time::{Duration, Instant};
@@ -409,9 +409,69 @@ fn what_the_engine_cannot_give_is_refused_by_name() {
     // What it leaves out is answered without: Claude Code sends some of it by itself.
     let own = r#", "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 8}], "thread": {"type": "create"}, "thinking": {"type": "enabled", "budget_tokens": 1024}"#;
     assert_eq!(s.message(reply, own).get("content.1.text"), r#""Hello.""#);
-    let left = |body: &str| super::request::left_out(&Json::parse(body).unwrap());
+    let left_of = |body: &str, format| super::request::left_out(&Json::parse(body).unwrap(), format);
+    let left = |body: &str| left_of(body, Format::Qwen);
     assert_eq!(left(&format!("{{{}}}", &own[2..])), ["web_search", "thread", "thinking.budget_tokens"]);
-    assert_eq!(left(r#"{"tools": [{"type": "sk-secret", "name": "x"}, {"name": "Read", "input_schema": {}}, {"type": "function", "function": {}}], "presence_penalty": 0, "frequency_penalty": 0.1, "min_p": 0.1}"#), ["a tool of a type of its own", "frequency_penalty"]);
+    assert_eq!(left(r#"{"tools": [{"type": "sk-secret", "name": "x"}, {"name": "Read", "input_schema": {}}, {"type": "function", "function": {}}], "presence_penalty": 1.5, "frequency_penalty": 0.1, "min_p": 0.1}"#), ["a tool of a type of its own", "frequency_penalty"]);
+    // A penalty acts on the thinking alone, which NemoChonk-Nano never leaves out; and its format keeps old thinking.
+    let mute = r#"{"reasoning_effort": "none", "repetition_penalty": 1.05, "chat_template_kwargs": {"preserve_thinking": false}}"#;
+    assert_eq!(left(mute), ["a penalty, which acts on the thinking alone"]);
+    assert_eq!(left_of(mute, Format::Mistral), ["preserve_thinking, which this model's format does not have"]);
+    assert!(left(r#"{"reasoning_effort": "none", "presence_penalty": 0, "repetition_penalty": 1, "preserve_thinking": true}"#).is_empty());
+}
+
+/// A penalty on what the thinking has written before, the whole way of a request: the model's second token comes out where its thinking
+/// would write one again, once, and never in the answer or a call. Asked for in the request, or given at the engine's start; with
+/// KEYHOLE_SAMPLING=model the start's holds, whatever the request says.
+#[test]
+fn a_penalty_acts_on_the_thinking_alone() {
+    let reply = "aba</think>abab<tool_call>\n<function=read>\n<parameter=path>\naa\n</parameter>\n</function>\n</tool_call>";
+    let said = |start: Penalties, model: bool, more: &str| {
+        let s = served(Format::Templated(crate::qwen::Template::Qwen4), 8192, move |server| {
+            server.sampling = Sampling { temperature: 0.0, penalties: start, ..server.sampling }; // the most likely token, also where the request's own is passed over
+            server.model_sampling = model;
+        });
+        s.script.tempted.store(true, Relaxed);
+        let said = s.chat(reply, &format!(r#", "temperature": 0, "tools": [{{"type": "function", "function": {{"name": "read", "parameters": {{"type": "object", "properties": {{"path": {{"type": "string"}}}}}}}}}}]{more}"#));
+        assert_eq!((said.get("choices.0.message.content").as_str(), said.get("choices.0.message.tool_calls.0.function.arguments").as_str()), (r#""abab""#, r#""{\"path\":\"aa\"}""#), "{said:?}");
+        said.get("choices.0.message.reasoning_content")
+    };
+    let start = Penalties { presence: 1.5, repetition: 1.0 };
+    assert_eq!(said(Penalties::NONE, false, ""), r#""aba""#);
+    assert_eq!(said(Penalties::NONE, false, r#", "presence_penalty": 1.5"#), r#""ab~a""#);
+    assert_eq!(said(Penalties::NONE, false, r#", "presence_penalty": 0.5"#), r#""aba""#, "too little to bring the second out");
+    assert_eq!(said(start, false, ""), r#""ab~a""#);
+    assert_eq!(said(start, false, r#", "presence_penalty": 0"#), r#""aba""#, "the request's own");
+    assert_eq!(said(start, true, r#", "presence_penalty": 0"#), r#""ab~a""#, "the start's, whatever the request says");
+    assert_eq!(said(Penalties::NONE, true, r#", "presence_penalty": 1.5"#), r#""aba""#);
+}
+
+/// Old thinking left out, the whole way: at the person's next message the thinking before it is gone from what the model reads, also where
+/// the server still held it; the steps of the task that goes on keep theirs.
+#[test]
+fn old_thinking_leaves_with_the_next_message() {
+    let s = served(Format::Templated(crate::qwen::Template::Qwen4), 8192, |_| ());
+    let user = |reply: &str| format!(r#"{{"role": "user", "content": {}}}"#, Json::from(format!("«{reply}»")));
+    let ask = |messages: &[String], more: &str| {
+        let said = s.post("/v1/chat/completions", &format!(r#"{{"messages": [{}]{more}}}"#, messages.join(", ")));
+        assert_eq!(said.status, 200, "{said:?}");
+        s.script.held.lock().unwrap().clone()
+    };
+    let call = "<tool_call>\n<function=ping>\n</function>\n</tool_call>";
+    let (one, two, three) = (user("First.</think>A."), user(&format!("Second.</think>{call}")), user("Third.</think>B."));
+    let a = r#"{"role": "assistant", "content": "A."}"#.to_string(); // sent back without its thinking, as many programs do
+    let step = [r#"{"role": "assistant", "content": null, "tool_calls": [{"id": "p", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]}"#.to_string(), r#"{"role": "tool", "tool_call_id": "p", "content": "pong"}"#.to_string()];
+    for (gone, more) in [(false, r#", "tools": [{"type": "function", "function": {"name": "ping"}}]"#), (true, r#", "tools": [{"type": "function", "function": {"name": "ping"}}], "preserve_thinking": false"#)] {
+        let first = if gone { "<think></think>A." } else { "<think>First.</think>A." };
+        ask(&[one.clone()], more);
+        let held = ask(&[one.clone(), a.clone(), two.clone()], more);
+        assert!(held.contains(first) && held.contains(&format!("<think>Second.</think>{call}")), "{held}");
+        // The task goes on: its own thinking stays, though the program sent it back without.
+        let held = ask(&[&[one.clone(), a.clone(), two.clone()][..], &step].concat(), more);
+        assert!(held.contains(first) && held.contains(&format!("<think>Second.</think>{call}<|im_end|>\n<|im_start|>tool\npong")), "{held}");
+        let held = ask(&[&[one.clone(), a.clone(), two.clone()][..], &step, &[r#"{"role": "assistant", "content": "Done."}"#.into(), three.clone()]].concat(), more);
+        assert!(held.contains(first) && held.contains(&format!("{}{call}", if gone { "<think></think>" } else { "<think>Second.</think>" })), "{held}");
+    }
 }
 
 /// A request that wants JSON has the model asked for it, at the end of the system text, by either API and with the schema it
@@ -651,7 +711,7 @@ fn any_request(format: Format, last: &str) {
     let g = scripted::head_of(format);
     let mut tok = crate::tokenizer::Tokenizer::new(&g);
     tok.bound(4096);
-    let door = super::ahead::Reads { tok: Arc::new(tok), format, sampling: Sampling { temperature: 1.0, top_p: 1.0, top_k: None, min_p: 0.0 }, model_sampling: false, vocab: g.tokens.len(), ctx: 4096, sheds: false };
+    let door = super::ahead::Reads { tok: Arc::new(tok), format, sampling: Sampling { temperature: 1.0, top_p: 1.0, top_k: None, min_p: 0.0, penalties: Penalties::NONE }, model_sampling: false, vocab: g.tokens.len(), ctx: 4096, sheds: false };
     // A picture's size in tokens is the server's to write (`pictures::GRID`), and a client's own is not read: one of many
     // millions, taken for true, would fill the memory with the picture's tokens.
     for (to, path) in [(super::door::To::Chat, "/v1/chat/completions"), (super::door::To::Messages, "/v1/messages"), (super::door::To::Count, "/v1/messages/count_tokens")] {

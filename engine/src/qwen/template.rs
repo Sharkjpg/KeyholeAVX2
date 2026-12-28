@@ -136,13 +136,15 @@ fn parameters(arguments: &str) -> Vec<(String, Json)> {
 }
 
 /// The conversation as `template` renders it, up to where the model starts writing. `effort` is xhigh,
-/// medium or low (high for Qwen4-35B-A3B's), or None for no reasoning (`enable_thinking` false). `own` may give, for an assistant's message and the tokens before it, the tokens the model wrote for that
+/// medium or low (high for Qwen4-35B-A3B's), or None for no reasoning (`enable_thinking` false). The replies among the first `old`
+/// messages are written without their reasoning, as the templates have it with `preserve_thinking` false (Qwen4-35B-A3B's with an empty
+/// `<think></think>`, Flash-Next's with none), and never as the model's own tokens. `own` may give, for an assistant's message and the tokens before it, the tokens the model wrote for that
 /// turn from its `<|im_start|>` on: they stand in for the template's rendering of the message, and the template's
 /// `<|im_end|>\n` follows them (server.rs). An error is what the template's `raise_exception` says.
-pub fn render(tok: &Tokenizer, template: Template, messages: &[Message], tools: &[Tool], effort: Option<&str>, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
+pub fn render(tok: &Tokenizer, template: Template, messages: &[Message], tools: &[Tool], effort: Option<&str>, old: usize, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
     tok.render_begins(); // a conversation's texts are most often those of the render before (`encode_text_kept`)
     if template == Template::Qwen4 {
-        return render_qwen4(tok, messages, tools, effort, own);
+        return render_qwen4(tok, messages, tools, effort, old, own);
     }
     let mut p = Prompt::new(tok);
     let instructions = match (template, effort) {
@@ -180,8 +182,7 @@ pub fn render(tok: &Tokenizer, template: Template, messages: &[Message], tools: 
     }
 
     // The template looks for the last user message that is not just a tool's result in tags.
-    let query = |m: &Message| m.role == Role::User && !(trim(&m.content).starts_with("<tool_response>") && trim(&m.content).ends_with("</tool_response>"));
-    if !messages.iter().any(query) {
+    if !messages.iter().any(asks) {
         return Err("No user query found in messages.".into());
     }
     for (i, m) in messages.iter().enumerate() {
@@ -196,17 +197,19 @@ pub fn render(tok: &Tokenizer, template: Template, messages: &[Message], tools: 
             }
             Role::Assistant => {
                 p.flush(); // a special token comes next either way: the same tokens
-                if let Some(tokens) = own(&p.ids, m) {
+                if let Some(tokens) = own(&p.ids, m).filter(|_| i >= old) {
                     p.ids.extend(tokens);
                     p.template("<|im_end|>\n");
                     continue;
                 }
                 // The reasoning of every turn is shown (Flash-Next's `preserve_thinking`, true by default in the template and
-                // in llama.cpp). llama.cpp gives the template no reasoning that is empty.
-                let reasoning = trim(&m.reasoning);
-                p.template("<|im_start|>assistant\n<think>\n");
-                p.text(reasoning);
-                p.template("\n</think>\n\n");
+                // in llama.cpp), but of the `old` ones. llama.cpp gives the template no reasoning that is empty.
+                p.template("<|im_start|>assistant\n");
+                if i >= old {
+                    p.template("<think>\n");
+                    p.text(trim(&m.reasoning));
+                    p.template("\n</think>\n\n");
+                }
                 p.text(content);
                 for (k, call) in m.calls.iter().enumerate() {
                     p.template(if k > 0 { "\n<tool_call>\n<function=" } else if trim(content).is_empty() { "<tool_call>\n<function=" } else { "\n\n<tool_call>\n<function=" });
@@ -244,6 +247,11 @@ pub fn render(tok: &Tokenizer, template: Template, messages: &[Message], tools: 
     p.done()
 }
 
+/// Whether `m` is a question to Flash-Next's template: a user's message that is not just a tool's result in tags.
+pub fn asks(m: &Message) -> bool {
+    m.role == Role::User && !(trim(&m.content).starts_with("<tool_response>") && trim(&m.content).ends_with("</tool_response>"))
+}
+
 /// Qwen4-35B-A3B's template's words for its tools, before their declarations and after them.
 const QWEN4_TOOLS: &str = "# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n";
 const QWEN4_FORMAT: &str = "</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>";
@@ -253,7 +261,7 @@ const QWEN4_FORMAT: &str = "</tools>\n\nIf you choose to call a function, use ex
 /// results is rendered in the order it is given, where the template sorts a run whose results each name a call of
 /// the assistant's turn before by the order of those calls (the server does that as it reads a request,
 /// server/request.rs `in_order`); and a picture is written as `said` writes one.
-fn render_qwen4(tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Option<&str>, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
+fn render_qwen4(tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Option<&str>, old: usize, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
     let mut p = Prompt::new(tok);
     p.template("<|im_start|>system\nReasoning effort is set to ");
     p.template(effort.unwrap_or("off"));
@@ -268,7 +276,7 @@ fn render_qwen4(tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: O
         p.template(QWEN4_FORMAT);
     }
     p.template("<|im_end|>\n");
-    for m in messages {
+    for (i, m) in messages.iter().enumerate() {
         match m.role {
             Role::System | Role::Developer | Role::User => {
                 p.template(if m.role == Role::User { "<|im_start|>user\n" } else { "<|im_start|>system\n" });
@@ -277,13 +285,13 @@ fn render_qwen4(tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: O
             }
             Role::Assistant => {
                 p.flush(); // a special token comes next either way: the same tokens
-                if let Some(tokens) = own(&p.ids, m) {
+                if let Some(tokens) = own(&p.ids, m).filter(|_| i >= old) {
                     p.ids.extend(tokens);
                     p.template("<|im_end|>\n");
                     continue;
                 }
                 p.template("<|im_start|>assistant\n<think>");
-                p.text(trim(&m.reasoning));
+                p.text(if i >= old { trim(&m.reasoning) } else { "" });
                 p.template("</think>");
                 p.text(trim(&m.content));
                 for call in &m.calls {

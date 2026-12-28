@@ -1173,7 +1173,7 @@ For the sampling of `engine serve` where a request names none, which is every re
 
 For us: nothing to adopt; the server already samples as the card says for thinking mode, and the 0.6 of
 Qwen3.6 was measured here against it (`results/archive/clients-history.md`, "The model's calls that write and change files")
-without a difference. The server has no presence penalty, which the card sets to 0 in thinking mode.
+without a difference. The card sets the presence penalty to 0 in thinking mode; since 2026-12-28 the server has one, off, for the thinking alone ([below](#old-thinking-in-a-chat-and-penalties-against-thinking-in-circles-2026-12-28)).
 
 ## Rounding a tensor against what its input is (2026-11-26)
 
@@ -2107,6 +2107,28 @@ How it was checked:
   holds each one's scores (8 KB a head), where one position's already takes 190 registers, and fewer, larger
   workgroups have lost on this card before. Not measured on Qwen4-35B-A3B's shapes; whether such a walk can keep
   each position's sums in their order was reasoned, not checked.
+
+## Old thinking in a chat, and penalties against thinking in circles (2026-12-28)
+
+For `preserve_thinking` and the two penalties ([modes.md](modes.md#old-thinking), [issue #48](https://github.com/iTroy0/Keyhole/issues/48)). All **read** that day unless marked.
+
+- **Who keeps old thinking.** Qwen4-35B-A3B and Qwen3.8 keep it by default (`preserve_thinking`), and Qwen3.8-27B's card calls that "especially beneficial for agent scenarios where decision consistency
+  and reduced redundant reasoning are critical"; Qwen3.6 dropped it by default. Qwen's own coding agent sends `preserve_thinking: true`. Mistral: "Do not strip ThinkChunk from assistant messages", which
+  "significantly degrades output quality". (search: Anthropic's and OpenAI's newer models, DeepSeek with tools, GLM and Kimi keep it too.) **Inside a task nobody drops it.**
+- **What dropping it does to Qwen4-35B-A3B** (vllm-project/vllm issue 72149, a user's counts in FP8): its template writes an empty `<think></think>` for a reply whose thinking is gone, which looks to the model like one
+  that did not think. With the effort high and old thinking dropped, 8 of 12 follow-up questions of a real agent began without thinking; with it kept, 0 of 12. Dropped inside a task, the next step's
+  chance of no thinking went from 29.6 to 59.4% after one step and from 16.9 to 33.1% after three (one made-up conversation each).
+- **What it does to other models.** MiniMax M2, by its maker: with earlier thinking kept 69.4 for 67.2 on SWE-bench Verified, 87 for 64 on Tau². Against that, DeepSeek V4 Flash on 80 long tasks
+  (arXiv 2609.29875): all of it deleted scored 71.8 for 62.7, code the same, with 63% fewer tokens; from a fixed state the latest thinking alone was as good as all (0.872), and none worse (0.675).
+- **A text in place of what is gone** is copied: Qwen3.8-Max wrote "[reasoning cleared ...]" as its own thinking in 299 of 1,067 replies (agentty pull request 943).
+- **Thinking in circles** (Qwen/Qwen4-35B-A3B, discussion 123 on Hugging Face, counts on one agent's request of 68,000 tokens): the model says over and over that it will run the command now. Replies that never got out
+  of it: 5 of 20 in FP8 at the card's sampling, 0 of 20 with a presence penalty of 1.5 and a cap of 16,384 tokens. In 4 bits 17 of 30 without either, 10 with a cap of 8,192 alone, 8, 3 and 6 with 0.5, 0.75 and 1.0,
+  none with 1.5. Tool calls, instructions and short programs came out as well as before; single Chinese words stood in the thinking of 15 replies in 266 at 1.25 and more, for 2 in 260 at 0. Others still see loops at 1.5
+  (QwenLM/Qwen4 issue 23).
+- **What the others' penalties count.** vLLM: the presence penalty what the reply wrote, the repetition penalty the prompt too. llama.cpp: both the last 64 tokens unless told otherwise. So one number means different things.
+- **Not found:** that kept thinking makes a step think more, and that a repetition penalty of 1.05 helps this model.
+
+For us: Qwen's own rule as an option, off, and never inside a task. The penalties on the thinking alone: there the circles are, and there a repeated name is no name that must be copied.
 
 ## What is taken, what looks open
 

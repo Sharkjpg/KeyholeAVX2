@@ -7,6 +7,8 @@ export const VALUES = {
     "--ctx": { value: "TOKENS", env: "KEYHOLE_CTX" },
     "--port": { value: "N", env: "KEYHOLE_PORT" },
     "--ram-gb": { value: "N", env: "KEYHOLE_RAM_GB" },
+    "--presence-penalty": { value: "N", env: "KEYHOLE_PRESENCE_PENALTY" },
+    "--repetition-penalty": { value: "N", env: "KEYHOLE_REPETITION_PENALTY" },
     "--models": { value: "DIR", env: "KEYHOLE_MODELS" },
     "--from": { value: "DIR", env: "KEYHOLE_ELSEWHERE" },
 };
@@ -50,8 +52,10 @@ export const COMMANDS = [
             "NAME is one of the list's, or the name a file of your own has in Keyhole's window (\"Use own model\").",
             "One engine runs at a time: beside the app's, or another serve, this one waits for it to end."],
         flags: { "--ctx": CTX, "--port": "the port; else the app's setting, else 8080", "--ram-gb": "the most RAM to lock for the model's experts, in GB; else reckoned for this PC",
+            "--presence-penalty": "against thinking that goes round in circles: 0 (none) to 2, 1.5 the value to try; else the app's setting", "--repetition-penalty": "the same by another sum: 1 (none) to 1.5, 1.05 the value to try; one of the two, not both",
+            "--drop-old-thinking": "at each new message the thinking before it leaves the chat (Qwen's models)",
             "--lan": "the network's other devices may use it too, with a key that this prints", "--json": "what it does as one JSON object a line on standard output (docs/other-tools.md), the engine's lines on standard error", "--models": MODELS },
-        examples: ["keyhole-cli serve qwen4-35b-iq4xs", "keyhole-cli serve qwen4-35b-iq4xs --ctx 65536 --port 8099"],
+        examples: ["keyhole-cli serve qwen4-35b-iq4xs", "keyhole-cli serve qwen4-35b-iq4xs --ctx 65536 --port 8099", "keyhole-cli serve qwen4-35b-iq4xs --repetition-penalty 1.05"],
     },
     {
         name: "status", also: ["ps", "running", "top"], takes: "",

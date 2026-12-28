@@ -12,7 +12,7 @@ use crate::gguf::{self, Gguf};
 use crate::json::Json;
 use crate::model::{pieces, Model, Picture, Stay};
 use crate::{mistral, qwen};
-use crate::sampling::{Sampler, Sampling};
+use crate::sampling::{Penalties, Sampler, Sampling};
 use crate::tokenizer::Tokenizer;
 use std::io;
 use std::path::PathBuf;
@@ -150,9 +150,9 @@ fn cannot(body: &Json) -> Result<(), Refusal> {
 
 /// What a request asks for that it is answered without, in words of our own for the log's line (never the request's), so
 /// that whoever looks for a reason finds it: the tools that Anthropic's servers run or know the parameters of, of which the
-/// model is told the name alone; a `thread`, whose earlier messages are Anthropic's to keep; and settings of the draw that
-/// the engine does not have.
-pub(super) fn left_out(body: &Json) -> Vec<&'static str> {
+/// model is told the name alone; a `thread`, whose earlier messages are Anthropic's to keep; settings of the draw that
+/// the engine does not have; a penalty on a reply that does not think; and old thinking left out for a model of `format` that keeps it.
+pub(super) fn left_out(body: &Json, format: Format) -> Vec<&'static str> {
     const OWN: [&str; 10] = ["web_search", "web_fetch", "code_execution", "tool_search_tool", "mcp_toolset", "computer", "bash", "text_editor", "memory", "advisor"];
     let mut out = vec![];
     if let Some(Json::Array(tools)) = body.get("tools") {
@@ -161,7 +161,12 @@ pub(super) fn left_out(body: &Json) -> Vec<&'static str> {
     }
     let number = |key: &str| body.get(key).and_then(Json::number).is_some_and(|n| n != 0.0);
     out.extend(["thread", "mcp_servers", "logit_bias"].into_iter().filter(|key| body.get(key).is_some_and(Json::truthy)));
-    out.extend(["frequency_penalty", "presence_penalty"].into_iter().filter(|key| number(key)));
+    out.extend(["frequency_penalty"].into_iter().filter(|key| number(key)));
+    // NemoChonk-Nano always thinks (`mistral::effort`).
+    let mute = format != Format::Mistral && effort(body) == Ok(Some("none"));
+    let repeats = |key: &&str| number(key) && body.get(key).and_then(Json::number) != Some(1.0);
+    out.extend((mute && (number("presence_penalty") || ["repetition_penalty", "repeat_penalty"].iter().any(repeats))).then_some("a penalty, which acts on the thinking alone"));
+    out.extend((format == Format::Mistral && preserved(body) == Some(false)).then_some("preserve_thinking, which this model's format does not have"));
     out.extend(body.get("thinking").and_then(|t| t.get("budget_tokens")).map(|_| "thinking.budget_tokens"));
     out.extend(effort(body).err());
     out.dedup();
@@ -195,6 +200,36 @@ pub(super) fn effort(body: &Json) -> Result<Option<&'static str>, &'static str> 
         "" | "auto" | "default" => Ok(None),
         _ => Err("an effort that it does not know, so the model's default"),
     }
+}
+
+/// What a request says of old thinking: `preserve_thinking`, a field of its own (Qwen Cloud's) or in its `chat_template_kwargs`
+/// (vLLM's and llama.cpp's), None where it says nothing.
+fn preserved(body: &Json) -> Option<bool> {
+    match body.get("preserve_thinking").or_else(|| body.get("chat_template_kwargs")?.get("preserve_thinking")) {
+        Some(Json::Bool(keep)) => Some(*keep),
+        _ => None,
+    }
+}
+
+/// Whether the thinking of a conversation's earlier replies leaves its prompt: as the request says (`preserved`), else as the engine was
+/// started (KEYHOLE_PRESERVE_THINKING=0). Never in NemoChonk-Nano's format, whose template has no word for it.
+pub(super) fn forgets(body: Option<&Json>, format: Format) -> bool {
+    format != Format::Mistral && !body.and_then(preserved).unwrap_or_else(|| !std::env::var("KEYHOLE_PRESERVE_THINKING").is_ok_and(|v| v == "0"))
+}
+
+/// The person's last message, before which the replies have lost their thinking in the prompt of a request that `forgets`, as Qwen's templates have
+/// it with `preserve_thinking` false; None where all of it stays. Inside a task, from that message on, it stays too. `beside`: a user's text
+/// right behind a tool's result is none of the person's messages. The Messages API gives the two in one message, and the text is
+/// a program's more often than not (a reminder of Claude Code's, the app's ask for a summary): the task goes on, and its thinking with it.
+pub(super) fn old(messages: &[Message], format: Format, body: &Json, beside: bool) -> Option<usize> {
+    if !forgets(Some(body), format) {
+        return None;
+    }
+    let asks = |i: usize| match format {
+        Format::Qwen => qwen::asks(&messages[i]),
+        _ => messages[i].role == Role::User,
+    };
+    (0..messages.len()).rev().find(|&i| asks(i) && !(beside && i > 0 && messages[i - 1].role == Role::Tool))
 }
 
 /// The request's messages and tools, as `format` renders them; text parts joined by nothing, as the templates
@@ -262,8 +297,9 @@ pub type Own<'a> = &'a mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>;
 /// and `Cut` says what that made of it.
 pub fn prompt(tok: &Tokenizer, format: Format, body: &Json, own: Own, short: usize) -> Result<Rendered, String> {
     let (mut messages, tools) = conversation(body, format)?;
-    let mut cut = shorten(&mut messages, short);
-    let prompt = format.render(tok, &messages, &tools, effort(body).unwrap_or(None), answer_format(body), &mut after(own, short, &mut cut.at))?;
+    let (mut cut, old) = (shorten(&mut messages, short), old(&messages, format, body, false));
+    cut.fresh = old.is_some_and(|at| at + 1 == messages.len());
+    let prompt = format.render(tok, &messages, &tools, effort(body).unwrap_or(None), answer_format(body), old.unwrap_or(0), &mut after(own, short, &mut cut.at))?;
     Ok((prompt, tools, cut))
 }
 
@@ -302,6 +338,7 @@ pub(super) struct Request {
     pub(super) at: usize,            // the prompt's tokens before the first step left whole, where a checkpoint is to stay (0: nowhere)
     pub(super) made: Option<Made>,   // what this request shed
     pub(super) unseen: Vec<usize>,   // the request's pictures that the short form no longer shows (`Cut::unseen`)
+    pub(super) fresh: bool,          // old thinking leaves this conversation, and the reply is the first to lose its own (`Cut::fresh`)
     pub(super) asked: Option<Sampling>, // with KEYHOLE_SAMPLING=model, what the request asked for where it differs from the model's
 }
 
@@ -350,11 +387,42 @@ pub fn model_sampling() -> bool {
     std::env::var("KEYHOLE_SAMPLING").is_ok_and(|v| v == "model")
 }
 
+/// The ranges of the penalties: vLLM's for the first, and what weighs a token down or up at all for the second.
+fn presence(p: f64) -> bool {
+    (-2.0..=2.0).contains(&p)
+}
+fn repetition(p: f64) -> bool {
+    p > 0.0 && p <= 2.0
+}
+
+/// The penalties on what a reply's thinking has written before (`Penalties`) that the engine was started with:
+/// KEYHOLE_PRESENCE_PENALTY and KEYHOLE_REPETITION_PENALTY, each none where it is not set, or said to be none where it is out of its range.
+pub fn penalties() -> Penalties {
+    let given = |name: &str, ok: fn(f64) -> bool, none: f64| {
+        let Ok(said) = std::env::var(name) else { return none };
+        said.trim().parse().ok().filter(|&p| ok(p)).unwrap_or_else(|| {
+            eprintln!("{name}={said} is no penalty that the engine takes, and there is none");
+            none
+        })
+    };
+    Penalties { presence: given("KEYHOLE_PRESENCE_PENALTY", presence, 0.0), repetition: given("KEYHOLE_REPETITION_PENALTY", repetition, 1.0) }
+}
+
+/// The penalties in the log's words, behind the draw's other settings; nothing where there are none.
+pub(super) fn penalized(p: Penalties) -> String {
+    let presence = (p.presence != 0.0).then(|| format!(", presence_penalty {}", p.presence));
+    let repetition = (p.repetition != 1.0).then(|| format!(", repetition_penalty {}", p.repetition));
+    match presence.unwrap_or_default() + &repetition.unwrap_or_default() {
+        none if none.is_empty() => none,
+        some => some + " (while it thinks)",
+    }
+}
+
 /// The draw's settings as the model file has them (`general.sampling.*`); where it has none, temperature 1, top_p 1, no
 /// top_k and no min_p.
 pub fn sampling(g: &Gguf) -> Sampling {
     let float = |name: &str, none: f64| g.floats.get(&format!("general.sampling.{name}")).copied().unwrap_or(none);
-    Sampling { temperature: float("temp", 1.0), top_p: float("top_p", 1.0), top_k: g.ints.get("general.sampling.top_k").map(|&k| k as usize), min_p: float("min_p", 0.0) }
+    Sampling { temperature: float("temp", 1.0), top_p: float("top_p", 1.0), top_k: g.ints.get("general.sampling.top_k").map(|&k| k as usize), min_p: float("min_p", 0.0), penalties: Penalties::NONE }
 }
 
 /// The JSON values a request's body may hold for each token of a context (`most_values`). A value of a conversation
@@ -550,9 +618,13 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: Sampling, model
     // A top_k past the vocabulary is the whole vocabulary, which draws what no top_k draws: taken as that, as
     // llama.cpp's sampler cuts it to the tokens it has, and not refused (a client may send any count).
     let top_k = number("top_k")?.map_or(sampling.top_k, |k| (k >= 1.0).then_some(k.min(vocab as f64) as usize));
-    // KEYHOLE_SAMPLING=model: the model's own, whatever the request gave (`model_sampling`); what it asked for, where
-    // that differs, is said in the log (`asked`).
-    let wanted = Sampling { temperature, top_p, top_k, min_p };
+    // A repetition_penalty of 0 is none, as some programs send it, and `repeat_penalty` is llama.cpp's name for it.
+    let presence = within("presence_penalty", number("presence_penalty")?, presence, "at least -2 and at most 2")?.unwrap_or(sampling.penalties.presence);
+    let repeats = number("repetition_penalty")?.or(number("repeat_penalty")?).map(|p| if p == 0.0 { 1.0 } else { p });
+    let repetition = within("repetition_penalty", repeats, repetition, "above 0 and at most 2")?.unwrap_or(sampling.penalties.repetition);
+    // KEYHOLE_SAMPLING=model: the model's own, and the engine's penalties, whatever the request gave (`model_sampling`); what it
+    // asked for, where that differs, is said in the log (`asked`).
+    let wanted = Sampling { temperature, top_p, top_k, min_p, penalties: Penalties { presence, repetition } };
     let asked = (model_sampling && wanted != sampling).then_some(wanted);
     // The reply's limit, by the first of its two names that is given. One past the context is taken, and the reply
     // ends at the context's end; the Messages API refuses it instead (`messages::fits`).
@@ -580,6 +652,7 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: Sampling, model
         at: cut.at,
         made,
         unseen: cut.unseen,
+        fresh: cut.fresh,
         asked,
     })
 }

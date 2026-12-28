@@ -12,7 +12,7 @@ export async function completions({ whole, env, top, folder, IQ4 }) {
     const asked = [], names = async (command, vars) => { asked.push([command, vars]); return [["qwen4-35b-iq4xs", "a"], ["qwen4-35b-q5km", "b"], ["Qwen4-35B-A3B-UD-IQ4_XS", "c"]]; };
     const at = async (line, i = line.length - 1) => (await complete(line, i, names)).map(([word]) => word), commands = COMMANDS.map(c => c.name);
     assert.deepEqual([await at([""]), await at(["st"]), await at(["--json", "st"]), await at(["nothing", ""]), await at([], 0)], [[...commands, "help"], ["status", "stop"], ["status", "stop"], [], [...commands, "help"]]);
-    assert.deepEqual([await at(["-"]), await at(["update", "--"]), await at(["serve", "m", "--p"])], [["--help", "--version"], ["--check", "--quiet", "--json", "--help"], ["--port"]]);
+    assert.deepEqual([await at(["-"]), await at(["update", "--"]), await at(["serve", "m", "--p"])], [["--help", "--version"], ["--check", "--quiet", "--json", "--help"], ["--port", "--presence-penalty"]]);
     assert.deepEqual([await at(["serve", ""]), await at(["serve", "Q"]), await at(["serve", "iq4"]), await at(["serve", "xs"]), await at(["serve", "zz"]), await at(["serve", "m", ""]), await at(["list", ""])],
         [["qwen4-35b-iq4xs", "qwen4-35b-q5km"], ["Qwen4-35B-A3B-UD-IQ4_XS"], ["qwen4-35b-iq4xs"], ["qwen4-35b-iq4xs"], [], [], []]);
     // A flag's value is the shell's to complete, --flag=value of bash's three words among them; the folder given is asked for.

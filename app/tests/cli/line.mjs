@@ -13,6 +13,7 @@ export function line() {
     assert.deepEqual(of(["serve", "m", "--port", "9000", "--ctx=8192", "--lan"]), ["serve", "m", { KEYHOLE_PORT: "9000", KEYHOLE_CTX: "8192" }, ["--lan"], false, false]);
     assert.deepEqual(of(["--json", "--models=a=b", "list"]), ["list", undefined, { KEYHOLE_MODELS: path.resolve("a=b") }, ["--json"], false, false]);
     assert.deepEqual(of(["serve", "m", "--port", "1", "--port", "2"])[2], { KEYHOLE_PORT: "2" });
+    assert.deepEqual(of(["serve", "m", "--presence-penalty", "1.5", "--repetition-penalty=1.05", "--drop-old-thinking"]).slice(2, 4), [{ KEYHOLE_PRESENCE_PENALTY: "1.5", KEYHOLE_REPETITION_PENALTY: "1.05" }, ["--drop-old-thinking"]]);
     assert.deepEqual(of(["serve", "--", "--odd"])[1], "--odd");
     assert.deepEqual([of(["serve", "--ctx", "64k"])[2], of(["serve", "--ctx=256K"])[2], of(["serve", "--ctx", "6k4"])[2]].map(v => v.KEYHOLE_CTX), ["65536", "262144", "6k4"]);
     assert.deepEqual(of(["pull", "m", "--ctx", "8192"]).slice(0, 3), ["pull", "m", { KEYHOLE_CTX: "8192" }], "a value for another command is taken, as before");

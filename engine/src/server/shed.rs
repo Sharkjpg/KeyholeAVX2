@@ -275,6 +275,7 @@ pub struct Cut {
     pub(super) print: u64,         // the conversation up to the end of the last short step, as rendered: what a later request must start as (`Edge`)
     pub(super) unseen: Vec<usize>, // the request's pictures that the short form no longer shows, by their place among those the model sees
     pub(super) at: usize,          // the prompt's tokens before the first step left whole (Qwen; 0 if no step is short or none is whole)
+    pub(super) fresh: bool,        // old thinking is left out (`request::old`) and the last message is the person's: the reply to it is the first whose thinking the next one takes
 }
 
 /// Puts the first `short` steps of a conversation into their short form (the module's documentation). A step

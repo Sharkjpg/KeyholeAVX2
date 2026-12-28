@@ -29,4 +29,4 @@ mod tests;
 pub use markup::{Markup, Shape};
 pub use reader::{Reader, CUT};
 pub use crate::prompt::TOO_LONG;
-pub use template::{effort, effort_in, qwen4exp, render, Template, CLOSE};
+pub use template::{asks, effort, effort_in, qwen4exp, render, Template, CLOSE};

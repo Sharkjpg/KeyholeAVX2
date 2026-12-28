@@ -4,7 +4,7 @@
 //!   POST /v1/chat/completions   messages (roles system, developer, user, assistant with tool_calls, tool
 //!                               with tool_call_id), tools, tool_choice, stream, max_tokens or
 //!                               max_completion_tokens, temperature, top_p, top_k, min_p, seed,
-//!                               reasoning_effort
+//!                               presence_penalty, repetition_penalty, reasoning_effort, preserve_thinking
 //!   GET  /v1/models              the model, with its context's tokens under the names other servers give them
 //!                               (`context_length`, `context_window`, `max_model_len`: clients that plan a
 //!                               conversation by its window read one of them), and with `keyhole`: {context: the
@@ -258,7 +258,7 @@ use door::{Next, To};
 use http::reply;
 use pictures::{Eyes, Look};
 use repeats::Turn;
-use request::{request, Render, Request};
+use request::{forgets, penalized, penalties, request, Render, Request};
 use shed::Edge;
 use wire::{Client, Refusal};
 
@@ -369,7 +369,7 @@ impl Server {
         // A render tokenizes no more text than a prompt of the context could hold (`Tokenizer::bound`).
         let mut tok = Tokenizer::new(g);
         tok.bound(m.ctx());
-        Server { m, tok: Arc::new(tok), format, sampling: sampling(g), model_sampling: model_sampling(), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, start: drawn(), moments: Moments::default(), parked: vec![], live: None, shelf: None, shelves: None, files: vec![] }
+        Server { m, tok: Arc::new(tok), format, sampling: Sampling { penalties: penalties(), ..sampling(g) }, model_sampling: model_sampling(), vocab: g.tokens.clone(), name, held: vec![], turns: vec![], eyes: None, pictured: vec![], shed: None, edge: Edge::default(), served: 0, start: drawn(), moments: Moments::default(), parked: vec![], live: None, shelf: None, shelves: None, files: vec![] }
     }
 
     /// The engine failed while it wrote the reply to `id` (a read of the drive, the GPU, a parked conversation taken back:
@@ -414,7 +414,7 @@ impl Server {
 
     /// Answers the requests for the model that come through `door`, one at a time, until the process is stopped.
     pub fn run(&mut self, door: Door) -> io::Result<()> {
-        let Sampling { temperature: t, top_p: p, top_k: k, min_p } = self.sampling;
+        let Sampling { temperature: t, top_p: p, top_k: k, min_p, penalties } = self.sampling;
         // The checkpoints' memory made before the first request, not in its read and the next seven's (`checkpoints_ahead`).
         let t0 = Instant::now();
         let bytes = self.m.checkpoints_ahead();
@@ -422,7 +422,10 @@ impl Server {
             eprintln!("the checkpoints' memory made: {:.0} MB of RAM in {:.1} ms", bytes as f64 / 1e6, 1e3 * t0.elapsed().as_secs_f64());
         }
         let whose = if self.model_sampling { "whatever a request says (KEYHOLE_SAMPLING=model)" } else { "unless a request says otherwise" };
-        eprintln!("serving {} on http://{}/v1, a context of {} tokens; {whose}, temperature {t}, top_p {p:.2}, top_k {k:?}{}", self.name, door.at, self.m.ctx(), if min_p > 0.0 { format!(", min_p {}", min_p as f32) } else { String::new() });
+        eprintln!("serving {} on http://{}/v1, a context of {} tokens; {whose}, temperature {t}, top_p {p:.2}, top_k {k:?}{}{}", self.name, door.at, self.m.ctx(), if min_p > 0.0 { format!(", min_p {}", min_p as f32) } else { String::new() }, penalized(penalties));
+        if forgets(None, self.format) {
+            eprintln!("  old thinking: left out of a chat at each new message, which then reads what stands behind it again (KEYHOLE_PRESERVE_THINKING=0)");
+        }
         // Where other programs reach it, and where the settings of some coding tools are written down.
         eprintln!("  other programs: OpenAI's API at http://{0}/v1, Anthropic's at http://{0}, no API key needed; the settings for VS Code, Cline, Continue, Aider, OpenCode and Claude Code are in docs/other-tools.md", door.at);
         if door.lan {

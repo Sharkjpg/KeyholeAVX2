@@ -564,7 +564,7 @@ try {
     const refused = [[{ name: "PATH", value: "C:/evil" }], [{ name: "NODE_OPTIONS", value: "--require=x" }], [{ name: "LD_PRELOAD", value: "x.so" }], [{ name: "KEYHOLE_CTX", value: "8" }], [{ name: "KEYHOLE_SPARE_GB", value: "0.5" }], [{ name: "KEYHOLE_TEXT", value: "1" }],
         [{ name: "KEYHOLE_WRITTEN", value: "0; touch x" }], [{ name: "KEYHOLE_WRITTEN", value: "$(touch x)" }], [{ name: "KEYHOLE_WRITTEN", value: "a b" }], "KEYHOLE_WRITTEN=0", [{ name: "keyhole_written", value: "0" }]];
     for (const value of refused) assert.strictEqual((await post("/api/app/settings", { set: { switches: value } })).status, 400, JSON.stringify(value));
-    for (const set of [{ ramGb: ramMost(os.totalmem()) + 1 }, { ramGb: 20.5 }, { vramGb: 9.3 }, { spareGb: 0.3 }, { spareGb: 1.25 }, { think: -1 }, { waitShare: 2 }, { port: 80 }, { head: "no" }, { models: "relative" }, { shed: "8192 $(touch x)" }, { lora: "relative.gguf" }, { lora: other }, { lan: "yes" }, { lanKey: "short" }, { lanKey: "a key with spaces in it" }]) assert.strictEqual((await post("/api/app/settings", { set })).status, 400, JSON.stringify(set));
+    for (const set of [{ ramGb: ramMost(os.totalmem()) + 1 }, { ramGb: 20.5 }, { vramGb: 9.3 }, { spareGb: 0.3 }, { spareGb: 1.25 }, { think: -1 }, { presence: 2.5 }, { presence: 0.33 }, { repetition: 0.9 }, { preserve: 0 }, { waitShare: 2 }, { port: 80 }, { head: "no" }, { models: "relative" }, { shed: "8192 $(touch x)" }, { lora: "relative.gguf" }, { lora: other }, { lan: "yes" }, { lanKey: "short" }, { lanKey: "a key with spaces in it" }]) assert.strictEqual((await post("/api/app/settings", { set })).status, 400, JSON.stringify(set));
     assert.deepStrictEqual([state.app.settings.switches, state.app.settings.ramGb, fs.existsSync(mark)], [[], JSON.parse(before).ramGb, false]); // the RAM as the first run settled it
     // Each reaches the engine through the scripts: as a variable of its process, or as a flag after the mode's own; and
     // only at a start of a mode whose engine takes it (app/settings.mjs, `only`). Every such setting set at once here.
@@ -574,9 +574,9 @@ try {
     const adapter = path.join(models, "an-adapter.gguf");
     fs.writeFileSync(adapter, "");
     const every = [{ name: "KEYHOLE_KV16", value: "1" }, { name: "KEYHOLE_KVRAM", value: "0" }, { name: "KEYHOLE_MMA_FLOATS", value: "1" }, { name: "KEYHOLE_TURN", value: "1" }, { name: "KEYHOLE_WRITTEN", value: "0" }, { name: "KEYHOLE_SHED_PIN", value: "0" }, { name: "KEYHOLE_SSD_LOG", value: "ssd.log" }];
-    assert.strictEqual((await post("/api/app/settings", { set: { models, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, head: false, vision: false, draft: 4, waitHeaviest: 2, waitShare: 0.16, shed: 8192, shedWhole: 3, lora: adapter, switches: every, lan: true } })).status, 200);
+    assert.strictEqual((await post("/api/app/settings", { set: { models, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, presence: 1.5, repetition: 1.05, preserve: false, head: false, vision: false, draft: 4, waitHeaviest: 2, waitShare: 0.16, shed: 8192, shedWhole: 3, lora: adapter, switches: every, lan: true } })).status, 200);
     // A start's flags after the model and its warm-up, and which of the settings' variables its engine's process had.
-    const NAMES = ["KEYHOLE_RAM_GB", "KEYHOLE_THINK", "KEYHOLE_HEAD", "KEYHOLE_VISION", "KEYHOLE_SHED", "KEYHOLE_SHED_WHOLE", "KEYHOLE_LORA", ...every.map(sw => sw.name)];
+    const NAMES = ["KEYHOLE_RAM_GB", "KEYHOLE_THINK", "KEYHOLE_PRESENCE_PENALTY", "KEYHOLE_REPETITION_PENALTY", "KEYHOLE_PRESERVE_THINKING", "KEYHOLE_HEAD", "KEYHOLE_VISION", "KEYHOLE_SHED", "KEYHOLE_SHED_WHOLE", "KEYHOLE_LORA", ...every.map(sw => sw.name)];
     const given = start => [start.args.slice(2).join(" ").replace(/--vision .*?mmproj-Qwen3\.8-Flash-Next-Q8_0\.gguf/, "--vision MMPROJ"), NAMES.filter(name => name in start.env)];
     const but = (...names) => NAMES.filter(name => !names.includes(name));
     const between = Date.now(); // and a reset of the GPU while no engine ran, said at this start: its line opens the engine's log
@@ -589,6 +589,7 @@ try {
     await post("/api/app/reset-seen"); // Dismiss on its notice
     await until(s => s.app.reset.list.length === 0, "the notice of the reset put away");
     let set = starts().at(-1);
+    assert.deepStrictEqual([set.env.KEYHOLE_PRESENCE_PENALTY, set.env.KEYHOLE_REPETITION_PENALTY, set.env.KEYHOLE_PRESERVE_THINKING], ["1.5", "1.05", "0"]);
     assert.deepStrictEqual([...given(set), set.env.KEYHOLE_THINK, set.env.KEYHOLE_WRITTEN, set.env.KEYHOLE_SPARE_GB, set.env.KEYHOLE_LORA, set.args[0].startsWith(models)],
         [`--ctx 32768 --ram-gb 20 --vram-gb 9 --draft 4 --port ${free} --ctx 32768 --shed 8192 --shed-whole 3`, but("KEYHOLE_KVRAM", "KEYHOLE_MMA_FLOATS", "KEYHOLE_TURN"), "1536", "0", "2", fs.realpathSync.native(adapter), true]); // no head, no pictures, no never-waiting flag
     assert.strictEqual(state.app.stale, false);

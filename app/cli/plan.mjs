@@ -100,6 +100,9 @@ export function choices(start, { flags = {}, env = process.env, settings: kept, 
     const { KEYHOLE_RAM_GB: ram, KEYHOLE_RAM_ROOMS: rooms } = ramVars(file, pc, ctx, vars, loads);
     if (vars.KEYHOLE_RAM_GB != null) checked("KEYHOLE_RAM_GB", ADVANCED.ramGb, +ram); // a figure given; this PC's own may be less (an integrated GPU that holds every expert)
     checked("KEYHOLE_PORT", ADVANCED.port, +(vars.KEYHOLE_PORT ?? 8080));
+    // A penalty that the engine does not take it would pass over with a line in its log.
+    checked("KEYHOLE_PRESENCE_PENALTY", ADVANCED.presence, +(vars.KEYHOLE_PRESENCE_PENALTY ?? 0));
+    checked("KEYHOLE_REPETITION_PENALTY", ADVANCED.repetition, +(vars.KEYHOLE_REPETITION_PENALTY ?? 1));
     Object.assign(vars, { KEYHOLE_MODELS: path.resolve(KEYHOLE, vars.KEYHOLE_MODELS || "models"), KEYHOLE_CTX: String(ctx), ...(ram != null && { KEYHOLE_RAM_GB: String(ram) }), ...(rooms && { KEYHOLE_RAM_ROOMS: rooms }) });
     return { vars, flags: set.flags };
 }

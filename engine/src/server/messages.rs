@@ -113,7 +113,7 @@ impl Server {
             let kept = self.kept(&r.prompt, &r.marks);
             eprintln!("{id}: before its read, ms: the body parsed {:.1}, the conversation rendered into {size} tokens {:.1}, {kept} of them kept {:.2}", 1e3 * parsed, 1e3 * read, 1e3 * t2.elapsed().as_secs_f64());
         }
-        let left = left_out(&body);
+        let left = left_out(&body, self.format);
         if !left.is_empty() {
             eprintln!("{id}: answered without what the engine has not: {}", left.join(", "));
         }

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **Penalties for thinking that goes round in circles** ([issue #48](https://github.com/iTroy0/Keyhole/issues/48)): `presence_penalty` and `repetition_penalty` of a request are taken, where they were left out, and `KEYHOLE_PRESENCE_PENALTY` and
+  `KEYHOLE_REPETITION_PENALTY` set them for every request. They act on what a reply's thinking has written already and nowhere else: an answer, a file and a call are drawn as before
+  ([docs/modes.md](docs/modes.md#thinking-that-goes-round-in-circles)). Off by default, and then not a bit of the output changes.
+- **Old thinking can leave a chat** ([issue #48](https://github.com/iTroy0/Keyhole/issues/48)): `preserve_thinking` `false`, which was passed over without a word, or `KEYHOLE_PRESERVE_THINKING=0`. At each new message the thinking before it goes from the prompt, as the templates of
+  Qwen4-35B-A3B and Qwen3.8-Flash-Next have it; answers, calls, results and the thinking of the task that goes on stay. It has two prices, less thinking on follow-up questions and a longer read at each new message ([docs/modes.md](docs/modes.md#old-thinking)). Kept by default, as before.
+
+### The app (`app/`)
+
+- **Three settings under Replies**: Presence penalty, Repetition penalty and Keep old thinking, each with the makers' own value as its default ([docs/app.md](docs/app.md#settings)). `keyhole-cli serve` takes them too, and has `--presence-penalty`, `--repetition-penalty` and `--drop-old-thinking`.
+
 ## 0.1.30 (2026-12-28)
 
 ### The engine (`engine/`)

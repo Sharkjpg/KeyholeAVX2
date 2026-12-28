@@ -1,6 +1,9 @@
 //! The next token from the logits: the most likely one, or a draw with temperature, top-k, top-p
 //! and min-p from a generator of our own, so that one seed gives one conversation.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 /// The most likely token and its logit; of equal logits the last, as the fold this replaces
 /// gave it (`max_by` over the enumerated logits by `total_cmp`, one float at a time).
 pub fn most_likely(logits: &[f32]) -> (u32, f32) {
@@ -186,12 +189,14 @@ fn number(state: u64) -> f64 {
 /// numbers come from. A drafter that knows the number a token will be drawn with can propose the
 /// token its own distribution gives that number, in the sampler's way (`pick`): where its
 /// distribution is the model's, that is the token drawn.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Draws {
     temperature: f64,
     top_p: f64,
     top_k: usize,
     state: u64,
+    /// The penalties, where they act on these draws (`Sampler::wrote`): taken off the logits a draw is given, the model's as a drafter's.
+    lowers: Option<Lowers>,
 }
 
 impl Draws {
@@ -204,17 +209,35 @@ impl Draws {
         self.temperature
     }
 
+    /// How far what penalties take can bring a logit down that a draw weighs (0: none act). None: as far as the logit says, or it may rise.
+    pub fn falls(&self) -> Option<f64> {
+        self.lowers.as_ref().map_or(Some(0.0), |l| l.penalties.falls())
+    }
+
     /// The same after `n` draws.
-    pub fn skip(mut self, n: usize) -> Draws {
-        self.state = self.state.wrapping_add((n as u64).wrapping_mul(GAMMA));
-        self
+    pub fn skip(&self, n: usize) -> Draws {
+        Draws { state: self.state.wrapping_add((n as u64).wrapping_mul(GAMMA)), ..self.clone() }
+    }
+
+    /// The same draws, by their same numbers, once `tokens` stand in the text too: where penalties act they count them, as the sampler
+    /// does before it draws behind them.
+    pub fn after(&self, tokens: &[u32]) -> Draws {
+        let mut draws = self.clone();
+        if let Some(l) = draws.lowers.as_mut().filter(|_| !tokens.is_empty()) {
+            Arc::make_mut(&mut l.thought).extend(tokens);
+        }
+        draws
     }
 
     /// The token the `k`-th next draw (from 1) takes from a vocabulary's `logits`: the sampler's own
     /// draw, `k` - 1 draws on.
     pub fn pick_logits(&self, k: usize, logits: &[f32]) -> u32 {
         let state = self.state.wrapping_add((k as u64 - 1).wrapping_mul(GAMMA));
-        Sampler { temperature: self.temperature, top_p: self.top_p, top_k: self.top_k, min_p: 0.0, state }.pick(logits)
+        let mut sampler = Sampler { state, ..Sampler::new(Some(self.temperature), Some(self.top_p), Some(self.top_k), 0) };
+        if let Some(l) = &self.lowers {
+            (sampler.lowers, sampler.penalizes) = (l.clone(), true);
+        }
+        sampler.pick_row(Row { logits, few: None }).0
     }
 
     /// The token the `k`-th next draw (from 1) takes among `candidates` (token, logit), done as
@@ -248,8 +271,14 @@ impl Draws {
     }
 
     /// The tokens of a vocabulary's `logits` that a draw weighs, with their logits: the places
-    /// `Sampler::pick_and_best` weighs, so that `probabilities` of them is the draw's distribution.
+    /// `Sampler::pick_and_best` weighs, so that `probabilities` of them is the draw's distribution. (Where penalties act, the places are
+    /// those of the row without what they take, and the logits still the vocabulary's: `weighed` lowers them.)
     pub fn candidates(&self, logits: &[f32]) -> Vec<(u32, f32)> {
+        let (own, mut lowered) = (logits, vec![]);
+        let logits = match &self.lowers {
+            Some(l) => l.row(own, &mut lowered),
+            None => own,
+        };
         let places = match (self.top_k > 0).then(|| drawn_in_one_pass(logits, self.temperature, self.top_k, 1e-4 * self.temperature)).flatten() {
             Some((_, _, places)) => places,
             None => {
@@ -261,7 +290,7 @@ impl Draws {
                 at_least(logits, floor)
             }
         };
-        places.into_iter().map(|i| (i, logits[i as usize])).collect()
+        places.into_iter().map(|i| (i, own[i as usize])).collect()
     }
 
     /// Three numbers in [0, 1) of the `k`-th next draw's (from 1) own, apart from the one it is
@@ -276,6 +305,8 @@ impl Draws {
     /// order it goes through them (the heaviest first, of equal weights the lower token), each with
     /// its weight, and their mass, after top-k and then top-p as `Sampler::draw` has them.
     fn weighed(&self, candidates: &[(u32, f32)]) -> (Vec<(u32, f64)>, f64) {
+        let lowered = self.lowers.as_ref().map(|l| l.few(candidates));
+        let candidates = lowered.as_deref().unwrap_or(candidates);
         let top = candidates.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
         let mut floor = top as f64 - 25.0 * self.temperature;
         if self.top_k > 0 && candidates.len() >= self.top_k {
@@ -336,6 +367,55 @@ pub fn rejected(p: &[(u32, f64)], q: &[(u32, f64)], x: u32, a: f64, r: f64) -> u
     }
 }
 
+/// What a token loses in the draw that the reply's thinking has written before (`Sampler::wrote`), however often: its logit is
+/// divided by `repetition` where it is above zero and multiplied by it where it is below, then `presence` is taken from it, in
+/// the order and the form that vLLM and llama.cpp have for the two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Penalties {
+    pub presence: f64,   // 0: none
+    pub repetition: f64, // 1: none
+}
+
+impl Penalties {
+    pub const NONE: Penalties = Penalties { presence: 0.0, repetition: 1.0 };
+
+    /// The logit `l` of a token written before.
+    fn on(self, l: f32) -> f32 {
+        let l = l as f64;
+        (if l > 0.0 { l / self.repetition } else { l * self.repetition } - self.presence) as f32
+    }
+
+    /// How far a logit can fall, whatever it is: by the presence penalty, where that is all there is. None: no bound is known without the
+    /// logit, or it may rise.
+    fn falls(self) -> Option<f64> {
+        (self.repetition == 1.0 && self.presence >= 0.0).then_some(self.presence)
+    }
+}
+
+/// The penalties and the tokens they act on, those that the reply's thinking has written.
+#[derive(Clone, Debug)]
+struct Lowers {
+    penalties: Penalties,
+    thought: Arc<HashSet<u32>>, // the draws ahead (`Draws`) have it too, for the pass they are told to
+}
+
+impl Lowers {
+    /// These tokens' logits with the penalties taken off.
+    fn few(&self, few: &[(u32, f32)]) -> Vec<(u32, f32)> {
+        few.iter().map(|&(t, l)| (t, if self.thought.contains(&t) { self.penalties.on(l) } else { l })).collect()
+    }
+
+    /// The same of a whole row, in `lowered`.
+    fn row<'a>(&self, logits: &[f32], lowered: &'a mut Vec<f32>) -> &'a [f32] {
+        lowered.clear();
+        lowered.extend_from_slice(logits);
+        for &t in self.thought.iter() {
+            lowered[t as usize] = self.penalties.on(lowered[t as usize]);
+        }
+        lowered
+    }
+}
+
 /// The settings a reply is drawn at, as a model file gives them or a request asks for them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sampling {
@@ -343,11 +423,13 @@ pub struct Sampling {
     pub top_p: f64,
     pub top_k: Option<usize>,
     pub min_p: f64, // 0: none
+    pub penalties: Penalties,
 }
 
 impl Sampling {
     pub fn sampler(self, seed: u64) -> Sampler {
-        Sampler::new(Some(self.temperature), Some(self.top_p), self.top_k, seed).with_min_p(self.min_p)
+        let lowers = Lowers { penalties: self.penalties, thought: Arc::default() };
+        Sampler { lowers, ..Sampler::new(Some(self.temperature), Some(self.top_p), self.top_k, seed).with_min_p(self.min_p) }
     }
 }
 
@@ -357,6 +439,9 @@ pub struct Sampler {
     top_k: usize, // 0: no limit
     min_p: f64,   // 0: none
     state: u64,   // splitmix64
+    lowers: Lowers,
+    penalizes: bool,   // the next pick is of the thinking, and the penalties act on it
+    lowered: Vec<f32>, // a row with them taken off, its memory kept from pick to pick
 }
 
 impl Sampler {
@@ -365,7 +450,7 @@ impl Sampler {
     /// most likely token too.
     pub fn new(temperature: Option<f64>, top_p: Option<f64>, top_k: Option<usize>, seed: u64) -> Sampler {
         let greedy = (temperature.is_none() && top_p.is_none() && top_k.is_none()) || temperature == Some(0.0);
-        Sampler { temperature: if greedy { 0.0 } else { temperature.unwrap_or(1.0) }, top_p: top_p.unwrap_or(1.0), top_k: top_k.unwrap_or(0), min_p: 0.0, state: seed }
+        Sampler { temperature: if greedy { 0.0 } else { temperature.unwrap_or(1.0) }, top_p: top_p.unwrap_or(1.0), top_k: top_k.unwrap_or(0), min_p: 0.0, state: seed, lowers: Lowers { penalties: Penalties::NONE, thought: Arc::default() }, penalizes: false, lowered: vec![] }
     }
 
     /// With min-p `p` (0: none; at most 1): before the temperature, only the tokens stay that are at least `p` times as
@@ -378,6 +463,22 @@ impl Sampler {
     /// The least logit that min-p leaves in a draw where the greatest is `top`.
     fn min_logit(&self, top: f32) -> f64 {
         if self.min_p > 0.0 { top as f64 + self.min_p.ln() } else { f64::NEG_INFINITY }
+    }
+
+    /// The reply has written `token`, behind which it is in its thinking or not. In the thinking the penalties count the
+    /// token and act on the next pick; an answer and a call are drawn as without them, for a name, a path and a file's
+    /// text repeat what stands before them by right.
+    pub fn wrote(&mut self, token: u32, thinking: bool) {
+        self.penalizes = thinking && self.lowers.penalties != Penalties::NONE;
+        if self.penalizes {
+            Arc::make_mut(&mut self.lowers.thought).insert(token);
+        }
+    }
+
+    /// Whether the next pick weighs other logits than the model's: penalties act on it (`wrote`). A pass that was told its draws where they
+    /// did decides a token by those (`Qwen4::decided`), which is none for a pick behind the thinking's end, and the other way round.
+    pub fn penalizes(&self) -> bool {
+        self.penalizes
     }
 
     /// Whether it always takes the most likely token.
@@ -394,20 +495,23 @@ impl Sampler {
     /// What its next draws will be (`Draws`), where it draws. It takes one number a token
     /// (`pick_and_best`), so the k-th next token is drawn with the k-th next number. None with a min-p,
     /// which `Draws` has not: no draft is judged by a rule that is not the sampler's, and the GPU sends every
-    /// logit (qwen4/few.rs).
+    /// logit (qwen4/few.rs). Where penalties act on the next pick they have them, as for a reply that goes on thinking.
     pub fn draws(&self) -> Option<Draws> {
-        (!self.greedy() && self.min_p <= 0.0).then_some(self.ahead())
+        (!self.greedy() && self.min_p <= 0.0).then(|| Draws { lowers: self.penalizes.then(|| self.lowers.clone()), ..self.ahead() })
     }
 
+    /// Its draws of logits as they are given.
     fn ahead(&self) -> Draws {
-        Draws { temperature: self.temperature, top_p: self.top_p, top_k: self.top_k, state: self.state }
+        Draws { temperature: self.temperature, top_p: self.top_p, top_k: self.top_k, state: self.state, lowers: None }
     }
 
     /// How far below a position's greatest logit those can lie that a pick weighs (`pick_and_best`), with something to spare for the rounding: a
-    /// row's few that hold all of them give the pick that the row gives.
-    pub fn reach(&self) -> f64 {
+    /// row's few that hold all of them give the pick that the row gives. None: penalties act on the next pick that say no bound, and it may
+    /// ask for any.
+    pub fn reach(&self) -> Option<f64> {
+        let falls = if self.penalizes { self.lowers.penalties.falls()? } else { 0.0 };
         let min_p = if self.min_p > 0.0 { -self.min_p.ln() } else { f64::INFINITY };
-        0.01 + if self.greedy() { 0.0 } else { min_p.min(25.0 * self.temperature) }
+        Some(falls + 0.01 + if self.greedy() { 0.0 } else { min_p.min(25.0 * self.temperature) })
     }
 
     pub fn pick(&mut self, logits: &[f32]) -> u32 {
@@ -417,6 +521,22 @@ impl Sampler {
     /// `pick_and_best` of a position's `row`: among the few where the GPU sent those alone, the same token by the same
     /// number (`Draws::pick`).
     pub fn pick_row(&mut self, row: Row) -> (u32, u32) {
+        if !self.penalizes {
+            return self.picked(row);
+        }
+        // The same draw, of the row with the penalties taken off. A row's few are asked for with room for what the penalties take
+        // (`reach`, `Draws::falls`); not in the pass in whose midst a reply begins to think, whose few are weighed as they are.
+        if let Some(few) = row.few {
+            return self.picked(Row { few: Some(&self.lowers.few(few)), ..row });
+        }
+        let mut lowered = std::mem::take(&mut self.lowered);
+        let picked = self.picked(Row { logits: self.lowers.row(row.logits, &mut lowered), few: None });
+        self.lowered = lowered;
+        picked
+    }
+
+    /// `pick_row` of the logits as they are given.
+    fn picked(&mut self, row: Row) -> (u32, u32) {
         let Some(few) = row.few else { return self.pick_and_best(row.logits) };
         let best = most_likely_of(few);
         if self.greedy() {
@@ -496,7 +616,7 @@ mod tests {
         let logits: Vec<f32> = [0.1f32, 1.0, 0.01, 0.5, 1e-18, 0.25].iter().map(|w| w.ln() + 7.0).collect();
         let few: Vec<(u32, f32)> = logits.iter().enumerate().rev().map(|(i, &l)| (i as u32, l)).collect();
         let drawn = |t: f64, top_p: f64, top_k: Option<usize>, min_p: f64| {
-            let settings = Sampling { temperature: t, top_p, top_k, min_p };
+            let settings = Sampling { temperature: t, top_p, top_k, min_p, penalties: Penalties::NONE };
             let (mut whole, mut row) = (settings.sampler(3), settings.sampler(3));
             let mut picks: Vec<u32> = (0..3000).map(|_| {
                 let pick = whole.pick_and_best(&logits);
@@ -518,12 +638,114 @@ mod tests {
         assert_eq!((drawn(1.0, 0.9, None, 0.2), drawn(1.0, 0.6, None, 0.3), drawn(1.0, 0.98, None, 0.09)), (vec![1, 3, 5], vec![1], vec![0, 1, 3, 5]));
         assert_eq!(drawn(1.0, 0.9, Some(3), 0.3), [1, 3]);
         // The best of equal ones, with a min-p of 1: all of them.
-        let mut ties = Sampling { temperature: 1.0, top_p: 1.0, top_k: None, min_p: 1.0 }.sampler(1);
+        let mut ties = Sampling { temperature: 1.0, top_p: 1.0, top_k: None, min_p: 1.0, penalties: Penalties::NONE }.sampler(1);
         assert!((0..200).map(|_| ties.pick(&[2.0, 1.9, 2.0])).fold([0; 3], |mut n, t| { n[t as usize] += 1; n }).iter().zip([true, false, true]).all(|(&n, some)| (n > 0) == some));
         // Without one the draws are those of a sampler that never heard of it, and only then are they known ahead.
         let (mut with, mut without) = (Sampler::new(Some(1.0), Some(0.95), Some(4), 8).with_min_p(0.0), Sampler::new(Some(1.0), Some(0.95), Some(4), 8));
         assert!((0..100).all(|_| with.pick(&logits) == without.pick(&logits)));
         assert!(with.draws().is_some() && with.with_min_p(0.005).draws().is_none());
+    }
+
+    /// The penalties on what the thinking has written: each token's logit by vLLM's and llama.cpp's arithmetic, however often it
+    /// stood there; the pick is the draw of that row, by the same numbers, of a whole row and of its tokens given one by one; and
+    /// outside the thinking, or before it wrote anything, there is none.
+    #[test]
+    fn penalties_act_on_what_the_thinking_wrote() {
+        let one = Penalties { presence: 0.5, repetition: 1.25 };
+        assert_eq!([one.on(2.0), one.on(-1.0), one.on(0.0), one.on(f32::NEG_INFINITY)], [1.1, -1.75, -0.5, f32::NEG_INFINITY]);
+        let mut state = 31u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let mut moved = 0;
+        for round in 0..60 {
+            let penalties = [Penalties { presence: 1.5, repetition: 1.0 }, Penalties { presence: 0.0, repetition: 1.3 }, Penalties { presence: -0.5, repetition: 0.9 }][round % 3];
+            let settings = |penalties| Sampling { temperature: [0.0, 0.7, 1.0][round % 3], top_p: [0.95, 1.0][round % 2], top_k: [Some(20), None][round / 3 % 2], min_p: [0.0, 0.01][round / 6 % 2], penalties };
+            let (mut whole, mut few, mut plain, mut none) = (settings(penalties).sampler(4), settings(penalties).sampler(4), settings(Penalties::NONE).sampler(4), settings(Penalties::NONE).sampler(4));
+            let vocab = 40 + next() % 500;
+            let mut wrote = vec![];
+            for step in 0..40 {
+                let logits: Vec<f32> = (0..vocab).map(|_| (next() % 301) as f32 * 0.05 - 5.0).collect();
+                let pairs: Vec<(u32, f32)> = (0..).zip(logits.iter().copied()).collect();
+                // It thinks for thirty tokens, and what it wrote then weighs nothing in the ten behind them.
+                let mut lowered = logits.clone();
+                if step <= 30 {
+                    wrote.iter().for_each(|&t: &u32| lowered[t as usize] = penalties.on(logits[t as usize]));
+                }
+                let pick = whole.pick_row(Row { logits: &logits, few: None });
+                assert_eq!(pick, plain.pick_and_best(&lowered), "round {round}, step {step}");
+                assert_eq!(few.pick_row(Row { logits: &[], few: Some(&pairs) }), pick, "round {round}, step {step}");
+                moved += (none.pick_and_best(&logits) != pick) as usize;
+                assert_eq!(whole.penalizes(), step > 0 && step <= 30);
+                for s in [&mut whole, &mut few, &mut none] {
+                    s.wrote(pick.0, step < 30);
+                }
+                if !wrote.contains(&pick.0) {
+                    wrote.push(pick.0);
+                }
+            }
+            assert!(!none.penalizes());
+        }
+        assert!(moved > 100, "the penalties move picks: {moved}");
+    }
+
+    /// A pass that is told the draws ahead while penalties act: at each of its positions they are the sampler's own once the tokens
+    /// between are written, of a whole row and of the few that lie as far below the k-th largest as the draw may look (`Draws::falls`,
+    /// qwen4/few.rs); the distribution its drafts are judged by is that of the row with the penalties taken off; and `reach` holds all of it.
+    #[test]
+    fn the_draws_ahead_have_the_penalties() {
+        let mut state = 57u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let mut moved = 0;
+        for round in 0..90 {
+            let penalties = [Penalties { presence: 1.5, repetition: 1.0 }, Penalties { presence: 0.4, repetition: 1.2 }, Penalties { presence: -1.0, repetition: 1.0 }][round % 3];
+            let (temperature, top_p, k) = ([0.7, 1.0][round % 2], [0.95, 1.0][round / 2 % 2], [20, 5, 64][round / 4 % 3]);
+            let settings = Sampling { temperature, top_p, top_k: Some(k), min_p: 0.0, penalties };
+            let (mut s, mut by_few) = (settings.sampler(round as u64), settings.sampler(round as u64));
+            for _ in 0..next() % 300 {
+                let t = next() % 900;
+                s.wrote(t, true);
+                by_few.wrote(t, true);
+            }
+            s.wrote(0, true);
+            by_few.wrote(0, true);
+            let (ahead, falls, reach) = (s.draws().expect("it draws"), [Some(1.5), None, None][round % 3], s.reach());
+            assert_eq!((ahead.falls(), reach.is_some()), (falls, falls.is_some()));
+            let mut run = vec![];
+            for at in 1..=5 {
+                let logits: Vec<f32> = (0..900).map(|_| (next() % 4001) as f32 * 0.004 - 6.0).collect();
+                let all: Vec<(u32, f32)> = (0..).zip(logits.iter().copied()).collect();
+                let draws = ahead.after(&run);
+                let pick = draws.pick_logits(at, &logits);
+                assert_eq!(draws.pick(at, &all).0, pick, "round {round}, position {at}");
+                // The distribution, by draws that know no penalties, of the row they were taken off.
+                let mut lowered = vec![];
+                let plain = Draws { lowers: None, ..draws.clone() };
+                let of = plain.probabilities(&plain.candidates(s.lowers.row(&logits, &mut lowered)));
+                assert_eq!((draws.probabilities(&draws.candidates(&logits)), draws.probabilities(&all)), (of.clone(), of), "round {round}, position {at}");
+                if let (Some(falls), Some(reach)) = (falls, reach) {
+                    let mut most = logits.clone();
+                    most.sort_by(|a, b| b.total_cmp(a));
+                    let down_to = |floor: f64| all.iter().copied().filter(|c| c.1 as f64 >= floor).collect::<Vec<_>>();
+                    let few = down_to(most[k - 1] as f64 - (0.01 + falls + 1e-4 * temperature));
+                    assert_eq!((draws.pick(at, &few).0, by_few.pick_row(Row { logits: &[], few: Some(&few) }).0), (pick, pick), "round {round}, position {at}: {} of 900", few.len());
+                    assert!(few.len() < 700 && down_to(most[0] as f64 - reach).len() >= draws.candidates(&logits).len());
+                    by_few.wrote(pick, true);
+                }
+                moved += (plain.pick_logits(at, &logits) != pick) as usize;
+                assert_eq!(s.pick_row(Row { logits: &logits, few: None }).0, pick, "round {round}, position {at}");
+                s.wrote(pick, true);
+                run.push(pick);
+            }
+            // Behind the thinking's end they are the sampler's plain ones.
+            s.wrote(run[0], false);
+            assert!(s.draws().unwrap().lowers.is_none() && s.draws().unwrap().falls() == Some(0.0));
+        }
+        assert!(moved > 100, "the penalties move picks: {moved}");
     }
 
     /// `most_likely` against the fold it replaced, on logits with ties, zeros of both signs,
@@ -566,18 +788,18 @@ mod tests {
         for temperature in [0.0, 0.05, 0.2, 0.7, 1.0, 2.0] {
             for (top_p, top_k) in [(1.0, None), (0.9, None), (0.95, Some(20)), (1.0, Some(1))] {
                 for min_p in [0.0, 0.001, 0.005, 0.1, 1.0] {
-                    let settings = Sampling { temperature, top_p, top_k, min_p };
+                    let settings = Sampling { temperature, top_p, top_k, min_p, penalties: Penalties::NONE };
                     let (mut whole, mut few) = (settings.sampler(3), settings.sampler(3));
                     for _ in 0..20 {
                         let logits: Vec<f32> = (0..60 + next() % 900).map(|_| (next() % 801) as f32 * 0.05 - 20.0).collect(); // some are equal
-                        let floor = logits.iter().copied().fold(f32::MIN, f32::max) as f64 - few.reach();
+                        let floor = logits.iter().copied().fold(f32::MIN, f32::max) as f64 - few.reach().unwrap();
                         let near: Vec<(u32, f32)> = (0..).zip(logits.iter().copied()).filter(|l| l.1 as f64 >= floor).collect();
                         assert_eq!(few.pick_row(Row { logits: &[], few: Some(&near) }), whole.pick_and_best(&logits), "{settings:?}");
                     }
                 }
             }
         }
-        let reach = |temperature, min_p| (Sampling { temperature, top_p: 1.0, top_k: None, min_p }.sampler(1).reach() * 100.0).round();
+        let reach = |temperature, min_p| (Sampling { temperature, top_p: 1.0, top_k: None, min_p, penalties: Penalties::NONE }.sampler(1).reach().unwrap() * 100.0).round();
         assert_eq!([reach(0.0, 0.0), reach(1.0, 0.0), reach(0.1, 0.005), reach(1.0, 0.005), reach(2.0, 0.005)], [1.0, 2501.0, 251.0, 531.0, 531.0]);
     }
 

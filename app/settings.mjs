@@ -219,6 +219,13 @@ export const ADVANCED = {
         says: "The GPU memory the engine leaves free when it starts (KEYHOLE_SPARE_GB); it stays free while the engine runs. 0.6 GB is what 1.2 left once a session's first reply was written, before the engine made at its load the memory a session takes later. A browser's first seconds with a video page take 1.2 GB; beside an engine that left 0.5 GB, another program could take 1.07 GB before the engine's memory was moved out and its writing stalled. Each GB more is a GB fewer of experts in VRAM: 1.2 against 0.6 holds 340 experts fewer of the 4-bit-experts file." },
     think: { group: "Replies", label: "Thinking cap", unit: "tokens", min: 0, max: 32768, step: 256, by: "half of a reply's room", restart: true, check: whole(0, 32768, "the cap"),
         says: "A cap on a reply's thinking at every effort (KEYHOLE_THINK); the engine closes the thinking there. 0: none. Unset, a reply thinks up to half of its room, the rest left to act: the model's makers set no cap of their own, and the effort only tells the model how hard to think." },
+    // The two penalties act on a reply's thinking alone (the engine's `Sampler::wrote`), whatever a program asks, as the model's other sampling does.
+    presence: { group: "Replies", label: "Presence penalty", min: 0, max: 2, step: 0.05, default: 0, restart: true, check: between(0, 2, 0.05, "the presence penalty"),
+        says: "For thinking that goes round in circles: 0 is off, 1.5 is the value to try. A word the model has already used in this reply's thinking then becomes a little less likely there. In another project's test of Qwen4-35B-A3B, 1.5 together with a thinking cap ended endless thinking, where less did not. It may put a stray Chinese word into the thinking, and thinking is written about 7% slower. Answers, files and tool calls are written as without it (KEYHOLE_PRESENCE_PENALTY)." },
+    repetition: { group: "Replies", label: "Repetition penalty", min: 1, max: 1.5, step: 0.01, default: 1, restart: true, check: between(1, 1.5, 0.01, "the repetition penalty"),
+        says: "Another way to the same end: 1 is off, 1.05 is the value to try. Use this one or the presence penalty, not both. Here it depends on how sure the model is of a word how much less likely it becomes. In our test with a word that got stuck, 1.05 helped as much as a presence penalty of 1.5; for thinking that goes round in circles only that one has been counted. Answers, files and tool calls are written as without it (KEYHOLE_REPETITION_PENALTY)." },
+    preserve: { group: "Replies", label: "Keep old thinking", kind: "bool", default: true, only: ONLY.served, restart: true, check: yes("keeping old thinking"),
+        says: "Off, each new message of yours takes the thinking before it out of the chat: more room in a long chat, but the model then skips thinking more often on follow-up questions. Each new message also reads the last task again first, some 7 seconds for 14,000 tokens on the reference PC, a minute after a long one. Answers, tool calls and their results stay, and so does all thinking inside the task it works on. On is the default and the makers' own (KEYHOLE_PRESERVE_THINKING)." },
     head: { group: "Exact mode", label: "Drafting head", only: ONLY.drafts, kind: "bool", default: true, restart: true, check: yes("the drafting head"),
         says: "The model's own head drafts tokens for the model to check, so an exact mode writes the same text faster: Flash-Next 22% in a scripted session at temperature 0, Qwen4-35B-A3B 78 to 80 tok/s for 72 on a code reply. Off: its VRAM goes to experts (Flash-Next's head takes 2.3 GB, 847 experts' room). The never-waiting modes have a switch of their own.",
         saysAlone: "The model's own head drafts up to three tokens, which the model checks in one pass: the same text, written faster, the most in code and in calls of tools. Used where its file is. Off: its VRAM goes to experts." },
@@ -263,6 +270,9 @@ export function launch(set, word) {
     if (s.ramGb != null) env.KEYHOLE_RAM_GB = String(s.ramGb);
     if (s.spareGb != null) env.KEYHOLE_SPARE_GB = String(s.spareGb);
     if (s.think != null) env.KEYHOLE_THINK = String(s.think);
+    if (s.presence) env.KEYHOLE_PRESENCE_PENALTY = String(s.presence);
+    if (s.repetition != null && s.repetition !== 1) env.KEYHOLE_REPETITION_PENALTY = String(s.repetition);
+    if (s.preserve === false) env.KEYHOLE_PRESERVE_THINKING = "0";
     if (s.head === false || s.headNever === false) env.KEYHOLE_HEAD = "0";
     if (s.vision === false) env.KEYHOLE_VISION = "0";
     if (s.port != null) env.KEYHOLE_PORT = String(s.port);

@@ -59,13 +59,13 @@ try {
 
     // 3. The settings, every one set away from its default: this start gets those that every start takes (the pictures' switch is one), those of every exact mode
     // and the drafting head's switch, and none that is for the other families; the others get what they got.
-    const set = { saved: true, savedGb: 30, shed: 8192, shedWhole: 3, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, head: false, headNever: false, draft: 4, vision: false, waitHeaviest: 2, waitShare: 0.16, port: 8099, models: "M", lora: "F.gguf", lora35: "Q.gguf",
+    const set = { saved: true, savedGb: 30, shed: 8192, shedWhole: 3, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, presence: 1.5, repetition: 1.1, preserve: false, head: false, headNever: false, draft: 4, vision: false, waitHeaviest: 2, waitShare: 0.16, port: 8099, models: "M", lora: "F.gguf", lora35: "Q.gguf",
         switches: SWITCHES.map(sw => ({ name: sw.name, value: "1" })) };
-    assert.deepStrictEqual(launch(set, WORD), { env: { KEYHOLE_RAM_GB: "20", KEYHOLE_SPARE_GB: "2", KEYHOLE_THINK: "1536", KEYHOLE_HEAD: "0", KEYHOLE_VISION: "0", KEYHOLE_PORT: "8099", KEYHOLE_SAVED_GB: "30", KEYHOLE_MODELS: "M", KEYHOLE_PARK: "1", KEYHOLE_SAMPLING: "1", KEYHOLE_SSD_LOG: "1" }, flags: ["--vram-gb", "9"] });
+    assert.deepStrictEqual(launch(set, WORD), { env: { KEYHOLE_RAM_GB: "20", KEYHOLE_SPARE_GB: "2", KEYHOLE_THINK: "1536", KEYHOLE_PRESENCE_PENALTY: "1.5", KEYHOLE_REPETITION_PENALTY: "1.1", KEYHOLE_HEAD: "0", KEYHOLE_VISION: "0", KEYHOLE_PORT: "8099", KEYHOLE_SAVED_GB: "30", KEYHOLE_MODELS: "M", KEYHOLE_PARK: "1", KEYHOLE_SAMPLING: "1", KEYHOLE_SSD_LOG: "1" }, flags: ["--vram-gb", "9"] });
     assert.deepStrictEqual([...Object.entries(ADVANCED), ...SWITCHES.map(sw => [sw.name, sw])].filter(([, x]) => x.only?.words.includes(WORD)).map(([name]) => name), ["saved", "savedGb", "head", "KEYHOLE_PARK"]);
     for (const [word, lora, park, more] of [["qwen4-35b-iq4xs", "Q.gguf", "1", ["--draft", "4"]], ["qwen", "F.gguf", undefined, ["--wait-heaviest", "2", "--wait-share", "0.16"]]]) {
         const got = launch(set, word);
-        assert.deepStrictEqual([got.env.KEYHOLE_LORA, got.env.KEYHOLE_SHED, got.env.KEYHOLE_VISION, got.env.KEYHOLE_HEAD, got.env.KEYHOLE_PARK, got.env.KEYHOLE_RAM_GB, got.env.KEYHOLE_THINK, got.flags], [lora, "8192", "0", "0", park, "20", "1536", ["--vram-gb", "9", ...more]], word);
+        assert.deepStrictEqual([got.env.KEYHOLE_LORA, got.env.KEYHOLE_SHED, got.env.KEYHOLE_VISION, got.env.KEYHOLE_HEAD, got.env.KEYHOLE_PARK, got.env.KEYHOLE_RAM_GB, got.env.KEYHOLE_THINK, got.env.KEYHOLE_PRESENCE_PENALTY, got.env.KEYHOLE_PRESERVE_THINKING, got.flags], [lora, "8192", "0", "0", park, "20", "1536", "1.5", "0", ["--vram-gb", "9", ...more]], word);
     }
 
     // 4. chat.sh's word gives the engine what the app gives it: the same line, and the same variables (its engine here a

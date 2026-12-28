@@ -100,11 +100,13 @@ impl Format {
 
     /// The prompt of a conversation in tokens, up to where the model starts writing. `effort`: the reasoning effort in the
     /// APIs' words, `none` for no thinking, and None where the request says nothing of it. `answer`: what the request asks
-    /// its answer to be (`request::answer_format`), for a template that has a place for it. `own`: the model's own tokens for
+    /// its answer to be (`request::answer_format`), for a template that has a place for it. `old`: how many of the first messages
+    /// have lost their thinking (`request::old`), for a template that knows of it. `own`: the model's own tokens for
     /// a turn (`request::Own`).
-    pub fn render(self, tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Option<&str>, answer: Option<&Json>, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(self, tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Option<&str>, answer: Option<&Json>, old: usize, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
         match self.template() {
-            Some(template) => qwen::render(tok, template, messages, tools, qwen::effort_in(template, effort)?, own),
+            Some(template) => qwen::render(tok, template, messages, tools, qwen::effort_in(template, effort)?, old, own),
             None => mistral::render(tok, messages, tools, mistral::effort(effort)?, answer.and_then(mistral::schema).as_ref(), own),
         }
     }

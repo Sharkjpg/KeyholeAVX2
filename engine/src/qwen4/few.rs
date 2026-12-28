@@ -9,10 +9,13 @@
 //! margin is more than the 1e-4 temperatures below the k-th largest down to which sampling.rs's draw
 //! weighs tokens (`pick_and_best`, `Draws::pick`). So the most likely token, the k largest logits,
 //! every token the draw weighs and their order are those of the whole row, and a token left out,
-//! below them all, is weighed by neither. A caller that may read every logit (k = 0: `step`, a
-//! batch, a pass whose caller forces tokens) has every row written whole, as before.
+//! below them all, is weighed by neither. Where the draw takes a presence penalty off the tokens
+//! written before, the k-th largest falls by that at most, and the margin is that much more
+//! (`Draws::falls`). A caller that may read every logit (k = 0: `step`, a batch, a pass whose caller
+//! forces tokens, a penalty whose fall has no bound) has every row written whole, as before.
 
 use super::*;
+use crate::sampling::Draws;
 
 /// Whether the logits are sent into RAM as few as the caller's pick needs (KEYHOLE_FEW=1); off
 /// unless asked, and only for a checking run in one piece (KEYHOLE_HALVES=0), which leaves its
@@ -36,9 +39,9 @@ pub(super) struct Few {
     pub(super) at: *const u32,
     #[allow(dead_code)] // kept: the GPU writes `at` into it
     pub(super) held: Buffer,
-    /// What the next run asks (`Qwen4::few_ask`): k (0 for every row) and the caller's temperature.
+    /// What the next run asks (`Qwen4::few_ask`): k (0 for every row) and how far below the k-th logit the caller's draw weighs tokens.
     pub(super) k: usize,
-    pub(super) temperature: f64,
+    pub(super) below: f64,
     /// The places of `Qwen4::logits` the last run's pairs set, and whether a row of it was whole.
     set: Vec<usize>,
     whole: bool,
@@ -52,7 +55,7 @@ pub(super) struct Few {
 
 impl Few {
     pub(super) fn new(ask: Buffer, held: Buffer, at: *const u32) -> Few {
-        Few { ask, at, held, k: 0, temperature: 0.0, set: vec![], whole: true, pairs: vec![], counted: [0; 4], checked: [0; 2] }
+        Few { ask, at, held, k: 0, below: 0.0, set: vec![], whole: true, pairs: vec![], counted: [0; 4], checked: [0; 2] }
     }
 }
 
@@ -60,9 +63,8 @@ impl Qwen4 {
     /// Before a run's first submission: what its output sends into RAM (`ask`).
     pub(super) fn few_ask(&self) {
         if let Some(few) = &self.few {
-            // Below the k-th logit, the draw weighs tokens down to 1e-4 temperatures (sampling.rs
-            // `pick_and_best`); those rows are sent too, with 0.01 to spare for the threshold's rounding.
-            let margin = (0.01 + 1e-4 * few.temperature) as f32;
+            // The rows the draw weighs below the k-th logit are sent too, with 0.01 to spare for the threshold's rounding.
+            let margin = (0.01 + few.below) as f32;
             let words = [few.k as u32, margin.to_bits(), 0, 0];
             // Safety: four u32 are 16 bytes.
             self.gpu.queue.write_buffer(&few.ask, 0, unsafe { std::slice::from_raw_parts(words.as_ptr() as *const u8, 16) });
@@ -73,9 +75,11 @@ impl Qwen4 {
     /// (`draws`); else 0, every row whole. Set back after the pass (`few_done`).
     pub(super) fn few_for(&mut self, most_likely: bool) {
         if let Some(few) = &mut self.few {
-            (few.k, few.temperature) = match (most_likely, &self.draws) {
+            // Down to 1e-4 temperatures below the k-th logit (sampling.rs `pick_and_best`), once penalties are taken off.
+            let below = |d: &Draws| d.falls().map(|falls| falls + 1e-4 * d.temperature());
+            (few.k, few.below) = match (most_likely, self.draws.as_ref().and_then(|d| Some((d.top_k(), below(d)?)))) {
                 (true, _) => (1, 0.0),
-                (false, Some(d)) if (1..=MOST_K).contains(&d.top_k()) => (d.top_k(), d.temperature()),
+                (false, Some((k, below))) if (1..=MOST_K).contains(&k) => (k, below),
                 _ => (0, 0.0),
             };
         }
@@ -85,7 +89,7 @@ impl Qwen4 {
     /// (a prompt's batch reads its last position's logits whole).
     pub(super) fn few_done(&mut self) {
         if let Some(few) = &mut self.few {
-            (few.k, few.temperature) = (0, 0.0);
+            (few.k, few.below) = (0, 0.0);
         }
         self.few_ask();
     }
@@ -139,7 +143,7 @@ impl Qwen4 {
     /// KEYHOLE_FEW=check: each of the `wanted` positions' most likely token, and with `draws` the
     /// draws a pass's picks and guess make there, from the few (`logits`, and the pairs) against
     /// the whole rows the run also copied into RAM (`whole`).
-    pub(super) fn few_check(&mut self, wanted: usize, whole: &[f32], draws: Option<crate::sampling::Draws>) {
+    pub(super) fn few_check(&mut self, wanted: usize, whole: &[f32], draws: Option<Draws>) {
         let vocab = self.vocab;
         let few = self.few.as_mut().expect("asked for");
         for t in 0..wanted {

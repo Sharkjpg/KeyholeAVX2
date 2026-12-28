@@ -355,6 +355,9 @@ first group from its settings, and a terminal can set any.
 | `KEYHOLE_SPARE_GB` | the engine | the GPU memory the engine leaves free for other programs, in GB (below) | 0.5 in the engine; the scripts and the app set 0.6 |
 | `KEYHOLE_LORA` | the engine | one LoRA adapter in llama.cpp's GGUF format, merged at the load; an adapter is made for one model's tensors, and `chat.sh` leaves out a Flash-Next one on a Qwen4-35B-A3B word ([modes.md](modes.md), "A LoRA adapter") | none |
 | `KEYHOLE_THINK` | the engine | a cap on a reply's thinking, in tokens; `0`: none | half of the reply's room ([modes.md](modes.md), "Effort") |
+| `KEYHOLE_PRESENCE_PENALTY` | the engine (`engine serve`) | -2 to 2: what each token that a reply's thinking has written already loses of its logit there; answers, files and calls are drawn without it ([modes.md](modes.md#thinking-that-goes-round-in-circles)) | `0`: none |
+| `KEYHOLE_REPETITION_PENALTY` | the engine (`engine serve`) | above 0 and at most 2: what such a token's logit is divided by (multiplied, where it is below zero), in the same place | `1`: none |
+| `KEYHOLE_PRESERVE_THINKING` | the engine (`engine serve`), for Qwen4-35B-A3B and Flash-Next | `0`: at each new message of the person's, the thinking of the replies before it leaves the prompt, for requests that do not say otherwise (`preserve_thinking`, [other-tools.md](other-tools.md#what-a-request-may-ask); [modes.md](modes.md#old-thinking)) | kept, as the models' makers have it |
 | `KEYHOLE_PORT` | `code.sh`, the app | the engine's port | 8080 |
 | `KEYHOLE_LAN_KEY` | the engine (`engine serve`) | a key of 16 characters or more: the engine then also answers the programs of the network's other devices that send it, over plain HTTP ([other-tools.md](other-tools.md), "From another device on the network"); the app's setting and `keyhole-cli serve --lan` make one | unset: this PC's programs only |
 | `KEYHOLE_LAN_AT` | the engine (`engine serve`), with `KEYHOLE_LAN_KEY` | this PC's addresses, separated by commas, that the network's other devices are let in on; a connection to another of its addresses is closed unread. The app sets it to the addresses of the home or office network, and gives the engine the new ones as they change ([other-tools.md](other-tools.md), "Which of this PC's addresses") | unset: every address of the PC |
@@ -574,7 +577,7 @@ It takes these flags and no others: `--ctx` (1 to 262,144), `--ram-gb`, `--vram-
 before anything loads, by its name: `--no-wait` and what goes with it, `--mtp`, `--no-mtp`, `--draft`, `--sure`,
 `--vision`, `--ple`, `--shed`, `--batch`, `--still`, `--moves`, `--trades`. So are the variables `KEYHOLE_LORA`, `KEYHOLE_MIX`
 and `KEYHOLE_FIXED8`. `KEYHOLE_PARK`, `KEYHOLE_SAVED`,
-`KEYHOLE_SPARE_GB`, `KEYHOLE_LOOKUP`, `KEYHOLE_THINK`, `KEYHOLE_SAMPLING`, `KEYHOLE_SIMD`, `KEYHOLE_LAN_KEY`, `KEYHOLE_TIMES` and `KEYHOLE_TURNS` work as for the others; the
+`KEYHOLE_SPARE_GB`, `KEYHOLE_LOOKUP`, `KEYHOLE_THINK`, `KEYHOLE_PRESENCE_PENALTY`, `KEYHOLE_REPETITION_PENALTY`, `KEYHOLE_SAMPLING`, `KEYHOLE_SIMD`, `KEYHOLE_LAN_KEY`, `KEYHOLE_TIMES` and `KEYHOLE_TURNS` work as for the others; the
 switches that set how the Qwen models' kernels run (the second table above) change nothing here. `keyhole-engine tune` takes it ([above](#tune-for-this-card));
 `KEYHOLE_PRODUCT_SHAPES` gives the shapes that it would find.
 

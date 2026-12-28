@@ -979,7 +979,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
                 run < tokens
             })?;
         } else {
-            m.draws = draws.map(|d| d.skip(written.len()));
+            m.draws = draws.as_ref().map(|d| d.skip(written.len()));
             m.write(token, &mut |row, decided| {
                 run += 1;
                 if run < tokens {

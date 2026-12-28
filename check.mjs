@@ -77,7 +77,7 @@ function run(file, a, { env, seconds = SECONDS } = {}) {
 }
 const say = (ok, what, s, more = "") => console.log(`  ${ok ? "ok  " : "FAIL"} ${what}${s == null ? "" : `, ${s < 10 ? s.toFixed(1) : Math.round(s)} s`}${more}`);
 /** The lines of a failure worth reading: from its first error on, or its last ones. */
-const tail = (out, n = 30) => { const lines = out.trimEnd().split(/\r?\n/), at = lines.findIndex(l => /Error|error(\[|:)|FAILED|panicked/.test(l)); return (at < 0 ? lines.slice(-n) : lines.slice(at, at + n)).map(l => "       " + l.slice(0, 400)).join("\n"); };
+const tail = (out, n = 30) => { const lines = out.trimEnd().split(/\r?\n/), at = lines.findIndex(l => /Error|error(\[|:)|FAILED|panicked at/.test(l)); return (at < 0 ? lines.slice(-n) : lines.slice(at, at + n)).map(l => "       " + l.slice(0, 400)).join("\n"); };
 const one = async (what, file, a, options) => { const r = await run(file, a, options); say(r.ok, what, r.s, r.ok ? "" : "\n" + tail(r.out)); return r; };
 const cargo = (what, a) => one(what, "cargo", [...a, "--release", "--locked"]);
 

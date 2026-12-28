@@ -12,7 +12,7 @@ fn written(nemo: &mut Nemo, settings: Sampling, looks: bool, count: usize, draft
     let (mut sampler, vocab) = (settings.sampler(5), nemo.shape.vocab);
     let (mut said, mut next, mut seen) = (vec![], 3, [0; 2]);
     while said.len() < count {
-        nemo.reach = looks.then(|| sampler.reach());
+        nemo.reach = looks.then(|| sampler.reach().unwrap());
         let run = [&[next][..], &drafts(said.len())].concat();
         nemo.check(&run, &mut |row| {
             assert!(row.few.map_or(row.logits.len() == vocab, |few| !few.is_empty()));
@@ -31,7 +31,7 @@ fn the_same_reply(small: &Small, how: Opening) -> [usize; 2] {
     let mut nemo = small.open(how, (4, 8, 0));
     nemo.lookup = None;
     let (mut next, mut all) = (any(52, 1 << 16), [0; 2]);
-    let settings = |temperature, top_p, top_k, min_p| Sampling { temperature, top_p, top_k, min_p };
+    let settings = |temperature, top_p, top_k, min_p| Sampling { temperature, top_p, top_k, min_p, penalties: crate::sampling::Penalties::NONE };
     for (settings, looks_near) in [
         (settings(0.0, 1.0, None, 0.0), true),
         (settings(1.0, 1.0, None, 0.005), true),

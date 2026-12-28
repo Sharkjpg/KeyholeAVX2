@@ -799,11 +799,12 @@ impl Profile {
 }
 
 impl Qwen4 {
-    /// `write`'s pass, with `pick` asked of the run's output at a position (`logits` or `best`).
-    pub(super) fn pass(&mut self, token: u32, pick: &mut dyn FnMut(&Qwen4, usize) -> (u32, bool)) -> io::Result<()> {
+    /// `write`'s pass, with `pick` asked of the run's output (`logits` or `best`) at the position behind the drafts that the text has
+    /// taken so far, which it is given.
+    pub(super) fn pass(&mut self, token: u32, pick: &mut dyn FnMut(&Qwen4, &[u32]) -> (u32, bool)) -> io::Result<()> {
         if self.head.is_none() || self.draft == 0 {
             self.step(token)?;
-            pick(self, 0);
+            pick(self, &[]);
             return Ok(());
         }
         let sums = self.times.as_ref().map(|t| (t.gpu, t.cpu, t.head, t.around, t.moving, t.unnamed));
@@ -830,7 +831,7 @@ impl Qwen4 {
             self.pass_step = false;
             done?;
             let picking = Instant::now();
-            picked.push(pick(self, 0).0);
+            picked.push(pick(self, &[]).0);
             let (picking, back) = (picking.elapsed().as_secs_f64(), Instant::now());
             if !behind() {
                 self.head_run(self.pos, &[], 0, false, Some(0), 1);
@@ -840,7 +841,7 @@ impl Qwen4 {
         } else {
             self.step_inner(&run, true, true)?;
             let (mut kept, picking) = (1, Instant::now());
-            while let (next, true) = pick(self, kept - 1) {
+            while let (next, true) = pick(self, &run[1..kept]) {
                 picked.push(next);
                 if kept == run.len() || run[kept] != next {
                     break;
@@ -875,7 +876,7 @@ impl Qwen4 {
             p.single = run.len() == 1; // the next pass's first step comes after a step
         }
         if let Some(t) = &mut self.times {
-            let (logits, vocab, draws) = (&self.logits, self.vocab, self.draws);
+            let (logits, vocab, draws) = (&self.logits, self.vocab, self.draws.as_ref());
             let pairs = self.few.as_ref().map(|few| &few.pairs).filter(|pairs| !pairs.is_empty());
             // Where every draft of the pass was the head's (KEYHOLE_REJECT off): what the same drafts
             // keep on average and how many positions the run would check, by the engine's rule (the
@@ -916,7 +917,7 @@ impl Qwen4 {
                 if let (Some(_), Some(draws)) = (step.written, draws) {
                     let (row, all) = (step.depth - 1, |row: usize| draws.candidates(&logits[row * vocab..][..vocab]));
                     let few = pairs.and_then(|pairs| pairs.get(row));
-                    step.kept = Some(few.map_or_else(|| times::kept_on_average(&draws, &step.ten, step.best, &all(row)), |few| times::kept_on_average(&draws, &step.ten, step.best, few)));
+                    step.kept = Some(few.map_or_else(|| times::kept_on_average(draws, &step.ten, step.best, &all(row)), |few| times::kept_on_average(draws, &step.ten, step.best, few)));
                 }
                 t.steps.push(step);
             }
@@ -1241,7 +1242,7 @@ impl Qwen4 {
     /// from the head's ten with the number it will draw with (`Draws::pick`), for
     /// `Times::couple_report`.
     fn couple_note(&mut self, depth: usize, best: u32, p: f64) {
-        let (Some(t), Some(draws)) = (self.times.as_mut(), self.draws) else { return };
+        let (Some(t), Some(draws)) = (self.times.as_mut(), &self.draws) else { return };
         let (coupled, margin) = draws.pick(depth, &self.head_ten);
         t.steps_now.push(Couple { depth, made: false, p, best, coupled, margin, u: draws.number(depth), written: None, ten: self.head_ten.clone(), kept: None, call: self.sampled, copy: false });
     }
@@ -1254,7 +1255,7 @@ impl Qwen4 {
     /// on from `best`. Whether a step drafts at all depends on the head's ten and the tokens before
     /// only, never on the model's distribution, which keeps the token written distributed as that.
     fn reject_draft(&mut self, made: usize, best: u32) -> u32 {
-        let Some(draws) = self.draws.filter(|_| reject()) else { return best };
+        let Some(draws) = self.draws.as_ref().filter(|_| reject()) else { return best };
         let q = draws.probabilities(&self.head_ten);
         let x = crate::sampling::drawn(&q, draws.own_numbers(made + 1)[0]);
         self.rejecting.resize(made, None);
@@ -1262,16 +1263,18 @@ impl Qwen4 {
         x
     }
 
-    /// With KEYHOLE_REJECT, the token written after the run's position `at` where the draft there was
+    /// With KEYHOLE_REJECT, the token written after the run's position behind its first `drafts`, which the text
+    /// has taken, where the draft there was
     /// drawn from the head's distribution q (`reject_draft`), from the run's `logits`: the draft x,
     /// kept with probability min(1, p(x) / q(x)), else a token drawn from max(p - q, 0) made a
     /// distribution (`sampling::rejected`), each with a number of the position's own; p the
     /// distribution the caller's draw takes its token from there (`Draws::candidates`, or the pairs
-    /// few.rs sent, which hold every token the draw weighs). None where the position is drawn as
-    /// without the switch.
-    pub(super) fn decided(&self, at: usize, logits: &[f32]) -> Option<u32> {
+    /// few.rs sent, which hold every token the draw weighs; `Draws::after` the drafts). None where the
+    /// position is drawn as without the switch.
+    pub(super) fn decided(&self, drafts: &[u32], logits: &[f32]) -> Option<u32> {
+        let at = drafts.len();
         let (x, _, q) = self.rejecting.get(at)?.as_ref()?;
-        let draws = self.draws?;
+        let draws = self.draws.as_ref()?.after(drafts);
         let [_, a, r] = draws.own_numbers(at + 1);
         Some(crate::sampling::rejected(&self.drawn_from(&draws, at, logits), q, *x, a, r))
     }
@@ -1723,7 +1726,7 @@ impl Qwen4 {
     /// (`Draws::pick_logits`) from `logits`, the run's as `step_inner` reads them: the caller's own
     /// picks where it draws so, where the GPU's most likely token is what a draw takes at some 87% of
     /// passes.
-    pub(super) fn guess_drawn(&mut self, tokens: &[u32], checked: bool, draws: crate::sampling::Draws, logits: &[f32]) {
+    pub(super) fn guess_drawn(&mut self, tokens: &[u32], checked: bool, draws: &crate::sampling::Draws, logits: &[f32]) {
         let vocab = self.vocab;
         // From each position's pairs where the logits came into RAM as few (few.rs): the same draw
         // as from the whole row (`Draws::pick`), which they hold every token of that it weighs.
@@ -1731,17 +1734,18 @@ impl Qwen4 {
         let rows = pairs.map_or(logits.len() / vocab, |pairs| pairs.len());
         // With KEYHOLE_REJECT, where the draft was drawn from the head's distribution, the token
         // its rule writes there (`decided`).
-        let pick = |k: usize, t: usize| {
-            self.decided(t, logits).unwrap_or_else(|| match pairs {
-                Some(pairs) => draws.pick(k, &pairs[t]).0,
-                None => draws.pick_logits(k, &logits[t * vocab..][..vocab]),
+        let pick = |drafts: &[u32]| {
+            let t = drafts.len();
+            self.decided(drafts, logits).unwrap_or_else(|| match pairs {
+                Some(pairs) => draws.after(drafts).pick(t + 1, &pairs[t]).0,
+                None => draws.after(drafts).pick_logits(t + 1, &logits[t * vocab..][..vocab]),
             })
         };
         let mut kept = 1;
-        let mut token = pick(1, 0);
+        let mut token = pick(&[]);
         while kept < tokens.len() && token == tokens[kept] && kept + 1 <= rows {
             kept += 1;
-            token = pick(kept, kept - 1);
+            token = pick(&tokens[1..kept]);
         }
         if kept < tokens.len() && token == tokens[kept] {
             return self.guess_let_go(tokens.len(), checked); // no pass's run: its logits stop short of its positions

@@ -9,7 +9,8 @@
 //! token it takes for its own. It speaks the format its vocabulary has the marks of: Qwen's, or NemoChonk-Nano's
 //! (`«[THINK]Hm.[/THINK]Hello.»`), where nothing ends a call but the next one. Where its text begins a call it gives a second and a third token too, far below what a draw takes:
 //! what stands behind the call, or the end of its turn, and a full stop. If the server writes the second, the call is passed
-//! over.
+//! over. Where a test says so (`Script::tempted`) each other token has a second too, `~`, a little below it: what a penalty on the
+//! token brings out, behind which the text goes on where it was.
 
 use super::Format;
 use crate::gguf::{self, Gguf};
@@ -19,7 +20,7 @@ use crate::sampling::Row;
 use crate::tokenizer::Tokenizer;
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,6 +32,7 @@ pub struct Script {
     pub fails: AtomicUsize,   // the pass of the next reply that fails, from 1; 0: none does
     pub written: AtomicUsize, // the tokens written since the start, the server's own among them
     pub held: Mutex<String>,  // the context as text, after the last run
+    pub tempted: AtomicBool,  // a second token stands 1 below each that it writes
 }
 
 pub struct Scripted {
@@ -68,6 +70,7 @@ impl Scripted {
         let next = self.says.front().copied().unwrap_or(self.end);
         match next == self.call {
             true => vec![(next, 0.0), (self.says.get(self.called()).copied().unwrap_or(self.end), -100.0), (self.tok.encode(".")[0], -200.0)],
+            false if self.script.tempted.load(Relaxed) => vec![(next, 0.0), (self.tok.encode("~")[0], -1.0)],
             false => vec![(next, 0.0)],
         }
     }
@@ -81,7 +84,7 @@ impl Scripted {
     /// `token` is run: its text goes on behind it.
     fn wrote(&mut self, token: u32) {
         let weighed = self.weighs();
-        if weighed[0].0 != token && weighed.get(1).is_some_and(|c| c.0 == token) {
+        if weighed[0].0 == self.call && weighed[0].0 != token && weighed.get(1).is_some_and(|c| c.0 == token) {
             self.says.drain(..self.called());
         }
         if self.says.front() == Some(&token) {

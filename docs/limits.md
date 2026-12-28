@@ -171,7 +171,7 @@ of this page.
   and top-k 20 with thinking on, which is what the model file carries and the server uses, and temperature 0.7, top-p
   0.8, top-k 20 and a presence penalty of 1.5 with thinking off (`https://huggingface.co/Qwen/Qwen3.8-Flash-Next`,
   "Best Practices"; [prior-art.md](prior-art.md), "Sampling for code"). Where a request names none, the server draws
-  with the file's values in both cases, and it has no presence penalty.
+  with the file's values in both cases, and its presence penalty acts on thinking alone ([modes.md](modes.md#thinking-that-goes-round-in-circles)), so that with thinking off there is none.
 - **A call whose value quotes the template's closer** (a whole call shown in a file, a closer written twice) cannot be
   told from its end. Such a call goes out with arguments that are not JSON, so that no client runs it: Claude Code
   2.1.332 tells the model to send it again, and the chat window tells it to write the file in parts. Other clients

@@ -116,8 +116,9 @@ pub(super) fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>,
 /// first `short` steps are in the short form (`shed::shorten`; 0: the conversation as it was sent).
 pub(in crate::server) fn prompt(tok: &Tokenizer, format: Format, body: &Json, own: Own, short: usize) -> Result<Rendered, String> {
     let (mut messages, tools) = conversation(body, format)?;
-    let mut cut = shorten(&mut messages, short);
-    let prompt = format.render(tok, &messages, &tools, request::effort(body).unwrap_or(None), request::answer_format(body), &mut after(own, short, &mut cut.at))?;
+    let (mut cut, old) = (shorten(&mut messages, short), request::old(&messages, format, body, true));
+    cut.fresh = old.is_some_and(|at| at + 1 == messages.len());
+    let prompt = format.render(tok, &messages, &tools, request::effort(body).unwrap_or(None), request::answer_format(body), old.unwrap_or(0), &mut after(own, short, &mut cut.at))?;
     Ok((prompt, tools, cut))
 }
 

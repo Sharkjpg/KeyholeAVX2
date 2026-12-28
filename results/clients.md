@@ -13,6 +13,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - A client that goes ends the prompt's read, and the context keeps what was read ([gone](#a-client-that-goes-ends-the-prompts-read-2026-12-08)).
 - The app sends a request again whose connection failed with no answer, and its log says why it failed ([lost](#one-lost-connection-ended-a-turn-2026-12-26)).
 - Outside the model a served request costs the server 2 to 3 ms ([its share](reading.md#what-a-served-request-costs-outside-its-read-and-its-reply-2026-12-10)).
+- A request's penalties act on what its reply's thinking has written, and cost 5 to 7% of the speed there; `preserve_thinking` `false` leaves old thinking out at each new message ([both](#penalties-on-repeated-thinking-and-old-thinking-left-out-2026-12-28)).
 - Rendering a history's old steps short (`--shed`) is off in the app and the launchers unless set ([the shed](#stale-parts-of-a-history-leave-the-prompt-engine-serve---shed-2026-11-27)).
 
 ## What a coding client asks of the engine
@@ -1639,6 +1640,62 @@ ended (`app/host/engine-link.mjs`). Nothing is done twice by it, since a count c
 says what the system gave as the reason, and how a turn failed; the engine's log says it where a connection could not be taken or got no thread
 (`engine/src/server/door.rs`). The check: a scripted engine that breaks off the next one, two or four connections
 (`node app/tests/host.mjs`): the turn goes on past one and two, and ends on the note after four.
+
+### Penalties on repeated thinking, and old thinking left out (2026-12-28)
+
+What [issue #48](https://github.com/iTroy0/Keyhole/issues/48) asked for: a request's `presence_penalty` and `repetition_penalty`, on what the reply's thinking has written, and
+`preserve_thinking` `false` ([modes.md](../docs/modes.md#thinking-that-goes-round-in-circles)). Tried on UD-IQ4_XS as the app starts it, exact, at a context of 131,072
+(temperature 1, top-p 0.95, top-k 20), each reply with a seed of its own (`results/cache/lead/issue48/trial.mjs`, not in git; the requests are described here).
+
+**A word that sticks.** [A public case](https://huggingface.co/datasets/isbcd/qwen4-35b-a3b-zhuanmen-loop-repro), a request of 6,893 tokens from a coding session: the thinking stands right before the word 专门,
+which the model may then write without end. The request was given with that thinking behind it, 7,176 tokens, by a field of the server that is not kept, and went on for 120
+tokens, 80 times for each setting, half of them in each of two starts of the engine:
+
+| Presence penalty | Repetition penalty | the word twice in a row or more | six times or more | its longest run |
+|---|---|---|---|---|
+| 0 | 1 | 26 | 5 | 120, the whole reply |
+| 0.5 | 1 | 22 | 5 | 101 |
+| 1 | 1 | 17 | 2 | 14 |
+| 1.5 | 1 | 19 | 0 | 5 |
+| 0 | 1.05 | 19 | 0 | 3 |
+| 0 | 1.1 | 13 | 0 | 5 |
+
+So 0.5 did nothing here, 1 left two runs that ended by themselves, and 1.5, 1.05 and 1.1 left none.
+
+**What a penalty costs.** Four tasks (a program, a sum, a comparison, a build error), two seeds, the thinking alone, by the engine's own account of each reply. The settings of a job were
+asked in turn, and are held against each other over the same tasks and seeds (the first job was cut off by its time limit in its eighth round):
+
+| Job | Penalty | Replies | tok/s | Tokens a pass | ms a pass |
+|---|---|---|---|---|---|
+| 1 | none | 7 | 239.3 | 2.38 | 9.95 |
+| 1 | presence 0.000001, which draws as none does | 7 | 239.4 | 2.35 | 9.79 |
+| 1 | presence 1.5 | 7 | 222.6 | 2.12 | 9.52 |
+| 2 | none | 8 | 229.5 | 2.26 | 9.85 |
+| 2 | repetition 1.05 | 8 | 218.8 | 2.13 | 9.74 |
+
+A pass takes no longer. The drafts fit the penalized text less often, which is 7% of the speed with 1.5 and 5% with 1.05. The first build lost 18% (3,000 tokens in 15.6 to 16.6 s for 13.1 to
+13.4): its passes judged no draft by rejection sampling while a penalty acted, since they knew only the logits without it. Now the draws that a pass is told carry the penalty
+(`sampling::Draws`), so that the head's drafts are drawn and judged with it, and the GPU sends the few logits that can matter with it: those down to the presence penalty further below
+the 20th largest. With a repetition penalty it sends whole rows, which cost nothing that shows here.
+
+**Follow-up questions without old thinking.** The same chat with its thinking kept and left out, ended by its own last message and by two others; replies of 60 that began without thinking:
+
+| The last message | kept (6,893 to 6,911 tokens) | left out (3,953 to 3,971) |
+|---|---|---|
+| its own | 0 | 1 |
+| "Why did it need a browser at all? Check it." | 0 | 4 |
+| "Now find out whether the headless shell can be left out, and change the setup if it can." | 0 | 2 |
+
+7 of 180 for 0 of 180: the same direction as [another project's 8 of 12](https://github.com/vllm-project/vllm/issues/72149), and far fewer.
+
+**What leaving it out would have read again.** By the logs of 58 long chats with this engine, the thinking was half of all that was written and 24% of what the contexts held at their end. Left
+out at each new message, a median of 13,831 tokens behind it would have been read again there, and 118,213 or more at one message in ten.
+
+**What shows nothing.** A session made up after [the report on circles](https://huggingface.co/Qwen/Qwen4-35B-A3B/discussions/123), fourteen refused commands with thinking that says more and more often that
+the next will be run now: all 10 replies without a penalty went on to a call, and so did all 10 with 1.5 (a median of 510 and 463 tokens of thinking).
+
+**Not checked:** a real session that goes in circles, with a penalty and without; the files of 2 and 3 bits; Flash-Next and NemoChonk-Nano on the card with a penalty (NemoChonk-Nano's drafts are not judged by
+rejection sampling, and with 1.5 it sends whole rows); whether answers and code come out as well with one; a long real session with old thinking left out.
 
 ## Qwen4-35B-A3B on the engine: the gate and the first speeds
 

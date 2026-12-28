@@ -3,7 +3,7 @@
 use super::conversation::{Call, Event};
 use super::http::{gone, now, Outbox, PING};
 use super::repeats::{markup, Repeats, Turn, LOOP_REPLY, LOOP_THINKING};
-use super::request::{closing, ending, feed, judged, left_out, prompt, think_cap, Refused, Request};
+use super::request::{closing, ending, feed, judged, left_out, penalized, prompt, think_cap, Refused, Request};
 use super::shed::{mark, noted, Made, HELD, HELD_LINE};
 use super::stops::Stops;
 use super::wire::{Client, Refusal};
@@ -11,7 +11,7 @@ use super::{call_id, request_id, Api, Server};
 use crate::gguf;
 use crate::json::{object, Json};
 use crate::model::Stay;
-use crate::sampling::{Row, Sampling};
+use crate::sampling::{Row, Sampler, Sampling};
 use std::io;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -105,7 +105,7 @@ impl Server {
     /// times; the client sees only what follows. Else, and after the last try, the reply ends without the call,
     /// with a line that says so (`HELD_LINE`).
     pub(super) fn generate(&mut self, s: &TcpStream, r: Request, id: &str, say: &mut dyn FnMut(Option<&Event>, usize) -> bool) -> io::Result<Reply> {
-        let Request { prompt, mut pictures, marks, tools, mut sampler, limit, mut calls, stops: texts, restart, at, made, edge: shed_edge, asked, chat, .. } = r;
+        let Request { prompt, mut pictures, marks, tools, mut sampler, limit, mut calls, stops: texts, restart, at, made, edge: shed_edge, asked, chat, fresh: forgets, .. } = r;
         // With tool_choice none (`Calls::never`) the reply is read as one without tools, so that nothing in it is taken for a
         // call of theirs, also not one written without its `<tool_call>` (`qwen::Reader`).
         let (never, tools) = (calls.never, if calls.never { vec![] } else { tools });
@@ -179,9 +179,10 @@ impl Server {
         // app (app/host/status.mjs): counts and seconds only. A request's one line of record follows at its end.
         let fresh = prompt.len() - same;
         eprintln!("now {id}: reading {fresh} of {} prompt tokens", prompt.len());
-        if let Some(Sampling { temperature: t, top_p: p, top_k: k, min_p }) = asked {
+        if let Some(Sampling { temperature: t, top_p: p, top_k: k, min_p, penalties }) = asked {
             let min_p = if min_p != self.sampling.min_p { format!(", min_p {min_p}") } else { String::new() };
-            eprintln!("  {id}: it asked for temperature {t}, top_p {p}, top_k {k:?}{min_p}: drawn at the model's own (KEYHOLE_SAMPLING=model)");
+            let penalties = if penalties != self.sampling.penalties { penalized(penalties) } else { String::new() };
+            eprintln!("  {id}: it asked for temperature {t}, top_p {p}, top_k {k:?}{min_p}{penalties}: drawn at the model's own (KEYHOLE_SAMPLING=model)");
         }
         // Where the first step left whole begins, if what is read passes it: a piece ends there and the engine
         // keeps the place, from which the next shed is read (the module's documentation).
@@ -229,6 +230,11 @@ impl Server {
                 same + run
             );
             return Ok(Reply { answer: Answer::default(), finish: "gone", stopped: None, kept: same, written: 0, thought: 0 });
+        }
+        // Where old thinking leaves the prompt with the person's next message, the first to go begins here: the place stays, and what
+        // stands behind it is all that the next message reads again.
+        if forgets && self.shed.is_none() {
+            self.m.pin(Stay::Edge);
         }
         if let Some(Made { steps, from, to }) = made {
             eprintln!("{id}: shed {steps} steps of the history: the prompt {from} tokens to {to}; it leaves the context at token {kept}, and {fresh} are read again from token {same} in {:.2} s", t0.elapsed().as_secs_f64());
@@ -294,7 +300,7 @@ impl Server {
             // token is then run, and the reply goes on. At the thinking's cap the tokens that close
             // it go into `forced`, to be written next in place of the model's picks; so do the tokens
             // that end a call the limit would cut, the last of which ends the turn.
-            let mut said = |say: &mut dyn FnMut(Option<&Event>, usize) -> bool, next: u32, written: usize, answer: &mut Answer, kind: &mut usize, alive: &mut bool, forced: &mut Vec<u32>| -> Option<&'static str> {
+            let mut said = |say: &mut dyn FnMut(Option<&Event>, usize) -> bool, next: u32, written: usize, answer: &mut Answer, kind: &mut usize, alive: &mut bool, forced: &mut Vec<u32>, sampler: &mut Sampler| -> Option<&'static str> {
                 let stop = stops.contains(&next);
                 // A reply that only repeats itself ends here as at the limit, and `next` is not written.
                 let looped = if stop || written == room { None } else { repeats.as_ref().and_then(|r| r.looped(LOOP_REPLY)) };
@@ -344,6 +350,7 @@ impl Server {
                 if let Some(r) = repeats.as_mut() {
                     r.push(next); // it is written
                 }
+                sampler.wrote(next, reader.thinking());
                 if forced.is_empty() {
                     *forced = closing(tok, vocab, &*reader, written + 1, think, next, &close);
                     if !forced.is_empty() {
@@ -377,7 +384,7 @@ impl Server {
                 }
                 (!*alive).then_some("gone")
             };
-            let mut finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced);
+            let mut finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler);
             while finish.is_none() {
                 // What the tokens said goes out before each pass, in one write, and there the client is looked for.
                 alive = alive && say(None, 0) && !gone(s) && !(saving && crate::gpu::stop::begun());
@@ -390,7 +397,8 @@ impl Server {
                 // (none is forced): the pass's guess of the next one is then the draw itself (`Model::drawing`). Not where
                 // a call's beginning gives way to another token (`uncalled`), which may be none of the few a draw weighs.
                 self.m.drawing((!greedy).then_some(began == 2), if forced.is_empty() && !never { sampler.draws() } else { None });
-                self.m.looking((!never).then(|| sampler.reach())); // `uncalled` asks for another token than the best, wherever that one stands
+                self.m.looking(if never { None } else { sampler.reach() }); // `uncalled` asks for another token than the best, wherever that one stands
+                let penalizes = sampler.penalizes(); // by the draws the pass was told
                 let mut followed = false; // a forced token written in this pass
                 self.m.write(next, &mut |row, decided| {
                     self.held.push(next);
@@ -408,11 +416,12 @@ impl Server {
                     // A token the pass decides (KEYHOLE_REJECT: `Qwen4::write`), the draw's number taken all the same;
                     // not past a forced token of the pass, which takes no number: the rule's own numbers, counted by
                     // the pass's positions from its start, would then be those of the next pass's first positions,
-                    // which would use them again. Its drafts there are checked by the draw, as without the switch.
-                    followed |= !drawn;
+                    // which would use them again. Its drafts there are checked by the draw, as without the switch. So are
+                    // those behind the thinking's end, where penalties act no more that the pass was told of.
+                    followed |= !drawn || sampler.penalizes() != penalizes;
                     next = uncalled(decided.filter(|_| !followed).unwrap_or(next), row, &answer);
                     first = best == next;
-                    finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced);
+                    finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler);
                     (next, finish.is_none())
                 })?;
                 passes[began] = [passes[began][0] + 1, passes[began][1] + written - before];
@@ -521,7 +530,7 @@ impl Server {
         };
         self.served += 1;
         let (id, created, name, served, start, stream, size, made) = (request_id(Api::Chat, self.start, self.served), now(), self.name.clone(), self.served, self.start, r.stream, r.prompt.len(), r.made);
-        let left = left_out(&b);
+        let left = left_out(&b, self.format);
         if !left.is_empty() {
             eprintln!("{id}: answered without what the engine has not: {}", left.join(", "));
         }
