@@ -282,18 +282,18 @@ engine's `run`, the file as the app starts it at a context of 32,768 with this P
 switches; no LoRA adapter): the code prompt's reply of 3,000 tokens after its 1,354 tokens are read, then 1,200 tokens of
 an article read 300 at a time, then a long read: the first 16,384 tokens of the README's long prompt
 (`engine/fixtures/qwen-long-16k.bin`), in the engine's own pieces as the app reads a long prompt, which the card's matrix
-units take where they are on. NemoChonk-Nano's files read the same three texts in that model's own tokens (1,317, 1,197 and 15,822 of them:
-`app/bench/tests.mjs`). The first is a question about the code there, in the model's chat format, and 1,500 tokens of the answer are written, drawn as the app has them
-drawn, with one seed. So its numbers compare between PCs, not with Qwen4-35B-A3B's. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
+units take where they are on. NemoChonk-Nano's test is the same, of as many tokens: the article and the documents in that model's own tokens, and as its code prompt the same file of code in
+the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`). Up to release 0.1.29 it wrote
+1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
 too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
 the reference PC's or with the table of other PCs ([benchmarks.md](benchmarks.md)), which holds the catalog's files only.
 An engine that serves is stopped first (the button says so), and the rig is held, as for a
 start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the
 app's own engine is asked, and ends it 3 s later only if it is still there; if the host itself is gone, the engine does
-not run on and the rig is freed at once (`app/engine/watch.mjs`). About a minute on the reference PC. While it runs, a line says which run it is and what its engine does, with the
+not run on and the rig is freed at once (`app/engine/watch.mjs`). A minute or two on the reference PC. While it runs, a line says which run it is and what its engine does, with the
 seconds that has taken: loading the model, until its line `loaded in`, then reading the prompt and writing (the engine
-says nothing more until the run ends). Its numbers stand beside the reference PC's (release 0.1.26's:
-[benchmarks.md](benchmarks.md), "Other PCs"), with three ways to share the report: **Share on GitHub** opens GitHub's form for a new issue under the benchmark template
+says nothing more until the run ends). Its numbers stand beside the reference PC's
+([benchmarks.md](benchmarks.md), which says of which release each file's are), with three ways to share the report: **Share on GitHub** opens GitHub's form for a new issue under the benchmark template
 with the report filled in, for the person to read and send (the app sends nothing); **Copy the report**, its Markdown;
 **Save**, a file `Keyhole-benchmark-DATE.md` in the Downloads folder. The report says the app's version, the file, this
 PC's GPU (its memory and driver), CPU, RAM, Windows, the RAM locked for experts, the settings beyond the app's own, and
@@ -1132,7 +1132,7 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/opencode.mjs` | OpenCode set up for the engine and taken out again, from the Engine screen or a terminal ([other-tools.md](other-tools.md)) |
 | `app/bench.mjs` | Measure this PC: the README's measurement of a file of Qwen4-35B-A3B or NemoChonk-Nano here, and its report to share |
 | `app/issue.mjs` | GitHub's form for a new issue, filled in with a report, or with its first part where a link has no room for all of it |
-| `app/numbers.json` | the reference PC's numbers, for Measure's report, the README and `docs/` alike; `app/release/measure.mjs` measures them at a release, `docs/numbers.mjs` puts them into the pages |
+| `app/numbers.json` | the reference PC's numbers, for Measure's report, the README and `docs/` alike; `app/release/measure.mjs` measures two files' at a release, one of each model, and `docs/numbers.mjs` puts them into the pages |
 | `app/bench/` | its parts: the texts of each model and the files measured (`tests.mjs`), the runs' lines read (`lines.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), the results kept (`history.mjs`) |
 | `app/tune.mjs` | Tune for this card: the engine's tune of a file with the engine stopped, Re-check, Forget, and each file's tune as `engine inspect` gives it |
 | `app/tune/` | its parts: the engine's `tune` run and its JSON lines read (`run.mjs`), the report to share (`report.mjs`), the shapes a run's load took (`shapes.mjs`), the power state (`power.mjs`), and `keyhole-cli tune` (`command.mjs`) |

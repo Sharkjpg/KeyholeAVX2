@@ -37,21 +37,62 @@ fn reduce(lane: u32, span: u32) {
 "#;
 
 /// For kernels of one workgroup of 256 threads (`WIDE`): afterwards wide[0] holds the sum, or
-/// with `biggest` the maximum, of what the threads left in wide[].
+/// with `biggest` the maximum, of what the threads left in wide[]. The sum is by halves: thread
+/// i's number with thread 128 + i's, then of those thread i's with 64 + i's, and so on down to
+/// one. A thread makes four of those eight steps at a time, since a kernel of a few workgroups
+/// waits at every barrier for nothing else. `zero` is 0 in a way the compiler cannot know
+/// (a position's number over 65,536): without it, it adds a thread's numbers in an order of its own.
 pub(crate) const FOLD: &str = r#"
 const WIDE = 256u;
 var<workgroup> wide: array<f32, 256>;
 
-fn fold(lane: u32, biggest: bool) {
+fn both(a: f32, b: f32, biggest: bool, zero: u32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(select(a + b, max(a, b), biggest)) | zero);
+}
+
+// Sixteen of the numbers, from the i-th on and `apart` places from each other, by halves.
+fn sixteen(i: u32, apart: u32, biggest: bool, zero: u32) -> f32 {
+    let v0 = wide[i + 0u * apart];
+    let v1 = wide[i + 1u * apart];
+    let v2 = wide[i + 2u * apart];
+    let v3 = wide[i + 3u * apart];
+    let v4 = wide[i + 4u * apart];
+    let v5 = wide[i + 5u * apart];
+    let v6 = wide[i + 6u * apart];
+    let v7 = wide[i + 7u * apart];
+    let v8 = wide[i + 8u * apart];
+    let v9 = wide[i + 9u * apart];
+    let v10 = wide[i + 10u * apart];
+    let v11 = wide[i + 11u * apart];
+    let v12 = wide[i + 12u * apart];
+    let v13 = wide[i + 13u * apart];
+    let v14 = wide[i + 14u * apart];
+    let v15 = wide[i + 15u * apart];
+    let a0 = both(v0, v8, biggest, zero);
+    let a1 = both(v1, v9, biggest, zero);
+    let a2 = both(v2, v10, biggest, zero);
+    let a3 = both(v3, v11, biggest, zero);
+    let a4 = both(v4, v12, biggest, zero);
+    let a5 = both(v5, v13, biggest, zero);
+    let a6 = both(v6, v14, biggest, zero);
+    let a7 = both(v7, v15, biggest, zero);
+    let b0 = both(a0, a4, biggest, zero);
+    let b1 = both(a1, a5, biggest, zero);
+    let b2 = both(a2, a6, biggest, zero);
+    let b3 = both(a3, a7, biggest, zero);
+    return both(both(b0, b2, biggest, zero), both(b1, b3, biggest, zero), biggest, zero);
+}
+
+fn fold(lane: u32, biggest: bool, zero: u32) {
     workgroupBarrier();
-    for (var half = WIDE / 2u; half > 0u; half >>= 1u) {
-        if (lane < half) {
-            let a = wide[lane];
-            let b = wide[lane + half];
-            wide[lane] = select(a + b, max(a, b), biggest);
-        }
-        workgroupBarrier();
+    if (lane < 16u) {
+        wide[lane] = sixteen(lane, 16u, biggest, zero);
     }
+    workgroupBarrier();
+    if (lane == 0u) {
+        wide[0] = sixteen(0u, 1u, biggest, zero);
+    }
+    workgroupBarrier();
 }
 "#;
 

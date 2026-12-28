@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.30 (2026-12-28)
 
 ### The engine (`engine/`)
 
+- **Qwen4-35B-A3B writes some 3.5% faster**: with UD-IQ4_XS on an RX 7900 GRE the 3,000 tokens of code of **Measure this PC** at 326 tokens a second for 314, and at a context of 262,144 a coding reply at 251.8 for 243.5 and a chat reply at 232.6 for 224.4. The model's bits are the same. The drafting head finds its ten most likely
+  tokens by a first look at its list in few numbers and computes only the rows that stand out, which takes a third off a draft step ([results/drafting.md](results/drafting.md#the-heads-ten-found-by-a-first-look-at-its-list-keyhole_head_look-2026-12-28));
+  the router picks its experts in half of the time, and the small sums between the large products wait less ([results/writing.md](results/writing.md#the-routers-picks-in-two-rounds-and-sums-by-halves-in-fewer-barriers-2026-12-28)). A drawn reply with a fixed
+  seed may come out in other words than before, since its drafts decide part of what is drawn; how replies are distributed is the same.
 - **NemoChonk-Nano fills the card on Linux.** Its load tries how much VRAM the card gives, hands that back and then reads what is free, and Mesa's driver went on counting the memory as taken for some 0.2 s: so the load found little room for
   experts and left over half of the card empty. It waits until the memory counts as free now, for 2 s at most. On an RX 7900 GRE with GSQ-RCO-IQ2_S, 5,383 experts are in VRAM for 1,022, writing goes at 177.1 tokens a second for 82.5, and a
   tool's result is read at 817.1 for 155.1. Found, mended and measured by theexitisnear ([results/cards.md](results/cards.md#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27), [issue #46](https://github.com/iTroy0/Keyhole/issues/46), [pull request #47](https://github.com/iTroy0/Keyhole/pull/47)).
@@ -18,6 +22,9 @@
 - **Model files that another program has already are used, not downloaded again.** The app finds the files it runs in Hugging Face's cache, which Lemonade uses too, in Lemonade's and LM Studio's own folders, and in one you name with
   **Import from a folder…** on the Models page. **Use it** checks such a file by its SHA-256 and links to it: no download, and no room on the drive. `keyhole-cli pull` does the same,
   with `--from DIR` from a folder you name, and `keyhole-cli list` names what it found ([docs/app.md](docs/app.md#models), [issue #43](https://github.com/iTroy0/Keyhole/issues/43)).
+- **Measure this PC is one test for both models now**: 3,000 tokens of code written behind a prompt of 1,354, a tool's result of 1,200 tokens and a long prompt of 16,384 read. NemoChonk-Nano's was another before, 1,500 tokens of an answer
+  and texts of other lengths, so its earlier numbers do not compare, and the app does not compare a result kept from then. On an RX 7900 GRE its GSQ-RCO-IQ3_XXS writes 183 tokens a second in it and reads the long prompt at 1,648
+  ([docs/benchmarks.md](docs/benchmarks.md#nemochonk-nano-95b-a7b)).
 - **The words of a tune that failed stay inside their box**, and are short: what happened, and that nothing changed.
 - **Use own model takes a split file from Hugging Face's cache.** The files there are links, and the app went by the name of the file behind one, so that the engine did not find the second part.
 

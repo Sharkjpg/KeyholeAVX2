@@ -23,8 +23,8 @@
 written from scratch in Rust, with an app of its own: the app downloads the model, starts it and lets it work in your
 folder.
 
-- **Fast.** On a 16 GB Radeon with 32 GB of RAM, Qwen4-35B-A3B writes **309 tok/s**.
-- **Big.** On that PC NemoChonk-Nano, 95 billion weights, writes **153 tok/s**, and Qwen3.8-Flash-Next, 125 billion weights in
+- **Fast.** On a 16 GB Radeon with 32 GB of RAM, Qwen4-35B-A3B writes **326 tok/s**.
+- **Big.** On that PC NemoChonk-Nano, 95 billion weights, writes **183 tok/s**, and Qwen3.8-Flash-Next, 125 billion weights in
   a 102 GB file, **52 tok/s**.
 - **Exact.** In the gates every expert the model picks is the one a 32-bit reference of it picks, and drafting ahead does
   not change what the model is likely to write ([the gates](CONTRIBUTING.md#the-gates)).
@@ -35,15 +35,16 @@ folder.
 On an RX 7900 GRE 16 GB with a Ryzen 7 7800X3D, 32 GB of RAM and Windows 11, but for the row that names another card, in
 tokens a second (tok/s):
 
-| Model | Writes | Reads a prompt |
+| Model | Writes code | Reads a prompt |
 |---|---:|---:|
-| **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **309 tok/s** | **2,276 tok/s** |
+| **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **326 tok/s** | **2,163 tok/s** |
 | **Qwen4-35B-A3B** on an RX 7900 XTX 24 GB<br>UD-IQ4_XS, 32 GB, by [aejii](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) | **419 tok/s** | **2,989 tok/s** |
-| **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **153 tok/s** | **1,564 tok/s** |
+| **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **183 tok/s** | **1,648 tok/s** |
 | **Qwen3.8-Flash-Next**<br>IQ4_NL, 102 GB | **52 tok/s** | **196 tok/s** |
 
-The prompts have 100,000, 16,384, 6,500 and 1,354 tokens, row by row. aejii's PC has a Ryzen 9 7950X and 64 GB of RAM. Every
-number is exact output but Flash-Next's, in its default mode; its exact mode writes 30 tok/s.
+Each row is the same test: 3,000 tokens of code written, and a prompt of 16,384 tokens read, Flash-Next's of 1,354. aejii's PC
+has a Ryzen 9 7950X and 64 GB of RAM. Every number is exact output but Flash-Next's, in its default mode; its exact mode
+writes 30 tok/s.
 
 **Every other file, other PCs and the commands: [docs/benchmarks.md](docs/benchmarks.md).**
 
@@ -69,7 +70,7 @@ at 210.8 tok/s and read at 1,096), shown over a [scripted conversation](assets/s
    unpack it anywhere.
 2. Run `Keyhole.exe`. Nothing is installed: it carries its own Node.js and the engine.
 3. On **Models**, download a file. UD-IQ4_XS (32 GB), the first one, is the default and the right one for most PCs.
-   Downloads pause and resume.
+   Downloads pause and resume. A file that Lemonade, LM Studio or Hugging Face's tools have already is offered with **Use it**.
 4. On **Engine**, pick the file, its mode and the folder to work in, and press **Start**. The chat opens in 10 to 25
    seconds.
 
@@ -104,7 +105,7 @@ Qwen4-35B-A3B uses 8 of 256 in each of its 40 layers. Keyhole keeps the ones use
 
 ![One layer, two compute paths: the Rust host loads the GGUF files and schedules the work; the GPU computes the experts in VRAM, the CPU those in locked RAM, and the CPU returns its sum to the GPU before the next layer](assets/diagrams/architecture.svg)
 
-- **Each expert where it pays.** VRAM holds the 6,577 most used of the 10,240 experts in the benchmark above, locked
+- **Each expert where it pays.** VRAM holds the 6,519 most used of the 10,240 experts in the benchmark above, locked
   RAM the rest, so no token waits for an expert from the drive. Experts trade places as the conversation moves on.
 - **GPU and CPU at once.** The CPU computes RAM's experts in place, with AVX-512 or AVX2, while the GPU computes its
   own.

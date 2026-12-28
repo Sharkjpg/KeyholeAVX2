@@ -10,15 +10,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.join(import.meta.dirname, '..');
-const { keyhole, nemochonk, llamacpp } = JSON.parse(fs.readFileSync(path.join(root, 'app', 'numbers.json'), 'utf8'));
-const { version, date } = keyhole;
+const { files, llamacpp } = JSON.parse(fs.readFileSync(path.join(root, 'app', 'numbers.json'), 'utf8'));
 
 const places = (n) => (x) => x.toLocaleString('en-US', { minimumFractionDigits: n, maximumFractionDigits: n });
 const [whole, one, two] = [places(0), places(1), places(2)];
-/** A file's numbers here (`k`) and llama.cpp's on it (`l`), by the end of its word. */
-const file = (id) => ({ k: keyhole.files[`qwen4-35b-${id}`], l: llamacpp.files[`qwen4-35b-${id}`] });
-const [xs, q4, q5, q6] = ['iq4xs', 'q4kxl', 'q5km', 'q6kxl'].map(file), all = [xs, q4, q5, q6];
-const faster = (f, what) => one(f.k[what] / f.l[what]);
+/** Qwen4-35B-A3B's files, each with llama.cpp's numbers on it (`l`), and NemoChonk-Nano's, as [name, numbers]. */
+const qwen4 = Object.entries(files).filter(([word]) => word.startsWith('qwen4')).map(([word, f]) => ({ ...f, l: llamacpp.files[word] }));
+const nemo = Object.entries(files).filter(([word]) => word.startsWith('nemochonk')).map(([, f]) => f);
+const [xs, iq3] = [qwen4.find((f) => f.name === 'UD-IQ4_XS'), nemo.find((f) => f.name === 'GSQ-RCO-IQ3_XXS')];
+const faster = (f, what) => one(f[what] / f.l[what]);
+/** How the benchmarks' page names a file: its size, and the app's default in bold. */
+const SIZES = { qwen4: { 'UD-IQ4_XS': 32, 'UD-Q4_K_XL': 36, 'UD-Q5_K_M': 42, 'UD-Q6_K_XL': 52 }, nemo: { 'GSQ-RCO-IQ3_XXS': 37, 'GSQ-RCO-IQ3_S': 40, 'GSQ-RCO-IQ2_S': 34, 'GSQ-RCO-IQ2_XS': 31, 'GSQ-RCO-IQ2_XXS': 28, 'UD-Q4_K_XL': 53 } };
+const sized = (f, model) => `${f === xs || f === iq3 ? `**${f.name}**` : f.name}, ${SIZES[model][f.name]} GB`;
 
 /** A place: `find` finds its words whatever numbers stand between them, `now` is what it must be. A value given as { raw } is words
  *  too. */
@@ -32,44 +35,33 @@ const place = (words, numbers) => ({
   now: words.reduce((text, w, i) => text + w + (numbers[i] ?? ''), ''),
 });
 
+/** A file's row in the benchmarks' page and in the full record: the one test of both models (app/bench/tests.mjs), and the release. */
+const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | ${whole(f.prompt)} | ${whole(f.tool)} | **${whole(f.long)}** | ${f.version} |`;
+const full = (f) => at`| ${{ raw: f.name }} | **${two(f.writing)}** | ${two(f.pass)} | ${two(f.prompt)} | ${two(f.tool)} | ${two(f.long)} | ${whole(f.vram)} | ${f.version}, ${f.date} |`;
+
 const PAGES = {
   'README.md': [
-    at`Qwen4-35B-A3B writes **${whole(xs.k.writing)} tok/s**.`,
-    at`UD-IQ4_XS, 32 GB | **${whole(xs.k.writing)} tok/s** | **${whole(xs.k.deep)} tok/s** |`,
-    at`VRAM holds the ${whole(xs.k.vram)} most used of the 10,240 experts`,
+    at`Qwen4-35B-A3B writes **${whole(xs.writing)} tok/s**.`,
+    at`NemoChonk-Nano, 95 billion weights, writes **${whole(iq3.writing)} tok/s**`,
+    at`UD-IQ4_XS, 32 GB | **${whole(xs.writing)} tok/s** | **${whole(xs.long)} tok/s** |`,
+    at`GSQ-RCO-IQ3_XXS, 37 GB | **${whole(iq3.writing)} tok/s** | **${whole(iq3.long)} tok/s** |`,
+    at`VRAM holds the ${whole(xs.vram)} most used of the 10,240 experts`,
   ],
   'docs/benchmarks.md': [
-    at`Keyhole ${version} and llama.cpp b13358 (Vulkan`,
-    ...[['**UD-IQ4_XS**, 32 GB', xs], ['UD-Q4_K_XL, 36 GB', q4], ['UD-Q5_K_M, 42 GB', q5], ['UD-Q6_K_XL, 52 GB', q6]].map(([name, f]) =>
-      at`| ${{ raw: name }} | **${whole(f.k.writing)}** | ${whole(f.l.writing)} | **${faster(f, 'writing')}x** | **${whole(f.k.tool)}** | ${whole(f.l.tool)} | **${faster(f, 'tool')}x** | **${whole(f.k.deep)}** |`),
-    at`UD-IQ4_XS, so Keyhole is **${faster(xs, 'deep')}x** as fast there`,
-    at`the reference PC | **${whole(xs.k.writing)}** | ${whole(xs.k.prompt)} | ${whole(xs.k.tool)} | ${whole(xs.k.long)} | ${version} |`,
+    ...qwen4.map((f) => row(sized(f, 'qwen4'), f)),
+    ...nemo.map((f) => row(sized(f, 'nemo'), f)),
+    ...qwen4.map((f) => at`| ${{ raw: f.name }} | ${whole(f.l.writing)} | **${faster(f, 'writing')}x** | ${whole(f.l.tool)} | **${faster(f, 'tool')}x** |`),
+    at`the reference PC | **${whole(xs.writing)}** | ${whole(xs.prompt)} | ${whole(xs.tool)} | ${whole(xs.long)} | ${xs.version} |`,
   ],
   'results/benchmarks.md': [
-    at`Release ${version}'s engine (${date}), each file as the app starts it`,
-    ...all.map((f) => ({
-      find: new RegExp(`\\| ${f.k.name} \\| \\*\\*[\\d.,]+\\*\\* \\| [\\d,]+ \\| [\\d.,]+ / [\\d.,]+ \\| \\**[\\d.,]+\\** \\|`, 'g'),
-      now: `| ${f.k.name} | **${two(f.k.writing)}** | ${whole(f.k.vram)} | ${two(f.k.p150)} / ${two(f.k.tool)} | ${f === xs ? `**${two(f.k.deep)}**` : two(f.k.deep)} |`,
-    })),
-    ...Object.values(nemochonk.files).map((f) => ({
-      find: new RegExp(`\\| ${f.name.replace('GSQ-RCO-', '')} \\| \\*\\*[\\d.,]+\\*\\* \\| [\\d.]+ \\| [\\d,]+ \\| [\\d,]+ \\| [\\d,]+ \\| [\\d,]+ \\|\\n`, 'g'),
-      now: `| ${f.name.replace('GSQ-RCO-', '')} | **${one(f.writing)}** | ${two(f.pass)} | ${whole(f.prompt)} | ${whole(f.tool)} | ${whole(f.long)} | ${whole(f.vram)} |\n`,
-    })),
-    at`(on which Keyhole ${version}
-ran)`,
-    at`| UD-IQ4_XS | ${two(xs.l.writing)} | **${faster(xs, 'writing')}x** |`,
-    at`| UD-Q4_K_XL | ${two(q4.l.writing)} | **${faster(q4, 'writing')}x** |`,
-    at`| UD-Q5_K_M | ${two(q5.l.writing)} | **${faster(q5, 'writing')}x** |`,
-    at`| UD-Q6_K_XL | ${two(q6.l.writing)} | **${faster(q6, 'writing')}x** |`,
-    at`Its 100,000-token read on UD-IQ4_XS: ${two(xs.l.deep)} tok/s, Keyhole's ${faster(xs, 'deep')} times as fast.`,
-    at`32 GB of DDR5 | ${version}, UD-IQ4_XS | ${two(xs.k.writing)} | ${two(xs.k.pass)} | ${one(xs.k.prompt)} | ${two(xs.k.tool)} | ${two(xs.k.long)} | ${whole(xs.k.vram)} | above |`,
-    at`release ${version}'s: UD-IQ4_XS ${two(xs.k.long)} with ${whole(xs.k.longVram)} experts in VRAM, UD-Q4_K_XL ${two(q4.k.long)} with ${whole(q4.k.longVram)},
-UD-Q5_K_M ${two(q5.k.long)} with ${whole(q5.k.longVram)}, UD-Q6_K_XL ${two(q6.k.long)} with ${whole(q6.k.longVram)}.`,
-    at`--draft 8   # ${two(xs.k.writing)} tok/s on ${version}`,
+    ...qwen4.map(full),
+    ...nemo.map((f) => full({ ...f, name: `NemoChonk-Nano's ${f.name}` })),
+    ...qwen4.map((f) => at`| ${{ raw: f.name }} | ${two(f.l.writing)} | **${faster(f, 'writing')}x** |`),
+    at`32 GB of DDR5 | ${xs.version}, UD-IQ4_XS | ${two(xs.writing)} | ${two(xs.pass)} | ${one(xs.prompt)} | ${two(xs.tool)} | ${two(xs.long)} | ${whole(xs.vram)} | above |`,
+    at`--draft 8   # ${two(xs.writing)} tok/s on ${xs.version}`,
   ],
-  'docs/app.md': [at`stand beside the reference PC's (release ${version}'s:`],
   'results/vs-llamacpp.md': [
-    at`- On UD-IQ4_XS release ${version} writes ${two(xs.k.writing)} tok/s where llama.cpp b13358's best placement writes ${two(xs.l.writing)}, ${faster(xs, 'writing')} times as fast, and reads 100,000 tokens ${faster(xs, 'deep')} times as fast`,
+    at`- On UD-IQ4_XS release ${xs.version} writes ${two(xs.writing)} tok/s where llama.cpp b13358's best placement writes ${two(xs.l.writing)}, ${faster(xs, 'writing')} times as fast`,
   ],
 };
 
@@ -87,5 +79,5 @@ for (const [page, list] of Object.entries(PAGES)) {
   }
   if (!check && !wrong && text !== before) { fs.writeFileSync(name, text); console.log(`${page}: written`); }
 }
-console.log(wrong ? `${wrong} places are not right` : `the numbers of ${version} are in ${Object.keys(PAGES).length} pages`);
+console.log(wrong ? `${wrong} places are not right` : `the reference PC's numbers are in ${Object.keys(PAGES).length} pages`);
 process.exit(wrong ? 1 : 0);

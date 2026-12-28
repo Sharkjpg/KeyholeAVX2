@@ -274,7 +274,7 @@ pub fn hash(d: &Dims, part: Part, entry: &str) -> Option<String> {
     })
     .ok()
     .flatten()?;
-    Some(format!("{:016x}", super::fnv(texts.as_bytes())))
+    Some(format!("{:016x}", super::fnv(k::as_hashed(&texts).as_bytes())))
 }
 
 #[cfg(test)]

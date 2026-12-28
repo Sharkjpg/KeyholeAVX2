@@ -6,7 +6,7 @@ Keyhole and llama.cpp on the same PC, files and prompts, and each release's own 
 
 Where a section further down says otherwise, this list is the later word. What was replaced or did not pay is in the [history](archive/vs-llamacpp-history.md).
 
-- On UD-IQ4_XS release 0.1.26 writes 308.86 tok/s where llama.cpp b13358's best placement writes 54.98, 5.6 times as fast, and reads 100,000 tokens 11.6 times as fast ([each release](#each-release-on-its-day), [llama.cpp](#llamacpp-b13358-2026-12-16)).
+- On UD-IQ4_XS release 0.1.30 writes 325.74 tok/s where llama.cpp b13358's best placement writes 54.98, 5.9 times as fast, and release 0.1.26 reads 100,000 tokens 11.6 times as fast ([each release](#each-release-on-its-day), [llama.cpp](#llamacpp-b13358-2026-12-16)).
 - llama.cpp's own drafting wrote slower there than none ([its drafts](#llamacpp-b13358-2026-12-16)).
 - Compare releases in one sitting, in both orders: two runs of one engine differ by 1 to 7%.
 
@@ -14,14 +14,19 @@ Where a section further down says otherwise, this list is the later word. What w
 
 ### Each release on its day
 
-What `app/release/measure.mjs` measures of a release's own engine, each Qwen4-35B-A3B file as its app starts it, with nothing else
+What `app/release/measure.mjs` measures of a release's own engine, each file as its app starts it, with nothing else
 running on the PC: the code reply of 3,000 tokens written, right after its prompt of 1,354 is read; 1,200 tokens of an article read
-in pieces of 150 and of 300; 16,384 tokens read; all at a context of 32,768; and 100,000 tokens read at 131,072. The release before
-it runs UD-IQ4_XS in the same sitting, since a number of another day does not compare. All in tok/s, each run's; the tokens a
-pass, the experts in VRAM and the prompt are the faster writing run's. The rows of 0.1.25 and of 0.1.24 beside it are from the section below.
+in pieces of 300; and 16,384 tokens read; all at a context of 32,768. Since the release after 0.1.29 it measures UD-IQ4_XS and NemoChonk-Nano's
+GSQ-RCO-IQ3_XXS; before, the four files of Qwen4-35B-A3B, in pieces of 150 too and with 100,000 tokens read at 131,072. The release before
+it runs in the same sitting, since a number of another day does not compare. All in tok/s, each run's; the tokens a
+pass, the experts in VRAM and the prompt are the faster writing run's. The rows of 0.1.25 and of 0.1.24 beside it are from the section below. 0.1.30's
+is of an engine built from that release's sources before they had its number.
 
 | Release | Date | File | Written | Tokens a pass | Experts in VRAM | The code prompt | Pieces of 150 | Pieces of 300 | 16,384 tokens | 100,000 tokens |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.1.30 | 2026-12-28 | UD-IQ4_XS | 325.60, 325.74 | 4.22 | 6,519 | 942.06 | – | 1,509.00, 1,528.43 | 2,162.85, 2,080.37 | – |
+| 0.1.29, beside 0.1.30 | 2026-12-28 | UD-IQ4_XS | 314.18, 313.66 | 4.21 | 6,524 | 938.17 | – | 1,510.38, 1,548.63 | 2,099.63, 2,094.40 | – |
+| 0.1.29 | 2026-12-28 | GSQ-RCO-IQ3_XXS | 182.10, 182.63 | 2.28 | 4,864 | 1,383.56 | – | 766.87 | 1,647.82 | – |
 | 0.1.26 | 2026-12-24 | UD-IQ4_XS | 308.86, 305.90 | 4.22 | 6,577 | 983.40 | 1,215.67 | 1,407.73, 1,510.93 | 2,033.46, 2,082.90 | 2,276.36 |
 | 0.1.26 | 2026-12-24 | UD-Q4_K_XL | 315.68, 317.99 | 5.62 | 5,200 | 929.21 | 1,084.89 | 1,282.61 | 2,123.79 | 2,084.03 |
 | 0.1.26 | 2026-12-24 | UD-Q5_K_M | 272.19, 270.34 | 6.73 | 4,736 | 808.13 | 1,095.77 | 1,345.80 | 1,993.62 | 1,987.08 |

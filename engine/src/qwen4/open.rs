@@ -799,8 +799,8 @@ impl Qwen4 {
         // The router, with the shared expert's gate as its last row: f32 in the file, read as bf16 where every weight is one (`load_halved`).
         let route = [[product(&mut make, "router", k::f32s, experts + 1, d, 1); 2], bf16(&mut make, "router", experts + 1, d)];
         let send = (super::batch::long_x_asked() && super::batch::send_groups(false) > 0).then(|| make(small, (k::send(), vec![("D4", f(d / 4))])));
-        let pick = make("router's picks", (k::pick(), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts)))]));
-        let pick_host = encode::hand().then(|| make("router's picks", (k::pick_host(), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts))), ("D", f(d))])));
+        let pick = make("router's picks", (k::pick(experts, used), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts)))]));
+        let pick_host = encode::hand().then(|| make("router's picks", (k::pick_host(experts, used, d), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts))), ("D", f(d))])));
         let expert_constants = || vec![("COLS", f(d)), ("FF", f(ff))];
         // The routed experts' kernels, for the packing of the file's experts (store.rs): IQ4_NL, or
         // the 8-bit file's Q8_0, whose rows are twice the words; or each layer's packings of K-quants
@@ -951,6 +951,21 @@ impl Qwen4 {
             _ => 0,
         };
         let head_rows = head_list.as_ref().map_or(vocab, |list| list.len() + head_seen);
+        // The head's output matrix as stored and the list's rows of it, in its order, then rows of zeros for the tokens it may
+        // come to hold (`head_seen`): read here, so that the rows' first looks are made beside what the load does next.
+        let mut looks = None; // where a draft step takes one (`draft::looking`)
+        let limits = gpu.device.limits();
+        let group = limits.max_compute_invocations_per_workgroup.min(limits.max_compute_workgroup_size_x) as usize; // its kernel's threads at most
+        let mut listed = match (head, &head_file, &head_list) {
+            (Some((path, _, _)), Some(hg), Some(list)) => {
+                let (all, row) = (hg.bytes(&mut File::open(path)?, "output.weight", head_typ)?, d / 32 * if head_q8 { 34 } else { 18 });
+                let mut rows: Vec<u8> = list.iter().flat_map(|&t| &all[t as usize * row..][..row]).copied().collect();
+                rows.resize(head_rows * row, 0);
+                looks = draft::looking(d, head_rows, group).then(|| draft::Looks::begin(&gpu, d, head_q8, list, head_rows, &rows));
+                Some((all, rows))
+            }
+            _ => None,
+        };
         let head_kernels = head.map(|_| {
             let shapes = [(d, d), (low + inject, dd), (dd, low), (low, dd), (qkv_row, d), (d, heads * dim), (2 * ff, d), (d, ff), (head_rows, d)];
             let products = shapes.map(|(rows, cols)| match head_q8 {
@@ -968,9 +983,15 @@ impl Qwen4 {
                     Product { mma: long.map(|s| (make("Q4_0 products", (k::long_q4(cols, s), constants())), s.grid(rows, period))), ..product }
                 }),
             });
-            let input = make(small, (k::head_in(), vec![("D", f(d)), ("EPS", eps)]));
+            let input = make(small, (k::head_in(d), vec![("D", f(d)), ("EPS", eps)]));
             // A draft step's ten most likely, found on the GPU as the CPU finds them (k::TOP10).
             let top10 = [1.0, 0.0].map(|first| make("the ten largest logits", (if head_seen > 0 { k::top10_live().0 } else { k::top10().0 }, vec![("N", f(head_rows)), ("FIRST", first)])));
+            // In place of the output product and the ten's first round, where the head drafts over a list: h along a first
+            // look's directions, and the look (crate::look).
+            let look = looks.is_some().then(|| {
+                let along = make("BF16 products", (k::bf16_as("1x1a8".parse().expect("a shape")), vec![("ROWS", f(k::LOOK_DIRS + 1)), ("BLOCKS", f(d / 32)), ("PERIOD", 1.0)]));
+                (along, make("the ten largest logits", (k::look(head_q8, d, head_rows, group), vec![])))
+            });
             // The model's most likely tokens after a pass's run, for the next pass's first draft step on a
             // guess (k::BEST), and the residual it starts from (k::COPY_ROW).
             let best = ([1.0, 0.0].map(|first| make("the most likely token", (k::best().0, vec![("N", f(vocab)), ("FIRST", first)]))), make(small, (k::copy_row(), vec![("N", f(dd))])));
@@ -983,7 +1004,7 @@ impl Qwen4 {
             // Its mixers' low-rank step, up product and output in one (k::mixer_up): with the inject rows, and its output mixer's without.
             let fused = [inject, 0].map(|inject| mixer_up(&mut make, if head_q8 { q8_ } else { "Q4_0 products" }, if head_q8 { "q8" } else { "q4" }, d, low, inject));
             let glu = both(two, |i| glu(&mut make, sets[i], if head_q8 { q8_ } else { "Q4_0 products" }, head_q8, d, ff));
-            (products, [input, make("VRAM experts", (experts_in, expert_constants())), make("VRAM experts", (experts_out, expert_constants()))], top10, fused, best, next, glu)
+            (products, [input, make("VRAM experts", (experts_in, expert_constants())), make("VRAM experts", (experts_out, expert_constants()))], (top10, look), fused, best, next, glu)
         });
         // A long piece's experts by expert where they take kernels of their own: the matrix units', or those of `KExperts::long`
         // (quants.rs), each on the bindings of the one it stands in for; for each set of shapes, the units' for both.
@@ -1669,8 +1690,8 @@ impl Qwen4 {
         // copy engine they are made where its copies reach them, as the shared buffers are (`Gpu::vram_raw`).
         let head_room_asked = std::env::var_os("KEYHOLE_HEAD_ROOM").is_some_and(|v| v == "1");
         let mut head_raw: Option<[vk::Buffer; 2]> = None;
-        let head = match (head, head_kernels) {
-            (Some((path, _, _)), Some((products, [input, experts_in, experts_out], top10, fused, best, next, head_glu))) => {
+        let mut head = match (head, head_kernels) {
+            (Some((path, _, _)), Some((products, [input, experts_in, experts_out], (top10, look), fused, best, next, head_glu))) => {
                 let [eh, down, up, out_down, attn_in, attn_out, shared_in, shared_out, logits] = products;
                 let hg = head_file.expect("the head's file read with the model's");
                 let mut file = File::open(path)?;
@@ -1700,15 +1721,11 @@ impl Qwen4 {
                 let mut head_out = None; // the whole output matrix as stored, kept where the list grows (`draft::Seen`)
                 let w_logits = match &head_list {
                     None => load(&hg, &mut file, &gpu, &["output.weight".to_string()], head_typ)?,
-                    // The list's rows, in its order, laid out as `load` lays out a whole matrix; then rows of
-                    // zeros for the tokens it may come to hold (`head_seen`).
+                    // The list's rows, in its order, laid out as `load` lays out a whole matrix.
                     Some(list) => {
-                        let code = if head_q8 { 32 } else { 16 }; // bytes of a block's codes
-                        let (all, row) = (hg.bytes(&mut file, "output.weight", head_typ)?, d / 32 * (2 + code));
-                        let mut rows: Vec<u8> = list.iter().flat_map(|&t| &all[t as usize * row..][..row]).copied().collect();
-                        rows.resize(head_rows * row, 0);
+                        let (all, rows) = listed.take().expect("read with the list");
                         let mut packed = vec![0; rows.len()];
-                        kernels::split(&rows, &mut packed, 2, code);
+                        kernels::split(&rows, &mut packed, 2, if head_q8 { 32 } else { 16 });
                         println!("  the head's drafts over a list of {} of the {vocab} tokens (KEYHOLE_HEAD_LIST): its output matrix {:.1} MB for {:.1}", list.len(), rows.len() as f64 / 1e6, all.len() as f64 / 1e6);
                         if head_seen > 0 {
                             println!("  and over up to {head_seen} tokens more, those the context holds (KEYHOLE_HEAD_SEEN)");
@@ -1804,8 +1821,8 @@ impl Qwen4 {
                     job2(after_moe, &[&x, &fsh, &route_out, &moe_gpu, &none, &w_ffn, &out_norm, &n], [streams_; 2], Per::Y),
                     on(out_down, &out_down_w, &n, &c),
                     mixed(&run, fused[1], &out_up, &w_attn, &h_out),
-                    on(logits, &w_logits, &h_out, &logits_buffer),
                 ]);
+                rest.extend(looks.is_none().then(|| on(logits, &w_logits, &h_out, &logits_buffer)));
                 let rest = match by_class {
                     true => {
                         let mut rest = rest;
@@ -1835,7 +1852,15 @@ impl Qwen4 {
                         gpu.queue.write_buffer(&tens, parts as u64 * 80, &(list.len() as u32).to_le_bytes());
                         seen_count = Some((tens.clone(), parts as u64 * 80));
                     }
-                    rest.push(job(top10[0], &[&logits_buffer, &tens, top], [parts as u32, 1, 1], Per::None));
+                    match (&looks, look) {
+                        (Some(looks), Some((along, kernel))) => {
+                            let z = floats(k::LOOK_DIRS + 4);
+                            rest.push(job(along, &[&run, &looks.along, &h_out, &z], [1, 256, (k::LOOK_DIRS + 1).div_ceil(256) as u32], Per::None));
+                            rest.push(job(kernel, &[&z, &looks.rows, &w_logits, &h_out, &tens, &looks.length], [k::LOOK_GROUPS as u32, 1, 1], Per::None));
+                            seen_count = seen_count.map(|_| (looks.length.clone(), 0));
+                        }
+                        _ => rest.push(job(top10[0], &[&logits_buffer, &tens, top], [parts as u32, 1, 1], Per::None)),
+                    }
                     rest.push(job(top10[1], &[&logits_buffer, &tens, top], [1, 1, 1], Per::None));
                 }
                 // The next pass's first draft step behind a pass's output, on a guess (`Guessing`),
@@ -1885,7 +1910,7 @@ impl Qwen4 {
                     let body = if head_q8 { 32 } else { 16 };
                     draft::Seen { room: head_seen, place, out, logits: w_logits.clone(), rows: seen_rows, count: seen_count, blocks: d / 32, body, rows_most: head_rows, fixed: list.len(), added: 0, anew: 0 }
                 });
-                Some(Head { seen, table, q8: head_q8, params: run, fan, x: x.clone(), last, jobs: [first, fanned, cache, rest], state: [cache_k, cache_v, raw, pooled], top: top.map(|top| (top, gpu.staging(80))), top_host, list: head_list, ahead: None, saved, guessing, chain })
+                Some(Head { seen, table, q8: head_q8, params: run, fan, x: x.clone(), last, jobs: [first, fanned, cache, rest], state: [cache_k, cache_v, raw, pooled], top: top.map(|top| (top, gpu.staging(80))), top_host, list: head_list, ahead: None, saved, guessing, chain, looks })
             }
             _ => None,
         };
@@ -2504,6 +2529,12 @@ impl Qwen4 {
         }
         store.loaded();
         store.read_ahead = [0; 2]; // counts what a text asks for
+        if let Some(looks) = head.as_mut().and_then(|head| head.looks.as_mut()) {
+            let mb = looks.bytes() as f64 / 1e6;
+            if let Some((made, waited)) = looks.finish(&gpu) {
+                println!("  a draft step finds its ten by a first look at the list, {mb:.1} MB (KEYHOLE_HEAD_LOOK=0: in all of it), made in {made:.2} s beside the load, {waited:.2} s of them waited for");
+            }
+        }
         if std::env::var_os("KEYHOLE_TIMES").is_some() {
             let probe = probe.map_or(String::new(), |(_, secs)| format!(", {secs:.2} s of it learning the budget"));
             let block = if into_block.1 > 0 { format!(", {:.2} s of it the {} pieces into the rows' block", into_block.0, into_block.1) } else { String::new() };

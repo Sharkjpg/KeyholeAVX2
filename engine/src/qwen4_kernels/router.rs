@@ -115,9 +115,8 @@ fn sort_all(lane: u32) {
     workgroupBarrier();
 }
 
-@compute @workgroup_size(256)
-fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let at = group.x;
+// The picks of the position `at`, by the order of all its logits.
+fn by_order(at: u32, lane: u32) {
     if (lane < 128u) {
         var four = vec4<f32>(-3.0e38);
         for (var c = 0u; c < 4u; c++) {
@@ -280,8 +279,132 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 }
 "#;
 
-pub fn pick() -> String {
-    [kernels::ROUTED, PICK].concat()
+/// PICK's `main`, for the experts and picks a layer has.
+const WHOLE: &str = r#"
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    by_order(group.x, lane);
+}
+"#;
+
+/// PICK's `main` where a position picks 8 of 256 experts (Qwen4-35B-A3B's layers and its head's): the same picks, weights and
+/// Routed in half of the time where all 8 are held, as they always are in exact mode; where one is not, or two of the logits
+/// that count are equal, `by_order` makes them.
+///
+/// One workgroup a layer and position has nothing to do but to wait: for what it loads, and at each barrier for its slowest
+/// thread. So each thread asks at once for all it will read, the 32 logits of its block, its slot, its mask's word and its part
+/// of h′, and the best 8 come after two rounds instead of five: each expert's rank in its block of 32, then that of each block's
+/// best 8 among those 64. A rank is the number of higher logits, whose differences' signs a thread gathers in the bits of a word.
+/// Two equal ones have the same rank: a place stays empty or, at the eighth, nine take part, and `took` is another number than
+/// 72. A zero counts as empty: from the other zero its difference has a sign.
+const FIRST: &str = r#"
+var<workgroup> near_logit: array<f32, 64>;  // [block][8]: the best eight of each block of 32, in order
+var<workgroup> near_one: array<u32, 64>;    // which expert each is, 256 more, and the top bit where VRAM or RAM holds it
+var<workgroup> near_slot: array<u32, 64>;   // and its slot
+var<workgroup> best_logit: array<f32, 8>;   // the best eight of all
+var<workgroup> best_one: array<u32, 8>;
+var<workgroup> best_slot: array<u32, 8>;
+var<workgroup> took: atomic<u32>;           // those that took a place in either round, and many more where a place is empty
+var<workgroup> then_do: u32;                // 0: nothing more; 1: h' for the CPU; 2: the picks by the whole order
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.x;
+    let row = at * 257u;
+    let block = row + (lane & 224u);
+LOADS    let own = logits[row + lane];
+    let slot = slots[lane];
+    let word = mask[lane / 32u];
+ASKED    var above = 0u;
+RANKS    let rank = countOneBits(above);
+    if (rank < 8u) {
+        let to = (lane / 32u) * 8u + rank;
+        near_logit[to] = own;
+        near_one[to] = lane | select(256u, 0u, own == 0.0) | (((word >> (lane & 31u)) & 1u) << 31u);
+        near_slot[to] = slot;
+        atomicAdd(&took, 1u);
+    }
+    workgroupBarrier();
+    if (lane < 64u) {
+NEAR        let mine = near_logit[lane];
+        let one = near_one[lane];
+        let its = near_slot[lane];
+        var low = 0u;
+        var high = 0u;
+AMONG        let among = countOneBits(low) + countOneBits(high);
+        if (among < 8u) {
+            best_logit[among] = mine;
+            best_one[among] = one;
+            best_slot[among] = its;
+            atomicAdd(&took, 1u);
+        }
+        if ((one & 256u) == 0u) {
+            atomicAdd(&took, 1000u);
+        }
+    }
+    workgroupBarrier();
+    if (lane < 8u) {
+BEST        let top = f0;
+        var sum = 0.0;
+SUM        let w = exp(best_logit[lane] - top) / sum;
+        let every = ALL;
+        let good = (every >> 31u) & (every >> 8u) & select(0u, 1u, atomicLoad(&took) == 72u); // all of them there, and held
+        let there = THERE; // a bit for each that VRAM holds
+        if (good == 1u) {
+            let e = best_one[lane] & 255u;
+            let to = at * 24u;
+            picked[to + lane] = e;
+            picked[to + 8u + lane] = bitcast<u32>(w);
+            picked[to + 16u + lane] = e;
+SENT            let n = countOneBits(there & ((1u << lane) - 1u)); // its place among the picks VRAM holds
+            if (((there >> lane) & 1u) == 1u) {
+                routed[at].slot[n / 4u][n % 4u] = best_slot[lane];
+                routed[at].weight[n / 4u][n % 4u] = w;
+            }
+            if (lane == 7u) {
+                routed[at].n = countOneBits(there);
+            }
+        }
+        if (lane == 0u) {
+            then_do = select(2u, select(1u, 0u, there == 255u), good == 1u);
+        }
+    }
+    let next = workgroupUniformLoad(&then_do);
+REST    if (next == 2u) {
+        by_order(at, lane);
+    }
+}
+"#;
+
+/// `FIRST` with its walks written out; with `d`, for `pick_host`: h′ of that width.
+fn first(d: Option<usize>) -> String {
+    let each = |count: usize, text: &str| (0..count).map(|i| text.replace('#', &i.to_string())).collect::<String>();
+    let words = d.map_or(0, |d| d.div_ceil(256));
+    let joined = |text: &str, by: &str| (0..8).map(|i| text.replace('#', &i.to_string())).collect::<Vec<_>>().join(by);
+    let sent = "            let away = pp.count * D + to;\n            host[away + lane] = e;\n            host[away + 8u + lane] = bitcast<u32>(w);\n            host[away + 16u + lane] = e;\n";
+    let rest = format!("    if (next == 1u) {{\n{}    }}\n", each(words, "        host[at * D + lane + 256u * #u] = h#;\n"));
+    let among = |from: usize, word: &str| (from..from + 32).map(|i| format!("        {word} = ({word} << 1u) | (bitcast<u32>(mine - n{i}) >> 31u);\n")).collect::<String>();
+    [
+        ("LOADS", each(32, "    let l# = logits[block + #u];\n")),
+        ("ASKED", each(words, "    let h# = hm[at * D + lane + 256u * #u];\n")),
+        ("RANKS", each(32, "    above = (above << 1u) | (bitcast<u32>(own - l#) >> 31u);\n")),
+        ("NEAR", each(64, "        let n# = near_logit[#u];\n")),
+        ("AMONG", among(0, "low") + &among(32, "high")),
+        ("BEST", each(8, "        let o# = best_one[#u];\n        let f# = best_logit[#u];\n        let s# = best_slot[#u];\n")),
+        ("SUM", each(8, "        sum += exp(f# - top);\n")),
+        ("ALL", joined("o#", " & ")),
+        ("THERE", joined("(min(~s#, 1u) << #u)", " | ")),
+        ("SENT", if d.is_some() { sent.to_string() } else { String::new() }),
+        ("REST", if d.is_some() { rest } else { String::new() }),
+    ]
+    .into_iter()
+    .fold(FIRST.to_string(), |text, (name, by)| swap(&text, name, &by))
+}
+
+/// The router's picks (`PICK`) for a layer of `experts` experts of which a position takes `used`.
+pub fn pick(experts: usize, used: usize) -> String {
+    let main = if (experts, used) == (256, 8) { first(None) } else { WHOLE.to_string() };
+    [kernels::ROUTED, PICK, &main].concat()
 }
 
 /// A run's h′ into RAM the CPU reads it from (qwen4/batch.rs `LongX`), beside the router's product, which reads the same rows:
@@ -314,8 +437,9 @@ pub fn send() -> String {
 /// copies laid them out before: the run's rows of D words, then its rows of picks. Each word is
 /// copied as it is. Where VRAM holds all of a position's picks, the CPU reads none of its h′,
 /// and none goes over the card's link. Dispatch (count, 1).
-pub fn pick_host() -> String {
-    let source = [POS, kernels::ROUTED, PICK].concat();
+pub fn pick_host(experts: usize, used: usize, d: usize) -> String {
+    let main = if (experts, used) == (256, 8) && d % 256 == 0 { first(Some(d)) } else { WHOLE.to_string() };
+    let source = [POS, kernels::ROUTED, PICK, &main].concat();
     let source = swap(
         &source,
         "@group(0) @binding(5) var<uniform> rule: Rule;\n",

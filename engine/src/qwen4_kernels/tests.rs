@@ -93,14 +93,14 @@ fn the_delta_rule_for_few_registers_has_its_words() {
 #[test]
 fn every_kernel_compiles() {
     let Some(gpu) = Gpu::of_a_test() else { return };
-    let sources: [(String, &[(&str, f64)]); 50] = [
+    let sources: [(String, &[(&str, f64)]); 52] = [
         (batch(q8(RB, TB), 16480, 2560), &[("ROWS", 16480.0), ("BLOCKS", 80.0), ("PERIOD", 10.0)]),
         (batch(iq4(RB, TB), 10240, 320), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 5.0)]),
         (experts_in_q8(), &[("COLS", 2560.0), ("FF", 640.0)]),
         (experts_out_q8(), &[("COLS", 2560.0), ("FF", 640.0)]),
         (experts_many_q8(), &[("ROWS", 640.0), ("BLOCKS", 80.0), ("PERIOD", 10.0), ("PART", 1.0), ("MATRIX", 435200.0)]),
         (idx_scores(), &[("BUDGET", 512.0), ("ROW", 32768.0)]),
-        (head_in(), &[("D", 2560.0), ("EPS", 1e-6)]),
+        (head_in(2560), &[("D", 2560.0), ("EPS", 1e-6)]),
         (q4(RB, TB), &[("ROWS", 2560.0), ("BLOCKS", 80.0), ("PERIOD", 5.0)]),
         (q4_0(experts_in()), &[("COLS", 2560.0), ("FF", 640.0)]),
         (q4_0(experts_out()), &[("COLS", 2560.0), ("FF", 640.0)]),
@@ -136,7 +136,9 @@ fn every_kernel_compiles() {
         (attend(), &[("HEADS", 24.0), ("KV", 2.0), ("BUDGET", 512.0), ("SHORT", 8.0)]),
         (attend_class(512, 32), &[("HEADS", 24.0), ("KV", 2.0), ("BUDGET", 512.0)]),
         (attend_join(), &[("HEADS", 24.0), ("KV", 2.0)]),
-        (pick(), &[("EXPERTS", 512.0), ("USED", 10.0), ("SIZE", 512.0)]),
+        (pick(512, 10), &[("EXPERTS", 512.0), ("USED", 10.0), ("SIZE", 512.0)]),
+        (pick(256, 8), &[("EXPERTS", 256.0), ("USED", 8.0), ("SIZE", 256.0)]),
+        (pick_host(256, 8, 2048), &[("EXPERTS", 256.0), ("USED", 8.0), ("SIZE", 256.0), ("D", 2048.0)]),
         (mixer_up(false, 1), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 2560.0), ("D", 2560.0), ("CROW", 324.0), ("INJECT", 4.0)]),
         (mixer_up(true, 1), &[("ROWS", 10240.0), ("BLOCKS", 10.0), ("PERIOD", 2560.0), ("D", 2560.0), ("CROW", 320.0), ("INJECT", 0.0)]),
         (experts_in(), &[("COLS", 2560.0), ("FF", 640.0)]),
@@ -664,7 +666,7 @@ fn picks_the_ten_best() {
     order.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]).then(a.cmp(&b)));
     let two: Vec<f32> = numbers(513, 9).into_iter().chain(logits.iter().copied()).collect();
     let slots: Vec<u32> = (0..512u32).map(|e| if e % 3 == 0 { 1000 + e } else { u32::MAX }).collect();
-    let kernel = gpu.kernel(&pick(), &[("EXPERTS", 512.0), ("USED", 10.0), ("SIZE", 512.0)]);
+    let kernel = gpu.kernel(&pick(512, 10), &[("EXPERTS", 512.0), ("USED", 10.0), ("SIZE", 512.0)]);
     let (lb, out, sb, routed) = (gpu.weights(bytes(&two)), gpu.storage(240), gpu.weights(&slots.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>()), gpu.storage(224));
     let (all, even) = ([u32::MAX; 16], [0x5555_5555u32; 16]);
     // The weights of the ten wanted, were they all held: 0.106 twice, then 0.104, 0.102, 0.101, 0.099 and less.
@@ -705,6 +707,68 @@ fn picks_the_ten_best() {
             assert_eq!(back[4 + j].to_bits(), 1000 + e as u32);
             assert_eq!(back[16 + j], got[10 + picks.iter().position(|&o| o == e).unwrap()]);
         }
+    }
+}
+
+/// The picks of 8 of 256 experts in two rounds (router.rs `FIRST`) are those by the whole order, their weights and Routed too, to
+/// the bit: of logits all different, of which the eighth and the ninth are equal, in two blocks and in one, two of the best of one
+/// block, two low ones, and zeros of both signs among the best; with every expert held, and with a best one not held under each rule. And `pick_host`
+/// gives the CPU the same picks, and h' where VRAM lacks one of them.
+#[test]
+fn picks_in_two_rounds_are_the_whole_orders() {
+    let Some(gpu) = Gpu::of_a_test() else { return };
+    let (experts, d, rows) = (256usize, 512usize, 7usize);
+    let mut logits = vec![0f32; rows * (experts + 1)];
+    for (r, row) in logits.chunks_exact_mut(experts + 1).enumerate() {
+        row.copy_from_slice(&numbers(experts + 1, 40 + r as u64));
+        let mut order: Vec<usize> = (0..experts).collect();
+        order.sort_by(|&a, &b| row[b].total_cmp(&row[a]));
+        match r {
+            1 => row[order[8]] = row[order[7]],
+            2 => (row[70], row[90]) = (1.5, 1.5),
+            3 => row[order[200]] = row[order[201]],
+            // The best eight and the ninth in one block, the last two of them equal.
+            5 => {
+                (0..9).for_each(|e| row[100 + 2 * e] = 3.0 - e as f32 * 0.1);
+                row[116] = row[114];
+            }
+            4 => {
+                row.iter_mut().for_each(|v| *v = -v.abs() - 0.01);
+                (row[33], row[190]) = (-0.0, 0.0);
+            }
+            _ => {}
+        }
+    }
+    let best = (0..experts).max_by(|&a, &b| logits[a].total_cmp(&logits[b])).unwrap();
+    // Of the last row VRAM holds every best one, of the others not.
+    let mut order: Vec<usize> = (0..experts).collect();
+    let last = &logits[6 * (experts + 1)..][..experts];
+    order.sort_by(|&a, &b| last[b].total_cmp(&last[a]));
+    let slots: Vec<u32> = (0..experts).map(|e| if e % 3 == 0 && !order[..8].contains(&e) { u32::MAX } else { 7 * e as u32 }).collect();
+    let words = |v: &[u32]| v.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let constants = [("EXPERTS", 256.0), ("USED", 8.0), ("SIZE", 256.0), ("D", d as f64)];
+    let kernels = [pick(512, 10), pick(experts, 8)].map(|source| gpu.kernel(&source, &constants[..3]));
+    let to_host = [pick_host(512, 10, d), pick_host(experts, 8, d)].map(|source| gpu.kernel(&source, &constants));
+    let (lb, sb, hm) = (gpu.weights(bytes(&logits)), gpu.weights(&words(&slots)), gpu.weights(bytes(&numbers(rows * d, 50))));
+    let (one, few) = (rows * 24, rows * 28);
+    let mut short = vec![u32::MAX; 16];
+    short[best / 32] &= !(1 << (best % 32));
+    for (mask, stand, wait) in [(vec![u32::MAX; 16], 0, 0), (short.clone(), 0, 0), (short.clone(), 1, 0), (short.clone(), 2, 0), (short, 0, 1)] {
+        let (mb, rb) = (gpu.weights(&words(&mask)), gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST));
+        gpu.queue.write_buffer(&rb, 0, &rule(stand, wait, 0.0));
+        let read = |buffer: &Buffer, len: usize| crate::search::bench::read_back(&gpu, &[], buffer, len);
+        let [was, now] = [0, 1].map(|i| {
+            let (picked, routed) = (gpu.storage(one as u64 * 4), gpu.storage(few as u64 * 4));
+            once(&gpu, &kernels[i], &[&lb, &picked, &sb, &routed, &mb, &rb], (rows as u32, 1, 1), &picked, one);
+            let (sent, sent_routed, host) = (gpu.storage(one as u64 * 4), gpu.storage(few as u64 * 4), gpu.storage((rows * d + one) as u64 * 4));
+            once(&gpu, &to_host[i], &[&lb, &sent, &sb, &sent_routed, &mb, &rb, &uniform(&gpu, 0, rows), &hm, &host], (rows as u32, 1, 1), &sent, one);
+            [read(&picked, one), read(&routed, few), read(&sent, one), read(&sent_routed, few), read(&host, rows * d + one)]
+        });
+        for (what, (a, b)) in ["the picks", "Routed", "the picks beside the CPU's", "Routed beside them", "what the CPU gets"].iter().zip(was.iter().zip(&now)) {
+            assert_eq!(a, b, "{what}, rule {stand}, {wait} waited for");
+        }
+        assert_eq!(now[4][rows * d..], now[0][..], "the CPU's picks");
+        assert!(now[4][..d].iter().any(|&w| w != 0) && now[4][6 * d..rows * d].iter().all(|&w| w == 0), "h' where VRAM lacks a pick, and only there");
     }
 }
 
@@ -882,6 +946,97 @@ fn top10_live_is_the_cpus_over_the_list() {
         }
         for k in 0..10 {
             assert_eq!((got[k].to_bits(), got[10 + k].to_bits()), (cpu[k].1 as u32, cpu[k].0.to_bits()), "a list of {live}, the {k}-th");
+        }
+    }
+}
+
+/// A tune's entries are hashed over the products' texts with the halving these had when the tunes were made.
+#[test]
+fn a_products_text_for_the_tunes_is_the_one_they_were_made_of() {
+    for source in [q8(1, 1), q8(1, 4), q8_as("1x2a8".parse().unwrap()), q4_as("2x4a4".parse().unwrap()), bf16s(1, 2), glu_as(true, "4x4a2".parse().unwrap())] {
+        let hashed = as_hashed(&source);
+        assert!(source.contains("let sure = ") && !source.contains("half >>= 1u"), "{source}");
+        assert!(!hashed.contains("sure") && hashed.matches("half >>= 1u").count() == 1 && hashed.contains("= parts[lane * 64u];"), "{hashed}");
+    }
+}
+
+/// A draft step's first look over its list (`look`, crate::look) and TOP10's second round: on rows that lie near few
+/// directions, as a head's do, the ten are the CPU's over whole products, in order, their logits close to its. In Q4_0 with a
+/// thread a row and in Q8_0 with one for two, a row's parts to eight subgroups and to four; over a list whose places past its
+/// length hold the largest logits of all, and once it has grown to them; and where a group has more rows past the least that
+/// serves than it computes whole.
+#[test]
+fn a_first_look_finds_the_ten() {
+    let Some(gpu) = Gpu::of_a_test() else { return };
+    for (q8, d, rows, most) in [(false, 2048usize, 34_000usize, 1024usize), (true, 1024, 17_000, 256)] {
+        let (few, body, live) = (24usize, if q8 { 32 } else { 16 }, rows - 1000);
+        let row = d / 32 * (2 + body);
+        // A row is a sum of a few vectors and a little of its own. Of the first vector a quarter of the rows hold one, some
+        // thirty three, the others none, and the list's last row, past its length at first, five.
+        let (vectors, parts) = (numbers(few * d, 5), numbers(rows * few, 6));
+        let mut stored = vec![0u8; rows * row];
+        crate::cpu::run(rows.div_ceil(256), &{
+            let to = stored.as_mut_ptr() as usize;
+            let (vectors, parts) = (&vectors, &parts);
+            move |task: usize| {
+                for i in 256 * task..rows.min(256 * (task + 1)) {
+                    let mut w: Vec<f32> = numbers(d, 1000 + i as u64).iter().map(|v| 0.2 * v).collect();
+                    for (k, vector) in vectors.chunks_exact(d).enumerate() {
+                        let first = if i == rows - 1 { 5.0 } else if i % 1133 == 7 { 3.0 } else if i % 4 == 0 { 1.0 } else { 0.0 };
+                        let a = if k == 0 { first } else { parts[i * few + k] };
+                        w.iter_mut().zip(vector).for_each(|(w, v)| *w += a * v);
+                    }
+                    // Safety: row i's bytes are this task's alone.
+                    let own = unsafe { std::slice::from_raw_parts_mut((to + i * row) as *mut u8, row) };
+                    for (block, w) in own.chunks_exact_mut(2 + body).zip(w.chunks_exact(32)) {
+                        let most = w.iter().fold(0f32, |m, v| m.max(v.abs()));
+                        let scale = crate::lora::f16_bits(most / if q8 { 127.0 } else { 7.0 });
+                        block[..2].copy_from_slice(&scale.to_le_bytes());
+                        let code = |v: f32| (v / crate::mxfp4::half(scale)).round();
+                        match q8 {
+                            true => block[2..].iter_mut().zip(w).for_each(|(b, v)| *b = code(*v).clamp(-127.0, 127.0) as i8 as u8),
+                            false => (0..16).for_each(|j| block[2 + j] = (code(w[j]).clamp(-8.0, 7.0) + 8.0) as u8 | ((code(w[16 + j]).clamp(-8.0, 7.0) + 8.0) as u8) << 4),
+                        }
+                    }
+                }
+            }
+        });
+        let decode = |i: usize, out: &mut [f32]| out.copy_from_slice(&(if q8 { crate::cpu::q8_row } else { crate::cpu::q4_row })(&stored[i * row..][..row]));
+        let directions = crate::look::Directions::of(d, &crate::look::picked(live, live), &decode, 4);
+        let mut placed = vec![0u32; LOOK_GROUPS * look_rows(rows) * LOOK_WORDS];
+        for (p, one) in directions.rows(rows, &decode, &crate::cpu::run).chunks_exact(LOOK_WORDS).enumerate() {
+            placed[look_slot(p, rows) * LOOK_WORDS..][..LOOK_WORDS].copy_from_slice(one);
+        }
+        let mut packed = vec![0u8; stored.len()];
+        crate::mxfp4::split(&stored, &mut packed, 2, body);
+        assert!(looks(d, rows, most) && !looks(d, 8192, most) && !looks(d, rows, 128), "where a look serves");
+        let along = gpu.kernel(&bf16_as("1x1a8".parse().unwrap()), &[("ROWS", (LOOK_DIRS + 1) as f64), ("BLOCKS", (d / 32) as f64), ("PERIOD", 1.0)]);
+        let first = gpu.kernel(&look(q8, d, rows, most), &[]);
+        let second = gpu.kernel(&top10_live().0, &[("N", rows as f64), ("FIRST", 0.0)]);
+        let words: Vec<u8> = placed.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let (w, of_h, seen, h, z) = (gpu.weights(&packed), gpu.weights(&directions.of_h()), gpu.weights(&words), gpu.storage(d as u64 * 4), gpu.storage((LOOK_DIRS as u64 + 4) * 4));
+        let (length, part, top) = (gpu.storage(4), gpu.storage((LOOK_GROUPS * 20 + 1) as u64 * 4), gpu.storage(80));
+        let binds = [gpu.bind(&along, &[&uniform(&gpu, 0, 1), &of_h, &h, &z]), gpu.bind(&first, &[&z, &seen, &w, &h, &part, &length]), gpu.bind(&second, &[&h, &part, &top])];
+        for (round, n) in [live, rows, rows].into_iter().enumerate() {
+            let of = numbers(few, 7 + round as u64);
+            let mut now = vec![0f32; d];
+            for (k, vector) in vectors.chunks_exact(d).enumerate() {
+                let a = if round == 2 { [1.0, 0.0][k.min(1)] } else if k == 0 { 0.5 } else { of[k] };
+                now.iter_mut().zip(vector).for_each(|(h, v)| *h += 0.02 * a * v);
+            }
+            gpu.queue.write_buffer(&h, 0, bytes(&now));
+            gpu.queue.write_buffer(&length, 0, &(n as u32).to_le_bytes());
+            let mut cpu: Vec<(f64, usize)> = (0..n).map(|i| {
+                let mut one = vec![0f32; d];
+                decode(i, &mut one);
+                (one.iter().zip(&now).map(|(w, h)| *w as f64 * *h as f64).sum(), i)
+            }).collect();
+            cpu.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let got = crate::search::bench::read_back(&gpu, &[(&along, &binds[0], (1, 256, 2)), (&first, &binds[1], (LOOK_GROUPS as u32, 1, 1)), (&second, &binds[2], (1, 1, 1))], &top, 20);
+            for k in 0..10 {
+                let logit = f32::from_bits(got[10 + k]) as f64;
+                assert!(got[k] as usize == cpu[k].1 && (logit - cpu[k].0).abs() < 1e-5 * cpu[0].0.abs(), "q8 {q8}, round {round}, a list of {n}, the {k}-th: {} {logit} for {:?}", got[k], cpu[k]);
+            }
         }
     }
 }

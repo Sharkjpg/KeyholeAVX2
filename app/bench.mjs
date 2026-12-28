@@ -5,7 +5,7 @@
 // reply of 3,000 tokens, after the prompt's 1,354 tokens are read (the README's writing), then a tool's result: 1,200
 // tokens of an article read in pieces of 300 (the README's "150 to 300 tokens at a time"), then a long read: 16,384
 // tokens of the README's long prompt read as the app reads a long prompt (its pieces as long as the engine's own, which
-// the card's matrix units take where they are on). NemoChonk-Nano reads the same texts in its own tokens and writes 1,500 (app/bench/tests.mjs,
+// the card's matrix units take where they are on). NemoChonk-Nano's test is of as many tokens, its own (app/bench/tests.mjs,
 // which files are measured and with what). The engine must not serve
 // meanwhile, and the rig is held, as for a start. The report gives this PC's parts, the app's version, the file and
 // each number beside the reference PC's, then where the time goes (app/bench/where.mjs) and the verdict: the main limit on
@@ -28,7 +28,7 @@ import { plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
 import { history, since } from "./bench/history.mjs";
 import { detail } from "./bench/lines.mjs";
-import { measured, testOf } from "./bench/tests.mjs";
+import { TOKENS, measured, testOf } from "./bench/tests.mjs";
 import { verdict } from "./bench/verdict.mjs";
 import { where } from "./bench/where.mjs";
 import { beginNano, fit, ramVars } from "./fit.mjs";
@@ -39,7 +39,7 @@ import { watch } from "./pc.mjs";
 import { VERSION } from "./version.mjs";
 import NUMBERS from "./numbers.json" with { type: "json" };
 
-export const CTX = 32768, WRITTEN = testOf("").written, PIECE = 300, LONG_TOKENS = 16384;
+export const CTX = 32768, WRITTEN = TOKENS.written, PIECE = 300, LONG_TOKENS = TOKENS.long;
 /** Qwen4-35B-A3B's, the README's (app/bench/tests.mjs). */
 export const PROMPT = testOf("").code, TOOL = testOf("").tool;
 /** The long read's prompt: the first 16,384 tokens of the README's long one (`p100k.bin`: docs/*.md, then engine/src's
@@ -48,14 +48,12 @@ export const LONG = testOf("").long;
 const refuse = (status, words) => Object.assign(new Error(words), { status });
 const UNDER_WAY = ["waiting", "writing", "reading", "long"];
 
-/** The reference PC's numbers (app/numbers.json, which the README and docs/ take theirs from too): the last release's engine
- *  that was measured (`version`; NemoChonk-Nano's files have their own), each file as the app starts it, the writing the faster of two runs. `writing`, `pass`
- *  (tokens a pass), `prompt` (its 1,354 tokens read), `vram` (experts in VRAM at that load), `tool` (the pieces of 300),
- *  `long` (the long read's 16,384 tokens). */
+/** The reference PC's numbers (app/numbers.json, which the README and docs/ take theirs from too): each file as the app starts it, with the
+ *  release whose engine was measured (`version`), the writing the faster of two runs. `writing`, `pass` (tokens a pass), `prompt` (its
+ *  tokens read), `vram` (experts in VRAM at that load), `tool` (the pieces of 300), `long` (the long read). */
 export const REFERENCE = {
     pc: NUMBERS.pc,
-    version: NUMBERS.keyhole.version,
-    words: Object.fromEntries([NUMBERS.keyhole, NUMBERS.nemochonk].flatMap(({ version, files }) => Object.entries(files).map(([word, { writing, pass, prompt, vram, tool, long }]) => [word, { version, writing, pass, prompt, vram, tool, long }]))),
+    words: Object.fromEntries(Object.entries(NUMBERS.files).map(([word, { version, writing, pass, prompt, vram, tool, long }]) => [word, { version, writing, pass, prompt, vram, tool, long }])),
 };
 
 /** The starts that can be measured, those with a reference first. */
@@ -64,12 +62,12 @@ const MEASURED = measured(Object.keys(REFERENCE.words));
 export const OWN_PREFIX = "own:";
 export const ownWord = p => `${OWN_PREFIX}${p.id}`;
 
-/** Those whose files are in the models' folder `models`, as { word, file, reference } (and `long` and `written`, the tokens of the long read and of the reply, where they are not the README's); then the files of one's own
+/** Those whose files are in the models' folder `models`, as { word, file, reference }; then the files of one's own
  *  (`owns`: the settings' `own`, app/web/screens/own.js) that are Qwen4-35B-A3B's by their last check and whose model
  *  file is there, as { word: "own:ID", file: their name, reference: false, own: true }. One of those is measured as a
  *  start of it runs (app/engine/modes.mjs, `ownPlan`), and its report says that it does not compare with the table's. */
 export const measurable = (models, owns = []) => [
-    ...MEASURED.filter(s => s.file.shards.every(sh => present(models, s.file, sh))).map(s => ({ word: s.word, file: s.file.id, reference: !!REFERENCE.words[s.word], ...(testOf(s.word).nemo && { long: testOf(s.word).count.long, written: testOf(s.word).written }) })),
+    ...MEASURED.filter(s => s.file.shards.every(sh => present(models, s.file, sh))).map(s => ({ word: s.word, file: s.file.id, reference: !!REFERENCE.words[s.word] })),
     ...owns.filter(p => p.family === "Qwen4-35B-A3B" && !!p.model && fs.existsSync(p.model)).map(p => ({ word: ownWord(p), file: p.name, reference: false, own: true })),
 ];
 
@@ -119,7 +117,7 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
  *  no reference and which the report says do not compare with the table's; never its path. `headless`: NemoChonk-Nano's reply was
  *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so. */
 export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false }) {
-    const start = STARTS.find(s => s.word === word), ref = own ? null : REFERENCE.words[word], file = own ?? start?.file.id ?? word, { count, written, experts, nemo } = testOf(word);
+    const start = STARTS.find(s => s.word === word), ref = own ? null : REFERENCE.words[word], file = own ?? start?.file.id ?? word, { experts, nemo } = testOf(word);
     const short = own ? `${own} (own file)` : file.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ");
     const title = `Benchmark: ${pc?.gpu?.name ?? "a PC"}, ${short}, Keyhole ${VERSION}`;
     const row = (what, mine, theirs, places = 1) => `| ${what} | **${num(mine, places)}** | ${ref ? num(theirs, places) : "–"} |`;
@@ -128,11 +126,11 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         "",
         "| | This PC | The reference PC |",
         "|---|---:|---:|",
-        row(`Writing: the code reply of ${num(written, 0)} tokens, tok/s`, got.writing, ref?.writing),
+        row(`Writing: the code reply of ${num(WRITTEN, 0)} tokens, tok/s`, got.writing, ref?.writing),
         row(`Tokens a pass (${!nemo ? "the drafting head" : headless ? "no drafting head: drafts copied from the context alone" : "the drafting head, and drafts copied from the context"})`, got.pass, ref?.pass, 2),
-        row(`Reading the code prompt, ${num(count.code, 0)} tokens, tok/s`, got.prompt, ref?.prompt),
-        row(`A tool's result, ${num(count.tool, 0)} tokens in pieces of ${PIECE}, tok/s`, got.tool, ref?.tool),
-        row(`A long read, ${num(count.long, 0)} tokens, tok/s`, got.long, ref?.long),
+        row(`Reading the code prompt, ${num(TOKENS.code, 0)} tokens, tok/s`, got.prompt, ref?.prompt),
+        row(`A tool's result, ${num(TOKENS.tool, 0)} tokens in pieces of ${PIECE}, tok/s`, got.tool, ref?.tool),
+        row(`A long read, ${num(LONG_TOKENS, 0)} tokens, tok/s`, got.long, ref?.long),
         row(`Experts in VRAM, of ${num(experts, 0)}`, got.vram, ref?.vram, 0),
         "",
         `- Keyhole ${VERSION}, ${file}, exact`,
@@ -140,7 +138,7 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         `- This PC: ${pcLine(pc)}${ram ? `; ${ram} GB of RAM locked for experts` : ""}`,
         `- Settings beyond the app's own: ${extra.length ? extra.join(", ") : "none"}`,
         ...(shapes ? [`- Kernel shapes: ${shapes.words}`] : []),
-        `- The reference PC: ${REFERENCE.pc}, Keyhole ${ref?.version ?? REFERENCE.version} (docs/benchmarks.md)`,
+        `- The reference PC: ${REFERENCE.pc}${ref ? `, Keyhole ${ref.version}` : ""} (docs/benchmarks.md)`,
         ...(why.length ? ["", "**Where the time goes**, from the same runs:", "", ...why.map(line => `- ${line}`)] : []),
     ].join("\n");
     return { title, text, url: issueForm("benchmark.md", title, [text]).url };
@@ -196,8 +194,8 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     // `last`: the result kept last for each file that can be measured, for the card before a measurement.
     const view = () => {
         const files = measurable(folder(), owns());
-        return { files, last: Object.fromEntries(files.map(f => [f.word, results.last(f.word)]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
-            job: job && { word: job.word, file: job.file, own: job.own, state: job.state, since: job.since, step: job.step, stepSince: job.stepSince, error: job.error, got: job.got, ...(testOf(job.word).nemo && { long: testOf(job.word).count.long, written: testOf(job.word).written }),
+        return { files, last: Object.fromEntries(files.map(f => [f.word, results.last(f.word, testOf(f.word).edition)]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
+            job: job && { word: job.word, file: job.file, own: job.own, state: job.state, since: job.since, step: job.step, stepSince: job.stepSince, error: job.error, got: job.got,
                 ref: REFERENCE.words[job.word] ?? null, report: job.report, saved: job.saved, verdict: job.verdict, where: job.where, before: job.before, changed: job.changed, lastTime: lastTime(job) } };
     };
 
@@ -239,11 +237,11 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             // Other programs' VRAM, read once before the first engine starts (a fraction of a second): not in the runs.
             const otherVram = await Promise.resolve(others()).catch(() => null);
             if (abort.signal.aborted) throw new Error("stopped");
-            say(`bench: ${job.file}, the code reply of ${test.written} tokens, then a tool's result in pieces of ${PIECE}, then a long read of ${test.count.long} tokens${otherVram != null ? `; other programs hold ${(otherVram / 1e9).toFixed(1)} GB of VRAM` : ""}`);
+            say(`bench: ${job.file}, the code reply of ${WRITTEN} tokens, then a tool's result in pieces of ${PIECE}, then a long read of ${LONG_TOKENS} tokens${otherVram != null ? `; other programs hold ${(otherVram / 1e9).toFixed(1)} GB of VRAM` : ""}`);
             [job.state, job.since] = ["writing", Date.now()];
             step("loading");
             const runEnv = env({ ...v.env, ...made.env });
-            const first = await engineRun([...runArgs(made.args, path.join(root, test.code), test.written), ...test.draw], runEnv, abort.signal, rig, heard), a = parse(first);
+            const first = await engineRun([...runArgs(made.args, path.join(root, test.code), WRITTEN), ...test.draw], runEnv, abort.signal, rig, heard), a = parse(first);
             if (!a.written || !a.prompt) throw new Error("the engine's run did not say how fast it wrote");
             [job.state, job.since] = ["reading", Date.now()];
             step("loading");
@@ -261,8 +259,8 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             const headless = headlessOf(a.pass, made, own, v.env, test.nemo);
             const told = verdict({ got, ref: REFERENCE.words[word] ?? null, write, card: shared ? null : card, others: shared ? null : otherVram, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
             const why = where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
-            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, got, limit: told.limit };
-            const before = results.last(word);
+            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(test.edition && { edition: test.edition }), got, limit: told.limit };
+            const before = results.last(word, test.edition);
             try { results.add(entry); } catch (e) { say(`bench: the result was not kept (${e.code ?? e.message})`); }
             Object.assign(job, { state: "done", since: Date.now(), step: "", got, verdict: told, where: why, before, changed: since(entry, before),
                 report: report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first, runEnv), own: own?.name ?? null, headless: !!headless }) });

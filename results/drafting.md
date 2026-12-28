@@ -10,6 +10,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - The files in 4 to 6 bits draft up to 7 tokens a pass (`--draft 8`): the first three from a confidence of 0.5, later ones at 0.9 ([the head](#what-holds-today), [the later ones](#deeper-drafts-with-the-head-of-2026-12-07-up-to-8-a-pass-where-the-head-is-sure-2026-12-08), [the first](#the-heads-floor-on-the-files-vram-and-ram-hold-05-2026-12-09)).
 - Where text is drawn, `KEYHOLE_REJECT=1` keeps the head's drafts by rejection sampling: some 2.5% on the same passes, and another text for a seed ([rejection](#the-heads-drafts-kept-by-rejection-sampling-built-some-25-on-the-same-passes-inside-the-spread-of-direct-runs-2026-12-10)).
 - The head drafts over 32,768 tokens and those the context holds (`KEYHOLE_HEAD_LIST=32768`, `KEYHOLE_HEAD_SEEN=4096`; [the list](#the-drafting-heads-list-with-the-tokens-the-context-holds-keyhole_head_seen-2026-12-15-off-unless-set)).
+- A draft step finds the ten most likely tokens by a first look at the list's rows in few numbers, and computes only some 2,200 of 36,904 whole: 182 µs a step for 286, 1.4% more written ([the look](#the-heads-ten-found-by-a-first-look-at-its-list-keyhole_head_look-2026-12-28)).
 - Drafts are copied from the context where its last tokens were seen before: a file written again went at 239.81 tok/s for 125.40 on the 4-bit-experts file, and since passes copy up to 15 of them at 563 for 437 on UD-IQ4_XS ([up to 15](writing.md#a-passs-commands-past-wgpu-the-next-layer-read-ahead-by-the-layers-that-wait-and-passes-of-up-to-16-2026-12-24), [copied](#drafts-copied-from-the-context-a-file-written-again-at-240-toks-for-125-the-prompts-of-record-as-before-2026-12-04)). Never waiting they are off ([there](#copied-drafts-never-waiting-off-by-default-on-both-models-2026-12-04)).
 - On Flash-Next the head writes the code reply at 60.3 to 61.3 tok/s for 50.6 to 50.9 without it ([its head](#the-head-that-proposes-further-tokens-researched-not-in-the-engine)).
 
@@ -1060,6 +1061,60 @@ past the end of their buffer. With `KEYHOLE_HEAD_RING=0` it ends: the ten as the
 of 282 steps, and the head's cache hashes to `00caf0a913fff221` filled by the chains and filled in runs of 8, the same
 bits (`eed15236e4922751` was the head's before). The gate wants its reference made again from the head's file of
 today (`lab/qwen4_mtp.py check`) and its command the ring off, or its last part the ring's own keys.
+
+### The head's ten found by a first look at its list (`KEYHOLE_HEAD_LOOK`, 2026-12-28)
+
+**Status:** On where the head drafts over a list (`KEYHOLE_HEAD_LIST`), on every card; `KEYHOLE_HEAD_LOOK=0`: every row of the list whole,
+as before. The model checks every draft, so its own bits are as they were. A draft step takes 205 and 182 µs of the GPU for 266 and 286,
+and a written reply goes 1.4% faster (code) and 1.5% (prose) on an RX 7900 GRE.
+
+A draft step needs the ten most likely of the list's tokens. To find them its output product read all of the list's rows of the head's
+output matrix, 42.5 MB for 36,904 rows of 2,048 weights in 4 bits, and was a third of the step (81 µs, and 17 to find the ten in the
+logits). Nothing rests on that product being exact: a token the head misses is a draft not made. So a step now looks at the rows in few numbers first
+(`engine/src/look.rs`, `engine/src/qwen4_kernels/look.rs`):
+
+1. **At the load** the CPU finds the 376 directions in which the rows that matter lie: those of the largest eigenvalues of the rows' own
+   second moments, the common tokens' rows, which are the first by number, weighed more (one over the root of the number and 100). It keeps each row's
+   numbers along them in 4 bits, 192 bytes for the row's 1,152: 7.1 MB. Everything comes from the head's own file. The work goes on beside the load, in 0.76 s
+   of four threads, and the load takes 9.4 s for 9.3.
+2. **In a step** the head's last vector h goes along the directions (6 µs), and the look scores every row by its 376 numbers. The rows are dealt to 64
+   workgroups; each takes those of its own that lie 1.6 deviations or more past its mean (2.0 over a list of 65,576), some 34 of 577, computes them whole from the
+   matrix itself, and gives the ten largest logits to the kernel that finds the ten of all.
+
+**How often a look finds what the product finds.** Offline first, on the h of 3,973 draft steps of six replies: the head's most likely token was
+among the rows computed whole in 99.95% of the steps, in all 3,417 in which the head gave it half or more, and with the ten went 99.95% of their probability. Unweighed
+rows gave 96 to 98%, 248 directions 99.88%; two, three and four rounds of the iteration that finds the directions 99.85, 99.92 and 99.90%, the
+eigenvectors themselves 99.93% (at 1.7 deviations). Of the list's rows the first 12,288 and every fourth after them give directions as good as all (99.95%), the first 16,384 alone 99.90%. Then the kernel against the product:
+
+```
+$K look mtp-Qwen4-35B-A3B-Q4_0.gguf 32768 9 H.bin     # H.bin: the h of 1,205 draft steps of a coding reply and a chat
+```
+
+All 1,205 most likely tokens the same, the ten all the same and in order in 1,138, no logit further off than 7.6e-6. Read cold, as a chain's first step finds
+the weights, the product and the ten took 98.3 µs and the three kernels take 44.3; read again at once, as its later steps do, 62.6 and 23.2.
+
+**In the engine** a step gains more than its kernels do, since it reads 58 MB for 90: a chain's later steps now find the rest of the head's weights in the
+card's 64 MB cache.
+
+| | every row whole | a first look |
+|---|---:|---:|
+| a chain's first step, µs on the GPU's clock | 266 | 205 |
+| a later one | 286 | 182 |
+| drafting, ms of a pass that checks 4 positions (code) | 0.92 | 0.63 |
+| drafts kept of those made: code | 1,005 of 1,459 | 1,008 of 1,470 |
+| prose | 854 of 1,160 | 849 of 1,167 |
+| the code reply, 1,500 kept tokens, tok/s, two runs each | 246.2, 246.3 | 249.7, 249.5 |
+| a chat reply, tok/s | 225.0, 221.6 | 224.2, 229.1 |
+
+(`run` with `--follow` on the kept tokens, UD-IQ4_XS as the app starts it at a context of 262,144, 14 GB for experts in RAM.) It holds 8.6 MB of VRAM, some five experts of 5,880.
+
+- **What a seed gives.** A drawn reply whose drafts are kept by rejection sampling (`KEYHOLE_REJECT=1`) is distributed as before, but its text for a seed may be another than
+  before, since the ten are not always the same; with one build a seed gives one text. With the most likely token, and without the head, no word changes.
+- **Where the look is not taken:** a list of fewer than some 12,300 tokens, or a card that allows fewer than 256 threads a workgroup.
+- **The small kernels of a step** were priced next and left: what waits only for the kernel before it is 14 kernels of 2 to 3 µs, of which merging saves at most half, some 28 µs
+  of a pass of 12.4 ms.
+- **Not checked:** a head in Q8_0 in a written reply (its look is tested against the whole product, in the engine's tests), Flash-Next's head, which drafts over all of its vocabulary, an NVIDIA
+  card, Linux.
 
 ## Qwen3.8-Flash-Next: numbers
 

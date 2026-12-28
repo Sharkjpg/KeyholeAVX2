@@ -505,13 +505,13 @@ pub fn build(ctx: usize, max: usize) -> Model {
     // KBENCH_PICK=slots: rewrites::pick_slots; serial or rank: rewrites::pick_cut; ac13066: as it
     // was before the tenth pass (all 512 places sorted, the first thread's list of picks).
     let pick_source = match std::env::var("KBENCH_PICK") {
-        Ok(v) if v == "slots" => rewrites::pick_slots(&k::pick()),
+        Ok(v) if v == "slots" => rewrites::pick_slots(&k::pick(s.experts, s.used)),
         Ok(v) if v == "old" => rewrites::OLD_PICK.to_string(),
         Ok(v) if v == "ac13066" => rewrites::PICK_AC13066.to_string(),
         Ok(v) if v == "fdc1dd6" => rewrites::PICK_FDC1DD6.to_string(),
-        Ok(v) if v == "sort" => rewrites::new_pick(),
-        Ok(v) => rewrites::pick_cut(&k::pick(), &v),
-        _ => k::pick(),
+        Ok(v) if v == "sort" => rewrites::new_pick(s.experts, s.used),
+        Ok(v) => rewrites::pick_cut(&k::pick(s.experts, s.used), &v),
+        _ => k::pick(s.experts, s.used),
     };
     let pick_constants = [("EXPERTS", f(s.experts)), ("USED", f(s.used)), ("SIZE", f(k::pick_size(s.experts)))];
     let pick = p.make(&gpu, &pick_source, &pick_constants[..if pick_source.contains("override SIZE") { 3 } else { 2 }]);

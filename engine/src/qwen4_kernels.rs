@@ -29,11 +29,12 @@ mod router; // the router's picks
 mod experts; // the routed experts in VRAM, the shared one's activation
 mod ple; // the n-gram update
 mod few; // the logits a pick needs, into RAM
+mod look; // a first look over the drafting head's list
 mod kvram; // old positions' keys and values in RAM, a cache of blocks in VRAM
 mod shaped; // a step's and a short run's kernels with their shape as a parameter
 mod joined; // two products' kernels as one
 
-pub use products::{q8, ahead, iq4, q4_0, q4, mixer_up, mixer_up_bf16, levels_shared};
+pub use products::{q8, as_hashed, ahead, iq4, q4_0, q4, mixer_up, mixer_up_bf16, levels_shared};
 use products::{F32_WALK, BF16_WALK, product};
 pub use long_q4::{long_q4, long_q4_wanted, LongQ4};
 pub use mixer::{after_moe, after_mixer, after_moe_at, after_mixer_at, back_from, head_in, lowrank, combine};
@@ -48,6 +49,7 @@ pub use experts::{gate_up, experts_in, experts_in_by_expert, SHORT_PAIRS, expert
 pub use ple::{ple_c, ple_x, ple_hist};
 pub use joined::{joined, threads, widened, SECOND};
 pub use shaped::{q8_as, q4_as, bf16_as, glu_as, Tile, after_moe_four, after_mixer_four, attend_scores_by, attend_scores_fit, attend_scores_groups, attend_class_by, attend_class_early};
+pub use look::{look, looks, look_rows, look_slot, LOOK_DIRS, LOOK_GROUPS, LOOK_WORDS};
 pub use few::{few_prep, few_max, few_hist, few_threshold, few_pick, few_out, FEW_STATE, FEW_MOST, FEW_DENSE, FEW_GROUPS};
 pub use kvram::{resolve, resolve_words, fits, only_where, gather, save, clear, stage, unstage, kvram_prep, kvram_attend, GATHER_GROUPS};
 

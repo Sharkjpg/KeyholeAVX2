@@ -99,7 +99,7 @@ fn source(name: &str) -> String {
         "after_mixer" => k::after_mixer(),
         "after_moe_2048" => k::after_moe_at(2048).expect("written out at 2,048"),
         "after_mixer_2048" => k::after_mixer_at(2048).expect("written out at 2,048"),
-        "pick" => k::pick(),
+        "pick" => k::pick(256, 8),
         "experts_in" => k::experts_in(),
         "experts_out" => k::experts_out(),
         "experts_in_plain" => k::experts_in_plain(),

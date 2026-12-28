@@ -33,29 +33,37 @@ about 0.5 tok/s is not one. How to read the records: [README.md](README.md).
 
 ## Qwen4-35B-A3B
 
-Release 0.1.26's engine (2026-12-24), each file as the app starts it at a context of 32,768, the most likely token
+Each file as the app starts it at a context of 32,768, in the one test of **Measure this PC** (`app/bench/tests.mjs`), the most likely token
 written; the writing and most of UD-IQ4_XS's reads are the faster of two runs
 ([vs-llamacpp.md](vs-llamacpp.md#each-release-on-its-day), "Each release on its day", with the release before it in the same
-sitting). These numbers, the README's and the app's are one file, `app/numbers.json`, which `app/release/measure.mjs` writes at
-a release. `R` is 16, 17 for UD-Q6_K_XL:
+sitting). These numbers, the README's and the app's are one file, `app/numbers.json`. At a release `app/release/measure.mjs` measures UD-IQ4_XS and
+NemoChonk-Nano's IQ3_XXS; the other files keep the numbers of the release beside them. `R` is 16, 17 for UD-Q6_K_XL:
 
 ```
 ENV="KEYHOLE_SPARE_GB=0.6 KEYHOLE_SAMPLING=model KEYHOLE_REJECT=1 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=32768 KEYHOLE_HEAD_SEEN=4096 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_PARK=2"
 env $ENV $E run MODEL $C4/warm-wiki-1200.bin $P --tokens 3000 --ctx 32768 --ram-gb R --head $HEAD4Q --draft 8                                 # writing
-env $ENV $E run MODEL $C4/warm-wiki-1200.bin $C4/wiki-1200.bin --tokens 32 --ctx 32768 --ram-gb R --head $HEAD4Q --draft 8 --batch S   # a tool's result in pieces of S
-env $ENV $E run MODEL $C4/warm-wiki-1200.bin p100k.bin --tokens 2 --ctx 131072 --ram-gb R --head $HEAD4Q --draft 8                     # a long read
+env $ENV $E run MODEL $C4/warm-wiki-1200.bin $F/qwen4-35b-wiki-1200.bin --tokens 32 --ctx 32768 --ram-gb R --head $HEAD4Q --draft 8 --batch 300   # a tool's result in pieces of 300
+env $ENV $E run MODEL $C4/warm-wiki-1200.bin $F/qwen-long-16k.bin --tokens 2 --ctx 32768 --ram-gb R --head $HEAD4Q --draft 8                  # the long read
 ```
 
-`$C4/wiki-1200.bin` (the warm-up article's first 1,200 tokens) and `p100k.bin` (the first 100,000 tokens of `docs/*.md`
-then `engine/src/`'s Rust files, in the order of their names, through `$E tokens $MUX @TEXT OUT`) are not tracked.
+| File | 3,000 tokens of code written, tok/s | Tokens a pass | The code prompt, 1,354 tokens | A tool's result, 1,200 tokens in pieces of 300 | The long read, 16,384 tokens | Experts in VRAM, of 10,240 | Keyhole |
+|---|---:|---:|---:|---:|---:|---:|---|
+| UD-IQ4_XS | **325.74** | 4.22 | 942.06 | 1,528.43 | 2,162.85 | 6,519 | 0.1.30, 2026-12-28 |
+| UD-Q4_K_XL | **317.99** | 5.62 | 929.21 | 1,282.61 | 2,123.79 | 5,200 | 0.1.26, 2026-12-24 |
+| UD-Q5_K_M | **272.19** | 6.73 | 808.13 | 1,345.80 | 1,993.62 | 4,736 | 0.1.26, 2026-12-24 |
+| UD-Q6_K_XL | **224.88** | 5.96 | 780.66 | 1,170.04 | 2,002.93 | 4,152 | 0.1.26, 2026-12-24 |
 
-| File | Writing the code reply of 3,000 tokens, tok/s | Experts in VRAM, of 10,240 | A tool's result of 1,200 tokens in pieces of 150 / 300, tok/s | 100,000 tokens read at 131,072, tok/s |
-|---|---:|---:|---:|---:|
-| UD-IQ4_XS | **308.86** | 6,577 | 1,215.67 / 1,510.93 | **2,276.36** |
-| UD-Q4_K_XL | **317.99** | 5,200 | 1,084.89 / 1,282.61 | 2,084.03 |
-| UD-Q5_K_M | **272.19** | 4,736 | 1,095.77 / 1,345.80 | 1,987.08 |
-| UD-Q6_K_XL | **224.88** | 4,152 | 953.35 / 1,170.04 | 1,910.09 |
-| the 4-bit-experts file | | | | 1,882.74 |
+Release 0.1.26 also read the tool's result in pieces of 150 (`--batch 150`) and 100,000 tokens at a context of 131,072 (`p100k.bin --tokens 2 --ctx 131072`):
+
+| File | Pieces of 150, tok/s | 100,000 tokens, tok/s |
+|---|---:|---:|
+| UD-IQ4_XS | 1,215.67 | **2,276.36** |
+| UD-Q4_K_XL | 1,084.89 | 2,084.03 |
+| UD-Q5_K_M | 1,095.77 | 1,987.08 |
+| UD-Q6_K_XL | 953.35 | 1,910.09 |
+| the 4-bit-experts file | | 1,882.74 |
+
+`p100k.bin` (the first 100,000 tokens of `docs/*.md` then `engine/src/`'s Rust files, in the order of their names, through `$E tokens $MUX @TEXT OUT`) is not tracked.
 
 **llama.cpp b13358** on the same files on 2026-12-16, on the AMD driver before 32.0.32031.5009 (on which Keyhole 0.1.26
 ran), on Vulkan at the best of its placements: 250 tokens written from
@@ -64,12 +72,12 @@ the others in `results/vs-llamacpp.md`, "llama.cpp b13358"):
 
 | File | Written, tok/s | Keyhole, times as fast | The code prompt, tok/s | A tool's result in pieces of 150 / 300, tok/s |
 |---|---:|---:|---:|---:|
-| UD-IQ4_XS | 54.98 | **5.6x** | 622.92 | 258.01 / 420.26 |
+| UD-IQ4_XS | 54.98 | **5.9x** | 622.92 | 258.01 / 420.26 |
 | UD-Q4_K_XL | 43.94 | **7.2x** | 530.44 | 279.52 / 442.11 |
 | UD-Q5_K_M | 36.76 | **7.4x** | 381.12 | 176.37 / 297.07 |
 | UD-Q6_K_XL | 34.34 | **6.5x** | 238.81 | 139.24 / 166.26 |
 
-Its 100,000-token read on UD-IQ4_XS: 196.76 tok/s, Keyhole's 11.6 times as fast. Its server on UD-IQ4_XS wrote 46.12
+Its 100,000-token read on UD-IQ4_XS: 196.76 tok/s, Keyhole 0.1.26's 11.6 times as fast. Its server on UD-IQ4_XS wrote 46.12
 tok/s without a draft, 34.47 with the MTP head, 38.13 with the DFlash draft. Not run: its ROCm build.
 
 | What | Result | Command or record |
@@ -99,7 +107,7 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| The reference PC: RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB of DDR5 | 0.1.26, UD-IQ4_XS | 308.86 | 4.22 | 983.4 | 1,510.93 | 2,082.90 | 6,577 | above |
+| The reference PC: RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB of DDR5 | 0.1.30, UD-IQ4_XS | 325.74 | 4.22 | 942.1 | 1,528.43 | 2,162.85 | 6,519 | above |
 | The same PC | 0.1.24, UD-IQ4_XS | 290.96 | 4.22 | 841.3 | 1,485.01 | 2,088.07 | 6,386 | [archive/vs-llamacpp-history.md](archive/vs-llamacpp-history.md#keyhole-0124-the-releases-engine-beside-0123s-2026-12-22), "Keyhole 0.1.24" |
 | The same PC | 0.1.24, UD-Q4_K_XL | 268.25 | 4.69 | 980.9 | 1,271.45 | 1,960.06 | 5,058 | the same |
 | The same PC | 0.1.19, UD-IQ4_XS | 274.42 | 4.22 | 926.7 | 973.54 | 1,880.87 (below) | 6,471 | [archive/vs-llamacpp-history.md](archive/vs-llamacpp-history.md#keyhole-0119-the-releases-engine-2026-12-18), "Keyhole 0.1.19" |
@@ -122,9 +130,8 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 
 The long read is the first 16,384 tokens of the README's long prompt (`engine/fixtures/qwen-long-16k.bin`: `p100k.bin`'s
 first 16,384, [archive/cards-history.md](archive/cards-history.md#the-engine-on-an-nvidia-card-an-rtx-4070-with-a-ryzen-7-9800x3d) says how that is made), read in the engine's own pieces of up to
-2,048 as the app reads a long prompt, at the context of 32,768. The reference PC's, which the app compares with, are
-release 0.1.26's: UD-IQ4_XS 2,082.90 with 6,360 experts in VRAM, UD-Q4_K_XL 2,123.79 with 5,051,
-UD-Q5_K_M 1,993.62 with 4,591, UD-Q6_K_XL 2,002.93 with 4,021. In 0.1.19's row it is the engine's of 2026-12-20, after release 0.1.21, with 5,859 experts in VRAM. The code
+2,048 as the app reads a long prompt, at the context of 32,768. The reference PC's, which the app compares with, are in the table of
+[Qwen4-35B-A3B](#qwen4-35b-a3b), with 6,284, 5,051, 4,591 and 4,021 experts in VRAM at that load, file by file. In 0.1.19's row it is the engine's of 2026-12-20, after release 0.1.21, with 5,859 experts in VRAM. The code
 prompt is read right after a load, when half of its time is a wait for the drive: it moves by up to a fifth from run to
 run on one engine.
 
@@ -237,14 +244,20 @@ token picks them: that is what makes it slower.
 A processor without AVX-512 takes longer for the experts in RAM, with the same text: over the class, the page and the review IQ3_XXS writes 131 tokens a second for 148 where the same Ryzen 7 7800X3D is held to AVX2
 (`KEYHOLE_SIMD=avx2`).
 
-**The app's own test**, for another PC to compare with: **Measure this PC** ([app.md](../docs/app.md), "The Engine screen") at a context of 32,768. A question about a file of code, 1,500 tokens of its
-answer drawn with one seed, a tool's result of 1,197 tokens in pieces of 300, and a long read of 15,822 tokens; tokens a second.
+**The one test of both models**, **Measure this PC** ([app.md](../docs/app.md), "The Engine screen"), at a context of 32,768 with 21 GB of RAM for experts: a prompt of 1,354 tokens with a file of code
+and 3,000 tokens of a Python program written behind it, drawn at temperature 1 with one seed, a tool's result of 1,200 tokens in pieces of 300, and a long read of 16,384 tokens; tokens a second. The writing is the faster of two runs.
 
-| File | The answer | Tokens a pass | The question, 1,317 tokens | Pieces of 300 | The long read | Experts in VRAM |
-|---|---:|---:|---:|---:|---:|---:|
-| IQ3_XXS | **149.2** | 1.95 | 1,039 | 553 | 1,369 | 4,858 |
-| IQ2_XXS | **198.3** | 2.29 | 1,247 | 881 | 1,383 | 6,731 |
-| UD-Q4_K_XL | **70.7** | 2.06 | 376 | 138 | 1,369 | 2,802 |
+| File | 3,000 tokens of code written, tok/s | Tokens a pass | The code prompt, 1,354 tokens | A tool's result, 1,200 tokens in pieces of 300 | The long read, 16,384 tokens | Experts in VRAM, of 14,336 | Keyhole |
+|---|---:|---:|---:|---:|---:|---:|---|
+| NemoChonk-Nano's GSQ-RCO-IQ3_XXS | **182.63** | 2.28 | 1,383.56 | 766.87 | 1,647.82 | 4,864 | 0.1.29, 2026-12-28 |
+
+```
+node app/bench.mjs nemochonk-gsq-iq3xxs
+```
+
+Up to release 0.1.29 the app's test of this model was another: 1,500 tokens of an answer to a question about the same code, a prompt of 1,317 tokens, an article of 1,197 and a long read of 15,822. On 0.1.28 it gave, in
+the order of the columns above, IQ3_XXS 149.2, 1.95, 1,039, 553, 1,369 and 4,858 experts, IQ2_XXS 198.3, 2.29, 1,247, 881, 1,383 and 6,731, and UD-Q4_K_XL 70.7, 2.06, 376, 138, 1,369 and 2,802. With 3,000 tokens
+two of the six files were done with that answer before the end and a third began it anew, so the question asks for a larger program now: none of the six is done with it in 3,000 tokens.
 
 **After long prompts**: the first 1,060, 6,579 and 12,177 tokens of a recorded coding session, not tracked, and 300 tokens written after each, the most likely one every time.
 
@@ -293,7 +306,7 @@ F=engine/fixtures
 MUX=models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 HEAD4Q=models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf
 MFLASH=models/Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf
-env $ENV $E run $MUX $F/qwen4-35b-warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8   # 308.86 tok/s on 0.1.26
+env $ENV $E run $MUX $F/qwen4-35b-warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8   # 325.74 tok/s on 0.1.30
 $E tokcheck $MFLASH $F/qwen-texts.bin                              # every text of the fixture (329 of 329) cut into tokens as llama.cpp cuts them
 $E servecheck $MFLASH $F/qwen-requests.json $F/qwen-requests.bin   # 27 of 27 requests rendered as llama.cpp renders them
 env KEYHOLE_SPARE_GB=0.6 KEYHOLE_MMA=0 $E run $MFLASH $F/qwen-warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 24 --no-wait 0 --head models/Qwen3.8-Flash-Next-GGUF/mtp-Qwen3.8-Flash-Next-Q4_0.gguf   # 52.25 tok/s on 0.1.15

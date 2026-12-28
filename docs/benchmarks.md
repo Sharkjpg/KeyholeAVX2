@@ -1,25 +1,36 @@
 # Benchmarks
 
-Tokens a second, on one PC unless a row says another: **RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB of RAM, Windows 11.** Compare
-yours with **Measure this PC** on the app's Engine page. The commands, the records and what explains the differences:
-[results/benchmarks.md](../results/benchmarks.md).
+Tokens a second, on one PC unless a row says another: **RX 7900 GRE 16 GB, Ryzen 7 7800X3D, 32 GB of RAM, Windows 11.** The
+commands, the records and what explains the differences: [results/benchmarks.md](../results/benchmarks.md).
+
+**One test for Qwen4-35B-A3B and NemoChonk-Nano**, the one that **Measure this PC** on the app's Engine page runs on yours: 3,000 tokens of code
+written behind a prompt of 1,354 tokens, a tool's result of 1,200 tokens read in pieces of 300, and a long prompt of 16,384
+tokens read, at a context of 32,768.
 
 [Qwen4-35B-A3B](#qwen4-35b-a3b) · [NemoChonk-Nano-95B-A7B](#nemochonk-nano-95b-a7b) · [Qwen3.8-Flash-Next](#qwen38-flash-next) ·
 [Other PCs](#other-pcs) · [The reference PC](#the-reference-pc) · [How to repeat one](#how-to-repeat-one)
 
 ## Qwen4-35B-A3B
 
-Keyhole 0.1.26 and llama.cpp b13358 (Vulkan, its best placement) on the same files. Keyhole's output is exact.
+Exact, with its drafting head.
 
-| File | Writes | llama.cpp | | Reads a tool's result | llama.cpp | | Reads 100,000 tokens |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **UD-IQ4_XS**, 32 GB | **309** | 55 | **5.6x** | **1,511** | 420 | **3.6x** | **2,276** |
-| UD-Q4_K_XL, 36 GB | **318** | 44 | **7.2x** | **1,283** | 442 | **2.9x** | **2,084** |
-| UD-Q5_K_M, 42 GB | **272** | 37 | **7.4x** | **1,346** | 297 | **4.5x** | **1,987** |
-| UD-Q6_K_XL, 52 GB | **225** | 34 | **6.5x** | **1,170** | 166 | **7.0x** | **1,910** |
+| File | Writes code | Reads the code prompt | Reads a tool's result | Reads 16,384 tokens | Keyhole |
+|---|---:|---:|---:|---:|---|
+| **UD-IQ4_XS**, 32 GB | **326** | 942 | 1,528 | **2,163** | 0.1.30 |
+| UD-Q4_K_XL, 36 GB | **318** | 929 | 1,283 | **2,124** | 0.1.26 |
+| UD-Q5_K_M, 42 GB | **272** | 808 | 1,346 | **1,994** | 0.1.26 |
+| UD-Q6_K_XL, 52 GB | **225** | 781 | 1,170 | **2,003** | 0.1.26 |
 
-Writes: a code reply of 3,000 tokens. A tool's result: 1,200 tokens in pieces of 300. llama.cpp reads the 100,000 tokens at 197 on
-UD-IQ4_XS, so Keyhole is **11.6x** as fast there.
+llama.cpp b13358 (Vulkan, its best placement) on the same files, and how many times as fast Keyhole is:
+
+| File | llama.cpp writes | Keyhole | llama.cpp reads a tool's result | Keyhole |
+|---|---:|---:|---:|---:|
+| UD-IQ4_XS | 55 | **5.9x** | 420 | **3.6x** |
+| UD-Q4_K_XL | 44 | **7.2x** | 442 | **2.9x** |
+| UD-Q5_K_M | 37 | **7.4x** | 297 | **4.5x** |
+| UD-Q6_K_XL | 34 | **6.5x** | 166 | **7.0x** |
+
+A prompt of 100,000 tokens, with UD-IQ4_XS: Keyhole 0.1.26 reads it at 2,276 and llama.cpp at 197, so Keyhole is **11.6x** as fast there.
 
 In a chat, with UD-IQ4_XS:
 
@@ -31,20 +42,15 @@ In a chat, with UD-IQ4_XS:
 
 ## NemoChonk-Nano-95B-A7B
 
-Exact, with its drafting head. IQ3_XXS on Keyhole 0.1.29, the other files on 0.1.28. Not run on llama.cpp.
+Exact, with its drafting head. Its code is drawn as a chat draws it, with one seed. Not run on llama.cpp.
 
-| File | Writes | Slowest to fastest request | Reads 1,060 tokens | Reads 6,579 | Reads 12,177 |
-|---|---:|---:|---:|---:|---:|
-| **GSQ-RCO-IQ3_XXS**, 37 GB | **153** | 132 to 175 | 1,292 | **1,564** | 1,565 |
-| GSQ-RCO-IQ3_S, 40 GB | **127** | 108 to 142 | 923 | **1,388** | 1,419 |
-| GSQ-RCO-IQ2_S, 34 GB | **156** | 139 to 171 | 1,120 | **1,379** | 1,405 |
-| GSQ-RCO-IQ2_XS, 31 GB | **164** | 148 to 176 | 1,225 | **1,407** | 1,427 |
-| GSQ-RCO-IQ2_XXS, 28 GB | **171** | 154 to 192 | 1,237 | **1,395** | 1,413 |
-| UD-Q4_K_XL, 53 GB | **63** | 55 to 72 | 325 | **1,230** | 1,347 |
+| File | Writes code | Reads the code prompt | Reads a tool's result | Reads 16,384 tokens | Keyhole |
+|---|---:|---:|---:|---:|---|
+| **GSQ-RCO-IQ3_XXS**, 37 GB | **183** | 1,384 | 767 | **1,648** | 0.1.29 |
 
-Writes: five ordinary requests, among them a class, a page written with a tool and a review of two files. IQ2_XXS writes **179** on 0.1.29. IQ3_XXS's
-reads are without the drafting head, which costs some 4% at 1,060 tokens and under 1% at the others. **Measure this PC** gave, on 0.1.28, 149 for IQ3_XXS,
-198 for IQ2_XXS and 71 for UD-Q4_K_XL.
+Its other files were measured over five ordinary requests, among them a class, a page written with a tool and a review of two
+files. There IQ3_XXS writes 153 on 0.1.29, and on 0.1.28 IQ2_XXS (28 GB) wrote 171, IQ2_XS (31 GB) 164, IQ2_S (34 GB) 156, IQ3_S (40 GB) 127 and
+UD-Q4_K_XL (53 GB) 63 ([the record](../results/benchmarks.md#nemochonk-nano-95b-a7b)).
 
 ## Qwen3.8-Flash-Next
 
@@ -68,7 +74,7 @@ With UD-IQ4_XS of Qwen4-35B-A3B:
 | **RX 9070 XT 16 GB**, Ryzen 7 9800X3D, 31 GB of RAM | **359** | 1,508 | 1,655 | 2,704 | [0.1.27](https://github.com/iTroy0/Keyhole/issues/39) |
 | **RX 9070 XT 16 GB**, Ryzen 7 9800X3D, 63 GB of RAM | **337** | 1,482 | 1,343 | – | [0.1.21](https://github.com/iTroy0/Keyhole/issues/14#issuecomment-7876504961) |
 | **RX 9070 XT 16 GB**, Core Ultra 7 265K | **336** | 1,232 | 1,178 | 2,571 | [0.1.26](https://github.com/iTroy0/Keyhole/issues/30#issuecomment-8043755729) |
-| RX 7900 GRE 16 GB, Ryzen 7 7800X3D: the reference PC | **309** | 983 | 1,511 | 2,083 | 0.1.26 |
+| RX 7900 GRE 16 GB, Ryzen 7 7800X3D: the reference PC | **326** | 942 | 1,528 | 2,163 | 0.1.30 |
 | **RX 9070 XT 16 GB**, Ryzen 9 5900X, DDR4, Linux | **274** | 899 | 1,163 | – | [0.1.20](https://github.com/iTroy0/Keyhole/issues/24) |
 | **RX 6950 XT 16 GB**, Ryzen 7 5700X | **155** | 573 | 766 | 860 | [0.1.29](https://github.com/iTroy0/Keyhole/issues/45) |
 | **Radeon 890M**, integrated, Ryzen AI 9 HX PRO 370, 96 GB of RAM, Linux | **47** | 187 | 111 | – | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
@@ -86,7 +92,8 @@ With another of its files:
 The 740M copied a part of its reply from its own context, which is faster than writing it anew. Earlier runs, drivers, tunes and what explains the differences:
 [results/benchmarks.md](../results/benchmarks.md#other-pcs).
 
-With a file of NemoChonk-Nano-95B-A7B, of which GSQ-RCO-IQ3_XXS gave 149, 1,039, 553 and 1,369 on the reference PC with 0.1.28:
+With a file of NemoChonk-Nano-95B-A7B. Up to release 0.1.29 its test was another, 1,500 tokens of an answer and a long prompt of 15,822 tokens, so these do not
+compare with the table above; in that test GSQ-RCO-IQ3_XXS gave 149, 1,039, 553 and 1,369 on the reference PC with 0.1.28:
 
 | PC | File | Writes | Reads a code prompt | Reads a tool's result | Reads 15,822 tokens | Keyhole |
 |---|---|---:|---:|---:|---:|---|

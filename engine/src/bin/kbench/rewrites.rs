@@ -865,7 +865,7 @@ fn pick_bits(gpu: &Gpu) -> bool {
 fn pick_bits_of(gpu: &Gpu, experts: usize, used: usize, old: &str, before: &str) -> bool {
     let count = 8usize;
     let constants = [("EXPERTS", experts as f64), ("USED", used as f64), ("SIZE", k::pick_size(experts) as f64)];
-    let (old, new) = (gpu.kernel(old, if old.contains("override SIZE") { &constants[..] } else { &constants[..2] }), gpu.kernel(&new_pick(), &constants));
+    let (old, new) = (gpu.kernel(old, if old.contains("override SIZE") { &constants[..] } else { &constants[..2] }), gpu.kernel(&new_pick(experts, used), &constants));
     let mut r = Rng::new(600);
     let logits: Vec<f32> = (0..count * (experts + 1)).map(|i| if i % 97 == 5 { 0.25 } else { r.unit() * 8.0 - 4.0 }).collect(); // some equal logits
     let logits = gpu.weights(crate::bytes(&logits));
@@ -898,6 +898,38 @@ fn pick_bits_of(gpu: &Gpu, experts: usize, used: usize, old: &str, before: &str)
         all_same &= a == b;
     }
     all_same
+}
+
+/// The time of the picks of 8 of 256 experts by the whole order (as they were up to 2026-12-27) and as they are, at so many
+/// positions, all experts held: the logits just written, the tables of slots and the mask not in the card's caches.
+fn pick_times(gpu: &Gpu) {
+    use keyhole_engine::search::bench::{alternation, pass, Stamps};
+    let (most, stamps) = (1024usize, Stamps::new(gpu, 2));
+    let constants = [("EXPERTS", 256.0), ("USED", 8.0), ("SIZE", 256.0)];
+    let kernels = [k::pick(512, 10), k::pick(256, 8)].map(|source| gpu.kernel(&source, &constants));
+    let from = filled(gpu, most * 257 * 4, Fill::Floats(-4.0, 4.0), 610);
+    let (logits, picked, routed) = (gpu.storage(from.size()), gpu.storage((most * 96) as u64), gpu.storage((most * 112) as u64));
+    let slots = gpu.weights(&(0..256u32).flat_map(|e| if e % 3 == 0 { u32::MAX } else { e }.to_le_bytes()).collect::<Vec<u8>>());
+    let (mask, rule) = (gpu.weights(&[0xff; 64]), gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST));
+    let fetch = gpu.kernel(&k::fetch(), &[]);
+    let fetched = gpu.bind(&fetch, &[&gpu.storage(160 << 20), &gpu.storage(256)]);
+    let binds = [0, 1].map(|i| gpu.bind(&kernels[i], &[&logits, &picked, &slots, &routed, &mask, &rule]));
+    let counts = [1usize, 4, 8, most];
+    for (how, state) in [("cold", 0), ("its code in the compute units' caches", 1), ("again at once", 2)] {
+        let before = |enc: &mut wgpu::CommandEncoder, c: usize| {
+            let many = [(&kernels[c % 2], &binds[c % 2], (most as u32, 1, 1))];
+            if state > 0 {
+                pass(enc, &many);
+            }
+            if state < 2 {
+                pass(enc, &[(&fetch, &fetched, (256, 1, 1))]);
+            }
+            enc.copy_buffer_to_buffer(&from, 0, &logits, 0, from.size());
+        };
+        let times = alternation(gpu, stamps.pool, 20, 2 * counts.len(), before, |enc, c| pass(enc, &[(&kernels[c % 2], &binds[c % 2], (counts[c / 2] as u32, 1, 1))]));
+        let said: Vec<String> = counts.iter().enumerate().map(|(i, count)| format!("{count}: {:.2} and {:.2}", times[2 * i].0 * 1e6, times[2 * i + 1].0 * 1e6)).collect();
+        println!("  the picks of so many positions, {how}, us by the whole order and now: {}", said.join("; "));
+    }
 }
 
 /// PICK with the experts put in the order of their logits (of equal logits the lower number
@@ -961,8 +993,8 @@ pub const PICK_AC13066: &str = include_str!("pick_ac13066.wgsl");
 pub const PICK_FDC1DD6: &str = include_str!("pick_fdc1dd6.wgsl");
 
 /// The rewritten PICK: qwen4_kernels.rs's own if it sorts already, else pick_sort of pick_slots of it.
-pub fn new_pick() -> String {
-    let now = k::pick();
+pub fn new_pick(experts: usize, used: usize) -> String {
+    let now = k::pick(experts, used);
     if now.contains("bitonic") {
         now
     } else {
@@ -1335,6 +1367,7 @@ pub fn all(args: &[String]) {
         same &= product_bits(&gpu);
     }
     if which == "all" || which == "picks" {
+        pick_times(&gpu);
         same &= pick_bits(&gpu);
     }
     if which == "all" || which == "select" {

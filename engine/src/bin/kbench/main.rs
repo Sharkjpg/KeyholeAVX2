@@ -95,6 +95,8 @@
 //!   kbench uplong MODEL [ROUNDS] [SHAPE ...]   a long piece's up product of a mixer and its output in one kernel against the two it stands for (uplong.rs)
 //!   kbench deltat [ROUNDS] [FORM ...]   the delta rule of a layer in each of its forms, runs of 1 to 511 positions, on the GPU's clock (deltat.rs)
 //!   kbench bfrows MODEL [ROUNDS] [SHAPE ...]   a batch's products of bf16 rows (the router, the indexer) in the read's shapes against the kernel as built (bfrows.rs)
+//!   kbench small [ROUNDS]                a layer's small kernels, each behind another: nothing, the router's picks, a norm (small.rs)
+//!   kbench look HEAD [LIST] [ROUNDS] [H.bin ...]   a first look over the drafting head's list in place of its output product (look.rs)
 //!   kbench headlong [COUNT] [ROUNDS] [SHAPE ...]   the drafting head's products for a long piece, a thread a row, against the batch's kernel (headlong.rs)
 //!   kbench walk [COUNT] [ROUNDS] [FORMS...]   a long piece's delta rule by chunks, the prep and the walk by form, every word against main's (walk.rs)
 //!   kbench nemo token [POS] [ROUNDS] [cpu=US]   a written token of NemoChonk-Nano's on the card: the engine's own plan on made-up
@@ -292,6 +294,8 @@ mod warm;
 mod bfrows;
 #[cfg(windows)]
 mod headlong;
+mod look;
+mod small;
 
 mod deltat;
 #[cfg(windows)]
@@ -421,6 +425,8 @@ fn main() {
         Some("uplong") => uplong::uplong(std::path::Path::new(&args[1]), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("deltat") => deltat::run(num(1, 7), args.get(2..).unwrap_or(&[])),
         Some("bfrows") => bfrows::bfrows(std::path::Path::new(&args[1]), num(2, 5), args.get(3..).unwrap_or(&[])),
+        Some("small") => small::small(num(1, 11)),
+        Some("look") => look::look(std::path::Path::new(args.get(1).expect("the head's file")), num(2, 32768), num(3, 5), args.get(4..).unwrap_or(&[])),
         Some("headlong") => headlong::headlong(num(1, 1024), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("nemo") => nemo::nemo(&args[1..]),
         Some("isa") => isa::isa(&args[1..]),

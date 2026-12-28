@@ -41,7 +41,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let key = head >= HEADS;
     let v = qkv[row + select(2u * head, 2u * HEADS + head - HEADS, key) * DIM + t];
     wide[t] = v * v;
-    fold(t, false);
+    fold(t, false, at >> 16u);
     normed[t] = v * inverseSqrt(wide[0] / f32(DIM) + EPS) * select(qnorm[t], knorm[t], key);
     workgroupBarrier();
     var o = normed[t];
@@ -118,7 +118,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         top = max(top, kept[i]);
     }
     wide[lane] = top;
-    fold(lane, true);
+    fold(lane, true, at >> 16u);
     top = wide[0];
     workgroupBarrier(); // all have read wide[0] before it is written again
 
@@ -127,7 +127,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         sum += exp(kept[i] - top);
     }
     wide[lane] = sum;
-    fold(lane, false);
+    fold(lane, false, at >> 16u);
 
     let d = lane % D4;
     let s = WIDE / D4; // a thread adds every s-th position

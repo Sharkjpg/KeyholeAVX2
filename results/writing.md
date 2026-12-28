@@ -16,6 +16,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - The kernels take shapes by the card's maker, every shape with the same bits ([a step's](#a-written-tokens-kernels-in-shapes-of-their-own-2026-12-18), [the experts'](#a-steps-vram-experts)).
 - Another number of experts in VRAM is another text, so compare speeds on the same text or at the same passes ([why](#a-written-pass-on-the-cpu-on-the-gpu-and-in-the-apps-window-2026-12-22)).
 - A top-k draw takes 56 us where weighing and sorting all took 4,456 ([the draw](#the-draw)).
+- The router's picks take two rounds and no comparison, a norm's sum three barriers for nine: with the draft step's first look 3.4 to 3.7% more written ([how](#the-routers-picks-in-two-rounds-and-sums-by-halves-in-fewer-barriers-2026-12-28)).
 - NemoChonk-Nano: between a pass and the drafting head's next step the card stood still or copied experts for some 720 us; 230 are left, and IQ3_XXS is written 3.7 to 6% faster ([how](#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)).
 
 ### Where a pass's time goes
@@ -1562,6 +1563,49 @@ tokens of the code prompt came in the same 268 passes with every logit the same;
 
 **Why it is not kept.** It takes a second form of the delta rule's kernel beside the first, a second list of commands for every length of run (some 10 MB of VRAM over a reply), and a state that lacks
 positions until the next run: everything that reads it, a checkpoint, a parked or saved context, a prompt's read, has to know. Every later change of the delta rule would carry that, for some 0.4 tok/s.
+
+### The router's picks in two rounds, and sums by halves in fewer barriers (2026-12-28)
+
+**Status:** On for every card where a layer has 256 experts and a position takes 8 (Qwen4-35B-A3B and its drafting head). The same bits. Up to the picks a pass's kernels
+take 0.11 to 0.23 ms less, kernel by kernel. With the draft step's first look, which came the same day, a coding reply is written 3.4% faster on an RX 7900 GRE and a chat 3.7%.
+
+With the draft step's largest product [a look at few numbers](drafting.md#the-heads-ten-found-by-a-first-look-at-its-list-keyhole_head_look-2026-12-28), the step's and a layer's small kernels were
+looked at again. A kernel of one workgroup that does nothing takes 0.78 µs behind another (`kbench small 21`, 16 of them one behind the other); the router's picks took 4.60, forty times a pass and once a draft step.
+
+**The picks** (`engine/src/qwen4_kernels/router.rs`, `FIRST`). They found the best 8 of 256 by five rounds in workgroup memory, each behind a barrier. In the machine code (`kbench isa pick`) most of their time was
+neither the loads nor the barriers: each comparison's result goes through the scalar registers to become a number, and there the thread waits until the vector units are done (`s_waitcnt_depctr`). Now a thread asks at once
+for all it reads (the 32 logits of its block, its slot, its mask's word, its part of h′), and a rank is the number of higher logits, whose differences' signs are gathered in the bits of a word, two instructions each and no
+comparison: first each expert's rank in its block of 32, then that of each block's best 8 among those 64. Where two logits that count are equal, one is zero or a pick is not held, the kernel falls back on the order of all of them, as it was.
+
+| the picks, µs | by five rounds | by two |
+|---|---:|---:|
+| 16 of them one behind the other, each | 4.60 | 2.13 |
+| 1,024 positions, read again at once | 17.56 | 8.60 |
+| in a pass, a layer (`KEYHOLE_JOBS=1`), 1, 2, 4 and 8 positions | 8.2, 6.3, 6.2, 6.3 | 3.6, 3.4, 3.3, 3.2 |
+
+The same two rounds with comparisons took 3.01. `kbench rewrites picks` compares every word with the three kernels before it, exact and under masks with each rule; the engine's test `picks_in_two_rounds_are_the_whole_orders` has the ties, the zeros and what the CPU is given.
+
+**Sums by halves.** A norm's 256 threads added up their squares in eight steps, thread i's with thread 128 + i's and so on, with a barrier before each and one behind the last (`kernels::FOLD`). A thread now makes four of the steps at a time from sixteen numbers it reads at once, in the same tree: three
+barriers for nine, 1.31 µs for 1.54 a write-back's norm, and no word differs (`kbench small`). The Q8_0, Q4_0 and BF16 products of a step and a short run do so with their 64 sums, three steps at a time (`products.rs`, `by_eights`): 0 to 0.4 µs a product. Every add goes
+through an OR with a zero that the compiler cannot know: without it AMD's compiler adds a thread's numbers in an order of its own, and the bits move. The drafting head's first kernel asks for all of a thread's elements at once.
+
+Up to the picks, kernel by kernel, ms a pass of 1, 2, 4 and 8 positions: 5.24, 5.37, 6.00 and 7.18 before, 5.10, 5.26, 5.84 and 6.95 after.
+
+**What is written**, both changes together: 1,500 kept tokens of each text by the engine before them and by the one with them, one run each (`run ... --follow`, UD-IQ4_XS as the app starts it at a context
+of 262,144, 14 GB for experts in RAM; two runs of one engine differ by up to 2%), ms a pass on the GPU's clock:
+
+| | before | after |
+|---|---:|---:|
+| the code reply, tok/s | 243.53 | 251.84 |
+| the chat reply, tok/s | 224.40 | 232.62 |
+| a pass of 1 position (code): drafting; up to the picks | 0.37; 4.52 | 0.25; 4.38 |
+| of 2 | 0.57; 4.69 | 0.40; 4.60 |
+| of 4 | 0.93; 5.42 | 0.60; 5.34 |
+| of 8 | 0.73; 6.59 | 0.52; 6.51 |
+
+The look alone gave 1.4 and 1.5% (two runs each). In a pass the picks run beside the shared expert's first product, which is now the longer of the two, so a pass gains less than the picks do by themselves.
+
+**Not checked:** another maker's card, and AMD's others; Linux; a session in the app. A card's tune keeps its entries for the products: their hashes are over the text as it was.
 
 ## The GPU's part of a written token, kernel by kernel
 

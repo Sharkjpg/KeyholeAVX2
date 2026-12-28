@@ -114,6 +114,8 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The drafts' floors by what a position costs on the PC, timed by the passes themselves | replayed, built, measured, taken out | no gain | drawn replies 204.42 tok/s for 204.65, where the replay said +3.4% | 2026-12-24 |
 | The head's drawn drafts by other weights than the draw's | replayed | no gain | the best weights fitted keep 51.80% of them for 51.84% | 2026-12-24 |
 | What a run computed past its wrong token as a second opinion for the next drafts; the refused draft a word later | replayed | no gain | right 2.7% of the time where it differs from the head; 4.5% | 2026-12-24 |
+| The model's own logits by a first look, with a proof of what it leaves out | counted | not built | along 1,280 of 2,048 directions the bound is 29 where the best and the 20th best token are 12 apart: no row ruled out | 2026-12-28 |
+| A draft step's small kernels merged | priced | not built | some 28 µs of a pass of 12.4 ms at best | 2026-12-28 |
 | A correction of the head's ten learned as a chat goes on | replayed | no gain | 73.07 to 73.51% of first drafts kept for 73.52% | 2026-12-24 |
 
 ### The mode that never waits
@@ -277,6 +279,10 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | That kernel with two steps written out, or for Q8_0's rows of 2,048 | measured | lost; no gain | 3.630 ms for 2.127 at 117 registers; 1.393 for 1.408, and 2.809 for 2.770 in pieces of 2,048 | 2026-12-25 |
 | The 8-bit head's long products in the model's shape for Q8_0 | built, measured, taken out | no gain | 40,000 tokens at 2,202.87 and 2,106.16 tok/s for 2,199.88 and 2,112.45 | 2026-12-25 |
 | Fewer waits in a long read's attention over 16-bit keys | priced | not built | its longest wait found is 1.55% of a kernel that is 5.8% of a read | 2026-12-25 |
+| The router's picks in two rounds, by comparisons | measured | lost to the signs of differences | 3.01 µs for 2.13 (4.60 in five rounds) | 2026-12-28 |
+| Two picks of the experts' down product asked for at once by each thread | measured | lost | 13.4 and 84.4 µs a layer for 11.6 and 73.1 at 1 and 8 positions | 2026-12-28 |
+| All four units of the experts' long kernel asked for at once, 1,024 threads a workgroup | measured | lost | 178 µs a layer for 66 at 4 positions, 250 for 93 at 8 | 2026-12-28 |
+| Weights in memory the card's second-level cache does not keep | measured | no gain | 559 GB/s for 550 over 160 MB, 484 for 1,275 over 16 MB | 2026-12-28 |
 | A pass's attention with its queries in scalar registers and its values asked for in a stream | measured | too small | the kernels 4 to 28% shorter, the same four texts +0.8, -0.2, -0.9 and 0.0% | 2026-12-24 |
 
 ### A step's commands and a prompt's trades
@@ -375,6 +381,9 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | A short kernel's set read ahead, or sets that lie together | priced | not built | a kernel of 20 workgroups with a set of its own takes 0.36 us behind a read of 32 MiB and 0.32 at once again (`kbench firsts`): 24 us a pass at most for 600 kernels, now that barriers leave the second-level cache alone | 2026-12-24 |
 | A short kernel's few numbers as push constants | priced | not built | 0.16 us for 0.36 with them in its code (`kbench firsts`), but a run's list is recorded before its position is known, and the numbers are read where most kernels overlap | 2026-12-24 |
 | The positions kept after a refused draft walked by the next run, in its own delta rule's kernel ([the record](../results/writing.md#the-positions-kept-after-a-refused-draft-walked-by-the-next-run-measured-not-kept-2026-12-25)) | measured | too small | up to three positions: 0.16% (±0.06%), of which the walk explains 0.10%, for a second form of the kernel, 10 MB of VRAM and a state that lacks positions between two runs; a fourth position: 6 us (±24) of a pass that has it; the new kernel for every run: 25 us more where there is nothing to walk | 2026-12-25 |
+| A layer's hand-off behind a barrier that names only the memory the CPU reads | measured | no gain | the same two texts at 244.62 and 222.10 tok/s for 245.08 and 226.46; the experts not a microsecond sooner | 2026-12-28 |
+| The hand-off, the draft steps' ten and the few logits in RAM that the card does not cache | measured | no gain | the GPU's own work 7.18 ms a pass of 1 position for 7.15, 10.02 of 4 for 10.04 | 2026-12-28 |
+| The shared expert's first product beside the VRAM experts and not the picks, now that these are short | measured | too small | 0.02 to 0.03 ms of a pass of 8 to 16 | 2026-12-28 |
 | A run given to the queue without wgpu's semaphore, wgpu's writes in a submission before it | measured outside the engine | no gain; without any of wgpu's in front priced at 0.4%, not built | the GPU rests 43 us before it for 46 with wgpu alone, the CPU's calls take 12.0 us for 13.3 (`kbench edges`) | 2026-12-25 |
 
 ### A picture's encoder
@@ -2174,6 +2183,14 @@ kept"):
   out one after the other take 117 registers a thread, past the 96 that let two workgroups into a compute unit: 1.810, 3.630 and 6.686 for 1.099, 2.127 and
   4.241. Q8_0's rows of 2,048 in the kept form: 0.752, 1.393 and 2.809 for 0.744, 1.408 and 2.770.
 
+- **Around the router's picks** (measured, 2026-12-28; the record is `results/writing.md`, "The router's picks in two rounds"). *The two rounds with comparisons*:
+  each of a thread's 32 and 64 took a comparison for the greater, one for the equal and one for the lower number, joined in the scalar registers behind a stall each: 3.01 µs one behind the other, 5.20 for 3.32 again at once.
+  *Two turns of the experts' down product at once* (`kbench kqwide`, `out:16x2`): a thread takes pick g and then pick g + 4, the second's weights asked for once the first's are summed. Both asked for
+  at the start took 13.4 µs a layer for 11.6 at 1 position and 84.4 for 73.1 at 8: the registers of twice the inputs let fewer threads in, and the round trip was not what down waits for.
+  *The experts by expert with all four units of a row asked for ahead* (`/a4`): the driver holds a workgroup of 1,024 threads to 96 registers and put 224 bytes a thread aside.
+  *Weights past the second-level cache* (DEVICE_UNCACHED memory), so that what small kernels read stays there: the same rate over 160 MB, but such memory does not come into the 64 MB cache either,
+  and the small kernels were 0 to 1 µs faster behind it.
+
 - **A pass's attention with its queries in scalar registers and its values asked for in a stream** (measured, 2026-12-24, `kbench writes MODEL 9
   only=scores,class all`, `KBENCH_KV16=1` for 16-bit keys; every word the same). As the long read's attention gained by (`results/reading.md`, "A
   long read's attention with keys in 16 bits"). The scores with all eight query heads a thread, the queries at addresses the same in a subgroup's threads, the
@@ -2784,6 +2801,10 @@ each build against main in turn in one rig job (`results/archive/writing-history
   mixer's down product behind it*, two dispatches a layer fewer: each of its 65 workgroups would read the streams and the sums
   itself, 3.8 MB more through the cache for the 3.8 us that the kernel takes. A kernel's own machine code is not what makes it
   slower in a pass than alone: behind 96 MB of other reads one workgroup of the largest took 7.4 us for 7.1.
+- **A layer's hand-off to the CPU** (measured, 2026-12-28, UD-IQ4_XS on an RX 7900 GRE, `KEYHOLE_TIMES=1`). The CPU's event stands behind a barrier over all memory, at which AMD's driver writes the card's
+  second-level cache back, and the VRAM experts wait some 4 µs a layer for it. *Naming only the hand-off's buffer in it* changed nothing on the GPU's clock: the driver writes the cache back for the CPU whatever the barrier names.
+  *The hand-off in memory the GPU does not cache* (`DEVICE_UNCACHED` RAM) has the experts begin 0.07 to 0.17 ms a pass sooner and the kernel that writes it end as much later, since it waits for its writes over the link; so it
+  was in 2026-12-08's trial too (`results/writing.md`, "The forms of the hand-off into RAM"). *The shared expert's first product* fills that wait beside the picks; behind it, beside the experts' gate and up, a pass is 0.02 to 0.03 ms shorter, too little to tell from nothing.
 
 ## A picture's encoder
 

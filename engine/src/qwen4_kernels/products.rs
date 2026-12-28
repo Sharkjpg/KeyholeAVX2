@@ -252,8 +252,41 @@ fn short_walk(words: usize, step: [&str; 3], positions: usize) -> String {
 }
 
 pub(super) fn product(walk: &str, rows: usize, positions: usize) -> String {
+    let halved = by_halves(walk, rows, positions);
+    if rows * positions < RB * TB { by_eights(&halved) } else { halved }
+}
+
+fn by_halves(walk: &str, rows: usize, positions: usize) -> String {
     let source = PRODUCT.replace("WALK", walk).replace("ROWS_PER", &rows.to_string()).replace("POSITIONS_PER", &positions.to_string());
     [POS, DOT4, &source].concat()
+}
+
+/// PRODUCT for a step or a short run, its halving in two steps of three levels each, a thread's eight sums at a time, where it
+/// has six behind a barrier each: such a product's few workgroups wait at a barrier for nothing else. The same adds; each
+/// goes through an OR with a zero the compiler cannot know, since it orders a thread's own chain of adds as it likes.
+fn by_eights(source: &str) -> String {
+    endings().iter().fold(source.to_string(), |source, (halves, eights)| swap(&source, halves, eights))
+}
+
+/// A kernel's text with the halving it had before `by_eights`: what a tune's entry is hashed over (tune/sources.rs). No bit
+/// and no shape changed with it, so the tunes that cards have keep their entries.
+pub fn as_hashed(source: &str) -> String {
+    endings().iter().fold(source.to_string(), |source, (halves, eights)| source.replace(eights, halves))
+}
+
+/// PRODUCT's halving and the statement that writes its total, each as it stands there and as `by_eights` has it.
+fn endings() -> [(String, String); 2] {
+    let eight = |at: &str, apart: usize, indent: &str| {
+        let asked: String = (0..8).map(|k| format!("{indent}let p{k} = parts[{at} + {}u];\n", k * apart)).collect();
+        let sure = |a: String| format!("bitcast<f32>(bitcast<u32>({a}) | sure)");
+        let four: String = (0..4).map(|k| format!("{indent}let a{k} = {};\n", sure(format!("p{k} + p{}", k + 4)))).collect();
+        let two: String = (0..2).map(|k| format!("{indent}let b{k} = {};\n", sure(format!("a{k} + a{}", k + 2)))).collect();
+        asked + &four + &two
+    };
+    let halves = "    for (var half = 32u; half > 0u; half >>= 1u) {\n        workgroupBarrier();\n        if (lane < half) {\n            for (var s = 0u; s < R * T; s++) {\n                parts[s * 64u + lane] += parts[s * 64u + lane + half];\n            }\n        }\n    }\n";
+    let first = format!("    workgroupBarrier();\n    let sure = pp.count >> 24u; // 0\n    let place = lane % 8u;\n    for (var s = lane / 8u; s < R * T; s += 8u) {{\n{}        parts[s * 64u + place] = b0 + b1;\n    }}\n", eight("s * 64u + place", 8, "        "));
+    let last = format!("{}            y[t * ROWS + r] = (b0 + b1);\n", eight("lane * 64u", 1, "            "));
+    [(halves.to_string(), first), ("            y[t * ROWS + r] = parts[lane * 64u];\n".to_string(), last)]
 }
 
 /// The products' kernels, for `rows` rows and `positions` positions a workgroup.
@@ -310,7 +343,7 @@ pub fn mixer_up_bf16(positions: usize) -> String {
 
 fn fused_up(walk: &str, positions: usize) -> String {
     let walk = walk.replace("x[xb[t] + k]", "act(xb[t] + k)").replace("x[xb[t] + xo]", "act(xb[t] + xo)").replace("x[xb[t] + xo + 4u]", "act(xb[t] + xo + 4u)");
-    let source = product(&walk, 4, positions);
+    let source = by_halves(&walk, 4, positions);
     let source = swap(
         &source,
         "@group(0) @binding(2) var<storage, read> x: array<vec4<f32>>;   // [position][BLOCKS * 8]\n@group(0) @binding(3) var<storage, read_write> y: array<f32>;   // [position][ROWS]\n",

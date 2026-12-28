@@ -61,7 +61,7 @@ FIVE
         sum += v * v;
     }
     wide[lane] = sum;
-    fold(lane, false);
+    fold(lane, false, t >> 16u);
     let scale = inverseSqrt(wide[0] / f32(D) + EPS);
 NORM
 }
@@ -103,7 +103,7 @@ FIVE
         sum += v * v;
     }
     wide[lane] = sum;
-    fold(lane, false);
+    fold(lane, false, t >> 16u);
     let scale = inverseSqrt(wide[0] / f32(D) + EPS);
 NORM
 }
@@ -183,7 +183,8 @@ fn written_out(kernel: &str, body: &str, order: &[usize]) -> String {
 /// position's token, and Ĥ_s = RMS(H_s) ⊙ hnorm_s of each stream of the residual the position
 /// is paired with: the row of x `pp.shift` rows before its own, and where the run has no such
 /// row, `last`. One workgroup of 256 threads per (stream, or as the fifth the embedding;
-/// position). Dispatch (5, count).
+/// position), each thread's elements of the width `d`, a multiple of 256, asked for at once.
+/// Dispatch (5, count).
 const HEAD_IN: &str = r#"
 override D: u32;
 override EPS: f32;
@@ -196,41 +197,38 @@ override EPS: f32;
 @group(0) @binding(5) var<storage, read_write> en: array<f32>;   // [position][D]: ê
 @group(0) @binding(6) var<storage, read_write> hn: array<f32>;   // [position][4][D]: Ĥ
 
-fn value(s: u32, t: u32, i: u32) -> f32 {
-    if (s == 4u) {
-        return e[t * D + i];
-    }
-    if (t < pp.shift) {
-        return last[s * D + i];
-    }
-    return x[((t - pp.shift) * 4u + s) * D + i];
-}
-
 @compute @workgroup_size(WIDE)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let s = group.x;
     let t = group.y;
-    var sum = 0.0;
-    for (var i = lane; i < D; i += WIDE) {
-        let v = value(s, t, i);
-        sum += v * v;
-    }
-    wide[lane] = sum;
-    fold(lane, false);
+    let gammas = select(1u + s, 0u, s == 4u) * D;
+LOADS    var sum = 0.0;
+SQUARES    wide[lane] = sum;
+    fold(lane, false, t >> 16u);
     let scale = inverseSqrt(wide[0] / f32(D) + EPS);
-    for (var i = lane; i < D; i += WIDE) {
-        let v = value(s, t, i) * scale;
-        if (s == 4u) {
-            en[t * D + i] = v * gamma[i];
-        } else {
-            hn[(t * 4u + s) * D + i] = v * gamma[(1u + s) * D + i];
-        }
-    }
+    if (s == 4u) {
+EMBEDDING    } else {
+STREAM    }
 }
 "#;
 
-pub fn head_in() -> String {
-    [POS, FOLD, HEAD_IN].concat()
+pub fn head_in(d: usize) -> String {
+    assert!(d % 256 == 0, "a width of {d}");
+    let each = |text: &str| (0..d / 256).map(|e| text.replace('#', &e.to_string()).replace('@', &format!("lane + {e}u * WIDE"))).collect::<String>();
+    let loads = [
+        each("    var v#: f32;\n"),
+        "    if (s == 4u) {\n".to_string(),
+        each("        v# = e[t * D + @];\n"),
+        "    } else if (t < pp.shift) {\n".to_string(),
+        each("        v# = last[s * D + @];\n"),
+        "    } else {\n".to_string(),
+        each("        v# = x[((t - pp.shift) * 4u + s) * D + @];\n"),
+        "    }\n".to_string(),
+        each("    let g# = gamma[gammas + @];\n"),
+    ];
+    let kernel = HEAD_IN.replace("LOADS", &loads.concat()).replace("SQUARES", &each("    sum += v# * v#;\n"));
+    let kernel = kernel.replace("EMBEDDING", &each("        en[t * D + @] = v# * scale * g#;\n")).replace("STREAM", &each("        hn[(t * 4u + s) * D + @] = v# * scale * g#;\n"));
+    [POS, FOLD, &kernel].concat()
 }
 
 /// The mixer's low-rank step (section 5), on c = W_di n: a = silu(c / 4) of the first LOW,

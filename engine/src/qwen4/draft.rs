@@ -34,7 +34,7 @@ struct Profile {
 const PROFILED: [&str; 36] = [
     "input norms", "eh_proj, the embedding's half", "eh_proj, the streams' half (4 rows)",
     "attn mixer: x and its norm", "attn mixer: down", "(lowrank, a batch's)", "(up, a batch's)", "(combine, a batch's)", "attn mixer: up and output", "attention: q, k, v", "attention: prep and cache", "indexer: q and k", "indexer: prep", "indexer: pool",
-    "indexer: scores", "indexer: select", "(attention scores, short runs')", "attention: attend, by class", "attention: the classes joined", "attention: out", "ffn mixer: x and its norm", "ffn mixer: down", "ffn mixer: up and output", "router", "picks", "shared expert: gate and up", "shared expert: swiglu", "shared expert: down", "experts: gate and up", "experts: down", "after the experts", "output mixer: down", "output mixer: up and output", "logits", "ten largest: parts", "ten largest: merge",
+    "indexer: scores", "indexer: select", "(attention scores, short runs')", "attention: attend, by class", "attention: the classes joined", "attention: out", "ffn mixer: x and its norm", "ffn mixer: down", "ffn mixer: up and output", "router", "picks", "shared expert: gate and up", "shared expert: swiglu", "shared expert: down", "experts: gate and up", "experts: down", "after the experts", "output mixer: down", "output mixer: up and output", "logits (h along the look's)", "ten: parts (the look)", "ten largest: merge",
 ];
 
 fn profile() -> &'static std::sync::Mutex<Option<Profile>> {
@@ -162,6 +162,75 @@ pub(super) struct Seen {
     pub(super) anew: usize,                   // times the context's tokens left it for room (`Qwen4::head_seen_anew`)
 }
 
+/// What a draft step's first look over the list reads (crate::look, k::look): the list's rows along the directions, and the
+/// directions themselves for h.
+pub(super) struct Looks {
+    directions: Option<crate::look::Directions>,
+    making: Option<std::thread::JoinHandle<(crate::look::Directions, Vec<u8>, f64)>>,
+    most: usize,                // the list's rows at its longest
+    pub(super) along: Buffer,   // the directions for h, in bf16
+    pub(super) rows: Buffer,    // [k::look_slot of a place]: a row's numbers
+    pub(super) length: Buffer,  // the list's length
+}
+
+/// Whether a draft step over a list of up to `rows` tokens looks at its rows of `d` weights in few numbers first, and computes
+/// only those whole that may be among the ten (crate::look), in workgroups of at most `most` threads. KEYHOLE_HEAD_LOOK=0:
+/// every row whole, as before; so too where the CPU finds the ten.
+pub(super) fn looking(d: usize, rows: usize, most: usize) -> bool {
+    std::env::var_os("KEYHOLE_HEAD_LOOK").is_none_or(|v| v != "0") && std::env::var_os("KEYHOLE_HEAD_TOP").is_none() && k::looks(d, rows, most)
+}
+
+/// A row of the head's output matrix as stored, decoded (Q8_0 with `q8`, else Q4_0).
+fn decoded(q8: bool, stored: &[u8], out: &mut [f32]) {
+    out.copy_from_slice(&(if q8 { cpu::q8_row } else { cpu::q4_row })(stored));
+}
+
+impl Looks {
+    /// Of a list of the tokens `list` with room for `most`, its rows `rows` as stored: begun on threads of their own, while
+    /// the load goes on (`finish`).
+    pub(super) fn begin(gpu: &Gpu, d: usize, q8: bool, list: &[u32], most: usize, rows: &[u8]) -> Looks {
+        let (n, row) = (list.len(), d / 32 * if q8 { 34 } else { 18 });
+        let common = list.iter().enumerate().take_while(|&(i, &t)| i == t as usize).count();
+        let stored = rows[..n * row].to_vec();
+        let making = std::thread::spawn(move || {
+            let (t0, threads) = (Instant::now(), std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(4)));
+            let decode = |i: usize, out: &mut [f32]| decoded(q8, &stored[i * row..][..row], out);
+            let directions = crate::look::Directions::of(d, &crate::look::picked(common, n), &decode, threads);
+            let mut placed = vec![0u8; k::LOOK_GROUPS * k::look_rows(most) * k::LOOK_WORDS * 4];
+            for (p, one) in directions.rows(n, &decode, &|tasks, f| crate::look::spread(threads, tasks, f)).chunks_exact(k::LOOK_WORDS).enumerate() {
+                placed[k::look_slot(p, most) * k::LOOK_WORDS * 4..].iter_mut().zip(one.iter().flat_map(|w| w.to_le_bytes())).for_each(|(to, b)| *to = b);
+            }
+            (directions, placed, t0.elapsed().as_secs_f64())
+        });
+        let along = gpu.storage((2 * d * (k::LOOK_DIRS + 1)) as u64);
+        let rows = gpu.storage((k::LOOK_GROUPS * k::look_rows(most) * k::LOOK_WORDS * 4) as u64);
+        Looks { along, rows, length: gpu.weights(&(n as u32).to_le_bytes()), directions: None, making: Some(making), most }
+    }
+
+    /// The load's end: what was made of the rows goes into VRAM. Returns the seconds it took to make, and those waited here.
+    pub(super) fn finish(&mut self, gpu: &Gpu) -> Option<(f64, f64)> {
+        let t0 = Instant::now();
+        let (directions, placed, seconds) = self.making.take()?.join().expect("the head's first looks");
+        gpu.load(&self.along, 0, &directions.of_h());
+        gpu.load(&self.rows, 0, &placed);
+        self.directions = Some(directions);
+        Some((seconds, t0.elapsed().as_secs_f64()))
+    }
+
+    /// VRAM's bytes of it.
+    pub(super) fn bytes(&self) -> u64 {
+        self.along.size() + self.rows.size()
+    }
+
+    /// The rows of the list's `n` places from `first` on: `row(i)` the ith's as stored.
+    fn add<'a>(&self, gpu: &Gpu, first: usize, n: usize, q8: bool, row: &(dyn Fn(usize) -> &'a [u8] + Sync)) {
+        let directions = self.directions.as_ref().expect("made at the load");
+        for (i, one) in directions.rows(n, &|i, out| decoded(q8, row(i), out), &cpu::run).chunks_exact(k::LOOK_WORDS).enumerate() {
+            gpu.queue.write_buffer(&self.rows, (k::look_slot(first + i, self.most) * k::LOOK_WORDS * 4) as u64, &one.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+        }
+    }
+}
+
 /// The share of its room the list keeps free where a prompt's piece begins: with less, the tokens the context gave it
 /// leave, and its latest ones come back into half the room (`Qwen4::head_seen_anew`).
 const SEEN_FREE: usize = 8;
@@ -209,6 +278,7 @@ pub(super) struct Head {
     /// What the next pass's further draft steps need to run on the GPU behind its first (`Chain`);
     /// None without `guessing`, without a list (`list`), or with KEYHOLE_CHAIN=0 (`chaining`).
     pub(super) chain: Option<Chain>,
+    pub(super) looks: Option<Looks>, // the list's rows' first looks, where a step takes one (`looking`)
 }
 
 impl Head {
@@ -903,7 +973,7 @@ impl Qwen4 {
     /// `head_seen` of at most `most` tokens the list lacks.
     fn head_take(&mut self, tokens: impl Iterator<Item = u32>, most: usize) {
         let gpu = &self.gpu;
-        let Some(Head { seen: Some(seen), list: Some(list), table, .. }) = self.head.as_mut() else { return };
+        let Some(Head { seen: Some(seen), list: Some(list), table, looks, .. }) = self.head.as_mut() else { return };
         let first = list.len();
         for t in tokens {
             if seen.room == 0 || list.len() - first == most {
@@ -929,6 +999,10 @@ impl Qwen4 {
                 // no kernel reads a place the list did not have when its step's ten were found.
                 unsafe { std::ptr::copy_nonoverlapping(table[t as usize * row..][..row].as_ptr(), rows.add((first + i) * row), row) };
             }
+        }
+        if let Some(looks) = looks {
+            let (out, tokens) = (&seen.out, &list[first..]);
+            looks.add(gpu, first, added, seen.body == 32, &|i| &out[tokens[i] as usize * row..][..row]);
         }
         gpu.queue.write_buffer(&seen.logits, (first * codes) as u64, &bodies);
         gpu.queue.write_buffer(&seen.logits, (seen.rows_most * codes + first * scales) as u64, &heads);

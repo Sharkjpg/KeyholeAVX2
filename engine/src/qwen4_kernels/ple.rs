@@ -18,9 +18,9 @@ override ROOT: f32;   // sqrt(D), rounded to f32 once as the reference rounds it
 @group(0) @binding(4) var<storage, read_write> c: array<f32>;      // [position][4][D]
 
 // The sum of v over the workgroup's threads, for all of them.
-fn total(lane: u32, v: f32) -> f32 {
+fn total(lane: u32, v: f32, zero: u32) -> f32 {
     wide[lane] = v;
-    fold(lane, false);
+    fold(lane, false, zero);
     let t = wide[0];
     workgroupBarrier(); // all have read wide[0] before it is written again
     return t;
@@ -40,20 +40,20 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         sk += kv[ks + i] * kv[ks + i];
         sx += x[xs + i] * x[xs + i];
     }
-    let rk = inverseSqrt(total(lane, sk) / f32(D) + EPS);
-    let rx = inverseSqrt(total(lane, sx) / f32(D) + EPS);
+    let rk = inverseSqrt(total(lane, sk, at >> 16u) / f32(D) + EPS);
+    let rx = inverseSqrt(total(lane, sx, at >> 16u) / f32(D) + EPS);
     var sz = 0.0;
     for (var i = lane; i < D; i += WIDE) {
         sz += kv[ks + i] * rk * norms[s * D + i] * (x[xs + i] * rx * norms[all + s * D + i]);
     }
-    let z = total(lane, sz) / ROOT;
+    let z = total(lane, sz, at >> 16u) / ROOT;
     let g = 1.0 / (1.0 + exp(-(sqrt(max(abs(z), 1e-6)) * sign(z))));
     var sg = 0.0;
     for (var i = lane; i < D; i += WIDE) {
         let gv = g * kv[val + i];
         sg += gv * gv;
     }
-    let rg = inverseSqrt(total(lane, sg) / f32(D) + EPS);
+    let rg = inverseSqrt(total(lane, sg, at >> 16u) / f32(D) + EPS);
     for (var i = lane; i < D; i += WIDE) {
         let gv = g * kv[val + i];
         c[xs + i] = gv * rg * norms[2u * all + s * D + i];
@@ -109,7 +109,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         sn += v * v;
     }
     wide[lane] = sn;
-    fold(lane, false);
+    fold(lane, false, at >> 16u);
     let rn = inverseSqrt(wide[0] / f32(D) + EPS);
     for (var i = lane; i < D; i += WIDE) {
         n[at * all + s * D + i] = x[at * all + s * D + i] * rn * norms[3u * all + s * D + i];
