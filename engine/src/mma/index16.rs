@@ -1,10 +1,9 @@
 //! The indexer's scores of a long piece (qwen4_kernels/long_scores.rs) on AMD's matrix units, queries and keys as 16-bit floats (KEYHOLE_READ16): each head's
 //! products of 16 positions by 16 blocks in f32, then the sum of the four heads' positive ones. The choice after it is the engine's own.
 
-use super::{op, Spv};
+use super::{lay, op, Spv};
 
-/// SPIR-V's OpCompositeInsert, and GLSL.std.450's FMax.
-const COMPOSITE_INSERT: u32 = 82;
+/// GLSL.std.450's FMax.
 const F_MAX: u32 = 40;
 
 /// The queries as `scores` reads them: [16 positions][head][16 bytes of a row][position], two numbers a word. Bindings: the run's `Pos`, the queries in f32
@@ -56,8 +55,8 @@ pub fn scores(row: u32, budget: u32, bt: u32, per: u32) -> Vec<u32> {
     let group = s.builtin(u3, op::WORKGROUP_ID);
     let lane = s.builtin(u, op::SUBGROUP_LOCAL_INVOCATION_ID);
     let (ma, mb, mc) = (s.mat(h, op::USE_A), s.mat(h, op::USE_B), s.mat(f, op::USE_ACC));
-    let (zero, zero_h) = (s.cf(0.0), s.konst(op::CONSTANT, h, &[0]));
-    let (zero_a, zero_b, zero_c) = (s.fill(ma, zero_h), s.fill(mb, zero_h), s.fill(mc, zero));
+    let zero = s.cf(0.0);
+    let zero_c = s.fill(mc, zero);
     let [c0, c1, c4, c16, c32] = [0, 1, 4, 16, 32].map(|v| s.cu(v));
     let [gx, gy] = [0, 1].map(|e| s.op(op::COMPOSITE_EXTRACT, u, &[group, e]));
     let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
@@ -86,7 +85,7 @@ pub fn scores(row: u32, budget: u32, bt: u32, per: u32) -> Vec<u32> {
                 let at = s.imul(b, c32);
                 (0..8u32)
                     .map(|m| {
-                        let mut key = zero_b;
+                        let mut numbers = vec![];
                         for e in 0..4u32 {
                             let o = s.cu(4 * m + e);
                             let at = s.iadd(at, o);
@@ -94,11 +93,10 @@ pub fn scores(row: u32, budget: u32, bt: u32, per: u32) -> Vec<u32> {
                             let v = s.load(v4, p);
                             for x in 0..4u32 {
                                 let v = s.op(op::COMPOSITE_EXTRACT, f, &[v, x]);
-                                let v = s.op(op::F_CONVERT, h, &[v]);
-                                key = s.op(COMPOSITE_INSERT, mb, &[v, key, 4 * e + x]);
+                                numbers.push(s.op(op::F_CONVERT, h, &[v]));
                             }
                         }
-                        key
+                        lay::factor(s, mb, g, &numbers)
                     })
                     .collect()
             })
@@ -117,7 +115,7 @@ pub fn scores(row: u32, budget: u32, bt: u32, per: u32) -> Vec<u32> {
                 for head in 0..4u32 {
                     let mut held = vec![zero_c; bt as usize];
                     for m in 0..8usize {
-                        let mut left = zero_a;
+                        let mut numbers = vec![];
                         for half in 0..2u32 {
                             let o = s.cu(head * 256 + 16 * (2 * m as u32 + half));
                             let at = s.iadd(from, o);
@@ -127,11 +125,11 @@ pub fn scores(row: u32, budget: u32, bt: u32, per: u32) -> Vec<u32> {
                                 let word = s.op(op::COMPOSITE_EXTRACT, u, &[v, w]);
                                 let two = s.bitcast(h2, word);
                                 for c in 0..2u32 {
-                                    let v = s.op(op::COMPOSITE_EXTRACT, h, &[two, c]);
-                                    left = s.op(COMPOSITE_INSERT, ma, &[v, left, 8 * half + 2 * w + c]);
+                                    numbers.push(s.op(op::COMPOSITE_EXTRACT, h, &[two, c]));
                                 }
                             }
                         }
+                        let left = lay::factor(s, ma, g, &numbers);
                         for (held, keys) in held.iter_mut().zip(&keys) {
                             *held = s.mma(mc, left, keys[m], *held, 0);
                         }
@@ -145,9 +143,10 @@ pub fn scores(row: u32, budget: u32, bt: u32, per: u32) -> Vec<u32> {
                     }
                 }
                 for e in 0..4u32 {
-                    let over = s.cu(4 * e);
+                    let (a, b) = lay::row(s, g, e);
+                    let over = s.imul(a, c4);
                     let p = s.iadd(p16, over);
-                    let p = s.iadd(p, g);
+                    let p = s.iadd(p, b);
                     let within = s.ult(p, count);
                     s.when(within, |s| {
                         let row = s.cu(row);

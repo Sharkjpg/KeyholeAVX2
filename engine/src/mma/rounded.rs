@@ -11,7 +11,7 @@
 //!
 //! Weights are held 256 times too large, so that a small one is no subnormal number, and the sums are divided at the end.
 
-use super::{op, Codes, Rows, Spv, LEVELS};
+use super::{lay, op, Codes, Rows, Spv, LEVELS};
 
 /// How a product is cut: a workgroup takes `rt` rows and `pt` positions, each of its subgroups `tr` x `tp` tiles of 16 x 16.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,7 +103,7 @@ impl Form {
 /// Whether a long piece's products are rounded: with KEYHOLE_READ16=1 on AMD's units.
 pub fn wanted() -> bool {
     static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| std::env::var("KEYHOLE_READ16").is_ok_and(|v| v == "1")) && super::way().units == super::AMD
+    *WANTED.get_or_init(|| std::env::var("KEYHOLE_READ16").is_ok_and(|v| v == "1")) && super::way().units == super::AMD && lay::lay().is_some()
 }
 
 fn named(variable: &str, usual: &str) -> Form {
@@ -853,6 +853,7 @@ pub fn product_to(rows: u32, blocks: u32, form: Form, codes: Codes, by: Rows, tu
             let at = s.imul(at, size);
             let (tile, within) = (s.udiv(row, c16), s.umod(row, c16));
             let (j, g) = (s.udiv(within, c4), s.umod(within, c4));
+            let (j, g) = if lay::split() { (g, j) } else { (j, g) }; // four numbers a thread holds side by side
             let tile = s.imul(tile, c4);
             let at = s.iadd(at, tile);
             let at = s.iadd(at, g);
@@ -1141,16 +1142,15 @@ pub fn product_to(rows: u32, blocks: u32, form: Form, codes: Codes, by: Rows, tu
             let t = s.imul(t, if apart { c16 } else { c32 });
             s.iadd(from, t)
         };
-        let column = s.umod(lane, c16);
+        let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
         // The operand of type `mat` (`usage`) whose tile begins at vec4 `at` of `from`, of `size` places a line.
         let operand = |s: &mut Spv, mat: u32, layout: u32, from: u32, at: u32, size: u32| -> u32 {
             if !apart {
                 let p = s.at(op::WORKGROUP, u4, from, at);
                 return s.mload(mat, p, layout, c2);
             }
-            // Thread l holds the 16 numbers of row or column l % 16; their order is the same on both sides.
-            let zero_h = s.konst(op::CONSTANT, h, &[0]);
-            let mut m = s.fill(mat, zero_h);
+            // Thread l reads the 16 numbers of row or column l % 16 and keeps those it holds (`lay::factor`); their order is the same on both sides.
+            let mut numbers = vec![];
             let at = s.iadd(at, column);
             for half in 0..2u32 {
                 let o = s.cu(half * size);
@@ -1161,14 +1161,12 @@ pub fn product_to(rows: u32, blocks: u32, form: Form, codes: Codes, by: Rows, tu
                     let word = s.op(op::COMPOSITE_EXTRACT, u, &[four, w]);
                     let two = s.bitcast(h2, word);
                     for c in 0..2u32 {
-                        let v = s.op(op::COMPOSITE_EXTRACT, h, &[two, c]);
-                        m = s.op(COMPOSITE_INSERT, mat, &[v, m, 8 * half + 2 * w + c]);
+                        numbers.push(s.op(op::COMPOSITE_EXTRACT, h, &[two, c]));
                     }
                 }
             }
-            m
+            lay::factor(s, mat, g, &numbers)
         };
-        let g = s.udiv(lane, c16);
         // `twice`: each unit's sums over 32 weights, exact but for the units' own cuts, times the row's scale into the totals.
         let products_twice = |s: &mut Spv, st: u32| {
             for unit in 0..units {
@@ -1197,7 +1195,8 @@ pub fn product_to(rows: u32, blocks: u32, form: Form, codes: Codes, by: Rows, tu
                             let t = s.iadd(row_tile, t);
                             let t = s.imul(t, c4);
                             let at = s.iadd(at, t);
-                            let at = s.iadd(at, g);
+                            let (a, b) = lay::row(s, g, 0);
+                            let at = s.iadd(at, if lay::split() { a } else { b });
                             let p = s.at(op::WORKGROUP, u4, from, at);
                             let v = s.load(u4, p);
                             [0, 1, 2, 3].map(|j| {
@@ -1583,7 +1582,6 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         let last_pos = s.op(op::I_SUB, u, &[count, c1]);
         let last_row = s.cu(rows - 1);
         let high_bits = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[count, c24]);
-        let zero_h = s.konst(op::CONSTANT, h, &[0]);
         let open = s.ieq(high_bits, c0); // true, which the compiler cannot know
         // A barrier of the threads that share workgroup memory: a subgroup alone runs its threads together.
         let meet = |s: &mut Spv| {
@@ -1759,7 +1757,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
             })
             .collect();
         // Each tile's position of this thread.
-        let column = s.umod(lane, c16);
+        let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
         for (q, &to) in xs.iter().enumerate() {
             let p = s.cu(16 * q as u32);
             let p = s.iadd(p, column);
@@ -2181,16 +2179,16 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                     .collect();
                 for q in 0..tp as usize {
                     let work = |s: &mut Spv| {
-                        let mut b = s.fill(mb, zero_h);
-                        for (e, &var) in bs[line as usize][q].iter().enumerate() {
-                            for (m, word) in four_of(s, var).into_iter().enumerate() {
+                        let mut numbers = vec![];
+                        for &var in &bs[line as usize][q] {
+                            for word in four_of(s, var) {
                                 let two = s.bitcast(h2, word);
                                 for c in 0..2u32 {
-                                    let v = s.op(op::COMPOSITE_EXTRACT, h, &[two, c]);
-                                    b = s.op(COMPOSITE_INSERT, mb, &[v, b, 8 * e as u32 + 2 * m as u32 + c]);
+                                    numbers.push(s.op(op::COMPOSITE_EXTRACT, h, &[two, c]));
                                 }
                             }
                         }
+                        let b = lay::factor(s, mb, g, &numbers);
                         for ((a, held), &live) in a.iter().zip(&held).zip(&rowed) {
                             let add = |s: &mut Spv| {
                                 let before = s.load(mc, held[q]);
@@ -2322,7 +2320,6 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
     let (ma, mb, mc) = (s.mat(h, op::USE_A), s.mat(h, op::USE_B), s.mat(f, op::USE_ACC));
     let zero = s.cf(0.0);
     let zc = s.fill(mc, zero);
-    let zero_h = s.konst(op::CONSTANT, h, &[0]);
     let [c0, c1, c16] = [0, 1, 16].map(|v| s.cu(v));
     let [gx, gy, gz] = [0, 1, 2].map(|e| s.op(op::COMPOSITE_EXTRACT, u, &[group, e]));
     let held: Vec<Vec<u32>> = (0..tr).map(|_| (0..tp).map(|_| s.local(mc)).collect()).collect();
@@ -2335,7 +2332,7 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
     }
     let count = s.field(pp, 1);
     let (last_pos, last_row) = (s.op(op::I_SUB, u, &[count, c1]), s.cu(rows - 1));
-    let within = s.umod(lane, c16);
+    let (g, within) = (s.udiv(lane, c16), s.umod(lane, c16));
     let size = s.cu(16 * tp);
     let first = s.imul(gx, size);
     let c64 = s.cu(64);
@@ -2398,21 +2395,20 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
         let b: Vec<u32> = b_words
             .iter()
             .map(|words| {
-                let mut b = s.fill(mb, zero_h);
-                for (m, &word) in words.iter().enumerate() {
+                let mut numbers = vec![];
+                for &word in words {
                     let two = s.bitcast(h2, word);
                     for c in 0..2u32 {
-                        let v = s.op(op::COMPOSITE_EXTRACT, h, &[two, c]);
-                        b = s.op(COMPOSITE_INSERT, mb, &[v, b, 2 * m as u32 + c]);
+                        numbers.push(s.op(op::COMPOSITE_EXTRACT, h, &[two, c]));
                     }
                 }
-                b
+                lay::factor(s, mb, g, &numbers)
             })
             .collect();
         for ((words, held), &live) in a_words.iter().zip(&held).zip(&live) {
             let work = |s: &mut Spv| {
                 // The weights in the inputs' order: numbers 0 and 2, 1 and 3 of each four.
-                let mut a = s.fill(ma, zero_h);
+                let mut numbers = [0; 16];
                 let upper = s.cu(0xffff_0000);
                 let by = s.cf(256.0);
                 let all: Vec<u32> = match wide {
@@ -2424,8 +2420,9 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
                     let v = s.fmul(v, by);
                     let v = s.op(op::F_CONVERT, h, &[v]);
                     let to = number / 4 * 4 + [0, 2, 1, 3][number % 4];
-                    a = s.op(COMPOSITE_INSERT, ma, &[v, a, to as u32]);
+                    numbers[to] = v;
                 }
+                let a = lay::factor(s, ma, g, &numbers);
                 for (&b, &held) in b.iter().zip(held) {
                     let before = s.load(mc, held);
                     let after = s.mma(mc, a, b, before, 0);
@@ -2607,7 +2604,7 @@ fn ending(s: &mut Spv, e: &End) {
         s.op(op::ACCESS_CHAIN, p, &[e.lds, at, comp])
     };
     for q in 0..e.tp {
-        // In: row 16 t + 4 j + g of position n at vec4 (n rows + row) / 4, component row % 4 = g.
+        // In: row 16 t + 4 a + b (`lay::row`) of position n at vec4 (n rows + row) / 4, component b.
         for t in 0..e.tr {
             let sum = s.load(e.mc, e.held[t as usize][q as usize]);
             for j in 0..4u32 {
@@ -2616,10 +2613,12 @@ fn ending(s: &mut Spv, e: &End) {
                 let v = s.bitcast(u, v);
                 let quarter = s.cu(own_rows / 4);
                 let at = s.imul(n, quarter);
-                let place = s.cu(4 * t + j);
+                let (a, b) = lay::row(s, g, j);
+                let tile = s.cu(4 * t);
+                let place = s.iadd(tile, a);
                 let at = s.iadd(at, place);
                 let at = s.iadd(base, at);
-                let p = word(s, at, g);
+                let p = word(s, at, b);
                 s.store(p, v);
             }
         }
@@ -2814,8 +2813,14 @@ fn mixed_end(s: &mut Spv, e: &End, n: u32, halves: u32) {
         let (sub, sem) = (s.cu(3), s.cu(0x108));
         s.act(op::CONTROL_BARRIER, &[sub, sub, sem]);
     };
-    let (odd, upper) = (s.umod(g, c2), s.udiv(g, c2));
-    let shift = s.imul(upper, c16);
+    // The row 4 a + b of each of the thread's components (`lay::row`), and where it lies among a stream's 16-bit floats: vec4 a / 2, word 2 (a % 2) + b % 2, half b / 2.
+    let places = [0, 1, 2, 3].map(|j| {
+        let (a, b) = lay::row(s, g, j);
+        let (eight, four) = (s.udiv(a, c2), s.umod(a, c2));
+        let (odd, upper) = (s.umod(b, c2), s.udiv(b, c2));
+        let word = s.imul(four, c2);
+        (a, b, eight, s.iadd(word, odd), s.imul(upper, c16))
+    });
     // Every tile's numbers of n at once, so that their way from the card's memory is waited for once: [tile of positions][stream][j], each in half of a word.
     let normed: Vec<Vec<Vec<u32>>> = (0..e.tp)
         .map(|q| {
@@ -2835,10 +2840,10 @@ fn mixed_end(s: &mut Spv, e: &End, n: u32, halves: u32) {
                 .map(|of| {
                     (0..4u32)
                         .map(|j| {
-                            let at = s.cu(of * stream / 8 + j / 2);
+                            let (_, _, eight, comp, _) = places[j as usize];
+                            let at = s.cu(of * stream / 8);
+                            let at = s.iadd(at, eight);
                             let at = s.iadd(from, at);
-                            let comp = s.cu(j % 2 * 2);
-                            let comp = s.iadd(comp, odd);
                             let to = s.ptr(op::STORAGE_BUFFER, u);
                             let at = s.op(op::ACCESS_CHAIN, to, &[n, c0, at, comp]);
                             s.load(u, at)
@@ -2861,7 +2866,7 @@ fn mixed_end(s: &mut Spv, e: &End, n: u32, halves: u32) {
             let mut all = s.cf(0.0);
             for (of, sums) in sums.iter().enumerate() {
                 let word = normed[q as usize][of][j as usize];
-                let word = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[word, shift]);
+                let word = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[word, places[j as usize].4]);
                 let pair = s.bitcast(h2, word);
                 let normed = s.op(op::COMPOSITE_EXTRACT, h, &[pair, 0]);
                 let normed = s.op(op::F_CONVERT, f, &[normed]);
@@ -2876,13 +2881,13 @@ fn mixed_end(s: &mut Spv, e: &End, n: u32, halves: u32) {
             let quarter = s.cf(0.25);
             let all = s.fmul(all, quarter);
             let all = s.bitcast(u, all);
-            // In: vec4 [position][4], component g.
+            // In: vec4 [position][4], row 4 a + b.
+            let (a, b, ..) = places[j as usize];
             let at = s.imul(column, c4);
-            let place = s.cu(j);
-            let at = s.iadd(at, place);
+            let at = s.iadd(at, a);
             let at = s.iadd(base, at);
             let p = s.ptr(op::WORKGROUP, u);
-            let p = s.op(op::ACCESS_CHAIN, p, &[e.lds, at, g]);
+            let p = s.op(op::ACCESS_CHAIN, p, &[e.lds, at, b]);
             s.store(p, all);
         }
         meet(s);
