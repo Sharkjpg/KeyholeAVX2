@@ -196,8 +196,8 @@ try {
     const others = cardsOf("qwen4-35b-iq4xs", pc), marked = (gpu, cpu = "AMD Ryzen 9 7950X 16-Core Processor", ram = 64) => cardsOf("qwen4-35b-iq4xs", { gpu: { name: gpu }, cpu: { name: cpu }, ram: ram * GIB * 0.97 }).filter(c => c.own).map(c => c.card);
     assert.deepEqual(others.map(c => c.writes), others.map(c => c.writes).sort((a, b) => b - a));
     assert.deepEqual(others.filter(c => c.own), [{ card: "RX 7900 GRE", writes: IQ4.writing, reads: IQ4.long, own: true }]);
-    assert.ok(others.length > 4 && !others.some(c => /740M|9070$/.test(c.card)) && others.some(c => c.reads === null), "a card measured with another file is not among them, one whose long read was not measured is");
-    assert.deepEqual([cardsOf("qwen4-35b-q2kxl", pc), cardsOf("qwen4-35b-q3kxl", pc).map(c => c.card)], [[{ card: "Radeon 740M", writes: 19, reads: 65 }], ["RX 9070"]]); // but with that file's
+    assert.ok(others.length > 4 && !others.some(c => /740M/.test(c.card)) && others.some(c => c.card === "RX 9070") && others.some(c => c.reads === null), "a card measured with another file is not among them, one whose long read was not measured is");
+    assert.deepEqual([cardsOf("qwen4-35b-q2kxl", pc), cardsOf("qwen4-35b-q3kxl", pc)], [[{ card: "Radeon 740M", writes: 19, reads: 65 }], []]); // but with that file's
     assert.deepEqual([marked("AMD Radeon RX 7900 XTX"), marked("AMD Radeon RX 7900 XT"), marked("AMD Radeon RX 7900 XTX", "AMD Ryzen 9 7950X3D 16-Core Processor"), marked("AMD Radeon RX 7900 XTX", undefined, 32)], [["RX 7900 XTX"], [], [], []]);
     assert.deepEqual([marked("AMD Radeon(TM) 890M Graphics", "AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M", 94), marked("NVIDIA GeForce RTX 3090")], [["Radeon 890M"], []]);
     assert.deepEqual([cardsOf("qwen4-35b-q5km", null), cardsOf("qwen4-35b-q4km", pc)], [[{ card: "RX 7900 GRE", writes: REFERENCE.words["qwen4-35b-q5km"].writing, reads: REFERENCE.words["qwen4-35b-q5km"].long }], []]);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **Long prompts are read faster on a processor without AVX-512 whose graphics card holds few of the experts** (by [@Sharkjpg](https://github.com/Sharkjpg), [#57](https://github.com/iTroy0/Keyhole/pull/57)). The CPU decodes each weight once for up to 16 inputs, not again for every six. 16,384 tokens of a Q4_K_M file on a Ryzen 9 5900X,
+  573 of the 10,240 experts in VRAM: 1,047 tok/s for 972 (+7.7%); of UD-Q4_K_XL on a Ryzen 7 7800X3D kept to AVX2, 515 in VRAM: 1,028 for 982 (+4.7%). Where the card holds 3,400 experts or more there is little or no gain, and none for experts in IQ4_XS or MXFP4, which are computed as before. The same bits everywhere.
+  `KEYHOLE_DECODED=0`: as before ([results/reading.md](results/reading.md#on-avx2-a-weight-decoded-once-for-up-to-16-inputs-and-activations-at-a-cache-line-2026-12-28)).
+
 ## 0.1.32 (2026-12-29)
 
 ### The engine (`engine/`)

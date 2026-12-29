@@ -75,7 +75,7 @@ at 210.8 tok/s and read at 1,096), shown over a [scripted conversation](assets/s
    seconds.
 
 Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 9070 XT, RX 9070, RX 7900 XTX, RX 7900 GRE,
-RX 7800 XT, RX 6950 XT, RX 6800, RTX 4070, RTX 3090, and on the integrated Radeon 890M, 880M and 740M. From source: [docs/setup.md](docs/setup.md).
+RX 7800 XT, RX 6950 XT, RX 6800, Vega Frontier Edition, RTX 4070, RTX 3090, and on the integrated Radeon 890M, 880M and 740M. From source: [docs/setup.md](docs/setup.md).
 
 ### Linux
 
@@ -97,7 +97,7 @@ WebKitGTK 4.1 (Ubuntu 24.04, Fedora 40, Debian 13 or newer) and updates itself f
 
 **Exact** mode gives each file's own output. Flash-Next's default, **Never waiting**, keeps the same most likely token
 at 233 to 244 of 249 positions. **Faster reading**, an experiment that is off by default, reads long prompts of Qwen4-35B-A3B
-17 to 49% faster on AMD's RX 7000 cards by rounding to 16 bits. Every mode: [docs/modes.md](docs/modes.md).
+17 to 49% faster on AMD's RX 7000 and RX 9000 cards by rounding to 16 bits. Every mode: [docs/modes.md](docs/modes.md).
 
 ## How it works
 

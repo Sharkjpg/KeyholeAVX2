@@ -158,8 +158,8 @@ its drafting head, with the bits of a token at a time: one text and one hash of 
 Off by default. It is for the exact modes of Qwen4-35B-A3B on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
 for the engine itself. It is taken at a start.
 
-**On the RX 9000 cards** it computes right numbers since the release after 0.1.31, which ended in an error there: their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
-One such card has been tried, an RX 9070 XT under Linux, and it was not shown to be faster: prompts of some 4,060 tokens went in at 1,301 to 1,632 tokens a second with it and at 1,369 to 1,480 without ([results/cards.md](../results/cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
+**On the RX 9000 cards** it computes right numbers since 0.1.32; 0.1.31 ended in an error there. Their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
+Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and at 2,273 without, 46% faster ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)). An RX 9070 XT under Linux was not shown to be faster: prompts of some 4,060 tokens went in at 1,301 to 1,632 tokens a second with it and at 1,369 to 1,480 without ([results/cards.md](../results/cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
 
 **What it does.** While a prompt is read, the last 26 of the 40 layers round weights and inputs to 16 bits. The first 14 stay as good as exact, since an error made there grows through all the layers behind it. Pieces of fewer than 512 tokens, and everything the model writes, are computed as in exact mode.
 
@@ -177,7 +177,7 @@ their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
 The texts' own words were no less likely. Eight texts of 12,288 tokens were a little farther off than two exact reads: the same token at 98.4% for 98.7 to 98.8%, a KL of 0.0026 for 0.0014 to 0.0020, and their own words again no less likely
 ([results/reading.md](../results/reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28)).
 
-**Try it, please.** The speeds above are one card's. On another RX 7000, an RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
+**Try it, please.** Most of the numbers above are one card's. On another RX 7000 or RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
 [issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.
 
 With **Keep long chats ready**, exact mode never goes on from a chat that was read this way: it reads that chat again. The other way round a chat read exactly is taken up as it is.

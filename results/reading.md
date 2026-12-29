@@ -3856,6 +3856,21 @@ fast at 12 to 40 inputs: IQ3_XXS 1.13 to 1.22, IQ3_S 1.09 to 1.20, IQ2_XXS 1.10 
 1.04 to 1.11, Q4_K 1.08 to 1.11, Q5_K 1.09 to 1.15, Q3_K 0.98 to 1.02. MXFP4 0.95 to 1.00, and 0.93 at 8, so it is not decoded once.
 No whole read of a 2 or 3-bit file was timed.
 
+**On the reference PC** (Ryzen 7 7800X3D, RX 7900 GRE, Windows 11; 2026-12-29), with UD-Q4_K_XL, whose experts are in Q4_K, Q5_K and Q6_K:
+
+- The gate prints `381635b3faf68f69`, the hash of record, for pieces of 1, 8, 16 and 46: with AVX-512 before and after, and with `KEYHOLE_SIMD=avx2` decoded once and as before.
+- 16,384 tokens read in pieces of 1,280, 2,606 experts held in VRAM: every pick of every position and the logits are the same bytes in all four of these. In a build that counts them, 81% of the vectors that the CPU multiplied on AVX2 went through `decoded8`,
+  in Q4_K (gate and up), Q5_K (all three) and Q6_K (down).
+- Speed on AVX2, two runs each in both orders: with 515 experts in VRAM (`KEYHOLE_SPARE_GB=12`) 982.7 and 981.9 tok/s as before, 1,029.9 and 1,026.1 decoded once, 4.7% faster; with 3,324 (`KEYHOLE_SPARE_GB=6`) 1,691.6 and 1,698.2, then 1,747.1 and 1,704.9, 1.8% faster, the two nearest runs 0.4% apart.
+- With AVX-512 a whole read is as fast as before: UD-IQ4_XS as the app starts it 1,998 and 2,055 tok/s, then 2,007 and 2,025; UD-Q4_K_XL with 3,324 experts in VRAM 1,891 and 1,883, then 1,877 and 1,907. The kernel alone gains from the activations at a line: 266 us an expert of 24 inputs before, 232 after, and 26.3 of one input both times.
+
+```
+KEYHOLE_SIMD=avx2 [KEYHOLE_DECODED=0] $E verify $FILE $C4/warm-wiki-300.bin $CQ/q4kxl/model-check-prose.bin --vram-gb 9 --still --ways 1,8,16,46
+KEYHOLE_VRAM_CPU=0 KEYHOLE_BAR=0 KEYHOLE_HALVES=0 $E run $FILE engine/fixtures/qwen4-35b-warm-wiki-1200.bin engine/fixtures/qwen-long-16k.bin \
+  --ctx 32768 --ram-gb 20 --vram-gb 6 --still --batch 1280 --tokens 16 --learn PICKS --save LOGITS     # the bytes; the speeds without --vram-gb, --still, --learn and --save
+kbench kq $FILE 1.5 250 24                                                                              # the kernel alone, UD-IQ4_XS
+```
+
 **What misled, and what did not help.**
 
 - The timing first took its inputs from a `Vec`, 16 bytes past a cache line, and said up to 1.33. The engine's own inputs start at a line,
@@ -4437,4 +4452,4 @@ How many layers stay as good as exact, on four texts of 100,000 tokens whose fir
 - **More of the experts on the card** by other prices of the balance, while the CPU packed them: 3,267 to 3,289 tok/s for 3,289 (UD-IQ4_XS), no gain on UD-Q5_K_M either. It pays since the card fetches them itself (above).
 - **Another lead for the moves** on the chat's text: 10 picks more 3,011 tok/s, 20 (as it is) 3,245, 32 3,284, 48 3,216, 80 3,131.
 
-**Not checked:** any card but the RX 7900 GRE (the RX 9000 cards hold a matrix in another order, and 0.1.31 gave wrong numbers there; right ones since, not shown to be faster: [cards.md](cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29); elsewhere the switch changes nothing); Linux; whole sessions of work, judged by their results; a whole read on a CPU without AVX-512; the other files' speeds from a prompt's first token on. NemoChonk-Nano and Qwen3.8-Flash-Next do not have it.
+**Not checked:** any card but the RX 7900 GRE (the RX 9000 cards hold a matrix in another order, and 0.1.31 gave wrong numbers there; right ones since 0.1.32, 46% faster on an RX 9070 under Windows ([benchmarks.md](benchmarks.md#other-pcs)) and not shown to be on an RX 9070 XT under Linux: [cards.md](cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29); elsewhere the switch changes nothing); Linux; whole sessions of work, judged by their results; a whole read on a CPU without AVX-512; the other files' speeds from a prompt's first token on. NemoChonk-Nano and Qwen3.8-Flash-Next do not have it.

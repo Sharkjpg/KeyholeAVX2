@@ -14,7 +14,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - On Linux NemoChonk-Nano's load read the card's budget before Mesa's driver counted the memory of the load's own trial as free, and left over half of the card empty. It waits for that now, some 0.2 s: 5,383 experts in VRAM for 1,022, and 177.1 tok/s written for 82.5 ([there](#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27)).
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
-- AMD's cards before RDNA (Vega and older) read results that the card had not finished writing: Qwen4-35B-A3B wrote its words twice and NemoChonk-Nano ended in a panic on a Vega Frontier Edition. Their driver is told to wait for the kernels now; no such card has tried it yet ([there](#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)).
+- AMD's cards before RDNA (Vega and older) read results that the card had not finished writing: Qwen4-35B-A3B wrote its words twice and NemoChonk-Nano ended in a panic on a Vega Frontier Edition. Their driver is told to wait for the kernels since 0.1.31, and on that card both models write as they should since. One of its two tunes of NemoChonk-Nano met other numbers in a second run, so something rarer may be left ([there](#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)).
 - On Linux a card that fills up during a pass can hang and reset the GPU; keeping it from filling makes that rarer, not impossible ([what is left](#what-this-does-not-do)).
 
 ## Where a prompt's time goes, and what could halve it
@@ -664,7 +664,12 @@ Two things speak for it:
 **Checked** on an RX 7900 GRE with `KEYHOLE_SEEN_WAITS=1` against `0`: the same 2,600 tokens of a drawn reply (UD-IQ4_XS, `$E run` with the head and `--seed 1`), and with it the gates of NemoChonk-Nano's IQ3_XXS, of UD-IQ4_XS and of UD-IQ4_XS with a long piece's kernels print the hashes they print without it (968cf8e459cd6fd1, ccedd55e2892fec9,
 8f8134b1e8640777).
 
-**Not checked:** any card before RDNA, so neither that this was all that is wrong there nor what the waits cost.
+**On the card that reported it**, with release 0.1.32: UD-IQ4_XS answers the same question without a doubled word, and NemoChonk-Nano's IQ3_XXS reads and writes without a panic. The tune of UD-IQ4_XS ran its session through, 320 written and 18 read runs, with every layer's numbers the same each time ([issue #62](https://github.com/iTroy0/Keyhole/issues/62)).
+The first tune of NemoChonk-Nano ended without a result: a run of 256 positions from 436 on gave other numbers when it was run again with the same shapes, both times with 28 experts computed by the CPU and 4,250 sent to the card. The second one, with the drafting head loaded, went through (96 written and 12 read runs).
+
+An RX 7900 GRE read 300, 1,100 and 2,500 tokens eight times each, 16 written behind each, with one hash a length (release 0.1.32, `$E again $MG-IQ3_XXS.gguf $F/nemo-warm-1200.bin $F/nemo-long-16k.bin --ways 300,1100,2500 --times 8 --ram-gb 8`).
+
+**Not found yet:** what gave the other numbers on the Vega. **Not checked:** what the waits cost.
 
 ## Where a card's threads hold a matrix, by chip (2026-12-29)
 
@@ -708,7 +713,9 @@ KEYHOLE_READ16=1 KEYHOLE_VRAM_CPU=0 $E run $MUX $F/qwen4-35b-warm-wiki-1200.bin 
 
 Every kernel on the matrix units that a start of UD-IQ4_XS (35) and one of UD-Q3_K_XL (33) makes for the second order was written out by a measuring build and built by the Radeon GPU Analyzer for gfx1200 and gfx1201: none failed, and none ran out of registers.
 
-**Not checked:** an RX 9000 card under Windows: AMD's compiler gives the order that Mesa gave the RX 9070 XT, and no such card has run it. Why it is not faster there; the forms of the kernels are those chosen on an RX 7900 GRE. An RX 7000 or a Radeon 780M to 890M under Linux: nobody has said what order Mesa gives them, and the load's question settles it on each card.
+**Under Windows**, 0.1.32: an RX 9070 read 16,384 tokens at 3,307.8 tok/s with it and at 2,273.2 without, an RX 9070 XT at 3,793.6 with it ([benchmarks.md](benchmarks.md#other-pcs)).
+
+**Not checked:** why it was not faster on the RX 9070 XT under Linux; the forms of the kernels are those chosen on an RX 7900 GRE. An RX 7000 or a Radeon 780M to 890M under Linux: nobody has said what order Mesa gives them, and the load's question settles it on each card.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 

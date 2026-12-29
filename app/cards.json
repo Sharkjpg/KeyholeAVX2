@@ -5,15 +5,18 @@
             { "card": "RX 7900 XTX", "gb": 24, "writes": 419, "reads": 2989, "cpu": "Ryzen 9 7950X", "ram": 64, "version": "0.1.27", "from": "issues/29#issuecomment-8074948712" },
             { "card": "RX 9070 XT", "gb": 16, "writes": 359, "reads": 2704, "cpu": "Ryzen 7 9800X3D", "ram": 32, "version": "0.1.27", "from": "issues/39" },
             { "card": "RX 7900 GRE", "gb": 16, "cpu": "Ryzen 7 7800X3D", "ram": 32, "reference": true },
-            { "card": "RX 9070", "gb": 16, "file": "UD-Q3_K_XL", "word": "qwen4-35b-q3kxl", "writes": 350.7, "reads": 2218, "cpu": "Ryzen 7 9700X", "ram": 32, "version": "0.1.31", "from": "issues/58" },
+            { "card": "RX 9070", "gb": 16, "writes": 347, "reads": 2273, "cpu": "Ryzen 7 9700X", "ram": 32, "version": "0.1.32", "from": "issues/65" },
             { "card": "RX 7800 XT", "gb": 16, "writes": 270, "reads": 1692, "cpu": "Intel, 16 threads, 2.6 GHz", "ram": 32, "version": "0.1.30", "from": "issues/54" },
             { "card": "RX 6950 XT", "gb": 16, "writes": 181, "reads": 928, "cpu": "Ryzen 7 5700X", "ram": 32, "version": "0.1.30", "from": "issues/45#issuecomment-8145701547" },
+            { "card": "Vega Frontier Edition", "gb": 16, "writes": 85.6, "reads": 380, "cpu": "Core i5-9600K", "ram": 16, "version": "0.1.32", "from": "issues/56#issuecomment-8181797590" },
             { "card": "Radeon 890M", "writes": 47, "reads": null, "cpu": "Ryzen AI 9 HX PRO 370", "ram": 96, "version": "0.1.18", "from": "issues/17#issuecomment-7823217281" },
             { "card": "Radeon 740M", "file": "UD-Q2_K_XL", "word": "qwen4-35b-q2kxl", "writes": 19, "reads": 65, "cpu": "Ryzen 5 220", "ram": 32, "version": "0.1.26", "from": "issues/37" }
         ],
         "nemochonk-gsq-iq3xxs": [
             { "card": "RX 9070", "gb": 16, "writes": 188, "reads": 1300, "cpu": "Ryzen 7 9700X", "ram": 32, "version": "0.1.30", "from": "issues/58" },
-            { "card": "RX 7900 GRE", "gb": 16, "cpu": "Ryzen 7 7800X3D", "ram": 32, "reference": true }
+            { "card": "RX 7900 GRE", "gb": 16, "cpu": "Ryzen 7 7800X3D", "ram": 32, "reference": true },
+            { "card": "RX 9070 XT", "gb": 16, "writes": 180.9, "reads": 1435, "cpu": "Ryzen 7 9800X3D", "ram": 32, "version": "0.1.32", "from": "issues/66" },
+            { "card": "Vega Frontier Edition", "gb": 16, "writes": 31.5, "reads": 184, "cpu": "Core i5-9600K", "ram": 16, "version": "0.1.32", "from": "issues/56#issuecomment-8184589343" }
         ]
     }
 }

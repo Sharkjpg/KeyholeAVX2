@@ -130,8 +130,10 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | The same PC, its DDR4 at 3,200 MT/s | the same | **269.9** | 4.22 | **401.9** | **1,178.8** | **1,692.2** | 6,323 | [issue #54](https://github.com/iTroy0/Keyhole/issues/54) |
 | The same PC | 0.1.30, Q8_0 with experts in IQ4_NL, which the tune does not cover | **303.2** | 6.65 | **383.5** | **589.7** | **1,405.7** | 5,740 | [issue #55](https://github.com/iTroy0/Keyhole/issues/55) |
 | RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.31, UD-Q3_K_XL, the defaults, which the card's own tune found best | **350.7** | 5.37 | **1,294.7** | **1,236.5** | **2,218.3** | 6,396 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58#issuecomment-8172602465) |
+| The same PC | 0.1.32, UD-IQ4_XS | **347.0** | 4.21 | **1,408.8** | **1,466.4** | **2,273.2** | 6,397 | [issue #65](https://github.com/iTroy0/Keyhole/issues/65) |
 | RX 6950 XT 16 GB (driver 32.0.21045.35002), Ryzen 7 5700X, 32 GB of RAM | 0.1.29, UD-IQ4_XS | **155.2** | 4.37 | **573.4** | **765.9** | **859.8** | 6,184 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45) |
 | The same PC | 0.1.30, UD-IQ4_XS, the card's own tune | **181.1** | 4.38 | **756.7** | **853.2** | **928.4** | 6,338 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
+| Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, UD-IQ4_XS, the card's own tune | **85.6** | 4.38 | – | **335** | **380** | – | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
 | Radeon 740M, integrated in a Ryzen 5 220, 31 GB of RAM (the GPU up to 10 GB of it; driver 32.0.21032.4002) | 0.1.26, UD-Q2_K_XL, the card's own tune | **18.5** | 8.72 | **78.3** | **45.3** | **65.1** | 4,939 | [issue #37](https://github.com/iTroy0/Keyhole/issues/37) |
 
 The long read is the first 16,384 tokens of the README's long prompt (`engine/fixtures/qwen-long-16k.bin`: `p100k.bin`'s
@@ -190,6 +192,35 @@ On the reference PC the two releases read those pieces within 1.1% of each other
 The row of 0.1.27 beside a Ryzen 7 9800X3D is the fastest of an RX 9070 XT in the table for writing, the pieces of 300 and the 16,384 tokens. With no setting
 changed, and with a tune that found the engine's defaults best, it wrote 16% faster than the reference PC did on 0.1.26, read the 16,384 tokens 30% and the pieces
 of 300 10% faster, with 620 fewer experts in VRAM; the drive served 0.1% of the picks. So the slower pieces of 300 of the row before it are not this card's rule.
+
+The Vega Frontier Edition is the first card from before the RX 5000 in the table. Without its drafting head it wrote 42.2 tokens a second. Its tune saves 6.3% of the GPU's time in writing and 39.1% in reading
+([issue #62](https://github.com/iTroy0/Keyhole/issues/62)).
+
+**With Faster reading** ([modes.md](../docs/modes.md#faster-reading-experimental)) on two RX 9000 cards, release 0.1.32 under Windows 11, no setting changed besides:
+
+| PC | File | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Experts in VRAM | Record |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| RX 9070 XT 16 GB, Ryzen 7 9800X3D, 31 GB of RAM | UD-IQ4_XS | 553.0 | 7.96 | **2,624.2** | **1,744.5** | **3,793.6** | 6,158 | [issue #63](https://github.com/iTroy0/Keyhole/issues/63) |
+| RX 9070 16 GB, Ryzen 7 9700X, 31 GB of RAM | UD-IQ4_XS | 365.7 | 4.36 | **2,216.1** | **1,487.0** | **3,307.8** | 6,335 | [issue #65](https://github.com/iTroy0/Keyhole/issues/65) |
+| The same PC | UD-Q3_K_XL | 400.0 | 6.71 | **2,191.8** | **1,238.4** | **3,241.4** | 6,342 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58#issuecomment-8181686186) |
+
+Against its own rows above without the switch, the RX 9070 read the 16,384 tokens 46% faster with either file and the code prompt 57 and 69% faster. Pieces of 300 are read exactly with it too, and went as fast as before. The RX 9070 XT was not measured without it on this release. In use its owner saw some
+3,300 tokens a second read at half of a context of 262,144, and 270 (thinking) to 400 (code) written, 220 at that length.
+
+**The writing of these three rows is not a speed to compare.** What a model writes is computed as in exact mode with the switch on. But behind a prompt read in 16 bits it is another text, and the test has it go on from a file of code with the likeliest token every time, for 3,000 tokens, which is past that file's end. Where what comes there repeats
+itself, nearly every draft is kept. The test's writing run on the reference PC, release 0.1.32's engine, UD-IQ4_XS, at four amounts of VRAM:
+
+| | Experts in VRAM | Writing, tok/s | Tokens a pass | Lines that the reply had written before |
+|---|---:|---:|---:|---:|
+| exact | 6,583 | 325.4 | 4.22 | 20 of 259 |
+| Faster reading | 6,539 | 410.7 | 6.42 | 126 of 236 |
+| Faster reading, `--vram-gb 10.4` | 6,103 | 495.6 | 8.57 | 101 of 148 |
+| Faster reading, `--vram-gb 10` | 5,868 | 328.2 | 4.42 | 54 of 291 |
+| Faster reading, `--vram-gb 9.6` | 5,634 | 446.5 | 7.63 | 108 of 158 |
+
+```
+KEYHOLE_READ16=1 $E run $MUX $F/qwen4-35b-warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8     # with the variables the app sets (app/engine/modes.mjs)
+```
 
 The Radeon 890M has no memory of its own: it holds all 10,240 experts, but in the PC's RAM, which moves at most 89.6 GB/s by its
 rating to the RX 7900 GRE's 576. So its passes take 5.8 times as long (on 0.1.18, without 0.1.19's kernel shapes for AMD's cards). Before 32 GB were set aside for it in the BIOS and the
@@ -272,16 +303,22 @@ Up to release 0.1.29 the app's test of this model was another: 1,500 tokens of a
 the order of the columns above, IQ3_XXS 149.2, 1.95, 1,039, 553, 1,369 and 4,858 experts, IQ2_XXS 198.3, 2.29, 1,247, 881, 1,383 and 6,731, and UD-Q4_K_XL 70.7, 2.06, 376, 138, 1,369 and 2,802. With 3,000 tokens
 two of the six files were done with that answer before the end and a third began it anew, so the question asks for a larger program now: none of the six is done with it in 3,000 tokens.
 
-**Other PCs**, sent by the people who run them. The first row is of the one test above; the others are of the app's test up to 0.1.29, which does not compare with it:
+**Other PCs**, sent by the people who run them. The rows of 0.1.30 and later are of the one test above; the others are of the app's test up to 0.1.29, which does not compare with it:
 
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | The long read, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.30, IQ3_XXS, the card's own tune | **187.6** | 2.28 | **1,172.1** | **774.5** | **1,299.8** | 4,733 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58) |
+| RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM | 0.1.32, IQ3_XXS, the card's own tune | **180.9** | 2.28 | **742.8** | **338.8** | **1,435.4** | 4,733 | [issue #66](https://github.com/iTroy0/Keyhole/issues/66) |
+| Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, IQ3_XXS | **29.9** | 2.28 | **94.2** | **71.1** | **111.6** | 4,330 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8182593908) |
+| The same PC | 0.1.32, IQ3_XXS, the card's own tune | **31.5** | 2.28 | – | **89** | **184** | 4,323 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8184589343) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Core Ultra 7 265K, 47 GB of RAM | 0.1.28, IQ3_XXS, 1,500 tokens written | **154.7** | 1.95 | **854.3** | **586.1** | **1,365.5** | 4,364 | [issue #40](https://github.com/iTroy0/Keyhole/issues/40) |
 | RX 7900 GRE 16 GB, Ryzen 7 9700X, 31 GB of RAM, Linux | 0.1.29 with #47, IQ2_S, 1,500 tokens written | **177.1** | – | **1,112.4** | **817.1** | **1,305.5** | 5,383 | [pull request #47](https://github.com/iTroy0/Keyhole/pull/47) |
 
 The RX 9070 is the first of its kind here. Its tune saves 2.2% of the GPU's time in writing and 5.7% in reading, and 82 of its 108 shapes are those an RX 9070 XT's tune kept
 ([issue #41](https://github.com/iTroy0/Keyhole/issues/41)). It writes 3% faster than the reference PC on 0.1.29 and reads the long prompt 21% slower, with 131 fewer experts in VRAM; why it reads slower is not known.
+
+The RX 9070 XT of 0.1.32 holds as many experts in VRAM as that RX 9070 and read the pieces of 300 less than half as fast. Its drive gave 1.19 GB/s at the load, the RX 9070's 5.90, and the same PC's 5.89 at the load of a file of Qwen4-35B-A3B: the likely cause, not checked.
+The Vega's tune saves 12.2% of the GPU's time in writing and 16.1% in reading. A tune before it ended without a result, because one read gave other numbers a second time ([cards.md](cards.md#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)).
 
 **After long prompts**: the first 1,060, 6,579 and 12,177 tokens of a recorded coding session, not tracked, and 300 tokens written after each, the most likely one every time.
 

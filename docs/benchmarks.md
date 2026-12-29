@@ -13,10 +13,11 @@ With UD-IQ4_XS, 32 GB, the app's default:
 |---|---:|---:|---|---:|---|
 | RX 7900 XTX 24 GB | **419** | **2,989** | Ryzen 9 7950X | 64&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
 | RX 9070 XT 16 GB | **359** | **2,704** | Ryzen 7 9800X3D | 32&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/39) |
-| RX 9070 16 GB, UD-Q3_K_XL | **351** | **2,218** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.31](https://github.com/iTroy0/Keyhole/issues/58) |
+| RX 9070 16 GB | **347** | **2,273** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/65) |
 | RX 7900 GRE 16 GB | **326** | **2,163** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.30 |
 | RX 7800 XT 16 GB | **270** | **1,692** | Intel, 16 threads, 2.6 GHz | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54) |
 | RX 6950 XT 16 GB | **181** | **928** | Ryzen 7 5700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
+| Vega Frontier Edition 16 GB | **86** | **380** | Core i5-9600K | 16&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
 | Radeon 890M | **47** | – | Ryzen AI 9 HX PRO 370 | 96&nbsp;GB | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
 | Radeon 740M, UD-Q2_K_XL | **19** | **65** | Ryzen 5 220 | 32&nbsp;GB | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |
 
@@ -37,6 +38,8 @@ With GSQ-RCO-IQ3_XXS, 37 GB:
 |---|---:|---:|---|---:|---|
 | RX 9070 16 GB | **188** | **1,300** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/58) |
 | RX 7900 GRE 16 GB | **183** | **1,648** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.29 |
+| RX 9070 XT 16 GB | **181** | **1,435** | Ryzen 7 9800X3D | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/66) |
+| Vega Frontier Edition 16 GB | **32** | **184** | Core i5-9600K | 16&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8184589343) |
 
 ## Faster reading
 
@@ -47,6 +50,8 @@ An experimental switch for Qwen4-35B-A3B, off by default, new in 0.1.31 ([what i
 | 1,305 | 2,453 | **3,205** | +31% |
 | 4,691 | 2,508 | **3,620** | +44% |
 | 55,561 | 2,533 | **3,639** | +44% |
+
+An RX 9070 read a prompt of 16,384 tokens at **3,308** for 2,273, +46% ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)).
 
 ## Beside llama.cpp
 
