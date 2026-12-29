@@ -1089,6 +1089,7 @@ pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
     // KEYHOLE_MMA_SHAPE names a shape for the engine's own kernels. The shader's kernels in f32 (`floats`) hold no
     // components: a card takes them where the placed ones stand aside too, as on RDNA4's cards.
     if way.units == AMD {
+        lay::ask(gpu);
         way.placed = placed::wanted() && (0..64usize).all(|t| (0..4usize).all(|j| got[768 + 4 * t + j] == (16 * (4 * j + t / 16) + t % 16) as f32));
         way.floats = floats::wanted(gpu.vendor, gpu.device_id);
         way.shared = way.floats && crate::kquant_shared::wanted(gpu.vendor, gpu.device_id);
@@ -3485,6 +3486,7 @@ pub mod delta16;
 pub mod floats;
 pub mod held;
 pub mod index16;
+pub mod lay;
 pub mod placed;
 pub mod rounded;
 

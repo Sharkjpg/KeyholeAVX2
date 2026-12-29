@@ -7,9 +7,10 @@
 //!
 //! A subgroup of 64 holds 16 or 32 columns of S as the units' own sums: thread l has numbers 4 j + l / 16 of the rows at column l % 16. As a factor of the
 //! next product it has to hold its column's 16 numbers: it gets them from the three other threads of its column (`to_b`), in the order (l / 16, j), and
-//! everything a factor of the left side holds lies in memory in that order (`WORDS`).
+//! everything a factor of the left side holds lies in memory in that order (`WORDS`). That is RDNA3's layout; on RDNA4 (`lay::Lay::Split`) its four sums are the four
+//! numbers of the factor it holds, none are fetched, and the left side's numbers lie in their own order (`SPLIT_KEYS`, `SPLIT_VALUES`).
 
-use super::{op, Spv};
+use super::{lay, op, Spv};
 
 /// Positions a chunk, as delta_chunk::DELTA_CHUNK.
 pub const CHUNK: u32 = 32;
@@ -57,22 +58,22 @@ struct Kit {
     mc: u32,
     zero_b: u32,
     zero_c: u32,
+    g: u32,
     odd: u32,
     upper: u32,
 }
 
 impl Kit {
-    /// A factor from its 8 words: numbers 2 w and 2 w + 1 of the 16 this thread holds.
-    fn factor(&self, s: &mut Spv, mat: u32, zero: u32, words: &[u32]) -> u32 {
-        let mut m = zero;
-        for (w, &word) in words.iter().enumerate() {
+    /// A factor from the 8 words of the thread's row or column: numbers 2 w and 2 w + 1 of its 16.
+    fn factor(&self, s: &mut Spv, mat: u32, words: &[u32]) -> u32 {
+        let mut numbers = vec![];
+        for &word in words {
             let two = s.bitcast(self.h2, word);
             for c in 0..2u32 {
-                let v = s.op(op::COMPOSITE_EXTRACT, self.h, &[two, c]);
-                m = s.op(COMPOSITE_INSERT, mat, &[v, m, 2 * w as u32 + c]);
+                numbers.push(s.op(op::COMPOSITE_EXTRACT, self.h, &[two, c]));
             }
         }
-        m
+        lay::factor(s, mat, self.g, &numbers)
     }
 
     /// The thread's four numbers of a sum, as f32.
@@ -89,7 +90,16 @@ impl Kit {
     }
 
     /// The right factor of a product from a tile's numbers as the sums hold them, `v` this thread's: rounded, and the column's others fetched.
+    /// Where nothing is held twice (`lay::Lay::Split`) the thread's own four are the factor's.
     fn to_b(&self, s: &mut Spv, v: [u32; 4]) -> u32 {
+        if lay::split() {
+            let mut m = self.zero_b;
+            for (j, v) in v.into_iter().enumerate() {
+                let v = s.op(op::F_CONVERT, self.h, &[v]);
+                m = s.op(COMPOSITE_INSERT, self.mb, &[v, m, j as u32]);
+            }
+            return m;
+        }
         let own = [nearest(s, v[0], v[1]), nearest(s, v[2], v[3])];
         let (scope, c16, c32) = (s.cu(3), s.cu(16), s.cu(32));
         let u = self.u;
@@ -100,7 +110,7 @@ impl Kit {
         let far = four.map(|w| s.op(SHUFFLE_XOR, u, &[scope, w, c32]));
         let first: Vec<u32> = (0..4).map(|i| s.select(u, self.upper, far[i], four[i])).collect();
         let second: Vec<u32> = (0..4).map(|i| s.select(u, self.upper, four[i], far[i])).collect();
-        self.factor(s, self.mb, self.zero_b, &[first, second].concat())
+        self.factor(s, self.mb, &[first, second].concat())
     }
 }
 
@@ -136,7 +146,7 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
     let lds = s.shared(u4, SHARED); // a chunk's q, k, k turned [512 vec4 each], T B and M [128 each]
     let (ma, mb, mc) = (s.mat(h, op::USE_A), s.mat(h, op::USE_B), s.mat(f, op::USE_ACC));
     let (zero, zero_h) = (s.cf(0.0), s.konst(op::CONSTANT, h, &[0]));
-    let (zero_a, zero_b, zero_c) = (s.fill(ma, zero_h), s.fill(mb, zero_h), s.fill(mc, zero));
+    let (zero_b, zero_c) = (s.fill(mb, zero_h), s.fill(mc, zero));
     let [c0, c1, c2, c16, c31, c32] = [0, 1, 2, 16, 31, 32].map(|v| s.cu(v));
     let dk = s.cu(DK);
     let gx = s.op(op::COMPOSITE_EXTRACT, u, &[group, 0]);
@@ -153,7 +163,7 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
     let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
     let (bit0, bit1) = (s.op(op::BITWISE_AND, u, &[g, c1]), s.op(op::BITWISE_AND, u, &[g, c2]));
     let (odd, upper) = (s.ieq(bit0, c1), s.ieq(bit1, c2));
-    let kit = Kit { u, f, h, h2, mb, mc, zero_b, zero_c, odd, upper };
+    let kit = Kit { u, f, h, h2, mb, mc, zero_b, zero_c, g, odd, upper };
     // The run's chunks (delta_chunk.rs HEAD) and the state's copies (RING).
     let (count, slot) = (s.field(pp, 1), s.field(pp, 3));
     let most = s.cu(copies - 1);
@@ -167,15 +177,22 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
     let copies_c = s.cu(copies);
     let last = s.op(op::I_SUB, u, &[count, c1]);
     let last_chunk = s.op(op::I_SUB, u, &[total, c1]);
-    // Element [copy][j][16 m + 4 e + g][cb + 16 q + column] of the state.
+    // The row of a tile of each of the four sums a thread holds.
+    let rows = [0, 1, 2, 3].map(|e| {
+        let (a, b) = lay::row(&mut s, g, e);
+        let four = s.cu(4);
+        let a = s.imul(a, four);
+        s.iadd(a, b)
+    });
+    // Element [copy][j][16 m + rows[e]][cb + 16 q + column] of the state.
     let state_at = |s: &mut Spv, copy: u32, m: u32, q: u32, e: u32| -> u32 {
         let per = s.cu(values);
         let at = s.imul(copy, per);
         let at = s.iadd(at, j);
         let at = s.imul(at, dk);
-        let row = s.cu(16 * m + 4 * e);
+        let row = s.cu(16 * m);
         let at = s.iadd(at, row);
-        let at = s.iadd(at, g);
+        let at = s.iadd(at, rows[e as usize]);
         let at = s.imul(at, dk);
         let at = s.iadd(at, cb);
         let over = s.cu(16 * q);
@@ -278,9 +295,9 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
             }
             for (at, &var) in next_v.iter().enumerate() {
                 let (a, q, e) = (at as u32 / (4 * ct), at as u32 / 4 % ct, at as u32 % 4);
-                let over = s.cu(16 * a + 4 * e);
+                let over = s.cu(16 * a);
                 let r = s.iadd(start, over);
-                let r = s.iadd(r, g);
+                let r = s.iadd(r, rows[e as usize]);
                 let r = s.umin(r, last);
                 let row = s.cu((2 * keys + values) * DK);
                 let at = s.imul(r, row);
@@ -331,7 +348,7 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
                 .collect();
             for (of, tiles) in now.iter().enumerate() {
                 for (a, row) in tiles.iter().enumerate() {
-                    let left = kit.factor(s, ma, zero_a, row);
+                    let left = kit.factor(s, ma, row);
                     for (q, &right) in right.iter().enumerate() {
                         sums[of][a][q] = s.mma(mc, left, right, sums[of][a][q], 0);
                     }
@@ -352,7 +369,7 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
             [(0, 0), (1, 0), (1, 1)]
                 .map(|(a, b)| {
                     let w = row_of(s, from + 64 * a, b);
-                    kit.factor(s, ma, zero_a, &w)
+                    kit.factor(s, ma, &w)
                 })
                 .into()
         };
@@ -386,8 +403,8 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
                 }
                 let o = kit.four(s, o);
                 for (e, &o) in o.iter().enumerate() {
-                    let over = s.cu(16 * a as u32 + 4 * e as u32);
-                    let r = s.iadd(over, g);
+                    let over = s.cu(16 * a as u32);
+                    let r = s.iadd(over, rows[e]);
                     let live = s.ult(r, n);
                     s.when(live, |s| {
                         let at = s.iadd(start, r);
@@ -413,7 +430,7 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
             let left: Vec<u32> = (0..2)
                 .map(|a| {
                     let row = row_of(s, 1024 + 64 * m, a);
-                    kit.factor(s, ma, zero_a, &row)
+                    kit.factor(s, ma, &row)
                 })
                 .collect();
             for q in 0..ct as usize {
@@ -479,11 +496,40 @@ pub fn prep(shader: &str) -> String {
     // q and k, normed, for the key head's workgroups of all its value heads: made by its first one, a thread 16 numbers of a position.
     let stage = "    workgroupBarrier();\n    // k̂_r·k̂_s and q̂_r·k̂_s, a thread a row r and four s; then A and the products.\n";
     t = swap(t, stage, &format!("    workgroupBarrier();\n    let base = k * (KEYS * BY_KEY + VALUES * BY_VALUE);\n    if (j < KEYS) {{\n{KEYS_OUT}    }}\n    // k̂_r·k̂_s and q̂_r·k̂_s, a thread a row r and four s; then A and the products.\n"));
+    if lay::split() {
+        // The factors' numbers in their own order, which is that of a thread's four sums (`Kit::to_b`).
+        for (from, to) in SPLIT_KEYS {
+            t = swap(t, from, to);
+        }
+    }
     // U and W are not made.
     let end = t.find("    // U_r = Σ_{s≤r} T_rs β_s v_s over v_r").expect("the prep's last part");
     t.truncate(end);
-    [NEAREST, &t, VALUES_OUT].concat()
+    let mut values = VALUES_OUT.to_string();
+    if lay::split() {
+        for (from, to) in SPLIT_VALUES {
+            values = swap(values, from, to);
+        }
+    }
+    [NEAREST, &t, &values].concat()
 }
+
+/// What `prep` writes for `lay::Lay::Split`: word w of 16 numbers holds numbers 2 w and 2 w + 1, and a thread's rows are 16 a + 4 (0, 2, 1, 3 by g) + e.
+const SPLIT_KEYS: [(&str, &str); 5] = [
+    ("nearest(vec2(a.x, b.x)), nearest(vec2(c.x, d.x)), nearest(vec2(a.y, b.y)), nearest(vec2(c.y, d.y))", "nearest(a.xy), nearest(a.zw), nearest(b.xy), nearest(b.zw)"),
+    ("nearest(vec2(a.z, b.z)), nearest(vec2(c.z, d.z)), nearest(vec2(a.w, b.w)), nearest(vec2(c.w, d.w))", "nearest(c.xy), nearest(c.zw), nearest(d.xy), nearest(d.zw)"),
+    ("let r = 16u * a + 8u * (x % 2u) + 2u * half + x / 2u;", "let r = 16u * a + 8u * half + 2u * x;"),
+    ("kh[min(r + 4u, n - 1u) * Q4", "kh[min(r + 1u, n - 1u) * Q4"),
+    ("[d % 4u], r + 4u < n)", "[d % 4u], r + 1u < n)"),
+];
+const SPLIT_VALUES: [(&str, &str); 6] = [
+    ("16u * (v / 2u) + 8u * (x % 2u) + 2u * (v % 2u) + x / 2u", "16u * (v / 2u) + 8u * (v % 2u) + 2u * x"),
+    ("let s = s1 + 4u * y;", "let s = s1 + y;"),
+    ("let r = 16u * (li / 4u) + li % 4u;", "let r = 16u * (li / 4u) + 8u * (li % 2u) + 4u * (li % 4u / 2u);"),
+    ("if (r + 4u * e < n)", "if (r + e < n)"),
+    ("gam[r + 4u * e]", "gam[r + e]"),
+    ("kept[r + 4u * e]", "kept[r + e]"),
+];
 
 const KEYS_OUT: &str = "        {
             let r = li / 8u;

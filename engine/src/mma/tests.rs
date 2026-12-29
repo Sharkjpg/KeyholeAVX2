@@ -365,3 +365,141 @@ fn rounded_products_give_the_same_numbers_every_time() {
         }
     }
 }
+
+/// The largest distance of `got` from `want`, over the largest size in `want`; no number counts as infinitely far.
+fn apart(got: &[u32], want: &[f64]) -> f64 {
+    assert_eq!(got.len(), want.len());
+    let size = want.iter().fold(1e-30, |a: f64, v| a.max(v.abs()));
+    got.iter().zip(want).map(|(&g, w)| (f32::from_bits(g) as f64 - w).abs()).fold(0.0, |a, b| if b <= a { a } else { b }) / size
+}
+
+/// The other kernels of a read in 16 bits, which take the units' matrices number by number too (`lay`): the delta rule's walk (`delta16`) and the indexer's scores
+/// (`index16`) against the exact shaders', the products of bf16 weights (`rounded::bf16`) and a mixer's output (`rounded::Out::Mixed`) against the CPU's sums.
+#[test]
+fn the_other_kernels_in_16_bits_are_near_the_exact_ones() {
+    use crate::kquants::{tests::random_blocks, Kq};
+    use crate::qwen4_kernels as k;
+    use crate::search::bench::{floats, input, numbers, read_back, Step};
+    let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
+    if !gpu.mma || way().units != AMD || lay::lay().is_none() {
+        return;
+    }
+    let mut far: Vec<String> = vec![];
+    let mut near = |what: &str, off: f64, most: f64| {
+        eprintln!("{what}: {off:.1e} of the largest off (at most {most:.0e})");
+        if !(off < most) {
+            far.push(format!("{what}: {off:.1e}"));
+        }
+    };
+    let at = |pos: usize, count: usize| {
+        let b = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        gpu.queue.write_buffer(&b, 0, &k::pos(pos, count));
+        b
+    };
+    let exact = |words: Vec<u32>| words.into_iter().map(|w| f32::from_bits(w) as f64).collect::<Vec<f64>>();
+
+    // The delta rule by chunks: 5 whole ones and a part of one.
+    let (keys, values, dk, copies, count, row) = (16usize, 32usize, 128usize, 8usize, 180usize, 12352usize);
+    let pos = at(0, count);
+    let constants = [("KEYS", keys as f64), ("VALUES", values as f64), ("EPS", 1e-6), ("SCALE", 0.088_388_346_135_616_3), ("ROW", row as f64), ("COPIES", copies as f64)];
+    let wide = (2 * keys + values) * dk;
+    let (u0, p0, s0) = (floats(count * wide, 31), floats(count * row, 32), floats(copies * values * dk * dk, 33).iter().map(|v| v / 2.0).collect::<Vec<f32>>());
+    let a_neg = input(&gpu, &(0..values).map(|j| -0.05 - 0.01 * j as f32).collect::<Vec<f32>>());
+    let dt = input(&gpu, &(0..values).map(|j| 0.1 * (j % 5) as f32 - 0.2).collect::<Vec<f32>>());
+    let chunks = delta16::chunks(count, copies) as u32;
+    let bytes = |v: &[f32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let filled = |v: &[f32]| {
+        let b = gpu.storage(v.len() as u64 * 4);
+        gpu.queue.write_buffer(&b, 0, &bytes(v));
+        b
+    };
+    let delta = |units: bool| {
+        let (u, p, state, out) = (filled(&u0), filled(&p0), filled(&s0), gpu.storage((count * values * dk * 4) as u64));
+        let between = gpu.storage(chunks as u64 * delta16::room(keys as u32, values as u32) as u64 * 16);
+        let (prep, walk, groups) = match units {
+            true => {
+                let (marker, groups) = delta16::marker(keys, values, copies, 1);
+                (gpu.kernel(&delta16::prep(&k::delta_chunk_prep()), &constants), gpu.spirv_kernel(&from_marker(&marker).expect("a kernel").0, uniforms(&marker)), groups)
+            }
+            false => (gpu.kernel(&k::delta_chunk_prep(), &constants), gpu.kernel(&k::delta_chunk_walk(), &constants), (values * dk / k::DELTA_BLOCK) as u32),
+        };
+        let binds = match units {
+            true => [gpu.bind(&prep, &[&pos, &u, &p, &a_neg, &dt, &between]), gpu.bind(&walk, &[&pos, &u, &between, &state, &out])],
+            false => [gpu.bind(&prep, &[&pos, &u, &p, &a_neg, &dt]), gpu.bind(&walk, &[&pos, &u, &p, &state, &out])],
+        };
+        let steps: [Step; 2] = [(&prep, &binds[0], (values as u32, chunks, 1)), (&walk, &binds[1], (groups, 1, 1))];
+        let out = read_back(&gpu, &steps, &out, count * values * dk);
+        (out, read_back(&gpu, &[], &state, s0.len()))
+    };
+    let (want, got) = (delta(false), delta(true));
+    near("the delta rule's outputs", apart(&got.0, &exact(want.0)), 3e-3);
+    near("the delta rule's state", apart(&got.1, &exact(want.1)), 3e-3);
+
+    // The indexer's scores of 300 positions behind 4,000, a budget of 100 blocks.
+    let (from, count, budget) = (4000usize, 300usize, 100usize);
+    let (pos, blocks) = (at(from, count), (from + count) / 4);
+    let score_row = blocks.next_multiple_of(64);
+    let (iq, pooled) = (input(&gpu, &numbers(count * 4 * dk, 1.0, 41)), input(&gpu, &numbers(score_row * dk, 1.0, 42)));
+    let (q16, scores) = (gpu.storage((count.next_multiple_of(16) * 4 * dk * 2) as u64), gpu.storage((count * score_row * 4) as u64));
+    let long = gpu.kernel(&k::idx_scores_long(), &[("BUDGET", budget as f64), ("ROW", score_row as f64)]);
+    let bind = gpu.bind(&long, &[&pos, &iq, &pooled, &scores]);
+    let want = read_back(&gpu, &[(&long, &bind, ((score_row / k::LONG_WG) as u32, count.div_ceil(k::LONG_PER) as u32, 1))], &scores, count * score_row);
+    let (marker, per) = index16::marker(score_row, budget);
+    let (halve, units) = (gpu.kernel(index16::QUERIES, &[]), gpu.spirv_kernel(&from_marker(&marker).expect("a kernel").0, uniforms(&marker)));
+    let scores = gpu.storage((count * score_row * 4) as u64);
+    let binds = [gpu.bind(&halve, &[&pos, &iq, &q16]), gpu.bind(&units, &[&pos, &q16, &pooled, &scores])];
+    let steps: [Step; 2] = [(&halve, &binds[0], (count.div_ceil(16) as u32, 1, 1)), (&units, &binds[1], ((score_row / 16) as u32, count.div_ceil(per) as u32, 1))];
+    let got = read_back(&gpu, &steps, &scores, count * score_row);
+    // The blocks a position sees: the others' are not read.
+    let seen = |v: Vec<u32>| v.into_iter().enumerate().filter(|(i, _)| i % score_row < (from + i / score_row + 1) / 4).map(|(_, v)| v).collect::<Vec<u32>>();
+    near("the indexer's scores", apart(&seen(got), &exact(seen(want))), 3e-3);
+
+    // bf16 and f32 weights: 257 rows, no whole number of tiles.
+    let (rows, cols, count) = (257usize, 2048usize, 100usize);
+    let (pos, xs) = (at(0, count), numbers(count * cols, 1.0, 51));
+    let (x, x16, y) = (input(&gpu, &xs), gpu.storage((count * cols * 2) as u64), gpu.storage((count * rows * 4) as u64));
+    let halve = |row: usize| gpu.kernel(&rounded::halve(), &[("ROW", (row / 4) as f64), ("TABLES", 0.0)]);
+    for wide in [false, true] {
+        let ws: Vec<f32> = numbers(rows * cols, 0.01, 52).into_iter().map(|v| if wide { v } else { f32::from_bits(v.to_bits() & 0xffff_0000) }).collect();
+        let packed: Vec<u8> = if wide { bytes(&ws) } else { ws.iter().flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes()).collect() };
+        let (marker, grid) = rounded::bf16_marker(rows, cols, wide);
+        let (kernel, halve) = (gpu.spirv_kernel(&from_marker(&marker).expect("a kernel").0, uniforms(&marker)), halve(cols));
+        let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&kernel, &[&pos, &gpu.weights(&packed), &x16, &y])];
+        let steps: [Step; 2] = [(&halve, &binds[0], (1, count as u32, 1)), (&kernel, &binds[1], (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
+        let got = read_back(&gpu, &steps, &y, count * rows);
+        let want: Vec<f64> = (0..count * rows).map(|i| xs[i / rows * cols..][..cols].iter().zip(&ws[i % rows * cols..]).map(|(&x, &w)| x as f64 * w as f64).sum()).collect();
+        near(if wide { "a product of f32 weights" } else { "a product of bf16 weights" }, apart(&got, &want), 3e-3);
+    }
+
+    // A mixer's output: h = 1/4 of the sum over four streams of sigmoid(g) n.
+    let (d, low, kind) = (2048usize, 256usize, Kq::Q6k);
+    let mut file = random_blocks(kind, 4 * d * low / 256, 61);
+    // Scales of a size that leaves the gates between 0 and 1.
+    file.chunks_exact_mut(kind.block_bytes()).for_each(|b| b[208..210].copy_from_slice(&0x0c00u16.to_le_bytes()));
+    let mut packed = vec![0u8; crate::kquant_kernels::vram_bytes(kind, 4 * d * low / 256, 256)];
+    crate::kquant_kernels::pack(kind, &file, &mut packed);
+    let (gs, ns) = (numbers(count * low, 1.0, 62), numbers(count * 4 * d, 1.0, 63));
+    let (g, g16, n, n16) = (input(&gpu, &gs), gpu.storage((count * low * 2) as u64), input(&gpu, &ns), gpu.storage((count * 4 * d * 2) as u64));
+    let (h, h16) = (gpu.storage((count * d * 4) as u64), gpu.storage((count * d * 2) as u64));
+    let form = "128x64x4x4/1ah".parse().expect("a form");
+    let source = format!("{} {}", rounded::marker(Codes::of(kind), 4 * d, low, 4 * d, 0, form), rounded::MIXED);
+    let (kernel, halves) = (gpu.spirv_kernel(&from_marker(&source).expect("a kernel").0, uniforms(&source)), [halve(low), halve(4 * d)]);
+    let binds = [gpu.bind(&halves[0], &[&pos, &g, &g16]), gpu.bind(&halves[1], &[&pos, &n, &n16]), gpu.bind(&kernel, &[&pos, &gpu.weights(&packed), &g16, &h, &n16, &h16])];
+    let grid = form.grid(4 * d);
+    let steps: [Step; 3] = [(&halves[0], &binds[0], (1, count as u32, 1)), (&halves[1], &binds[1], (1, count as u32, 1)), (&kernel, &binds[2], (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
+    let got = read_back(&gpu, &steps, &h, count * d);
+    let mut weights = vec![0f32; 4 * d * low];
+    kind.dequantize(&file, &mut weights);
+    let want: Vec<f64> = (0..count * d)
+        .map(|i| {
+            let (t, i) = (i / d, i % d);
+            let of = |s: usize| {
+                let sum: f64 = weights[(s * d + i) * low..][..low].iter().zip(&gs[t * low..]).map(|(&w, &x)| w as f64 * x as f64).sum();
+                ns[(4 * t + s) * d + i] as f64 / (1.0 + (-sum).exp())
+            };
+            (0..4).map(of).sum::<f64>() / 4.0
+        })
+        .collect();
+    near("a mixer's output", apart(&got, &want), 3e-3);
+    assert!(far.is_empty(), "{far:?}");
+}
