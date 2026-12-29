@@ -204,7 +204,8 @@ pub fn tokens(model: &Path, text: &str, out: Option<&Path>) -> io::Result<()> {
 
 /// The GPU the engine runs on, for the app's look at the PC, whose system says neither every card's name nor what an
 /// integrated GPU may use: one JSON object with its `name`, the `bytes` of the heap its VRAM comes from, the `budget` the
-/// driver grants of them now, whether it is `integrated`, its memory the machine's RAM, and `simd`, the path the CPU's
+/// driver grants of them now, whether it is `integrated`, its memory the machine's RAM, whether it can read long prompts in
+/// 16 bits (`faster_reading`: AMD's matrix units, mma/rounded.rs), and `simd`, the path the CPU's
 /// kernels take on this processor (simd.rs: avx512, avx2 or scalar). Where no GPU can be had (no Vulkan loader, no
 /// device), `{"error": ..., "simd": ...}` with the error's words, and status 1.
 pub fn gpu() -> io::Result<()> {
@@ -219,7 +220,7 @@ pub fn gpu() -> io::Result<()> {
         }
     };
     let budget = gpu.vram().map_or(Json::Null, |(budget, _)| (budget as usize).into());
-    println!("{}", object([("name", gpu.name.as_str().into()), ("bytes", (gpu.vram_size() as usize).into()), ("budget", budget), ("integrated", Json::Bool(gpu.integrated)), ("simd", simd.into())]).to_string());
+    println!("{}", object([("name", gpu.name.as_str().into()), ("bytes", (gpu.vram_size() as usize).into()), ("budget", budget), ("integrated", Json::Bool(gpu.integrated)), ("faster_reading", Json::Bool(gpu.mma && keyhole_engine::mma::way().units == keyhole_engine::mma::AMD)), ("simd", simd.into())]).to_string());
     Ok(())
 }
 

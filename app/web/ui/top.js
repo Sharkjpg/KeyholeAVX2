@@ -7,7 +7,7 @@
 // by their signs. Where a newer release of Keyhole is out, a small sign of it beside the places. Once a reply is
 // written its speed stays beside the state, quietly, until the next request: with the engine's panel folded it is the
 // one place that says it. The mark, the name and this copy's version head the left bar (rail.js).
-import { engineState } from "../facts.js";
+import { engineState, modeWord } from "../facts.js";
 import * as F from "../figures.js";
 import { el, fill, sign } from "./dom.js";
 import { page, post, redraw } from "./page.js";
@@ -86,8 +86,8 @@ export function running(st) {
     const ran = st.app?.ran, c = st.status.counts ?? {};
     const named = F.startOf(st.app, ran?.mode);
     if (ran?.own) return [ran.own.name, "exact", st.effort, k(ran.context)]; // a model of one's own (screens/own.js)
-    if (ran) return [named?.file ?? F.MODEL(ran.mode), named?.mode ?? ran.mode, st.effort, k(ran.context)];
-    if (st.status.model) return [st.status.model, c.exact ? "exact" : "never waits", st.effort, st.status.room && k(st.status.room)].filter(Boolean);
+    if (ran) return [named?.file ?? F.MODEL(ran.mode), modeWord(st, named?.mode ?? ran.mode), st.effort, k(ran.context)];
+    if (st.status.model) return [st.status.model, modeWord(st, c.exact ? "exact" : "never waits"), st.effort, st.status.room && k(st.status.room)].filter(Boolean);
     return [];
 }
 

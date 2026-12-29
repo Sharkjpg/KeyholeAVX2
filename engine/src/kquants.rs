@@ -333,6 +333,8 @@ impl Kq {
 
 /// Rows of a task of `matmul`.
 const TASK: usize = 64;
+/// Rows of x that a task lays (`whole::Laid`).
+const LAID: usize = 8;
 
 /// A format's decode step: what differs between the packings.
 trait Decode {
@@ -2020,6 +2022,11 @@ pub struct Many {
     plan: Vec<Plan>,   // [expert of the call]
     rows: Vec<usize>,  // [pair]: its row of x
     ready: Vec<AtomicUsize>, // [expert of the call]: chunks of its activations done
+    /// Whether a call's products are whole.rs's, near these and no bits of theirs, where it takes the experts' packings.
+    pub near: bool,
+    laid: whole::Laid, // for those, the rows of x that the call takes
+    at: Vec<usize>,    // [row of x]: its row there
+    acts: whole::Laid, // [pair]: its activations
 }
 
 /// An expert of a call as its tasks take it.
@@ -2062,6 +2069,31 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
         work.ready.resize_with(count, || AtomicUsize::new(0));
     }
     work.ready[..count].iter().for_each(|r| r.store(0, Relaxed));
+    // Where every matrix is in a packing that whole.rs takes, and all of gate's and up's take their inputs in one order, and all of down's.
+    let orders = work.plan.first().map(|p| p.matrices.map(|m| whole::order(m.2)));
+    let near = work.near && simd() != Simd::Scalar && orders.is_some_and(|o| o[0] == o[1] && work.plan.iter().all(|p| p.matrices.iter().all(|m| whole::takes(m.2)) && p.matrices.map(|m| whole::order(m.2)) == o));
+    if near {
+        let orders = orders.expect("an expert");
+        work.at.clear();
+        work.at.resize(x.len() / cols, usize::MAX);
+        let mut taken = vec![];
+        for &r in &work.rows {
+            if work.at[r] == usize::MAX {
+                work.at[r] = taken.len();
+                taken.push(r);
+            }
+        }
+        work.laid.room(taken.len(), cols, orders[0]);
+        work.acts.room(pairs, ff, orders[2]);
+        let laid = &work.laid;
+        crate::cpu::run(taken.len().div_ceil(LAID), &|task| {
+            for k in task * LAID..(task * LAID + LAID).min(taken.len()) {
+                // Safety: row k is this task's alone, and the CPU has AVX2 and FMA (`simd`).
+                unsafe { laid.lay(k, &x[taken[k] * cols..][..cols]) };
+            }
+        });
+    }
+    let (laid, at, acts) = (&work.laid, &work.at, &work.acts);
     let (rows_in, rows_out) = (crate::cpu::task_rows(ff), crate::cpu::task_rows(cols));
     let (chunks_in, chunks_out) = (ff.div_ceil(rows_in), cols.div_ceil(rows_out));
     // The threads write disjoint rows of these, so they go as addresses.
@@ -2089,6 +2121,25 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
         let mine = |buffer: usize, i: usize| unsafe { std::slice::from_raw_parts_mut((buffer as *mut f32).add((p.first + i) * len + now.start), now.len()) };
         if task < half {
             let ((g, gk), (u, uk)) = (part(0), part(1));
+            if near {
+                on_rows(p.pairs, |i| laid.row(at[rows[p.first + i]]), |xs| {
+                    on_rows(p.pairs, |i| mine(act, i), |gates| {
+                        on_rows(p.pairs, |i| mine(up, i), |ups| {
+                            whole::many(gk, g, cols, xs, gates);
+                            whole::many(uk, u, cols, xs, ups);
+                            // Safety: the CPU has AVX2 and FMA (`simd`).
+                            gates.iter_mut().zip(ups.iter()).for_each(|(gate, up)| unsafe { whole::silu(gate, up) });
+                        })
+                    })
+                });
+                // The thread that makes the last of the expert's activations lays them for down. Safety: every task that writes them is done, down's
+                // wait for the count behind it, and the CPU has AVX2 and FMA.
+                if ready[e].fetch_add(1, AcqRel) + 1 == chunks_in {
+                    (p.first..p.first + p.pairs).for_each(|i| unsafe { acts.lay(i, std::slice::from_raw_parts((act as *const f32).add(i * ff), ff)) });
+                    ready[e].store(chunks_in + 1, Release);
+                }
+                return;
+            }
             on_rows(p.pairs, |i| &x[rows[p.first + i] * cols..][..cols], |xs| {
                 on_rows(p.pairs, |i| mine(act, i), |gates| {
                     on_rows(p.pairs, |i| mine(up, i), |ups| {
@@ -2104,10 +2155,14 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
             });
             ready[e].fetch_add(1, Release);
         } else {
-            while ready[e].load(Acquire) < chunks_in {
+            while ready[e].load(Acquire) < chunks_in + near as usize {
                 spin_loop(); // its gate and up tasks were all taken before this one
             }
             let (d, dk) = part(2);
+            if near {
+                on_rows(p.pairs, |i| acts.row(p.first + i), |acts| on_rows(p.pairs, |i| mine(out, i), |ys| whole::many(dk, d, ff, acts, ys)));
+                return;
+            }
             // Safety: every task that writes these activations is done (ready).
             on_rows(p.pairs, |i| unsafe { std::slice::from_raw_parts((act as *const f32).add((p.first + i) * ff), ff) }, |acts| {
                 on_rows(p.pairs, |i| mine(out, i), |ys| dk.gemv_many(d, acts, ys))
@@ -2115,6 +2170,8 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
         }
     });
 }
+
+pub mod whole; // behind `by_vectors`
 
 #[cfg(test)]
 pub(crate) mod tests {

@@ -138,6 +138,9 @@ pub struct Gpu {
     pub reels: bool,
     held_back: std::sync::Mutex<Vec<wgpu::CommandBuffer>>, // commands that go with the next submission (`later`)
     landed: std::sync::atomic::AtomicBool, // the next submission begins with a barrier for the copy engine's copies (`copies_landed`)
+    ordered: std::sync::atomic::AtomicBool, // each submission ends with a barrier over all memory (`order_begins`)
+    /// Where a barrier ends that shows the CPU what the card wrote (`seen_by_cpu`).
+    pub(crate) seen: vk::PipelineStageFlags,
 }
 
 /// What every program together holds of a card's VRAM now, as Windows counts it; on Linux, what amdgpu says the card
@@ -598,6 +601,16 @@ mod registers_tests {
         assert_eq!([of(windows, 1024), of(open, 1024)], [true; 2]);
         assert_eq!([of(windows, 1536), of(windows, 256), of(windows, 0), of(mesa, 1024), of(vk::DriverId::NVIDIA_PROPRIETARY, 0)], [false; 5]);
     }
+
+    /// Which cards' drivers are told to wait before they say that the CPU may read.
+    #[test]
+    fn the_cards_that_wait_before_the_cpu_reads() {
+        let waits = |vendor, least, asked| seen_by_cpu(vendor, least, asked) != vk::PipelineStageFlags::HOST;
+        // A Vega (subgroups of 64 threads alone), and one of AMD's whose driver does not say; then an RX 7900 GRE, an RTX 3090 and an Arc A770.
+        assert_eq!([(0x1002, 64), (0x1002, 0), (0x1002, 32), (0x10DE, 32), (0x8086, 8)].map(|(vendor, least)| waits(vendor, least, None)), [true, true, false, false, false]);
+        assert_eq!([waits(0x1002, 32, Some("1")), waits(0x1002, 64, Some("0"))], [true, false]);
+        assert!([0x1002, 0x10DE].iter().all(|&vendor| seen_by_cpu(vendor, 64, None).contains(vk::PipelineStageFlags::HOST)));
+    }
 }
 
 /// Whether the engine asks `adapter`'s device for subgroup operations, for the kernels that pass values among a
@@ -612,6 +625,23 @@ pub fn subgroups_of(adapter: &wgpu::Adapter) -> bool {
         None => adapter.get_info().vendor == 0x10DE,
     };
     asked && adapter.features().contains(wgpu::Features::SUBGROUP)
+}
+
+/// Where a barrier ends behind which the card tells the CPU, by an event, that what it wrote into RAM is there (`Gpu::signal_cpu` and those beside it), on
+/// a card of `vendor` whose smallest subgroup has `least` threads. The CPU's own stage is all that Vulkan asks for, and on most cards it is all.
+///
+/// Not on AMD's cards before RDNA, whose subgroups have 64 threads and no fewer: their driver takes a barrier that ends there for one that waits for nothing
+/// (AMD's public source, pal's gfx9Barrier.cpp, `IssueSyncs`: "a bottom-of-pipe wait point ... meaning no waiting at all of any kind"). It has the card's
+/// cache written out at once, while the kernels still fill it, and the event then says that all is there with the last numbers still in the cache. On a
+/// Vega Frontier Edition the CPU read the scores of the word before, and a reply had its words two and three times; NemoChonk-Nano's runs ended in a panic
+/// (issue #56). With the stages of kernels and copies beside the CPU's, the driver waits for both before it writes the cache out.
+/// `asked`, KEYHOLE_SEEN_WAITS: 1: so on any card, to compare; 0: on none.
+fn seen_by_cpu(vendor: u32, least: u32, asked: Option<&str>) -> vk::PipelineStageFlags {
+    let waits = asked.map_or(vendor == 0x1002 && least != 32, |v| v == "1");
+    match waits {
+        true => vk::PipelineStageFlags::HOST | vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+        false => vk::PipelineStageFlags::HOST,
+    }
 }
 
 /// The threads of a subgroup whose operations the kernels use on `adapter`'s device (`Gpu::wave`): its one size, where
@@ -787,6 +817,7 @@ impl Gpu {
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
         let wave = wave_of(&adapter);
         let vendor = adapter.get_info().vendor;
+        let seen = seen_by_cpu(vendor, adapter.limits().min_subgroup_size, std::env::var("KEYHOLE_SEEN_WAITS").ok().as_deref());
         let held = match std::env::var("KEYHOLE_VRAM_HELD").ok().as_deref() {
             Some("0") => false,
             Some("1") => true,
@@ -795,7 +826,7 @@ impl Gpu {
         };
         let held = held.then(|| Held::new(&instance, physical)).flatten();
         let driver = crate::tune::driver_of(&adapter.get_info());
-        let mut gpu = Gpu { device, queue, name: adapter.get_info().name, vendor, device_id: adapter.get_info().device, driver, registers: Registers::of(&instance, physical), integrated: adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu, raw, memory, instance, physical, budget, uncached, dma, imports, mma, unrolled: false, wave, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default(), held, first, reels, held_back: Default::default(), landed: Default::default() };
+        let mut gpu = Gpu { device, queue, name: adapter.get_info().name, vendor, device_id: adapter.get_info().device, driver, registers: Registers::of(&instance, physical), integrated: adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu, raw, memory, instance, physical, budget, uncached, dma, imports, mma, unrolled: false, wave, own: false, events, rooms: Default::default(), period, watch_mb, watched: Default::default(), held, first, reels, held_back: Default::default(), landed: Default::default(), ordered: Default::default(), seen };
         // The matrix units' kernels are written for two kinds of subgroups (crate::mma::Units: AMD's
         // 64 threads each holding 4 components of a 16 x 16 matrix, NVIDIA's 32 holding 8) and write NaN
         // on others: where the probe finds other subgroups (another vendor's GPU or driver), the engine
@@ -1645,8 +1676,7 @@ impl Gpu {
     pub fn signal_cpu(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
         let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
         self.record(encoder, |raw, commands| unsafe {
-            let (transfer, host) = (vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST);
-            raw.cmd_pipeline_barrier(commands, transfer, host, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+            raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::TRANSFER, self.seen, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
             raw.cmd_set_event(commands, event, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
         });
     }
@@ -1656,7 +1686,7 @@ impl Gpu {
     pub fn copies_seen(&self, encoder: &mut wgpu::CommandEncoder) {
         let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
         self.record(encoder, |raw, commands| unsafe {
-            raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+            raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::TRANSFER, self.seen, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
         });
     }
 
@@ -1664,7 +1694,7 @@ impl Gpu {
     pub fn kernels_seen(&self, encoder: &mut wgpu::CommandEncoder) {
         let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
         self.record(encoder, |raw, commands| unsafe {
-            raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+            raw.cmd_pipeline_barrier(commands, vk::PipelineStageFlags::COMPUTE_SHADER, self.seen, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
         });
     }
 
@@ -1679,7 +1709,7 @@ impl Gpu {
             let (every, transfer) = (vk::PipelineStageFlags::ALL_COMMANDS, vk::PipelineStageFlags::TRANSFER);
             raw.cmd_pipeline_barrier(commands, every, transfer, vk::DependencyFlags::empty(), &[before], &[], &[]);
             raw.cmd_fill_buffer(commands, buffer, 0, 4, value);
-            raw.cmd_pipeline_barrier(commands, transfer, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[after], &[], &[]);
+            raw.cmd_pipeline_barrier(commands, transfer, self.seen, vk::DependencyFlags::empty(), &[after], &[], &[]);
         });
     }
 
@@ -1698,8 +1728,8 @@ impl Gpu {
     pub fn signal_cpu_written(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
         let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
         self.record(encoder, |raw, commands| unsafe {
-            let (from, host) = (vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::HOST);
-            raw.cmd_pipeline_barrier(commands, from, host, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+            let from = vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
+            raw.cmd_pipeline_barrier(commands, from, self.seen, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
             raw.cmd_set_event(commands, event, vk::PipelineStageFlags::BOTTOM_OF_PIPE);
         });
     }
@@ -1711,8 +1741,8 @@ impl Gpu {
     pub fn kernels_done(&self, encoder: &mut wgpu::CommandEncoder, event: vk::Event) {
         let barrier = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::SHADER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
         self.record(encoder, |raw, commands| unsafe {
-            let (kernels, host) = (vk::PipelineStageFlags::COMPUTE_SHADER, vk::PipelineStageFlags::HOST);
-            raw.cmd_pipeline_barrier(commands, kernels, host, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
+            let kernels = vk::PipelineStageFlags::COMPUTE_SHADER;
+            raw.cmd_pipeline_barrier(commands, kernels, self.seen, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
             raw.cmd_set_event(commands, event, kernels);
         });
     }
@@ -2023,6 +2053,23 @@ impl Gpu {
         unsafe { self.raw.get_device_queue(0, 0) }
     }
 
+    /// From here to `order_ends` the submissions follow one another by a barrier over all memory at the end of each and not by wgpu's semaphores
+    /// (`loose`): the same order, and what one wrote is seen by all behind it, but the card does not stand still between two (some 0.05 to 0.15 ms on
+    /// AMD's Windows driver whatever the CPU does). As ever where the device's functions are not watched.
+    pub fn order_begins(&self) {
+        if self.reels {
+            self.ordered.store(true, Ordering::Release);
+            self.loose();
+        }
+    }
+
+    pub fn order_ends(&self) {
+        if self.reels {
+            self.tight();
+            self.ordered.store(false, Ordering::Release);
+        }
+    }
+
     /// `submit` of a reel's commands (crate::reel).
     #[track_caller]
     pub fn submit_reel(&self, commands: wgpu::CommandBuffer) {
@@ -2048,7 +2095,12 @@ impl Gpu {
             self.host_barrier(&mut enc);
             held.insert(0, enc.finish());
         }
-        let index = self.queue.submit(held.into_iter().chain(commands));
+        let last = self.ordered.load(Ordering::Acquire).then(|| {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            self.barrier(&mut enc);
+            enc.finish()
+        });
+        let index = self.queue.submit(held.into_iter().chain(commands).chain(last));
         if self.watch_mb > 0.0 {
             self.watch(&format!("{at}, as it submits"));
         }

@@ -22,6 +22,7 @@ impl Model for Qwen4 {
         if logits { Qwen4::batch(self, tokens, false).map(Some) } else { Qwen4::batch_on(self, tokens).map(|()| Some(vec![])) }
     }
     fn batch_next(&mut self, tokens: &[u32]) { Qwen4::batch_next(self, tokens) }
+    fn rounds(&self) -> bool { self.read16 }
     fn restart(&mut self) -> io::Result<usize> { Qwen4::restart(self) }
     fn no_wait(&self) -> bool { self.no_wait }
     fn checkpoints_ahead(&mut self) -> u64 { Qwen4::checkpoints_ahead(self) }

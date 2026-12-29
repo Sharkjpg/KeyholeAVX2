@@ -36,6 +36,7 @@
 //!   kbench narrow | batchshape          a step's products asking ahead; a batch's product in other shapes (gpu2.rs)
 //!   kbench kq MODEL [GB] [GAP_US] [INPUTS]   a file's Q4_K and Q6_K experts on the CPU from RAM, beside a plain read of their bytes (kq.rs)
 //!   kbench kqcore MODEL                 the CPU kernels of the file's experts in the core's cache, 1 to 8 inputs (kq.rs)
+//!   kbench kqpiece MODEL [EXPERTS] [PAIRS] [ROUNDS]   a long piece's experts on the CPU, the inputs in f32 and rounded to 16 bits, from RAM and from the cache (kq.rs)
 //!   kbench kqtiles MODEL [gate|down|both] [PLAN...] [n=COUNTS]   the K-quant kernel over the columns in tiles, by plan, against the kernel as built (kq.rs)
 //!   kbench kqgpu MODEL                  the same file's experts on the GPU from VRAM, and the products of its dense matrices (kq.rs)
 //!   kbench kqnarrow MODEL [ROUNDS]       the file's dense K-quant products of rows of fewer than 32 units, as built and in shapes (kq.rs)
@@ -369,6 +370,8 @@ fn main() {
             let plans: Vec<String> = args.iter().skip(3).filter(|a| !a.starts_with("n=")).cloned().collect();
             kq::tiles(std::path::Path::new(&args[1]), args.get(2).map(|s| s.as_str()).filter(|s| *s != "both"), &plans, &counts)
         }
+        Some("kqpiece") => kq::piece(std::path::Path::new(&args[1]), num(2, 94), num(3, 519), num(4, 40)),
+        Some("kqwhole") => kq::whole(std::path::Path::new(&args[1])),
         Some("kqgpu") => kq::gpu(std::path::Path::new(&args[1])),
         Some("kqnarrow") => kq::narrow(std::path::Path::new(&args[1]), num(2, 9)),
         Some("kqruns") => kq::runs(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), num(3, 20), num(4, 9)),

@@ -153,6 +153,32 @@ differed from the reference's pass in 64-bit floats and 127 from its pass in 32;
 ([nemochonk.md](nemochonk.md#12-how-it-is-checked)). Its passes check up to three drafts, copied from the context or made by
 its drafting head, with the bits of a token at a time: one text and one hash of the logits with the head, without it, and with neither kind of draft.
 
+### Faster reading (experimental)
+
+Off by default. It is for the exact modes of Qwen4-35B-A3B on AMD's RX 7000 and RX 9000 cards, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
+for the engine itself. It is taken at a start.
+
+**What it does.** While a prompt is read, the last 26 of the 40 layers round weights and inputs to 16 bits. The first 14 stay as good as exact, since an error made there grows through all the layers behind it. Pieces of fewer than 512 tokens, and everything the model writes, are computed as in exact mode.
+
+**What it gives.** With UD-IQ4_XS on an RX 7900 GRE prompts of 600 to 1,300 tokens go in 10 to 31% faster and those from 2,300 on 40 to 49%; a message of 55,561 tokens at 3,639 tokens a second for 2,533. The other files that fit its memories gained 17 to 40%, the 8-bit file, which does not fit, 5%.
+
+**What it costs.** It is not exact mode, and a chat read so does not become it later: what the prompt left behind is a little off, and a reply can be worded otherwise. How far off it is was held against how far two exact reads of one long text are from each other, since those differ too: which experts lie in which memory decides
+their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
+
+| | an exact read against another | Faster reading against an exact one |
+|---|---:|---:|
+| the same most likely next token | 98.1% | 98.1% |
+| experts picked that differ | 15.3% | 16.3 to 17.0% |
+| shift in probabilities (KL, lower is closer) | 0.0036 | 0.0035 |
+
+The texts' own words were no less likely. Eight texts of 12,288 tokens were a little farther off than two exact reads: the same token at 98.4% for 98.7 to 98.8%, a KL of 0.0026 for 0.0014 to 0.0020, and their own words again no less likely
+([results/reading.md](../results/reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28)).
+
+**Try it, please.** One card has been measured. On another RX 7000 or RX 9000, or a Radeon 780M, 880M or 890M, open **Measure this PC** on the Engine page, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
+[issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.
+
+With **Keep long chats ready**, exact mode never goes on from a chat that was read this way: it reads that chat again. The other way round a chat read exactly is taken up as it is.
+
 ## Never waiting (`qwen`, `qwen4-35b`)
 
 **What it is.** While the model writes, the router picks only among the experts VRAM and RAM hold. A wanted expert

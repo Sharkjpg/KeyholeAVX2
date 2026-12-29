@@ -722,6 +722,16 @@ const RAW_KEY: u64 = 128 * 4;
 const MASK: u64 = 64;
 const MASKS: u64 = 256;
 
+/// Added to the count that a run's jobs are chosen by (`Job::groups`, encode.rs `chosen`) where it is a long piece that is read in 16 bits
+/// (KEYHOLE_READ16, mma::rounded): past the length of every run there is, so that the jobs' ranges of lengths tell the two ways of reading apart, and
+/// one load has the kernels of both.
+const ROUNDED: usize = 1 << 24;
+
+/// The positions of the run whose jobs are chosen by `count`.
+fn positions(count: usize) -> usize {
+    count & (ROUNDED - 1)
+}
+
 /// How a run's number of positions enters a kernel's grid of workgroups.
 #[derive(Clone, Copy, PartialEq)]
 enum Per {
@@ -738,6 +748,8 @@ enum Per {
     /// As Long, a workgroup taking so many positions: y is the run's positions over it, rounded
     /// up (k::idx_scores_long).
     LongBy(usize),
+    /// As LongBy, for runs of up to so many positions alone.
+    LongUpto(usize, usize),
     /// As None, for runs of up to so many positions alone: a kernel that longer runs have another
     /// for (the delta rule's: `k::delta_relay` for a step and runs of up to 4, `k::delta_runs`
     /// past them).
@@ -756,6 +768,8 @@ enum Per {
     /// second, rounded up, and the third more (k::delta_chunk_prep's chunks, k::delta_chunk_norm's
     /// positions).
     PastBy(usize, usize, usize),
+    /// As PastBy, up to so many positions, the second number.
+    BetweenBy(usize, usize, usize, usize),
     /// In y, for runs of more than the first so many positions alone: those from the second on, at most the third (a
     /// turn of a long piece, crate::mma::held::TURN).
     Turn(usize, usize, usize),
@@ -834,6 +848,10 @@ struct Product {
     /// A long piece's kernel (mma::long_in) for runs of mma::from() positions or more, with its grid: Q8_0 products,
     /// where the device has matrix units, on them or in f32 off them.
     mma: Option<(usize, [u32; 3])>,
+    /// The same in 16 bits (mma::rounded), for the layers of a long piece that are read so; and nearly exact (mma::rounded::near), for such a piece's
+    /// other layers.
+    half: Option<(usize, [u32; 3])>,
+    near: Option<(usize, [u32; 3])>,
     /// Its kernels for runs of up to 1, 2, 4, 6, 8 and SHORT positions in the shapes chosen for the card, each with the
     /// positions a workgroup takes and the grid of its rows (step_shapes.rs); None: as built. Of the kernels as built
     /// one that no run takes is not made, and its place holds NONE.
@@ -954,7 +972,7 @@ fn product_in(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f6
     let quad = some(left[2] || few && (left[4] || left[5]), quad);
     let short = some(!few && (left[3] || left[4] || left[5]), source(r, k::TB));
     let batch = make(kind, (k::batch(source(k::RB, k::TB), rows, cols), apart));
-    Product { step, pair, quad, short, batch, rows, lines: if r == 1 { rows } else { period * rows.div_ceil(period).div_ceil(r) }, tiles: k::tiles(rows, period), wide: k::TB, mma: None, shapes }
+    Product { step, pair, quad, short, batch, rows, lines: if r == 1 { rows } else { period * rows.div_ceil(period).div_ceil(r) }, tiles: k::tiles(rows, period), wide: k::TB, mma: None, half: None, near: None, shapes }
 }
 
 /// `product_in` with every kernel as built.
@@ -1000,7 +1018,8 @@ fn q8_product(make: &mut impl FnMut(&'static str, (String, Vec<(&'static str, f6
         let (kernel, grid) = crate::mma::long_in(&set.placed, crate::mma::Codes::Q8, rows, cols, row, at);
         (make("Q8_0 products", kernel), grid)
     });
-    Product { mma, ..p }
+    let [half, near] = [crate::mma::rounded::long, crate::mma::rounded::near].map(|of| units.then(|| of(crate::mma::Codes::Q8, rows, cols, row, at, false)).flatten().map(|(kernel, grid)| (make("Q8_0 products", kernel), grid)));
+    Product { mma, half, near, ..p }
 }
 
 /// A BF16 product's kernels (k::bf16s) in the step's shapes chosen for it, its rows from element `at` on of a position's
@@ -1106,23 +1125,26 @@ impl Job {
         self
     }
 
+    /// Its workgroups for the run that `count` stands for (`ROUNDED`).
     fn groups(&self, count: usize) -> [u32; 3] {
-        let mut g = self.grid;
+        let (mut g, run) = (self.grid, positions(count));
         match self.per {
             Per::None => {}
-            Per::X => g[0] = count as u32,
-            Per::Y => g[1] = count as u32,
-            Per::Z => g[2] = count as u32,
-            Per::Short => g[1] = if count <= SHORT { count as u32 } else { 0 },
-            Per::Long => g[1] = if count > SHORT { count as u32 } else { 0 },
-            Per::LongBy(n) => g[1] = if count > SHORT { count.div_ceil(n) as u32 } else { 0 },
+            Per::X => g[0] = run as u32,
+            Per::Y => g[1] = run as u32,
+            Per::Z => g[2] = run as u32,
+            Per::Short => g[1] = if count <= SHORT { run as u32 } else { 0 },
+            Per::Long => g[1] = if count > SHORT { run as u32 } else { 0 },
+            Per::LongBy(n) => g[1] = if count > SHORT { run.div_ceil(n) as u32 } else { 0 },
+            Per::LongUpto(n, most) => g[1] = if count > SHORT && count <= most { run.div_ceil(n) as u32 } else { 0 },
             Per::Upto(most) => g[1] = if count <= most { g[1] } else { 0 },
             Per::Past(most) => g[1] = if count > most { g[1] } else { 0 },
             Per::Between(least, most) => g[1] = if count > least && count <= most { g[1] } else { 0 },
-            Per::Of(lengths) => g[1] = if lengths >> if count > SHORT { 0 } else { count } & 1 == 1 { count as u32 } else { 0 },
-            Per::OfBut(lengths, from, to) => g[1] = if lengths >> if count > SHORT { 0 } else { count } & 1 == 1 && !(count > from && count <= to) { count as u32 } else { 0 },
-            Per::PastBy(most, by, more) => g[1] = if count > most { (count.div_ceil(by) + more) as u32 } else { 0 },
-            Per::Turn(past, from, most) => g[1] = if count > past { count.saturating_sub(from).min(most) as u32 } else { 0 },
+            Per::Of(lengths) => g[1] = if lengths >> if count > SHORT { 0 } else { count } & 1 == 1 { run as u32 } else { 0 },
+            Per::OfBut(lengths, from, to) => g[1] = if lengths >> if count > SHORT { 0 } else { count } & 1 == 1 && !(count > from && count <= to) { run as u32 } else { 0 },
+            Per::PastBy(most, by, more) => g[1] = if count > most { (run.div_ceil(by) + more) as u32 } else { 0 },
+            Per::BetweenBy(least, most, by, more) => g[1] = if count > least && count <= most { (run.div_ceil(by) + more) as u32 } else { 0 },
+            Per::Turn(past, from, most) => g[1] = if count > past { run.saturating_sub(from).min(most) as u32 } else { 0 },
         }
         g
     }
@@ -1214,6 +1236,8 @@ struct Layer {
     mixer: Vec<Job>,
     rest: Vec<Job>,
     vram: Vec<Job>,
+    /// Where the shared expert's activation stands in `vram`: its gate and up before it, its down behind.
+    shared: usize,
     guess: Vec<Job>,
     /// A long piece's h′ to the CPU (batch.rs `Sending`).
     send: Vec<Job>,
@@ -1318,6 +1342,10 @@ pub struct Qwen4 {
     pub moves: usize,
     recent: tiers::Recent,
     by_worth: bool, // RAM keeps its experts by worth (store.rs), not by last use
+    /// [expert]: the piece or pair (`copies_now`) that asked the drive for a copy of it, which the next may take in its place (`layer_experts`).
+    copy_asked: Vec<u32>,
+    copies_now: u32,
+    keeps_copies: bool, // RAM keeps copies of VRAM's experts (`copies_kept`)
     /// How often written tokens (`step`, not a prompt's runs) used each expert. In a piece's
     /// trades such an expert outranks every expert they did not use (`written_first`; with
     /// KEYHOLE_WRITTEN=0 in the environment: by the piece's counts alone, as before).
@@ -1427,6 +1455,8 @@ pub struct Qwen4 {
     copying: Vec<crate::gpu::Copying>,
     /// The VRAM budget Windows gives the process and what it used once loaded (`Gpu::vram`).
     pub vram: Option<(u64, u64)>,
+    /// [run of a pair][position]: whether its row of the CPU's sums in VRAM is known to hold zeros (batch.rs `cpu_layer`).
+    zeros: [Vec<bool>; 2],
     many: Vec<cpu::Many>, // the CPU's experts: a batch's that RAM holds, then each CHUNK it reads; a step's that are there, then those it waits for
     embedding: u64,       // file offset of token_embd
     embed_typ: u32,       // its ggml type: Q8_0, in unsloth's files a K-quant or IQ4_NL (docs/quants.md), or BF16
@@ -1475,6 +1505,9 @@ pub struct Qwen4 {
     /// on is no longer what it was, and before it is.
     went_back: usize,
     checkpoints: Vec<Checkpoint>, // of the sequence so far, by position (`keep`, `rewind`)
+    /// Whether long pieces are read in 16 bits (KEYHOLE_READ16, crate::mma::rounded), and whether the piece, or pair, under way is (`reads_fast`).
+    pub read16: bool,
+    fast: bool,
     pinned: [Option<usize>; keep::STAYS],   // the positions of those among them that stay whatever `leaves` says, by `Stay` (`pin`)
     spare: Vec<Buffer>,           // the memory of checkpoints that are gone, for the next ones
     logits_buffer: Buffer,

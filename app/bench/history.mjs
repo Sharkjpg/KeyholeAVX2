@@ -7,8 +7,8 @@ import path from "node:path";
 
 export const MOST = 200;
 
-/** The results kept in `file` (null: none kept, nothing written): `all()` oldest first, `last(word, edition)` the newest of that
- *  start's by that edition of its test (tests.mjs), `add(entry)` one more. A file that cannot be read or is damaged is taken as empty, and written anew. */
+/** The results kept in `file` (null: none kept, nothing written): `all()` oldest first, `last(word, edition, fast)` the newest of that
+ *  start's by that edition of its test (tests.mjs), with Faster reading or without (`fast`; undefined: either), `add(entry)` one more. A file that cannot be read or is damaged is taken as empty, and written anew. */
 export function history(file) {
     const all = () => {
         if (!file) return [];
@@ -19,7 +19,7 @@ export function history(file) {
     };
     return {
         all,
-        last: (word, edition) => all().filter(e => e.word === word && e.edition === edition).at(-1) ?? null,
+        last: (word, edition, fast) => all().filter(e => e.word === word && e.edition === edition && (fast === undefined || !!e.fast === fast)).at(-1) ?? null,
         add(entry) {
             if (!file) return;
             const next = [...all(), entry].slice(-MOST);

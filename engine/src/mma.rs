@@ -501,6 +501,19 @@ impl Spv {
         v
     }
 
+    /// An array of the function that holds these numbers.
+    pub fn list(&mut self, numbers: &[u32]) -> u32 {
+        let u = self.u32t();
+        let n = self.cu(numbers.len() as u32);
+        let arr = self.ty(op::TYPE_ARRAY, &[u, n]);
+        let of: Vec<u32> = numbers.iter().map(|&v| self.cu(v)).collect();
+        let all = self.konst(op::CONSTANT_COMPOSITE, arr, &of);
+        let p = self.ptr(op::FUNCTION_CLASS, arr);
+        let v = self.id();
+        put(&mut self.locals, op::VARIABLE, &[p, v, op::FUNCTION_CLASS, all]);
+        v
+    }
+
     /// An instruction of the function with a result of type `ty`.
     pub fn op(&mut self, op: u32, ty: u32, args: &[u32]) -> u32 {
         let id = self.id();
@@ -1350,7 +1363,11 @@ pub fn long_mixer_in(asked: &placed::Asked, codes: Codes, d: usize, low: usize) 
 /// Which bindings of a marker's kernel that names no other kernel's are uniform buffers (`Gpu::spirv_kernel`): the run's
 /// uniform, then the weights, the input and the output, and for a mixer's kernel (`marker_mixer`) the normed streams.
 pub fn uniforms(source: &str) -> &'static [bool] {
-    if source.starts_with("mma mixer ") { &[true, false, false, false, false] } else { &[true, false, false, false] }
+    match source {
+        _ if source.starts_with("mma mixer ") || source.starts_with(delta16::MARKER) => &[true, false, false, false, false],
+        _ if source.starts_with(rounded::MARKER) && source.ends_with(rounded::MIXED) => &[true, false, false, false, false, false],
+        _ => &[true, false, false, false],
+    }
 }
 
 /// The SPIR-V words of a `marker`'s or `marker_many`'s kernel, and the kernel whose bindings it
@@ -1375,6 +1392,18 @@ pub fn from_marker_on(source: &str, way: Way) -> Option<(Vec<u32>, Option<usize>
         let n = |i: usize| v.get(i).and_then(|t| t.parse::<u32>().ok());
         let (rows, blocks) = (n(1)?, n(2)?);
         return Some((placed::mixer(rows, blocks, v.get(3)?.parse::<Shape>().ok()?, codes), None));
+    }
+    let numbers = |rest: &str| -> Option<Vec<u32>> { rest.split(' ').map(|n| n.parse().ok()).collect() };
+    if let Some(rest) = source.strip_prefix(delta16::MARKER) {
+        let n = numbers(rest)?;
+        return Some((delta16::walk(n[0], n[1], n[2], n[3], n[4], n[5]), None));
+    }
+    if let Some(rest) = source.strip_prefix(index16::MARKER) {
+        let n = numbers(rest)?;
+        return Some((index16::scores(n[0], n[1], n[2], n[3]), None));
+    }
+    if let Some(rest) = source.strip_prefix(rounded::MARKER) {
+        return Some((rounded::from_marker(rest)?, None));
     }
     if let Some(rest) = source.strip_prefix("mma held ") {
         return Some((held::from_marker(rest)?, None));
@@ -3452,9 +3481,12 @@ pub fn rate_int8(rounds: u32, chains: u32, inner: u32) -> Vec<u32> {
 }
 
 pub mod check;
+pub mod delta16;
 pub mod floats;
 pub mod held;
+pub mod index16;
 pub mod placed;
+pub mod rounded;
 
 #[cfg(test)]
 mod tests;

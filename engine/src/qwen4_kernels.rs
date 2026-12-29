@@ -45,7 +45,7 @@ pub use attend16::{attend16, attend16_fits, attend16_wanted};
 pub use indexer::{IDX_TILE, idx_prep, idx_pool, raw_ring, idx_scores, idx_select, idx_select_rows, SELECT_POOL, score_row};
 pub use long_scores::{LONG_WG, LONG_PER, idx_scores_long, idx_scores_short};
 pub use router::{pick, pick_host, pick_size, rule, send};
-pub use experts::{gate_up, experts_in, experts_in_by_expert, SHORT_PAIRS, experts_in_plain, positions_together, together, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu};
+pub use experts::{gate_up, experts_in, experts_in_by_expert, SHORT_PAIRS, experts_in_plain, positions_together, together, experts_in_q8, experts_out, experts_out_plain, experts_out_q8, experts_many, experts_many_q8, experts_many_of, many_tiles, MANY_ROWS, many_act, many_sum, swiglu, swiglu_beside};
 pub use ple::{ple_c, ple_x, ple_hist};
 pub use joined::{joined, threads, widened, SECOND};
 pub use shaped::{q8_as, q4_as, bf16_as, glu_as, Tile, after_moe_four, after_mixer_four, attend_scores_by, attend_scores_fit, attend_scores_groups, attend_class_by, attend_class_early};

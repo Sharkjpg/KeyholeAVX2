@@ -363,6 +363,8 @@ impl Qwen4 {
         let raw_chain = head.is_some() && std::env::var("KEYHOLE_CHAIN_RAW").map_or(set.step.raw_chain() || gpu.vendor == 0x1002, |v| v != "0");
         let mut known: std::collections::HashMap<(&'static str, String, String), usize> = Default::default(); // a kernel asked for twice is one
         let texts: std::cell::RefCell<Vec<(String, Vec<(&'static str, f64)>)>> = Default::default(); // [pipeline]: each kernel's source and constants, for the kernels made of two (`joined_runs`)
+        // [a product's kernel in 16 bits (mma::rounded), the one of the same product that takes its input as 16-bit floats, its grid].
+        let halves_of: std::cell::RefCell<Vec<(usize, usize, [u32; 3])>> = Default::default();
         let mut make = |kind: &'static str, (source, constants): (String, Vec<(&'static str, f64)>)| {
             let key = (kind, source.clone(), format!("{constants:?}"));
             if let Some(&kernel) = known.get(&key) {
@@ -380,8 +382,15 @@ impl Qwen4 {
             let label = if source.starts_with("mma ") { source.clone() } else { format!("{constants:?}") };
             (pipes.push(pipe), kinds.push(kind), labels.push(label));
             texts.borrow_mut().push((source.clone(), constants.clone()));
-            known.insert(key, pipes.len() - 1);
-            pipes.len() - 1
+            let this = pipes.len() - 1;
+            known.insert(key, this);
+            if let Some((source, grid)) = crate::mma::rounded::halved_marker(&source) {
+                let (words, _) = crate::mma::from_marker(&source).expect("a marker");
+                (pipes.push(gpu.spirv_kernel(&words, crate::mma::uniforms(&source))), kinds.push(kind), labels.push(source.clone()));
+                texts.borrow_mut().push((source, vec![]));
+                halves_of.borrow_mut().push((this, this + 1, grid));
+            }
+            this
         };
         // A product's kernels, as product() makes them: a Q8_0 row of `cols` is cols / 4 words, an IQ4_NL one cols / 8.
         let (q8_, iq4_, small) = ("Q8_0 products", "IQ4_NL products", "norms and gates");
@@ -467,6 +476,23 @@ impl Qwen4 {
         let out_down = by_type(&mut make, out_down_t, low, dd);
         let lowrank = make(small, (k::lowrank(), vec![("LOW", f(low)), ("INJECT", f(inject)), ("ROW", f(low + inject))]));
         let combine = make(small, (k::combine(), vec![("D", f(d))]));
+        // A long piece's mixers with 16-bit floats between their kernels (KEYHOLE_READ16, mma::rounded::mixer): the attention's and the feed-forward's down and
+        // up products; the write-backs that leave such (the first layer's, a layer's after the MoE, after the token mixer), the low-rank step, and the kernels
+        // that make other products' inputs so, by their width.
+        let mixers16 = {
+            use crate::mma::{rounded, Codes};
+            let attn = attn_up_k.map_or(Some(Codes::Q8), |(kind, _)| Some(Codes::of(kind)));
+            let ffn = ffn_up_k.map_or((ffn_up_t == gguf::Q8_0).then_some(Codes::Q8), |(kind, _)| Some(Codes::of(kind))).filter(|_| ffn_down_t == gguf::Q8_0);
+            [attn, ffn].map(|codes| codes.filter(|_| matrix_units && !two).and_then(|codes| rounded::mixer(codes, d, low, inject)).map(|m| m.map(|(marker, grid)| (make(q8_, (marker, vec![])), grid))))
+        };
+        let backs16 = (k::after_moe_four(d).zip(k::after_mixer_four(d)).filter(|_| mixers16.iter().any(|m| m.is_some()))).map(|(moe, mixer)| {
+            let constants = |first: Option<f64>| [vec![("D", f(d)), ("EPS", eps)], first.map_or(vec![], |first| vec![("FIRST", first), ("GATE", f(experts))])].concat();
+            [(&moe, Some(1.0)), (&moe, Some(0.0)), (&mixer, None)].map(|(kernel, first)| make(small, (crate::mma::rounded::back_halved(kernel), constants(first))))
+        });
+        let mixers16 = mixers16.map(|m| m.filter(|_| backs16.is_some()));
+        let read16 = matrix_units && !two && crate::mma::rounded::wanted();
+        let lowrank16 = read16.then(|| make(small, (crate::mma::rounded::lowrank(), vec![("LOW", f(low)), ("INJECT", f(inject)), ("PARTS", f(crate::mma::rounded::PARTS as usize))])));
+        let halvers: Vec<(usize, usize)> = [d, values * dk, heads * dim].into_iter().filter(|_| read16).map(|wide| (wide, make(small, (crate::mma::rounded::halve(), vec![("ROW", f(wide / 4)), ("TABLES", 0.0)])))).collect();
         // A mixer's low-rank step, up product and output in one kernel for a step and a short run
         // (k::mixer_up, `mixed` below), by the up product's format: hc_attn_up's, hc_ffn_up's, and
         // output_hc_up's (the same format but in unsloth's files, no inject rows). A batch's piece
@@ -570,6 +596,11 @@ impl Qwen4 {
         // so they take no VRAM of their own: where the projection has the room for them.
         let chunked = super::delta_chunk_from().filter(|_| dk == 128 && row % 4 == 0 && values * k::delta_chunk_room(dk) <= (2 * keys + values) * dk);
         let chunked = chunked.map(|from| (from, [k::delta_chunk_prep(), k::delta_chunk_walk(), k::delta_chunk_norm()].map(|source| make("delta rule", (source, delta_constants.clone())))));
+        // A long piece's delta rule with the walk on the units (KEYHOLE_READ16, mma::delta16; KEYHOLE_READ16_DELTA=0: not): its prep, its walk and that one's workgroups.
+        let delta16 = chunked.filter(|c| read16 && c.0 == crate::mma::from() && std::env::var("KEYHOLE_READ16_DELTA").map_or(true, |v| v != "0")).map(|_| {
+            let (marker, groups) = crate::mma::delta16::marker(keys, values, held, slot_of);
+            (make("delta rule", (crate::mma::delta16::prep(&k::delta_chunk_prep()), delta_constants.clone())), make("delta rule", (marker, vec![])), groups)
+        });
         let linear_out = q8(&mut make, d, values * dk);
         let attn_in = q8(&mut make, qkv_row, d);
         // With KEYHOLE_IQ4=DIR in the environment the two projections into the token mixers,
@@ -708,6 +739,11 @@ impl Qwen4 {
         // A batch's piece's scores (k::idx_scores_long): IDX_SCORES's words for a fraction of its
         // reads and workgroups. KEYHOLE_LONG_SCORES=0: IDX_SCORES for every run, as before.
         let idx_scores_long = (std::env::var("KEYHOLE_LONG_SCORES").as_deref() != Ok("0")).then(|| make("indexer", (k::idx_scores_long(), vec![("BUDGET", f(blocks)), ("ROW", f(score_row))])));
+        // A long piece's on the units with the queries and keys as 16-bit floats (KEYHOLE_READ16, mma::index16; KEYHOLE_READ16_INDEX=0: not), and the kernel that makes the queries so.
+        let scores16 = (read16 && idx_scores_long.is_some() && std::env::var("KEYHOLE_READ16_INDEX").map_or(true, |v| v != "0")).then(|| {
+            let (marker, per) = crate::mma::index16::marker(score_row, blocks);
+            (make("indexer", (crate::mma::index16::QUERIES.to_string(), vec![])), make("indexer", (marker, vec![])), per)
+        });
         // A short run's scores in the same form and a step's, so many positions a workgroup (k::idx_scores_short): one on
         // AMD's cards, where it was measured; elsewhere IDX_SCORES's, as before. KEYHOLE_SHORT_SCORES=N, 0 for none.
         let short_scores: usize = std::env::var("KEYHOLE_SHORT_SCORES").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::from(gpu.vendor == 0x1002));
@@ -798,6 +834,20 @@ impl Qwen4 {
         };
         // The router, with the shared expert's gate as its last row: f32 in the file, read as bf16 where every weight is one (`load_halved`).
         let route = [[product(&mut make, "router", k::f32s, experts + 1, d, 1); 2], bf16(&mut make, "router", experts + 1, d)];
+        // The indexer's projections of a long piece on the units, as the router's below.
+        let idx16 = read16.then(|| {
+            let (marker, grid) = crate::mma::rounded::bf16_marker(5 * 128, d, false);
+            (make("indexer", (marker, vec![])), grid)
+        });
+        // A long piece's router on the units with h′ as 16-bit floats too (mma::rounded::bf16), a third of its time, in the layers that are read so: behind the first ones, which stay
+        // exact, it moves nothing that can be measured. KEYHOLE_READ16_ROUTER=0: in 32 bits.
+        let read16_has = |name: &str| read16 && std::env::var(name).map_or(true, |v| v != "0");
+        let route16 = (read16_has("KEYHOLE_READ16_ROUTER") && mixers16[1].is_some()).then(|| {
+            [true, false].map(|wide| {
+                let (marker, grid) = crate::mma::rounded::bf16_marker(experts + 1, d, wide);
+                (make("router", (marker, vec![])), grid)
+            })
+        });
         let send = (super::batch::long_x_asked() && super::batch::send_groups(false) > 0).then(|| make(small, (k::send(), vec![("D4", f(d / 4))])));
         let pick = make("router's picks", (k::pick(experts, used), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts)))]));
         let pick_host = encode::hand().then(|| make("router's picks", (k::pick_host(experts, used, d), vec![("EXPERTS", f(experts)), ("USED", f(used)), ("SIZE", f(k::pick_size(experts))), ("D", f(d))])));
@@ -848,6 +898,7 @@ impl Qwen4 {
         let experts_out = make("VRAM experts", (if q8_experts { k::experts_out_q8() } else { iq4_out.clone() }, expert_constants()));
         let shared_in = q8(&mut make, 2 * ff, d);
         let swiglu = make(small, (k::swiglu(), vec![("N", f(ff))]));
+        let swiglu_beside = make(small, (k::swiglu_beside(), vec![("N", f(ff))]));
         let shared_out = q8(&mut make, d, ff);
         let shared_glu = both(two, |i| glu(&mut make, sets[i], q8_, true, d, ff)); // the activation and that product in one (step_shapes.rs)
         // The shared expert in a K-quant (unsloth's UD-Q2_K_XL: Q5_K): gate with up, and down, each a product of its packing.
@@ -1024,6 +1075,54 @@ impl Qwen4 {
             Some(batch::LongParts { from: long.from, parts, column: long.column, tiles: long.tiles })
         };
         let units_take_experts = many_units.is_some();
+        use crate::kquants::Kq;
+        // A long piece's experts by expert in 16 bits (KEYHOLE_READ16, mma::rounded): [layer] gate's, up's and down's kernels, and by whether the codes are
+        // looked up in tables (IQ4_XS) the kernels that make the inputs of gate and up, and the activations with down's.
+        // The experts all in IQ4_NL or all in Q8_0, each matrix's codes and behind them its scales, or in K-quants: the layers whose packings have a kernel
+        // (`rounded::expert`) and whose gate and up have one; the others of a file keep theirs.
+        let plain = kq_experts.is_none().then_some(if q8_experts { crate::mma::Codes::Q8 } else { crate::mma::Codes::Iq4 });
+        let looked = |l: usize, part: usize| plain.map_or_else(|| store.kinds[l][part] == Kq::Iq4xs, |codes| codes == crate::mma::Codes::Iq4);
+        let in16 = |l: usize| -> Option<[crate::mma::rounded::Packing; 3]> {
+            let Some(codes) = plain else {
+                let [Some(gate), Some(up), Some(down)] = store.kinds[l].map(crate::mma::rounded::expert) else { return None };
+                return (gate == up).then_some([gate, up, down]);
+            };
+            Some([codes.into(); 3])
+        };
+        let rounded_parts = (crate::mma::rounded::experts() && (crate::mma::rounded::first_layer()..layers).any(|l| in16(l).is_some())).then(|| {
+            use crate::mma::{rounded, Rows};
+            let [gate_form, down_form] = rounded::many();
+            let mut made: Vec<((rounded::Packing, usize, bool), usize)> = vec![];
+            let mut add = |pipes: &mut Vec<wgpu::ComputePipeline>, pipe: wgpu::ComputePipeline, label: String| {
+                (pipes.push(pipe), kinds.push(by_expert), labels.push(label));
+                pipes.len() - 1
+            };
+            // [layer]: gate and up with the activation in one, and down, both into 16-bit floats.
+            let parts: Vec<Option<[usize; 2]>> = (0..layers)
+                .map(|l| {
+                    let of = in16(l)?;
+                    // A matrix of gate's size in vec4 of 16 bytes, and where an expert's parts begin as the pairs' lists count (`Grouped::unit`): in vec4, or in words where they are `plain`.
+                    let gate = if plain.is_some() { store.matrix_bytes() / 16 } else { crate::kquant_kernels::Layout::new(d, ff, store.kinds[l]).gate };
+                    let (vec4, each) = (plain.is_none(), if plain.is_some() { 4 } else { 1 });
+                    let looked = looked(l, 2);
+                    Some([(0, 0, ff, d, gate_form, rounded::Out::Activation { up: gate as u32, tables: looked }), (2, 2 * gate * each, d, ff, down_form, rounded::Out::Halves)].map(|(part, at, rows, cols, form, out)| {
+                        let key = (of[part], at, looked && part == 0);
+                        if let Some(m) = made.iter().find(|m| m.0 == key) {
+                            return m.1;
+                        }
+                        let words = rounded::direct_to(rows as u32, (cols / 32) as u32, form, of[part], Rows::Expert { at: at as u32, vec4 }, false, out);
+                        // What it only reads said so, so that down waits for nothing that runs beside it (`Grouped::shared`).
+                        let bindings = [0, 1, 2, 3, 4].map(|i| wgpu::BufferBindingType::Storage { read_only: i != 3 });
+                        let kernel = add(&mut pipes, gpu.spirv_kernel_reading(&words, &bindings), format!("16 bits {form} {:?} {rows} x {cols}", of[part]));
+                        made.push((key, kernel));
+                        kernel
+                    }))
+                })
+                .collect();
+            let halve = [0.0, 1.0].map(|tables| add(&mut pipes, gpu.kernel(&rounded::halve(), &[("ROW", f(d / 4)), ("TABLES", tables)]), "inputs to 16 bits".into()));
+            let sum = add(&mut pipes, gpu.kernel(rounded::SUM, &[("D", f(d)), ("USED", f(used))]), "the sum of 16-bit outputs".into());
+            (parts, halve, sum, [gate_form, down_form])
+        });
         let long = match many_units {
             Some(parts) => {
                 let many = crate::mma::way().many;
@@ -1101,6 +1200,15 @@ impl Qwen4 {
         // for runs of 5 to 8: with the run of 2's it took 1.48 ms for 1.28 in a checking run of 5
         // on the engine, and with the run of 4's, alone in kbench, 1.44 and 1.56 ms for 1.40 and
         // 1.47 in runs of 7 and 8 (results/writing.md, the ninth and tenth passes).
+        // Whether the layer whose jobs are made is one that a piece read in 16 bits (KEYHOLE_READ16, mma::rounded; `ROUNDED`) has in 16 bits.
+        let rounding = std::cell::Cell::new(false);
+        // A product's kernel for such a piece, where that is another than an exact piece's: in 16 bits, or nearly exact.
+        let fast_of = |half: Option<(usize, [u32; 3])>, near: Option<(usize, [u32; 3])>| half.filter(|_| rounding.get()).or(near);
+        // A product's kernels for long pieces, as a job has them.
+        let long_of = |exact: Option<(usize, [u32; 3])>, fast: Option<(usize, [u32; 3])>| -> Vec<(usize, usize, [u32; 3])> {
+            let upto = |most: usize, of: Option<(usize, [u32; 3])>| of.map(|(kernel, grid)| (most, kernel, grid));
+            [upto(if fast.is_some() { ROUNDED - 1 } else { usize::MAX }, exact), upto(usize::MAX, fast.filter(|_| exact.is_some()))].into_iter().flatten().collect()
+        };
         let prod_one = |pp: &Buffer, p: Product, w: &Buffer, x: &Buffer, y: &Buffer| Job {
             kernel: p.shapes[0].map_or(p.step, |s| s.0),
             bind: bind(p.shapes[0].map_or(p.step, |s| s.0), &[pp, w, x, y]),
@@ -1115,7 +1223,7 @@ impl Qwen4 {
                     let (kernel, grid) = p.shapes.get(i + 1).copied().flatten().unwrap_or((kernel, [t as u32, 256, lines.div_ceil(256) as u32]));
                     (most, kernel, grid)
                 });
-                runs.chain(p.mma.map(|(kernel, grid)| (usize::MAX, kernel, grid))).map(|(most, kernel, grid)| (most, kernel, bind(kernel, &[pp, w, x, y]), grid)).collect()
+                runs.chain(long_of(p.mma, fast_of(p.half, p.near))).map(|(most, kernel, grid)| (most, kernel, bind(kernel, &[pp, w, x, y]), grid)).collect()
             }),
             alt: None,
         };
@@ -1131,9 +1239,10 @@ impl Qwen4 {
             bytes: w.size(),
             batch: Some({
                 let mut runs: Vec<_> = p.runs.into_iter().filter(|run| run.0 > 0).collect();
-                if let Some((kernel, grid)) = p.mma {
+                let long = long_of(p.mma, fast_of(p.half, p.near));
+                if !long.is_empty() {
                     runs.last_mut().expect("a batch's kernel").0 = crate::mma::from() - 1;
-                    runs.push((usize::MAX, kernel, grid));
+                    runs.extend(long);
                 }
                 runs.into_iter().map(|(most, kernel, grid)| (most, kernel, bind(kernel, &[&params, w, x, y]), grid)).collect()
             }),
@@ -1200,11 +1309,12 @@ impl Qwen4 {
         // A mixer's jobs (its low-rank step, up product and output, then the short runs' kernel of the three in one if it
         // has one) with those jobs behind them for the pieces `mixed`'s kernels take: a long piece's the runs that its
         // kernel takes of the product (`has_long`: of mma::from() positions or more), the batch's the shorter ones of
-        // quants::MIXED_FROM positions or more. The product's and the output's own jobs are left the rest (`Job::not_for`).
-        let with_long = |mut jobs: Vec<Job>, mixed: super::quants::KMixed, has_long: bool, w: &Buffer, out: &Buffer| -> Vec<Job> {
+        // quants::MIXED_FROM positions or more. The product's and the output's own jobs are left the rest (`Job::not_for`): a piece read in 16 bits too,
+        // where the product has a kernel for it (`fast`).
+        let with_long = |mut jobs: Vec<Job>, mixed: super::quants::KMixed, (has_long, fast): (bool, bool), w: &Buffer, out: &Buffer| -> Vec<Job> {
             let short_of = if has_long { crate::mma::from() - 1 } else { usize::MAX }; // the longest run of the batch's
             let least = (super::quants::MIXED_FROM - 1).max(SHORT);
-            let taken = [mixed.batch.filter(|_| short_of > least).map(|kernel| (kernel, least, short_of)), mixed.long.filter(|_| has_long).map(|kernel| (kernel, short_of, usize::MAX))];
+            let taken = [mixed.batch.filter(|_| short_of > least).map(|kernel| (kernel, least, short_of)), mixed.long.filter(|_| has_long).map(|kernel| (kernel, short_of, if fast { ROUNDED - 1 } else { usize::MAX }))];
             for (kernel, least, most) in taken.into_iter().flatten() {
                 jobs = jobs.into_iter().enumerate().map(|(at, j)| if at == 1 || at == 2 { j.not_for(least, most) } else { j }).collect();
                 jobs.push(long_up(kernel, least, most, w, out));
@@ -1312,9 +1422,59 @@ impl Qwen4 {
                 .collect()
         };
         let but_turns = |j: Job| j.not_for(turns_past, usize::MAX);
+        // A long piece's numbers in 16 bits (`mixers16`): the down product's parts, the low-rank step's outputs; h, h′ and a token mixer's output beside those in
+        // f32, for the products that read them, and h′ of a pair's second piece. The normed streams take half of their own rows.
+        let past = ROUNDED - 1; // the runs past it are the pieces read in 16 bits
+        let in16 = read16.then(|| {
+            let of = |count: usize| gpu.storage((max * count * 2) as u64);
+            (gpu.storage((max * crate::mma::rounded::PARTS as usize * (low + inject) * 4) as u64), of(low), [of(d), of(d), of((values * dk).max(heads * dim))], of(d))
+        });
+        // h′ in 16 bits as the experts by expert take it, of each piece of a pair: made with h′, so that the experts' first kernels wait for nothing.
+        let experts16 = rounded_parts.is_some().then(|| [0, 1].map(|_| gpu.storage((max * d * 2) as u64)));
+        // The indexer's queries in 16 bits, and what the delta rule's prep leaves its walk.
+        let queries16 = scores16.map(|_| gpu.storage((max.next_multiple_of(16) * 4 * 128 * 2) as u64));
+        let between16 = delta16.map(|_| gpu.storage(crate::mma::delta16::chunks(max, held) as u64 * crate::mma::delta16::room(keys as u32, values as u32) as u64 * 16));
+        // A mixer of a long piece: its write-back `back` on `on`, its down product and low-rank step, its up product with the output into `out` and `halves`.
+        let mixer16 = |back: usize, on: &[&Buffer], kernels: [(usize, [u32; 3]); 2], weights: [&Buffer; 2], inject_w: &Buffer, out: &Buffer, halves: &Buffer| -> Vec<Job> {
+            let (c, a, ..) = in16.as_ref().expect("a long piece's rows in 16 bits");
+            let long = |(kernel, grid): (usize, [u32; 3]), on: BindGroup, w: &Buffer| Job { kernel, bind: on.clone(), grid: [1, 0, 0], per: Per::X, bytes: w.size(), batch: Some(vec![(past, kernel, on.clone(), [1, 0, 0]), (usize::MAX, kernel, on, grid)]), alt: None };
+            vec![
+                job(back, on, streams_, Per::PastBy(past, 1, 0)),
+                long(kernels[0], bind(kernels[0].0, &[&params, weights[0], &n, c]), weights[0]),
+                job(lowrank16.expect("the low-rank step's kernel"), &[&params, c, a, inject_w], [1, 1, 1], Per::PastBy(past, 1, 0)),
+                long(kernels[1], bind(kernels[1].0, &[&params, weights[1], a, out, &n, halves]), weights[1]),
+            ]
+        };
+        // Products' jobs whose long piece's kernel takes its input as 16-bit floats, where there is one: on those that the mixers left (`made`), else with the
+        // kernel before them that makes them.
+        let in_halves = |list: Vec<Job>, made: &mut Vec<Buffer>| -> Vec<Job> {
+            let Some((_, _, [h16, hm16, wide16], _)) = &in16 else { return list };
+            let twins = [(&h, h16, d), (&hm, hm16, d), (&o, wide16, values * dk), (&att, wide16, heads * dim)];
+            let mut out = vec![];
+            for mut j in list {
+                let last = j.batch.as_ref().and_then(|many| many.last()).filter(|last| last.0 == usize::MAX).cloned();
+                let swap = last.and_then(|(_, kernel, on, _)| {
+                    let (_, kernel, grid) = *halves_of.borrow().iter().find(|h| h.0 == kernel)?;
+                    let buffers = bound.borrow().get(&on)?.clone();
+                    let twin = *twins.iter().find(|t| *t.0 == buffers[2])?;
+                    Some((kernel, grid, buffers, twin))
+                });
+                if let Some((kernel, grid, buffers, (x, to, wide))) = swap {
+                    if !made.contains(x) {
+                        let halver = halvers.iter().find(|h| h.0 == wide).expect("a kernel for the width").1;
+                        out.push(job(halver, &[&params, x, to], [1, 1, 1], Per::PastBy(past, 1, 0)));
+                        made.push(x.clone());
+                    }
+                    *j.batch.as_mut().and_then(|many| many.last_mut()).expect("a long piece's kernel") = (usize::MAX, kernel, bind(kernel, &[&buffers[0], &buffers[1], to, &buffers[3]]), grid);
+                }
+                out.push(j);
+            }
+            out
+        };
         let (mut layer, mut routers, mut hist_at, mut hist_kept) = (vec![], vec![], (0, 0), None);
         let mut reads = vec![]; // [layer]: the weights its kernels up to the picks read, in their order (`WarmUp`)
         for l in 0..layers {
+            rounding.set(read16 && l >= crate::mma::rounded::first_layer());
             let mut read = vec![];
             let mut weights = |list: &[&str], typ| {
                 let turn = (list == ["attn_qkv_gate.weight"] && crate::kquants::Kq::dense(typ).is_some_and(turned)).then_some((qkvz, d));
@@ -1350,7 +1510,7 @@ impl Qwen4 {
                     let long = *attn_checked.get_or_insert_with(|| both(two, |i| fused_same([None, attn_up[i].mma], attn_long[i], &up)));
                     mixer.extend(twice(&|i| {
                         let three = vec![job(lowrank, &[&c, &a, &w_attn], threads(low + inject), Per::Y).long(), prod_one(&params, attn_up[i], &up, &a, &g_up).long(), job(combine, &[&n, &g_up, &h], threads(d), Per::Y).long()];
-                        with_long(three, long[i], attn_up[i].mma.is_some(), &up, &h)
+                        with_long(three, long[i], (attn_up[i].mma.is_some(), fast_of(attn_up[i].half, attn_up[i].near).is_some()), &up, &h)
                     }));
                     mixer.push(mixed(&params, fused_attn, &up, &w_attn, &h));
                 }
@@ -1362,9 +1522,15 @@ impl Qwen4 {
                             None => three.into(),
                             Some(runs) => three.into_iter().map(|j| j.but(runs)).chain([mixed_k(&params, runs, &up, &w_attn, &h)]).collect(),
                         };
-                        with_long(jobs, long[i], p[i].mma.is_some(), &up, &h)
+                        with_long(jobs, long[i], (p[i].mma.is_some(), fast_of(p[i].half, p[i].near).is_some()), &up, &h)
                     }))
                 }
+            }
+            let mut made: Vec<Buffer> = vec![]; // what this layer's kernels have left in 16 bits
+            if let (Some(kernels), Some(backs), true) = (mixers16[0], backs16, rounding.get() && l != ple_layer && mixer_turns.is_empty()) {
+                mixer = mixer.into_iter().map(|j| j.not_for(past, usize::MAX)).collect();
+                mixer.extend(mixer16(backs[(l > 0) as usize], &back, kernels, [&down, &up], &w_attn, &h, &in16.as_ref().expect("rows in 16 bits").2[0]));
+                made.push(h.clone());
             }
             read.extend([down, up]);
 
@@ -1407,6 +1573,9 @@ impl Qwen4 {
                     true => two_parts([&attn_q_by, &attn_kv_by], [q_t, kv_t], &attn_joined, [&in_w[0], &in_w[1]], &h, &qkv),
                     false => in_jobs,
                 };
+                // With `beside` the indexer runs before these jobs, so h as 16-bit floats is there for it only if the mixer made it, not they.
+                let mixed16 = made.contains(&h);
+                let in_jobs = in_halves(in_jobs, &mut made);
                 let (q_norm, k_norm) = (weights(&["attn_q_norm.weight"], gguf::F32)?, weights(&["attn_k_norm.weight"], gguf::F32)?);
                 let w_out = weights(&["attn_output.weight"], out_t)?;
                 // The indexer: its pooled keys are kept for every block, though it chooses nothing
@@ -1427,7 +1596,14 @@ impl Qwen4 {
                 // The keys and values share their buffers with the VRAM experts, which are sized
                 // once all else is loaded: the runs on them join then, at these places (below).
                 let mut at_prep = rest.len();
-                rest.push(prod(idx_in, &idx_w, &h, &iqk));
+                match idx16.filter(|_| if beside { mixed16 } else { made.contains(&h) }) {
+                    Some((kernel, grid)) => {
+                        let on = bind(kernel, &[&params, &idx_w, &in16.as_ref().expect("rows in 16 bits").2[0], &iqk]);
+                        rest.push(Job { kernel, bind: on.clone(), grid: [1, 0, 0], per: Per::X, bytes: idx_w.size(), batch: Some(vec![(past, kernel, on.clone(), [1, 0, 0]), (usize::MAX, kernel, on, grid)]), alt: None });
+                        rest.push(prod(idx_in, &idx_w, &h, &iqk).not_for(past, usize::MAX));
+                    }
+                    None => rest.push(prod(idx_in, &idx_w, &h, &iqk)),
+                }
                 rest.push(job(idx_prep, &[&params, &iqk, &idx_qnorm, &rope, &iq, &raw], [5, 1, 1], Per::Y));
                 rest.push(job(idx_pool, &[&params, &raw, &idx_knorm, &rope, &pooled], [1, 1, 1], Per::X));
                 match idx_scores_long {
@@ -1444,7 +1620,16 @@ impl Qwen4 {
                             }
                             None => job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Short),
                         });
-                        rest.push(job(long, &[&params, &iq, &pooled, &scores], [(score_row / k::LONG_WG) as u32, 1, 1], Per::LongBy(k::LONG_PER)));
+                        let (on, grid) = ([&params, &iq, &pooled, &scores], [(score_row / k::LONG_WG) as u32, 1, 1]);
+                        match (scores16.filter(|_| rounding.get()), &queries16) {
+                            // Not in the first layers: it moves one block in 3,000 of those that are chosen, and at the third layer that alone parts a read from the exact one.
+                            (Some((halve, units, per)), Some(q16)) => {
+                                rest.push(job(long, &on, grid, Per::LongUpto(k::LONG_PER, past)));
+                                rest.push(job(halve, &[&params, &iq, q16], [1, 1, 1], Per::PastBy(past, 16, 0)));
+                                rest.push(job(units, &[&params, q16, &pooled, &scores], [(score_row / 16) as u32, 1, 1], Per::PastBy(past, per, 0)));
+                            }
+                            _ => rest.push(job(long, &on, grid, Per::LongBy(k::LONG_PER))),
+                        }
                     }
                     None => rest.push(job(idx_scores, &[&params, &iq, &pooled, &scores], [(score_row / k::IDX_TILE) as u32, 1, 1], Per::Y)),
                 }
@@ -1459,7 +1644,7 @@ impl Qwen4 {
                     at_prep = rest.len();
                 }
                 late.push((l, at_prep, rest.len(), q_norm, k_norm, w_out.clone()));
-                rest.push(fixed(&attn_out_by, out_t, &w_out, &att, &y));
+                rest.extend(in_halves(vec![fixed(&attn_out_by, out_t, &w_out, &att, &y)], &mut made));
                 read.extend(in_w.into_iter().chain([idx_w, w_out]));
             } else {
                 let copy = match &lean {
@@ -1497,6 +1682,7 @@ impl Qwen4 {
                     true => two_parts([&linear_qkvz_by, &linear_ba_by], [qkvz_t, ba_t], &linear_joined, [&in_w[0], &in_w[1]], &h, &p),
                     false => in_jobs,
                 };
+                let in_jobs = in_halves(in_jobs, &mut made);
                 let w_conv = weights(&["ssm_conv1d.weight"], gguf::F32)?;
                 let (a_neg, dt, norm) = (weights(&["ssm_a"], gguf::F32)?, weights(&["ssm_dt.bias"], gguf::F32)?, weights(&["ssm_norm.weight"], gguf::F32)?);
                 let w_out = weights(&["ssm_out.weight"], out_t)?;
@@ -1533,14 +1719,23 @@ impl Qwen4 {
                     rest.push(job(chunks, &piece_in, heads, Per::Between(few, longest)));
                 }
                 if let Some((from, [prep, walk, norms])) = chunked {
-                    rest.push(job(prep, &[&params, &u, &p, &a_neg, &dt], [values as u32, 1, 1], Per::PastBy(from - 1, k::DELTA_CHUNK, held - 1)));
-                    rest.push(job(walk, &[&params, &u, &p, &s, &o], [(values * dk / k::DELTA_BLOCK) as u32, 1, 1], Per::Past(from - 1)));
+                    let fast = delta16.zip(between16.as_ref()).filter(|_| rounding.get());
+                    let (chunks, whole) = match fast {
+                        Some(_) => (Per::BetweenBy(from - 1, past, k::DELTA_CHUNK, held - 1), Per::Between(from - 1, past)),
+                        None => (Per::PastBy(from - 1, k::DELTA_CHUNK, held - 1), Per::Past(from - 1)),
+                    };
+                    rest.push(job(prep, &[&params, &u, &p, &a_neg, &dt], [values as u32, 1, 1], chunks));
+                    rest.push(job(walk, &[&params, &u, &p, &s, &o], [(values * dk / k::DELTA_BLOCK) as u32, 1, 1], whole));
+                    if let Some(((prep, walk, groups), between)) = fast {
+                        rest.push(job(prep, &[&params, &u, &p, &a_neg, &dt, between], [values as u32, 1, 1], Per::PastBy(past, k::DELTA_CHUNK, held - 1)));
+                        rest.push(job(walk, &[&params, &u, between, &s, &o], [groups, 1, 1], Per::Past(past)));
+                    }
                     rest.push(job(norms, &[&p, &norm, &o], [values as u32, 1, 1], Per::PastBy(from - 1, 1, 0)));
                 }
                 if fetches() {
                     rest.push(fetch_job(fetch_out, &w_out, FETCH_OUT));
                 }
-                rest.push(fixed(&linear_out_by, out_t, &w_out, &o, &y));
+                rest.extend(in_halves(vec![fixed(&linear_out_by, out_t, &w_out, &o, &y)], &mut made));
                 state.extend([window, s]);
                 // The delta rule's state is left out: which of its copies a run reads is known only when it runs.
                 read.extend(in_w.into_iter().chain([w_conv, w_out]));
@@ -1557,6 +1752,7 @@ impl Qwen4 {
             let turned = !mixer_turns.is_empty() && ffn_down_t == gguf::Q8_0;
             let back = [&x, &y, &w_attn, &ffn_norm, &n];
             let written = job2(after_mixer, &back, [streams_; 2], Per::Y);
+            let second = rest.len(); // where the second mixer's jobs begin
             rest.push(if turned { but_turns(written) } else { written });
             if fetches() {
                 rest.push(fetch_job(fetch, &router, usize::MAX));
@@ -1571,7 +1767,7 @@ impl Qwen4 {
                     let long = *ffn_checked.get_or_insert_with(|| both(two, |i| fused_same([None, up_iq4[i].mma], ffn_long[i], &up)));
                     rest.extend(twice(&|i| {
                         let three = vec![job(lowrank, &[&c, &a, &w_ffn], threads(low + inject), Per::Y).long(), prod_one(&params, up_iq4[i], &up, &a, &g_up).long(), job(combine, &[&n, &g_up, &hm], threads(d), Per::Y).long()];
-                        with_long(three, long[i], up_iq4[i].mma.is_some(), &up, &hm)
+                        with_long(three, long[i], (up_iq4[i].mma.is_some(), fast_of(up_iq4[i].half, up_iq4[i].near).is_some()), &up, &hm)
                     }));
                     rest.push(mixed(&params, fused_ffn, &up, &w_ffn, &hm));
                 }
@@ -1583,14 +1779,32 @@ impl Qwen4 {
                             None => three.into(),
                             Some(runs) => three.into_iter().map(|j| j.but(runs)).chain([mixed_k(&params, runs, &up, &w_ffn, &hm)]).collect(),
                         };
-                        with_long(jobs, long[i], p[i].mma.is_some(), &up, &hm)
+                        with_long(jobs, long[i], (p[i].mma.is_some(), fast_of(p[i].half, p[i].near).is_some()), &up, &hm)
                     }))
                 }
             }
-            rest.push(prod(route, &router, &hm, &route_out));
+            if let (Some(kernels), Some(backs), true) = (mixers16[1], backs16, rounding.get() && mixer_turns.is_empty()) {
+                let jobs = rest.split_off(second);
+                rest.extend(jobs.into_iter().map(|j| if j.kernel == fetch { j } else { j.not_for(past, usize::MAX) }));
+                rest.extend(mixer16(backs[2], &back, kernels, [&down, &up], &w_ffn, &hm, &in16.as_ref().expect("rows in 16 bits").2[1]));
+                made.push(hm.clone());
+            }
+            if let (Some((_, halve, ..)), Some(x16), true) = (rounded_parts.as_ref().filter(|p| p.0[l].is_some()), &experts16, rounding.get()) {
+                rest.push(job(halve[looked(l, 0) as usize], &[&params, &hm, &x16[0]], [1, 1, 1], Per::PastBy(past, 1, 0)));
+            }
+            match route16.filter(|_| made.contains(&hm)) {
+                Some(kernels) => {
+                    let (kernel, grid) = kernels[halved as usize];
+                    let on = bind(kernel, &[&params, &router, &in16.as_ref().expect("rows in 16 bits").2[1], &route_out]);
+                    rest.push(Job { kernel, bind: on.clone(), grid: [1, 0, 0], per: Per::X, bytes: router.size(), batch: Some(vec![(past, kernel, on.clone(), [1, 0, 0]), (usize::MAX, kernel, on, grid)]), alt: None });
+                    rest.push(prod(route, &router, &hm, &route_out).not_for(past, usize::MAX));
+                }
+                None => rest.push(prod(route, &router, &hm, &route_out)),
+            }
             // The shared expert runs behind the picks, with the VRAM experts: the picks are all
             // the CPU waits for, and its experts (and their reads) are the longer way round.
-            let mut shared = vec![fixed(&shared_in_by, gu_t, &shared_gu, &hm, &gu)];
+            let mut shared = in_halves(vec![fixed(&shared_in_by, gu_t, &shared_gu, &hm, &gu)], &mut made);
+            let activation_at = shared.len();
             match down_t {
                 gguf::Q8_0 => shared.extend(twice(&|i| {
                     let (activation, down_out) = (job(swiglu, &[&gu, &act], threads(ff), Per::Y), prod_one(&params, shared_out[i], &shared_down, &act, &fsh));
@@ -1606,7 +1820,7 @@ impl Qwen4 {
                 mixer.push(fetch_job(fetch_in, &input_w, FETCH_IN));
             }
             let sent = send.zip(long_x.as_ref()).map(|(send, lx)| job(send, &[&params, &hm, &lx.host[0].0], [super::batch::send_groups(false), 1, 1], Per::None));
-            layer.push(Layer { mixer, rest, vram: shared, guess: vec![], send: sent.into_iter().collect(), hand: None });
+            layer.push(Layer { mixer, rest, vram: shared, shared: activation_at, guess: vec![], send: sent.into_iter().collect(), hand: None });
             read.extend([down, up, router.clone()]);
             reads.push(read);
             routers.push((route, router));
@@ -1635,6 +1849,7 @@ impl Qwen4 {
         let mut global = |name: &str, typ| load(&g, &mut file, &gpu, &[name.to_string()], typ);
         let (out_norm, down, up) = (global("output_hc_norm.weight", gguf::F32)?, global("output_hc_down.weight", out_down_t)?, global("output_hc_up.weight", out_up_t)?);
         let w_output = global("output.weight", logits_k.map_or(gguf::Q8_0, |(kind, _)| kind.typ()))?;
+        rounding.set(false); // the output's products are of the positions that write
         let logits_job = |x: &Buffer, y: &Buffer| logits_k.map_or_else(|| prod(logits, &w_output, x, y), |(_, p)| kjob(p, &w_output, x, y)); // of unsloth's files in a K-quant
         if let Some(lora) = &g.lora {
             println!("{}", lora.said()?); // every tensor is read: each the adapter names must have been merged
@@ -2406,6 +2621,9 @@ impl Qwen4 {
             short_from: if set.many.shapes().is_some_and(|s| kq_experts.is_some() && s.iter().all(|s| s.alt > 0)) { batch::KQ_BY_EXPERT_FROM } else { [batch::BY_EXPERT_FROM; 2] },
             // kquant_many's price, where its kernels take every long piece's experts (no units' kernels in their place).
             pair_price: (kq_experts.is_some() && set.many.shapes().is_some() && !units_take_experts).then_some(crate::kquant_many::PAIR_MS),
+            rounded: None,
+            beside: (swiglu_beside, gpu.bind(&pipes[swiglu_beside], &[&gu, &act, &g_up])),
+            shared: Default::default(),
             whole: false,
             room: room_now,
             slots: slots_now,
@@ -2443,6 +2661,12 @@ impl Qwen4 {
                     if let Some(lx) = &long_x {
                         own.push((&lx.host[0].0, &lx.host[1].0));
                     }
+                    if let Some((_, _, [_, hm16, _], second)) = &in16 {
+                        own.push((hm16, second)); // read behind the picks, as h′
+                    }
+                    if let Some([first, second]) = &experts16 {
+                        own.push((first, second));
+                    }
                     let layer_mask = wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &mask, offset: l as u64 * MASKS, size: wgpu::BufferSize::new(MASK) });
                     let entries = [route2.as_entire_binding(), picked2.as_entire_binding(), slots[l].as_entire_binding(), routed2.as_entire_binding(), layer_mask, rule.as_entire_binding()];
                     let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| wgpu::BindGroupEntry { binding: i as u32, resource }).collect();
@@ -2455,7 +2679,7 @@ impl Qwen4 {
                             })
                             .collect()
                     };
-                    Layer { mixer: on(&jobs.mixer), rest: on(&jobs.rest), vram: on(&jobs.vram), guess: on(&jobs.guess), send: on(&jobs.send), hand: None }
+                    Layer { mixer: on(&jobs.mixer), rest: on(&jobs.rest), vram: on(&jobs.vram), shared: jobs.shared, guess: on(&jobs.guess), send: on(&jobs.send), hand: None }
                 })
                 .collect();
             let on2 = |l: usize, w: &Buffer| {
@@ -2491,6 +2715,23 @@ impl Qwen4 {
                 },
                 cpu_in: cpu_in2.as_ref().map(|(sum2, _, _, at)| (sum2.clone(), *at)),
             })
+        });
+        // The 16-bit chain's inputs and activations, and its bindings for each piece of a pair, each place of the weights and each layer.
+        let mut grouped = grouped;
+        grouped.rounded = rounded_parts.map(|(parts, _, sum, forms)| {
+            // Twice the pairs of a round in 32 bits: as 16-bit floats their outputs take the same room.
+            let pairs = 2 * room;
+            let h16 = gpu.storage((pairs * ff * 2) as u64);
+            let (columns, columns_down, xrow) = (floats(4 * pairs), floats(4 * pairs), floats(pairs));
+            let same = gpu.weights(&slot_bytes(&(0..pairs as u32).collect::<Vec<u32>>()));
+            // Each piece of a pair: its picks' weights and its h′.
+            let pieces: Vec<(Buffer, Buffer)> = std::iter::once(picked.clone()).chain(pair.as_ref().map(|pair| pair.picked.clone())).zip(experts16.clone().expect("the experts' inputs")).collect();
+            let sums = pieces.iter().map(|(picked, _)| gpu.bind(&pipes[sum], &[&grouped.take, picked, &n, &moe_gpu])).collect();
+            let on = |x16: &Buffer, w: &dyn Fn(usize) -> Buffer| -> Vec<Option<[BindGroup; 2]>> { parts.iter().enumerate().map(|(l, parts)| parts.map(|parts| [gpu.bind(&pipes[parts[0]], &[&columns, &w(l), x16, &h16, &xrow]), gpu.bind(&pipes[parts[1]], &[&columns_down, &w(l), &h16, &n, &same])])).collect() };
+            let binds = pieces.iter().map(|(_, x16)| [on(x16, &|l| hot_buffers[l].clone()), on(x16, &|_| p.clone()), on(x16, &|_| scores.clone())]).collect();
+            // A workgroup of the first kernel makes 32 rows of gate and the same of up.
+            let tiles = [ff / (forms[0].rt as usize / 2), d / forms[1].rt as usize].map(|t| [t as u32, 1]);
+            batch::Rounded { first: crate::mma::rounded::first_layer(), costs: crate::mma::rounded::costs(), sparse: (0..layers).map(|l| packing_of(l, "attn_q.weight").is_some()).collect(), parts, binds, sum: (sum, sums), columns, columns_down, xrow, column: forms.map(|form| form.pt as usize), tiles, beside: gpu.bind(&pipes[swiglu_beside], &[&gu, &act, &h16]) }
         });
         // The hot set goes to VRAM through RAM, 16 experts a time; then RAM gets what a cache
         // would hold after the warm-up, oldest first so that its own order of eviction is right.
@@ -2626,6 +2867,9 @@ impl Qwen4 {
             moves: BY_MODE,
             recent: tiers::Recent::new(layers * experts, tiers::HALF),
             by_worth,
+            copy_asked: vec![0; layers * experts],
+            copies_now: 0,
+            keeps_copies: false,
             written: vec![0; layers * experts],
             seeded: vec![0; layers * experts],
             written_first: std::env::var_os("KEYHOLE_WRITTEN").map_or(true, |v| v != "0"),
@@ -2673,6 +2917,7 @@ impl Qwen4 {
             moved_room,
             copier,
             copying: vec![],
+            zeros: Default::default(),
             many: vec![],
             no_wait: false,
             wanted: 1,
@@ -2748,6 +2993,8 @@ impl Qwen4 {
             raw_ring,
             went_back: usize::MAX,
             checkpoints: vec![],
+            read16,
+            fast: false,
             pinned: [None; keep::STAYS],
             spare: vec![],
             logits_buffer,

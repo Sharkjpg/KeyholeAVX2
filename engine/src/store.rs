@@ -408,6 +408,7 @@ pub struct Store {
     came: Vec<u8>,      // slot -> of an expert on its way, a bit for each matrix whose read is done
     formed: Vec<bool>,  // slot -> the caller has put its expert into a form of its own (`form`)
     now: u64,
+    copied_last: u64, // the last copy's place in the order they go in (`keeps_copies`)
     worth: Option<Worth>, // `keep_by_worth`: who makes room; None, the one unused the longest
     /// `quiet`: kept by worth, `ask`, `get` and their reads count no use, and hold what they name
     /// as if read ahead; only `touch` and `count_unheld` count.
@@ -765,6 +766,7 @@ impl Store {
             came: vec![0; slots],
             formed: vec![false; slots],
             now: 0,
+            copied_last: 0,
             worth: None,
             quiet: false,
             read_ahead: [0; 2],

@@ -95,6 +95,11 @@ pub trait Model {
     /// Said before a call of `batch_on`: the tokens of the call after it, for a model that reads ahead for them.
     fn batch_next(&mut self, _tokens: &[u32]) {}
 
+    /// Whether long prompts are read in 16 bits (KEYHOLE_READ16, crate::mma::rounded): the context is then not what an exact read leaves.
+    fn rounds(&self) -> bool {
+        false
+    }
+
     /// Forgets the context, and whatever else a reply depends on; how many experts were read back for that.
     fn restart(&mut self) -> io::Result<usize> {
         self.rewind(0);

@@ -193,12 +193,12 @@ try {
 
     // 4. A serve: the app's start of the file, flag for flag, the engine's lines on the command's own output, without the
     // app's switches; the parts that are not here said; asked to stop, the engine ends and the status is 0.
-    let r = run(["serve", IQ4, "--ctx", "8192", "--repetition-penalty", "1.05", "--drop-old-thinking"]);
+    let r = run(["serve", IQ4, "--ctx", "8192", "--repetition-penalty", "1.05", "--drop-old-thinking", "--faster-reading"]);
     await until(answers, "the engine's answer");
     const [first] = fs.readFileSync(seen, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual([first.args[0], first.args.slice(-4)], [path.join(folder, "Qwen4-35B-A3B-UD-GGUF", `${IQ4}-00001-of-00002.gguf`), ["--port", String(port), "--ctx", "8192"]]);
     assert.deepEqual([first.env.KEYHOLE_SAMPLING, first.env.KEYHOLE_PARK, first.env.KEYHOLE_HEAD_SEEN, first.env.KEYHOLE_TURNS, first.env.KEYHOLE_TIMES], ["model", "2", "0", undefined, undefined]);
-    assert.deepEqual([first.env.KEYHOLE_PRESENCE_PENALTY, first.env.KEYHOLE_REPETITION_PENALTY, first.env.KEYHOLE_PRESERVE_THINKING], [undefined, "1.05", "0"]);
+    assert.deepEqual([first.env.KEYHOLE_PRESENCE_PENALTY, first.env.KEYHOLE_REPETITION_PENALTY, first.env.KEYHOLE_PRESERVE_THINKING, first.env.KEYHOLE_READ16], [undefined, "1.05", "0", "1"]);
     r.child.stdin.write("\n");
     assert.deepEqual([await r.ended, alive(first.pid)], [0, false]);
     assert.ok(r.out.includes("serving ") && r.err.includes("the engine stops as asked"), r.out + r.err);

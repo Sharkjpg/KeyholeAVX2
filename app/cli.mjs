@@ -66,6 +66,7 @@ async function run(command, name, flags, on, own) {
     if (trouble) say(trouble.says);
     if (lan && !kept.get().lanKey) kept.set({ lanKey: null }); // one is made, and kept for the next start
     if (on.has("--drop-old-thinking")) flags.KEYHOLE_PRESERVE_THINKING = "0";
+    if (on.has("--faster-reading")) flags.KEYHOLE_READ16 = "1";
     const given = { flags, settings: { ...kept.get(), ...(lan && { lan }) }, absent: kept.absent(), loads: loadsKept(kept.file), pc: command.pc ? await (await import("./pc.mjs")).parts() : null };
     return (await import(`./cli/${command.name}.mjs`))[command.name](name, given, how);
 }

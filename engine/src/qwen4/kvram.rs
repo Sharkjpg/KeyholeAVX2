@@ -588,11 +588,12 @@ pub(super) fn rest(kv: Option<&KvRam>, gpu: &Gpu, pass: &mut impl super::encode:
     }
     pass.run(pipes, &rest[..at.prep], count);
     pass.run(pipes, &rest[at.prep + 1..at.attend], count);
-    if count <= kv.part {
-        pass.run(pipes, &rest[cache..after], count);
+    let run = positions(count); // the attention is the same for a piece read in 16 bits (`ROUNDED`)
+    if run <= kv.part {
+        pass.run(pipes, &rest[cache..after], run);
     } else {
-        kv.write_parts(gpu, who, pos, count);
-        for (jobs, n) in kv.in_parts(who, at.a, count) {
+        kv.write_parts(gpu, who, pos, run);
+        for (jobs, n) in kv.in_parts(who, at.a, run) {
             pass.run(pipes, jobs, n);
         }
     }

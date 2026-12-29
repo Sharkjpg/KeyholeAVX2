@@ -115,11 +115,12 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
  *  checked, built in or the defaults): its title, its text in Markdown, and the link that opens GitHub's form for a new
  *  issue with both filled in. `own`: the name of a file of one's own measured (`measurable`), whose numbers stand beside
  *  no reference and which the report says do not compare with the table's; never its path. `headless`: NemoChonk-Nano's reply was
- *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so. */
-export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false }) {
+ *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so. `fast`: measured with
+ *  Faster reading, which the title and the text say, for the reference PC's numbers are exact mode's. */
+export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false }) {
     const start = STARTS.find(s => s.word === word), ref = own ? null : REFERENCE.words[word], file = own ?? start?.file.id ?? word, { experts, nemo } = testOf(word);
     const short = own ? `${own} (own file)` : file.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ");
-    const title = `Benchmark: ${pc?.gpu?.name ?? "a PC"}, ${short}, Keyhole ${VERSION}`;
+    const title = `Benchmark: ${pc?.gpu?.name ?? "a PC"}, ${short}${fast ? ", Faster reading" : ""}, Keyhole ${VERSION}`;
     const row = (what, mine, theirs, places = 1) => `| ${what} | **${num(mine, places)}** | ${ref ? num(theirs, places) : "–"} |`;
     const text = [
         `Measured with the app's "Measure this PC" (the README's test: the file as the app starts it, a context of ${CTX.toLocaleString("en-US")}).`,
@@ -133,12 +134,12 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         row(`A long read, ${num(LONG_TOKENS, 0)} tokens, tok/s`, got.long, ref?.long),
         row(`Experts in VRAM, of ${num(experts, 0)}`, got.vram, ref?.vram, 0),
         "",
-        `- Keyhole ${VERSION}, ${file}, exact`,
+        `- Keyhole ${VERSION}, ${file}, ${fast ? "with Faster reading (experimental): prompts read in 16 bits" : "exact"}`,
         ...(own ? ["- A file of one's own, not one of the app's catalog: its numbers do not compare with the reference PC's, nor with the table of docs/benchmarks.md"] : []),
         `- This PC: ${pcLine(pc)}${ram ? `; ${ram} GB of RAM locked for experts` : ""}`,
         `- Settings beyond the app's own: ${extra.length ? extra.join(", ") : "none"}`,
         ...(shapes ? [`- Kernel shapes: ${shapes.words}`] : []),
-        `- The reference PC: ${REFERENCE.pc}${ref ? `, Keyhole ${ref.version}` : ""} (docs/benchmarks.md)`,
+        `- The reference PC: ${REFERENCE.pc}${ref ? `, Keyhole ${ref.version}` : ""} (docs/benchmarks.md)${fast ? ", in exact mode" : ""}`,
         ...(why.length ? ["", "**Where the time goes**, from the same runs:", "", ...why.map(line => `- ${line}`)] : []),
     ].join("\n");
     return { title, text, url: issueForm("benchmark.md", title, [text]).url };
@@ -256,14 +257,14 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             // An integrated GPU's bytes are the driver's budget of the PC's RAM (app/pc.mjs), other programs' part out of it
             // already: the rules on a card's own memory are not for it.
             const shared = parts?.gpu?.integrated === true;
-            const headless = headlessOf(a.pass, made, own, v.env, test.nemo);
+            const headless = headlessOf(a.pass, made, own, v.env, test.nemo), fast = /^\s*long prompts are read in 16 bits/m.test(first); // Faster reading, where the card can
             const told = verdict({ got, ref: REFERENCE.words[word] ?? null, write, card: shared ? null : card, others: shared ? null : otherVram, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
             const why = where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
-            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(test.edition && { edition: test.edition }), got, limit: told.limit };
-            const before = results.last(word, test.edition);
+            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(test.edition && { edition: test.edition }), ...(fast && { fast }), got, limit: told.limit };
+            const before = results.last(word, test.edition, fast);
             try { results.add(entry); } catch (e) { say(`bench: the result was not kept (${e.code ?? e.message})`); }
             Object.assign(job, { state: "done", since: Date.now(), step: "", got, verdict: told, where: why, before, changed: since(entry, before),
-                report: report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first, runEnv), own: own?.name ?? null, headless: !!headless }) });
+                report: report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first, runEnv), own: own?.name ?? null, headless: !!headless, fast }) });
             say(`bench: ${job.file} wrote ${got.writing} tok/s (${got.pass ?? "?"} tokens a pass), read the prompt at ${got.prompt}, the pieces at ${got.tool}, the long prompt at ${got.long}; ${got.vram} experts in VRAM. ${told.line}`);
         } catch (e) {
             Object.assign(job, { state: abort.signal.aborted ? "stopped" : "error", since: Date.now(), step: "", error: abort.signal.aborted ? "" : e.message });
@@ -323,7 +324,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
 
 const day = at => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 /** A result kept (history.mjs), in a sentence: the card's line before a measurement. */
-export const keptLine = e => `Last measured ${day(e.at)}: writing ${e.got.writing.toFixed(1)} tok/s (Keyhole ${e.version}${e.driver ? `, driver ${e.driver}` : ""}).`;
+export const keptLine = e => `Last measured ${day(e.at)}: writing ${e.got.writing.toFixed(1)} tok/s (Keyhole ${e.version}${e.fast ? ", Faster reading" : ""}${e.driver ? `, driver ${e.driver}` : ""}).`;
 
 /** The last result kept for the same file before this measurement and what changed since, in a sentence (the card's line
  *  after it, and the terminal's); "" where none was kept. */

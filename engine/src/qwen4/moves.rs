@@ -1144,11 +1144,15 @@ impl Qwen4 {
         if let Some(t) = &mut self.times {
             t.drafting[5] += t0.elapsed().as_secs_f64();
         }
-        let experts = self.experts;
+        let (experts, kept) = (self.experts, self.copies_kept());
         let mut layers = vec![];
-        for (up, slot) in now.into_iter().flat_map(|c| c.ups) {
+        for (batch, (up, slot)) in now.into_iter().flat_map(|c| c.ups.into_iter().map(move |one| (c.batch, one))) {
             self.slot[up as usize] = slot;
-            self.store.give(up); // pinned since `trade_plan`
+            // Pinned since `trade_plan`.
+            match batch && kept {
+                true => self.store.stays_copy(up, true),
+                false => self.store.give(up),
+            }
             layers.push(up as usize / experts);
         }
         (layers.sort(), layers.dedup());
@@ -1230,7 +1234,8 @@ impl Qwen4 {
         let mut done: Vec<u32> = ids.iter().copied().chain(left).chain(through).filter(|&id| self.slot[id as usize] == NONE && !coming.contains(&id)).collect();
         done.sort_by_key(|&id| (std::cmp::Reverse(uses[id as usize % experts]), id));
         done.dedup(); // a pair's: an expert both pieces used comes once
-        let keep = (self.store.slots.saturating_sub(2 * experts) / layers).min(done.len());
+        // Where RAM has room for all that VRAM lacks, all of them stay.
+        let keep = if self.copies_kept() { done.len() } else { (self.store.slots.saturating_sub(2 * experts) / layers).min(done.len()) };
         let back: Vec<u32> = done[..keep].iter().copied().filter(|&id| !self.store.holds(id)).collect();
         self.store.prefetch(&back)?;
         self.store.age(&done[keep..]);
@@ -1261,6 +1266,7 @@ impl Qwen4 {
         if let Some(p) = self.pieces.as_mut().filter(|p| p.armed) {
             p.spent[3] += (t1 - t0).as_secs_f64();
         }
+        let kept = self.copies_kept();
         // Packed by `Pieces`' thread (`pack_on_thread`): each stays in RAM, pinned, until it has.
         let threaded = by_engine && self.pieces.as_ref().is_some_and(|p| p.long) && pack_on_thread() && !self.store.kinds.is_empty();
         if threaded {
@@ -1292,9 +1298,15 @@ impl Qwen4 {
             for &(up, down) in pairs {
                 let (up, down) = (l * experts + up, l * experts + down);
                 (self.slot[up], self.slot[down]) = (self.slot[down], NONE);
-                if !threaded {
-                    self.store.give(up as u32);
+                match (threaded, kept) {
+                    (true, _) => {}
+                    (_, true) => self.store.stays_copy(up as u32, true),
+                    _ => self.store.give(up as u32),
                 }
+            }
+            if kept {
+                let left: Vec<u32> = pairs.iter().map(|&(_, down)| (l * experts + down) as u32).collect();
+                self.store.touch(&left); // a copy no more, where RAM has it: it stays
             }
         }
         if threaded {
@@ -1355,6 +1367,7 @@ impl Qwen4 {
     /// the thread where it has not packed them yet. The points follow from the calls alone, so RAM
     /// holds the same experts whatever the thread's speed.
     pub(super) fn pieces_gives(&mut self, all: bool) {
+        let kept = self.copies_kept();
         let Some(p) = self.pieces.as_mut() else { return };
         let cut = if all { p.given } else { p.cut };
         while p.pending.front().is_some_and(|&(job, _)| job <= cut) {
@@ -1370,6 +1383,7 @@ impl Qwen4 {
             let held: Vec<u32> = ups.into_iter().filter(|&up| self.store.holds(up)).collect();
             for up in held {
                 match self.slot[up as usize] != NONE {
+                    true if kept => self.store.stays_copy(up, true),
                     true => self.store.give(up),
                     false => self.store.unpin(up),
                 }
@@ -1479,6 +1493,10 @@ impl Qwen4 {
             plan.copies.push((l, slot, k));
             plan.arrive.push((up, slot));
             self.slot[down] = NONE;
+        }
+        if self.copies_kept() {
+            let left: Vec<u32> = pairs.iter().map(|&(_, down)| (l * experts + down) as u32).collect();
+            self.store.touch(&left); // a copy no more, where RAM has it: it stays
         }
         self.gpu.queue.write_buffer(&self.slots[l], 0, &slot_bytes(&self.slot[l * experts..][..experts]));
         let copier = self.copier.as_ref().expect("moves that arrive late have the copy engine (`late_on`)");

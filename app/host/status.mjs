@@ -17,7 +17,7 @@ const rx = (raw, ...parts) => new RegExp(String.raw(raw, ...parts));
 
 export function reader(log, effort, take = null) {
     const s = { model: "", mode: "", head: "", state: "", now: "", speed: "", used: 0, last: "", note: "" };
-    const n = { requests: 0, run: 0, kept: 0, read: 0, written: 0, wrote: 0, caps: 0, told: 0, tiers: [0, 0, 0, 0], stands: false, lean: false, lora: "", prompt: 0, mtp: null, ple: null, repacked: 0,
+    const n = { requests: 0, run: 0, kept: 0, read: 0, written: 0, wrote: 0, caps: 0, told: 0, tiers: [0, 0, 0, 0], stands: false, lean: false, fast: false, lora: "", prompt: 0, mtp: null, ple: null, repacked: 0,
         passes: 0, drafted: 0, made: 0, held: 0, bands: {}, speeds: [], last: null, peakWrite: 0, peakRead: 0, lastWrite: null,
         kinds: [[0, 0], [0, 0], [0, 0]], kindLast: [null, null, null], kindBest: [0, 0, 0] };
     let live = { id: "", reading: 0, left: null, written: 0 }, pace = { id: "", points: [] };
@@ -41,6 +41,7 @@ export function reader(log, effort, take = null) {
         [/^the GPU is opened as wgpu opens it/, () => { note("The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units"); }],
         [/writing with the head: at most (\d+) drafts a pass|^\s*drafting head: at most (\d+) tokens a pass/, m => { s.head = `on, up to ${m[1] ?? m[2]} drafts a pass`; }],
         [/^\s*KEYHOLE_IQ4:/, () => { n.lean = true; }],
+        [/^\s*long prompts are read in 16 bits/, () => { n.fast = true; }], // Faster reading, on a card that can (engine/src/cli/chat.rs)
         [/^KEYHOLE_LORA: \d+ tensors merged from (.+?): ranks? /, m => { n.lora = m[1].split(/[\\/]/).pop().replace(/\.gguf$/i, ""); }],
         // The drafting head a start chose with --mtp or --no-mtp (engine/src/qwen4/mtp.rs): its mode, its file and packing;
         // off; or why it writes without one, which is a note too.
@@ -140,9 +141,9 @@ export function reader(log, effort, take = null) {
         },
         view() {
             const share = i => Math.round(n.tiers[i] / n.told);
-            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && `MTP ${s.head}`, `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
+            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? ", faster reading (experimental)" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && `MTP ${s.head}`, `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
             // counts: the rows' figures as numbers, for the side bar's panel to say them short
-            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean,
+            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean, fast: n.fast,
                 head: s.head, lora: n.lora, mtp: n.mtp, ple: n.ple, repacked: n.repacked, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, speeds: n.speeds,
                 session: n.wrote ? n.written / n.wrote : null, read: n.read ? n.run / n.read : null, lastRead: s.readRate ?? null, peakRead: n.peakRead || null, peakWrite: n.peakWrite || null, perPass: n.passes ? n.drafted / n.passes : null, keptShare: n.made ? n.held / n.made : null,
                 lastWrite: n.lastWrite, kinds: { session: n.kinds.map(([tokens, seconds]) => (seconds > 0 ? tokens / seconds : null)), last: [...n.kindLast], best: n.kindBest.map(v => v || null) },

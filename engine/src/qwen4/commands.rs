@@ -807,6 +807,68 @@ fn dump_attention(m: &Qwen4, dir: &Path, end: usize, count: usize) -> io::Result
     Ok(())
 }
 
+/// KEYHOLE_SCORE=FILE (a measurement's tool): the prompt read 2,048 tokens a call, and at every position that KEYHOLE_SCORE_EVERY asks for how likely the
+/// model held the text's own next token: FILE has [position, the log of that token's share, the most likely token, the log of its share] of each, f64.
+/// KEYHOLE_SCORE_LOGITS=FILE: every fourth of those positions' logits, written there where there is no such file, else held against (the KL, a fifth number).
+/// KEYHOLE_SCORE_LAST=N: the last N positions in calls of 496, which a read in 16 bits takes exactly (mma::from).
+/// KEYHOLE_SCORE_SKIP=N: the first N positions read as a server reads them, and nothing asked there: the end of a long prompt.
+fn score(m: &mut Qwen4, prompt: &[u32], out: &Path) -> io::Result<Vec<f32>> {
+    use std::io::{Read, Write};
+    let (every, vocab) = (super::batch::score_every(), m.vocab);
+    let kept = std::env::var_os("KEYHOLE_SCORE_LOGITS").map(|p| Path::new(&p).to_path_buf());
+    let theirs = kept.as_ref().filter(|p| p.exists());
+    let (mut read, mut write) = (theirs.map(std::fs::File::open).transpose()?, kept.as_ref().filter(|_| theirs.is_none()).map(std::fs::File::create).transpose()?);
+    let (mut rows, mut last) = (vec![], vec![]);
+    let last_of = std::env::var("KEYHOLE_SCORE_LAST").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let (early, late) = prompt.split_at(prompt.len() - last_of.min(prompt.len()));
+    let mut start = std::env::var("KEYHOLE_SCORE_SKIP").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(early.len());
+    for (i, chunk) in early[..start].chunks(2 * m.most()).enumerate() {
+        m.batch_next(&early[((i + 1) * 2 * m.most()).min(start)..start]);
+        m.batch_on(chunk)?;
+    }
+    let early = &early[start..];
+    for chunk in early.chunks(2048).chain(late.chunks(496)) {
+        let from = start;
+        start += chunk.len();
+        let all = m.batch(chunk, true)?;
+        assert_eq!(all.len(), chunk.len().div_ceil(every) * vocab, "a run that begins between two of the positions asked for");
+        // The kept logits of this call's positions, one in four of them.
+        let some: Vec<usize> = (0..all.len() / vocab).step_by(4).collect();
+        let mut held = vec![0f32; if read.is_some() { some.len() * vocab } else { 0 }];
+        if let Some(file) = &mut read {
+            let bytes = unsafe { std::slice::from_raw_parts_mut(held.as_mut_ptr() as *mut u8, held.len() * 4) }; // Safety: every f32's bytes may be any
+            file.read_exact(bytes)?;
+        }
+        if let Some(file) = &mut write {
+            for &i in &some {
+                let row = &all[i * vocab..][..vocab];
+                file.write_all(unsafe { std::slice::from_raw_parts(row.as_ptr() as *const u8, vocab * 4) })?; // Safety: an f32's bytes
+            }
+        }
+        let count = all.len() / vocab;
+        let one = |i: usize| -> [f64; 5] {
+            let (at, row) = (from + i * every, &all[i * vocab..][..vocab]);
+            let top = row.iter().cloned().fold(f32::MIN, f32::max) as f64;
+            let norm = top + row.iter().map(|&v| (v as f64 - top).exp()).sum::<f64>().ln();
+            let next = prompt.get(at + 1).map_or(f64::NAN, |&t| row[t as usize] as f64 - norm);
+            let far = if !held.is_empty() && i % 4 == 0 { kl(&held[i / 4 * vocab..][..vocab], row).0 } else { f64::NAN };
+            [at as f64, next, most_likely(row) as f64, top - norm, far]
+        };
+        let threads = 8;
+        let done: Vec<Vec<[f64; 5]>> = std::thread::scope(|s| {
+            let made: Vec<_> = (0..threads).map(|k| s.spawn(move || (k * count / threads..(k + 1) * count / threads).map(one).collect())).collect();
+            made.into_iter().map(|t| t.join().expect("a thread of the scores")).collect()
+        });
+        rows.extend(done.into_iter().flatten());
+        last = all[all.len() - vocab..].to_vec();
+    }
+    std::fs::write(out, rows.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?;
+    let mean = |of: &dyn Fn(&[f64; 5]) -> f64| { let v: Vec<f64> = rows.iter().map(of).filter(|v| !v.is_nan()).collect(); (v.iter().sum::<f64>() / v.len().max(1) as f64, v.len()) };
+    let ((next, n), (far, of)) = (mean(&|r| -r[1]), mean(&|r| r[4]));
+    println!("the text's own next token at {n} positions: {next:.5} nats a token; KL from the kept logits {far:.3e} at {of}");
+    Ok(last)
+}
+
 fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usize, learn: Option<&Path>) -> io::Result<()> {
     let prompt: Vec<u32> = std::fs::read(prompt)?.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
     assert!(!prompt.is_empty(), "the prompt is empty");
@@ -886,7 +948,10 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
                 })?;
             }
         } else {
-            logits = m.batch(&prompt[at..at + n], false)?;
+            logits = match std::env::var_os("KEYHOLE_SCORE") {
+                Some(out) => score(&mut m, &prompt, Path::new(&out))?,
+                None => m.batch(&prompt[at..at + n], false)?,
+            };
         }
         let s = t.elapsed().as_secs_f64();
         if calls.len() > 1 {
@@ -1015,10 +1080,16 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
         Saved { prompt: prompt.clone(), written: written.clone(), logits: all.clone() }.write(&path, m.vocab)?;
     }
     if let Some(f) = follow.as_ref().filter(|f| !f.logits.is_empty()) {
-        let (mut sum, mut same) = (0.0, 0);
+        let (mut sum, mut same, mut each) = (0.0, 0, vec![]);
         for t in 1..tokens {
             let (k, s) = kl(&f.logits[t * m.vocab..][..m.vocab], &all[t * m.vocab..][..m.vocab]);
             (sum, same) = (sum + k, same + s as usize);
+            each.push(k as f64);
+        }
+        each.sort_by(f64::total_cmp);
+        if let [.., _] = each[..] {
+            let at = |share: f64| each[((each.len() - 1) as f64 * share) as usize];
+            println!("  KL by token: median {:.2e}, three in four under {:.2e}, nine in ten under {:.2e}, the most {:.2e}", at(0.5), at(0.75), at(0.9), at(1.0));
         }
         let n = tokens.saturating_sub(1).max(1);
         println!("against the kept run, on the {} tokens it wrote after the first: same most likely token at {same} ({:.1}%), KL {:.2e} on average", tokens.saturating_sub(1), 100.0 * same as f64 / n as f64, sum / n as f64);

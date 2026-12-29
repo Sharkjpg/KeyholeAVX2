@@ -33,7 +33,7 @@ export function asideOf(name, adapters) {
 
 /** This PC's parts: the CPU (its name and threads), RAM's bytes, and the GPU the engine takes (its name, bytes and
  *  driver's version; `integrated` where its memory is the PC's RAM, and then its bytes are the engine's budget of it, not
- *  the part the BIOS set aside, which is `aside` where the system says it; null where neither the engine nor the registry says). The GPU is the engine's own answer
+ *  the part the BIOS set aside, which is `aside` where the system says it; `fast` where it can read long prompts in 16 bits, as the engine says; null where neither the engine nor the registry says). The GPU is the engine's own answer
  *  (`keyhole-engine gpu`, pc-linux.mjs `said`), on Windows too: on a PC of two GPUs the registry can give no memory for
  *  the card the engine runs on (a laptop's RTX 3070 Laptop GPU beside its Radeon gave none, so the app saw no GPU and
  *  reckoned every file for a 16 GB card), and an integrated GPU's entry there is the BIOS's part of the RAM. The
@@ -63,7 +63,7 @@ export async function parts(program = [engineExe()]) {
         const integrated = told?.integrated === true, bytes = integrated ? told.budget || told.bytes : told?.bytes;
         const driver = told?.name ? version[Object.keys(name).find(key => name[key] === told.name)] ?? "" : "";
         const aside = integrated && told.name ? asideOf(told.name, adapters) : 0;
-        gpu = told?.name && bytes > 0 ? { name: told.name, bytes, driver, ...(integrated && { integrated: true }), ...(aside && { aside }) } : listed;
+        gpu = told?.name && bytes > 0 ? { name: told.name, bytes, driver, ...(integrated && { integrated: true }), ...(aside && { aside }), ...(told.faster_reading && { fast: true }) } : listed;
     } else if (process.platform === "linux") gpu = await linux.gpu(program); // as the engine says it, else the kernel's files (pc-linux.mjs)
     return { cpu, gpu, ram: os.totalmem() };
 }

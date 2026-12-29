@@ -220,6 +220,7 @@ if (process.argv[2] === "serve") {
         console.log(`loaded in ${(load / 1000).toFixed(1)} s: 3589 experts in VRAM, room for 8642 in RAM (locked)${args.includes("--no-wait") ? "; a reply never waits for the SSD but for a layer's 1 heaviest missing experts" : ""}`);
         console.log(`  VRAM: 15.06 GB used of a budget of 15.55 GB, keys and values for ${api.says.context} positions, batches of up to 1024`);
         if (args.includes("--head")) console.log("  writing with the head: at most 3 drafts a pass, while its confidence in them stays at 0.3 or above");
+        if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)");
         console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
     }
     if (process.env.FAKE_DEMO) demo(api);
@@ -351,7 +352,7 @@ if (process.argv[2] === "watch" && process.argv[3] === "--users") {
 }
 // The engine's `gpu` (engine/src/cli/tools.rs): the GPU it would open, its memory and the CPU's path, for the look at this
 // PC (app/checks.mjs). FAKE_GPU: the JSON it prints in place of a 16 GB card's, with status 1 where it has an error. FAKE_GPU_MS: how long it takes.
-export const GPU = { name: "AMD Radeon RX 7900 GRE", bytes: 17163091968, budget: 16911433728, integrated: false, simd: "avx512" };
+export const GPU = { name: "AMD Radeon RX 7900 GRE", bytes: 17163091968, budget: 16911433728, integrated: false, faster_reading: true, simd: "avx512" };
 if (process.argv[2] === "gpu") {
     const said = process.env.FAKE_GPU ? JSON.parse(process.env.FAKE_GPU) : GPU;
     await sleep(+(process.env.FAKE_GPU_MS ?? 0));

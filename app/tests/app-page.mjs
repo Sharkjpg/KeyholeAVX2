@@ -172,6 +172,17 @@ try {
     await page.until(`/^\\d+$/.test(${field("ramGb")}.value)`, "this PC's RAM in its field");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".form .setting")].map(r => r.dataset.key), /^\\d+$/.test(${field("ramGb")}.value), ${field("ramGb")}.closest(".setting").querySelector(".setting-name").textContent,
         document.querySelectorAll(".screen .setting-group, .screen .settings-card").length, ${field("all-settings")}.textContent]`), [["ramGb", "vision", "lora35"], true, "RAM", 0, "All settings"]);
+    // Faster reading right under the model, where this PC's card can do it: off, marked experimental, its few words the switch's description. Switched on it is
+    // kept as the setting, and the mode's line no longer says that the text is the file's own.
+    const FAST = `(() => { const box = ${field("start-fast")}, row = box?.closest(".field-row"); return box && [box.checked, row.querySelector(".switch").textContent, document.getElementById(box.getAttribute("aria-describedby")) === row.querySelector(".mode-says"),
+        row.previousElementSibling.classList.contains("file-facts") && row.nextElementSibling.classList.contains("modes-row"), document.querySelector(".modes-row .mode-says").textContent.includes("the file's own")]; })()`;
+    assert.deepStrictEqual(await page.run(FAST), [false, "Faster readingexperimental", true, true, true]);
+    await page.run(`${field("start-fast")}.click()`);
+    await page.until(`${field("start-fast")}?.checked && document.querySelector(".modes-row .mode-says").textContent.includes("With Faster reading on")`, "the switch taken");
+    assert.strictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).fast, true);
+    assert.deepStrictEqual(await page.run(contrast([".start-fast .switch", ".start-fast .tag", ".start-fast .mode-says"])), []);
+    await page.run(`${field("start-fast")}.click()`);
+    await page.until(`!${field("start-fast")}.checked && document.querySelector(".modes-row .mode-says").textContent.includes("the file's own")`, "the switch off again");
     // Before the first start (no load kept): one sentence of what the engine does with the chosen file on this PC.
     assert.match(await page.run(`[...document.querySelectorAll(".screen-head .lede")].map(l => l.textContent).join("|")`),
         /^Qwen4-35B-A3B-UD-IQ4_XS is 32 GB( and this PC's card holds \d+ GB)?: the engine keeps the experts it uses most in VRAM, (more in RAM, and reads the rest from the drive when a token picks them|the others in RAM, so no token reads the drive)\.$/);

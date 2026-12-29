@@ -11,6 +11,8 @@ use std::io::{self, Write as _};
 
 /// Blocks of 256 weights that a thread puts back at a time, some 100 KB.
 const BACK: usize = 1024;
+/// Where the clock of the experts' uses goes on from once RAM keeps copies (`Store::keeps_copies`), whose own order counts from 1.
+const COPIES: u64 = 1 << 40;
 
 /// Blocks of a matrix of an expert that left VRAM, which lies as VRAM holds it, on their way into its slot, which holds the file's layout.
 struct Back {
@@ -651,6 +653,33 @@ impl Store {
     /// room first (a pinned one still never does), kept by worth the least worthy of them first.
     pub fn age(&mut self, ids: &[u32]) {
         ids.iter().map(|&id| self.slot_of[id as usize]).filter(|&s| s != NONE).for_each(|s| self.used[s as usize] = 0);
+    }
+
+    /// `age`, but behind the places that hold none, which go first.
+    pub fn age_after_empty(&mut self, ids: &[u32]) {
+        ids.iter().map(|&id| self.slot_of[id as usize]).filter(|&s| s != NONE).for_each(|s| self.used[s as usize] = 1);
+    }
+
+    /// From now on RAM keeps the experts VRAM takes as copies (`stays_copy`): they make room before every expert that RAM alone holds, behind the
+    /// places that hold none, and of two the one that became a copy longer ago. `copies`: those it holds now, the first to go first.
+    /// The order is by last use then, whatever it was (`keep_by_worth`): where RAM has room for all that VRAM lacks, the least worthy is an expert that the
+    /// next pick of it finds nowhere, and a copy of one used much is of no use.
+    pub fn keeps_copies(&mut self, copies: &[u32]) {
+        (self.worth, self.now) = (None, self.now.max(COPIES));
+        for slot in (0..self.slots).filter(|&s| self.owner[s] != NONE) {
+            self.used[slot] = self.now;
+        }
+        copies.iter().for_each(|&id| self.stays_copy(id, false));
+    }
+
+    /// `id`, which VRAM holds, stays in RAM as a copy, unpinned (`keeps_copies`): the last of the copies to go, or with `first` the first.
+    /// Nothing where RAM does not hold it.
+    pub fn stays_copy(&mut self, id: u32, first: bool) {
+        let slot = self.slot_of[id as usize];
+        if slot != NONE {
+            self.copied_last += 1;
+            (self.pinned[slot as usize], self.ahead[slot as usize], self.used[slot as usize]) = (false, false, if first { 1 } else { 1 + self.copied_last });
+        }
     }
 
     /// From now on the expert that makes room is the least worthy (module documentation), its

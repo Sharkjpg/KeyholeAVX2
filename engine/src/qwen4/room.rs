@@ -74,6 +74,16 @@ pub(super) fn deal_lent(order: &[usize], held: &[usize], home: &mut [usize], sha
     }
 }
 
+/// The fewest places a layer that copies are kept in (`Qwen4::copies_kept`): with fewer, the experts that may leave VRAM would be too few for its
+/// moves to follow a text.
+const COPIES_LEAST: usize = 8;
+
+/// KEYHOLE_READ16_COPIES=0: no copies kept (`Qwen4::copies_kept`), as before.
+fn copies_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("KEYHOLE_READ16_COPIES").map_or(true, |v| v != "0"))
+}
+
 impl Qwen4 {
     /// Makes room for the keys and values of the context's first `positions`, before a run
     /// files any of them (`first`). Where a shared buffer's keys reach slots that hold experts,
@@ -486,11 +496,70 @@ impl Qwen4 {
     /// experts a long piece lends the CPU follows from the copies RAM holds (`scratch_choice`), so a long read's numbers
     /// are then others where the CPU takes such (`vram_to_cpu`). Never waiting, a pick's stand-in follows from what RAM
     /// holds: nothing is read there.
+    ///
+    /// On by itself in a load that reads long prompts in 16 bits (KEYHOLE_READ16), which is no exact mode's: there RAM keeps no copy of VRAM's experts
+    /// while it lacks another (`copies_first`), so that as many are read as it has copies and free places, the ones the warm-up used most first.
+    /// 40,000 tokens as a process's first read: 3,170 and 3,196 tok/s for 2,856 and 2,888.
     pub fn ram_fill(&mut self) -> io::Result<usize> {
-        if self.no_wait || !self.held_whole() || !std::env::var_os("KEYHOLE_RAM_FILL").is_some_and(|v| v == "1") {
+        let asked = std::env::var("KEYHOLE_RAM_FILL").ok();
+        let on = asked.as_deref().map_or(self.read16, |v| v == "1");
+        if self.no_wait || !on || !(self.held_whole() || self.read16) {
             return Ok(0);
         }
-        let ids: Vec<u32> = (0..(self.layers * self.experts) as u32).filter(|&id| self.slot[id as usize] == NONE && !self.store.holds(id)).collect();
+        if self.read16 && copies_wanted() && self.spare() >= COPIES_LEAST * self.layers {
+            (self.keeps_copies, self.by_worth) = (true, false); // by last use from here on (`Store::keeps_copies`)
+        }
+        match self.copies_kept() {
+            // Of the copies there are, those of the experts the warm-up used most go first: the others are the ones that leave VRAM.
+            true => {
+                let mut copies: Vec<u32> = (0..self.slot.len() as u32).filter(|&id| self.slot[id as usize] != NONE && self.store.holds(id)).collect();
+                copies.sort_by_key(|&id| (std::cmp::Reverse(self.warm[id as usize]), id));
+                self.store.keeps_copies(&copies);
+            }
+            false => self.copies_first(),
+        }
+        let missing = self.fetch_missing()?;
+        if self.read16 {
+            self.scratch_take(self.long); // the GPU's hold of RAM begins here too: beside the first read it cost that 0.4 s
+        }
+        Ok(missing)
+    }
+
+    /// Whether RAM keeps a copy of each expert a piece's move takes into VRAM, for as long as it has a place to spare (`Store::keeps_copies`): in a load
+    /// that reads long prompts in 16 bits, where RAM has room for every expert VRAM lacks. One that leaves VRAM again is then there at once, where
+    /// it came from the drive, and the pieces' next layers waited for it.
+    pub(super) fn copies_kept(&self) -> bool {
+        self.keeps_copies && self.spare() >= COPIES_LEAST * self.layers
+    }
+
+    /// The places RAM has beside those of the experts VRAM lacks: copies' (`copies_kept`).
+    pub(super) fn spare(&self) -> usize {
+        (self.store.slots + self.in_vram).saturating_sub(self.layers * self.experts)
+    }
+
+    /// In a load that reads long prompts in 16 bits: the copies RAM holds of VRAM's experts are the first to leave it.
+    pub(super) fn copies_first(&mut self) {
+        if self.read16 && !self.by_worth {
+            let copies: Vec<u32> = (0..self.slot.len() as u32).filter(|&id| self.slot[id as usize] != NONE && self.store.holds(id)).collect();
+            self.store.age_after_empty(&copies);
+        }
+    }
+
+    /// Starts reading the experts that neither VRAM nor RAM holds, as many as RAM has places that hold none or a copy of VRAM's; how many.
+    pub(super) fn fetch_missing(&mut self) -> io::Result<usize> {
+        let (mut held, mut copies, mut ids) = (0, 0, vec![]);
+        for id in 0..self.slot.len() as u32 {
+            match (self.slot[id as usize] != NONE, self.store.holds(id)) {
+                (vram, true) => (held, copies) = (held + 1, copies + vram as usize),
+                (false, false) => ids.push(id),
+                (true, false) => {}
+            }
+        }
+        let room = self.store.slots.saturating_sub(held) + copies;
+        if ids.len() > room {
+            ids.sort_by_key(|&id| std::cmp::Reverse(self.warm[id as usize]));
+            ids.truncate(room);
+        }
         self.store.prefetch(&ids)?;
         Ok(ids.len())
     }

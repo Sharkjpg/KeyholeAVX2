@@ -13,6 +13,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - On Linux NemoChonk-Nano's load read the card's budget before Mesa's driver counted the memory of the load's own trial as free, and left over half of the card empty. It waits for that now, some 0.2 s: 5,383 experts in VRAM for 1,022, and 177.1 tok/s written for 82.5 ([there](#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27)).
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
+- AMD's cards before RDNA (Vega and older) read results that the card had not finished writing: Qwen4-35B-A3B wrote its words twice and NemoChonk-Nano ended in a panic on a Vega Frontier Edition. Their driver is told to wait for the kernels now; no such card has tried it yet ([there](#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)).
 - On Linux a card that fills up during a pass can hang and reset the GPU; keeping it from filling makes that rarer, not impossible ([what is left](#what-this-does-not-do)).
 
 ## Where a prompt's time goes, and what could halve it
@@ -641,6 +642,28 @@ no AVX-512, so `ram`, `pcie` and `kq` run here. One rig job:
 
 So the kernel of a call of 8 runs at about 0.9x the plain read's time an expert: the CPU's experts
 are close to RAM's ceiling already, and what a call costs beyond that is its fixed 29 to 34 us.
+
+## Cards before RDNA: a hand-off that did not wait (2026-12-29)
+
+**What was reported** ([issue #56](https://github.com/iTroy0/Keyhole/issues/56)): a Radeon Vega Frontier Edition 16 GB (gfx900), Windows 10, driver 26.12.1, a Core i5-9600K, 16 GB of RAM, Keyhole 0.1.29 and 0.1.30. NemoChonk-Nano's GSQ-RCO-IQ3_XXS read its prompt and then ended in a panic, since no score of the next token was a number;
+its tune ended where the engine had counted a layer's picks and then found one more than it had counted. Qwen4-35B-A3B's UD-IQ4_XS wrote 34.5 tokens a second and most of its words two or three times: `defdef is is_prime_prime`, `return return return False False False`.
+
+**The cause.** In the middle of a run the card tells the CPU by an event that numbers it needs lie in RAM. Before the event stands a barrier that makes them visible to the CPU, and it named the CPU's stage alone as the one that waits, which is all that Vulkan asks for. AMD's driver for these cards takes such a barrier for one that waits for nothing
+(its public source: XGL's `VkToPalWaitPipePoint` makes the stage the bottom of the pipe, and PAL's `BarrierMgr::IssueSyncs` for gfx9 reads that as "no waiting at all of any kind"). It has the card's cache written out at once, while the kernels still fill it, and the event is set with the last numbers still in the cache. The CPU then reads what
+stood in RAM before.
+
+Two things speak for it:
+
+- **What went wrong on the Vega is what goes by such a barrier.** While Qwen4-35B-A3B writes, each layer's hand-off names the kernels' stage too, for other kernels wait there as well, and those were right: the text makes sense. The hand-off of the scores at the end of a pass names the CPU's alone: the CPU found the scores of the word before
+  and picked that word again. All of NemoChonk-Nano's name the CPU's alone.
+- **An RX 7900 GRE's driver waits either way.** Radeon GPU Profiler 2.7.1 on a written reply (UD-IQ4_XS, 2,600 tokens): at the scores' hand-off the driver waits for the kernels and then writes the cache out, with the CPU's stage alone and with the kernels' beside it. So no newer card has shown it.
+
+**The change** (`seen_by_cpu` in `engine/src/gpu.rs`): on AMD's cards whose smallest subgroup is not 32 threads, which are those before RDNA, every such barrier names the stages of kernels and copies beside the CPU's. On all other cards not a command changes. `KEYHOLE_SEEN_WAITS=1` does the same on any card and `0` on none.
+
+**Checked** on an RX 7900 GRE with `KEYHOLE_SEEN_WAITS=1` against `0`: the same 2,600 tokens of a drawn reply (UD-IQ4_XS, `$E run` with the head and `--seed 1`), and with it the gates of NemoChonk-Nano's IQ3_XXS, of UD-IQ4_XS and of UD-IQ4_XS with a long piece's kernels print the hashes they print without it (968cf8e459cd6fd1, ccedd55e2892fec9,
+8f8134b1e8640777).
+
+**Not checked:** any card before RDNA, so neither that this was all that is wrong there nor what the waits cost.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 

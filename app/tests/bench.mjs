@@ -63,6 +63,10 @@ try {
     assert.equal(url.origin + url.pathname, ISSUES);
     assert.deepEqual([url.searchParams.get("template"), url.searchParams.get("title"), url.searchParams.get("body")], ["benchmark.md", r.title, r.text]);
     assert.ok(encodeURIComponent(r.url).length <= LONGEST, `${r.url.length} characters`); // as GitHub's sign-in page gets it
+    // With Faster reading the title and the text say so, and that the reference PC's numbers are exact mode's.
+    const quick = report({ word: "qwen4-35b-iq4xs", got, pc, fast: true });
+    assert.equal(quick.title, r.title.replace("IQ4_XS,", "IQ4_XS, Faster reading,"));
+    assert.ok(quick.text.includes("Qwen4-35B-A3B-UD-IQ4_XS, with Faster reading (experimental): prompts read in 16 bits") && /\n- The reference PC: .*, in exact mode/.test(quick.text) && !/exact\n|in exact mode/.test(r.text.replace(/\n- Keyhole [^\n]*, exact\n/, "\n")), quick.text);
     const other = report({ word: "qwen4-35b-q4km", got, pc: null }); // no reference, no parts read
     // The kernel shapes the run's load took, as its lines say them (app/tune/shapes.mjs), in the report: shared numbers
     // compare only where they are known.
@@ -160,6 +164,10 @@ try {
     // The results kept (app/bench/history.mjs): oldest first, the newest 200, a damaged file taken as empty; what changed.
     const keptFile = path.join(top, "data", "benchmarks.json"), kept = history(keptFile);
     assert.deepEqual([kept.all(), kept.last("qwen4-35b-iq4xs"), history(null).all()], [[], null, []]);
+    // A result with Faster reading is held against one with it, and one without against one without.
+    const both = history(path.join(top, "data", "both.json")), at = (writing, more) => both.add({ word: "w", got: { writing }, ...more });
+    (at(1, { fast: true }), at(2), at(3, { fast: true }), at(4));
+    assert.deepEqual([undefined, true, false].map(fast => both.last("w", undefined, fast).got.writing), [4, 3, 4]);
     for (let i = 0; i < MOST + 2; i++) kept.add({ word: i % 2 ? "qwen4-35b-q5km" : "qwen4-35b-iq4xs", got: { writing: i } });
     assert.deepEqual([kept.all().length, kept.all()[0].got.writing, kept.last("qwen4-35b-iq4xs").got.writing], [MOST, 2, MOST]);
     fs.writeFileSync(keptFile, "{ damaged");

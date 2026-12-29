@@ -52,7 +52,8 @@ impl Loading {
         };
         let some = |name: &str| -> io::Result<Option<usize>> { Ok(args.iter().any(|a| a == name).then_some(count(args, name, 0, 0, usize::MAX)?)) };
         Ok(Loading {
-            batch: count(args, "--batch", 1024, 0, usize::MAX)?,
+            // Pieces of 1,280 where long ones are read in 16 bits (mma::rounded): 1.4 to 2.3% faster there, for 114 experts of VRAM.
+            batch: count(args, "--batch", if std::env::var("KEYHOLE_READ16").is_ok_and(|v| v == "1") { 1280 } else { 1024 }, 0, usize::MAX)?,
             head,
             still: args.iter().any(|a| a == "--still"),
             moves: some("--moves")?,   // experts a written token moves into VRAM (qwen4.rs)
@@ -124,6 +125,12 @@ pub fn open_qwen(model: &Path, warm: &Trace, vram_gb: f64, ram_gb: f64, ctx: usi
     }
     if m.draft > 0 {
         println!("  writing with the head: {}", m.drafting());
+    }
+    // For the app's page (app/host/status.mjs) and for whoever asked for it in a terminal.
+    match std::env::var("KEYHOLE_READ16").is_ok_and(|v| v == "1") {
+        true if m.read16 => println!("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)"),
+        true => println!("  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: it is for Qwen4-35B-A3B on AMD's matrix units, which the RX 7000 and RX 9000 cards have"),
+        false => {}
     }
     // RAM's other experts, read behind the load and not waited for (qwen4/room.rs `ram_fill`).
     let filling = m.ram_fill()?;

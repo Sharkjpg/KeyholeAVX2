@@ -582,6 +582,7 @@ impl Sampler {
     /// The draw among the logits at `places` (`pick_and_best`), the best of them `top`.
     fn draw(&mut self, logits: &[f32], top: f32, places: Vec<u32>) -> u32 {
         let mut kept: Vec<(u32, f64)> = places.into_iter().map(|i| (i, ((logits[i as usize] - top) as f64 / self.temperature).exp())).collect();
+        assert!(!kept.is_empty(), "no score of the next token is a number: what the GPU computed is broken, by a driver or a card that this engine does not treat right yet, and not by the model's file. Please report it with this log (github.com/iTroy0/Keyhole/issues)");
         kept.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         if self.top_k > 0 {
             kept.truncate(self.top_k); // top-k: the k most likely tokens, before top-p, as llama.cpp's chain has them

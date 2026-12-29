@@ -22,6 +22,8 @@ Where a section further down says otherwise, this list is the later word. What w
 - NemoChonk-Nano's large products decode a weight once for 64 positions too on the RX 7700 XT to the RX 7900 XTX: IQ3_XXS reads 12,177 tokens at 1,448 tok/s for 1,384, the same bits ([its form](#nemochonk-nanos-long-products-with-every-weight-decoded-once-for-64-positions-2026-12-27); `KEYHOLE_SHARED=0`).
 - NemoChonk-Nano's long runs leave the card without a pause between their submissions, the CPU computes some experts while it lays out others, and in runs of 1,024 positions and more an expert's last matrix leaves out the hidden values
   that are 0: IQ3_XXS reads 400 tokens at 832 tok/s for 650, 1,060 at 1,292 for 1,095 and 12,177 at 1,565 for 1,463, the same bits ([how](#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27); `KEYHOLE_RAW_RUNS=0`, `KEYHOLE_ZEROS=0`).
+- A long read's submissions follow one another without a pause, and the expert that every token shares runs beside the others: 1.6% faster, the same bits ([how](#exact-long-reads-16-faster-with-the-same-bits-2026-12-28); `KEYHOLE_READ_ORDERED=0`, `KEYHOLE_SHARED_BESIDE=0`).
+- With `KEYHOLE_READ16=1`, the app's switch **Faster reading** (experimental, off by default), Qwen4-35B-A3B's prompts are read in 16 bits, faster and not exactly: UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 ([how, and how far from exact](#prompts-read-in-16-bits-faster-reading-2026-12-28)).
 - Judge a change on a replay of a session with its replies written (`KEYHOLE_READS=@KINDS`): one without them misled ([how](#a-sessions-reads-after-its-replies-2026-12-14)).
 
 ## Where a prompt's time goes, and what could halve it
@@ -4223,3 +4225,165 @@ with a packing for each matrix too now, and fails on that form.
 
 **Not checked:** any card but the RX 7900 GRE; Linux, whose drivers may lose more or less between submissions; the speed of the other five files; `KEYHOLE_RAW_RUNS=0` with the finished engine (the path through wgpu gave the same tokens in the builds on the way). What
 did not pay is in [negative-results.md](../docs/negative-results.md#nemochonk-nano).
+
+### Exact long reads, 1.6% faster with the same bits (2026-12-28)
+
+Two changes to how Qwen4-35B-A3B's long pieces leave for the card, in exact mode and with Faster reading alike:
+
+- **The submissions of a read follow one another by a barrier and not by wgpu's semaphores** (`Gpu::order_begins`; `KEYHOLE_READ_ORDERED=0`: by semaphores, as before). With a semaphore between two the card stood still for some 0.05 to 0.15 ms. A barrier over all memory at the end of each keeps the order and shows the next what was written.
+- **The expert that every token shares runs beside VRAM's experts by expert** (`Grouped::shared`; `KEYHOLE_SHARED_BESIDE=0`: before them, as it was). Alone on the card its two products of 1,024 and 2,048 rows had it half empty.
+
+A pair of pieces of 1,024 positions takes 19.93 ms a layer for 20.25: 1.6% less (RX 7900 GRE, UD-IQ4_XS as the app starts it at a context of 262,144, `KEYHOLE_TIMES=2 $E run`, both ways in both orders, the median of 24 pairs). The keys, values, states and picks that 12,000 tokens leave are the same bytes both ways.
+
+**Not checked:** another card; Linux.
+
+### Prompts read in 16 bits: Faster reading (2026-12-28)
+
+`KEYHOLE_READ16=1`, off unless set; the app's switch **Faster reading**, an experiment. For Qwen4-35B-A3B on AMD's matrix units. Exact mode is as it was. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
+
+UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 in exact mode, and one of 2,314 at 3,535 for 2,377. At the end of a long text such a read is about as far from an exact one as two exact ones are from each other.
+
+#### What it does
+
+1. **Every piece of 512 positions and more goes in 16 bits**, from a prompt's first on. For shorter ones there is no such kernel: they are exact mode's, and so is what is computed for every written token, from keys, values and states that are a little off.
+2. **The first 14 layers stay as good as exact** (`KEYHOLE_READ16_FROM=N`), since an error made there has all the layers behind it to grow in. Their slow products go over the units with every input as two 16-bit floats and the codes whole (`Form::twice` in `mma/rounded.rs`): 1.5e-8 of the products' sizes off, where 32-bit floats are 1.0e-8 off.
+   The others are exact mode's kernels.
+3. **The other 26 layers round weights and inputs to 16-bit floats**, which the units multiply 16 x 16 x 16 at a time. A layer whose experts are in IQ1_S, IQ1_M, Q2_0 or MXFP4 keeps exact mode's kernels for them. The CPU's experts there multiply whole numbers of 16 bits: a K-quant's code times its scale is one, and an input's runs of 256 numbers are rounded to such with a factor
+   each (`kquants/whole.rs`).
+4. **RAM holds what VRAM lacks, and copies of what is about to leave it.** After a load of UD-IQ4_XS 4,944 experts lay in both and 3,214 in neither. Such a load reads those behind it. Where RAM has places to spare, an expert leaves VRAM only once RAM has its copy
+   (`Store::keeps_copies`, `layer_experts`; `KEYHOLE_READ16_COPIES=0`: as in exact mode): the drive is asked for it a pair of pieces ahead, and no pick waits for the drive.
+5. **The card fetches the experts it takes over from the CPU out of RAM by itself**, whatever VRAM holds (`Direct`; exact mode does so only where VRAM holds few), and the balance between the two has such a layer's own costs (`rounded::costs`).
+6. **A chat kept on the drive says that it was read so** (`ROUNDED` in `server/saved.rs`): an engine in exact mode leaves it alone and reads the chat again.
+
+#### Speed
+
+Messages of a chat, each a conversation of its own, sent to `engine serve` started as the app starts it at a context of 262,144 (UD-IQ4_XS; exact mode in pieces of 1,024 and Faster reading in pieces of 1,280, the default of each). One run each, tok/s by the server's own line of each request:
+
+| tokens read | exact | Faster reading | |
+|---:|---:|---:|---:|
+| 316 | 1,547 | 1,512 | no 16-bit kernel under 512 |
+| 550 | 1,714 | 2,206 | +29% |
+| 627 | 1,857 | 2,049 | +10% |
+| 1,127 | 2,299 | 2,639 | +15% |
+| 1,305 | 2,453 | 3,205 | +31% |
+| 2,314 | 2,377 | 3,535 | +49% |
+| 4,691 | 2,508 | 3,620 | +44% |
+| 8,667 | 2,509 | 3,546 | +41% |
+| 18,070 | 2,566 | 3,596 | +40% |
+| 55,561 | 2,533 | 3,639 | +44% |
+
+The other files, a process's first read, exact and in 16 bits one after the other. These are of the form before this one, whose first 7,680 positions of a read were exact mode's, so that a read of 30,000 gained less than one gains now; tok/s:
+
+```
+KEYHOLE_KV16=1 KEYHOLE_KVRAM=1 KEYHOLE_TIMES=1 $E run $M4XS $WARM4 LONG.bin --tokens 2 --ctx 262144 --batch 1280 --ram-gb 14 --head $MTP35 --draft 8     # exact
+# and the same with KEYHOLE_READ16=1
+```
+
+| | exact | `KEYHOLE_READ16=1` | |
+|---|---:|---:|---:|
+| UD-IQ4_XS, 100,000 tokens | 2,389 | 3,361 | +41% |
+| Swift-IQ4_XS, 30,000 | 2,488 | 3,256 | +31% |
+| GSQ-RCO-Q3_K_XXS, 30,000 | 2,456 | 3,180 | +29% |
+| UD-Q3_K_XL, 30,000 | 2,401 | 3,168 | +32% |
+| GSQ-RCO-Q3_K, 30,000 | 2,408 | 3,168 | +32% |
+| GSQ-RCO-Q3_K_XL, 30,000 | 2,386 | 3,158 | +32% |
+| UD-Q2_K_XL, 30,000 | 2,391 | 3,154 | +32% |
+| UD-IQ4_XS, 30,000 | 2,323 | 3,110 | +34% |
+| UD-IQ2_XXS, 30,000 | 2,355 | 3,062 | +30% |
+| GSQ-RCO-IQ3_S, 30,000 | 2,360 | 3,048 | +29% |
+| GSQ-RCO-IQ3_XXS, 30,000 | 2,355 | 3,025 | +28% |
+| GSQ-RCO-IQ2_S, 30,000 | 2,383 | 3,020 | +27% |
+| GSQ-RCO-Q2_K_XL, 30,000 | 2,358 | 3,005 | +27% |
+| GSQ-RCO-Q4_K_S, 30,000 | 2,408 | 2,956 | +23% |
+| UD-Q4_K_M, 30,000 | 2,224 | 2,888 | +30% |
+| UD-Q4_K_XL, 30,000 | 2,288 | 2,870 | +25% |
+| Uncensored-Q8_0-experts-IQ4_NL, 30,000 | 2,002 | 2,741 | +37% |
+| Q8_0-experts-IQ4_NL, 30,000 | 1,944 | 2,730 | +40% |
+| UD-Q5_K_M, 30,000 | 2,071 | 2,691 | +30% |
+| UD-Q5_K_XL, 30,000 | 2,136 | 2,573 | +20% |
+| UD-Q6_K_XL, 30,000 | 2,105 | 2,454 | +17% |
+| Q8_0, 30,000 | 1,142 | 1,204 | +5% |
+
+The files of 21 GB and more had 20 to 22 GB of RAM (`--ram-gb`), IQ4_NL's 15, the others 14. Pieces of 1,280 positions: 60,000 tokens at 3,331 and 3,310 tok/s, 3,227 in pieces of 1,536, 3,089 in pieces of 2,048, which cost experts in VRAM. The 8-bit file does not fit both memories, and the drive decides.
+
+A pair of pieces takes 17.6 ms a layer: the card up to the picks 10.9, its experts 5.9, waiting for the CPU 0.2.
+
+The CPU's part, a layer's 94 experts for 475 pairs of an expert and a position from RAM (`kbench kqpiece`), ms:
+
+| | in 32 bits | in 16 |
+|---|---:|---:|
+| UD-IQ4_XS, AVX-512 | 4.87 | 4.25 |
+| UD-Q5_K_M, AVX-512 | 6.08 | 5.01 |
+| UD-IQ4_XS, AVX2 (`KEYHOLE_SIMD=avx2`) | 6.46 | 5.34 |
+| UD-Q5_K_M, AVX2 | 7.96 | 6.32 |
+
+In a core's cache the kernels are up to twice as fast (`kbench kqwhole`); RAM is what holds them here.
+
+#### A chat's text
+
+The table's texts are bare documents. In a user's turn the model picks from more experts: 56,546 tokens of this repository's documents were read at 3,407 tok/s bare and, 24 tokens of a chat's marks around them, at 3,246, and the server read them as the second (3,228). VRAM lacks 5.5% of its picks for 2.7%.
+In the 26 rounded layers the card is done with a pair in some 11 ms, and the CPU's two parts take as long. Two things made them longer:
+
+- **Picks from the drive**, 0.7 a token, 0.4 to 1.0 ms a layer and piece: RAM kept its experts by worth, so the least used of those that it alone held left before the copies of VRAM's most used. Now copies leave first, and an expert leaves VRAM only once RAM has its copy: 0.00 ms.
+- **The CPU packed what it gave to the card**, 0.1 ms an expert, before its own began. Now the card's copy engine takes them out of RAM (9.7 GB of it held for that, from the load on), and the balance knows what a rounded layer costs each side.
+
+As a process's first read, the same chat's text (of the last three files its first 30,000 tokens), each engine twice or three times in turn, tok/s:
+
+| | exact | `KEYHOLE_READ16=1` before | now |
+|---|---:|---:|---:|
+| UD-IQ4_XS, 56,570 tokens | 2,334 | 3,170, 3,159 | 3,274, 3,254, 3,254 |
+| UD-Q5_K_M, 30,000 | | 2,248, 2,290 | 2,530, 2,546 |
+| Q8_0-experts-IQ4_NL, 30,000 | | 2,471, 2,437 | 2,595, 2,613 |
+| UD-Q2_K_XL, 30,000 | | 2,995, 2,998 | 2,999, 3,024 |
+
+The bare 100,000 tokens go as before (3,358 and 3,380 for 3,368), so the table above, which is of the engine before this, stands. Six texts held against exact reads as below: KL 5.7e-3 at the ends of two of 100,000 tokens, where the engine before had 5.3e-3 and two exact reads 4.1 and 4.5e-3; on four of 12,288
+3.3e-3 for 2.6e-3 (two exact reads 1.9 to 2.8e-3), and at the text's own next token +0.0009 +- 0.0008 nats.
+
+A second long message behind a reply: what the reply used keeps its place in VRAM in exact mode; here VRAM follows the text (`KEYHOLE_READ16_WRITTEN=1`: as in exact mode), 27,519 tokens at 2,735 tok/s for 2,660, and the reply after it was not slower (212 tok/s for 209; one run each).
+
+#### How far from exact
+
+Two exact reads of a long text differ too: which experts lie in which memory decides the last bits, and near ties fall by them. So a read in 16 bits is held against an exact one, and beside it stands how far a second exact one is.
+
+The end of four texts of 100,000 tokens (three of code and documents, a manual in English), 12,288 positions each; the KL of the next token's distribution, how many of the decisions about experts are others, and what the read makes of the text's own next token
+(`KEYHOLE_SCORE`, `KEYHOLE_SCORE_LOGITS`, `KEYHOLE_SCORE_SKIP=87712`, `--learn`):
+
+| | the same most likely token | mean KL | experts that differ | nats a token at the text's own |
+|---|---:|---:|---:|---:|
+| an exact read against another | 98.1% | 3.60e-3 | 15.3% | +0.0005 +- 0.0010 |
+| `KEYHOLE_READ16=1` | 98.1% | 3.49e-3 | 16.3% | -0.0007 +- 0.0009 |
+
+By text the KL is 5.1, 3.9, 3.6 and 1.8e-3 between the exact reads and 4.4, 4.7, 2.8 and 2.1e-3 for this one: nearer on two and farther on two.
+
+In shorter texts a difference shows. Eight of 12,288 tokens: KL 2.58e-3 where two exact reads have 1.43 to 2.04e-3, the same most likely token at 98.4% for 98.7 to 98.8%, +0.0003 +- 0.0006 nats a token at the text's own.
+
+How many layers stay as good as exact, on four texts of 100,000 tokens whose first 7,680 positions were exact mode's (the form before this one; the last 3,072 of 12,288 positions):
+
+| | mean KL | experts that differ |
+|---|---:|---:|
+| an exact read against another, three of them | 3.3e-3, 3.6e-3 | 15.0% |
+| no layer (`KEYHOLE_READ16_FROM=0`) | 7.2e-3 | 24.7% |
+| 8 | 4.1e-3 | 18.2% |
+| 14, the default | 3.9e-3, 3.9e-3, 4.0e-3 | 16.7%, 17.2%, 17.1% |
+| 20, 26 | 3.8e-3, 3.8e-3 | 16.4%, 16.5% |
+
+14 is where more bring nothing. With that form 48 of 48 made-up facts in 81,079 tokens were found in both modes, the first answer after 27.4 s for 33.7. They were not asked again of this one.
+
+#### Three mistakes that the files found
+
+- **Fixed weights in IQ4_XS** (GSQ-RCO-IQ2_S, IQ3_S, IQ3_XXS, Q2_K_XL) got their inputs in the other packings' order: 4.6 nats, nonsense. The test `rounded_products_of_every_packing_are_near_the_true_sums` holds every packing now.
+- **One layer in a packing without a 16-bit kernel kept every other layer of its file out**, and the packings of 2 and 3 bits had none at all: GSQ-RCO-IQ3_S gained 17% and now 29%, GSQ-RCO-Q3_K 20% and now 32%. `rounded_experts_of_every_packing_are_near_the_true_sums` holds all eleven.
+- **A table in workgroup memory was read before all threads had written it**, in one workgroup of some thousands: NaN from some piece on. `rounded_products_give_the_same_numbers_every_time` runs each kernel six times over memory that another has filled.
+
+#### What did not pay
+
+- **Reading the rounded part again, exactly, once nobody asked for 0.3 s.** It left exact mode's own bits: keys, values, states and picks were the same as after an exact read, at 12,288 tokens (UD-Q2_K_XL, UD-IQ2_XXS) and at 100,000 (UD-IQ2_XXS). But the card did each read's work a second time, some 40 s for 100,000 tokens, for a difference
+  that no test at the end of a long text showed. Left out.
+- **The first 7,680 positions of a read kept exact.** Most of what a chat sends is shorter than that and then gained nothing. At the end of a long text nothing is lost without it (above).
+- **A nearly exact kernel for the largest product**, 12,288 x 2,048 in Q5_K, in the first layers: code times scale as one whole number and a block of 256 weights added up in the units, right to 1.3e-7 of the sizes. 2.10 ms a piece of 1,024, 2.01 with the inputs split beforehand, for the exact kernel's 1.89 (by a trial bench that is not kept).
+  The plain 16-bit kernel takes 0.84 there, so two passes of the units cannot win much. The experts by expert: 1.26 ms for 0.93.
+- **Finer rounding** in the 26 layers: a tenth of the error does not halve the distance, which goes with its power of about 0.2. Where a pick turns, a read parts from another, however small the cause.
+- **More of the experts on the card** by other prices of the balance, while the CPU packed them: 3,267 to 3,289 tok/s for 3,289 (UD-IQ4_XS), no gain on UD-Q5_K_M either. It pays since the card fetches them itself (above).
+- **Another lead for the moves** on the chat's text: 10 picks more 3,011 tok/s, 20 (as it is) 3,245, 32 3,284, 48 3,216, 80 3,131.
+
+**Not checked:** any card but the RX 7900 GRE (the RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M have the units; elsewhere the switch changes nothing); Linux; whole sessions of work, judged by their results; a whole read on a CPU without AVX-512; the other files' speeds from a prompt's first token on. NemoChonk-Nano and Qwen3.8-Flash-Next do not have it.

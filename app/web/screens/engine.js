@@ -16,7 +16,7 @@ import { benchCard } from "./bench.js";
 import { connectCard, nearLan } from "./connect.js";
 import { ownCard } from "./own.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
-import { changed, scope, settingRow, settingsVersion, takes } from "./setting-row.js";
+import { changed, scope, set as keep, settingRow, settingsVersion, takes } from "./setting-row.js";
 import { freshen, tuneKey, tuneLine } from "./tune.js";
 import { updateNotice } from "./update.js";
 
@@ -72,9 +72,10 @@ function lede(app) {
     return `${file.id} is ${gb(item.size)}${card ? ` and this PC's card holds ${Math.round(card / 2 ** 30)} GB` : ""}: the engine keeps the experts it uses most in VRAM, `
         + (f.fits ? "the others in RAM, so no token reads the drive." : f.nearly ? "nearly all others in RAM, so that a token seldom waits for the drive." : "more in RAM, and reads the rest from the drive when a token picks them.");
 }
-/** What each mode does, in a line and no speed (the Engine screen shows the speeds this PC gets). */
+/** What each mode does (`Faster`: exact mode with Faster reading), in a line and no speed (the Engine screen shows the speeds this PC gets). */
 const SAYS = {
     Exact: "Every expert a token picks is computed: the text is the file's own, the same at every run, and one on the drive is waited for.",
+    Faster: "Every expert a token picks is computed, and one on the drive is waited for. With Faster reading on, long prompts are rounded to 16 bits.",
     "Never waiting": "A wanted expert that neither VRAM nor RAM holds is stood in for by the best one held, so no token waits for the drive: faster where the drive is read, and the text is a little different from exact.",
 };
 const when = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -223,17 +224,30 @@ function picker(app, files, set) {
                 [...new Set(files.map(f => f.family))].map(name => el("optgroup", { label: name },
                     files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, f.id + (f.more ? " (for experiments)" : ""))))))),
         file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, `${gb(item?.size ?? 0)} · ${file.quant}`), tagsOf(app.fits, file.id)),
+        file && fastRow(app, chosen.word),
         // The mode: a switch where the file has more than one, with what the chosen one does under it.
         file && el("div", { class: "field-row modes-row" }, el("span", {}, "Mode"), el("div", { class: "mode-pick", "data-name": "mode" },
             file.modes.length > 1
                 ? el("div", { class: "segments", role: "group", "aria-label": "Mode" }, file.modes.map(m => el("button", { type: "button", "data-name": `mode-${m.word}`, "aria-pressed": String(m.word === chosen.word), onclick: () => set("mode", m.word) },
                     m.name, m.more && el("span", { class: "tag" }, "experimental"))))
                 : el("div", { class: "mode-one" }, el("b", {}, chosen.name), chosen.more && el("span", { class: "tag" }, "experimental"), el("span", { class: "faint small" }, "this file's one mode")),
-            el("p", { class: "mode-says" }, SAYS[chosen.name] ?? ""))),
+            el("p", { class: "mode-says" }, SAYS[fastHere(app, chosen.word) && app.settings.fast ? "Faster" : chosen.name] ?? ""))),
         file && el("div", { class: "field-row spread-row" }, el("span", {}, "Experts"), spread(app)),
         file && lacks(app, draft.mode),
         file && better(app, file),
         file && tuneLine(app, draft.mode, again));
+}
+
+/** The setting Faster reading, where this PC's card can (settings.mjs, `card`) and a start of `word` takes it. */
+const fastHere = (app, word) => (app.schema ?? []).find(i => i.key === "fast" && takes(i, word));
+/** Its switch under the model, said to be an experiment; the Settings screen has it too. */
+function fastRow(app, word) {
+    const item = fastHere(app, word);
+    if (!item) return null;
+    return el("div", { class: "field-row start-fast" }, el("span", {}, "Reading"), el("div", { class: "mode-pick" },
+        el("label", { class: "switch" }, el("input", { type: "checkbox", checked: !!app.settings.fast, "data-name": "start-fast", "aria-describedby": "says-start-fast", onchange: e => keep({ fast: e.target.checked }) }),
+            el("span", {}, item.label), el("span", { class: "tag" }, item.tag)),
+        el("p", { class: "mode-says", id: "says-start-fast" }, "Up to 49% faster, no quality loss in our tests. Measure your card below and share it!")));
 }
 
 /** Where NemoChonk-Nano's chosen file reads the drive for many of its experts and another keeps 99% of the full model in this PC's
@@ -408,7 +422,7 @@ export function drawEngine(root) {
             el("div", { class: "kpi" }, el("span", {}, "Tokens a pass"), el("b", { class: "num" }, c.perPass ? c.perPass.toFixed(2) : "–"),
                 el("small", {}, c.keptShare != null ? `${(100 * c.keptShare).toFixed(0)}% of drafts kept` : c.head?.startsWith("on") ? `${c.head.replace(/^on, up to (\d+) drafts a pass$/, "the head on, $1 drafts")}; no reply yet` : "no head")),
             el("div", { class: "kpi" }, el("span", {}, "Picks from VRAM"), el("b", { class: "num" }, s.tiers ? `${s.tiers[0]}%` : "–"),
-                el("small", {}, s.tiers ? `RAM ${s.tiers[1]}%, drive ${s.tiers[2]}%${c.stood != null ? `; stood in ${c.stood.toFixed(1)}%` : c.exact ? "; exact" : ""}` : c.requests ? "told once the next message is sent" : "no reply yet"))),
+                el("small", {}, s.tiers ? `RAM ${s.tiers[1]}%, drive ${s.tiers[2]}%${c.stood != null ? `; stood in ${c.stood.toFixed(1)}%` : c.exact && !c.fast ? "; exact" : ""}` : c.requests ? "told once the next message is sent" : "no reply yet"))),
         // Two stacks, the graphs on the left and the words and tables on the right: each card follows the one over it, however
         // tall the one beside it is. In a wide window three: the speeds, the hardware over this PC's parts, and what runs
         // over the session's table (styles/screens.css, .run-cards, by each card's `data-part`).

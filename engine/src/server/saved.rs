@@ -19,7 +19,8 @@
 //! conversation, from the furthest state at or before the place where the two part, by tokens and pictures (`holds`): so
 //! a chat whose text was changed is read from there, and never wrongly gone on with. What the files are of is in the
 //! index too: the model's files, the drafting head's (`mark`) and the layout (`Plan`, which follows the context's
-//! width of keys). A chat of another model or layout is left alone until it is written anew or room is needed.
+//! width of keys). A chat of another model or layout is left alone until it is written anew or room is needed; and so is
+//! one that was read in 16 bits (ROUNDED), by an engine that reads exactly.
 //!
 //! **Room.** All of them take KEYHOLE_SAVED_GB (20) at most, and FREE stays free on the drive: the ones used longest
 //! ago leave first. **Order on the drive:** an index is written last, under another name first, and is taken away before
@@ -50,6 +51,10 @@ const START: &str = "_start";
 
 /// What an index begins with: the format of a chat's files.
 const FORMAT: &[u8; 8] = b"KHCHAT01";
+
+/// What stands behind the model's word (`mark`) in the index of a chat whose long prompts were read in 16 bits (`Model::rounds`): to an engine that
+/// reads exactly, and to a release that knows no such reading, it is another model's. One that reads so goes on from an exact chat too.
+const ROUNDED: &str = "-rounded";
 
 /// A saved chat of this model and layout.
 struct Kept {
@@ -301,7 +306,8 @@ fn read_index(bytes: &[u8], model: &str, plan: &Plan) -> Result<Option<Kept>, ()
     let long = |v: Option<&Json>| v.and_then(Json::str).and_then(|s| u64::from_str_radix(s, 16).ok()).ok_or(());
     let words = |v: Option<&Json>| v.and_then(Json::str).map(str::to_string).ok_or(());
     let numbers = |key: &str| array(&j, key)?.iter().map(|n| whole(Some(n)).map(|n| n as u64)).collect::<Result<Vec<u64>, ()>>();
-    if j.get("model").and_then(Json::str) != Some(model) || (Plan { units: numbers("units")?, state: numbers("state")? }) != *plan {
+    let theirs = j.get("model").and_then(Json::str).ok_or(())?;
+    if (theirs != model && Some(theirs) != model.strip_suffix(ROUNDED)) || (Plan { units: numbers("units")?, state: numbers("state")? }) != *plan {
         return Ok(None);
     }
     let held: Vec<u32> = tokens.chunks_exact(4).map(|t| u32::from_le_bytes(t.try_into().expect("four bytes"))).collect();
@@ -503,7 +509,7 @@ impl Server {
             if self.shed.is_some() {
                 return Err("--shed is on (its edge is the context's own conversation's)".into());
             }
-            let model = mark(files).map_err(|e| format!("the model's files: {e}"))?;
+            let model = mark(files).map_err(|e| format!("the model's files: {e}"))? + if self.m.rounds() { ROUNDED } else { "" };
             self.shelf = Some(Shelf::open(dir.clone(), cap, model, self.m.plan()?).map_err(|e| format!("{}: {e}", dir.display()))?);
             crate::gpu::stop::waits(LAST);
         }
@@ -790,6 +796,10 @@ mod tests {
             assert!(a.tools.len() == 1 && a.tools[0].name == b.tools[0].name && a.tools[0].description == b.tools[0].description && a.tools[0].parameters == b.tools[0].parameters);
         }
         assert!(read_index(&bytes, "m2", &plan).unwrap().is_none());
+        // A chat read in 16 bits is none of an engine that reads exactly; the other way round it is.
+        let rounded = index_of(&k, &format!("m1{ROUNDED}"), &plan);
+        assert!(read_index(&rounded, "m1", &plan).unwrap().is_none());
+        assert!([&rounded, &bytes].iter().all(|b| read_index(b, &format!("m1{ROUNDED}"), &plan).unwrap().is_some()));
         assert!(read_index(&bytes, "m1", &Plan { units: vec![128, 64, 16], ..plan.clone() }).unwrap().is_none());
         for cut in [0, 7, 12, 40, bytes.len() / 2, bytes.len() - 1, bytes.len() - 4] {
             assert!(read_index(&bytes[..cut], "m1", &plan).is_err(), "cut at {cut}");

@@ -292,7 +292,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     const trouble = settings.trouble?.() ?? null;
     if (trouble) hooks.say(`app: the settings file could not be taken whole: ${trouble.why}; it is kept as ${path.basename(trouble.kept)}`);
     const view = () => ({ phase, holder, why, lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
-        schema: described(), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
+        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
         mcp: hooks.mcp?.() ?? null, models: fetched.view(), catalog: SHOWN, fits: fits(pcNow(), settings.get().context, loads), fitsAt: fitsAt(pcNow(), CONTEXTS, loads), make: makes.view(), bench: bench.view(), tune: tunes.view(), starts: startsNow(), reset, update: updates?.view() ?? null,
         own: { contexts: ownContexts, families: Object.keys(FAMILIES), checking } });
     // Where the network's other devices reach the engine started last, the key they need, and this PC's addresses they
@@ -314,7 +314,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     const changedSince = () => {
         if (!ran || !child || !startedWith) return [];
         const now = settings.get(), key = k => JSON.stringify(now[k] ?? null) === JSON.stringify(startedWith[k] ?? null);
-        return described().filter(d => d.restart && !key(d.key)).map(d => ({ key: d.key, label: d.label, unit: d.unit ?? "", kind: d.kind ?? "", from: startedWith[d.key] ?? null, to: now[d.key] ?? null }));
+        return described(pc?.gpu).filter(d => d.restart && !key(d.key)).map(d => ({ key: d.key, label: d.label, unit: d.unit ?? "", kind: d.kind ?? "", from: startedWith[d.key] ?? null, to: now[d.key] ?? null }));
     };
     /** The network's other devices let in or shut out by the engine that runs, as the setting `lan` (and its key `lanKey`)
      *  changes, and while they are let in, on this PC's addresses as they change (`moved`, every 3 s: another network, a
@@ -432,7 +432,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     const env = more => shellEnv(bash, more);
     // "Measure this PC" (bench.mjs): each run as a start of the file would be at the README's context, this PC's settings
     // and all (its RAM, its models' folder, its switches), but no LoRA adapter (the model as it is released); the switches
-    // and flags of the settings go into its report. Its results are kept beside the settings (benchmarks.json). A file of
+    // and flags of the settings go into its report (Faster reading by the engine's own word, bench.mjs). Its results are kept beside the settings (benchmarks.json). A file of
     // one's own ("own:ID") takes the settings a start of one takes (OWN), and its family's RAM where none is set, as a start.
     const measured = word => {
         const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
@@ -445,8 +445,10 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || tunes.busy(), vars: measured });
     // "Tune for this card" (tune.mjs): the engine's tune of a start's file with its files, flags and switches as "Measure
     // this PC" runs it (a context of 32,768, no LoRA adapter), with the engine stopped; and each file's tune as a load
-    // would take it, from `engine inspect`, for the Start page and the Settings screen.
-    const tunes = tuner({ root: repo, engine, folder: modelsFolder, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: measured,
+    // would take it, from `engine inspect`, for the Start page and the Settings screen. Its shapes are of exact mode's kernels:
+    // it runs without Faster reading, which has its own.
+    const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
+    const tunes = tuner({ root: repo, engine, folder: modelsFolder, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || bench.busy() });
     let closing = false; // the host's end: a tune stopped then does not start the engine again
     // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and

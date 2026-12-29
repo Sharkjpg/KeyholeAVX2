@@ -10,6 +10,7 @@ import { launch as launchEngine } from "../engine/serve.mjs";
 import { releaseHome, tidy } from "../host/update-install.mjs";
 import { appOpen } from "../logs.mjs";
 import { ITEMS } from "../models/catalog.mjs";
+import { ONLY, takes } from "../settings.mjs";
 import { SIGNS, say } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
 import { choices, planned, startFor } from "./plan.mjs";
@@ -34,6 +35,10 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
     const line = json ? event => process.stdout.write(`${JSON.stringify(event)}\n`) : () => {};
     const start = startFor(name, given), chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = await planned(start, chosen, given, engine);
     if (!name) say(`${file.id}: no name was given, so the file that the app would start`);
+    if (vars.KEYHOLE_READ16 === "1" && !takes(ONLY.quick, start.word)) {
+        say(`--faster-reading is for the exact modes of Qwen4-35B-A3B's files: ${file.id} is read as without it`);
+        delete vars.KEYHOLE_READ16;
+    }
     // Of a file of one's own the plan names what it lacks by its kind, and a pull does not bring it.
     const kinds = { mtp: ["head", own?.mtpFile], vision: ["vision", own?.vision] };
     const lacks = [...made.without, ...made.faster].map(id => (own ? { ...ITEMS.find(i => i.kind === kinds[id][0]), id, at: kinds[id][1] } : ITEMS.find(i => i.id === id)));

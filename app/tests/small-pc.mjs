@@ -31,6 +31,8 @@ try {
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=file]").value, /^Reads up to \\d+ GB from the drive\\. $/.test(document.querySelector(".spread-source .fit").textContent),
         / NVIDIA GeForce RTX 3070 Laptop GPU, 8 GB; 15\\.7 GB of RAM\\./.test(document.querySelector(".spread-source").textContent), document.querySelector("[data-name=context]").selectedOptions[0].textContent]`),
         ["Qwen4-35B-A3B-UD-IQ4_XS", true, true, "Auto: 48k tokens"]);
+    // A card without the units for it is offered no Faster reading.
+    assert.strictEqual(await page.run(`!!document.querySelector("[data-name=start-fast]")`), false);
     // The Models screen: this PC by its card, the engine's answer; no file of 4 bits or more fits, so the picks are the
     // stock model's files that read the least from the drive, each nearer the 8-bit file than the one before; no tag,
     // where fewer than two files fit. The VRAM other programs hold is the engine's watch on Windows (the scripted engine's:

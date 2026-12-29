@@ -532,6 +532,13 @@ pub struct Many {
     ready: Vec<AtomicUsize>,  // [expert of the call]: chunks of its activations done
 }
 
+impl Many {
+    /// Whether the calls from now on may round their inputs to 16 bits (kquants/whole.rs): those of a store of K-quants.
+    pub(crate) fn near(&mut self, near: bool) {
+        self.kq.near = near;
+    }
+}
+
 /// An expert of a call as its tasks take it.
 struct Plan {
     matrices: [(usize, usize); 3], // each matrix's address and bytes in RAM

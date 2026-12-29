@@ -424,3 +424,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 pub fn swiglu() -> String {
     SWIGLU.to_string()
 }
+
+/// `swiglu` for a long piece whose shared expert runs beside the routed ones (qwen4/batch.rs `grouped`). It also names the buffer of their activations among
+/// those it reads, and reads nothing of it: so wgpu puts its barrier for that buffer before this short kernel, and none between the two down products behind it.
+pub fn swiglu_beside() -> String {
+    let named = SWIGLU.replace("\n@compute", "@group(0) @binding(2) var<storage, read> routed: array<f32>; // the routed experts' activations\n\n@compute");
+    let named = named.replace("    let i = id.x;\n", "    if (N == 0u) {\n        act[0] = routed[0];\n    }\n    let i = id.x;\n");
+    assert!(named.contains("routed: array") && named.contains("routed[0]"));
+    named
+}

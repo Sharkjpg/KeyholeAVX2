@@ -751,7 +751,6 @@ impl Gpu {
             }
         }
         let mut now = (vk::Pipeline::null(), vk::PipelineLayout::null(), vk::DescriptorSet::null());
-        let host = vk::PipelineStageFlags::HOST;
         let mut timed = None;
         for i in order {
             if let Some(u) = &uses[i] {
@@ -768,10 +767,10 @@ impl Gpu {
                     let wrote = (KERNELS | COPIES, vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE);
                     if *all {
                         let sees = vk::AccessFlags::HOST_READ | vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::UNIFORM_READ | vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE;
-                        r.barrier(wrote, (host | KERNELS | COPIES, sees));
+                        r.barrier(wrote, (vk::PipelineStageFlags::HOST | KERNELS | COPIES, sees));
                         r.since();
                     } else {
-                        r.barrier(wrote, (host, vk::AccessFlags::HOST_READ));
+                        r.barrier(wrote, (self.seen, vk::AccessFlags::HOST_READ));
                     }
                     r.list.push(Raw::Tell(*event));
                 }
@@ -780,7 +779,7 @@ impl Gpu {
                 Act::Timed(pool, place) => timed = Some((*pool, *place)),
                 Act::Stamps(pool, count, room, event) => {
                     r.list.push(Raw::Results(*pool, *count, *room));
-                    r.barrier((COPIES, vk::AccessFlags::TRANSFER_WRITE), (host, vk::AccessFlags::HOST_READ));
+                    r.barrier((COPIES, vk::AccessFlags::TRANSFER_WRITE), (self.seen, vk::AccessFlags::HOST_READ));
                     r.list.push(Raw::Tell(*event));
                 }
                 Act::Sorted(_) | Act::Run(..) | Act::Told(..) | Act::Copy(..) | Act::Clear(..) => {}

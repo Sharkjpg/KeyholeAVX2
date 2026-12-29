@@ -230,3 +230,138 @@ fn a_tune_names_the_placed_kernels_shapes_by_class() {
         assert_eq!(placed::shape_in(&asked, Codes::Q8, 260, 256), placed::SHAPE);
     }
 }
+
+/// Workgroup memory left full of 16-bit NaNs, as any kernel may leave it to the next: one that reads there what its threads have not written yet then gives no number.
+const DIRT: &str = "
+@group(0) @binding(0) var<storage, read_write> sink: array<u32>;
+var<workgroup> dirt: array<u32, 8000>;
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    for (var i = lane; i < 8000u; i += 256u) {
+        dirt[i] = 0x7e007e00u | (group.x & 1u);
+    }
+    workgroupBarrier();
+    if (dirt[(lane * 31u) % 8000u] == 1u) {
+        sink[lane] = group.x;
+    }
+}
+";
+
+/// The kernels that a read in 16 bits takes of a fixed product (`rounded`), in every packing such a weight may have: on the f32 input, and on the 16-bit one as the load lays it
+/// once for all of a layer's products (qwen4/open.rs `in_halves`: `rounded::halve` without tables). Each sum is near the true one. A file whose layers hold
+/// their weights in several packings, IQ4_XS among them, was read as nonsense where that kernel wanted its numbers in the order of its tables.
+#[test]
+fn rounded_products_of_every_packing_are_near_the_true_sums() {
+    use crate::kquants::{tests::random_blocks, Kq};
+    use crate::search::bench::{input, numbers, read_back, Step};
+    let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
+    if !gpu.mma || way().units != AMD {
+        return;
+    }
+    let count = 256usize;
+    let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, count));
+    for (i, (kind, (rows, cols))) in Kq::DENSE.into_iter().flat_map(|kind| [(2048usize, 2048usize), (1024, 4096), (8192, 256)].map(|shape| (kind, shape))).enumerate() {
+        let (codes, file) = (Codes::of(kind), random_blocks(kind, rows * cols / 256, 40 + i as u64));
+        let mut packed = vec![0u8; crate::kquant_kernels::vram_bytes(kind, rows * cols / 256, 256)];
+        crate::kquant_kernels::pack(kind, &file, &mut packed);
+        let (w, xs) = (gpu.weights(&packed), numbers(count * cols, 1.0, 90 + i as u64));
+        let (x, x16, y) = (input(&gpu, &xs), gpu.storage((count * cols * 2) as u64), gpu.storage((count * rows * 4) as u64));
+        // The true sums, and the sums of the sizes.
+        let (mut row, mut true_sums) = (vec![0f32; cols], vec![(0f64, 0f64); count * rows]);
+        for (r, bytes) in file.chunks_exact(file.len() / rows).enumerate() {
+            kind.dequantize(bytes, &mut row);
+            for t in 0..count {
+                let products = row.iter().zip(&xs[t * cols..][..cols]).map(|(&w, &x)| w as f64 * x as f64);
+                true_sums[t * rows + r] = products.fold((0.0, 0.0), |(sum, sizes), p| (sum + p, sizes + p.abs()));
+            }
+        }
+        let form: rounded::Form = rounded::usual_form(codes, rows, cols).parse().expect("a form");
+        let source = rounded::marker(codes, rows, cols, rows, 0, form);
+        let halved = rounded::halved_marker(&source);
+        assert!(halved.is_none() || codes != Codes::Iq4xs, "the tables' codes have their numbers in another order than the others");
+        for (what, (source, grid), from) in [Some(("f32", (source, form.grid(rows)), &x)), halved.map(|h| ("16-bit", h, &x16))].into_iter().flatten() {
+            let kernel = gpu.spirv_kernel(&from_marker(&source).expect("a kernel").0, uniforms(&source));
+            let halve = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", 0.0)]);
+            let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&kernel, &[&pos, &w, from, &y])];
+            let steps: [Step; 2] = [(&halve, &binds[0], (1, count as u32, 1)), (&kernel, &binds[1], (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
+            let got = read_back(&gpu, &steps, &y, count * rows);
+            let worst = got.iter().zip(&true_sums).map(|(&y, &(sum, sizes))| (f32::from_bits(y) as f64 - sum).abs() / sizes.max(1e-30)).fold(0.0, |a, b| if b <= a { a } else { b });
+            assert!(worst < 3e-3, "{kind:?} {rows} x {cols} on the {what} input: a sum is {worst:.1e} of its sizes off");
+        }
+    }
+}
+
+/// The kernel of the experts by expert in 16 bits (`rounded::direct`) decodes every packing it has (`rounded::expert`): a gate's shape and a down's, each sum near the true one.
+#[test]
+fn rounded_experts_of_every_packing_are_near_the_true_sums() {
+    use crate::kquants::{tests::random_blocks, Kq};
+    use crate::search::bench::{input, numbers, read_back, Step};
+    let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
+    if !gpu.mma || way().units != AMD {
+        return;
+    }
+    let count = 96usize;
+    let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, count));
+    let kinds: Vec<Kq> = Kq::ALL.into_iter().filter(|&kind| rounded::expert(kind).is_some()).collect();
+    assert_eq!(kinds.len(), 11, "{kinds:?}");
+    for (i, (kind, (rows, cols, form))) in kinds.into_iter().flat_map(|kind| [(512usize, 2048usize, "64x48x4x3/1l8h"), (2048, 512, "64x32x4x2/1l8h")].map(|shape| (kind, shape))).enumerate() {
+        let (codes, file) = (rounded::expert(kind).expect("codes"), random_blocks(kind, rows * cols / 256, 70 + i as u64));
+        let mut packed = vec![0u8; crate::kquant_kernels::vram_bytes(kind, rows * cols / 256, 256)];
+        crate::kquant_kernels::pack(kind, &file, &mut packed);
+        let (w, xs) = (gpu.weights(&packed), numbers(count * cols, 1.0, 190 + i as u64));
+        let (x, x16, y) = (input(&gpu, &xs), gpu.storage((count * cols * 2) as u64), gpu.storage((count * rows * 4) as u64));
+        let form: rounded::Lines = form.parse().expect("a form");
+        let words = rounded::direct(rows as u32, (cols / 32) as u32, form, codes, Rows::Run { row: rows as u32, at: 0 }, false);
+        let kernel = gpu.spirv_kernel(&words, &[true, false, false, false]);
+        let halve = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", (kind == Kq::Iq4xs) as u32 as f64)]);
+        let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&kernel, &[&pos, &w, &x16, &y])];
+        let steps: [Step; 2] = [(&halve, &binds[0], (1, count as u32, 1)), (&kernel, &binds[1], (count.div_ceil(form.pt as usize) as u32, rows.div_ceil(form.rt as usize) as u32, 1))];
+        let got = read_back(&gpu, &steps, &y, count * rows);
+        let mut row = vec![0f32; cols];
+        for (r, bytes) in file.chunks_exact(file.len() / rows).enumerate() {
+            kind.dequantize(bytes, &mut row);
+            for t in 0..count {
+                let (sum, sizes) = row.iter().zip(&xs[t * cols..][..cols]).map(|(&w, &x)| w as f64 * x as f64).fold((0.0, 0.0), |(sum, sizes), p| (sum + p, sizes + p.abs()));
+                let off = (f32::from_bits(got[t * rows + r]) as f64 - sum).abs() / sizes.max(1e-30);
+                assert!(off < 4e-3, "{kind:?} {rows} x {cols}, row {r}, position {t}: {off:.1e} of its sizes off");
+            }
+        }
+    }
+}
+
+/// The same kernels in a long piece's size, six times over on workgroup memory that another kernel has written full (`DIRT`): the same numbers each time. IQ4_XS's read a
+/// table that its threads were still writing, in one workgroup of some thousands, and from there on a read gave no numbers at all.
+#[test]
+fn rounded_products_give_the_same_numbers_every_time() {
+    use crate::kquants::{tests::random_blocks, Kq};
+    use crate::search::bench::{input, numbers, read_back, Step};
+    let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
+    if !gpu.mma || way().units != AMD {
+        return;
+    }
+    let (rows, cols, count) = (12288usize, 2048usize, 1024usize);
+    let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, count));
+    let (dirt, sink) = (gpu.kernel(DIRT, &[]), gpu.storage(1024));
+    let dirty = gpu.bind(&dirt, &[&sink]);
+    let (x, y) = (input(&gpu, &numbers(count * cols, 1.0, 5)), gpu.storage((count * rows * 4) as u64));
+    for kind in Kq::DENSE {
+        let file = random_blocks(kind, rows * cols / 256, 6);
+        let mut packed = vec![0u8; crate::kquant_kernels::vram_bytes(kind, rows * cols / 256, 256)];
+        crate::kquant_kernels::pack(kind, &file, &mut packed);
+        let w = gpu.weights(&packed);
+        let form: rounded::Form = rounded::usual_form(Codes::of(kind), rows, cols).parse().expect("a form");
+        let source = rounded::marker(Codes::of(kind), rows, cols, rows, 0, form);
+        let kernel = gpu.spirv_kernel(&from_marker(&source).expect("a kernel").0, uniforms(&source));
+        let (bind, grid) = (gpu.bind(&kernel, &[&pos, &w, &x, &y]), form.grid(rows));
+        let steps: [Step; 2] = [(&dirt, &dirty, (4096, 1, 1)), (&kernel, &bind, (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
+        let first = read_back(&gpu, &steps, &y, count * rows);
+        assert!(first.iter().all(|&v| f32::from_bits(v).is_finite()), "{kind:?}: an output that is no number");
+        for again in 1..6 {
+            let other = read_back(&gpu, &steps, &y, count * rows).iter().zip(&first).filter(|(a, b)| a != b).count();
+            assert!(other == 0, "{kind:?}: {other} of {} outputs otherwise the time {again}", first.len());
+        }
+    }
+}

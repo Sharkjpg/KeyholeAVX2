@@ -35,14 +35,14 @@ function nameOf(device) {
 
 let shares = false; // the GPU is an integrated one: its memory is the PC's RAM, in the kernel's words GTT beside a little VRAM
 
-/** The engine's answer to `gpu` (engine/src/cli/tools.rs: { name, bytes, budget, integrated, simd }, or { error, simd }
+/** The engine's answer to `gpu` (engine/src/cli/tools.rs: { name, bytes, budget, integrated, faster_reading, simd }, or { error, simd }
  *  where it found no GPU), or null where it could not be asked. `program`: its command, [the exe] or a stand-in's
  *  [node, script]. */
 export const said = (program = [engineExe()]) => new Promise(resolve => execFile(program[0], [...program.slice(1), "gpu"], { timeout: 10000 }, (e, out) => {
     try { resolve(JSON.parse(String(out).trim().split(/\r?\n/).filter(l => l.startsWith("{")).at(-1))); } catch { resolve(null); }
 }));
 
-/** The GPU the engine takes, as the engine says it: { name, bytes, integrated }. The kernel knows no NVIDIA card's memory,
+/** The GPU the engine takes, as the engine says it: { name, bytes, integrated, fast } (pc.mjs, `parts`). The kernel knows no NVIDIA card's memory,
  *  and of an integrated GPU's only the part the BIOS set aside (1 GB of the 50 that a Radeon 890M may use in a PC of
  *  96): an integrated GPU's bytes are the engine's budget of the RAM it may use, what a start can hold there, and
  *  the BIOS's part of them, which the kernel does not count as the PC's RAM, is `aside`, on a PC of one GPU. Where the
@@ -52,7 +52,7 @@ export async function gpu(program = [engineExe()]) {
     if (told?.bytes > 0) {
         shares = told.integrated === true;
         const own = shares ? cards().filter(c => c.bytes > 0) : [], aside = own.length === 1 ? own[0].bytes : 0;
-        return { name: String(told.name).replace(/ \(RADV [^)]*\)$/, ""), bytes: shares ? told.budget || told.bytes : told.bytes, ...(shares && { integrated: true }), ...(aside && { aside }) };
+        return { name: String(told.name).replace(/ \(RADV [^)]*\)$/, ""), bytes: shares ? told.budget || told.bytes : told.bytes, ...(shares && { integrated: true }), ...(aside && { aside }), ...(told.faster_reading && { fast: true }) };
     }
     const best = cards().filter(c => c.bytes > 0).sort((a, b) => b.bytes - a.bytes)[0];
     return best ? { name: nameOf(best.device), bytes: best.bytes } : null;

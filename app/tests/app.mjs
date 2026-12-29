@@ -27,7 +27,7 @@ import { gitBash } from "../tools/run.mjs";
 import { WATCH } from "./fake.mjs";
 import { scratch } from "./scratch.mjs";
 import { address, addresses } from "../engine/lan.mjs";
-import { launch, store } from "../settings.mjs";
+import { described, launch, store } from "../settings.mjs";
 import { apply, call, empty, listen } from "../web/state.js";
 import { ramHolds, ramTakes, typeOf } from "../web/figures.js";
 
@@ -130,13 +130,13 @@ try {
     // a note of the engine's panel each, in the order said. A lock of all that was asked for, however late, is none; nor
     // is a card without memory it does not cache (VK_AMD_device_coherent_memory: NVIDIA's cards, for one), since nothing
     // can be done about it.
-    const notes = lines => {
+    const said = lines => {
         const file = path.join(home, "load.log");
         fs.writeFileSync(file, lines.join("\n") + "\n");
         const r = reader(file, "medium");
         r.poll();
-        return r.view().note;
-    };
+        return r.view();
+    }, notes = lines => said(lines).note;
     assert.strictEqual(notes(["the GPU is opened as wgpu opens it, not as the engine asks for it: no copy engine, no RAM the GPU reads in place, no memory it does not cache, no matrix units",
         "  RAM: 15.0 GB locked of the 20.0 asked for, after 10.5 s of asking: the PC had no more free at first",
         "  a prompt's pieces do not keep the GPU busy while they wait for the CPU: it has no memory it does not cache (VK_AMD_device_coherent_memory)",
@@ -144,6 +144,9 @@ try {
         "The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units; RAM is locked short of what was asked, 15.0 of 20.0 GB: fewer experts fit in RAM, and more are read from the SSD");
     assert.strictEqual(notes(lines35), "");
     assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
+    // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead.
+    const reads = line => { const v = said([...linesAll, line]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes("faster reading (experimental)")]; };
+    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: it is for Qwen4-35B-A3B on AMD's matrix units, which the RX 7000 and RX 9000 cards have")], [[true, true], [false, false]]);
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
     // which names its dump by that minute), and sent again a second later; another reset's report sent again then
@@ -350,6 +353,9 @@ try {
     fs.writeFileSync(path.join(stand, made.folder, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "");
     assert.deepStrictEqual([{}, { KEYHOLE_REJECT: "0" }, { KEYHOLE_HEAD: "0" }].map(set => plan("qwen4-35b-q4", { KEYHOLE_MODELS: stand, ...set }, repo).env.KEYHOLE_REJECT)
         .concat(["qwen4-35b", "qwen"].map(word => plan(word, { KEYHOLE_MODELS: stand }, repo).env?.KEYHOLE_REJECT)), ["1", "0", undefined, undefined, undefined]);
+    // Faster reading reaches Qwen4-35B-A3B's exact modes alone, off unless set, and the page has its switch only where the card can.
+    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "own"].map(word => launch({ fast: true }, word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, undefined, undefined]);
+    assert.deepStrictEqual([launch({ fast: false }, "qwen4-35b-iq4xs").env.KEYHOLE_READ16, ...[{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => described(gpu).some(item => item.key === "fast"))], [undefined, true, false, false]);
     // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
     assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
 

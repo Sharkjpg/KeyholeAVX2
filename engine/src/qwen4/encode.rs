@@ -27,12 +27,12 @@ pub(super) struct Ahead {
 }
 
 /// A job's kernel for `count` positions, with its bindings and its grid: for more than one, a product's
-/// kernel for a short run (up to SHORT positions) or for a batch.
+/// kernel for a short run (up to SHORT positions) or for a batch. `count` with ROUNDED: of a piece read in 16 bits.
 pub(super) fn chosen(j: &Job, count: usize) -> (usize, &wgpu::BindGroup, [u32; 3]) {
     match &j.batch {
         Some(many) if count > 1 => {
             let (_, kernel, bind, [t, y, z]) = many.iter().find(|m| count <= m.0).expect("a product's kernel for every length of run");
-            (*kernel, bind, [count.div_ceil(*t as usize) as u32, *y, *z])
+            (*kernel, bind, [positions(count).div_ceil(*t as usize) as u32, *y, *z])
         }
         _ => (j.kernel, &j.bind, j.groups(count)),
     }

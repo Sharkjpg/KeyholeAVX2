@@ -137,6 +137,7 @@ export function settingRow(item, at, short = "") {
     return el("div", { class: `setting kind-${item.kind ?? "number"}` + (WIDE.includes(item.kind) ? " wide-row" : "") + (changed && !short ? " changed" : ""), title: says, "data-key": item.key },
         short ? el("span", { class: "setting-name" }, label)
             : el("span", { class: "setting-name" }, label,
+                item.tag && el("span", { class: "tag" }, item.tag),
                 item.restart && el("span", { class: "next-start", title: "Taken at the engine's next start" }, "next start"),
                 changed && el("span", { class: "setting-was" }, was && el("span", {}, "default ", was), reset)),
         el("span", { class: "setting-control" }, control(item, at), short && reset),

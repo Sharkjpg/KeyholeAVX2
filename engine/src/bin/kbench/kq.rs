@@ -311,6 +311,89 @@ pub fn core(path: &Path) {
     }
 }
 
+/// `kqpiece`: a call of `count` experts and `pairs` (expert, position) pairs, the first experts with the most, as a long piece's layer has them on the CPU: ms a call with
+/// the inputs in f32 and with whole numbers of 16 bits (kquants/whole.rs), each call on experts the one before did not touch, and on a fifth of them again and again.
+pub fn piece(path: &Path, count: usize, pairs: usize, rounds: usize) {
+    let mut model = Model::open(path);
+    let (cols, ff) = (model.cols, model.ff);
+    let positions = 1280;
+    let x = crate::cpu::floats(positions * cols, 5);
+    for (kinds, layers) in model.groups.clone() {
+        let ram = Ram::new(2.2, &mut model, kinds, &layers);
+        for (name, count, pairs, far) in [("from RAM", count, pairs, true), ("from the cache", count / 5, pairs / 5, false)] {
+            // Pairs that fall off as a layer's do: expert k has some c / (k + 4), one at least.
+            let whole: f64 = (0..count).map(|k| 1.0 / (k as f64 + 4.0)).sum();
+            let each: Vec<usize> = (0..count).map(|k| ((pairs as f64 / whole / (k as f64 + 4.0)) as usize).max(1)).collect();
+            let mut r = Rng::new(17);
+            let mut works = [Many::default(), Many::default()];
+            works[1].near = true;
+            let mut took = [vec![], vec![]];
+            let mut slot = 0;
+            for round in 0..2 * rounds {
+                let way = (round + round / 2) % 2; // 0 1 1 0
+                let jobs: Vec<Expert> = (each.iter().enumerate())
+                    .map(|(k, &n)| {
+                        let at = if far { slot = (slot + 1) % ram.slots; slot } else { k };
+                        Expert { matrices: std::array::from_fn(|p| (ram.matrix(at, p), kinds[p])), rows: (0..n).map(|_| (r.next() % positions as u64) as usize).collect() }
+                    })
+                    .collect();
+                let since = Instant::now();
+                experts_many(cols, ff, &jobs, &x, &mut works[way]);
+                took[way].push(1e3 * since.elapsed().as_secs_f64());
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let [exact, near] = took.map(|t| median(&t));
+            let bytes = count as f64 * (0..3).map(|p| model.matrix_bytes(kinds, p)).sum::<usize>() as f64;
+            println!("{} {} {}, {name}: {count} experts, {} pairs: {exact:.2} ms in f32 ({:.1} GB/s), {near:.2} ms in 16 bits ({:.1} GB/s)", kinds[0].name(), kinds[1].name(), kinds[2].name(), each.iter().sum::<usize>(), bytes / exact / 1e6, bytes / near / 1e6);
+        }
+    }
+}
+
+/// `kqwhole`: cycles a block of 256 weights and vector on one thread, of a task's rows of gate and of down in the core's cache, in f32 and in 16 bits.
+pub fn whole(path: &Path) {
+    use keyhole_engine::kquants::whole::{many, order, Input, Laid};
+    let mut model = Model::open(path);
+    for (kinds, layers) in model.groups.clone() {
+        for (part, rows) in [(0, 32), (2, 128)] {
+            let (cols, kq) = (if part == 2 { model.ff } else { model.cols }, kinds[part]);
+            let mut w = vec![0u8; model.matrix_bytes(kinds, part)];
+            model.read(layers[0], 3, part, &mut w);
+            w.truncate(rows * kq.row_bytes(cols));
+            print!("{} {} {rows} x {cols}:", PARTS[part], kq.name());
+            for n in [1usize, 2, 3, 4, 5, 6, 8, 16] {
+                let mut x = crate::cpu::floats(n * cols + 16, 5);
+                let from = x.as_ptr().align_offset(64); // as the engine's lie in their mapped memory
+                x.rotate_right(from);
+                let xs: Vec<&[f32]> = x[from..][..n * cols].chunks(cols).collect();
+                let mut laid = Laid::default();
+                laid.room(n, cols, order(kq));
+                xs.iter().enumerate().for_each(|(r, x)| unsafe { laid.lay(r, x) });
+                let inputs: Vec<Input> = (0..n).map(|r| laid.row(r)).collect();
+                let reps = 6000 / n;
+                let mut y = vec![0f32; n * rows];
+                let mut best = [f64::MAX; 2];
+                for _ in 0..5 {
+                    for (way, best) in best.iter_mut().enumerate() {
+                        let since = Instant::now();
+                        for _ in 0..reps / 5 {
+                            let mut ys: Vec<&mut [f32]> = y.chunks_mut(rows).collect();
+                            match way {
+                                0 => kq.gemv_many(&w, &xs, &mut ys),
+                                _ => many(kq, &w, cols, &inputs, &mut ys),
+                            }
+                        }
+                        *best = best.min(since.elapsed().as_secs_f64() / (reps / 5) as f64);
+                    }
+                }
+                black_box(&y);
+                let cycles = |s: f64| s * 5.0e9 / (n * rows * cols / 256) as f64;
+                print!("  {n}: {:.1} {:.1}", cycles(best[0]), cycles(best[1]));
+            }
+            println!();
+        }
+    }
+}
+
 /// The K-quant kernel's products of several vectors over the columns in tiles, against the
 /// kernel that passes over all of every vector for each row (`Kq::gemv_many_by`): a task's rows
 /// of the first layer's gate of each packing the file's experts have (32 of the model's width)

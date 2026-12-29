@@ -53,6 +53,9 @@ pub(super) struct KProduct {
     /// A long piece's kernel (mma::long_in) for runs of mma::from() positions or more, with its
     /// grid as `runs` give theirs: where the device has matrix units, on them or in f32 off them.
     pub(super) mma: Option<(usize, [u32; 3])>,
+    /// The same in 16 bits (mma::rounded), for the layers of a long piece that are read so; and nearly exact, for such a piece's other layers.
+    pub(super) half: Option<(usize, [u32; 3])>,
+    pub(super) near: Option<(usize, [u32; 3])>,
 }
 
 impl KProduct {
@@ -160,7 +163,8 @@ pub(super) fn kproduct_lying(make: &mut impl FnMut(&'static str, (String, Vec<(&
         let ((source, constants), grid) = crate::mma::long_in(&set.placed, codes, rows, cols, row, at);
         (make(name, (lies(source), constants)), grid)
     });
-    KProduct { step, grid, runs, mma }
+    let [half, near] = [crate::mma::rounded::long, crate::mma::rounded::near].map(|of| units.then(|| of(codes, rows, cols, row, at, turned)).flatten().map(|(kernel, grid)| (make(name, kernel), grid)));
+    KProduct { step, grid, runs, mma, half, near }
 }
 
 /// The kernels of a mixer's low-rank step, its up product in `kind` and its output in one (kquant_wide::mixer_up_for),

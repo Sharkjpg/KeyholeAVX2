@@ -151,6 +151,7 @@ export const ONLY = {
     exact: { says: "The exact modes only.", words: [...wordsOf(s => s.mode.name === "Exact"), OWN] },
     head: { says: "The exact modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: [...EXACT.filter(word => word !== "qwen-q8"), OWN] },
     drafts: { says: "The exact modes only.", words: [...EXACT.filter(word => word !== "qwen-q8"), ...wordsOf(s => s.file.kind === "nemo"), OWN] },
+    quick: { says: "Qwen4-35B-A3B's exact modes only.", words: wordsOf(s => s.file.kind.startsWith("q35") && s.mode.name === "Exact") },
     qwen: { says: "qwen and qwen4-35b only.", never: true, words: wordsOf(s => s.mode.name === "Never waiting") },
     never: { says: "The never-waiting modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", never: true, words: wordsOf(s => s.mode.name === "Never waiting") },
 };
@@ -203,6 +204,9 @@ export const ADVANCED = {
     saved: { group: "Chat", label: "Keep long chats ready", kind: "bool", default: false, only: ONLY.exact, check: yes("whether long chats are kept ready"),
         says: "What the model has read of a chat is kept on the drive, so that a long chat you open again goes on at once instead of being read again. A chat of 125,000 tokens came back in 1 second where reading it took 62, with the same replies. It is written when you go to another chat, after two minutes without a message and as Keyhole closes; short chats, which are read in a few seconds, are not. It is as private as the chats themselves, and beside them. Off: what was kept is deleted, and your chats stay. Not while stale steps leave (Making room). Taken at once.",
         saysAlone: "What the model has read of a chat is kept on the drive, so that a long chat you open again goes on at once instead of being read again. A chat of 13,000 tokens came back in an eighth of a second where reading it took 32 seconds, with the same replies. It is written when you go to another chat, after two minutes without a message and as Keyhole closes; short chats, which are read in a few seconds, are not. It is as private as the chats themselves, and beside them. Off: what was kept is deleted, and your chats stay. Taken at once." },
+    // Prompts in 16 bits on the card's matrix units (engine/src/mma/rounded.rs). `card`: shown where this PC's card can (pc.mjs, `gpu.fast`); `tag`: said beside its name.
+    fast: { group: "Chat", label: "Faster reading", tag: "experimental", card: "fast", kind: "bool", default: false, only: ONLY.quick, restart: true, check: yes("faster reading"),
+        says: "Reads prompts faster by rounding to 16 bits on the way: an experiment, for AMD's RX 7000 and RX 9000 cards. With UD-IQ4_XS on the reference PC prompts of 600 to 1,300 tokens went in 10 to 31% faster and those from 2,300 on 40 to 49%; the other files that fit its memory gained 17 to 40%. Shorter reads, and all that is written, are computed as in exact mode. A reply can be worded otherwise than exact mode words it, since what was read is a little off. Our tests found it no worse: on four texts of 100,000 tokens it was as far from an exact read as two exact reads are from each other. That was one RX 7900 GRE. If you have another card, run Measure this PC on the Engine page with this off and with it on, and share both (KEYHOLE_READ16)." },
     savedGb: { group: "Chat", label: "Room for them, at most", unit: "GB", min: 2, max: 1000, default: 20, only: ONLY.exact, with: "saved", check: whole(2, 1000, "the room for chats"),
         says: "The most the chats kept ready take on the drive: the ones used longest ago leave first, and 10 GB of the drive always stay free. Taken at once." },
     shed: { group: "Making room", label: "Stale steps leave from", unit: "tokens", min: 0, max: 262144, step: 1024, default: 0, only: ONLY.served, restart: true, check: whole(0, 262144, "the mark"),
@@ -273,6 +277,7 @@ export function launch(set, word) {
     if (s.presence) env.KEYHOLE_PRESENCE_PENALTY = String(s.presence);
     if (s.repetition != null && s.repetition !== 1) env.KEYHOLE_REPETITION_PENALTY = String(s.repetition);
     if (s.preserve === false) env.KEYHOLE_PRESERVE_THINKING = "0";
+    if (s.fast) env.KEYHOLE_READ16 = "1";
     if (s.head === false || s.headNever === false) env.KEYHOLE_HEAD = "0";
     if (s.vision === false) env.KEYHOLE_VISION = "0";
     if (s.port != null) env.KEYHOLE_PORT = String(s.port);
@@ -288,8 +293,8 @@ export function launch(set, word) {
     if (s.waitShare) flags.push("--wait-share", String(s.waitShare));
     return { env, flags };
 }
-/** The advanced settings as the page shows them: everything but the checks. */
-export const described = () => Object.entries(ADVANCED).map(([key, { check, ...item }]) => ({ key, ...item }));
+/** The advanced settings as the page shows them: everything but the checks; one that only some cards can take (`card`), where this PC's, `gpu`, can. */
+export const described = gpu => Object.entries(ADVANCED).filter(([, item]) => !item.card || gpu?.[item.card]).map(([key, { check, ...item }]) => ({ key, ...item }));
 
 /** The settings that name a folder or a file of this PC, by `folder`'s and `file`'s checks. */
 const PATHS = ["folder", "models", "lora", "lora35"];

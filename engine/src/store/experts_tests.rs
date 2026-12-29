@@ -400,6 +400,29 @@ fn a_pinned_expert_stays_until_it_is_given() {
     made.check(&store, 12);
 }
 
+/// RAM that keeps copies of VRAM's experts (`keeps_copies`): one that RAM alone holds never makes room while there is a copy, whatever their worth was;
+/// of the copies the one made longest ago goes first, one marked so before them; and one that is needed again is no copy any more.
+#[test]
+fn copies_make_room_first() {
+    let (made, what) = Made::write("experts-copies", false, 0);
+    let mut store = open(what, 6);
+    store.keep_by_worth(40);
+    store.get(&(0..6).collect::<Vec<_>>()).unwrap();
+    store.get(&[0, 1, 2]).unwrap(); // the most worthy of all
+    store.keeps_copies(&[2, 0]);
+    store.stays_copy(1, true);
+    for (id, left) in [(6, [0, 2, 3, 4, 5, 6]), (7, [0, 3, 4, 5, 6, 7]), (8, [3, 4, 5, 6, 7, 8])] {
+        store.prefetch(&[id]).unwrap();
+        assert_eq!(held(&store), left);
+    }
+    store.stays_copy(3, false);
+    store.stays_copy(4, false);
+    store.touch(&[3]);
+    store.get(&[9]).unwrap();
+    assert_eq!(held(&store), [3, 5, 6, 7, 8, 9]);
+    held(&store).into_iter().for_each(|id| made.check(&store, id));
+}
+
 /// What is lent of the store's RAM: the slots unused the longest, a quarter at most, never a pinned one; meanwhile the others take every
 /// expert, and taken back they are the first that are filled.
 #[test]

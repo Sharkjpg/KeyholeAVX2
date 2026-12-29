@@ -870,7 +870,11 @@ impl Qwen4 {
         static SHARE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         let set = *SHARE.get_or_init(|| std::env::var("KEYHOLE_SCRATCH_SHARE").ok().and_then(|v| v.parse().ok()));
         let larger = !self.store.kinds.is_empty() && self.store.expert_bytes() > 1_703_936; // UD-IQ4_XS's expert
-        set.unwrap_or(if larger { 2 } else { 3 }) * self.in_vram < self.layers * self.experts
+        // A load that reads long prompts in 16 bits, at any count: the GPU is done with such a layer in some 11 ms of a pair of 1,280, the CPU's experts
+        // of a chat's text take as long, and those the scratch took had the CPU pack them first, 0.1 ms each (a chat's text of 56,570 tokens: 17.5 to
+        // 18.0 ms a layer and pair for 18.0 to 19.1).
+        let usual = if self.read16 { 1 } else if larger { 2 } else { 3 };
+        set.unwrap_or(usual) * self.in_vram < self.layers * self.experts
     }
 
     /// Before a piece, or a pair of them, of `count` positions (`pieces_begin`), once VRAM is made
