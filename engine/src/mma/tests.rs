@@ -231,6 +231,16 @@ fn a_tune_names_the_placed_kernels_shapes_by_class() {
     }
 }
 
+/// The order in which RDNA3's threads hold a matrix of sums is known from the probe's numbers, and RDNA4's is another (results/cards.md, "Where a card's threads
+/// hold a matrix, by chip"): the placed kernels are for the first alone.
+#[test]
+fn the_sums_places_are_told_apart() {
+    let held = |row: fn(usize, usize) -> usize| -> Vec<f32> { (0..64).flat_map(|t| (0..4).map(move |j| (16 * row(t, j) + t % 16) as f32)).collect() };
+    let (rdna3, rdna4) = (held(|t, j| 4 * j + t / 16), held(|t, j| [0, 8, 4, 12][t / 16] + j));
+    assert_eq!((&rdna4[..5], rdna4[64]), (&[0.0, 16.0, 32.0, 48.0, 1.0][..], 128.0)); // as an RX 9070 XT's driver gave them
+    assert!(places(&rdna3) && !places(&rdna4) && !places(&rdna3[..255]) && !places(&[0.0; 256]));
+}
+
 /// Workgroup memory left full of 16-bit NaNs, as any kernel may leave it to the next: one that reads there what its threads have not written yet then gives no number.
 const DIRT: &str = "
 @group(0) @binding(0) var<storage, read_write> sink: array<u32>;
@@ -255,8 +265,8 @@ fn rounded_products_of_every_packing_are_near_the_true_sums() {
     use crate::kquants::{tests::random_blocks, Kq};
     use crate::search::bench::{input, numbers, read_back, Step};
     let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
-    if !gpu.mma || way().units != AMD {
-        return;
+    if !rounded::fits(&gpu) {
+        return; // a card that holds its matrices otherwise: no load gives it these kernels
     }
     let count = 256usize;
     let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
@@ -298,8 +308,8 @@ fn rounded_experts_of_every_packing_are_near_the_true_sums() {
     use crate::kquants::{tests::random_blocks, Kq};
     use crate::search::bench::{input, numbers, read_back, Step};
     let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
-    if !gpu.mma || way().units != AMD {
-        return;
+    if !rounded::fits(&gpu) {
+        return; // a card that holds its matrices otherwise: no load gives it these kernels
     }
     let count = 96usize;
     let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
@@ -338,8 +348,8 @@ fn rounded_products_give_the_same_numbers_every_time() {
     use crate::kquants::{tests::random_blocks, Kq};
     use crate::search::bench::{input, numbers, read_back, Step};
     let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
-    if !gpu.mma || way().units != AMD {
-        return;
+    if !rounded::fits(&gpu) {
+        return; // a card that holds its matrices otherwise: no load gives it these kernels
     }
     let (rows, cols, count) = (12288usize, 2048usize, 1024usize);
     let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
@@ -381,7 +391,7 @@ fn the_other_kernels_in_16_bits_are_near_the_exact_ones() {
     use crate::qwen4_kernels as k;
     use crate::search::bench::{floats, input, numbers, read_back, Step};
     let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
-    if !gpu.mma || way().units != AMD || lay::lay().is_none() {
+    if !rounded::fits(&gpu) {
         return;
     }
     let mut far: Vec<String> = vec![];

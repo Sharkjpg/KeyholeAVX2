@@ -83,7 +83,7 @@ const crashLog = path.join(repo, "results", "cache", "logs", "app-2026-12-18-120
 fs.mkdirSync(path.dirname(crashLog), { recursive: true });
 fs.writeFileSync(crashLog, "app: the host ends on a failure that nothing caught: Error: a check's\n");
 const host = await start({ engine: `http://127.0.0.1:${free}`, ctx: 0, effort: "medium", log, bash: gitBash(), chats: path.join(home, "chats"), quiet: true, claudeConfig,
-    app: { repo, bash: gitBash(), settings, opens, engine, events, nics: () => adapters, every: { networks: 400, saved: 400 }, crashed: { since: crashSince, log: crashLog }, shows: (target, file) => shown.push([target, file]) } });
+    app: { repo, bash: gitBash(), settings, opens, engine, events, others: async () => 840e6, nics: () => adapters, every: { networks: 400, saved: 400 }, crashed: { since: crashSince, log: crashLog }, shows: (target, file) => shown.push([target, file]) } });
 const state = empty(), stop = new AbortController();
 listen(host.url, host.token, e => apply(state, e), stop.signal).catch(() => {});
 const post = (route, body) => call(host.url, host.token, route, body);
@@ -146,7 +146,7 @@ try {
     assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
     // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead.
     const reads = line => { const v = said([...linesAll, line]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes("faster reading (experimental)")]; };
-    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: it is for Qwen4-35B-A3B on AMD's matrix units, which the RX 7000 and RX 9000 cards have")], [[true, true], [false, false]]);
+    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for")], [[true, true], [false, false]]);
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
     // which names its dump by that minute), and sent again a second later; another reset's report sent again then

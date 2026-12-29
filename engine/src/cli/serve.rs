@@ -154,7 +154,7 @@ mod tests {
     fn the_load_s_flags_are_checked_before_it() {
         let model = Path::new("no-such-model.gguf"); // read only for --mtp default, which these do not give
         let l = Loading::read(&args("serve m w --batch 512 --still --moves 2 --no-wait 0 --wanted 3 --wait-share 0.16"), model).unwrap();
-        assert_eq!((l.batch, l.still, l.moves, l.trades, l.never), (512, true, Some(2), None, Some((3, None, None, 0.16))));
+        assert_eq!((l.batch, l.still, l.moves, l.trades, l.never), (Some(512), true, Some(2), None, Some((3, None, None, 0.16))));
         for (line, said) in [
             ("serve m w --batch", "--batch needs a number after it"),
             ("serve m w --batch big", "--batch is big: it takes a whole number of 0 or more"),

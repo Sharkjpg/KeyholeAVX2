@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { KEYHOLE, engineExe } from "../common.mjs";
+import { cause } from "../engine/ended.mjs";
 import { address } from "../engine/lan.mjs";
 import { served } from "../engine/modes.mjs";
 import { says, take } from "../engine/rig.mjs";
@@ -17,12 +18,6 @@ import { choices, planned, startFor } from "./plan.mjs";
 import { portTaken } from "./port.mjs";
 import { inWords } from "./words.mjs";
 
-/** The words an engine ended with, of the last of what it wrote: under a panic the lines that say its cause, else its last
- *  line of an error, else its last line. */
-function lastWords(text) {
-    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^note: run with/.test(l)), at = lines.findLastIndex(l => / panicked at /.test(l));
-    return (at >= 0 && lines.slice(at + 1).join("; ").slice(0, 400)) || (lines.findLast(l => /^error/i.test(l)) ?? lines.at(-1) ?? "").replace(/^error: /i, "");
-}
 /** Whether the engine at `port` has loaded its model (GET /health, 503 until then). */
 const ready = port => fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }).then(r => r.status === 200, () => false);
 
@@ -81,7 +76,7 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
         loaded = true;
         if (!run.child.pid) throw new Error(`the engine could not be started: ${run.error() ? inWords(run.error()) : engine[0]}`);
         if (end.signal.aborted || run.stopped()) return over();
-        throw new Error(json && words ? lastWords(words) : `the engine ended by itself, with status ${code}: its last lines above say why, and "What can go wrong" in docs/setup.md what to do`);
+        throw new Error(json && words ? cause(words) : `the engine ended by itself, with status ${code}: its last lines above say why, and "What can go wrong" in docs/setup.md what to do`);
     } finally {
         rig.release();
     }

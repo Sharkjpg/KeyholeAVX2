@@ -117,7 +117,7 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
 - **What to start.** **Model** lists the model files on this PC by their published names, under their models' names
   (Qwen4-35B-A3B, Qwen4-35B-A3B-Uncensored, Swift-Qwen4-35B-A3B, Qwen3.8-Flash-Next). Under it: the file's size, what its weights are packed
   in, and the tags **fastest** and **nearest the 8-bit file** ("Defaults from this PC"). Then, for Qwen4-35B-A3B's files
-  in exact mode on a card that can do it (AMD's RX 7000 and RX 9000 cards, by the engine's own word), **Faster reading**,
+  in exact mode on a card that can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), **Faster reading**,
   marked experimental: a switch that the Settings screen has too, taken at the next start
   ([modes.md](modes.md#faster-reading-experimental)). Then **Mode**: a switch of the
   modes the file has (a file of one mode shows its name alone), with a line of what the chosen one does

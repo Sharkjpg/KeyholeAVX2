@@ -923,6 +923,9 @@ fn probe_wide(units: Units) -> Vec<u32> {
 ///   the workgroup's subgroups.
 pub fn probe() -> Vec<u32> {
     let mut s = Spv::new([64, 1, 1], &[op::FLOAT16, op::INT8, op::GROUP_NON_UNIFORM, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
+    if vulkan_model() {
+        s.vulkan_memory(); // for another chip's compiler (`kbench mma probe` with KBENCH_SPV)
+    }
     let (u, f, h, i8t, i32t) = (s.u32t(), s.f32t(), s.f16t(), s.i8t(), s.i32t());
     let out = s.storage(0, f, 4);
     let inp = s.storage(1, u, 4);
@@ -1085,12 +1088,11 @@ pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
     let wide = units == AMD && std::env::var_os("KEYHOLE_MMA_UNITS").is_some_and(|v| v == "wide");
     let mut way = choose(if wide { WIDE_ON_AMD } else { units });
     // AMD's placed kernels for a run's products where the probe found each thread's components where they are written for
-    // (thread t of 64 holds (4 j + t / 16, t % 16), out[768 + 4 t + j] = 16 r + c), unless KEYHOLE_MMA_PLACED=0 or
-    // KEYHOLE_MMA_SHAPE names a shape for the engine's own kernels. The shader's kernels in f32 (`floats`) hold no
-    // components: a card takes them where the placed ones stand aside too, as on RDNA4's cards.
+    // (`places`), unless KEYHOLE_MMA_PLACED=0 or KEYHOLE_MMA_SHAPE names a shape for the engine's own kernels. The shader's
+    // kernels in f32 (`floats`) hold no components: a card takes them where the placed ones stand aside too, as on RDNA4's cards.
     if way.units == AMD {
-        lay::ask(gpu);
-        way.placed = placed::wanted() && (0..64usize).all(|t| (0..4usize).all(|j| got[768 + 4 * t + j] == (16 * (4 * j + t / 16) + t % 16) as f32));
+        lay::ask(gpu); // which numbers of a matrix a thread holds, for the kernels of a read in 16 bits
+        way.placed = placed::wanted() && places(&got[768..1024]);
         way.floats = floats::wanted(gpu.vendor, gpu.device_id);
         way.shared = way.floats && crate::kquant_shared::wanted(gpu.vendor, gpu.device_id);
         way.numbered = way.shared && got[1025] == 64.0 && crate::kquant_shared::numbered(gpu);
@@ -1123,6 +1125,13 @@ pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
     }
     let _ = WAY.set(way);
     true
+}
+
+/// Whether each thread holds the numbers of a matrix of sums that RDNA3's threads hold, from what `probe` found (four a thread, number (r, c) being
+/// 16 r + c): thread t of 64 rows 4 j + t / 16 of column t % 16. RDNA4's hold four rows side by side (results/cards.md, "Where a card's threads
+/// hold a matrix"): the placed kernels, written for RDNA3's, would put them into other rows there. (`lay` has both, for the kernels of a read in 16 bits.)
+fn places(held: &[f32]) -> bool {
+    held.len() == 256 && (0..64).all(|t| (0..4).all(|j| held[4 * t + j] == (16 * (4 * j + t / 16) + t % 16) as f32))
 }
 
 /// The subgroup's size the kernels are written for on AMD's units, and the components of a 16 x 16

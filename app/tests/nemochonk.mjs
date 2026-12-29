@@ -141,7 +141,7 @@ try {
     settings.set({ models, mode: WORD, shed: 8192, draft: 5, waitHeaviest: 2, headNever: false });
     process.chdir(box.work);
     host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-        claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine } });
+        claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine, others: async () => 840e6 } }); // what other programs hold is not this PC's: it moves the file picked
     page = await open(host.url + "/", box.home, { width: 1240, height: 860, motion: "reduce" });
     const out = process.argv[2] && path.resolve(APP, "..", process.argv[2]), field = name => `document.querySelector("[data-name=${name}]")`;
     const shot = async name => { if (!out) return; fs.mkdirSync(out, { recursive: true }); await new Promise(resolve => setTimeout(resolve, 400)); await page.shot(path.join(out, `${name}.png`)); };

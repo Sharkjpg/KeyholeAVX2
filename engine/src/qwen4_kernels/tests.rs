@@ -39,10 +39,11 @@ fn uniform(gpu: &Gpu, at: usize, count: usize) -> Buffer {
 /// The delta rule's relay for few registers (delta.rs `hoisted`): every word of the output and of each copy of the state that
 /// DELTA leaves, by 2, 4 and 8 threads a column, for runs within a chunk of eight positions and past one; then, of a run that
 /// writes one copy, `delta_relay_once`'s as the relay is elsewhere, what a replay reads included, and `delta_replay`'s after
-/// each number of positions kept. The convolution in it (`delta_relay_conv`) is `kbench rewrites delta`'s.
+/// each number of positions kept. The convolution in it (`delta_relay_conv`) is `kbench rewrites delta`'s. With AMD's own compiler, whose
+/// cards alone take it (`Registers::few`): Mesa's rounds the two forms otherwise (an RX 9070 XT, issue #60).
 #[test]
 fn the_delta_rule_for_few_registers_has_its_words() {
-    let Some(gpu) = Gpu::of_a_test() else { return };
+    let Some(gpu) = Gpu::of_a_test().filter(|gpu| gpu.registers.amds()) else { return };
     let (keys, values, dk, copies) = (2usize, 4usize, 128usize, 3usize);
     let channels = (2 * keys + values) * dk;
     let (row, one) = (channels + values * dk + 2 * values, values * dk * dk);

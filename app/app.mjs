@@ -26,6 +26,7 @@ import { checks, fileLine } from "./checks.mjs";
 import { earlierFigures, fitHere, fits, fitsAt, ramVars } from "./fit.mjs";
 import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { advice } from "./engine/advice.mjs";
+import { underPanic } from "./engine/ended.mjs";
 import { brief, inspect } from "./engine/inspect.mjs";
 import { address, addresses } from "./engine/lan.mjs";
 import { loadOf, loadsFile, loadsKept } from "./engine/load.mjs";
@@ -103,15 +104,12 @@ async function pickLinux(from, file, title = PICKS.lora) {
     throw refuse(500, "the folder dialog needs zenity or kdialog, and neither was found");
 }
 
-/** Why an engine ended, in its log's words: after a panic, the lines under it (the panic's own line names a source
- *  file, the lines under it the cause: "wgpu error: Validation Error; In Device::create_buffer; Not enough memory
- *  left."); else the log's last error line, as the host's reader has it (`note`). */
+/** Why an engine ended, in its log's words: after a panic its cause (engine/ended.mjs), else the log's last error line, as the
+ *  host's reader has it (`note`). */
 export function lastWords(log, note) {
     let text = "";
     try { const size = fs.statSync(log).size, fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(size, 8192)); fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch {}
-    const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean), at = lines.findLastIndex(line => / panicked at /.test(line));
-    const under = at < 0 ? [] : lines.slice(at + 1).filter(line => !/^note: run with|^error: the engine has ended|^the engine was stopped|^Caused by:$/.test(line));
-    return under.length ? under.join("; ").slice(0, 400) : note;
+    return underPanic(text) || note;
 }
 
 /** Resolves when Windows no longer lists the process `pid`, or after 30 s; gives the milliseconds it took. Its exit
@@ -171,9 +169,9 @@ export function linuxTerminal({ starter, script, effort, folder, env }) {
  *  native window's, app/host/shell.mjs); `events`: Windows' event logs as resets.mjs reads them (the checks give their own);
  *  `updates`: the check for a newer release of Keyhole (host/updates.mjs), whose finding the page is told; `crashed`: the
  *  app's last run, where it ended without closing ({ since, log }: app/logs.mjs, `lastRun`), else null; `shows`: what opens
- *  a log on this PC (`showLog`; the checks give their own); `nics`: this PC's network adapters, as os.networkInterfaces()
- *  gives them, none where it fails (`switchLan`); `every`: the ms between two looks at them, and at the chats kept. */
-export function owner({ repo, bash, settings, log, hooks, opens, updates, crashed = null, shows = showLog, engine = [engineExe(repo)], get = httpGet, dialog = pick, events = wevtutil, nics = () => { try { return os.networkInterfaces(); } catch { return {}; } }, every = { networks: 3000, saved: 5000 } }) {
+ *  a log on this PC (`showLog`; the checks give their own); `others()`: the VRAM that other programs hold now (bench.mjs,
+ *  `othersNow`); `nics`: this PC's network adapters, as os.networkInterfaces() gives them, none where it fails (`switchLan`); `every`: the ms between two looks at them, and at the chats kept. */
+export function owner({ repo, bash, settings, log, hooks, opens, updates, crashed = null, shows = showLog, engine = [engineExe(repo)], get = httpGet, dialog = pick, events = wevtutil, others: othersHold = () => othersNow(engine), nics = () => { try { return os.networkInterfaces(); } catch { return {}; } }, every = { networks: 3000, saved: 5000 } }) {
     let phase = "idle"; // idle, waiting (for the rig), starting, loading, ready, stopping, ended
     let child = null, winpid = 0, holder = "", why = "", since = 0, ran = null, said = [], next = null, attempt = null;
     let advised = null; // what to do after a start that ended or could not begin, by its words (engine/advice.mjs), or null
@@ -219,7 +217,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // The VRAM other programs hold on the card, read once the parts are and at each look, while no engine runs (bench.mjs
     // `othersNow`, as Measure reads it): the defaults are reckoned with it (fit.mjs, `gpu.others`).
     let others = null;
-    const readOthers = () => (child || winpid ? Promise.resolve() : othersNow(engine).then(bytes => { if (bytes != null && !child && !winpid) { others = bytes; tell(); } }, () => {}));
+    const readOthers = () => (child || winpid ? Promise.resolve() : othersHold().then(bytes => { if (bytes != null && !child && !winpid) { others = bytes; tell(); } }, () => {}));
     reading.then(readOthers);
     /** This PC as its defaults are reckoned: its parts, with what its other programs held of the card when last read. */
     const pcNow = () => (pc?.gpu && others != null && !pc.gpu.integrated ? { ...pc, gpu: { ...pc.gpu, others } } : pc);

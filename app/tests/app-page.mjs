@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "./pc32.mjs";
 import { REFERENCE } from "../bench.mjs";
 import { PASTE } from "../issue.mjs";
 import { WINDOWS } from "../common.mjs";
@@ -91,7 +92,7 @@ const crashLog = path.join(box.repo, "results", "cache", "logs", "app-2026-12-18
 fs.mkdirSync(path.dirname(crashLog), { recursive: true });
 fs.writeFileSync(crashLog, "app: the host ends on a failure that nothing caught\n");
 const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch, nics,
+    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings: store(box.settings), engine: box.engine, fetch, nics, others: async () => 840e6,
         crashed: { since: Date.now() - 3600e3, log: crashLog }, shows: (target, file) => shownLogs.push([target, file]) } }); // no Claude Code configuration: no MCP server to choose
 const page = await open(host.url + "/", box.home, { width: 1240, height: 900 });
 const shot = async name => { if (shots) await page.shot(path.join(shots, name + ".png")); };
@@ -766,8 +767,7 @@ try {
     // the first one found, Esc empties it and a second Esc goes back to the chat); the look follows its setting; what a
     // setting does is its title, and two lines under it, all of it while it holds the focus; all back to defaults takes
     // a second click.
-    const most = ramMost(os.totalmem()); // all of this PC's RAM but 4 GB: 28 on a 32 GB PC, 12 on a 16 GB one
-    const kept = most >= 20 ? 20 : 9; // a figure this PC takes: 20 where it may, and 9 on a PC of less RAM, as GitHub's runners are
+    const most = ramMost(os.totalmem()), kept = 20; // all of the PC's RAM but 4 GB, 28 of 32 (pc32.mjs); and a figure under it that is not the file's own
     await pick("ramGb", kept);
     await page.until(`${field("ramGb")}?.value === "${kept}" && ${field("reset-ramGb")}`, `RAM kept at ${kept}`);
     assert.strictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).ramGb, kept);

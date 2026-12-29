@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **Faster reading computes right numbers on AMD's RX 9000 cards** ([issue #58](https://github.com/iTroy0/Keyhole/issues/58), [issue #60](https://github.com/iTroy0/Keyhole/issues/60); by [@Sharkjpg](https://github.com/Sharkjpg), [#61](https://github.com/iTroy0/Keyhole/pull/61)). It was written for the order in which an RX 7000's matrix units hold a matrix's numbers. The RX 9000
+  cards hold them in another, and 0.1.31 offered the switch there without asking: a prompt of some length ended in "no score of the next token is a number". The kernels take the order the card has now, which the engine asks at the start; where it knows neither, prompts are read exactly and the load says so. Tried on an RX 9070 XT under Linux, where it was
+  not shown to be faster yet; on Windows nobody has run it on such a card. On an RX 7900 GRE not a bit changed. Exact mode was right on all of them ([results/cards.md](results/cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
+- `engine run` says at its load whether long prompts are read in 16 bits, as `serve` does.
+
+### The app (`app/`)
+
+- **Measure this PC says when Faster reading was on.** In 0.1.31 the report of such a measurement called it exact, and the result kept on the PC did too. If you shared one from 0.1.31 with the switch on, please say so there.
+- **Measure this PC says why a run ended.** It showed the last line of the engine's log, whatever that was ("read ahead: 3280 experts, ..."), and shows the error now.
+
 ## 0.1.31 (2026-12-29)
 
 ### The engine (`engine/`)

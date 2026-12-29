@@ -100,10 +100,26 @@ impl Form {
     }
 }
 
-/// Whether a long piece's products are rounded: with KEYHOLE_READ16=1 on AMD's units.
+/// Whether KEYHOLE_READ16=1 asks for these kernels.
+pub fn asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var("KEYHOLE_READ16").is_ok_and(|v| v == "1"))
+}
+
+/// Whether this process's card can take these kernels, `delta16`'s and `index16`'s: AMD's units, whose threads hold a matrix in one of the two orders that they are
+/// written for (`lay`: the RX 7000 cards and the Radeon 780M to 890M in one, the RX 9000 cards in the other; results/cards.md, "Where a card's threads hold a matrix").
+pub fn fits(gpu: &crate::gpu::Gpu) -> bool {
+    gpu.mma && super::way().units == super::AMD && lay::lay().is_some()
+}
+
+/// Whether a long piece's products are rounded: asked for, on a card that can take the kernels (`fits`).
 pub fn wanted() -> bool {
-    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WANTED.get_or_init(|| std::env::var("KEYHOLE_READ16").is_ok_and(|v| v == "1")) && super::way().units == super::AMD && lay::lay().is_some()
+    asked() && super::way().units == super::AMD && lay::lay().is_some()
+}
+
+/// Whether they are asked for and left out because AMD's units here hold their matrices in an order that `lay` does not know.
+pub fn refused() -> bool {
+    asked() && super::way().units == super::AMD && lay::lay().is_none()
 }
 
 fn named(variable: &str, usual: &str) -> Form {

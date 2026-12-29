@@ -22,7 +22,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DATA, KEYHOLE, engineExe, fold } from "./common.mjs";
-import { issueForm } from "./issue.mjs";
+import { ISSUES, issueForm } from "./issue.mjs";
+import { cause } from "./engine/ended.mjs";
 import { take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
@@ -275,7 +276,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
         }
     }
 
-    /** One run of the engine; resolves with what it printed, rejects with its last line of errors. `heard(line)` has
+    /** One run of the engine; resolves with what it printed, rejects with why it ended (engine/ended.mjs). `heard(line)` has
      *  each line of its output and its errors as it comes. As the app's engine is (engine/serve.mjs), a stop asks it first
      *  through its stop file, so that it leaves the GPU nothing to wait on, and ends it 3 s later if it is still there;
      *  its watcher does the same if this process is gone, and frees the rig held for it (`rig`). */
@@ -300,7 +301,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
                 signal.removeEventListener("abort", stop);
                 if (signal.aborted) reject(new Error("stopped")); // an engine stopped as asked ends with status 0
                 else if (code === 0) resolve(out + "\n" + err);
-                else reject(new Error(err.trim().split(/\r?\n/).at(-1) || `the engine's run ended with status ${code}`));
+                else reject(new Error(cause(err) || `the engine's run ended with status ${code}`));
             });
         });
     }

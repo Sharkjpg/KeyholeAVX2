@@ -6,6 +6,7 @@ What ran on other cards and PCs, on Linux, and on a processor without AVX-512. T
 
 Where a section further down says otherwise, this list is the later word. What was replaced or did not pay is in the [history](archive/cards-history.md).
 
+- The RX 9000 cards' threads hold a matrix's numbers in another order than the RX 7000's. Faster reading (`KEYHOLE_READ16=1`) takes the order the card has, and reads exactly where it knows neither ([the orders, by chip](#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
 - RDNA4 (RX 9000): the driver computed loops over arrays wrong, so the engine probes for that at the load and writes them out ([the fault](#the-unit-tests-on-this-card-five-of-the-gpus-failed-and-why)). It reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
 - The RX 7600, the Radeon 740M to 890M and the RX 5000 and RX 6000 cards have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
 - RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
@@ -665,6 +666,50 @@ Two things speak for it:
 
 **Not checked:** any card before RDNA, so neither that this was all that is wrong there nor what the waits cost.
 
+## Where a card's threads hold a matrix, by chip (2026-12-29)
+
+**Status:** Read from AMD's own compiler for nine chips; the drivers of two cards agree with it. Faster reading's kernels are written for both orders since this day, and the load asks the card which it has.
+
+A subgroup of 64 threads holds a matrix of 16 x 16 numbers in parts. A kernel may read and write its thread's part by itself, which saves workgroup memory and barriers, but which numbers those are is the driver's affair. For thread t, with row and column counted from 0:
+
+| | RX 7600 to 7900 XTX (gfx1100, 1101, 1102), Radeon 780M (gfx1103), 840M to 890M and Strix Halo (gfx1150, 1151, 1152) | RX 9060 to 9070 XT (gfx1200, 1201) |
+|---|---|---|
+| sums, 32 bits | rows 4 j + t / 16 of column t % 16, j from 0 to 3 | rows b + j of column t % 16, with b = 0, 8, 4, 12 for t / 16 = 0, 1, 2, 3 |
+| a factor of 16-bit floats or of 8-bit numbers | all 16 numbers of a line: row t % 16 on the left side, column t % 16 on the right | 4 numbers of that line: b + j |
+
+The load's probe (`mma::probe`) reads a matrix whose number at (r, c) is 16 r + c out of workgroup memory. The addresses in its machine code are the numbers each thread holds:
+
+```
+KEYHOLE_MMA_MODEL=vulkan KBENCH_SPV=probe.spv $K mma probe          # the probe for another chip's compiler; no GPU
+rga -s vk-spv-offline -c gfx1100 -c gfx1101 -c gfx1102 -c gfx1103 -c gfx1150 -c gfx1151 -c gfx1152 -c gfx1200 -c gfx1201 --isa ISA.txt --comp probe.spv
+```
+
+`rga` is the Radeon GPU Analyzer 2.15.1. On gfx1100 the four numbers come from bytes 4 t, 4 t + 256, 4 t + 512 and 4 t + 768, on gfx1201 from 64 b + 4 (t % 16) and 64, 128 and 192 behind it. The RX 7900 GRE's driver gives the first order at every load, an RX 9070 XT's under Windows gave the second ([above](#the-cards-matrix-units)).
+
+**What went wrong with it.** Release 0.1.31's Faster reading wrote each thread's sums where the first order has them, and asked only whether the card has AMD's units. On an RX 9070 XT (Linux, Mesa 26.3.2, [issue #60](https://github.com/iTroy0/Keyhole/issues/60)) UD-IQ4_XS's gate in a long piece's kernels gave 1,840 of 1,840 picks other than the reference's
+with `KEYHOLE_READ16=1`, and none in exact mode; a prompt of 4,056 tokens ended in "no score of the next token is a number". On an RX 9070 (Windows, [issue #58](https://github.com/iTroy0/Keyhole/issues/58)) a measurement ended. Exact mode's kernels for these places have asked since 2026-12-19 (`mma::Way::placed`).
+
+**The kernels for both orders** are @Sharkjpg's ([#61](https://github.com/iTroy0/Keyhole/pull/61)). `mma/lay.rs` asks the card once at the load which numbers a thread holds of a factor on the left, of one on the right and of the sums; the products, the experts, the mixers' outputs, the delta rule and the indexer's scores in 16 bits take their places from the answer. With
+an order that is neither of the two, prompts are read exactly, in exact mode's pieces, and the load says so; `engine gpu` says `faster_reading` false, and the app shows no switch. On his RX 9070 XT (Ryzen 9 5900X, Mesa 26.3.2), UD-IQ4_XS:
+
+| | 0.1.31 | with #61 |
+|---|---|---|
+| the unit tests of the 16-bit products and experts | 5.5 and 1.5e-2 of the sizes off | pass (at most 3e-3 and 4e-3) |
+| the gate in a long piece's kernels with `KEYHOLE_READ16=1`, against the reference | 1,840 of 1,840 picks differ, KL 12, the same likeliest token at 0 of 46 | 23 differ, KL 2.0e-5, 46 of 46 |
+| a prompt of 4,056 tokens | "no score of the next token is a number" | answered |
+| prompts of some 4,060 tokens, four reads in each of two loads a way | | 1,301 to 1,632 tok/s with it, 1,369 to 1,480 in exact mode: no gain shown |
+
+**On the RX 7900 GRE not a bit moved**, by the engine before the change and the one after it, UD-IQ4_XS. The gate's 46 tokens in a long piece's kernels gave the same hash of all logits, exactly and with `KEYHOLE_READ16=1`. A read of 16,384 tokens with `KEYHOLE_READ16=1`, the experts held in place, left the same picks at every position
+(`--learn`, 5,248,016 bytes) and the same logits of 16 tokens written behind it (`--save`). In turn, as the app starts it, that read went at 3,102, 3,167 and 3,151 tok/s after and at 2,947, 3,185 and 3,150 before.
+
+```
+KEYHOLE_READ16=1 KEYHOLE_VRAM_CPU=0 $E run $MUX $F/qwen4-35b-warm-wiki-1200.bin $F/qwen-long-16k.bin --tokens 16 --ctx 32768 --ram-gb 14 --vram-gb 6 --still --batch 1280 --learn PICKS --save RUN
+```
+
+Every kernel on the matrix units that a start of UD-IQ4_XS (35) and one of UD-Q3_K_XL (33) makes for the second order was written out by a measuring build and built by the Radeon GPU Analyzer for gfx1200 and gfx1201: none failed, and none ran out of registers.
+
+**Not checked:** an RX 9000 card under Windows: AMD's compiler gives the order that Mesa gave the RX 9070 XT, and no such card has run it. Why it is not faster there; the forms of the kernels are those chosen on an RX 7900 GRE. An RX 7000 or a Radeon 780M to 890M under Linux: nobody has said what order Mesa gives them, and the load's question settles it on each card.
+
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
 **Status:** Read from machine code, no speed. The RX 9070 XT's chip holds every kernel as the RX 7900 GRE's does. On the smaller chips (RX 7600,
@@ -711,7 +756,7 @@ chose `8x1x512/w8` for gate and down by themselves ([its set](tune.md#the-radeon
 ## The delta rule for chips with fewer registers (2026-12-24)
 
 **Status:** In use on Windows on Radeon chips from RDNA3 on with fewer than 1,536 vector registers a SIMD: the RX 7600, the Radeon 740M to 780M and 840M to 890M. The same bits.
-Its speed on such a card is not known: none was at hand. `KEYHOLE_DELTA_FEW=0` turns it off there, `=1` on for any card.
+Its speed on such a card is not known: none was at hand. `KEYHOLE_DELTA_FEW=0` turns it off there, `=1` on for any card. Mesa's compiler, whose cards do not take it, rounds the two forms otherwise: on an RX 9070 XT under Linux the unit test found other words ([issue #60](https://github.com/iTroy0/Keyhole/issues/60)), and runs with AMD's own compiler alone since.
 
 A SIMD of those chips has 1,024 registers for 32 threads. A workgroup of 512 threads takes four subgroups of 64 on each SIMD of a compute unit, so AMD's compiler gives each thread 128
 registers, and 64 to each of 1,024 threads. The walk of the delta rule's relay (`engine/src/qwen4_kernels/delta.rs`) took 184. Three things change in the new form, and no value:

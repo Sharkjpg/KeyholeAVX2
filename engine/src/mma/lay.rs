@@ -82,7 +82,7 @@ fn probe() -> Vec<u32> {
     let (u, i, f, h) = (s.u32t(), s.i32t(), s.f32t(), s.f16t());
     let out = s.storage(0, u, 4);
     let lane = s.builtin(u, op::SUBGROUP_LOCAL_INVOCATION_ID);
-    let [c0, c1, c16] = [0, 1, 16].map(|v| s.cu(v));
+    let [c0, c1, c4, c16] = [0, 1, 4, 16].map(|v| s.cu(v));
     let tables = [h, f].map(|of| (of, s.shared(of, 256)));
     for part in 0..4 {
         let o = s.cu(64 * part);
@@ -110,14 +110,24 @@ fn probe() -> Vec<u32> {
         s.store(p, len);
         let some = s.umin(len, c16);
         let first = s.iadd(base, c1);
-        s.range(c0, some, c1, |s, j| {
-            let p = s.at(op::FUNCTION_CLASS, of, held, j);
-            let v = s.load(of, p);
+        let tell = |s: &mut Spv, j: u32, v: u32| {
             let v = s.op(op::CONVERT_F_TO_S, i, &[v]);
             let v = s.bitcast(u, v);
             let at = s.iadd(first, j);
             let p = s.at(op::STORAGE_BUFFER, u, out, at);
             s.store(p, v);
+        };
+        // The first four by name: every thread of 64 holds as many. An RX 9000 card's driver under Windows reads a kernel's own array wrong where a loop's
+        // counter indexes it (`crate::unroll`), and there these are all.
+        for j in 0..4 {
+            let v = s.op(op::COMPOSITE_EXTRACT, of, &[m, j]);
+            let j = s.cu(j);
+            tell(&mut s, j, v);
+        }
+        s.range(c4, some, c1, |s, j| {
+            let p = s.at(op::FUNCTION_CLASS, of, held, j);
+            let v = s.load(of, p);
+            tell(s, j, v);
         });
     }
     s.finish()

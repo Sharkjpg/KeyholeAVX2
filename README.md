@@ -97,7 +97,7 @@ WebKitGTK 4.1 (Ubuntu 24.04, Fedora 40, Debian 13 or newer) and updates itself f
 
 **Exact** mode gives each file's own output. Flash-Next's default, **Never waiting**, keeps the same most likely token
 at 233 to 244 of 249 positions. **Faster reading**, an experiment that is off by default, reads long prompts of Qwen4-35B-A3B
-17 to 49% faster on AMD's RX 7000 and RX 9000 cards by rounding to 16 bits. Every mode: [docs/modes.md](docs/modes.md).
+17 to 49% faster on AMD's RX 7000 cards by rounding to 16 bits. Every mode: [docs/modes.md](docs/modes.md).
 
 ## How it works
 

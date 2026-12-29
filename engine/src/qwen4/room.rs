@@ -481,6 +481,17 @@ impl Qwen4 {
         }
     }
 
+    /// What the load says of KEYHOLE_READ16, if it was asked for: that long prompts are read in 16 bits, or why they are not. For the app's page
+    /// (app/host/status.mjs), its measurement (app/bench.mjs) and whoever asked for it in a terminal.
+    pub fn rounding(&self) -> Option<&'static str> {
+        use crate::mma::rounded;
+        rounded::asked().then(|| match (self.read16, rounded::refused()) {
+            (true, _) => "  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)",
+            (_, true) => "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for",
+            _ => "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: it is for Qwen4-35B-A3B on the matrix units of AMD's RX 7000 and RX 9000 cards and of the Radeon 780M, 880M and 890M",
+        })
+    }
+
     /// Experts RAM holds, and whether Windows agreed to keep them from being paged out.
     pub fn ram(&self) -> (usize, bool) {
         (self.store.slots, self.store.locked)

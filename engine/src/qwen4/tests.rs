@@ -547,7 +547,7 @@ fn a_context_of_nothing_is_refused() {
     std::fs::create_dir_all(&dir).unwrap();
     crate::tiers::Trace::write(&dir.join("warm.bin"), 1, 1, 2, &[0]).unwrap();
     let warm = crate::tiers::Trace::read(&dir.join("warm.bin")).unwrap();
-    let said = super::Qwen4::open_with(&dir.join("no-model.gguf"), &warm, 1e9, 1 << 30, 0, 16, None, true, None).err().unwrap().to_string();
+    let said = super::Qwen4::open_with(&dir.join("no-model.gguf"), &warm, 1e9, 1 << 30, 0, Some(16), None, true, None).err().unwrap().to_string();
     assert!(said.contains("a context of 0 positions"), "{said}");
 }
 

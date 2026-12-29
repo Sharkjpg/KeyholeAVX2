@@ -91,7 +91,7 @@ fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: O
     let t0 = Instant::now();
     let lru = args.windows(2).any(|pair| pair[0] == "--keep" && pair[1] == "lru");
     let (head, sure) = draft::head_choice(args, Path::new(&args[1]))?;
-    let mut m = Qwen4::open_with(Path::new(&args[1]), &Trace::read(warm)?, number("--vram-gb", f64::INFINITY) * 1e9, (number("--ram-gb", 20.0) * 1e9) as usize, ctx, number("--batch", batch as f64) as usize, budget, !lru, head.as_ref().map(|(file, draft, copied)| (file.as_path(), *draft, *copied)))?;
+    let mut m = Qwen4::open_with(Path::new(&args[1]), &Trace::read(warm)?, number("--vram-gb", f64::INFINITY) * 1e9, (number("--ram-gb", 20.0) * 1e9) as usize, ctx, Some(number("--batch", batch as f64) as usize), budget, !lru, head.as_ref().map(|(file, draft, copied)| (file.as_path(), *draft, *copied)))?;
     m.sure = sure;
     m.still = args.iter().any(|a| a == "--still");
     m.moves = number("--moves", m.moves as f64) as usize;
@@ -122,6 +122,9 @@ fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: O
     }
     if m.draft > 0 {
         println!("  writing with the head: {}", m.drafting());
+    }
+    if let Some(line) = m.rounding() {
+        println!("{line}");
     }
     // --vram-gb pins the hot set only while VRAM has room for all it asks for. Past that the
     // hot set is what free VRAM holds at this load, a few experts more or fewer each time, and

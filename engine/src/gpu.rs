@@ -583,7 +583,12 @@ impl Registers {
     /// many there are, nor on older chips, which have 256 for 64 threads and were not looked at; and not with Mesa's driver
     /// on Linux, another compiler, by which the small chips' tunes were made with the kernels as they are.
     pub fn few(&self) -> bool {
-        matches!(self.driver, vk::DriverId::AMD_PROPRIETARY | vk::DriverId::AMD_OPEN_SOURCE) && (1024..1536).contains(&self.simd)
+        self.amds() && (1024..1536).contains(&self.simd)
+    }
+
+    /// Whether AMD's own compiler makes the card's kernels, and not Mesa's or another maker's.
+    pub fn amds(&self) -> bool {
+        matches!(self.driver, vk::DriverId::AMD_PROPRIETARY | vk::DriverId::AMD_OPEN_SOURCE)
     }
 }
 

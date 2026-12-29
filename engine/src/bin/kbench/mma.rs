@@ -4,7 +4,8 @@
 //!                        cooperative matrices: the products the driver lists, then one product of
 //!                        16 x 16 f16 matrices into f32 and one of int8 into int32, a component-wise
 //!                        product with matrices loaded with a stride of 0, and which components a
-//!                        thread holds, each against the CPU
+//!                        thread holds, each against the CPU; with KBENCH_SPV=FILE the kernel for AMD's units into a file
+//!                        instead, for another card's compiler, with no GPU (KEYHOLE_MMA_MODEL=vulkan: as such a one asks for it)
 //!   kbench mma wide      the units' rate of int8 products at an inner size of 32, where they offer it
 
 use crate::kq::read_back;
@@ -12,6 +13,10 @@ use keyhole_engine::gpu::Gpu;
 use keyhole_engine::mma;
 
 pub fn probe() {
+    if let Some(file) = std::env::var_os("KBENCH_SPV") {
+        let bytes: Vec<u8> = mma::probe_on(mma::AMD).iter().flat_map(|w| w.to_le_bytes()).collect();
+        return std::fs::write(&file, bytes).unwrap_or_else(|e| panic!("{}: {e}", file.to_string_lossy()));
+    }
     let gpu = Gpu::new().expect("a GPU");
     println!("{}: matrix units enabled: {}", gpu.name, gpu.mma);
     for s in mma::shapes() {

@@ -19,6 +19,7 @@ import { EXPERTS, verdict } from "../bench/verdict.mjs";
 import { where } from "../bench/where.mjs";
 import { shapesOf } from "../tune/shapes.mjs";
 import { APP, KEYHOLE } from "../common.mjs";
+import { cause } from "../engine/ended.mjs";
 import { plan } from "../engine/modes.mjs";
 import { STARTS } from "../models/catalog.mjs";
 import { MODEL_FILES, sparse } from "./scratch.mjs";
@@ -255,7 +256,20 @@ try {
     await b.start("qwen4-35b-iq4xs");
     assert.deepEqual([b.view().job.got.pass, b.view().job.verdict.limit, b.view().job.verdict.change], [null, "head", get]);
     fs.renameSync(`${headFile}.away`, headFile);
-    // A run that fails says the engine's last line; one stopped says so and keeps nothing. Its engine was asked to stop
+    // With Faster reading the load says so, and so do the report and the result kept: it is held against no exact one.
+    process.env.KEYHOLE_READ16 = "1";
+    await b.start("qwen4-35b-iq4xs");
+    delete process.env.KEYHOLE_READ16;
+    const quickJob = b.view().job, entries = history(keptFile).all();
+    assert.ok(/, IQ4_XS, Faster reading, Keyhole /.test(quickJob.report.title) && !/, exact\n/.test(quickJob.report.text), quickJob.report.title);
+    assert.deepEqual([entries.at(-1).fast, entries.at(-2).fast, quickJob.before], [true, undefined, null]);
+    // A run that panics says what lies under the panic, not the last line of what the engine says as it puts its things away.
+    process.env.FAKE_RUN_FAIL = "panic";
+    await b.start("qwen4-35b-iq4xs");
+    assert.deepEqual([b.view().job.state, b.view().job.error], ["error", "no score of the next token is a number: what the GPU computed is broken"]);
+    assert.deepEqual(["", "error: the GPU stopped answering\nread ahead: 5 experts", "one\ntwo", "thread 'main' panicked at a.rs:1:2:\nwgpu error: Validation Error\n\nCaused by:\n  In Device::create_buffer\n    Not enough memory left.\n\nread ahead"].map(cause),
+        ["", "the GPU stopped answering", "two", "wgpu error: Validation Error; In Device::create_buffer; Not enough memory left.; read ahead"]);
+    // A run that fails otherwise says the engine's last line; one stopped says so and keeps nothing. Its engine was asked to stop
     // through its stop file, as the app's engine is, so that it leaves the GPU nothing to wait on: not ended hard.
     process.env.FAKE_RUN_FAIL = "1";
     await b.start("qwen4-35b-iq4xs");
@@ -288,7 +302,7 @@ try {
         { id: "b2", name: "Flash-mine", model: mine, ple: "", mtp: "default", mtpFile: "", vision: "", family: "Qwen3.8-Flash-Next" },
         { id: "c3", name: "Gone", model: path.join(top, "no such file.gguf"), ple: "", mtp: "default", mtpFile: "", vision: "", family: "Qwen4-35B-A3B" }];
     assert.deepEqual(measurable(models, owns).filter(f => f.own), [{ word: "own:a1", file: "Swift-Qwen4-35B-A3B-IQ4_XS", reference: false, own: true }]);
-    assert.deepEqual(runArgs(["M", "W", "--mtp", "default", "--name", "Swift"], "P.bin", 2), ["run", "M", "W", "P.bin", "--tokens", "2", "--mtp", "default"]);
+    assert.deepEqual(runArgs(["M", "W", "--ple", "T", "--mtp", "default", "--name", "Swift"], "P.bin", 2), ["run", "M", "W", "P.bin", "--tokens", "2", "--ple", "T", "--mtp", "default"]); // its n-gram table with it
     const ob = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, owns: () => owns, pc: () => pc, others: () => 0.9e9,
         vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) });
     assert.ok(ob.view().files.some(f => f.word === "own:a1" && f.own));

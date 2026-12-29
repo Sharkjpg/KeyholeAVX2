@@ -136,22 +136,27 @@ const POOLS: usize = 110;
 /// pieces, the head's steps and the moves are left.
 const REEL_POOLS: usize = 30;
 
+/// The longest piece a prompt is read in where the command names none, exactly and in 16 bits (mma::rounded): there 1,280 positions were 1.4 to 2.3% faster,
+/// for 114 experts of VRAM. Which of them holds is known once the card is.
+const PIECE: [usize; 2] = [1024, 1280];
+
 impl Qwen4 {
     /// Loads the model (given any of its files): every fixed weight into VRAM with room for `ctx`
     /// positions of keys and values and for batches of `batch_max` positions; then the experts
     /// `warm` used most into VRAM, as many as its budget leaves room for beside the rest, less
     /// MARGIN, and at most `vram_bytes` of them; and those it used last into `ram_bytes` of RAM.
     pub fn open(path: &Path, warm: &Trace, vram_bytes: f64, ram_bytes: usize, ctx: usize, batch_max: usize) -> io::Result<Qwen4> {
-        Qwen4::open_with(path, warm, vram_bytes, ram_bytes, ctx, batch_max, None, true, None)
+        Qwen4::open_with(path, warm, vram_bytes, ram_bytes, ctx, Some(batch_max), None, true, None)
     }
 
-    /// `open`, with the indexer's budget set to `budget` positions in place of the file's (2,048),
+    /// `open`, with batches of the length the load takes by itself where `batch_max` is none (`PIECE`), the indexer's
+    /// budget set to `budget` positions in place of the file's (2,048),
     /// so that a short prompt exercises the sparse attention (lab/qwen4.py's --top-k); and with
     /// `head`, the file of the head that drafts further tokens, loaded beside the model, the
     /// most drafts a pass of `write` makes with it (`draft`), and the most it copies from the
     /// context (lookup.rs; 0: none).
     #[allow(clippy::too_many_arguments)]
-    pub fn open_with(path: &Path, warm: &Trace, vram_bytes: f64, ram_bytes: usize, ctx: usize, batch_max: usize, budget: Option<usize>, by_worth: bool, head: Option<(&Path, usize, usize)>) -> io::Result<Qwen4> {
+    pub fn open_with(path: &Path, warm: &Trace, vram_bytes: f64, ram_bytes: usize, ctx: usize, batch_max: Option<usize>, budget: Option<usize>, by_worth: bool, head: Option<(&Path, usize, usize)>) -> io::Result<Qwen4> {
         if ctx == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a context of 0 positions: it takes 1 or more"));
         }
@@ -287,6 +292,7 @@ impl Qwen4 {
         }
         let mut file = File::open(&embd.file)?;
         let mut gpu = Gpu::new().map_err(io::Error::other)?;
+        let batch_max = batch_max.unwrap_or(PIECE[crate::mma::rounded::wanted() as usize]);
         // An integrated GPU's memory is the machine's RAM, so on Linux the driver's VRAM budget and
         // the store's RAM are one pool, whatever --vram-gb caps the experts at (no cap by default).
         // Where the two together are more than the RAM the machine has free now (/proc/meminfo's

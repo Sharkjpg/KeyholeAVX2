@@ -241,7 +241,8 @@ if (process.argv[2] === "serve") {
 // real one prints nothing while it reads the prompt and writes. Its load's and its parts' lines are those of a run of
 // UD-IQ4_XS on the reference PC (the drive, VRAM, the kernels' shapes; where a token's time went, where its experts' picks
 // came from), so that "Measure this PC" says where the time goes and its verdict; FAKE_RUN_MS: how long it takes, half of it the load;
-// FAKE_RUN_FAIL: it ends with status 1, as a load that fails does. A stop is taken as the engine takes it (the file
+// FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
+// cause). With KEYHOLE_READ16=1 the load says so, as the real one does. A stop is taken as the engine takes it (the file
 // KEYHOLE_STOP names appears: it ends with status 0), and said in the file FAKE_STOPPED names, where one is named, with
 // this process's id.
 if (process.argv[2] === "run") {
@@ -256,6 +257,11 @@ if (process.argv[2] === "run") {
     if (process.env.FAKE_PIDS) fs.appendFileSync(process.env.FAKE_PIDS, `${process.pid}\n`);
     console.error("  RAM: 16.0 GB locked of the 16.0 asked for, after 3.1 s of asking: the PC had no more free at first");
     await sleep(+(process.env.FAKE_RUN_MS ?? 0) / 2);
+    if (process.env.FAKE_RUN_FAIL === "panic") {
+        console.error(["", "thread 'main' (4711) panicked at src\\sampling.rs:585:9:", "no score of the next token is a number: what the GPU computed is broken", "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+            "reads waited for: 6701 moved to the front of the line, 1367 already taken by a thread", "read ahead: 3280 experts, 83 of them asked for while still in RAM"].join("\n"));
+        process.exit(101);
+    }
     if (process.env.FAKE_RUN_FAIL) { console.error("the model's file could not be read"); process.exit(1); }
     const tokens = Math.floor(fs.statSync(args[2]).size / 4), written = +(flag("--tokens") ?? 20), batch = +(flag("--batch") ?? tokens);
     const told = tuneLine(await tuneFile(), !(await headOf(args[0])).startsWith("flash"));
@@ -264,6 +270,7 @@ if (process.argv[2] === "run") {
     console.log("  the drive: 11.97 GB read from the model's file of 20.52 GB in 2.94 s of reading: 4.07 GB/s");
     console.log(`loaded in 1.0 s: ${batch < tokens ? 6622 : 6305} experts in VRAM, room for 9322 in RAM (locked)`);
     console.log(`  VRAM: 14.67 GB used of a budget of 15.24 GB, keys and values for 32768 positions, batches of up to ${Math.min(batch, tokens)}`);
+    if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)");
     await sleep(+(process.env.FAKE_RUN_MS ?? 0) / 2);
     console.log(`written: [${Array.from({ length: 3 }, (_, i) => 100 + i).join(", ")}]`);
     console.log(`prompt, in batches of up to ${Math.min(batch, tokens)}: ${tokens} tokens in 1.4 s = ${(tokens / 1.4).toFixed(2)} tok/s`);
