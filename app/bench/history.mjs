@@ -11,11 +11,13 @@ export const MOST = 200;
 /** Whether a result is one that a measurement now would be held to give, with Faster reading asked for (`asks`) or not: with it one that the engine read so
  *  (`fast`), or that was measured exactly since this card cannot (`asked`); without it every exact one. */
 export const shows = (entry, asks) => (asks ? !!(entry.fast || entry.asked) : !entry.fast);
-/** The newest of `entries` for the start `word` by that edition of its test (tests.mjs) for which `is` holds; null where there is none. */
-export const newest = (entries, word, edition, is = () => true) => entries.filter(e => e.word === word && e.edition === edition && is(e)).at(-1) ?? null;
+/** The edition of a file's `test` (tests.mjs) that a result with Faster reading (`fast`) or without it is of; undefined for the first. */
+export const editionOf = (test, fast) => (fast ? test?.fastEdition : test?.edition);
+/** The newest of `entries` for the start `word` by its `test` as it is now for which `is` holds; null where there is none. */
+export const newest = (entries, word, test, is = () => true) => entries.filter(e => e.word === word && e.edition === editionOf(test, e.fast) && is(e)).at(-1) ?? null;
 
-/** The results kept in `file` (null: none kept, nothing written): `all()` oldest first, `last(word, edition, fast)` the newest of that
- *  start's by that edition of its test, with Faster reading or without (`fast`; undefined: either), `add(entry)` one more. A file that cannot be read or is damaged is taken as empty, and written anew. */
+/** The results kept in `file` (null: none kept, nothing written): `all()` oldest first, `last(word, test, fast)` the newest of that
+ *  start's by its `test` as it is now, with Faster reading or without (`fast`; undefined: either), `add(entry)` one more. A file that cannot be read or is damaged is taken as empty, and written anew. */
 export function history(file) {
     const all = () => {
         if (!file) return [];
@@ -26,7 +28,7 @@ export function history(file) {
     };
     return {
         all,
-        last: (word, edition, fast) => newest(all(), word, edition, e => fast === undefined || !!e.fast === fast),
+        last: (word, test, fast) => newest(all(), word, test, e => fast === undefined || !!e.fast === fast),
         add(entry) {
             if (!file) return;
             const older = ({ report, experts, ...e }) => e, entries = [...all(), entry].slice(-MOST), shown = [true, false].map(asks => entries.findLast(e => e.word === entry.word && shows(e, asks)));

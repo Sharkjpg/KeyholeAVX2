@@ -72,7 +72,7 @@ try {
     // With Faster reading the title and the text say so, and that the reference PC's numbers are exact mode's.
     const quick = report({ word: "qwen4-35b-iq4xs", got, pc, fast: true });
     assert.equal(quick.title, r.title.replace("IQ4_XS,", "IQ4_XS, Faster reading,"));
-    assert.ok(quick.text.includes("Qwen4-35B-A3B-UD-IQ4_XS, with Faster reading (experimental): prompts read in 16 bits") && /\n- The reference PC: .*, in exact mode/.test(quick.text) && !/exact\n|in exact mode/.test(r.text.replace(/\n- Keyhole [^\n]*, exact\n/, "\n")), quick.text);
+    assert.ok(quick.text.includes("Qwen4-35B-A3B-UD-IQ4_XS, with Faster reading (experimental): prompts read in 16 bits, but exactly before the code reply") && /\n- The reference PC: .*, in exact mode/.test(quick.text) && !/exact\n|in exact mode/.test(r.text.replace(/\n- Keyhole [^\n]*, exact\n/, "\n")), quick.text);
     const other = report({ word: "qwen4-35b-q4km", got, pc: null }); // no reference, no parts read
     // The kernel shapes the run's load took, as its lines say them (app/tune/shapes.mjs), in the report: shared numbers
     // compare only where they are known.
@@ -217,6 +217,9 @@ try {
     assert.deepEqual([kinds.last("w", undefined, true).got.writing, kinds.last("w", undefined, false).got.writing, kinds.all().map(e => e.report?.title)], [3, 5, [undefined, undefined, undefined, undefined, "5"]]);
     keep(6);
     assert.deepEqual([newest(kinds.all(), "w", undefined, e => shows(e, true)).got.writing, newest(kinds.all(), "w", undefined, e => shows(e, false)).got.writing, kinds.all().slice(-2).map(e => e.report?.title)], [5, 6, ["5", "6"]]);
+    // Each kind by its own edition of the file's test: one with Faster reading from before its reply was written behind a prompt read exactly is held against none.
+    keep(7, { fast: true, edition: 2 });
+    assert.deepEqual([{ fastEdition: 2 }, { fastEdition: 3 }, { edition: 2 }].map(test => [true, false].map(fast => kinds.last("w", test, fast)?.got.writing)), [[7, 6], [undefined, 6], [3, undefined]]);
     for (let i = 0; i < MOST + 2; i++) kept.add({ word: i % 2 ? "qwen4-35b-q5km" : "qwen4-35b-iq4xs", got: { writing: i } });
     assert.deepEqual([kept.all().length, kept.all()[0].got.writing, kept.last("qwen4-35b-iq4xs").got.writing], [MOST, 2, MOST]);
     fs.writeFileSync(keptFile, "{ damaged");
@@ -326,6 +329,8 @@ try {
     const quickJob = b.view().job, entries = history(keptFile).all();
     assert.ok(/, IQ4_XS, Faster reading, Keyhole /.test(quickJob.report.title) && !/, exact\n/.test(quickJob.report.text), quickJob.report.title);
     assert.deepEqual([entries.at(-1).fast, entries.at(-2).fast, quickJob.before], [true, undefined, null]);
+    // Its prompt was read so in a run of its own; the reply is the one behind a prompt read exactly, where the scripted engine writes 7.9 tokens a pass behind one read in 16 bits.
+    assert.deepEqual([quickJob.got, entries.at(-1).edition], [job.got, 2]);
     assert.equal(b.view().last["qwen4-35b-iq4xs"].fast, undefined); // the tab shows it where the switch is on, and an exact one where it is off
     read16 = { KEYHOLE_READ16: "1" };
     assert.equal(b.view().last["qwen4-35b-iq4xs"].report.title, quickJob.report.title);

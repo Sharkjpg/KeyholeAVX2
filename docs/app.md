@@ -436,7 +436,7 @@ While a measurement or a tune runs, the top bar says so on every screen.
 
 ### Measure this PC
 
-The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs of the
+The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs (four with Faster reading, below) of the
 engine's `run`, the file as the app starts it at a context of 32,768 with this PC's settings (its RAM, its folder, its
 switches; no LoRA adapter): the code prompt's reply of 3,000 tokens after its 1,354 tokens are read, then 1,200 tokens of
 an article read 300 at a time, then a long read: the first 16,384 tokens of the README's long prompt
@@ -447,7 +447,8 @@ the model's chat format, with a Python program asked for, whose code is drawn as
 too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
 the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. With **Faster reading** switched on
 the line under the tab's name says so, and so does the report, where the engine says at its load that it reads so; on a card that cannot both say
-exact. A result with it is held against none without it.
+exact. A result with it is held against none without it. The code prompt is then read in a run of its own, and the reply is written behind the prompt read exactly, so that every PC writes the same text: behind a prompt read in
+16 bits it is another, and one that repeats itself is written faster, since nearly every draft is kept. Up to release 0.1.32 it was written so, and the writing speed of such a report does not compare ([the record](../results/benchmarks.md#other-pcs)).
 
 An engine that serves is stopped first (the button says so), and the rig is held, as for a
 start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the

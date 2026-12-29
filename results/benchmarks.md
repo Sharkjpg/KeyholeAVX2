@@ -222,6 +222,8 @@ itself, nearly every draft is kept. The test's writing run on the reference PC, 
 KEYHOLE_READ16=1 $E run $MUX $F/qwen4-35b-warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 3000 --ctx 32768 --ram-gb 16 --head $HEAD4Q --draft 8     # with the variables the app sets (app/engine/modes.mjs)
 ```
 
+Since the release after 0.1.32 the test writes its reply behind the prompt read exactly, with the switch on too, and reads the prompt with it in a run of its own.
+
 The Radeon 890M has no memory of its own: it holds all 10,240 experts, but in the PC's RAM, which moves at most 89.6 GB/s by its
 rating to the RX 7900 GRE's 576. So its passes take 5.8 times as long (on 0.1.18, without 0.1.19's kernel shapes for AMD's cards). Before 32 GB were set aside for it in the BIOS and the
 processor's cores were set to Linux's `performance` governor, the same PC wrote 34.2 tokens a second and read 174.4 and 101.6

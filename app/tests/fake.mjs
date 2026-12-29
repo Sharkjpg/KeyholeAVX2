@@ -288,7 +288,7 @@ if (process.argv[2] === "serve") {
 // tells between them how far it is, as the real one does (`Going`, below); FAKE_NO_PROGRESS: it does not, as an engine of a release
 // before that; FAKE_RUN_HOLD: it stands still at two fifths of the measurement's first load (load), its reply (write), its tool's result (tool) or its
 // long prompt (long) until it is stopped. Its load's and its parts' lines are those of a run of
-// UD-IQ4_XS on the reference PC (the drive, VRAM, the kernels' shapes; where a token's time went, where its experts' picks
+// UD-IQ4_XS on the reference PC, but for a long reply behind a prompt read in 16 bits, which repeats itself (7.90 tokens a pass; the drive, VRAM, the kernels' shapes; where a token's time went, where its experts' picks
 // came from), so that "Measure this PC" says where the time goes and its verdict; FAKE_RUN_MS: how long it takes, half of it the load;
 // FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
 // cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot. A stop is taken as the engine takes it (the file
@@ -333,7 +333,10 @@ if (process.argv[2] === "run") {
     console.log(`written: ${written} tokens in 12.0 s = ${(written / 12).toFixed(2)} tok/s`);
     console.log(`  expert reads: VRAM 96.1%, RAM 3.8%, SSD 0.1%\n  ms per token: GPU and hand-offs 3.0, SSD ${process.env.FAKE_BENCH_DRIVE ? "5.5" : "0.3"}, CPU experts 0.6\n  per token: 0.3 picks of experts read from the SSD, 0.00 waited for while on their way`);
     if (nano) console.log(`  ${Math.round(written / 1.8)} passes, 1.80 tokens a pass; 10 drafts made, 8 kept; of these 2 copied from the context, 1 kept`);
-    else if (flag("--head")) console.log(`  with the head: ${Math.round(written / 4.2)} passes, 4.20 tokens a pass; 10 drafts made, 8 kept`);
+    else if (flag("--head")) {
+        const pass = process.env.KEYHOLE_READ16 === "1" && !process.env.FAKE_NO_READ16 ? 7.9 : 4.2;
+        console.log(`  with the head: ${Math.round(written / pass)} passes, ${pass.toFixed(2)} tokens a pass; 10 drafts made, 8 kept`);
+    }
     process.exit(0);
 }
 // `tune MODEL [--check | --forget] [--json] [flags]` (engine/src/cli/tune.rs): its JSON lines with --json (docs/other-tools.md),

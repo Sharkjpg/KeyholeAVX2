@@ -5,7 +5,8 @@
 // reply of 3,000 tokens, after the prompt's 1,354 tokens are read (the README's writing), then a tool's result: 1,200
 // tokens of an article read in pieces of 300 (the README's "150 to 300 tokens at a time"), then a long read: 16,384
 // tokens of the README's long prompt read as the app reads a long prompt (its pieces as long as the engine's own, which
-// the card's matrix units take where they are on). NemoChonk-Nano's test is of as many tokens, its own (app/bench/tests.mjs,
+// the card's matrix units take where they are on). With Faster reading a fourth run, before them, reads the code prompt in
+// 16 bits for its speed, and the reply is written behind the prompt read exactly. NemoChonk-Nano's test is of as many tokens, its own (app/bench/tests.mjs,
 // which files are measured and with what). The engine must not serve
 // meanwhile, and the rig is held, as for a start. The report gives this PC's parts, the app's version, the file and
 // each number beside the reference PC's, then where the time goes (app/bench/where.mjs) and the verdict: the main limit on
@@ -28,7 +29,7 @@ import { take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
 import { cardsOf } from "./bench/cards.mjs";
-import { history, newest, shows, since } from "./bench/history.mjs";
+import { editionOf, history, newest, shows, since } from "./bench/history.mjs";
 import { detail } from "./bench/lines.mjs";
 import { merged, paced, toldOf } from "./bench/progress.mjs";
 import { TOKENS, measured, testOf } from "./bench/tests.mjs";
@@ -142,7 +143,7 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         row(`A long read, ${num(LONG_TOKENS, 0)} tokens, tok/s`, got.long, ref?.long),
         row(`Experts in VRAM, of ${num(experts, 0)}`, got.vram, ref?.vram, 0),
         "",
-        `- Keyhole ${VERSION}, ${file}, ${fast ? "with Faster reading (experimental): prompts read in 16 bits" : "exact"}`,
+        `- Keyhole ${VERSION}, ${file}, ${fast ? "with Faster reading (experimental): prompts read in 16 bits, but exactly before the code reply, whose text is exact mode's" : "exact"}`,
         ...(own ? ["- A file of one's own, not one of the app's catalog: its numbers do not compare with the reference PC's, nor with the table of docs/benchmarks.md"] : []),
         `- This PC: ${pcLine(pc)}${ram ? `; ${ram} GB of RAM locked for experts` : ""}`,
         `- Settings beyond the app's own: ${extra.length ? extra.join(", ") : "none"}`,
@@ -211,7 +212,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     // `cards`: what other PCs gave for it.
     const view = () => {
         const files = measurable(folder(), owns()).map(f => ({ ...f, ...(asks(f.word) && { fast: true }) })), parts = pc(), entries = results.all();
-        return { files, last: Object.fromEntries(files.map(f => [f.word, newest(entries, f.word, testOf(f.word).edition, e => shows(e, !!f.fast))]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
+        return { files, last: Object.fromEntries(files.map(f => [f.word, newest(entries, f.word, testOf(f.word), e => shows(e, !!f.fast))]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
             cards: Object.fromEntries(files.map(f => [f.word, cardsOf(f.word, parts)])),
             job: job && (({ abort, before, ...told }) => ({ ...told, before: before && { at: before.at, got: before.got }, lastTime: lastTime(job) }))(job) };
     };
@@ -250,13 +251,13 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     const figures = (told, part) => ({ ms: told?.ms ?? (part?.ms ? { gpu: part.ms.gpu, cpu: part.ms.cpu, drive: part.ms.ssd } : null), from: told?.from ?? (part?.reads ? { vram: part.reads.vram, ram: part.reads.ram, drive: part.reads.ssd } : null) });
 
     /** A run of the measurement, `state` its word: the engine's `args`, and what it printed, with its figures as they were at the end of its prompt
-     *  (`read`) and of its reply (`written`) where it tells them. The few tokens that a run writes behind the prompt it measures are not told. */
-    async function measure(state, args, envs, abort, rig) {
+     *  (`read`) and of its reply (`written`) where it tells them. The few tokens that a run writes behind the prompt it measures (`replies` false) are not told. */
+    async function measure(state, args, envs, abort, rig, replies = state === "writing") {
         const ends = {};
         Object.assign(job, { state, since: Date.now(), live: null });
         step("loading");
         const text = await engineRun(args, envs, abort.signal, rig, heard, told => {
-            if (/^writ/.test(told.at) && state !== "writing") return;
+            if (/^writ/.test(told.at) && !replies) return;
             job.live = merged(job.live, told);
             if (told.at === "read" || told.at === "written") ends[told.at] = job.live;
             live();
@@ -278,9 +279,14 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             if (abort.signal.aborted) throw new Error("stopped");
             say(`bench: ${job.file}, the code reply of ${WRITTEN} tokens, then a tool's result in pieces of ${PIECE}, then a long read of ${LONG_TOKENS} tokens${otherVram != null ? `; other programs hold ${(otherVram / 1e9).toFixed(1)} GB of VRAM` : ""}`);
             const runEnv = env({ ...v.env, ...made.env });
-            const first = await measure("writing", [...runArgs(made.args, path.join(root, test.code), WRITTEN), ...test.draw], runEnv, abort, rig), a = parse(first.text), write = detail(first.text);
-            if (!a.written || !a.prompt) throw new Error("the engine's run did not say how fast it wrote");
-            Object.assign(job, { got: { writing: a.written.rate, pass: a.pass, prompt: a.prompt.rate, vram: a.vram }, drafts: a.drafts, runs: { writing: figures(first.written, write.written) },
+            // With Faster reading the code prompt's speed has a run of its own, and the reply is written behind the prompt read exactly. What is written is computed
+            // exactly either way, but behind a prompt read in 16 bits it is another text, and one that repeats itself has nearly every draft kept: 328 to 496 tok/s on
+            // the reference PC for 325 (results/benchmarks.md, "With Faster reading").
+            const code = path.join(root, test.code), quick = job.asked ? await measure("writing", runArgs(made.args, code, 2), runEnv, abort, rig, false) : null;
+            const first = await measure("writing", [...runArgs(made.args, code, WRITTEN), ...test.draw], quick ? { ...runEnv, KEYHOLE_READ16: "0" } : runEnv, abort, rig), a = parse(first.text), write = detail(first.text);
+            const prompt = quick ? parse(quick.text).prompt : a.prompt;
+            if (!a.written || !prompt) throw new Error("the engine's run did not say how fast it wrote");
+            Object.assign(job, { got: { writing: a.written.rate, pass: a.pass, prompt: prompt.rate, vram: a.vram }, drafts: a.drafts, runs: { writing: figures(first.written, write.written) },
                 experts: first.written?.vram ? { each: first.written.each, vram: first.written.vram, ram: first.written.ram } : null });
             const second = await measure("reading", runArgs(made.args, path.join(root, test.tool), 32, PIECE), runEnv, abort, rig), b = parse(second.text), read = detail(second.text);
             if (!b.prompt) throw new Error("the engine's run did not say how fast it read");
@@ -292,13 +298,13 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             // An integrated GPU's bytes are the driver's budget of the PC's RAM (app/pc.mjs), other programs' part out of it
             // already: the rules on a card's own memory are not for it.
             const shared = parts?.gpu?.integrated === true;
-            const headless = headlessOf(a.pass, made, own, v.env, test.nemo), fast = first.text.split("\n").some(line => READS16.test(line)); // Faster reading, by the engine's own word
+            const headless = headlessOf(a.pass, made, own, v.env, test.nemo), fast = !!quick?.text.split("\n").some(line => READS16.test(line)); // Faster reading, by the engine's own word
             const told = verdict({ got, ref: REFERENCE.words[word] ?? null, write, card: shared ? null : card, others: shared ? null : otherVram, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
             const why = where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
             const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast });
-            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(test.edition && { edition: test.edition }), ...(fast && { fast }), ...(!fast && job.asked && { asked: true }),
+            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(editionOf(test, fast) && { edition: editionOf(test, fast) }), ...(fast && { fast }), ...(!fast && job.asked && { asked: true }),
                 got, drafts: job.drafts, runs, experts: job.experts, limit: told.limit, verdict: told, report: shown };
-            const before = results.last(word, test.edition, fast);
+            const before = results.last(word, test, fast);
             try { results.add(entry); } catch (e) { say(`bench: the result was not kept (${e.code ?? e.message})`); }
             Object.assign(job, { state: "done", since: Date.now(), step: "", live: null, fast, got, runs, verdict: told, before, changed: since(entry, before), report: shown });
             say(`bench: ${job.file} wrote ${got.writing} tok/s (${got.pass ?? "?"} tokens a pass), read the prompt at ${got.prompt}, the pieces at ${got.tool}, the long prompt at ${got.long}; ${got.vram} experts in VRAM. ${told.line}`);
