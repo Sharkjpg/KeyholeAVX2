@@ -420,6 +420,7 @@ fn copies_make_room_first() {
     store.touch(&[3]);
     store.get(&[9]).unwrap();
     assert_eq!(held(&store), [3, 5, 6, 7, 8, 9]);
+    store.settled().unwrap(); // 6, 7 and 8 were only asked for
     held(&store).into_iter().for_each(|id| made.check(&store, id));
 }
 
