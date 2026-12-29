@@ -675,7 +675,7 @@ to Gen4 in the BIOS.
 
 The engine builds and runs on Linux (`cargo build --release --offline --manifest-path
 engine/Cargo.toml`), and so does the app in its own window, from a release or a clone
-([linux-app.md](linux-app.md)). Of the benchmarks, `kbench` runs there the five that find a card's fastest kernel shapes
+([linux-app.md](linux-app.md)). Of the benchmarks, `kbench` runs there `nemo token` and the five that find a card's fastest kernel shapes
 (`card`, `mma wide`, `kqwide`, `reads`, `writes`); its others and `vramtake` are Windows' only.
 Pictures are decoded there by the `image` crate instead of Windows' WIC: PNG, JPEG, GIF, WebP and BMP,
 not TIFF. PNG, GIF, BMP and lossless WebP give the same pixels as on Windows; a JPEG's (and a lossy

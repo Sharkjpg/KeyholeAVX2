@@ -7,7 +7,8 @@
 //! does. So the GPU does a step's work on other numbers: the same bytes, the same grids.
 //!
 //! On Linux it runs five of these, those that find a card's fastest kernel shapes: `card`, `mma wide`,
-//! `kqwide`, `reads` and `writes`. The others are Windows' only yet (kernel32, a completion port).
+//! `kqwide`, `reads` and `writes`. `nemo token` runs there too. The others are Windows' only yet (kernel32, a completion
+//! port).
 //!
 //!   kbench mem                          the memory's rate: copies, sums and Q8_0 products, 100 MB to 4 GB
 //!   kbench chains                       its last part alone: 4 GB of the step's Q8_0 matrices, shape by shape
@@ -268,7 +269,8 @@ mod nemo_experts;
 mod nemo_head;
 #[cfg(windows)]
 mod nemo_kernels;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod nemo_token;
 #[cfg(windows)]
 mod qread;
@@ -465,8 +467,9 @@ fn main() {
         Some("search") => search::search(&args[1..]),
         Some("mma") if args.get(1).is_some_and(|a| a == "wide") => mma::wide(),
         Some("mma") if args.get(1).is_some_and(|a| a == "wide-alone") => mma::wide_alone(), // `mma wide`'s probe, in a process of its own
+        Some("nemo") if args.get(1).is_some_and(|a| a == "token") => nemo_token::token(&args[2..]),
         _ => {
-            eprintln!("usage on Linux: kbench card | mma wide | kqwide MODEL [ROUNDS] | reads MODEL [ROUNDS] | writes MODEL [HEAD] [ROUNDS] | search MODEL [HEAD] [ROUNDS] [neighbours]. The other benchmarks are Windows only yet: they use kernel32 and a completion port.");
+            eprintln!("usage on Linux: kbench nemo token [POS] [ROUNDS] [cpu=US] [rows=N] | card | mma wide | kqwide MODEL [ROUNDS] | reads MODEL [ROUNDS] | writes MODEL [HEAD] [ROUNDS] | search MODEL [HEAD] [ROUNDS] [neighbours]. The other benchmarks are Windows only yet: they use kernel32 and a completion port.");
             std::process::exit(2);
         }
     }

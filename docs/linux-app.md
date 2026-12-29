@@ -126,7 +126,7 @@ The app also has **Measure this PC** on its Engine screen: it benchmarks a downl
   every picture as a PNG, so it sees what Windows' would; a JPEG sent straight to the API may come out a few pixel values
   apart from Windows' WIC, and the model's words about it with them.
 - `kbench` runs five of its benchmarks on Linux, those that find a card's fastest kernel shapes: `card`, `mma wide`,
-  `kqwide`, `reads` and `writes`; the others, and `vramtake`, are Windows' only. Those five were built for Linux but not
+  `kqwide`, `reads` and `writes`; `nemo token` runs there too. The others, and `vramtake`, are Windows' only. Those five were built for Linux but not
   yet run there on a GPU.
 - **The GPU's figures** need the amdgpu driver; other drivers show none.
 - **Locked RAM** needs RLIMIT_MEMLOCK raised (above); without it the load says "(NOT locked)".
