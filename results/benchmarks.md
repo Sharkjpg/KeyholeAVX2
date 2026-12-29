@@ -129,6 +129,7 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | The same PC, its DDR4 at 2,133 MT/s | 0.1.30, UD-IQ4_XS, the card's own tune | **257.4** | 4.21 | **415.9** | **1,152.4** | **1,648.2** | 6,369 | [issue #53](https://github.com/iTroy0/Keyhole/issues/53) |
 | The same PC, its DDR4 at 3,200 MT/s | the same | **269.9** | 4.22 | **401.9** | **1,178.8** | **1,692.2** | 6,323 | [issue #54](https://github.com/iTroy0/Keyhole/issues/54) |
 | The same PC | 0.1.30, Q8_0 with experts in IQ4_NL, which the tune does not cover | **303.2** | 6.65 | **383.5** | **589.7** | **1,405.7** | 5,740 | [issue #55](https://github.com/iTroy0/Keyhole/issues/55) |
+| RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.31, UD-Q3_K_XL, the defaults, which the card's own tune found best | **350.7** | 5.37 | **1,294.7** | **1,236.5** | **2,218.3** | 6,396 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58#issuecomment-8172602465) |
 | RX 6950 XT 16 GB (driver 32.0.21045.35002), Ryzen 7 5700X, 32 GB of RAM | 0.1.29, UD-IQ4_XS | **155.2** | 4.37 | **573.4** | **765.9** | **859.8** | 6,184 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45) |
 | The same PC | 0.1.30, UD-IQ4_XS, the card's own tune | **181.1** | 4.38 | **756.7** | **853.2** | **928.4** | 6,338 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
 | Radeon 740M, integrated in a Ryzen 5 220, 31 GB of RAM (the GPU up to 10 GB of it; driver 32.0.21032.4002) | 0.1.26, UD-Q2_K_XL, the card's own tune | **18.5** | 8.72 | **78.3** | **45.3** | **65.1** | 4,939 | [issue #37](https://github.com/iTroy0/Keyhole/issues/37) |
@@ -317,7 +318,7 @@ reply the share of the picks that came from VRAM, RAM and the drive, and the mil
 
 ## How to repeat one
 
-**The quickest:** the app's **Measure this PC** on the Engine page, or `node app/bench.mjs` from a terminal, runs the
+**The quickest:** the app's **Benchmark** tab, or `node app/bench.mjs` from a terminal, runs the
 Qwen4-35B-A3B test above on your PC and gives a report to share ("Other PCs").
 
 **From a terminal**, on a fresh clone with the model downloaded ([setup.md](../docs/setup.md), steps 1 to 5), with the tracked

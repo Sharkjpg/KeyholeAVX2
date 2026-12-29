@@ -11,10 +11,10 @@ import { STARTS } from "../models/catalog.mjs";
 export const TOKENS = { code: 1354, written: 3000, tool: 1200, long: 16384 };
 const at = name => `engine/fixtures/${name}`;
 /** `code`: the prompt whose reply is written, `tool`: the article read 300 tokens at a time, `long`: the long read; `draw`: how the reply is drawn (none: the
- *  likeliest token every time); `experts`: all of the model's; `edition`: which form of this model's test it is, where it was another before: a result that was
+ *  likeliest token every time); `layers` and `experts`: all of the model's; `edition`: which form of this model's test it is, where it was another before: a result that was
  *  kept of another does not compare (history.mjs). NemoChonk-Nano's wrote 1,500 tokens of another answer until release 0.1.29. */
-const QWEN4 = { code: at("qwen-code-prompt.bin"), tool: at("qwen4-35b-wiki-1200.bin"), long: at("qwen-long-16k.bin"), draw: [], experts: 40 * 256 };
-const NEMO = { code: at("nemo-code-prompt.bin"), tool: at("nemo-wiki-1200.bin"), long: at("nemo-long-16k.bin"), draw: ["--temperature", "1", "--min-p", "0.005", "--seed", "1"], experts: 28 * 512, nemo: true, edition: 2 };
+const QWEN4 = { code: at("qwen-code-prompt.bin"), tool: at("qwen4-35b-wiki-1200.bin"), long: at("qwen-long-16k.bin"), draw: [], layers: 40, experts: 40 * 256 };
+const NEMO = { code: at("nemo-code-prompt.bin"), tool: at("nemo-wiki-1200.bin"), long: at("nemo-long-16k.bin"), draw: ["--temperature", "1", "--min-p", "0.005", "--seed", "1"], layers: 28, experts: 28 * 512, nemo: true, edition: 2 };
 /** The texts for a start's word; a file of one's own is Qwen4-35B-A3B's. */
 export const testOf = word => (STARTS.find(s => s.word === word)?.file.kind === "nemo" ? NEMO : QWEN4);
 

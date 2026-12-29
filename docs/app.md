@@ -50,13 +50,13 @@ memory on the Start page, 188 MB while a long reply streams, and no GPU memory; 
 
 ## The window
 
-- **The top bar**: the app's places, **Chat**, **Engine** (with the engine's lamp), **Models** and **Settings**, each a
+- **The top bar**: the app's places, **Chat**, **Engine** (with the engine's lamp), **Models**, **Benchmark** and **Settings**, each a
   tab with its sign (in a narrow window the signs alone); what runs (the model, its mode's word, the effort, the
   context), which opens the Engine screen;
   **Open in Claude Code** where Claude Code is installed; a sign when a newer release is out; and the engine's state,
   a lamp and a word (lit for ready, reading, writing and waiting for your answer; a ring while it loads or nothing
   runs; red when it stopped), with the speed while it reads a prompt or writes, and after a reply the speed it was
-  written at, so that it shows with the engine's panel folded too. At each end a **fold** for that side's
+  written at, so that it shows with the engine's panel folded too; or that this PC is being measured, or its card tuned ("Benchmark" below). At each end a **fold** for that side's
   bar; each choice is kept, and a fold holds over the chat and every screen alike. A folded bar's signs bring it back over
   the chat or the screen; a click outside it, or Esc, folds it again.
 - **The left bar**: Keyhole's mark and name with this copy's version beside it; then **New chat**, a search through
@@ -279,86 +279,6 @@ The screens and the side bar are not drawn again while you scroll them or anythi
 or have text selected there; what is newest is drawn once you let go (`app/web/ui/hold.js`), and a block of code with a
 scroll of its own keeps it across the drawings (`app/web/screens/parts.js`).
 
-**Measure this PC** (on the Engine page, folded, where a file of Qwen4-35B-A3B's or NemoChonk-Nano's is here; `app/bench.mjs`): the
-README's own measurement of that file on this PC in one click, UD-IQ4_XS first where it is here. Three runs of the
-engine's `run`, the file as the app starts it at a context of 32,768 with this PC's settings (its RAM, its folder, its
-switches; no LoRA adapter): the code prompt's reply of 3,000 tokens after its 1,354 tokens are read, then 1,200 tokens of
-an article read 300 at a time, then a long read: the first 16,384 tokens of the README's long prompt
-(`engine/fixtures/qwen-long-16k.bin`), in the engine's own pieces as the app reads a long prompt, which the card's matrix
-units take where they are on. NemoChonk-Nano's test is the same, of as many tokens: the article and the documents in that model's own tokens, and as its code prompt the same file of code in
-the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`). Up to release 0.1.29 it wrote
-1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
-too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
-the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only.
-An engine that serves is stopped first (the button says so), and the rig is held, as for a
-start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the
-app's own engine is asked, and ends it 3 s later only if it is still there; if the host itself is gone, the engine does
-not run on and the rig is freed at once (`app/engine/watch.mjs`). A minute or two on the reference PC. While it runs, a line says which run it is and what its engine does, with the
-seconds that has taken: loading the model, until its line `loaded in`, then reading the prompt and writing (the engine
-says nothing more until the run ends). Its numbers stand beside the reference PC's
-([benchmarks.md](benchmarks.md), which says of which release each file's are), with three ways to share the report: **Share on GitHub** opens GitHub's form for a new issue under the benchmark template
-with the report filled in, for the person to read and send (the app sends nothing); **Copy the report**, its Markdown;
-**Save**, a file `Keyhole-benchmark-DATE.md` in the Downloads folder. The report says the app's version, the file, this
-PC's GPU (its memory and driver), CPU, RAM, Windows, the RAM locked for experts, the settings beyond the app's own, and
-the kernel shapes the run's load took, as its own line says (this card's own tune and its date, the defaults a tune found
-best, the card family's built-in set, the defaults with the reason the load gave, the switches' where they gave every
-part, or the defaults where `KEYHOLE_TUNED=0` left the tune file out), so that shared numbers compare; no path and no name
-of the person's. From a terminal: `node app/bench.mjs [WORD] [--models DIR]`.
-
-The same two runs also say why this PC is as fast as it is, with nothing added to them: above the numbers, a line with
-the **verdict** (the main limit on this PC's writing and, where the numbers back one, one change); folded under them,
-**Where the time goes**, which the report carries too:
-
-- each run's token on the CPU's clock, as the engine prints it in every run (`ms per token`): the GPU's work and the
-  hand-offs, the CPU's own experts, reads of experts from the drive; and where the experts' picks were served from
-  (VRAM, RAM, the drive), with the picks a token read from the drive;
-- the drive's rate at the load;
-- the GPU's memory: what the engine used of the driver's budget at the load, its experts in VRAM, and the VRAM other
-  programs held, read once before the first run by the engine's `watch` (Windows' counters; the kernel's files on Linux);
-- the matrix units: on, or off and the load's reason (the load says why wherever they are wanted and not offered);
-- the kernels' shapes the card took: reading and writing, the card's own set or as built; the VRAM experts' as the load
-  says them.
-
-`KEYHOLE_TIMES`, which says the same on the GPU's own clock, is not set in the measured runs: on the reference PC it cost
-the prompt's read 1.6% (eight runs each way) and the pieces' read 2.4% (four each way), the writing nothing measurable
-(+0.9%, four each way): the measurement's own `engine run` commands with and without `KEYHOLE_TIMES=1`, in turn, A B B A.
-
-The verdict's rules (`app/bench/verdict.mjs`), on the written reply's split of a token's time on the CPU's clock, in
-order:
-
-1. Where the reply was written without a drafting head, that is the limit: each pass of the GPU writes one token (an
-   RX 9070 XT wrote 141.6 tok/s without one and 327.4 with it, [issue #33](https://github.com/iTroy0/Keyhole/issues/33)).
-   The change is where to get one: the Models page, or the **Drafting head** of a file of one's own under **Use own
-   model**; none is named where a setting or a switch leaves the head out. NemoChonk-Nano still drafts by copying from
-   the context without its head, which the line and the report's row of tokens a pass then say.
-2. Where the engine's VRAM at the load and the other programs' together pass the card less the 0.5 GB Windows keeps,
-   the GPU's memory is overfull (Windows keeps part of it in RAM): close them, or a lower **VRAM for experts, at most**.
-   Not on an integrated GPU: its memory is the PC's RAM, and its size here is the driver's budget of it, which leaves
-   out what other programs hold. There the VRAM they hold is no reason in rule 4 either.
-3. Where the CPU's experts and the drive's reads take 30% of a token or less, the GPU itself is the limit; no change.
-4. Where they take 40% or more, the larger of the two is the limit (the CPU, with the share of picks it computes; or the
-   drive, with its picks a token). The one change named is the first that holds: other programs hold 1 GB or more and
-   VRAM does not hold every expert (closing them lets about N more experts in, N from the experts a GB of RAM holds at
-   that load); **VRAM for experts, at most** leaves 1 GB or more of the budget unused (without it, about N more); the
-   drive is the limit and **RAM for experts** was set below this PC's default (at the default, about N more stay in RAM);
-   the drive is the limit and another file of NemoChonk-Nano is the one for this PC, whose memory holds it, or nearly.
-   None holds: no change is named.
-5. Between 30% and 40%, no part stands out, and the line says the split alone.
-
-The CPU's clock counts the CPU's experts whole, where part of them run while the GPU computes VRAM's; the thresholds
-leave room for that: on the reference PC they were 23% of a token on the CPU's clock and the GPU waited for the CPU 10%
-of its time on its own clock, and on an RTX 3070 Laptop GPU both said 58%. The test (`app/tests/bench.mjs`) holds the
-rules to real runs' lines (`app/tests/bench-runs/`): the reference PC's own (the GPU itself, 88% of the README's figure, by an
-older release), an RTX 3090's (the GPU itself, every expert in VRAM, 60%), an RTX 3090's whose load an engine that did
-not count other programs' VRAM filled (overfull: 2.25 GB of theirs beside its 23.72), and an RTX 3070 Laptop GPU's (the
-CPU computes 26.5% of the picks, 42% of a token, the drive 16% more; no change, as other programs held none of its VRAM).
-
-Each result is kept beside the settings (`benchmarks.json`: the date, the app's version, the file, the GPU and its driver,
-the numbers, the verdict's limit; the newest 200), and the card says what the last measurement of the file gave: before
-one, `Last measured 18 Dec: writing 274.4 tok/s (Keyhole 0.1.19, driver ...)`; after one, the same with the change of
-speed, and the driver's or the app's new version where either changed since, so that an update that moved the speed shows
-at once.
-
 **The GPU's resets.** When a GPU stops answering for longer than the display driver's limit (2 s unless the PC sets
 another), Windows resets it and the engine, which loses its device, ends. The app reads Windows' own record of that
 (`app/resets.mjs`, `wevtutil`, no admin rights): the System log's display-driver event 4101, and Windows Error
@@ -490,19 +410,134 @@ the model files and the rate the drive last read one at; on Linux also the GPU's
 open it, the RAM it may lock (`RLIMIT_MEMLOCK`) and the Vulkan loader), each fine, not fine with what to do, or needed
 only for some uses.
 
+## Benchmark
+
+What a file does on this PC, measured in one click, and what this PC's graphics card can be tuned to for it. On top a file
+is chosen from a list: those that can be measured (Qwen4-35B-A3B's own files and NemoChonk-Nano's that are here, and files of
+one's own that are Qwen4-35B-A3B's), then those that only a tune covers (the fine-tunes); with none here the button leads to Models.
+Under it, the parts stay where they are before, during and after a measurement (`app/web/screens/benchmark*.js`):
+
+- **Four figures**: writing, reading a tool's result, reading a long prompt, and the tokens a pass with the share of the
+  drafts that were kept.
+- **The engine at work**: a map of the model's experts, a column of 16 cells for each layer, with VRAM's share of the layer from below,
+  RAM's over it and the drive's rest dark, by the engine's own counts of each layer. While a measurement runs, the cells fill as the
+  model loads, and a light goes from the first layer to the last: a pass that writes, shown slower than it is with its true
+  time beside it, lights the tiers by their share of its picks; a long prompt goes through as the engine reads it,
+  Qwen4-35B-A3B's in pieces of 1,024 tokens, two at once, NemoChonk-Nano's whole, layer by layer. Then the experts by tier; a
+  token's milliseconds and its picks as bars; and under them the text as it is written, the pieces as they are read, or the verdict in a line.
+- **Details**: the milliseconds a token of the GPU, the CPU and the drive and the share of the picks from VRAM, for each of
+  the three runs, with **Share on GitHub** and **Copy report**.
+- **Tune this card** ("Tune for this card", below).
+- **Other graphics cards**: what other PCs gave with the same file in the same test, the fastest writer first, and this PC
+  among them. The rows are `app/cards.json`'s, from which the tables of [benchmarks.md](benchmarks.md) are written too; a file that nobody
+  else measured has the reference PC's own number, where there is one. A row of a PC with this one's very parts gives way to this PC.
+
+While a measurement or a tune runs, the top bar says so on every screen.
+
+### Measure this PC
+
+The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs of the
+engine's `run`, the file as the app starts it at a context of 32,768 with this PC's settings (its RAM, its folder, its
+switches; no LoRA adapter): the code prompt's reply of 3,000 tokens after its 1,354 tokens are read, then 1,200 tokens of
+an article read 300 at a time, then a long read: the first 16,384 tokens of the README's long prompt
+(`engine/fixtures/qwen-long-16k.bin`), in the engine's own pieces as the app reads a long prompt, which the card's matrix
+units take where they are on. NemoChonk-Nano's test is the same, of as many tokens: the article and the documents in that model's own tokens, and as its code prompt the same file of code in
+the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`). Up to release 0.1.29 it wrote
+1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
+too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
+the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. With **Faster reading** switched on
+the line under the tab's name says so, and so does the report, where the engine says at its load that it reads so; on a card that cannot both say
+exact. A result with it is held against none without it.
+
+An engine that serves is stopped first (the button says so), and the rig is held, as for a
+start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the
+app's own engine is asked, and ends it 3 s later only if it is still there; if the host itself is gone, the engine does
+not run on and the rig is freed at once (`app/engine/watch.mjs`). It takes about two minutes.
+
+The engine says itself how far a run is: the app starts it with `KEYHOLE_PROGRESS=1`, and it prints a line `progress {JSON}` at most
+every 100 ms ([setup.md](setup.md#the-launch-scripts-switches)). The lines are made of the counters that a run keeps anyway and prints at its
+end, and of the list of where its experts lie, which is gone through once a second; the model's work is the same with them and
+without. The app puts them together (`app/bench/progress.mjs`) and
+tells the page ten times a second at most, and the page moves its light and its figures in steps, some twelve a second, since the card
+that draws the window computes the model. An engine of an earlier release prints none: the tab then says the
+run, what it does and the seconds that has taken.
+
+**The report** has the numbers beside the reference PC's
+([benchmarks.md](benchmarks.md), which says of which release each file's are). **Share on GitHub** opens GitHub's form for a new issue under the benchmark template
+with the report filled in, for the person to read and send (the app sends nothing); **Copy report** gives its Markdown.
+It says the app's version, the file, this
+PC's GPU (its memory and driver), CPU, RAM, Windows, the RAM locked for experts, the settings beyond the app's own, and
+the kernel shapes the run's load took, as its own line says (this card's own tune and its date, the defaults a tune found
+best, the card family's built-in set, the defaults with the reason the load gave, the switches' where they gave every
+part, or the defaults where `KEYHOLE_TUNED=0` left the tune file out), so that shared numbers compare; no path and no name
+of the person's. From a terminal: `node app/bench.mjs [WORD] [--models DIR]`.
+
+The runs also say why this PC is as fast as it is, with nothing added to them: the **verdict** (the main limit on this PC's
+writing and, where the numbers back one, one change), in a line on the tab and whole in the report, and there also
+**Where the time goes**:
+
+- each run's token on the CPU's clock, as the engine prints it in every run (`ms per token`): the GPU's work and the
+  hand-offs, the CPU's own experts, reads of experts from the drive; and where the experts' picks were served from
+  (VRAM, RAM, the drive), with the picks a token read from the drive;
+- the drive's rate at the load;
+- the GPU's memory: what the engine used of the driver's budget at the load, its experts in VRAM, and the VRAM other
+  programs held, read once before the first run by the engine's `watch` (Windows' counters; the kernel's files on Linux);
+- the matrix units: on, or off and the load's reason (the load says why wherever they are wanted and not offered);
+- the kernels' shapes the card took: reading and writing, the card's own set or as built; the VRAM experts' as the load
+  says them.
+
+`KEYHOLE_TIMES`, which says the same on the GPU's own clock, is not set in the measured runs: on the reference PC it cost
+the prompt's read 1.6% (eight runs each way) and the pieces' read 2.4% (four each way), the writing nothing measurable
+(+0.9%, four each way): the measurement's own `engine run` commands with and without `KEYHOLE_TIMES=1`, in turn, A B B A.
+
+The verdict's rules (`app/bench/verdict.mjs`), on the written reply's split of a token's time on the CPU's clock, in
+order:
+
+1. Where the reply was written without a drafting head, that is the limit: each pass of the GPU writes one token (an
+   RX 9070 XT wrote 141.6 tok/s without one and 327.4 with it, [issue #33](https://github.com/iTroy0/Keyhole/issues/33)).
+   The change is where to get one: the Models page, or the **Drafting head** of a file of one's own under **Use own
+   model**; none is named where a setting or a switch leaves the head out. NemoChonk-Nano still drafts by copying from
+   the context without its head, which the line and the report's row of tokens a pass then say.
+2. Where the engine's VRAM at the load and the other programs' together pass the card less the 0.5 GB Windows keeps,
+   the GPU's memory is overfull (Windows keeps part of it in RAM): close them, or a lower **VRAM for experts, at most**.
+   Not on an integrated GPU: its memory is the PC's RAM, and its size here is the driver's budget of it, which leaves
+   out what other programs hold. There the VRAM they hold is no reason in rule 4 either.
+3. Where the CPU's experts and the drive's reads take 30% of a token or less, the GPU itself is the limit; no change.
+4. Where they take 40% or more, the larger of the two is the limit (the CPU, with the share of picks it computes; or the
+   drive, with its picks a token). The one change named is the first that holds: other programs hold 1 GB or more and
+   VRAM does not hold every expert (closing them lets about N more experts in, N from the experts a GB of RAM holds at
+   that load); **VRAM for experts, at most** leaves 1 GB or more of the budget unused (without it, about N more); the
+   drive is the limit and **RAM for experts** was set below this PC's default (at the default, about N more stay in RAM);
+   the drive is the limit and another file of NemoChonk-Nano is the one for this PC, whose memory holds it, or nearly.
+   None holds: no change is named.
+5. Between 30% and 40%, no part stands out, and the line says the split alone.
+
+The CPU's clock counts the CPU's experts whole, where part of them run while the GPU computes VRAM's; the thresholds
+leave room for that: on the reference PC they were 23% of a token on the CPU's clock and the GPU waited for the CPU 10%
+of its time on its own clock, and on an RTX 3070 Laptop GPU both said 58%. The test (`app/tests/bench.mjs`) holds the
+rules to real runs' lines (`app/tests/bench-runs/`): the reference PC's own (the GPU itself, 88% of the README's figure, by an
+older release), an RTX 3090's (the GPU itself, every expert in VRAM, 60%), an RTX 3090's whose load an engine that did
+not count other programs' VRAM filled (overfull: 2.25 GB of theirs beside its 23.72), and an RTX 3070 Laptop GPU's (the
+CPU computes 26.5% of the picks, 42% of a token, the drive 16% more; no change, as other programs held none of its VRAM).
+
+Each result is kept beside the settings (`benchmarks.json`: the date, the app's version, the file, the GPU and its driver,
+the numbers, the verdict; the newest 200, and of each file's newest the report and the experts of each layer too), so that the tab
+shows a file's last measurement after a restart, with its date and release. After a measurement the tab says how much faster or
+slower the PC writes than the last time, and in the hover text the last result whole, with the driver's or the app's new version
+where either changed since, so that an update that moved the speed shows at once.
+
 ### Tune for this card
 
 Which shape of a kernel is fastest differs by card and driver ([setup.md](setup.md#tune-for-this-card)): the engine
-builds in its sets for the card families it knows, and a tune finds a card's own. The Start page has one small line under
-the file chosen, for every card a tune covers: the link **Tune for this card**, which opens Settings at the card **This
-card**, and the card's state for the file: tuned on a date; checked, the defaults best here; built-in shapes for this
-card's family (a tune may still find faster ones for a card of the family); and, marked where a tune can matter, not
-tuned yet, or unverified since the driver changed. No window pops up, and a tune starts from the card only. Settings has
-the row **Tune this card**, under **This card**, for every card and the start chosen: its state in one line (built-in shapes for this card's family; tuned on a date with a driver, and the
-writing's and the reading's gain; checked on a date, the defaults best here; unverified since the driver changed; not
-tuned), and **Tune**, **Re-check** (the verdict alone on the saved tune, offered for a tune that runs or one left
-unverified) and **Forget** (asked on the line first: the defaults run from the engine's next start). While another file's
-tune is under way, the row says so and its buttons wait.
+builds in its sets for the card families it knows, and a tune finds a card's own. The tab's card **Tune this card** has, for the
+file chosen, **Tune**, **Re-check** (the verdict alone on the saved tune, offered for a tune that runs or one left
+unverified) and **Forget** (asked first: the defaults run from the engine's next start). Under them, whose kernel shapes run (this card's own, its
+family's built-in ones, the defaults), and what the tune gained in writing and in reading, with "left as built" for a gain too small to
+keep; then a sentence: when the card was tuned and with which driver, when it was checked and the defaults found best, that the driver
+changed since and the defaults run until a Re-check, or that it is not tuned yet. The Start page has one small line under
+the file chosen, for every card a tune covers: the link **Tune for this card**, which opens the tab at that card, and the state in a few
+words, marked where a tune can matter. No window pops up, and a tune starts from the tab's card only. While another file's
+tune is under way, the card says so and its buttons wait.
 
 What the state is comes from the engine alone: the running engine's own word (`tune` in `/v1/models`) where it runs the
 file, else `engine inspect` of each of Qwen4-35B-A3B's files here and NemoChonk-Nano's, which reads the tune file as a load does and opens no
@@ -512,15 +547,15 @@ Where neither says, nothing is shown.
 A tune (`app/tune.mjs`) is the engine's `tune` of the file with its drafting head, warm-up and switches as "Measure this
 PC" runs it (a context of 32,768, no LoRA adapter). It is refused at once, before anything is stopped, while another job
 holds the rig (its line is said) and on a laptop's battery. An engine that serves is stopped first (the click asks it;
-where a reply is being written, the line asks first whether to stop it), the rig is held, and one line says how far it is,
-as the engine counts it ("Searching: kernel 40 of 106", then "Deciding: token 6,612 of 14,070", a total that may grow, and
-where one part clearly lost and another clearly gained "Deciding once more: token 0 of 14,070", what gained judged alone;
-where a shape gave other bits "Checking the bits: token 0 of 972", a load that looks for it), written in place, so that a field being typed in elsewhere on the screen keeps its text; **Stop** changes nothing. Then
-the verdict: a head by its state (Tuned, Checked, Nothing written, Forgotten) and the engine's own sentence, and **Share on GitHub**: GitHub's form for a new issue
-under the "Tune result" template, filled in, for the person to read and send, or **Copy** its Markdown. GitHub takes no link of more than some
+where a reply is being written, the card asks first whether to stop it), the rig is held, and the card says what the tune does and how far it is,
+as the engine counts it ("kernel 40 of 106" while it searches, then "token 6,612 of 14,070" while it decides in a session, a total that may grow, and
+counted anew where one part clearly lost and another clearly gained and what gained is judged alone, or where a shape gave other bits
+and a load looks for it), written in place; **Stop** changes nothing. Then
+the end: kept, the defaults best here, or not told apart from the noise, with the engine's own sentence in the hover text; and **Share on GitHub**: GitHub's form for a new issue
+under the "Tune result" template, filled in, for the person to read and send, or **Copy report** for its Markdown. GitHub takes no link of more than some
 6,000 characters from who is not signed in there, and NemoChonk-Nano's report, with a shape for each of its many packings and lengths, makes one of
-21,000: then the form has the verdict, the card and what else fits, the card says so, and Share puts the rest on the clipboard, to be pasted where the form
-asks for it (`app/issue.mjs`). The report holds
+21,000: then the form has the verdict, the card and what else fits, Share puts the rest on the clipboard, to be pasted where the form
+asks for it, and the card says so (`app/web/issue.js`). The report holds
 the card's name, maker and device by their PCI numbers, its driver, the system, Keyhole's version, the file and its
 packings, the verdict of each part (its gain, noise and runs, decided or not, kept or not; where it judged twice, what the
 first judging found too) and the rounds the session went on for, the shapes kept, the search's time and
@@ -534,7 +569,7 @@ one's own it ran, and the effort and context the settings say then; that start i
 ## Settings
 
 Every setting the app keeps, a card a group, the groups most used first: the MCP servers' card, then Chat, Memory, Files
-and port, Replies, Window, Updates and This card (Tune this card, above). The groups few change (Exact mode, Making room, Never waiting, Further switches)
+and port, Replies, Window and Updates. The groups few change (Exact mode, Making room, Never waiting, Further switches)
 are folded under **Advanced**, which is open while one of their settings is changed. The cards stand in two columns
 where the screen is wide (the window's first size with the engine's panel folded), in one otherwise. Each line has the
 setting's name, its control (the fields end at one edge, their units after them, numbers to the right), and the first
@@ -543,7 +578,8 @@ default and the range. A setting that waits for the engine's next start has the 
 changed setting has a thin mark in the accent at its left, and beside its name its default and **reset**. The settings
 the chosen start's engine does not take fold under "N settings for other modes" at the end. **Find a setting**, the
 filter on top (`/` or Ctrl+F), shows the settings whose name or words hold every word typed, the words marked, under
-Advanced too (which opens while it holds one); Enter goes to the first, Esc empties it.
+Advanced too (which opens while it holds one); Enter goes to the first, Esc empties it. Who looks for the tune of the card or the
+measurement here finds one line that leads to the Benchmark tab.
 
 The start's file, mode, effort, context and folder are chosen on the Start page and kept here too, and so are the models
 of one's own ("Use own model" above) and the one chosen. The rest, with the
@@ -1146,13 +1182,13 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/mcp.mjs` | `serve` for Claude Code (a server a process) and `count` for measuring a server |
 | `app/opencode.mjs` | OpenCode set up for the engine and taken out again, from the Engine screen or a terminal ([other-tools.md](other-tools.md)) |
 | `app/bench.mjs` | Measure this PC: the README's measurement of a file of Qwen4-35B-A3B or NemoChonk-Nano here, and its report to share |
-| `app/issue.mjs` | GitHub's form for a new issue, filled in with a report, or with its first part where a link has no room for all of it |
 | `app/numbers.json` | the reference PC's numbers, for Measure's report, the README and `docs/` alike; `app/release/measure.mjs` measures two files' at a release, one of each model, and `docs/numbers.mjs` puts them into the pages |
-| `app/bench/` | its parts: the texts of each model and the files measured (`tests.mjs`), the runs' lines read (`lines.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), the results kept (`history.mjs`) |
+| `app/bench/` | its parts: the texts of each model and the files measured (`tests.mjs`), the runs' lines read (`lines.mjs`), how far a run is as its engine tells it (`progress.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), the results kept (`history.mjs`), other PCs' numbers of a file (`cards.mjs`) |
+| `app/cards.json` | the graphics cards that were measured, a row each, for the Benchmark tab and for the tables of [benchmarks.md](benchmarks.md), which `docs/numbers.mjs` writes from it |
 | `app/tune.mjs` | Tune for this card: the engine's tune of a file with the engine stopped, Re-check, Forget, and each file's tune as `engine inspect` gives it |
 | `app/tune/` | its parts: the engine's `tune` run and its JSON lines read (`run.mjs`), the report to share (`report.mjs`), the shapes a run's load took (`shapes.mjs`), the power state (`power.mjs`), and `keyhole-cli tune` (`command.mjs`) |
 | `app/cli.mjs`, `app/cli/`, `terminal.mjs` | `keyhole-cli` ([other-tools.md](other-tools.md#a-program-that-starts-the-engine-itself)): the table of its commands (`commands.mjs`), its command line and help (`args.mjs`, `help.mjs`, `near.mjs`, `completion.mjs`), a file for each command (`list.mjs`, `pull.mjs`, `serve.mjs`, `status.mjs`, `stop.mjs`, `remove.mjs`, `tune.mjs`), what they are planned from (`plan.mjs`), and the system's errors in words (`words.mjs`); its update is `app/host/update-command.mjs` |
-| `app/web/` | the page, this repository's code alone: `ui/` the frame and the chat, `screens/` the Start page, Engine, Models and Settings, `pane/` the preview pane, `styles/`, `text.js` Markdown as text, `formula.js` LaTeX as MathML |
+| `app/web/` | the page, this repository's code alone: `ui/` the frame and the chat, `screens/` the Start page, Engine, Models, Benchmark (`benchmark*.js`: its words `benchmark-view.js`, its map `benchmark-map.js`, a file for each card) and Settings, `pane/` the preview pane, `styles/`, `text.js` Markdown as text, `formula.js` LaTeX as MathML, `issue.js` GitHub's form for a new issue, filled in with a report, or with its first part where a link has no room for all of it |
 | `app/claude/tools-server.mjs` | web search, web fetch and a file writer for Claude Code, through `code-mcp.json` |
 | `app/native/` | `Keyhole.exe` (Tauri 2) |
 | `app/release/pack.mjs` | the release's zip, named by `app/version.mjs`, refused while `engine/Cargo.toml` or `app/native/Cargo.toml` says another version, or while the app has no public key to check updates with |
@@ -1237,19 +1273,19 @@ node app/tests/nemo-fit.mjs      # what its files take on cards of 6 to 24 GB be
 node app/tests/models.mjs        # downloads (a pause and its range, a shared shard linked, a file that differs, a server that sends too much or stops, a cancel, the queue, the room refused), a check, a delete, a file made by a stand-in of the engine, and its make ended with a host ended hard
 node app/tests/skills.mjs        # skills: a SKILL.md read, the skills found, what a message asks for, what the model is sent and told
 node app/tests/opencode.mjs      # OpenCode's settings: found as OpenCode finds them, set up, kept as they were, left alone with comments, undone, the terminal's command
-node app/tests/bench.mjs         # Measure this PC: a run's lines read, a start's arguments as a run's, the report and its link, the verdict and where the time goes on real runs' lines (app/tests/bench-runs), the results kept, other programs' VRAM read, a measurement with the scripted engine (done, refused, failed, stopped through its stop file, saved, measured again after a driver's change), its host ended hard (no engine left, the rig freed)
+node app/tests/bench.mjs         # Measure this PC: a run's lines read, a start's arguments as a run's, the report and its link, the verdict and where the time goes on real runs' lines (app/tests/bench-runs), the results kept, other programs' VRAM read, a measurement with the scripted engine (done, refused, failed, stopped through its stop file, measured again after a driver's change), how far a run is as its engine tells it, other PCs' cards, what the Benchmark tab says in each of its states (app/tests/bench-words.mjs), its host ended hard (no engine left, the rig freed)
 node app/tests/cli.mjs           # keyhole-cli: the list, the names a start takes, the files of one's own, a start's choices, a serve with the scripted engine (stopped, its caller ended, its engine's own end, refused, its tune line), a pull, a pull's JSON lines (a download stopped and resumed, its check, files here, a make), and a tune (its JSON lines, its short lines, --share, --check, --forget, a stop, refused while an engine answers and on the battery); and the proxy that the environment names, for downloads and updates, with a small one of its own
 node app/tests/tune.mjs          # Tune for this card in the app: each file's account from engine inspect, refusals, a tune, a re-check, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update
 node app/tests/claude-tools.mjs  # the tools for Claude Code: the web (with a server of its own), the file writer
 node app/tests/page.mjs          # the chat's page in this PC's Edge or Chrome without a window, both looks, narrow; tags in what is written stay text; Try again and Edit
 node app/tests/page-line.mjs     # the chat's status line, a context that fills and one the engine makes room in, an MCP tool's question, the same way
-node app/tests/app-page.mjs      # the app's screens the same way: Start, Settings and its filter, the MCP servers' card, Engine (and its settings for other programs, the switch for other devices, its addresses and its restart, OpenCode set up and undone, a selection held while it is drawn, Measure this PC and its report, Tune for this card from the Start page and Settings), Models, a stop, an engine that ends, the notice of a newer release
+node app/tests/app-page.mjs      # the app's screens the same way: Start, Settings and its filter, the MCP servers' card, Engine (and its settings for other programs, the switch for other devices, its addresses and its restart, OpenCode set up and undone, a selection held while it is drawn), Benchmark (a measurement as it goes, with nothing on the tab moving, its report, a stop, a tune from the Start page's line), Models, a stop, an engine that ends, the notice of a newer release
 node app/tests/pane.mjs [--shots DIR]   # the preview pane: the host's record of changes, saves, undo, the preview's server and its refusals, Show, code blocks; then the pane in the browser
 node app/tests/look.mjs          # the tool Look and what Show tells of a page, with this PC's Edge or Chrome without a window: pictures, screens, widths, what went wrong, the network off and on, another server asked about, Show of a server's page by its address; prints a call's time and the browser's memory
 node app/tests/shell.mjs         # the host's link to Keyhole.exe: its address, the dialogs and their answers, its end when the link ends, no request outside the PC (through a stand-in proxy that refuses each)
 node app/tests/native.mjs [--exe PATH]   # Keyhole.exe with a stand-in host: its window closed while Claude Code's terminal keeps the engine (it waits past its 30 s, and a second start says why it does not open); Windows, about 45 s
 node app/tests/updates.mjs [--exe PATH]   # the check for a newer release with a fake GitHub, the update in one click with a release made and signed there, the signatures it refuses, the signer, the same by keyhole-cli update (its JSON lines, what it refuses, a stop), and Keyhole.exe (the build's, or PATH) finishing an update cut short
-node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at 1240 by 860, 760 by 860 and 480 by 560, and at a zoom of 125%; flags text under 4.5:1, a cut with no sign, a control past the window's edge
+node app/tests/preview.mjs DIR [--benchmark] [--native app/native/target/release/Keyhole.exe]   # pictures of every screen in both looks at 1240 by 860, 760 by 860 and 480 by 560, at a zoom of 125%, and of the Benchmark tab in each of its states (--benchmark: these alone); flags text under 4.5:1, a cut with no sign, a control past the window's edge
 node app/tests/measure-app.mjs [--native app/native/target/release/Keyhole.exe]   # what the window and the host take of memory and the GPU
 node app/mcp.mjs count NAME [--ctx N]   # an MCP server of the app's list or ~/.claude.json: its tools, their definitions' characters, what the model is offered
 node app/tests/e2e.mjs --tasks read,write,edit,run,refused -- MODEL.gguf WARM.bin [flags of engine serve]   # the real model, small tasks

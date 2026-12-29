@@ -26,7 +26,8 @@ const CANDIDATES = FILES.filter(f => !f.checking && /Qwen4-35B-A3B|NemoChonk/.te
 const wordOf = file => STARTS.find(s => s.file.id === file.id).word;
 
 /** `engine inspect MODEL --json`'s account of a tune (engine/src/cli/inspect.rs): { state, entry, covers, note }, `entry`
- *  the tune file's entry of this card and file (its state, date, driver, file, verdict and the shapes it keeps), `note`
+ *  the tune file's entry of this card and file (its state, date, driver, file, verdict and the shapes it keeps, by the part of
+ *  the verdict that judged them), `note`
  *  the line a load would say of it (its warning that begins "tune: "), or null where it gave none (an engine of a release
  *  before this, a file it cannot read). */
 export function inspectTune({ program, model, env, cwd }) {
@@ -42,7 +43,8 @@ export function inspectTune({ program, model, env, cwd }) {
             try { said = JSON.parse(out); } catch {}
             const note = (said?.warnings ?? []).find(w => typeof w === "string" && w.startsWith("tune: ")) ?? null, e = said?.tune_entry;
             // Of the entry, what the page says: not the defaults it was judged against, nor its kernels' hashes.
-            const entry = e ? { state: e.state, date: e.date, driver: e.driver, file: e.file, verdict: e.verdict, kept: ["step", "read", "kq", "placed", "many"].flatMap(part => (e[part] ?? []).map(x => x.entry)) } : null;
+            const shapes = (...parts) => parts.flatMap(part => (e[part] ?? []).map(x => x.entry));
+            const entry = e ? { state: e.state, date: e.date, driver: e.driver, file: e.file, verdict: e.verdict, kept: { writing: shapes("step", "kq"), reading: shapes("read", "many"), long: shapes("placed") } } : null;
             resolve(typeof said?.tune === "string" && typeof said.tune_covers === "boolean" ? { state: said.tune, entry, covers: said.tune_covers, note } : null);
         });
     });

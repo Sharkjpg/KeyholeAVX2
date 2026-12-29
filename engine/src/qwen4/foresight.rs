@@ -181,6 +181,11 @@ impl Qwen4 {
         }
         held
     }
+
+    /// How many experts of each layer VRAM holds now, and how many of the others RAM does (progress.rs).
+    pub(super) fn held_by_layer(&self) -> progress::Held {
+        progress::held(self.layers, self.experts, &self.slot, NONE, |id| self.store.holds(id))
+    }
 }
 
 #[cfg(test)]

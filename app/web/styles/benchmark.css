@@ -1,0 +1,113 @@
+/* The Benchmark tab (screens/benchmark.js): the file and Measure on top, four figures, the engine at work beside the
+   details and the tune, and the other graphics cards. Every part has its room before, during and after a measurement,
+   so that nothing moves as one goes on. VRAM is the accent, RAM the cool colour and the drive grey, here as on the map. */
+
+.benchmark { display: flex; flex-direction: column; gap: 12px; max-width: 1560px; margin: 0 auto; padding: 16px 28px 20px; }
+@container (max-width: 560px) { .benchmark { padding: 14px 14px 20px; } }
+
+/* The list and the button take one width together, whatever the button says. */
+.benchmark-head { align-items: center; gap: 8px; }
+.benchmark-pick { display: flex; flex: 0 1 472px; gap: 8px; min-width: 0; }
+.benchmark-pick select { flex: 1 1 0; min-width: 0; height: 34px; background: var(--card); font-weight: 500; text-overflow: ellipsis; }
+.benchmark-pick select:disabled { opacity: 1; color: var(--muted); cursor: default; }
+.benchmark-pick .btn { flex: none; height: 34px; min-width: 96px; padding: 0 15px; }
+@container (max-width: 760px) { .benchmark-pick { flex: 1 1 100%; } }
+
+/* The four figures: the one being measured edged in the accent with its bar, one of an earlier measurement quieter. */
+.benchmark-kpis { display: flex; flex-wrap: wrap; gap: 10px; }
+.benchmark-figure { display: flex; flex: 1 1 160px; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 14px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); color: var(--muted); font-size: var(--small); }
+@container (max-width: 780px) { .benchmark-figure { padding-inline: 11px; } }
+.benchmark-figure > div:not(.benchmark-line) { display: flex; align-items: baseline; gap: 6px; }
+.benchmark-figure b { color: var(--text); font-size: var(--figure); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.15; }
+.benchmark-figure small { color: var(--faint); font-size: var(--tiny); }
+.benchmark-figure.benchmark-was b { color: var(--second); }
+.benchmark-figure.benchmark-now { border-color: color-mix(in srgb, var(--accent) 60%, var(--card)); }
+.benchmark-figure.benchmark-now b { color: var(--link); }
+.benchmark-line { display: block; height: 2px; border-radius: 1px; background: var(--chip); overflow: hidden; }
+.benchmark-line > span { display: block; height: 100%; background: var(--accent); }
+.benchmark-figure .benchmark-line { margin-top: 5px; }
+.benchmark-figure:not(.benchmark-now) .benchmark-line > span { background: color-mix(in srgb, var(--faint) 65%, var(--card)); }
+
+/* The cards. */
+.benchmark-middle { display: flex; flex-wrap: wrap; align-items: stretch; gap: 12px; }
+.benchmark-beside { display: flex; flex: 1 1 360px; flex-direction: column; gap: 12px; min-width: 0; }
+.screen .benchmark .card { gap: 12px; font-size: var(--small); }
+.screen .benchmark-work { flex: 1.15 1 400px; }
+.screen :is(.benchmark-details, .benchmark-tune) { flex: 1 1 auto; }
+.benchmark .card-note { font-variant-numeric: tabular-nums; }
+.benchmark-between { display: flex; justify-content: space-between; gap: 12px; }
+
+/* The map: a canvas over its room, which grows with the cards beside it. */
+.benchmark-layers { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; }
+.benchmark-canvas { position: relative; flex: 1 1 144px; min-height: 144px; }
+.benchmark-map { position: absolute; inset: 0; width: 100%; height: 100%; }
+.benchmark-scale { min-height: 17px; color: var(--faint); font-size: var(--tiny); font-variant-numeric: tabular-nums; }
+.benchmark-vram { background: var(--accent); }
+.benchmark-ram { background: var(--cool); }
+.benchmark-drive { background: var(--faint); }
+.benchmark-tiers { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--second); font-variant-numeric: tabular-nums; }
+.benchmark-tiers > span { display: inline-flex; align-items: center; gap: 6px; }
+.benchmark-tiers i { width: 8px; height: 8px; border-radius: 2px; }
+.benchmark-tiers b { color: var(--text); font-weight: 600; }
+.benchmark-tiers > .benchmark-of { margin-left: auto; color: var(--faint); }
+.benchmark-shares { display: flex; flex-direction: column; gap: 5px; color: var(--muted); }
+.benchmark-figures { color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
+.benchmark-bar { display: flex; gap: 2px; height: 8px; border-radius: 2px; overflow: hidden; background: var(--chip); }
+
+/* The box under them, of one height: the text as it is written, the pieces of a prompt, or a note. */
+.benchmark-box { display: grid; height: 72px; padding: 10px 12px; border-radius: var(--r-control); background: var(--well); overflow: hidden; }
+.benchmark-text { display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: hidden; color: var(--code); font: 12px/17px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.benchmark-newest { border-radius: 2px; background: color-mix(in srgb, var(--accent) 38%, var(--well)); color: var(--text); }
+.benchmark-pieces { display: flex; flex-direction: column; justify-content: center; gap: 8px; color: var(--second); font-variant-numeric: tabular-nums; }
+.benchmark-blocks { display: flex; gap: 3px; }
+.benchmark-blocks > span { flex: 1 1 0; height: 12px; border-radius: 2px; background: var(--chip); }
+.benchmark-blocks > .benchmark-done { background: color-mix(in srgb, var(--cool) 45%, var(--card)); }
+.benchmark-blocks > .benchmark-now { background: var(--accent); }
+.benchmark-note { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 0; color: var(--second); font-size: var(--size); line-height: 18px; }
+.benchmark-note p { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }
+.benchmark-note p + p { color: var(--faint); font-size: var(--small); line-height: 16px; -webkit-line-clamp: 2; }
+.benchmark-note p:empty { display: none; }
+.benchmark-note.bad { color: var(--bad); }
+.benchmark-note.bad p { -webkit-line-clamp: 2; }
+
+/* The details: the three runs side by side. */
+.benchmark-runs { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.benchmark-runs :is(th, td) { padding: 4px 0 4px 8px; border-top: 1px solid var(--line); font-weight: 400; text-align: right; white-space: nowrap; }
+.benchmark-runs tr > :first-child { width: 31%; padding-left: 0; color: var(--muted); text-align: left; }
+.benchmark-runs thead :is(th, td) { padding-block: 0 5px; border-top: 0; color: var(--faint); font-weight: 500; }
+.benchmark-share { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: auto; }
+.benchmark-share .btn { background: var(--raised); text-decoration: none; }
+.benchmark-share .btn:hover:not(:disabled, [aria-disabled]) { background: var(--hover); color: var(--text); }
+.benchmark-share .btn[aria-disabled] { opacity: 0.45; cursor: default; }
+.benchmark-said { color: var(--faint); }
+
+/* The tune: its buttons in the card's head, a line of its progress, three rows, and a sentence with room for two lines. */
+.benchmark-tune .card-head { align-items: center; justify-content: flex-start; gap: 6px; flex-wrap: wrap; min-height: 26px; }
+.benchmark-tune h2 { margin-right: auto; }
+.benchmark-tune .card-head .btn { background: var(--raised); }
+.benchmark-tune .card-head .btn:hover:not(:disabled) { background: var(--hover); }
+.benchmark-count { margin-right: 6px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.benchmark-rows { display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+.benchmark-rows .benchmark-line { height: 1px; border-radius: 0; background: var(--line); }
+.benchmark-rows > div { padding: 4px 0; }
+.benchmark-rows > div + div { border-top: 1px solid var(--line); }
+.benchmark-rows > div > :first-child { flex: none; color: var(--muted); }
+.benchmark-rows > div > :last-child { text-align: right; }
+.benchmark-words { min-height: 32px; color: var(--muted); line-height: 16px; overflow-wrap: anywhere; }
+.benchmark-words.bad { color: var(--bad); }
+.benchmark-called { animation: benchmark-called 1.6s ease-out; }
+@keyframes benchmark-called { from { box-shadow: 0 0 0 2px var(--accent); } to { box-shadow: 0 0 0 2px transparent; } }
+@media (prefers-reduced-motion: reduce) { .benchmark-called { animation: none; } }
+
+/* The other graphics cards: a bar and its number for writing, and for the long prompt. */
+.benchmark-others { width: 100%; border-collapse: collapse; color: var(--second); font-variant-numeric: tabular-nums; }
+.benchmark-others :is(th, td) { padding: 2px 0; font-weight: inherit; text-align: left; white-space: nowrap; }
+.benchmark-others tr > :nth-child(2) { padding-right: 18px; }
+.benchmark-others thead th { padding-bottom: 4px; color: var(--faint); font-weight: 500; text-align: right; }
+.benchmark-others thead th:first-child { width: 130px; text-align: left; }
+.benchmark-others td > div { display: flex; align-items: center; gap: 10px; }
+.benchmark-others td > div > :last-child { min-width: 40px; text-align: right; }
+.benchmark-track { flex: 1 1 0; height: 6px; border-radius: 2px; background: var(--chip); overflow: hidden; }
+.benchmark-track > span { display: block; height: 100%; background: color-mix(in srgb, var(--faint) 65%, var(--card)); }
+.benchmark-me { color: var(--text); font-weight: 600; }
+.benchmark-me .benchmark-track > span { background: var(--accent); }

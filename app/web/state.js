@@ -15,6 +15,7 @@ export function apply(state, e) {
     else if (e.type === "again") [state.chat.items.length, state.last] = [e.n, null]; // the last message is sent again: what comes next takes the place of what was there from it on
     else if (e.type === "delta") item[e.key] += e.text;
     else if (e.type === "patch") for (const [key, value] of Object.entries(e.patch)) if (value == null) delete item[key]; else item[key] = value;
+    else if (e.type === "bench") { if (state.app?.bench?.job) state.app.bench.job.live = e.live; } // how far a measurement's run is, ten times a second (app/bench.mjs)
     else if (e.type === "hw") { if (state.app) Object.assign(state.app, { hw: e.hw, usage: e.usage }); } // the engine's figures, twice a second (app.mjs)
     else state[e.type] = e[e.type]; // busy, allow, status, chats, files, changed, show, network, last
     return e.n;

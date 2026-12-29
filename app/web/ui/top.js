@@ -1,7 +1,7 @@
-// The top bar: the app's places (the chat, the engine and its start, the models and their files, the settings), the
+// The top bar: the app's places (the chat, the engine and its start, the models and their files, the benchmark, the settings), the
 // engine's lamp beside the engine's; what runs (the model, its mode's word, the effort, the context), which opens the
 // Engine screen; Claude Code on the same engine, where this PC has it; and the engine's state with its lamp and, while
-// it reads a prompt or writes, its speed. At each end, the button that folds that side's bar as the preview pane folds
+// it reads a prompt or writes, its speed; or that this PC is being measured, or its card tuned. At each end, the button that folds that side's bar as the preview pane folds
 // it (styles/pane.css): the left bar to its signs, the right one to a strip; each kept for the next time. In a narrow
 // window, the buttons that bring back the left bar (the conversations) and the right one (the engine), and the places
 // by their signs. Where a newer release of Keyhole is out, a small sign of it beside the places. Once a reply is
@@ -9,6 +9,8 @@
 // one place that says it. The mark, the name and this copy's version head the left bar (rail.js).
 import { engineState, modeWord } from "../facts.js";
 import * as F from "../figures.js";
+import { speed as measuring, stand, underWay } from "../screens/benchmark-view.js";
+import { tuning } from "../screens/tune.js";
 import { el, fill, sign } from "./dom.js";
 import { page, post, redraw } from "./page.js";
 
@@ -76,6 +78,7 @@ function drawPlaces(app) {
         place("", "Chat", { title: "The conversation", icon: "chat" }),
         place("engine", "Engine", { lamp, title: `The engine, its start and what it does${word ? `: ${word}` : ""}`, icon: "engine" }),
         place("models", "Models", { title: job ? `Models and downloads: ${job.id} ${job.job.state === "checking" ? "being checked" : "downloading"}` : "Models and downloads", icon: "models", mark }),
+        place("benchmark", "Benchmark", { title: "Measure this PC, and tune its graphics card", icon: "benchmark" }),
         place("settings", "Settings", { title: "Every setting, with a filter (Ctrl+F)", icon: "settings" }));
 }
 
@@ -113,6 +116,16 @@ export function drawTop() {
     rate.textContent = speed ? `${speed} tok/s` : "";
     rate.className = "rate " + (!live ? "last" : st.status.state === "Writing" ? "write" : "read");
     state.title = `${word.textContent}${now ? `: ${now}` : speed ? `: the last reply was written at ${speed} tok/s` : ""}`;
+    // A measurement or a tune has the GPU while no engine serves (app/bench.mjs, app/tune.mjs).
+    const job = st.app?.bench?.job, measures = underWay(job);
+    if (idle && (measures || tuning(st.app))) {
+        const at = measures && measuring(stand(st.app, job)), how = !measures || !at ? "load" : job.state === "writing" ? "write" : "read";
+        lamp.className = `lamp ${how}`;
+        word.textContent = measures ? "Measuring" : "Tuning";
+        rate.textContent = at ? `${Math.round(at).toLocaleString("en-US")} tok/s` : "";
+        rate.className = `rate ${how}`;
+        state.title = measures ? "This PC is being measured: see the Benchmark tab" : "This card is being tuned: see the Benchmark tab";
+    }
     const u = st.app?.update;
     update.hidden = !u;
     if (u) [updateWords.textContent, update.title] = [`${u.version} is out`, `Keyhole ${u.version} is out: what is new, and its download, on the Start page`];

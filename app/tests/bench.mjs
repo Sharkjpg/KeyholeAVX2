@@ -1,9 +1,11 @@
 // "Measure this PC" (app/bench.mjs): what a run of the engine prints read as the app reads it, a start's arguments turned
 // into a run's, the report (its numbers beside the reference PC's, no path or name of the person's, GitHub's form filled
 // in), the verdict and where the time goes on real runs' lines (app/tests/bench-runs: the reference PC's, an RTX 3090's,
-// one where other programs' VRAM overfilled it, an RTX 3070 Laptop GPU's), the results kept and what changed since, and a
-// measurement with the scripted engine (app/tests/fake.mjs): done, refused, failed, stopped, saved, measured again. No
+// one where other programs' VRAM overfilled it, an RTX 3070 Laptop GPU's), what a run tells of itself as it goes on put
+// together, the results kept and what changed since, other PCs' numbers of a file, and a
+// measurement with the scripted engine (app/tests/fake.mjs): done, refused, failed, stopped, measured again. No
 // model, no GPU, no window:  node app/tests/bench.mjs
+// With it what the Benchmark tab says in each of its states (bench-words.mjs), read without a page.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -11,9 +13,11 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { LONG, LONG_TOKENS, PIECE, PROMPT, REFERENCE, TOOL, WRITTEN, bencher, measurable, othersNow, parse, report, runArgs } from "../bench.mjs";
-import { ISSUES, LONGEST } from "../issue.mjs";
-import { MOST, history, since } from "../bench/history.mjs";
+import { ISSUES, LONGEST, issueForm } from "../web/issue.js";
+import { cardsOf } from "../bench/cards.mjs";
+import { MOST, history, newest, shows, since } from "../bench/history.mjs";
 import { detail, unitsOf } from "../bench/lines.mjs";
+import { merged, paced, toldOf } from "../bench/progress.mjs";
 import { TOKENS, testOf } from "../bench/tests.mjs";
 import { EXPERTS, verdict } from "../bench/verdict.mjs";
 import { where } from "../bench/where.mjs";
@@ -22,10 +26,11 @@ import { APP, KEYHOLE } from "../common.mjs";
 import { cause } from "../engine/ended.mjs";
 import { plan } from "../engine/modes.mjs";
 import { STARTS } from "../models/catalog.mjs";
+import { tabWords } from "./bench-words.mjs";
 import { MODEL_FILES, sparse } from "./scratch.mjs";
 
 process.env.KEYHOLE_RIG_HELD = "1"; // the measurement's engine is the scripted one: no rig to wait for
-const top = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-bench-")), models = path.join(top, "models"), was = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+const top = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-bench-")), models = path.join(top, "models");
 const pc = { cpu: { name: "AMD Ryzen 7 7800X3D 8-Core Processor", threads: 16 }, gpu: { name: "AMD Radeon RX 7900 GRE", bytes: 17163091968, driver: "32.0.32029.2010" }, ram: 33913995264 };
 const GIB = 2 ** 30, runOf = name => detail(fs.readFileSync(path.join(import.meta.dirname, "bench-runs", name), "utf8"));
 // The reference PC's numbers move with a release (app/numbers.json): what the report must say of them is made from them (IQ4);
@@ -36,8 +41,8 @@ try {
     const said = ["  RAM: 16.0 GB locked of the 16.0 asked for", "loaded in 12.1 s: 6305 experts in VRAM, room for 9322 in RAM (locked)",
         "written: [2477, 9363, 957, 348]", "prompt, in batches of up to 1354: 1354 tokens in 1.4 s = 951.20 tok/s", "written: 3000 tokens in 11.9 s = 252.61 tok/s",
         "  with the head: 713 passes, 4.21 tokens a pass; 2789 drafts made, 2287 kept"].join("\n");
-    assert.deepEqual(parse(said), { vram: 6305, prompt: { tokens: 1354, rate: 951.2 }, written: { tokens: 3000, rate: 252.61 }, pass: 4.21 });
-    assert.deepEqual(parse("nothing of it"), { vram: null, prompt: null, written: null, pass: null });
+    assert.deepEqual(parse(said), { vram: 6305, prompt: { tokens: 1354, rate: 951.2 }, written: { tokens: 3000, rate: 252.61 }, pass: 4.21, drafts: { passes: 713, made: 2789, kept: 2287 } });
+    assert.deepEqual(parse("nothing of it"), { vram: null, prompt: null, written: null, pass: null, drafts: null });
 
     // A start's arguments for `serve`, as a run's: the prompt after the warm-up, the tokens, the flags without the vision file.
     const made = plan("qwen4-35b-iq4xs", { KEYHOLE_CTX: "32768" });
@@ -60,10 +65,10 @@ try {
     assert.ok(r.text.includes(`AMD Radeon RX 7900 GRE, 16 GB, driver 32.0.32029.2010; AMD Ryzen 7 7800X3D 8-Core Processor (16 threads); 32 GB of RAM; ${platform}`));
     assert.ok(r.text.includes("; 16 GB of RAM locked for experts") && r.text.includes("Settings beyond the app's own: KEYHOLE_X=1"));
     for (const own of [os.homedir(), os.userInfo().username, top]) assert.ok(!r.text.includes(own) && !r.title.includes(own), own);
-    const url = new URL(r.url);
+    const url = new URL(issueForm("benchmark.md", r.title, [r.text]).url);
     assert.equal(url.origin + url.pathname, ISSUES);
     assert.deepEqual([url.searchParams.get("template"), url.searchParams.get("title"), url.searchParams.get("body")], ["benchmark.md", r.title, r.text]);
-    assert.ok(encodeURIComponent(r.url).length <= LONGEST, `${r.url.length} characters`); // as GitHub's sign-in page gets it
+    assert.ok(encodeURIComponent(url.href).length <= LONGEST, `${url.href.length} characters`); // as GitHub's sign-in page gets it
     // With Faster reading the title and the text say so, and that the reference PC's numbers are exact mode's.
     const quick = report({ word: "qwen4-35b-iq4xs", got, pc, fast: true });
     assert.equal(quick.title, r.title.replace("IQ4_XS,", "IQ4_XS, Faster reading,"));
@@ -162,13 +167,56 @@ try {
     assert.ok(told.text.includes("\n\n**Where the time goes**, from the same runs:\n\n- Writing, ms a token on the CPU's clock:") && told.text.endsWith(`- As the app reads these: ${laptop.line}`), told.text);
     for (const own of [os.homedir(), os.userInfo().username, top]) assert.ok(!told.text.includes(own), own);
 
+    // What a run tells of itself as it goes on (app/bench/progress.mjs): its lines among the others, and what holds after each.
+    assert.deepEqual([toldOf(`progress {"at":"read","tokens":8}`), toldOf("progress of the work"), toldOf("progress {half"), toldOf("loaded in 1.0 s")], [{ at: "read", tokens: 8 }, null, null, null]);
+    const held = { each: 256, picks: 8, vram: [200, 100], ram: [56, 100] }, tolds = [
+        { at: "loading", each: 256, vram: [200, 0], ram: [0, 0], all: [300, 156] }, { at: "loaded", ...held },
+        { at: "reading", tokens: 0, of: 600, pieces: [300, 300], s: 0 }, { at: "reading", layer: 3, layers: 28, s: 0.1, from: { vram: 90, ram: 10, drive: 0 } }, { at: "reading", tokens: 600, of: 700, pieces: [100], s: 0.2 },
+        { at: "read", tokens: 700, of: 700, s: 0.3, ms: { gpu: 0.7, cpu: 0.2, drive: 0 }, vram: [201, 99], ram: [55, 101] },
+        { at: "writing", tokens: 5, of: 9, passes: 1, s: 0.01, text: "", newest: "let a" }, { at: "written", tokens: 9, of: 9, passes: 2, s: 0.02, text: " = 1;", newest: "\n}" }];
+    const stages = []; // after each line
+    for (const told of tolds) stages.push(merged(stages.at(-1) ?? null, told));
+    const plain = o => JSON.parse(JSON.stringify(o)), places = { each: 256, picks: 8, vram: [201, 99], ram: [55, 101] };
+    assert.deepEqual(plain(stages.slice(1)), [{ at: "loaded", ...held, all: [300, 156] }, { at: "reading", ...held, tokens: 0, of: 600, pieces: [300, 300], size: 300, s: 0 },
+        { at: "reading", ...held, tokens: 0, of: 600, pieces: [300, 300], size: 300, layer: 3, layers: 28, s: 0.1, from: { vram: 90, ram: 10, drive: 0 } },
+        { at: "reading", ...held, tokens: 600, of: 700, pieces: [100], size: 300, layers: 28, s: 0.2, from: { vram: 90, ram: 10, drive: 0 } }, // the layer was of the pieces before, and the last piece is short
+        { at: "read", ...places, tokens: 700, of: 700, pieces: [100], size: 300, layers: 28, s: 0.3, ms: { gpu: 0.7, cpu: 0.2, drive: 0 }, from: { vram: 90, ram: 10, drive: 0 } },
+        { at: "writing", ...places, tokens: 5, of: 9, passes: 1, s: 0.01, text: "", newest: "let a" }, { at: "written", ...places, tokens: 9, of: 9, passes: 2, s: 0.02, text: "let a = 1;", newest: "\n}" }]);
+    let grown = null; // of a long reply the last of its text, never from the middle of a character
+    for (let i = 0; i < 1000; i++) grown = merged(grown, { at: "writing", text: "", newest: "\u{1f511}" });
+    assert.ok(grown.text.length <= 400 && grown.text.length >= 398 && /^(\u{1f511})+$/u.test(grown.text), String(grown.text.length));
+    // Told on at most every so many ms, the last always.
+    const at0 = Date.now(), times = [], ask = paced(() => times.push(Date.now() - at0), 60);
+    for (let i = 0; i < 20; i++) { ask(); await new Promise(resolve => setTimeout(resolve, 10)); }
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.ok(times.length >= 3 && times.length <= 8 && times.slice(1).every((t, i) => t - times[i] >= 55), times.join(" "));
+
+    // Other PCs' numbers of a file (app/cards.json), the fastest writer first, the reference PC's from app/numbers.json; a PC of this one's parts marked, by its
+    // whole name: an RX 7900 GRE is no RX 7900 XTX, an RX 9070 no XT. A file without a list has the reference PC's own, and one that it was not measured with none.
+    const others = cardsOf("qwen4-35b-iq4xs", pc), marked = (gpu, cpu = "AMD Ryzen 9 7950X 16-Core Processor", ram = 64) => cardsOf("qwen4-35b-iq4xs", { gpu: { name: gpu }, cpu: { name: cpu }, ram: ram * GIB * 0.97 }).filter(c => c.own).map(c => c.card);
+    assert.deepEqual(others.map(c => c.writes), others.map(c => c.writes).sort((a, b) => b - a));
+    assert.deepEqual(others.filter(c => c.own), [{ card: "RX 7900 GRE", writes: IQ4.writing, reads: IQ4.long, own: true }]);
+    assert.ok(others.length > 4 && !others.some(c => /740M|9070$/.test(c.card)) && others.some(c => c.reads === null), "a card measured with another file is not among them, one whose long read was not measured is");
+    assert.deepEqual([cardsOf("qwen4-35b-q2kxl", pc), cardsOf("qwen4-35b-q3kxl", pc).map(c => c.card)], [[{ card: "Radeon 740M", writes: 19, reads: 65 }], ["RX 9070"]]); // but with that file's
+    assert.deepEqual([marked("AMD Radeon RX 7900 XTX"), marked("AMD Radeon RX 7900 XT"), marked("AMD Radeon RX 7900 XTX", "AMD Ryzen 9 7950X3D 16-Core Processor"), marked("AMD Radeon RX 7900 XTX", undefined, 32)], [["RX 7900 XTX"], [], [], []]);
+    assert.deepEqual([marked("AMD Radeon(TM) 890M Graphics", "AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M", 94), marked("NVIDIA GeForce RTX 3090")], [["Radeon 890M"], []]);
+    assert.deepEqual([cardsOf("qwen4-35b-q5km", null), cardsOf("qwen4-35b-q4km", pc)], [[{ card: "RX 7900 GRE", writes: REFERENCE.words["qwen4-35b-q5km"].writing, reads: REFERENCE.words["qwen4-35b-q5km"].long }], []]);
+
+    tabWords();
+
     // The results kept (app/bench/history.mjs): oldest first, the newest 200, a damaged file taken as empty; what changed.
     const keptFile = path.join(top, "data", "benchmarks.json"), kept = history(keptFile);
     assert.deepEqual([kept.all(), kept.last("qwen4-35b-iq4xs"), history(null).all()], [[], null, []]);
-    // A result with Faster reading is held against one with it, and one without against one without.
-    const both = history(path.join(top, "data", "both.json")), at = (writing, more) => both.add({ word: "w", got: { writing }, ...more });
-    (at(1, { fast: true }), at(2), at(3, { fast: true }), at(4));
-    assert.deepEqual([undefined, true, false].map(fast => both.last("w", undefined, fast).got.writing), [4, 3, 4]);
+    // A result with Faster reading is held against one with it, and one without against one without, also where it was asked for and the card could not (`asked`). The newest
+    // that the tab shows with the switch on, and with it off, has its report and its experts' places, the others no more.
+    const kinds = history(path.join(top, "data", "kinds.json")), keep = (writing, more) => kinds.add({ word: "w", got: { writing }, report: { title: `${writing}` }, experts: {}, ...more });
+    (keep(1, { fast: true }), keep(2), keep(3, { fast: true }), keep(4));
+    assert.deepEqual([undefined, true, false].map(fast => kinds.last("w", undefined, fast).got.writing), [4, 3, 4]);
+    assert.deepEqual(kinds.all().map(e => [e.report?.title, "experts" in e]), [[undefined, false], [undefined, false], ["3", true], ["4", true]]);
+    keep(5, { asked: true });
+    assert.deepEqual([kinds.last("w", undefined, true).got.writing, kinds.last("w", undefined, false).got.writing, kinds.all().map(e => e.report?.title)], [3, 5, [undefined, undefined, undefined, undefined, "5"]]);
+    keep(6);
+    assert.deepEqual([newest(kinds.all(), "w", undefined, e => shows(e, true)).got.writing, newest(kinds.all(), "w", undefined, e => shows(e, false)).got.writing, kinds.all().slice(-2).map(e => e.report?.title)], [5, 6, ["5", "6"]]);
     for (let i = 0; i < MOST + 2; i++) kept.add({ word: i % 2 ? "qwen4-35b-q5km" : "qwen4-35b-iq4xs", got: { writing: i } });
     assert.deepEqual([kept.all().length, kept.all()[0].got.writing, kept.last("qwen4-35b-iq4xs").got.writing], [MOST, 2, MOST]);
     fs.writeFileSync(keptFile, "{ damaged");
@@ -189,18 +237,17 @@ try {
     sparse(models, Object.fromEntries(Object.entries(MODEL_FILES).filter(([name]) => name.includes("IQ4_XS"))));
     fs.mkdirSync(path.join(models, "Qwen4-35B-A3B-GGUF"), { recursive: true });
     fs.writeFileSync(path.join(models, "Qwen4-35B-A3B-GGUF", "mtp-Qwen4-35B-A3B-Q4_0.gguf"), "the drafting head"); // a start drafts where its head is here
-    assert.deepEqual(measurable(models), [{ word: "qwen4-35b-iq4xs", file: "Qwen4-35B-A3B-UD-IQ4_XS", reference: true }]);
-    let serving = false, tells = 0, parts = pc;
-    const logged = [], steps = []; // each state and step the page is told, once each in a row
+    assert.deepEqual(measurable(models), [{ word: "qwen4-35b-iq4xs", file: "Qwen4-35B-A3B-UD-IQ4_XS", reference: true, layers: 40, experts: 10240 }]);
+    let serving = false, tells = 0, parts = pc, read16 = {};
+    const logged = [], steps = [], fars = []; // each state and step the page is told, once each in a row; and how far the runs were, as it is told
     const b = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, pc: () => parts, running: () => serving, others: () => 0.9e9, kept: keptFile,
-        tell: () => { tells++; const j = b.view().job, now = j && `${j.state}${j.step ? ` ${j.step}` : ""}`; if (now && steps.at(-1) !== now) steps.push(now); }, say: line => logged.push(line), vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) });
-    assert.deepEqual(b.view(), { files: measurable(models), last: {}, job: null });
+        tell: () => { tells++; const j = b.view().job, now = j && `${j.state}${j.step ? ` ${j.step}` : ""}`; if (now && steps.at(-1) !== now) steps.push(now); }, far: live => fars.push({ ...live, state: b.view().job.state }), say: line => logged.push(line), vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768", ...read16 }, flags: [], extra: [] }) });
+    assert.deepEqual(b.view(), { files: measurable(models), last: {}, cards: { "qwen4-35b-iq4xs": others }, job: null });
     assert.throws(() => b.start("qwen"), e => e.status === 400);
     assert.throws(() => b.start("qwen4-35b-q5km"), e => e.status === 409 && /not downloaded/.test(e.message));
     serving = true;
     assert.throws(() => b.start("qwen4-35b-iq4xs"), e => e.status === 409 && /stop it first/.test(e.message));
     serving = false;
-    assert.throws(() => b.save(), e => e.status === 409);
     await b.start("qwen4-35b-iq4xs");
     const job = b.view().job;
     assert.equal(job.state, "done", job.error);
@@ -209,7 +256,6 @@ try {
     // prompt's 16,384.
     assert.deepEqual(job.got, { writing: 250, pass: 4.2, prompt: 967.14, vram: 6305, tool: 857.14, long: 11702.86 });
     assert.ok(job.report.text.includes(`| A long read, 16,384 tokens, tok/s | **11,702.9** | ${as(IQ4.long)} |`), job.report.text);
-    assert.deepEqual(job.ref, IQ4);
     assert.ok(job.report.text.includes(`| **250.0** | ${as(IQ4.writing)} |`));
     assert.ok(job.report.text.includes("\n- Kernel shapes: built in (the card family's set, or the engine's own where a tune does not cover the file)\n"), job.report.text);
     assert.ok(logged.at(-1).startsWith("bench: Qwen4-35B-A3B-UD-IQ4_XS wrote 250 tok/s (4.2 tokens a pass)") && tells >= 3);
@@ -217,10 +263,18 @@ try {
     // result kept, with nothing before it.
     const beside = `Writing 250.0 tok/s, ${Math.round(25000 / IQ4.writing)}% of the reference PC. The main limit: the GPU itself.`;
     assert.deepEqual(job.verdict, { limit: "gpu", line: beside, change: null });
-    assert.ok(job.where.includes("The GPU's memory (16 GB): the engine used 14.67 GB of a budget of 15.24 GB at the load, 6,305 experts; other programs held 0.9 GB before the runs."), job.where.join("\n"));
+    assert.ok(job.report.text.includes("\n- The GPU's memory (16 GB): the engine used 14.67 GB of a budget of 15.24 GB at the load, 6,305 experts; other programs held 0.9 GB before the runs.\n"), job.report.text);
+    assert.ok(!/progress/.test(job.report.text), "what the runs told as they went on is in no report");
+    // The figures behind it: the passes and drafts, a token's milliseconds and its picks in each run as the engine told them at the end (two places, where its last
+    // lines have one), and the experts of each of the 40 layers in VRAM and RAM as the reply ended.
+    assert.deepEqual([job.drafts, job.runs], [{ passes: 714, made: 10, kept: 8 }, { writing: { ms: { gpu: 3.04, cpu: 0.58, drive: 0.31 }, from: { vram: 96.1, ram: 3.8, drive: 0.1 } },
+        ...Object.fromEntries(["tool", "long"].map(run => [run, { ms: { gpu: 0.71, cpu: 0.22, drive: 0.18 }, from: { vram: 96.3, ram: 3.5, drive: 0.2 } }])) }]);
+    const sum = list => list.reduce((a, b) => a + b, 0);
+    assert.deepEqual([job.experts.each, job.experts.vram.length, sum(job.experts.vram), sum(job.experts.vram) + sum(job.experts.ram), job.live], [256, 40, 6305, 10240, null]);
     assert.ok(job.report.text.includes(`- As the app reads these: ${beside}`));
     assert.deepEqual([job.before, job.changed, job.lastTime], [null, null, ""]);
-    const first = history(keptFile).all();
+    const first = history(keptFile).all(), { limit, ...rest } = first[0];
+    assert.deepEqual([rest.drafts, rest.runs, rest.experts, rest.verdict, rest.report], [job.drafts, job.runs, job.experts, job.verdict, job.report]); // all that the tab shows of it after a restart
     assert.deepEqual(first.map(e => [e.word, e.file, e.version, e.gpu, e.driver, e.ctx, e.got, e.limit]),
         [["qwen4-35b-iq4xs", "Qwen4-35B-A3B-UD-IQ4_XS", job.report.title.split("Keyhole ").at(-1), pc.gpu.name, pc.gpu.driver, 32768, job.got, "gpu"]]);
     assert.ok(!fs.readFileSync(keptFile, "utf8").includes(os.homedir()));
@@ -229,14 +283,6 @@ try {
     assert.deepEqual(steps, ["waiting", "writing loading", "writing running", "reading loading", "reading running", "long loading", "long running", "done"]);
     for (const f of [PROMPT, TOOL]) assert.ok(fs.statSync(path.join(KEYHOLE, f)).size > 0, f);
     assert.equal(fs.statSync(path.join(KEYHOLE, LONG)).size, 4 * LONG_TOKENS, "the long prompt's tokens, four bytes each");
-    // Save: the report as a file in the Downloads folder of the user's (here a scratch one), its title a heading.
-    Object.assign(process.env, { USERPROFILE: top, HOME: top });
-    fs.mkdirSync(path.join(top, "Downloads"));
-    const saved = b.save();
-    assert.equal(path.dirname(saved), path.join(top, "Downloads"));
-    assert.match(path.basename(saved), /^Keyhole-benchmark-\d{4}-\d\d-\d\d-\d{4}\.md$/);
-    assert.equal(fs.readFileSync(saved, "utf8"), `# ${job.report.title}\n\n${job.report.text}\n`);
-    assert.equal(b.view().job.saved, saved);
     // Measured again after the GPU's driver changed: the card says the last result, the change of speed and of the driver.
     parts = { ...pc, gpu: { ...pc.gpu, driver: "32.0.40000.1" } };
     await b.start("qwen4-35b-iq4xs");
@@ -244,6 +290,23 @@ try {
     assert.deepEqual([again.before.got, again.changed.writing, again.changed.driver], [job.got, 0, { from: "32.0.32029.2010", to: "32.0.40000.1" }]);
     assert.match(again.lastTime, /^Last time, \d+ \w+: writing 250\.0 tok\/s \(Keyhole [\d.]+, driver 32\.0\.32029\.2010\)\. About the same now\. Since: the GPU's driver 32\.0\.32029\.2010 then, 32\.0\.40000\.1 now\.$/);
     assert.equal(history(keptFile).all().length, 2);
+    // With Faster reading switched on (the setting's variable, `read16`) the results of exact mode are not shown for its own. A card that cannot read so says that at the load:
+    // what is measured there is exact, by its report and beside the result it is held against, and it is what the tab shows with the switch on, and with it off.
+    read16 = { KEYHOLE_READ16: "1" };
+    assert.deepEqual([b.view().files[0].fast, b.view().last], [true, {}]);
+    process.env.FAKE_NO_READ16 = "1";
+    await b.start("qwen4-35b-iq4xs");
+    delete process.env.FAKE_NO_READ16;
+    const refused = b.view().job;
+    assert.deepEqual([refused.asked, refused.fast, refused.before.got, /, exact\n/.test(refused.report.text), b.view().last["qwen4-35b-iq4xs"].asked, history(keptFile).all().map(e => !!e.asked)], [true, false, job.got, true, true, [false, false, true]]);
+    read16 = {};
+    assert.deepEqual([b.view().files[0].fast, b.view().last["qwen4-35b-iq4xs"].asked], [undefined, true]);
+    // An engine that tells nothing of its runs, of a release before that: measured as before, its last lines' figures, no experts by layer.
+    fars.length = 0;
+    process.env.FAKE_NO_PROGRESS = "1";
+    await b.start("qwen4-35b-iq4xs");
+    delete process.env.FAKE_NO_PROGRESS;
+    assert.deepEqual([b.view().job.state, b.view().job.got, b.view().job.runs.writing, b.view().job.experts, fars.length], ["done", job.got, { ms: { gpu: 3, cpu: 0.6, drive: 0.3 }, from: { vram: 96.1, ram: 3.8, drive: 0.1 } }, null, 0]);
     // On an integrated GPU, whose bytes are the driver's budget of the PC's RAM: the engine fills it as it should, which is
     // no overfull memory, and other programs' part is out of the budget already.
     parts = { ...pc, gpu: { ...pc.gpu, integrated: true, bytes: 14.9e9 } };
@@ -263,6 +326,10 @@ try {
     const quickJob = b.view().job, entries = history(keptFile).all();
     assert.ok(/, IQ4_XS, Faster reading, Keyhole /.test(quickJob.report.title) && !/, exact\n/.test(quickJob.report.text), quickJob.report.title);
     assert.deepEqual([entries.at(-1).fast, entries.at(-2).fast, quickJob.before], [true, undefined, null]);
+    assert.equal(b.view().last["qwen4-35b-iq4xs"].fast, undefined); // the tab shows it where the switch is on, and an exact one where it is off
+    read16 = { KEYHOLE_READ16: "1" };
+    assert.equal(b.view().last["qwen4-35b-iq4xs"].report.title, quickJob.report.title);
+    read16 = {};
     // A run that panics says what lies under the panic, not the last line of what the engine says as it puts its things away.
     process.env.FAKE_RUN_FAIL = "panic";
     await b.start("qwen4-35b-iq4xs");
@@ -278,6 +345,7 @@ try {
     const stopped = path.join(top, "stopped.txt");
     process.env.FAKE_STOPPED = stopped;
     process.env.FAKE_RUN_MS = "5000";
+    fars.length = 0;
     const under = b.start("qwen4-35b-iq4xs");
     assert.throws(() => b.start("qwen4-35b-iq4xs"), e => e.status === 409 && /already/.test(e.message));
     await new Promise(resolve => setTimeout(resolve, 300));
@@ -285,9 +353,15 @@ try {
     const loadedAt = Date.now();
     while (b.view().job.step === "loading" && Date.now() - loadedAt < 5000) await new Promise(resolve => setTimeout(resolve, 50));
     assert.deepEqual([b.view().job.state, b.view().job.step], ["writing", "running"]); // the load over at half of FAKE_RUN_MS
+    // Meanwhile the page is told how far it is, ten times a second at most: the load's experts, more each time, then the prompt and the reply.
+    const goes = Date.now();
+    while (b.view().job.live?.at !== "writing" && Date.now() - goes < 5000) await new Promise(resolve => setTimeout(resolve, 50));
+    const loads = fars.filter(f => f.at === "loading").map(f => sum(f.vram) + sum(f.ram)), took = Date.now() - loadedAt;
+    assert.ok(loads.length >= 8 && loads.every((n, i) => !i || n > loads[i - 1]) && fars.length <= took / 100 + 6, `${fars.length} in ${took} ms: ${loads.join(" ")}`);
+    assert.ok(["reading", "writing"].every(at => fars.some(f => f.at === at && f.state === "writing" && f.vram.length === 40)) && b.view().job.live.newest, fars.map(f => f.at).join(" "));
     await b.stop();
     await under;
-    assert.deepEqual([b.view().job.state, b.view().job.error, b.view().job.got], ["stopped", "", null]);
+    assert.deepEqual([b.view().job.state, b.view().job.error, b.view().job.got, b.view().job.live], ["stopped", "", {}, null]);
     assert.match(fs.existsSync(stopped) ? fs.readFileSync(stopped, "utf8") : "", /^asked \d+\n$/, "the stopped run's engine was not asked through its stop file");
     delete process.env.FAKE_RUN_MS;
     delete process.env.FAKE_STOPPED;
@@ -301,7 +375,7 @@ try {
     const owns = [{ id: "a1", name: "Swift-Qwen4-35B-A3B-IQ4_XS", model: mine, ple: "", mtp: "default", mtpFile: "", vision: "", family: "Qwen4-35B-A3B" },
         { id: "b2", name: "Flash-mine", model: mine, ple: "", mtp: "default", mtpFile: "", vision: "", family: "Qwen3.8-Flash-Next" },
         { id: "c3", name: "Gone", model: path.join(top, "no such file.gguf"), ple: "", mtp: "default", mtpFile: "", vision: "", family: "Qwen4-35B-A3B" }];
-    assert.deepEqual(measurable(models, owns).filter(f => f.own), [{ word: "own:a1", file: "Swift-Qwen4-35B-A3B-IQ4_XS", reference: false, own: true }]);
+    assert.deepEqual(measurable(models, owns).filter(f => f.own), [{ word: "own:a1", file: "Swift-Qwen4-35B-A3B-IQ4_XS", reference: false, own: true, layers: 40, experts: 10240 }]);
     assert.deepEqual(runArgs(["M", "W", "--ple", "T", "--mtp", "default", "--name", "Swift"], "P.bin", 2), ["run", "M", "W", "P.bin", "--tokens", "2", "--ple", "T", "--mtp", "default"]); // its n-gram table with it
     const ob = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, owns: () => owns, pc: () => pc, others: () => 0.9e9,
         vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) });
@@ -312,18 +386,18 @@ try {
     await ob.start("own:a1");
     const ownJob = ob.view().job;
     assert.equal(ownJob.state, "done", ownJob.error);
-    assert.deepEqual([ownJob.file, ownJob.own, ownJob.ref], ["Swift-Qwen4-35B-A3B-IQ4_XS", true, null]);
+    assert.deepEqual([ownJob.file, ownJob.own, ob.view().cards["own:a1"]], ["Swift-Qwen4-35B-A3B-IQ4_XS", true, []]);
     assert.equal(ownJob.report.title.replace(/Keyhole [\d.]+$/, "Keyhole V"), "Benchmark: AMD Radeon RX 7900 GRE, Swift-Qwen4-35B-A3B-IQ4_XS (own file), Keyhole V");
     assert.ok(ownJob.report.text.includes("\n- A file of one's own, not one of the app's catalog: its numbers do not compare with the reference PC's"), ownJob.report.text);
     assert.ok(ownJob.report.text.includes("| A long read, 16,384 tokens, tok/s | **11,702.9** | – |"), ownJob.report.text);
     assert.deepEqual([ownJob.verdict.limit, ownJob.verdict.change], ["head", "Under \"Use own model\", set Drafting head to Custom file and choose a head's file (mtp-*.gguf)."]);
-    for (const part of [mine, "my models"]) assert.ok(!ownJob.report.text.includes(part) && !ownJob.report.url.includes(encodeURIComponent(part)), part);
+    for (const part of [mine, "my models"]) assert.ok(!ownJob.report.text.includes(part), part);
 
     // NemoChonk-Nano's files: a test of as many tokens as Qwen4-35B-A3B's, its own; a report that counts them and its 14,336 experts beside the reference PC's, with no
     // line of matrix units it does not take; its drafts counted where its head is here, and its head asked for where it is not.
     const nemo = path.join(top, "nemo"), NEMO = "nemochonk-gsq-iq3xxs", file = STARTS.find(s => s.word === NEMO).file, ref = REFERENCE.words[NEMO];
     sparse(path.join(nemo, file.folder), { [file.shards[0].name]: file.shards[0].size });
-    assert.deepEqual(measurable(nemo), [{ word: NEMO, file: file.id, reference: true }]);
+    assert.deepEqual(measurable(nemo), [{ word: NEMO, file: file.id, reference: true, layers: 28, experts: 14336 }]);
     for (const name of ["code", "tool", "long"]) {
         const [own, qwen4] = [NEMO, "qwen4-35b-iq4xs"].map(word => { const bytes = fs.readFileSync(path.join(KEYHOLE, testOf(word)[name])); return Array.from({ length: bytes.length / 4 }, (_, i) => bytes.readUInt32LE(4 * i)); });
         assert.deepEqual([own.length, qwen4.length, own[0], own.every(id => id < 262144)], [TOKENS[name], TOKENS[name], 1, true], name);
@@ -331,7 +405,7 @@ try {
     const nb = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => nemo, pc: () => pc, others: () => 0.9e9, vars: () => ({ env: { KEYHOLE_MODELS: nemo, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) });
     await nb.start(NEMO);
     let nj = nb.view().job;
-    assert.deepEqual([nj.state, nj.error, nj.ref, nj.got.pass, nj.verdict.limit, nj.verdict.change], ["done", "", ref, 1.8, "head", get]);
+    assert.deepEqual([nj.state, nj.error, nj.experts.vram.length, nj.got.pass, nj.verdict.limit, nj.verdict.change], ["done", "", 28, 1.8, "head", get]);
     assert.equal(nj.verdict.line, `Writing 250.0 tok/s, ${Math.round(25000 / ref.writing)}% of the reference PC. The main limit: no drafting head, so only what can be copied from the context is drafted. ${get}`);
     assert.ok(nj.report.text.includes(`| Tokens a pass (no drafting head: drafts copied from the context alone) | **1.80** | ${as(ref.pass, 2)} |`), nj.report.text);
     sparse(path.join(nemo, "NemoChonk-Nano-95B-A7B-Preview-GGUF"), { "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf": 1000 });
@@ -339,7 +413,7 @@ try {
     nj = nb.view().job;
     assert.deepEqual([nj.verdict.limit, nj.report.title.replace(/Keyhole [\d.]+$/, "Keyhole V")], ["gpu", "Benchmark: AMD Radeon RX 7900 GRE, NemoChonk-Nano GSQ-RCO-IQ3_XXS, Keyhole V"]);
     for (const line of [`| Tokens a pass (the drafting head, and drafts copied from the context) | **1.80** | ${as(ref.pass, 2)} |`, `| Writing: the code reply of 3,000 tokens, tok/s | **250.0** | ${as(ref.writing)} |`, `| Reading the code prompt, 1,354 tokens, tok/s | **967.1** | ${as(ref.prompt)} |`, `| A tool's result, 1,200 tokens in pieces of 300, tok/s | **857.1** | ${as(ref.tool)} |`, `| A long read, 16,384 tokens, tok/s | **11,702.9** | ${as(ref.long)} |`, `| Experts in VRAM, of 14,336 | **6,305** | ${as(ref.vram, 0)} |`]) assert.ok(nj.report.text.includes(line), `${line}\n${nj.report.text}`);
-    assert.ok(!/matrix units|kernels' shapes/.test(nj.report.text) && nj.where.length >= 4, nj.report.text);
+    assert.ok(!/matrix units|kernels' shapes/.test(nj.report.text) && nj.report.text.split("**Where the time goes**")[1].match(/\n- /g).length >= 4, nj.report.text);
     // A result kept of the test that the model had up to release 0.1.29 is none to compare with; one of this test is.
     const keptNemo = path.join(top, "nemo-kept.json"), kb = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => nemo, pc: () => pc, others: () => 0.9e9, kept: keptNemo, vars: () => ({ env: { KEYHOLE_MODELS: nemo, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) });
     history(keptNemo).add({ at: new Date().toISOString(), version: "0.1.29", word: NEMO, file: file.id, got: { writing: 149.2 } });
@@ -392,8 +466,7 @@ setInterval(() => {}, 1000);
         host.kill();
         if (engine && alive(engine)) process.kill(engine);
     }
-    console.log("ok: a run read, a start's arguments as a run's, the report and its link, real runs' lines read and judged (the reference PC, an RTX 3090, one overfull, an RTX 3070 Laptop GPU), where the time goes, results kept, others' VRAM read, measured, refused, failed, stopped (asked through its file), saved, measured again with a new driver, a file of one's own measured and marked; the host gone, its engine stopped and the rig freed");
+    console.log("ok: a run read, a start's arguments as a run's, the report and its link, real runs' lines read and judged (the reference PC, an RTX 3090, one overfull, an RTX 3070 Laptop GPU), where the time goes, results kept, others' VRAM read, measured, refused, failed, stopped (asked through its file), measured again with a new driver, with Faster reading and by an engine that tells nothing as it goes, how far a run is told ten times a second, other PCs' cards, a file of one's own measured and marked; the host gone, its engine stopped and the rig freed");
 } finally {
-    for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     fs.rmSync(top, { recursive: true, force: true });
 }

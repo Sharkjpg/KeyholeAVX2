@@ -20,14 +20,15 @@ function marked(text, find) {
 }
 
 /** Shows what the words `find` find under `root`. `folds` says how each fold stands while nothing is looked for, by its
- *  class: a fold opens while it holds a setting found, and is hidden while it holds none. */
+ *  class: a fold opens while it holds a setting found, and is hidden while it holds none. A row marked `data-elsewhere` leads
+ *  to another tab: it is there while it is found alone, and is no setting that is counted. */
 export function filter(root, find, folds) {
-    const rows = [...root.querySelectorAll(".setting[data-find]")];
-    let found = 0;
+    const rows = [...root.querySelectorAll(".setting[data-find]")], settings = rows.filter(row => !("elsewhere" in row.dataset)).length;
+    let found = 0, led = false;
     for (const row of rows) {
-        const hit = find.every(w => row.dataset.find.includes(w));
+        const other = "elsewhere" in row.dataset, hit = find.every(w => row.dataset.find.includes(w)) && (!other || find.length > 0);
         row.hidden = !hit;
-        found += hit;
+        if (other) led ||= hit; else found += hit;
         // The parts of a row that hold words (its name, what it does in one or two parts) are marked; the rest of what it
         // does opens where a word is found in it alone.
         for (const part of row.querySelectorAll("[data-text]")) part.replaceChildren(...(hit && find.length ? marked(part.dataset.text, find) : [part.dataset.text]));
@@ -49,6 +50,6 @@ export function filter(root, find, folds) {
     }
     root.firstElementChild?.classList.toggle("filtering", find.length > 0);
     const none = root.querySelector(".settings-none"), count = root.querySelector(".settings-count");
-    if (none) none.hidden = !find.length || found > 0;
-    if (count) count.textContent = find.length ? `${found} of ${rows.length} settings` : `${rows.length} settings`;
+    if (none) none.hidden = !find.length || found > 0 || led;
+    if (count) count.textContent = find.length ? `${found} of ${settings} settings` : `${settings} settings`;
 }

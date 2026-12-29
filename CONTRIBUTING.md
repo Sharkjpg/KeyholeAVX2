@@ -186,8 +186,8 @@ until someone runs it there, and a run of yours is a contribution in itself, wit
 an NVIDIA desktop card, a card of 8, 10 or 12 GB, an Intel card, and integrated graphics that share
 the processor's memory (Ryzen AI and the like), which no one has run yet.
 
-The quickest is one click: the app's Engine page, **Measure this PC**, measures the README's own test on your
-file of Qwen4-35B-A3B (about a minute) or NemoChonk-Nano (some minutes; no reference numbers yet) and shows each number beside the reference PC's; **Share on GitHub** opens a new
+The quickest is one click: the app's **Benchmark** tab, **Measure**, runs the README's own test on your
+file of Qwen4-35B-A3B or NemoChonk-Nano (about two minutes) and shows your PC among the graphics cards that others measured; **Share on GitHub** opens a new
 issue with the report filled in, which you read and send (it holds your PC's parts and the numbers, no folder or name
 of yours). From a terminal in Keyhole's folder, `node app/bench.mjs` prints the same report. Beyond that:
 

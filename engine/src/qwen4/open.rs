@@ -2746,7 +2746,8 @@ impl Qwen4 {
         let (mut reading, mut writing, mut into_block) = (0.0, 0.0, (0.0, 0)); // with KEYHOLE_TIMES, below
         // The drive goes on with the next ones while these are packed, or waited for, where RAM has room for both.
         let ahead = store.slots >= 64;
-        let mut chunks = ids.chunks(16).peekable();
+        let into_ram = &recent[recent.len().saturating_sub(store.slots)..];
+        let (mut chunks, mut here) = (ids.chunks(16).peekable(), 0);
         while let Some(chunk) = chunks.next() {
             let t = Instant::now();
             store.get(chunk)?;
@@ -2765,14 +2766,18 @@ impl Qwen4 {
             if chunk.iter().any(|&id| home[id as usize / experts] == shared) {
                 into_block = (into_block.0 + written, into_block.1 + 1);
             }
+            here += chunk.len();
+            progress::loading(layers, experts, (&ids, here), (into_ram, 0));
         }
         let t_hot = t_open.elapsed().as_secs_f64();
-        let mut chunks = recent[recent.len().saturating_sub(store.slots)..].chunks(16).peekable();
-        while let Some(ids) = chunks.next() {
+        let (mut chunks, mut here) = (into_ram.chunks(16).peekable(), 0);
+        while let Some(chunk) = chunks.next() {
             if let (true, Some(next)) = (ahead, chunks.peek()) {
                 store.prefetch(next)?;
             }
-            store.get(ids)?;
+            store.get(chunk)?;
+            here += chunk.len();
+            progress::loading(layers, experts, (&ids, ids.len()), (into_ram, here));
         }
         store.loaded();
         store.read_ahead = [0; 2]; // counts what a text asks for

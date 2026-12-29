@@ -7,7 +7,7 @@
 // (app/tune/run.mjs, `scrub`), the JSON lines string by string before they are written out.
 import os from "node:os";
 import { platformLine } from "../bench.mjs";
-import { issueForm } from "../issue.mjs";
+import { issueForm } from "../web/issue.js";
 import { VERSION } from "../version.mjs";
 import { scrub, scrubbed } from "./run.mjs";
 
@@ -21,7 +21,7 @@ export const cardLine = c => `${c.name} (${MAKERS[c.vendor] ? `${MAKERS[c.vendor
 /** The report of a tune: `start`, `verdict` and `done`, the engine's events (docs/other-tools.md); `file` the model's
  *  catalog file ({ id, quant }), else the engine's name of it; `how` the app's or the command's words; `seconds` the run's
  *  time in all. Its title, its text in Markdown, the link that opens GitHub's form with both filled in, and `paste`, the end
- *  of the text that the link has no room for (app/issue.mjs): NemoChonk-Nano's packings have hundreds of shapes. */
+ *  of the text that the link has no room for (app/web/issue.js): NemoChonk-Nano's packings have hundreds of shapes. */
 export function tuneReport({ start, verdict, done = null, file = null, how = "the app's \"Tune this card\"", seconds = null }) {
     const card = start?.card ?? { name: "a card", vendor: 0, device: 0, driver: "not read", subgroups: 0 };
     const own = { home: os.homedir(), user: os.userInfo().username };

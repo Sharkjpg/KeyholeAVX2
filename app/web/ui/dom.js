@@ -19,6 +19,9 @@ export function el(tag, props = {}, ...children) {
 /** Children as they are given: nested lists, with nothing where a condition did not hold. */
 export const kids = children => children.flat(4).filter(child => child != null && child !== false && child !== "" && child !== 0);
 export const fill = (node, ...children) => node.replaceChildren(...kids(children));
+/** A node's words, or another property of it (`key`), written where it is another than the node has: what is told of many times a second is then drawn only
+ *  as it changes. */
+export const put = (node, value, key = "textContent") => { if (node[key] !== value) node[key] = value; };
 
 export const number = n => Math.round(n).toLocaleString("en-US");
 export const base = p => String(p).replace(/[\\/]+$/, "").split(/[\\/]/).pop();
@@ -59,6 +62,7 @@ export const SIGNS = {
     // A gear of six teeth round its hole: with thin rays in place of teeth it read as a sun at the folded bar's 18 pixels.
     settings: "M10.2 5.2L10.4 2.1A10 10 0 0 1 13.6 2.1L13.8 5.2A7 7 0 0 1 16.9 7.1L19.8 5.7A10 10 0 0 1 21.3 8.4L18.8 10.2A7 7 0 0 1 18.8 13.8L21.3 15.6A10 10 0 0 1 19.8 18.3L16.9 16.9A7 7 0 0 1 13.8 18.8L13.6 21.9A10 10 0 0 1 10.4 21.9L10.2 18.8A7 7 0 0 1 7.1 16.9L4.2 18.3A10 10 0 0 1 2.7 15.6L5.2 13.8A7 7 0 0 1 5.2 10.2L2.7 8.4A10 10 0 0 1 4.2 5.7L7.1 7.1A7 7 0 0 1 10.2 5.2ZM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
     engine: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
+    benchmark: "M4 17a8.5 8.5 0 1 1 16 0M12 15l4-5.5",
     chat: "M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-7l-5 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z",
     attach: "m21 11-8.6 8.6a5 5 0 0 1-7-7L14 4a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4L15.6 7",
     send: "M12 19V5M5 12l7-7 7 7",

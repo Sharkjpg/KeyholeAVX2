@@ -1,16 +1,19 @@
 #!/usr/bin/env node
-// The reference PC's numbers (app/numbers.json) put into the pages that give them:
+// The reference PC's numbers (app/numbers.json) put into the pages that give them, and with them the benchmarks' two tables of
+// graphics cards (app/cards.json):
 //
 //   node docs/numbers.mjs           writes them into the pages
 //   node docs/numbers.mjs --check   changes nothing; says which page gives another number, and exits with 1 (check.mjs runs it)
 //
 // A place is the page's own words with the numbers between them. Its words must stand in the page exactly once (or once under
 // its heading, `section`), so that a page whose words change cannot keep an old number unseen: mend the place here with the page.
+// Of a table of cards the place is every row under its heads.
 import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.join(import.meta.dirname, '..');
-const { files, llamacpp } = JSON.parse(fs.readFileSync(path.join(root, 'app', 'numbers.json'), 'utf8'));
+const read = (name) => JSON.parse(fs.readFileSync(path.join(root, 'app', name), 'utf8'));
+const { files, llamacpp } = read('numbers.json'), { cards } = read('cards.json');
 
 const places = (n) => (x) => x.toLocaleString('en-US', { minimumFractionDigits: n, maximumFractionDigits: n });
 const [whole, one, two] = [places(0), places(1), places(2)];
@@ -37,8 +40,14 @@ const place = (words, numbers) => ({
 
 /** A file's row in the benchmarks' page and in the full record: the one test of both models (app/bench/tests.mjs), and the release. */
 const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`;
-/** The reference PC among the graphics cards, in the section of a model: the same words in each. */
-const card = (section, f) => ({ ...at`| RX 7900 GRE 16 GB | **${whole(f.writing)}** | **${whole(f.long)}** | Ryzen 7 7800X3D | 32&nbsp;GB | ${f.version} |`, section });
+/** The graphics cards measured with the file of `word`, in the section of its model: a row each, the fastest writer first, the reference PC's with the numbers of
+ *  app/numbers.json, the others' with a link to their report. */
+const table = (section, word) => {
+  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: files[word].writing, reads: files[word].long, version: files[word].version } : c)).sort((a, b) => b.writes - a.writes);
+  const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${c.reads == null ? '–' : `**${whole(c.reads)}**`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
+    + `${c.from ? `[${c.version}](https://github.com/iTroy0/Keyhole/${c.from})` : c.version} |\n`);
+  return { find: /(?<=\n\| Graphics card \|[^\n]*\n\|[-:|]+\|\n)(?:\|[^\n]*\n)+/g, now: rows.join(''), section, from: 'app/cards.json' };
+};
 const full = (f) => at`| ${{ raw: f.name }} | **${two(f.writing)}** | ${two(f.pass)} | ${two(f.prompt)} | ${two(f.tool)} | ${two(f.long)} | ${whole(f.vram)} | ${f.version}, ${f.date} |`;
 
 const PAGES = {
@@ -51,8 +60,8 @@ const PAGES = {
   ],
   'docs/benchmarks.md': [
     ...qwen4.map((f) => row(sized(f), f)),
-    card('Qwen4-35B-A3B', xs),
-    card('NemoChonk-Nano-95B-A7B', iq3),
+    table('Qwen4-35B-A3B', 'qwen4-35b-iq4xs'),
+    table('NemoChonk-Nano-95B-A7B', 'nemochonk-gsq-iq3xxs'),
     ...qwen4.map((f) => at`| ${{ raw: f.name }} | **${whole(f.writing)}** (${faster(f, 'writing')}x) | ${whole(f.l.writing)} | **${whole(f.tool)}** (${faster(f, 'tool')}x) | ${whole(f.l.tool)} |`),
   ],
   'results/benchmarks.md': [
@@ -67,17 +76,23 @@ const PAGES = {
   ],
 };
 
+/** The first line in which two texts differ, of each. */
+const differ = (was, now) => {
+  const [a, b] = [was, now].map((text) => text.split('\n')), i = Array.from({ length: Math.max(a.length, b.length) }).findIndex((_, n) => a[n] !== b[n]);
+  return [a[i] ?? '', b[i] ?? ''];
+};
+
 const check = process.argv.includes('--check');
 let wrong = 0;
 for (const [page, list] of Object.entries(PAGES)) {
   const name = path.join(root, page), before = fs.readFileSync(name, 'utf8');
   let text = before;
-  for (const { find, now, section } of list) {
+  for (const { find, now, section, from: source = 'app/numbers.json' } of list) {
     const from = section ? text.indexOf(`\n## ${section}\n`) : 0, end = section ? text.indexOf('\n## ', from + 1) : -1;
     const part = from < 0 ? '' : text.slice(from, end < 0 ? undefined : end), found = part.match(find) ?? [];
     if (found.length !== 1) { wrong++; console.error(`${page}: these words stand there ${found.length} times, not once (docs/numbers.mjs): ${now}`); continue; }
     if (found[0] === now) continue;
-    if (check) { wrong++; console.error(`${page}: "${found[0]}" is not app/numbers.json's "${now}": run node docs/numbers.mjs`); }
+    if (check) { wrong++; const [is, should] = differ(found[0], now); console.error(`${page}: "${is}" is not ${source}'s "${should}": run node docs/numbers.mjs`); }
     text = text.slice(0, from) + part.replace(find, () => now) + text.slice(from + part.length);
   }
   if (!check && !wrong && text !== before) { fs.writeFileSync(name, text); console.log(`${page}: written`); }

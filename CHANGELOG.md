@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.32 (2026-12-29)
 
 ### The engine (`engine/`)
 
@@ -8,11 +8,18 @@
   cards hold them in another, and 0.1.31 offered the switch there without asking: a prompt of some length ended in "no score of the next token is a number". The kernels take the order the card has now, which the engine asks at the start; where it knows neither, prompts are read exactly and the load says so. Tried on an RX 9070 XT under Linux, where it was
   not shown to be faster yet; on Windows nobody has run it on such a card. On an RX 7900 GRE not a bit changed. Exact mode was right on all of them ([results/cards.md](results/cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
 - `engine run` says at its load whether long prompts are read in 16 bits, as `serve` does.
+- **A run can say how far it is.** With `KEYHOLE_PROGRESS=1` `keyhole-engine run` prints a line of JSON at most every 100 ms: the experts loaded into VRAM and RAM for each layer, how much of the prompt is read and in which pieces, the
+  text as it is written, and where the time and the picks went so far ([docs/setup.md](docs/setup.md#the-launch-scripts-switches)). The app's Benchmark tab reads them. Without the variable a run is as it was.
 
 ### The app (`app/`)
 
 - **Measure this PC says when Faster reading was on.** In 0.1.31 the report of such a measurement called it exact, and the result kept on the PC did too. If you shared one from 0.1.31 with the switch on, please say so there.
 - **Measure this PC says why a run ended.** It showed the last line of the engine's log, whatever that was ("read ahead: 3280 experts, ..."), and shows the error now.
+- **A tab for benchmarks.** **Benchmark**, between Models and Settings, has what was **Measure this PC** on the Engine page and **Tune this card** in the Settings. Choose a file and press Measure: the tab shows the engine at work, the model's experts as they fill
+  the card's memory and the RAM layer by layer, the text as it is written, a long prompt as it is read. Then it has the three speeds, the milliseconds a token by GPU, CPU and drive, what limits this PC, and this PC among the graphics cards that others
+  measured with the same file. The last result of each file is still there after a restart ([docs/app.md](docs/app.md#benchmark)).
+- **Save** is gone from a measurement's report: **Copy report** gives the same text, and **Share on GitHub** stays.
+- **`node app/bench.mjs` prints its report again.** Since 0.1.29 it measured the PC and then ended in an error.
 
 ## 0.1.31 (2026-12-29)
 

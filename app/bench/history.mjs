@@ -1,14 +1,21 @@
 // "Measure this PC"'s results kept on this PC (app/bench.mjs): each measurement's date, the app's version, the file, the
-// GPU and its driver, the numbers and the verdict's limit, in a file of the app's data folder (benchmarks.json, beside the
-// settings), so that the card says what the last one gave and what changed since: a driver or an update of the app that
-// moved the speed shows at once. Numbers only: no path and no name of the person's. The newest 200 are kept.
+// GPU and its driver, the numbers and the verdict, in a file of the app's data folder (benchmarks.json, beside the
+// settings), so that the Benchmark tab shows what the last one gave and what changed since: a driver or an update of the app that
+// moved the speed shows at once. The newest of each file has its report and where its experts lay too, as the tab shows them. No path
+// and no name of the person's. The newest 200 are kept.
 import fs from "node:fs";
 import path from "node:path";
 
 export const MOST = 200;
 
+/** Whether a result is one that a measurement now would be held to give, with Faster reading asked for (`asks`) or not: with it one that the engine read so
+ *  (`fast`), or that was measured exactly since this card cannot (`asked`); without it every exact one. */
+export const shows = (entry, asks) => (asks ? !!(entry.fast || entry.asked) : !entry.fast);
+/** The newest of `entries` for the start `word` by that edition of its test (tests.mjs) for which `is` holds; null where there is none. */
+export const newest = (entries, word, edition, is = () => true) => entries.filter(e => e.word === word && e.edition === edition && is(e)).at(-1) ?? null;
+
 /** The results kept in `file` (null: none kept, nothing written): `all()` oldest first, `last(word, edition, fast)` the newest of that
- *  start's by that edition of its test (tests.mjs), with Faster reading or without (`fast`; undefined: either), `add(entry)` one more. A file that cannot be read or is damaged is taken as empty, and written anew. */
+ *  start's by that edition of its test, with Faster reading or without (`fast`; undefined: either), `add(entry)` one more. A file that cannot be read or is damaged is taken as empty, and written anew. */
 export function history(file) {
     const all = () => {
         if (!file) return [];
@@ -19,10 +26,11 @@ export function history(file) {
     };
     return {
         all,
-        last: (word, edition, fast) => all().filter(e => e.word === word && e.edition === edition && (fast === undefined || !!e.fast === fast)).at(-1) ?? null,
+        last: (word, edition, fast) => newest(all(), word, edition, e => fast === undefined || !!e.fast === fast),
         add(entry) {
             if (!file) return;
-            const next = [...all(), entry].slice(-MOST);
+            const older = ({ report, experts, ...e }) => e, entries = [...all(), entry].slice(-MOST), shown = [true, false].map(asks => entries.findLast(e => e.word === entry.word && shows(e, asks)));
+            const next = entries.map(e => (e.word !== entry.word || shown.includes(e) ? e : older(e)));
             fs.mkdirSync(path.dirname(file), { recursive: true });
             fs.writeFileSync(file + ".part", JSON.stringify(next, null, 1));
             fs.renameSync(file + ".part", file);

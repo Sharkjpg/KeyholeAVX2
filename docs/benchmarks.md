@@ -2,7 +2,8 @@
 
 Tokens a second, in exact mode, as the app starts each file. **Writes** is 3,000 tokens of code, **reads** a prompt of 16,384 tokens.
 
-<!-- One row a graphics card, its newest report: a new one takes the old one's place. Every run that was sent stays in results/benchmarks.md. -->
+<!-- One row a graphics card, its newest report: a new one takes the old one's place. Every run that was sent stays in results/benchmarks.md.
+     The rows of the two tables of graphics cards are app/cards.json's, which the app's Benchmark tab shows too: change them there, then run node docs/numbers.mjs. -->
 
 ## Qwen4-35B-A3B
 
@@ -12,6 +13,7 @@ With UD-IQ4_XS, 32 GB, the app's default:
 |---|---:|---:|---|---:|---|
 | RX 7900 XTX 24 GB | **419** | **2,989** | Ryzen 9 7950X | 64&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
 | RX 9070 XT 16 GB | **359** | **2,704** | Ryzen 7 9800X3D | 32&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/39) |
+| RX 9070 16 GB, UD-Q3_K_XL | **351** | **2,218** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.31](https://github.com/iTroy0/Keyhole/issues/58) |
 | RX 7900 GRE 16 GB | **326** | **2,163** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.30 |
 | RX 7800 XT 16 GB | **270** | **1,692** | Intel, 16 threads, 2.6 GHz | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54) |
 | RX 6950 XT 16 GB | **181** | **928** | Ryzen 7 5700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
@@ -61,6 +63,6 @@ A prompt of 100,000 tokens with UD-IQ4_XS: Keyhole reads it at **2,276** (11.6x)
 
 ## Add your PC
 
-**Measure this PC** on the app's Engine page takes a minute or two, and **Share on GitHub** there fills in the report. In a terminal: `node app/bench.mjs`.
+The app's **Benchmark** tab measures a file in about two minutes, and **Share on GitHub** there fills in the report. In a terminal: `node app/bench.mjs`.
 
 Every run of every PC, the other files, Qwen3.8-Flash-Next, the commands and what explains the differences: **[the full record](../results/benchmarks.md)**.

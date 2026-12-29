@@ -12,6 +12,7 @@ use super::plan::{self, Buf, Plan, Rows, Run, SHORT, Slice};
 use super::shape::Moe;
 use super::state::EVERY;
 use crate::nemo_kernels::{NONE, few, host_words};
+use crate::progress;
 use crate::report::Stats;
 use crate::store::Store;
 use std::cell::Cell;
@@ -95,12 +96,19 @@ struct Asked<'a> {
     stages: usize,
     /// The last one asked for.
     stage: Option<usize>,
+    /// Whether the run tells which stage it is at (`progress`): a prompt's, where that is asked for.
+    told: bool,
 }
 
 impl Asked<'_> {
     fn begins(&mut self, s: usize) -> io::Result<()> {
-        if self.stage.replace(s) != Some(s) && !(self.on)(s as f64 / self.stages as f64) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "told to stop"));
+        if self.stage.replace(s) != Some(s) {
+            if self.told {
+                progress::layer(s, self.stages, self.side.stats);
+            }
+            if !(self.on)(s as f64 / self.stages as f64) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "told to stop"));
+            }
         }
         Ok(())
     }
@@ -160,6 +168,7 @@ impl Nemo {
             done += piece.len();
             let over = done == tokens.len();
             let (kind, at) = (if over && logits != Rows::None { Kind::Prompt } else { Kind::Piece }, self.pos);
+            progress::reading(before, tokens.len(), &[piece.len()], &self.stats, || self.held_by_stage());
             self.goes_on(piece, if logits == Rows::Last && !over { Rows::None } else { logits }, kind, &mut |share| on((before as f64 + share * piece.len() as f64) / tokens.len() as f64))?;
             self.lookup.iter_mut().for_each(|lookup| lookup.put(at, piece));
             // At a prompt's end, where the next one will most likely part from it, and now and then inside a long one.
@@ -274,7 +283,7 @@ impl Nemo {
     pub(super) fn carry(&mut self, plan: &Plan, kind: Kind, on: &mut dyn FnMut(f64) -> bool) -> io::Result<()> {
         let (counted, stages, clock) = (self.stats.clone(), self.shape.stages.len(), self.clock);
         let (exec, side) = self.sides(kind, plan.run.count);
-        let mut hand = Asked { side, on, stages, stage: None };
+        let mut hand = Asked { side, on, stages, stage: None, told: kind != Kind::Written && progress::on() };
         let ran = if clock { exec.clocked(plan, &mut hand) } else { exec.run(plan, &mut hand).map(|()| None) };
         self.worked = *ran.as_ref().unwrap_or(&None);
         if let Err(e) = ran {

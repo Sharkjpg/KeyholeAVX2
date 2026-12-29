@@ -12,12 +12,12 @@ import { hardwareRows, memorySource, partsList } from "../ui/memory.js";
 import { page, post, redraw } from "../ui/page.js";
 import { speedFigures, speedGraphs, speedTable } from "../ui/speeds.js";
 import { coming, foundLine, gb, itemOf, making, tagsOf, toFetch } from "./files.js";
-import { benchCard } from "./bench.js";
 import { connectCard, nearLan } from "./connect.js";
 import { ownCard } from "./own.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
 import { changed, scope, set as keep, settingRow, settingsVersion, takes } from "./setting-row.js";
-import { freshen, tuneKey, tuneLine } from "./tune.js";
+import { tuneKey } from "./tune.js";
+import { freshen, tuneLine } from "./tune-line.js";
 import { updateNotice } from "./update.js";
 
 let draft = null, wide = { folder: "", why: "" }, said = "", begun = false, choosing = false, drawnFor = [];
@@ -235,7 +235,7 @@ function picker(app, files, set) {
         file && el("div", { class: "field-row spread-row" }, el("span", {}, "Experts"), spread(app)),
         file && lacks(app, draft.mode),
         file && better(app, file),
-        file && tuneLine(app, draft.mode, again));
+        file && tuneLine(app, draft.mode));
 }
 
 /** The setting Faster reading, where this PC's card can (settings.mjs, `card`) and a start of `word` takes it. */
@@ -247,7 +247,7 @@ function fastRow(app, word) {
     return el("div", { class: "field-row start-fast" }, el("span", {}, "Reading"), el("div", { class: "mode-pick" },
         el("label", { class: "switch" }, el("input", { type: "checkbox", checked: !!app.settings.fast, "data-name": "start-fast", "aria-describedby": "says-start-fast", onchange: e => keep({ fast: e.target.checked }) }),
             el("span", {}, item.label), el("span", { class: "tag" }, item.tag)),
-        el("p", { class: "mode-says", id: "says-start-fast" }, "Up to 49% faster, no quality loss in our tests. Measure your card below and share it!")));
+        el("p", { class: "mode-says", id: "says-start-fast" }, "Up to 49% faster, no quality loss in our tests. ", el("button", { type: "button", class: "link", "data-name": "start-measure", onclick: () => redraw.benchmark(word) }, "Measure your card"), " and share it!")));
 }
 
 /** Where NemoChonk-Nano's chosen file reads the drive for many of its experts and another keeps 99% of the full model in this PC's
@@ -382,10 +382,10 @@ export function drawEngine(root) {
     // typed in, would be taken away by a drawing: while one of the screen's fields has the focus, only a change of the
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
-        JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.own), JSON.stringify(app.bench), tuneKey(app), st.status?.served?.tune, st.busy].join("|");
+        JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.own), tuneKey(app), st.status?.served?.tune, st.busy].join("|");
     const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
-    freshen(app); // a tune's progress, in place (screens/tune.js)
+    freshen(app); // a tune's progress, in place (screens/tune-line.js)
     if (root.dataset.screen === "engine" && chosen === drawnFor[0] && (moving === drawnFor[1] || typing)) return; // drawn already, and the screen is still this one
     [drawnFor, root.dataset.screen] = [[chosen, moving], "engine"];
     if (!running(app) || choosing) {
@@ -398,7 +398,6 @@ export function drawEngine(root) {
             app.phase === "ended" && endedNotice(app),
             choices(app),
             ownCard(app, draft, again, running(app)),
-            benchCard(app, running(app), again),
             !running(app) && files?.length > 0 && connectCard({ url: `http://127.0.0.1:${app.settings?.port ?? 8080}`, id: fileOf(app, draft.mode)?.id ?? "", ctx: ctxOf(app, draft.mode, draft.context), lan: nearLan(app) }, again, app, () => restartNow(app)),
             card(null, null, checkSummary(app), el("button", { type: "button", class: "link small", onclick: () => redraw.go("models") }, "Every line, and the models' files")));
     }
@@ -436,7 +435,6 @@ export function drawEngine(root) {
                 c.bands?.length > 0 && part("session", card("This session by context length", null, bands(c.bands, app.ran?.mode))),
                 parts.length > 0 && part("pc", card("This PC", null, partsList(parts))))),
         ready && connectCard(s.served, again, app, () => restartNow(app)),
-        benchCard(app, true, again),
         (app.tail ?? []).length > 0 && el("details", { class: "card log-card", open: logOpen, ontoggle: e => { logOpen = e.target.open; } },
             el("summary", {}, el("h2", {}, "The log, last lines"), el("span", { class: "card-note" }, "counts and seconds, as the engine writes them"),
                 el("button", { type: "button", class: "link small", "data-name": "open-logs", title: "The folder of the engine's and the app's logs, the engine's selected",

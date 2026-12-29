@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import "./pc32.mjs";
 import { REFERENCE } from "../bench.mjs";
-import { PASTE } from "../issue.mjs";
+import { PASTE } from "../web/issue.js";
 import { WINDOWS } from "../common.mjs";
 import { ramMost } from "../fit.mjs";
 import { start } from "../host/start.mjs";
@@ -42,6 +42,8 @@ const START = [".screen h1", ".lede", ".screen h2", ".field-row > span", "[data-
 const NONE = [".screen h1", ".screen h2", ".card .muted", ".path", ".btn.primary", ".pc-sum", ".pc-sum .link", ".place", ".top-state .state"];
 const SETTINGS = [".screen h1", ".lede", ".screen h2", ".setting-name", ".setting-label", ".setting-says", ".setting-about", ".setting-about .more", ".next-start", ".setting-was", ".setting-was .reset", ".setting select", ".setting .switch span", ".unit", ".setting .path",
     ".settings-count", ".settings-for", ".settings-for b", ".settings-find input", ".fold-name", ".fold-note", "mark", ".btn"];
+const TAB = [".benchmark .lede", ".benchmark h2", ".benchmark .card-note", ".benchmark-pick select", "[data-name=benchmark-go]", ".benchmark-figure > span", ".benchmark-figure b", ".benchmark-figure b + span", ".benchmark-figure small", ".benchmark-scale span", ".benchmark-tiers span", ".benchmark-tiers b",
+    ".benchmark-shares span:not(:empty)", ".benchmark-note p", ".benchmark-runs th", ".benchmark-runs td:not(:empty)", ".benchmark-share .btn:not([aria-disabled], :disabled)", ".benchmark-tune .btn:not([aria-disabled], :disabled)", ".benchmark-rows > div span", ".benchmark-words", ".benchmark-others th", ".benchmark-others td"];
 const SIDE = [".side h2", ".side .panel-state", ".side .run-model", ".side .run-mode", ".side .run-file", ".side .stat b", ".side .stat span", ".side .run-pill", ".side .speed .big", ".side .legend", ".side .tile-head", ".side .tile-under", ".side .picks-words", ".side .pc-line"];
 /** The Start card's experts' row: its legend's three counts, VRAM, RAM and the drive, each with its words. */
 const SPREAD = `[...document.querySelectorAll("[data-name=spread] [data-tier]")].map(s => s.textContent)`;
@@ -128,7 +130,7 @@ try {
     assert.deepStrictEqual(await page.run(`[${PLACES}, document.querySelector(".place[aria-current=page]").textContent, document.querySelector(".top-state .state").textContent, document.querySelector(".top-state .lamp").className,
         document.body.classList.contains("no-side"), getComputedStyle(document.querySelector(".side")).display, [...document.querySelectorAll(".screen h2")].map(h => h.textContent), ${field("go-models")}.textContent,
         !!${field("start")}, !!${field("file")}, document.querySelectorAll(".screen-head .lede").length, document.querySelector(".pc-sum").textContent.replace(/\\d+ of \\d+/, "N of M").replace(/not fine: [^·]*·/, m => m.includes("the model files") ? "not fine: the model files ·" : m)]`),
-        [["Chat", "Engine", "Models", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected", "Use own model"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model files · look again"]);
+        [["Chat", "Engine", "Models", "Benchmark", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected", "Use own model"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model files · look again"]);
     assert.deepStrictEqual(await page.run(contrast(NONE)), []);
     await shot("1-start-none-dark");
     await look("light");
@@ -218,10 +220,18 @@ try {
     await page.until(`document.querySelector(".settings-screen")`, "the Settings screen");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".place[aria-current=page]").textContent, [...document.querySelectorAll(".settings-screen > .setting-cards > .setting-group h2")].map(h => h.textContent),
         [...document.querySelectorAll(".settings-screen > details.advanced .setting-group h2")].map(h => h.textContent), document.querySelector("details.advanced").open,
-        document.querySelector(".settings-for b").textContent, document.querySelector(".others").open, /^\\d+ settings for other modes$/.test(document.querySelector(".others summary").textContent), /^\\d+ settings$/.test(document.querySelector(".settings-count").textContent),
-        document.querySelector("[data-name=tune-state]").textContent, document.querySelector("[data-name=tune-go]").disabled]`),
-        ["Settings", ["Chat", "Memory", "Files and port", "Replies", "Window", "Updates", "This card"], ["Exact mode", "Making room", "Further switches"], false, "Qwen3.8-Flash-Next-IQ4_NL, exact", false, true, true,
-            "A tune is of Qwen4-35B-A3B's files and NemoChonk-Nano's: this one takes its maker's shapes.", true]); // "Tune this card" is for every start; Flash-Next's files take their maker's shapes
+        document.querySelector(".settings-for b").textContent, document.querySelector(".others").open, /^\\d+ settings for other modes$/.test(document.querySelector(".others summary").textContent), /^\\d+ settings$/.test(document.querySelector(".settings-count").textContent)]`),
+        ["Settings", ["Chat", "Memory", "Files and port", "Replies", "Window", "Updates", "Benchmark"], ["Exact mode", "Making room", "Further switches"], false, "Qwen3.8-Flash-Next-IQ4_NL, exact", false, true, true]);
+    // The tune and the measurement are on the Benchmark tab: here a line leads there, which only the filter shows and which is no setting that is counted.
+    const FOUND = `[[...document.querySelectorAll(".setting:not([hidden])")].filter(r => r.getClientRects().length).map(r => r.querySelector(".setting-label").textContent), document.querySelector(".settings-count").textContent.replace(/\\d+ settings/, "N settings"), document.querySelector(".settings-none").hidden]`;
+    const find = words => page.run(`(() => { const f = document.querySelector("[data-name=settings-filter]"); f.value = ${JSON.stringify(words)}; f.dispatchEvent(new Event("input")); })()`);
+    assert.ok(!(await page.run(FOUND))[0].some(label => /tune/i.test(label)));
+    for (const words of ["tune", "kernel shapes"]) { await find(words); assert.deepStrictEqual(await page.run(FOUND), [["Tune this card, measure this PC"], "0 of N settings", true], words); }
+    await page.run(`document.querySelector("[data-name=to-benchmark]").click()`);
+    await page.until(`document.querySelector(".place[aria-current=page]").textContent === "Benchmark" && document.activeElement?.dataset.name === "tune-go"`, "the Benchmark tab's tune from the Settings");
+    await page.run(clickText(".place", "Settings"));
+    await page.until(`document.querySelector(".settings-screen")`, "the Settings screen again");
+    await find("");
     await page.run(clickText(".place", "Engine"));
     await page.until(`${field("start")}`, "the Start page again");
     await pick("context", 65536);
@@ -243,118 +253,164 @@ try {
     await pick("file", "Qwen3.8-Flash-Next-IQ4_NL");
     await page.until(`${field("file")}.value === "Qwen3.8-Flash-Next-IQ4_NL" && ${CHOSEN}`, "Flash-Next chosen again");
 
-    // Measure this PC (app/bench.mjs), folded under the choices: the IQ4_XS file here, measured by the scripted engine's
-    // runs; the verdict above the numbers, the numbers beside the reference PC's (no drafting head here: no tokens a
-    // pass), where the time goes folded under them; Share opens GitHub's form, filled in; Save writes the report into the
-    // Downloads folder (here the scratch home's). While it runs, its line says what each run does as the engine says it:
-    // the model loading, then the run itself, with the seconds each has taken. Measured again, the card says what the
-    // last measurement gave (kept beside the settings) and what changed since.
-    const BENCH = `document.querySelector('[data-name="bench"]')`;
-    assert.deepStrictEqual(await page.run(`[${BENCH}.open, ${BENCH}.querySelector(".mono")?.textContent, ${BENCH}.querySelector('[data-name="bench-go"]').textContent]`),
-        [false, "Qwen4-35B-A3B-UD-IQ4_XS", "Measure"]);
-    await page.run(`${BENCH}.querySelector("summary").click()`);
-    process.env.FAKE_RUN_MS = "1400"; // each run's load 0.7 s, and as long again for the run itself
-    await page.run(`${BENCH}.querySelector('[data-name="bench-go"]').click()`);
-    const benchSays = `${BENCH}.querySelector('[role="status"]')?.textContent ?? ""`;
-    await page.until(`/^Run 1 of 3: loading the model… \\d+ s$/.test(${benchSays})`, "the first run's load");
-    await page.until(`/^Run 1 of 3: reading the code prompt and writing its reply of 3,000 tokens… \\d+ s$/.test(${benchSays})`, "the first run");
-    await page.until(`/^Run 2 of 3: loading the model again… \\d+ s$/.test(${benchSays})`, "the second run's load");
-    await page.until(`/^Run 2 of 3: reading a tool's result, 300 tokens at a time… \\d+ s$/.test(${benchSays})`, "the second run");
-    await page.until(`/^Run 3 of 3: loading the model again… \\d+ s$/.test(${benchSays})`, "the third run's load");
-    await page.until(`/^Run 3 of 3: reading a long prompt of 16,384 tokens… \\d+ s$/.test(${benchSays})`, "the third run");
+    // The Benchmark tab (screens/benchmark.js): the IQ4_XS file here, never measured, with other cards' numbers of it and this PC last among them. Measured by
+    // the scripted engine's runs, which tell how far they are; each part of the tab stays where it is meanwhile and after, and the figures fill in run by run.
+    const at = name => `document.querySelector("[data-name=${name}]")`, KPIS = `[...document.querySelectorAll(".benchmark-figure")].map(f => [...f.children].slice(0, 3).map(c => c.textContent))`;
+    const RUNS = `[...document.querySelectorAll(".benchmark-runs tbody tr")].map(r => [...r.cells].map(c => c.textContent))`, NOTE = `[...${at("benchmark-note")}.children].map(p => p.textContent)`, RANKED = `[...document.querySelectorAll(".benchmark-others tbody tr")].map(r => [...r.cells].map(c => c.textContent))`;
+    const PLACED = `JSON.stringify([...document.querySelectorAll(".benchmark-head, .benchmark-pick, [data-name=benchmark-go], .benchmark-figure, .benchmark .card, .benchmark-canvas, .benchmark-box, .benchmark-tiers, .benchmark-shares, .benchmark-share")].map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, e.matches(".benchmark-cards") ? 0 : r.height].join(" "); }))`;
+    await page.run(clickText(".place", "Benchmark"));
+    await page.until(`document.querySelector(".place[aria-current=page]").textContent === "Benchmark" && document.querySelector(".screen h1")?.textContent === "Benchmark"`, "the Benchmark tab");
+    assert.deepStrictEqual(await page.run(`[${at("benchmark-file")}.selectedOptions[0].textContent, ${at("benchmark-go")}.textContent, ${at("benchmark-go")}.getBoundingClientRect().bottom < innerHeight, document.querySelector(".benchmark .lede").textContent, ${at("benchmark-doing")}.textContent, ${at("benchmark-when")}.textContent,
+        ${KPIS}, ${NOTE}, ${at("benchmark-share")}.href, ${at("benchmark-copy")}.disabled, ${RANKED}.at(-1)]`),
+        ["Qwen4-35B-A3B-UD-IQ4_XS", "Measure", true, "Exact, at a context of 32,768, as the app starts the file", "not measuring", "not measured yet",
+            [["Writing", "–tok/s", "3,000 tokens of code"], ["Reading a tool's result", "–tok/s", "1,200 tokens, 300 at a time"], ["Reading a long prompt", "–tok/s", "16,384 tokens"], ["Tokens a pass", "–", "no drafting head"]],
+            ["Three runs: writing, a tool's result, a long prompt.", "About two minutes. The engine does not serve meanwhile."], "", true, ["This PC", "–", "–"]]);
+    const placed = {};
+    for (const width of [1240, 760, 480]) { await page.resize(width, 900); placed[width] = await page.run(PLACED); }
+    await page.resize(1240, 900);
+    process.env.FAKE_RUN_MS = "2400"; // each run's load 1.2 s, and as long again for the run itself
+    // What the tab says as it goes: every other word of what the engine does, whether anything has moved, and the most that was read out.
+    await page.run(`(() => { window.said = { doing: [], moved: [], spoken: [], text: "", lit: 0, top: "" }; const was = ${PLACED}, status = document.querySelector(".benchmark > [role=status]"), put = (list, words) => { if (list.at(-1) !== words) list.push(words); };
+        const look = () => { put(said.doing, ${at("benchmark-doing")}.textContent); put(said.spoken, status.textContent); said.text ||= document.querySelector(".benchmark-newest").textContent; if (${PLACED} !== was) put(said.moved, said.doing.at(-1)); if (/tok/.test(document.querySelector(".top-state .rate").textContent)) said.top = document.querySelector(".top-state").textContent; };
+        window.watching = new MutationObserver(look); watching.observe(document.querySelector(".benchmark"), { subtree: true, childList: true, characterData: true, attributes: true }); })()`);
+    await page.run(`${at("benchmark-go")}.click(); ${at("benchmark-go")}.click()`); // a second click of a double one stops nothing
+    // While it writes, the light goes through the map: the same experts, drawn otherwise a quarter of a second later.
+    await page.until(`/^writing/.test(${at("benchmark-doing")}.textContent)`, "the first run writing");
+    const [then, later] = await page.run(`(async () => { const map = document.querySelector(".benchmark-map"), seen = map.toDataURL(); await new Promise(done => setTimeout(done, 250)); return [seen, map.toDataURL()]; })()`);
+    assert.ok(then.length > 1000 && then !== later, "no light in the map while the engine writes");
+    await page.until(`/^run 2 of 3, loading, \\d+%$/.test(${at("benchmark-doing")}.textContent)`, "the second run's load");
+    assert.deepStrictEqual(await page.run(`[${at("benchmark-go")}.textContent, ${at("benchmark-file")}.disabled, ${at("tune-go")}.disabled, ${at("benchmark-when")}.textContent, ${KPIS}.map(k => k[1]), ${RUNS}[0], document.querySelector(".benchmark-now > span").textContent]`),
+        ["Stop", true, true, "measuring", ["250.0tok/s", "–tok/s", "–tok/s", "–"], ["GPU, ms a token", "3.0", "–", "–"], "Reading a tool's result"]);
+    // On another tab meanwhile the top bar says that this PC is measured; back on this one it goes on.
+    await page.run(clickText(".place", "Engine"));
+    await page.until(`document.querySelector(".top-state .state").textContent === "Measuring" && !!${field("start")}`, "the Start page while this PC is measured");
+    await page.run(clickText(".place", "Benchmark"));
+    await page.until(`${at("benchmark-doing")}.textContent === "done"`, "the measurement's end");
     delete process.env.FAKE_RUN_MS;
-    await page.until(`!!${BENCH}.querySelector(".bench-table")`, "the measurement's numbers");
-    const ref = REFERENCE.words["qwen4-35b-iq4xs"], as = (n, places = 1) => n.toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
-    assert.deepStrictEqual(await page.run(`[...${BENCH}.querySelectorAll(".bench-table tbody tr")].map(r => [...r.cells].map(c => c.textContent))`),
-        [["Writing, tok/s", "250.0", as(ref.writing)], ["Tokens a pass", "–", as(ref.pass, 2)], ["Reading the prompt, tok/s", "967.1", as(ref.prompt)], ["A tool's result, tok/s", "857.1", as(ref.tool)],
-            ["A long read, tok/s", "11,702.9", as(ref.long)], ["Experts in VRAM", "6,305", as(ref.vram, 0)]]);
-    // The verdict's main limit depends on this PC's GPU and on what other programs hold of it: its headline does not.
-    assert.match(await page.run(`${BENCH}.querySelector('[data-name="bench-verdict"]')?.textContent ?? ""`), new RegExp(`^Writing 250\\.0 tok/s, ${Math.round(25000 / ref.writing)}% of the reference PC\\. `));
-    assert.deepStrictEqual(await page.run(`[${BENCH}.querySelector('[data-name="bench-where"]').open, ${BENCH}.querySelectorAll('[data-name="bench-where"] li').length >= 5, !!${BENCH}.querySelector('[data-name="bench-last"]')]`), [false, true, false]);
-    const share = new URL(await page.run(`${BENCH}.querySelector('[data-name="bench-share"]').href`));
-    assert.deepStrictEqual([share.origin + share.pathname, share.searchParams.get("template"), /^Benchmark: .+, IQ4_XS, Keyhole \d+\.\d+\.\d+$/.test(share.searchParams.get("title")), share.searchParams.get("body").includes(`| **250.0** | ${as(ref.writing)} |`)],
-        ["https://github.com/iTroy0/Keyhole/issues/new", "benchmark.md", true, true]);
-    const homes = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
-    Object.assign(process.env, { USERPROFILE: box.home, HOME: box.home });
-    fs.mkdirSync(path.join(box.home, "Downloads"), { recursive: true });
-    await page.run(`${BENCH}.querySelector('[data-name="bench-save"]').click()`);
-    await page.until(`/^Saved: /.test(${BENCH}.querySelector(".connect-act .small.muted")?.textContent ?? "")`, "the report saved");
-    for (const [k, v] of Object.entries(homes)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-    const benchFile = fs.readdirSync(path.join(box.home, "Downloads")).find(f => /^Keyhole-benchmark-.+\.md$/.test(f));
-    assert.ok(benchFile && fs.readFileSync(path.join(box.home, "Downloads", benchFile), "utf8").startsWith("# Benchmark: "), benchFile);
-    // Measured again: the last result kept, the same speed.
-    await page.run(`${BENCH}.querySelector('[data-name="bench-go"]').click()`);
-    await page.until(`/^Last time, .+: writing 250\\.0 tok\\/s \\(Keyhole [\\d.]+.*\\)\\. About the same now\\.$/.test(${BENCH}.querySelector('[data-name="bench-last"]')?.textContent ?? "")`, "the last measurement's line");
-    assert.ok(fs.existsSync(path.join(path.dirname(box.settings), "benchmarks.json")), "the results kept beside the settings");
-    // Its pictures with the card in view, in both looks, then with where the time goes unfolded; the screen's scroll as it was.
-    if (shots) {
-        const was = await page.run(`(() => { let el = ${BENCH}; while (el && el.scrollHeight <= el.clientHeight) el = el.parentElement; const top = el?.scrollTop ?? 0; ${BENCH}.scrollIntoView({ block: "start" }); return top; })()`);
-        for (const [open, name] of [[false, "2c-bench"], [true, "2c-bench-where"]]) {
-            if (open) await page.run(`${BENCH}.querySelector('[data-name="bench-where"] summary').click()`);
-            await shot(name);
-            await look("light");
-            await shot(name + "-light");
-            await look("dark");
-        }
-        await page.run(`${BENCH}.querySelector('[data-name="bench-where"] summary').click()`);
-        await page.run(`(() => { let el = ${BENCH}; while (el && el.scrollHeight <= el.clientHeight) el = el.parentElement; if (el) el.scrollTop = ${was}; })()`);
+    const { doing, moved, spoken, text, top: overhead } = await page.run(`(watching.disconnect(), said)`), heard = doing.join("\n");
+    assert.deepStrictEqual(moved, [], "a part of the tab moved while it was measured");
+    assert.match(heard, /run 1 of 3, loading, \d+%\n(?:.*\n)*reading, pieces 1 and 2 of 2\n(?:.*\n)*writing, token [\d,]+\n(?:.*\n)*run 2 of 3, loading, \d+%\n(?:.*\n)*reading, pieces? \d(?: and \d)? of 4\n(?:.*\n)*run 3 of 3, loading, \d+%\n(?:.*\n)*reading, pieces \d+ and \d+ of 16\n(?:.*\n)*done$/);
+    assert.ok(text.length > 0 && /^Measuring[\d,]+ tok\/s$/.test(overhead), `${text}: ${overhead}`);
+    assert.deepStrictEqual(spoken.filter(words => words), ["The measurement waits for the GPU.", "Run 1 of 3: writing.", "Run 2 of 3: reading a tool's result.", "Run 3 of 3: reading a long prompt.", "The measurement is done: writing 250.0 tokens a second."].filter(words => spoken.includes(words)));
+    assert.ok(spoken.length <= 6, spoken.join("|")); // a screen reader hears the runs, not their numbers
+    const DONE = [["Writing", "250.0tok/s", "3,000 tokens in 12.0 s"], ["Reading a tool's result", "857tok/s", "1,200 tokens, 300 at a time"], ["Reading a long prompt", "11,703tok/s", "16,384 tokens in 1.4 s"], ["Tokens a pass", "–", "no drafting head"]];
+    assert.deepStrictEqual(await page.run(`[${KPIS}, ${RUNS}, ${NOTE}, ${at("benchmark-when")}.textContent.replace(/[\\d.]+$/, "V"), [...document.querySelectorAll(".benchmark-tiers b")].map(b => b.textContent), [...document.querySelectorAll(".benchmark-figures")].map(b => b.textContent.replaceAll("\\u2003", "  "))]`),
+        [DONE, [["GPU, ms a token", "3.0", "0.7", "0.7"], ["CPU, ms a token", "0.6", "0.2", "0.2"], ["Drive, ms a token", "0.3", "0.2", "0.2"], ["Picks from VRAM", "96.1%", "96.3%", "96.3%"]], ["Limit: no drafting head.", "Download the drafting head on the Models page."],
+            "just now, V", ["6,305", "3,935", "0"], ["GPU 3.0  CPU 0.6  drive 0.3", "VRAM 96.1%  RAM 3.8%  drive 0.1%"]]);
+    // Nor does it at the other widths once it is done, and no text lies over another or past its box.
+    const SPILT = `[...document.querySelectorAll(".benchmark *")].filter(e => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" && !e.matches("select, .sr-only, canvas")).map(e => e.className + ": " + e.textContent.slice(0, 60))`;
+    for (const width of [480, 760, 1000, 1240, 1920]) {
+        await page.resize(width, 900);
+        if (placed[width]) assert.strictEqual(await page.run(PLACED), placed[width], `the tab at ${width} pixels before and after a measurement`);
+        assert.deepStrictEqual(await page.run(SPILT), [], `at ${width} pixels`);
     }
-    await page.run(`${BENCH}.querySelector("summary").click()`);
+    await page.resize(1240, 900);
+    // This PC among the others by its writing, the row of a PC with its very parts (the reference PC's, where the check runs on it) giving way to it.
+    const ranked = await page.run(RANKED), mine = ranked.findIndex(r => r[0] === "This PC");
+    assert.ok(mine > 0 && ranked[mine - 1][1] >= 250 && ranked[mine + 1][1] < 250 && ranked[mine][1] === "250", JSON.stringify(ranked));
+    // Share opens GitHub's form, filled in with the whole report; Copy report gives it too.
+    const ref = REFERENCE.words["qwen4-35b-iq4xs"], as = (n, places = 1) => n.toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
+    const share = new URL(await page.run(`${at("benchmark-share")}.href`)), report = share.searchParams.get("body");
+    assert.deepStrictEqual([share.origin + share.pathname, share.searchParams.get("template"), /^Benchmark: .+, IQ4_XS, Keyhole \d+\.\d+\.\d+$/.test(share.searchParams.get("title")), report.includes(`| **250.0** | ${as(ref.writing)} |`), report.includes("**Where the time goes**")],
+        ["https://github.com/iTroy0/Keyhole/issues/new", "benchmark.md", true, true, true]);
+    assert.strictEqual(await page.run(`(async () => { let put = ""; navigator.clipboard.writeText = text => { put = text; return Promise.resolve(); }; ${at("benchmark-copy")}.click(); await new Promise(done => setTimeout(done, 50)); return [put, document.querySelector(".benchmark-details .benchmark-said").textContent].join("|"); })()`),
+        `# ${share.searchParams.get("title")}\n\n${report}|Report copied`);
+    for (const colours of ["dark", "light"]) {
+        await look(colours);
+        assert.deepStrictEqual(await page.run(contrast(TAB)), [], colours);
+        await shot(`2c-benchmark-${colours}`);
+    }
+    // The map is drawn again as the look changes: its first cell, one of VRAM's, in the look's own colour.
+    const CELL = `(() => { const c = document.querySelector(".benchmark-map"); return [...c.getContext("2d").getImageData(3, c.height - 4, 1, 1).data].slice(0, 3).join(); })()`;
+    const lit = await page.run(CELL);
+    await look("dark");
+    await page.until(`${CELL} !== "${lit}"`, "the map in the dark look's colours");
+    // Measured again: when, and what changed since, the last measurement in words behind it. Then stopped: the last one's figures are back, and the tab says so until it is left.
+    await sleep(600); // the button takes no click for half a second after its word changed
+    await page.run(`${at("benchmark-go")}.click()`);
+    await page.until(`/^just now, [\\d.]+; as on \\d+ \\w+$/.test(${at("benchmark-when")}.textContent)`, "the second measurement");
+    assert.match(await page.run(`${at("benchmark-when")}.title`), /^Last time, .+: writing 250\.0 tok\/s \(Keyhole [\d.]+.*\)\. About the same now\.$/);
+    assert.ok(fs.existsSync(path.join(path.dirname(box.settings), "benchmarks.json")), "the results kept beside the settings");
+    process.env.FAKE_RUN_MS = "60000";
+    await sleep(600);
+    await page.run(`${at("benchmark-go")}.click()`);
+    await page.until(`/^run 1 of 3, loading/.test(${at("benchmark-doing")}.textContent)`, "a measurement to stop");
+    await sleep(600);
+    await page.run(`${at("benchmark-go")}.click()`);
+    await page.until(`${at("benchmark-doing")}.textContent === "stopped"`, "the measurement stopped");
+    delete process.env.FAKE_RUN_MS;
+    assert.deepStrictEqual(await page.run(`[${KPIS}, ${NOTE}[0]]`), [DONE, "Stopped: nothing of it was kept."]);
+    await page.run(clickText(".place", "Models"));
+    await page.run(clickText(".place", "Benchmark"));
+    assert.deepStrictEqual(await page.run(`[${at("benchmark-doing")}.textContent, ${NOTE}[0]]`), ["not measuring", "Limit: no drafting head."]);
 
-    // Tune for this card (screens/tune.js), the card a scripted one of no known family, never tuned (fake.mjs, `tuneFile`):
-    // the Start page's line under the IQ4_XS file, which leads to the Settings screen's card, a tune from there with its
-    // progress and its verdict, Share; the line then says tuned; the row: the state from the tune file's entry, Forget
-    // asked on the line, a refusal on the battery.
-    const tuneFile = path.join(box.home, "tune.json"), TUNE_LINE = `document.querySelector("[data-name=tune-line]")?.textContent ?? ""`;
+    // With Faster reading switched on the tab says so, that the other cards read exactly, and shows no exact result for one of it.
+    const switchFast = on => page.run(`fetch("/api/app/settings", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ set: { fast: ${on} } }) }).then(r => r.status)`);
+    assert.strictEqual(await switchFast(true), 200);
+    await page.until(`document.querySelector(".benchmark .lede").textContent === "Faster reading, at a context of 32,768, as the app starts the file"`, "the tab with Faster reading switched on");
+    assert.deepStrictEqual(await page.run(`[${KPIS}.map(k => k[1]), document.querySelector(".benchmark-cards .card-note").textContent, ${at("benchmark-when")}.textContent]`), [["–tok/s", "–tok/s", "–tok/s", "–"], "tok/s, the same file; the others in exact mode", "not measured yet"]);
+    await switchFast(false);
+    await page.until(`/^Exact, /.test(document.querySelector(".benchmark .lede").textContent) && ${KPIS}[0][1] === "250.0tok/s"`, "the tab with it switched off");
+
+    // Tune this card (screens/benchmark-tune.js), the card a scripted one of no known family, never tuned (fake.mjs, `tuneFile`): the Start page's line under the
+    // IQ4_XS file leads to the tab's card, its Tune with the focus; a tune from there with its progress, its end and Share; the line then says tuned; then the
+    // state from the tune file's entry, Forget asked first, a tune that failed, a refusal on the battery.
+    const tuneFile = path.join(box.home, "tune.json"), TUNE_LINE = `(document.querySelector("[data-name=tune-line]")?.textContent ?? "")`, WORDS = `${at("tune-words")}.textContent`, SHAPES = `[...document.querySelectorAll(".benchmark-rows > div")].map(r => [...r.children].map(c => c.textContent))`;
+    const press = name => page.run(`(button => { button.focus(); button.click(); })(${at(name)})`); // as a person's click, which leaves the focus on the button
     fs.writeFileSync(tuneFile, JSON.stringify({ untuned: "none", driver: "D2" }));
     Object.assign(process.env, { FAKE_TUNE: tuneFile, FAKE_TUNE_MS: "2500", FAKE_TUNE_SHAPES: "200", KEYHOLE_TEST_BATTERY: "0" });
+    await page.run(clickText(".place", "Engine"));
+    await page.until(`${field("start")}`, "the Start page again");
     await pick("file", "Qwen4-35B-A3B-UD-IQ4_XS");
     await lookAgain();
     await page.until(`${TUNE_LINE} === "Tune for this card \u00b7 not tuned yet: a few minutes may make it faster."`, "the Start page's tune line");
     await shot("2d-tune-offer");
     await page.run(`document.querySelector("[data-name=tune-line] [data-name=tune-card]").click()`);
-    await page.until(`document.activeElement?.closest(".kind-tune") && document.activeElement.dataset.name === "tune-go"`, "the Settings screen's card, its Tune focused");
-    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
-    const TUNE_SAYS = `document.querySelector("[data-name=tune-progress]")?.textContent ?? ""`;
-    await page.until(`/^Searching: kernel \\d+ of 106Stop$/.test(${TUNE_SAYS})`, "the search's progress");
-    await page.until(`/^Deciding: token [\\d,]+ of 14,070Stop$/.test(${TUNE_SAYS})`, "the verdict's progress");
+    await page.until(`document.activeElement?.closest("[data-name=benchmark-tune].benchmark-called") && document.activeElement.dataset.name === "tune-go"`, "the tab's card, its Tune with the focus");
+    assert.deepStrictEqual(await page.run(`[${SHAPES}, ${WORDS}, ${at("tune-recheck")}.disabled, ${at("tune-forget")}.disabled]`), [[["Kernel shapes", "as built"], ["Writing", "–"], ["Reading", "–"]], "Not tuned yet: a tune of a few minutes may make it faster.", true, true]);
+    await press("tune-go");
+    await page.until(`/^kernel \\d+ of 106$/.test(${at("tune-count")}.textContent) && document.activeElement?.dataset.name === "tune-stop"`, "the search's progress, Stop with the focus");
+    assert.deepStrictEqual(await page.run(`[${WORDS}, ${at("benchmark-go")}.disabled, document.querySelector(".top-state .state").textContent]`), ["Tune: searching for this card's fastest kernel shapes.", true, "Tuning"]);
+    await page.run(clickText(".place", "Engine"));
+    await page.until(`/^Tune for this card \u00b7 tuning, (kernel|token) [\\d,]+ of [\\d,]+\\.$/.test(${TUNE_LINE})`, "the progress on the Start page's line");
+    await page.run(clickText(".place", "Benchmark"));
+    await page.until(`/^token [\\d,]+ of 14,070$/.test(${at("tune-count")}.textContent) && ${WORDS} === "Tune: deciding, in a session."`, "the verdict's progress");
     await shot("2d-tune-run");
-    await page.until(`document.querySelector("[data-name=tune-verdict]")`, "the tune's verdict");
-    const tuneShare = new URL(await page.run(`document.querySelector("[data-name=tune-share]").href`));
-    assert.deepStrictEqual([await page.run(`document.querySelector("[data-name=tune-verdict] p").textContent`), tuneShare.searchParams.get("template"), /^Tune result: AMD Radeon RX 7900 GRE, IQ4_XS, Keyhole /.test(tuneShare.searchParams.get("title"))],
-        ["Tuned. Kept: writing +3.1% (noise 0.3%), reading +0.6% (noise 0.4%) of the GPU's time saved.", "tune.md", true]); // the engine's sentence, as it gave it
-    // Its 200 shapes do not fit a link: the card says so, and Share puts what the link lacks on the clipboard as it opens the form.
-    const pasted = await page.run(`(() => { let put = null; navigator.clipboard.writeText = text => { put = text; return Promise.resolve(); }; document.addEventListener("click", e => e.preventDefault(), { once: true });
-        document.querySelector("[data-name=tune-share]").click(); return [put, /It is too long for one link/.test(document.querySelector("[data-name=tune-verdict]").textContent)]; })()`);
-    assert.deepStrictEqual([pasted[0].startsWith("**Kept:** `q5k@2048=1x1x16g128`"), pasted[0].endsWith("</details>"), tuneShare.searchParams.get("body").endsWith(PASTE), pasted[1]], [true, true, true, true]);
+    await page.until(`!!${at("tune-share")}.href && !${at("tune-forget")}.disabled`, "the tune's end");
+    const tuneShare = new URL(await page.run(`${at("tune-share")}.href`));
+    assert.deepStrictEqual([await page.run(`[${WORDS}, ${at("tune-words")}.title, ${SHAPES}]`), tuneShare.searchParams.get("template"), /^Tune result: AMD Radeon RX 7900 GRE, IQ4_XS, Keyhole /.test(tuneShare.searchParams.get("title"))],
+        [["Kept: this card's own shapes run from the engine's next start.", "Kept: writing +3.1% (noise 0.3%), reading +0.6% (noise 0.4%) of the GPU's time saved.", [["Kernel shapes", "this card's own"], ["Writing", "+3.1%"], ["Reading", "+0.6%, left as built"]]], "tune.md", true]); // the engine's sentence whole, as it gave it, on the title
+    // Its 200 shapes do not fit a link: Share says so on its title, and puts what the link lacks on the clipboard as it opens the form.
+    const pasted = await page.run(`(async () => { let put = null; navigator.clipboard.writeText = text => { put = text; return Promise.resolve(); }; document.addEventListener("click", e => e.preventDefault(), { once: true });
+        ${at("tune-share")}.click(); await new Promise(done => setTimeout(done, 50)); return [put, /It is too long for one link/.test(${at("tune-share")}.title), ${WORDS}]; })()`);
+    assert.deepStrictEqual([pasted[0].startsWith("**Kept:** `q5k@2048=1x1x16g128`"), pasted[0].endsWith("</details>"), tuneShare.searchParams.get("body").endsWith(PASTE), pasted[1], pasted[2]], [true, true, true, true, "The rest of the report is on the clipboard: paste it where the form asks for it."]);
     await shot("2d-tune-verdict");
-    await page.run(`document.querySelector("[data-name=tune-done]").click()`);
-    const TUNE_STATE = `document.querySelector("[data-name=tune-state]").textContent`, today = `new Date(new Date().toISOString().slice(0, 10) + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" })`;
+    // Come back to later, the card says the file's state.
+    const today = `new Date(new Date().toISOString().slice(0, 10) + "T12:00:00").toLocaleDateString("en-GB", { day: "numeric", month: "long" })`;
     await page.run(clickText(".place", "Engine"));
     await page.until(`${TUNE_LINE} === "Tune for this card \u00b7 tuned on " + ${today} + "."`, "the line: this card is tuned");
-    await page.run(`${field("all-settings")}.click()`);
-    // The row as the tune's last look left it: a look runs again once the tune ends (app/tune.mjs), so wait for its word.
-    await page.until(`document.querySelector("[data-name=tune-state]")?.textContent.startsWith("Tuned on ") && !document.querySelector(".kind-tune [data-name=tune-forget]").disabled`, "the Settings screen's tune row");
-    assert.deepStrictEqual(await page.run(`[${TUNE_STATE}, "Tuned on " + ${today} + ", driver D2: writing +3.1%, reading +0.6% of the GPU's time.", ...["tune-go", "tune-recheck", "tune-forget"].map(n => document.querySelector(".kind-tune [data-name=" + n + "]").disabled)]`).then(([a, b, ...rest]) => [a === b, ...rest]),
-        [true, false, false, false]);
-    await shot("8-settings-tune");
-    await page.run(`document.querySelector(".kind-tune [data-name=tune-forget]").click()`);
-    await page.until(`/^Forget this card's tune of Qwen4-35B-A3B-UD-IQ4_XS\\? The defaults run from the engine's next start\\. /.test(document.querySelector("[data-name=tune-ask]")?.textContent ?? "")`, "Forget, asked");
-    await page.run(`document.querySelector("[data-name=tune-forget-yes]").click()`);
-    await page.until(`${TUNE_STATE} === "Not tuned: this card has no tuned kernel shapes for this file yet." && document.querySelector(".tune-said")?.textContent === "This card's tune of Qwen4-35B-A3B-UD-IQ4_XS is forgotten: the defaults run."`, "the tune forgotten");
-    assert.deepStrictEqual(await page.run(`["tune-recheck", "tune-forget"].map(n => document.querySelector(".kind-tune [data-name=" + n + "]").disabled)`), [true, true]); // nothing saved to judge or take out
+    await page.run(clickText(".place", "Benchmark"));
+    assert.deepStrictEqual(await page.run(`[${WORDS} === "Tuned on " + ${today} + " with D2.", ...["tune-go", "tune-recheck", "tune-forget"].map(n => document.querySelector("[data-name=" + n + "]").disabled)]`), [true, false, false, false]);
+    const ASKED = `["tune-yes", "tune-cancel", "tune-go", "tune-forget"].map(n => { const b = document.querySelector("[data-name=" + n + "]"); return b.hidden ? "" : b.textContent; }).join("|")`;
+    await press("tune-forget");
+    assert.deepStrictEqual(await page.run(`[${WORDS}, ${ASKED}, document.activeElement.dataset.name]`), ["Forget this card's tune of this file? The defaults run from the engine's next start.", "Forget it|Cancel||", "tune-yes"]);
+    await press("tune-cancel");
+    assert.deepStrictEqual(await page.run(`[${ASKED}, document.activeElement.dataset.name]`), ["||Tune|Forget", "tune-go"]);
+    await press("tune-forget");
+    await press("tune-yes");
+    await page.until(`${WORDS} === "This card's tune of Qwen4-35B-A3B-UD-IQ4_XS is forgotten: the defaults run." && ${SHAPES}[0][1] === "as built"`, "the tune forgotten");
+    assert.deepStrictEqual(await page.run(`["tune-recheck", "tune-forget"].map(n => document.querySelector("[data-name=" + n + "]").disabled)`), [true, true]); // nothing saved to judge or take out
     // A tune that failed: its words, a long one among them, stay inside their box, in a narrow window too.
     const TUNE_FAIL = `the verdict ended with exit code: 1; what it printed is in ${"a_folder_with_a_long_name_".repeat(8)}`;
     Object.assign(process.env, { FAKE_TUNE_FAIL: TUNE_FAIL, FAKE_TUNE_MS: "200" });
-    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
-    await page.until(`document.querySelector("[data-name=tune-failed]")`, "the failed tune's words");
-    const failedIn = async width => { await page.resize(width, 900); return page.run(`(() => { const n = document.querySelector("[data-name=tune-failed]"); return [n.firstChild.textContent, n.scrollWidth <= n.clientWidth]; })()`); };
-    assert.deepStrictEqual([await failedIn(480), await failedIn(1240)], [[`The tune failed: ${TUNE_FAIL}. `, true], [`The tune failed: ${TUNE_FAIL}. `, true]]);
+    await press("tune-go");
+    await page.until(`${at("tune-words")}.classList.contains("bad")`, "the failed tune's words");
+    const failedIn = async width => { await page.resize(width, 900); return page.run(`[${WORDS}, ${at("tune-words")}.scrollWidth <= ${at("tune-words")}.clientWidth, ${at("tune-go")}.disabled]`); };
+    assert.deepStrictEqual([await failedIn(480), await failedIn(1240)], [[`The tune failed: ${TUNE_FAIL}.`, true, false], [`The tune failed: ${TUNE_FAIL}.`, true, false]]);
     delete process.env.FAKE_TUNE_FAIL;
-    await page.run(`document.querySelector("[data-name=tune-done]").click()`);
     process.env.KEYHOLE_TEST_BATTERY = "1";
-    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
-    await page.until(`document.querySelector(".tune-said.bad")?.textContent === "Not tuned: this PC runs on its battery: plug it in first, then tune (on the battery the GPU's clocks are not those it runs at plugged in)."`, "the refusal on the battery");
+    await press("tune-go");
+    await page.until(`${WORDS} === "Not tuned: this PC runs on its battery: plug it in first, then tune (on the battery the GPU's clocks are not those it runs at plugged in)."`, "the refusal on the battery");
     process.env.KEYHOLE_TEST_BATTERY = "0";
     await page.run(clickText(".place", "Engine"));
     await page.until(`${field("start")}`, "the Start page after the tune");
@@ -552,7 +608,7 @@ try {
     // ellipsis where it must be.
     const OVER = `(() => { const kids = [...document.querySelector(".top").children].filter(e => e.getClientRects().length && e.getBoundingClientRect().width).map(e => e.getBoundingClientRect());
         return kids.some((r, i) => i && r.left < kids[i - 1].right - 0.5); })()`;
-    for (const width of [1100, 1050, 1000]) { await page.resize(width, 900); assert.strictEqual(await page.run(OVER), false, `the top bar at ${width} pixels`); }
+    for (const width of [1240, 1201, 1150, 1100, 1081, 1050, 1000]) { await page.resize(width, 900); assert.strictEqual(await page.run(OVER), false, `the top bar at ${width} pixels`); }
     await page.resize(1240, 900);
     assert.deepStrictEqual((await page.run(SPREAD)).map((t, i) => [/^VRAM 3,589( · [\d,]+ at 32k full)?$/, /^RAM 8,642 · \d+ GB locked$/, /^Drive 12,345( · .+)?$/][i].test(t)), [true, true, true]); // this load's own line
     // On the Engine screen the right bar folds away while the engine runs, so the middle of the window is about 1,000
@@ -570,6 +626,18 @@ try {
     assert.deepStrictEqual(await page.run(`[document.activeElement === ${field("folder")}, ${field("folder")}.value]`), [true, "D:\\half typed"]);
     await page.run(`(() => { const f = ${field("folder")}; f.value = f.title; f.blur(); })()`);
     await page.click("Cancel");
+    // With the engine serving, the Benchmark tab says that it stops first; while it writes a reply, that the reply goes with it, and Tune asks before it does so.
+    await page.run(clickText(".place", "Benchmark"));
+    await pick("benchmark-file", "qwen4-35b-iq4xs");
+    const writing = busy => page.run(`import("/ui/page.js").then(({ page, redraw }) => { page.state.busy = ${busy}; redraw.screens(); })`);
+    await writing(true);
+    assert.deepStrictEqual(await page.run(`[${at("benchmark-go")}.textContent, ${NOTE}[1]]`), ["Stop the engine and measure", "A reply is being written: it stops with the engine."]);
+    await press("tune-go");
+    assert.deepStrictEqual(await page.run(`[${WORDS}, ${ASKED}, document.activeElement.dataset.name]`), ["A reply is being written: the engine stops for the tune, and the reply with it.", "Stop it and go on|Cancel||", "tune-yes"]);
+    await press("tune-cancel");
+    await writing(false);
+    assert.deepStrictEqual(await page.run(`[${WORDS}, ${NOTE}[1]]`), ["Not tuned yet: a tune of a few minutes may make it faster. The engine stops for a tune and starts again after.", "Download the drafting head on the Models page."]);
+    await page.run(clickText(".place", "Engine"));
     await page.click("Stop");
     await page.until(`document.querySelector(".top-state .state").textContent === "Not running" && ${field("start")}?.textContent === "Start"`, "the stop");
     // The load is kept for this PC: the next Start page shows it for the same choices. The drive's slow figure is not
@@ -793,7 +861,7 @@ try {
     assert.strictEqual(await page.run(`document.querySelector("details.advanced").open`), false);
     await page.run(`(() => { const f = ${field("settings-filter")}; f.value = "vram"; f.dispatchEvent(new Event("input")); })()`);
     await page.key("Escape");
-    assert.deepStrictEqual(await page.run(`[${field("settings-filter")}.value, document.querySelector(".screen").hidden, document.querySelectorAll(".settings-screen .setting[hidden]").length, document.querySelectorAll(".settings-screen mark").length]`), ["", false, 0, 0]);
+    assert.deepStrictEqual(await page.run(`[${field("settings-filter")}.value, document.querySelector(".screen").hidden, document.querySelectorAll(".settings-screen .setting[hidden]:not([data-elsewhere])").length, document.querySelectorAll(".settings-screen mark").length]`), ["", false, 0, 0]);
     await page.run(`(() => { ${field("settings-filter")}.blur(); document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true })); })()`);
     assert.strictEqual(await page.run(`document.activeElement.dataset.name`), "settings-filter");
     await page.run(`(() => { const f = ${field("settings-filter")}; f.value = "no setting has these"; f.dispatchEvent(new Event("input")); })()`);

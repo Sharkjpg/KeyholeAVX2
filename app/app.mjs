@@ -439,11 +439,11 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads) }, flags: given.flags, extra,
             ramDefault: auto.ram, ramSet: given.env.KEYHOLE_RAM_GB != null };
     };
-    const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
+    const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || tunes.busy(), vars: measured });
     // "Tune for this card" (tune.mjs): the engine's tune of a start's file with its files, flags and switches as "Measure
     // this PC" runs it (a context of 32,768, no LoRA adapter), with the engine stopped; and each file's tune as a load
-    // would take it, from `engine inspect`, for the Start page and the Settings screen. Its shapes are of exact mode's kernels:
+    // would take it, from `engine inspect`, for the Start page and the Benchmark tab. Its shapes are of exact mode's kernels:
     // it runs without Faster reading, which has its own.
     const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
     const tunes = tuner({ root: repo, engine, folder: modelsFolder, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
@@ -739,7 +739,6 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 return {};
             },
             "POST /api/app/bench-stop": async () => { await bench.stop(); return {}; },
-            "POST /api/app/bench-save": () => ({ file: bench.save() }),
             // Tune for this card (tune.mjs), or with `check` its saved tune judged again. An engine that runs is stopped
             // first where the person's click asks for it (`stop`), and started again after with the file, mode, folder and
             // model of one's own it ran, and the effort and context the settings say then (a start, which the settings

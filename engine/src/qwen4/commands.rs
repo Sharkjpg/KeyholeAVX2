@@ -882,6 +882,8 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     let keep = follow.as_ref().is_some_and(|f| !f.logits.is_empty()) || file("--save").is_some(); // every token's logits
     let number = |name: &str| args.iter().position(|a| a == name).map(|i| args[i + 1].parse::<f64>().unwrap_or_else(|_| panic!("{name} needs a number")));
     let mut sampler = crate::sampling::Sampler::new(number("--temperature"), number("--top-p"), number("--top-k").map(|k| k as usize), number("--seed").map_or(1, |s| s as u64));
+    progress::begin(); // KEYHOLE_PROGRESS: what the run tells of itself while it goes on
+    let mut text = progress::Text::of(Path::new(&args[1]))?;
     let mut m = open_budget(args, warm, ctx.max(prompt.len() + tokens), prompt.len().min(MAX), None)?; // room for the prompt in one batch
     m.sampled = (!sampler.greedy()).then_some(false); // the head's floor where the tokens are drawn (`floor`): not a call
     if keep {
@@ -898,6 +900,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
         m.ram_settled()?;
         println!("  RAM's other {filled} experts read in {:.2} s, before the prompt (KEYHOLE_RAM_FILL)", filling.elapsed().as_secs_f64());
     }
+    progress::loaded(m.experts, m.used, || m.held_by_layer());
     let t0 = Instant::now();
     // KEYHOLE_READS=N,N,...: the prompt's last tokens as reads of their own after the rest, N tokens each in the
     // order given, each timed: a session's reads of those sizes at the depth the rest leaves. KEYHOLE_READS=@KINDS.bin
@@ -1006,6 +1009,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     let mut learned: Vec<u16> = m.routed.iter().filter(|_| written_only.is_none()).map(|&e| e as u16).collect();
     let (prompt_s, prompt_stats) = (t0.elapsed().as_secs_f64(), std::mem::take(&mut m.stats));
     let after_prompt = m.kvram_report(); // KEYHOLE_KVRAM: the caches' counts the prompt leaves, beside the run's at its end
+    progress::read(prompt.len(), prompt_s, &prompt_stats, || m.held_by_layer());
     let t0 = Instant::now();
     // Each token is chosen from the logits after the one before it, then run (`write`: a step,
     // or with --head a pass that may run several); the last is run as the others are.
@@ -1036,7 +1040,7 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
     const FIRSTS: [usize; 3] = [1, 10, 50];
     let mut firsts: Vec<(usize, f64, usize, usize)> = vec![];
     while run < tokens {
-        let token = written[run];
+        let (token, newest) = (written[run], written.len());
         let traced = foresight.as_ref().map(|_| (m.vram_held(), m.pos)); // VRAM's experts as the pass begins
         if greedy {
             m.write_most_likely(token, &mut |best| {
@@ -1067,8 +1071,16 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             let s = &m.stats;
             firsts.push((run, t0.elapsed().as_secs_f64(), s.from_vram, s.from_vram + s.from_ram + s.from_ssd));
         }
+        if let Some(text) = text.as_mut().filter(|_| run < tokens) {
+            let reply = progress::Reply { tokens: run, of: tokens, passes: m.turn[5], seconds: t0.elapsed().as_secs_f64(), written: &written, newest };
+            progress::wrote(reply, false, text, &m.stats, || m.held_by_layer());
+        }
     }
     let written_s = t0.elapsed().as_secs_f64();
+    if let Some(text) = &mut text {
+        let reply = progress::Reply { tokens, of: tokens, passes: m.turn[5], seconds: written_s, written: &written, newest: written.len() };
+        progress::wrote(reply, true, text, &m.stats, || m.held_by_layer());
+    }
     if let Some(f) = foresight.take() {
         f.finish()?;
         m.record = false;
@@ -1120,7 +1132,10 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             }
         }
     }
-    let vocab = gguf::read(Path::new(&args[1]))?.tokens;
+    let vocab = match text {
+        Some(text) => text.vocab,
+        None => gguf::read(Path::new(&args[1]))?.tokens,
+    };
     println!("--- prompt\n{}\n--- written\n{}\n---", gguf::text(&vocab, &prompt), gguf::text(&vocab, &written));
     println!("written: {written:?}");
     let how = if m.batch_max == 1 { "one token at a time".to_string() } else { format!("in batches of up to {}", m.batch_max) };

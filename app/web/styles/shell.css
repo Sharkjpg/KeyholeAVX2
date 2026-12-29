@@ -85,12 +85,14 @@ body.no-side .side { display: none; }
     body.show-rail .rail { display: flex; position: fixed; top: var(--top); left: 0; bottom: 0; width: var(--rail); z-index: 5; box-shadow: var(--shadow); }
     .running-chip { display: none; }
 }
-@media (max-width: 900px) { .top .claude-words { display: none; } } /* the terminal's sign alone, its words in its title */
+@media (max-width: 1200px) { .top .claude-words { display: none; } } /* the terminal's sign alone, its words in its title */
 /* A narrow window: the places by their signs, their words for a screen reader alone. */
 @media (max-width: 1080px) {
     .place { padding: 0 9px; }
     .place-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
+@media (max-width: 560px) { .top { gap: 6px; padding: 0 8px; } .place { padding: 0 7px; } }
+@media (max-width: 510px) { .top-state:has(.rate:not(:empty)) .state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); } } /* the lamp and the speed; the word for a screen reader */
 .top .menu, .top .side-toggle { display: none; }
 /* The folds (ui/top.js), each where its bar is beside the chat: the left from 761 pixels on (below, the menu's button
    has its place), the right from 1,101 on (below, the side bar's button); pressed while its bar is folded. */

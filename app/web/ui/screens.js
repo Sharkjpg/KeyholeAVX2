@@ -1,6 +1,7 @@
-// Which screen is shown over the chat: none (the chat), the engine (its start, or what it does), the models, or the
-// settings. They are the app's, shown when the host owns the engine (node app/main.mjs --app). With no engine running
+// Which screen is shown over the chat: none (the chat), the engine (its start, or what it does), the models, the
+// benchmark, or the settings. They are the app's, shown when the host owns the engine (node app/main.mjs --app). With no engine running
 // and nothing said yet, the engine's screen is the one that opens. Esc goes back to the chat.
+import { drawBenchmark } from "../screens/benchmark.js";
 import { answered, chosenWord, drawEngine } from "../screens/engine.js";
 import { drawModels } from "../screens/models.js";
 import { drawSettings } from "../screens/settings.js";
@@ -41,6 +42,7 @@ export function drawScreens() {
     redraw.top?.(); // the pane steps aside for a screen, and the folds it held wait no longer
     if (shown === "engine") drawEngine(screen);
     else if (shown === "models") drawModels(screen);
+    else if (shown === "benchmark") drawBenchmark(screen);
     else if (shown === "settings") drawSettings(screen, chosenWord());
 }
 redraw.go = go;

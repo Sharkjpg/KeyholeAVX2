@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// "Measure this PC" (the Engine page, docs/app.md): the README's own measurement of a file of Qwen4-35B-A3B or NemoChonk-Nano on this PC, in
+// "Measure this PC" (the Benchmark tab, docs/app.md): the README's own measurement of a file of Qwen4-35B-A3B or NemoChonk-Nano on this PC, in
 // one click, and a report of it to share. Three runs of the engine's `run`, the file as the app starts it at a context of
 // 32,768 (app/engine/modes.mjs, with this PC's settings: its RAM, its models' folder, its switches): the code prompt's
 // reply of 3,000 tokens, after the prompt's 1,354 tokens are read (the README's writing), then a tool's result: 1,200
@@ -12,7 +12,8 @@
 // this PC and one change where the numbers back one (app/bench/verdict.mjs), from what the same runs print and the VRAM
 // other programs held before them. It holds no path and no name of the person's, and the app sends it nowhere: Share
 // opens GitHub's form for a new issue with it filled in, for the person to read and send. Each result is kept on this PC
-// (app/bench/history.mjs), and the card says what the last one gave and what changed since.
+// (app/bench/history.mjs), and the tab shows what the last one gave and what changed since. While a run goes on its engine
+// tells how far it is, which the tab shows as it comes (app/bench/progress.mjs).
 //
 //   node app/bench.mjs [WORD] [--models DIR]    the same from a terminal (WORD: qwen4-35b-iq4xs unless another is
 //                                               given; DIR: Keyhole's models folder unless another is given)
@@ -22,13 +23,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DATA, KEYHOLE, engineExe, fold } from "./common.mjs";
-import { ISSUES, issueForm } from "./issue.mjs";
 import { cause } from "./engine/ended.mjs";
 import { take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
-import { history, since } from "./bench/history.mjs";
+import { cardsOf } from "./bench/cards.mjs";
+import { history, newest, shows, since } from "./bench/history.mjs";
 import { detail } from "./bench/lines.mjs";
+import { merged, paced, toldOf } from "./bench/progress.mjs";
 import { TOKENS, measured, testOf } from "./bench/tests.mjs";
 import { verdict } from "./bench/verdict.mjs";
 import { where } from "./bench/where.mjs";
@@ -38,6 +40,7 @@ import { STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
 import { watch } from "./pc.mjs";
 import { VERSION } from "./version.mjs";
+import { ISSUES } from "./web/issue.js";
 import NUMBERS from "./numbers.json" with { type: "json" };
 
 export const CTX = 32768, WRITTEN = TOKENS.written, PIECE = 300, LONG_TOKENS = TOKENS.long;
@@ -48,6 +51,10 @@ export const PROMPT = testOf("").code, TOOL = testOf("").tool;
 export const LONG = testOf("").long;
 const refuse = (status, words) => Object.assign(new Error(words), { status });
 const UNDER_WAY = ["waiting", "writing", "reading", "long"];
+/** How often at most the page is told how far a run is, in ms. */
+const EVERY = 100;
+/** The load's line where the engine reads long prompts in 16 bits: Faster reading (engine/src/qwen4/room.rs, `rounding`). */
+const READS16 = /^\s*long prompts are read in 16 bits/;
 
 /** The reference PC's numbers (app/numbers.json, which the README and docs/ take theirs from too): each file as the app starts it, with the
  *  release whose engine was measured (`version`), the writing the faster of two runs. `writing`, `pass` (tokens a pass), `prompt` (its
@@ -63,14 +70,14 @@ const MEASURED = measured(Object.keys(REFERENCE.words));
 export const OWN_PREFIX = "own:";
 export const ownWord = p => `${OWN_PREFIX}${p.id}`;
 
-/** Those whose files are in the models' folder `models`, as { word, file, reference }; then the files of one's own
+/** Those whose files are in the models' folder `models`, as { word, file, reference, layers, experts }; then the files of one's own
  *  (`owns`: the settings' `own`, app/web/screens/own.js) that are Qwen4-35B-A3B's by their last check and whose model
- *  file is there, as { word: "own:ID", file: their name, reference: false, own: true }. One of those is measured as a
+ *  file is there, as { word: "own:ID", file: their name, reference: false, own: true, ... }. One of those is measured as a
  *  start of it runs (app/engine/modes.mjs, `ownPlan`), and its report says that it does not compare with the table's. */
 export const measurable = (models, owns = []) => [
     ...MEASURED.filter(s => s.file.shards.every(sh => present(models, s.file, sh))).map(s => ({ word: s.word, file: s.file.id, reference: !!REFERENCE.words[s.word] })),
     ...owns.filter(p => p.family === "Qwen4-35B-A3B" && !!p.model && fs.existsSync(p.model)).map(p => ({ word: ownWord(p), file: p.name, reference: false, own: true })),
-];
+].map(f => { const { layers, experts } = testOf(f.word); return { ...f, layers, experts }; });
 
 /** The engine's arguments for a `run` of `prompt` writing `tokens`, from a start's (plan's) arguments for `serve`: the
  *  model and its warm-up, the prompt, then the start's flags without the vision file (a run reads no picture) and
@@ -86,14 +93,14 @@ export function runArgs(args, prompt, tokens, batch = 0) {
 
 /** What a run printed: the experts in VRAM at its load, the prompt's tokens and rate, the reply's tokens and rate, and
  *  the tokens a pass where drafts were checked (Qwen4-35B-A3B's by its head; NemoChonk-Nano's by its head or copied from the context, which its line does
- *  not tell apart). Null where a line is missing. */
+ *  not tell apart), with the passes and the drafts made and kept. Null where a line is missing. */
 export function parse(text) {
     const loaded = text.match(/^loaded in [\d.]+ s: (\d+) experts in VRAM/m);
     const prompt = text.match(/^prompt, in batches of up to \d+: (\d+) tokens in [\d.]+ s = ([\d.]+) tok\/s/m);
     const written = text.match(/^written: (\d+) tokens in [\d.]+ s = ([\d.]+) tok\/s/m);
-    const pass = text.match(/^\s*(?:with the head: )?\d+ passes, ([\d.]+) tokens a pass/m);
+    const pass = text.match(/^\s*(?:with the head: )?(\d+) passes, ([\d.]+) tokens a pass(?:; (\d+) drafts made, (\d+) kept)?/m);
     return { vram: loaded ? +loaded[1] : null, prompt: prompt ? { tokens: +prompt[1], rate: +prompt[2] } : null,
-        written: written ? { tokens: +written[1], rate: +written[2] } : null, pass: pass ? +pass[1] : null };
+        written: written ? { tokens: +written[1], rate: +written[2] } : null, pass: pass ? +pass[2] : null, drafts: pass?.[3] ? { passes: +pass[1], made: +pass[3], kept: +pass[4] } : null };
 }
 
 const num = (n, places = 1) => (n == null ? "–" : n.toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places }));
@@ -113,8 +120,8 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
 /** The report of a measurement `got` ({ writing, pass, prompt, vram, tool, long }) of the start `word` on this PC `pc`, with
  *  the RAM it locked for experts (`ram`, GB), `extra` (the settings it ran with beyond the app's own), `why` (the lines
  *  of where the time goes, app/bench/where.mjs) and `shapes` (the kernel shapes its load took, app/tune/shapes.mjs: tuned,
- *  checked, built in or the defaults): its title, its text in Markdown, and the link that opens GitHub's form for a new
- *  issue with both filled in. `own`: the name of a file of one's own measured (`measurable`), whose numbers stand beside
+ *  checked, built in or the defaults): its title and its text in Markdown, which the tab's Share fills GitHub's form for a new
+ *  issue with (app/web/issue.js). `own`: the name of a file of one's own measured (`measurable`), whose numbers stand beside
  *  no reference and which the report says do not compare with the table's; never its path. `headless`: NemoChonk-Nano's reply was
  *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so. `fast`: measured with
  *  Faster reading, which the title and the text say, for the reference PC's numbers are exact mode's. */
@@ -143,7 +150,7 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         `- The reference PC: ${REFERENCE.pc}${ref ? `, Keyhole ${ref.version}` : ""} (docs/benchmarks.md)${fast ? ", in exact mode" : ""}`,
         ...(why.length ? ["", "**Where the time goes**, from the same runs:", "", ...why.map(line => `- ${line}`)] : []),
     ].join("\n");
-    return { title, text, url: issueForm("benchmark.md", title, [text]).url };
+    return { title, text };
 }
 
 /** The VRAM other programs hold now, in bytes: what every program holds of the GPU, less what this process holds, from one
@@ -182,23 +189,31 @@ function headlessOf(pass, made, own, env, nemo) {
  *  ramSet }; a file of one's own by its word, "own:ID"), `env(vars)` the process's environment for them,
  *  `pc()` this PC's parts (app/pc.mjs), `running()` whether the engine serves now, `others()` the VRAM other programs
  *  hold now (`othersNow`), `kept` the file the results are kept in (null: none kept); `tell()` and `say(line)` as the
- *  app's. */
-export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, owns = () => [], vars, env = v => ({ ...process.env, ...v }), pc = () => null, running = () => false, others = () => othersNow(engine), kept = null, tell = () => {}, say = () => {} }) {
-    // job: { word, file, state, since, step, stepSince, error, got, report, saved, verdict, where, before, changed, abort }:
-    // `verdict` the verdict ({ limit, line, change }), `where` the lines of where the time goes, `before` the result kept
-    // last for the same start before this one, `changed` what changed since it (history.mjs `since`). While a run is under way
-    // (state "writing", "reading" or "long"), `step` says what its engine does, as far as what it prints says: "loading" the
-    // model until its line "loaded in", then "running" (the prompt read, and the reply written), and `stepSince` when
-    // that began. The engine's run prints nothing more until its end.
+ *  app's, and `far(live)` told how far the run under way is, ten times a second at most, where `tell()` has the page draw
+ *  the whole app anew. */
+export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, owns = () => [], vars, env = v => ({ ...process.env, ...v }), pc = () => null, running = () => false, others = () => othersNow(engine), kept = null, tell = () => {}, far = () => {}, say = () => {} }) {
+    // job: { word, file, own, asked, fast, version, state, since, holder, step, stepSince, live, error, got, drafts, runs, experts, verdict, report, before, changed, abort }.
+    // A measurement's figures fill in run by run, in the form in which its result is kept (history.mjs): `got` the headline numbers, `drafts` the
+    // passes and the drafts made and kept, `runs` a token's milliseconds and where its experts were picked from in each run (writing, tool, long),
+    // `experts` how many of each layer VRAM and RAM hold as the reply ends (null: an engine that does not say); then `verdict` ({ limit, line, change })
+    // and `report`. `before` is the result kept last for the same start before this one, `changed` what changed since it (`since`). `holder` is the job
+    // that holds the rig while this one waits for it. `asked`: Faster reading was asked for, and `fast`: the engine reads so, by its own word at the first
+    // load (as asked until then; a card that cannot reads exactly). While a run is under way (state "writing", "reading" or "long"), `step` says what its engine
+    // does: "loading" the model until its line "loaded in", then "running" (the prompt read, and the reply written), `stepSince` when that began, and
+    // `live` how far it is, as the engine tells it (bench/progress.mjs; null where it does not).
     let job = null, under = Promise.resolve();
     const results = history(kept);
     const busy = () => !!job && UNDER_WAY.includes(job.state);
-    // `last`: the result kept last for each file that can be measured, for the card before a measurement.
+    const live = paced(() => { if (busy() && job.live) far(job.live); }, EVERY);
+    /** Whether a start of `word` asks for Faster reading now: by the setting, or by the variable in the app's own environment. */
+    const asks = word => !testOf(word).nemo && (vars(word).env.KEYHOLE_READ16 ?? process.env.KEYHOLE_READ16) === "1";
+    // `last`: the result kept last for each file that can be measured, of the kind that a measurement now would be (`fast`: Faster reading is asked for);
+    // `cards`: what other PCs gave for it.
     const view = () => {
-        const files = measurable(folder(), owns());
-        return { files, last: Object.fromEntries(files.map(f => [f.word, results.last(f.word, testOf(f.word).edition)]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
-            job: job && { word: job.word, file: job.file, own: job.own, state: job.state, since: job.since, step: job.step, stepSince: job.stepSince, error: job.error, got: job.got,
-                ref: REFERENCE.words[job.word] ?? null, report: job.report, saved: job.saved, verdict: job.verdict, where: job.where, before: job.before, changed: job.changed, lastTime: lastTime(job) } };
+        const files = measurable(folder(), owns()).map(f => ({ ...f, ...(asks(f.word) && { fast: true }) })), parts = pc(), entries = results.all();
+        return { files, last: Object.fromEntries(files.map(f => [f.word, newest(entries, f.word, testOf(f.word).edition, e => shows(e, !!f.fast))]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
+            cards: Object.fromEntries(files.map(f => [f.word, cardsOf(f.word, parts)])),
+            job: job && (({ abort, before, ...told }) => ({ ...told, before: before && { at: before.at, got: before.got }, lastTime: lastTime(job) }))(job) };
     };
 
     /** Begins a measurement of `word`: refused while one is under way, while the engine serves, or where its files are
@@ -210,7 +225,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
         if (running()) throw refuse(409, "the engine is running: stop it first");
         if (!measurable(folder(), owns()).some(m => m.word === word)) throw refuse(409, own ? `${own.name} is not Qwen4-35B-A3B's by its last check, or its file is not there` : `${s.file.id} is not downloaded`);
         const abort = new AbortController();
-        job = { word, file: own ? own.name : s.file.id, own: !!own, state: "waiting", since: Date.now(), step: "", stepSince: 0, error: "", got: null, report: null, saved: "", verdict: null, where: [], before: null, changed: null, abort };
+        job = { word, file: own ? own.name : s.file.id, own: !!own, asked: asks(word), fast: asks(word), version: VERSION, state: "waiting", since: Date.now(), holder: "", step: "", stepSince: 0, live: null, error: "", got: {}, drafts: null, runs: {}, experts: null, verdict: null, report: null, before: null, changed: null, abort };
         tell();
         under = run(word, abort, own);
         return under;
@@ -225,8 +240,29 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     };
     /** A step of the run under way, told to the page. */
     const step = name => { [job.step, job.stepSince] = [name, Date.now()]; tell(); };
-    /** What a run's engine prints, a line at a time: its load's end. */
-    const heard = line => { if (job.step === "loading" && /^loaded in [\d.]+ s:/.test(line)) step("running"); };
+    /** What a run's engine prints, a line at a time: its load's end, and whether it takes Faster reading where that was asked for. */
+    const heard = line => {
+        if (job.step === "loading" && /^loaded in [\d.]+ s:/.test(line)) step("running");
+        const fast = READS16.test(line) || (job.fast && !/^\s*KEYHOLE_READ16=1 is not taken/.test(line));
+        if (fast !== job.fast) { job.fast = fast; tell(); }
+    };
+    /** A run's figures of a token: as its engine told them at the end (`told`), else from the lines it ends with (`part`, bench/lines.mjs). */
+    const figures = (told, part) => ({ ms: told?.ms ?? (part?.ms ? { gpu: part.ms.gpu, cpu: part.ms.cpu, drive: part.ms.ssd } : null), from: told?.from ?? (part?.reads ? { vram: part.reads.vram, ram: part.reads.ram, drive: part.reads.ssd } : null) });
+
+    /** A run of the measurement, `state` its word: the engine's `args`, and what it printed, with its figures as they were at the end of its prompt
+     *  (`read`) and of its reply (`written`) where it tells them. The few tokens that a run writes behind the prompt it measures are not told. */
+    async function measure(state, args, envs, abort, rig) {
+        const ends = {};
+        Object.assign(job, { state, since: Date.now(), live: null });
+        step("loading");
+        const text = await engineRun(args, envs, abort.signal, rig, heard, told => {
+            if (/^writ/.test(told.at) && state !== "writing") return;
+            job.live = merged(job.live, told);
+            if (told.at === "read" || told.at === "written") ends[told.at] = job.live;
+            live();
+        });
+        return { text, ...ends };
+    }
 
     async function run(word, abort, own) {
         let rig = null;
@@ -234,41 +270,40 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
         try {
             const v = vars(word), made = plan(own ? { own } : word, v.env, root, v.flags);
             if (made.error) throw new Error(made.error);
-            rig = await take(root, { signal: abort.signal, what: "measure this PC" });
+            rig = await take(root, { signal: abort.signal, what: "measure this PC", told: who => { job.holder = who; tell(); } });
             if (!rig) throw new Error("stopped");
+            job.holder = "";
             // Other programs' VRAM, read once before the first engine starts (a fraction of a second): not in the runs.
             const otherVram = await Promise.resolve(others()).catch(() => null);
             if (abort.signal.aborted) throw new Error("stopped");
             say(`bench: ${job.file}, the code reply of ${WRITTEN} tokens, then a tool's result in pieces of ${PIECE}, then a long read of ${LONG_TOKENS} tokens${otherVram != null ? `; other programs hold ${(otherVram / 1e9).toFixed(1)} GB of VRAM` : ""}`);
-            [job.state, job.since] = ["writing", Date.now()];
-            step("loading");
             const runEnv = env({ ...v.env, ...made.env });
-            const first = await engineRun([...runArgs(made.args, path.join(root, test.code), WRITTEN), ...test.draw], runEnv, abort.signal, rig, heard), a = parse(first);
+            const first = await measure("writing", [...runArgs(made.args, path.join(root, test.code), WRITTEN), ...test.draw], runEnv, abort, rig), a = parse(first.text), write = detail(first.text);
             if (!a.written || !a.prompt) throw new Error("the engine's run did not say how fast it wrote");
-            [job.state, job.since] = ["reading", Date.now()];
-            step("loading");
-            const second = await engineRun(runArgs(made.args, path.join(root, test.tool), 32, PIECE), runEnv, abort.signal, rig, heard), b = parse(second);
+            Object.assign(job, { got: { writing: a.written.rate, pass: a.pass, prompt: a.prompt.rate, vram: a.vram }, drafts: a.drafts, runs: { writing: figures(first.written, write.written) },
+                experts: first.written?.vram ? { each: first.written.each, vram: first.written.vram, ram: first.written.ram } : null });
+            const second = await measure("reading", runArgs(made.args, path.join(root, test.tool), 32, PIECE), runEnv, abort, rig), b = parse(second.text), read = detail(second.text);
             if (!b.prompt) throw new Error("the engine's run did not say how fast it read");
-            [job.state, job.since] = ["long", Date.now()];
-            step("loading");
-            const third = await engineRun(runArgs(made.args, path.join(root, test.long), 2), runEnv, abort.signal, rig, heard), c = parse(third);
+            Object.assign(job, { got: { ...job.got, tool: b.prompt.rate }, runs: { ...job.runs, tool: figures(second.read, read.prompt) } });
+            const third = await measure("long", runArgs(made.args, path.join(root, test.long), 2), runEnv, abort, rig), c = parse(third.text);
             if (!c.prompt) throw new Error("the engine's run did not say how fast it read the long prompt");
-            const got = { writing: a.written.rate, pass: a.pass, prompt: a.prompt.rate, vram: a.vram, tool: b.prompt.rate, long: c.prompt.rate };
-            const limits = limitsOf(made.args, v), parts = pc(), card = parts?.gpu?.bytes ?? null, write = detail(first), read = detail(second);
+            const got = { ...job.got, long: c.prompt.rate }, runs = { ...job.runs, long: figures(third.read, detail(third.text).prompt) };
+            const limits = limitsOf(made.args, v), parts = pc(), card = parts?.gpu?.bytes ?? null;
             // An integrated GPU's bytes are the driver's budget of the PC's RAM (app/pc.mjs), other programs' part out of it
             // already: the rules on a card's own memory are not for it.
             const shared = parts?.gpu?.integrated === true;
-            const headless = headlessOf(a.pass, made, own, v.env, test.nemo), fast = /^\s*long prompts are read in 16 bits/m.test(first); // Faster reading, where the card can
+            const headless = headlessOf(a.pass, made, own, v.env, test.nemo), fast = first.text.split("\n").some(line => READS16.test(line)); // Faster reading, by the engine's own word
             const told = verdict({ got, ref: REFERENCE.words[word] ?? null, write, card: shared ? null : card, others: shared ? null : otherVram, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
             const why = where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
-            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(test.edition && { edition: test.edition }), ...(fast && { fast }), got, limit: told.limit };
+            const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast });
+            const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(test.edition && { edition: test.edition }), ...(fast && { fast }), ...(!fast && job.asked && { asked: true }),
+                got, drafts: job.drafts, runs, experts: job.experts, limit: told.limit, verdict: told, report: shown };
             const before = results.last(word, test.edition, fast);
             try { results.add(entry); } catch (e) { say(`bench: the result was not kept (${e.code ?? e.message})`); }
-            Object.assign(job, { state: "done", since: Date.now(), step: "", got, verdict: told, where: why, before, changed: since(entry, before),
-                report: report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: shapesOf(first, runEnv), own: own?.name ?? null, headless: !!headless, fast }) });
+            Object.assign(job, { state: "done", since: Date.now(), step: "", live: null, fast, got, runs, verdict: told, before, changed: since(entry, before), report: shown });
             say(`bench: ${job.file} wrote ${got.writing} tok/s (${got.pass ?? "?"} tokens a pass), read the prompt at ${got.prompt}, the pieces at ${got.tool}, the long prompt at ${got.long}; ${got.vram} experts in VRAM. ${told.line}`);
         } catch (e) {
-            Object.assign(job, { state: abort.signal.aborted ? "stopped" : "error", since: Date.now(), step: "", error: abort.signal.aborted ? "" : e.message });
+            Object.assign(job, { state: abort.signal.aborted ? "stopped" : "error", since: Date.now(), step: "", live: null, error: abort.signal.aborted ? "" : e.message });
             say(`bench: ${abort.signal.aborted ? "stopped" : `failed: ${e.message}`}`);
         } finally {
             rig?.release();
@@ -277,23 +312,24 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     }
 
     /** One run of the engine; resolves with what it printed, rejects with why it ended (engine/ended.mjs). `heard(line)` has
-     *  each line of its output and its errors as it comes. As the app's engine is (engine/serve.mjs), a stop asks it first
+     *  each line of its output and its errors as it comes, `far(told)` what it tells of its progress, which is not part of
+     *  what it printed. As the app's engine is (engine/serve.mjs), a stop asks it first
      *  through its stop file, so that it leaves the GPU nothing to wait on, and ends it 3 s later if it is still there;
      *  its watcher does the same if this process is gone, and frees the rig held for it (`rig`). */
-    function engineRun(args, envs, signal, rig, heard = () => {}) {
+    function engineRun(args, envs, signal, rig, heard, far) {
         return new Promise((resolve, reject) => {
             const file = stopFile(path.join(root, "results", "cache"), "bench");
-            const child = spawn(engine[0], [...engine.slice(1), ...args], { cwd: root, env: { ...envs, KEYHOLE_STOP: file }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+            const child = spawn(engine[0], [...engine.slice(1), ...args], { cwd: root, env: { ...envs, KEYHOLE_PROGRESS: "1", KEYHOLE_STOP: file }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
             const ended = new Promise(done => child.on("close", done).on("error", done));
             ended.then(() => fs.rmSync(file, { force: true }));
             watched(child, file, rig);
             let out = "", err = "";
             const stop = () => ask(child, file, ended);
             signal.addEventListener("abort", stop, { once: true });
-            // Each stream's lines as they come: a piece may end in the middle of one, which waits for its end.
-            const lines = () => { let part = ""; return chunk => { const all = (part + chunk).split(/\r?\n/); part = all.pop(); for (const line of all) heard(line); }; };
-            const [outLine, errLine] = [lines(), lines()];
-            child.stdout.setEncoding("utf8").on("data", chunk => { out += chunk; outLine(chunk); });
+            // Each stream's lines as they come: a piece may end in the middle of one, which waits for its end (`null`: the stream's).
+            const lines = each => { let part = ""; return chunk => { const all = (part + (chunk ?? "")).split(/\r?\n/); part = chunk === null ? "" : all.pop(); all.forEach(each); }; };
+            const outLine = lines(line => { const told = toldOf(line); if (told) return far(told); out += `${line}\n`; heard(line); }), errLine = lines(heard);
+            child.stdout.setEncoding("utf8").on("data", outLine).on("end", () => outLine(null));
             // Its errors' stream whole up to 1 MB: the load's lines on it (the matrix units) come first.
             child.stderr.setEncoding("utf8").on("data", chunk => { err = (err + chunk).slice(-(1 << 20)); errLine(chunk); });
             child.on("error", e => { signal.removeEventListener("abort", stop); reject(new Error(`the engine could not be started (${e.code ?? e.message})`)); });
@@ -306,29 +342,17 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
         });
     }
 
-    /** The report written to the Downloads folder (the user's folder where there is none): its path. */
-    function save() {
-        if (job?.state !== "done") throw refuse(409, "no measurement to save yet");
-        const downloads = path.join(os.homedir(), "Downloads"), dir = fs.existsSync(downloads) ? downloads : os.homedir();
-        const at = new Date(job.since), two = n => String(n).padStart(2, "0");
-        const file = path.join(dir, `Keyhole-benchmark-${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}.md`);
-        fs.writeFileSync(file, `# ${job.report.title}\n\n${job.report.text}\n`);
-        job.saved = file;
-        tell();
-        return file;
-    }
-
     /** Stops a measurement under way (its engine ended, the rig freed); resolves once that is done. */
     const stop = () => { job?.abort?.abort(); return under; };
-    return { view, start, stop, busy, save };
+    return { view, start, stop, busy };
 }
 
 const day = at => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-/** A result kept (history.mjs), in a sentence: the card's line before a measurement. */
+/** A result kept (history.mjs), in a sentence. */
 export const keptLine = e => `Last measured ${day(e.at)}: writing ${e.got.writing.toFixed(1)} tok/s (Keyhole ${e.version}${e.fast ? ", Faster reading" : ""}${e.driver ? `, driver ${e.driver}` : ""}).`;
 
-/** The last result kept for the same file before this measurement and what changed since, in a sentence (the card's line
- *  after it, and the terminal's); "" where none was kept. */
+/** The last result kept for the same file before this measurement and what changed since, in a sentence (the terminal's, and the
+ *  tab's behind its share of faster or slower); "" where none was kept. */
 export function lastTime(job) {
     const b = job?.before, c = job?.changed;
     if (!b) return "";

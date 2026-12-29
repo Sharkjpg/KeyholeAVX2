@@ -36,6 +36,7 @@ use crate::mistral::PICTURE;
 use crate::model::{Picture, Stay};
 use crate::nemo_kernels::carry::OWN;
 use crate::nemo_kernels::delta::COPIES;
+use crate::progress;
 use crate::report::{Stats, report};
 use crate::store::Store;
 use crate::tiers::Trace;
@@ -546,23 +547,39 @@ fn run(words: &Words) -> io::Result<()> {
     let ctx = (prompt.len() + count).max(words.count("--ctx")?.unwrap_or(0));
     let mut sampler = crate::sampling::Sampler::new(words.number("--temperature")?, words.number("--top-p")?, words.count("--top-k")?, words.count("--seed")?.map_or(1, |s| s as u64))
         .with_min_p(words.number("--min-p")?.unwrap_or(0.0));
+    progress::begin(); // KEYHOLE_PROGRESS: what the run tells of itself while it goes on
+    let mut text = progress::Text::of(words.path(1, "a model")?)?;
     let mut m = words.open(ctx, batch, false, None, words.has("--twin"))?;
     pictured(words, &mut m, &prompt)?;
+    progress::loaded(m.shape.moe.experts, m.shape.moe.used, || m.held_by_stage());
     let t0 = Instant::now();
     let logits = m.batch(&prompt, Rows::Last)?;
     let (read_s, read) = (t0.elapsed().as_secs_f64(), std::mem::take(&mut m.stats));
+    progress::read(prompt.len(), read_s, &read, || m.held_by_stage());
     let (t0, mut written) = (Instant::now(), vec![]);
     let (mut token, mut hash) = (sampler.pick(&logits), words.has("--hash").then_some(0u64));
     while written.len() < count {
+        let newest = written.len();
         m.write(token, &mut |row| {
             written.push(token);
             hash = hash.map(|h| (h ^ record::hash(row.logits, &[])).wrapping_mul(0x100_0000_01b3));
             token = sampler.pick_row(row).0;
             (token, written.len() < count)
         })?;
+        if let Some(text) = text.as_mut().filter(|_| written.len() < count) {
+            let reply = progress::Reply { tokens: written.len(), of: count, passes: m.drafted.passes, seconds: t0.elapsed().as_secs_f64(), written: &written, newest };
+            progress::wrote(reply, false, text, &m.stats, || m.held_by_stage());
+        }
     }
     let seconds = t0.elapsed().as_secs_f64();
-    let vocab = gguf::read(words.path(1, "a model")?)?.tokens;
+    if let Some(text) = &mut text {
+        let reply = progress::Reply { tokens: count, of: count, passes: m.drafted.passes, seconds, written: &written, newest: count };
+        progress::wrote(reply, true, text, &m.stats, || m.held_by_stage());
+    }
+    let vocab = match text {
+        Some(text) => text.vocab,
+        None => gguf::read(words.path(1, "a model")?)?.tokens,
+    };
     if !vocab.is_empty() {
         println!("--- prompt\n{}\n--- written\n{}\n---", gguf::text(&vocab, &prompt), gguf::text(&vocab, &written));
     }
@@ -680,6 +697,38 @@ mod tests {
         Trace::write(&picks, 3, 3, 12, &routing).unwrap();
         assert_eq!(trace("--batch 32").unwrap_err().to_string(), "outside the limits");
         trace("--tokens 50").unwrap();
+    }
+
+    /// What a run tells while it goes on (`progress`): the load, the prompt with the stage it is at, the reply, each once at its end at least,
+    /// in this order and with numbers that agree.
+    #[test]
+    fn a_run_tells_its_progress() {
+        let dir = dir("nemo-progress");
+        let (model, warm, text) = (dir.join("small.gguf"), dir.join("warm.bin"), dir.join("text.bin"));
+        tiny::write(&model, 6, 5);
+        Trace::write(&warm, 3, 3, 12, &(0..36).map(|i| (i * 4 % 12 + i / 9) as u8).collect::<Vec<_>>()).unwrap();
+        std::fs::write(&text, (0..70u32).flat_map(|i| (i * i * 7 % 61).to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let line = words(&format!("run|{}|{}|{}|--tokens|9|--twin|--vram-gb|0.001|--ram-gb|0.004", model.display(), warm.display(), text.display()).replace('|', " "));
+        let told = progress::of(|| command(&line).unwrap());
+        let ats: Vec<&str> = told.iter().map(|t| t.get("at").unwrap().str().unwrap()).collect();
+        let mut parts = ats.clone();
+        parts.dedup();
+        assert_eq!(parts.iter().filter(|&&at| at != "writing").copied().collect::<Vec<_>>(), ["loading", "loaded", "reading", "read", "written"], "{ats:?}");
+        let of = |at: &str| told.iter().rfind(|t| t.get("at").unwrap().str() == Some(at)).unwrap();
+        let numbers = |t: &crate::json::Json, key: &str| match t.get(key) {
+            Some(crate::json::Json::Array(all)) => all.iter().map(|n| n.number().unwrap()).collect::<Vec<_>>(),
+            _ => vec![],
+        };
+        let number = |t: &crate::json::Json, key: &str| t.get(key).unwrap().number().unwrap();
+        for at in ["loading", "loaded", "read", "written"] {
+            let (vram, ram) = (numbers(of(at), "vram"), numbers(of(at), "ram"));
+            assert!(vram.len() == 3 && ram.len() == 3 && vram.iter().zip(&ram).all(|(v, r)| v + r <= 12.0), "{at}: {}", of(at));
+        }
+        assert!(numbers(of("loaded"), "vram").iter().sum::<f64>() > 0.0 && number(of("loaded"), "picks") == 3.0 && number(of("loaded"), "each") == 12.0);
+        let first = told.iter().find(|t| t.get("at").unwrap().str() == Some("reading")).unwrap();
+        assert_eq!((numbers(first, "pieces"), number(first, "tokens"), number(first, "of")), (vec![70.0], 0.0, 70.0));
+        assert_eq!((number(of("read"), "tokens"), number(of("written"), "tokens"), number(of("written"), "of")), (70.0, 9.0, 9.0));
+        assert!((1.0..=9.0).contains(&number(of("written"), "passes")) && of("written").get("ms").is_some() && of("written").get("from").is_some());
     }
 
     /// A long run a step at a time leaves what one at once leaves, on the twin and, where there is one, on the card beside it.

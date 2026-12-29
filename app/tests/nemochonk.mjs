@@ -158,15 +158,12 @@ try {
             "Left out for this mode: Stale steps leave from (Qwen3.8-Flash-Next and Qwen4-35B-A3B only); Drafts a pass (The exact modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only).", "GSQ-RCO-IQ3_XXS is the file for this PC: a token of it seldom waits for the drive. See Models", "5.96%", true]);
     await silent("the Start page");
     await shot("nemo-start");
-    // The Settings: what it takes, the drafting head's switch among it, with no fold of other modes' settings, and its own switches alone;
-    // and "Tune this card", which can be pressed for its file.
+    // The Settings: what it takes, the drafting head's switch among it, with no fold of other modes' settings, and its own switches alone.
     await go("Settings");
     await page.until(`document.querySelector(".settings-screen")`, "the Settings");
     const taken = Object.entries(ADVANCED).filter(([, item]) => (!item.only || item.only.words.includes(WORD)) && item.with !== "saved").map(([key]) => key);
-    assert.deepStrictEqual(await page.run(`[!!document.querySelector(".others"), [...document.querySelectorAll(".setting[data-key]")].map(r => r.dataset.key).filter(k => !["look", "asks", "updates", "mcp", "tune"].includes(k)).sort(), [...${field("switch-name")}.options].map(o => o.value)]`),
+    assert.deepStrictEqual(await page.run(`[!!document.querySelector(".others"), [...document.querySelectorAll(".setting[data-key]")].map(r => r.dataset.key).filter(k => !["look", "asks", "updates", "mcp"].includes(k)).sort(), [...${field("switch-name")}.options].map(o => o.value)]`),
         [false, taken.sort(), ["KEYHOLE_PARK", "KEYHOLE_SAMPLING", "KEYHOLE_SSD_LOG"]]);
-    await page.until(`document.querySelector("[data-name=tune-state]")?.textContent.startsWith("Built-in shapes for this card's family")`, "its file's tune, as the engine says it");
-    assert.deepStrictEqual(await page.run(`["tune-go", "tune-recheck", "tune-forget"].map(name => document.querySelector("[data-name=" + name + "]").disabled)`), [false, true, true]);
     // What a chat kept ready takes, by this model's own bytes a position, its drafting head's among them.
     assert.match(await page.run(`document.querySelector("[data-name=saved-note]").textContent`), /^100,000 tokens ≈ 2\.5 GB on the drive\./);
     // The amounts its settings name are of its own experts: 3,342,336 bytes each in VRAM, as many of each of 28 layers.
@@ -175,6 +172,13 @@ try {
     assert.deepStrictEqual(await page.run(`["ramGb", "vramGb"].map(key => /of the 53 GB file's/.test(document.getElementById("says-" + key).textContent))`), [true, true]);
     await silent("the Settings");
     await shot("nemo-settings");
+    // The Benchmark tab: its file, whose layers are 28, and "Tune this card", which can be pressed for it.
+    await go("Benchmark");
+    await page.until(`document.querySelector("[data-name=tune-words]")?.textContent === "A tune may find faster ones for this card."`, "its file's tune, as the engine says it");
+    assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=benchmark-file]").selectedOptions[0].textContent, /^28 layers /.test(document.querySelector(".benchmark-map").getAttribute("aria-label")), ["tune-go", "tune-recheck", "tune-forget"].map(name => document.querySelector("[data-name=" + name + "]").disabled)]`),
+        ["NemoChonk-Nano-UD-Q4_K_XL", true, [false, true, true]]);
+    await silent("the Benchmark tab");
+    await shot("nemo-benchmark");
     // The Models screen, its model shown.
     await go("Models");
     await page.until(`document.querySelector("[data-name=family-nemochonk]")`, "the Models");

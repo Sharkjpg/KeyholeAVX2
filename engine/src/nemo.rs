@@ -60,6 +60,7 @@ pub use plan::SHORT;
 use crate::gguf::Gguf;
 use crate::nemo_kernels::NONE;
 use crate::nemo_kernels::products::Shapes;
+use crate::progress;
 use crate::report::Stats;
 use crate::store::Store;
 use crate::tiers::{Homes, Recent, Trace};
@@ -179,6 +180,11 @@ impl Nemo {
     fn held(&self, stages: Range<usize>) -> usize {
         let experts = self.shape.moe.experts;
         self.slot[stages.start * experts..stages.end * experts].iter().filter(|&&slot| slot != NONE).count()
+    }
+
+    /// How many experts of each stage VRAM holds now, and how many of the others RAM does; the drafting head's are not among them.
+    fn held_by_stage(&self) -> progress::Held {
+        progress::held(self.shape.stages.len(), self.shape.moe.experts, &self.slot, NONE, |id| self.store.holds(id))
     }
 
     /// Experts that RAM has room for, and whether the system keeps them from being paged out.

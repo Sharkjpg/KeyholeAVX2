@@ -23,6 +23,7 @@ use crate::gpu::Gpu;
 use crate::kquant_kernels::pack_piece;
 use crate::nemo_kernels::NONE;
 use crate::nemo_kernels::products::{self, Weights};
+use crate::progress;
 use crate::report::Stats;
 use crate::server::park::{available, set_aside};
 use crate::store::Store;
@@ -463,7 +464,13 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     let (hot, mut laid) = (hot.collect::<Vec<u32>>(), vec![0; TOGETHER * ledger::largest_expert(&shape) as usize]);
     // The drive goes on with the next ones while these are laid out, or waited for, where RAM has room for both.
     let (some, ahead) = (TOGETHER.min(store.unpinned()), store.unpinned() >= 4 * TOGETHER);
-    let mut parts = hot.chunks(some).peekable();
+    // RAM: those used last that VRAM does not hold, the last of all last. The head's, of which the warm-up says nothing, are behind them,
+    // or its first steps would wait for the drive.
+    let (_, recent) = tiers::plan(warm, 0);
+    let own = (shape.stages.len() * m.experts) as u32..slot.len() as u32;
+    let recent: Vec<u32> = recent.into_iter().chain(own).filter(|&id| slot[id as usize] == NONE).collect();
+    let into_ram = &recent[recent.len() - store.last_that_fit(&recent)..];
+    let (mut parts, mut here) = (hot.chunks(some).peekable(), 0);
     while let Some(ids) = parts.next() {
         store.get(ids)?;
         if let (true, Some(next)) = (ahead, parts.peek()) {
@@ -478,18 +485,17 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
         }
         packed(&store, &m, ids, rooms, crate::cpu::run).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", model.display())))?;
         exec.write(&to, &laid[..to.iter().map(|to| to.bytes as usize).sum()]);
+        here += ids.len();
+        progress::loading(shape.stages.len(), m.experts, (&hot, here), (into_ram, 0));
     }
-    // RAM: those used last that VRAM does not hold, the last of all last. The head's, of which the warm-up says nothing, are behind them,
-    // or its first steps would wait for the drive.
-    let (_, recent) = tiers::plan(warm, 0);
-    let own = (shape.stages.len() * m.experts) as u32..slot.len() as u32;
-    let recent: Vec<u32> = recent.into_iter().chain(own).filter(|&id| slot[id as usize] == NONE).collect();
-    let mut parts = recent[recent.len() - store.last_that_fit(&recent)..].chunks(some).peekable();
+    let (mut parts, mut here) = (into_ram.chunks(some).peekable(), 0);
     while let Some(ids) = parts.next() {
         if let (true, Some(next)) = (ahead, parts.peek()) {
             store.prefetch(next)?;
         }
         store.get(ids)?;
+        here += ids.len();
+        progress::loading(shape.stages.len(), m.experts, (&hot, hot.len()), (into_ram, here));
     }
     let mut cpu = Cpu::default();
     cpu.to_turn(&m, &store, (0..slot.len() as u32).filter(|&id| store.holds(id)));

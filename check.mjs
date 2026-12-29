@@ -31,7 +31,7 @@ const SUITES = ["cli", "page", "app-page", "host", "app", "page-line", "look", "
 const BROWSER = ["page", "page-line", "app-page", "look", "updates", "pane", "small-pc", "nemochonk", "nemo-start"];
 /** Each part's files. */
 const PARTS = {
-    docs: ["*.md", "docs", "app/numbers.json"],
+    docs: ["*.md", "docs", "app/numbers.json", "app/cards.json"],
     app: ["app", "chat.sh", "code.sh", "code-mcp.json", "keyhole-cli", "keyhole-cli.cmd", "engine/fixtures/qwen*", "engine/fixtures/nemo-*"],
     window: ["app/native"],
     engine: ["engine"],

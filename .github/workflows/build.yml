@@ -61,11 +61,14 @@ jobs:
     timeout-minutes: 60 # 35 on the slowest machine seen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The engine's files but for its own version's number, which is all that a release changes in it: these tests are not run again for that.
+      - id: files
+        run: echo "hash=$({ sed '/^name = "keyhole-engine"$/{n;s/^version = .*//;}' engine/Cargo.toml engine/Cargo.lock; git ls-files -s engine/src engine/fixtures; } | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: passed
         with:
           path: passed
-          key: engine-tests-${{ matrix.os }}-${{ env.RUST }}-${{ hashFiles('engine/Cargo.toml', 'engine/Cargo.lock', 'engine/src/**', 'engine/fixtures/**') }}
+          key: engine-tests-${{ matrix.os }}-${{ env.RUST }}-${{ steps.files.outputs.hash }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.passed.outputs.cache-hit != 'true'
         with:

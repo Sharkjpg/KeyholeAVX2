@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import "./pc32.mjs";
 import { start } from "../host/start.mjs";
-import { ISSUES, LONGEST, PASTE } from "../issue.mjs";
+import { ISSUES, LONGEST, PASTE } from "../web/issue.js";
 import { store } from "../settings.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { linuxBattery, PLUG_IN } from "../tune/power.mjs";
@@ -119,7 +119,7 @@ try {
     assert.equal(first.replace(PASTE, long.paste), long.text);
     assert.match(long.title, /^Tune result: A card, NemoChonk-Nano GSQ-RCO-IQ3_XXS, Keyhole /);
     await until(s => s.app.tune.files[IQ4]?.state === "tuned", "the account after the tune");
-    assert.deepEqual([account().entry.driver, account().entry.verdict.writes, account().entry.kept, account().entry.defaults, account().note], ["D2", 0.031, ["q5k@2048=1x1x16g128"], undefined, null]);
+    assert.deepEqual([account().entry.driver, account().entry.verdict.writes, account().entry.kept, account().entry.defaults, account().note], ["D2", 0.031, { writing: ["q5k@2048=1x1x16g128"], reading: [], long: [] }, undefined, null]);
 
     // 4. A re-check: the verdict alone, on the saved tune.
     assert.equal((await post("/api/app/tune", { word: WORD, check: true })).status, 200);

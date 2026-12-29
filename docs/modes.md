@@ -177,7 +177,7 @@ their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
 The texts' own words were no less likely. Eight texts of 12,288 tokens were a little farther off than two exact reads: the same token at 98.4% for 98.7 to 98.8%, a KL of 0.0026 for 0.0014 to 0.0020, and their own words again no less likely
 ([results/reading.md](../results/reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28)).
 
-**Try it, please.** The speeds above are one card's. On another RX 7000, an RX 9000, or a Radeon 780M, 880M or 890M, open **Measure this PC** on the Engine page, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
+**Try it, please.** The speeds above are one card's. On another RX 7000, an RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
 [issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.
 
 With **Keep long chats ready**, exact mode never goes on from a chat that was read this way: it reads that chat again. The other way round a chat read exactly is taken up as it is.

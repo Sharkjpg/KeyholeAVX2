@@ -17,6 +17,7 @@
 //! - `tokenizer`: text to tokens
 //! - `model`: what the server and `chat` ask of a model that runs
 //! - `report`: a run's counters, and the lines the commands print of them
+//! - `progress`: with KEYHOLE_PROGRESS=1, the lines a `run` tells while it goes on, for the app's measurement
 //! - `tiers`: which experts start in VRAM and in RAM, and which trade places later
 //! - `qwen4`: Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`): a token's step, a prompt's batch, the head; its GPU kernels in `qwen4_kernels`
 //! - `qwen4_vision`: its vision encoder, a picture to the rows the text model reads
@@ -68,6 +69,7 @@ pub mod nemo_kernels;
 pub mod pdh;
 pub mod pixtral;
 pub mod precise;
+pub mod progress;
 mod prompt;
 pub mod qwen;
 pub mod qwen4;

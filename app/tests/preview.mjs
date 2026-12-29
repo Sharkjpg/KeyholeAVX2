@@ -2,7 +2,7 @@
 // scripts, the scripted engine in its demo mode (a session's history in its log, and one task that reads, edits and
 // runs a command), and a headless Edge. No model, no outside request.
 //
-//   node app/tests/preview.mjs DIR [--native app/native/target/release/Keyhole.exe]
+//   node app/tests/preview.mjs DIR [--benchmark] [--native app/native/target/release/Keyhole.exe]
 //                                          the pictures go to DIR: each screen (engine-start, chat, engine,
 //                                          restart-choices, models, models-file, models-found, settings, settings-filter: its filter in use) in both
 //                                          looks at six sizes, as NAME-LOOK-WIDTH.png:
@@ -15,11 +15,12 @@
 //                                          side bar's Files; pane-code, pane-edit, pane-conflict, pane-changes and the live
 //                                          preview-desktop at the three sizes, pane-split, preview-tablet, preview-phone and
 //                                          preview-console at 1240; setting-show-preview-1240); then zoom-chat and zoom-restart (the
-//                                          window at a zoom of 125%); and Tune for this card (engine-start-tune: the Start
-//                                          page's line for a card with no tuned shapes, settings-tune: its row, then
-//                                          settings-tune-run, settings-tune-verdict and settings-tune-failed). Under each picture's name, what it may hide: a text
+//                                          window at a zoom of 125%); engine-start-tune (the Start page's line for a card
+//                                          with no tuned shapes) and settings-tune (what the filter finds of it); and the
+//                                          Benchmark tab in each of its states (preview-benchmark.mjs). Under each picture's name, what it may hide: a text
 //                                          under WCAG AA's contrast, a text cut with no sign, a control past the edge.
 //
+// --benchmark: the Benchmark tab's pictures alone.
 // --native: in Keyhole.exe's own window (WebView2) at the size it opens with, in place of the headless Edge.
 import fs from "node:fs";
 import path from "node:path";
@@ -29,6 +30,7 @@ import { store } from "../settings.mjs";
 import { gitBash } from "../tools/run.mjs";
 import { open } from "./browser.mjs";
 import { pdfOf } from "./fake.mjs";
+import { benchmark } from "./preview-benchmark.mjs";
 import { MODEL_FILES, removed, scratch, sparse } from "./scratch.mjs";
 
 const out = path.resolve(process.argv[2] ?? "preview"), at = process.argv.indexOf("--native"), native = at > 0 ? path.resolve(process.argv[at + 1]) : "";
@@ -74,7 +76,7 @@ const SIZES = [[1240, 860], [760, 860], [480, 560], [1100, 860], [1000, 860], [9
  *  past the window's edge (one inside a box that scrolls sideways, as code does, is not). */
 const FAULTS = `(() => {
     const light = c => { const [r, g, b] = c.map(v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-    const parts = s => { const n = s.match(/[\\d.]+/g).map(Number); return n.length > 3 ? n : [...n, 1]; };
+    const parts = s => { const n = s.replace("srgb", "").match(/[\\d.]+/g).map(Number), c = n.length > 3 ? n : [...n, 1]; return s.startsWith("color(") ? c.map((v, i) => (i < 3 ? 255 * v : v)) : c; }; // a mixed colour's parts go from 0 to 1
     const ground = node => { for (; node; node = node.parentElement) { const c = parts(getComputedStyle(node).backgroundColor); if (c[3] > 0.99) return c; } return [255, 255, 255, 1]; };
     // A colour with some of the ground through it, as the eye gets it; then the two as WCAG counts them.
     const ratioOf = (color, node) => { const f = parts(color), g = ground(node), [a, b] = [light(f.slice(0, 3).map((v, i) => v * f[3] + g[i] * (1 - f[3]))), light(g)].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05); };
@@ -103,19 +105,21 @@ const FAULTS = `(() => {
     return [...out];
 })()`;
 /** The screen in view, in both looks at each size, with what FAULTS finds; the window is left dark at its first size. */
-const every = async name => {
+const every = async (name, sizes = SIZES) => {
     for (const look of ["dark", "light"]) {
         await page.run(`document.documentElement.dataset.theme = "${look}"`);
-        for (const [width, height] of SIZES) {
+        for (const [width, height] of sizes) {
             await page.resize(width, height);
-            await shot(`${name}-${look}-${width}`);
+            await shot(`${name}-${look}-${width}${sizes !== SIZES && height > 860 ? "-whole" : ""}`);
             for (const fault of await page.run(FAULTS)) console.log("    " + fault);
         }
     }
     await page.run(`document.documentElement.dataset.theme = "dark"`);
     await page.resize(...SIZES[0]);
 };
-try {
+/** A place of the top bar, clicked by its name. */
+const go = place => page.run(`[...document.querySelectorAll(".place")].find(p => p.querySelector(".place-name").textContent === "${place}").click()`);
+const screens = async () => {
     await page.until(`document.querySelector(".screen:not([hidden]) [data-name=start]") && !document.querySelector("[data-name=start]").disabled`, "the engine's screen, ready to start");
     await every("engine-start");
     await page.run(`fetch("/api/allow", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: '{"all":true}' })`);
@@ -220,7 +224,6 @@ try {
     await page.run(`document.querySelector(".pane-file-tab").focus()`);
     await page.key("Escape");
     await page.until(`!document.body.classList.contains("pane-open")`, "the pane to close again");
-    const go = name => page.run(`[...document.querySelectorAll(".place")].find(b => b.textContent.startsWith(${JSON.stringify(name)})).click()`);
     await go("Engine");
     await every("engine");
     await page.click("Restart with other choices");
@@ -273,29 +276,22 @@ try {
     await go("Chat");
     await page.run(`document.querySelector("#side-tab-files").click()`);
     await looks(`files-stopped-${SIZES[0][0]}`);
-    // Tune for this card: Qwen4-35B-A3B's file chosen on the Start page, its line; the Settings screen's row for it; a run
-    // under way; its verdict.
+    // Tune for this card: Qwen4-35B-A3B's file chosen on the Start page, its line; and what the Settings screen's filter finds.
     await go("Engine");
     await page.until(`document.querySelector(".screen:not([hidden]) [data-name=file]")`, "the Start page");
     await page.run(`(() => { const n = document.querySelector("[data-name=file]"); n.value = "Qwen4-35B-A3B-UD-IQ4_XS"; n.dispatchEvent(new Event("change")); })()`);
     await page.until(`document.querySelector("[data-name=tune-line] [data-name=tune-card]")`, "the Start page's tune line");
     await every("engine-start-tune");
     await go("Settings");
-    await page.until(`document.querySelector("[data-name=tune-state]")`, "the Settings screen's tune row");
+    await page.until(`document.querySelector(".settings-screen")`, "the Settings screen");
     await find("tune");
     await every("settings-tune");
-    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
-    await page.until(`/^Searching: kernel/.test(document.querySelector("[data-name=tune-progress]")?.textContent ?? "")`, "a tune's progress");
-    await every("settings-tune-run");
-    await page.until(`document.querySelector("[data-name=tune-verdict]")`, "the tune's verdict", 1200);
-    await every("settings-tune-verdict");
-    // One that failed, its words with a file's path in them that is longer than the line.
-    Object.assign(process.env, { FAKE_TUNE_FAIL: `the verdict ended with exit code: 1 (error: the device was lost); what it printed is in ${["D:", "Programs", "a_folder_whose_name_takes_more_than_a_line_by_itself_in_the_narrowest_window_and_most_of_one_in_the_widest", "tune-last.log"].join("\\")}`, FAKE_TUNE_MS: "200" });
-    await page.run(`document.querySelector("[data-name=tune-done]").click()`);
-    await page.run(`document.querySelector(".kind-tune [data-name=tune-go]").click()`);
-    await page.until(`document.querySelector("[data-name=tune-failed]")`, "the tune's failure", 1200);
-    await every("settings-tune-failed");
     await find("");
+};
+try {
+    if (!process.argv.includes("--benchmark")) await screens();
+    await page.until(`document.querySelector(".place")`, "the page");
+    await benchmark({ page, every, go, box, settings, models });
 } finally {
     if (page.errors.length) console.log("the page's errors:\n" + [...new Set(page.errors)].join("\n"));
     page.close();

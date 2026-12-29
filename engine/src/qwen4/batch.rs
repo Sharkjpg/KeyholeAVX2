@@ -846,6 +846,7 @@ impl Qwen4 {
             // halves where it is short or trades (`halves`); the head's run below is then the
             // second's, the first's having been made inside `pair`.
             let paired = runs.get(next + 1).copied().filter(|&b| self.pairs_with(runs[next], b));
+            progress::reading(taken, tokens.len(), &[runs[next].len(), paired.map_or(0, |b| b.len())], &self.stats, || self.held_by_layer());
             let (first, run, joint) = match (paired, self.halves(runs[next])) {
                 (Some(b), _) => (Some(runs[next]), b, false),
                 (None, Some((at, joint))) => (Some(&runs[next][..at]), &runs[next][at..], joint),
