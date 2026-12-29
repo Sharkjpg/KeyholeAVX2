@@ -201,7 +201,7 @@ that the name holds a whole file at every moment; a copy that differs is deleted
 `bash refresh.sh WORD --delete-old` deletes `NAME.as-downloaded` once the copy has the name.
 
 The step may need repeating after some days: the file read 6.3 GB/s just after it was written again and 5.1 a day or
-two later ([docs/benchmarks.md](benchmarks.md)). Every load says the rate the drive gave it (`the drive: ... GB/s`),
+two later ([results/benchmarks.md](../results/benchmarks.md)). Every load says the rate the drive gave it (`the drive: ... GB/s`),
 and the app's Engine screen shows it ([app.md](app.md)); `KEYHOLE_SSD_LOG=FILE` with
 `python -I ssdprobe/ssdlog.py FILE` says more of a run.
 

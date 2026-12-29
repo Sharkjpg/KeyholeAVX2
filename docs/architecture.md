@@ -5,7 +5,7 @@ and the file that does it. The engine runs two models of one architecture (`qwen
 the main one, and Qwen3.8-Flash-Next, the large one. This page follows a token through that path. A third model,
 NemoChonk-Nano, is of another architecture (`nemochonk`) and has a path of its own, which [nemochonk.md](nemochonk.md)
 follows; the server, the store of experts and the app serve both. Numbers are from the records in `results/`, named in brackets;
-[docs/benchmarks.md](benchmarks.md) has the current ones, [benchmarks.md](benchmarks.md) the commands, and
+[docs/benchmarks.md](benchmarks.md) has the current ones, [results/benchmarks.md](../results/benchmarks.md) the commands, and
 [modes.md](modes.md) what each mode promises about its output.
 
 ## The idea in one paragraph
@@ -13,7 +13,7 @@ follows; the server, the store of experts and the app serve both. Numbers are fr
 A token does not read the whole model: each layer picks a few of its experts, Qwen4-35B-A3B 8 of 256 in each of 40
 layers, Flash-Next 10 of 512 in each of 48. So the fixed weights and the most used experts live in VRAM, where the
 GPU computes them, the next ones in locked RAM, where the CPU computes them, and the rest on the drive until a token
-picks them. Qwen4-35B-A3B in 4 to 6 bits fits VRAM and RAM whole, so no token reads the drive (`docs/benchmarks.md`).
+picks them. Qwen4-35B-A3B in 4 to 6 bits fits VRAM and RAM whole, so no token reads the drive (`results/benchmarks.md`).
 Flash-Next's 4-bit file is 102 GB: a token reads 4.61 GB of fixed weights and 480 experts of 2.76 MB out of 68 GB of
 experts, and most experts stay on the drive (`results/archive/writing-history.md`, "What holds today").
 
@@ -45,7 +45,7 @@ in IQ4_NL (32 weights in 18 bytes), 5,222,400 in its 8-bit file (`results/files.
 | locked RAM | 16 GB: every expert VRAM does not hold | 24 GB: 8,642 experts |
 | the drive | nothing a token reads | the rest, read when a token picks them |
 
-(`docs/benchmarks.md`; `results/archive/writing-history.md`, "What holds today".) Qwen4-35B-A3B's 8-bit file is started with 24 GB, and VRAM
+(`results/benchmarks.md`; `results/archive/writing-history.md`, "What holds today".) Qwen4-35B-A3B's 8-bit file is started with 24 GB, and VRAM
 and RAM hold nearly all of its experts (`docs/qwen4-35b.md`, section 2).
 
 **VRAM.** At load a recorded warm-up decides which experts start in VRAM: those 1,200 tokens of a Wikipedia article
@@ -64,14 +64,14 @@ leave VRAM as the context's keys take their room, two layers' and the moves' (`S
 `results/placement.md`, "RAM where VRAM holds every expert"). The expert that leaves RAM is the least worthy: each use counts 1 and fades to half in 400
 tokens, and the worth is (1 + count)^2 / (1 + tokens since the last use); on recorded routing it read 14% less from
 the drive than "the one unused the longest" (`results/placement.md`). The CPU reads RAM at 61 to 63 GB/s, where two
-channels carry 96, and why is not known (`docs/benchmarks.md`). Files: `store.rs` and `store/`, `engine/src/cpu.rs`,
+channels carry 96, and why is not known (`results/benchmarks.md`). Files: `store.rs` and `store/`, `engine/src/cpu.rs`,
 `engine/src/mxfp4.rs` and `engine/src/kquants.rs` (the formats on the CPU).
 
 **The drive.** An expert neither holds is read from the model file, unbuffered, its three matrices in parallel, by 8
 reader threads (`store/readers.rs`); one matrix a read is the best size (`results/archive/reading-history.md`, "What holds today"). A
 layer that misses n experts waits 0.23 + 0.47 n ms: bytes over the drive's rate (`results/placement.md`, "Exact mode's SSD
 part"). A file that has lain on this drive for days reads at about half the rate, and written anew in order reads as
-new (`docs/benchmarks.md`; `refresh.sh`). An expert counts as held from the moment its read starts, never from when it
+new (`results/benchmarks.md`; `refresh.sh`). An expert counts as held from the moment its read starts, never from when it
 ends, so what RAM holds after the same calls is the same on every run: that is what lets two runs that never wait
 write the same text.
 
@@ -127,7 +127,7 @@ gives it (`engine/src/qwen4/step.rs`, `step_inner`). Without the head a pass is 
   itself, on the GPU: nothing is read where VRAM has all of the run's picks, or where the CPU is done first, and a read ends
   as soon as the CPU says that it is. A load tries the card first: how much of a layer's weights its cache gives back faster
   than its memory, none on a card without such a cache. The large products run at the memory's rate: a plain read gets 565
-  to 568 GB/s of the rated 576, a product's floor is taken at 540 (`docs/benchmarks.md`).
+  to 568 GB/s of the rated 576, a product's floor is taken at 540 (`results/benchmarks.md`).
 - **The bits.** Every product's multiply-add is one explicit `fma` in a fixed order (`qwen4_kernels.rs`, `DOT4`), so a
   run of positions gives each position a single step's numbers, to the bit, when every expert is where it was
   (`qwen4.rs` header, "Traps"). A new kernel that must agree with another needs the same.
@@ -137,7 +137,7 @@ passes of 16.8 ms, 4.22 tokens a pass, VRAM serving 96.5% of the picks; a pass o
 up to their picks 7.19, the shared and VRAM experts 4.08, drafting 1.42, the output 0.92, the wait for the CPU's sums
 0.47. Flash-Next's code reply without the head, ms a token: the layers up to their picks 8.0, the shared and VRAM
 experts 3.1, idle until the CPU's sums 5.9, the output 1.2; the CPU's experts 6.3, 45.7 µs an expert
-(`docs/benchmarks.md`).
+(`results/benchmarks.md`).
 
 ## The drafting head and the drafts
 
@@ -164,7 +164,7 @@ in 4 to 6 bits its first 32,768 and up to 4,096 tokens the context comes to hold
 words, where the reply is drawn, drafts drawn from the head's distribution and kept by rejection sampling
 (`KEYHOLE_REJECT=1`: the reply's distribution is the same, a seed gives another text). Where the reply is drawn a pass
 keeps about 2 tokens: 142 to 174 tok/s with 1.8 to 2.2 tokens a pass on the 4-bit-experts file, where the code reply
-has 4.2 (`docs/benchmarks.md`). With `KEYHOLE_HEAD_SEEN=N` (the launchers set 4,096 for the exact words of the files in 4
+has 4.2 (`results/benchmarks.md`). With `KEYHOLE_HEAD_SEEN=N` (the launchers set 4,096 for the exact words of the files in 4
 to 6 bits; the engine alone has it off) the head's list also takes the tokens the context comes to hold, up to N of
 them (`qwen4/draft.rs`, `Seen`): a reply's rarer tokens are mostly ones its context already holds, so a list of half
 the rows drafts as much, 1.5% more written on the code reply and 2.4% deep in a long session
@@ -304,7 +304,7 @@ picks.
 
 **What it gives.** Qwen4-35B-A3B, release 0.1.8, on UD-IQ4_XS, UD-Q4_K_XL and UD-Q6_K_XL: 1,200 tokens in pieces of
 300 at 818.39, 865.48 and 788.45 tok/s; 100,000 tokens at a context of 131,072 at 1,276.57, 1,230.12 and 1,158.04
-(`docs/benchmarks.md`). On Flash-Next a piece of 1,024 picks most of a layer's experts and the drive bounds the read: the
+(`results/benchmarks.md`). On Flash-Next a piece of 1,024 picks most of a layer's experts and the drive bounds the read: the
 code prompt of 1,354 tokens at 190.36 tok/s on release 0.1.5's engine (`results/reading.md`). Files: `qwen4/batch.rs`
 (`batch`, `piece`), `pairs.rs`, `direct.rs`, `moves.rs`, `tiers.rs`.
 

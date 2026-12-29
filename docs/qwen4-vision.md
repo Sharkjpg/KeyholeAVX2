@@ -414,7 +414,7 @@ products over thousands of rows, where the engine so far has mostly matrix-vecto
 **Context, and the text model's own work, cost far more than the encoder.** A screenshot is
 2,042 positions of context: every one of them runs through all 48 layers of the text model as
 a prompt token (it reads experts like any token). At the 15 tok/s the engine read prompts
-then, that is 136 s (Flash-Next's code prompt reads at 190.36 tok/s since, [docs/benchmarks.md](benchmarks.md)); at the 77 tok/s that gpt-oss-120b's prompt batches reached (a model the engine no longer runs), 27 s
+then, that is 136 s (Flash-Next's code prompt reads at 190.36 tok/s since, [results/benchmarks.md](../results/benchmarks.md)); at the 77 tok/s that gpt-oss-120b's prompt batches reached (a model the engine no longer runs), 27 s
 (computed, not measured). Against a context of 16,384 to 32,768 tokens, one screenshot is 6% to
 12% of it, and a phone photo at the model's own limit (11,846) most of it: **the server should
 cap an image's tokens** (llama.cpp's 4,096, or lower) and say so.

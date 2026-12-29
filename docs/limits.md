@@ -6,9 +6,9 @@ of this page.
 
 ## One PC, and a few others
 
-- **Every number of record was measured on one PC** ([benchmarks.md](benchmarks.md), "The reference PC"): an RX 7900
+- **Every number of record was measured on one PC** ([the full record](../results/benchmarks.md#the-reference-pc)): an RX 7900
   GRE (16 GB, driver Adrenalin 26.11.2), a Ryzen 7 7800X3D, 32 GB of DDR5-6000, one NVMe drive.
-- **Other PCs have run the engine**; those measured are in [benchmarks.md](benchmarks.md), "Other PCs". A contributor's RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010)
+- **Other PCs have run the engine**; those measured are in [the full record](../results/benchmarks.md#other-pcs). A contributor's RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010)
   with a Ryzen 9 5900X (no AVX-512) and 32 GB of DDR4. There five of the GPU's unit tests failed (four on the later
   driver) until kernels' loops over function arrays were written out, which the engine now chooses at start
   (`engine/src/unroll.rs`; [results/cards.md](../results/cards.md#a-second-pc-rx-9070-xt-rdna4-and-ryzen-9-5900x-no-avx-512)). UD-IQ4_XS's code reply of 600 tokens was
@@ -16,12 +16,12 @@ of this page.
   run"). The model gates' check files were not on that PC, so its gates were not run.
 - **A second RX 9070 XT, with a Ryzen 7 9800X3D** (Zen 5, AVX-512) and 63 GB of RAM, ran release 0.1.19 from the
   app. There **Measure this PC** wrote UD-IQ4_XS's code reply at 328.3 tok/s where the reference PC wrote 274.42 with 0.1.19
-  ([benchmarks.md](benchmarks.md), "Other PCs"). Its unit tests and gates were not run there.
+  ([the full record](../results/benchmarks.md#other-pcs)). Its unit tests and gates were not run there.
 - **An RX 7900 XTX** (RDNA3, 24 GB) with a Ryzen 9 7950X ran release 0.1.24 from the zip under Windows 11 and measured
-  UD-Q4_K_XL and UD-IQ4_XS ([issue #29](https://github.com/iTroy0/Keyhole/issues/29)); its numbers are in [benchmarks.md](benchmarks.md). It
+  UD-Q4_K_XL and UD-IQ4_XS ([issue #29](https://github.com/iTroy0/Keyhole/issues/29)); its numbers are in [the full record](../results/benchmarks.md#other-pcs). It
   ran no gate.
 - **A third RX 9070 XT, with a Core Ultra 7 265K** and 47 GB of RAM, ran releases 0.1.24 and 0.1.25 under Windows 11
-  ([issue #30](https://github.com/iTroy0/Keyhole/issues/30)); its numbers are in [benchmarks.md](benchmarks.md). It ran no gate.
+  ([issue #30](https://github.com/iTroy0/Keyhole/issues/30)); its numbers are in [the full record](../results/benchmarks.md#other-pcs). It ran no gate.
 - **NVIDIA:** an RTX 3090 ran 0.1.19's kernels in test runs, the same text as here, and wrote a code reply of 1,500
   tokens at 245.5 and 249.2 tok/s ([results/cards.md](../results/cards.md#an-rtx-3090));
   an RTX 4070 ran an earlier version ([results/archive/cards-history.md](../results/archive/cards-history.md#the-engine-on-an-nvidia-card-an-rtx-4070-with-a-ryzen-7-9800x3d)). No NVIDIA card ran the gates.
@@ -218,14 +218,14 @@ switched on (`docs/app.md`, "MCP servers"). Within limits:
   4-bit-experts file and 127 to 130 on UD-Q6_K_XL from 132,000 to 255,000 tokens held, where a session on the 4-bit-experts
   file without that wrote 156.1 tok/s at 132,000 to 180,000 and 134.9 at 230,000 to 255,000
   ([results/long-context.md](../results/long-context.md#ported-free-below-its-cache-and-a-pool-of-the-blocks-it-does-not-hold-2026-12-10), "Two sessions in the app"). A 100,000-token prompt is read at 2,126
-  tok/s on UD-IQ4_XS ([benchmarks.md](benchmarks.md)). The never-waiting word keeps every position's keys in VRAM: its
+  tok/s on UD-IQ4_XS ([results/benchmarks.md](../results/benchmarks.md)). The never-waiting word keeps every position's keys in VRAM: its
   restart was not tried with the cache.
 - **Qwen3.8-Flash-Next** has no such cache. In a real session at 131,072 the replies wrote 40.1 tok/s while the
   context held up to 20,500 tokens, and 24 to 29 tok/s at 115,000 to 127,000 held (`results/clients.md`, S8). A reply
   after a long read starts slow: after a 16,458-token prompt its first 60 tokens were written at 20.2 tok/s (context
   32,768) and 17.1 (131,072), because the read leaves the prompt's experts in VRAM (`results/writing.md`).
 - **Reading a whole context again** goes at the speed of any prompt: Flash-Next's code prompt at 213.25 tok/s on
-  release 0.1.3 ([docs/benchmarks.md](benchmarks.md)), 138.5 for the 18,513 tokens after a compaction in an earlier
+  release 0.1.3 ([results/benchmarks.md](../results/benchmarks.md)), 138.5 for the 18,513 tokens after a compaction in an earlier
   session (`results/clients.md`).
 - **Not run:** Flash-Next with its context full. The most a Flash-Next session held was 127,000 tokens, and the longest
   prompt read was 20,480 tokens of a 27,874-token prompt, read from zero in 162 s (`results/long-context.md`, "The context goes
@@ -253,7 +253,7 @@ recorded there.
 
 - **Flash-Next's default mode changes the output** (`qwen`, never waiting): the most likely token is exact's at 233 to
   244 of 249 positions ([modes.md](modes.md)), and 5.2% of a session's picks were stood in for without the head, 5.9
-  and 6.7% with it ([docs/benchmarks.md](benchmarks.md)). Short replies start in the worst state: in one session,
+  and 6.7% with it ([results/benchmarks.md](../results/benchmarks.md)). Short replies start in the worst state: in one session,
   replies of 150 to 400 tokens had 12 to 15% of their picks stood in for (`results/clients.md`).
 - **`qwen-lean` is measured on one code text and one prose text**, under exact routing; with never waiting together its
   distance from exact was not measured (`results/archive/quality-history.md`, "Not done").
@@ -296,7 +296,7 @@ recorded there.
   one (`docs/setup.md`, "Not recorded"). Which revision of `engine/src/tiers.rs` gave the code prompt's first 4,200
   bytes is not recorded either (`results/archive/reading-history.md`, "Prompts in batches").
 - **The model gates cannot be rerun from a fresh clone alone.** The unit tests, the tokenizer, the chat format and the
-  speeds of record run from git with the model downloaded ([benchmarks.md](benchmarks.md), "How to repeat one"). The
+  speeds of record run from git with the model downloaded ([the full record](../results/benchmarks.md#how-to-repeat-one)). The
   gates' check files are not tracked: the lab's 32-bit reference writes them again from the model, in pieces that
   resume, and how long that takes for 46 tokens is not recorded ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 - **The gates' hashes are the reference PC's.** The second PC had no gate's check files, so it is not known whether
@@ -305,5 +305,5 @@ recorded there.
 - **Why the same prompt was read at different speeds.** Flash-Next's 1,354-token code prompt was read at 148 to 155
   tok/s in one record (`results/archive/reading-history.md`, "A long prompt"), at 110.0 and 109.4 in a later one
   (`results/archive/reading-history.md`, "1. The split of a piece of 1,024"), at 145.34 with the file written anew and at 190.36 to
-  213.25 on the releases' engines ([docs/benchmarks.md](benchmarks.md)); the file's age on the drive explains part of
+  213.25 on the releases' engines ([results/benchmarks.md](../results/benchmarks.md)); the file's age on the drive explains part of
   it ("A model's file can slow as it ages", above), and the records do not settle the rest.

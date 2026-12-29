@@ -4,8 +4,8 @@
 //   node docs/numbers.mjs           writes them into the pages
 //   node docs/numbers.mjs --check   changes nothing; says which page gives another number, and exits with 1 (check.mjs runs it)
 //
-// A place is the page's own words with the numbers between them. Its words must stand in the page exactly once, so that a
-// page whose words change cannot keep an old number unseen: mend the place here with the page.
+// A place is the page's own words with the numbers between them. Its words must stand in the page exactly once (or once under
+// its heading, `section`), so that a page whose words change cannot keep an old number unseen: mend the place here with the page.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -20,8 +20,8 @@ const nemo = Object.entries(files).filter(([word]) => word.startsWith('nemochonk
 const [xs, iq3] = [qwen4.find((f) => f.name === 'UD-IQ4_XS'), nemo.find((f) => f.name === 'GSQ-RCO-IQ3_XXS')];
 const faster = (f, what) => one(f[what] / f.l[what]);
 /** How the benchmarks' page names a file: its size, and the app's default in bold. */
-const SIZES = { qwen4: { 'UD-IQ4_XS': 32, 'UD-Q4_K_XL': 36, 'UD-Q5_K_M': 42, 'UD-Q6_K_XL': 52 }, nemo: { 'GSQ-RCO-IQ3_XXS': 37, 'GSQ-RCO-IQ3_S': 40, 'GSQ-RCO-IQ2_S': 34, 'GSQ-RCO-IQ2_XS': 31, 'GSQ-RCO-IQ2_XXS': 28, 'UD-Q4_K_XL': 53 } };
-const sized = (f, model) => `${f === xs || f === iq3 ? `**${f.name}**` : f.name}, ${SIZES[model][f.name]} GB`;
+const SIZES = { 'UD-IQ4_XS': 32, 'UD-Q4_K_XL': 36, 'UD-Q5_K_M': 42, 'UD-Q6_K_XL': 52 };
+const sized = (f) => `${f === xs ? `**${f.name}**` : f.name}, ${SIZES[f.name]} GB`;
 
 /** A place: `find` finds its words whatever numbers stand between them, `now` is what it must be. A value given as { raw } is words
  *  too. */
@@ -36,7 +36,9 @@ const place = (words, numbers) => ({
 });
 
 /** A file's row in the benchmarks' page and in the full record: the one test of both models (app/bench/tests.mjs), and the release. */
-const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | ${whole(f.prompt)} | ${whole(f.tool)} | **${whole(f.long)}** | ${f.version} |`;
+const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`;
+/** The reference PC among the graphics cards, in the section of a model: the same words in each. */
+const card = (section, f) => ({ ...at`| RX 7900 GRE 16 GB | Ryzen 7 7800X3D | 32 GB | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`, section });
 const full = (f) => at`| ${{ raw: f.name }} | **${two(f.writing)}** | ${two(f.pass)} | ${two(f.prompt)} | ${two(f.tool)} | ${two(f.long)} | ${whole(f.vram)} | ${f.version}, ${f.date} |`;
 
 const PAGES = {
@@ -48,10 +50,10 @@ const PAGES = {
     at`VRAM holds the ${whole(xs.vram)} most used of the 10,240 experts`,
   ],
   'docs/benchmarks.md': [
-    ...qwen4.map((f) => row(sized(f, 'qwen4'), f)),
-    ...nemo.map((f) => row(sized(f, 'nemo'), f)),
-    ...qwen4.map((f) => at`| ${{ raw: f.name }} | ${whole(f.l.writing)} | **${faster(f, 'writing')}x** | ${whole(f.l.tool)} | **${faster(f, 'tool')}x** |`),
-    at`the reference PC | **${whole(xs.writing)}** | ${whole(xs.prompt)} | ${whole(xs.tool)} | ${whole(xs.long)} | ${xs.version} |`,
+    ...qwen4.map((f) => row(sized(f), f)),
+    card('Qwen4-35B-A3B', xs),
+    card('NemoChonk-Nano-95B-A7B', iq3),
+    ...qwen4.map((f) => at`| ${{ raw: f.name }} | **${whole(f.writing)}** (${faster(f, 'writing')}x) | ${whole(f.l.writing)} | **${whole(f.tool)}** (${faster(f, 'tool')}x) | ${whole(f.l.tool)} |`),
   ],
   'results/benchmarks.md': [
     ...qwen4.map(full),
@@ -70,12 +72,13 @@ let wrong = 0;
 for (const [page, list] of Object.entries(PAGES)) {
   const name = path.join(root, page), before = fs.readFileSync(name, 'utf8');
   let text = before;
-  for (const { find, now } of list) {
-    const found = text.match(find) ?? [];
+  for (const { find, now, section } of list) {
+    const from = section ? text.indexOf(`\n## ${section}\n`) : 0, end = section ? text.indexOf('\n## ', from + 1) : -1;
+    const part = from < 0 ? '' : text.slice(from, end < 0 ? undefined : end), found = part.match(find) ?? [];
     if (found.length !== 1) { wrong++; console.error(`${page}: these words stand there ${found.length} times, not once (docs/numbers.mjs): ${now}`); continue; }
     if (found[0] === now) continue;
     if (check) { wrong++; console.error(`${page}: "${found[0]}" is not app/numbers.json's "${now}": run node docs/numbers.mjs`); }
-    text = text.replace(find, () => now);
+    text = text.slice(0, from) + part.replace(find, () => now) + text.slice(from + part.length);
   }
   if (!check && !wrong && text !== before) { fs.writeFileSync(name, text); console.log(`${page}: written`); }
 }

@@ -46,7 +46,7 @@ Each row is the same test: 3,000 tokens of code written, and a prompt of 16,384 
 has a Ryzen 9 7950X and 64 GB of RAM. Every number is exact output but Flash-Next's, in its default mode; its exact mode
 writes 30 tok/s.
 
-**Every other file, other PCs and the commands: [docs/benchmarks.md](docs/benchmarks.md).**
+**More graphics cards and files: [docs/benchmarks.md](docs/benchmarks.md).**
 
 ## The app
 
@@ -74,8 +74,8 @@ at 210.8 tok/s and read at 1,096), shown over a [scripted conversation](assets/s
 4. On **Engine**, pick the file, its mode and the folder to work in, and press **Start**. The chat opens in 10 to 25
    seconds.
 
-Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 7900 GRE, RX 7900 XTX, RX 9070 XT, RTX 3090,
-RTX 4070, and on the integrated Radeon 890M and 880M. From source: [docs/setup.md](docs/setup.md).
+Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 9070 XT, RX 9070, RX 7900 XTX, RX 7900 GRE,
+RX 7800 XT, RX 6950 XT, RX 6800, RTX 4070, RTX 3090, and on the integrated Radeon 890M, 880M and 740M. From source: [docs/setup.md](docs/setup.md).
 
 ### Linux
 

@@ -94,7 +94,7 @@ the CPU computes at RAM's rate. A CPU without AVX-512 computes them through AVX2
 slower ([setup.md](setup.md), step 1).
 
 Where a reply's text is drawn (a chat, a session's thinking), a pass keeps fewer drafts: on the 4-bit-experts file
-drawn replies were written at 142 to 174 tok/s ([docs/benchmarks.md](benchmarks.md)). The exact words keep the head's
+drawn replies were written at 142 to 174 tok/s ([results/benchmarks.md](../results/benchmarks.md)). The exact words keep the head's
 drafts there by rejection sampling (`KEYHOLE_REJECT=1`, which `chat.sh` and the app set): every token is still a draw
 from the file's own distribution, some 2.5% more is written on the same passes, but a seed no longer gives the text it
 gives without the head ([results/drafting.md](../results/drafting.md#the-heads-drafts-kept-by-rejection-sampling-built-some-25-on-the-same-passes-inside-the-spread-of-direct-runs-2026-12-10), "The head's drafts kept by rejection sampling,
@@ -106,7 +106,7 @@ built"). The never-waiting word stays without it: it was not tried there.
 when an expert is not in memory. Against the lab's 32-bit reference of each file's weights, the gates' 46 tokens give
 every pick the lab's: Flash-Next's 4-bit file 2,208 picks and a KL of 1.3e-9, Qwen4-35B-A3B's 8-bit file 1,840 picks
 and −1.2e-9 ([CONTRIBUTING.md](../CONTRIBUTING.md), "The gates"; `results/archive/exactness-history.md`, "Stage 1";
-[docs/benchmarks.md](benchmarks.md)).
+[results/benchmarks.md](../results/benchmarks.md)).
 
 **On a long text**, exact means the reference's picks until the first near tie. On 2,150 tokens of Flash-Next no pick
 differed in the first 1,845; there a layer's tenth and eleventh experts were one part in a million apart, the engine
@@ -123,7 +123,7 @@ a code reply 10% and a prose reply 3% (`results/drafting.md`, "The head in a ses
 **On Flash-Next, what it costs.** A token waits 12.4 to 15.7 ms for the drive, because 23 to 25 of its experts are not
 in VRAM or RAM (`results/placement.md`, "24 GB of RAM" and "Exact mode's SSD part"). `qwen-exact` wrote 42.92 tok/s over 250
 tokens and 36.00 over 3,000 with the head on release 0.1.3's engine, where never waiting wrote 68.51 and 61.47
-([docs/benchmarks.md](benchmarks.md)); 22.8 to 23.5 without the head (`results/archive/writing-history.md`, "A token outside the drive").
+([results/benchmarks.md](../results/benchmarks.md)); 22.8 to 23.5 without the head (`results/archive/writing-history.md`, "A token outside the drive").
 On Qwen4-35B-A3B in 4 to 6 bits almost no pick reads the drive (above), so exact costs nothing there.
 
 **Drafts copied from the context**, beside the head's, wherever a pass writes exactly (`KEYHOLE_LOOKUP=0` turns them
@@ -191,13 +191,13 @@ there, so a few more picks are stood in for.
 **What you gain, on Flash-Next.** Exact's 12.4 to 15.7 ms a token of waiting for the drive fall to 1.6 to 2.1 ms on
 the short code reply and to 4.9 to 7.1 ms in sessions, where more is stood in for and read behind (`results/placement.md`,
 "Exact mode's SSD part"; `results/quality.md`, "What a token that never waits still waits for"). Its speeds are in
-[docs/benchmarks.md](benchmarks.md). On Qwen4-35B-A3B's 8-bit file, whose experts nearly all fit VRAM and RAM, it was
+[results/benchmarks.md](../results/benchmarks.md). On Qwen4-35B-A3B's 8-bit file, whose experts nearly all fit VRAM and RAM, it was
 no faster than exact (above).
 
 **What you give up.** On Flash-Next, 5.2% of a Claude Code session's picks are stood in for without the head, 5.9 and
-6.7% with it ([docs/benchmarks.md](benchmarks.md)). On exact's kept replies, with the head (2026-12-04): the code reply
+6.7% with it ([results/benchmarks.md](../results/benchmarks.md)). On exact's kept replies, with the head (2026-12-04): the code reply
 242 of 249 positions with exact's most likely token, KL 1.47e-2; prose 237 of 249, KL 2.22e-2 (`results/drafting.md`,
-"Copied drafts never waiting"); [docs/benchmarks.md](benchmarks.md) gives the code reply's mean KL as 1.58e-2 without
+"Copied drafts never waiting"); [results/benchmarks.md](../results/benchmarks.md) gives the code reply's mean KL as 1.58e-2 without
 the head and 1.63e-2 with it. That is within llama.cpp's own rounding on 400 tokens (the table above). On fifteen small
 tasks (five at each of three efforts) it gave the final answer exact gave in all fifteen, in 25 to 29% less time: exact
 at temperature 0, one run of each mode (`results/quality.md`, "Tasks answered by the big model"). The release check solved
@@ -366,7 +366,7 @@ context leaves) but few positions held, the short code reply was 2, 5, 11 and 21
 context"; one run each, before 2026-11-30); the attention itself adds 0.015 ms a token for every 1,000 positions held
 (`results/archive/long-context-history.md`, "A context of up to 131,072 positions"). On Qwen4-35B-A3B two app sessions at 262,144 wrote
 168 to 175 tok/s on the 4-bit-experts file and 127 to 130 on UD-Q6_K_XL from 132,000 to 255,000 tokens, with the two
-settings below ([docs/benchmarks.md](benchmarks.md)).
+settings below ([results/benchmarks.md](../results/benchmarks.md)).
 
 **Three more costs that grow with the context:**
 
@@ -374,7 +374,7 @@ settings below ([docs/benchmarks.md](benchmarks.md)).
   after a 16,458-token prompt Flash-Next's first 60 tokens were written at 20.2 tok/s at a context of 32,768 and 17.1
   at 131,072 (`results/archive/long-context-history.md`, "A context of up to 131,072").
 - **A context read from zero**: Qwen4-35B-A3B read 100,000 tokens at 1,158 to 1,277 tok/s on release 0.1.8
-  ([docs/benchmarks.md](benchmarks.md)); Flash-Next's prompts in the later records read at 109 to 155 tok/s
+  ([results/benchmarks.md](../results/benchmarks.md)); Flash-Next's prompts in the later records read at 109 to 155 tok/s
   (`results/reading.md`).
 - **A full context**: Claude Code shortens the conversation into a summary and goes on; at 65,536 on Flash-Next that
   took about nine minutes (`results/archive/clients-history.md`, "Real sessions of Claude Code on the engine", S7). The app compacts a

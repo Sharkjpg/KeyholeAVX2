@@ -289,7 +289,7 @@ units take where they are on. NemoChonk-Nano's test is the same, of as many toke
 the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`). Up to release 0.1.29 it wrote
 1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
 too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
-the reference PC's or with the table of other PCs ([benchmarks.md](benchmarks.md)), which holds the catalog's files only.
+the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only.
 An engine that serves is stopped first (the button says so), and the rig is held, as for a
 start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the
 app's own engine is asked, and ends it 3 s later only if it is still there; if the host itself is gone, the engine does

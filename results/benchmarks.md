@@ -1,7 +1,7 @@
 # The benchmarks in full
 
-Each number of [docs/benchmarks.md](../docs/benchmarks.md) with the command that made it and the record that holds it, and what is known and not known of the
-differences between PCs. Measured on the reference PC unless it is under "Other PCs". Most numbers are one run: a difference under
+Each number of [docs/benchmarks.md](../docs/benchmarks.md) with the command that made it and the record that holds it, every run that other people sent (that page has one a graphics
+card, its newest), and what is known and not known of the differences between PCs. Faster reading's numbers: [reading.md](reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28). Measured on the reference PC unless it is under "Other PCs". Most numbers are one run: a difference under
 about 0.5 tok/s is not one. How to read the records: [README.md](README.md).
 
 ## The reference PC
@@ -248,6 +248,8 @@ each, drawn at temperature 1.
 | IQ3_S | **127.2** | 108.0 to 142.0 | 1.85 | 1,329 | 4,331 and 8,327 |
 | UD-Q4_K_XL | **63.0** | 55.3 to 72.4 | 1.82 | 1,092 | 2,801 and 6,267 |
 
+On 0.1.29 IQ3_XXS writes 153 over the same five.
+
 The model has 14,336 experts and the drafting head 512. VRAM and RAM hold 94 of 100 of them in IQ3_XXS, 85 in IQ3_S, all in the three files of 2 bits and 61 of 100 in UD-Q4_K_XL, whose others are read from the drive as a
 token picks them: that is what makes it slower.
 
@@ -268,6 +270,17 @@ node app/bench.mjs nemochonk-gsq-iq3xxs
 Up to release 0.1.29 the app's test of this model was another: 1,500 tokens of an answer to a question about the same code, a prompt of 1,317 tokens, an article of 1,197 and a long read of 15,822. On 0.1.28 it gave, in
 the order of the columns above, IQ3_XXS 149.2, 1.95, 1,039, 553, 1,369 and 4,858 experts, IQ2_XXS 198.3, 2.29, 1,247, 881, 1,383 and 6,731, and UD-Q4_K_XL 70.7, 2.06, 376, 138, 1,369 and 2,802. With 3,000 tokens
 two of the six files were done with that answer before the end and a third began it anew, so the question asks for a larger program now: none of the six is done with it in 3,000 tokens.
+
+**Other PCs**, sent by the people who run them. The first row is of the one test above; the others are of the app's test up to 0.1.29, which does not compare with it:
+
+| PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | The long read, tok/s | Experts in VRAM | Record |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.30, IQ3_XXS, the card's own tune | **187.6** | 2.28 | **1,172.1** | **774.5** | **1,299.8** | 4,733 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58) |
+| RX 9070 XT 16 GB (driver 32.0.32031.5009), Core Ultra 7 265K, 47 GB of RAM | 0.1.28, IQ3_XXS, 1,500 tokens written | **154.7** | 1.95 | **854.3** | **586.1** | **1,365.5** | 4,364 | [issue #40](https://github.com/iTroy0/Keyhole/issues/40) |
+| RX 7900 GRE 16 GB, Ryzen 7 9700X, 31 GB of RAM, Linux | 0.1.29 with #47, IQ2_S, 1,500 tokens written | **177.1** | – | **1,112.4** | **817.1** | **1,305.5** | 5,383 | [pull request #47](https://github.com/iTroy0/Keyhole/pull/47) |
+
+The RX 9070 is the first of its kind here. Its tune saves 2.2% of the GPU's time in writing and 5.7% in reading, and 82 of its 108 shapes are those an RX 9070 XT's tune kept
+([issue #41](https://github.com/iTroy0/Keyhole/issues/41)). It writes 3% faster than the reference PC on 0.1.29 and reads the long prompt 21% slower, with 131 fewer experts in VRAM; why it reads slower is not known.
 
 **After long prompts**: the first 1,060, 6,579 and 12,177 tokens of a recorded coding session, not tracked, and 300 tokens written after each, the most likely one every time.
 

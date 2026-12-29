@@ -1,6 +1,6 @@
 # Other cards and PCs, and Linux
 
-What ran on other cards and PCs, on Linux, and on a processor without AVX-512. Their speeds, a row a PC: [docs/benchmarks.md](../docs/benchmarks.md#other-pcs).
+What ran on other cards and PCs, on Linux, and on a processor without AVX-512. Their speeds, every run that was sent: [benchmarks.md](benchmarks.md#other-pcs).
 
 ## What holds now
 

@@ -150,7 +150,7 @@ verify` holds the engine's experts' inputs, picks and log-probabilities at every
 against it. The reference reads every size from the header (section 2); nothing else in it changed.
 The commands, the files' hashes and every result are in
 [results/archive/exactness-history.md](../results/archive/exactness-history.md#the-gate-2), "The gate"; each file's gate hash is in
-[docs/benchmarks.md](benchmarks.md). In short, for the 8-bit file:
+[results/benchmarks.md](../results/benchmarks.md). In short, for the 8-bit file:
 
 - the 46-token prose prompt of Flash-Next's gate: all 1,840 picks of 8 the lab's, the same most
   likely token at 46 of 46, KL −1.2e-9, the experts' input within 1.6e-6 of its size; one token at a
