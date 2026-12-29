@@ -439,7 +439,8 @@ try {
 
     // The app's host gone in the middle of a measurement (ended hard, as by the Task Manager): the engine does not run on,
     // and the rig the measurement held is freed at once by the engine's watcher (engine/watch.mjs). On Windows the engine
-    // ends with the host's process (Node's job); elsewhere the watcher asks it to stop through its file. The host here is a
+    // ends with the host's process (Node's job); elsewhere the watcher asks it to stop through its file, unless it has ended by
+    // itself: one that tells its progress does so at its next line, which nobody reads any more. So this one tells none. The host here is a
     // process of its own, with a Keyhole folder and rig of its own (no git: the rig is in its results/cache).
     const own = path.join(top, "keyhole"), pids = path.join(top, "pids.txt"), asked = path.join(top, "asked.txt"), lock = path.join(own, "results", "cache", "rig.lock");
     for (const f of [PROMPT, TOOL]) { fs.mkdirSync(path.dirname(path.join(own, f)), { recursive: true }); fs.copyFileSync(path.join(KEYHOLE, f), path.join(own, f)); }
@@ -449,7 +450,7 @@ const [root, models, fake] = process.argv.slice(2);
 bencher({ root, engine: [process.execPath, fake], folder: () => models, vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) }).start("qwen4-35b-iq4xs");
 setInterval(() => {}, 1000);
 `);
-    const env = { ...process.env, FAKE_RUN_MS: "120000", FAKE_PIDS: pids, FAKE_STOPPED: asked };
+    const env = { ...process.env, FAKE_RUN_MS: "120000", FAKE_PIDS: pids, FAKE_STOPPED: asked, FAKE_NO_PROGRESS: "1" };
     delete env.KEYHOLE_RIG_HELD;
     const host = spawn(process.execPath, [runner, own, models, path.join(import.meta.dirname, "fake.mjs")], { env, stdio: "ignore", windowsHide: true });
     const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
