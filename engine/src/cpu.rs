@@ -174,31 +174,31 @@ fn shape(threads: usize) -> Shape {
     Shape { workers, lookers, pin }
 }
 
-/// Whether the pool's workers run as soon as a call wakes them, whatever else the PC computes (`at_once`): on Linux,
-/// unless KEYHOLE_AT_ONCE=0. A call is as long as its slowest thread. Beside other programs that fill the processor, a
-/// worker woken, or put aside with a task in hand, waited for its turn some milliseconds, at layer after layer, and the
-/// GPU with it; a higher share of the processor (nice, a cgroup's weight) does not shorten that wait. Where the
-/// system lets this user run no thread at once, the pool is what it is with KEYHOLE_AT_ONCE=0.
+/// Whether the pool's workers run as soon as a call wakes them, whatever else the PC computes (`at_once`): on Linux
+/// with KEYHOLE_AT_ONCE=1; off unless set, since a long prompt keeps every worker busy for seconds. A call is as long
+/// as its slowest thread. Beside other programs that fill the processor, a worker woken, or put aside with a task in
+/// hand, waited for its turn some milliseconds, at layer after layer, and the GPU with it; a higher share of the
+/// processor (nice, a cgroup's weight) does not shorten that wait. Where the system lets this user run no thread at
+/// once, the pool is what it is without.
 fn runs_at_once() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| at_once_asked() && thread::spawn(at_once).join().unwrap_or(false)) // tried on a thread of its own, which ends
+    *ON.get_or_init(|| at_once_is("1") && thread::spawn(at_once).join().unwrap_or(false)) // tried on a thread of its own, which ends
 }
 
-/// Whether KEYHOLE_AT_ONCE leaves it on: on Linux, unless it is 0.
-fn at_once_asked() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cfg!(target_os = "linux") && std::env::var("KEYHOLE_AT_ONCE").map_or(true, |v| v != "0"))
+/// Whether this is Linux and KEYHOLE_AT_ONCE is set to `value`.
+fn at_once_is(value: &str) -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("KEYHOLE_AT_ONCE").is_some_and(|v| v == value)
 }
 
 /// At the engine's start on Linux: out of SCHED_IDLE, where a desktop's rules may have put the program that started it
 /// (CachyOS's ananicy-cpp does so to every `node`, the app's host) and which it takes over from there: such an engine
-/// gets only the processor time that no other program wants. Its nice value and its place at the drive follow. Any other
+/// gets only the processor time that no other program of its cgroup wants. Its nice value and its place at the drive follow. Any other
 /// scheduling is somebody's choice and stays; KEYHOLE_AT_ONCE=0 leaves this one too. Says what it did.
 pub fn ordinary() {
     #[cfg(target_os = "linux")]
     // Safety: calls about this process alone, before it has other threads, with a zeroed sched_param.
     unsafe {
-        if !at_once_asked() || libc::sched_getscheduler(0) & !libc::SCHED_RESET_ON_FORK != libc::SCHED_IDLE {
+        if at_once_is("0") || libc::sched_getscheduler(0) & !libc::SCHED_RESET_ON_FORK != libc::SCHED_IDLE {
             return;
         }
         let param: libc::sched_param = std::mem::zeroed();
