@@ -537,7 +537,7 @@ both models, and `qwen.rs` is their chat format. One line a source file of `engi
 | `engine/src/functions.rs` | the exponential, 1/y, 1/sqrt, sigmoid, silu, softplus and the experts' activation as fixed lists of 32-bit operations, the same in WGSL and in Rust |
 | `engine/src/precise.rs` | a kernel's WGSL as SPIR-V whose operations on floats the driver may neither merge nor regroup |
 | `engine/src/lanes.rs` and `lanes/` | products and experts on the CPU in the order of sums of NemoChonk-Nano's kernels: `plain.rs` the definition, `wide.rs` the same bits by AVX-512 or AVX2, `columns.rs` an expert's last matrix by its columns, of which those that a 0 is multiplied with are not read; the packings of ggml's that an expert may be in are `packed.rs`'s and, by columns, `lines.rs`'s with AVX-512 VBMI, and `narrow.rs`'s both ways with AVX2, whose `narrow_columns.rs` is `columns.rs`'s part there; `loose.rs` Q4_K and IQ4_XS |
-| `engine/src/unroll.rs` | constant loops written out, for drivers that compute a kernel's arrays wrong where a loop indexes them |
+| `engine/src/unroll.rs` | constant loops written out, for drivers that compute a kernel's arrays and vectors wrong where a loop indexes them |
 | `engine/src/cpu.rs` | the CPU's share of a layer, and the thread pool |
 | `engine/src/store.rs` and `store/` | experts in locked RAM, of the sizes, packings, layers and files that `Experts` says, in whole slots or each at its own size (`KEYHOLE_RAM_ROOMS`), reads from the drive, kept by worth: `slots.rs`, `readers.rs` (the reader threads), `copy.rs` (one read of a matrix) |
 | `engine/src/tiers.rs` | which experts start where, and which trade places later |

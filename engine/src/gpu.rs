@@ -882,7 +882,8 @@ impl Gpu {
             _ => !gpu.loops_as_written(),
         };
         if gpu.unrolled {
-            eprintln!("this driver computes arrays that loops index wrong: kernels are compiled with their loops written out (crate::unroll; KEYHOLE_UNROLL=0: as written)");
+            let newer = if gpu.vendor == 0x1002 { "; AMD's Adrenalin 26.12.1 and newer compute them right" } else { "" };
+            eprintln!("this driver computes arrays that loops index wrong: kernels are compiled with their loops written out (crate::unroll; KEYHOLE_UNROLL=0: as written){newer}");
         }
         Ok(gpu)
     }

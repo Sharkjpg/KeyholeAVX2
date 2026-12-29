@@ -376,6 +376,28 @@ fn rounded_products_give_the_same_numbers_every_time() {
     }
 }
 
+/// No shader that a read in 16 bits adds indexes an array or a vector of its own by a loop's counter once its loops are written out, as they are for a driver that
+/// computes that wrong (`crate::unroll`). The delta rule's preparation did, and a prompt read so on an RX 9070 with such a driver ended in no numbers.
+#[test]
+fn the_shaders_of_a_read_in_16_bits_index_nothing_of_theirs_by_a_loops_counter() {
+    use crate::qwen4_kernels as k;
+    let d = 2048usize;
+    let delta = vec![("KEYS", 16.0), ("VALUES", 32.0), ("EPS", 1e-6), ("SCALE", 0.088_388_346_135_616_3), ("ROW", 12352.0), ("COPIES", 2.0), ("SLOT_OF", 17.0)];
+    let kernels = [
+        ("the delta rule's preparation", delta16::prep(&k::delta_chunk_prep()), delta),
+        ("the inputs", rounded::halve(), vec![("ROW", (d / 4) as f64), ("TABLES", 0.0)]),
+        ("the inputs of the tables' codes", rounded::halve(), vec![("ROW", (d / 4) as f64), ("TABLES", 1.0)]),
+        ("the experts' sum", rounded::SUM.to_string(), vec![("D", d as f64), ("USED", 8.0)]),
+        ("the mixers' low rank", rounded::lowrank(), vec![("LOW", 256.0), ("INJECT", 4.0), ("PARTS", rounded::PARTS as f64)]),
+        ("the indexer's queries", index16::QUERIES.to_string(), vec![]),
+        ("the write-back of the experts", rounded::back_halved(&k::after_moe_four(d).expect("four at 2,048")), vec![("D", d as f64), ("EPS", 1e-6), ("FIRST", 1.0), ("GATE", 256.0)]),
+        ("the write-back of a mixer", rounded::back_halved(&k::after_mixer_four(d).expect("four at 2,048")), vec![("D", d as f64), ("EPS", 1e-6)]),
+    ];
+    for (name, source, constants) in kernels {
+        assert_eq!(crate::precise::tests::by_a_variable(&crate::unroll::unroll(&source, &constants)), Vec::<String>::new(), "{name}");
+    }
+}
+
 /// The largest distance of `got` from `want`, over the largest size in `want`; no number counts as infinitely far.
 fn apart(got: &[u32], want: &[f64]) -> f64 {
     assert_eq!(got.len(), want.len());

@@ -17,7 +17,7 @@ With UD-IQ4_XS, 32 GB, the app's default:
 | RX 7900 GRE 16 GB | **326** | **2,163** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.30 |
 | RX 7800 XT 16 GB | **270** | **1,692** | Intel, 16 threads, 2.6 GHz | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54) |
 | RX 6950 XT 16 GB | **181** | **928** | Ryzen 7 5700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
-| RX 6800 16 GB | **137** | **658** | Ryzen 7 5800X | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/74) |
+| RX 6800 16 GB | **155** | **724** | Ryzen 7 5800X | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/75) |
 | Vega Frontier Edition 16 GB | **86** | **380** | Core i5-9600K | 16&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
 | Radeon 890M | **47** | – | Ryzen AI 9 HX PRO 370 | 96&nbsp;GB | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
 | Radeon 740M, UD-Q2_K_XL | **19** | **65** | Ryzen 5 220 | 32&nbsp;GB | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |

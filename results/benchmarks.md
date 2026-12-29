@@ -134,6 +134,7 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM, its drive at 1.15 GB/s | 0.1.32, UD-IQ4_XS, the defaults, which the card's own tune found best | **337.5** | 4.21 | **303.4** | **1,547.3** | **1,733.9** | 6,129 | [issue #72](https://github.com/iTroy0/Keyhole/issues/72) |
 | The same PC, once more | the same | **337.1** | 4.21 | **304.2** | **1,538.7** | **1,730.4** | 6,124 | [issue #73](https://github.com/iTroy0/Keyhole/issues/73) |
 | RX 6800 16 GB (driver 32.0.21045.29003), Ryzen 7 5800X, 32 GB of RAM | 0.1.32, UD-IQ4_XS | **136.9** | 4.38 | **605.5** | **637.1** | **657.5** | 6,308 | [issue #74](https://github.com/iTroy0/Keyhole/issues/74) |
+| The same PC | the same, the card's own tune | **155.1** | 4.37 | **676.6** | **693.6** | **724.1** | 6,515 | [issue #75](https://github.com/iTroy0/Keyhole/issues/75) |
 | RX 6950 XT 16 GB (driver 32.0.21045.35002), Ryzen 7 5700X, 32 GB of RAM | 0.1.29, UD-IQ4_XS | **155.2** | 4.37 | **573.4** | **765.9** | **859.8** | 6,184 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45) |
 | The same PC | 0.1.30, UD-IQ4_XS, the card's own tune | **181.1** | 4.38 | **756.7** | **853.2** | **928.4** | 6,338 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, UD-IQ4_XS, the card's own tune | **85.6** | 4.38 | – | **335** | **380** | – | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
@@ -196,7 +197,7 @@ The row of 0.1.27 beside a Ryzen 7 9800X3D is the fastest of an RX 9070 XT in th
 changed, and with a tune that found the engine's defaults best, it wrote 16% faster than the reference PC did on 0.1.26, read the 16,384 tokens 30% and the pieces
 of 300 10% faster, with 620 fewer experts in VRAM; the drive served 0.1% of the picks. So the slower pieces of 300 of the row before it are not this card's rule.
 
-The RX 6800 waits for its graphics card: 88% of a written token's time. Its own tune, made behind this run, saves 14.1% of the GPU's time in writing and 8.1% in reading ([issue #75](https://github.com/iTroy0/Keyhole/issues/75)); it was not measured with it yet.
+The RX 6800 waits for its graphics card: 88% of a written token's time. Its own tune saves 14.1% of the GPU's time in writing and 8.1% in reading. With it the card writes 13% faster and reads the 16,384 tokens 10% faster, with 207 more experts in VRAM ([issue #75](https://github.com/iTroy0/Keyhole/issues/75)).
 
 The RX 9070 XT's two runs of 0.1.32 wait for the drive, which gave 1.15 GB/s at the load and 4.95 in its run of 0.1.27: a test begins with a fresh engine, and what neither VRAM nor RAM holds then comes from the drive in the first prompts. In a chat that has gone on for a while nothing does.
 
@@ -322,6 +323,7 @@ two of the six files were done with that answer before the end and a third began
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | The long read, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.30, IQ3_XXS, the card's own tune | **187.6** | 2.28 | **1,172.1** | **774.5** | **1,299.8** | 4,733 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58) |
+| Another RX 9070 16 GB (driver 32.0.32029.2010), Ryzen 7 9700X, 31 GB of RAM, 15 GB of VRAM asked for (`--vram-gb`) | 0.1.32, IQ2_XXS, the card's own tune | **231.8** | 2.30 | **996.0** | **831.9** | **1,197.3** | 6,073 | [issue #77](https://github.com/iTroy0/Keyhole/issues/77) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM | 0.1.32, IQ3_XXS, the card's own tune | **180.9** | 2.28 | **742.8** | **338.8** | **1,435.4** | 4,733 | [issue #66](https://github.com/iTroy0/Keyhole/issues/66) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, IQ3_XXS | **29.9** | 2.28 | **94.2** | **71.1** | **111.6** | 4,330 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8182593908) |
 | The same PC | 0.1.32, IQ3_XXS, the card's own tune | **31.5** | 2.28 | – | **89** | **184** | 4,323 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8184589343) |

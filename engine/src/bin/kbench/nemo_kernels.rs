@@ -1,7 +1,8 @@
 //! Every kernel that a load of one of NemoChonk-Nano's files makes (`kbench nemo kernels`), from the file's header alone: their SPIR-V into
 //! a folder, for the compiler of a card that is not here, or how long this card's driver takes over each.
 //!
-//!   kbench nemo kernels FILE dir=DIR [ctx=N] [rows=N]    NUMBER.spv for each, and index.tsv: number, name; no GPU
+//!   kbench nemo kernels FILE dir=DIR [ctx=N] [rows=N] [sixteen]    NUMBER.spv for each, and index.tsv: number, name; no GPU. With `sixteen` also those of long runs
+//!                                                        in 16 bits (KEYHOLE_READ16), as an RX 9000 card takes them
 //!   kbench nemo kernels FILE time [fresh] [ctx=N]        seconds a kernel, the slowest first, eight at a time as a load makes them
 //!
 //! The kernels are those of a load with the drafting head and the default shapes. With KEYHOLE_UNROLL=1 their loops are written out, as for
@@ -43,6 +44,11 @@ pub fn kernels(args: &[String]) {
     let shape = shape_of(file);
     let (ctx, rows) = (number("ctx", 131_072), number("rows", 1024));
     let sizes = Sizes { ctx, rows, long: rows, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 1 << 16, seen: 2048, record: false };
+    let sixteen = args.iter().any(|a| a == "sixteen");
+    if sixteen {
+        keyhole_engine::mma::lay::take(keyhole_engine::mma::lay::Lay::Split);
+    }
+    let sizes = Sizes { sixteen: sixteen.then_some(0), ..sizes };
     let all = Kernels::of(&shape, &sizes).list;
     if let Some(dir) = word("dir") {
         let dir = Path::new(&dir);
@@ -51,7 +57,10 @@ pub fn kernels(args: &[String]) {
         let mut index = String::new();
         for (i, k) in all.iter().enumerate() {
             let text = if written_out { unroll::unroll(&k.text, &k.constants) } else { k.text.clone() };
-            let words = precise::spirv(&text, &k.constants, true).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+            let words = match keyhole_engine::mma::from_marker(&k.text).filter(|_| k.text.starts_with("mma ")) {
+                Some((words, _)) => words,
+                None => precise::spirv(&text, &k.constants, true).unwrap_or_else(|e| panic!("{}: {e}", k.name)),
+            };
             std::fs::write(dir.join(format!("{i:03}.spv")), words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).expect("a kernel's file");
             index += &format!("{i:03}\t{}\n", k.name);
         }

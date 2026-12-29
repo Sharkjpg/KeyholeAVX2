@@ -27,6 +27,11 @@ pub fn ask(gpu: &crate::gpu::Gpu) -> Option<Lay> {
     *LAY.get_or_init(|| read(gpu))
 }
 
+/// Takes it for `lay`, to write kernels for another card's compiler (`kbench nemo kernels`), before a device is asked.
+pub fn take(lay: Lay) {
+    assert!(LAY.set(Some(lay)).is_ok(), "a device was asked before");
+}
+
 /// SPIR-V's OpCompositeInsert.
 const COMPOSITE_INSERT: u32 = 82;
 

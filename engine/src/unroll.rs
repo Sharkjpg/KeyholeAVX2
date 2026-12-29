@@ -1,5 +1,8 @@
-//! Loops of a constant count written out, for drivers that compute a kernel's arrays wrong where a
-//! loop indexes them (`Gpu::unrolled`).
+//! Loops of a constant count written out, for drivers that compute a kernel's own arrays and vectors wrong
+//! where a loop indexes them (`Gpu::unrolled`): AMD's for the RX 9000 cards under Windows up to 32.0.32029.2010
+//! (Adrenalin 26.11.2). Such a variable stays in the card's scratch memory there, at a place that is not the thread's own
+//! (results/cards.md, "What the driver does wrong on the RX 9000 cards"); one that is indexed at places known when the kernel is
+//! compiled goes into registers.
 //!
 //! On an RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010), a function's array written or read at a
 //! place a loop's counter gives came out wrong: TOP10's ten largest lost their places in the
@@ -9,10 +12,11 @@
 //! `dense_products_of_a_step_and_of_a_batch`, `experts_for_a_run_alone_and_by_expert`). The same
 //! arrays at places known when the kernel is compiled were right. So `unroll` writes each loop
 //! `for (var i = 0u; i < N; i++) { BODY }` whose N is known from the source's constants and the
-//! pipeline's overrides, and whose body indexes one of the source's function arrays, as N blocks
+//! pipeline's overrides, and whose body indexes one of the source's function arrays or vectors, as N blocks
 //! `{ let i = 0u; BODY } { let i = 1u; BODY } ...`, in that order: every statement as before, in
 //! the same order, at constant places. Only such loops: with every loop of a constant count written
-//! out, a prompt's read went at 96.82 tok/s for 662.76.
+//! out, a prompt's read went at 96.82 tok/s for 662.76. Vectors since 2026-12-29: the delta rule's preparation in 16 bits
+//! (mma::delta16) filled three by such loops, and on an RX 9070 with that driver a prompt read so ended in no numbers.
 //!
 //! Loops whose count is not known, or whose body breaks, continues, returns or changes the
 //! counter, are left as they are; so is a loop that would write out more than MOST copies.
@@ -39,14 +43,14 @@ pub fn unroll(source: &str, overrides: &[(&str, f64)]) -> String {
             }
         }
     }
-    // The function arrays: `var NAME: array<...>` (not `var<workgroup>` nor `var<storage>`).
+    // The function's arrays and vectors: `var NAME: array<...>`, `var NAME: vec4<...>` or `var NAME = vec4(...)` (not `var<workgroup>` nor `var<storage>`).
     let arrays: Vec<String> = source
         .match_indices("var ")
         .filter_map(|(at, _)| {
             let rest = &source[at + 4..];
-            let (name, ty) = rest.split_once(':')?;
-            let name = name.trim();
-            (name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.is_empty() && ty.trim_start().starts_with("array<")).then(|| name.to_string())
+            let name = rest.trim_start().split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).next().filter(|name| !name.is_empty())?;
+            let kind = rest.trim_start()[name.len()..].trim_start().strip_prefix([':', '='])?.trim_start();
+            ["array<", "vec2", "vec3", "vec4"].iter().any(|of| kind.starts_with(of)).then(|| name.to_string())
         })
         .collect();
     let mut text = source.to_string();
@@ -230,6 +234,18 @@ mod tests {
         let out = unroll(src, &[]);
         assert!(out.contains("{ let t = 0u;\n        a[t] = b[t];\n    }{ let t = 1u;"), "{out}");
         assert!(out.contains("{ let t = 2u;") && !out.contains("let t = 3u") && !out.contains("for ("), "{out}");
+    }
+
+    #[test]
+    fn a_vector_filled_by_a_loop_counts_as_an_array() {
+        for declared in ["var x: vec4<u32>;", "var x = vec4<f32>(0.0);", "var x = vec4(0.0);", "var two = vec2(0.0); var x: vec3<f32>;"] {
+            let out = unroll(&format!("{declared}\nfor (var e = 0u; e < 3u; e++) {{ if (e < n) {{ x[e] = v[e]; }} }}\n"), &[]);
+            assert!(out.contains("{ let e = 2u; if (e < n) { x[e] = v[e]; } }") && !out.contains("for ("), "{out}");
+        }
+        // A number of a buffer or of workgroup memory is no variable of the function's.
+        for declared in ["var<workgroup> x: array<vec4<f32>, 4>;", "let x = vec4(0.0);", "var x = 0.0;"] {
+            assert!(unroll(&format!("{declared}\nfor (var e = 0u; e < 3u; e++) {{ s += x[e]; }}\n"), &[]).contains("for (var"), "{declared}");
+        }
     }
 
     #[test]

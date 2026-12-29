@@ -11,7 +11,7 @@ of this page.
 - **Other PCs have run the engine**; those measured are in [the full record](../results/benchmarks.md#other-pcs). A contributor's RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010)
   with a Ryzen 9 5900X (no AVX-512) and 32 GB of DDR4. There five of the GPU's unit tests failed (four on the later
   driver) until kernels' loops over function arrays were written out, which the engine now chooses at start
-  (`engine/src/unroll.rs`; [results/cards.md](../results/cards.md#a-second-pc-rx-9070-xt-rdna4-and-ryzen-9-5900x-no-avx-512)). UD-IQ4_XS's code reply of 600 tokens was
+  (`engine/src/unroll.rs`; [what these drivers do](../results/cards.md#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29), which 32.0.32031.5009 no longer does). UD-IQ4_XS's code reply of 600 tokens was
   written there at 140.00 to 164.21 tok/s ([results/archive/exactness-history.md](../results/archive/exactness-history.md#the-checks-run), "The checks
   run"). The model gates' check files were not on that PC, so its gates were not run.
 - **A second RX 9070 XT, with a Ryzen 7 9800X3D** (Zen 5, AVX-512) and 63 GB of RAM, ran release 0.1.19 from the

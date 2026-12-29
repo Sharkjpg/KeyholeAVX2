@@ -117,7 +117,7 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::nemo::plan::{Kernels, Sizes};
     use crate::nemo::shape::Shape;
@@ -127,7 +127,7 @@ mod tests {
 
     /// Where a text indexes an array or a vector of a function, not of a buffer or of a workgroup, by something that a variable of the
     /// function says, as a loop's counter is one: the pieces of text, or the function that does it with a number that it is handed.
-    fn by_a_variable(text: &str) -> Vec<String> {
+    pub fn by_a_variable(text: &str) -> Vec<String> {
         use naga::{AddressSpace, Block, Expression as E, Function, Handle, Statement as S, TypeInner};
         type Calls<'a> = Vec<(Handle<Function>, &'a [Handle<E>])>;
         let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
@@ -219,7 +219,7 @@ mod tests {
         let (plain, breaks) = ("    for (var i = 0u; i < 3u; i++) { a[i] = v[i].x; }\n", "    for (var i = 0u; i < 3u; i++) { if (i > l) { break; } a[i] = 1.0; }\n");
         assert_eq!((by_a_variable(&of(plain)), by_a_variable(&unroll(&of(plain), &[]))), (vec!["a[i]".to_string()], vec![]));
         assert_eq!(by_a_variable(&unroll(&of(breaks), &[])), ["a[i]"], "no loop that breaks off is written out");
-        assert_eq!(by_a_variable(&unroll(&of("    for (var i = 0u; i < 4u; i++) { x[i] = 1.0; }\n"), &[])), ["x[i]"], "nor one for a vector's sake");
+        assert_eq!(by_a_variable(&unroll(&of("    for (var i = 0u; i < 4u; i++) { x[i] = 1.0; }\n"), &[])), ["x[i]"], "nor one for the sake of a vector that the text does not call one");
         assert_eq!(by_a_variable(&of("    for (var i = 0u; i < 8u; i++) { w[i] = v[i][l % 4u]; }\n    x[l % 4u] = 1.0;\n")), Vec::<String>::new());
         // Through a function that calls another.
         let through = |body: &str| format!("fn part(x: vec4<f32>, i: u32) -> f32 {{\n    return x[i / 2u];\n}}\nfn twice(x: vec4<f32>, i: u32) -> f32 {{\n    return 2.0 * part(x, i);\n}}\n{}", of(body));
@@ -234,6 +234,12 @@ mod tests {
         let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 1 << 16, seen: 2048, record: false };
         let mut all = Kernels::of(&shape, &sizes).list;
         all.extend(Kernels::of(&Shape { head: true, ..Shape::nano() }, &sizes).list);
+        // And those of long runs in 16 bits, without the ones on the matrix units, which are SPIR-V from here.
+        let rounded = Kernels::of(&Shape { head: true, ..Shape::nano() }, &Sizes { sixteen: Some(0), ..sizes.clone() }).list;
+        let known = all.iter().map(|k| k.name.clone()).collect::<std::collections::HashSet<_>>();
+        let rounded = rounded.into_iter().filter(|k| !known.contains(&k.name) && !k.text.starts_with("mma ")).collect::<Vec<_>>();
+        assert!(!rounded.is_empty());
+        all.extend(rounded);
         // And the shapes that a card's tune may name.
         for weights in [&products::made::ALL[..], &products::made::PACKED].concat() {
             all.extend(["1x1", "8x4", "4x8", "m4", "m8a", "m16", "m16a", "8t1x1", "2t2x2", "1t4x3"].map(|s| products::product(weights, 1024, 3072, End::Phi, s.parse().unwrap())));
