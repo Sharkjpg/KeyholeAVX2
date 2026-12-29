@@ -1428,6 +1428,7 @@ fn e8m0(e: u8) -> f32 {
 
 impl Decode for Mx {
     const BYTES: usize = 136;
+    const ONCE: bool = false; // slower decoded once: 0.93 to 1.00 times as fast (Ryzen 7 7800X3D, KEYHOLE_SIMD=avx2)
     /// The eight blocks' factors, in its first eight places.
     type Head = [f32; 16];
 

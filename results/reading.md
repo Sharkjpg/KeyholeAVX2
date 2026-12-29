@@ -3817,7 +3817,8 @@ On an RX 9070 XT (16 GB) with a Ryzen 9 5900X and 32 GB of RAM (CachyOS, kernel 
 changes to `engine/src/kquants.rs`, each with the same bits:
 
 - **Decoded once** (`decoded8`). An expert's product of 9 inputs and more (7 for gate and up) decodes each block of a row once for up
-  to 16 inputs, not once for every six. Not IQ4_XS's, which gained nothing. `KEYHOLE_DECODED=0`: as before. AVX2 only.
+  to 16 inputs, not once for every six. Not IQ4_XS's, which gained nothing, nor MXFP4's, which got slower. `KEYHOLE_DECODED=0`: as
+  before. AVX2 only.
 - **The activations at a cache line** (`experts_by`). They were in a `Vec` that may start 16 bytes past one, where every other load of
   the down's inputs crosses a line. On every path, with no switch.
 
@@ -3847,6 +3848,11 @@ KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=6 KEYHOLE_SAMPLING=model KEYHOLE_REJECT=1 KEYHO
 **The kernel alone** (`cargo test --release --lib decoded_times -- --ignored --nocapture`, 20 threads, made-up experts from RAM, both with
 the activations at a cache line): times as fast at 8, 12, 16, 24 and 40 inputs, Q4_K 1.07, 1.13, 1.16, 1.12, 1.12; Q5_K 1.08, 1.18, 1.22,
 1.16, 1.18; Q6_K 1.01, 1.06, 1.08, 1.02, 1.04.
+
+The same timing on a Ryzen 7 7800X3D with `KEYHOLE_SIMD=avx2`, run by iTroy0 with the packings it leaves out (pull request 57), times as
+fast at 12 to 40 inputs: IQ3_XXS 1.13 to 1.22, IQ3_S 1.09 to 1.20, IQ2_XXS 1.10 to 1.15, Q2_K 1.07 to 1.15, IQ2_XS 1.06 to 1.11, IQ2_S
+1.04 to 1.11, Q4_K 1.08 to 1.11, Q5_K 1.09 to 1.15, Q3_K 0.98 to 1.02. MXFP4 0.95 to 1.00, and 0.93 at 8, so it is not decoded once.
+No whole read of a 2 or 3-bit file was timed.
 
 **What misled, and what did not help.**
 
