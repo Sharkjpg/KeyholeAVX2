@@ -40,7 +40,7 @@ pub fn delta(args: &[String]) {
     let most = *counts.iter().max().expect("a count");
     let (gpu, shape) = (Gpu::new().expect("a GPU"), Shape::nano());
     let d = shape.delta;
-    let sizes = Sizes { ctx: 4096, rows: most, long: most, long_from: 128, scratch: 0, direct: true, aside: false, round: 64, chunk: 128, logits: 1, experts: ledger::apart(&shape, 1), floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 0, seen: 0, record: false };
+    let sizes = Sizes { ctx: 4096, rows: most, long: most, long_from: 128, scratch: 0, direct: true, aside: false, round: 64, chunk: 128, logits: 1, experts: ledger::apart(&shape, 1), floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 0, seen: 0, record: false };
     let block = shape.blocks.iter().position(|b| b.mixer == keyhole_engine::nemo::shape::Mixer::Delta).expect("a DeltaProduct") as u8;
     let bytes = |buf: Buf| ledger::bytes(&shape, &sizes, buf);
 

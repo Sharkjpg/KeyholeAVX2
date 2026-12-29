@@ -601,6 +601,11 @@ impl Stream {
         self.kept.push(ready.clone());
     }
 
+    /// The GPU's clock into a place of the pool once all before is done.
+    pub fn stamp(&mut self, pool: vk::QueryPool, place: u32) {
+        self.r.list.push(Raw::Stamp(pool, place, None));
+    }
+
     /// Copies from one buffer into another, which outlive the run.
     pub fn copies(&mut self, from: vk::Buffer, to: vk::Buffer, regions: &[vk::BufferCopy]) {
         regions.iter().for_each(|&region| self.used(&Use::copy(from, to, region)));

@@ -122,7 +122,7 @@ fn weights(shape: &Shape, sizes: &Sizes, buf: Buf, seed: u64, n: u64) -> Vec<u8>
 
 fn whole_passes(shape: Shape) {
     let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
-    let sizes = Sizes { ctx: 64, rows: 16, long: 16, long_from: 176, scratch: 0, direct: true, aside: false, round: 8, chunk: 4, logits: 4, experts: ledger::apart(&shape, 5), floats: Weights::Bf16, shapes: Default::default(), zeros: false, list: 40, seen: if shape.head { 8 } else { 0 }, record: true };
+    let sizes = Sizes { ctx: 64, rows: 16, long: 16, long_from: 176, scratch: 0, direct: true, aside: false, round: 8, chunk: 4, logits: 4, experts: ledger::apart(&shape, 5), floats: Weights::Bf16, shapes: Default::default(), zeros: false, sixteen: None, list: 40, seen: if shape.head { 8 } else { 0 }, record: true };
     let kernels = Kernels::of(&shape, &sizes);
     let buffers: Vec<(Buf, u64)> = ledger::buffers(&shape, &sizes).into_iter().map(|b| (b, ledger::bytes(&shape, &sizes, b))).collect();
     let (mut card, mut twin) = (Card::new(gpu, &kernels, &buffers, shape.moe), Twin::new(&kernels, &buffers, shape.moe));

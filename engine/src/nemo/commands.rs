@@ -12,6 +12,7 @@
 //! run      MODEL WARM TOKENS.bin --tokens N [--temperature T] [--top-p P] [--top-k K] [--min-p P] [--seed S] [--batch 16384] [--ctx N] [--hash]
 //! passes   MODEL WARM TOKENS.bin --at N [--ways 1,2,3,4] [--batch 16384] [--ctx N]    what a pass costs that writes so many tokens
 //! check    MODEL EXPERT.bin                          one expert, off the drive, on the CPU
+//! score    MODEL WARM TOKENS.bin OUT.bin --at N [--count N] [--ctx N]    what the model makes of a text's next tokens behind N of it, read as a prompt is
 //! ```
 //!
 //! All that load the model take --vram-gb G, at most so many GB of experts in VRAM (with --twin 4 unless given), --ram-gb G (20, with
@@ -45,7 +46,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-pub const COMMANDS: [&str; 10] = ["verify", "against", "trace", "back", "again", "lockstep", "drafting", "run", "passes", "check"];
+pub const COMMANDS: [&str; 11] = ["verify", "against", "trace", "back", "again", "lockstep", "drafting", "run", "passes", "check", "score"];
 
 fn wrong(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what.into())
@@ -130,6 +131,7 @@ pub fn command(args: &[String]) -> io::Result<()> {
         "drafting" => drafting(&words),
         "run" => run(&words),
         "passes" => passes(&words),
+        "score" => score(&words),
         "check" => check(&words),
         other => Err(wrong(format!("{other} is no command of this model: {}", COMMANDS.join(", ")))),
     }
@@ -604,6 +606,45 @@ fn run(words: &Words) -> io::Result<()> {
 
 /// The tokens from `--at` on written in passes of each length, the text's own next tokens as their drafts, so that all of them stand:
 /// a pass's time and whose it is. Each length after the first finds in RAM what the ones before it read.
+/// The most likely tokens of a row that `score` keeps.
+const KEPT: usize = 1024;
+
+/// A text's first N tokens read as a prompt is, then the next ones in runs of 16, whose arithmetic is a written pass's: of each row its KEPT greatest
+/// logits with their tokens, the logarithm of all their exponentials' sum, and the likelihood of the text's own next token. So two ways to read a
+/// prompt can be held against each other by what comes behind it. OUT.bin: the rows and KEPT, then for each row the likelihood (nats), the sum, and
+/// KEPT pairs of a token and its logit, the greatest first.
+fn score(words: &Words) -> io::Result<()> {
+    let (tokens, out) = (words.tokens(3)?, words.path(4, "a file to write")?);
+    let count = words.count("--count")?.unwrap_or(1024);
+    let at = words.count("--at")?.filter(|&at| at > 0 && at + count < tokens.len()).ok_or_else(|| wrong(format!("--at needs a position with {count} tokens and one more behind it in a text of {}", tokens.len())))?;
+    let mut m = words.open((at + count).max(words.count("--ctx")?.unwrap_or(0)), words.count("--batch")?.unwrap_or(RUN), false, None, false)?;
+    let (t0, vocab) = (Instant::now(), m.shape.vocab);
+    m.batch(&tokens[..at], Rows::None)?;
+    let read = t0.elapsed().as_secs_f64();
+    let mut file = [count as u32, KEPT as u32].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let (mut nats, mut done) = (0.0, 0);
+    for piece in tokens[at..at + count].chunks(16) {
+        let logits = m.batch(piece, Rows::All)?;
+        for (i, row) in logits.chunks_exact(vocab).enumerate() {
+            let most = row.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+            let sum = most + row.iter().map(|&v| (v as f64 - most).exp()).sum::<f64>().ln();
+            let own = sum - row[tokens[at + done + i + 1] as usize] as f64;
+            nats += own;
+            let mut order: Vec<u32> = (0..vocab as u32).collect();
+            let by = |a: &u32, b: &u32| row[*b as usize].total_cmp(&row[*a as usize]).then(a.cmp(b));
+            order.select_nth_unstable_by(KEPT, by);
+            order.truncate(KEPT);
+            order.sort_unstable_by(by);
+            file.extend([own as f32, sum as f32].iter().flat_map(|v| v.to_le_bytes()));
+            order.iter().for_each(|&t| file.extend(t.to_le_bytes().into_iter().chain(row[t as usize].to_le_bytes())));
+        }
+        done += piece.len();
+    }
+    std::fs::write(out, file)?;
+    println!("{at} tokens read in {read:.2} s = {:.1} tok/s; the {count} behind them: {:.4} nats a token", at as f64 / read, nats / count as f64);
+    Ok(())
+}
+
 fn passes(words: &Words) -> io::Result<()> {
     let tokens = words.tokens(3)?;
     let at = words.count("--at")?.filter(|&at| at > 0 && at + SHORT <= tokens.len()).ok_or_else(|| wrong(format!("--at needs a position with {SHORT} tokens behind it in a text of {}", tokens.len())))?;

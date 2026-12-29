@@ -18,6 +18,11 @@ impl Making<'_> {
                 m.go_on(before, b);
                 m.block = b;
                 m.choose_experts(s);
+                if ledger::sixteen_experts(m.shape, m.sizes, s) {
+                    let (of, latent) = (m.all(), m.shape.moe.latent);
+                    let halves = Slice { buf: Buf::HalfZ, at: (of.first * 2 * latent) as u64, bytes: (of.count * 2 * latent) as u64 };
+                    m.run(Use::Halve(latent, products::by_tables(m.shape.two(s)[0])), of, [row(Buf::Z, latent, of), halves], [of.count as u32, 1, 1]);
+                }
             });
             self.steps.push(Step::Signal(s as u8));
             self.in_turns(&turns, |m| m.beside_the_experts(b, s));
@@ -78,6 +83,19 @@ impl Making<'_> {
         let (m, of) = (self.shape.moe, self.shape.two(s));
         let experts = self.whole(if place < PLACES { Buf::Experts(s as u8) } else { Buf::Scratch });
         let (list, hidden) = (ledger::helping(self.shape, self.sizes, place), self.whole(Buf::Hidden));
+        if ledger::sixteen_experts(self.shape, self.sizes, s) {
+            let head = 4 * by_expert::words(0) as u64;
+            let (columns, pairs) = (Slice { bytes: 16 * by_expert::COLUMNS as u64, ..list }, Slice { at: list.at + head, bytes: list.bytes - head, ..list });
+            let z = Slice { buf: Buf::HalfZ, at: 0, bytes: (run.count * 2 * m.latent) as u64 };
+            // Half as many bytes as the exact hidden values: two helpings one behind the other each have their own, so that `up` of the next runs beside `down` of this one.
+            let bytes = (2 * m.ff * ledger::pairs(self.shape, self.sizes)) as u64;
+            let halves = Slice { at: (place % 2) as u64 * bytes, bytes, ..hidden };
+            for (what, x, y, rows) in [(Use::SixteenUp(of), z, halves, m.ff), (Use::SixteenDown(of), halves, row(Buf::Outs, m.used * m.latent, run), m.latent)] {
+                let kernel = (self.place)(what);
+                self.steps.push(Step::Run { kernel, bind: vec![columns, experts, x, y, pairs], groups: by_expert::sixteen_groups(rows), block: self.block as u8 });
+            }
+            return;
+        }
         self.run(Use::HelpingUp(of), run, [experts, list, row(Buf::Z, m.latent, run), hidden], by_expert::groups(m.ff, by_expert::SHAPE));
         let outs = row(Buf::Outs, m.used * m.latent, run);
         self.run(Use::HelpingDown(of), run, [experts, list, hidden, outs], by_expert::groups(m.latent, by_expert::SHAPE));

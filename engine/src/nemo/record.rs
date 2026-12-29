@@ -624,7 +624,7 @@ mod tests {
     use crate::nemo_kernels::products::Weights;
 
     fn sizes(shape: &Shape, slots: usize) -> Sizes {
-        Sizes { ctx: 64, rows: 20, long: 20, long_from: 176, scratch: 0, direct: true, aside: false, round: 8, chunk: 8, logits: 4, experts: ledger::apart(shape, slots), floats: Weights::F32, shapes: Default::default(), zeros: false, list: 0, seen: 0, record: true }
+        Sizes { ctx: 64, rows: 20, long: 20, long_from: 176, scratch: 0, direct: true, aside: false, round: 8, chunk: 8, logits: 4, experts: ledger::apart(shape, slots), floats: Weights::F32, shapes: Default::default(), zeros: false, sixteen: None, list: 0, seen: 0, record: true }
     }
 
     #[test]

@@ -48,9 +48,9 @@ pub(super) struct Side<'a> {
     chosen: &'a mut Chosen,
     /// `Buf::Coming`, and the bytes of a place there.
     coming: (*mut u8, usize),
-    /// For a long run: by stage the bytes of an expert in VRAM and whether its helpings have wide columns; experts that `Buf::Scratch` has room for and
+    /// For a long run: by stage the bytes of an expert in VRAM and how its helpings are laid out; experts that `Buf::Scratch` has room for and
     /// pairs that a helping has.
-    ones: Vec<(u64, bool)>,
+    ones: Vec<(u64, crate::nemo_kernels::by_expert::Laid)>,
     room: (usize, usize),
 }
 
@@ -144,7 +144,7 @@ impl Nemo {
     pub(super) fn sides(&mut self, kind: Kind, count: usize) -> (&mut dyn Exec, Side<'_>) {
         let room = (self.sizes.scratch, ledger::pairs(&self.shape, &self.sizes));
         let coming = self.exec.host(Slice { buf: Buf::Coming, at: 0, bytes: ledger::bytes(&self.shape, &self.sizes, Buf::Coming) }).as_mut_ptr();
-        let ones = self.shape.all_stages().map(|s| (ledger::expert_bytes(&self.shape, s), ledger::without_zeros(&self.shape, &self.sizes, s, count))).collect();
+        let ones = self.shape.all_stages().map(|s| (ledger::expert_bytes(&self.shape, s), ledger::laid(&self.shape, &self.sizes, s, count))).collect();
         self.cpu.long.start();
         let side = Side { m: self.shape.moe, cpu: &mut self.cpu, store: &mut self.store, counted: self.stats.clone(), stats: &mut self.stats, kind, routed: &mut self.routed, z: &mut self.z, landed: &self.landed, free: &self.free, chosen: &mut self.chosen, coming: (coming, ledger::largest_expert(&self.shape) as usize), ones, room };
         (&mut *self.exec, side)

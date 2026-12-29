@@ -112,6 +112,8 @@ struct Kept {
 pub struct Card {
     pub gpu: Gpu,
     kernels: Vec<wgpu::ComputePipeline>,
+    /// With KEYHOLE_JOBS their names, for the account of a long run (`long::Going::each`).
+    names: Vec<String>,
     rooms: HashMap<Buf, Room>,
     /// The memory that some of them share.
     blocks: Vec<DeviceMemory>,
@@ -230,13 +232,14 @@ impl Card {
         let rooms: HashMap<Buf, Room> = buffers.iter().map(|&(buf, bytes)| (buf, room(&gpu, buf, bytes, direct))).collect();
         gpu.own = false;
         let pipelines = pipelines(&gpu, kernels);
+        let names = if std::env::var_os("KEYHOLE_JOBS").is_some() { kernels.list.iter().map(|k| k.name.clone()).collect() } else { vec![] };
         let staging = [(); 2].map(|_| {
             let ((buffer, at), free) = (gpu.host(PIECE as u64, true), gpu.event());
             gpu.set(free);
             Staging { buffer, at: Mapped(at), free }
         });
         let (done, given, beside) = (gpu.event(), gpu.event(), gpu.event());
-        let card = Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
+        let card = Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, names, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
         card.zeroed(buffers);
         card
     }

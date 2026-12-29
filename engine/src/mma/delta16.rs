@@ -12,6 +12,8 @@
 
 use super::{lay, op, Spv};
 
+pub mod product; // NemoChonk-Nano's, three updates a position
+
 /// Positions a chunk, as delta_chunk::DELTA_CHUNK.
 pub const CHUNK: u32 = 32;
 /// Numbers of a head's keys.
@@ -468,7 +470,7 @@ pub fn walk(keys: u32, values: u32, copies: u32, slot_of: u32, ct: u32, waves: u
 }
 
 /// `rounded`'s NEAREST.
-const NEAREST: &str = "
+pub const NEAREST: &str = "
 fn nearest(v: vec2<f32>) -> u32 {
     return pack2x16float(bitcast<vec2<f32>>((bitcast<vec2<u32>>(v) + vec2<u32>(0x1000u)) & vec2<u32>(0xffffe000u)));
 }

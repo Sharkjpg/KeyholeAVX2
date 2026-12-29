@@ -247,7 +247,7 @@ function fastRow(app, word) {
     return el("div", { class: "field-row start-fast" }, el("span", {}, "Reading"), el("div", { class: "mode-pick" },
         el("label", { class: "switch" }, el("input", { type: "checkbox", checked: !!app.settings.fast, "data-name": "start-fast", "aria-describedby": "says-start-fast", onchange: e => keep({ fast: e.target.checked }) }),
             el("span", {}, item.label), el("span", { class: "tag" }, item.tag)),
-        el("p", { class: "mode-says", id: "says-start-fast" }, "Up to 49% faster, no quality loss in our tests. ", el("button", { type: "button", class: "link", "data-name": "start-measure", onclick: () => redraw.benchmark(word) }, "Measure your card"), " and share it!")));
+        el("p", { class: "mode-says", id: "says-start-fast" }, `Up to ${F.exactAlone(word) ? 81 : 49}% faster, no quality loss in our tests. `, el("button", { type: "button", class: "link", "data-name": "start-measure", onclick: () => redraw.benchmark(word) }, "Measure your card"), " and share it!")));
 }
 
 /** Where NemoChonk-Nano's chosen file reads the drive for many of its experts and another keeps 99% of the full model in this PC's

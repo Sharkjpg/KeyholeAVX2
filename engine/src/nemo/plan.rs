@@ -114,6 +114,8 @@ pub struct Sizes {
     pub shapes: products::Shapes,
     /// Whether the experts of a long run may leave out hidden values that are 0 (`ledger::without_zeros`).
     pub zeros: bool,
+    /// NOT the same bits: from this block on the products of runs of `SIXTEEN` positions and more round to 16 bits (`products::Shape::Sixteen`, KEYHOLE_READ16).
+    pub sixteen: Option<usize>,
     /// With a drafting head: it drafts among so many tokens, the first of the vocabulary, and among so many others at most, which the text
     /// held last (`head::Seen`).
     pub list: usize,
@@ -122,6 +124,9 @@ pub struct Sizes {
     /// `ledger::Kept`), and the logits of every position of a run rather than of `logits` (`Buf::HostLogits`).
     pub record: bool,
 }
+
+/// The least positions whose products are rounded, where a load rounds any (`Sizes::sixteen`).
+pub const SIXTEEN: usize = 128;
 
 /// Whether a run of so many positions has its experts computed on the GPU, by expert, but for some that few positions picked.
 pub fn goes_long(sizes: &Sizes, count: usize) -> bool {
@@ -174,6 +179,12 @@ pub enum Buf {
     Soft,
     Total,
     Classes,
+    /// The vectors of the turn's next 16-bit products (`products::halve`).
+    Halves,
+    /// `Z` of the run as 16-bit floats, for a long run's experts.
+    HalfZ,
+    /// What a turn's DeltaProduct in 16 bits multiplies by (`delta::sixteen`).
+    Chunks,
     // A row for each position of a chunk: hidden values of the experts in VRAM [used][ff]; for a helping as many pairs' [ff].
     Hidden,
 
@@ -291,7 +302,7 @@ impl Buf {
     /// others with rows have them for a turn, one turn's written over by the next one's.
     pub fn of_the_run(self) -> bool {
         use Buf::*;
-        matches!(self, Embed | Streams | X | U | Z | Picked | Outs | HostIn)
+        matches!(self, Embed | Streams | X | U | Z | HalfZ | Picked | Outs | HostIn)
     }
 
     pub fn holds(self) -> Holds {
@@ -426,9 +437,15 @@ enum Use {
     Product { weights: Weights, rows: usize, cols: usize, end: End, shape: products::Shape, first: usize, all: usize },
     /// Of all of a matrix whose rows are in several packings.
     Joint { parts: Vec<Part>, rows: usize, cols: usize, shape: products::Shape },
+    /// The vectors of a 16-bit product laid out, and the activation behind one.
+    Halve(usize, bool),
+    Phi(usize),
     Delta,
     /// Of a turn longer than `SHORT`: the walk, and the norms behind it.
     DeltaLong,
+    /// The same in 16 bits, what it multiplies by first.
+    DeltaPrep,
+    DeltaWalk,
     Norms,
     LayerNorm,
     File,
@@ -450,6 +467,9 @@ enum Use {
     /// Of a helping of so many pairs at most.
     HelpingRounds(usize),
     HelpingWide(Two, usize),
+    /// The two halves of a helping in 16 bits.
+    SixteenUp(Two),
+    SixteenDown(Two),
     Routed,
     Before,
     Behind,
@@ -463,8 +483,12 @@ impl Use {
             Use::Streams(write, reads) => streams::streams(shape.width, shape.eps_rms, write, reads),
             Use::Product { weights, rows, cols, end, shape, first, all } => products::part(weights, rows, cols, end, shape, first, all),
             Use::Joint { parts, rows, cols, shape } => products::joint(&parts, cols, rows, shape),
+            Use::Halve(cols, tables) => products::halve(cols, tables),
+            Use::Phi(rows) => products::phi(rows),
             Use::Delta => delta::delta(shape.delta, shape.eps_rms),
             Use::DeltaLong => delta::long::long(shape.delta),
+            Use::DeltaPrep => delta::sixteen::prep(shape.delta),
+            Use::DeltaWalk => delta::sixteen::walk(shape.delta),
             Use::Norms => delta::long::norms(shape.delta, shape.eps_rms),
             Use::LayerNorm => indexer::layer_norm(shape.width, shape.eps_ln),
             Use::File => indexer::file(shape.attention, shape.eps_ln),
@@ -480,6 +504,8 @@ impl Use {
             Use::Down(of) => routed_experts::down(shape.moe, of),
             Use::HelpingUp(of) => by_expert::up(shape.moe, of, by_expert::shape(of[0])),
             Use::HelpingDown(of) => by_expert::down(shape.moe, of, by_expert::shape(of[1])),
+            Use::SixteenUp(of) => by_expert::up_sixteen(shape.moe, of),
+            Use::SixteenDown(of) => by_expert::down_sixteen(shape.moe, of),
             Use::HelpingRounds(pairs) => zeros::rounds(shape.moe, pairs),
             Use::HelpingWide(of, pairs) => zeros::down(shape.moe, of, pairs),
             Use::Routed => routed::routed(shape.moe, shape.eps_rms),
@@ -516,7 +542,7 @@ impl Kernels {
             let shapes = matrices.iter().map(|&(weights, rows, cols)| sizes.shapes.of(weights, rows, cols, count)).chain((count <= SHORT).then(|| products::joint_shape(count)));
             // One that fills a turn leaves out zeros (`ledger::without_zeros`).
             let fills = sizes.zeros && count == sizes.rows;
-            let kind = (shapes.collect::<Vec<_>>(), indexer::score_rows(count.min(sizes.round)), attend::way(count.min(sizes.round)), goes_long(sizes, count), fills);
+            let kind = (shapes.collect::<Vec<_>>(), indexer::score_rows(count.min(sizes.round)), attend::way(count.min(sizes.round)), goes_long(sizes, count), (fills, sizes.sixteen.is_some() && count >= SIXTEEN));
             if kinds.contains(&kind) {
                 continue;
             }
@@ -692,6 +718,11 @@ impl<'a> Making<'a> {
         self.steps.push(Step::Run { kernel, bind: [pos].into_iter().chain(bind).collect(), groups, block: self.block as u8 });
     }
 
+    /// Whether what this block does for so many positions goes in 16 bits.
+    fn rounds(&self, count: usize) -> bool {
+        self.sizes.sixteen.is_some_and(|from| self.block >= from) && count >= SIXTEEN
+    }
+
     /// A weight of the block times each row's numbers in `from`, into `to`.
     fn product(&mut self, t: Tensor, end: End, from: Buf, to: Buf) {
         let (of, (rows, cols), parts) = (self.all(), self.shape.size(self.block, t), ledger::parts(self.shape, self.sizes, self.block, t));
@@ -716,8 +747,24 @@ impl<'a> Making<'a> {
             let groups = products::joint_groups(&parts, of.count, shape);
             return self.run(Use::Joint { parts, rows: all, cols, shape }, of, [matrix, x, y], groups);
         }
+        let rounds = self.rounds(of.count) && all != self.shape.vocab;
+        let mut laid = None; // whose tables the vectors in `Buf::Halves` are for
         for (i, &Part { weights, rows, at, first }) in parts.iter().enumerate() {
             let bytes = parts.get(i + 1).map_or(matrix.bytes, |next| next.at as u64) - at as u64;
+            if let Some(shape) = products::sixteen_shape(weights, cols).filter(|_| rounds) {
+                let halves = Slice { buf: Buf::Halves, at: 0, bytes: (2 * cols * of.count) as u64 };
+                let tables = products::by_tables(weights);
+                if laid != Some(tables) {
+                    self.run(Use::Halve(cols, tables), of, [x, halves], [of.count as u32, 1, 1]);
+                    laid = Some(tables);
+                }
+                self.run(Use::Product { weights, rows, cols, end: End::Plain, shape, first, all }, of, [Slice { buf: matrix.buf, at: at as u64, bytes }, halves, y], products::groups(rows, of.count, shape));
+                if end == End::Phi {
+                    assert_eq!((rows, first), (all, 0), "an activation behind a whole matrix");
+                    self.run(Use::Phi(rows), of, [y], products::phi_groups(rows, of.count));
+                }
+                continue;
+            }
             let shape = self.sizes.shapes.of(weights, rows, cols, of.count);
             self.run(Use::Product { weights, rows, cols, end, shape, first, all }, of, [Slice { buf: matrix.buf, at: at as u64, bytes }, x, y], products::groups(rows, of.count, shape));
         }
@@ -782,8 +829,8 @@ pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> R
         use Buf::*;
         let theirs = |b: Buf| matches!(b, Hidden | Outs | Lists | Scratch | Experts(_));
         match free {
-            true if reads.iter().chain(writes).any(|s| theirs(s.buf)) || writes.iter().any(|s| matches!(s.buf, Z | Picked | HostIn)) => Err("a step free of the helpings touches what is theirs".into()),
-            false if reads.iter().any(|s| !matches!(s.buf, Z | Hidden | Wide | Lists | Scratch | Experts(_))) || writes.iter().any(|s| !matches!(s.buf, Hidden | Wide | Outs)) => Err("a helping touches what is not its own".into()),
+            true if reads.iter().chain(writes).any(|s| theirs(s.buf)) || writes.iter().any(|s| matches!(s.buf, Z | HalfZ | Picked | HostIn)) => Err("a step free of the helpings touches what is theirs".into()),
+            false if reads.iter().any(|s| !matches!(s.buf, Z | HalfZ | Hidden | Wide | Lists | Scratch | Experts(_))) || writes.iter().any(|s| !matches!(s.buf, Hidden | Wide | Outs)) => Err("a helping touches what is not its own".into()),
             _ => Ok(()),
         }
     };
@@ -816,10 +863,11 @@ pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> R
                     if groups.iter().any(|g| !(1..=65_535).contains(g)) {
                         return Err(failed(format!("{groups:?} workgroups")));
                     }
-                    if bind[0].buf != Buf::Pos || bind[0].bytes != 16 || bind[0].at % UNIFORM != 0 || bind[0].at / UNIFORM >= plan.uniforms.len() as u64 {
+                    let told = k.access[0] == Access::Uniform; // of its positions: all but the 16-bit kernels of a helping
+                    if told && (bind[0].buf != Buf::Pos || bind[0].bytes != 16 || bind[0].at % UNIFORM != 0 || bind[0].at / UNIFORM >= plan.uniforms.len() as u64) {
                         return Err(failed(format!("binding 0 is {:?}", bind[0])));
                     }
-                    for (at, (s, access)) in bind.iter().zip(&k.access).enumerate().skip(1) {
+                    for (at, (s, access)) in bind.iter().zip(&k.access).enumerate().skip(told as usize) {
                         inside(s).map_err(failed)?;
                         if *access == Access::Read {
                             known(&written, s).map_err(failed)?;
@@ -997,7 +1045,7 @@ mod tests {
         let floats = if shape.width == 256 { Weights::F32 } else { Weights::Bf16 };
         // Long runs from 128 positions on as a load has them, or from two on.
         let (long, long_from) = (if record { 1024 } else { 4096 }, if round == 64 { 128 } else { 2 });
-        Sizes { ctx: 32_768, rows: 1024, long, long_from, scratch: 48, direct: true, aside: false, round, chunk, logits: 16, experts: ledger::apart(shape, shape.moe.used), floats, shapes: Default::default(), zeros: true, list: shape.vocab / 4, seen: if shape.head { 8 } else { 0 }, record }
+        Sizes { ctx: 32_768, rows: 1024, long, long_from, scratch: 48, direct: true, aside: false, round, chunk, logits: 16, experts: ledger::apart(shape, shape.moe.used), floats, shapes: Default::default(), zeros: true, sixteen: None, list: shape.vocab / 4, seen: if shape.head { 8 } else { 0 }, record }
     }
 
     /// Runs of every kind: one position, a few, across a round's and a chunk's edge, across the edge where the attention
@@ -1076,6 +1124,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The plans of a load that rounds, from the first block or from a later one on: sound ones, whose long turns and helpings alone take the 16-bit kernels.
+    #[test]
+    fn plans_in_sixteen_bits() {
+        let shape = crate::nemo::tiny::mixed(Shape { head: true, ..Shape::nano() });
+        for from in [0, 20] {
+            let sizes = Sizes { sixteen: Some(from), ..sizes(&shape, 64, 128, false) };
+            let kernels = Kernels::of(&shape, &sizes);
+            for count in [1, 4, 100, SIXTEEN - 1, SIXTEEN, 1000, 1024, 1100, 2500, 4096] {
+                let run = Run { pos: 5000, count, copy: 0, logits: Rows::Last };
+                let plan = plan(&shape, &sizes, &kernels, run);
+                check(&plan, &kernels, &|buf| ledger::bytes(&shape, &sizes, buf)).unwrap_or_else(|e| panic!("{run:?}: {e}"));
+                let mut rounded = 0;
+                for step in &plan.steps {
+                    if let Step::Run { kernel, block, .. } = step {
+                        let name = &kernels.list[*kernel].name;
+                        let sixteen = name.contains("Sixteen") || name.starts_with("sixteen");
+                        rounded += sixteen as usize;
+                        assert!(!sixteen || *block as usize >= from, "{name} in block {block}");
+                    }
+                }
+                assert_eq!(rounded > 0, count >= SIXTEEN, "{count} positions");
+            }
+        }
+        assert_eq!(ledger::bytes(&shape, &sizes(&shape, 64, 128, false), Buf::Halves) + ledger::bytes(&shape, &sizes(&shape, 64, 128, false), Buf::HalfZ), 0);
     }
 
     /// A run's last turn may have any length: every kernel it takes is there, and it does what a turn of that length has to; with the

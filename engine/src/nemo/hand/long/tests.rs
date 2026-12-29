@@ -159,7 +159,7 @@ fn stage(made: &Made, long: &mut Long, store: &mut Store, s: usize, of: &Picks, 
                     assert!(heads.chunks_exact(4).filter(|c| c[3] > 0).flat_map(|c| c[1]..c[1] + c[2]).eq(of_wide), "{heads:?}, {wide:?}");
                     let mut seen = 0;
                     for (n, column) in heads.chunks_exact(4).enumerate().filter(|(_, c)| c[2] > 0) {
-                        assert!(column[1] as usize == seen && column[2] as usize <= DEEP, "column {n}: {column:?}");
+                        assert!(column[1] as usize == seen && column[2] as usize <= by_expert::DEEP, "column {n}: {column:?}");
                         let slot = column[0] as usize;
                         let sent = || if passing == 0 { made.which(&own[16 * slot..][..one]) } else { there[16 * slot / one] };
                         let expert = if place < PLACES { home.get(&column[0]).copied() } else { sent().filter(|id| id / M.experts == s).map(|id| id % M.experts) };
@@ -185,7 +185,7 @@ fn stage(made: &Made, long: &mut Long, store: &mut Store, s: usize, of: &Picks, 
         let done = Finished { ready: if late.queue { copies.len() } else { first(&copies) }, copies: first(&copies), helps: first(&helps) };
         let mut seen = Seen { rows: &rows, scratch: &mut own, passing: &mut from, lists: &mut lists, back: &mut back };
         let before = long.times;
-        let answer = long.next(&M, store, &mut stats, &mut work, s, &mut seen, done, &mut routed, (one as u64, true), (scratch, pairs))?;
+        let answer = long.next(&M, store, &mut stats, &mut work, s, &mut seen, done, &mut routed, (one as u64, crate::nemo_kernels::by_expert::Laid::Wide), (scratch, pairs))?;
         let alone = long.times.computing > before.computing && long.times.packing == before.packing;
         assert!(!(unsent && alone), "the CPU computes alone while the card was not told to begin with what it was given");
         unsent = match answer {

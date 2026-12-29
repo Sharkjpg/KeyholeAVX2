@@ -207,7 +207,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     const busy = () => !!job && UNDER_WAY.includes(job.state);
     const live = paced(() => { if (busy() && job.live) far(job.live); }, EVERY);
     /** Whether a start of `word` asks for Faster reading now: by the setting, or by the variable in the app's own environment. */
-    const asks = word => !testOf(word).nemo && (vars(word).env.KEYHOLE_READ16 ?? process.env.KEYHOLE_READ16) === "1";
+    const asks = word => (vars(word).env.KEYHOLE_READ16 ?? process.env.KEYHOLE_READ16) === "1";
     // `last`: the result kept last for each file that can be measured, of the kind that a measurement now would be (`fast`: Faster reading is asked for);
     // `cards`: what other PCs gave for it.
     const view = () => {

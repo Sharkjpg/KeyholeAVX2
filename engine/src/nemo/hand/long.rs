@@ -17,7 +17,7 @@ use super::{job, refused};
 use super::super::plan::{Buf, PLACES, Slice};
 use super::super::shape::Moe;
 use crate::lanes;
-use crate::nemo_kernels::by_expert::{self, COLUMNS, DEEP, Pair};
+use crate::nemo_kernels::by_expert::{self, COLUMNS, Laid, Pair};
 use crate::nemo_kernels::{NONE, host_words};
 use crate::report::Stats;
 use crate::store::Store;
@@ -168,9 +168,9 @@ impl Long {
     }
 
     /// The next answer for stage `s` (`exec::Hand::next`). `routed` is the run's, [row][stage][pick]; an expert of the stage has so many bytes in VRAM, and
-    /// its helpings have wide columns or not; `room`: the experts of `Scratch` and the pairs of a helping.
+    /// its helpings are laid out so; `room`: the experts of `Scratch` and the pairs of a helping.
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn next(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, work: &mut lanes::Work, s: usize, seen: &mut Seen, done: Finished, routed: &mut [u32], (one, wide): (u64, bool), room: (usize, usize)) -> io::Result<Next> {
+    pub(in super::super) fn next(&mut self, m: &Moe, store: &mut Store, stats: &mut Stats, work: &mut lanes::Work, s: usize, seen: &mut Seen, done: Finished, routed: &mut [u32], (one, laid): (u64, Laid), room: (usize, usize)) -> io::Result<Next> {
         if let Some((since, picks)) = self.waits.take() {
             *(if picks { &mut self.times.picks } else { &mut self.times.card }) += since.elapsed().as_secs_f64();
         }
@@ -186,7 +186,7 @@ impl Long {
             if let Some(copies) = sent.as_ref().filter(|copies| !copies.is_empty()) {
                 return Ok(Next::Copy(copies.clone()));
             }
-            if let Some(place) = self.help(seen.lists, done, pairs, wide) {
+            if let Some(place) = self.help(seen.lists, done, pairs, laid) {
                 return Ok(Next::Help(place));
             }
             if sent.is_some() {
@@ -418,7 +418,7 @@ impl Long {
     /// the same pairs in several, so those sent wait for others until they fill one, but where it has nothing else to do, no other is on
     /// its way or they hold a third of the places (`PART`): a prompt of 6,579 tokens was read at 1,129 a second so for 1,090 on an RX 7900 GRE, in 1,550
     /// helpings for 2,763.
-    fn help(&mut self, lists: &mut [u32], done: Finished, room: usize, wide: bool) -> Option<u8> {
+    fn help(&mut self, lists: &mut [u32], done: Finished, room: usize, laid: Laid) -> Option<u8> {
         let free = |of: Range<usize>, places: &[usize]| of.into_iter().find(|&p| places[p] <= done.helps);
         let there = self.sent.iter().take_while(|(copy, ..)| *copy <= done.ready).count();
         let pairs = self.sent.iter().take(there).map(|(.., left)| left.pairs.len()).sum::<usize>();
@@ -432,7 +432,7 @@ impl Long {
         while columns.len() < COLUMNS && left > 0 {
             let first = if sent { self.sent.front_mut().filter(|_| there > 0).map(|(.., left)| left) } else { self.home.front_mut() };
             let Some(expert) = first else { break };
-            let end = expert.pairs.end.min(expert.pairs.start + DEEP.min(left));
+            let end = expert.pairs.end.min(expert.pairs.start + laid.deep().min(left));
             columns.push((expert.at, expert.pairs.start..end));
             left -= end - expert.pairs.start;
             expert.pairs.start = end;
@@ -449,7 +449,7 @@ impl Long {
             }
         }
         let each = lists.len() / (2 * PLACES);
-        by_expert::fill(&mut lists[place * each..][..by_expert::words(room)], columns.iter().map(|(at, own)| (*at, &self.pairs[own.clone()])), wide);
+        by_expert::fill(&mut lists[place * each..][..by_expert::words(room)], columns.iter().map(|(at, own)| (*at, &self.pairs[own.clone()])), laid);
         self.places[place] = self.helps;
         self.times.helpings += 1;
         self.unsent = true;

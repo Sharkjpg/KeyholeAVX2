@@ -43,7 +43,7 @@ With GSQ-RCO-IQ3_XXS, 37 GB:
 
 ## Faster reading
 
-An experimental switch for Qwen4-35B-A3B, off by default, new in 0.1.31 ([what it does](modes.md#faster-reading-experimental)). A chat's messages, read with UD-IQ4_XS on the RX 7900 GRE:
+An experimental switch, off by default ([what it does](modes.md#faster-reading-experimental)). A chat's messages on the RX 7900 GRE, read with Qwen4-35B-A3B's UD-IQ4_XS:
 
 | Tokens read | Exact | Faster reading | |
 |---:|---:|---:|---:|
@@ -51,7 +51,15 @@ An experimental switch for Qwen4-35B-A3B, off by default, new in 0.1.31 ([what i
 | 4,691 | 2,508 | **3,620** | +44% |
 | 55,561 | 2,533 | **3,639** | +44% |
 
-An RX 9070 read a prompt of 16,384 tokens at **3,308** for 2,273, +46% ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)).
+And with NemoChonk-Nano's GSQ-RCO-IQ3_XXS:
+
+| Tokens read | Exact | Faster reading | |
+|---:|---:|---:|---:|
+| 1,055 | 1,406 | **1,769** | +26% |
+| 5,437 | 1,654 | **2,976** | +80% |
+| 60,405 | 1,609 | **2,863** | +78% |
+
+An RX 9070 read a prompt of 16,384 tokens with Qwen4-35B-A3B at **3,308** for 2,273, +46% ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)).
 
 ## Beside llama.cpp
 

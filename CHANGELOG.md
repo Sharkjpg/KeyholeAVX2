@@ -7,9 +7,13 @@
 - **Long prompts are read faster on a processor without AVX-512 whose graphics card holds few of the experts** (by [@Sharkjpg](https://github.com/Sharkjpg), [#57](https://github.com/iTroy0/Keyhole/pull/57)). The CPU decodes each weight once for up to 16 inputs, not again for every six. 16,384 tokens of a Q4_K_M file on a Ryzen 9 5900X,
   573 of the 10,240 experts in VRAM: 1,047 tok/s for 972 (+7.7%); of UD-Q4_K_XL on a Ryzen 7 7800X3D kept to AVX2, 515 in VRAM: 1,028 for 982 (+4.7%). Where the card holds 3,400 experts or more there is little or no gain, and none for experts in IQ4_XS or MXFP4, which are computed as before. The same bits everywhere.
   `KEYHOLE_DECODED=0`: as before ([results/reading.md](results/reading.md#on-avx2-a-weight-decoded-once-for-up-to-16-inputs-and-activations-at-a-cache-line-2026-12-28)).
+- **Faster reading for NemoChonk-Nano.** The experimental switch, off by default, that reads long prompts in 16 bits on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, takes this model too (`KEYHOLE_READ16=1`). GSQ-RCO-IQ3_XXS on an RX 7900 GRE reads a message of 1,055 tokens at 1,769 tok/s for 1,406 (+26%), one of 5,437 at 2,976 for 1,654 (+80%) and one of
+  60,405 at 2,863 for 1,609 (+78%); the other files gain 40 to 81% on 16,384 tokens. It is not exact mode: behind long texts the most likely next token was the exact read's at 99.4% of the positions, and our tests found no loss of quality. Not run on another card yet ([results/reading.md](results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
+- **NemoChonk-Nano reads long prompts 1% faster in exact mode**, with the same bits: the card gets its next commands before it has none ([results/reading.md](results/reading.md#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
 
 ### The app (`app/`)
 
+- **Faster reading** is under NemoChonk-Nano's files on the Start page too, where the card can do it, and the Benchmark tab measures them with it.
 - **Measure's writing speed is right with Faster reading on** ([issue #63](https://github.com/iTroy0/Keyhole/issues/63), [issue #65](https://github.com/iTroy0/Keyhole/issues/65)). Behind a prompt read in 16 bits the test's reply is another text, and one that repeats itself is written faster: 328 to 496 tok/s on the reference PC, where exact mode writes 325. The reply is written
   behind the prompt read exactly now, and the prompt's speed with the switch on has a run of its own, some ten seconds more. A result with Faster reading that was kept before is not compared with ([docs/app.md](docs/app.md#measure-this-pc)).
 

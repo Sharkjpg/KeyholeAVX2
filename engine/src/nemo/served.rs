@@ -50,6 +50,10 @@ impl Nemo {
 }
 
 impl Model for Nemo {
+    fn rounds(&self) -> bool {
+        self.sizes.sixteen.is_some()
+    }
+
     fn ctx(&self) -> usize {
         self.sizes.ctx
     }

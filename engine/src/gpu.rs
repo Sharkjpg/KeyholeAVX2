@@ -669,15 +669,21 @@ impl Gpu {
     }
 
     pub fn new() -> Result<Gpu, String> {
-        Gpu::opened(mma::wanted())
+        Gpu::opened(mma::wanted(), true)
     }
 
     /// The GPU for a model whose kernels do not use the matrix units: they are neither looked at nor spoken of.
     pub fn without_units() -> Result<Gpu, String> {
-        Gpu::opened(false)
+        Gpu::opened(false, true)
     }
 
-    fn opened(wanted: bool) -> Result<Gpu, String> {
+    /// The GPU for a model that takes the matrix units for its prompts in 16 bits alone (KEYHOLE_READ16, crate::mma::rounded): what they do for others is not told.
+    pub fn for_rounding() -> Result<Gpu, String> {
+        Gpu::opened(mma::wanted(), false)
+    }
+
+    /// `tells`: the kernels that the units take for a run's products are named.
+    fn opened(wanted: bool, tells: bool) -> Result<Gpu, String> {
         // The driver now and then lists no adapter for a moment (seen once in three runs of the unit tests, whose sixteen
         // threads ask at once): it is asked again for two seconds before the engine says that there is none.
         let (_instance, adapter) = (0..20)
@@ -837,7 +843,7 @@ impl Gpu {
         // on others: where the probe finds other subgroups (another vendor's GPU or driver), the engine
         // keeps its own. Where it finds them, the units and their shapes are this process's (mma::way).
         let offered = gpu.mma;
-        if gpu.mma && !mma::as_written(&gpu) {
+        if gpu.mma && !mma::as_written(&gpu, tells) {
             eprintln!("the matrix units stay off: {}", mma::refused().unwrap_or_default());
             gpu.mma = false;
         }

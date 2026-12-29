@@ -410,7 +410,7 @@ mod tests {
                 let (hidden, outs) = (floats(&hidden(m.ff)), vec![0x7fc0_1234; PAIRS * m.latent]);
                 let list = |wide: bool| {
                     let mut helping = vec![0xdead; words(PAIRS)];
-                    by_expert::fill(&mut helping, columns.iter().copied(), wide);
+                    by_expert::fill(&mut helping, columns.iter().copied(), if wide { by_expert::Laid::Wide } else { by_expert::Laid::Narrow });
                     helping
                 };
                 let by_16 = by_expert::down(m, of, by_expert::shape(weights));

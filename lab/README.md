@@ -32,6 +32,7 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | Script | What it does |
 |---|---|
 | `nemochonk.py` | the model read straight from its GGUF file, exact on the CPU in 32-bit floats (or 64: `--f64`): the reference of its exact mode; makes the engine's check files (`check`, `expert-check`), sets two passes against each other (`same`) and a pass against llama.cpp's logits (`compare`) |
+| `nemoscore.py` | how far one way of reading a prompt is from another, by what `keyhole-engine score` kept of each: the distance of the next token's distribution, how often the most likely one is the same, and what each makes of the text's own next token |
 | `nemocheck.py` | the other files that hold the engine to the reference: a text's tokens, inner tensors by name, the experts picked, a small made-up model with all its files; the warm-up file from the publisher's counts (`warm`); and which rule for equal scores of the indexer suits the model (`ties`) |
 
 ## References for the engine's text side

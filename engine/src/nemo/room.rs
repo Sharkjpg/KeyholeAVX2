@@ -402,7 +402,7 @@ mod tests {
     use crate::nemo_kernels::products::Weights;
 
     fn sizes(ctx: usize) -> Sizes {
-        Sizes { ctx, rows: 1024, long: crate::nemo::RUN, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 0, seen: 0, record: false }
+        Sizes { ctx, rows: 1024, long: crate::nemo::RUN, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 0, seen: 0, record: false }
     }
 
     /// Rows that a buffer is made for.

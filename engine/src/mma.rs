@@ -251,6 +251,7 @@ pub mod op {
     pub const BLOCK: u32 = 2;
     pub const ARRAY_STRIDE: u32 = 6;
     pub const BUILT_IN: u32 = 11;
+    pub const NON_WRITABLE: u32 = 24;
     pub const BINDING: u32 = 33;
     pub const DESCRIPTOR_SET: u32 = 34;
     pub const OFFSET: u32 = 35;
@@ -1046,8 +1047,9 @@ pub fn probe() -> Vec<u32> {
 /// of 32-bit numbers, as `probe_on` reads them on the device (`AMD`'s 64 and 4, `WIDE`'s 32 and 8).
 /// The kernels write NaN where that is not so (another vendor's subgroups, or another driver's), so
 /// `Gpu::new` turns the units off there and the engine keeps its kernels. Where they are as written,
-/// this process's `Way` is set: those units, and the shapes their products take (`choose`).
-pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
+/// this process's `Way` is set: those units, and the shapes their products take (`choose`). `tells`:
+/// which kernels a run's products take is said.
+pub fn as_written(gpu: &crate::gpu::Gpu, tells: bool) -> bool {
     let units = if inner() == 32 { WIDE } else { AMD };
     if units.inner == 32 {
         // A workgroup of one subgroup is only one where the driver has subgroups of that size alone.
@@ -1097,17 +1099,22 @@ pub fn as_written(gpu: &crate::gpu::Gpu) -> bool {
         way.shared = way.floats && crate::kquant_shared::wanted(gpu.vendor, gpu.device_id);
         way.numbered = way.shared && got[1025] == 64.0 && crate::kquant_shared::numbered(gpu);
         let floats = if way.floats { "; those the shader computes faster in f32, and K-quant experts, off them (KEYHOLE_MMA_FLOATS=0: on them)" } else { "" };
+        let tell = |line: String| {
+            if tells {
+                eprintln!("{line}");
+            }
+        };
         if way.placed {
             let wanted = held::wanted(gpu.vendor, gpu.device_id);
             way.held = wanted && held::holds(gpu);
             if wanted && !way.held {
-                eprintln!("the matrix units' threads hold other parts of an int8 matrix than the kernels of the mixers' down products are written for: the placed kernels take those");
+                tell("the matrix units' threads hold other parts of an int8 matrix than the kernels of the mixers' down products are written for: the placed kernels take those".into());
             }
-            eprintln!("the matrix units: a run's products in the kernels placed for AMD's threads (KEYHOLE_MMA_PLACED=0: the engine's own){floats}");
+            tell(format!("the matrix units: a run's products in the kernels placed for AMD's threads (KEYHOLE_MMA_PLACED=0: the engine's own){floats}"));
         } else if placed::wanted() {
-            eprintln!("the matrix units' threads hold other components than AMD's placed kernels are written for: the engine's own kernels take a run's products{floats}");
+            tell(format!("the matrix units' threads hold other components than AMD's placed kernels are written for: the engine's own kernels take a run's products{floats}"));
         } else if way.floats {
-            eprintln!("the matrix units: a run's products in the engine's own kernels{floats}");
+            tell(format!("the matrix units: a run's products in the engine's own kernels{floats}"));
         }
     }
     // Units other than AMD's are taken only once one product of every kind has given every output the CPU's bits
@@ -1408,6 +1415,9 @@ pub fn from_marker_on(source: &str, way: Way) -> Option<(Vec<u32>, Option<usize>
         let n = numbers(rest)?;
         return Some((delta16::walk(n[0], n[1], n[2], n[3], n[4], n[5]), None));
     }
+    if let Some(rest) = source.strip_prefix(delta16::product::MARKER) {
+        return Some((delta16::product::walk(rest.parse().ok()?), None));
+    }
     if let Some(rest) = source.strip_prefix(index16::MARKER) {
         let n = numbers(rest)?;
         return Some((index16::scores(n[0], n[1], n[2], n[3]), None));
@@ -1572,6 +1582,13 @@ impl Codes {
 }
 
 /// The codes `Codes`' Debug names.
+impl Codes {
+    /// Those of a packing that a long piece's dense kernels have too; None for the others.
+    pub fn of_packing(packing: rounded::Packing) -> Option<Codes> {
+        [Codes::Q8, Codes::Iq4, Codes::Iq4xs, Codes::Q4k, Codes::Q5k, Codes::Q6k].into_iter().find(|&c| rounded::Packing::from(c) == packing)
+    }
+}
+
 fn codes_named(name: &str) -> Option<Codes> {
     [Codes::Q8, Codes::Iq4, Codes::Iq4xs, Codes::Q4k, Codes::Q5k, Codes::Q6k].into_iter().find(|c| format!("{c:?}") == name)
 }
@@ -1589,6 +1606,10 @@ pub enum Rows {
     /// its pairs, 0); a pair's input is row xrow[pair] of x, its output row `pair` of y; the
     /// matrix starts `at` words (or vec4) into the expert.
     Expert { at: u32, vec4: bool },
+    /// NemoChonk-Nano's experts by expert (nemo_kernels::by_expert), of `rounded::direct_to` alone: the bindings are `Expert`'s, a column (the expert's first vec4
+    /// in w, its first pair, its pairs, -) with the matrix `at` vec4 into the expert; binding 4 has two words a pair, its row of x and its row of y, each of
+    /// which counts where `x` or `y` says so, else the pair's own number. A column of no pairs is passed over.
+    Pairs { at: u32, x: bool, y: bool },
 }
 
 /// IQ4_NL's levels (ggml's kvalues_iq4nl).
@@ -1880,13 +1901,14 @@ pub fn product_on(units: Units, rows: u32, blocks: u32, sh: Shape, codes: Codes,
     let (pp, columns) = match by {
         Rows::Run { .. } => (s.uniform4(0), 0),
         Rows::Expert { .. } => (0, s.storage(0, u4, 16)),
+        Rows::Pairs { .. } => unreachable!("rows of rounded::direct_to alone"),
     };
     let w = s.storage(1, u, 4);
     let x = s.storage(2, v4, 16);
     let y = s.storage(3, f, 4);
     let xrow = match by {
         Rows::Run { .. } => 0,
-        Rows::Expert { .. } => s.storage(4, u, 4),
+        Rows::Expert { .. } | Rows::Pairs { .. } => s.storage(4, u, 4),
     };
     let group = s.builtin(u3, op::WORKGROUP_ID);
     let tid = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
@@ -1942,6 +1964,7 @@ pub fn product_on(units: Units, rows: u32, blocks: u32, sh: Shape, codes: Codes,
                 let count = s.field(pp, 1);
                 (s.imul(gx, pt_c), count, c0)
             }
+            Rows::Pairs { .. } => unreachable!("rows of rounded::direct_to alone"),
             Rows::Expert { at, vec4 } => {
                 let pc = s.at(op::STORAGE_BUFFER, u4, columns, gx);
                 let column = s.load(u4, pc);
@@ -2048,7 +2071,7 @@ pub fn product_on(units: Units, rows: u32, blocks: u32, sh: Shape, codes: Codes,
                 let p = s.iadd(first, pl);
                 s.umin(p, last_pos)
             }
-            Rows::Expert { .. } => {
+            Rows::Expert { .. } | Rows::Pairs { .. } => {
                 let pl_ = s.umin(pl, last_pos);
                 let at = s.iadd(first, pl_);
                 let px = s.at(op::STORAGE_BUFFER, u, xrow, at);
@@ -2068,7 +2091,7 @@ pub fn product_on(units: Units, rows: u32, blocks: u32, sh: Shape, codes: Codes,
                 let p = s.iadd(first, p);
                 s.umin(p, last_pos)
             }
-            Rows::Expert { .. } => {
+            Rows::Expert { .. } | Rows::Pairs { .. } => {
                 let p = s.umin(p, last_pos);
                 let at = s.iadd(first, p);
                 let px = s.at(op::STORAGE_BUFFER, u, xrow, at);
@@ -2913,7 +2936,7 @@ pub fn product_on(units: Units, rows: u32, blocks: u32, sh: Shape, codes: Codes,
                     let p = s.iadd(first, pos);
                     let inp = match by {
                         Rows::Run { .. } => s.ult(p, count),
-                        Rows::Expert { .. } => s.ult(pos, count),
+                        Rows::Expert { .. } | Rows::Pairs { .. } => s.ult(pos, count),
                     };
                     let inside = s.and(inr, inp);
                     let v = s.load(f, tot[slot][c]);
@@ -2925,7 +2948,7 @@ pub fn product_on(units: Units, rows: u32, blocks: u32, sh: Shape, codes: Codes,
                                 let o = s.imul(p, row_c);
                                 s.iadd(o, at_c)
                             }
-                            Rows::Expert { .. } => s.imul(p, rows_c),
+                            Rows::Expert { .. } | Rows::Pairs { .. } => s.imul(p, rows_c),
                         };
                         let at = s.iadd(at, r);
                         let py = s.at(op::STORAGE_BUFFER, f, y, at);

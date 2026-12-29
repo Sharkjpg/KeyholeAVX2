@@ -19,6 +19,7 @@ use super::state::Places;
 use super::twin::Twin;
 use super::{Nemo, Opening, card::Card, card::copies_apart, ledger, tune};
 use crate::gguf::{self, F32, Gguf};
+use crate::mma::rounded;
 use crate::gpu::Gpu;
 use crate::kquant_kernels::pack_piece;
 use crate::nemo_kernels::NONE;
@@ -273,7 +274,7 @@ fn longest(shape: &Shape, sizes: &Sizes, free: f64) -> Option<usize> {
 pub fn holds(shape: &Shape, ctx: usize, free: f64) -> Option<[usize; 2]> {
     let Pieces { round, chunk, turn, long_from, scratch, direct, lent } = PIECES;
     let long = RUN.min(ctx);
-    let mut sizes = Sizes { ctx, rows: turn.min(long), long, long_from, scratch, direct, aside: false, round, chunk, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: false, list: head::LIST, seen: head::SEEN, record: false };
+    let mut sizes = Sizes { ctx, rows: turn.min(long), long, long_from, scratch, direct, aside: false, round, chunk, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: false, sixteen: None, list: head::LIST, seen: head::SEEN, record: false };
     let beside = shorter(shape, &mut sizes, free - spare(), lent);
     let own = free - spare() - beside;
     if own < 0.0 {
@@ -400,11 +401,17 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
     let rows = if scratch == 0 { long } else { long.min(turn) };
     let [list, seen] = how.list.unwrap_or([head::LIST, head::SEEN]);
     let (list, seen) = (list.min(shape.vocab), if shape.head && list < shape.vocab { seen } else { 0 });
-    let card = if how.twin { None } else { Some(Gpu::without_units().map_err(io::Error::other)?) };
+    // KEYHOLE_READ16=1: long runs in 16 bits, on AMD's matrix units. A tune's shapes are the exact kernels'.
+    let asked = rounded::asked() && !how.twin && !how.record && how.shapes.is_none();
+    let card = if how.twin { None } else { Some(if asked { Gpu::for_rounding() } else { Gpu::without_units() }.map_err(io::Error::other)?) };
+    let sixteen = (asked && card.as_ref().is_some_and(rounded::fits)).then(|| std::env::var("KEYHOLE_READ16_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+    if asked {
+        println!("{}", rounded::said(sixteen.is_some()));
+    }
     let apart = card.as_ref().map(copies_apart);
     let aside = apart.as_ref().map_or(cfg!(test), Result::is_ok);
     let shares = card.as_ref().is_some_and(products::shares);
-    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), zeros: (shares || how.twin) && without_zeros(), list, seen, record: how.record };
+    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), zeros: (shares || how.twin) && without_zeros(), sixteen, list, seen, record: how.record };
     let (shapes, beside, state) = match how.shapes {
         Some([shapes, beside]) => (shapes, Some(beside), State::None),
         None => tune::for_load(card.as_ref(), model_alone).map(|(shapes, state)| (shapes, None, state))?,
@@ -598,7 +605,7 @@ mod tests {
     #[test]
     fn what_a_card_without_the_room_is_told() {
         let shape = Shape { head: true, ..Shape::nano() };
-        let sizes = Sizes { ctx: 262_144, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: false, list: head::LIST, seen: head::SEEN, record: false };
+        let sizes = Sizes { ctx: 262_144, rows: 1024, long: 1024, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: false, sixteen: None, list: head::LIST, seen: head::SEEN, record: false };
         let beside = |ctx: usize| ledger::beside(&shape, &Sizes { ctx, ..sizes.clone() }) as f64;
         assert_eq!(longest(&shape, &sizes, beside(131_072)), Some(131_072));
         assert_eq!(longest(&shape, &sizes, beside(131_072) - 1.0), Some(65_536));

@@ -23,6 +23,14 @@ mod tests;
 
 /// Copies and helpings recorded before the card is given them, if the CPU does not say so earlier: some two milliseconds of work.
 const TOGETHER: usize = 2;
+/// Steps between two stages that go to the card at a time.
+const PART: usize = 32;
+/// What is free of a stage's helpings goes to the card once fewer than so many submissions are under way, in runs of more positions than `QUEUED_FROM`: with 1 it
+/// had run dry by the time such a part was recorded, 351 ms of 5,329 in a run of 16,384. Of 1,300 positions the helpings then come later than they could.
+const QUEUED: usize = 3;
+const QUEUED_FROM: usize = 2048;
+/// Kernels of a run that KEYHOLE_JOBS=1 times.
+const JOBS: u32 = 1 << 15;
 /// Places of the clock: two a submission.
 const STAMPS: u32 = 8192;
 
@@ -39,6 +47,9 @@ pub(super) struct Going {
     /// The seconds between the two, all submissions' of the last run.
     pub(super) worked: Option<f64>,
     submissions: u32,
+    /// With KEYHOLE_JOBS=1: a clock for each kernel, which then waits for all before it, and the kernels of those timed, the first `JOBS` of a run.
+    each: Option<QueryPool>,
+    timed: Vec<usize>,
     /// The steps of the run under way, where the device is a watched one.
     stream: Option<Stream>,
 }
@@ -50,6 +61,15 @@ impl Card {
         self.going.submissions = 0;
         if self.going.clock.is_none() && std::env::var_os("KEYHOLE_TIMES").is_some() {
             self.going.clock = Some(self.gpu.stamps(STAMPS));
+        }
+        if self.going.each.is_none() && !self.names.is_empty() {
+            self.going.each = Some(self.gpu.stamps(2 * JOBS));
+        }
+        if let Some(each) = self.going.each {
+            self.going.timed.clear();
+            let mut commands = Commands::new(&self.gpu);
+            self.gpu.clear_stamps(commands.encoder(), each, 0, 2 * JOBS);
+            self.gpu.submit([commands.finish()]);
         }
         self.events_for(plan);
         stages.iter().for_each(|stage| self.gpu.reset(self.events[stage.stage][0]));
@@ -75,24 +95,38 @@ impl Card {
         let mut commands = self.begun();
         let mut at = 0;
         for stage in stages {
-            self.steps(&mut commands, plan, at..stage.signal);
+            commands = self.in_parts(commands, plan, at..stage.signal);
             self.streamed(&mut commands);
             self.gpu.signal_cpu_written(commands.encoder(), self.events[stage.stage][0]);
             self.gives(commands, 0, 0);
             commands = self.helped(plan, stage, hand)?;
             at = stage.helped + 1;
         }
-        self.steps(&mut commands, plan, at..plan.steps.len());
+        commands = self.in_parts(commands, plan, at..plan.steps.len());
         self.all_streamed(&mut commands);
         self.gpu.signal_cpu_written(commands.encoder(), self.done);
         self.gives(commands, 0, 0);
         Ok(())
     }
 
+    /// Steps between two stages, given to the card in parts while the others are recorded: it has nothing else to do meanwhile.
+    fn in_parts(&mut self, mut commands: Commands, plan: &Plan, of: Range<usize>) -> Commands {
+        let part = if self.going.stream.is_some() { PART } else { usize::MAX };
+        let mut at = of.start;
+        while of.end - at > part {
+            self.steps(&mut commands, plan, at..at + part);
+            commands = self.gives(commands, 0, 0);
+            at += part;
+        }
+        self.steps(&mut commands, plan, at..of.end);
+        commands
+    }
+
     /// The helpings of a stage, and what is free of them; its picks are there once the stage's event is set. The commands returned
     /// were not given yet: what follows goes behind them.
     pub(super) fn helped(&mut self, plan: &Plan, stage: &Helpings, hand: &mut dyn Hand) -> io::Result<Commands> {
         let words = host_words(self.moe.latent, self.moe.used);
+        let queued = if self.going.stream.is_some() && plan.run.count > QUEUED_FROM { QUEUED } else { 1 };
         let mut free = stage.free.iter().cloned();
         let before = std::mem::take(&mut self.going.under);
         let mut commands = self.begun();
@@ -114,7 +148,7 @@ impl Card {
                 self.going.spare.push(event);
                 self.going.under.pop_front();
             }
-            if self.going.under.is_empty() {
+            if self.going.under.len() < queued {
                 if let Some(part) = free.next() {
                     commands = if fresh > 0 { self.gives(commands, copies, helps) } else { commands };
                     self.steps(&mut commands, plan, part);
@@ -188,7 +222,20 @@ impl Card {
                 Step::Free(_) | Step::Help(..) | Step::Helped(_) => {}
                 Step::Run { .. } | Step::Copy { .. } if self.going.stream.is_some() => {
                     let ready = self.ready(step);
-                    self.going.stream.as_mut().expect("asked above").step(&ready);
+                    let going = &mut self.going;
+                    let stream = going.stream.as_mut().expect("asked above");
+                    match (going.each, step) {
+                        (Some(each), Step::Run { kernel, .. }) if going.timed.len() < JOBS as usize => {
+                            let place = 2 * going.timed.len() as u32;
+                            stream.all();
+                            stream.stamp(each, place);
+                            stream.step(&ready);
+                            stream.all();
+                            stream.stamp(each, place + 1);
+                            going.timed.push(*kernel);
+                        }
+                        _ => stream.step(&ready),
+                    }
                 }
                 step => self.record(commands, step),
             }
@@ -242,6 +289,18 @@ impl Card {
 
     /// With KEYHOLE_TIMES: how much of the run's time the GPU was at work, and the kernels, copies and barriers of a stream.
     fn said(&mut self, counts: Option<[usize; 2]>) {
+        if let Some(each) = self.going.each {
+            let at = self.gpu.stamped_from(each, 0, 2 * self.going.timed.len() as u32);
+            let mut sums: std::collections::BTreeMap<usize, (usize, u64)> = Default::default();
+            for (&kernel, t) in self.going.timed.iter().zip(at.chunks_exact(2)) {
+                let sum = sums.entry(kernel).or_default();
+                (sum.0, sum.1) = (sum.0 + 1, sum.1 + (t[1] - t[0]));
+            }
+            let mut sums: Vec<_> = sums.into_iter().collect();
+            sums.sort_by_key(|s| std::cmp::Reverse(s.1.1));
+            eprintln!("  kernel by kernel (KEYHOLE_JOBS), each waiting for all before it: {} of them, {:.1} ms", self.going.timed.len(), sums.iter().map(|s| s.1.1).sum::<u64>() as f64 / 1e6);
+            sums.into_iter().for_each(|(kernel, (n, ns))| eprintln!("    {:9.2} ms {n:6} x {:8.1} us  {}", ns as f64 / 1e6, ns as f64 / 1e3 / n as f64, self.names[kernel]));
+        }
         if let Some(clock) = self.going.clock {
             let at = self.gpu.stamped_from(clock, 0, 2 * self.going.submissions.min(STAMPS / 2));
             let busy: u64 = at.chunks_exact(2).map(|s| s[1] - s[0]).sum();

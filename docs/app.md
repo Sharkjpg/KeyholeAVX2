@@ -117,7 +117,7 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
 - **What to start.** **Model** lists the model files on this PC by their published names, under their models' names
   (Qwen4-35B-A3B, Qwen4-35B-A3B-Uncensored, Swift-Qwen4-35B-A3B, Qwen3.8-Flash-Next). Under it: the file's size, what its weights are packed
   in, and the tags **fastest** and **nearest the 8-bit file** ("Defaults from this PC"). Then, for Qwen4-35B-A3B's files
-  in exact mode on a card that can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), **Faster reading**,
+  in exact mode and NemoChonk-Nano's on a card that can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), **Faster reading**,
   marked experimental: a switch that the Settings screen has too, taken at the next start
   ([modes.md](modes.md#faster-reading-experimental)). Then **Mode**: a switch of the
   modes the file has (a file of one mode shows its name alone), with a line of what the chosen one does
@@ -591,7 +591,7 @@ default and the range that `app/settings.mjs` checks:
 | Asks before commands | yes | yes or no | whether the model asks first when the app opens |
 | MCP servers | none switched on | the app's own list, Claude Code's servers for the folder and its own | a card of its own over the groups: "MCP servers" below |
 | Keep long chats ready (exact modes) | off | on or off | whether what the engine has read of a long chat is kept on the drive ("Long chats kept ready" below; `KEYHOLE_SAVED`) |
-| Faster reading (Qwen4-35B-A3B's exact modes; experimental) | off | on or off | whether prompts are read in 16 bits, which is faster (`KEYHOLE_READ16`; [modes.md](modes.md#faster-reading-experimental)); listed where this PC's card can do it, and on the Start page under the model too |
+| Faster reading (Qwen4-35B-A3B's exact modes and NemoChonk-Nano; experimental) | off | on or off | whether prompts are read in 16 bits, which is faster (`KEYHOLE_READ16`; [modes.md](modes.md#faster-reading-experimental)); listed where this PC's card can do it, and on the Start page under the model too |
 | Room for them, at most (while it is on) | 20 GB | 2 to 1,000 GB | what the chats kept ready take on the drive at most (`KEYHOLE_SAVED_GB`) |
 | RAM for experts | this PC's figure | 8 GB to all of the PC's RAM but 4 (28 on a 32 GB PC) | the RAM the engine locks for experts (`KEYHOLE_RAM_GB`; the scripts' own is 24), less where VRAM holds every one |
 | VRAM for experts, at most | all the driver gives | 1 to 16 GB, steps of 0.5 | a cap on the VRAM the experts take (`--vram-gb`) |

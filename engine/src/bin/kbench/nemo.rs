@@ -27,6 +27,8 @@
 //!                                 as `products::shape` chooses, and each its fastest
 //!   ... many ... packings=IQ3_S,...   matrices of some sizes in these packings (with only=, of those sizes) in place of Q8_0's
 //!   ... many ... file=LIST        the products of a pass as a list of a file's tensors has them, "NAME: PACKING" a line
+//!   kbench nemo sixteen [ROUNDS] packings=IQ3_S,... only=9216x3072,... [counts=1024] forms=128x64x4x4/1a,d64x32x4x2/1l8h,...   the long
+//!                                  products in 16-bit floats on the matrix units (mma::rounded) against the engine's own; an h: with the inputs laid ahead
 //!   kbench nemo joint [ROUNDS] file=LIST [counts=1,2,3,4] [shapes=row,4x2]   the input products of that file's DeltaProduct blocks,
 //!                                 a block's six matrices in one dispatch (`products::joint`) by shape, and in one each
 //!   kbench nemo slots [ROUNDS] packings=IQ3_S,... shapes=row,8t4x1 [counts=1,2,4]   the experts by position by packing and shape
@@ -1023,6 +1025,73 @@ fn many(rounds: usize, only: &[(usize, usize)], packings: &[String], file: Optio
     }
 }
 
+/// kbench nemo sixteen: see the module's head.
+fn sixteen(rounds: usize, sizes: &[(usize, usize)], packings: &[String], counts: &[usize], forms: &[String]) {
+    use keyhole_engine::mma::{self, rounded};
+    use keyhole_engine::nemo_kernels::products::{self, End, Weights};
+    let gpu = Gpu::new().expect("a GPU");
+    let pos = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+    let most = *counts.iter().max().unwrap();
+    for (packing, &(rows, cols)) in packings.iter().flat_map(|p| sizes.iter().map(move |s| (p, s))) {
+        let weights: Weights = packing.parse().unwrap_or_else(|e| panic!("{e}"));
+        let bytes = products::bytes(weights, rows, cols);
+        let stride = bytes.next_multiple_of(256);
+        let copies = ((400 << 20) / stride).clamp(2, 8);
+        let w = gpu.storage((copies * stride) as u64);
+        let codes = match weights {
+            Weights::Q8 => { fill(&gpu, &w, stride, rows * cols, false); rounded::Packing::Q8 }
+            Weights::Kq(kq) => { fill_packed(&gpu, &w, stride, kq, rows, cols); rounded::expert(kq).expect("a packing with 16-bit kernels") }
+            _ => panic!("{packing} has none"),
+        };
+        let x = bench::input(&gpu, &bench::numbers(cols * most, 1.0, 7));
+        let halves = gpu.storage((cols * most * 2) as u64);
+        let y = gpu.storage((rows * most * 4) as u64);
+        for &count in counts {
+            gpu.queue.write_buffer(&pos, 0, &k::pos(0, count));
+            let shape = products::shape(weights, rows, cols, count);
+            let shape = if products::shared_is_faster(weights, rows, cols) && count >= 128 { products::Shape::Shared } else { shape };
+            let own = products::product(weights, rows, cols, End::Plain, shape);
+            let mut ways: Vec<(String, ComputePipeline, bool, (u32, u32, u32))> = vec![(format!("{shape:?}"), keyhole_engine::precise::kernel(&gpu, &own.text, &own.constants, &own.access), false, products::groups(rows, count, shape).into())];
+            let by = mma::Rows::Run { row: rows as u32, at: 0 };
+            for form in forms {
+                let made = match form.strip_prefix('d') {
+                    Some(form) => form.parse::<rounded::Lines>().map(|f| (rounded::direct_to(rows as u32, (cols / 32) as u32, f, codes, by, false, rounded::Out::Floats), f.rt, f.pt, f.halved, f.across)),
+                    None => form.parse::<rounded::Form>().and_then(|f| {
+                        let codes = mma::Codes::of_packing(codes).ok_or(format!("{form}: this form has no {packing}"))?;
+                        Ok((rounded::product(rows as u32, (cols / 32) as u32, f, codes, by, false), f.rt, f.pt, f.halved, false))
+                    }),
+                };
+                match made {
+                    Ok((words, rt, pt, halved, across)) => {
+                        let tiles = rows.div_ceil(rt as usize) as u32;
+                        ways.push((form.clone(), gpu.spirv_kernel(&words, &[true, false, false, false]), halved, if across { (tiles, count.div_ceil(pt as usize) as u32, 1) } else { (count.div_ceil(pt as usize) as u32, tiles.min(256), tiles.div_ceil(256)) }));
+                    }
+                    Err(e) => println!("  {e}"),
+                }
+            }
+            let lay = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", (packing == "IQ4_XS") as u8 as f64)]);
+            let laid = gpu.bind(&lay, &[&pos, &x, &halves]);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            bench::pass(&mut enc, &[(&lay, &laid, (count as u32, 1, 1))]);
+            gpu.queue.submit([enc.finish()]);
+            let binds: Vec<Vec<BindGroup>> = ways.iter().map(|p| (0..copies).map(|c| bind_at(&gpu, &p.1, &pos, (&w, c * stride, bytes), if p.2 { &halves } else { &x }, &y)).collect()).collect();
+            let run = |enc: &mut wgpu::CommandEncoder, c: usize, i: usize| bench::pass(enc, &(i * copies / 2..(i + 1) * copies / 2).map(|i| (&ways[c].1, &binds[c][i], ways[c].3)).collect::<Vec<_>>());
+            let all = races(&gpu, rounds, ways.len(), |enc, c| run(enc, c, 1), |enc, c| run(enc, c, 0));
+            let laying = races(&gpu, rounds, 1, |_, _| (), |enc, _| bench::pass(enc, &[(&lay, &laid, (count as u32, 1, 1))]));
+            println!("{packing} {rows} x {cols}, {count} positions; the inputs laid as 16-bit floats {:.1} us; us, T multiply-adds a second, the largest and mean difference as a share of the outputs' size", median(&laying[0]) * 1e6);
+            let mut want: Vec<f32> = vec![];
+            for (c, way) in ways.iter().enumerate() {
+                let t = median(&all[c]) / (copies / 2) as f64;
+                let got: Vec<f32> = bench::read_back(&gpu, &[(&way.1, &binds[c][0], way.3)], &y, rows * count).into_iter().map(f32::from_bits).collect();
+                if c == 0 { want = got.clone(); }
+                let size = (want.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / want.len() as f64).sqrt();
+                let (most, sum) = want.iter().zip(&got).fold((0f64, 0f64), |(m, s), (a, b)| { let d = (*a as f64 - *b as f64).abs(); (m.max(d), s + d) });
+                println!("  {:<24}{:>9.1} {:>6.2}   {:.1e} {:.1e}", way.0, t * 1e6, (rows * cols * count) as f64 / t / 1e12, most / size, sum / want.len() as f64 / size);
+            }
+        }
+    }
+}
+
 /// kbench nemo ...: see the module's head.
 pub fn nemo(args: &[String]) {
     let rounds = args.iter().find_map(|a| a.parse::<usize>().ok());
@@ -1030,6 +1099,11 @@ pub fn nemo(args: &[String]) {
     let only = sizes.first().copied();
     let asked: Vec<String> = args.iter().filter(|a| a.starts_with("s=") || a.starts_with("u=")).cloned().collect();
     match args.first().map(|a| a.as_str()) {
+        Some("sixteen") => {
+            let list = |name: &str, usual: &str| args.iter().find_map(|a| a.strip_prefix(name)).unwrap_or(usual).split(',').map(str::to_string).collect::<Vec<_>>();
+            let counts: Vec<usize> = list("counts=", "1024").iter().map(|c| c.parse().expect("counts=1024")).collect();
+            sixteen(rounds.unwrap_or(3), &sizes, &list("packings=", "Q8_0"), &counts, &list("forms=", "128x128x4x4/2a"));
+        }
         Some("order") => order(rounds.unwrap_or(3), only, args.iter().any(|a| a == "quick"), &asked),
         Some("pass") => pass(rounds.unwrap_or(9)),
         Some("experts") => experts(rounds.unwrap_or(5)),

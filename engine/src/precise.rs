@@ -103,12 +103,16 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
     if !gpu.device.features().contains(wgpu::Features::SPIRV_SHADER_PASSTHROUGH) {
         return gpu.kernel(source, constants);
     }
-    let written_out = gpu.unrolled.then(|| crate::unroll::unroll(source, constants));
-    let words = spirv(written_out.as_deref().unwrap_or(source), constants, gpu.keeps_denormals()).unwrap_or_else(|e| panic!("a kernel of this engine: {e}"));
     let bindings: Vec<_> = access.iter().map(|a| match a {
         Access::Uniform => wgpu::BufferBindingType::Uniform,
         a => wgpu::BufferBindingType::Storage { read_only: *a == Access::Read },
     }).collect();
+    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER].iter().any(|m| source.starts_with(m)) {
+        let (words, _) = crate::mma::from_marker(source).unwrap_or_else(|| panic!("{source}: a marker of this engine"));
+        return gpu.spirv_kernel_reading(&words, &bindings);
+    }
+    let written_out = gpu.unrolled.then(|| crate::unroll::unroll(source, constants));
+    let words = spirv(written_out.as_deref().unwrap_or(source), constants, gpu.keeps_denormals()).unwrap_or_else(|e| panic!("a kernel of this engine: {e}"));
     crate::reel::in_subgroups_of(if source.starts_with(BY_SUBGROUP) { 64 } else { 0 }, || gpu.spirv_kernel_reading(&words, &bindings))
 }
 
@@ -227,7 +231,7 @@ mod tests {
     #[test]
     fn no_kernel_indexes_an_array_by_a_loops_counter() {
         let shape = crate::nemo::tiny::mixed(Shape { head: true, ..Shape::nano() });
-        let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 1 << 16, seen: 2048, record: false };
+        let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 1 << 16, seen: 2048, record: false };
         let mut all = Kernels::of(&shape, &sizes).list;
         all.extend(Kernels::of(&Shape { head: true, ..Shape::nano() }, &sizes).list);
         // And the shapes that a card's tune may name.

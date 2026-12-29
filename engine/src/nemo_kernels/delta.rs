@@ -51,6 +51,7 @@ use crate::functions::{self, fade, hex, rsqrt, sigmoid, silu, softplus};
 use crate::nemo::shape::{Delta, TAPS, UPDATES};
 
 pub mod long; // the same for a run of many positions
+pub mod sixteen; // and in 16 bits on AMD's matrix units
 
 /// 1/sqrt(128), and the 1e-6 that is added to the SUM of a key's squares, not to their mean.
 pub const SCALE: f32 = f32::from_bits(0x3DB5_04F3);

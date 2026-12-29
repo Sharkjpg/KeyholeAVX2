@@ -24,6 +24,8 @@ Where a section further down says otherwise, this list is the later word. What w
   that are 0: IQ3_XXS reads 400 tokens at 832 tok/s for 650, 1,060 at 1,292 for 1,095 and 12,177 at 1,565 for 1,463, the same bits ([how](#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27); `KEYHOLE_RAW_RUNS=0`, `KEYHOLE_ZEROS=0`).
 - A long read's submissions follow one another without a pause, and the expert that every token shares runs beside the others: 1.6% faster, the same bits ([how](#exact-long-reads-16-faster-with-the-same-bits-2026-12-28); `KEYHOLE_READ_ORDERED=0`, `KEYHOLE_SHARED_BESIDE=0`).
 - With `KEYHOLE_READ16=1`, the app's switch **Faster reading** (experimental, off by default), Qwen4-35B-A3B's prompts are read in 16 bits, faster and not exactly: UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 ([how, and how far from exact](#prompts-read-in-16-bits-faster-reading-2026-12-28)).
+- NemoChonk-Nano's too: IQ3_XXS reads a message of 1,055 tokens at 1,769 tok/s for 1,406 and one of 60,405 at 2,863 for 1,609 ([how, and how far from exact](#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
+- NemoChonk-Nano's long runs give the card the mixers' kernels while it still has others to do: 16,384 tokens 1% faster in exact mode, the same bits, and 3.6% in 16 bits ([how](#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
 - Judge a change on a replay of a session with its replies written (`KEYHOLE_READS=@KINDS`): one without them misled ([how](#a-sessions-reads-after-its-replies-2026-12-14)).
 
 ## Where a prompt's time goes, and what could halve it
@@ -4453,3 +4455,102 @@ How many layers stay as good as exact, on four texts of 100,000 tokens whose fir
 - **Another lead for the moves** on the chat's text: 10 picks more 3,011 tok/s, 20 (as it is) 3,245, 32 3,284, 48 3,216, 80 3,131.
 
 **Not checked:** any card but the RX 7900 GRE (the RX 9000 cards hold a matrix in another order, and 0.1.31 gave wrong numbers there; right ones since 0.1.32, 46% faster on an RX 9070 under Windows ([benchmarks.md](benchmarks.md#other-pcs)) and not shown to be on an RX 9070 XT under Linux: [cards.md](cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29); elsewhere the switch changes nothing); Linux; whole sessions of work, judged by their results; a whole read on a CPU without AVX-512; the other files' speeds from a prompt's first token on. NemoChonk-Nano and Qwen3.8-Flash-Next do not have it.
+
+### NemoChonk-Nano's prompts in 16 bits (2026-12-29)
+
+`KEYHOLE_READ16=1`, off unless set; the app's switch **Faster reading**, an experiment, for this model too. On AMD's matrix units. Exact mode is as it was: `node check.mjs engine` passes, with the model's two gates and their hashes. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
+
+IQ3_XXS reads a message of 9,790 tokens at 3,021 tok/s for 1,666 in exact mode, one of 1,055 at 1,769 for 1,406. Behind long texts the most likely next token is the exact read's at 99.4% of the positions.
+
+#### Speed
+
+Messages of a chat, each a conversation of its own, sent to `engine serve` started as the app starts it (IQ3_XXS, a context of 131,072, 21 GB of RAM, `KEYHOLE_SPARE_GB=0.6`, the drafting head). Two runs each, tok/s by the server's own line of each request:
+
+| tokens read | exact | 16 bits | |
+|---:|---:|---:|---:|
+| 301 | 549, 547 | 567, 578 | +5% |
+| 540 | 1,032, 1,032 | 1,091, 1,118 | +7% |
+| 1,055 | 1,406, 1,406 | 1,764, 1,774 | +26% |
+| 2,494 | 1,575, 1,574 | 2,360, 2,419 | +52% |
+| 5,437 | 1,655, 1,653 | 2,978, 2,974 | +80% |
+| 9,790 | 1,668, 1,664 | 3,006, 3,036 | +81% |
+| 19,473 | 1,654, 1,650 | 2,936, 2,945 | +78% |
+| 60,405 | 1,610, 1,608 | 2,863, 2,862 | +78% |
+
+A short message waits for the processor and the link: 1,354 tokens in 691 ms, of which the card has work in 449, while 3,393 experts go over the link and the CPU computes 3,259.
+
+Every file of the model, a process's first read, one run each:
+
+```
+KEYHOLE_SPARE_GB=0.6 $E run FILE.gguf $F/nemo-warm-1200.bin $F/nemo-long-16k.bin --tokens 2 --ctx 32768 --ram-gb 21     # exact
+# and the same with KEYHOLE_READ16=1
+```
+
+| 16,384 tokens | exact | `KEYHOLE_READ16=1` | |
+|---|---:|---:|---:|
+| GSQ-RCO-IQ2_XXS | 1,677 | 2,715 | +62% |
+| GSQ-RCO-IQ2_XS | 1,682 | 2,886 | +72% |
+| GSQ-RCO-IQ2_S | 1,678 | 2,960 | +76% |
+| GSQ-RCO-IQ3_XXS | 1,696 | 3,019 | +78% |
+| GSQ-RCO-IQ3_S | 1,688 | 3,053 | +81% |
+| UD-Q4_K_XL | 1,633 | 2,293 | +40% |
+
+UD-Q4_K_XL's experts are in MXFP4, for which there is no kernel in 16 bits: they are computed exactly, and the drive has to give some. A tool's result of 1,200 tokens in pieces of 300 goes in at 872 tok/s for 820.
+
+#### What it does
+
+1. **The products of the fixed weights** in turns of 128 positions and more go over the units: weights and inputs rounded to 16-bit floats, the sums in f32, by the kernels that Qwen4-35B-A3B has for its last layers (`mma/rounded.rs`). An input is laid out once for all matrices that read it. Workgroups that read the same inputs stand beside each other, not those that read the same weights:
+   9,216 x 3,072 in IQ4_XS 876 us for 1,044 (`$K nemo sixteen`). The matrices in BF16 and the output matrix stay as they are.
+2. **The experts that the card computes** go in columns of 64 positions, both matrices on the units; the first one's kernel makes the activation too and hands the hidden values over as 16-bit floats, half the bytes. Two groups of experts have such values of their own, so that one's first matrix runs beside the last one's second. What the CPU computes is exact.
+3. **The DeltaProduct by chunks of ten positions** (`mma/delta16/product.rs`, `nemo_kernels/delta/sixteen.rs`). The exact kernel walks a head's state position by position, three updates each. Ten positions are 30 updates, and what they do together is products of matrices, made ready for all chunks beside each other. A turn of 1,024 positions takes 598 us (318 to make ready, 280 the walk) for 972.
+4. **Every block.** With Qwen4-35B-A3B the first 14 layers have to stay near exact. Here they need not (below). `KEYHOLE_READ16_FROM=N`: only from block N on.
+5. **A chat kept on the drive says that it was read so**, and exact mode leaves it alone.
+
+It takes 125 MB of VRAM, the room of 54 experts of IQ3_XXS.
+
+#### How far from exact
+
+Exact reads of this model have the same bits, however the text is cut and wherever the experts lie, so all distance is this switch's. A text's first tokens are read as a prompt is, then the 1,024 behind them in runs of 16, whose arithmetic is exact either way:
+
+```
+$E score $MNG $F/nemo-warm-1200.bin TEXT.bin A.bin --at 32768 --ctx 65536 --ram-gb 20     # and B.bin with KEYHOLE_READ16=1
+python -I lab/nemoscore.py A.bin B.bin
+```
+
+| text, tokens read before | the same most likely token | mean KL | nats a token at the text's own |
+|---|---:|---:|---:|
+| JavaScript, 32,768 | 99.4% | 3.3e-4 | +0.0012 +- 0.0011 |
+| Rust, 32,768 | 99.9% | 2.8e-4 | -0.0000 +- 0.0011 |
+| an editor's manual, 32,768 | 98.5% | 6.8e-4 | -0.0017 +- 0.0015 |
+| documents, 100,000 | 99.6% | 5.6e-4 | +0.0007 +- 0.0014 |
+| all four | 99.4% | 4.6e-4 | +0.0000 +- 0.0006 |
+
+Two exact reads of Qwen4-35B-A3B, whose last bits depend on where its experts lie, are 3.6e-3 from each other.
+
+Three things more, before the third change above was made: from which block on it rounds (three texts of 32,768 tokens), another file each at 8,192 tokens of JavaScript, and a prompt that comes in pieces of 300 (two texts of 16,384):
+
+| | the same most likely token | mean KL | tok/s |
+|---|---:|---:|---:|
+| from block 0 | 99.4% | 5.1e-4 | 2,726 |
+| from block 8 | 99.4% | 2.6e-4 | 2,409 |
+| from block 14 | 99.6% | 6.1e-5 | 2,220 |
+| GSQ-RCO-IQ2_XXS | 99.0% | 7.0e-4 | |
+| UD-Q4_K_XL | 98.7% | 1.0e-3 | |
+| in pieces of 300 | 99.4% | 4.7e-4 | |
+
+Two tests by results, through the server. 24 made-up facts in 78,736 tokens of a manual, each asked twice: 48 of 48 right. And three small programs in JavaScript, each held to a list of tests, whose tasks stood 48,695 tokens before the question, five replies each at the makers' settings: 12 of 15 passed every test behind a read in 16 bits, 10 of 15 behind an exact one
+(14 of 15 before the third change). That is no difference that so few replies could show.
+
+#### What did not pay
+
+In [negative-results.md](../docs/negative-results.md#nemochonk-nano): the experts' second matrix by two subgroups with half of the columns each, more groups of experts under way, and the mixers' kernels between the experts'.
+
+**Not checked:** any card but the RX 7900 GRE. The kernels are written for the RX 9000's order of a matrix's numbers too, as Qwen4-35B-A3B's are, and nobody has run these there. Linux. Pictures in a prompt that is read so. Whole sessions of work, judged by their results.
+
+### NemoChonk-Nano's long runs: the next commands before the card has none (2026-12-29)
+
+A long run's stage has two kinds of work for the card: the experts, which depend on what the CPU lays out, and the mixer of the next block, which depends on nothing. The mixer's kernels were given to the card, in parts, once it had run dry; and the kernels between two stages in one piece, recorded whole before the card got any. So it stood still while the CPU recorded, up to 18 ms before a block with attention:
+351 of 5,329 ms in a run of 16,384 tokens in 16 bits. Now the mixer's parts go as soon as fewer than three submissions are under way, and the kernels between two stages 32 at a time (`QUEUED` and `PART` in `nemo/card/long.rs`). 50 of 5,131 ms are left.
+
+IQ3_XXS, 16,384 tokens, `$E run` as above, both ways of one engine in one sitting: 1,689 tok/s for 1,673 in exact mode, 2,948 for 2,846 in 16 bits. Through the server, six chats of each length: 400 tokens 816 for 813 (877 for 867 in 16 bits), 3,500 tokens 1,617 for 1,613 (2,675 for 2,649). At 1,300 tokens it was 1,413 for 1,432, so runs of up to 2,048 positions have it as before.
+No bit depends on the order in which a stage's work is given: the model's gates print what they printed.

@@ -284,6 +284,8 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | All four units of the experts' long kernel asked for at once, 1,024 threads a workgroup | measured | lost | 178 µs a layer for 66 at 4 positions, 250 for 93 at 8 | 2026-12-28 |
 | Weights in memory the card's second-level cache does not keep | measured | no gain | 559 GB/s for 550 over 160 MB, 484 for 1,275 over 16 MB | 2026-12-28 |
 | A pass's attention with its queries in scalar registers and its values asked for in a stream | measured | too small | the kernels 4 to 28% shorter, the same four texts +0.8, -0.2, -0.9 and 0.0% | 2026-12-24 |
+| A second queue that reads the next layer's weights into the card's cache beside a written token's kernels | measured in kbench | lost | 52.5, 55.7, 48.3 and 47.2 us a layer with 16, 40, 80 and 160 workgroups for 47.7 | 2026-12-29 |
+| The experts' down weights read ahead beside gate and up | measured in kbench | no gain | 82.1 to 89.6 us a layer for 79.9 and 81.5 at 4 positions | 2026-12-29 |
 
 ### A step's commands and a prompt's trades
 
@@ -466,6 +468,9 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | The same matrix by other walks: 2, 4 or 8 positions a look-up into workgroup memory, two sets of rounds in turn, the rounds read ahead into the second cache | measured | lost | 0.28 to 0.6 us a pair for 0.226 | 2026-12-27 |
 | More experts laid out at a time beside those that the processor computes, or by more threads | measured | no gain | 4, 6 and 8 at a time and 2, 3 and 4 threads: a prompt of 1,060 tokens as fast within the noise | 2026-12-27 |
 | A second set of 48 places in VRAM for a long run's experts | measured | no gain | 849 tok/s for 864 on 400 tokens, 1,289 for 1,264 on 1,060, 1,565 for 1,567 on 6,579 | 2026-12-27 |
+| In 16 bits, an expert's second matrix by two subgroups a workgroup, each with half of its columns | measured | lost | 2,875 and 2,867 tok/s for 2,952 and 2,947 on 16,384 tokens | 2026-12-29 |
+| In 16 bits, four or six groups of experts with hidden values of their own in place of two | measured | no gain | 2,957 and 2,953 tok/s for 2,958; with one 2,924 | 2026-12-29 |
+| In 16 bits, a kernel of the mixer between an expert's two | measured | too small | 3,050 and 3,037 tok/s for 3,029 and 3,022 | 2026-12-29 |
 
 ## Index by area
 
@@ -2202,6 +2207,11 @@ kept"):
   turn at a context of 262,144 (UD-IQ4_XS on the RX 7900 GRE), the code reply took 235.12 tok/s before and 236.92 after, a file again 569.33 and 568.44, an
   edit 238.20 and 235.96, a chat 218.28 and 218.31: nothing over the runs' spread, so AMD's cards keep the shapes they have.
 
+- **A written token's weights read ahead** (measured, 2026-12-29, in benches that are not kept, UD-IQ4_XS's shapes on the RX 7900 GRE). The card's memory idles in some 40% of a pass, under small kernels that wait for one another, while the large products behind them run at the memory's rate. So their weights could be in the card's cache of 64 MB by then.
+  *By a second queue*, the card's for compute alone, which follows the first and reads each layer's bytes: 40 layers of eight small kernels in a chain and a product over 17.3 MB took 47.7 us a layer without it and 52.5, 55.7, 48.3 and 47.2 with 16, 40, 80 and 160 workgroups that read. The product got some 8 us shorter and the chain as much longer: a barrier of the first queue takes some 3 us
+  instead of 1 while another queue's reads are under way.
+  *By the experts' own kernels*, `down`'s weights asked for at the end of `gate` and `up`: 64, 128 and 256 KB of them or all, 83.4, 82.1, 82.9 and 89.6 us a layer at 4 positions for 79.9 and 81.5 without, 42.3 to 43.0 and 41.8 at one position for 41.3, 146.6 to 161.3 at 8 for 141.5 and 144.7.
+
 ## A step's commands and a prompt's trades
 
 Measured on Ornith-1.5-35B-A3B's code prompt, after a step became one submission made during the step
@@ -3010,3 +3020,7 @@ to itself unless an entry says otherwise, and of the engine as it was that hour:
   as many. So shorter runs multiply all values, and are 2 to 3% faster for it.
 - **A second set of places for a long run's experts.** While the card computes the 48 experts laid out for it the processor waits for places. With 96, in two sets that take turns, 400 tokens were read at 849 tok/s for 864, 1,060 at 1,289 for 1,264 and 6,579 at 1,565 for 1,567: the wait
   for places was 6 to 14 ms of a run, and 48 more places are 48 fewer experts that stay in VRAM.
+- **Around the experts of a run in 16 bits** (measured, 2026-12-29, IQ3_XXS with `KEYHOLE_READ16=1`, prompts of 16,384 tokens; the record is [results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)). An expert's second matrix, 768 x 4,096, takes 252 us where the first, as many weights, takes 165.
+  *Two subgroups a workgroup*, each with half of the columns, their sums added at the end, on the guess that so few rows give the card too few threads to hide its waits: 1,063 ms a prompt for 920, kernel by kernel, and 2,875 and 2,867 tokens a second for 2,952 and 2,947. (Without a barrier before the sums it seemed to gain 1.4%: the numbers were wrong, and the run then picked 782 experts in all.)
+  *More groups of experts at once*: with hidden values of their own for four and six groups 2,957 and 2,953 tokens a second for 2,958 with two, which are kept; with one 2,924.
+  *A kernel of the mixer between an expert's two*, so that both chains share their barriers, 24,300 for 25,950 a prompt: 3,050 and 3,037 tokens a second for 3,029 and 3,022 where it stands behind the second matrix, nothing behind the first or behind both. Not worth its code.

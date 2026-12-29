@@ -155,17 +155,29 @@ its drafting head, with the bits of a token at a time: one text and one hash of 
 
 ### Faster reading (experimental)
 
-Off by default. It is for the exact modes of Qwen4-35B-A3B on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
+Off by default. It is for the exact modes of Qwen4-35B-A3B and for NemoChonk-Nano, on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
 for the engine itself. It is taken at a start.
 
 **On the RX 9000 cards** it computes right numbers since 0.1.32; 0.1.31 ended in an error there. Their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
 Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and at 2,273 without, 46% faster ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)). An RX 9070 XT under Linux was not shown to be faster: prompts of some 4,060 tokens went in at 1,301 to 1,632 tokens a second with it and at 1,369 to 1,480 without ([results/cards.md](../results/cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
 
-**What it does.** While a prompt is read, the last 26 of the 40 layers round weights and inputs to 16 bits. The first 14 stay as good as exact, since an error made there grows through all the layers behind it. Pieces of fewer than 512 tokens, and everything the model writes, are computed as in exact mode.
+**What it does.** While a prompt is read, weights and inputs are rounded to 16 bits: in the last 26 of Qwen4-35B-A3B's 40 layers, and in every block of NemoChonk-Nano. The first 14 layers of Qwen4-35B-A3B stay as good as exact, since an error made there grows through all the layers behind it. Pieces of fewer than 512 tokens (NemoChonk-Nano's: fewer than 128), and everything the model writes, are computed as in exact mode.
 
-**What it gives.** With UD-IQ4_XS on an RX 7900 GRE prompts of 600 to 1,300 tokens go in 10 to 31% faster and those from 2,300 on 40 to 49%; a message of 55,561 tokens at 3,639 tokens a second for 2,533. The other files that fit its memories gained 17 to 40%, the 8-bit file, which does not fit, 5%.
+**What it gives, Qwen4-35B-A3B.** With UD-IQ4_XS on an RX 7900 GRE prompts of 600 to 1,300 tokens go in 10 to 31% faster and those from 2,300 on 40 to 49%; a message of 55,561 tokens at 3,639 tokens a second for 2,533. The other files that fit its memories gained 17 to 40%, the 8-bit file, which does not fit, 5%.
 
-**What it costs.** It is not exact mode, and a chat read so does not become it later: what the prompt left behind is a little off, and a reply can be worded otherwise. How far off it is was held against how far two exact reads of one long text are from each other, since those differ too: which experts lie in which memory decides
+**What it gives, NemoChonk-Nano.** With GSQ-RCO-IQ3_XXS on the same PC, tokens a second:
+
+| Tokens read | Exact | Faster reading | |
+|---:|---:|---:|---:|
+| 301 | 549 | 573 | +5% |
+| 1,055 | 1,406 | 1,769 | +26% |
+| 2,494 | 1,575 | 2,390 | +52% |
+| 5,437 | 1,654 | 2,976 | +80% |
+| 60,405 | 1,609 | 2,863 | +78% |
+
+The other GSQ-RCO files gain 62 to 81% on 16,384 tokens, UD-Q4_K_XL, whose experts have no kernel in 16 bits, 40%.
+
+**What it costs.** It is not exact mode, and a chat read so does not become it later: what the prompt left behind is a little off, and a reply can be worded otherwise. With Qwen4-35B-A3B how far off it is was held against how far two exact reads of one long text are from each other, since those differ too: which experts lie in which memory decides
 their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
 
 | | an exact read against another | Faster reading against an exact one |
@@ -176,6 +188,10 @@ their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
 
 The texts' own words were no less likely. Eight texts of 12,288 tokens were a little farther off than two exact reads: the same token at 98.4% for 98.7 to 98.8%, a KL of 0.0026 for 0.0014 to 0.0020, and their own words again no less likely
 ([results/reading.md](../results/reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28)).
+
+NemoChonk-Nano's exact reads have the same bits every time, so there any distance is this switch's. Behind three texts of 32,768 tokens and one of 100,000 the most likely next token was the exact read's at 99.4% of 4,096 positions, the KL 0.0005, an eighth of what two exact reads of Qwen4-35B-A3B have between them, and the texts' own words were no less likely.
+All of 48 questions about facts hidden in a long manual were answered right, and of 15 programs whose tasks stood 48,695 tokens back 12 passed all their tests, 10 of 15 behind an exact read
+([results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
 
 **Try it, please.** Most of the numbers above are one card's. On another RX 7000 or RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
 [issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.

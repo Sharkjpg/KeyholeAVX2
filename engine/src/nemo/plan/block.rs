@@ -58,7 +58,14 @@ impl Making<'_> {
             self.run(Use::Delta, of, bind, delta::groups(d));
             return self.first_of_the_experts(stage);
         }
-        self.run(Use::DeltaLong, of, bind, delta::long::groups(d));
+        if self.rounds(of.count) && delta::sixteen::takes(d) {
+            let chunks = Slice { buf: Buf::Chunks, at: 0, bytes: delta::sixteen::bytes(d, of.count) as u64 };
+            let [wide, taps, heads, state, window, out] = bind;
+            self.run(Use::DeltaPrep, of, [wide, taps, heads, window, chunks], delta::sixteen::prep_groups(d, of.count));
+            self.run(Use::DeltaWalk, of, [chunks, state, out], delta::sixteen::walk_groups(d));
+        } else {
+            self.run(Use::DeltaLong, of, bind, delta::long::groups(d));
+        }
         self.first_of_the_experts(stage);
         self.run(Use::Norms, of, [self.weight(Tensor::Heads), row(Buf::Mid, d.inner(), of)], delta::long::norm_groups(d, of.count));
     }

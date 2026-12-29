@@ -5,7 +5,7 @@ use super::shape::{Ffn, Mixer, Shape};
 use crate::nemo_kernels::carry::BEFORE;
 use crate::nemo_kernels::delta::COPIES;
 use crate::nemo_kernels::products::{self, Part, Weights};
-use crate::nemo_kernels::{attention, by_expert, experts, few, host_words, picked_words, zeros};
+use crate::nemo_kernels::{attention, by_expert, delta, experts, few, host_words, picked_words, zeros};
 
 /// VRAM beside the buffers: tables, command memory, what the driver keeps of its own. Not measured.
 pub const COMMANDS: u64 = 150_000_000;
@@ -54,6 +54,20 @@ pub fn pairs(shape: &Shape, sizes: &Sizes) -> usize {
 pub fn helping(shape: &Shape, sizes: &Sizes, place: usize) -> Slice {
     let bytes = (4 * by_expert::words(pairs(shape, sizes)) as u64).next_multiple_of(256);
     Slice { buf: Buf::Lists, at: place as u64 * bytes, bytes }
+}
+
+/// Whether the experts of a stage go in 16 bits in a long run (`Sizes::sixteen`).
+pub fn sixteen_experts(shape: &Shape, sizes: &Sizes, stage: usize) -> bool {
+    sizes.sixteen.is_some_and(|from| shape.stages.get(stage).is_some_and(|&b| b as usize >= from)) && by_expert::takes_sixteen(shape.moe, shape.two(stage))
+}
+
+/// How a stage's helpings are laid out in a run of `count` positions.
+pub fn laid(shape: &Shape, sizes: &Sizes, stage: usize, count: usize) -> by_expert::Laid {
+    match () {
+        _ if sixteen_experts(shape, sizes, stage) => by_expert::Laid::Sixteen,
+        _ if without_zeros(shape, sizes, stage, count) => by_expert::Laid::Wide,
+        _ => by_expert::Laid::Narrow,
+    }
 }
 
 /// Whether the wide columns of a stage's helpings go without the hidden values that are 0 in a run of `count` positions. What says which are not lies in
@@ -147,6 +161,11 @@ pub fn bytes(shape: &Shape, sizes: &Sizes, buf: Buf) -> u64 {
         Total => sizes.round * a.queries,
         Classes => sizes.round * a.queries * attention::CLASSES * a.head,
         Hidden => sizes.chunk * m.used * m.ff,
+        Halves | HalfZ | Chunks if sizes.sixteen.is_none() => 0,
+        Chunks if !delta::sixteen::takes(*d) => 0,
+        Chunks => delta::sixteen::bytes(*d, rows) / 4,
+        HalfZ => sizes.long * m.latent / 2,
+        Halves => rows * shape.dense.max(width).max(d.inner()).max(a.inner()).max(m.ff) / 2,
         HostIn => rows * host_words(m.latent, m.used),
         HostLogits => logit_rows(sizes) * shape.vocab,
         Logits => SHORT.min(sizes.rows) * shape.vocab,
@@ -197,7 +216,7 @@ pub fn bytes(shape: &Shape, sizes: &Sizes, buf: Buf) -> u64 {
 pub fn buffers(shape: &Shape, sizes: &Sizes) -> Vec<Buf> {
     use Buf::*;
     let mut all = vec![Pos, Embed, Streams, X, R, Y, Wide, Mid, U, V, IdxQuery, IdxWeight, Chosen, Logit, Z, Picked, Outs, Sum];
-    all.extend([Keys, Soft, Total, Classes, Hidden, HostIn, Back, HostLogits, Logits, Tops, Few, Record, Leaving, Coming, Passing, Lists, Scratch, Joints, EndNorm, Output, Seen, Slots, Sink]);
+    all.extend([Keys, Soft, Total, Classes, Halves, HalfZ, Chunks, Hidden, HostIn, Back, HostLogits, Logits, Tops, Few, Record, Leaving, Coming, Passing, Lists, Scratch, Joints, EndNorm, Output, Seen, Slots, Sink]);
     for b in shape.all_blocks() {
         let n = b as u8;
         all.extend([State(n), Window(n), K(n), Values(n), I(n)]);
@@ -235,7 +254,7 @@ mod tests {
     use crate::gguf;
 
     fn sizes(ctx: usize) -> Sizes {
-        Sizes { ctx, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: apart(&Shape::nano(), 97), floats: Weights::Bf16, shapes: Default::default(), zeros: true, list: 1 << 16, seen: 2048, record: false }
+        Sizes { ctx, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: apart(&Shape::nano(), 97), floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 1 << 16, seen: 2048, record: false }
     }
 
     /// The sizes worked out apart from this file, by tensor and by row, for the real model.

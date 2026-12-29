@@ -16,6 +16,7 @@ use crate::functions;
 use crate::kquant_kernels as kk;
 use crate::kquants::Kq;
 use crate::lanes::{Kind, Matrix, product_all};
+use crate::mma::rounded;
 use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
@@ -193,6 +194,9 @@ pub enum Shape {
     /// 64 rows for 64 positions, eight subgroups that decode every weight once for all of them (`shared`): for rows whose weights take
     /// longer to decode than to multiply.
     Shared,
+    /// NOT the same bits: 64 rows for so many positions (32 or 64) on AMD's matrix units, weights and vectors rounded to 16-bit floats (`mma::rounded`,
+    /// KEYHOLE_READ16). The vectors come out of `halve`, and an activation behind it is a kernel of its own (`phi`).
+    Sixteen(usize),
 }
 
 impl Shape {
@@ -201,7 +205,7 @@ impl Shape {
         match self {
             Shape::Row => 1,
             Shape::Halves(rows, _) => 2 * rows,
-            Shape::Many { .. } | Shape::Shared => 64,
+            Shape::Many { .. } | Shape::Shared | Shape::Sixteen(_) => 64,
             Shape::Teams { teams, rows, .. } => teams * rows,
         }
     }
@@ -210,7 +214,7 @@ impl Shape {
     pub fn positions(self) -> usize {
         match self {
             Shape::Row => 1,
-            Shape::Halves(_, positions) | Shape::Many { positions, .. } | Shape::Teams { positions, .. } => positions,
+            Shape::Halves(_, positions) | Shape::Many { positions, .. } | Shape::Teams { positions, .. } | Shape::Sixteen(positions) => positions,
             Shape::Shared => SQUADS * SQUAD,
         }
     }
@@ -219,7 +223,7 @@ impl Shape {
     fn threads(self, cols: usize) -> usize {
         match self {
             Shape::Row => 32,
-            Shape::Halves(..) => 64,
+            Shape::Halves(..) | Shape::Sixteen(_) => 64,
             Shape::Teams { teams, .. } => 32 * teams,
             Shape::Many { .. } => 64 * parts(cols / 32),
             Shape::Shared => 64 * SQUADS,
@@ -240,6 +244,7 @@ impl Shape {
             Shape::Teams { teams, rows, positions } => 32 * teams * (rows / squads(cols / 32, rows)) * positions,
             Shape::Many { positions, .. } => 64 * (parts(cols / 32) - 1) * round(cols / 32, positions),
             Shape::Shared => 2 * 4 * STEP * 64,
+            Shape::Sixteen(_) => 0,
         };
         let levels = if weights.levels()[0].is_empty() || self == Shape::Shared { 0 } else { 4 * 16 };
         let grid = if self.has_the_grid() { weights.table().map_or(0, |t| t.bytes()) } else { 0 };
@@ -262,6 +267,7 @@ impl fmt::Display for Shape {
             Shape::Teams { teams, rows, positions } => write!(f, "{teams}t{rows}x{positions}"),
             Shape::Many { positions, ahead } => write!(f, "m{positions}{}", if *ahead { "a" } else { "" }),
             Shape::Shared => write!(f, "shared"),
+            Shape::Sixteen(positions) => write!(f, "sixteen{positions}"),
         }
     }
 }
@@ -279,6 +285,8 @@ impl FromStr for Shape {
         let shape = match (text.strip_prefix('m'), text.split_once('x')) {
             _ if text == "row" => Some(Shape::Row),
             _ if text == "shared" => Some(Shape::Shared),
+            _ if text == "sixteen32" => Some(Shape::Sixteen(32)),
+            _ if text == "sixteen64" => Some(Shape::Sixteen(64)),
             _ if text.contains('t') => teams(text),
             (Some(t), _) => count(t.strip_suffix('a').unwrap_or(t)).map(|positions| Shape::Many { positions, ahead: t.ends_with('a') }),
             (_, Some((rows, positions))) => count(rows).zip(count(positions)).filter(|(r, t)| r * t <= 32).map(|(r, t)| Shape::Halves(r, t)),
@@ -1045,6 +1053,7 @@ fn main_of(weights: Weights, units: usize, shape: Shape, filled: &str, [vector, 
         Shape::Many { positions, ahead } => many(units, positions, walk(weights, units, ahead)),
         Shape::Teams { teams: n, rows, positions } => teams(units, n, rows, positions, filled),
         Shape::Shared => shared(units, vector, there, weights.comes_in_two()),
+        Shape::Sixteen(_) => unreachable!("a kernel of the matrix units is no text"),
     };
     text.replace("#LEVELS#", filled)
 }
@@ -1095,6 +1104,9 @@ pub fn product(weights: Weights, rows: usize, cols: usize, end: End, shape: Shap
 pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, first: usize, all: usize) -> Kernel {
     use Access::*;
     assert!(first + rows <= all, "rows {first} to {} of {all}", first + rows);
+    if let Shape::Sixteen(positions) = shape {
+        return sixteen(weights, rows, cols, positions, first, all);
+    }
     let vectors = if shape == Shape::Shared { "    let m = 0u;\n".into() } else { vectors(0) };
     let place = place(shape, side_by_side(weights, rows, cols, shape)).replace("#TILES#", "(ROWS + TILE - 1u) / TILE").replace("#ROWS_IN_ALL#", "ROWS") + &vectors;
     let around = Around {
@@ -1132,6 +1144,144 @@ pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, 
             }
         }),
     }
+}
+
+/// The packing of `mma::rounded`'s kernels that a matrix has; None where they have none for it.
+pub fn in_sixteen(weights: Weights) -> Option<rounded::Packing> {
+    match weights {
+        Weights::Q8 => Some(rounded::Packing::Q8),
+        Weights::Kq(kq) => rounded::expert(kq),
+        _ => None,
+    }
+}
+
+/// The shape of a long run's product in 16 bits, the faster on an RX 7900 GRE of two (`kbench nemo sixteen`); None for a matrix that has none.
+pub fn sixteen_shape(weights: Weights, cols: usize) -> Option<Shape> {
+    in_sixteen(weights)?;
+    let few = weights == Weights::Q8 || weights == Weights::Kq(Kq::Iq4xs) && cols >= 4096;
+    cols.is_multiple_of(256).then_some(Shape::Sixteen(if few { 32 } else { 64 }))
+}
+
+/// Whether the 16-bit product of such a matrix looks its weights up in tables on the units, which want the vectors in another order (`halve`).
+pub fn by_tables(weights: Weights) -> bool {
+    weights == Weights::Kq(Kq::Iq4xs)
+}
+
+/// `part` in `Shape::Sixteen`: x, of `halve`, [row][cols / 2 words]. Its twin has the vectors as rounded, and the weights as they are.
+fn sixteen(weights: Weights, rows: usize, cols: usize, positions: usize, first: usize, all: usize) -> Kernel {
+    use Access::*;
+    let packing = in_sixteen(weights).expect("a packing with 16-bit kernels");
+    Kernel {
+        name: format!("product {weights:?} {rows}x{cols} Plain Sixteen({positions}){}", if all == rows { String::new() } else { format!(" at {first} of {all}") }),
+        text: rounded::direct_marker(packing, rows, cols, all, first, positions),
+        constants: vec![],
+        access: vec![Uniform, Read, Read, Write],
+        twin: Arc::new(move |b, _| {
+            let count = b.pos().count as usize;
+            let x: Vec<f32> = b.u32s(2)[..count * cols / 2].chunks_exact(16).flat_map(|unit| laid_back(unit, by_tables(weights))).collect();
+            let mut own = vec![0.0; count * rows];
+            product_all(&Matrix::split(weights.kind(), rows, cols, b.bytes(1)), count, &x, &mut own, false);
+            for (row, own) in own.chunks_exact(rows).enumerate() {
+                // Safety: this call alone writes these numbers of y.
+                unsafe { b.f32s_mut(3, row * all + first..row * all + first + rows) }.copy_from_slice(own);
+            }
+        }),
+    }
+}
+
+/// The places in a unit of 32 numbers of the two that word `w` of `halve`'s 16 holds.
+fn laid(w: usize, tables: bool) -> [usize; 2] {
+    if tables { [w, 16 + w] } else { [w / 2 * 4 + w % 2, w / 2 * 4 + w % 2 + 2] }
+}
+
+/// The 16-bit float nearest to a number, of two as near the one away from 0, as `halve`'s text rounds it; past the greatest an infinity.
+fn to_sixteen(v: f32) -> u16 {
+    let sign = (v.to_bits() >> 16 & 0x8000) as u16;
+    let size = f32::from_bits((v.to_bits() & 0x7fff_ffff).saturating_add(0x1000) & 0x7fff_e000);
+    sign | if size >= 65_536.0 {
+        0x7c00
+    } else if size < 6.103_515_6e-5 {
+        (size / 5.960_464_5e-8).round() as u16 // so many steps of the least number
+    } else {
+        ((size.to_bits() >> 13) - (112 << 10)) as u16
+    }
+}
+
+fn from_sixteen(h: u16) -> f32 {
+    let (sign, e, m) = (if h >> 15 == 1 { -1.0 } else { 1.0 }, (h >> 10 & 31) as i32, (h & 1023) as f32);
+    sign * match e {
+        0 => m * 5.960_464_5e-8,
+        31 => f32::INFINITY,
+        _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+fn laid_back(unit: &[u32], tables: bool) -> [f32; 32] {
+    let mut out = [0.0; 32];
+    for (w, &word) in unit.iter().enumerate() {
+        for (k, place) in laid(w, tables).into_iter().enumerate() {
+            out[place] = from_sixteen((word >> (16 * k)) as u16);
+        }
+    }
+    out
+}
+
+/// The vectors of a run's 16-bit products, [row][cols], as 16-bit floats two a word in the order that the kernels read them, which is another for
+/// `tables` (`by_tables`): x, then the halves [row][cols / 2 words]. Dispatch (count, 1, 1).
+pub fn halve(cols: usize, tables: bool) -> Kernel {
+    use Access::*;
+    Kernel {
+        name: format!("halve {cols}{}", if tables { " for tables" } else { "" }),
+        text: rounded::halve(),
+        constants: vec![("ROW", (cols / 4) as f64), ("TABLES", tables as u8 as f64)],
+        access: vec![Uniform, Read, Write],
+        twin: Arc::new(move |b, _| {
+            let count = b.pos().count as usize;
+            let words: Vec<f32> = b.f32s(1)[..count * cols].chunks_exact(32).flat_map(|unit| {
+                (0..16).map(|w| {
+                    let [lo, hi] = laid(w, tables).map(|place| to_sixteen(unit[place]) as u32);
+                    f32::from_bits(lo | hi << 16)
+                }).collect::<Vec<_>>()
+            }).collect();
+            // Safety: this call alone writes them.
+            unsafe { b.f32s_mut(2, 0..count * cols / 2) }.copy_from_slice(&words);
+        }),
+    }
+}
+
+/// `phi` of the `rows` numbers that a 16-bit product left for each position, in their place. Dispatch `phi_groups`.
+pub fn phi(rows: usize) -> Kernel {
+    use Access::*;
+    Kernel {
+        name: format!("phi {rows}"),
+        text: [POS, functions::wgsl(), PHI].concat().replace("#ROWS#", &rows.to_string()),
+        constants: vec![],
+        access: vec![Uniform, Write],
+        twin: Arc::new(move |b, _| {
+            let count = b.pos().count as usize;
+            // Safety: this call alone touches them.
+            functions::phi_all(unsafe { b.f32s_mut(1, 0..count * rows) });
+        }),
+    }
+}
+
+const PHI: &str = "
+const ROWS = #ROWS#u;
+@group(0) @binding(1) var<storage, read_write> y: array<vec4<f32>>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let at = group.x * (ROWS / 4u) + group.y * 256u + lane;
+    if (group.x >= pp.count || group.y * 256u + lane >= ROWS / 4u) {
+        return;
+    }
+    let v = y[at];
+    y[at] = vec4<f32>(phi_(v.x), phi_(v.y), phi_(v.z), phi_(v.w));
+}
+";
+
+pub fn phi_groups(rows: usize, count: usize) -> [u32; 3] {
+    [count as u32, rows.div_ceil(1024) as u32, 1]
 }
 
 /// How a workgroup finds its rows (`tile`) and its positions (`first`). In a long run (`Many`) neighbouring workgroups take the same
@@ -1308,6 +1458,9 @@ const PRODUCTS: &str = "@group(0) @binding(1) var<storage, read> w: array<vec4<u
 /// (groups of positions, at most 256 tiles of a workgroup's rows, the rest of the tiles).
 pub fn groups(rows: usize, count: usize, shape: Shape) -> [u32; 3] {
     let tiles = rows.div_ceil(shape.rows());
+    if shape == Shape::Sixteen(64) {
+        return [tiles as u32, count.div_ceil(64) as u32, 1]; // the rows' tiles side by side (`rounded::Lines::across`)
+    }
     [count.div_ceil(shape.positions()) as u32, tiles.min(256) as u32, tiles.div_ceil(256) as u32]
 }
 
@@ -1732,6 +1885,43 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_bits_are_near() {
+        for (w, tables) in (0..16).flat_map(|w| [(w, false), (w, true)]) {
+            let [a, b] = laid(w, tables);
+            assert!(a < 32 && b < 32 && a != b);
+        }
+        for v in [0.0f32, -0.0, 1.0, -2.5, 65_504.0, 6.1e-5, 5.9e-8, 0.1, 1234.567] {
+            let near = from_sixteen(to_sixteen(v));
+            assert!((near - v).abs() <= (v.abs() / 2048.0).max(6e-8) && near.is_sign_negative() == v.is_sign_negative(), "{v}: {near}");
+        }
+        let Some(gpu) = Gpu::of_a_test().filter(rounded::fits) else { return };
+        const LEFT: u32 = 0x7fc0_1234;
+        for weights in [Weights::Q8].into_iter().chain(PACKED).filter(|&w| in_sixteen(w).is_some()) {
+            // A whole matrix, and some rows of one that end inside a workgroup's 64; runs that end inside its positions.
+            for (rows, cols, first, all, count) in [(768, 4096, 0, 768, 129), (200, 1536, 64, 320, 200), (4096, 768, 0, 4096, 64)] {
+                let (w, x) = (matrix(weights, rows, cols, 3), vectors(5, count * cols).iter().map(|v| if v.abs() < 1e-4 { 0.0 } else { v.clamp(-8.0, 8.0) }).collect::<Vec<f32>>());
+                let (pos, tables) = (Pos { count: count as u32, ..Pos::default() }, by_tables(weights));
+                same(&gpu, &halve(cols, tables), Room::new(pos, [floats(&x), vec![0; count * cols / 2]]), [count as u32, 1, 1]);
+                let mut laid = Room::new(pos, [floats(&x), vec![0; count * cols / 2]]);
+                laid.twin(&halve(cols, tables), [count as u32, 1, 1]);
+                let shape = sixteen_shape(weights, cols).expect("a shape");
+                let kernel = part(weights, rows, cols, End::Plain, shape, first, all);
+                let room = Room::new(pos, [w, laid.0.pop().unwrap(), vec![LEFT; count * all]]);
+                let (mut twin, mut card) = (room.clone(), room);
+                twin.twin(&kernel, groups(rows, count, shape));
+                card.card(&gpu, &kernel, groups(rows, count, shape));
+                let (want, got) = (twin.f32s(3), card.f32s(3));
+                let size = (want.iter().filter(|v| !v.is_nan()).map(|&v| (v as f64).powi(2)).sum::<f64>() / (count * rows) as f64).sqrt();
+                for (i, (want, got)) in want.iter().zip(&got).enumerate() {
+                    assert!(if want.to_bits() == LEFT { got.to_bits() == LEFT } else { ((want - got) as f64).abs() < 0.006 * size }, "{}: number {i}: {got} for {want}, of a size of {size}", kernel.name);
+                }
+            }
+        }
+        let y = vectors(9, 200 * 4096).iter().map(|v| v.clamp(-300.0, 300.0)).collect::<Vec<f32>>();
+        same(&gpu, &phi(4096), Room::new(Pos { count: 199, ..Pos::default() }, [floats(&y)]), phi_groups(4096, 199));
+    }
+
+    #[test]
     fn shapes_by_name() {
         let text = "18528x3072@1=8x1,4096x3072@2=8t1x2,18528x3072@5-8=m8a,BF16:512x3072@64+=row,IQ4_XS:4096x3072@1=m8";
         let shapes: Shapes = text.parse().unwrap();
@@ -1761,6 +1951,7 @@ mod tests {
                     Shape::Halves(rows, positions) => { assert_eq!(bytes, 256 * rows * positions); "array<f32, R * T * 64u>;".to_string() }
                     Shape::Many { .. } | Shape::Teams { .. } => format!("array<f32, {}>;", bytes / 4),
                     Shape::Shared => format!("array<vec4<f32>, {}>;", bytes / 16),
+                    Shape::Sixteen(_) => unreachable!("no text"),
                 };
                 assert!(text.contains(&words), "{shape}, {cols}");
             }

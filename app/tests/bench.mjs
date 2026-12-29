@@ -427,6 +427,11 @@ try {
     assert.deepEqual([kb.view().job.before, kb.view().job.lastTime, kb.view().last[NEMO].got.writing], [null, "", 250]);
     await kb.start(NEMO);
     assert.equal(kb.view().job.before.got.writing, 250);
+    // With Faster reading switched on it is measured with it, as Qwen4-35B-A3B's files are, and no exact result is held against that.
+    const rb = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => nemo, pc: () => pc, others: () => 0.9e9, kept: keptNemo, vars: () => ({ env: { KEYHOLE_MODELS: nemo, KEYHOLE_CTX: "32768", KEYHOLE_READ16: "1" }, flags: [], extra: [] }) });
+    assert.deepEqual([rb.view().files[0].fast, rb.view().last], [true, {}]);
+    await rb.start(NEMO);
+    assert.deepEqual([rb.view().job.error, rb.view().job.fast, rb.view().job.before, rb.view().job.report.title.replace(/Keyhole [\d.]+$/, "Keyhole V")], ["", true, null, "Benchmark: AMD Radeon RX 7900 GRE, NemoChonk-Nano GSQ-RCO-IQ3_XXS, Faster reading, Keyhole V"]);
     // Where its drive is the limit and another of its files is held by this PC's memory, that file is the change.
     drive.written.ms = { gpu: 4, ssd: 5, cpu: 2 };
     assert.equal(verdict({ got: { writing: 60 }, write: drive, experts: 14336, instead: "GSQ-RCO-IQ3_XXS" }).change, "GSQ-RCO-IQ3_XXS, the file that the Models page picks for this PC, seldom reads the drive.");

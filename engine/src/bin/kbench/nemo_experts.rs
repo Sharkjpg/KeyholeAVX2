@@ -36,7 +36,7 @@ pub fn by_expert(gpu: &Gpu, rounds: usize, weights: Weights) {
         .map(|(i, (columns, deep, turn))| {
             let pairs: Vec<Pair> = (0..columns * deep).map(|k| [(k * 37 % ROWS) as u32, (k * 37 % ROWS * m.used + k / ROWS) as u32]).collect();
             let mut words = vec![0u32; by_expert::words(PAIRS)];
-            by_expert::fill(&mut words, pairs.chunks(deep).enumerate().map(|(c, own)| (((turn * COLUMNS + c) * one / 16) as u32, own)), false);
+            by_expert::fill(&mut words, pairs.chunks(deep).enumerate().map(|(c, own)| (((turn * COLUMNS + c) * one / 16) as u32, own)), by_expert::Laid::Narrow);
             if i >= 8 {
                 // In RAM that both processors see, as an engine has them.
                 let (buffer, at) = gpu.host_storage(4 * words.len() as u64, false);
@@ -111,7 +111,7 @@ pub fn zeros(rounds: usize, packings: &[String]) {
             let helping = |turn: usize, wide: bool| {
                 let mut words = vec![0u32; by_expert::words(PAIRS)];
                 let slot = |e: usize| ((turn * COLUMNS + e) * one / 16) as u32;
-                by_expert::fill(&mut words, pairs.chunks(deep).enumerate().flat_map(|(e, own)| own.chunks(DEEP).map(move |own| (slot(e), own))), wide);
+                by_expert::fill(&mut words, pairs.chunks(deep).enumerate().flat_map(|(e, own)| own.chunks(DEEP).map(move |own| (slot(e), own))), if wide { by_expert::Laid::Wide } else { by_expert::Laid::Narrow });
                 gpu.weights(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())
             };
             let narrow = by_expert::groups(m.latent, shape).into();

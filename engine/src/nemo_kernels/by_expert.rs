@@ -13,12 +13,15 @@ use super::experts::Two;
 use super::products::{self, Around, End, Shape, Weights};
 use super::{Access, Bound, Kernel, zeros};
 use crate::lanes::{Matrix, product_all};
+use crate::mma::rounded;
 use crate::nemo::shape::Moe;
 use std::sync::Arc;
 
 /// Columns of a helping, and pairs of a column.
 pub const COLUMNS: usize = 128;
 pub const DEEP: usize = 16;
+/// Pairs of a column of the 16-bit kernels (`up_sixteen`, `down_sixteen`).
+pub const SIXTEEN_DEEP: usize = 64;
 /// Wide columns of a helping.
 pub const WIDE_COLUMNS: usize = 32;
 
@@ -35,6 +38,23 @@ pub fn shape(weights: Weights) -> Shape {
     Shape::Many { positions, ahead: matches!(weights, Weights::Kq(_)) }
 }
 
+/// How a stage's helpings are laid out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Laid {
+    /// In columns of `DEEP` pairs.
+    Narrow,
+    /// And with wide columns beside them, where experts have pairs enough (`super::zeros`).
+    Wide,
+    /// In columns of `SIXTEEN_DEEP` pairs, for the 16-bit kernels.
+    Sixteen,
+}
+
+impl Laid {
+    pub fn deep(self) -> usize {
+        if self == Laid::Sixteen { SIXTEEN_DEEP } else { DEEP }
+    }
+}
+
 /// A row of the run, and the row of the outputs [row of the run][pick] where its result goes.
 pub type Pair = [u32; 2];
 
@@ -46,11 +66,11 @@ pub const fn words(pairs: usize) -> usize {
 
 /// Writes a helping: of each column its expert's slot and its pairs, an expert's columns one behind another and full but for the last. With `wide` those
 /// that have pairs enough together stand as wide columns too.
-pub fn fill<'a>(helping: &mut [u32], columns: impl IntoIterator<Item = (u32, &'a [Pair])>, wide: bool) {
+pub fn fill<'a>(helping: &mut [u32], columns: impl IntoIterator<Item = (u32, &'a [Pair])>, laid: Laid) {
     let (heads, pairs) = helping.split_at_mut(4 * (COLUMNS + WIDE_COLUMNS));
     let (mut all, mut first, mut used) = ([0; 4 * (COLUMNS + WIDE_COLUMNS)], 0, 0);
     for (n, (slot, own)) in columns.into_iter().enumerate() {
-        assert!(n < COLUMNS && (1..=DEEP).contains(&own.len()), "column {n} of {} pairs", own.len());
+        assert!(n < COLUMNS && (1..=laid.deep()).contains(&own.len()), "column {n} of {} pairs", own.len());
         all[4 * n..][..3].copy_from_slice(&[slot, first as u32, own.len() as u32]);
         pairs[2 * first..][..2 * own.len()].copy_from_slice(own.as_flattened());
         (first, used) = (first + own.len(), n + 1);
@@ -61,7 +81,7 @@ pub fn fill<'a>(helping: &mut [u32], columns: impl IntoIterator<Item = (u32, &'a
     let experts = narrow[..4 * used].as_chunks_mut::<4>().0.chunk_by_mut(|a, b| a[0] == b[0] && whole(a));
     for some in experts.flat_map(|expert| expert.chunks_mut(zeros::WIDE / DEEP)) {
         let count: u32 = some.iter().map(|c| c[2]).sum();
-        if !wide || (count as usize) < zeros::LEAST {
+        if laid != Laid::Wide || (count as usize) < zeros::LEAST {
             continue;
         }
         let Some(to) = broad.next() else { break };
@@ -165,6 +185,45 @@ fn pair(k: u32) -> vec2<u32> {{
     Kernel { name: format!("helping {name} {of:?} {rows}x{cols} {} {shape:?}", m.used), text, constants: vec![], access: vec![Uniform, Read, Read, Read, Write], twin: Arc::new(twin) }
 }
 
+/// NOT the same bits: `up` in 16 bits on AMD's matrix units (`mma::rounded`, KEYHOLE_READ16), for a helping laid as `Laid::Sixteen`.
+///
+/// | binding | holds | |
+/// |---|---|---|
+/// | 0 | the helping's columns | read |
+/// | 1 | experts | read |
+/// | 2 | z as 16-bit floats (`products::halve` for this packing), [row of the run][latent / 2] | read |
+/// | 3 | hidden values as 16-bit floats, laid for `down`'s packing, [pair][ff / 2] | write |
+/// | 4 | the helping's pairs | read |
+///
+/// Dispatch `sixteen_groups(m.ff)`.
+pub fn up_sixteen(m: Moe, of: Two) -> Kernel {
+    in_sixteen(m, of, false)
+}
+
+/// `down` likewise: binding 2 what `up_sixteen` left, binding 3 each pick's output, [row of the run][pick][latent]. Dispatch `sixteen_groups(m.latent)`.
+pub fn down_sixteen(m: Moe, of: Two) -> Kernel {
+    in_sixteen(m, of, true)
+}
+
+/// Whether both of a stage's matrices have such kernels.
+pub fn takes_sixteen(m: Moe, of: Two) -> bool {
+    m.latent % 256 == 0 && m.ff % 256 == 0 && of.into_iter().all(|w| products::in_sixteen(w).is_some())
+}
+
+fn in_sixteen(m: Moe, of: Two, down: bool) -> Kernel {
+    use Access::*;
+    let packing = products::in_sixteen(of[down as usize]).expect("a packing with 16-bit kernels");
+    let at = if down { products::bytes(of[0], m.ff, m.latent) } else { 0 };
+    let (name, rows, cols) = if down { ("down", m.latent, m.ff) } else { ("up", m.ff, m.latent) };
+    let text = rounded::pairs_marker(packing, rows, cols, at / 16, (!down).then(|| products::by_tables(of[1])));
+    Kernel { name: format!("sixteen {name} {of:?} {rows}x{cols} {}", m.used), text, constants: vec![], access: vec![Read, Read, Read, Write, Read], twin: Arc::new(|_, _| unreachable!("16-bit kernels run on the card alone")) }
+}
+
+/// (tiles of the matrix's rows, columns): those that read a column's inputs stand beside each other.
+pub fn sixteen_groups(rows: usize) -> [u32; 3] {
+    [rows.div_ceil(64) as u32, COLUMNS as u32, 1]
+}
+
 /// (the parts of a column that a workgroup serves, tiles of the matrix's rows, columns): those that read the same weights run side by
 /// side and find them in the card's cache. With the columns first `down` took twice as long on 80 experts, which fill that cache.
 pub fn groups(rows: usize, shape: Shape) -> [u32; 3] {
@@ -227,7 +286,7 @@ mod tests {
             .chunks(PAIRS / DEEP)
             .map(|some| {
                 let mut helping = vec![0xdead; words(PAIRS)];
-                fill(&mut helping, some.iter().copied(), false);
+                fill(&mut helping, some.iter().copied(), Laid::Narrow);
                 helping
             })
             .collect()
@@ -278,7 +337,7 @@ mod tests {
     #[test]
     fn a_helping() {
         let mut helping = vec![9; words(4)];
-        fill(&mut helping, [(7, &[[1, 2]][..]), (3, &[[5, 6], [8, 9]][..])], true);
+        fill(&mut helping, [(7, &[[1, 2]][..]), (3, &[[5, 6], [8, 9]][..])], Laid::Wide);
         assert_eq!(helping[..12], [7, 0, 1, 0, 3, 1, 2, 0, 0, 0, 0, 0]);
         assert_eq!(helping[4 * COLUMNS..], [&[0; 4 * WIDE_COLUMNS][..], &[1, 2, 5, 6, 8, 9, 9, 9]].concat());
     }
@@ -294,7 +353,7 @@ mod tests {
         }
         let of = |wide: bool| {
             let mut helping = vec![9; words(400)];
-            fill(&mut helping, columns.iter().copied(), wide);
+            fill(&mut helping, columns.iter().copied(), if wide { Laid::Wide } else { Laid::Narrow });
             helping
         };
         let (plain, wide) = (of(false), of(true));
@@ -319,6 +378,39 @@ mod tests {
             let want = by_position(m, of, &experts, &picked, &z);
             for &shape in shapes {
                 assert!(by_expert(m, of, shape, &experts, &pairs, &z, gpu.as_ref()) == want, "{shape:?}, {} x {}", m.ff, m.latent);
+            }
+        }
+    }
+
+    /// The 16-bit kernels on a card that takes them: every pair's output within 1% of the outputs' size of the exact ones, and nothing written beside them.
+    #[test]
+    fn sixteen_bits_by_expert_are_near() {
+        let Some(gpu) = Gpu::of_a_test().filter(rounded::fits) else { return };
+        let m = moe(768, 4096);
+        let z: Vec<f32> = vectors(17, PICKED[6] * m.latent).iter().map(|v| v.clamp(-8.0, 8.0)).collect();
+        for of in [[PACKED[2], PACKED[3]], [PACKED[4], PACKED[1]], [PACKED[6], PACKED[5]], [Weights::Q8, PACKED[0]]] {
+            assert!(takes_sixteen(m, of));
+            let (experts, (picked, pairs)) = (weights(m, of), picks(m, of));
+            let want: Vec<f32> = by_position(m, of, &experts, &picked, &z).iter().map(|&w| f32::from_bits(w)).collect();
+            let mut laid = Room::new(Pos { count: PICKED[6] as u32, ..Pos::default() }, [floats(&z), vec![0; PICKED[6] * m.latent / 2]]);
+            laid.card(&gpu, &products::halve(m.latent, products::by_tables(of[0])), [PICKED[6] as u32, 1, 1]);
+            let (halves, mut outs) = (laid.0.pop().unwrap(), vec![LEFT; PICKED[6] * m.used * m.latent]);
+            let columns: Vec<(u32, &[Pair])> = pairs.iter().enumerate().flat_map(|(e, own)| own.chunks(SIXTEEN_DEEP).map(move |c| (place(m, of, e), c))).collect();
+            for some in columns.chunks(PAIRS / SIXTEEN_DEEP) {
+                let mut helping = vec![0xdead; words(PAIRS)];
+                fill(&mut helping, some.iter().copied(), Laid::Sixteen);
+                let (heads, own) = helping.split_at(words(0));
+                let run = |kernel: Kernel, x: Vec<u32>, y: Vec<u32>, rows: usize| {
+                    let mut room = Room(vec![heads[..4 * COLUMNS].to_vec(), experts.clone(), x, y, own.to_vec()]);
+                    room.card(&gpu, &kernel, sixteen_groups(rows));
+                    room.0.swap_remove(3)
+                };
+                let hidden = run(up_sixteen(m, of), halves.clone(), vec![0; PAIRS * m.ff / 2], m.ff);
+                outs = run(down_sixteen(m, of), hidden, outs, m.latent);
+            }
+            let size = (want.iter().filter(|v| !v.is_nan()).map(|&v| (v as f64).powi(2)).sum::<f64>() / want.iter().filter(|v| !v.is_nan()).count() as f64).sqrt();
+            for (i, (want, got)) in want.iter().zip(outs.iter().map(|&w| f32::from_bits(w))).enumerate() {
+                assert!(if want.to_bits() == LEFT { got.to_bits() == LEFT } else { ((want - got) as f64).abs() < 0.01 * size.max(want.abs() as f64) }, "{of:?}, number {i}: {got} for {want}, of a size of {size}");
             }
         }
     }

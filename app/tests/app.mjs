@@ -353,8 +353,8 @@ try {
     fs.writeFileSync(path.join(stand, made.folder, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "");
     assert.deepStrictEqual([{}, { KEYHOLE_REJECT: "0" }, { KEYHOLE_HEAD: "0" }].map(set => plan("qwen4-35b-q4", { KEYHOLE_MODELS: stand, ...set }, repo).env.KEYHOLE_REJECT)
         .concat(["qwen4-35b", "qwen"].map(word => plan(word, { KEYHOLE_MODELS: stand }, repo).env?.KEYHOLE_REJECT)), ["1", "0", undefined, undefined, undefined]);
-    // Faster reading reaches Qwen4-35B-A3B's exact modes alone, off unless set, and the page has its switch only where the card can.
-    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "own"].map(word => launch({ fast: true }, word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, undefined, undefined]);
+    // Faster reading reaches Qwen4-35B-A3B's exact modes and NemoChonk-Nano alone, off unless set, and the page has its switch only where the card can.
+    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "own"].map(word => launch({ fast: true }, word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", undefined]);
     assert.deepStrictEqual([launch({ fast: false }, "qwen4-35b-iq4xs").env.KEYHOLE_READ16, ...[{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => described(gpu).some(item => item.key === "fast"))], [undefined, true, false, false]);
     // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
     assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
