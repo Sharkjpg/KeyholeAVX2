@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.33 (2026-12-30)
 
 ### The engine (`engine/`)
 
@@ -8,14 +8,13 @@
   573 of the 10,240 experts in VRAM: 1,047 tok/s for 972 (+7.7%); of UD-Q4_K_XL on a Ryzen 7 7800X3D kept to AVX2, 515 in VRAM: 1,028 for 982 (+4.7%). Where the card holds 3,400 experts or more there is little or no gain, and none for experts in IQ4_XS or MXFP4, which are computed as before. The same bits everywhere.
   `KEYHOLE_DECODED=0`: as before ([results/reading.md](results/reading.md#on-avx2-a-weight-decoded-once-for-up-to-16-inputs-and-activations-at-a-cache-line-2026-12-28)).
 - **Faster reading for NemoChonk-Nano.** The experimental switch, off by default, that reads long prompts in 16 bits on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, takes this model too (`KEYHOLE_READ16=1`). GSQ-RCO-IQ3_XXS on an RX 7900 GRE reads a message of 1,055 tokens at 1,769 tok/s for 1,406 (+26%), one of 5,437 at 2,976 for 1,654 (+80%) and one of
-  60,405 at 2,863 for 1,609 (+78%); the other files gain 40 to 81% on 16,384 tokens. It is not exact mode: behind long texts the most likely next token was the exact read's at 99.4% of the positions, and our tests found no loss of quality. Not run on another card yet ([results/reading.md](results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
+  60,405 at 2,863 for 1,609 (+78%); the other files gain 40 to 81% on 16,384 tokens. It is not exact mode: behind long texts the most likely next token was the exact read's at 99.4% of the positions, and our tests found no loss of quality. Not run on another card yet; what AMD's drivers make of its kernels for an RX 9070 gives right numbers in an emulator of the chip ([results/reading.md](results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
 - **NemoChonk-Nano reads long prompts 1% faster in exact mode**, with the same bits: the card gets its next commands before it has none ([results/reading.md](results/reading.md#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
 - **Faster reading works on an RX 9000 card with an older AMD driver too** ([issue #76](https://github.com/iTroy0/Keyhole/issues/76), reported by [@Amplii420](https://github.com/Amplii420)). Under Windows with driver 32.0.32029.2010 (Adrenalin 26.11.2) or older a prompt of Qwen4-35B-A3B read with the switch on ended in "no score of the next token is a number":
   that driver puts some of a kernel's own numbers into other threads' memory. The engine works around it since 0.1.7, but not in one kernel that Faster reading alone has. Exact mode was right, and the driver 26.12.1 does not have the fault. Found and checked by that driver's own compiler and an emulator of the chip, not on such a card yet
   ([results/cards.md](results/cards.md#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29)).
 - **A load of Qwen4-35B-A3B on Linux no longer leaves half of the card empty now and then** ([issue #70](https://github.com/iTroy0/Keyhole/issues/70), reported by [@Sharkjpg](https://github.com/Sharkjpg)). Five of some 160 loads on an RX 9070 XT ended with 1,450 to 2,177 experts in VRAM for 3,300 to 4,050, and read 30 to 40% slower. Mesa's driver counts
   memory as taken for a moment after it was given back, and a load that makes its buffers in several tries took the next one's size from that. It waits until the memory counts as free now, for 2 s at most. Under Windows nothing changes ([results/cards.md](results/cards.md#the-same-between-the-tries-of-a-qwen4-35b-a3b-load-2026-12-29)).
-
 - **On Linux an engine that was started to run only while the PC is idle takes the usual scheduling** (by [@Sharkjpg](https://github.com/Sharkjpg), [#71](https://github.com/iTroy0/Keyhole/pull/71)). Some systems put every Node.js program into SCHED_IDLE (CachyOS's `ananicy-cpp` does), and the engine took that over from the app. On a Ryzen 9 5900X
   with an RX 9070 XT, beside programs of its own cgroup that kept all 24 threads busy, such an engine had not loaded after 120 s, and writes 35 to 41 tok/s now. Where they keep half of the threads busy it writes less than before, 60 to 73 tok/s for 88 to 101, and why is not known. Where the system does not let it out, the engine says so. The same bits.
   `KEYHOLE_AT_ONCE=0`: as before. `KEYHOLE_AT_ONCE=1`: the CPU's threads also run ahead of ordinary programs, some 138 tok/s written for 98 beside 12 busy threads, but beside a long prompt a game's frames come late more than twice as often ([docs/setup.md](docs/setup.md)).

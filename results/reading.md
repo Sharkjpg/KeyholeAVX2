@@ -4545,7 +4545,7 @@ Two tests by results, through the server. 24 made-up facts in 78,736 tokens of a
 
 In [negative-results.md](../docs/negative-results.md#nemochonk-nano): the experts' second matrix by two subgroups with half of the columns each, more groups of experts under way, and the mixers' kernels between the experts'.
 
-**Not checked:** any card but the RX 7900 GRE. The kernels are written for the RX 9000's order of a matrix's numbers too, as Qwen4-35B-A3B's are; nobody has run these there, but the code that AMD's drivers make of them for such a card gives right numbers in an emulator ([cards.md](cards.md#nemochonk-nanos-kernels-of-a-read-in-16-bits-as-an-rx-9000-card-runs-them-2026-12-29)). Linux. Pictures in a prompt that is read so. Whole sessions of work, judged by their results.
+**Not checked:** any card but the RX 7900 GRE. The kernels are written for the RX 9000's order of a matrix's numbers too, as Qwen4-35B-A3B's are; nobody has run these there, but the code that AMD's drivers make of them for such a card gives right numbers in an emulator ([cards.md](cards.md#nemochonk-nanos-kernels-of-a-read-in-16-bits-as-an-rx-9000-card-runs-them-2026-12-29)). Linux. Pictures in a prompt that is read so. Whole sessions of work, judged by their results: one was done in the app with the switch on (IQ3_XXS, 45 requests, the longest context 216,879 tokens), in which nothing wrong was noticed; it read 166,523 tokens in 80.1 s and wrote 50,621 in 363 s.
 
 ### NemoChonk-Nano's long runs: the next commands before the card has none (2026-12-29)
 
