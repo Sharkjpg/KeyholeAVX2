@@ -8,15 +8,15 @@ Tokens a second, in exact mode, as the app starts each file. **Writes** is 3,000
 
 With UD-IQ4_XS, 32 GB, the app's default:
 
-| Graphics card | Processor | RAM | Writes | Reads | Keyhole |
-|---|---|---:|---:|---:|---|
-| RX 7900 XTX 24 GB | Ryzen 9 7950X | 64 GB | **419** | **2,989** | [0.1.27](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
-| RX 9070 XT 16 GB | Ryzen 7 9800X3D | 32 GB | **359** | **2,704** | [0.1.27](https://github.com/iTroy0/Keyhole/issues/39) |
-| RX 7900 GRE 16 GB | Ryzen 7 7800X3D | 32 GB | **326** | **2,163** | 0.1.30 |
-| RX 7800 XT 16 GB | Intel, 16 threads, 2.6 GHz | 32 GB | **270** | **1,692** | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54) |
-| RX 6950 XT 16 GB | Ryzen 7 5700X | 32 GB | **181** | **928** | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
-| Radeon 890M, integrated | Ryzen AI 9 HX PRO 370 | 96 GB | **47** | – | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
-| Radeon 740M, integrated, with UD-Q2_K_XL | Ryzen 5 220 | 32 GB | **19** | **65** | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |
+| Graphics card | Writes | Reads | Processor | RAM | Keyhole |
+|---|---:|---:|---|---:|---|
+| RX 7900 XTX 24 GB | **419** | **2,989** | Ryzen 9 7950X | 64&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
+| RX 9070 XT 16 GB | **359** | **2,704** | Ryzen 7 9800X3D | 32&nbsp;GB | [0.1.27](https://github.com/iTroy0/Keyhole/issues/39) |
+| RX 7900 GRE 16 GB | **326** | **2,163** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.30 |
+| RX 7800 XT 16 GB | **270** | **1,692** | Intel, 16 threads, 2.6 GHz | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54) |
+| RX 6950 XT 16 GB | **181** | **928** | Ryzen 7 5700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
+| Radeon 890M | **47** | – | Ryzen AI 9 HX PRO 370 | 96&nbsp;GB | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
+| Radeon 740M, UD-Q2_K_XL | **19** | **65** | Ryzen 5 220 | 32&nbsp;GB | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |
 
 By file, on the RX 7900 GRE:
 
@@ -31,10 +31,10 @@ By file, on the RX 7900 GRE:
 
 With GSQ-RCO-IQ3_XXS, 37 GB:
 
-| Graphics card | Processor | RAM | Writes | Reads | Keyhole |
-|---|---|---:|---:|---:|---|
-| RX 9070 16 GB | Ryzen 7 9700X | 32 GB | **188** | **1,300** | [0.1.30](https://github.com/iTroy0/Keyhole/issues/58) |
-| RX 7900 GRE 16 GB | Ryzen 7 7800X3D | 32 GB | **183** | **1,648** | 0.1.29 |
+| Graphics card | Writes | Reads | Processor | RAM | Keyhole |
+|---|---:|---:|---|---:|---|
+| RX 9070 16 GB | **188** | **1,300** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/58) |
+| RX 7900 GRE 16 GB | **183** | **1,648** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.29 |
 
 ## Faster reading
 
@@ -57,7 +57,7 @@ Qwen4-35B-A3B on the RX 7900 GRE, llama.cpp b13358 on Vulkan at its best placeme
 | UD-Q5_K_M | **272** (7.4x) | 37 | **1,346** (4.5x) | 297 |
 | UD-Q6_K_XL | **225** (6.5x) | 34 | **1,170** (7.0x) | 166 |
 
-A prompt of 100,000 tokens with UD-IQ4_XS: **2,276** (11.6x) and 197.
+A prompt of 100,000 tokens with UD-IQ4_XS: Keyhole reads it at **2,276** (11.6x), llama.cpp at 197.
 
 ## Add your PC
 

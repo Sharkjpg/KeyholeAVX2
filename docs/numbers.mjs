@@ -38,7 +38,7 @@ const place = (words, numbers) => ({
 /** A file's row in the benchmarks' page and in the full record: the one test of both models (app/bench/tests.mjs), and the release. */
 const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`;
 /** The reference PC among the graphics cards, in the section of a model: the same words in each. */
-const card = (section, f) => ({ ...at`| RX 7900 GRE 16 GB | Ryzen 7 7800X3D | 32 GB | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`, section });
+const card = (section, f) => ({ ...at`| RX 7900 GRE 16 GB | **${whole(f.writing)}** | **${whole(f.long)}** | Ryzen 7 7800X3D | 32&nbsp;GB | ${f.version} |`, section });
 const full = (f) => at`| ${{ raw: f.name }} | **${two(f.writing)}** | ${two(f.pass)} | ${two(f.prompt)} | ${two(f.tool)} | ${two(f.long)} | ${whole(f.vram)} | ${f.version}, ${f.date} |`;
 
 const PAGES = {
