@@ -767,6 +767,25 @@ The drivers' own code came from their files (`amdvlk64.dll`), loaded by a small 
 
 **Not checked:** the change on an RX 9000 with such a driver; older drivers than the two, but for the unit tests of 2026-12-09 and 10.
 
+## NemoChonk-Nano's kernels of a read in 16 bits, as an RX 9000 card runs them (2026-12-29)
+
+**Status:** Right numbers from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), run by the emulator of [the section above](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29). Not run on such a card, and no speed.
+
+These cards hold a matrix on their units in another order than the RX 7000 cards, so a kernel that takes a matrix's numbers one by one is written for each of the two orders, and only the RX 7000's had been run. What was run: every kernel that Faster reading gives this model in place of an exact one, for
+its six files, 131 in all, as a load on an RX 9000 has them. Random weights of each packing, 70 positions, experts that 64, 37 and 1 positions picked, the delta rule over 133 and 1,024 positions; the true numbers from the same statements on the CPU. The distances are in shares of the numbers' usual size (their root mean square):
+
+| kernels | how many | the farthest number | usual distance, in the worst workgroup | the unit tests allow |
+|---|---:|---:|---:|---:|
+| products of a matrix | 81 | 2.4e-3 | 3.6e-4 | 6e-3 |
+| the experts' first matrix with the activation | 19 | 7.3e-3 | 6.2e-4 | 1e-2 of the output |
+| the experts' last matrix | 19 | 2.2e-3 | 3.8e-4 | 1e-2 |
+| the inputs to 16 bits, the activation alone | 10 | the same bits | the same bits | the same bits |
+| the delta rule, its preparation and then its walk | 2 | | state 6.6e-4, outputs 6.3e-4 | 2e-3 |
+
+The code of both drivers, 32.0.32031.5009 and 32.0.32029.2010, stays within these distances (the older one's delta rule in three heads of 24). No kernel wrote a word beside its own or read outside a buffer.
+
+**Not checked:** the speed; the kernels one after another in a whole prompt, which only a card shows; Linux's driver, whose compiler is another.
+
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
 **Status:** Read from machine code, no speed. The RX 9070 XT's chip holds every kernel as the RX 7900 GRE's does. On the smaller chips (RX 7600,

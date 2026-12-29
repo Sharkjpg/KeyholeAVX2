@@ -16,6 +16,10 @@
 - **A load of Qwen4-35B-A3B on Linux no longer leaves half of the card empty now and then** ([issue #70](https://github.com/iTroy0/Keyhole/issues/70), reported by [@Sharkjpg](https://github.com/Sharkjpg)). Five of some 160 loads on an RX 9070 XT ended with 1,450 to 2,177 experts in VRAM for 3,300 to 4,050, and read 30 to 40% slower. Mesa's driver counts
   memory as taken for a moment after it was given back, and a load that makes its buffers in several tries took the next one's size from that. It waits until the memory counts as free now, for 2 s at most. Under Windows nothing changes ([results/cards.md](results/cards.md#the-same-between-the-tries-of-a-qwen4-35b-a3b-load-2026-12-29)).
 
+- **On Linux an engine that was started to run only while the PC is idle takes the usual scheduling** (by [@Sharkjpg](https://github.com/Sharkjpg), [#71](https://github.com/iTroy0/Keyhole/pull/71)). Some systems put every Node.js program into SCHED_IDLE (CachyOS's `ananicy-cpp` does), and the engine took that over from the app. On a Ryzen 9 5900X
+  with an RX 9070 XT, beside programs of its own cgroup that kept all 24 threads busy, such an engine had not loaded after 120 s, and writes 35 to 41 tok/s now. Where they keep half of the threads busy it writes less than before, 60 to 73 tok/s for 88 to 101, and why is not known. Where the system does not let it out, the engine says so. The same bits.
+  `KEYHOLE_AT_ONCE=0`: as before. `KEYHOLE_AT_ONCE=1`: the CPU's threads also run ahead of ordinary programs, some 138 tok/s written for 98 beside 12 busy threads, but beside a long prompt a game's frames come late more than twice as often ([docs/setup.md](docs/setup.md)).
+
 ### The app (`app/`)
 
 - **Faster reading** is under NemoChonk-Nano's files on the Start page too, where the card can do it, and the Benchmark tab measures them with it.
