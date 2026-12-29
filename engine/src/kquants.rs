@@ -343,6 +343,9 @@ trait Decode {
     /// What a block's header gives its four chunks: the factors of its sub-blocks, 16 of them for
     /// most packings (Q2_K's sixteen scales and sixteen minimums are 32).
     type Head: Copy + Default;
+    /// Whether products of many vectors go by `decoded8`: not where the decode is so cheap that doing it again costs no more
+    /// than the tile does.
+    const ONCE: bool = true;
     /// The block's weights as ggml's dequantize_row gives them: the reference.
     fn block(b: &[u8], y: &mut [f32; 256]);
     /// The block's `Head`. Safety: p points to a block, and the CPU is one `fast` says yes to.
@@ -569,6 +572,7 @@ fn xs_scale(b: &[u8], s: usize) -> i32 {
 
 impl Decode for Xs {
     const BYTES: usize = 136;
+    const ONCE: bool = false; // a table's look-up a weight: as fast decoded for every six vectors (Ryzen 9 5900X)
     type Head = [f32; 16];
 
     fn block(b: &[u8], y: &mut [f32; 256]) {
@@ -1426,6 +1430,7 @@ fn e8m0(e: u8) -> f32 {
 
 impl Decode for Mx {
     const BYTES: usize = 136;
+    const ONCE: bool = false; // slower decoded once: 0.93 to 1.00 times as fast (Ryzen 7 7800X3D, KEYHOLE_SIMD=avx2)
     /// The eight blocks' factors, in its first eight places.
     type Head = [f32; 16];
 
@@ -1864,6 +1869,142 @@ unsafe fn tiled8<K: Decode, const G: usize, const R: usize>(w: &[u8], xs: &[&[f3
     }
 }
 
+/// Vectors `decoded8` takes at a time: 16 KB of them a tile, which with the weights is within a first-level cache of 32 KB.
+const DECODED_MOST: usize = 16;
+
+/// The least vectors `on` gives to `decoded8`, in rows of TILES columns and more and in shorter ones (down's); fewer are as
+/// fast or faster decoded beside their sums.
+const DECODED_LEAST: [usize; 2] = [7, 9];
+
+/// A tile of `decoded8`: two rows' weights of a block of 256, and as many numbers of each vector, at a cache line's start, so
+/// that no load crosses one.
+#[repr(align(64))]
+struct Tile {
+    w: [[f32; 256]; 2],
+    x: [[f32; 256]; DECODED_MOST],
+}
+
+/// The sums of R decoded rows with vectors `from` to `from` + G: `span8`'s chains, their weights and inputs both in the tile.
+/// Three vectors by two rows are twelve chains, which with the two rows' weights and an input take 15 of the 16 registers.
+#[inline(always)]
+unsafe fn sums8<const G: usize, const R: usize>(acc: &mut [[[__m256; 2]; DECODED_MOST]], tile: &Tile, from: usize) {
+    let mut a: [[[__m256; 2]; G]; R] = std::array::from_fn(|k| std::array::from_fn(|i| acc[k][from + i]));
+    let w: [*const f32; R] = std::array::from_fn(|k| tile.w[k].as_ptr());
+    let x: [*const f32; G] = std::array::from_fn(|i| tile.x[from + i].as_ptr());
+    for at in (0..256).step_by(16) {
+        for h in 0..2 {
+            let w: [__m256; R] = std::array::from_fn(|k| _mm256_load_ps(w[k].add(at + 8 * h)));
+            for i in 0..G {
+                let x = _mm256_load_ps(x[i].add(at + 8 * h));
+                for k in 0..R {
+                    a[k][i][h] = _mm256_fmadd_ps(w[k], x, a[k][i][h]);
+                }
+            }
+        }
+    }
+    for k in 0..R {
+        acc[k][from..from + G].copy_from_slice(&a[k]);
+    }
+}
+
+/// A block's 256 weights as floats, which `to` takes at a cache line's start.
+#[inline(always)]
+unsafe fn decode8<K: Decode>(p: *const u8, to: &mut [f32; 256]) {
+    let (head, to) = (K::head8(p), to.as_mut_ptr());
+    macro_rules! put {
+        ($($c:literal $v:literal),*) => {$(
+            let [low, high] = K::eight::<$c, $v>(p, &head);
+            _mm256_store_ps(to.add(64 * $c + 16 * $v), low);
+            _mm256_store_ps(to.add(64 * $c + 16 * $v + 8), high);
+        )*};
+    }
+    put!(0 0, 0 1, 0 2, 0 3, 1 0, 1 1, 1 2, 1 3, 2 0, 2 1, 2 2, 2 3, 3 0, 3 1, 3 2, 3 3);
+}
+
+/// `tiled8`'s products for many vectors (up to DECODED_MOST): each block of a row decoded once for all of them into the
+/// first-level cache, and the sums taken from there. `tiled8` decodes between its sums and for six vectors at a time, and its
+/// twelve chains leave the decode no registers. The vectors' part of a tile is copied beside the weights, once a group of rows:
+/// the rows of a prompt's h′ lie 8 KB apart, where their tiles would take the same few sets of that cache, and mostly not at a
+/// cache line's start. Each partial sum takes the same products in the same order, so the same bits.
+#[target_feature(enable = "avx2,fma,f16c")]
+unsafe fn decoded8<K: Decode>(w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
+    let (cols, n, g) = (xs[0].len(), ys[0].len(), xs.len());
+    assert!(g <= DECODED_MOST, "more vectors than a tile holds");
+    let (blocks, row) = (cols / 256, cols / 256 * K::BYTES);
+    let mut tile = Tile { w: [[0.0; 256]; 2], x: [[0.0; 256]; DECODED_MOST] };
+    let mut acc = [[[_mm256_setzero_ps(); 2]; DECODED_MOST]; GROUP_MOST];
+    first_tile::<K>(w, row, GROUP_MOST.min(n), 1);
+    for first in (0..n).step_by(GROUP_MOST) {
+        let m = GROUP_MOST.min(n - first);
+        acc[..m].fill([[_mm256_setzero_ps(); 2]; DECODED_MOST]);
+        for b in 0..blocks {
+            let ahead = ahead::<K>(b, b + 1, blocks, 1, m * row, first + m < n);
+            for (to, x) in tile.x.iter_mut().zip(xs) {
+                to.copy_from_slice(&x[256 * b..256 * b + 256]);
+            }
+            for k in (0..m).step_by(2) {
+                let rows = (m - k).min(2);
+                for j in 0..rows {
+                    let at = (first + k + j) * row + b * K::BYTES;
+                    let p = w[at..at + K::BYTES].as_ptr();
+                    for line in (0..K::BYTES).step_by(64) {
+                        _mm_prefetch::<_MM_HINT_T0>(p.wrapping_add(ahead + line) as *const i8);
+                    }
+                    decode8::<K>(p, &mut tile.w[j]);
+                }
+                let (a, mut i) = (&mut acc[k..k + rows], 0);
+                while i < g {
+                    // Four left go as two and two: a lone vector's sums are few chains.
+                    let take = match g - i { 1 => 1, 2 | 4 => 2, _ => 3 };
+                    match (take, rows) {
+                        (3, 2) => sums8::<3, 2>(a, &tile, i),
+                        (2, 2) => sums8::<2, 2>(a, &tile, i),
+                        (1, 2) => sums8::<1, 2>(a, &tile, i),
+                        (3, _) => sums8::<3, 1>(a, &tile, i),
+                        (2, _) => sums8::<2, 1>(a, &tile, i),
+                        _ => sums8::<1, 1>(a, &tile, i),
+                    }
+                    i += take;
+                }
+            }
+        }
+        for (k, a) in acc[..m].iter().enumerate() {
+            for i in 0..g {
+                ys[i][first + k] = fold8(a[i][0], a[i][1]);
+            }
+        }
+    }
+}
+
+/// ys[i] = W xs[i] by `decoded8`, the vectors in as few runs as it allows, of sizes that differ by one at most. The sizes
+/// checked; the CPU has AVX2, FMA and F16C.
+fn decoded_on<K: Decode>(w: &[u8], mut xs: &[&[f32]], mut ys: &mut [&mut [f32]]) {
+    let runs = xs.len().div_ceil(DECODED_MOST);
+    for run in 0..runs {
+        let size = xs.len() / (runs - run);
+        let (now, rest) = xs.split_at(size);
+        let (out, left) = std::mem::take(&mut ys).split_at_mut(size);
+        (xs, ys) = (rest, left);
+        // Safety: the CPU has the instructions, and the sizes were checked.
+        unsafe { decoded8::<K>(w, now, out) };
+    }
+}
+
+/// Whether products of these vectors go by `decoded8` on a path: on AVX2, from DECODED_LEAST on, unless KEYHOLE_DECODED=0
+/// (or KEYHOLE_TILES=0, which takes every tile away).
+fn decodes_once(path: Simd, xs: &[&[f32]]) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    if AS_BEFORE.load(Relaxed) {
+        return false;
+    }
+    path == Simd::Avx2 && xs.len() >= DECODED_LEAST[(xs[0].len() < TILES) as usize] && tiles_on() && *ON.get_or_init(|| std::env::var("KEYHOLE_DECODED").map_or(true, |v| v != "0"))
+}
+
+/// For `decoded_times`: the products as before, while it is set.
+#[cfg(test)]
+static AS_BEFORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The least row (columns) `many` puts in tiles, and each path's plan, sized by `kbench kqtiles`
 /// on Qwen4-35B-A3B's experts in a core's cache, both of the core's threads at work (ns a block of
 /// 256 weights and vector at 32 vectors; results/files.md): on AVX-512 at 6 vectors a decode,
@@ -1957,6 +2098,9 @@ fn on<K: Decode>(path: Simd, w: &[u8], xs: &[&[f32]], ys: &mut [&mut [f32]]) {
     if xs.is_empty() {
         return;
     }
+    if K::ONCE && decodes_once(path, xs) {
+        return decoded_on::<K>(w, xs, ys);
+    }
     match plan(path, xs) {
         Some(plan) => tiled_on::<K>(path, w, xs, ys, plan),
         None => as_built::<K>(path, w, xs, ys),
@@ -2029,6 +2173,9 @@ pub struct Many {
     acts: whole::Laid, // [pair]: its activations
 }
 
+/// Floats of a cache line.
+const LINE: usize = 16;
+
 /// An expert of a call as its tasks take it.
 struct Plan {
     matrices: [(usize, usize, Kq); 3], // each matrix's address, bytes and packing
@@ -2062,8 +2209,8 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
         work.rows.extend_from_slice(rows);
     }
     let pairs = work.rows.len();
-    work.act.resize(pairs * ff, 0.0);
-    work.up.resize(pairs * ff, 0.0);
+    work.act.resize(pairs * ff + LINE, 0.0);
+    work.up.resize(pairs * ff + LINE, 0.0);
     work.out.resize(pairs * cols, 0.0);
     if work.ready.len() < count {
         work.ready.resize_with(count, || AtomicUsize::new(0));
@@ -2097,7 +2244,10 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
     let (rows_in, rows_out) = (crate::cpu::task_rows(ff), crate::cpu::task_rows(cols));
     let (chunks_in, chunks_out) = (ff.div_ceil(rows_in), cols.div_ceil(rows_out));
     // The threads write disjoint rows of these, so they go as addresses.
-    let (act, up, out) = (work.act.as_mut_ptr() as usize, work.up.as_mut_ptr() as usize, work.out.as_mut_ptr() as usize);
+    // The activations from a cache line's start on: a Vec may start 16 bytes past one, and then every other load of the
+    // down's inputs on AVX2 crosses a line.
+    let line = |v: &mut Vec<f32>| (v.as_mut_ptr() as usize).next_multiple_of(4 * LINE);
+    let (act, up, out) = (line(&mut work.act), line(&mut work.up), work.out.as_mut_ptr() as usize);
     let (plan, rows, ready) = (&work.plan, &work.rows, &work.ready);
     let half = count * chunks_in;
     crate::cpu::run(half + count * chunks_out, &|task| {
@@ -2360,6 +2510,68 @@ pub(crate) mod tests {
 
     fn bits(v: &[f32]) -> Vec<u32> {
         v.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// `decoded8`'s products have the kernel's bits: every packing, 1 to 40 vectors, rows that are no whole group and no
+    /// whole pair, wide ones and down's, inputs at a cache line's start and not.
+    #[test]
+    fn weights_decoded_once_give_the_kernel_s_bits() {
+        for kq in [Q4k, Q5k, Q6k, Iq4xs, Q2k, Q3k, Q20, Iq3s, Iq3xxs, Iq2xxs, Iq2xs, Iq2s, Iq1s, Iq1m, Mxfp4] {
+            for (cols, rows) in [(2048usize, 37usize), (512, 66), (256, 1)] {
+                let w = random_blocks(kq, rows * cols / 256, 21);
+                for count in [1usize, 2, 3, 4, 5, 7, 9, 16, 17, 40] {
+                    let x = input(count * cols + 5, count as u64);
+                    for off in [0, 5] {
+                        let xs: Vec<&[f32]> = x[off..off + count * cols].chunks(cols).collect();
+                        let (mut want, mut got) = (vec![vec![0f32; rows]; count], vec![vec![1f32; rows]; count]);
+                        let mut ys: Vec<&mut [f32]> = want.iter_mut().map(|v| &mut v[..]).collect();
+                        by_kind!(kq, K => as_built::<K>(Simd::Avx2, &w, &xs, &mut ys));
+                        let mut ys: Vec<&mut [f32]> = got.iter_mut().map(|v| &mut v[..]).collect();
+                        by_kind!(kq, K => decoded_on::<K>(&w, &xs, &mut ys));
+                        assert!(want.iter().zip(&got).all(|(a, b)| bits(a) == bits(b)), "{kq:?}, {rows} rows of {cols}, {count} vectors");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whole calls of 8 experts on the pool as the AVX2 path takes them, with `decoded8` and without in turn, 1 GB of made-up
+    /// experts from RAM in a random order, no model: us an expert (medians), by the inputs an expert has.
+    /// KEYHOLE_SIMD=avx2 cargo test --release --lib decoded_times -- --ignored --nocapture
+    #[test]
+    #[ignore = "a timing, not a check"]
+    fn decoded_times() {
+        assert!(simd() == Simd::Avx2, "KEYHOLE_SIMD=avx2 on a CPU with AVX-512");
+        let (cols, ff, calls) = (2048usize, 512usize, 60);
+        let mut next = random(11);
+        println!("{} threads; us an expert as before, decoded once, and how many times as fast", crate::cpu::threads());
+        for kq in [Iq4xs, Q4k, Q5k, Q6k] {
+            let bytes = ff * cols / 256 * kq.block_bytes();
+            let count = (1 << 30) / (3 * bytes);
+            let one = random_blocks(kq, 3 * ff * cols / 256, 9);
+            let mut all = Vec::with_capacity(count * 3 * bytes);
+            (0..count).for_each(|_| all.extend_from_slice(&one));
+            let x = input(512 * cols + LINE, 7);
+            let from = (0..LINE).find(|&i| (x.as_ptr() as usize + 4 * i) % (4 * LINE) == 0).unwrap();
+            let x = &x[from..from + 512 * cols]; // at a cache line's start, as the engine's
+            for inputs in [4usize, 8, 12, 16, 24, 40] {
+                let (mut work, mut took) = (Many::default(), [vec![], vec![]]);
+                for call in 0..2 * calls {
+                    let jobs: Vec<Expert> = (0..8).map(|_| {
+                        let e = next() as usize % count;
+                        Expert { matrices: [0, 1, 2].map(|k| (&all[(3 * e + k) * bytes..][..bytes], kq)), rows: (0..inputs).map(|_| next() as usize % 512).collect() }
+                    }).collect();
+                    let once = (call + call / 2) % 2; // in turn, each first as often
+                    AS_BEFORE.store(once == 0, Relaxed);
+                    let t = std::time::Instant::now();
+                    experts_many(cols, ff, &jobs, x, &mut work);
+                    took[once].push(t.elapsed().as_secs_f64() / 8.0 * 1e6);
+                }
+                AS_BEFORE.store(false, Relaxed);
+                let [before, now] = took.map(|mut t| { t.sort_by(f64::total_cmp); t[t.len() / 2] });
+                println!("{kq:?}, {inputs:2} inputs: {before:7.1} {now:7.1}  {:.2}x", before / now);
+            }
+        }
     }
 
     #[test]
