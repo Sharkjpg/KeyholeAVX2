@@ -169,7 +169,64 @@ struct Shape {
 fn shape(threads: usize) -> Shape {
     let pin = std::env::var_os("KEYHOLE_POOL_PIN").filter(|v| v == "1").and_then(|_| paired(threads));
     let workers = if pin.is_some() { (threads / 2).saturating_sub(1) } else { threads.saturating_sub(1 + FREE) };
-    Shape { workers, lookers: if pin.is_some() { workers } else { LOOKERS }, pin }
+    // At once (`at_once`), no worker looks: it would hold its processor from everything else of the PC between calls.
+    let lookers = if runs_at_once() { 0 } else if pin.is_some() { workers } else { LOOKERS };
+    Shape { workers, lookers, pin }
+}
+
+/// Whether the pool's workers run as soon as a call wakes them, whatever else the PC computes (`at_once`): on Linux,
+/// unless KEYHOLE_AT_ONCE=0. A call is as long as its slowest thread. Beside other programs that fill the processor, a
+/// worker woken, or put aside with a task in hand, waited for its turn some milliseconds, at layer after layer, and the
+/// GPU with it; a higher share of the processor (nice, a cgroup's weight) does not shorten that wait. Where the
+/// system lets this user run no thread at once, the pool is what it is with KEYHOLE_AT_ONCE=0.
+fn runs_at_once() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| at_once_asked() && thread::spawn(at_once).join().unwrap_or(false)) // tried on a thread of its own, which ends
+}
+
+/// Whether KEYHOLE_AT_ONCE leaves it on: on Linux, unless it is 0.
+fn at_once_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| cfg!(target_os = "linux") && std::env::var("KEYHOLE_AT_ONCE").map_or(true, |v| v != "0"))
+}
+
+/// At the engine's start on Linux: out of SCHED_IDLE, where a desktop's rules may have put the program that started it
+/// (CachyOS's ananicy-cpp does so to every `node`, the app's host) and which it takes over from there: such an engine
+/// gets only the processor time that no other program wants. Its nice value and its place at the drive follow. Any other
+/// scheduling is somebody's choice and stays; KEYHOLE_AT_ONCE=0 leaves this one too. Says what it did.
+pub fn ordinary() {
+    #[cfg(target_os = "linux")]
+    // Safety: calls about this process alone, before it has other threads, with a zeroed sched_param.
+    unsafe {
+        if !at_once_asked() || libc::sched_getscheduler(0) & !libc::SCHED_RESET_ON_FORK != libc::SCHED_IDLE {
+            return;
+        }
+        let param: libc::sched_param = std::mem::zeroed();
+        if libc::sched_setscheduler(0, libc::SCHED_OTHER, &param) != 0 {
+            eprintln!("this engine was started to run only while the PC has nothing else to do (SCHED_IDLE), and the system does not let it out: it will be slow beside other programs");
+            return;
+        }
+        libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+        const BEST_EFFORT: libc::c_int = 2 << 13 | 4; // ioprio's class and level
+        libc::syscall(libc::SYS_ioprio_set, 1, 0, BEST_EFFORT);
+        eprintln!("this engine was started to run only while the PC has nothing else to do (SCHED_IDLE): the usual scheduling now");
+    }
+}
+
+/// This thread at SCHED_RR's lowest priority; what it starts gets the usual scheduling. Whether the system let it: a
+/// user needs an `rtprio` limit of 1 or more (`ulimit -r`). Only for a thread that sleeps when it has no work.
+#[cfg(target_os = "linux")]
+fn at_once() -> bool {
+    // Safety: a zeroed sched_param with its priority set, for this thread.
+    unsafe {
+        let mut param: libc::sched_param = std::mem::zeroed();
+        param.sched_priority = 1;
+        libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &param) == 0
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn at_once() -> bool {
+    false
 }
 
 /// Windows' SYSTEM_LOGICAL_PROCESSOR_INFORMATION: the logical processors of one core, cache or
@@ -328,6 +385,9 @@ fn pool() -> &'static (Vec<(Thread, &'static AtomicBool)>, usize) {
             let body = move || {
                 if let Some(lp) = pin.filter(|&lp| lp < usize::BITS as usize) {
                     pin_to(lp);
+                }
+                if runs_at_once() {
+                    at_once();
                 }
                 worker(i, looks, asleep)
             };
@@ -694,6 +754,21 @@ mod tests {
         block.extend((0..16u8).map(|j| j | (15 - j) << 4));
         let want: Vec<f32> = (0..32).map(|i| ((if i < 16 { i } else { 31 - i }) as u32 | ((qh >> i) & 1) << 4) as f32 * 0.5 - 1.0).collect();
         assert_eq!(q5_1_row(&block), want);
+    }
+
+    /// A thread at once, where the system lets it, is so alone: a thread it starts has the usual scheduling.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_pools_own_threads_run_at_once() {
+        std::thread::spawn(|| {
+            let policy = || unsafe { libc::sched_getscheduler(0) } & !libc::SCHED_RESET_ON_FORK;
+            if at_once() {
+                assert_eq!(policy(), libc::SCHED_RR);
+                assert_eq!(std::thread::spawn(policy).join().unwrap(), libc::SCHED_OTHER);
+            }
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

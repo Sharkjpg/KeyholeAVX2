@@ -138,6 +138,10 @@ fn main() {
 
 fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Before any thread starts, so that each takes it over: what runs a model does not wait for an idle PC.
+    if args.first().is_some_and(|a| ["serve", "chat", "run", "tune", "verify", "against", "timing"].contains(&a.as_str())) {
+        keyhole_engine::cpu::ordinary();
+    }
     // --ple FILE: the n-gram table for every model this run reads (sources.rs), set before the first is read.
     if let Some(i) = args.iter().position(|a| a == "--ple") {
         let file = args.get(i + 1).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--ple needs a file after it"))?;
