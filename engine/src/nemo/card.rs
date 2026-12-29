@@ -115,8 +115,9 @@ pub struct Card {
     /// With KEYHOLE_JOBS their names, for the account of a long run (`long::Going::each`).
     names: Vec<String>,
     rooms: HashMap<Buf, Room>,
-    /// The memory that some of them share.
+    /// The memory that some of them share, and its bytes.
     blocks: Vec<DeviceMemory>,
+    shared: u64,
     moe: Moe,
     /// By kernel, by what is bound.
     binds: Vec<HashMap<Vec<Slice>, wgpu::BindGroup>>,
@@ -239,7 +240,7 @@ impl Card {
             Staging { buffer, at: Mapped(at), free }
         });
         let (done, given, beside) = (gpu.event(), gpu.event(), gpu.event());
-        let card = Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, names, rooms, blocks: vec![], moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
+        let card = Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, names, rooms, blocks: vec![], shared: 0, moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
         card.zeroed(buffers);
         card
     }
@@ -278,10 +279,15 @@ impl Card {
         self.zeroed(buffers);
     }
 
-    /// Makes the buffers that share memory, all but the experts zeroed. A call again first gives back all that the one before it took.
+    /// Makes the buffers that share memory, all but the experts zeroed. A call again first gives back all that the one before it took, and waits
+    /// until that counts as free: the budget is read behind this call, and would be short by as much.
     pub fn share(&mut self, blocks: &[Block]) {
         self.unmake(blocks.iter().flat_map(|block| &block.buffers).map(|b| b.0));
+        let (free, given) = (self.gpu.vram_free(), std::mem::replace(&mut self.shared, blocks.iter().map(|block| block.bytes).sum()));
         self.blocks.drain(..).for_each(|memory| self.gpu.free(memory));
+        if let Some(free) = free {
+            self.gpu.vram_settles(free + given, "a try for the experts' memory");
+        }
         let mut commands = Commands::new(&self.gpu);
         for block in blocks {
             let memory = self.gpu.block(block.bytes);

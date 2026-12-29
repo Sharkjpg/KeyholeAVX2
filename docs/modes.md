@@ -159,7 +159,7 @@ Off by default. It is for the exact modes of Qwen4-35B-A3B and for NemoChonk-Nan
 for the engine itself. It is taken at a start.
 
 **On the RX 9000 cards** it computes right numbers since 0.1.32; 0.1.31 ended in an error there. Their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
-Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and at 2,273 without, 46% faster ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)). An RX 9070 XT under Linux was not shown to be faster: prompts of some 4,060 tokens went in at 1,301 to 1,632 tokens a second with it and at 1,369 to 1,480 without ([results/cards.md](../results/cards.md#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
+Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and at 2,273 without, 46% faster ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)). An RX 9070 XT under Linux read as many at 2,224 for 1,853, 20% faster ([issue #70](https://github.com/iTroy0/Keyhole/issues/70)). An RX 7800 XT read them at 2,325, 37% more than its exact run of release 0.1.30 had ([issue #67](https://github.com/iTroy0/Keyhole/issues/67)).
 
 **What it does.** While a prompt is read, weights and inputs are rounded to 16 bits: in the last 26 of Qwen4-35B-A3B's 40 layers, and in every block of NemoChonk-Nano. The first 14 layers of Qwen4-35B-A3B stay as good as exact, since an error made there grows through all the layers behind it. Pieces of fewer than 512 tokens (NemoChonk-Nano's: fewer than 128), and everything the model writes, are computed as in exact mode.
 

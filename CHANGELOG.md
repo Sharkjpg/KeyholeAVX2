@@ -10,6 +10,8 @@
 - **Faster reading for NemoChonk-Nano.** The experimental switch, off by default, that reads long prompts in 16 bits on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, takes this model too (`KEYHOLE_READ16=1`). GSQ-RCO-IQ3_XXS on an RX 7900 GRE reads a message of 1,055 tokens at 1,769 tok/s for 1,406 (+26%), one of 5,437 at 2,976 for 1,654 (+80%) and one of
   60,405 at 2,863 for 1,609 (+78%); the other files gain 40 to 81% on 16,384 tokens. It is not exact mode: behind long texts the most likely next token was the exact read's at 99.4% of the positions, and our tests found no loss of quality. Not run on another card yet ([results/reading.md](results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
 - **NemoChonk-Nano reads long prompts 1% faster in exact mode**, with the same bits: the card gets its next commands before it has none ([results/reading.md](results/reading.md#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
+- **A load of Qwen4-35B-A3B on Linux no longer leaves half of the card empty now and then** ([issue #70](https://github.com/iTroy0/Keyhole/issues/70), reported by [@Sharkjpg](https://github.com/Sharkjpg)). Five of some 160 loads on an RX 9070 XT ended with 1,450 to 2,177 experts in VRAM for 3,300 to 4,050, and read 30 to 40% slower. Mesa's driver counts
+  memory as taken for a moment after it was given back, and a load that makes its buffers in several tries took the next one's size from that. It waits until the memory counts as free now, for 2 s at most. Under Windows nothing changes ([results/cards.md](results/cards.md#the-same-between-the-tries-of-a-qwen4-35b-a3b-load-2026-12-29)).
 
 ### The app (`app/`)
 

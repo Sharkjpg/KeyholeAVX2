@@ -715,7 +715,10 @@ Every kernel on the matrix units that a start of UD-IQ4_XS (35) and one of UD-Q3
 
 **Under Windows**, 0.1.32: an RX 9070 read 16,384 tokens at 3,307.8 tok/s with it and at 2,273.2 without, an RX 9070 XT at 3,793.6 with it ([benchmarks.md](benchmarks.md#other-pcs)).
 
-**Not checked:** why it was not faster on the RX 9070 XT under Linux; the forms of the kernels are those chosen on an RX 7900 GRE. An RX 7000 or a Radeon 780M to 890M under Linux: nobody has said what order Mesa gives them, and the load's question settles it on each card.
+**Under Linux on an idle PC** it is faster too. The runs above were made beside other programs. The same RX 9070 XT, release 0.1.32, UD-IQ4_XS, a context of 65,536, 16,384 tokens: 2,224 tok/s twice for 1,853 in exact mode (+20%); 4,096 tokens at 2,069 to 2,090 for 1,717 to 1,723 and 32,768 at 2,221 to 2,233 for 1,817 to 1,818, in a build with a change to the CPU's threads that touches no kernel
+([issue #70](https://github.com/iTroy0/Keyhole/issues/70)). With `KEYHOLE_SHARED=1` besides, 2,285 and 2,291; with that alone 2,003, the same tokens as without it. The 200 tokens written behind a prompt read so came 9 to 16% slower than in exact mode at 4,096 and 16,384 tokens; why is not known.
+
+**Not checked:** the forms of the kernels are those chosen on an RX 7900 GRE. An RX 7000 or a Radeon 780M to 890M under Linux: nobody has said what order Mesa gives them, and the load's question settles it on each card.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
@@ -983,6 +986,17 @@ KEYHOLE_SPARE_GB=0.6 KEYHOLE_TIMES=1 $E run NemoChonk-Nano-95B-A7B-Preview-GSQ-R
 
 **Not checked:** a chat of more than a few minutes on Linux; other cards and other versions of Mesa there; a budget that shrinks in the midst of a load on Linux, where the load gives its experts' memory back, makes fewer and reads the budget as soon.
 The Qwen models' loads make this trial only with `KEYHOLE_LEND`, which the app does not set.
+
+### The same between the tries of a Qwen4-35B-A3B load (2026-12-29)
+
+**Status:** reported by [@Sharkjpg](https://github.com/Sharkjpg) ([issue #70](https://github.com/iTroy0/Keyhole/issues/70)), the cause found by reading the code, mended, and not yet run on a card that shows it.
+
+An RX 9070 XT 16 GB under Linux (Mesa 26.3.2, RADV), UD-IQ4_XS: at least five of some 160 loads ended with 1,450 to 2,177 experts in VRAM where the same command otherwise has 3,300 to 4,050, two of them on release 0.1.32. One of them said "0.27 s to make them in 8 tries" and "7.04 GB used of a budget of 13.42 GB". It read a prompt 30 to 40% slower.
+
+A load of this model makes the buffers of its experts, reads the driver's budget, and where they are more than it leaves gives them back and makes smaller ones: two or three tries as a rule. The wait of the section above stands behind the first trial of the card alone, in both models' loads. Between these tries there was none. A budget that still counts the last try's 8 GB as taken is short by as much,
+and the next try is made for what is left of it. Now a try begins once the budget leaves as much free as before the first, but for 256 MiB, and after 2 s in any case (`Gpu::vram_settles`). The load says so where it waited. NemoChonk-Nano's load has the same wait now where it makes the experts' memory again, for a budget that shrank meanwhile.
+
+Under Windows the memory counts as free at once: two loads each of UD-IQ4_XS on the reference PC, without the change and with it, had 6,718 experts in VRAM in 2 tries of 0.57 to 0.59 s, and none waited.
 
 ## The GPU reset on Linux when the card fills during a pass (an RX 9070 XT, 2026-12-17 and 18)
 

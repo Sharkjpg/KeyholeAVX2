@@ -17,8 +17,18 @@ use wgpu::BufferUsages as U;
 /// How long an allocation of VRAM waits for the card to have room (`Gpu::room`).
 const WAIT: Duration = Duration::from_secs(10);
 
-/// How long `Gpu::vram_holding` waits for the budget to count the memory it gave back as free again.
+/// How long a load waits for the budget to count memory that it gave back as free again (`Gpu::vram_settles`).
 const SETTLE: Duration = Duration::from_secs(2);
+
+/// Waits until `free` says that as many bytes are free as `before`, within 256 MiB, for `most` at most: the seconds that took, None if none.
+fn settled(free: impl Fn() -> Option<u64>, before: u64, most: Duration) -> Option<f64> {
+    let (since, mut waited) = (Instant::now(), None);
+    while free().is_some_and(|now| now + (256 << 20) < before) && since.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(50));
+        waited = Some(since.elapsed().as_secs_f64());
+    }
+    waited
+}
 
 /// The device's copy engine (AMD's DMA engine): a queue of its family that only copies, beside
 /// the one wgpu runs, with its pool of work. The buffers made here (`host_raw`, `vram_raw`,
@@ -597,6 +607,20 @@ mod registers_tests {
     use super::*;
 
     /// Which cards take a kernel written for few registers unasked.
+    /// Memory given back is waited for while it counts as taken, no longer than asked, and not where it is free or nobody says.
+    #[test]
+    fn memory_given_back_is_waited_for() {
+        const GB: u64 = 1 << 30;
+        let reads = std::cell::Cell::new(0);
+        let late = |after: u64| move |reads: &std::cell::Cell<u64>| { reads.set(reads.get() + 1); Some(if reads.get() > after { 12 * GB } else { 5 * GB }) };
+        let long = Duration::from_secs(60);
+        let some = settled(|| late(3)(&reads), 12 * GB, long).expect("it waited");
+        assert!(some >= 0.15 && reads.get() == 4, "{some} s, {} readings", reads.get());
+        assert_eq!(settled(|| Some(12 * GB - (200 << 20)), 12 * GB, long), None); // near enough
+        assert_eq!(settled(|| None, 12 * GB, long), None);
+        assert!(settled(|| Some(0), 12 * GB, Duration::from_millis(120)).is_some_and(|s| (0.1..5.0).contains(&s)));
+    }
+
     #[test]
     fn the_cards_of_few_registers() {
         let of = |driver, simd| Registers { driver, simd }.few();
@@ -1151,6 +1175,20 @@ impl Gpu {
             .collect()
     }
 
+    /// What the budget leaves free now; None where the driver reports none.
+    pub fn vram_free(&self) -> Option<u64> {
+        self.vram().map(|(budget, used)| budget.saturating_sub(used))
+    }
+
+    /// For who made memory after the budget left `before` bytes free, and has given it back (`what` it was made for). On Linux (radv) the budget
+    /// can still count such memory as taken for a moment after it is freed, and who reads it then finds no room: this waits until as much is free
+    /// again, for SETTLE at most, and says how long that took, if it took any time.
+    pub fn vram_settles(&self, before: u64, what: &str) {
+        if let Some(seconds) = settled(|| self.vram_free(), before, SETTLE) {
+            println!("  VRAM given back after {what} was counted as taken for {seconds:.2} s more");
+        }
+    }
+
     /// What `vram` says while this process holds `bytes` more of VRAM. Windows gives a process a
     /// larger budget while it holds little (16.3 GB on this PC until 12 GB are taken, 15.4 after:
     /// results/archive/engine.md), so a load that will hold more learns its budget here first: the
@@ -1168,8 +1206,7 @@ impl Gpu {
         let index = (0..types.len()).find(|&i| types[i].property_flags.contains(M::DEVICE_LOCAL) && !types[i].property_flags.contains(M::HOST_VISIBLE)).ok_or(None)?;
         let t0 = Instant::now();
         // What the budget leaves free before anything is made here: what it has to leave again once that is given back.
-        let free = || self.vram().map(|(budget, used)| budget.saturating_sub(used));
-        let before = free().ok_or(None)?;
+        let before = self.vram_free().ok_or(None)?;
         loop {
             let (mut held, mut left, mut most) = (vec![], bytes, 1 << 30);
             while left > 0 {
@@ -1186,17 +1223,7 @@ impl Gpu {
             }
             let vram = self.vram(); // holding what was made
             held.into_iter().rev().for_each(|memory| unsafe { self.raw.free_memory(memory, None) });
-            // On Linux (radv) the budget can still count that memory as taken for a moment after it is freed, and who reads
-            // it then finds no room: so wait until it is free again, within 256 MiB, for SETTLE at most.
-            let given = Instant::now();
-            let mut waited = false;
-            while free().is_some_and(|now| now + (256 << 20) < before) && given.elapsed() < SETTLE {
-                std::thread::sleep(Duration::from_millis(50));
-                waited = true;
-            }
-            if waited {
-                println!("  VRAM given back after the probe was counted as taken for {:.2} s more", given.elapsed().as_secs_f64());
-            }
+            self.vram_settles(before, "the probe");
             let (budget, used) = vram.ok_or(None)?;
             if left == 0 {
                 return Ok((budget, used));

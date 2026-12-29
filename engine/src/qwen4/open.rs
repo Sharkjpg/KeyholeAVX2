@@ -2193,6 +2193,9 @@ impl Qwen4 {
         // experts fit its holes (`lenders`): room that costs nothing beside the rows.
         let holes: &[u32] = block.as_ref().map_or(&[][..], |block| &block.3[..]);
         let (t_before, mut tries) = (t_open.elapsed().as_secs_f64(), 0);
+        // What a try made and gave back has to count as free before the next: else that finds the room short by as much, and the one after it by what that
+        // one made, down to half of the card's experts and less (issue #70).
+        let settles = || before.iter().for_each(|(budget, used)| gpu.vram_settles(budget.saturating_sub(*used), "a try for the experts' buffers"));
         // With a copy engine, and where the CPU may write all of VRAM (Resizable BAR on,
         // `Gpu::bar_window`), the shared buffers are made mapped (`Gpu::vram_mapped`), so that a
         // pass's moves are packed straight into their slots and the engine copies only the ones that
@@ -2345,6 +2348,7 @@ impl Qwen4 {
                 drop(buffers);
                 gpu.wait(); // frees them
                 memories.into_iter().for_each(|memory| gpu.free(memory));
+                settles();
                 continue;
             }
             let over = match (before, gpu.vram()) {
@@ -2358,6 +2362,7 @@ impl Qwen4 {
                     drop(buffers);
                     gpu.wait(); // frees them
                     memories.into_iter().for_each(|memory| gpu.free(memory));
+                    settles();
                 }
                 _ if short => {
                     // The context's keys alone outgrow what VRAM has beside the model's other parts: say so,
