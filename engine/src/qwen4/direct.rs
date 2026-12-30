@@ -638,7 +638,7 @@ impl Direct {
         gpu.reset(s.done[who]);
         // Safety: the copies read RAM that stays as it is until the event is set (`Store::gpu_reading`)
         // and write the run's room, which nothing else uses until the kernel below has read it.
-        let copying = unsafe { s.dma.copy(&regions, None) };
+        let copying = unsafe { s.dma.copy(&regions, false) };
         s.copies.as_ref().expect("the copy engine's thread").send((copying, s.done[who])).expect("the copy engine's thread");
         gpu.wait_for_copies(enc, s.done[who]);
         waited(enc); // KEYHOLE_TIMELINE: the GPU's clock once the copies are there

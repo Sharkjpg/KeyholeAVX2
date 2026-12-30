@@ -34,29 +34,65 @@ impl Checkpoint {
 
 /// Where a step's moves have the GPU copy the experts they take out of VRAM (`Qwen4::back`):
 /// memory in RAM the CPU reads (`Gpu::host`), an expert's room for each move a call of `trade`
-/// can make, as VRAM holds them (kernels::pack_expert); and the event the GPU sets once a
-/// call's copies are all there, which the store asks (`Store::copies_from`).
+/// can make, as VRAM holds them (kernels::pack_expert); and what says that a call's copies are
+/// all there, which the store asks (`watcher`, `Store::copies_from`).
 pub(super) struct Back {
     pub(super) buffer: Buffer,
     pub(super) at: *const u8,
-    pub(super) event: vk::Event,
-    /// The copies of the last call that reset `event` set it once they are done (`reset`).
-    pub(super) owed: bool,
+    event: vk::Event, // set by wgpu's queue behind a call's copies (`by_queue`); else not set
+    by: std::sync::Arc<std::sync::Mutex<By>>,
+}
+
+/// Who makes the last call's copies out of VRAM (`Back`), and so what says that they are there.
+enum By {
+    /// Nobody yet: the call is being settled, and nothing is there.
+    Nobody,
+    /// wgpu's queue, which sets `Back::event` behind them.
+    Queue,
+    /// The copy engine: the last of its copies, whose queue cannot set an event.
+    Engine(std::sync::Arc<crate::gpu::Landed>),
 }
 
 impl Back {
-    /// Readies `event` for a call's copies out of VRAM, which set it behind the last of them:
-    /// once the copies of the call before have set it, resets it. Those may still run on the
-    /// copy engine when the next call comes (`moves_dma`; a call whose experts arrive late has
-    /// them waited for only by the mover), and their set after the reset would tell the store
-    /// that this call's copies are there before they are. Where they are done, as they are by
-    /// the next call but where the copy engine runs late, it waits for nothing.
+    pub(super) fn new(gpu: &Gpu, buffer: Buffer, at: *const u8) -> Back {
+        Back { buffer, at, event: gpu.event(), by: std::sync::Arc::new(std::sync::Mutex::new(By::Nobody)) }
+    }
+
+    /// Whether the copies of the last call that `reset` readied are there, as the store asks it.
+    pub(super) fn watcher(&self, gpu: &Gpu) -> Box<dyn Fn() -> bool> {
+        let (by, set) = (self.by.clone(), gpu.watcher(self.event));
+        Box::new(move || match &*by.lock().unwrap() {
+            By::Nobody => false,
+            By::Queue => set(),
+            By::Engine(last) => last.done(),
+        })
+    }
+
+    /// Readies `back` for a call's copies out of VRAM: once the copies of the call before are done,
+    /// nothing is there until this call's are given (`by_queue`, `by_engine`) and done. Those before
+    /// may still run on the copy engine when the next call comes (`moves_dma`; a call whose experts
+    /// arrive late has them waited for only by the mover): their end must not tell the store that
+    /// this call's copies are there, nor may they write the places this call's go into. Where they are
+    /// done, as they are by the next call but where the copy engine runs late, it waits for nothing.
     pub(super) fn reset(&mut self, gpu: &Gpu) {
-        while self.owed && !gpu.is_set(self.event) {
+        let there = self.watcher(gpu);
+        let given = !matches!(*self.by.lock().unwrap(), By::Nobody);
+        while given && !there() {
             std::hint::spin_loop();
         }
         gpu.reset(self.event);
-        self.owed = true;
+        *self.by.lock().unwrap() = By::Nobody;
+    }
+
+    /// wgpu's queue makes the call's copies: the event it is to set behind them.
+    pub(super) fn by_queue(&self) -> vk::Event {
+        *self.by.lock().unwrap() = By::Queue;
+        self.event
+    }
+
+    /// The copy engine makes the call's copies, `last` the last of them, given with `seen` (`Dma::copy`).
+    pub(super) fn by_engine(&self, last: &crate::gpu::Copying) {
+        *self.by.lock().unwrap() = By::Engine(last.landed());
     }
 }
 
@@ -331,10 +367,10 @@ impl Qwen4 {
 mod tests {
     use super::*;
 
-    /// `Back::reset` resets `back`'s event only once the copies of the call before have set it: the
-    /// first call's copies out of VRAM still on the copy engine (a copy of 256 MiB, some
-    /// milliseconds) when the next call resets the event, the event is not set once they are done.
-    /// Reset at once, the copy engine's set after it would say that the next call's copies are there.
+    /// `Back::reset` returns only once the copies of the call before are done, and their end never says that the next
+    /// call's copies are there: the first call's copies out of VRAM still on the copy engine (a copy of 256 MiB, some
+    /// milliseconds) when the next call resets, nothing is there until that call's own copies are done, whether the copy
+    /// engine makes them or wgpu's queue, whose event is then not left set for the call after.
     #[test]
     fn backs_event_is_reset_after_the_copies_before_have_set_it() {
         let Some(gpu) = Gpu::of_a_test() else { return };
@@ -342,13 +378,45 @@ mod tests {
         let bytes = 256 << 20;
         let (Some((a, from, a_memory)), Some((b, to, b_memory))) = (gpu.vram_raw(bytes), gpu.vram_raw(bytes)) else { return };
         let (buffer, at, _) = gpu.host_raw(4096, true);
-        let mut back = Back { buffer, at: at as *const u8, event: gpu.event(), owed: false };
+        let mut back = Back::new(&gpu, buffer, at as *const u8);
+        let there = back.watcher(&gpu);
+        // Safety: both buffers live until the copies are waited for below, and nothing else touches them.
+        let copy = |bytes: u64| unsafe { dma.copy(&[(from, 0, to, 0, bytes)], true) };
+        let spin = |what: &dyn Fn() -> bool| {
+            let t0 = std::time::Instant::now();
+            while !what() {
+                assert!(t0.elapsed().as_secs() < 10, "the copies are never there");
+            }
+        };
         back.reset(&gpu); // the first call: no copies before it
-        // Safety: both buffers live until the copy is waited for below, and nothing else touches them.
-        let first = unsafe { dma.copy(&[(from, 0, to, 0, bytes)], Some(back.event)) };
+        assert!(!there(), "nothing was copied yet");
+        let first = copy(bytes);
+        back.by_engine(&first);
+        assert!(!first.done(), "the copy is too short to be under way at the next call");
         back.reset(&gpu); // the next call, at once
+        assert!(first.done(), "the next call goes on while the first call's copies still write into its places");
+        assert!(!there(), "the end of the first call's copies says that the next call's are there");
         dma.wait(first);
-        assert!(!gpu.is_set(back.event), "the first call's copies set the event after the next call reset it");
+        assert!(!there(), "the first call's copies, waited for, say that the next call's are there");
+        let second = copy(4096);
+        back.by_engine(&second);
+        spin(&there);
+        dma.wait(second); // as the mover does, before the store asks
+        assert!(there(), "copies waited for are there");
+        // By wgpu's queue, then by the engine again: the queue's event says nothing of the engine's copies.
+        back.reset(&gpu);
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        gpu.signal_cpu(&mut enc, back.by_queue());
+        assert!(!there(), "the queue was given nothing yet");
+        gpu.submit([enc.finish()]);
+        spin(&there);
+        back.reset(&gpu);
+        assert!(!there() && !gpu.is_set(back.event));
+        let last = copy(bytes);
+        back.by_engine(&last);
+        assert!(!there(), "the queue's event says that the engine's copies are there");
+        dma.wait(last);
+        assert!(there());
         (drop(a), drop(b), gpu.wait());
         (gpu.free(a_memory), gpu.free(b_memory));
     }

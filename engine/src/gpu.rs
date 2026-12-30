@@ -45,19 +45,49 @@ pub struct Dma {
 /// Copies given to the copy engine (`Dma::copy`), until `Dma::wait` says they are done.
 pub struct Copying {
     commands: vk::CommandBuffer,
-    fence: vk::Fence,
+    landed: Arc<Landed>,
+}
+
+impl Copying {
+    /// What says whether these copies are done, also for others than the one who waits for them (`Dma::wait`).
+    pub fn landed(&self) -> Arc<Landed> {
+        self.landed.clone()
+    }
+
+    /// Whether the copies are done (`Landed::done`).
+    pub fn done(&self) -> bool {
+        self.landed.done()
+    }
+}
+
+/// Whether copies of the copy engine are done, by the fence of their submission, which `Dma::wait` lets go of. Each
+/// `Dma::copy` has one of its own, so that no other copies can be taken for them. The engine's queue cannot set an event for
+/// this: Vulkan allows vkCmdSetEvent on a graphics or compute queue alone, and Mesa's driver writes a packet there that the
+/// copy engine does not know.
+pub struct Landed {
+    raw: ash::Device,
+    fence: std::sync::Mutex<Option<vk::Fence>>, // None once it was waited for
+}
+
+impl Landed {
+    /// Whether the copies are done, and what those given with `seen` wrote into RAM is there for the CPU.
+    pub fn done(&self) -> bool {
+        // The lock is held while the driver is asked, so that `Dma::wait` does not destroy the fence meanwhile.
+        let fence = self.fence.lock().unwrap();
+        fence.is_none_or(|fence| unsafe { self.raw.get_fence_status(fence) }.unwrap_or_else(|e| stop::fatal("asking whether copies are done", e)))
+    }
 }
 
 impl Dma {
     /// Copies `regions` of raw buffers made here (`host_raw`, `vram_raw`, `alias_raw`), each (from,
     /// its byte, to, its byte, bytes), on the copy engine: after all it was given before is done,
     /// and with no barrier between them, so no region may be written by one and touched by another.
-    /// With `event`, the engine then sets it, with what the copies wrote into RAM seen by the CPU,
-    /// as `Gpu::signal_cpu`'s does. What they write into VRAM reaches wgpu's queue once `wait` has
+    /// With `seen`, what these copies and those before them wrote into RAM is seen by the CPU once they
+    /// are done (`Copying::done`, `wait`). What they write into VRAM reaches wgpu's queue once `wait` has
     /// returned, at the next barrier (`Gpu::barrier`).
     ///
     /// Safety: no other work touches the regions until `wait` returns, and the buffers live until then.
-    pub unsafe fn copy(&self, regions: &[(vk::Buffer, u64, vk::Buffer, u64, u64)], event: Option<vk::Event>) -> Copying {
+    pub unsafe fn copy(&self, regions: &[(vk::Buffer, u64, vk::Buffer, u64, u64)], seen: bool) -> Copying {
         let pool = self.pool.lock().unwrap();
         let info = vk::CommandBufferAllocateInfo::default().command_pool(*pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
         let commands = self.raw.allocate_command_buffers(&info).unwrap_or_else(|e| stop::fatal("making work for the copy engine", e))[0];
@@ -68,23 +98,27 @@ impl Dma {
         for &(from, a, to, b, bytes) in regions {
             self.raw.cmd_copy_buffer(commands, from, to, &[vk::BufferCopy { src_offset: a, dst_offset: b, size: bytes }]);
         }
-        if let Some(event) = event {
-            let seen = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
-            self.raw.cmd_pipeline_barrier(commands, transfer, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[seen], &[], &[]);
-            self.raw.cmd_set_event(commands, event, transfer);
+        if seen {
+            let there = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+            self.raw.cmd_pipeline_barrier(commands, transfer, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[there], &[], &[]);
         }
         self.raw.end_command_buffer(commands).unwrap_or_else(|e| stop::fatal("recording copies", e));
         let fence = self.raw.create_fence(&vk::FenceCreateInfo::default(), None).unwrap_or_else(|e| stop::fatal("making a fence for copies", e));
         wrote_host(); // what the CPU packed into RAM, which the copies read
         self.raw.queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&[commands])], fence).unwrap_or_else(|e| stop::fatal("giving the copy engine its copies", e));
-        Copying { commands, fence }
+        Copying { commands, landed: Arc::new(Landed { raw: self.raw.clone(), fence: std::sync::Mutex::new(Some(fence)) }) }
     }
 
     /// Waits until the copies of `copy` are done, and frees their work.
     pub fn wait(&self, work: Copying) {
+        // Only this call, which has the copies' one `Copying`, takes the fence away.
+        let fence = work.landed.fence.lock().unwrap().expect("copies are waited for once");
         unsafe {
-            self.raw.wait_for_fences(&[work.fence], true, u64::MAX).unwrap_or_else(|e| stop::fatal("waiting for the copy engine", e));
-            self.raw.destroy_fence(work.fence, None);
+            self.raw.wait_for_fences(&[fence], true, u64::MAX).unwrap_or_else(|e| stop::fatal("waiting for the copy engine", e));
+            let mut held = work.landed.fence.lock().unwrap();
+            *held = None;
+            self.raw.destroy_fence(fence, None);
+            drop(held);
             self.raw.free_command_buffers(*self.pool.lock().unwrap(), &[work.commands]);
         }
     }

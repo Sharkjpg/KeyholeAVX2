@@ -7,7 +7,7 @@
 //! 1 GiB of RAM the process allocates, as the store does, taken by the GPU as memory of its own
 //! (`Importer`, as direct.rs takes the store's); G experts of UD-Q5_K_M's size (2,301,952 bytes) at
 //! random places in it, copied by the copy engine (`Dma::copy`) into VRAM. Timed on the CPU's clock from
-//! the call to the CPU seeing the copies' event: alone, and beside a kernel on wgpu's queue that reads
+//! the call to the CPU seeing the copies done (`Copying::done`): alone, and beside a kernel on wgpu's queue that reads
 //! 192 MB of VRAM (as a layer's VRAM experts read theirs), the copies given 30 us after that kernel was
 //! submitted. Then 12 threads reading 4 GB of locked RAM, as the CPU's experts read the store: their rate
 //! alone, and while the copy engine fetches G experts every 500 us (a layer of a pass of eight positions).
@@ -61,7 +61,6 @@ pub fn dmashare(trials: usize) {
     let taken = unsafe { importer.import(&[(at as usize, SOURCE)]) };
     let source = taken.first().expect("the driver took the RAM").1;
     let (_dst_buffer, dst, _memory) = gpu.vram_raw(8 * EXPERT).expect("VRAM for 8 experts");
-    let event = gpu.event();
     // The kernel that keeps wgpu's queue reading VRAM: 192 MB, some 350 us at the card's rate.
     let load = gpu.storage(192 << 20);
     let out = gpu.storage(1024 * 256 * 4);
@@ -83,19 +82,18 @@ pub fn dmashare(trials: usize) {
         seed
     };
     let slots = (SOURCE as u64 / EXPERT) as u64;
-    // One fetch of `g` experts: the call's time and the time until the CPU sees the event, us.
+    // One fetch of `g` experts: the call's time and the time until the CPU sees the copies done, us.
     let mut fetch = |g: usize| -> (f64, f64) {
         let regions: Vec<_> = (0..g).map(|i| (source, (next() % slots) * EXPERT / 4096 * 4096, dst, i as u64 * EXPERT, EXPERT)).collect();
         let t0 = Instant::now();
         // Safety: the regions are within the imported RAM and the VRAM buffer, and nothing else touches them.
-        let work = unsafe { dma.copy(&regions, Some(event)) };
+        let work = unsafe { dma.copy(&regions, true) };
         let called = t0.elapsed().as_secs_f64() * 1e6;
-        while !gpu.is_set(event) {
+        while !work.done() {
             std::hint::spin_loop();
         }
         let seen = t0.elapsed().as_secs_f64() * 1e6;
         dma.wait(work);
-        gpu.reset(event);
         (called, seen)
     };
     for _ in 0..5 {

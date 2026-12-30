@@ -144,10 +144,9 @@ pub struct Card {
     /// Copies that wait for the next submission (`Exec::copy_late`), and the buffers they write.
     late: Option<(wgpu::CommandBuffer, Vec<Buf>)>,
     /// Copies for the card's copy engine (`Exec::aside`): those that wait for the model's next run, each from a place to a place and its bytes; those that
-    /// the engine was given, and the event that it sets behind them.
+    /// the engine was given.
     waiting: Vec<(Buffer, u64, Buffer, u64, u64)>,
     copying: Option<gpu::Copying>,
-    beside: Event,
 }
 
 /// Whether the card has an engine of its own for copies that go beside a run (`Exec::aside`), or why the queue makes them. Tried on Windows
@@ -239,8 +238,8 @@ impl Card {
             gpu.set(free);
             Staging { buffer, at: Mapped(at), free }
         });
-        let (done, given, beside) = (gpu.event(), gpu.event(), gpu.event());
-        let card = Card { late: None, waiting: vec![], copying: None, beside, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, names, rooms, blocks: vec![], shared: 0, moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
+        let (done, given) = (gpu.event(), gpu.event());
+        let card = Card { late: None, waiting: vec![], copying: None, binds: pipelines.iter().map(|_| HashMap::new()).collect(), ready: HashMap::new(), kernels: pipelines, names, rooms, blocks: vec![], shared: 0, moe, events: vec![], guard: None, done, given, staging, turn: 0, ending: false, giving: false, reels: vec![], reeled: gpu.reels, spent: Spent::default(), going: Default::default(), gpu };
         card.zeroed(buffers);
         card
     }
@@ -632,7 +631,7 @@ impl Card {
         if !regions.is_empty() {
             let engine = self.gpu.dma.as_ref().expect("the engine that `aside` found");
             // Safety: the caller of `aside` keeps others from them until they are done, and the buffers live as long as the program.
-            self.copying = Some(unsafe { engine.copy(&regions, Some(self.beside)) });
+            self.copying = Some(unsafe { engine.copy(&regions, true) });
         }
     }
 
@@ -929,13 +928,12 @@ impl Exec for Card {
         });
         let (Some(regions), Ok(())) = (regions.collect::<Option<Vec<_>>>(), copies_apart(&self.gpu)) else { return false };
         self.aside_ends(); // those of trades that were given up may still be under way
-        self.gpu.reset(self.beside);
         self.waiting = regions;
         true
     }
 
     fn aside_done(&mut self) -> bool {
-        if self.copying.is_some() && self.gpu.is_set(self.beside) {
+        if self.copying.as_ref().is_some_and(gpu::Copying::done) {
             self.aside_ends();
         }
         self.waiting.is_empty() && self.copying.is_none()

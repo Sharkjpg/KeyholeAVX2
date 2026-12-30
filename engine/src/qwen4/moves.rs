@@ -292,7 +292,7 @@ impl Mover {
                             (None, true) => job.plan.pack_part_alone(chunk.moves.clone()),
                             (None, false) => job.plan.pack_part(chunk.moves.clone()),
                         }
-                        copying.push_back(dma.copy(&chunk.regions, None));
+                        copying.push_back(dma.copy(&chunk.regions, false));
                     }
                 }
                 counts[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
@@ -520,7 +520,7 @@ impl Pieces {
                 let t1 = Instant::now();
                 // Safety: as `Pieces` says: no kernel before the mark is still at work, none after it
                 // reads the slots before the event, and the places are the job's until `done` says so.
-                let copying = unsafe { dma.copy(&job.regions, None) };
+                let copying = unsafe { dma.copy(&job.regions, false) };
                 dma.wait(copying);
                 if let Some(event) = job.event {
                     unsafe { device.set_event(event) }.expect("setting an event");
@@ -894,7 +894,7 @@ impl Qwen4 {
                 if !self.store.kinds.is_empty() {
                     plan.kinds.extend(ups.iter().map(|&id| self.store.kinds[id as usize / experts]));
                 }
-                // `back` is free once the copies the moves before made are in RAM, and its event says when these are.
+                // `back` is free once the copies the moves before made are in RAM, and its watcher says when these are.
                 if let Some(back) = self.back.as_mut().filter(|_| moved == 0) {
                     let c = Instant::now();
                     self.store.copy_all();
@@ -960,7 +960,7 @@ impl Qwen4 {
     /// The GPU's part of a `trade_plan`, to be submitted once it is packed (`TradePlan::pack`),
     /// and before the next run of the model: for each move, the one that leaves, as VRAM holds
     /// it, into memory RAM takes it from (`left`), and then the one that comes into its slot;
-    /// then `back`'s event, behind every copy of the call's. None if nothing moves.
+    /// then `back`'s event, behind every copy of the call's (`Back::by_queue`). None if nothing moves.
     pub(super) fn trade_commands(&self, plan: &TradePlan) -> Option<wgpu::CommandBuffer> {
         if plan.copies.is_empty() {
             return None;
@@ -976,15 +976,15 @@ impl Qwen4 {
             enc.copy_buffer_to_buffer(&self.moved_host, k as u64 * one, &self.hot[l], slot as u64 * own, own);
         }
         if let Some(back) = &self.back {
-            self.gpu.signal_cpu(&mut enc, back.event);
+            self.gpu.signal_cpu(&mut enc, back.by_queue());
         }
         Some(enc.finish())
     }
 
     /// `trade_commands` on the copy engine (`copier`, `gpu::Dma`), where there is one, in chunks of
     /// CHUNK moves for the caller to pack one after another, so that the copies run while later
-    /// chunks are packed. The copies of the ones that leave VRAM go into `back`, with `back`'s
-    /// event behind the last of them. Where the CPU writes VRAM (`Copier::at`), each chunk's copies
+    /// chunks are packed. The copies of the ones that leave VRAM go into `back`, which
+    /// is told the last of them (`Back::by_engine`). Where the CPU writes VRAM (`Copier::at`), each chunk's copies
     /// out are given on their own, and the caller packs the chunk straight into the slots they
     /// free once they are done (`TradePlan::pack_into`): the copy engine carries only the ones
     /// that leave. Otherwise the copies out are given at once, and the caller packs a chunk into
@@ -1000,23 +1000,31 @@ impl Qwen4 {
         }
         let (one, count, ones) = (self.store.expert_bytes() as u64, plan.copies.len(), &self.ones);
         let chunks: Vec<std::ops::Range<usize>> = (0..count).step_by(CHUNK).map(|a| a..(a + CHUNK).min(count)).collect();
-        let back = copier.back.zip(self.back.as_ref().map(|b| b.event));
+        let back = copier.back.zip(self.back.as_ref());
         let out = |moves: std::ops::Range<usize>, back: vk::Buffer| -> Regions { plan.copies[moves].iter().map(|&(l, slot, k)| (copier.hot[l], slot as u64 * ones[l] as u64, back, k as u64 * one, ones[l] as u64)).collect() };
         // Into VRAM where the caller packs them (`plan.sources`).
         if !copier.at.is_empty() && !plan.sources.is_empty() {
             let last = chunks.len() - 1;
             let chunk = |(c, moves): (usize, std::ops::Range<usize>)| Chunk {
-                // Safety: as this function says; `back`'s places are free (`trade_plan`).
-                out: back.map(|(back, event)| unsafe { dma.copy(&out(moves.clone(), back), (c == last).then_some(event)) }),
+                out: back.map(|(raw, back)| {
+                    // Safety: as this function says; `back`'s places are free (`trade_plan`).
+                    let copying = unsafe { dma.copy(&out(moves.clone(), raw), c == last) };
+                    if c == last {
+                        back.by_engine(&copying);
+                    }
+                    copying
+                }),
                 places: plan.copies[moves.clone()].iter().map(|&(l, slot, _)| copier.at[l] + slot as usize * ones[l]).collect(),
                 regions: vec![],
                 moves,
             };
             return Some(chunks.into_iter().enumerate().map(chunk).collect());
         }
-        if let Some((back, event)) = back {
+        if let Some((raw, back)) = back {
             // Safety: as this function says; `back`'s places are free (`trade_plan`).
-            self.copying.push(unsafe { dma.copy(&out(0..count, back), Some(event)) });
+            let copying = unsafe { dma.copy(&out(0..count, raw), true) };
+            back.by_engine(&copying);
+            self.copying.push(copying);
         }
         let chunk = |moves: std::ops::Range<usize>| Chunk {
             regions: plan.copies[moves.clone()].iter().map(|&(l, slot, k)| (copier.moved, k as u64 * one, copier.hot[l], slot as u64 * ones[l] as u64, ones[l] as u64)).collect(),
