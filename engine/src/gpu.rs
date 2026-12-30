@@ -380,7 +380,8 @@ const WINDOWS_KEEPS: u64 = 500_000_000;
 /// console's closing (the first one asks, and does not end the process). Then no event is reset any more (`stopping`), every event the GPU may wait
 /// on is set, again every 5 ms, until the device has nothing left to run (2 s at most), and the
 /// process ends at once (TerminateProcess: nothing of the GPU's is waiting any more). A panic of
-/// the main thread makes the same release before the process ends. A second Ctrl+C, or a script's
+/// the main thread makes the same release before the process ends, and one of a thread that the model cannot go on without
+/// (`CRITICAL`) makes it and then ends the process. A second Ctrl+C, or a script's
 /// hard end some seconds after it asked (code.sh, rig.sh), ends it as before.
 pub mod stop {
     use ash::vk;
@@ -565,6 +566,12 @@ pub mod stop {
         let _ = BEFORE_END.set(f);
     }
 
+    /// The threads of the engine's own that the model cannot go on without, by their names: the one that packs and copies the
+    /// moves that arrive late, the one of a prompt's piece's moves (qwen4/moves.rs) and the one that waits for the experts
+    /// the copy engine stages (qwen4/direct.rs), and those that read rows of the file (qwen4/rows.rs). The main thread, or the GPU, waits for what they do. Not a request's
+    /// thread (server/door.rs), whose panic is that request's alone.
+    pub const CRITICAL: [&str; 4] = ["moves", "piece moves", "staged copies", "row reads"];
+
     /// Starts the watcher, once a process: it waits for a stop to be asked, releases the GPU and
     /// ends the process.
     pub(super) fn watch(device: wgpu::Device, raw: ash::Device, events: Arc<Mutex<Vec<vk::Event>>>) {
@@ -574,8 +581,17 @@ pub mod stop {
             let before = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 before(info);
-                if std::thread::current().name() == Some("main") {
+                let thread = std::thread::current();
+                let name = thread.name().unwrap_or_default();
+                let critical = CRITICAL.contains(&name);
+                if name == "main" || critical {
                     release(&on_panic.0, &on_panic.1, &on_panic.2);
+                }
+                // The main thread's panic ends the process by itself. Another's ends that thread alone, and the main
+                // thread would wait for good for what it was to do. With a panic's status.
+                if critical {
+                    eprintln!("error: the engine's thread \"{name}\" ended in a panic (above). Start the engine again");
+                    unsafe { TerminateProcess(GetCurrentProcess(), 101) };
                 }
             }));
             std::thread::spawn(move || {

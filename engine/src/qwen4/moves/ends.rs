@@ -56,6 +56,16 @@ fn ends(cases: &[&str], limit: &str, stop: bool) -> Vec<(Option<i32>, String)> {
         .collect()
 }
 
+/// A plan whose packing panics: a place, and nothing to put there.
+fn wrong() -> TradePlan {
+    TradePlan { sources: vec![], places: vec![0], copies: vec![], counts: true, took: 0.0, matrix: 0, head: 0, body: 0, kinds: vec![], cols: 0, ff: 0, arrive: vec![], failed: None }
+}
+
+/// A job for the mover: its copies out of VRAM and its chunks.
+fn job(outs: Vec<crate::gpu::Copying>, chunks: Vec<Chunk>) -> Job {
+    Job { plan: wrong(), chunks, outs, id: 1, go: 0, settles: 0, alone: true, ring: 1, gaps: None }
+}
+
 /// One case, in the process `ends` starts for it (KEYHOLE_TEST_END); by itself it is no test.
 #[test]
 #[ignore]
@@ -63,6 +73,11 @@ fn a_case() {
     let Ok(case) = std::env::var("KEYHOLE_TEST_END") else { return };
     let gpu = Gpu::of_a_test().unwrap();
     let dma = || gpu.dma.clone().expect("the copy engine");
+    let mover = |job: Job| {
+        let mover = Mover::new(dma(), &Late::default());
+        mover.jobs.as_ref().unwrap().send(job).unwrap();
+        mover
+    };
     let pieces = || Pieces::new(&gpu, 1, 4096, 0, 0);
     eprintln!("waits now");
     match case.as_str() {
@@ -105,6 +120,26 @@ fn a_case() {
                 patience.turn();
             }
         }
+        // A panic on the mover's thread, and on that of a prompt's moves, while this one waits for them for good.
+        "mover panics" => {
+            let chunk = Chunk { moves: 0..1, regions: vec![], places: vec![], out: None };
+            mover(job(vec![], vec![chunk])).wait_for(1);
+        }
+        "piece moves panics" => {
+            let mut p = pieces();
+            let pack = Packing { matrices: [(4096, 0, crate::kquants::Kq::Q4k); 3], at: p.ring.1, bytes: 2, own: 1 };
+            (p.given, p.pending) = (1, Default::default());
+            p.jobs.as_ref().unwrap().send(PieceJob { regions: vec![], after: 0, event: None, id: 1, pack: vec![pack] }).unwrap();
+            while p.done.load(std::sync::atomic::Ordering::Acquire) < p.given {
+                std::thread::yield_now();
+            }
+        }
+        // A panic on a request's thread ends that thread alone.
+        "request panics" => {
+            let ended = std::thread::Builder::new().name("request".into()).spawn(|| panic!("a request's own")).unwrap().join();
+            assert!(ended.is_err() && !crate::gpu::stop::stopping());
+            eprintln!("goes on");
+        }
         other => panic!("no case {other}"),
     }
 }
@@ -140,4 +175,18 @@ fn a_stop_is_a_stop_while_the_copy_engine_is_waited_for() {
     }
     let (status, said) = ends(&["stop"], "30", true).remove(0);
     assert!(status == Some(0) && said.contains("the engine stops as asked"), "status {status:?}\n{said}");
+}
+
+/// A panic on a thread the model cannot go on without releases the GPU and ends the process, with a panic's status, where
+/// the main thread waited for that thread for good; one on a request's thread does neither.
+#[test]
+fn a_panic_on_the_moves_threads_ends_the_engine() {
+    let Some(gpu) = Gpu::of_a_test() else { return };
+    if gpu.dma.is_some() {
+        for (case, (status, said)) in ["moves", "piece moves"].iter().zip(ends(&["mover panics", "piece moves panics"], "30", false)) {
+            assert!(status == Some(101) && said.contains(&format!("error: the engine's thread \"{case}\" ended in a panic")), "{case}: status {status:?}\n{said}");
+        }
+    }
+    let (status, said) = ends(&["request panics"], "30", false).remove(0);
+    assert!(status == Some(0) && said.contains("goes on"), "status {status:?}\n{said}");
 }

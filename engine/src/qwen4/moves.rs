@@ -301,7 +301,7 @@ impl Mover {
                 finished.store(job.id, Release);
             }
         };
-        let thread = std::thread::Builder::new().name("moves".into()).spawn(work).expect("a thread for the moves");
+        let thread = std::thread::Builder::new().name("moves".into()).spawn(work).expect("a thread for the moves"); // stop::CRITICAL
         Mover { jobs: Some(jobs), done, thread: Some(thread), tally, hurry: hurried }
     }
 
@@ -534,14 +534,14 @@ impl Pieces {
                 let copying = unsafe { dma.copy(&job.regions, false) };
                 dma.wait(copying);
                 if let Some(event) = job.event {
-                    unsafe { device.set_event(event) }.expect("setting an event");
+                    unsafe { device.set_event(event) }.unwrap_or_else(|e| crate::gpu::stop::fatal("setting an event", e));
                 }
                 finished.store(job.id, Release);
                 let n = [1, job.regions.len() as u64, (t1 - t0).as_micros() as u64, t1.elapsed().as_micros() as u64];
                 counts.iter().zip(n).for_each(|(c, n)| _ = c.fetch_add(n, Relaxed));
             }
         };
-        let thread = std::thread::Builder::new().name("piece moves".into()).spawn(work).expect("a thread for a piece's moves");
+        let thread = std::thread::Builder::new().name("piece moves".into()).spawn(work).expect("a thread for a piece's moves"); // stop::CRITICAL
         Pieces {
             ring: (ring, at as usize, raw),
             seen: (seen, word as usize, seen_raw),

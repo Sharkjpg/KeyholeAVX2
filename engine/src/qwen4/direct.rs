@@ -328,12 +328,13 @@ impl Staged {
         let done = [gpu.event(), gpu.event()];
         let (copies, waiting) = std::sync::mpsc::channel::<(crate::gpu::Copying, vk::Event)>();
         let (engine, raw) = (dma.clone(), gpu.raw());
-        let thread = std::thread::spawn(move || {
+        let work = move || {
             for (copying, event) in waiting {
                 engine.wait(copying);
-                unsafe { raw.set_event(event) }.expect("setting an event");
+                unsafe { raw.set_event(event) }.unwrap_or_else(|e| crate::gpu::stop::fatal("setting an event", e));
             }
-        });
+        };
+        let thread = std::thread::Builder::new().name("staged copies".into()).spawn(work).expect("a thread for the staged copies"); // stop::CRITICAL
         Some(Staged { dma, rooms, binds, done, copies: Some(copies), thread: Some(thread) })
     }
 }
