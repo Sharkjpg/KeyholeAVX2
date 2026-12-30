@@ -12,6 +12,8 @@
 - **NemoChonk-Nano reads long prompts 1% faster in exact mode**, with the same bits: the card gets its next commands before it has none ([results/reading.md](results/reading.md#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
 - **A load of Qwen4-35B-A3B on Linux no longer leaves half of the card empty now and then** ([issue #70](https://github.com/iTroy0/Keyhole/issues/70), reported by [@Sharkjpg](https://github.com/Sharkjpg)). Five of some 160 loads on an RX 9070 XT ended with 1,450 to 2,177 experts in VRAM for 3,300 to 4,050, and read 30 to 40% slower. Mesa's driver counts
   memory as taken for a moment after it was given back, and a load that makes its buffers in several tries took the next one's size from that. It waits until the memory counts as free now, for 2 s at most. Under Windows nothing changes ([results/cards.md](results/cards.md#the-same-between-the-tries-of-a-qwen4-35b-a3b-load-2026-12-29)).
+- **The card's copy engine on Linux, behind a switch** (`KEYHOLE_DMA=1`, off by default). Mesa's driver hides it from programs that do not ask. On an RX 9070 XT UD-IQ4_XS writes 3.4% faster with it and reads 17,814 tokens 4.0% faster. The load says whether one was found ([results/writing.md](results/writing.md#the-cards-copy-engine-under-linux-2026-12-30)).
+- **A copy engine or a thread that stops answering ends the engine with a message** after `KEYHOLE_GPU_WAIT_S` (30 s), where it waited for good. A panic on a thread that the model waits for ends it at once. The copy engine's queue is given no command any more that Vulkan does not allow on it.
 
 ### The app (`app/`)
 

@@ -2993,6 +2993,36 @@ and the 17,814-token read (`1 - 1 -`, 2 tokens written) at 874.07 and 887.14 tok
 not the default: on the RX 7900 GRE's PC (8 cores, where it leaves 7 workers for 11) it wrote no
 faster (below, "On the reference PC"), and it is not measured on a CPU without two threads a core.
 
+### The card's copy engine under Linux (2026-12-30)
+
+Mesa's driver (RADV) shows the card's transfer queue only where its option `radv_enable_transfer_queue` is set, so the engine never
+had a copy engine on Linux. `KEYHOLE_DMA=1` asks for it (`gpu.rs`, `ask_for_the_copy_engine`). Mesa 26.3.2 on CachyOS, UD-IQ4_XS,
+the command of this record with 600 tokens of the code reply, tokens a second, in two rig jobs:
+
+| job | in the order run |
+|---|---|
+| 1 | off 185.57, on 191.02, off 181.59, on 186.90, `KEYHOLE_DMA=0` 185.92 |
+| 2 | on 192.07, off 187.19, on 194.90, off 182.77, on 194.40, off 185.15, on 187.86, off 187.30 |
+
++3.4% on the means (184.93 to 191.19). The spread within a mode is as wide, 181.6 to 187.3 and 186.9 to 194.9, but the run with it
+was the faster of its pair in all six, by 0.3 to 6.6%. All thirteen wrote the same 600 tokens (md5 `6c27cc72e1f3`, as above).
+
+A read of 17,814 tokens of this repository's text (`--tokens 20`, without `KEYHOLE_DEEP`, `KEYHOLE_SURE`, `KEYHOLE_SURE_DRAWN` and
+`KEYHOLE_FEW`; not the text of the records before): 1,884.27 tok/s off, 1,960.21 on, 1,881.65 with `KEYHOLE_DMA=0`, 1,879.42 off,
+1,954.39 on: +4.0%, the same 20 tokens behind it.
+
+**The bits.** `verify MODEL engine/fixtures/qwen4-35b-warm-wiki-1200.bin CHECK.bin --vram-gb 9 --ram-gb 3 --still --batch N`, the
+reference made on this PC, prints one hash with the switch on and off: `94a5d340750dce26` for N of 1, 16 and 46, all 1,840 picks the
+lab's. At N of 8 a run whose commands go past wgpu is wrong on this card, with a copy engine or without and before this change too:
+39 of 46 most likely tokens, `78287290e5955fcd`; with `KEYHOLE_RAW_RUNS=0` it prints the hash of the others. The cause is not known.
+Without `--still`, 88 experts moved: `12f558311eb81af6` at N of 1 on and off, also with `KEYHOLE_LATE=0`, `KEYHOLE_READ_MOVES_DMA=0`
+or `KEYHOLE_BAR=0`. With `--ram-gb 16` the moves arrive late, 231 of them: `a919dd519aa25eae` twice, the same picks and tokens, and
+with `KEYHOLE_LATE=0` the hash without a copy engine.
+
+The kernel's log had no ring timeout in any run with the queue. Khronos' validation layers 1.4.363 named no command that a transfer
+queue may not have. Not run: another card, another version of Mesa, a long session, and memory short enough for the driver to move
+buffers out of VRAM.
+
 ## A served token against the benchmark's: where the difference goes
 
 ### The draw
