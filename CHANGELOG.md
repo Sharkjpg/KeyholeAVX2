@@ -11,6 +11,8 @@
   ([results/cards.md](results/cards.md#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)).
 - **Faster reading is faster for two files**: Muse Glimmer's long prompts by 4% (16,384 tokens at 1,128 tok/s for 1,085), and those of NemoChonk-Nano's UD-Q4_K_XL, whose experts go in 16 bits now too, by 4 to 10% (2,449 to 2,507 for 2,353; [results/reading.md](results/reading.md#nemochonk-nanos-experts-in-mxfp4-in-16-bits-too-2027-01-01)).
 - Where 8.7 GB of RAM are free at the load, Muse Glimmer's table of tokens is read into it, and no written token waits for a drive that has gone to sleep.
+- **A conversation too large to park no longer costs another one its place.** With every slot of `KEYHOLE_PARK` taken, the oldest parked conversation was let go before the engine asked whether the new one fits (`KEYHOLE_PARK_GB`, 1.5 GB of RAM left free). Where it did not, that conversation was lost for nothing and read again at its next request. The slots,
+  the cap and the free RAM are now looked at first, together. Where the RAM is refused all the same, only the conversations whose room the copy needed are gone.
 
 ### The app (`app/`)
 

@@ -16,7 +16,7 @@
 use super::Format;
 use crate::gguf::{self, Gguf};
 use crate::mistral;
-use crate::model::{Model, Stay};
+use crate::model::{Model, Parked, Stay};
 use crate::muse;
 use crate::sampling::Row;
 use crate::tokenizer::Tokenizer;
@@ -35,6 +35,8 @@ pub struct Script {
     pub written: AtomicUsize, // the tokens written since the start, the server's own among them
     pub held: Mutex<String>,  // the context as text, after the last run
     pub tempted: AtomicBool,  // a second token stands 1 below each that it writes
+    pub parks: AtomicU64,     // the bytes a park of its context is said to take; 0: it parks none
+    pub no_ram: AtomicBool,   // a park finds no RAM, whatever was free before it
 }
 
 pub struct Scripted {
@@ -182,6 +184,24 @@ impl Model for Scripted {
 
     fn looking(&mut self, reach: Option<f64>) {
         self.whole = reach.is_none();
+    }
+
+    fn park_refused(&self) -> Option<&'static str> {
+        (self.script.parks.load(Relaxed) == 0).then_some("the test's model parks none")
+    }
+
+    fn park_bytes(&self, _shared: usize) -> u64 {
+        self.script.parks.load(Relaxed)
+    }
+
+    fn park(&mut self, _shared: usize) -> Option<Parked> {
+        (!self.script.no_ram.load(Relaxed)).then(|| Parked::new(self.held.clone(), self.held.len(), vec![], self.script.parks.load(Relaxed)))
+    }
+
+    fn unpark(&mut self, parked: Parked, tokens: &[u32]) -> io::Result<()> {
+        self.held = parked.context();
+        assert_eq!(self.held, tokens, "the parked context's own tokens");
+        Ok(())
     }
 
     /// It takes NemoChonk-Nano's pictures and Muse Glimmer's, of a width that suits a small file, and does not look at them.
