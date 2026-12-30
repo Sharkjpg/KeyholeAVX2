@@ -372,6 +372,11 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | The cache warm-up in every run on the files in 4 or 5 bits | measured | no gain behind the experts; beside them, where a layer waits, kept since 2026-12-24 | 168.66 tok/s against 168.72 by the CPU's share | 2026-12-13 |
 | The pinned pool (`KEYHOLE_POOL_PIN=1`) by default, after the shared wake-ups | measured, a real session too | no gain beside the app: off again | UD-Q5_K_M written 1.3 and 2.3% more, its long read 2% less within a 7% spread; on a reply that copies its context at 85,354 positions 192.72 tok/s for 187.8, UD-IQ4_XS 268.33 for 260.61; in a real session an expert 43.1 us for 43.4 and a call 18 us for 22: under 1% | 2026-12-13 |
 | The pool's wake-ups shared, alone, outside the engine | measured | no gain there; kept, as it gains in the engine | a call of one 68.5 us for 64.1 | 2026-12-13 |
+| The pool's counts of tasks left and done on cache lines of their own ([the record](#the-cpu-pools-fixed-cost-on-a-ryzen-9-5900x-under-linux-2026-12-30)) | measured | no gain | 2,000 tokens at 228.5 tok/s for 230.3, pinned 235.3 for 233.5 | 2026-12-30 |
+| Each expert's count of chunks done on a cache line of its own | measured | no gain | 180.2 tok/s for 179.1, pinned 187.8 for 188.7 | 2026-12-30 |
+| A task taken by one subtraction for a compare-and-swap loop | measured | too small; outside the engine a call of 40 tasks took 63 us for 82 to 92 | 2,000 tokens at 224.4 tok/s for 223.3, six runs each, 221.3 to 226.4; pinned 231.1 for 232.6 | 2026-12-30 |
+| `taken()` of a K-quant call once its last task is taken, not once the call is done | measured where nothing listens to it | no gain on an RX 9070 XT; not measured on a card with the cache warm-up | 187.3 tok/s for 186.6 | 2026-12-30 |
+| Pages of 2 MB asked for the experts' RAM on Linux | measured | no gain, a longer load | 181.1 tok/s for 179.8, the load 12.2 to 12.7 s for 10.2 to 10.8 | 2026-12-30 |
 | The GPU's share of a written pass's RAM experts, fetched by the copy engine (built and taken out) | measured | no gain | the same 1,100 tokens 182.27 and 185.81 tok/s with it, 182.24 and 187.20 without | 2026-12-13 |
 | The moves kept out of the CPU's expert window | measured | not built | the CPU's experts some 2.5% slower beside the moves: at most 0.3 ms of a pass of 8 of 38.0 | 2026-12-13 |
 | A written pass's commands recorded once and played again | measured, in real chats too | lost: 2.4 to 2.6% faster, but it had the GPU reset in long chats; since 2026-12-24 the same list is recorded anew for every pass, and kept | four chats past 81,920 positions died after 400 to 4,702 passes; one without it went on for 34,387, one with the list recorded anew for 20,065 | 2026-12-22, 2026-12-24 |
@@ -2745,6 +2750,28 @@ each build against main in turn in one rig job (`results/archive/writing-history
   each), and with a task a thread it is kept: outside the engine a call of one then took 59.3 us, and the engine
   wrote 3.2 and 5.3% more on UD-Q5_K_M in two sittings ([results/writing.md](../results/writing.md#a-call-of-the-cpus-experts-its-wake-ups-shared-a-task-a-thread-nothing-allocated-2026-12-13)).
 
+<a id="the-cpu-pools-fixed-cost-on-a-ryzen-9-5900x-under-linux-2026-12-30"></a>
+- **The CPU pool's fixed cost on a Ryzen 9 5900X under Linux** (measured, 2026-12-30, five changes on `82be920`, none kept). The PC and the
+  command are those of `results/writing.md`, "The pinned pool alone on Linux": UD-IQ4_XS, the code prompt, each change in turn with the build
+  without it in one rig job, the same text in all runs of a job. Speeds are means in tok/s.
+  - *`LEFT` and `DONE` on lines of their own.* In this build `DONE`, `LEFT` and `TASKS` lay on one line of 64 bytes and `JOB` on the one before
+    (`nm`). With 128 bytes each for the first two (the experts' counts below with them): 600 tokens at 187.5 for 184.2 (179.4 to 190.2, three
+    runs each), pinned 192.0 for 192.8; 2,000 tokens at 228.5 for 230.3, pinned 235.3 for 233.5. A long read at 1,944.50 for 1,936.51 and
+    1,942.35.
+  - *Each expert's `ready` count on a line of its own*, in `cpu.rs` and `kquants.rs`: 180.2 for 179.1, pinned 187.8 for 188.7, a long read at
+    1,866.25 for 1,863.33 and 1,866.83.
+  - *`take` by `fetch_sub`.* It can be made right: with `LEFT` signed, a subtraction that finds none left takes it below zero, where every
+    thread reads "none left", until the next call's store writes over it; one behind that store takes a task of the new call, whose `JOB` it then
+    reads. A search through every interleaving of two and three calls on one and two workers (a model in Python, sequentially consistent) found each task run
+    once, by its own call, and no worker left asleep, and 40,000 calls back to back passed as a unit test. Outside the engine, 40 tasks of some
+    20 us, 400 us apart: 62.4 to 63.2 us for 82.4 to 91.8 (medians), no difference pinned; why it is so much was not found. In the engine
+    2,000 tokens at 221.81, 224.62, 226.44, 222.62, 225.72 and 225.33 for 222.51, 224.74, 223.01, 225.13, 221.34 and 223.00: 0.5%, inside the
+    spread. Pinned 231.1 for 232.6.
+  - *`taken()` passed to `run_then` for K-quants.* It tells the cache warm-up to stop, and on this card there is none: the load says that a kernel
+    does not see the CPU's word while it runs. 187.3 for 186.6, as expected. Worth measuring on a card where the load names the MiB it reads ahead.
+  - *`MADV_HUGEPAGE` in the store's `VirtualAlloc`.* The system had `transparent_hugepage/enabled` at `always`: after the load 3.3 to 5.5 GB of the
+    process's 12 were in pages of 2 MB without the request (AnonHugePages in `smaps`), 5.2 to 5.5 with it. 181.1 for 179.8, the load 2 s longer.
+    Not measured with that setting at `madvise`, where the request is what gives them.
 - **The GPU's share of a written pass's RAM experts** (measured, 2026-12-13; built behind `KEYHOLE_GPU_SHARE=N` and
   taken out). Priced at some 4.6% of a long session's writing, the GPU computes a few
   of a layer's RAM experts in runs of 3 positions or more: the copy engine copies them from the store's RAM, which
