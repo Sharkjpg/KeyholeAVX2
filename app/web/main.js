@@ -87,13 +87,17 @@ drawTop(); drawHead(); drawRail(); drawLog(); drawComposer(); drawSide(); drawLi
 focusBox();
 
 // Once a second: the seconds of a model that is loading and of each command that runs. Four times a second while a
-// turn runs: its seconds in the status line, so that they step evenly.
+// turn runs: its seconds in the status line, so that they step evenly. With nothing loading and nothing running the
+// bars and the screens are drawn again by their events alone, not once a second.
 setInterval(() => {
+    const st = page.state, rows = runningRows(), jobs = document.querySelectorAll(".tool.job-live");
+    const loading = st.app && ["waiting", "starting", "loading"].includes(st.app.phase);
+    if (!loading && !st.busy && !rows.length && !jobs.length) return;
     drawTop();
     drawScreens();
     drawSide();
-    for (const node of runningRows()) node.querySelector(".went").textContent = seconds({ id: node.dataset.id });
-    for (const node of document.querySelectorAll(".tool.job-live")) { const job = page.state.chat.items.find(i => i.id === node.dataset.id)?.job; if (job) node.querySelector(".went").textContent = jobWords(job); } // a background job's seconds
+    for (const node of rows) node.querySelector(".went").textContent = seconds({ id: node.dataset.id });
+    for (const node of jobs) { const job = st.chat.items.find(i => i.id === node.dataset.id)?.job; if (job) node.querySelector(".went").textContent = jobWords(job); } // a background job's seconds
 }, 1000);
 setInterval(() => page.state.busy && drawLine(), 250);
 // Esc stops a reply; a question is answered by its buttons alone. An Esc that closes a picture shown whole, or that
