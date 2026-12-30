@@ -297,7 +297,7 @@ fn paired(threads: usize) -> Option<usize> {
 }
 
 /// Holds this thread to one logical processor, where the platform takes it. The numbering is
-/// the platform's own, so the pinned shape is measured on Windows only and stays off by default.
+/// the platform's own (`paired`). Measured on Windows and on Linux (results/writing.md); off by default (`shape`).
 fn pin_to(lp: usize) {
     #[cfg(windows)]
     // Safety: this thread's own handle and a mask of one of the machine's processors.
