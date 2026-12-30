@@ -320,6 +320,7 @@ mod writes;
 
 #[cfg(windows)]
 fn main() {
+    keyhole_engine::gpu::ask_for_the_copy_engine(); // before any thread
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, default: usize| args.get(i).map_or(default, |a| a.parse().expect("a number"));
     let float = |i: usize, default: f64| args.get(i).map_or(default, |a| a.parse().expect("a number"));
@@ -453,6 +454,7 @@ fn main() {
 /// (cpu.rs's and kq.rs's kernel32 calls through linux.rs), the rest of their benchmarks unreached.
 #[cfg(target_os = "linux")]
 fn main() {
+    keyhole_engine::gpu::ask_for_the_copy_engine(); // before any thread
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, default: usize| args.get(i).map_or(default, |a| a.parse().expect("a number"));
     match args.first().map(|s| s.as_str()) {

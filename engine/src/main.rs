@@ -130,6 +130,7 @@ mod cli;
 
 /// An error ends the engine with its message on a line of its own, `error: ...`, and status 1.
 fn main() {
+    keyhole_engine::gpu::ask_for_the_copy_engine(); // before any thread
     if let Err(e) = run() {
         eprintln!("error: {e}");
         std::process::exit(1);

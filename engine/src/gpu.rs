@@ -163,7 +163,8 @@ pub struct Gpu {
     /// `host_word` gives.
     pub uncached: bool,
     /// The copy engine, where the device has a queue family that only copies (AMD's DMA engine) and
-    /// KEYHOLE_DMA is not 0: copies on it run beside the queue wgpu runs (`dma`).
+    /// KEYHOLE_DMA is not 0: copies on it run beside the queue wgpu runs (`dma`). Mesa's driver on Linux shows the family
+    /// only where it is asked to (`ask_for_the_copy_engine`).
     pub dma: Option<Dma>,
     /// The device can take RAM the process allocated itself as memory of its own
     /// (VK_EXT_external_memory_host), which `import` makes buffers of.
@@ -645,6 +646,31 @@ pub mod stop {
     }
 }
 
+/// On Linux with KEYHOLE_DMA=1, asks Mesa's driver for the card's copy engine (`Dma`), whose queue it shows no program
+/// that does not ask (driconf's radv_enable_transfer_queue, which it also reads from the environment under that name). One
+/// that is set already stays as it is. Called first thing in a program's `main`, before it has threads: the driver reads the
+/// environment once Vulkan starts, and no other thread may read it while it changes. Elsewhere it does nothing: the drivers
+/// of Windows show the queue by themselves.
+pub fn ask_for_the_copy_engine() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("KEYHOLE_DMA").is_some_and(|v| v == "1") && std::env::var_os(RADV_COPIES).is_none() {
+        std::env::set_var(RADV_COPIES, "true");
+    }
+}
+
+#[cfg(target_os = "linux")]
+const RADV_COPIES: &str = "radv_enable_transfer_queue";
+
+/// The load's line on the copy engine: whether `found`, and where it is not, what `KEYHOLE_DMA` has to do with it.
+fn copies_line(found: bool, asked: Option<&str>) -> String {
+    match (found, asked) {
+        (true, _) => "the card's copy engine: found".into(),
+        (false, Some("0")) => "the card's copy engine: not used (KEYHOLE_DMA=0)".into(),
+        (false, None) if cfg!(target_os = "linux") => "the card's copy engine: none found (KEYHOLE_DMA=1 asks Mesa's driver for it)".into(),
+        (false, _) => "the card's copy engine: none found".into(),
+    }
+}
+
 /// The adapter the engine opens (`Gpu::new`): a discrete GPU before any other. On Linux a CPU adapter (llvmpipe) is never
 /// taken silently: its binding limit is far below the output matrix, so it only panics later and less clearly. A missing
 /// GPU adapter there usually means no access to /dev/dri/renderD* (the user is not in the render group, or the seat ACL
@@ -944,6 +970,7 @@ impl Gpu {
             let pool = raw.create_command_pool(&info, None).ok()?;
             Some(Dma { families: [0, family], raw: raw.clone(), queue: raw.get_device_queue(family, 0), pool: Arc::new(std::sync::Mutex::new(pool)) })
         });
+        eprintln!("{}", copies_line(dma.is_some(), std::env::var("KEYHOLE_DMA").ok().as_deref()));
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
         let wave = wave_of(&adapter);
