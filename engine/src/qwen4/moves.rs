@@ -305,6 +305,15 @@ impl Mover {
         Mover { jobs: Some(jobs), done, thread: Some(thread), tally, hurry: hurried }
     }
 
+    /// Waits until the jobs up to `job` are done, no longer than `Gpu::wait_for_gpu` waits for an event.
+    fn wait_for(&self, job: u64) {
+        let mut patience = crate::gpu::Patience::new("the moves' thread");
+        while self.done.load(std::sync::atomic::Ordering::Acquire) < job {
+            patience.turn();
+            std::thread::yield_now();
+        }
+    }
+
     fn wake(&self) {
         if let Some(thread) = &self.thread {
             thread.thread().unpark();
@@ -513,8 +522,10 @@ impl Pieces {
                 }
                 packs.store(job.id, Release);
                 let t0 = Instant::now();
+                let mut patience = crate::gpu::Patience::new("the queue's mark before a prompt's moves");
                 // Safety: the word stays mapped while `Pieces` lives, and its drop waits for this thread.
                 while unsafe { std::ptr::read_volatile(at_word as *const u32) } < job.after {
+                    patience.turn();
                     std::thread::sleep(std::time::Duration::from_micros(50));
                 }
                 let t1 = Instant::now();
@@ -1141,9 +1152,7 @@ impl Qwen4 {
         if self.late.hurry.fetch_max(last, std::sync::atomic::Ordering::AcqRel) < last {
             mover.wake(); // a job whose run's layers are not done is packed now
         }
-        while mover.done.load(std::sync::atomic::Ordering::Acquire) < last {
-            std::thread::yield_now();
-        }
+        mover.wait_for(last);
         self.late.spent[3] += waiting.elapsed().as_secs_f64();
         if now.iter().any(|c| c.batch) {
             self.late.spent[7] += waiting.elapsed().as_secs_f64();
@@ -1562,3 +1571,6 @@ fn late_prompts() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("KEYHOLE_LATE_PROMPTS").map_or(true, |v| v != "0"))
 }
+
+#[cfg(test)]
+mod ends;

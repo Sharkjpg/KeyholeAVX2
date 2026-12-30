@@ -79,6 +79,14 @@ impl Landed {
 }
 
 impl Dma {
+    /// Copies that are never done, as after a reset of the copy engine: their work is never given to it.
+    #[cfg(test)]
+    pub(crate) fn never(&self) -> Copying {
+        let info = vk::CommandBufferAllocateInfo::default().command_pool(*self.pool.lock().unwrap()).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
+        let (commands, fence) = unsafe { (self.raw.allocate_command_buffers(&info).unwrap()[0], self.raw.create_fence(&vk::FenceCreateInfo::default(), None).unwrap()) };
+        Copying { commands, landed: Arc::new(Landed { raw: self.raw.clone(), fence: std::sync::Mutex::new(Some(fence)) }) }
+    }
+
     /// Copies `regions` of raw buffers made here (`host_raw`, `vram_raw`, `alias_raw`), each (from,
     /// its byte, to, its byte, bytes), on the copy engine: after all it was given before is done,
     /// and with no barrier between them, so no region may be written by one and touched by another.
@@ -109,12 +117,19 @@ impl Dma {
         Copying { commands, landed: Arc::new(Landed { raw: self.raw.clone(), fence: std::sync::Mutex::new(Some(fence)) }) }
     }
 
-    /// Waits until the copies of `copy` are done, and frees their work.
+    /// Waits until the copies of `copy` are done, and frees their work. Not longer than `gpu_wait_limit`, as `Gpu::wait_for_gpu`.
     pub fn wait(&self, work: Copying) {
         // Only this call, which has the copies' one `Copying`, takes the fence away.
         let fence = work.landed.fence.lock().unwrap().expect("copies are waited for once");
+        let (began, a_time) = (Instant::now(), gpu_wait_limit().min(Duration::from_secs(1)).as_nanos() as u64);
         unsafe {
-            self.raw.wait_for_fences(&[fence], true, u64::MAX).unwrap_or_else(|e| stop::fatal("waiting for the copy engine", e));
+            loop {
+                match self.raw.wait_for_fences(&[fence], true, a_time) {
+                    Ok(()) => break,
+                    Err(vk::Result::TIMEOUT) => overdue("the copy engine", began),
+                    Err(e) => stop::fatal("waiting for the copy engine", e),
+                }
+            }
             let mut held = work.landed.fence.lock().unwrap();
             *held = None;
             self.raw.destroy_fence(fence, None);
@@ -309,8 +324,8 @@ fn linux_evicted(pci: &str) -> u64 {
     sum
 }
 
-/// How long `wait_for_gpu` waits for one event before it takes the GPU's work as lost: KEYHOLE_GPU_WAIT_S, 30 s
-/// unless set (0: forever, as before). A written pass takes milliseconds, and a long read's piece seconds.
+/// How long `wait_for_gpu`, and every other wait for the GPU or its copy engine (`Patience`, `Dma::wait`), waits
+/// before it takes the GPU's work as lost: KEYHOLE_GPU_WAIT_S, 30 s unless set (0: forever, as before). A written pass takes milliseconds, and a long read's piece seconds.
 fn gpu_wait_limit() -> Duration {
     static LIMIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| match std::env::var("KEYHOLE_GPU_WAIT_S").ok().and_then(|v| v.parse::<f64>().ok()) {
@@ -318,6 +333,37 @@ fn gpu_wait_limit() -> Duration {
         Some(s) if s.is_finite() && s > 0.0 => Duration::from_secs_f64(s),
         _ => Duration::from_secs(30),
     })
+}
+
+/// Ends the process with a line that says so (`stop::fatal`) where `what` has been waited for since `began` for longer
+/// than `gpu_wait_limit`; not once the process is stopping (`stop`), whose watcher ends it.
+fn overdue(what: &str, began: Instant) {
+    if began.elapsed() > gpu_wait_limit() && !stop::stopping() {
+        stop::fatal(&format!("waiting {:.0} s for {what}, most likely after a reset of the GPU (`journalctl -k` says \"ring ... timeout\"; KEYHOLE_GPU_WAIT_S sets the wait)", began.elapsed().as_secs_f64()), vk::Result::TIMEOUT);
+    }
+}
+
+/// The limit of `wait_for_gpu` for a loop that waits for something else the GPU, its copy engine or a thread that waits
+/// for them does: `turn` once a turn of the loop.
+pub struct Patience {
+    what: &'static str,
+    turns: u32,
+    since: Option<Instant>,
+}
+
+impl Patience {
+    /// For `what`, as the line that ends the process names it.
+    pub fn new(what: &'static str) -> Patience {
+        Patience { what, turns: 0, since: None }
+    }
+
+    /// Another turn without what is waited for. The clock is read every 256 turns alone, for loops that spin.
+    pub fn turn(&mut self) {
+        self.turns = self.turns.wrapping_add(1);
+        if self.turns % 256 == 0 {
+            overdue(self.what, *self.since.get_or_insert_with(Instant::now));
+        }
+    }
 }
 
 /// What Windows keeps of a card's VRAM for itself, in bytes: programs together never held more than the heap less this
@@ -1700,10 +1746,7 @@ impl Gpu {
             std::hint::spin_loop();
             spins = spins.wrapping_add(1);
             if spins % (1 << 16) == 0 {
-                let began = *since.get_or_insert_with(Instant::now);
-                if began.elapsed() > gpu_wait_limit() && !stop::stopping() {
-                    stop::fatal(&format!("waiting {:.0} s for an event, most likely after a reset of the GPU (`journalctl -k` says \"ring ... timeout\"; KEYHOLE_GPU_WAIT_S sets the wait)", began.elapsed().as_secs_f64()), vk::Result::TIMEOUT);
-                }
+                overdue("an event", *since.get_or_insert_with(Instant::now));
             }
         }
         if stop::stopping() {
@@ -2059,7 +2102,9 @@ impl Gpu {
     /// each one's bytes to `take`, with its index.
     pub fn read_take(&self, staging: &[&wgpu::Buffer], left: Arc<AtomicUsize>, mut take: impl FnMut(usize, &[u8])) {
         // Spinning: Maintain::Wait would also wait for work submitted after these copies.
+        let mut patience = Patience::new("what is read back from the GPU");
         while left.load(Ordering::Acquire) > 0 {
+            patience.turn();
             self.device.poll(wgpu::Maintain::Poll);
         }
         for (i, buffer) in staging.iter().enumerate() {

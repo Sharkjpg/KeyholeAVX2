@@ -58,13 +58,24 @@ impl Back {
         Back { buffer, at, event: gpu.event(), by: std::sync::Arc::new(std::sync::Mutex::new(By::Nobody)) }
     }
 
-    /// Whether the copies of the last call that `reset` readied are there, as the store asks it.
+    /// Whether the copies of the last call that `reset` readied are there, as the store asks it. The store spins on it
+    /// (`Store::copy_all`): asked in vain for `gpu_wait_limit`, it ends the process.
     pub(super) fn watcher(&self, gpu: &Gpu) -> Box<dyn Fn() -> bool> {
-        let (by, set) = (self.by.clone(), gpu.watcher(self.event));
-        Box::new(move || match &*by.lock().unwrap() {
-            By::Nobody => false,
-            By::Queue => set(),
-            By::Engine(last) => last.done(),
+        let (by, set, patience) = (self.by.clone(), gpu.watcher(self.event), std::cell::Cell::new(None));
+        Box::new(move || {
+            let there = match &*by.lock().unwrap() {
+                By::Nobody => false,
+                By::Queue => set(),
+                By::Engine(last) => last.done(),
+            };
+            // Kept from one asking in vain to the next, and begun anew once the copies are there.
+            let waits = patience.take().filter(|_| !there);
+            if !there {
+                let mut waits = waits.unwrap_or_else(|| crate::gpu::Patience::new("the experts copied out of VRAM"));
+                waits.turn();
+                patience.set(Some(waits));
+            }
+            there
         })
     }
 
