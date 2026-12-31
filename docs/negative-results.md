@@ -22,6 +22,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The moves' leavers put back into RAM with ordinary stores | measured | kept in part | 47.2 us an expert for 44.9 | — |
 | A deeper line of reads for a short prompt's pieces | priced | not built | could not take 15% off a short read | — |
 | Counting an expert as held only from the second token after its read | measured | lost | 0.4 to 1.8 points more picks were stood in for | — |
+| `READERS=16` in place of `8` on Flash-Next (`CT2000P3PSSD8`, ABBA) | measured | split (prefill +9.1%, decode −1.8%) | drive `3.21`/`3.28` → `3.62`/`3.61 GB/s`, prompt `101.85`/`102.64` → `111.24`/`111.77 tok/s`, decode `15.71`/`15.69` → `15.64`/`15.20 tok/s` (`already taken` `12.3k` → `19.5k`) | 2026-12-31 |
 
 ### What RAM and VRAM hold
 
@@ -575,6 +576,16 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   waited 4.71 ms instead of 4.76, and 0.4 to 1.8 points more picks were stood in for: the router
   wanted the expert again a token later, and it was still on its way. From the fourth token it was
   worse on every count. (`results/archive/placement-history.md`, "Two trials outside the store".)
+- **`READERS=16` in place of `8` on Flash-Next** (measured, 2026-12-31, Linux, `CT2000P3PSSD8` / Btrfs,
+  `Qwen3.8-Flash-Next-IQ4_NL`, `qwen-code-prompt.bin`, `--vram-gb 11 --ram-gb 14 --ctx 32768 --tokens 64`,
+  `KEYHOLE_TIMES=1`, ABBA order `r8, r16, r16, r8`, all 4 runs wrote identical tokens).
+  `READERS=16` raised drive throughput from 3.21/3.28 to 3.62/3.61 GB/s (+11.4%) and sped up the 1,354-token
+  prompt from 101.85/102.64 to 111.24/111.77 tok/s (+9.1%, SSD wait 7.0/6.9 → 6.1/6.1 ms a token).
+  However, decode slowed slightly from 15.71/15.69 to 15.64/15.20 tok/s (−1.8%; SSD wait 44.59/44.84 →
+  44.70/46.73 ms a token, `asking the store` 0.42/0.41 → 0.60/0.60 ms), because reads already taken by a
+  thread before `hurry` rose from 12,343/12,320 to 19,559/19,547 (+58.6%). Reverted `READERS` to 8 so
+  decode does not regress; depth 16 would only help if confined to prompt reads where urgent waits do not
+  compete with read-ahead. Not checked on the reference PC's NVMe.
 
 ## What RAM and VRAM hold
 
