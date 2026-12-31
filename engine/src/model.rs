@@ -29,6 +29,21 @@ pub struct Parked {
     context: Box<dyn Any>,
 }
 
+/// What a park of the context takes (`Model::park_need`), reckoned once and given to `Model::park`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Need {
+    /// The RAM.
+    pub bytes: u64,
+    /// What the model read back from the card to reckon it, where it did: the slots of its pools that the context takes (qwen4/park.rs).
+    pub(crate) pool: Option<usize>,
+}
+
+impl Need {
+    pub(crate) fn of(bytes: u64) -> Need {
+        Need { bytes, pool: None }
+    }
+}
+
 impl Parked {
     pub(crate) fn new(context: impl Any, end: usize, places: Vec<usize>, bytes: u64) -> Parked {
         Parked { bytes, end, places, context: Box::new(context) }
@@ -163,14 +178,15 @@ pub trait Model {
         Some("this model's conversations cannot be parked")
     }
 
-    /// The RAM that `park` with the same `shared` would take.
-    fn park_bytes(&self, _shared: usize) -> u64 {
-        0
+    /// What `park` with the same `shared` would take.
+    fn park_need(&self, _shared: usize) -> Need {
+        Need::of(0)
     }
 
     /// The context as a copy in RAM, for a prompt that keeps its first `shared` tokens; None where there is no RAM for it. The
-    /// copy is there when this returns, and when `unpark` does the context is.
-    fn park(&mut self, _shared: usize) -> Option<Parked> {
+    /// copy is there when this returns, and when `unpark` does the context is. `need`: what `park_need` gave for the same
+    /// `shared`, nothing run since.
+    fn park(&mut self, _shared: usize, _need: Need) -> Option<Parked> {
         None
     }
 

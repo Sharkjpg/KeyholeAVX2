@@ -251,15 +251,15 @@ impl Server {
         let taken = back.map(|i| self.parked.remove(i));
         if park {
             self.parked.sort_by_key(|p| p.used); // oldest first
-            let need = self.m.park_bytes(kept);
+            let need = self.m.park_need(kept);
             let sizes: Vec<u64> = self.parked.iter().map(|p| p.parked.bytes).collect();
             let limits = Limits::now();
             // Whether the context is parked at all first: one that does not fit makes no other conversation leave.
-            match room(&sizes, need, limits) {
+            match room(&sizes, need.bytes, limits) {
                 None => said.push(format!(
                     "the context's {} tokens are not parked: {:.2} GB would pass KEYHOLE_PARK_GB {:.1} or leave less than {:.1} GB of RAM free ({} GB available)",
                     self.held.len(),
-                    need as f64 / 1e9,
+                    need.bytes as f64 / 1e9,
                     limits.cap as f64 / 1e9,
                     limits.margin as f64 / 1e9,
                     limits.available.map_or("?".into(), |a| format!("{:.2}", a as f64 / 1e9))
@@ -268,7 +268,7 @@ impl Server {
                     for old in self.parked.drain(..before) {
                         said.push(format!("the one parked with {} tokens leaves for RAM", old.held.len()));
                     }
-                    match self.m.park(kept) {
+                    match self.m.park(kept, need) {
                         Some(parked) => {
                             for old in self.parked.drain(..all - before) {
                                 said.push(format!("the one parked with {} tokens leaves", old.held.len()));
@@ -277,7 +277,7 @@ impl Server {
                             let live = self.set_aside(chat);
                             self.parked.push(Slot { held: self.held.clone(), turns: self.turns.clone(), pictured: self.pictured.clone(), parked, used: Instant::now(), live });
                         }
-                        None => said.push(format!("the context's {} tokens are not parked: no RAM for {:.2} GB", self.held.len(), need as f64 / 1e9)),
+                        None => said.push(format!("the context's {} tokens are not parked: no RAM for {:.2} GB", self.held.len(), need.bytes as f64 / 1e9)),
                     }
                 }
             }

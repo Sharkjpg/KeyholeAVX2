@@ -15,6 +15,8 @@
   the cap and the free RAM are now looked at first, together. Where the RAM is refused all the same, only the conversations whose room the copy needed are gone.
 - **A context past the old keys' cache can no longer go wrong in silence.** Past a context of 131,072 the old keys and values are in RAM and a cache of them in VRAM (`KEYHOLE_KVRAM`). Were a run ever to need more of them than the cache has room for, its attention would have read wrong ones and nothing said so.
   The engine now sees it at that run, stops the request with an error that says what happened, and reads the conversation again. No text is known that does this at the cache's own size, and a chat grown to 369,625 tokens did not. The same bits and the same speed otherwise ([results/long-context.md](results/long-context.md#too-few-slots-the-request-is-stopped-2026-12-30-an-rx-9070-xt-under-linux)).
+- **Two conversations in turn change places faster** (`KEYHOLE_PARK`). The graphics card and the processor now copy a parked conversation at the same time, each through its half of the buffer they took turns with. On a Ryzen 9 5900X and an RX 9070 XT under Linux a switch between 17,500 and 7,300 tokens takes 0.43 to 1.02 s for 0.70 to 1.30, and six of eight with
+  one of 92,600 tokens were 21 to 30% shorter (the other two 5% shorter and 3% longer). No more memory, and the same bits. Under Windows, on an RX 7900 GRE, a chat of 100,000 tokens is taken back in 0.25 s for 0.33 to 0.35 ([results/long-context.md](results/long-context.md#conversations-parked-in-ram-keyhole_parkn-off-in-the-engine-alone)).
 
 ### The app (`app/`)
 

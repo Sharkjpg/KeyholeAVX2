@@ -770,6 +770,33 @@ right after them lost it again: 1,327 and 1,266 tok/s for 1,413 and 1,327, each 
 so that the eighteen requests took 44.85 and 46.53 s for 44.85 and 46.91. With one thread copying the reads ran at 1,402
 again. Why the reads lose was not found. One thread copies on Windows, as before.
 
+**The GPU and the CPU copy at once, since 2026-12-30.** A park and a take back went through the staging buffer 64 MB at a time, and
+each waited for the other: the GPU copied and the CPU waited, then the CPU copied and the GPU had nothing. The same buffer
+is now two halves of 32 MB that take turns, one filled while the other is emptied (`read_out`, `write_in`), and many small
+buffers share a half. No more memory: 64 MB each way, as before. And the table that says how much of the pools a park takes, read back from the GPU up
+to three times a park, is read once (`Need`). Two conversations in turn, served on a Ryzen 9 5900X and an RX 9070 XT under Linux as
+`chat.sh` serves UD-IQ4_XS, the seconds of the log's switch lines, the build before and this one in one job, twice, the other way
+round the second time:
+
+| | Before | Since |
+|---|---|---|
+| at 65,536: 17,425 tokens parked (1.41 GB), nothing taken back | 1.125, 0.975 | 0.583, 0.543 |
+| 17,492 and 17,559 tokens parked (1.41 GB), 7,336 taken back (0.74 GB) | 1.044, 1.201, 1.301, 1.288 | 0.734, 0.732, 0.709, 1.023 |
+| 7,336 parked, 17,425 to 17,559 taken back | 0.775, 0.885, 0.857, 0.703, 0.937, 0.894 | 0.458, 0.591, 0.609, 0.428, 0.634, 0.579 |
+| at 262,144, past the cache: 92,587 and 92,654 tokens parked (2.62 and 2.76 GB), 7,336 taken back (0.57 GB) | 1.043, 1.429; 1.683, 2.541 | 1.074, 1.009; 1.606, 1.959 |
+| 7,336 parked, 92,587 and 92,654 taken back | 0.765, 0.813; 1.482, 1.526 | 0.593, 0.573; 1.168, 1.112 |
+
+- At the long context the second job ran slower with both builds (its loads too: 15.6 and 18.8 s for 11), so its times (after the
+  semicolon) compare only with each other. The first park of the 92,587 tokens gained nothing in the first job (1.074 s for 1.043).
+- The replies were the same in both builds in each job, word for word.
+- **The same bits.** `KEYHOLE_PARK_PROBE` after 6,000 tokens, `--still --batch 256 --vram-gb 6`, against a run never parked: KL 0 at every token at 32,768 with the head,
+  and past a cache of 1,024 slots at 262,144 without it.
+- **With the head, past the cache, not to the last bit, before and since.** There 59 of 59 tokens are the kept run's most likely, but the KL
+  is 1.2e-8 on average (6.9e-7 at most), the same number with the build before. The drafts made after a take back are others
+  (38 for 37), so the same tokens are run in passes of other lengths, and past the cache those round otherwise.
+- **Under Windows, where one thread copies**, measured by the maintainer on an RX 7900 GRE and a Ryzen 7 7800X3D with a chat of 100,000 tokens, two runs
+  each ([#98](https://github.com/iTroy0/Keyhole/pull/98)): taken back in 0.25 and 0.25 s for 0.35 and 0.33, parked in 1.22 and 0.56 s for 1.26 and 0.74, with the same text.
+
 **With pictures too, since 2026-12-23.** A context that holds pictures was never parked, and the first picture after a park
 turned parking off for good, since the rotary table's rows are then the pictures' own. A run reads that table only for the
 block of four positions its end is in (`k::IDX_POOL`), so those few rows are written again when a context comes back
