@@ -816,10 +816,23 @@ impl Gpu {
                 }
                 let mut features = a.physical_device_features(&extensions, descriptor.required_features);
                 // A queue of the family that only copies, if there is one, beside wgpu's: the copy engine (`Dma`).
+                // On drivers that expose no transfer-only family (e.g. Mesa RADV on Linux), KEYHOLE_DMA=compute
+                // falls back to an async compute+transfer queue family (non-graphics) beside queue family 0.
                 let kinds = a.shared_instance().raw_instance().get_physical_device_queue_family_properties(a.raw_physical_device());
                 let only = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE | vk::QueueFlags::TRANSFER;
-                let off = std::env::var_os("KEYHOLE_DMA").is_some_and(|v| v == "0");
-                let copier = (1..kinds.len() as u32).find(|&f| !off && kinds[f as usize].queue_flags & only == vk::QueueFlags::TRANSFER && kinds[f as usize].queue_count > 0);
+                let dma_env = std::env::var("KEYHOLE_DMA").ok();
+                let off = dma_env.as_deref() == Some("0");
+                let compute_dma = dma_env.as_deref() == Some("compute");
+                let copier = (1..kinds.len() as u32)
+                    .find(|&f| !off && kinds[f as usize].queue_flags & only == vk::QueueFlags::TRANSFER && kinds[f as usize].queue_count > 0)
+                    .or_else(|| {
+                        compute_dma.then(|| {
+                            (1..kinds.len() as u32).find(|&f| {
+                                let flags = kinds[f as usize].queue_flags & only;
+                                flags.contains(vk::QueueFlags::TRANSFER) && !flags.contains(vk::QueueFlags::GRAPHICS) && kinds[f as usize].queue_count > 0
+                            })
+                        }).flatten()
+                    });
                 let mut families = vec![vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&[1.0])];
                 families.extend(copier.map(|f| vk::DeviceQueueCreateInfo::default().queue_family_index(f).queue_priorities(&[1.0])));
                 let names: Vec<_> = extensions.iter().map(|e| e.as_ptr()).collect();

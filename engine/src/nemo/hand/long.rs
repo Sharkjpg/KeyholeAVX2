@@ -221,7 +221,13 @@ impl Long {
                 return Ok(Next::Wait);
             }
             let t = Instant::now();
-            store.wait(&[self.away[0].id])?;
+            static WAIT_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *WAIT_ON.get_or_init(|| std::env::var_os("KEYHOLE_NEMO_WAIT_ON").is_none_or(|v| v != "0")) {
+                let ids: Vec<u32> = self.away.iter().map(|a| a.id).collect();
+                store.wait_on(&ids)?;
+            } else {
+                store.wait(&[self.away[0].id])?;
+            }
             let took = t.elapsed().as_secs_f64();
             (self.times.drive, stats.ssd) = (self.times.drive + took, stats.ssd + took);
         }
