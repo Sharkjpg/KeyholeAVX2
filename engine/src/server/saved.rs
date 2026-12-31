@@ -4,7 +4,7 @@
 //! KEYHOLE_SAVED_GB while the engine runs by POST /keyhole/saved, the context it holds going on (`Server::keeps`).
 //!
 //! **Which.** A request names its chat (`keyhole_chat`: up to 64 letters, digits and hyphens), as the app's do; a
-//! conversation without a name is never written. Each chat has a folder of its name in DIR: its rows and states as the
+//! conversation without a name is written only where KEYHOLE_SAVED_UNNAMED=1 asks, under one that the server makes (`chat_of`). Each chat has a folder of its name in DIR: its rows and states as the
 //! engine gives them (qwen4/saved.rs), and an index (`index_of`): its tokens, the model's own turns with their text (the
 //! prompt of its next request is rendered with them: `Server::own_turn`), and its pictures' places and hashes. It is as
 //! private as the chat's text, which the app keeps beside it. One chat more, START, holds where every conversation of

@@ -1057,6 +1057,23 @@ gathers a chunk's blocks (`k::save`, `qwen4_kernels/kvram.rs`).
 - **Qwen3.8-Flash-Next**, exact with its drafting head (3,478 tokens): both replies the same, 0.46 GB taken back in 0.20 s,
   the message answered after 1.71 s where the read took 15.8.
 
+### Chats that no program names (`KEYHOLE_SAVED_UNNAMED=1`, 2026-12-31)
+
+Two conversations whose requests carry no `keyhole_chat`, in turn, then the engine ended and started: `engine serve` on UD-IQ4_XS on the reference PC
+at a context of 32,768 with 12 GB of RAM for experts, the drafting head, `KEYHOLE_SAVED=DIR KEYHOLE_SAVED_UNNAMED=1`, no `KEYHOLE_PARK`, 40 tokens a reply
+at temperature 0. The first message of each is 30,000 characters of the engine's source with a question.
+
+| | tokens | of them held already | the whole request |
+|---|---:|---:|---:|
+| A's first message | 6,510 | 0 | 5.39 s |
+| B's first | 9,214 | 0 | 4.50 s, 0.28 of them A's save |
+| A's second | 6,566 | 6,550 | 0.82 s, 0.31 of them B's save |
+| B's second | 9,267 | 9,254 | 0.47 s |
+| A's third, after the start | 6,620 | 6,550 | 1.20 s |
+
+Two folders lay in DIR at the end, one a conversation. A's 56 tokens more were not written before B's second message: a chat that is read again in some 3 s
+is not kept (`least`), named or not. Not checked: a program whose requests change what stands before the last reply, each of which begins another chat.
+
 ### NemoChonk-Nano, parked and kept (2026-12-25)
 
 Its texts are copied by code of their own (`engine/src/nemo/park.rs`, `saved.rs`), under the same server. A position is 20,480

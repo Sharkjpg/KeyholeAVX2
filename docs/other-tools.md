@@ -167,7 +167,9 @@ A program of your own can have its long conversations kept on the drive, as the 
 ([app.md](app.md), "Long chats kept ready"), so that they go on after a new start of the engine without being read again:
 start the engine with `KEYHOLE_SAVED=DIR` ([setup.md](setup.md)) and name the conversation in each request's body,
 `"keyhole_chat": "ID"`, up to 64 letters, digits and hyphens, on either API. When it is deleted, `POST /keyhole/forget
-{"chat": "ID"}` deletes what was kept of it. A request without a name works as ever and is never written to the drive.
+{"chat": "ID"}` deletes what was kept of it. A request without a name works as ever and is not written to the drive,
+unless the engine was started with `KEYHOLE_SAVED_UNNAMED=1` too. That is for programs that cannot send the field: the engine makes a name for each
+conversation itself, and a request goes on with the one whose text it holds up to where its last reply begins.
 
 ## VS Code: Copilot Chat through GitHub Copilot LLM Gateway
 

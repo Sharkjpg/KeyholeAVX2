@@ -32,6 +32,8 @@
 //!   layer   a layer's experts at a time, waited for
 //!   load    the fixed weights read through a buffered handle, as Model::open does, then closed
 //!   open    64 MB read through a buffered handle that then stays open to the end
+//!   faultcold  on Linux alone: 2 MiB from random places past the system's cache, by 1 and 8 threads, then the same through
+//!           a mapped file whose cached pages were dropped, a fault a page
 //!
 //! MODEL is any of its files if it is split: the reads are of the file that holds the experts, the first
 //! that does if several do. The phases that need the store (line, kernel, spin, one, eachN, layer) take a
@@ -287,8 +289,8 @@ fn free_gb() -> f64 {
     kb / 1e6
 }
 
-/// Drops the file's page cache and compares cold 2 MiB O_DIRECT blob reads against cold mmap faults
-/// (plan C.3: separates NVMe read speed from page-cache and fault overhead).
+/// Drops the file's page cache and compares cold 2 MiB O_DIRECT blob reads against cold mmap faults: the drive's speed
+/// apart from what the page cache and the faults cost.
 #[cfg(target_os = "linux")]
 fn faultcold(path: &Path, secs: f64) {
     use std::os::unix::io::AsRawFd;
