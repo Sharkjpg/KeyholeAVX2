@@ -175,17 +175,8 @@ try {
     await page.until(`/^\\d+$/.test(${field("ramGb")}.value)`, "this PC's RAM in its field");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".form .setting")].map(r => r.dataset.key), /^\\d+$/.test(${field("ramGb")}.value), ${field("ramGb")}.closest(".setting").querySelector(".setting-name").textContent,
         document.querySelectorAll(".screen .setting-group, .screen .settings-card").length, ${field("all-settings")}.textContent]`), [["ramGb", "vision", "lora35"], true, "RAM", 0, "All settings"]);
-    // Faster reading right under the model, where this PC's card can do it: off, marked experimental, its few words the switch's description. Switched on it is
-    // kept as the setting, and the mode's line no longer says that the text is the file's own.
-    const FAST = `(() => { const box = ${field("start-fast")}, row = box?.closest(".field-row"); return box && [box.checked, row.querySelector(".switch").textContent, document.getElementById(box.getAttribute("aria-describedby")) === row.querySelector(".mode-says"),
-        row.previousElementSibling.classList.contains("file-facts") && row.nextElementSibling.classList.contains("modes-row"), document.querySelector(".modes-row .mode-says").textContent.includes("the file's own")]; })()`;
-    assert.deepStrictEqual(await page.run(FAST), [false, "Faster readingexperimental", true, true, true]);
-    await page.run(`${field("start-fast")}.click()`);
-    await page.until(`${field("start-fast")}?.checked && document.querySelector(".modes-row .mode-says").textContent.includes("With Faster reading on")`, "the switch taken");
-    assert.strictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).fast, true);
-    assert.deepStrictEqual(await page.run(contrast([".start-fast .switch", ".start-fast .tag", ".start-fast .mode-says"])), []);
-    await page.run(`${field("start-fast")}.click()`);
-    await page.until(`!${field("start-fast")}.checked && document.querySelector(".modes-row .mode-says").textContent.includes("the file's own")`, "the switch off again");
+    // What the mode does. Faster reading is no choice of this page: the Settings have its switch.
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".modes-row").textContent, /Faster reading/.test(document.querySelector(".screen").textContent)]`), ["ModeExactthis file's one modeEvery expert a token picks is computed, and one on the drive is waited for: nothing is left out.", false]);
     // Before the first start (no load kept): one sentence of what the engine does with the chosen file on this PC.
     assert.match(await page.run(`[...document.querySelectorAll(".screen-head .lede")].map(l => l.textContent).join("|")`),
         /^Qwen4-35B-A3B-UD-IQ4_XS is 32 GB( and this PC's card holds \d+ GB)?: the engine keeps the experts it uses most in VRAM, (more in RAM, and reads the rest from the drive when a token picks them|the others in RAM, so no token reads the drive)\.$/);
@@ -258,11 +249,14 @@ try {
     const at = name => `document.querySelector("[data-name=${name}]")`, KPIS = `[...document.querySelectorAll(".benchmark-figure")].map(f => [...f.children].slice(0, 3).map(c => c.textContent))`;
     const RUNS = `[...document.querySelectorAll(".benchmark-runs tbody tr")].map(r => [...r.cells].map(c => c.textContent))`, NOTE = `[...${at("benchmark-note")}.children].map(p => p.textContent)`, RANKED = `[...document.querySelectorAll(".benchmark-others tbody tr")].map(r => [...r.cells].map(c => c.textContent))`;
     const PLACED = `JSON.stringify([...document.querySelectorAll(".benchmark-head, .benchmark-pick, [data-name=benchmark-go], .benchmark-figure, .benchmark .card, .benchmark-canvas, .benchmark-box, .benchmark-tiers, .benchmark-shares, .benchmark-share")].map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, e.matches(".benchmark-cards") ? 0 : r.height].join(" "); }))`;
+    // Without Faster reading first, whose own measurement has a run more (below).
+    const switchFast = on => page.run(`fetch("/api/app/settings", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ set: { faster: ${on} } }) }).then(r => r.status)`);
+    assert.strictEqual(await switchFast(false), 200);
     await page.run(clickText(".place", "Benchmark"));
     await page.until(`document.querySelector(".place[aria-current=page]").textContent === "Benchmark" && document.querySelector(".screen h1")?.textContent === "Benchmark"`, "the Benchmark tab");
     assert.deepStrictEqual(await page.run(`[${at("benchmark-file")}.selectedOptions[0].textContent, ${at("benchmark-go")}.textContent, ${at("benchmark-go")}.getBoundingClientRect().bottom < innerHeight, document.querySelector(".benchmark .lede").textContent, ${at("benchmark-doing")}.textContent, ${at("benchmark-when")}.textContent,
         ${KPIS}, ${NOTE}, ${at("benchmark-share")}.href, ${at("benchmark-copy")}.disabled, ${RANKED}.at(-1)]`),
-        ["Qwen4-35B-A3B-UD-IQ4_XS", "Measure", true, "Exact, at a context of 32,768, as the app starts the file", "not measuring", "not measured yet",
+        ["Qwen4-35B-A3B-UD-IQ4_XS", "Measure", true, "Exact, without Faster reading, at a context of 32,768", "not measuring", "not measured yet",
             [["Writing", "–tok/s", "3,000 tokens of code"], ["Reading a tool's result", "–tok/s", "1,200 tokens, 300 at a time"], ["Reading a long prompt", "–tok/s", "16,384 tokens"], ["Tokens a pass", "–", "no drafting head"]],
             ["Three runs: writing, a tool's result, a long prompt.", "About two minutes. The engine does not serve meanwhile."], "", true, ["This PC", "–", "–"]]);
     const placed = {};
@@ -344,13 +338,12 @@ try {
     await page.run(clickText(".place", "Benchmark"));
     assert.deepStrictEqual(await page.run(`[${at("benchmark-doing")}.textContent, ${NOTE}[0]]`), ["not measuring", "Limit: no drafting head."]);
 
-    // With Faster reading switched on the tab says so, that the other cards read exactly, and shows no exact result for one of it.
-    const switchFast = on => page.run(`fetch("/api/app/settings", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ set: { fast: ${on} } }) }).then(r => r.status)`);
+    // With Faster reading switched on the tab says so, shows the other cards' prompts read with it, and no result without it for one of it.
     assert.strictEqual(await switchFast(true), 200);
-    await page.until(`document.querySelector(".benchmark .lede").textContent === "Faster reading, at a context of 32,768, as the app starts the file"`, "the tab with Faster reading switched on");
-    assert.deepStrictEqual(await page.run(`[${KPIS}.map(k => k[1]), document.querySelector(".benchmark-cards .card-note").textContent, ${at("benchmark-when")}.textContent]`), [["–tok/s", "–tok/s", "–tok/s", "–"], "tok/s, the same file; the others in exact mode", "not measured yet"]);
+    await page.until(`document.querySelector(".benchmark .lede").textContent === "Exact, with Faster reading, at a context of 32,768"`, "the tab with Faster reading switched on");
+    assert.deepStrictEqual(await page.run(`[${KPIS}.map(k => k[1]), document.querySelector(".benchmark-cards .card-note").textContent, ${at("benchmark-when")}.textContent]`), [["–tok/s", "–tok/s", "–tok/s", "–"], "tok/s, the same file; * without Faster reading", "not measured yet"]);
     await switchFast(false);
-    await page.until(`/^Exact, /.test(document.querySelector(".benchmark .lede").textContent) && ${KPIS}[0][1] === "250.0tok/s"`, "the tab with it switched off");
+    await page.until(`/^Exact, without /.test(document.querySelector(".benchmark .lede").textContent) && ${KPIS}[0][1] === "250.0tok/s"`, "the tab with it switched off");
 
     // Tune this card (screens/benchmark-tune.js), the card a scripted one of no known family, never tuned (fake.mjs, `tuneFile`): the Start page's line under the
     // IQ4_XS file leads to the tab's card, its Tune with the focus; a tune from there with its progress, its end and Share; the line then says tuned; then the

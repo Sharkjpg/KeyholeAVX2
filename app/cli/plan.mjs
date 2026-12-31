@@ -93,7 +93,7 @@ export function choices(start, { flags = {}, env = process.env, settings: kept, 
     // The context and the RAM an earlier version of the app settled from Flash-Next's file are auto here too, as the app
     // makes them at its next open (fit.mjs, `earlierFigures`).
     const settings = { ...kept, ...(!kept.fixed?.includes("figures") && earlierFigures(kept, pc)) };
-    const set = launch(settings, start.word), own = Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("KEYHOLE_")));
+    const set = launch(settings, start.word, pc?.gpu), own = Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("KEYHOLE_")));
     const vars = { ...set.env, ...own, ...flags }, takes = contexts(start.word, start.own?.family), longest = takes.at(-1), file = start.own ? undefined : start.file;
     const wished = dense(file) ? heldAt(file, pc, settings.context) : settings.context;
     const ctx = +(vars.KEYHOLE_CTX ?? takes.findLast(n => (start.own ? n <= wished : n === wished)) ?? fit(file, pc).context ?? 32768);

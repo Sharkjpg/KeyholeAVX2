@@ -193,7 +193,7 @@ try {
 
     // 4. A serve: the app's start of the file, flag for flag, the engine's lines on the command's own output, without the
     // app's switches; the parts that are not here said; asked to stop, the engine ends and the status is 0.
-    let r = run(["serve", IQ4, "--ctx", "8192", "--repetition-penalty", "1.05", "--drop-old-thinking", "--faster-reading"]);
+    let r = run(["serve", IQ4, "--ctx", "8192", "--repetition-penalty", "1.05", "--drop-old-thinking"]);
     await until(answers, "the engine's answer");
     const [first] = fs.readFileSync(seen, "utf8").trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual([first.args[0], first.args.slice(-4)], [path.join(folder, "Qwen4-35B-A3B-UD-GGUF", `${IQ4}-00001-of-00002.gguf`), ["--port", String(port), "--ctx", "8192"]]);

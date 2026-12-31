@@ -348,6 +348,8 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                     const said = content.filter(b => b && b.type !== "tool_use" && (b.text || b.thinking));
                     if (said.length) push("assistant", said.map(b => (b.type === "text" ? { type: "text", text: b.text } : { type: "thinking", thinking: b.thinking, signature: b.signature ?? "" })));
                     h.chat.items.forEach((item, n) => item.t === "tool" && ["writing", "waiting"].includes(item.state) && tell.patch(n, { state: "denied", result: "not run: the reply ended before the call was whole", json: null }));
+                    // The engine ended while it read the prompt, and the app starts it again by itself (app.mjs, `comesBack`): the same request goes to that one.
+                    if (!content.length && broke(e) && await h.app?.comesBack(signal)) continue;
                     throw e;
                 }
                 const said = content.filter(Boolean).map(b => (b.type === "tool_use" ? { type: "tool_use", id: b.id, name: b.name, input: b.input }

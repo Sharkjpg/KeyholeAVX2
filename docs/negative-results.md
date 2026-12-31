@@ -353,6 +353,7 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | A run that finds every block in the cache stopping its slots' choice there | measured | too small | 92.0 us for 144.2 over ten layers, where a run seldom misses none | 2026-12-11 |
 | A cache of half the size, for 360 more experts in VRAM, on UD-Q5_K_M | measured, a real session too | no gain: off again | a drawn chat's passes 1.5% shorter at 106,000 positions and 3% at 138,000; a reply that copies its context 5.5% faster at 85,354 and 5.1% at 150,000; a real session's passes 0.4 to 4.2% longer from 40,960 to 81,920 and 1.5 to 5.7% shorter past them | 2026-12-13 |
 | The buffers sized for the whole context grown with it | measured by emulation | too small on a drawn chat; overturned on a reply that copies its context | 270 more experts: a drawn chat's passes inside the spread of the runs without; the copied reply 200.20 tok/s for 183.21 | 2026-12-13 |
+| Old keys and values in RAM at a context of 131,072 too, where they are held in 32 bits | measured | no gain | 356.48 and 367.07 tok/s written for 360.26 at 85,354 positions, the prompt read at 2,276 and 1,998 for 2,323 | 2026-12-31 |
 | Reducing `KEYHOLE_KVRAM`'s RAM pool below `pool_slots` (`ctx.div_ceil(4).saturating_sub(slots).max(slots)`) | measured and priced | cannot reduce | at 262,144 positions `pool` is `45,056` blocks (7.38 GB, all needed past `cap()`); at 131,072 `.max(slots)` keeps `20,480` blocks (3.36 GB) for `STAGE`/`UNSTAGE` on `back()`; on Linux `VmRSS` was 11.18 GiB (131k) and 11.13 GiB (262k) with 0 MiB faulted into RSS at load | 2026-12-30 |
 
 ### A pass's commands and the CPU's pool
@@ -2594,6 +2595,12 @@ layer at a time and comes 18 to 22 ms after it where it came after 12 to 14:
   183.21 in one sitting, a pass of 8 in 36.9 ms for 40.3 with the GPU idle 8.65 for 10.99 and the layers up to their
   picks 10.47 for 10.61, the prompt read as fast: experts kept with no cache's misses to pay for them
   ([results/archive/long-context-history.md](../results/archive/long-context-history.md#a-real-session-on-the-half-cache-and-the-pinned-pool-no-gain-both-off-again-2026-12-13-later), "A real session on the half cache and the pinned pool").
+- **Old keys and values in RAM at a context of 131,072 too, where they are held in 32 bits** (`KEYHOLE_KVRAM=1`, measured, 2026-12-31). Up to that context the exact modes keep every position's keys and values in VRAM, in 32 bits, and
+  up to 3,120 of the experts there leave as it fills. The switch gives the same bits, so it was tried on UD-IQ4_XS with caches of 16,384 and 8,192 slots: 85,354 tokens read, then one text of 2,000 tokens written (`lab/copytext.py`, `--follow`),
+  each once on an RX 7900 GRE. VRAM served 89.0 and 92.5% of the picks for 86.2, but a block in 32 bits is twice as large to fetch: 356.48 and 367.07 tok/s written for 360.26, and the prompt read at 2,276 and 1,998 tok/s for 2,323. With the keys in 16 bits as well
+  (`KEYHOLE_KV16=1`, another output) the same text came at 443.83 and 442.66 with 8,192 slots, `--ram-gb 12` and `KEYHOLE_TRADES=back`. Command: `KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_REJECT=1 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=32768
+  KEYHOLE_HEAD_SEEN=4096 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=card [KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=S] $E run $MUX $C4/warm-wiki-1200.bin deep.bin --tokens 0 --ctx 131072 --ram-gb 14 --batch 1024 --head $HEAD4Q --draft 8 --follow copy8.save` (`deep.bin` and `copy8.save` as in
+  [long-context-history.md](../results/archive/long-context-history.md#what-a-sessions-calls-cost-deep-in-a-context-and-a-reply-that-copies-its-context-2026-12-13)). Not checked: more than 85,354 positions, other files.
 - **Reducing `KEYHOLE_KVRAM`'s RAM pool below `pool_slots`** (measured and priced, 2026-12-30, Linux 7.4.0-6-cachyos, Ryzen 7 9700X,
   RX 7900 GRE / RADV, `Qwen4-35B-A3B-UD-IQ3_XXS`, `KEYHOLE_KVRAM=1`). `engine/src/qwen4/kvram.rs:86-88` sets
   `pool_slots(ctx, slots) = ctx.div_ceil(4).saturating_sub(slots).max(slots)`. At `--ctx 131072 --ram-gb 14` (`32,768` blocks,

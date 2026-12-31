@@ -1128,14 +1128,16 @@ mod tests {
         }
     }
 
-    /// The plans of a load that rounds, from the first block or from a later one on: sound ones, whose long turns and helpings alone take the 16-bit kernels.
+    /// The plans of a load that rounds, from the first block or from a later one on, and of one whose turns are no whole tiles of 16 positions (`--batch 300`): sound
+    /// ones, whose long turns and helpings alone take the 16-bit kernels.
     #[test]
     fn plans_in_sixteen_bits() {
         let shape = crate::nemo::tiny::mixed(Shape { head: true, ..Shape::nano() });
-        for from in [0, 20] {
-            let sizes = Sizes { sixteen: Some(from), ..sizes(&shape, 64, 128, false) };
+        for (from, rows) in [(0, 1024), (20, 1024), (0, 300)] {
+            let usual = sizes(&shape, 64, 128, false);
+            let sizes = Sizes { sixteen: Some(from), rows, long: if rows < usual.rows { rows } else { usual.long }, ..usual };
             let kernels = Kernels::of(&shape, &sizes);
-            for count in [1, 4, 100, SIXTEEN - 1, SIXTEEN, 1000, 1024, 1100, 2500, 4096] {
+            for count in [1, 4, 100, SIXTEEN - 1, SIXTEEN, 300, 1000, 1024, 1100, 2500, 4096].into_iter().filter(|&n| n <= sizes.long) {
                 let run = Run { pos: 5000, count, copy: 0, logits: Rows::Last };
                 let plan = plan(&shape, &sizes, &kernels, run);
                 check(&plan, &kernels, &|buf| ledger::bytes(&shape, &sizes, buf)).unwrap_or_else(|e| panic!("{run:?}: {e}"));

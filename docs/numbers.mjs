@@ -38,25 +38,32 @@ const place = (words, numbers) => ({
   now: words.reduce((text, w, i) => text + w + (numbers[i] ?? ''), ''),
 });
 
-/** A file's row in the benchmarks' page and in the full record: the one test of every model (app/bench/tests.mjs), and the release. */
-const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`;
+/** How a long prompt is read as the app starts a file: with Faster reading, or marked where that was not measured; and the release, a read's behind the writing's where it is another. */
+const long = (f) => f.faster?.long ?? f.long, mark = (f) => ({ raw: f.faster ? '' : '\\*' });
+const releases = (f) => ({ raw: f.faster && f.faster.version !== f.version ? `${f.version}, ${f.faster.version}` : f.version });
+/** A file's row in the benchmarks' page: the one test of every model (app/bench/tests.mjs), and the release. */
+const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(long(f))}**${mark(f)} | ${releases(f)} |`;
 /** The graphics cards measured with the file of `word`, in the section of its model: a row each, the fastest writer first, the reference PC's with the numbers of
  *  app/numbers.json, the others' with a link to their report. */
 const table = (section, word) => {
-  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: files[word].writing, reads: files[word].long, version: files[word].version } : c)).sort((a, b) => b.writes - a.writes);
-  const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${c.reads == null ? '–' : `**${whole(c.reads)}**`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
-    + `${c.from ? `[${c.version}](https://github.com/iTroy0/Keyhole/${c.from})` : c.version} |\n`);
+  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: files[word].writing, reads: files[word].long, version: files[word].version, faster: files[word].faster?.long, with: [files[word].faster?.version], plain: !files[word].faster } : c)).sort((a, b) => b.writes - a.writes);
+  const report = (version, from) => (from ? `[${version}](https://github.com/iTroy0/Keyhole/${from})` : version);
+  const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${c.reads == null ? '–' : `**${whole(c.faster ?? c.reads)}**${c.plain ? '\\*' : ''}`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
+    + `${report(c.version, c.from)}${c.faster && (c.with[0] !== c.version || c.with[1] !== c.from) ? `, ${report(...c.with)}` : ''} |\n`);
   return { find: /(?<=\n\| Graphics card \|[^\n]*\n\|[-:|]+\|\n)(?:\|[^\n]*\n)+/g, now: rows.join(''), section, from: 'app/cards.json' };
 };
+/** The same in the full record: a file's row without Faster reading, and one of its prompts with it. */
 const full = (f) => at`| ${{ raw: f.name }} | **${two(f.writing)}** | ${two(f.pass)} | ${two(f.prompt)} | ${two(f.tool)} | ${two(f.long)} | ${whole(f.vram)} | ${f.version}, ${f.date} |`;
+const read16 = (name, f) => at`| ${{ raw: name }} | ${two(f.faster.prompt)} | ${two(f.faster.tool)} | **${two(f.faster.long)}** | ${f.faster.version}, ${f.faster.date} |`;
 
 const PAGES = {
   'README.md': [
-    at`Qwen4-35B-A3B writes **${whole(xs.writing)} tok/s**.`,
+    at`Qwen4-35B-A3B writes **${whole(xs.writing)} tok/s** and reads **${whole(long(xs))} tok/s**.`,
     at`NemoChonk-Nano, 95 billion weights, writes **${whole(iq3.writing)} tok/s**`,
-    at`UD-IQ4_XS, 32 GB | **${whole(xs.writing)} tok/s** | **${whole(xs.long)} tok/s** |`,
-    at`GSQ-RCO-IQ3_XXS, 37 GB | **${whole(iq3.writing)} tok/s** | **${whole(iq3.long)} tok/s** |`,
-    at`GSQ-RCO-IQ3_XXS, 13 GB (Not Released yet) | **${whole(glimmer.writing)} tok/s** | **${whole(glimmer.long)} tok/s** |`,
+    at`UD-IQ4_XS, 32 GB | **${whole(xs.writing)} tok/s** | **${whole(long(xs))} tok/s** |`,
+    at`GSQ-RCO-IQ3_XXS, 37 GB | **${whole(iq3.writing)} tok/s** | **${whole(long(iq3))} tok/s** |`,
+    at`32 GB of RAM, writes **${whole(iq3.writing)} tok/s** on the PC above`,
+    at`GSQ-RCO-IQ3_XXS, 13 GB | **${whole(glimmer.writing)} tok/s** | **${whole(long(glimmer))} tok/s** |`,
     at`IQ3_XXS writes at **${whole(glimmer.writing)} tok/s** in the Benchmark tab's test`,
     at`VRAM holds the ${whole(xs.vram)} most used of the 10,240 experts`,
   ],
@@ -69,6 +76,7 @@ const PAGES = {
   'results/benchmarks.md': [
     ...qwen4.map(full),
     ...nemo.map((f) => full({ ...f, name: `NemoChonk-Nano's ${f.name}` })),
+    ...[...qwen4.map((f) => [f.name, f]), ...nemo.map((f) => [`NemoChonk-Nano ${f.name}`, f]), ...muse.map((f) => [`Muse Glimmer ${f.name}`, f])].filter(([, f]) => f.faster).map((of) => read16(...of)),
     ...qwen4.map((f) => at`| ${{ raw: f.name }} | ${two(f.l.writing)} | **${faster(f, 'writing')}x** |`),
     at`32 GB of DDR5 | ${xs.version}, UD-IQ4_XS | ${two(xs.writing)} | ${two(xs.pass)} | ${one(xs.prompt)} | ${two(xs.tool)} | ${two(xs.long)} | ${whole(xs.vram)} | above |`,
     at`--draft 8   # ${two(xs.writing)} tok/s on ${xs.version}`,

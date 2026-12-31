@@ -84,11 +84,11 @@ function draw() {
     }
     if (pick) put(list, pick.word, "value");
     put(list, busy || asked || !all.length, "disabled");
-    put(lede, !pick ? "Measures a model file on this PC, and tunes the graphics card for it" : pick.tuneOnly ? "The card's kernel shapes for this file, as the app starts it" : `${s.fast ? "Faster reading" : "Exact"}, at a context of 32,768, as the app starts the file`);
+    put(lede, !pick ? "Measures a model file on this PC, and tunes the graphics card for it" : pick.tuneOnly ? "The card's kernel shapes for this file, as the app starts it" : `Exact, ${s.fast ? "with" : "without"} Faster reading, at a context of 32,768`);
     const label = asked ? go.textContent : !pick ? "Go to Models" : busy ? "Stop" : serves ? "Stop the engine and measure" : "Measure";
     if (go.textContent !== label) { if (go.textContent) turned = performance.now(); go.textContent = label; go.className = `btn ${busy ? "danger" : "primary"}`; }
     put(go, !busy && (!!pick?.tuneOnly || tuning(app)), "disabled");
-    put(go, busy ? "" : tuning(app) ? "This card is being tuned" : pick && !pick.tuneOnly ? "Three runs, about two minutes" : "", "title");
+    put(go, busy ? "" : tuning(app) ? "This card is being tuned" : pick && !pick.tuneOnly ? `${s.fast ? "Four" : "Three"} runs, about two minutes` : "", "title");
     detail.draw(details(app, pick));
     tune.draw(pick, busy || asked);
     put(spoken, s.job?.state === "done" ? `The measurement is done: writing ${one(s.job.got.writing)} tokens a second.` : RUNNING[s.job?.state] ?? "");
@@ -103,7 +103,7 @@ function goes(app, pick, s = stand(app, pick)) {
         put(f.node, `benchmark-figure${k.now ? " benchmark-now" : ""}${k.was ? " benchmark-was" : ""}`, "className");
     });
     working.draw(work(app, pick, { asked, stops, said: said?.word === pick?.word ? said?.text : "", writes: running(app) && page.state.busy }));
-    others.draw(cards(app, pick), s.fast);
+    others.draw(cards(app, pick));
 }
 
 const shown = () => redraw.shown?.() === "benchmark";

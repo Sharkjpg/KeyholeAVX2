@@ -605,6 +605,13 @@ impl Direct {
         self.staged.is_some() && !self.pieces.is_empty()
     }
 
+    /// Waits for the thread that `begin` started, if one is under way: the next `adopt` has all of its pieces.
+    pub(super) fn settled(&self) {
+        while matches!(&self.taking, Taking::Going { thread, .. } if !thread.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// Whether the copy engine copies experts for the scratch, and how many a run's room holds.
     pub(super) fn staged(&self) -> usize {
         self.staged.as_ref().map_or(0, |_| STAGED)

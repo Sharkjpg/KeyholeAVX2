@@ -150,7 +150,7 @@ export function reader(log, effort, take = null) {
         },
         view() {
             const share = i => Math.round(n.tiers[i] / n.told);
-            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? ", faster reading (experimental)" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && (s.load?.blocks ? `draft model ${s.head}` : `MTP ${s.head}`), `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
+            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? ", faster reading" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && (s.load?.blocks ? `draft model ${s.head}` : `MTP ${s.head}`), `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
             // counts: the rows' figures as numbers, for the side bar's panel to say them short
             const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean, fast: n.fast,
                 head: s.head, lora: n.lora, mtp: n.mtp, ple: n.ple, repacked: n.repacked, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, speeds: n.speeds,

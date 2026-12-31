@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.34 (2026-12-31)
 
 ### The engine (`engine/`)
 
@@ -11,10 +11,10 @@
   ([results/glimmer.md](results/glimmer.md#guesses-side-by-side)).
 - **What the card has no room for lies in RAM.** Of a context longer than the card holds, up to 1,048,576 tokens, the older part does, and a chat slows down faster once it is that long. On a card with too little room for the model its last blocks do, and that costs every token: IQ2_XS told to take 11.2 GB of that card wrote the first 500 tokens of a program at 74 tok/s for 130, and with 7.1 GB at 24.
 - **It sees pictures**: a screenshot of 1920 x 1080 is encoded in 1.15 s, for 0.22 GB of VRAM from the first picture on ([docs/muse-glimmer-vision.md](docs/muse-glimmer-vision.md)).
-- **Faster reading for Muse Glimmer** (`KEYHOLE_READ16=1`), an experiment that is off by default as for the other models. On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M its products and its attention go over the matrix units in 16 bits: 16,384 tokens at 1,088 tok/s for 379 on the RX 7900 GRE. On any other card what goes into a product is rounded to one byte,
-  548 on the same card. It is not exact mode: behind that prompt the likeliest token was the exact read's at all of 200 places in 16 bits, at 197 in one byte. No loss of quality in our tests: of 48 questions about facts hidden in 175,989 tokens it answered 48 right, with the first answer after 213 s
-  ([docs/modes.md](docs/modes.md#faster-reading-experimental)).
-- **Faster reading is faster for the other two as well**, with the same rounding: NemoChonk-Nano's messages of 5,400 tokens and more by 8% (60,405 tokens at 3,097 tok/s for 2,860, 1,608 in exact mode), Qwen4-35B-A3B's by 1 to 3%, whose numbers are the same as before. The matrix units get their inputs in an order that suits the card
+- **Faster reading for Muse Glimmer** (`KEYHOLE_READ16=1`). On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M its products and its attention go over the matrix units in 16 bits: 16,384 tokens at 1,088 tok/s for 379 on the RX 7900 GRE. On any other card what goes into a product is rounded to one byte,
+  548 on the same card. Behind that prompt the likeliest token was the same as without it at all of 200 places in 16 bits, at 197 in one byte. No loss of quality in our tests: of 48 questions about facts hidden in 175,989 tokens it answered 48 right, with the first answer after 213 s
+  ([docs/modes.md](docs/modes.md#faster-reading)).
+- **Faster reading is faster for the other two as well**, with the same rounding: NemoChonk-Nano's messages of 5,400 tokens and more by 8% (60,405 tokens at 3,097 tok/s for 2,860, 1,608 without it), Qwen4-35B-A3B's by 1 to 3%, whose numbers are the same as before. The matrix units get their inputs in an order that suits the card
   ([results/reading.md](results/reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)).
 - Muse Glimmer's conversations are parked in RAM and its long chats kept on the drive like the other models': one of 14,578 tokens was back in 0.12 s, where reading it takes 40.
 - **Qwen4-35B-A3B's wrong output with a small `--batch` is mended** (found and mended by [@Sharkjpg](https://github.com/Sharkjpg), [issue #90](https://github.com/iTroy0/Keyhole/issues/90), [#91](https://github.com/iTroy0/Keyhole/pull/91)). With a `--batch` below 32, set by hand, the experts of a run of written tokens could take more room than the buffer they borrow has:
@@ -31,6 +31,10 @@
 
 ### The app (`app/`)
 
+- **Faster reading is on by default**, for every model that has it, and no longer called an experiment: long prompts of Qwen4-35B-A3B go in 17 to 49% faster on AMD's RX 7000 and RX 9000 cards, NemoChonk-Nano's 40 to 97% and Muse Glimmer's 2.9 times as fast, with no loss of quality in our tests ([docs/modes.md](docs/modes.md#faster-reading)). It has been faster on every card that tried it so far: the RX 7800 XT, RX 7900 GRE, RX 9070 and RX 9070 XT.
+  An update switches it on once for everybody. Its switch is under Settings, Chat, and no longer on the Start page. `keyhole-cli serve` follows the setting, and `--no-faster-reading` leaves it out. The launch scripts and the engine by itself read so with `KEYHOLE_READ16=1`, as before.
+- **A card that does not bear it still runs its model.** Where the engine ends by itself before it has read a long prompt so on this PC, or the card's scores are no numbers, the app starts it again without, sends the message under way to that one, switches the setting off and says so on the Engine page. `keyhole-cli serve` and **Measure this PC** go on without it too.
+- **The Benchmark tab measures with it**, as the app reads now, beside the reference PC's and the other cards' prompts read so. A run waits for the load's last work first, as a chat's first message comes after it: beside that work the reference PC read pieces of 300 tokens at 1,184 tok/s for 1,640 with the switch on, so such reports from 0.1.33 and before read a little low.
 - **Muse Glimmer 1.5** has a tab on the Models page, which names the file for this PC, and the Start page shows how it lies here before a start: in VRAM, with its context, and what of either in RAM. Its efforts are low, medium, high and xhigh. In a terminal `keyhole-cli pull muse-glimmer` brings the file that suits the PC, and `muse-glimmer-gsq-iq3xxs` and
   `muse-glimmer-gsq-iq2xs` start the two.
 - **Measure this PC** on the Benchmark tab takes its files too, by the same test, and says how many of the model's blocks lie in VRAM and in RAM. There is nothing to tune for it: its kernels are the same on every card.
@@ -94,7 +98,7 @@
 - **Prompts are read faster, if you want it: an experiment** (Qwen4-35B-A3B on AMD's RX 7000 and RX 9000 cards; off by default). While a prompt is read, 26 of the 40 layers multiply 16-bit numbers on the card's matrix units. With UD-IQ4_XS on an RX 7900 GRE prompts of
   600 to 1,300 tokens go in 10 to 31% faster and longer ones 40 to 49%: a message of 55,561 tokens at 3,639 tokens a second for 2,533. The other files that fit its memories gained 17 to 40%. It rounds, so a reply can be worded otherwise than exact mode words it. At the ends of four texts of 100,000 tokens such a read was as far
   from an exact one as two exact ones were from each other. That is one card. If you have another, please try it and share **Measure this PC**'s report with it off and with it on. **Faster reading** on the Start page, `keyhole-cli serve --faster-reading` or `KEYHOLE_READ16=1`
-  ([docs/modes.md](docs/modes.md#faster-reading-experimental), [results/reading.md](results/reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28)).
+  ([docs/modes.md](docs/modes.md#faster-reading), [results/reading.md](results/reading.md#prompts-read-in-16-bits-faster-reading-2026-12-28)).
 - **Exact mode reads long prompts of Qwen4-35B-A3B some 1.6% faster**, with the same bits. The card no longer stands still between two of a read's submissions, and the expert that every token shares runs beside the others
   ([results/reading.md](results/reading.md#exact-long-reads-16-faster-with-the-same-bits-2026-12-28)).
 - **AMD's cards before the RX 5000 no longer read their own numbers too early** ([issue #56](https://github.com/iTroy0/Keyhole/issues/56)). On a Vega Frontier Edition Qwen4-35B-A3B wrote its words two and three times over, and NemoChonk-Nano ended in a panic right behind the prompt. The engine is told by the card

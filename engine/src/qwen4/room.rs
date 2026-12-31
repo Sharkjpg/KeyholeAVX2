@@ -571,8 +571,10 @@ impl Qwen4 {
         Ok(ids.len())
     }
 
-    /// Waits until RAM holds the experts `ram_fill` started reading.
+    /// Waits until RAM holds the experts `ram_fill` started reading, and the GPU has the RAM that it began to take there (`scratch_take`).
     pub fn ram_settled(&mut self) -> io::Result<()> {
-        self.store.settled()
+        self.store.settled()?;
+        self.direct.iter().for_each(|direct| direct.settled());
+        Ok(())
     }
 }

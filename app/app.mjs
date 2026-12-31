@@ -26,6 +26,7 @@ import { checks, fileLine } from "./checks.mjs";
 import { dense, earlierFigures, fitHere, fits, fitsAt, ramVars, sparing } from "./fit.mjs";
 import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { advice } from "./engine/advice.mjs";
+import { asked as asksFaster, leftOut, proven } from "./engine/faster.mjs";
 import { underPanic } from "./engine/ended.mjs";
 import { brief, inspect } from "./engine/inspect.mjs";
 import { address, addresses } from "./engine/lan.mjs";
@@ -188,6 +189,15 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // beside the settings, so that the start screen shows this PC's own figures after its first start.
     const kept = loadsFile(settings.file);
     let loads = loadsKept(settings.file), load = null, tail = [], size = -1;
+    /** The load of the engine that runs, kept as this PC's last one of its file and context; what the one before had proven of the card stays (`works`). */
+    function keep(now) {
+        const key = `${ran.mode} ${ran.context}`, faster = now.faster ?? loads[key]?.faster;
+        load = { ...now, ...(faster && { faster }) };
+        loads = { ...loads, [key]: load };
+        try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept + ".part", JSON.stringify(loads)); fs.renameSync(kept + ".part", kept); } catch {}
+    }
+    /** Whether a long prompt of the start `word` has been read with Faster reading on this PC, with the card's driver of now (engine/faster.mjs): an engine that ends later ends of something else. */
+    const driver = () => pc?.gpu?.driver || "unknown", works = word => Object.entries(loads).some(([key, l]) => key.startsWith(`${word} `) && l.faster === driver());
     const watching = setInterval(() => {
         if (!winpid && phase !== "ended") return;
         const now = fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0;
@@ -200,14 +210,13 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         if (!load && ran) {
             const seen = loadOf(lines); // engine/load.mjs: the lines of the load, the drive's among them
             if (seen) {
-                load = { ...seen, when: Date.now() };
-                loads = { ...loads, [`${ran.mode} ${ran.context}`]: load };
-                try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept + ".part", JSON.stringify(loads)); fs.renameSync(kept + ".part", kept); } catch {}
+                keep({ ...seen, when: Date.now() });
                 // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
                 if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
                 watchLoads(); // and, twice a second from now on, the loads it puts on the GPU, the CPU and the drive
             }
         }
+        if (load && !works(ran.mode) && used && asksFaster(JSON.parse(used).env) && proven(lines)) keep({ ...load, faster: driver() });
         tell();
     }, 1000);
     watching.unref();
@@ -289,8 +298,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     if (crashed) hooks.say(`app: the app's last run ended without closing${crashed.log ? `; its log is kept as ${path.relative(repo, crashed.log)}` : ""}`);
     const trouble = settings.trouble?.() ?? null;
     if (trouble) hooks.say(`app: the settings file could not be taken whole: ${trouble.why}; it is kept as ${path.basename(trouble.kept)}`);
-    const view = () => ({ phase, holder, why, lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
-        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
+    const view = () => ({ phase, holder, why, slowed: slowed?.ready && !settings.get().faster ? slowed.why : "", lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
+        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode, cardThen)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
         mcp: hooks.mcp?.() ?? null, models: fetched.view(), catalog: SHOWN, fits: fits(pcNow(), settings.get().context, loads), fitsAt: fitsAt(pcNow(), CONTEXTS, loads), make: makes.view(), bench: bench.view(), tune: tunes.view(), starts: startsNow(), reset, update: updates?.view() ?? null,
         own: { contexts: ownContexts, families: Object.keys(FAMILIES), checking } });
     // Where the network's other devices reach the engine started last, the key they need, and this PC's addresses they
@@ -304,7 +313,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const found = settings.get().lan ? addresses(nics()) : null, next = found && { ...found, address: await address(found) };
         if (JSON.stringify(next) !== JSON.stringify(lanNear)) { lanNear = next; tell(); }
     }
-    let startedWith = null; // the settings the engine running now was started with, for what has changed since (`changedSince`)
+    let startedWith = null, cardThen = null; // the settings the engine running now was started with, for what has changed since (`changedSince`), and this PC's card as it was known then
     /** A start's variables and flags in one order, so that two of the same compare the same however they were made. */
     const same = given => JSON.stringify({ env: Object.fromEntries(Object.entries(given.env ?? {}).sort()), flags: given.flags ?? [] });
     /** The settings that take a start (`restart`, settings.mjs) and have changed since the engine running now was started
@@ -412,7 +421,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** Each start's word with what a start of it would lack now (app/engine/modes.mjs): why it cannot start, the extras
      *  it would go without, and the ones made on this PC that would make it faster. */
     const startsNow = () => Object.fromEntries(STARTS.map(s => {
-        const p = plan(s.word, launch(settings.get(), s.word).env, repo);
+        const p = plan(s.word, launch(settings.get(), s.word, pc?.gpu).env, repo);
         return [s.word, { error: absentFor(s.word) || p.error || "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [] }];
     }));
     /** The settings a start of `word` reads that name a folder or a file which is not there now (settings.mjs, `absent`):
@@ -433,7 +442,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // and flags of the settings go into its report (Faster reading by the engine's own word, bench.mjs). Its results are kept beside the settings (benchmarks.json). A file of
     // one's own ("own:ID") takes the settings a start of one takes (OWN), and its family's RAM where none is set, as a start.
     const measured = word => {
-        const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
+        const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word, pc?.gpu), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
         delete given.env.KEYHOLE_LORA;
         const extra = [...(settings.get().switches ?? []).filter(sw => given.env[sw.name] === sw.value).map(sw => `${sw.name}=${sw.value}`), ...given.flags];
         return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads) }, flags: given.flags, extra,
@@ -444,7 +453,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // "Tune for this card" (tune.mjs): the engine's tune of a start's file with its files, flags and switches as "Measure
     // this PC" runs it (a context of 32,768, no LoRA adapter), with the engine stopped; and each file's tune as a load
     // would take it, from `engine inspect`, for the Start page and the Benchmark tab. Its shapes are of exact mode's kernels:
-    // it runs without Faster reading, which has its own.
+    // it runs without Faster reading, whose kernels are others.
     const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
     const tunes = tuner({ root: repo, engine, folder: modelsFolder, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || bench.busy() });
@@ -562,6 +571,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         }
     }
     async function beginning(choice, mine, held) {
+        const wished = choice; // as it was asked for, its context perhaps "auto"
         settings.set({ mode: choice.mode, effort: choice.effort, effortFor: choice.effortFor, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
         hooks.move(choice.folder);
         hooks.effort(choice.thinks);
@@ -575,7 +585,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         if (gone()) return ended(mine);
         // The context and the RAM where the settings say "auto": the chosen file's on this PC, reckoned at each start, and
         // kept "auto" (so that a start of another file reckons its own).
-        const file = fileOf(choice.mode), asked = choice.context, given = launch(settings.get(), choice.mode);
+        const file = fileOf(choice.mode), asked = choice.context, given = launch(settings.get(), choice.mode, (cardThen = pc?.gpu ?? null));
         // A model without experts takes a longer context where it goes without its draft model.
         const drafts = dense(file) && drafting(plan(choice.mode, given.env, repo).used), autoNow = () => asStarted(fitHere(file, pcNow(), 0, loads), drafts).context ?? 32768;
         ran = choice = { ...choice, context: asked === AUTO ? autoNow() : asked };
@@ -637,20 +647,37 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             // listed half a second later. Nothing is said to have stopped, and no next start begins, before it is gone.
             const after = pid ? await vanished(pid) : 0;
             teardown = after;
-            if (asked) phase = "idle";
-            else [phase, why, advised] = ["ended", words || `the engine ended with status ${code} before it said anything`, advice(words, adviceAt())];
-            if (!asked) look(); // what this PC has, after an engine that ended by itself
             hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${asked ? ", as asked" : ", by itself"}; its process was gone ${(after / 1000).toFixed(1)} s later`);
             tidySaved().catch(() => {}); // the chat it wrote as it ended, or the last of them where the setting is off
+            const last = words || `the engine ended with status ${code} before it said anything`;
+            if (!asked && !closing && leftOut({ env: given.env, words, worked: works(choice.mode) })) return slower(wished, last);
+            if (slowed && !slowed.ready) restored(); // the start without it came no further: it was something else
+            if (asked) phase = "idle";
+            else [phase, why, advised] = ["ended", last, advice(words, adviceAt())];
+            if (!asked) look(); // what this PC has, after an engine that ended by itself
             settle(asked);
             if (!asked) lookAfter(mine); // did Windows reset the GPU?
         }).catch(e => hooks.say(`app: the engine's end was not followed to its last step (${e.code ?? e.name ?? "error"})`));
         hooks.started();
         tell();
     }
+    // An engine that ended with Faster reading on, `why` in its log's words, before that had worked on this card (engine/faster.mjs): the same start again without it, the setting
+    // off from then on, which the page says once that engine is `ready`. Where it does not get so far the setting is put back. Null where there was none.
+    let slowed = null;
+    function slower(choice, words) {
+        slowed = { why: words, ready: false };
+        settings.set({ faster: false });
+        hooks.say("app: the engine ended with Faster reading on, which has not worked on this card yet: it is started again without it");
+        begin(choice);
+    }
+    function restored() {
+        slowed = null;
+        settings.set({ faster: true });
+    }
     /** A start that could not begin: why, in the page's words. */
     function failed(mine, words) {
         if (mine !== attempt) return;
+        if (slowed && !slowed.ready) restored();
         if (phase === "stopping") return ended(mine);
         [phase, why, holder, said, advised] = ["ended", words, "", [words], advice(words, adviceAt())];
         look();
@@ -660,6 +687,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** A start that was stopped before its engine ran. */
     function ended(mine) {
         if (mine !== attempt) return;
+        if (slowed && !slowed.ready) restored();
         [phase, holder] = ["idle", ""];
         settle(true);
     }
@@ -690,7 +718,15 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     return {
         view, word,
         /** The engine answers: it is ready. */
-        answered() { if (phase === "loading") { phase = "ready"; tell(); } },
+        answered() { if (phase === "loading") { phase = "ready"; if (slowed) slowed.ready = true; tell(); } },
+        /** For a request whose connection broke before a word of its reply had come: whether its engine has ended and is started again by itself (`slower`), so that the request can go
+         *  to that one. Resolves once it answers, or false: at once where the engine runs on or has ended for good, 3 s later where its end is not seen by then. */
+        async comesBack(signal) {
+            const mine = child, since = Date.now();
+            const under = () => (phase === "ready" ? !child || (child === mine && Date.now() - since < 3000) : !!slowed && !slowed.ready && phase !== "ended" && phase !== "idle");
+            while (!signal?.aborted && under()) await new Promise(resolve => setTimeout(resolve, 100));
+            return !signal?.aborted && phase === "ready" && !!child && child !== mine;
+        },
         /** Whether the host should look for the engine's answer. */
         looking: () => phase === "loading" || phase === "ready",
         /** Where the network's other devices reach the engine, and their key; null where the start let none in. */
@@ -722,6 +758,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 shows(target, which !== "logs");
                 return {};
             },
+            // The notice that Faster reading was switched off by the app, put away: it stays off.
+            "POST /api/app/slowed-seen": () => { slowed = null; tell(); return {}; },
             // The notice of the last run that did not close, put away.
             "POST /api/app/crash-seen": () => { crashed = null; tell(); return {}; },
             // The notice of the GPU's resets before this start, put away: each is told once, so it does not come back.

@@ -894,10 +894,13 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
         println!("  each written token drawn: {}{floor}", ["--temperature", "--top-p", "--top-k", "--seed"].map(|f| format!("{f} {}", number(f).map_or("-".into(), |v| v.to_string()))).join(" "));
     }
     // RAM's other experts (`ram_fill`), waited for: a server reads them behind its load while nobody asks, and the
-    // prompt's time here is then a read's with them there, not a process's first seconds.
+    // prompt's time here is then a read's with them there, not a process's first seconds. So is the GPU's taking of the store's RAM, which a load that reads long
+    // prompts in 16 bits begins there: beside it 1,200 tokens in pieces of 300 were read at 1,180 tok/s for 1,550.
     let (filling, filled) = (Instant::now(), m.ram_fill()?);
-    if filled > 0 {
+    if filled > 0 || m.read16 {
         m.ram_settled()?;
+    }
+    if filled > 0 {
         println!("  RAM's other {filled} experts read in {:.2} s, before the prompt (KEYHOLE_RAM_FILL)", filling.elapsed().as_secs_f64());
     }
     progress::loaded(m.experts, m.used, || m.held_by_layer());

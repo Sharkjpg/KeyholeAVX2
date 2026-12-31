@@ -79,6 +79,7 @@ export async function engine(at = 0, loads = null) {
                 say({ type: "content_block_stop", index });
             };
             say({ type: "message_start", message: { id: `msg_${seen.length}`, usage: { ...usage, output_tokens: 0 } } });
+            api.broken?.();
             await reply.wait;
             for (const [index, b] of reply.blocks.entries()) {
                 if (reply.slow) await sleep(reply.slow);
@@ -239,16 +240,20 @@ function tuneLine(t, covers) {
 // load to its standard output, answers on --port with a context of --ctx, and keeps the arguments and the
 // environment's KEYHOLE_ switches it was started with in the file FAKE_SEEN names, one JSON line a start, for the
 // check to read. FAKE_LOAD_MS: how long its load takes (300), or FAKE_LOAD_FILE: until that file is there; FAKE_END_MS: it ends by itself that long after it
-// answers, with an error line, as an engine that fails does; FAKE_DOOR: it answers from its start, while it loads too.
+// answers, with an error line, as an engine that fails does; FAKE_DOOR: it answers from its start, while it loads too. FAKE_BREAK16: an engine on a card that does
+// not bear Faster reading (app/engine/faster.mjs): with KEYHOLE_READ16=1 it is gone without a word as it loads ("load"), or in a panic as it reads its first prompt ("read"); "any": as it loads, without it too.
 if (process.argv[2] === "serve") {
     const args = process.argv.slice(3), flag = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("KEYHOLE_") && name !== "KEYHOLE_ELSEWHERE")); // the check's own switch (scratch.mjs)
     if (process.env.FAKE_SEEN) (await import("node:fs")).appendFileSync(process.env.FAKE_SEEN, JSON.stringify({ args, env, pid: process.pid }) + "\n");
     const load = +(process.env.FAKE_LOAD_MS ?? 300), file = process.env.FAKE_LOAD_FILE;
+    const breaks = process.env.FAKE_BREAK16 === "any" ? "load" : process.env.KEYHOLE_READ16 === "1" ? process.env.FAKE_BREAK16 : "";
     const loads = file ? (async () => { while (!(await import("node:fs")).existsSync(file)) await sleep(50); })() : sleep(load);
     if (!process.env.FAKE_DOOR) await loads;
     const api = await engine(+flag("--port", 8080), process.env.FAKE_DOOR ? loads : null);
     await loads;
+    if (breaks === "load") process.exit(3);
+    if (breaks === "read") api.broken = () => { console.error("\nthread 'main' panicked at src/sampling.rs:595:9:\nno score of the next token is a number: what the GPU computed is broken\nnote: run with `RUST_BACKTRACE=1`"); process.exit(101); };
     api.says.context = +flag("--ctx", 4096);
     // FAKE_STORY: a file whose text is the reply to every message, streamed in pieces of 12 characters, 5 ms apart.
     if (process.env.FAKE_STORY) for (let i = 0; i < 50; i++) api.script.push({ slow: 40, blocks: [{ text: (await import("node:fs")).readFileSync(process.env.FAKE_STORY, "utf8") }] });
@@ -270,7 +275,7 @@ if (process.argv[2] === "serve") {
         console.log(`loaded in ${(load / 1000).toFixed(1)} s: 3589 experts in VRAM, room for 8642 in RAM (locked)${args.includes("--no-wait") ? "; a reply never waits for the SSD but for a layer's 1 heaviest missing experts" : ""}`);
         console.log(`  VRAM: 15.06 GB used of a budget of 15.55 GB, keys and values for ${api.says.context} positions, batches of up to 1024`);
         if (args.includes("--head")) console.log("  writing with the head: at most 3 drafts a pass, while its confidence in them stays at 0.3 or above");
-        if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)");
+        if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)");
         console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
     }
     if (process.env.FAKE_DEMO) demo(api);
@@ -294,7 +299,7 @@ if (process.argv[2] === "serve") {
 // UD-IQ4_XS on the reference PC, but for a long reply behind a prompt read in 16 bits, which repeats itself (7.90 tokens a pass; the drive, VRAM, the kernels' shapes; where a token's time went, where its experts' picks
 // came from), so that "Measure this PC" says where the time goes and its verdict; FAKE_RUN_MS: how long it takes, half of it the load;
 // FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
-// cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot. A stop is taken as the engine takes it (the file
+// cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot; with FAKE_BREAK16 the engine ends of it. A stop is taken as the engine takes it (the file
 // KEYHOLE_STOP names appears: it ends with status 0), and said in the file FAKE_STOPPED names, where one is named, with
 // this process's id.
 // Muse Glimmer's run (engine/src/glimmer/commands.rs), which has no warm-up file: the lines and the speeds of one of its IQ3_XXS file on the reference PC; FAKE_ASIDE: with so many
@@ -328,7 +333,7 @@ if (process.argv[2] === "run") {
     await going.load(half);
     if (whole) {
         console.log(`loaded in 6.8 s: 52 blocks in VRAM, keys and values for 32768 positions${flag("--head") ? "; it writes with the draft model" : ""}${aside ? `; ${aside} of the blocks lie in RAM, ${(0.16 * aside).toFixed(1)} GB` : ""}`);
-        if (process.env.KEYHOLE_READ16 === "1") console.log(`  long prompts are read in ${process.env.FAKE_BITS ?? 16} bits, faster and not exact (KEYHOLE_READ16=1)`); // 8 on a card without matrix units
+        if (process.env.KEYHOLE_READ16 === "1") console.log(`  long prompts are read in ${process.env.FAKE_BITS ?? 16} bits, faster (KEYHOLE_READ16=1)`); // 8 on a card without matrix units
         await going.run(half);
         const passes = Math.round(written / pass), made = flag("--head") ? 4027 : 0;
         console.log(`prompt, in batches of up to ${Math.min(batch, 32)}: ${tokens} tokens in ${whole.reads.toFixed(2)} s = ${(tokens / whole.reads).toFixed(1)} tok/s\nwritten: ${written - 1} tokens in ${whole.writes.toFixed(2)} s = ${(written / whole.writes).toFixed(1)} tok/s`);
@@ -341,8 +346,9 @@ if (process.argv[2] === "run") {
     console.log("  the drive: 11.97 GB read from the model's file of 20.52 GB in 2.94 s of reading: 4.07 GB/s");
     (nano ? console.error : console.log)(`loaded in 1.0 s: ${going.vram} experts in VRAM, room for 9322 in RAM (locked)`); // as each model's run has it
     console.log(`  VRAM: 14.67 GB used of a budget of 15.24 GB, keys and values for 32768 positions, batches of up to ${Math.min(batch, tokens)}`);
-    if (process.env.KEYHOLE_READ16 === "1") console.log(process.env.FAKE_NO_READ16 ? "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for"
-        : "  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)");
+    if (process.env.KEYHOLE_READ16 === "1" && process.env.FAKE_BREAK16) { console.error("error: the driver refused a kernel"); process.exit(1); }
+    if (process.env.KEYHOLE_READ16 === "1") console.log(process.env.FAKE_NO_READ16 ? "  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for"
+        : "  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)");
     await going.run(half);
     console.log(`written: [${Array.from({ length: 3 }, (_, i) => 100 + i).join(", ")}]`);
     console.log(`prompt, in batches of up to ${Math.min(batch, tokens)}: ${tokens} tokens in 1.4 s = ${(tokens / 1.4).toFixed(2)} tok/s`);

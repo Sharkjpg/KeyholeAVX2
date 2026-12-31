@@ -53,6 +53,23 @@ env $ENV $E run MODEL $C4/warm-wiki-1200.bin $F/qwen-long-16k.bin --tokens 2 --c
 | UD-Q5_K_M | **272.19** | 6.73 | 808.13 | 1,345.80 | 1,993.62 | 4,736 | 0.1.26, 2026-12-24 |
 | UD-Q6_K_XL | **224.88** | 5.96 | 780.66 | 1,170.04 | 2,002.93 | 4,152 | 0.1.26, 2026-12-24 |
 
+These are without Faster reading, as the app read until release 0.1.33. **With it** ([modes.md](../docs/modes.md#faster-reading)), on by default since 0.1.34, a run each, tokens a second:
+
+| File | The code prompt, 1,354 tokens | A tool's result, 1,200 tokens in pieces of 300 | The long read, 16,384 tokens | Keyhole |
+|---|---:|---:|---:|---|
+| UD-IQ4_XS | 2,011.80 | 1,597.92 | **3,064.66** | 0.1.34, 2026-12-31 |
+| UD-Q5_K_M | 1,456.08 | 1,436.91 | **2,765.21** | 0.1.34, 2026-12-31 |
+| NemoChonk-Nano GSQ-RCO-IQ3_XXS | 1,639.85 | 800.69 | **3,263.88** | 0.1.34, 2026-12-31 |
+| Muse Glimmer GSQ-RCO-IQ3_XXS | 1,078.80 | 1,000.60 | **1,085.90** | 0.1.34, 2026-12-31 |
+| Muse Glimmer GSQ-RCO-IQ2_XS | 1,080.30 | 995.70 | **1,084.90** | 0.1.34, 2026-12-31 |
+
+```
+node app/release/measure.mjs --reads --files qwen4-35b-iq4xs,qwen4-35b-q5km,nemochonk-gsq-iq3xxs,muse-glimmer-gsq-iq3xxs,muse-glimmer-gsq-iq2xs
+```
+
+What is written is the same with it: the test's reply comes behind a prompt read without. Qwen4-35B-A3B's pieces of 300 are read in 32 bits either way. A run waits until the load's last work is done, some 4 s in which RAM gets its last experts and the graphics card takes hold of that RAM: a chat's first message comes later than that. Beside that work,
+as `run` did it up to release 0.1.33, UD-IQ4_XS read the pieces of 300 at 1,177 to 1,245 tok/s (five runs), the code prompt at 1,426 and the long one at 2,974 and 2,979; with the wait at 1,618 and 1,640, 1,992 and 3,147, for 1,592 in pieces of 300 without Faster reading in the same sitting.
+
 Release 0.1.26 also read the tool's result in pieces of 150 (`--batch 150`) and 100,000 tokens at a context of 131,072 (`p100k.bin --tokens 2 --ctx 131072`):
 
 | File | Pieces of 150, tok/s | 100,000 tokens, tok/s |
@@ -208,7 +225,7 @@ The RX 7800 XT beside a Ryzen 7 9800X3D waits for its drive too, which gave 0.91
 The Vega Frontier Edition is the first card from before the RX 5000 in the table. Without its drafting head it wrote 42.2 tokens a second. Its tune saves 6.3% of the GPU's time in writing and 39.1% in reading
 ([issue #62](https://github.com/iTroy0/Keyhole/issues/62)).
 
-**With Faster reading** ([modes.md](../docs/modes.md#faster-reading-experimental)) on two RX 9000 cards and an RX 7800 XT, release 0.1.32 under Windows 11, no setting changed besides:
+**With Faster reading** ([modes.md](../docs/modes.md#faster-reading)) on two RX 9000 cards and an RX 7800 XT, release 0.1.32 under Windows 11, no setting changed besides:
 
 | PC | File | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
@@ -331,6 +348,7 @@ two of the six files were done with that answer before the end and a third began
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM | 0.1.32, IQ3_XXS, the card's own tune | **180.9** | 2.28 | **742.8** | **338.8** | **1,435.4** | 4,733 | [issue #66](https://github.com/iTroy0/Keyhole/issues/66) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 5800X3D, 32 GB of RAM | 0.1.33, IQ3_XXS, the card's own tune, read with Faster reading | **135.1** | 2.28 | **1,267.4** | **531.9** | **3,613.1** | 4,530 | [issue #82](https://github.com/iTroy0/Keyhole/issues/82) |
 | RX 7900 GRE 16 GB (driver 32.0.32031.5009), Core i5-12600KF, 64 GB of RAM | 0.1.33, IQ3_XXS, the defaults, which the card's own tune found best, read with Faster reading | **132.1** | 2.28 | **948.2** | **469.2** | **2,973.7** | 4,729 | [issue #96](https://github.com/iTroy0/Keyhole/issues/96) |
+| RX 7900 XT 20 GB, Ryzen 9 9900X, 60 GB of RAM, Linux | 0.1.33, IQ3_S, the family's built-in shapes | **194.8** | 2.20 | **1,227.7** | **761.3** | **1,410.7** | 6,110 | [issue #109](https://github.com/iTroy0/Keyhole/issues/109) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, IQ3_XXS | **29.9** | 2.28 | **94.2** | **71.1** | **111.6** | 4,330 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8182593908) |
 | The same PC | 0.1.32, IQ3_XXS, the card's own tune | **31.5** | 2.28 | – | **89** | **184** | 4,323 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8184589343) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Core Ultra 7 265K, 47 GB of RAM | 0.1.28, IQ3_XXS, 1,500 tokens written | **154.7** | 1.95 | **854.3** | **586.1** | **1,365.5** | 4,364 | [issue #40](https://github.com/iTroy0/Keyhole/issues/40) |
@@ -341,7 +359,9 @@ The RX 9070 is the first of its kind here. Its tune saves 2.2% of the GPU's time
 
 The RX 9070 XT of 0.1.32 holds as many experts in VRAM as that RX 9070 and read the pieces of 300 less than half as fast. Its drive gave 1.19 GB/s at the load, the RX 9070's 5.90, and the same PC's 5.89 at the load of a file of Qwen4-35B-A3B: the likely cause, not checked.
 
-The two runs of 0.1.33 show what the processor does. Their reads are with [Faster reading](../docs/modes.md#faster-reading-experimental); the text they write, and its speed, are exact mode's. The RX 7900 GRE beside a Core i5-12600KF is the reference PC's card and writes 132.1 tokens a second for 182.6: of a token the card takes 2.5 ms and the processor 4.3, for the 17.6% of the experts' picks that it computes. The RX 9070 XT beside a Ryzen 7 5800X3D takes 2.0 ms and its processor 4.6, for 19.8% of the picks; beside a Ryzen 7 9800X3D such a card took 2.3 ms and the processor 2.1, for 17.5%, and it wrote 174.6 ([issue #86](https://github.com/iTroy0/Keyhole/issues/86)). Neither of the two slower processors has AVX-512. That alone costs the reference PC 11% (above, 131 for 148); what else does was not measured.
+The two runs of 0.1.33 show what the processor does. Their reads are with [Faster reading](../docs/modes.md#faster-reading); the text they write, and its speed, are exact mode's. The RX 7900 GRE beside a Core i5-12600KF is the reference PC's card and writes 132.1 tokens a second for 182.6: of a token the card takes 2.5 ms and the processor 4.3, for the 17.6% of the experts' picks that it computes. The RX 9070 XT beside a Ryzen 7 5800X3D takes 2.0 ms and its processor 4.6, for 19.8% of the picks; beside a Ryzen 7 9800X3D such a card took 2.3 ms and the processor 2.1, for 17.5%, and it wrote 174.6 ([issue #86](https://github.com/iTroy0/Keyhole/issues/86)). Neither of the two slower processors has AVX-512. That alone costs the reference PC 11% (above, 131 for 148); what else does was not measured.
+
+The RX 7900 XT is the first of its kind here. With 20 GB it holds 6,110 experts of the larger IQ3_S and has 87.9% of the picks in VRAM, the processor the other 12.1%, and none come from the drive.
 
 The Vega's tune saves 12.2% of the GPU's time in writing and 16.1% in reading. A tune before it ended without a result, because one read gave other numbers a second time ([cards.md](cards.md#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)).
 

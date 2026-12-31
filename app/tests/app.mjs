@@ -145,8 +145,8 @@ try {
     assert.strictEqual(notes(lines35), "");
     assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
     // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead.
-    const reads = line => { const v = said([...linesAll, line]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes("faster reading (experimental)")]; };
-    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for")], [[true, true], [false, false]]);
+    const reads = line => { const v = said([...linesAll, line]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes("Exact, faster reading,")]; };
+    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for")], [[true, true], [false, false]]);
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
     // which names its dump by that minute), and sent again a second later; another reset's report sent again then
@@ -353,11 +353,15 @@ try {
     fs.writeFileSync(path.join(stand, made.folder, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "");
     assert.deepStrictEqual([{}, { KEYHOLE_REJECT: "0" }, { KEYHOLE_HEAD: "0" }].map(set => plan("qwen4-35b-q4", { KEYHOLE_MODELS: stand, ...set }, repo).env.KEYHOLE_REJECT)
         .concat(["qwen4-35b", "qwen"].map(word => plan(word, { KEYHOLE_MODELS: stand }, repo).env?.KEYHOLE_REJECT)), ["1", "0", undefined, undefined, undefined]);
-    // Faster reading reaches Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer alone, off unless set, and the page has its switch only where the card can: for the last on every card.
-    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs", "own"].map(word => launch({ fast: true }, word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", "1", undefined]);
-    assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => ["qwen4-35b-iq4xs", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs"].map(word => described(gpu).some(item => item.key === "fast" && item.only.words.includes(word)))),
+    // Faster reading reaches Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer alone, on unless it is switched off, and both a start and the page have it only where the card can: the last
+    // model on every card. A card not known yet is asked, for the engine knows. What an earlier version kept under the setting's old name says nothing.
+    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs", "own"].map(word => launch(keptSettings.get(), word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", "1", undefined]);
+    assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => ["qwen4-35b-iq4xs", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs"].map(word => described(gpu).some(item => item.key === "faster" && item.only.words.includes(word)))),
         [[true, true, true], [false, false, true], [false, false, true]]);
-    assert.strictEqual(launch({ fast: false }, "qwen4-35b-iq4xs").env.KEYHOLE_READ16, undefined);
+    assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, null].map(gpu => ["qwen4-35b-iq4xs", "muse-glimmer-gsq-iq3xxs"].map(word => launch({ faster: true }, word, gpu).env.KEYHOLE_READ16)), [["1", "1"], [undefined, "1"], ["1", "1"]]);
+    const from0133 = path.join(home, "from-0.1.33.json");
+    fs.writeFileSync(from0133, JSON.stringify({ v: 2, fast: false }));
+    assert.deepStrictEqual([store(from0133).get().faster, "fast" in store(from0133).get(), store(from0133).trouble(), launch({ faster: false }, "qwen4-35b-iq4xs").env.KEYHOLE_READ16], [true, false, null, undefined]);
     // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
     assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
 

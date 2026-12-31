@@ -1,11 +1,13 @@
 // The reference PC's numbers for a release: its engine's runs of two files, Qwen4-35B-A3B's UD-IQ4_XS and NemoChonk-Nano's
 // GSQ-RCO-IQ3_XXS, each as the app starts it, in the one test of "Measure this PC" (app/bench/tests.mjs): 3,000 tokens of code
-// written, a tool's result and a long prompt read. They go into app/numbers.json, from there into the README and the documents
-// (docs/numbers.mjs), and as rows of "Each release on its day" into results/vs-llamacpp.md. Some three minutes, twice that with
+// written, a tool's result and a long prompt read, without Faster reading; and the code prompt, the tool's result and the long prompt with it, as the app reads
+// them unless it is switched off (`faster`). They go into app/numbers.json, from there into the README and the documents
+// (docs/numbers.mjs), and as rows of "Each release on its day" into results/vs-llamacpp.md. Some five minutes, three more with
 // the release before, with nothing else running on the PC:
 //
-//   node app/release/measure.mjs [--before FOLDER] [--files WORD,WORD]
+//   node app/release/measure.mjs [--before FOLDER] [--files WORD,WORD] [--reads]
 //
+// --reads: the prompts with Faster reading alone, some 80 seconds a file; the other numbers stay as they are, and no row is added.
 // The engine is the release's own, built as pack.mjs says. FOLDER is the release before it, unpacked: its engine and its app's
 // starts run the same test in the same sitting, the writing in the order before, now, now, before, since a number of another day
 // does not compare; the table of both, for the release's notes, is printed at the end. --files: other files than those two, by the
@@ -26,7 +28,7 @@ import { STARTS } from "../models/catalog.mjs";
 import { VERSION } from "../version.mjs";
 
 const args = process.argv.slice(2), option = name => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
-const before = option("--before") && path.resolve(option("--before")), words = (option("--files") ?? "qwen4-35b-iq4xs,nemochonk-gsq-iq3xxs").split(",");
+const reads = args.includes("--reads"), before = !reads && option("--before") && path.resolve(option("--before")), words = (option("--files") ?? "qwen4-35b-iq4xs,nemochonk-gsq-iq3xxs").split(",");
 // The models and results/cache are the main checkout's: a worktree has none of its own.
 const shared = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: KEYHOLE, encoding: "utf8", windowsHide: true }).stdout?.trim() ?? "";
 const MAIN = path.basename(shared) === ".git" ? path.dirname(shared) : KEYHOLE;
@@ -39,7 +41,7 @@ const nameOf = word => (STARTS.find(s => s.word === word) ?? stop(`${word} is no
 const long = word => `${testOf(word).nemo ? "NemoChonk-Nano" : testOf(word).blocks ? "Muse Glimmer 1.5" : "Qwen4-35B-A3B"}, ${nameOf(word)}`;
 words.forEach(nameOf);
 /** Each part of the test: its text, the tokens written behind it, its pieces' length (0: the engine's own) and how they are drawn. */
-const partOf = (word, kind) => { const t = testOf(word); return { writing: [t.code, TOKENS.written, 0, t.draw], tool: [t.tool, 32, PIECE, []], long: [t.long, 2, 0, []] }[kind]; };
+const partOf = (word, kind) => { const t = testOf(word); return { writing: [t.code, TOKENS.written, 0, t.draw], code: [t.code, 2, 0, []], tool: [t.tool, 32, PIECE, []], long: [t.long, 2, 0, []] }[kind.replace("faster-", "")]; };
 /** The two sides: a folder of Keyhole's, its engine, and what that release says of its start and its runs. */
 async function side(root, engine) {
     if (!fs.existsSync(engine)) stop(`${engine} is not there`);
@@ -48,8 +50,9 @@ async function side(root, engine) {
 }
 const sides = { now: await side(KEYHOLE, path.join(KEYHOLE, "results", "cache", "release", "target", "release", "keyhole-engine.exe")), ...(before && { before: await side(before, path.join(before, "bin", "keyhole-engine.exe")) }) };
 const legs = words.flatMap(word => [
-    ...(before ? ["before", "now", "now", "before"] : ["now", "now"]).map(s => [s, word, "writing"]),
-    ...["tool", "long"].flatMap(kind => (before ? ["now", "before"] : ["now"]).map(s => [s, word, kind])),
+    ...(reads ? [] : before ? ["before", "now", "now", "before"] : ["now", "now"]).map(s => [s, word, "writing"]),
+    ...(reads ? [] : ["tool", "long"]).flatMap(kind => (before ? ["now", "before"] : ["now"]).map(s => [s, word, kind])),
+    ...["faster-code", "faster-tool", "faster-long"].map(kind => ["now", word, kind]),
 ]);
 
 const rig = await take(MAIN, { what: "measure a release", told: who => console.log(`waiting for: ${who}`) }), since = Date.now(), got = { now: {}, before: {} };
@@ -61,7 +64,7 @@ for (const [s, word, kind] of legs) {
     if (!text.endsWith("\nended with 0\n")) {
         const [prompt, tokens, piece, draw] = partOf(word, kind);
         // The RAM for experts as every release's numbers were taken: 16 GB, 17 for Qwen4-35B-A3B's largest file, 21 for NemoChonk-Nano's.
-        const env = { KEYHOLE_MODELS: path.join(MAIN, "models"), KEYHOLE_CTX: String(CTX), KEYHOLE_RAM_GB: testOf(word).nemo ? "21" : word.endsWith("q6kxl") ? "17" : "16" }, made = plan(word, env, root, []);
+        const env = { KEYHOLE_MODELS: path.join(MAIN, "models"), KEYHOLE_CTX: String(CTX), KEYHOLE_RAM_GB: testOf(word).nemo ? "21" : word.endsWith("q6kxl") ? "17" : "16", ...(kind.startsWith("faster-") && { KEYHOLE_READ16: "1" }) }, made = plan(word, env, root, []);
         if (made.error) stop(made.error);
         const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KEYHOLE_")));
         fs.mkdirSync(dir, { recursive: true });
@@ -75,6 +78,7 @@ for (const [s, word, kind] of legs) {
     // What VRAM held of the model: so many of its experts, or of a model without experts so many of its blocks.
     const { blocks } = testOf(word), r = parse(text), rate = kind === "writing" ? r.written?.rate : r.prompt?.rate, held = blocks ? { blocks: blocksIn(detail(text).load) } : { vram: r.vram };
     if (!rate || !Object.values(held)[0]) stop(`${log} does not say how fast it went`);
+    if (kind.startsWith("faster-") !== /^\s*long prompts are read in 16 bits/m.test(text)) stop(`${log} was ${kind.startsWith("faster-") ? "not " : ""}read with Faster reading`);
     runs.push({ rate, held, pass: r.pass, prompt: r.prompt?.rate });
     console.log(`${version} ${long(word)}, ${kind}: ${rate} tok/s, ${blocks ? `${held.blocks} of ${blocks} blocks` : `${held.vram} experts`} in VRAM${kind === "writing" ? `, ${r.pass} tokens a pass` : ""} (${Math.round((Date.now() - since) / 1000)} s)`);
 }
@@ -94,13 +98,18 @@ const day = new Date(), date = [day.getFullYear(), day.getMonth() + 1, day.getDa
 const best = runs => runs.reduce((a, b) => (b.rate > a.rate ? b : a));
 /** One line a file, as app/numbers.json is written by hand: in the place of the file's own, or behind the last. */
 let text = fs.readFileSync(NUMBERS, "utf8");
+const inLine = row => `{ ${Object.entries(row).map(([k, v]) => `"${k}": ${v !== null && typeof v === "object" ? inLine(v) : JSON.stringify(v)}`).join(", ")} }`;
 for (const word of words) {
-    const g = got.now[word], w = best(g.writing), row = { name: nameOf(word), version: VERSION, date, writing: w.rate, pass: w.pass, prompt: w.prompt, ...w.held, tool: best(g.tool).rate, long: best(g.long).rate };
-    const line = `"${word}": { ${Object.entries(row).map(([k, v]) => `"${k}": ${JSON.stringify(v)}`).join(", ")} }`, own = new RegExp(`"${word}": \\{ "name"[^}]*\\}`);
+    const g = got.now[word], w = reads ? null : best(g.writing), { faster: was, ...kept } = JSON.parse(text).files[word] ?? {};
+    if (reads && !kept.name) stop(`${word} has no numbers without Faster reading yet: measure it whole`);
+    const row = { ...(reads ? kept : { name: nameOf(word), version: VERSION, date, writing: w.rate, pass: w.pass, prompt: w.prompt, ...w.held, tool: best(g.tool).rate, long: best(g.long).rate }),
+        faster: { version: VERSION, date, prompt: g["faster-code"][0].rate, tool: g["faster-tool"][0].rate, long: g["faster-long"][0].rate } };
+    const line = `"${word}": ${inLine(row)}`, own = new RegExp(`(?<=\\n        )"${word}": \\{ "name".*\\}(?=,?\\n)`);
     text = own.test(text) ? text.replace(own, () => line) : text.replace(/ \}(\n    \},\n    "llamacpp")/, (all, rest) => ` },\n        ${line}${rest}`);
 }
 JSON.parse(text);
 fs.writeFileSync(NUMBERS, text);
+if (reads) process.exit(spawnSync(process.execPath, ["docs/numbers.mjs"], { cwd: KEYHOLE, stdio: "inherit" }).status);
 
 const rates = runs => runs.map(r => two(r.rate)).join(", ");
 const rows = words.flatMap(word => (before ? ["now", "before"] : ["now"]).map(s => {

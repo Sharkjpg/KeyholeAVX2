@@ -4,7 +4,7 @@ NemoChonk-Nano-95B-A7B is a mixture-of-experts model by Mistral AI and NVIDIA, p
 weights, of which a token uses some 6.8 billion (the embedding counted whole). It is another architecture (`nemochonk`) than the Qwen models of this engine
 (`qwen4exp`) and has a path of its own through it: `engine/src/nemo.rs` with `nemo/`, and `engine/src/nemo_kernels.rs`
 with `nemo_kernels/`. This page writes the model down as the engine computes it, says what "exact" means for it, where
-its weights lie, how it is checked, and what is not there. It has one mode, exact, and a switch that reads long prompts faster and not exactly ([section 8](#8-what-exact-means-here)).
+its weights lie, how it is checked, and what is not there. It has one mode, exact, and reads long prompts with 16-bit numbers unless that is switched off ([section 8](#8-what-exact-means-here)).
 
 Sections:
 
@@ -281,8 +281,8 @@ A device that takes no SPIR-V from the engine gets the WGSL as it is, and the la
 eleventh expert score within a rounding of each other, another order of sums can pick the other one
 ([section 12](#12-how-it-is-checked) has an example). The engine's own runs do not part so, since all have one order.
 
-**Faster reading is outside all this.** With `KEYHOLE_READ16=1`, the app's switch of that name, off unless set, runs of 128 positions and more are rounded to 16 bits on AMD's matrix units: the products of the fixed weights, the experts that the card computes, and the
-DeltaProduct, which goes by chunks of ten positions. IQ3_XXS then reads 9,790 tokens at 3,277 tokens a second for 1,664, and none of the promises above holds for what such a prompt leaves behind. How far off it is: [modes.md](modes.md#faster-reading-experimental) and
+**Faster reading is outside all this.** With `KEYHOLE_READ16=1`, the app's switch of that name, which is on unless it is switched off, runs of 128 positions and more are rounded to 16 bits on AMD's matrix units: the products of the fixed weights, the experts that the card computes, and the
+DeltaProduct, which goes by chunks of ten positions. IQ3_XXS then reads 9,790 tokens at 3,277 tokens a second for 1,664, and none of the promises above holds for what such a prompt leaves behind. How far off it is: [modes.md](modes.md#faster-reading) and
 [results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29). What is written behind it is computed as ever, from keys, values and states that are a little off.
 
 ## 9. Where everything lies

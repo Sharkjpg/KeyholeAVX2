@@ -214,11 +214,13 @@ export const ADVANCED = {
     saved: { group: "Chat", label: "Keep long chats ready", kind: "bool", default: false, only: ONLY.exact, check: yes("whether long chats are kept ready"),
         says: readySays("A chat of 125,000 tokens came back in 1 second where reading it took 62", true), saysAlone: readySays("A chat of 13,000 tokens came back in an eighth of a second where reading it took 32 seconds"),
         saysWhole: readySays("A chat of 13,000 tokens came back in a tenth of a second where reading it took 36 seconds") },
-    // Prompts in 16 bits on the card's matrix units (engine/src/mma/rounded.rs), or Muse Glimmer's in 8 bits on a card without them (slabs/coarse.rs). `card`: shown where this
-    // PC's card can (pc.mjs, `gpu.fast`), and elsewhere for the starts that need no such card (`any`), with `lacks`; `tag`: said beside its name.
-    fast: { group: "Chat", label: "Faster reading", tag: "experimental", card: "fast", any: ONLY.whole, kind: "bool", default: false, only: ONLY.quick, restart: true, check: yes("faster reading"),
-        saysWhole: "Reads long prompts faster by rounding on the way: an experiment. To 16 bits on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M: on the reference PC, an RX 7900 GRE, 16,384 tokens were read at 1,088 tokens a second, for 379 without it. To 8 bits on every other card that runs this model, which was 45% faster there. All that is written is computed as in exact mode. A reply can be worded otherwise than exact mode words it, since what was read is a little off: behind a prompt of 14,579 tokens the likeliest token was the same at all of 200 places in 16 bits, and at 197 in 8. No loss of quality in our tests (KEYHOLE_READ16).",
-        says: "Reads prompts faster by rounding to 16 bits on the way: an experiment, for AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M. On the reference PC, an RX 7900 GRE, prompts of 2,300 tokens and more went into Qwen4-35B-A3B's UD-IQ4_XS 40 to 49% faster and those of 600 to 1,300 tokens 10 to 31%; NemoChonk-Nano's IQ3_XXS read 5,400 to 60,000 tokens 91 to 97% faster and 1,055 tokens 26%. The other files gained less or as much. Shorter reads, and all that is written, are computed as in exact mode. A reply can be worded otherwise than exact mode words it, since what was read is a little off; our tests found it no worse. If you have another card, measure it on the Benchmark tab with this off and with it on, and share both (KEYHOLE_READ16)." },
+    // Long prompts rounded on the way: to 16 bits on the card's matrix units (engine/src/mma/rounded.rs), or Muse Glimmer's to 8 on a card without them (slabs/coarse.rs). On unless it
+    // is switched off. Up to release 0.1.33 it was the setting `fast`, off by default, and every settings file of then holds that as a value that nobody may have chosen: hence a name of
+    // its own, and that one is no longer read. `card`: shown where this PC's card can (pc.mjs, `gpu.fast`), and elsewhere for the starts that need no such card (`any`).
+    // Where an engine ends before it has done this on a card, the app starts it again without (engine/faster.mjs).
+    faster: { group: "Chat", label: "Faster reading", card: "fast", any: ONLY.whole, kind: "bool", default: true, only: ONLY.quick, restart: true, check: yes("faster reading"),
+        saysWhole: "Long prompts are read up to 2.9 times as fast. With 16-bit numbers on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, and with 8-bit numbers on every other card that runs this model: the reference PC, an RX 7900 GRE, read 16,384 tokens at 1,088 tokens a second in 16 bits, at 548 in 8 and at 379 with this off. No loss of quality in our tests: behind a prompt of 14,579 tokens the likeliest token was the same at all of 200 places in 16 bits, and at 197 in 8. Should the engine end by itself before it has read a long prompt so on this PC, Keyhole starts it again with this off (KEYHOLE_READ16).",
+        says: "Long prompts are read up to 97% faster. With 16-bit numbers on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M. On the reference PC, an RX 7900 GRE, prompts of 2,300 tokens and more go into Qwen4-35B-A3B's UD-IQ4_XS 40 to 49% faster than with this off, and those of 5,400 to 60,000 tokens into NemoChonk-Nano's IQ3_XXS 91 to 97%. No loss of quality in our tests: on long texts Qwen4-35B-A3B's reads came as close to a read in 32 bits as two of those come to each other. Should the engine end by itself before it has read a long prompt so on this PC, Keyhole starts it again with this off (KEYHOLE_READ16)." },
     savedGb: { group: "Chat", label: "Room for them, at most", unit: "GB", min: 2, max: 1000, default: 20, only: ONLY.exact, with: "saved", check: whole(2, 1000, "the room for chats"),
         says: "The most the chats kept ready take on the drive: the ones used longest ago leave first, and 10 GB of the drive always stay free. Taken at once." },
     shed: { group: "Making room", label: "Stale steps leave from", unit: "tokens", min: 0, max: 262144, step: 1024, default: 0, only: ONLY.served, restart: true, check: whole(0, 262144, "the mark"),
@@ -281,8 +283,9 @@ export const spareSet = set => (set.spareGb == null || set.spareGb === ADVANCED.
 
 /** What the launch scripts are given for the settings `set` at a start of the word `word`: variables of their process
  *  (the scripts' switches, docs/setup.md) and flags for the engine after the mode's own, without what that word's engine
- *  does not take (ONLY); with no word, all of them. Each value has passed its setting's check. */
-export function launch(set, word) {
+ *  does not take (ONLY); with no word, all of them. `gpu`: this PC's card (pc.mjs), where it is known: one that cannot read
+ *  faster is not asked to. Each value has passed its setting's check. */
+export function launch(set, word, gpu = null) {
     const s = Object.fromEntries(Object.entries(set).filter(([key]) => takes(ADVANCED[key]?.only, word)));
     s.switches = (set.switches ?? []).filter(sw => takes(SWITCHES.find(known => known.name === sw.name)?.only, word));
     const env = {}, flags = [];
@@ -294,7 +297,7 @@ export function launch(set, word) {
     if (s.presence) env.KEYHOLE_PRESENCE_PENALTY = String(s.presence);
     if (s.repetition != null && s.repetition !== 1) env.KEYHOLE_REPETITION_PENALTY = String(s.repetition);
     if (s.preserve === false) env.KEYHOLE_PRESERVE_THINKING = "0";
-    if (s.fast) env.KEYHOLE_READ16 = "1";
+    if (s.faster && (!gpu || gpu.fast || ONLY.whole.words.includes(word))) env.KEYHOLE_READ16 = "1";
     if (s.head === false || s.headNever === false) env.KEYHOLE_HEAD = "0";
     if (s.vision === false) env.KEYHOLE_VISION = "0";
     if (s.port != null) env.KEYHOLE_PORT = String(s.port);
@@ -313,7 +316,7 @@ export function launch(set, word) {
 /** The advanced settings as the page shows them: everything but the checks; one that only some cards can take (`card`), where this PC's, `gpu`, can, and on another
  *  for the starts that take it on every card (`any`). */
 export const described = gpu => Object.entries(ADVANCED).filter(([, item]) => !item.card || gpu?.[item.card] || item.any)
-    .map(([key, { check, any, ...item }]) => ({ key, ...item, ...(item.card && !gpu?.[item.card] && { only: any, lacks: true }) }));
+    .map(([key, { check, any, ...item }]) => ({ key, ...item, ...(item.card && !gpu?.[item.card] && { only: any }) }));
 
 /** The settings that name a folder or a file of this PC, by `folder`'s and `file`'s checks. */
 const PATHS = ["folder", "models", "lora", "lora35"];

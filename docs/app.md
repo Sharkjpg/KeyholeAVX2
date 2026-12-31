@@ -116,10 +116,7 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
 
 - **What to start.** **Model** lists the model files on this PC by their published names, under their models' names
   (Qwen4-35B-A3B, Qwen4-35B-A3B-Uncensored, Swift-Qwen4-35B-A3B, Qwen3.8-Flash-Next). Under it: the file's size, what its weights are packed
-  in, and the tags **fastest** and **nearest the 8-bit file** ("Defaults from this PC"). Then, for Qwen4-35B-A3B's files
-  in exact mode and NemoChonk-Nano's on a card that can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), and for Muse Glimmer's on any card (in 16 bits on those, in 8 on others), **Faster reading**,
-  marked experimental: a switch that the Settings screen has too, taken at the next start
-  ([modes.md](modes.md#faster-reading-experimental)). Then **Mode**: a switch of the
+  in, and the tags **fastest** and **nearest the 8-bit file** ("Defaults from this PC"). Then **Mode**: a switch of the
   modes the file has (a file of one mode shows its name alone), with a line of what the chosen one does
   ([modes.md](modes.md)); a file or mode for experiments is marked so. Then **Experts**: where the file's experts sit on
   this PC, one bar on one scale, in VRAM (hatched: those a full context's keys and values take back from it), in RAM and
@@ -441,7 +438,7 @@ While a measurement or a tune runs, the top bar says so on every screen.
 
 ### Measure this PC
 
-The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs (four with Faster reading, below) of the
+The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs (four with Faster reading, which is on unless switched off, below) of the
 engine's `run`, the file as the app starts it at a context of 32,768 with this PC's settings (its RAM, its folder, its
 switches; no LoRA adapter): the code prompt's reply of 3,000 tokens after its 1,354 tokens are read, then 1,200 tokens of
 an article read 300 at a time, then a long read: the first 16,384 tokens of the README's long prompt
@@ -450,9 +447,8 @@ units take where they are on. NemoChonk-Nano's test is the same, of as many toke
 the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`); Muse Glimmer's is made in the same way. Up to release 0.1.29 NemoChonk-Nano's wrote
 1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
 too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
-the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. With **Faster reading** switched on
-the line under the tab's name says so, and so does the report, where the engine says at its load that it reads so; on a card that cannot both say
-exact. A result with it is held against none without it. The code prompt is then read in a run of its own, and the reply is written behind the prompt read exactly, so that every PC writes the same text: behind a prompt read in
+the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. The line under the tab's name says whether it is measured with **Faster reading**,
+and so does the report, by what the engine says at its load. A result with it is held against none without it, and the reference PC's prompts beside it were read with it too. The code prompt is then read in a run of its own, and the reply is written behind the prompt read without it, so that every PC writes the same text: behind a prompt read in
 16 bits it is another, and one that repeats itself is written faster, since nearly every draft is kept. Up to release 0.1.32 it was written so, and the writing speed of such a report does not compare ([the record](../results/benchmarks.md#other-pcs)).
 
 An engine that serves is stopped first (the button says so), and the rig is held, as for a
@@ -601,7 +597,7 @@ default and the range that `app/settings.mjs` checks:
 | Asks before commands | yes | yes or no | whether the model asks first when the app opens |
 | MCP servers | none switched on | the app's own list, Claude Code's servers for the folder and its own | a card of its own over the groups: "MCP servers" below |
 | Keep long chats ready (exact modes) | off | on or off | whether what the engine has read of a long chat is kept on the drive ("Long chats kept ready" below; `KEYHOLE_SAVED`) |
-| Faster reading (Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer; experimental) | off | on or off | whether prompts are read in 16 bits, Muse Glimmer's in 8 on a card that cannot, which is faster (`KEYHOLE_READ16`; [modes.md](modes.md#faster-reading-experimental)); listed where this PC's card can do it, for Muse Glimmer on any, and on the Start page under the model too |
+| Faster reading (Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer) | on | on or off | whether long prompts are read in 16 bits, Muse Glimmer's in 8 on a card that cannot, which is faster (`KEYHOLE_READ16`; [modes.md](modes.md#faster-reading)); listed where this PC's card can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), for Muse Glimmer on any |
 | Room for them, at most (while it is on) | 20 GB | 2 to 1,000 GB | what the chats kept ready take on the drive at most (`KEYHOLE_SAVED_GB`) |
 | RAM for experts | this PC's figure | 8 GB to all of the PC's RAM but 4 (28 on a 32 GB PC) | the RAM the engine locks for experts (`KEYHOLE_RAM_GB`; the scripts' own is 24), less where VRAM holds every one |
 | VRAM for experts, at most | all the driver gives | 1 to 16 GB, steps of 0.5 | a cap on the VRAM the experts take (`--vram-gb`) |

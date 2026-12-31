@@ -171,8 +171,8 @@ export function details(app, pick, now = Date.now()) {
 export function cards(app, pick) {
     const s = stand(app, pick), { under, run, figures: f } = s, others = app.bench?.cards?.[pick?.word] ?? [], kept = under ? app.bench.last?.[pick.word]?.got : f?.got;
     const now = key => (under && run?.key === key ? speed(s) : f?.got?.[key] ?? null), mine = { name: "This PC", me: true, writes: now("writing"), reads: now("long") };
-    const listed = others.filter(c => !c.own || !kept).map(c => ({ name: c.card, me: false, writes: c.writes, reads: c.reads })), place = kept?.writing ?? -1;
+    const listed = others.filter(c => !c.own || !kept).map(c => ({ name: c.card, me: false, writes: c.writes, reads: c.reads, plain: !!c.plain })), place = kept?.writing ?? -1;
     const rows = [...listed.filter(c => c.writes >= place), mine, ...listed.filter(c => c.writes < place)], best = key => Math.max(1, ...rows.map(r => r[key] ?? 0)), [writes, reads] = [best("writes"), best("reads")];
-    return { rows: rows.map(r => ({ ...r, writes: or(r.writes, whole), reads: or(r.reads, whole), shares: [100 * (r.writes ?? 0) / writes, 100 * (r.reads ?? 0) / reads] })),
+    return { plain: rows.some(r => r.plain), rows: rows.map(r => ({ ...r, writes: or(r.writes, whole), reads: `${or(r.reads, whole)}${r.plain ? "*" : ""}`, shares: [100 * (r.writes ?? 0) / writes, 100 * (r.reads ?? 0) / reads] })),
         note: !pick ? "What a file gives on other PCs stands here." : pick.own ? "A file of your own: its numbers compare with no other PC's." : !others.length ? "No other card has been measured with this file yet." : "" };
 }

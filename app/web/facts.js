@@ -16,10 +16,6 @@ export function factValue(f) {
     return f.text;
 }
 
-/** The word for the mode that runs, `mode` by the catalog: with Faster reading, which the engine's load says it has, that one, since its prompts are not
- *  read exactly. */
-export const modeWord = (state, mode) => (state.status?.counts?.fast ? "Faster reading" : mode);
-
 /** The engine's state in one word, and the lamp's shape for it: the panel's first row, and the top bar's lamp while the side bar is closed. */
 export function engineState(state) {
     const s = state.status ?? {}, asking = state.chat.items.some(item => item.state === "asking");
@@ -86,7 +82,7 @@ export function facts(state, now = Date.now()) {
     const many = (n, one, more) => `${number(n)} ${n === 1 ? one : more}`;
     const out = [];
     if (ran?.own) out.push({ name: "Mode", text: `${ran.own.name}, a model of one's own, exact (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
-    else if (ran) out.push({ name: "Mode", text: `${F.startOf(state.app, ran.mode) ? `${F.startOf(state.app, ran.mode).file}, ${s.counts?.fast ? "faster reading (experimental)" : F.startOf(state.app, ran.mode).mode.toLowerCase()}` : F.MODES[ran.mode]?.name ?? ran.mode} (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
+    else if (ran) out.push({ name: "Mode", text: `${F.startOf(state.app, ran.mode) ? `${F.startOf(state.app, ran.mode).file}, ${F.startOf(state.app, ran.mode).mode.toLowerCase()}${s.counts?.fast ? ", faster reading" : ""}` : F.MODES[ran.mode]?.name ?? ran.mode} (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
     else if (rows.Mode || rows.Model) out.push({ name: "Mode", text: [rows.Model, rows.Mode].filter(Boolean).join(", ") });
     if (rows.Files) out.push({ name: "Files", text: rows.Files });
     if (held) out.push({ name: "Experts", text: `${number(held.vram)} in VRAM, ${number(held.ram)} in RAM${load.locked ? " (locked)" : " (not locked: Windows may page them out)"}, ${number(held.drive)} on the drive, of ${number(held.all)}; loaded in ${load.seconds.toFixed(1)} s` });

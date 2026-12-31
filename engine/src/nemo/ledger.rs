@@ -166,7 +166,7 @@ pub fn bytes(shape: &Shape, sizes: &Sizes, buf: Buf) -> u64 {
         Chunks if !delta::sixteen::takes(*d) => 0,
         Chunks => delta::sixteen::bytes(*d, rows) / 4,
         HalfZ => pairs(shape, sizes) * m.latent, // two helpings'
-        Halves => rows * shape.dense.max(width).max(d.inner()).max(a.inner()).max(m.ff) / 2,
+        Halves => rows.next_multiple_of(16) * shape.dense.max(width).max(d.inner()).max(a.inner()).max(m.ff) / 2, // whole tiles
         HostIn => rows * host_words(m.latent, m.used),
         HostLogits => logit_rows(sizes) * shape.vocab,
         Logits => SHORT.min(sizes.rows) * shape.vocab,

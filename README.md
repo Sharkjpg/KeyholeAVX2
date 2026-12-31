@@ -23,7 +23,7 @@
 written from scratch in Rust, with an app of its own: the app downloads the model, starts it and lets it work in your
 folder.
 
-- **Fast.** On a 16 GB Radeon with 32 GB of RAM, Qwen4-35B-A3B writes **326 tok/s**.
+- **Fast.** On a 16 GB Radeon with 32 GB of RAM, Qwen4-35B-A3B writes **326 tok/s** and reads **3,065 tok/s**.
 - **Big.** On that PC NemoChonk-Nano, 95 billion weights, writes **183 tok/s**, and Qwen3.8-Flash-Next, 125 billion weights in
   a 102 GB file, **52 tok/s**.
 - **Exact.** In the gates every expert the model picks is the one a 32-bit reference of it picks, and drafting ahead does
@@ -37,15 +37,16 @@ tokens a second (tok/s):
 
 | Model | Writes code | Reads a prompt |
 |---|---:|---:|
-| **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **326 tok/s** | **2,163 tok/s** |
-| **Qwen4-35B-A3B** on an RX 7900 XTX 24 GB<br>UD-IQ4_XS, 32 GB, by [aejii](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) | **419 tok/s** | **2,989 tok/s** |
-| **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **183 tok/s** | **1,648 tok/s** |
-| **Muse-Glimmer-1.5-30B**<br>GSQ-RCO-IQ3_XXS, 13 GB (Not Released yet) | **134 tok/s** | **379 tok/s** |
+| **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **326 tok/s** | **3,065 tok/s** |
+| **Qwen4-35B-A3B** on an RX 7900 XTX 24 GB<br>UD-IQ4_XS, 32 GB, by [aejii](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) | **419 tok/s** | **2,989 tok/s** \* |
+| **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **183 tok/s** | **3,264 tok/s** |
+| **Muse-Glimmer-1.5-30B**<br>GSQ-RCO-IQ3_XXS, 13 GB | **134 tok/s** | **1,086 tok/s** |
 | **Qwen3.8-Flash-Next**<br>IQ4_NL, 102 GB | **52 tok/s** | **196 tok/s** |
 
-Each row is the same test: 3,000 tokens of code written, and a prompt of 16,384 tokens read, Flash-Next's of 1,354. aejii's PC
-has a Ryzen 9 7950X and 64 GB of RAM. Every number is exact output but Flash-Next's, in its default mode; its exact mode
-writes 30 tok/s.
+Each row is the same test: 3,000 tokens of code written, and a prompt of 16,384 tokens read, Flash-Next's of 1,354. Prompts are
+read with [Faster reading](docs/modes.md#faster-reading), which is on by default since 0.1.34 and cost no quality in our tests;
+\* was read without it. aejii's PC has a Ryzen 9 7950X and 64 GB of RAM. All are in exact mode but Flash-Next, in its default
+mode; its exact mode writes 30 tok/s.
 
 **More graphics cards and files: [docs/benchmarks.md](docs/benchmarks.md).**
 
@@ -75,7 +76,7 @@ at 210.8 tok/s and read at 1,096), shown over a [scripted conversation](assets/s
 4. On **Engine**, pick the file, its mode and the folder to work in, and press **Start**. The chat opens in 10 to 25
    seconds.
 
-Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 9070 XT, RX 9070, RX 7900 XTX, RX 7900 GRE,
+Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 9070 XT, RX 9070, RX 7900 XTX, RX 7900 XT, RX 7900 GRE,
 RX 7800 XT, RX 6950 XT, RX 6800, Vega Frontier Edition, RTX 4070, RTX 3090, and on the integrated Radeon 890M, 880M and 740M. From source: [docs/setup.md](docs/setup.md).
 
 ### Linux
@@ -93,14 +94,15 @@ WebKitGTK 4.1 (Ubuntu 24.04, Fedora 40, Debian 13 or newer) and updates itself f
 | **Qwen4-35B-A3B under 4 bits** | for a PC that holds no 4-bit file: unsloth's UD-Q3_K_XL, UD-Q2_K_XL and UD-IQ2_XXS (23 to 31 GB), and ISTA-DASLab's eight GSQ-RCO builds of 2.75 to 4.5 bits a weight (35 to 43 GB with their 8-bit n-gram table) |
 | **Swift-Qwen4-35B-A3B** | ukisai's fine-tune: the same six 4- to 6-bit files and an 8-bit one (32 to 60 GB) |
 | **Qwen4-35B-A3B-Uncensored** | OpenUncensored's 8-bit download and a file with 4-bit experts made from it, and AtomicChat's AD files of 2 to 5 bits: IQ2_XXS, IQ2_XS, IQ3_S, IQ4_XS, Q4_K_M and Q5_K_M (23 to 44 GB) |
-| **NemoChonk-Nano-95B-A7B** | a preview by Mistral AI and NVIDIA with 95 billion weights: unsloth's UD-Q4_K_XL (53 GB) and ISTA-DASLab's five GSQ-RCO files of 2.25 to 3.25 bits a weight (28 to 40 GB), with its drafting head and vision file. IQ3_XXS (37 GB), the one for a 16 GB card and 32 GB of RAM, writes **147 tok/s** on the PC above. Read [its licence](docs/nemochonk.md#1-the-model-and-its-licence) first |
+| **NemoChonk-Nano-95B-A7B** | a preview by Mistral AI and NVIDIA with 95 billion weights: unsloth's UD-Q4_K_XL (53 GB) and ISTA-DASLab's five GSQ-RCO files of 2.25 to 3.25 bits a weight (28 to 40 GB), with its drafting head and vision file. IQ3_XXS (37 GB), the one for a 16 GB card and 32 GB of RAM, writes **183 tok/s** on the PC above. Read [its licence](docs/nemochonk.md#1-the-model-and-its-licence) first |
 | **Qwen3.8-Flash-Next** | IQ4_NL (102 GB), with its drafting head and vision file |
 | **Muse-Glimmer-1.5-30B** | a model by Meta with 28 billion weights and no experts, which belongs on the graphics card: ISTA-DASLab's GSQ-RCO-IQ3_XXS (13 GB) for a card of 16 GB or more, and IQ2_XS (11 GB) for 12 or 8 GB, where a part of it lies in RAM; with its draft model and vision file. IQ3_XXS writes at **134 tok/s** in the Benchmark tab's test on the PC above |
 
-**Exact** mode gives each file's own output. Flash-Next's default, **Never waiting**, keeps the same most likely token
-at 233 to 244 of 249 positions. **Faster reading**, an experiment that is off by default, reads long prompts faster on AMD's
-RX 7000 and RX 9000 cards by rounding to 16 bits: on the PC above 17 to 49% with Qwen4-35B-A3B and 40 to 97% with
-NemoChonk-Nano, and Muse Glimmer's 2.9 times as fast. On other cards Muse Glimmer's go in 8 bits, 45% faster. Every mode: [docs/modes.md](docs/modes.md).
+**Exact** mode computes every expert a token picks. Flash-Next's default, **Never waiting**, keeps the same most likely token
+at 233 to 244 of 249 positions. **Faster reading** is on by default: AMD's RX 7000 and RX 9000 cards read long prompts with
+16-bit numbers, on the PC above 17 to 49% faster with Qwen4-35B-A3B, 40 to 97% with NemoChonk-Nano and 2.9 times as fast with
+Muse Glimmer, which any other card reads 45% faster in 8 bits. We found no loss of quality in our tests, and one switch turns
+it off. Every mode: [docs/modes.md](docs/modes.md).
 
 ## How it works
 

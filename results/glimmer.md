@@ -224,7 +224,7 @@ Through the app with **Keep long chats ready** on (31 December): 12,660 tokens o
 
 ## Prompts, and Faster reading
 
-With the switch, off unless it is set, a long prompt is rounded on its way through the model. AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M round to 16-bit floats and compute on their matrix units; every other card rounds the products' inputs to one byte. `KEYHOLE_READ16_UNITS=0` has the byte on all.
+With the switch, which the app has on unless it is switched off, a long prompt is rounded on its way through the model. AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M round to 16-bit floats and compute on their matrix units; every other card rounds the products' inputs to one byte. `KEYHOLE_READ16_UNITS=0` has the byte on all.
 
 `KEYHOLE_READ16=1 $E run $MODEL $F/glimmer-long-16k.bin --tokens 2 --head $DRAFT --ctx 32768` (and `glimmer-wiki-1200.bin`; without the variable: exact), tokens a second:
 

@@ -78,8 +78,7 @@
 .own-check { display: flex; flex-direction: column; gap: 8px; }
 .own-list { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .own-go { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.modes-row, .start-fast { align-items: start; }
-.start-fast .switch { align-self: flex-start; color: var(--text); }
+.modes-row { align-items: start; }
 .modes-row > span:first-child { padding-top: 5px; } /* on the middle of the switch, 28 pixels tall */
 .file-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: -4px 0 0 70px; }
 /* The mode (screens/engine.js, `picker`): a switch where the file has more than one, the one mode's name where not, and

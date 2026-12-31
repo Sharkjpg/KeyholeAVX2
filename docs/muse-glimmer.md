@@ -3,7 +3,7 @@
 Muse Glimmer 1.5 30B is a model by Meta with 28 billion weights. It has no experts: every token needs every weight but the embedding's, so
 the model belongs on the graphics card whole. It is an architecture of its own (`muse-glimmer`) and has a path of its own through the engine: `engine/src/glimmer.rs`
 with `glimmer/`, its products in `engine/src/slabs.rs` and its other kernels in `engine/src/glimmer_kernels.rs`. This page writes the model down as the engine computes it, says what
-"exact" means for it, where everything lies and how it is checked. It has one mode, exact, and a switch that reads long prompts faster and not exactly ([section 9](#9-faster-reading)).
+"exact" means for it, where everything lies and how it is checked. It has one mode, exact, and reads long prompts with fewer bits unless that is switched off ([section 9](#9-faster-reading)).
 
 - [1. The model and its licence](#1-the-model-and-its-licence)
 - [2. The files](#2-the-files)
@@ -176,13 +176,13 @@ keeps long chats on the drive (`KEYHOLE_SAVED`, the app's **Keep long chats read
 
 ## 9. Faster reading
 
-Off unless set (`KEYHOLE_READ16=1`, the app's switch of that name), and **an experiment**. A long prompt is rounded on its way through the model. What the model writes is computed as ever, from keys and values that are a little off.
+`KEYHOLE_READ16=1`, the app's switch of that name, which is on unless it is switched off. A long prompt is rounded on its way through the model. What the model writes is computed as ever, from keys and values that are a little off.
 
-- **On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M** weights and inputs become 16-bit floats, which the cards' matrix units multiply (`slabs/units.rs`), and the attention goes over the units too (`glimmer_kernels/attention/units.rs`). A prompt goes in runs of 320 positions on an RX 7900 GRE, where exact mode's have 32,
+- **On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M** weights and inputs become 16-bit floats, which the cards' matrix units multiply (`slabs/units.rs`), and the attention goes over the units too (`glimmer_kernels/attention/units.rs`). A prompt goes in runs of 320 positions on an RX 7900 GRE, where they have 32 without it,
   so that a weight is made ready once for many of them. 16,384 tokens were read at 1,088 tokens a second for 379.
 - **On every other card** the products' inputs are rounded to one byte in place of two, in runs of 32 (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. That needs no matrix units. The RX 7900 GRE read the same tokens at 548 so (`KEYHOLE_READ16_UNITS=0`).
 
-It is not exact mode, and none of section 7 holds for what such a prompt leaves behind. In 16 bits a reply of 200 tokens behind that prompt, computed exactly both times, had the same likeliest token at every place, with a KL of 9.3e-6 on average; in one byte, behind 14,579 tokens, at 197 places with 1.8e-3. And 24 made-up facts were hidden in a text of 175,989 tokens,
+None of section 7 is about what such a prompt leaves behind. In 16 bits a reply of 200 tokens behind that prompt had the same likeliest token at every place, with it and without, with a KL of 9.3e-6 on average; in one byte, behind 14,579 tokens, at 197 places with 1.8e-3. And 24 made-up facts were hidden in a text of 175,989 tokens,
 longer than what the card held of it, and each was asked for twice: 48 of 48 answers were right, either way. So we found no loss of quality in our tests. No tasks were scored ([the measurements](../results/glimmer.md#prompts-and-faster-reading)).
 
 ## 10. The chat format and the tokenizer

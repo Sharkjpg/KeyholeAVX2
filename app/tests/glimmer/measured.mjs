@@ -46,7 +46,7 @@ export async function measuredWhole(large, small, draft, home) {
     assert.deepStrictEqual([job.got, job.drafts, job.runs, job.experts], [{ writing: 125.1, pass: 4.64, prompt: 337.2, blocks: 52, tool: 379.6, long: 355.3 }, { passes: 647, made: 4027, kept: 2352 },
         { writing: { load: 6.8, pass: { all: 37.1, drafts: 7.25, model: 29.82, sampling: 0.03 } }, tool: { load: 6.8, pass: null }, long: { load: 6.8, pass: null } }, null]);
     assert.deepStrictEqual([job.verdict, job.report.title.replace(/Keyhole [\d.]+$/, "Keyhole V")], [{ limit: "gpu", line: `${beside(125.1)} The main limit: the GPU itself, with the whole model in its memory.`, change: null }, "Benchmark: AMD Radeon RX 7900 GRE, Muse Glimmer 1.5 GSQ-RCO-IQ3_XXS, Keyhole V"]);
-    for (const line of [`| Writing: the code reply of 3,000 tokens, tok/s | **125.1** | ${as(refs[0].writing)} |`, `| Tokens a pass (the draft model) | **4.64** | ${as(refs[0].pass, 2)} |`, `| A long read, 16,384 tokens, tok/s | **355.3** | ${as(refs[0].long)} |`, `| Blocks in VRAM, of 52 | **52** | ${refs[0].blocks} |`, `, ${large.id}, exact\n`, "\n- Writing, ms a pass: 37.10, of it the drafts 7.25, the model 29.82, the choice of tokens 0.03; 647 passes.\n",
+    for (const line of [`| Writing: the code reply of 3,000 tokens, tok/s | **125.1** | ${as(refs[0].writing)} |`, `| Tokens a pass (the draft model) | **4.64** | ${as(refs[0].pass, 2)} |`, `| A long read, 16,384 tokens, tok/s | **355.3** | ${as(refs[0].long)} |`, `| Blocks in VRAM, of 52 | **52** | ${refs[0].blocks} |`, `, ${large.id}, exact, without Faster reading\n`, "\n- Writing, ms a pass: 37.10, of it the drafts 7.25, the model 29.82, the choice of tokens 0.03; 647 passes.\n",
         "\n- The GPU's memory (16 GB): all 52 blocks of the model; other programs held 0.9 GB before the runs.\n"]) assert.ok(text.includes(line), `${line}\n${text}`);
     silent(text, "the report");
     const tab = seen(WORD);
@@ -74,5 +74,5 @@ export async function measuredWhole(large, small, draft, home) {
     // (of the run that reads the code prompt so for its speed, and of the two that read alone).
     env = { KEYHOLE_READ16: "1" };
     const quick = await measure(WORD, { FAKE_BITS: "8" });
-    assert.ok(quick.fast && / GSQ-RCO-IQ3_XXS, Faster reading, /.test(quick.report.title) && quick.report.text.includes("prompts read in 8 bits, but exactly before the code reply"), quick.report.text);
+    assert.ok(quick.fast && / GSQ-RCO-IQ3_XXS, Faster reading, /.test(quick.report.title) && quick.report.text.includes("exact, with Faster reading: prompts read in 8 bits, but for the one before the code reply"), quick.report.text);
 }

@@ -23,7 +23,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - NemoChonk-Nano's long runs leave the card without a pause between their submissions, the CPU computes some experts while it lays out others, and in runs of 1,024 positions and more an expert's last matrix leaves out the hidden values
   that are 0: IQ3_XXS reads 400 tokens at 832 tok/s for 650, 1,060 at 1,292 for 1,095 and 12,177 at 1,565 for 1,463, the same bits ([how](#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27); `KEYHOLE_RAW_RUNS=0`, `KEYHOLE_ZEROS=0`).
 - A long read's submissions follow one another without a pause, and the expert that every token shares runs beside the others: 1.6% faster, the same bits ([how](#exact-long-reads-16-faster-with-the-same-bits-2026-12-28); `KEYHOLE_READ_ORDERED=0`, `KEYHOLE_SHARED_BESIDE=0`).
-- With `KEYHOLE_READ16=1`, the app's switch **Faster reading** (experimental, off by default), Qwen4-35B-A3B's prompts are read in 16 bits, faster and not exactly: UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 ([how, and how far from exact](#prompts-read-in-16-bits-faster-reading-2026-12-28)).
+- With `KEYHOLE_READ16=1`, the app's switch **Faster reading** (on unless switched off since release 0.1.34), Qwen4-35B-A3B's prompts are read in 16 bits, which is faster: UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 ([how, and how far from exact](#prompts-read-in-16-bits-faster-reading-2026-12-28)).
 - NemoChonk-Nano's too: IQ3_XXS reads a message of 1,055 tokens at 1,769 tok/s for 1,406 and one of 60,405 at 3,097 for 1,608 ([how, and how far from exact](#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
 - For both the matrix units get their inputs by tiles of 16 positions, in subgroups of 32 threads: 8% faster on NemoChonk-Nano's long prompts and 1 to 3% on Qwen4-35B-A3B's than without ([how](#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)).
 - NemoChonk-Nano's long runs give the card the mixers' kernels while it still has others to do: 16,384 tokens 1% faster in exact mode, the same bits, and 3.6% in 16 bits ([how](#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
@@ -4308,7 +4308,7 @@ A pair of pieces of 1,024 positions takes 19.93 ms a layer for 20.25: 1.6% less 
 
 ### Prompts read in 16 bits: Faster reading (2026-12-28)
 
-`KEYHOLE_READ16=1`, off unless set; the app's switch **Faster reading**, an experiment. For Qwen4-35B-A3B on AMD's matrix units. Exact mode is as it was. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
+`KEYHOLE_READ16=1`, off unless set; the app's switch **Faster reading**, an experiment then and on by default since release 0.1.34. For Qwen4-35B-A3B on AMD's matrix units. Exact mode is as it was. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
 
 UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 in exact mode, and one of 2,314 at 3,535 for 2,377. At the end of a long text such a read is about as far from an exact one as two exact ones are from each other.
 
@@ -4459,7 +4459,7 @@ How many layers stay as good as exact, on four texts of 100,000 tokens whose fir
 
 ### NemoChonk-Nano's prompts in 16 bits (2026-12-29)
 
-`KEYHOLE_READ16=1`, off unless set; the app's switch **Faster reading**, an experiment, for this model too. On AMD's matrix units. Exact mode is as it was: `node check.mjs engine` passes, with the model's two gates and their hashes. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
+`KEYHOLE_READ16=1`, off unless set; the app's switch **Faster reading**, an experiment then and on by default since release 0.1.34, for this model too. On AMD's matrix units. Exact mode is as it was: `node check.mjs engine` passes, with the model's two gates and their hashes. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
 
 IQ3_XXS reads a message of 9,790 tokens at 3,021 tok/s for 1,666 in exact mode, one of 1,055 at 1,769 for 1,406. Behind long texts the most likely next token is the exact read's at 99.4% of the positions.
 

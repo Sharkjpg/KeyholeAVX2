@@ -82,13 +82,10 @@ function lede(app) {
     return `${size}: the engine keeps the experts it uses most in VRAM, `
         + (f.fits ? "the others in RAM, so no token reads the drive." : f.nearly ? "nearly all others in RAM, so that a token seldom waits for the drive." : "more in RAM, and reads the rest from the drive when a token picks them.");
 }
-/** What each mode does (`Faster`: exact mode with Faster reading; `Whole`, and `WholeFaster` by the bits it rounds to: that of a model without experts), in a line and no speed (the Engine screen shows the speeds this PC gets). */
+/** What each mode does (`Whole`: that of a model without experts), in a line and no speed (the Engine screen shows the speeds this PC gets). */
 const SAYS = {
-    Exact: "Every expert a token picks is computed: the text is the file's own, the same at every run, and one on the drive is waited for.",
-    Faster: "Every expert a token picks is computed, and one on the drive is waited for. With Faster reading on, long prompts are rounded to 16 bits.",
-    Whole: "Every weight is computed for every token: the text is the file's own.",
-    WholeFaster: "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 16 bits.",
-    WholeFaster8: "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 8 bits.",
+    Exact: "Every expert a token picks is computed, and one on the drive is waited for: nothing is left out.",
+    Whole: "Every weight is computed for every token: nothing is left out.",
     "Never waiting": "A wanted expert that neither VRAM nor RAM holds is stood in for by the best one held, so no token waits for the drive: faster where the drive is read, and the text is a little different from exact.",
 };
 const when = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -223,6 +220,11 @@ const endedNotice = app => el("p", { class: "notice bad", role: "alert", "data-n
 const resetNotice = app => app.reset?.when === "start" && app.reset.list.length > 0 && el("p", { class: "notice warm", "data-name": "reset", role: "status" },
     el("b", {}, "Windows reset the GPU before this start: "), resetWords(app.reset.list), ". The engine's log has a line for each. ",
     el("button", { type: "button", class: "link", "data-name": "reset-seen", onclick: () => post("/api/app/reset-seen") }, "Dismiss"));
+/** Faster reading switched off by the app, since an engine ended with it on before it had read a long prompt so here (app/engine/faster.mjs): why, and the way back. */
+const slowedNotice = app => app.slowed && el("p", { class: "notice warm", "data-name": "slowed", role: "status" }, el("b", {}, "Faster reading is off now. "),
+    "The engine ended by itself with it on, so Keyhole started it again without. Its log's last word: ", el("span", { class: "said-words" }, app.slowed), ". ",
+    el("button", { type: "button", class: "link", "data-name": "slowed-back", onclick: () => keep({ faster: true }) }, "Switch it on again"), " ",
+    el("button", { type: "button", class: "link", "data-name": "slowed-seen", onclick: () => post("/api/app/slowed-seen") }, "Dismiss"));
 /** What was wrong with the settings' file as the app read it, and where it is kept as it was (app/settings.mjs, `trouble`). */
 const troubleNotice = app => app.trouble && el("p", { class: "notice warm", "data-name": "settings-trouble", role: "status" }, app.trouble.says);
 
@@ -230,7 +232,7 @@ const troubleNotice = app => app.trouble && el("p", { class: "notice warm", "dat
  *  chosen keeps the mode's name where it has that mode, else takes its mode for daily use. */
 function picker(app, files, set) {
     const file = files.find(f => f.modes.some(m => m.word === draft.mode)) ?? null, item = (app.models ?? []).find(i => i.id === file?.id);
-    const named = file?.modes.find(m => m.word === draft.mode)?.name, chosen = file?.modes.find(m => m.word === draft.mode) ?? file?.modes[0], quick = file && fastHere(app, chosen.word);
+    const named = file?.modes.find(m => m.word === draft.mode)?.name, chosen = file?.modes.find(m => m.word === draft.mode) ?? file?.modes[0];
     const toFile = id => { const next = files.find(f => f.id === id); set("mode", next.modes.find(m => m.name === named && !m.more)?.word ?? daily(next)); };
     return el("div", { class: "pick" },
         el("label", { class: "field-row" }, el("span", {}, "Model"),
@@ -238,30 +240,17 @@ function picker(app, files, set) {
                 [...new Set(files.map(f => f.family))].map(name => el("optgroup", { label: name },
                     files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, f.id + (f.more ? " (for experiments)" : ""))))))),
         file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, `${gb(item?.size ?? 0)} · ${file.quant}`), tagsOf(app.fits, file.id)),
-        file && fastRow(app, chosen.word),
         // The mode: a switch where the file has more than one, with what the chosen one does under it.
         file && el("div", { class: "field-row modes-row" }, el("span", {}, "Mode"), el("div", { class: "mode-pick", "data-name": "mode" },
             file.modes.length > 1
                 ? el("div", { class: "segments", role: "group", "aria-label": "Mode" }, file.modes.map(m => el("button", { type: "button", "data-name": `mode-${m.word}`, "aria-pressed": String(m.word === chosen.word), onclick: () => set("mode", m.word) },
                     m.name, m.more && el("span", { class: "tag" }, "experimental"))))
                 : el("div", { class: "mode-one" }, el("b", {}, chosen.name), chosen.more && el("span", { class: "tag" }, "experimental"), el("span", { class: "faint small" }, "this file's one mode")),
-            el("p", { class: "mode-says" }, SAYS[(F.dense(chosen.word) ? "Whole" : "") + (quick && app.settings.fast ? quick.lacks ? "Faster8" : "Faster" : F.dense(chosen.word) ? "" : chosen.name)] ?? ""))),
+            el("p", { class: "mode-says" }, SAYS[F.dense(chosen.word) ? "Whole" : chosen.name] ?? ""))),
         file && el("div", { class: "field-row spread-row" }, el("span", {}, F.dense(chosen.word) ? "Memory" : "Experts"), spread(app)),
         file && lacks(app, draft.mode),
         file && better(app, file),
         file && tuneLine(app, draft.mode));
-}
-
-/** The setting Faster reading, where this PC's card can (settings.mjs, `card`) and a start of `word` takes it. */
-const fastHere = (app, word) => (app.schema ?? []).find(i => i.key === "fast" && takes(i, word));
-/** Its switch under the model, said to be an experiment; the Settings screen has it too. */
-function fastRow(app, word) {
-    const item = fastHere(app, word);
-    if (!item) return null;
-    return el("div", { class: "field-row start-fast" }, el("span", {}, "Reading"), el("div", { class: "mode-pick" },
-        el("label", { class: "switch" }, el("input", { type: "checkbox", checked: !!app.settings.fast, "data-name": "start-fast", "aria-describedby": "says-start-fast", onchange: e => keep({ fast: e.target.checked }) }),
-            el("span", {}, item.label), el("span", { class: "tag" }, item.tag)),
-        el("p", { class: "mode-says", id: "says-start-fast" }, `${F.dense(word) && !item.lacks ? "Up to 2.9 times as fast" : `Up to ${F.dense(word) ? 50 : F.exactAlone(word) ? 97 : 49}% faster`}, no quality loss in our tests. `, el("button", { type: "button", class: "link", "data-name": "start-measure", onclick: () => redraw.benchmark(word) }, "Measure your card"), " and share it!")));
 }
 
 /** Where NemoChonk-Nano's chosen file reads the drive for many of its experts and another keeps 99% of the full model in this PC's
@@ -398,7 +387,7 @@ export function drawEngine(root) {
     // typed in, would be taken away by a drawing: while one of the screen's fields has the focus, only a change of the
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
-        JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.own), tuneKey(app), st.status?.served?.tune, st.busy].join("|");
+        JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.slowed, app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.own), tuneKey(app), st.status?.served?.tune, st.busy].join("|");
     const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
     freshen(app); // a tune's progress, in place (screens/tune-line.js)
@@ -411,6 +400,7 @@ export function drawEngine(root) {
             updateNotice(app),
             crashNotice(app),
             troubleNotice(app),
+            slowedNotice(app),
             app.phase === "ended" && endedNotice(app),
             choices(app),
             ownCard(app, draft, again, running(app)),
@@ -427,6 +417,7 @@ export function drawEngine(root) {
         updateNotice(app),
         app.phase === "waiting" && el("p", { class: "notice warm" }, el("b", {}, "Waiting for the rig: "), el("span", { class: "said-words" }, app.holder), ". Two engines do not fit in this PC's memory."),
         resetNotice(app),
+        slowedNotice(app),
         app.stale && changedNotice(app),
         loading && card(F.dense(app.ran?.mode) ? "Where the model will lie" : "Where the experts will sit", null, spread(app)),
         ready && el("div", { class: "kpis" },

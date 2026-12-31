@@ -197,8 +197,8 @@ impl Glimmer {
         };
         let rounds = match (self.rounds, self.sizes.long) {
             (false, _) => "",
-            (_, 0) => "\n  long prompts are read in 8 bits, faster and not exact (KEYHOLE_READ16=1)",
-            _ => "\n  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)",
+            (_, 0) => "\n  long prompts are read in 8 bits, faster (KEYHOLE_READ16=1)",
+            _ => "\n  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)",
         };
         format!("loaded in {seconds:.1} s: {} blocks {place}, keys and values for {} positions{with}{old}{aside}{rounds}", self.shape.blocks.len(), self.ctx())
     }

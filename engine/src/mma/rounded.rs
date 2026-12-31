@@ -126,9 +126,9 @@ pub fn refused() -> bool {
 /// measurement (app/bench.mjs) read it.
 pub fn said(taken: bool) -> &'static str {
     match (taken, refused()) {
-        (true, _) => "  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)",
-        (_, true) => "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for",
-        _ => "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: it is for Qwen4-35B-A3B and NemoChonk-Nano on the matrix units of AMD's RX 7000 and RX 9000 cards and of the Radeon 780M, 880M and 890M",
+        (true, _) => "  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)",
+        (_, true) => "  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for",
+        _ => "  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: it is for Qwen4-35B-A3B and NemoChonk-Nano on the matrix units of AMD's RX 7000 and RX 9000 cards and of the Radeon 780M, 880M and 890M",
     }
 }
 
