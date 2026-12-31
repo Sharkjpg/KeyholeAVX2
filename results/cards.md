@@ -723,7 +723,7 @@ Every kernel on the matrix units that a start of UD-IQ4_XS (35) and one of UD-Q3
 
 ## What the driver does wrong on the RX 9000 cards (2026-12-29)
 
-**Status:** Read from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), on a PC that has another card, and run there by an emulator. The change was not run on an RX 9000 yet.
+**Status:** Read from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), on a PC that has another card, and run there by an emulator. Since then the reporter's RX 9070 has read Qwen4-35B-A3B with Faster reading under that driver on release 0.1.33, without the fault ([issue #80](https://github.com/iTroy0/Keyhole/issues/80)).
 
 **What was reported** ([issue #76](https://github.com/iTroy0/Keyhole/issues/76)): an RX 9070 16 GB under Windows with driver 32.0.32029.2010, Qwen4-35B-A3B-Uncensored with its experts in IQ4_NL, Faster reading on (`KEYHOLE_READ16=1`). The load went well, 2,137 tokens were read, and then no score of the next token was a number. An RX 9070 and an RX 9070 XT
 with driver 32.0.32031.5009 read with the switch on without a fault ([#58](https://github.com/iTroy0/Keyhole/issues/58), [#63](https://github.com/iTroy0/Keyhole/issues/63), [#65](https://github.com/iTroy0/Keyhole/issues/65)).
@@ -766,11 +766,11 @@ rga -s vk-spv-offline -c gfx1201 --isa ISA.txt -a STATISTICS.csv --comp N.spv   
 
 The drivers' own code came from their files (`amdvlk64.dll`), loaded by a small program with `AMDVLK_NULL_GPU=NAVI48:gfx1201` in its environment, through `VK_AMD_shader_info`; that program and the emulator, which knows the 160 or so instructions of these kernels, are not in the repository.
 
-**Not checked:** the change on an RX 9000 with such a driver; older drivers than the two, but for the unit tests of 2026-12-09 and 10.
+**Not checked:** older drivers than the two, but for the unit tests of 2026-12-09 and 10.
 
 ## NemoChonk-Nano's kernels of a read in 16 bits, as an RX 9000 card runs them (2026-12-29)
 
-**Status:** Right numbers from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), run by the emulator of [the section above](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29). Not run on such a card, and no speed.
+**Status:** Right numbers from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), run by the emulator of [the section above](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29). Such cards have run them since, on release 0.1.33 under Windows: 16,384 tokens read at 2,851 a second for the 1,435 of the same RX 9070 XT's exact read (IQ3_XXS, issues [#86](https://github.com/iTroy0/Keyhole/issues/86) and [#66](https://github.com/iTroy0/Keyhole/issues/66)), and at 2,613 for 1,197 on an RX 9070 (IQ2_XXS, issues [#79](https://github.com/iTroy0/Keyhole/issues/79) and [#77](https://github.com/iTroy0/Keyhole/issues/77)).
 
 These cards hold a matrix on their units in another order than the RX 7000 cards, so a kernel that takes a matrix's numbers one by one is written for each of the two orders, and only the RX 7000's had been run. What was run: every kernel that Faster reading gives this model in place of an exact one, for
 its six files, 131 in all, as a load on an RX 9000 has them. Random weights of each packing, 70 positions, experts that 64, 37 and 1 positions picked, the delta rule over 133 and 1,024 positions; the true numbers from the same statements on the CPU. The distances are in shares of the numbers' usual size (their root mean square):
@@ -785,7 +785,7 @@ its six files, 131 in all, as a load on an RX 9000 has them. Random weights of e
 
 The code of both drivers, 32.0.32031.5009 and 32.0.32029.2010, stays within these distances (the older one's delta rule in three heads of 24). No kernel wrote a word beside its own or read outside a buffer.
 
-**Not checked:** the speed; the kernels one after another in a whole prompt, which only a card shows; Linux's driver, whose compiler is another.
+**Not checked:** Linux's driver, whose compiler is another.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 

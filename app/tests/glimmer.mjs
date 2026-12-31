@@ -30,6 +30,7 @@ const box = await scratch("keyhole-glimmer-"), LOADED = "loaded in 8.7 s: 52 blo
 /** The same line of a context longer than the card holds; and of a card with less room than the model takes, which has a part of the context too. */
 const LONG = `${LOADED.replace("131072", "262144")}; those of all but the last 155648 lie in RAM`, MOVED = `${LONG}; 5 of the blocks lie in RAM, 0.8 GB`;
 const FASTER = "  long prompts are read in 8 bits, faster and not exact (KEYHOLE_READ16=1)";
+delete process.env.KEYHOLE_NO_GPU; // for the engine's unit tests alone, set for every job on GitHub: the starts below are held to their variables, one by one
 let host = null, page = null;
 try {
     // 1. The catalog's entries: two files of one part and one mode each, the draft model and the vision file, from one repository at one revision.
