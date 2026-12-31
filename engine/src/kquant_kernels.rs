@@ -354,6 +354,50 @@ pub fn pack(kq: Kq, src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// Writes `src` (whole blocks from block `first` of `total` in a matrix of `kq`) into its places
+/// in VRAM's layout, calling `write(offset, bytes)` for each stretch (`stretches`) and zeroing
+/// each tail's 16-byte padding after the last block. Gives the same bytes as `pack` while holding
+/// only the chunk in RAM.
+pub fn pack_stream(kq: Kq, src: &[u8], first: usize, total: usize, mut write: impl FnMut(u64, &[u8])) {
+    let blocks = src.len() / kq.block_bytes();
+    assert!(src.len() == blocks * kq.block_bytes() && first + blocks <= total, "not whole blocks, or past the matrix");
+    let last = first + blocks == total;
+    if kq == Kq::Mxfp4 {
+        let pad = if last { (total * 8).div_ceil(16) * 16 - total * 8 } else { 0 };
+        let mut codes = vec![0u8; blocks * 128];
+        let mut exponents = vec![0u8; blocks * 8 + pad];
+        if !mx_apart(src, &mut codes, &mut exponents[..blocks * 8]) {
+            panic!("{}", packable(kq, src).unwrap_err());
+        }
+        write((first * 128) as u64, &codes);
+        write((total * 128 + first * 8) as u64, &exponents);
+        return;
+    }
+    match split_of(kq) {
+        None => write((first * kq.block_bytes()) as u64, src),
+        Some(s) => {
+            let body = bytes_of(s.body);
+            let mut bodies = vec![0u8; blocks * body];
+            for (file, b) in src.chunks_exact(kq.block_bytes()).zip(bodies.chunks_exact_mut(body)) {
+                gather(file, s.body, b);
+            }
+            write((first * body) as u64, &bodies);
+            let mut area = total * body;
+            for &(pieces, stride) in s.tails {
+                let pad = if last { (total * stride).div_ceil(16) * 16 - total * stride } else { 0 };
+                let mut tail = vec![0u8; blocks * stride + pad];
+                let own = bytes_of(pieces);
+                for (file, t) in src.chunks_exact(kq.block_bytes()).zip(tail[..blocks * stride].chunks_exact_mut(stride)) {
+                    gather(file, pieces, t);
+                    t[own..].fill(0);
+                }
+                write((area + first * stride) as u64, &tail);
+                area += (total * stride).div_ceil(16) * 16;
+            }
+        }
+    }
+}
+
 /// Whether a load lays the matrices that `turns` allows turned (`turn`): on RDNA3's and RDNA4's cards
 /// (crate::mma::floats::wanted; an RX 7900 GRE measured), where a long piece's product of theirs is the shader's too and not the matrix units', whose kernels
 /// know the file's order alone (`units`: the device has them). KEYHOLE_TURN=0: on none, as before; KEYHOLE_TURN=1: on any
@@ -2664,6 +2708,37 @@ pub fn run_weighted_taken() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pack_stream_matches_pack_for_every_packing() {
+        use super::{pack, pack_stream, vram_bytes};
+        use crate::kquants::Kq;
+        let all = [
+            Kq::Q4k, Kq::Q5k, Kq::Q6k, Kq::Iq4xs, Kq::Q2k, Kq::Q3k, Kq::Q20,
+            Kq::Iq3s, Kq::Iq3xxs, Kq::Iq2xxs, Kq::Iq2xs, Kq::Iq2s, Kq::Iq1s, Kq::Iq1m, Kq::Mxfp4,
+        ];
+        for kq in all {
+            let block = kq.block_bytes();
+            let total = 13;
+            let mut src: Vec<u8> = (0..total * block).map(|i| (i.wrapping_mul(37).wrapping_add(11) & 0xff) as u8).collect();
+            if kq == Kq::Mxfp4 {
+                // MXFP4 requires exponent bytes in 2..=254.
+                for b in (0..src.len()).step_by(17) {
+                    src[b] = 2 + (src[b] % 253);
+                }
+            }
+            let mut whole = vec![0xAAu8; vram_bytes(kq, total, 256)];
+            pack(kq, &src, &mut whole);
+            let mut streamed = vec![0x55u8; whole.len()];
+            let mut first = 0;
+            for count in [5, 5, 3] {
+                pack_stream(kq, &src[first * block..(first + count) * block], first, total, |off, bytes| {
+                    streamed[off as usize..off as usize + bytes.len()].copy_from_slice(bytes);
+                });
+                first += count;
+            }
+            assert_eq!(streamed, whole, "mismatch for {kq:?}");
+        }
+    }
     use super::*;
     use crate::gpu::{bytes, Gpu};
     use crate::kquants::tests::{input, random_blocks};
