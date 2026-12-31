@@ -134,13 +134,15 @@ pub(super) fn ask_for_json(body: &Json, chat: Format, messages: &mut Vec<Message
 }
 
 /// What a request asks for that the engine cannot give and a program would miss in the answer, refused in words that say
-/// what to send instead: several answers, the tokens' probabilities, and functions as they were declared before `tools`.
+/// what to send instead: several answers, and functions as they were declared before `tools`.
 fn cannot(body: &Json) -> Result<(), Refusal> {
     let above = |key: &str, most: f64| body.get(key).and_then(Json::number).is_some_and(|n| n > most);
+    let lp = body.get("logprobs");
     let why = match () {
         _ if above("n", 1.0) => ("n", "n must be 1: the engine writes one answer to a request"),
-        _ if body.get("logprobs") == Some(&Json::Bool(true)) => ("logprobs", "logprobs must be false: the engine does not give the tokens' probabilities"),
-        _ if above("top_logprobs", 0.0) => ("top_logprobs", "top_logprobs must be 0: the engine does not give the tokens' probabilities"),
+        _ if !matches!(lp, None | Some(Json::Null | Json::Bool(_))) => ("logprobs", "logprobs must be true or false"),
+        _ if above("top_logprobs", 0.0) && lp != Some(&Json::Bool(true)) => ("top_logprobs", "top_logprobs needs logprobs: true"),
+        _ if above("top_logprobs", 20.0) => ("top_logprobs", "top_logprobs must be between 0 and 20"),
         _ if body.get("functions").is_some_and(Json::truthy) => ("functions", "functions are not taken: send them as tools ([{\"type\": \"function\", \"function\": {...}}])"),
         _ if body.get("function_call").is_some_and(Json::truthy) => ("function_call", "function_call is not taken: send tools and tool_choice"),
         _ if !matches!(body.get("stream"), None | Some(Json::Null | Json::Bool(_))) => ("stream", "stream must be true or false"),
@@ -347,6 +349,7 @@ pub(super) struct Request {
     pub(super) limit: usize, // tokens to write at most; usize::MAX: none given
     pub(super) stream: bool,
     pub(super) count: bool, // stream_options.include_usage: the usage in a chunk of its own
+    pub(super) logprobs: Option<usize>, // Some(top_logprobs) when chat-completions asks for logprobs: true
     pub(super) calls: Calls,
     pub(super) stops: Vec<String>, // the texts that end the answer (`Stops`)
     pub(super) restart: bool,  // keyhole_restart
@@ -650,6 +653,13 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: Sampling, model
         (None, l) => within("max_tokens", l, |l| l >= 1.0, "at least 1")?,
     };
     let seed = number("seed")?.map_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64, |s| s as u64);
+    let logprobs = match body.get("logprobs") == Some(&Json::Bool(true)) {
+        true => {
+            let top = within("top_logprobs", number("top_logprobs")?, |k| (0.0..=20.0).contains(&k) && k.fract() == 0.0, "a whole number from 0 to 20")?.unwrap_or(0.0);
+            Some(top as usize)
+        }
+        false => None,
+    };
     let calls = Calls::of(body, &tools)?;
     let stops = Stops::of(body).map_err(|(key, why)| refused(key, why))?;
     Ok(Request {
@@ -661,6 +671,7 @@ pub(super) fn request(tok: &Tokenizer, format: Format, sampling: Sampling, model
         limit: limit.map_or(usize::MAX, |l| (l as usize).min(usize::MAX - 1)), // a limit given, however large, is not "none given"
         stream: body.get("stream") == Some(&Json::Bool(true)),
         count: body.get("stream_options").and_then(|o| o.get("include_usage")) == Some(&Json::Bool(true)),
+        logprobs,
         calls,
         stops,
         restart,
