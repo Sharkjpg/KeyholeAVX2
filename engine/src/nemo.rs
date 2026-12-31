@@ -191,6 +191,11 @@ impl Nemo {
     pub fn ram(&self) -> (usize, bool) {
         (self.store.holds_about(), self.store.locked)
     }
+
+    /// How the `loaded in` line describes the expert RAM's lock.
+    pub fn lock_note(&self) -> String {
+        self.store.lock_note()
+    }
 }
 
 /// Whether the file is a model of this architecture.

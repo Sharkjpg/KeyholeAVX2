@@ -34,6 +34,8 @@ export function reader(log, effort, take = null) {
         [/^loaded in [\d.]+ s: \d+ experts in VRAM/, (m, line) => {
             Object.assign(s, { state: "Starting", mode: line.includes("never waits") ? "Never waits for the SSD" : "Exact", head: "off" });
             if (line.includes("NOT locked")) note("RAM is not locked: Windows may page experts out, and replies slow down");
+            const part = /\(([\d.]+) of ([\d.]+) GB locked\)/.exec(line);
+            if (part) note(`RAM is partly locked (${part[1]} of ${part[2]} GB): the rest stays unlocked and may be paged out`);
         }],
         // A model without experts (engine/src/cli/open.rs), in exact mode; it writes with its draft model where the start named one. What RAM has of it and of a long
         // context, the same line says (engine/load.mjs).

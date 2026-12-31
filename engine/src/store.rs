@@ -239,6 +239,29 @@ mod linux_shim {
 }
 #[cfg(target_os = "linux")]
 use linux_shim::*;
+/// Writes one byte of each page in `[at, at + bytes)` using up to 16 threads so pages fault in side by side.
+///
+/// # Safety
+/// The pages are the caller's, committed, and stay so meanwhile.
+unsafe fn touch_pages(at: *mut u8, bytes: usize) {
+    const PIECE: usize = 16 << 20;
+    let (at, next) = (at as usize, std::sync::atomic::AtomicUsize::new(0));
+    let write = || loop {
+        let from = next.fetch_add(PIECE, std::sync::atomic::Ordering::Relaxed);
+        if from >= bytes {
+            return;
+        }
+        for page in (from..bytes.min(from + PIECE)).step_by(PAGE) {
+            // Safety: the caller's page. Volatile, or the compiler leaves out a write that nobody reads.
+            unsafe { ((at + page) as *mut u8).write_volatile(0) };
+        }
+    };
+    match bytes.div_ceil(PIECE).min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(16) {
+        0 | 1 => write(),
+        threads => std::thread::scope(|scope| (0..threads).for_each(|_| _ = scope.spawn(write))),
+    }
+}
+
 /// Locks `bytes` of RAM from `at` on, whole pages that hold nothing anybody needs. Each is written to first: a lock that has to bring pages in
 /// does so one after another, 0.8 us a page, with the process's other calls for memory waiting. Written to, pages come in by several
 /// threads side by side, and the lock finds them there: 23 GB took 0.5 to 0.7 s for 4.3 to 4.6 on a Ryzen 7 7800X3D under Windows 11.
@@ -257,22 +280,71 @@ unsafe fn keep(at: *mut u8, bytes: usize) -> bool {
     if bytes > PIECE && crate::server::park::available().is_some_and(|free| free < bytes as u64) {
         return VirtualLock(at, bytes) != 0;
     }
-    let (at, next) = (at as usize, std::sync::atomic::AtomicUsize::new(0));
-    let write = || loop {
-        let from = next.fetch_add(PIECE, std::sync::atomic::Ordering::Relaxed);
-        if from >= bytes {
-            return;
+    touch_pages(at, bytes);
+    VirtualLock(at, bytes) != 0
+}
+
+/// RAM kept free for other programs when locking expert RAM piece by piece.
+const LOCK_RESERVE: u64 = 2 << 30;
+
+/// Locks as much of `[at, at + bytes)` as the system allows, a piece at a time (64 MiB, stepping down to
+/// 4 MiB once a piece fails, nears `limit`, or would leave less than `reserve` bytes free), returning the
+/// locked prefix length from `at`. On Linux `libc::mlock` is called directly so the expected boundary
+/// failure does not emit the whole-store warning.
+///
+/// # Safety
+/// The pages are the caller's, committed, and stay so meanwhile.
+unsafe fn lock_pieces(at: *mut u8, bytes: usize, limit: Option<u64>, reserve: u64) -> usize {
+    const LARGE: usize = 64 << 20;
+    const SMALL: usize = 4 << 20;
+    let mut locked = 0usize;
+    let mut step = LARGE;
+    while locked < bytes {
+        let want = (bytes - locked).min(step) / PAGE * PAGE;
+        if want == 0 {
+            break;
         }
-        for page in (from..bytes.min(from + PIECE)).step_by(PAGE) {
-            // Safety: the caller's page. Volatile, or the compiler leaves out a write that nobody reads.
-            unsafe { ((at + page) as *mut u8).write_volatile(0) };
+        if limit.is_some_and(|l| (locked + want) as u64 > l) {
+            if step > SMALL {
+                step = SMALL;
+                continue;
+            }
+            break;
         }
-    };
-    match bytes.div_ceil(PIECE).min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(16) {
-        0 | 1 => write(),
-        threads => std::thread::scope(|scope| (0..threads).for_each(|_| _ = scope.spawn(write))),
+        if reserve > 0 && crate::server::park::available().is_some_and(|free| free < reserve.saturating_add(want as u64)) {
+            if step > SMALL {
+                step = SMALL;
+                continue;
+            }
+            break;
+        }
+        let ptr = at.add(locked);
+        #[cfg(windows)]
+        let ok = SetProcessWorkingSetSize(GetCurrentProcess(), locked + want + (1 << 30), bytes + (2 << 30)) != 0 && keep(ptr, want);
+        #[cfg(target_os = "linux")]
+        let ok = {
+            if want <= 16 << 20 || crate::server::park::available().is_none_or(|free| free >= reserve.saturating_add(want as u64)) {
+                touch_pages(ptr, want);
+            }
+            libc::mlock(ptr as *const libc::c_void, want) == 0
+        };
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let ok = keep(ptr, want);
+        if ok {
+            locked += want;
+        } else {
+            #[cfg(windows)]
+            {
+                SetProcessWorkingSetSize(GetCurrentProcess(), locked + (1 << 30), bytes + (2 << 30));
+            }
+            if step > SMALL {
+                step = SMALL;
+            } else {
+                break;
+            }
+        }
     }
-    VirtualLock(at as *mut u8, bytes) != 0
+    locked
 }
 
 /// Windows' `seek_read` on Linux: `read_at`, the same for these callers (the cursor's move is not relied on).
@@ -326,7 +398,7 @@ pub(crate) fn write_unbuffered(path: &Path) -> io::Result<File> {
 pub struct Holder {
     ram: usize, // the store's first byte
     all: usize, // its bytes
-    locked: bool,
+    locked_bytes: usize, // bytes of [0, locked_bytes) kept by the lock (or driver)
 }
 
 impl Holder {
@@ -340,11 +412,11 @@ impl Holder {
     /// asked; a store that is not locked has nothing to do. The store's `locked` still says that
     /// the RAM is kept in place: by the lock, or by the driver.
     pub fn holds(&self, before: usize, bytes: usize) -> bool {
-        if !self.locked {
+        if self.locked_bytes == 0 {
             return true;
         }
-        let (all, ram) = (self.all, self.ram as *mut u8);
-        let (before, bytes) = (before.min(all), bytes.min(all));
+        let (all, held, ram) = (self.all, self.locked_bytes.min(self.all), self.ram as *mut u8);
+        let (before, bytes) = (before.min(held), bytes.min(held));
         // Only the working set's least moves: its most stays where `open` set it. Lowered with the
         // least, Windows took the process's other pages from it while a read ran beside the
         // driver's taking, and the read lost 6.4% (results/reading.md, "The scratch's RAM taken
@@ -352,8 +424,8 @@ impl Holder {
         let set = |locked: usize| unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), locked + (1 << 30), all + (2 << 30)) != 0 };
         // Safety: inside the store's own allocation, which lives while this is used.
         match bytes.cmp(&before) {
-            std::cmp::Ordering::Greater => (unsafe { VirtualUnlock(ram.add(before), bytes - before) != 0 }) && set(all - bytes),
-            std::cmp::Ordering::Less => set(all - bytes) && unsafe { VirtualLock(ram.add(bytes), before - bytes) != 0 },
+            std::cmp::Ordering::Greater => (unsafe { VirtualUnlock(ram.add(before), bytes - before) != 0 }) && set(held - bytes),
+            std::cmp::Ordering::Less => set(held - bytes) && unsafe { VirtualLock(ram.add(bytes), before - bytes) != 0 },
             std::cmp::Ordering::Equal => true,
         }
     }
@@ -397,6 +469,7 @@ pub struct Store {
     ram: *mut u8,
     pub slots: usize,   // experts RAM holds
     pub locked: bool,   // whether Windows agreed to keep them from being paged out
+    locked_bytes: usize, // prefix bytes of `ram` locked when slots keep whole regions (`rooms` empty)
     slot_of: Vec<u32>,  // expert -> slot
     owner: Vec<u32>,    // slot -> expert
     used: Vec<u64>,     // slot -> when it was last used
@@ -665,20 +738,17 @@ impl Store {
         let lock = |ram: *mut u8, size: usize| unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), size + (1 << 30), size + (2 << 30)) != 0 && keep(ram, size) };
         let release = |ram: *mut u8| unsafe { VirtualFree(ram, 0, 0x8000) }; // MEM_RELEASE: the whole allocation
         let (mut ram, mut slots, mut size) = room(ram_bytes)?;
-        // On Linux the lock's bound is known first (RLIMIT_MEMLOCK, 8 MiB unless raised): where even
-        // the least room `smaller` would take is past it, no retry can lock anything, so none is made
-        // and the store goes on unlocked, said in the load's line. Where the bound allows less room,
-        // the asking and shrinking below run as on Windows.
+        // On Linux the lock's bound is known first (RLIMIT_MEMLOCK, 8 MiB unless raised): where it is
+        // under the store's size, no whole-buffer lock can succeed, so skip the retries and shrinking
+        // and lock piece by piece instead when the store keeps whole slots. On Windows (or Linux where
+        // the limit allowed the whole store but memory was tight), retry for up to 10 s, try less room,
+        // and only then fall back to piece-by-piece locking of the full allocation.
         #[cfg(target_os = "linux")]
-        let worth_asking = match memlock_limit() {
-            Some(limit) if limit < (ram_bytes / 4 * 3) as u64 => {
-                eprintln!("the expert RAM is not locked: RLIMIT_MEMLOCK allows {:.1} GB and the store asked for {:.1} GB. Raise it (ulimit -l, or LimitMEMLOCK in a systemd unit) to lock it.", limit as f64 / 1e9, ram_bytes as f64 / 1e9);
-                false
-            }
-            _ => true,
-        };
+        let limit = memlock_limit();
         #[cfg(not(target_os = "linux"))]
-        let worth_asking = true;
+        let limit: Option<u64> = None;
+        let under_limit = limit.is_some_and(|l| l < size as u64);
+        let worth_asking = !under_limit;
         let asked = Instant::now();
         let mut locked = worth_asking && lock(ram, size);
         let at_once = locked;
@@ -703,6 +773,31 @@ impl Store {
         } else if locked && !at_once {
             // Said only when the load was not the usual one: counts and seconds, as everything this engine prints.
             println!("  RAM: {:.1} GB locked of the {:.1} asked for, after {:.1} s of asking: the PC had no more free at first", size as f64 / 1e9, ram_bytes as f64 / 1e9, asked.elapsed().as_secs_f64());
+        }
+        let mut locked_bytes = if locked && !own { size } else { 0 };
+        if !locked && !own {
+            let min_useful = (64 << 20).min(size);
+            let try_pieces = limit.is_none_or(|l| l >= min_useful as u64);
+            if try_pieces {
+                let got = unsafe { lock_pieces(ram, size, limit, LOCK_RESERVE) };
+                if got >= min_useful {
+                    locked = true;
+                    locked_bytes = got;
+                    if let Some(l) = limit.filter(|_| under_limit) {
+                        println!("  RAM: {:.2} of {:.2} GB locked piece by piece (RLIMIT_MEMLOCK allows {:.2} GB); the rest stays unlocked", got as f64 / 1e9, size as f64 / 1e9, l as f64 / 1e9);
+                    } else {
+                        println!("  RAM: {:.2} of {:.2} GB locked piece by piece (2 GB kept free); the rest stays unlocked", got as f64 / 1e9, size as f64 / 1e9);
+                    }
+                } else if got > 0 {
+                    unsafe { VirtualUnlock(ram, got) };
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if !locked && under_limit {
+            if let Some(l) = limit {
+                eprintln!("the expert RAM is not locked: RLIMIT_MEMLOCK allows {:.1} GB and the store asked for {:.1} GB. Raise it (ulimit -l, or LimitMEMLOCK in a systemd unit) to lock it.", l as f64 / 1e9, ram_bytes as f64 / 1e9);
+            }
         }
         // Each expert at its own size: what was taken and locked above was the trial of that much RAM, as for any
         // store. It goes back, and the store takes the addresses of its slots alone (Windows: reserved, nothing
@@ -755,6 +850,7 @@ impl Store {
             ram,
             slots,
             locked,
+            locked_bytes,
             slot_of: vec![NONE; layers * experts],
             owner: vec![NONE; slots],
             used: vec![0; slots],
@@ -806,12 +902,17 @@ impl Store {
         unsafe {
             if self.rooms.is_empty() {
                 if self.locked {
-                    VirtualUnlock(self.ram.add(kept), all - kept);
+                    let was_locked = self.locked_bytes.min(all);
+                    if was_locked > kept {
+                        VirtualUnlock(self.ram.add(kept), was_locked - kept);
+                    }
+                    self.locked_bytes = was_locked.min(kept);
                 }
                 VirtualFree(self.ram.add(kept), all - kept, 0x4000); // the pages go back, the addresses stay
             }
             if self.locked {
-                SetProcessWorkingSetSize(GetCurrentProcess(), kept + (1 << 30), all + (2 << 30));
+                let keep_locked = if self.rooms.is_empty() { self.locked_bytes } else { kept };
+                SetProcessWorkingSetSize(GetCurrentProcess(), keep_locked + (1 << 30), all + (2 << 30));
             }
         }
         self.slots = slots;
@@ -885,7 +986,20 @@ impl Store {
     /// What moves the store's lock off RAM the GPU's driver takes (`Holder::holds`), for the
     /// thread that has the driver take it (qwen4/direct.rs).
     pub fn holder(&self) -> Holder {
-        Holder { ram: self.ram as usize, all: self.slots * self.slot_bytes(), locked: self.locked }
+        Holder { ram: self.ram as usize, all: self.slots * self.slot_bytes(), locked_bytes: if self.locked { self.locked_bytes } else { 0 } }
+    }
+
+    /// How the `loaded in` line describes the store's lock: full, partial (with locked and total GB), or unlocked.
+    pub fn lock_note(&self) -> String {
+        if !self.locked {
+            return " (NOT locked)".into();
+        }
+        let total = self.slots * self.slot_bytes();
+        if self.rooms.is_empty() && self.locked_bytes < total {
+            format!(" ({:.2} of {:.2} GB locked)", self.locked_bytes as f64 / 1e9, total as f64 / 1e9)
+        } else {
+            " (locked)".into()
+        }
     }
 
     /// Bytes that an expert of layer `l` takes of RAM: its own pages where slots keep no more, else a slot's.

@@ -828,7 +828,12 @@ impl Store {
             self.empty(slot)?;
             // Safety: the slot's own pages; it holds no expert, and no read, copy or work of the GPU's has business there.
             unsafe {
-                VirtualUnlock(self.ram.add(slot * one), one);
+                if self.locked {
+                    let part = self.locked_bytes.saturating_sub(slot * one).min(one);
+                    if part > 0 {
+                        VirtualUnlock(self.ram.add(slot * one), part);
+                    }
+                }
                 VirtualFree(self.ram.add(slot * one), one, 0x4000); // decommit: the pages go back, the addresses stay
             }
             self.pinned[slot] = true;
@@ -851,7 +856,8 @@ impl Store {
             // Safety: the slot's own pages, which `lend` gave back.
             let there = unsafe {
                 let at = self.ram.add(slot as usize * one);
-                let there = !VirtualAlloc(at, one, 0x1000, 4).is_null() && (!self.locked || keep(at, one));
+                let part = if self.locked { self.locked_bytes.saturating_sub(slot as usize * one).min(one) } else { 0 };
+                let there = !VirtualAlloc(at, one, 0x1000, 4).is_null() && (part == 0 || keep(at, part));
                 if !there {
                     VirtualFree(at, one, 0x4000);
                 }
@@ -871,7 +877,13 @@ impl Store {
     fn working_set(&self, lent: usize) {
         if self.locked {
             let (all, one) = (self.slots * self.slot_bytes(), self.slot_bytes());
-            unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), all - lent * one + (1 << 30), all + (2 << 30)) };
+            let (held, lent_locked) = if self.rooms.is_empty() {
+                let away = if lent == 0 { 0 } else { self.lent.iter().map(|&s| self.locked_bytes.saturating_sub(s as usize * one).min(one)).sum::<usize>() };
+                (self.locked_bytes, away)
+            } else {
+                (all, lent * one)
+            };
+            unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), held.saturating_sub(lent_locked) + (1 << 30), all + (2 << 30)) };
         }
     }
 
