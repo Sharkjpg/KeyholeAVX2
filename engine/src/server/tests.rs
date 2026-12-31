@@ -392,8 +392,8 @@ fn what_the_engine_cannot_give_is_refused_by_name() {
     let reply = "Hm.\n</think>\n\nHello.";
     for (more, param) in [
         (r#", "n": 2"#, "n"),
-        (r#", "logprobs": true"#, "logprobs"),
         (r#", "logprobs": false, "top_logprobs": 3"#, "top_logprobs"),
+        (r#", "logprobs": true, "top_logprobs": 21"#, "top_logprobs"),
         (r#", "functions": [{"name": "f", "parameters": {}}]"#, "functions"),
         (r#", "function_call": {"name": "f"}"#, "function_call"),
         (r#", "stream": "true""#, "stream"),
@@ -405,6 +405,41 @@ fn what_the_engine_cannot_give_is_refused_by_name() {
         let said = s.message(reply, more);
         assert_eq!((said.status, said.get("type").as_str(), said.get("error.type").as_str()), (400, r#""error""#, r#""invalid_request_error""#), "{said:?}");
     }
+    // The Messages API still refuses logprobs: true.
+    let lp_msg = s.message(reply, r#", "logprobs": true"#);
+    assert_eq!((lp_msg.status, lp_msg.get("type").as_str(), lp_msg.get("error.type").as_str()), (400, r#""error""#, r#""invalid_request_error""#), "{lp_msg:?}");
+    // Chat completions returns logprobs and top_logprobs when requested (full f64 log-softmax).
+    let lp_chat = s.chat(reply, r#", "logprobs": true, "top_logprobs": 2"#);
+    assert_eq!(lp_chat.status, 200, "{lp_chat:?}");
+    assert_eq!(lp_chat.get("choices.0.message.content"), r#""Hello.""#);
+    assert_eq!(lp_chat.get("choices.0.logprobs.refusal"), "null");
+    let first_lp = lp_chat.json();
+    let entries = match first_lp.get("choices").and_then(|c| match c { Json::Array(a) => a.first(), _ => None }).and_then(|c| c.get("logprobs")).and_then(|l| l.get("content")) {
+        Some(Json::Array(a)) => a.clone(),
+        other => panic!("missing logprobs.content: {other:?}"),
+    };
+    assert!(!entries.is_empty(), "expected token logprob entries");
+    let joined: String = entries.iter().filter_map(|e| e.get("token")).filter_map(|t| match t { Json::String(s) => Some(s.as_str()), _ => None }).collect();
+    assert_eq!(joined, "Hello.", "logprobs.content must list only answer tokens, not thinking");
+    let top_len = match entries[0].get("top_logprobs") { Some(Json::Array(a)) => a.len(), _ => 0 };
+    assert_eq!(top_len, 2, "expected 2 top_logprobs entries: {entries:?}");
+    let lp_val = entries[0].get("logprob").and_then(Json::number).expect("numeric logprob");
+    assert!(lp_val <= 0.0 && lp_val.is_finite(), "invalid logprob {lp_val}");
+    // A thinking-only reply with a tool call leaves logprobs.content empty.
+    let lp_call = s.chat("Hm.\n</think>\n\n<tool_call>\n<function=Read>\n<parameter=path>\na.rs\n</parameter>\n</function>\n</tool_call>", r#", "tools": [{"type": "function", "function": {"name": "Read", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}], "logprobs": true, "top_logprobs": 1"#);
+    assert_eq!(lp_call.status, 200, "{lp_call:?}");
+    assert_eq!(lp_call.get("choices.0.logprobs.content"), "[]");
+    // Streaming attaches only answer tokens' logprobs on the final chunk.
+    let lp_stream = s.chat(reply, r#", "stream": true, "logprobs": true, "top_logprobs": 1"#);
+    let events = lp_stream.events();
+    let last_data = events.iter().rev().find(|(_, d)| d != "[DONE]").expect("final chunk");
+    let last_json = Json::parse(last_data.1.trim()).expect("chunk json");
+    let s_entries = match last_json.get("choices").and_then(|c| match c { Json::Array(a) => a.first(), _ => None }).and_then(|c| c.get("logprobs")).and_then(|l| l.get("content")) {
+        Some(Json::Array(a)) => a.clone(),
+        other => panic!("missing streamed logprobs.content: {other:?}"),
+    };
+    let s_joined: String = s_entries.iter().filter_map(|e| e.get("token")).filter_map(|t| match t { Json::String(s) => Some(s.as_str()), _ => None }).collect();
+    assert_eq!(s_joined, "Hello.", "streamed logprobs.content must list only answer tokens");
     let nothing = r#", "n": 1, "logprobs": false, "top_logprobs": 0, "functions": [], "function_call": null, "stream": null, "stop": null, "tool_choice": null, "response_format": null, "stream_options": null"#;
     assert_eq!(s.chat(reply, nothing).get("choices.0.message.content"), r#""Hello.""#);
     // What it leaves out is answered without: Claude Code sends some of it by itself.

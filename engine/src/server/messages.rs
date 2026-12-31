@@ -98,6 +98,13 @@ impl Server {
             Err(Some((kind, message))) => return refuse(kind, message.into()),
             Err(None) => return Ok(()), // the client has gone
         };
+        // The Messages API has no token log-probabilities.
+        if body.get("logprobs") == Some(&Json::Bool(true)) {
+            return refuse(Refused::Field { name: "logprobs" }, Refusal::from("logprobs must be false: the Messages API does not give the tokens' probabilities".to_string()).of("logprobs"));
+        }
+        if body.get("top_logprobs").and_then(Json::number).is_some_and(|n| n > 0.0) {
+            return refuse(Refused::Field { name: "top_logprobs" }, Refusal::from("top_logprobs must be 0: the Messages API does not give the tokens' probabilities".to_string()).of("top_logprobs"));
+        }
         // A picture's tokens are the prompt's like any others: a conversation with more of them than the
         // context has room for is refused in the same words, before any picture is encoded.
         let t1 = std::time::Instant::now();

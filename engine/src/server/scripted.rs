@@ -48,6 +48,7 @@ pub struct Scripted {
     held: Vec<u32>,          // the tokens run
     says: VecDeque<u32>,     // what it writes from here on
     passes: usize,           // of the reply it writes
+    whole: bool,             // true when `looking(None)` asks for full logits
 }
 
 impl Scripted {
@@ -58,7 +59,7 @@ impl Scripted {
             (None, Some(end)) => (None, None, end),
             (None, None) => (Some(tok.special("<tool_call>")), Some(tok.special("</tool_call>")), tok.special("<|im_end|>")),
         };
-        Scripted { ctx, script, words: g.tokens.clone(), tok, call, closed, end, held: vec![], says: VecDeque::new(), passes: 0 }
+        Scripted { ctx, script, words: g.tokens.clone(), tok, call, closed, end, held: vec![], says: VecDeque::new(), passes: 0, whole: false }
     }
 
     /// The text it was told to write: the last between `«` and `»` in what it holds.
@@ -146,7 +147,13 @@ impl Model for Scripted {
             self.script.written.fetch_add(1, Relaxed);
             self.wrote(token);
             let weighed = self.weighs();
-            let (next, on) = pick(Row { logits: &[], few: Some(&weighed) }, None);
+            let (next, on) = if self.whole {
+                let mut logits = vec![f32::NEG_INFINITY; self.vocab()];
+                weighed.iter().rev().for_each(|&(t, l)| logits[t as usize] = l);
+                pick(Row { logits: &logits, few: None }, None)
+            } else {
+                pick(Row { logits: &[], few: Some(&weighed) }, None)
+            };
             token = next;
             if !on || next != weighed[0].0 {
                 break;
@@ -172,6 +179,10 @@ impl Model for Scripted {
     }
 
     fn pin(&mut self, _stay: Stay) {}
+
+    fn looking(&mut self, reach: Option<f64>) {
+        self.whole = reach.is_none();
+    }
 
     /// It takes NemoChonk-Nano's pictures and Muse Glimmer's, of a width that suits a small file, and does not look at them.
     fn pictures(&self) -> Option<(usize, u32)> {
