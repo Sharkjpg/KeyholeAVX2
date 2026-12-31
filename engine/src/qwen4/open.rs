@@ -2649,7 +2649,7 @@ impl Qwen4 {
         };
         let run_experts = run_kernels.map(|kernels| {
             let on = super::run_experts::On { params: &params, routed: &routed, hm: &hm, act_experts: &act_experts, g_up: &g_up, downs: &n, mix: &moe_gpu, hot: &hot_buffers };
-            super::run_experts::RunExperts::new(&gpu, &pipes, &kernels, on, d, used)
+            super::run_experts::RunExperts::new(&gpu, &pipes, &kernels, on, d, ff, used)
         });
         // KEYHOLE_PAIRS: a pair's second piece's runs, each bound to its own rows where it has
         // them, its picks through the layer's part of the mask as above (`Pair`, pairs.rs). Its x
