@@ -150,12 +150,11 @@ pub struct Card {
     beside: Event,
 }
 
-/// Whether the card has an engine of its own for copies that go beside a run (`Exec::aside`), or why the queue makes them. Tried on Windows
-/// alone; an integrated GPU's experts are in the PC's RAM wherever they lie, and the engine would take from the processor what it reads.
+/// Whether the card has an engine of its own for copies that go beside a run (`Exec::aside`), or why the queue makes them.
+/// An integrated GPU's experts are in the PC's RAM wherever they lie, and the engine would take from the processor what it reads.
 pub(super) fn copies_apart(gpu: &Gpu) -> Result<(), &'static str> {
     match gpu.dma {
         _ if gpu.integrated => Err("this GPU's memory is the PC's RAM"),
-        _ if !cfg!(windows) => Err("a copy engine is used on Windows alone"),
         None => Err("this card has no copy engine, or KEYHOLE_DMA is 0"),
         Some(_) => Ok(()),
     }
