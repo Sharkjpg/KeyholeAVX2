@@ -1658,18 +1658,20 @@ impl Gpu {
     /// A GPU that has not set it after `gpu_wait_limit` (30 s) has had the submission ended under it: amdgpu resets a
     /// queue whose work runs 10 s ("ring gfx_0.0.0 timeout") without always losing the device, and the event is then never
     /// set. The process ends with a line that says so (`stop::fatal`), where before it spun on this event until it was killed.
+    #[track_caller]
     pub fn wait_for_gpu(&self, event: vk::Event) {
         // A lost device (the driver reset the GPU) ends the process with a line that says so (`stop::fatal`), off the
         // loop's own path; so does an event not set for `gpu_wait_limit`, where amdgpu reset the ring without losing the device.
+        let caller = std::panic::Location::caller();
         let mut spins = 0u32;
         let mut since: Option<Instant> = None;
-        while !unsafe { self.raw.get_event_status(event) }.unwrap_or_else(|e| stop::fatal("reading an event", e)) {
+        while !unsafe { self.raw.get_event_status(event) }.unwrap_or_else(|e| stop::fatal(&format!("reading an event at {caller}"), e)) {
             std::hint::spin_loop();
             spins = spins.wrapping_add(1);
             if spins % (1 << 16) == 0 {
                 let began = *since.get_or_insert_with(Instant::now);
                 if began.elapsed() > gpu_wait_limit() && !stop::stopping() {
-                    stop::fatal(&format!("waiting {:.0} s for an event, most likely after a reset of the GPU (`journalctl -k` says \"ring ... timeout\"; KEYHOLE_GPU_WAIT_S sets the wait)", began.elapsed().as_secs_f64()), vk::Result::TIMEOUT);
+                    stop::fatal(&format!("waiting {:.0} s for an event at {caller} ({:#x}), most likely after a reset of the GPU (`journalctl -k` says \"ring ... timeout\"; KEYHOLE_GPU_WAIT_S sets the wait)", began.elapsed().as_secs_f64(), vk::Handle::as_raw(event)), vk::Result::TIMEOUT);
                 }
             }
         }
