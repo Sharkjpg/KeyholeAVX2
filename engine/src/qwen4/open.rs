@@ -29,11 +29,97 @@ pub(super) fn load(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String], typ: 
     load_lying(g, file, gpu, names, typ, None)
 }
 
+/// Streams a single large tensor directly from `file` into a VRAM buffer in chunks of ~16 MiB so
+/// neither the full raw tensor nor the full packed copy sits in RAM at once.
+fn load_stream(g: &Gguf, file: &mut File, gpu: &Gpu, name: &str, typ: u32) -> io::Result<Option<Buffer>> {
+    const CHUNK: usize = 16 << 20;
+    if g.lora.is_some() || g.converted.contains_key(name) || g.promoted.contains_key(name) {
+        return Ok(None);
+    }
+    let t = g.stored(name, typ)?;
+    let total_bytes = t.bytes();
+    if total_bytes <= 32 << 20 {
+        return Ok(None);
+    }
+    let kq = crate::kquants::Kq::of(typ);
+    let plain_split = match typ {
+        gguf::Q8_0 => Some((2usize, 32usize)),
+        gguf::IQ4_NL | gguf::Q4_0 => Some((2, 16)),
+        _ => None,
+    };
+    if plain_split.is_none() && kq.is_none() && !matches!(typ, gguf::F32 | gguf::BF16) {
+        return Ok(None);
+    }
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: tensor {name}: {e}", t.file.display()));
+    let mut own = match g.taken.contains(name) {
+        true => Some(File::open(&t.file).map_err(named)?),
+        false => None,
+    };
+    let reader = own.as_mut().unwrap_or(file);
+    reader.seek(SeekFrom::Start(t.offset)).map_err(named)?;
+    if let Some((head, body)) = plain_split {
+        let block = head + body;
+        let total = total_bytes / block;
+        if total % 2 != 0 {
+            return Ok(None);
+        }
+        // Multiple of 8 blocks keeps every chunk's head/body offset and size 16-byte aligned for write_buffer.
+        let per = (CHUNK / block / 8 * 8).max(8);
+        let buffer = gpu.storage(total_bytes as u64);
+        let mut raw = vec![0u8; per * block];
+        let mut bodies = vec![0u8; per * body];
+        let mut heads = vec![0u8; per * head];
+        let mut done = 0;
+        while done < total {
+            let n = per.min(total - done);
+            reader.read_exact(&mut raw[..n * block]).map_err(named)?;
+            kernels::split_into(&raw[..n * block], &mut bodies[..n * body], &mut heads[..n * head], head, body);
+            gpu.load(&buffer, (done * body) as u64, &bodies[..n * body]);
+            gpu.load(&buffer, (total * body + done * head) as u64, &heads[..n * head]);
+            done += n;
+        }
+        return Ok(Some(buffer));
+    }
+    if let Some(kq) = kq {
+        let block = kq.block_bytes();
+        let total = total_bytes / block;
+        // Multiple of 8 blocks keeps every body/tail chunk offset and size 16-byte aligned for write_buffer.
+        let per = (CHUNK / block / 8 * 8).max(8);
+        let buffer = gpu.storage(crate::kquant_kernels::vram_bytes(kq, total, 256) as u64);
+        let mut raw = vec![0u8; per * block];
+        let mut done = 0;
+        while done < total {
+            let n = per.min(total - done);
+            reader.read_exact(&mut raw[..n * block]).map_err(named)?;
+            crate::kquant_kernels::pack_stream(kq, &raw[..n * block], done, total, |off, bytes| {
+                gpu.load(&buffer, off, bytes);
+            });
+            done += n;
+        }
+        return Ok(Some(buffer));
+    }
+    let buffer = gpu.storage(total_bytes as u64);
+    let mut raw = vec![0u8; CHUNK];
+    let mut done = 0;
+    while done < total_bytes {
+        let n = CHUNK.min(total_bytes - done);
+        reader.read_exact(&mut raw[..n]).map_err(named)?;
+        gpu.load(&buffer, done as u64, &raw[..n]);
+        done += n;
+    }
+    Ok(Some(buffer))
+}
+
 /// `load`, with `turn` (its rows and columns) a K-quant's matrix turned (kquant_kernels::turn).
 fn load_lying(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String], typ: u32, turn: Option<(usize, usize)>) -> io::Result<Buffer> {
     // F16 is asked for where a kernel reads f32 (the n-gram layer's convolution). A file that holds such a tensor in
     // BF16 (OpenUncensored's 8-bit file) gives the kernel the same f32: each weight is exactly its BF16 value.
     let wide = typ == gguf::F16 && names.iter().all(|name| g.tensors.get(name).is_some_and(|t| t.typ == gguf::BF16));
+    if names.len() == 1 && turn.is_none() && !wide {
+        if let Some(buffer) = load_stream(g, file, gpu, &names[0], typ)? {
+            return Ok(buffer);
+        }
+    }
     let mut raw = vec![];
     for name in names {
         raw.extend(g.bytes(file, name, if wide { gguf::BF16 } else { typ })?);
