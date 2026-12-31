@@ -830,10 +830,13 @@ impl Store {
     /// every load's output; the app's look at this PC (chat/checks.mjs) reads them, as a file that has come to read
     /// slowly as it aged makes the engine slow (results/placement.md, "The file written anew").
     pub fn loaded(&self) {
-        let drive = self.readers.drive.lock().unwrap();
-        let (gb, busy) = (drive.bytes as f64 / 1e9, drive.busy as f64 / 1e9);
+        let (gb, busy) = {
+            let drive = self.readers.drive.lock().unwrap();
+            (drive.bytes as f64 / 1e9, drive.busy as f64 / 1e9)
+        };
         let rate = if busy > 0.0 { gb / busy } else { 0.0 };
         println!("  the drive: {gb:.2} GB read from the model's file of {:.2} GB in {busy:.2} s of reading: {rate:.2} GB/s", self.file_bytes as f64 / 1e9);
+        self.readers.maybe_deepen(rate, busy);
     }
 
     /// Where the matrices of an expert of layer `l` are in VRAM, of a file of K-quants.
