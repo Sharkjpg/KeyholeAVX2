@@ -11,6 +11,7 @@ import { drawLine, soon } from "./ui/line.js";
 import { change, chatHead, drawHead, drawLog, log, place, runningRows, strips, trim } from "./ui/log.js";
 import { divider, heard, live, pane, unsaved } from "./pane/pane.js";
 import { page, post, redraw } from "./ui/page.js";
+import { underWay } from "./screens/benchmark-view.js";
 import { drawRail, rail } from "./ui/rail.js";
 import { drawScreens, screen } from "./ui/screens.js";
 import { drawSide, side } from "./ui/side.js";
@@ -87,12 +88,12 @@ drawTop(); drawHead(); drawRail(); drawLog(); drawComposer(); drawSide(); drawLi
 focusBox();
 
 // Once a second: the seconds of a model that is loading and of each command that runs. Four times a second while a
-// turn runs: its seconds in the status line, so that they step evenly. With nothing loading and nothing running the
-// bars and the screens are drawn again by their events alone, not once a second.
+// turn runs: its seconds in the status line, so that they step evenly. Of a measurement the top bar says the speed on
+// every screen, and no event draws that. With none of these the bars and the screens are drawn by their events alone.
 setInterval(() => {
     const st = page.state, rows = runningRows(), jobs = document.querySelectorAll(".tool.job-live");
     const loading = st.app && ["waiting", "starting", "loading"].includes(st.app.phase);
-    if (!loading && !st.busy && !rows.length && !jobs.length) return;
+    if (!loading && !st.busy && !rows.length && !jobs.length && !underWay(st.app?.bench?.job)) return;
     drawTop();
     drawScreens();
     drawSide();

@@ -435,8 +435,9 @@ VRAM to RAM, not back through the drive. No move changes a bit (section 8).
 
 While text is written none of this keeps the card waiting. What a pass chose is laid out beside the next one, in the processor's waits for the card, and the card's copy engine brings those that leave into
 RAM meanwhile. Behind that pass the card copies the others into their slots, after the drafting head's first step, and the processor counts the pass's picks and chooses the next trades beside that step. Between a pass and the
-next draft an RX 7900 GRE stands still for some 160 us so, where it stood still or copied for 720 ([results/writing.md](../results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). A card without such an engine, an
-integrated GPU and any card on Linux make the copies behind the pass, in their one queue; the load says so.
+next draft an RX 7900 GRE stands still for some 160 us so, where it stood still or copied for 720 ([results/writing.md](../results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). A card without such an engine and an
+integrated GPU make the copies behind the pass, in their one queue; the load says so. On Linux that is so with Mesa's driver for AMD's cards (RADV), which shows no queue for copies alone; with `KEYHOLE_DMA=compute` its compute queue
+makes them beside the pass.
 
 **Going back.** Keys and values lie by position and are written again. The states sum up every position before, so the
 engine keeps copies of them, 32 MB each: at a prompt's end, behind each run of a longer one, and where the

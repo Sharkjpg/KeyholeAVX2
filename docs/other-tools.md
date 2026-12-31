@@ -56,7 +56,7 @@ field that is not here is passed over.
 | `response_format` `json_object`, `json_schema` | `output_config.format` | asked of the model | The model is asked for JSON at the end of the system text, with the schema. **It is not held to it**, `strict` or not: a program that needs valid JSON has to check what it gets |
 | `n` above 1 | | refused | One answer a request |
 | `max_tokens` 0 | the same | refused | At least 1: the engine reads no prompt ahead of its question |
-| `logprobs`, `top_logprobs` | | refused | |
+| `logprobs`, `top_logprobs` (0 to 20) | | taken | Each token of the answer's text with the logarithm of its probability among the whole vocabulary, before the temperature and the other settings of the draw, and as many of the likeliest beside it as asked for. Neither the thinking nor the calls are listed. A stream brings the list in its last chunk. The Messages API refuses both |
 | `functions`, `function_call` | | refused | Send `tools` and `tool_choice` |
 | `presence_penalty`, `repetition_penalty` (or `repeat_penalty`) | the same | taken, or not | From -2 to 2, and above 0 to 2. **They act while the model thinks, on the tokens that this reply's thinking has written already**, and on nothing else: not in the answer or a call, and not on what stands in the prompt ([modes.md](modes.md#thinking-that-goes-round-in-circles)). Where `KEYHOLE_SAMPLING=model` is set the engine's own hold, `KEYHOLE_PRESENCE_PENALTY` and `KEYHOLE_REPETITION_PENALTY`, which are the app's two settings |
 | `frequency_penalty`, `logit_bias` | | left out | |

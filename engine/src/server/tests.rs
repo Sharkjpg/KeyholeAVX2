@@ -425,6 +425,19 @@ fn what_the_engine_cannot_give_is_refused_by_name() {
     assert_eq!(top_len, 2, "expected 2 top_logprobs entries: {entries:?}");
     let lp_val = entries[0].get("logprob").and_then(Json::number).expect("numeric logprob");
     assert!(lp_val <= 0.0 && lp_val.is_finite(), "invalid logprob {lp_val}");
+    // The entries' bytes are the answer's, also where its first character takes several tokens (they say nothing until the last of
+    // them), and where a text that ends the answer was begun and not finished, or was: that text's own tokens are not of the answer.
+    for (reply, more, text) in [("Hm.\n</think>\n\n\u{12000}\u{1f9a9} Hi.", "", "\u{12000}\u{1f9a9} Hi."), ("Hm.\n</think>\n\n1, 13, 12, 5", r#", "stop": ["12"]"#, "1, 13, "), ("Hm.\n</think>\n\n<b>1</b>", r#", "stop": ["<i>"]"#, "<b>1</b>")] {
+        let said = s.chat(reply, &format!(r#", "logprobs": true{more}"#));
+        assert_eq!(said.get("choices.0.message.content"), Json::from(text).to_string(), "{said:?}");
+        let mut bytes: Vec<u8> = vec![];
+        for i in 0.. {
+            let entry = said.get(&format!("choices.0.logprobs.content.{i}.bytes"));
+            let Ok(Json::Array(list)) = Json::parse(&entry) else { break };
+            bytes.extend(list.iter().map(|b| b.number().unwrap() as u8));
+        }
+        assert_eq!(String::from_utf8_lossy(&bytes), text, "{said:?}");
+    }
     // A thinking-only reply with a tool call leaves logprobs.content empty.
     let lp_call = s.chat("Hm.\n</think>\n\n<tool_call>\n<function=Read>\n<parameter=path>\na.rs\n</parameter>\n</function>\n</tool_call>", r#", "tools": [{"type": "function", "function": {"name": "Read", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}], "logprobs": true, "top_logprobs": 1"#);
     assert_eq!(lp_call.status, 200, "{lp_call:?}");

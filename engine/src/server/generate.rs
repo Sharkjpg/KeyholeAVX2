@@ -118,6 +118,40 @@ pub(super) fn token_logprob(vocab: &[String], logits: &[f32], token: u32, top_k:
     Json::Object(fields)
 }
 
+/// A reply's entries for `logprobs`, of the tokens alone that the answer's text is made of. The reader may hold a token's text back: the first
+/// bytes of a character, or what may begin a call or a text that ends the answer. Each token waits here until its text comes, or something that
+/// says it was none: the blank line behind the thinking, a call, the text that ended the answer.
+#[derive(Default)]
+struct Listed {
+    waiting: Vec<(Vec<u8>, Option<Json>)>, // each token's bytes that have not come, and its entry, unless other bytes of it have
+    said: Vec<Json>,
+}
+
+impl Listed {
+    /// `text` of the answer's has come, perhaps none. With `over` what waits then is no text of it.
+    fn text(&mut self, text: &str, over: bool) {
+        if !text.is_empty() {
+            let held: Vec<u8> = self.waiting.iter().flat_map(|(bytes, _)| bytes.iter().copied()).collect();
+            // Text that does not stand there to the byte (a character cut short, told as U+FFFD) is taken as all of theirs.
+            let (from, to) = held.windows(text.len()).position(|w| w == text.as_bytes()).map_or((0, held.len()), |at| (at, at + text.len()));
+            let mut at = 0;
+            for (bytes, mut entry) in std::mem::take(&mut self.waiting) {
+                let (begin, end) = (at, at + bytes.len());
+                at = end;
+                if begin < to && end > from {
+                    self.said.extend(entry.take());
+                }
+                if end > to {
+                    self.waiting.push((bytes[to.saturating_sub(begin)..].to_vec(), entry));
+                }
+            }
+        }
+        if over {
+            self.waiting.clear();
+        }
+    }
+}
+
 /// A reply, written.
 pub(super) struct Reply {
     pub(super) answer: Answer,
@@ -304,8 +338,7 @@ impl Server {
             forced = self.format.begin_call(&self.tok, name.as_deref(), false); // it does not think first
             next = forced.remove(0);
         }
-        let mut logprobs_out: Vec<Json> = vec![];
-        let mut logprobs_pending: Vec<Json> = vec![];
+        let mut listed = Listed::default();
         let mut step_logits = logits;
         let (mut first, mut kind, mut likely) = (most_likely(&step_logits) == next, 0, [[0usize; 2]; 3]); // kinds: thinking, answers, calls
         self.held.extend(&prompt[same..]);
@@ -363,37 +396,28 @@ impl Server {
                 let length = !stop && (written == room || looped.is_some());
                 let pieces = if length { reader.rest() } else { reader.push(next, &gguf::bytes(vocab, &[next]), stop) };
                 let (pieces, ended) = ends.sift(pieces, length || stop);
-                let (mut has_reasoning, mut has_content, mut has_call, mut call_begun) = (false, false, false, false);
+                // Where the answer's text that this token brings begins, whether it brings anything else, and whether a call begins.
+                let (before, mut other, mut call_begun) = (answer.content.len(), false, false);
                 for piece in pieces {
                     match &piece {
                         Event::Reasoning(t) => {
-                            has_reasoning = true;
+                            other = true;
                             answer.reasoning += t;
                         }
-                        Event::Content(t) => {
-                            has_content = true;
-                            answer.content += t;
-                        }
+                        Event::Content(t) => answer.content += t,
                         // Asked for no call, or for one at most: the reply ends where the next would begin.
                         Event::Call(_) if calls.none || (calls.one && !answer.calls.is_empty()) => {
-                            if want_lp.is_some() {
-                                if has_content {
-                                    logprobs_out.append(&mut logprobs_pending);
-                                } else {
-                                    logprobs_pending.clear();
-                                }
-                            }
+                            listed.text(&answer.content[before..], true);
                             cut = true;
                             return Some(if answer.calls.is_empty() { "stop" } else { "tool_calls" });
                         }
                         Event::Call(function) => {
-                            has_call = true;
-                            call_begun = true;
+                            (other, call_begun) = (true, true);
                             text_at.get_or_insert(answer.content.len());
                             answer.calls.push(Call { name: function.clone(), arguments: String::new() });
                         }
                         Event::Arguments(t) => {
-                            has_call = true;
+                            other = true;
                             answer.calls.last_mut().expect("arguments follow a call").arguments += t;
                         }
                     }
@@ -408,18 +432,13 @@ impl Server {
                     }
                 }
                 if let Some(top_k) = want_lp {
-                    if has_content {
-                        logprobs_out.append(&mut logprobs_pending);
-                        if !has_call && !stop && !length && ended.is_none() {
-                            logprobs_out.push(token_logprob(vocab, row_logits, next, top_k));
-                        }
-                    } else if has_reasoning || has_call || ended.is_some() || stop || length {
-                        logprobs_pending.clear();
-                    } else if *kind == 1 {
-                        logprobs_pending.push(token_logprob(vocab, row_logits, next, top_k));
+                    let (text, last) = (&answer.content[before..], stop || length); // the last is not of the reply
+                    if !last && (!text.is_empty() || !other) {
+                        listed.waiting.push((gguf::bytes(vocab, &[next]), Some(token_logprob(vocab, row_logits, next, top_k))));
                     }
+                    listed.text(text, last || other || ended.is_some());
                     if call_begun {
-                        lp_at.get_or_insert(logprobs_out.len());
+                        lp_at.get_or_insert(listed.said.len());
                     }
                 }
                 if ended.is_some() {
@@ -535,8 +554,8 @@ impl Server {
             (guard.held, guard.flowing) = (vec![], false);
             answer.calls.truncate(begun);
             answer.content.truncate(text_at.unwrap_or(answer.content.len()));
-            logprobs_out.truncate(lp_at.unwrap_or(logprobs_out.len()));
-            logprobs_pending.clear();
+            listed.said.truncate(lp_at.unwrap_or(listed.said.len()));
+            listed.waiting.clear();
             // (In Qwen's words: only a server that sheds comes here, and no other format's does.)
             let inject = tok.encode(&format!("<|im_end|>\n<|im_start|>user\n<tool_response>\n{HELD}\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"));
             let again = finish == "tool_calls" && tries < TRIES && self.held.len() + inject.len() + 256 < ctx && written + 256 < limit;
@@ -602,7 +621,7 @@ impl Server {
         if let Some(marked) = marked {
             eprintln!("  {id}: call markup: {marked}");
         }
-        Ok(Reply { answer, finish, stopped, kept: same, written, thought: likely[0][0], logprobs: logprobs_out })
+        Ok(Reply { answer, finish, stopped, kept: same, written, thought: likely[0][0], logprobs: listed.said })
     }
 
     pub(super) fn chat(&mut self, client: &Client, body: &[u8]) -> io::Result<()> {

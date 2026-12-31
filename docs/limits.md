@@ -174,10 +174,9 @@ of this page.
   `ask_for_json`).
 - **Not done:** several answers to a request (`n`), which is refused, and files
   in a message that are neither text nor pictures, a PDF for one, which the model is told of in a line
-  ([other-tools.md](other-tools.md), "What a request may ask"). Chat completions supports `logprobs` and
-  `top_logprobs` (0 to 20; full-vocabulary `f64` log-softmax, delivered on the final chunk when streaming);
-  the Messages API refuses them. A conversation that ends with an assistant's message is taken as finished, not
-  continued.
+  ([other-tools.md](other-tools.md), "What a request may ask"). The tokens' probabilities (`logprobs`) are given to chat
+  completions alone, and to a stream in its last chunk, not token by token. A conversation that ends with an assistant's
+  message is taken as finished, not continued.
 - **One set of sampling values, with thinking on or off.** The model's makers recommend temperature 1.0, top-p 0.95
   and top-k 20 with thinking on, which is what the model file carries and the server uses, and temperature 0.7, top-p
   0.8, top-k 20 and a presence penalty of 1.5 with thinking off (`https://huggingface.co/Qwen/Qwen3.8-Flash-Next`,

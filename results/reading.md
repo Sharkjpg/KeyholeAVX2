@@ -4605,3 +4605,21 @@ texts' own words no less likely (-0.0003 +- 0.0007 nats a token).
 What did not pay is in [negative-results.md](../docs/negative-results.md#prompts): exact mode's products with inputs by tiles, among others.
 
 **Not checked:** any card but the RX 7900 GRE. The kernels are written for the RX 9000's order of a matrix's numbers too, in shapes that fit its registers. What AMD's compiler makes of them for an RX 9070 gives right numbers in an emulator ([cards.md](cards.md#the-newer-kernels-of-a-read-in-16-bits-as-an-rx-9000-card-runs-them-2026-12-31)); nobody has run these there. The other files. Linux.
+
+## NemoChonk-Nano's long runs wait for whichever expert comes first (2026-12-31)
+
+**Status:** On, on every system; `KEYHOLE_NEMO_WAIT_ON=0`: as before. The same tokens. As fast as before on the reference PC, and 1.2% faster on the PC of its author ([@theexitisnear](https://github.com/theexitisnear), [#101](https://github.com/iTroy0/Keyhole/pull/101)).
+
+Where a long run has nothing to do until the drive brings an expert, it waited for the one that most positions want. It goes on now with the first that comes, whichever that is (`Store::wait_on`, `engine/src/nemo/hand/long.rs`).
+Under Linux its author measured 1,522 ms for 1,540 on a prompt of 1,354 tokens, and no difference at 16,384. On the reference PC (Windows 11, a drive that gives 3.5 GB/s of this file's matrices) the 53 GB file, of which the drive has 15% of the picks:
+
+```
+env KEYHOLE_SPARE_GB=0.6 KEYHOLE_READ16=0 KEYHOLE_TIMES=1 [KEYHOLE_NEMO_WAIT_ON=0] $E run NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf engine/fixtures/nemo-warm-1200.bin engine/fixtures/nemo-code-prompt.bin --tokens 32 --ctx 32768 --ram-gb 21 --head mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+```
+
+| 1,354 tokens read, ms | the run | of it waiting for the drive | computing on the CPU |
+|---|---:|---:|---:|
+| the first that comes | 4,121, 4,083, 4,131, 4,112 | 1,522, 1,234, 1,538, 1,507 | 917, 1,048, 922, 931 |
+| the one that most positions want | 4,121, 4,143, 4,088 | 1,856, 1,842, 1,827 | 771, 789, 770 |
+
+It waits 0.3 to 0.4 s less for the drive, and the CPU computes some 300 experts more meanwhile, which takes as long.

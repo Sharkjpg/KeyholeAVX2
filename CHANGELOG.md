@@ -22,6 +22,11 @@
 - **Long chats of programs that name none can be kept on the drive too** (by [@theexitisnear](https://github.com/theexitisnear), [#94](https://github.com/iTroy0/Keyhole/pull/94); asked for in [issue #84](https://github.com/iTroy0/Keyhole/issues/84)). `KEYHOLE_SAVED_UNNAMED=1` beside `KEYHOLE_SAVED`, off by default: the engine makes the names itself. Two such chats of 6,510 and 9,214 tokens in turn
   went on after 0.82 and 0.47 s, where their first messages had taken 5.39 and 4.50 ([docs/other-tools.md](docs/other-tools.md), [results/long-context.md](results/long-context.md#chats-that-no-program-names-keyhole_saved_unnamed1-2026-12-31)).
 - Where the graphics card stops answering, the engine's last line says at which place it waited ([#93](https://github.com/iTroy0/Keyhole/pull/93)), and `ssdprobe` builds on Linux, and under Windows again ([#92](https://github.com/iTroy0/Keyhole/pull/92); both by [@theexitisnear](https://github.com/theexitisnear)).
+- **The tokens' probabilities** (by [@theexitisnear](https://github.com/theexitisnear), [#95](https://github.com/iTroy0/Keyhole/pull/95)): a chat completion with `logprobs`, and `top_logprobs` up to 20, brings each token of the answer with the logarithm of its probability and the likeliest beside it. A stream has them in its last chunk ([docs/other-tools.md](docs/other-tools.md)).
+- **A load leaves more RAM free** (by [@theexitisnear](https://github.com/theexitisnear), [#103](https://github.com/iTroy0/Keyhole/pull/103)). The Qwen models' large matrices go to the card in pieces of 16 MB, no longer whole and in two copies: at the tightest moment of Flash-Next's load a PC with 32 GB of RAM has 2.08 and 2.16 GB free for 1.67 and 1.71
+  ([results/placement.md](results/placement.md#a-large-matrix-loaded-in-pieces-of-16-mb-2026-12-31)).
+- **On Linux NemoChonk-Nano's experts can move beside a pass too** (by [@theexitisnear](https://github.com/theexitisnear), [#101](https://github.com/iTroy0/Keyhole/pull/101)): by the card's copy engine where the driver shows one, and with `KEYHOLE_DMA=compute` by the compute queue of Mesa's driver, which shows none (74.35 tok/s for 73.30 on one such PC). A long read there and under Windows goes on with
+  whichever expert the drive brings first ([docs/setup.md](docs/setup.md)).
 - `KEYHOLE_POOL_PIN=1` is measured on Linux too: 3 to 5% more written on a Ryzen 9 5900X, and 40% beside six threads of other work (by [@Sharkjpg](https://github.com/Sharkjpg), [#89](https://github.com/iTroy0/Keyhole/pull/89); [results/writing.md](results/writing.md#the-pinned-pool-alone-on-linux-3-to-5-more-written-and-40-beside-other-work-2026-12-30)).
 
 ### The app (`app/`)
@@ -29,6 +34,7 @@
 - **Muse Glimmer 1.5** has a tab on the Models page, which names the file for this PC, and the Start page shows how it lies here before a start: in VRAM, with its context, and what of either in RAM. Its efforts are low, medium, high and xhigh. In a terminal `keyhole-cli pull muse-glimmer` brings the file that suits the PC, and `muse-glimmer-gsq-iq3xxs` and
   `muse-glimmer-gsq-iq2xs` start the two.
 - **Measure this PC** on the Benchmark tab takes its files too, by the same test, and says how many of the model's blocks lie in VRAM and in RAM. There is nothing to tune for it: its kernels are the same on every card.
+- **Less work while nothing happens** (by [@theexitisnear](https://github.com/theexitisnear), [#104](https://github.com/iTroy0/Keyhole/pull/104), [#105](https://github.com/iTroy0/Keyhole/pull/105)): the page is drawn anew once a second only while something in it counts the seconds, and on Linux each card's memory is read once a sample, not twice.
 
 ## 0.1.33 (2026-12-30)
 
