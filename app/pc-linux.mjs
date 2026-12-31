@@ -88,8 +88,9 @@ export function usage(pid, those = clients(pid)) {
         }
     }
     for (const c of cards()) {
-        const used = +read(c.used).trim() + (shares ? +read(c.shared).trim() : 0);
-        if (Number.isFinite(used) && read(c.used).trim()) card = Math.max(card ?? 0, used);
+        const usedText = read(c.used).trim();
+        const used = +usedText + (shares ? +read(c.shared).trim() : 0);
+        if (Number.isFinite(used) && usedText) card = Math.max(card ?? 0, used);
     }
     return { ram, vram, card };
 }
