@@ -22,6 +22,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The moves' leavers put back into RAM with ordinary stores | measured | kept in part | 47.2 us an expert for 44.9 | — |
 | A deeper line of reads for a short prompt's pieces | priced | not built | could not take 15% off a short read | — |
 | Counting an expert as held only from the second token after its read | measured | lost | 0.4 to 1.8 points more picks were stood in for | — |
+| `READERS=16` in place of `8` on Flash-Next (`CT2000P3PSSD8`, ABBA) | measured | split (prefill +9.1%, decode −1.8%) | drive `3.21`/`3.28` → `3.62`/`3.61 GB/s`, prompt `101.85`/`102.64` → `111.24`/`111.77 tok/s`, decode `15.71`/`15.69` → `15.64`/`15.20 tok/s` (`already taken` `12.3k` → `19.5k`) | 2026-12-31 |
 
 ### What RAM and VRAM hold
 
@@ -352,6 +353,7 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | A run that finds every block in the cache stopping its slots' choice there | measured | too small | 92.0 us for 144.2 over ten layers, where a run seldom misses none | 2026-12-11 |
 | A cache of half the size, for 360 more experts in VRAM, on UD-Q5_K_M | measured, a real session too | no gain: off again | a drawn chat's passes 1.5% shorter at 106,000 positions and 3% at 138,000; a reply that copies its context 5.5% faster at 85,354 and 5.1% at 150,000; a real session's passes 0.4 to 4.2% longer from 40,960 to 81,920 and 1.5 to 5.7% shorter past them | 2026-12-13 |
 | The buffers sized for the whole context grown with it | measured by emulation | too small on a drawn chat; overturned on a reply that copies its context | 270 more experts: a drawn chat's passes inside the spread of the runs without; the copied reply 200.20 tok/s for 183.21 | 2026-12-13 |
+| Reducing `KEYHOLE_KVRAM`'s RAM pool below `pool_slots` (`ctx.div_ceil(4).saturating_sub(slots).max(slots)`) | measured and priced | cannot reduce | at 262,144 positions `pool` is `45,056` blocks (7.38 GB, all needed past `cap()`); at 131,072 `.max(slots)` keeps `20,480` blocks (3.36 GB) for `STAGE`/`UNSTAGE` on `back()`; on Linux `VmRSS` was 11.18 GiB (131k) and 11.13 GiB (262k) with 0 MiB faulted into RSS at load | 2026-12-30 |
 
 ### A pass's commands and the CPU's pool
 
@@ -580,6 +582,16 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   waited 4.71 ms instead of 4.76, and 0.4 to 1.8 points more picks were stood in for: the router
   wanted the expert again a token later, and it was still on its way. From the fourth token it was
   worse on every count. (`results/archive/placement-history.md`, "Two trials outside the store".)
+- **`READERS=16` in place of `8` on Flash-Next** (measured, 2026-12-31, Linux, `CT2000P3PSSD8` / Btrfs,
+  `Qwen3.8-Flash-Next-IQ4_NL`, `qwen-code-prompt.bin`, `--vram-gb 11 --ram-gb 14 --ctx 32768 --tokens 64`,
+  `KEYHOLE_TIMES=1`, ABBA order `r8, r16, r16, r8`, all 4 runs wrote identical tokens).
+  `READERS=16` raised drive throughput from 3.21/3.28 to 3.62/3.61 GB/s (+11.4%) and sped up the 1,354-token
+  prompt from 101.85/102.64 to 111.24/111.77 tok/s (+9.1%, SSD wait 7.0/6.9 → 6.1/6.1 ms a token).
+  However, decode slowed slightly from 15.71/15.69 to 15.64/15.20 tok/s (−1.8%; SSD wait 44.59/44.84 →
+  44.70/46.73 ms a token, `asking the store` 0.42/0.41 → 0.60/0.60 ms), because reads already taken by a
+  thread before `hurry` rose from 12,343/12,320 to 19,559/19,547 (+58.6%). Reverted `READERS` to 8 so
+  decode does not regress; depth 16 would only help if confined to prompt reads where urgent waits do not
+  compete with read-ahead. Not checked on the reference PC's NVMe.
 
 ## What RAM and VRAM hold
 
@@ -2582,6 +2594,17 @@ layer at a time and comes 18 to 22 ms after it where it came after 12 to 14:
   183.21 in one sitting, a pass of 8 in 36.9 ms for 40.3 with the GPU idle 8.65 for 10.99 and the layers up to their
   picks 10.47 for 10.61, the prompt read as fast: experts kept with no cache's misses to pay for them
   ([results/archive/long-context-history.md](../results/archive/long-context-history.md#a-real-session-on-the-half-cache-and-the-pinned-pool-no-gain-both-off-again-2026-12-13-later), "A real session on the half cache and the pinned pool").
+- **Reducing `KEYHOLE_KVRAM`'s RAM pool below `pool_slots`** (measured and priced, 2026-12-30, Linux 7.4.0-6-cachyos, Ryzen 7 9700X,
+  RX 7900 GRE / RADV, `Qwen4-35B-A3B-UD-IQ3_XXS`, `KEYHOLE_KVRAM=1`). `engine/src/qwen4/kvram.rs:86-88` sets
+  `pool_slots(ctx, slots) = ctx.div_ceil(4).saturating_sub(slots).max(slots)`. At `--ctx 131072 --ram-gb 14` (`32,768` blocks,
+  `slots = 20,480`), `ctx/4 - slots = 12,288` blocks and `.max(slots)` keeps `20,480` blocks (`3.36 GB` reserved in `pools`),
+  giving `6,202` experts in RAM (`VmPeak`/`VmSize` `16,034.0 MiB`, `VmLck` `10,150.9 MiB`, `VmHWM`/`VmRSS` `11,184.1 MiB`).
+  At `--ctx 262144 --ram-gb 18` (`65,536` blocks), `ctx/4 - slots = 45,056 > slots`, so `.max(slots)` adds 0 blocks and the
+  `7.38 GB` pool is every block past the cache's `20,480` slots, giving `6,186` experts in RAM (`VmPeak`/`VmSize` `19,831.4 MiB`,
+  `VmLck` `10,124.7 MiB`, `VmHWM`/`VmRSS` `11,127.1 MiB`). On Linux `host_storage` pages are demand-faulted, so the pool adds
+  0 MiB to `VmRSS` at load; reducing `pool_slots` below `ctx/4 - slots` at 262k overflows `free` on a full-context run
+  (`resolve` underflows `state[8]`), and reducing it below `slots` at 131k breaks `back()` (`STAGE` moves up to `slots` cache
+  blocks into the pool before `UNSTAGE` restores `0..from`). Closed without modifying code.
 
 ## A pass's commands and the CPU's pool
 
