@@ -161,7 +161,7 @@ them ([muse-glimmer.md](muse-glimmer.md#7-what-exact-means-here)).
 
 ### Faster reading (experimental)
 
-Off by default. It is for the exact modes of Qwen4-35B-A3B and for NemoChonk-Nano, on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. Muse Glimmer has it on every card, for it rounds in another way (below). In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
+Off by default. It is for the exact modes of Qwen4-35B-A3B and for NemoChonk-Nano, on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. Muse Glimmer has it on every card: where there are no such units it rounds in another way (below). In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
 for the engine itself. It is taken at a start.
 
 **On the RX 9000 cards** it computes right numbers since 0.1.32; 0.1.31 ended in an error there. Their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
@@ -178,10 +178,10 @@ Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and
 | 301 | 549 | 573 | +5% |
 | 1,055 | 1,406 | 1,769 | +26% |
 | 2,494 | 1,575 | 2,390 | +52% |
-| 5,437 | 1,654 | 2,976 | +80% |
-| 60,405 | 1,609 | 2,863 | +78% |
+| 5,437 | 1,654 | 3,195 | +93% |
+| 60,405 | 1,608 | 3,097 | +93% |
 
-The other GSQ-RCO files gain 62 to 81% on 16,384 tokens, UD-Q4_K_XL, whose experts have no kernel in 16 bits, 40%.
+The other GSQ-RCO files gained 62 to 81% on 16,384 tokens when this one gained 78%. It gains 94% now; they were not measured again. UD-Q4_K_XL, whose experts have no kernel in 16 bits, gained 40%.
 
 **What it costs.** It is not exact mode, and a chat read so does not become it later: what the prompt left behind is a little off, and a reply can be worded otherwise. With Qwen4-35B-A3B how far off it is was held against how far two exact reads of one long text are from each other, since those differ too: which experts lie in which memory decides
 their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
@@ -199,8 +199,10 @@ NemoChonk-Nano's exact reads have the same bits every time, so there any distanc
 All of 48 questions about facts hidden in a long manual were answered right, and of 15 programs whose tasks stood 48,695 tokens back 12 passed all their tests, 10 of 15 behind an exact read
 ([results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
 
-**On Muse Glimmer** it is an experiment as well, and another one. Runs of 32 positions of a prompt have what goes into their products rounded to one byte in place of two, which needs no matrix units. With GSQ-RCO-IQ3_XXS on the same PC a prompt of 14,579 tokens was read at 553 tokens a second for 382, 45% faster. A reply of 200 tokens behind it, computed exactly both times,
-had the same most likely token at 197 places, with a KL of 0.0018 on average; behind a prompt of 188 tokens at 198, with 0.00002. All of 48 questions about facts hidden in a text of 175,989 tokens were answered right. No loss of quality in our tests, which are few: no tasks were scored ([results/glimmer.md](../results/glimmer.md#prompts-and-faster-reading)).
+**What it gives, Muse Glimmer.** All of its products and its attention go over the matrix units, where exact mode has neither there. With GSQ-RCO-IQ3_XXS on the same PC 16,384 tokens are read at 1,088 tokens a second for 379, and 1,200 at 1,078 for 404. A reply of 200 tokens behind the long prompt, computed exactly both times, had the same most likely token at every place,
+with a KL of 0.000009 on average. All of 48 questions about facts hidden in a text of 175,989 tokens were answered right. No loss of quality in our tests, which are few: no tasks were scored ([results/glimmer.md](../results/glimmer.md#prompts-and-faster-reading)).
+
+On a card without such units the products' inputs are rounded to one byte in place of two. That was 45% faster than exact mode on the RX 7900 GRE, at 548 tokens a second, and farther from it: behind 14,579 tokens the same most likely token at 197 of 200 places, with a KL of 0.0018. The 48 questions were answered right this way too.
 
 **Try it, please.** Most of the numbers above are one card's. On another RX 7000 or RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
 [issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.

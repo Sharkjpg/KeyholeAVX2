@@ -8,7 +8,7 @@ use crate::tune::State;
 use std::io;
 use std::ops::Range;
 
-/// The tokens of a prompt that a call takes, cut into runs within it.
+/// The tokens of a prompt that a call takes, cut into runs within it; where long runs are read (`Sizes::long`) one of these.
 const CALL: usize = 512;
 
 impl Model for Glimmer {
@@ -72,7 +72,8 @@ impl Model for Glimmer {
 
     /// One call at a time, and none so long that it would go in a pair.
     fn call_pieces(&self) -> (usize, usize, usize) {
-        (1, CALL, CALL + 1)
+        let call = if self.reads() < CALL / 2 { CALL } else { self.reads() };
+        (1, call, call + 1)
     }
 
     /// A context goes back to any position that its windows still hold: nothing is kept for it.

@@ -1033,27 +1033,37 @@ fn sixteen(rounds: usize, sizes: &[(usize, usize)], packings: &[String], counts:
     let pos = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
     let most = *counts.iter().max().unwrap();
     for (packing, &(rows, cols)) in packings.iter().flat_map(|p| sizes.iter().map(move |s| (p, s))) {
-        let weights: Weights = packing.parse().unwrap_or_else(|e| panic!("{e}"));
-        let bytes = products::bytes(weights, rows, cols);
+        // Q5_K and Q6_K, which Qwen4-35B-A3B's files have, are none of NemoChonk-Nano's: no kernel of the engine's own beside them then.
+        let own: Option<Weights> = packing.parse().ok();
+        let kq = match (own, packing.as_str()) {
+            (Some(Weights::Kq(kq)), _) => Some(kq),
+            (None, "Q5_K") => Some(Kq::Q5k),
+            (None, "Q6_K") => Some(Kq::Q6k),
+            (Some(Weights::Q8), _) => None,
+            _ => panic!("{packing} has none"),
+        };
+        let bytes = kq.map_or_else(|| products::bytes(Weights::Q8, rows, cols), |kq| kk::vram_bytes(kq, rows, cols).next_multiple_of(16));
         let stride = bytes.next_multiple_of(256);
         let copies = ((400 << 20) / stride).clamp(2, 8);
         let w = gpu.storage((copies * stride) as u64);
-        let codes = match weights {
-            Weights::Q8 => { fill(&gpu, &w, stride, rows * cols, false); rounded::Packing::Q8 }
-            Weights::Kq(kq) => { fill_packed(&gpu, &w, stride, kq, rows, cols); rounded::expert(kq).expect("a packing with 16-bit kernels") }
-            _ => panic!("{packing} has none"),
+        let codes = match kq {
+            None => { fill(&gpu, &w, stride, rows * cols, false); rounded::Packing::Q8 }
+            Some(kq) => { fill_packed(&gpu, &w, stride, kq, rows, cols); rounded::expert(kq).expect("a packing with 16-bit kernels") }
         };
         let x = bench::input(&gpu, &bench::numbers(cols * most, 1.0, 7));
-        let halves = gpu.storage((cols * most * 2) as u64);
+        let halves = gpu.storage((cols * most.next_multiple_of(16) * 2) as u64);
         let y = gpu.storage((rows * most * 4) as u64);
         for &count in counts {
             gpu.queue.write_buffer(&pos, 0, &k::pos(0, count));
-            let shape = products::shape(weights, rows, cols, count);
-            let shape = if products::shared_is_faster(weights, rows, cols) && count >= 128 { products::Shape::Shared } else { shape };
-            let own = products::product(weights, rows, cols, End::Plain, shape);
-            let mut ways: Vec<(String, ComputePipeline, bool, (u32, u32, u32))> = vec![(format!("{shape:?}"), keyhole_engine::precise::kernel(&gpu, &own.text, &own.constants, &own.access), false, products::groups(rows, count, shape).into())];
+            let mut ways: Vec<(String, ComputePipeline, bool, (u32, u32, u32))> = own.map(|weights| {
+                let shape = products::shape(weights, rows, cols, count);
+                let shape = if products::shared_is_faster(weights, rows, cols) && count >= 128 { products::Shape::Shared } else { shape };
+                let own = products::product(weights, rows, cols, End::Plain, shape);
+                (format!("{shape:?}"), keyhole_engine::precise::kernel(&gpu, &own.text, &own.constants, &own.access), false, products::groups(rows, count, shape).into())
+            }).into_iter().collect();
             let by = mma::Rows::Run { row: rows as u32, at: 0 };
             for form in forms {
+                let tiled = form.strip_prefix('d').and_then(|f| f.parse::<rounded::Lines>().ok()).is_some_and(|f| f.tiled);
                 let made = match form.strip_prefix('d') {
                     Some(form) => form.parse::<rounded::Lines>().map(|f| (rounded::direct_to(rows as u32, (cols / 32) as u32, f, codes, by, false, rounded::Out::Floats), f.rt, f.pt, f.halved, f.across)),
                     None => form.parse::<rounded::Form>().and_then(|f| {
@@ -1064,12 +1074,13 @@ fn sixteen(rounds: usize, sizes: &[(usize, usize)], packings: &[String], counts:
                 match made {
                     Ok((words, rt, pt, halved, across)) => {
                         let tiles = rows.div_ceil(rt as usize) as u32;
-                        ways.push((form.clone(), gpu.spirv_kernel(&words, &[true, false, false, false]), halved, if across { (tiles, count.div_ceil(pt as usize) as u32, 1) } else { (count.div_ceil(pt as usize) as u32, tiles.min(256), tiles.div_ceil(256)) }));
+                        ways.push((form.clone(), keyhole_engine::reel::in_subgroups_of(if tiled { mma::lay::threads() % 64 } else { 0 }, || gpu.spirv_kernel(&words, &[true, false, false, false])), halved, if across { (tiles, count.div_ceil(pt as usize) as u32, 1) } else { (count.div_ceil(pt as usize) as u32, tiles.min(256), tiles.div_ceil(256)) }));
                     }
                     Err(e) => println!("  {e}"),
                 }
             }
-            let lay = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", (packing == "IQ4_XS") as u8 as f64)]);
+            let tiled = forms.iter().any(|f| f.strip_prefix('d').and_then(|f| f.parse::<rounded::Lines>().ok()).is_some_and(|f| f.tiled)); // for all of them: the others then multiply other numbers
+            let lay = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", (packing == "IQ4_XS") as u8 as f64), ("TILED", tiled as u8 as f64)]);
             let laid = gpu.bind(&lay, &[&pos, &x, &halves]);
             let mut enc = gpu.device.create_command_encoder(&Default::default());
             bench::pass(&mut enc, &[(&lay, &laid, (count as u32, 1, 1))]);

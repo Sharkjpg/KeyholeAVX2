@@ -45,7 +45,7 @@ export function reader(log, effort, take = null) {
         [/^the GPU is opened as wgpu opens it/, () => { note("The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units"); }],
         [/writing with the head: at most (\d+) drafts a pass|^\s*drafting head: at most (\d+) tokens a pass/, m => { s.head = `on, up to ${m[1] ?? m[2]} drafts a pass`; }],
         [/^\s*KEYHOLE_IQ4:/, () => { n.lean = true; }],
-        [/^\s*long prompts are read in (?:16|8) bits/, () => { n.fast = true; }], // Faster reading, on a card that can (engine/src/cli/chat.rs); in 8 bits, Muse Glimmer's on any (cli/open.rs)
+        [/^\s*long prompts are read in (?:16|8) bits/, () => { n.fast = true; }], // Faster reading, on a card that can (engine/src/cli/chat.rs); in 8 bits, Muse Glimmer's on any other (glimmer.rs)
         [/^KEYHOLE_LORA: \d+ tensors merged from (.+?): ranks? /, m => { n.lora = m[1].split(/[\\/]/).pop().replace(/\.gguf$/i, ""); }],
         // The drafting head a start chose with --mtp or --no-mtp (engine/src/qwen4/mtp.rs): its mode, its file and packing;
         // off; or why it writes without one, which is a note too.

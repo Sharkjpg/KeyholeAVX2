@@ -3,9 +3,9 @@
 
 use super::head::Head;
 use super::shape::{ALIGN, Matrix, Norm, POST_EPS, Shape};
-use crate::glimmer_kernels::attention::{self, BLOCK, HEAD, Piece, Sight, Turn};
+use crate::glimmer_kernels::attention::{self, BLOCK, HEAD, Own, Piece, ROWS, Sight, Turn};
 use crate::glimmer_kernels::{self, draft};
-use crate::nemo_kernels::products::Weights;
+use crate::nemo_kernels::products::{self, Weights};
 use crate::nemo_kernels::{Access, Kernel};
 use crate::slabs::{self, Sums};
 use std::collections::HashMap;
@@ -24,6 +24,8 @@ pub enum Buf {
     /// A block's keys, then its values; and in RAM those of all positions, where the card holds only the last ones of a block without a window.
     Cache(u8),
     Old(u8),
+    /// Two pieces of a block's keys and values out of RAM, one on its way while a run of a prompt looks at the other.
+    Fetched(u8),
     /// What the processor writes before a run: the position and the rows; the turning's cosines and sines; x and what the first block takes.
     Pos,
     Turns,
@@ -34,7 +36,7 @@ pub enum Buf {
     /// What each row of a run sees of it (`attention::lines`), and which of its rows turned out to be the text (`attention::settle`).
     Lines,
     Path,
-    /// The inputs of the next products as whole numbers (`slabs::fix`), the draft model's too.
+    /// The inputs of the next products as whole numbers (`slabs::fix`), the draft model's too, or as 16-bit floats (`Inputs::Halves`).
     Fixed,
     /// What the kernels of a run leave for each other.
     Q,
@@ -91,6 +93,7 @@ pub struct Slice {
     pub bytes: usize,
 }
 
+#[derive(Clone)]
 pub struct Step {
     pub kernel: Arc<Kernel>,
     pub binds: Vec<Slice>,
@@ -118,6 +121,19 @@ pub struct Sizes {
     /// The rows of the longest run, and of the longest that leaves its logits.
     pub rows: usize,
     pub ends: usize,
+    /// Those of a run of a long prompt whose products go over the card's matrix units (`Inputs::Halves`); 0: there are none.
+    pub long: usize,
+}
+
+/// What the products of a run take.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Inputs {
+    /// Whole numbers of 16 bits, exact mode's (`slabs::fix`).
+    Whole,
+    /// Numbers rounded to a byte (`slabs::coarse`): a long prompt that is read faster and not exactly, 32 rows a run.
+    Bytes,
+    /// 16-bit floats, on the card's matrix units (`slabs::units`): the same where the card has them, hundreds of rows a run.
+    Halves,
 }
 
 /// The positions of the attention's pieces in a long context, and in one that is within `SMALL`.
@@ -132,8 +148,7 @@ pub struct Run {
     /// The positions that the blocks without a window look at (`Run::of`).
     pub deep: usize,
     pub logits: Logits,
-    /// Its products' inputs are rounded to a byte (`slabs::coarse`).
-    pub rounded: bool,
+    pub inputs: Inputs,
 }
 
 /// What a run leaves of its rows' logits.
@@ -151,10 +166,18 @@ pub enum Logits {
 pub const WEIGHED: usize = 64;
 const SPARE: f32 = 0.02;
 
+/// The positions that a submission of a long run looks at.
+const APART: usize = 1 << 18;
+
 impl Run {
+    /// The submissions that a run goes in. One of a million positions would keep the card for more than a second, and with it the screen that it draws.
+    pub fn parts(&self) -> usize {
+        if self.inputs == Inputs::Halves { self.deep.div_ceil(APART) } else { 1 }
+    }
+
     /// The kind for a run that ends at position `end` of the context.
     pub fn of(rows: usize, end: usize, logits: Logits, sizes: &Sizes) -> Run {
-        Run { rows, deep: (if end <= SMALL { SMALL } else { end.next_multiple_of(PIECE) }).min(sizes.ctx), logits, rounded: false }
+        Run { rows, deep: (if end <= SMALL { SMALL } else { end.next_multiple_of(PIECE) }).min(sizes.ctx), logits, inputs: Inputs::Whole }
     }
 }
 
@@ -175,9 +198,11 @@ impl Sizes {
 pub enum Kind {
     /// The main model.
     Main(Run),
+    /// The blocks of one of so many parts of such a run (`Run::parts`).
+    Part(Run, usize),
     /// The whole logits of a run of so many rows that left the likely ones.
     Whole(usize),
-    /// The draft model: rows of the main model taken in, then a guess of so many rows, or none.
+    /// The draft model: rows of the main model's last run taken in, then a guess of so many rows, or none.
     Head { fed: usize, rows: usize },
     /// The rows of a run that turned out to be the text moved to their positions.
     Settle,
@@ -192,13 +217,20 @@ impl Kernels {
         self.0.entry(key).or_insert_with(|| Arc::new(make())).clone()
     }
 
-    /// Those of runs of these lengths, at the beginning of a context and at its end, and of the draft model's; long prompts read `rounded` or not.
-    pub fn of(shape: &Shape, sizes: &Sizes, tables: &Tables, head: Option<&Head>, lengths: &[usize], rounded: bool) -> Kernels {
-        let mut all = Kernels::default();
+    /// Those of runs of these lengths, at the beginning of a context and at its end, and of the draft model's; long prompts read by `inputs`.
+    pub fn of(shape: &Shape, sizes: &Sizes, tables: &Tables, head: Option<&Head>, lengths: &[usize], inputs: Inputs) -> Kernels {
+        let (mut all, taps) = (Kernels::default(), head.map_or(&[][..], |h| &h.taps));
+        for end in [sizes.long, sizes.ctx].into_iter().filter(|_| sizes.long > 0) {
+            shape.plan(sizes, Run { inputs: Inputs::Halves, ..Run::of(sizes.long, end, Logits::None, sizes) }, tables, taps, &mut all);
+        }
+        if let Some(h) = head.filter(|_| sizes.long > 0) {
+            h.plan(shape, sizes, sizes.long, 0, tables, &mut all);
+        }
         for &rows in lengths {
             for end in [rows, sizes.ctx] {
                 let logits = if rows > sizes.ends { Logits::None } else { Logits::Likely };
-                shape.plan(sizes, Run { rounded: rounded && rows == super::READ, ..Run::of(rows, end, logits, sizes) }, tables, head.map_or(&[], |h| &h.taps), &mut all);
+                let inputs = if inputs == Inputs::Bytes && rows != super::READ { Inputs::Whole } else { inputs };
+                shape.plan(sizes, Run { inputs, ..Run::of(rows, end, logits, sizes) }, tables, taps, &mut all);
             }
             if let Some(h) = head {
                 h.plan(shape, sizes, rows, if rows > h.rows { 0 } else { rows.max(2) }, tables, &mut all);
@@ -245,10 +277,9 @@ pub struct List<'a> {
     pub pos: Slice,
     pub rows: usize,
     pub steps: Vec<Step>,
-    /// What stands at `Buf::Fixed` as whole numbers.
+    /// What stands at `Buf::Fixed` as the products take it.
     pub fixed: Option<Slice>,
-    /// These are of one byte, not two.
-    pub rounded: bool,
+    pub inputs: Inputs,
 }
 
 /// The attention of a block: its queries, keys and values are made; what it leaves stands in `Buf::Mixed`.
@@ -285,21 +316,41 @@ impl List<'_> {
         self.steps.push(Step { kernel, binds, groups });
     }
 
-    /// The product of a matrix of (rows, columns) with the rows at `x`, in parts to `y`.
+    /// What is left of a row of a matrix of (rows, columns).
+    pub fn sums(&self, (m, n): (usize, usize)) -> Sums {
+        if self.inputs == Inputs::Halves { Sums::WHOLE } else { Sums::of(m, n) }
+    }
+
+    /// The product of a matrix of (rows, columns) with the rows at `x`, in parts to `y` (`sums`); in a long run as 16-bit floats where `y` has room for no more.
     pub fn product(&mut self, w: Weights, (m, n): (usize, usize), matrix: Slice, x: Slice, y: Slice) {
         let (rows, table) = (self.rows, self.tables.0.iter().find(|t| t.0 == w).expect("a table for every packing").1);
+        if self.inputs == Inputs::Halves {
+            let (x, cut, halves) = (self.halved(x, n), slabs::units::cutting(w, m, n), y.bytes == 2 * m * rows);
+            return self.step(format!("units {w} {m} {n} {halves}"), || slabs::units::kernel(w, m, n, cut, halves), vec![self.pos, matrix, x, y, table], cut.groups(m, rows));
+        }
         let x = if slabs::whole_inputs(w) { self.fix(x, n) } else { x };
-        let rounded = self.rounded && slabs::whole_inputs(w);
+        let rounded = self.inputs == Inputs::Bytes && slabs::whole_inputs(w);
         let make = || slabs::few_by(w, m, n, rows, slabs::deep(w, m, n, rows), rounded);
         self.step(format!("few {w} {m} {n} {rows} {rounded}"), make, vec![self.pos, matrix, x, y, table], slabs::few_groups(w, m, n, rows, rows));
     }
 
+    /// The rows at `x` as 16-bit floats: made, if the last product did not take the same.
+    fn halved(&mut self, x: Slice, cols: usize) -> Slice {
+        let to = Slice { buf: Buf::Fixed, at: 0, bytes: 2 * cols * self.rows };
+        if self.fixed != Some(x) {
+            self.step(format!("halve {cols}"), || products::halve(cols, false), vec![self.pos, x, to], products::tiled_groups(cols, self.rows));
+            self.fixed = Some(x);
+        }
+        to
+    }
+
     /// The rows at `x` as whole numbers: made, if the last product did not take the same.
     fn fix(&mut self, x: Slice, cols: usize) -> Slice {
-        let bytes = if self.rounded { slabs::coarse::fixed_bytes(cols, self.rows) } else { slabs::fixed_bytes(cols, self.rows) };
+        let rounded = self.inputs == Inputs::Bytes;
+        let bytes = if rounded { slabs::coarse::fixed_bytes(cols, self.rows) } else { slabs::fixed_bytes(cols, self.rows) };
         let to = Slice { buf: Buf::Fixed, at: 0, bytes };
         if self.fixed != Some(x) {
-            let (sums, rounded) = (self.tables.0.iter().any(|t| slabs::takes_sums(t.0)), self.rounded);
+            let sums = self.tables.0.iter().any(|t| slabs::takes_sums(t.0));
             let make = || if rounded { slabs::coarse::fix(cols) } else { slabs::fix(cols, sums) };
             self.step(format!("fix {cols} {rounded}"), make, vec![self.pos, x, to], slabs::fix_groups(cols, self.rows));
             self.fixed = Some(x);
@@ -321,41 +372,75 @@ impl List<'_> {
     pub fn keys(&mut self, a: &Attention, k: Slice, v: Slice) {
         let binds = [self.pos, k, v, a.norms[1]].into_iter().chain(a.turns).chain(a.cache).collect();
         let (sight, turned) = (a.sight, a.turns.is_some());
-        self.step(format!("keys {} {} {turned}", sight.kv, sight.room), || attention::keys(&sight, a.key_sums, a.eps, turned), binds, [self.rows as u32, 1, 1]);
+        self.step(format!("keys {} {} {turned} {}", sight.kv, sight.room, a.key_sums), || attention::keys(&sight, a.key_sums, a.eps, turned), binds, [self.rows as u32, 1, 1]);
     }
 
     /// `beside` lists what may run beside the first step over the positions: one that waits more than it computes.
     pub fn attention(&mut self, a: &Attention, beside: &mut dyn FnMut(&mut List)) {
         let (sight, rows, inner, turned) = (a.sight, self.rows, a.sight.heads * HEAD, a.turns.is_some());
-        let binds = [self.pos, self.all(Buf::Q, inner * a.sums.count()), a.norms[0]].into_iter().chain(a.turns).chain([self.all(Buf::Queries, inner)]).collect();
-        self.step(format!("heads {} {} {turned}", sight.heads, sight.kv), || attention::heads(&sight, a.sums, a.eps, turned), binds, [sight.kv as u32, rows as u32, 1]);
+        let halves = self.inputs == Inputs::Halves;
+        let queries = self.all(Buf::Queries, inner / (1 + halves as usize));
+        let binds = [self.pos, self.all(Buf::Q, inner * a.sums.count()), a.norms[0]].into_iter().chain(a.turns).chain([queries]).collect();
+        self.step(format!("heads {} {} {turned} {} {halves}", sight.heads, sight.kv, a.sums), || attention::heads(&sight, a.sums, a.eps, turned, halves), binds, [sight.kv as u32, rows as u32, 1]);
         let of_keys = sight.kv * HEAD * a.key_sums.count();
         self.keys(a, self.all(Buf::K, of_keys), self.all(Buf::V, of_keys));
         if let Some((cache, room, _)) = a.old {
             self.keys(&Attention { sight: Sight { room, ..sight }, cache, ..*a }, self.all(Buf::K, of_keys), self.all(Buf::V, of_keys));
         }
+        let gate = self.all(Buf::Gate, inner * a.sums.count());
+        let (totals, mixed) = (self.all(Buf::Totals, attention::totals(sight.heads)), self.all(Buf::Mixed, inner));
+        let piece = |i: usize| Slice { buf: Buf::Pieces, at: i * ALIGN, bytes: 16 };
+        // The pieces that lie in RAM. Rows of a prompt read them so often that each is brought to the card first, once a run, while the card looks at the one
+        // before it; the few rows of a written run read them where they lie, and take no longer.
+        let (old, brings) = (a.old.map_or(0, |(_, _, pieces)| pieces), rows >= super::READ);
+        let bytes = Sight { room: PIECE, ..sight }.cache_bytes();
+        let fetched = |i: usize| [0, bytes].map(|at| Slice { buf: Buf::Fetched(i as u8 % 2), at, bytes });
+        let fetch = |list: &mut List, i: usize| {
+            if let Some((cache, room, _)) = a.old.filter(|_| i < old && brings) {
+                let binds = [list.pos, piece(i)].into_iter().chain(cache).chain(fetched(i)).collect();
+                list.step(format!("fetch {room}"), || attention::fetch(sight.kv, room, PIECE), binds, [(PIECE / 16) as u32, sight.kv as u32, 1]);
+            }
+        };
+        fetch(self, 0);
+        if halves {
+            for i in 0..=old {
+                let (cache, sight) = if i < old { (fetched(i), Sight { room: PIECE, span: PIECE, ..sight }) } else { (a.cache, sight) };
+                let (piece, turn) = (piece(i), Turn { goes_on: i > 0, ends: i == old, gated: a.gated });
+                let binds = [self.pos, piece, queries, cache[0], cache[1]]
+                    .into_iter()
+                    .chain((turn.ends && turn.gated).then_some(gate))
+                    .chain((turn.goes_on || !turn.ends).then_some(totals))
+                    .chain(turn.ends.then_some(mixed))
+                    .collect();
+                self.step(format!("units {turn:?} {sight:?}"), || attention::units::attend(&sight, turn), binds, attention::units::groups(&sight, rows));
+                fetch(self, i + 1);
+            }
+            return;
+        }
         let left = sight.left().map(|n| 4 * n * rows);
         let of = |buf: Buf, i: usize| Slice { buf, at: 0, bytes: left[i] };
         for i in 0..a.pieces {
-            let piece = Slice { buf: Buf::Pieces, at: i * ALIGN, bytes: 16 };
+            let piece = piece(i);
             let (cache, sight) = match a.old {
-                Some((cache, room, pieces)) if i < pieces => (cache, Sight { room, ..sight }),
+                Some(_) if i < old && brings => (fetched(i), Sight { room: PIECE, ..sight }),
+                Some((cache, room, _)) if i < old => (cache, Sight { room, ..sight }),
                 _ => (a.cache, sight),
             };
-            let binds = [self.pos, piece, self.all(Buf::Queries, inner), cache[0], cache[1], of(Buf::Values, 0), of(Buf::Sums, 1)].into_iter().chain(a.lines).collect();
+            let binds = [self.pos, piece, queries, cache[0], cache[1], of(Buf::Values, 0), of(Buf::Sums, 1)].into_iter().chain(a.lines).collect();
             let groups = [sight.blocks() as u32, sight.kv as u32, rows as u32];
             self.step(format!("attend {sight:?}"), || attention::attend(&sight), binds, groups);
             if i == 0 {
                 beside(self);
             }
+            fetch(self, i + 1);
             let turn = Turn { goes_on: i > 0, ends: i + 1 == a.pieces, gated: a.gated };
             let binds = [self.pos, piece, of(Buf::Values, 0), of(Buf::Sums, 1)]
                 .into_iter()
-                .chain((turn.ends && turn.gated).then_some(self.all(Buf::Gate, inner * a.sums.count())))
-                .chain((turn.goes_on || !turn.ends).then_some(self.all(Buf::Totals, attention::totals(sight.heads))))
-                .chain(turn.ends.then_some(self.all(Buf::Mixed, inner)))
+                .chain((turn.ends && turn.gated).then_some(gate))
+                .chain((turn.goes_on || !turn.ends).then_some(totals))
+                .chain(turn.ends.then_some(mixed))
                 .collect();
-            self.step(format!("join {turn:?} {sight:?}"), || attention::join(&sight, a.sums, turn), binds, [sight.heads as u32, rows as u32, 1]);
+            self.step(format!("join {turn:?} {sight:?} {}", a.sums), || attention::join(&sight, a.sums, turn), binds, [sight.heads as u32, rows as u32, 1]);
         }
     }
 }
@@ -394,7 +479,8 @@ impl Shape {
             true => (Some(self.window), sizes.ring, Sight::spanned(self.window, run.rows)),
             false => (None, sizes.held, run.deep.min(PIECE)),
         };
-        Sight { heads: self.heads, kv: self.kv, window, ahead: false, room, span }
+        let short = Sight { heads: self.heads, kv: self.kv, window, own: Own::Line, room, span };
+        if run.inputs == Inputs::Halves { Sight { own: Own::Before, span: room, ..short } } else { short }
     }
 
     fn cache_bytes(&self, sizes: &Sizes, b: usize) -> usize {
@@ -412,7 +498,7 @@ impl Shape {
         let inner = self.heads * HEAD;
         let left = |m: Matrix| { let (rows, cols) = self.size(m); rows * Sums::of(rows, cols).count() };
         let ends = self.vocab * Sums::of(self.vocab, self.width).count();
-        let spans = [Sight { heads: self.heads, kv: self.kv, window: None, ahead: false, room: sizes.held, span: PIECE.min(sizes.held) }, Sight { heads: self.heads, kv: self.kv, window: Some(self.window), ahead: false, room: sizes.ring, span: Sight::spanned(self.window, rows) }];
+        let spans = [Sight { heads: self.heads, kv: self.kv, window: None, own: Own::Line, room: sizes.held, span: PIECE.min(sizes.held) }, Sight { heads: self.heads, kv: self.kv, window: Some(self.window), own: Own::Line, room: sizes.ring, span: Sight::spanned(self.window, rows) }];
         let between: [usize; 2] = std::array::from_fn(|i| spans.iter().map(|s| s.left()[i]).max().unwrap());
         let numbers = [
             (Buf::Turns, HEAD),
@@ -433,23 +519,45 @@ impl Shape {
             (Buf::Up, left(Matrix::Up)),
             (Buf::Hidden, self.hidden),
         ];
+        // The same of a long run, whose sums are whole.
+        let long = [
+            (Buf::Turns, HEAD),
+            (Buf::X, self.width),
+            (Buf::A, self.width),
+            (Buf::Q, inner),
+            (Buf::Gate, inner),
+            (Buf::K, self.kv * HEAD),
+            (Buf::V, self.kv * HEAD),
+            (Buf::Queries, inner / 2),
+            (Buf::Totals, if sizes.held < sizes.ctx { attention::totals(self.heads) } else { 0 }),
+            (Buf::Mixed, inner),
+            (Buf::Out, self.width),
+            (Buf::Open, self.hidden / 2),
+            (Buf::Up, self.hidden / 2),
+        ];
         let ends = [(Buf::Ends, ends), (Buf::Logits, self.vocab), (Buf::Tops, draft::spans(self.vocab)), (Buf::Likely, draft::LIST)];
         let mut all: Vec<(Buf, usize)> = (0..count).map(|b| (Buf::Matrices(b as u8), self.block_bytes(b))).collect();
         all.extend([(Buf::Output, self.output_bytes()), (Buf::Norms, self.norm(count, Norm::Attention).at + 4 * self.width), (Buf::Tables, tables.bytes())]);
         all.extend((0..count).map(|b| (Buf::Cache(b as u8), self.cache_bytes(sizes, b))));
         if sizes.held < sizes.ctx {
             all.extend((0..count).filter(|&b| !self.blocks[b].windowed).map(|b| (Buf::Old(b as u8), 2 * self.kv * HEAD * 2 * sizes.kept())));
+            all.extend((0..2).map(|i| (Buf::Fetched(i), 2 * self.kv * HEAD * 2 * PIECE)));
         }
         all.extend([(Buf::Pos, 16), (Buf::Lines, 4 * attention::ROWS), (Buf::Path, 4 * attention::PATH), (Buf::Pieces, self.pieces(sizes).len() * ALIGN), (Buf::Fixed, slabs::fixed_bytes(self.width.max(inner).max(self.hidden), rows))]);
         all.extend(numbers.map(|(buf, a_row)| (buf, 4 * a_row * rows)));
+        all.extend(long.map(|(buf, a_row)| (buf, 4 * a_row * sizes.long)));
+        all.push((Buf::Fixed, 2 * self.width.max(inner).max(self.hidden) * sizes.long));
         all.extend(ends.map(|(buf, a_row)| (buf, 4 * a_row * sizes.ends)));
-        for (buf, bytes) in head.map_or(vec![], |h| h.buffers(sizes)) {
-            match all.iter_mut().find(|(have, _)| *have == buf) {
+        all.extend(head.map_or(vec![], |h| h.buffers(sizes)));
+        // Each once, for whoever needs the most of it.
+        let mut each: Vec<(Buf, usize)> = vec![];
+        for (buf, bytes) in all {
+            match each.iter_mut().find(|(have, _)| *have == buf) {
                 Some((_, have)) => *have = bytes.max(*have),
-                None => all.push((buf, bytes)),
+                None => each.push((buf, bytes)),
             }
         }
-        all
+        each
     }
 
     /// The pieces of the attention, which a run's plan names by their number: all rows, from each multiple of `PIECE` on.
@@ -457,11 +565,17 @@ impl Shape {
         (0..sizes.ctx.div_ceil(PIECE)).map(|i| Piece { first: (i * PIECE) as u32, row: 0, rows: 1 << 16 }).collect()
     }
 
+    /// Whether the card's matrix units have a kernel for every matrix, and for the attention.
+    pub fn on_units(&self) -> bool {
+        self.blocks.iter().flat_map(|b| b.packed).all(slabs::units::takes) && self.heads == attention::units::QUERIES * self.kv
+    }
+
     /// A run's kernels in their order. The inputs of the blocks `taps` are kept for the draft model.
     pub fn plan(&self, sizes: &Sizes, run: Run, tables: &Tables, taps: &[usize], kernels: &mut Kernels) -> Plan {
-        assert!(run.rows <= sizes.rows && run.deep <= sizes.ctx && run.deep % BLOCK == 0);
-        let (inner, rows, sums) = (self.heads * HEAD, run.rows, |m: Matrix| { let (rows, cols) = self.size(m); Sums::of(rows, cols) });
-        let mut list = List { kernels, tables, pos: Slice { buf: Buf::Pos, at: 0, bytes: 16 }, rows, steps: vec![], fixed: None, rounded: run.rounded };
+        let long = run.inputs == Inputs::Halves;
+        assert!(run.rows <= if long { sizes.long } else { sizes.rows } && run.deep <= sizes.ctx && run.deep % BLOCK == 0);
+        let (inner, rows) = (self.heads * HEAD, run.rows);
+        let mut list = List { kernels, tables, pos: Slice { buf: Buf::Pos, at: 0, bytes: 16 }, rows, steps: vec![], fixed: None, inputs: run.inputs };
         let (pos, x, a, mut begins) = (list.pos, list.all(Buf::X, self.width), list.all(Buf::A, self.width), vec![]);
         for (b, block) in self.blocks.iter().enumerate() {
             begins.push(list.steps.len());
@@ -471,11 +585,16 @@ impl Shape {
             }
             let product = |list: &mut List, m: Matrix, x: Slice, y: Buf| {
                 let (of, cols) = self.size(m);
-                let y = list.all(y, of * Sums::of(of, cols).count());
+                // What `swiglu` takes of a long run is in 16 bits.
+                let halves = long && matches!(y, Buf::Open | Buf::Up);
+                let y = list.all(y, of * list.sums((of, cols)).count() / (1 + halves as usize));
                 list.product(block.packing(m), (of, cols), self.matrix(b, m), x, y);
             };
             for (m, y) in [(Matrix::Q, Buf::Q), (Matrix::K, Buf::K), (Matrix::V, Buf::V)] {
                 product(&mut list, m, a, y);
+            }
+            if long {
+                product(&mut list, Matrix::Gate, a, Buf::Gate); // beside those, whose small ones leave most of the card to it
             }
             let pieces = if block.windowed { 1 } else { run.deep.div_ceil(PIECE) };
             let half = self.cache_bytes(sizes, b) / 2;
@@ -487,19 +606,19 @@ impl Shape {
                     ([0, half].map(|at| Slice { buf: Buf::Old(b as u8), at, bytes: half }), sizes.kept(), sizes.old(pieces))
                 }),
                 norms: [Norm::Q, Norm::K].map(|n| self.norm(b, n)),
-                sums: sums(Matrix::Q),
-                key_sums: sums(Matrix::K),
+                sums: list.sums(self.size(Matrix::Q)),
+                key_sums: list.sums(self.size(Matrix::K)),
                 eps: self.eps,
                 turns: block.windowed.then_some(list.all(Buf::Turns, HEAD)),
-                lines: Some(Slice { buf: Buf::Lines, at: 0, bytes: 4 * attention::ROWS }),
+                lines: (rows <= ROWS).then_some(Slice { buf: Buf::Lines, at: 0, bytes: 4 * ROWS }),
                 gated: true,
                 pieces,
             };
-            list.attention(&attention, &mut |list| product(list, Matrix::Gate, a, Buf::Gate));
+            list.attention(&attention, &mut |list| if !long { product(list, Matrix::Gate, a, Buf::Gate) });
             let mixed = list.all(Buf::Mixed, inner);
             product(&mut list, Matrix::O, mixed, Buf::Out);
             let after = |list: &mut List, m: Matrix, post: Slice, norm: Slice| {
-                let of = sums(m);
+                let of = list.sums(self.size(m));
                 let out = list.all(Buf::Out, self.width * of.count());
                 let (out, of) = list.whole(self.width, of, out);
                 list.step(format!("after {of}"), || glimmer_kernels::after(self.width, of, [POST_EPS, self.eps]), vec![pos, out, post, norm, x, a], [rows as u32, 1, 1]);
@@ -507,7 +626,8 @@ impl Shape {
             after(&mut list, Matrix::O, self.norm(b, Norm::AfterAttention), self.norm(b, Norm::Feed));
             product(&mut list, Matrix::Open, a, Buf::Open);
             product(&mut list, Matrix::Up, a, Buf::Up);
-            let hidden = list.swiglu(self.hidden, sums(Matrix::Open));
+            let of = list.sums(self.size(Matrix::Open));
+            let hidden = list.swiglu(self.hidden, of);
             product(&mut list, Matrix::Down, hidden, Buf::Out);
             after(&mut list, Matrix::Down, self.norm(b, Norm::AfterFeed), self.norm(b + 1, Norm::Attention));
         }
@@ -529,7 +649,7 @@ impl Shape {
     }
 
     pub fn plan_whole(&self, rows: usize, tables: &Tables, kernels: &mut Kernels) -> Plan {
-        let mut list = List { kernels, tables, pos: Slice { buf: Buf::Pos, at: 0, bytes: 16 }, rows, steps: vec![], fixed: None, rounded: false };
+        let mut list = List { kernels, tables, pos: Slice { buf: Buf::Pos, at: 0, bytes: 16 }, rows, steps: vec![], fixed: None, inputs: Inputs::Whole };
         self.whole(&mut list);
         Plan { steps: list.steps, begins: vec![] }
     }
@@ -537,12 +657,12 @@ impl Shape {
     /// The rows of a run that `Buf::Path` names moved to their positions: every block's keys and values, and what is kept of the blocks `taps`.
     pub fn plan_settle(&self, sizes: &Sizes, taps: usize, tables: &Tables, kernels: &mut Kernels) -> Plan {
         let pos = Slice { buf: Buf::Pos, at: 0, bytes: 16 };
-        let mut list = List { kernels, tables, pos, rows: sizes.ends, steps: vec![], fixed: None, rounded: false };
+        let mut list = List { kernels, tables, pos, rows: sizes.ends, steps: vec![], fixed: None, inputs: Inputs::Whole };
         let path = Slice { buf: Buf::Path, at: 0, bytes: 4 * attention::PATH };
         for (b, block) in self.blocks.iter().enumerate() {
             let old = (sizes.held < sizes.ctx && !block.windowed).then_some((Buf::Old(b as u8), sizes.kept()));
             for (buf, room) in [(Buf::Cache(b as u8), if block.windowed { sizes.ring } else { sizes.held })].into_iter().chain(old) {
-                let sight = Sight { heads: self.heads, kv: self.kv, window: None, ahead: false, room, span: BLOCK };
+                let sight = Sight { heads: self.heads, kv: self.kv, window: None, own: Own::Line, room, span: BLOCK };
                 let [keys, values] = [0, 1].map(|i| Slice { buf, at: i * sight.cache_bytes(), bytes: sight.cache_bytes() });
                 list.step(format!("settle {room}"), || attention::settle(&sight), vec![pos, path, keys, values], [self.kv as u32, 1, 1]);
             }
@@ -574,8 +694,17 @@ impl List<'_> {
 
     /// silu(gate) * up of the products at `Buf::Open` and `Buf::Up`, what the last product of a feed-forward part takes.
     pub fn swiglu(&mut self, hidden: usize, parts: Sums) -> Slice {
+        if self.inputs == Inputs::Halves {
+            // Written as the product takes it: at `Buf::Hidden` stands nothing.
+            let [open, up] = [Buf::Open, Buf::Up].map(|buf| self.all(buf, hidden / 2));
+            let to = Slice { buf: Buf::Fixed, at: 0, bytes: 2 * hidden * self.rows };
+            self.step(format!("swiglu {hidden} in 16 bits"), || slabs::units::swiglu(hidden), vec![self.pos, open, up, to], products::tiled_groups(hidden, self.rows));
+            let hidden = self.all(Buf::Hidden, hidden);
+            self.fixed = Some(hidden);
+            return hidden;
+        }
         let (open, up, to) = (self.all(Buf::Open, hidden * parts.count()), self.all(Buf::Up, hidden * parts.count()), self.all(Buf::Hidden, hidden));
-        self.step(format!("swiglu {hidden}"), || glimmer_kernels::swiglu(hidden, parts), vec![self.pos, open, up, to], [(hidden / 256) as u32, self.rows as u32, 1]);
+        self.step(format!("swiglu {hidden} {parts}"), || glimmer_kernels::swiglu(hidden, parts), vec![self.pos, open, up, to], [(hidden / 256) as u32, self.rows as u32, 1]);
         to
     }
 }

@@ -602,6 +602,19 @@ impl Registers {
     }
 }
 
+impl Gpu {
+    /// The compute units of an AMD card (VK_AMD_shader_core_properties2); None where the driver does not say.
+    pub fn compute_units(&self) -> Option<usize> {
+        let names = unsafe { self.instance.enumerate_device_extension_properties(self.physical) }.unwrap_or_default();
+        if !names.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::amd::shader_core_properties2::NAME)) {
+            return None;
+        }
+        let mut core = vk::PhysicalDeviceShaderCoreProperties2AMD::default();
+        unsafe { self.instance.get_physical_device_properties2(self.physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut core)) };
+        Some(core.active_compute_unit_count as usize).filter(|&n| n > 0)
+    }
+}
+
 #[cfg(test)]
 mod registers_tests {
     use super::*;

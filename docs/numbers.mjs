@@ -56,7 +56,7 @@ const PAGES = {
     at`NemoChonk-Nano, 95 billion weights, writes **${whole(iq3.writing)} tok/s**`,
     at`UD-IQ4_XS, 32 GB | **${whole(xs.writing)} tok/s** | **${whole(xs.long)} tok/s** |`,
     at`GSQ-RCO-IQ3_XXS, 37 GB | **${whole(iq3.writing)} tok/s** | **${whole(iq3.long)} tok/s** |`,
-    at`GSQ-RCO-IQ3_XXS, 13 GB | **${whole(glimmer.writing)} tok/s** | **${whole(glimmer.long)} tok/s** |`,
+    at`GSQ-RCO-IQ3_XXS, 13 GB (Not Released yet) | **${whole(glimmer.writing)} tok/s** | **${whole(glimmer.long)} tok/s** |`,
     at`IQ3_XXS writes at **${whole(glimmer.writing)} tok/s** in the Benchmark tab's test`,
     at`VRAM holds the ${whole(xs.vram)} most used of the 10,240 experts`,
   ],

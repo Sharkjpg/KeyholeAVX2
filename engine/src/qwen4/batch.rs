@@ -2610,18 +2610,23 @@ impl Qwen4 {
         }
         for (i, chunk) in rounds.iter().enumerate() {
             let mut take = vec![NONE; count * used];
-            let of_up_to = |column: usize| {
+            // Where each expert begins in the weights, and its pairs.
+            let experts: Vec<(u32, usize)> = chunk.chunk_by(|a, b| a.0 == b.0).map(|pairs| (pairs[0].0 * if scratch { g.unit } else { g.units_of[l] }, pairs.len())).collect();
+            let of_up_to = |column: usize, down: bool| {
+                if rounded.is_some() {
+                    return crate::mma::rounded::columns(&experts, column, down);
+                }
                 let (mut columns, mut first) = (vec![], 0);
-                for expert in chunk.chunk_by(|a, b| a.0 == b.0) {
-                    for start in (0..expert.len()).step_by(column) {
-                        columns.extend([expert[0].0 * if scratch { g.unit } else { g.units_of[l] }, (first + start) as u32, (expert.len() - start).min(column) as u32, 0]);
+                for &(at, pairs) in &experts {
+                    for start in (0..pairs).step_by(column) {
+                        columns.extend([at, (first + start) as u32, (pairs - start).min(column) as u32, 0]);
                     }
-                    first += expert.len();
+                    first += pairs;
                 }
                 columns
             };
-            let columns = of_up_to(column[0]);
-            let columns_down = (rounded.is_some() || g.column[0] != g.column[1]).then(|| of_up_to(column[1])); // a buffer of their own then
+            let columns = of_up_to(column[0], false);
+            let columns_down = (rounded.is_some() || g.column[0] != g.column[1]).then(|| of_up_to(column[1], true)); // a buffer of their own then
             chunk.iter().enumerate().for_each(|(pair, &(_, t, j))| take[t as usize * used + j as usize] = pair as u32);
             let xrow: Vec<u32> = chunk.iter().map(|pair| pair.1).collect();
             self.gpu.queue.write_buffer(rounded.map_or(&g.columns, |r| &r.columns), 0, words(&columns));

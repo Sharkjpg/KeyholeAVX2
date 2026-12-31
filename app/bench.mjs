@@ -57,8 +57,8 @@ const refuse = (status, words) => Object.assign(new Error(words), { status });
 const UNDER_WAY = ["waiting", "writing", "reading", "long"];
 /** How often at most the page is told how far a run is, in ms. */
 const EVERY = 100;
-/** The load's line where the engine reads long prompts in 16 bits: Faster reading (engine/src/qwen4/room.rs, `rounding`); Muse Glimmer's in 8. */
-const READS16 = /^\s*long prompts are read in (?:16|8) bits/;
+/** The load's line where the engine reads long prompts in 16 bits: Faster reading (engine/src/qwen4/room.rs, `rounding`); Muse Glimmer's in 8 where the card has no matrix units. */
+const READS16 = /^\s*long prompts are read in (16|8) bits/;
 
 /** The reference PC's numbers (app/numbers.json, which the README and docs/ take theirs from too): each file as the app starts it, with the
  *  release whose engine was measured (`version`), the writing the faster of two runs. `writing`, `pass` (tokens a pass), `prompt` (its
@@ -129,8 +129,8 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
  *  issue with (app/web/issue.js). `own`: the name of a file of one's own measured (`measurable`), whose numbers stand beside
  *  no reference and which the report says do not compare with the table's; never its path. `headless`: NemoChonk-Nano's reply was
  *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so; or Muse Glimmer's without its draft model. `fast`: measured with
- *  Faster reading, which the title and the text say, for the reference PC's numbers are exact mode's. */
-export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false }) {
+ *  Faster reading, which the title and the text say, for the reference PC's numbers are exact mode's; `bits`: what it rounds to. */
+export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false, bits = 16 }) {
     const start = STARTS.find(s => s.word === word), ref = own ? null : REFERENCE.words[word], file = own ?? start?.file.id ?? word, { experts, nemo, blocks } = testOf(word);
     const short = own ? `${own} (own file)` : file.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ").replace(/^Muse-Glimmer-1\.5-30B-/, "Muse Glimmer 1.5 ");
     const title = `Benchmark: ${pc?.gpu?.name ?? "a PC"}, ${short}${fast ? ", Faster reading" : ""}, Keyhole ${VERSION}`;
@@ -148,7 +148,7 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         row(`A long read, ${num(LONG_TOKENS, 0)} tokens, tok/s`, got.long, ref?.long),
         blocks ? row(`Blocks in VRAM, of ${blocks}`, got.blocks, ref?.blocks, 0) : row(`Experts in VRAM, of ${num(experts, 0)}`, got.vram, ref?.vram, 0),
         "",
-        `- Keyhole ${VERSION}, ${file}, ${fast ? `with Faster reading (experimental): prompts read in ${blocks ? 8 : 16} bits, but exactly before the code reply, whose text is exact mode's` : "exact"}`,
+        `- Keyhole ${VERSION}, ${file}, ${fast ? `with Faster reading (experimental): prompts read in ${bits} bits, but exactly before the code reply, whose text is exact mode's` : "exact"}`,
         ...(own ? ["- A file of one's own, not one of the app's catalog: its numbers do not compare with the reference PC's, nor with the table of docs/benchmarks.md"] : []),
         `- This PC: ${pcLine(pc)}${ram ? `; ${ram} GB of RAM locked for experts` : ""}`,
         `- Settings beyond the app's own: ${extra.length ? extra.join(", ") : "none"}`,
@@ -310,12 +310,12 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             // An integrated GPU's bytes are the driver's budget of the PC's RAM (app/pc.mjs), other programs' part out of it
             // already: the rules on a card's own memory are not for it.
             const shared = parts?.gpu?.integrated === true;
-            const headless = headlessOf(a.pass, made, own, v.env, test), fast = !!quick?.text.split("\n").some(line => READS16.test(line)); // Faster reading, by the engine's own word
+            const headless = headlessOf(a.pass, made, own, v.env, test), bits = +(quick?.text.split("\n").map(line => READS16.exec(line)?.[1]).find(Boolean) ?? 0), fast = bits > 0; // Faster reading, by the engine's own word
             const ref = REFERENCE.words[word] ?? null, theirs = shared ? null : otherVram, beside = theirs != null && parts?.gpu ? { ...parts, gpu: { ...parts.gpu, others: theirs } } : parts;
             const told = test.blocks ? verdictWhole({ got, ref, load: write.load, others: theirs, headless, instead: otherFile(s(word), sparing(beside, v.env.KEYHOLE_SPARE_GB)) })
                 : verdict({ got, ref, write, card: shared ? null : card, others: theirs, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
             const why = test.blocks ? whereWhole({ write, drafts: job.drafts, others: otherVram, card, verdict: told.line }) : where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
-            const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: test.blocks ? null : shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast });
+            const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: test.blocks ? null : shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast, ...(fast && { bits }) });
             const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(editionOf(test, fast) && { edition: editionOf(test, fast) }), ...(fast && { fast }), ...(!fast && job.asked && { asked: true }),
                 got, drafts: job.drafts, runs, experts: job.experts, limit: told.limit, verdict: told, report: shown };
             const before = results.last(word, test, fast);

@@ -84,11 +84,12 @@ const cargo = (what, a) => one(what, "cargo", [...a, "--release", "--locked"], {
 
 async function app() {
     const browser = appBrowser(), left = SUITES.filter(s => browser || !BROWSER.includes(s)), failed = [], since = Date.now();
+    const as = { env: { KEYHOLE_NO_GPU: "1" } }; // as every job on GitHub has it (.github/workflows/build.yml): a suite that minds it fails here first
     if (!browser) console.log(`  no Edge or Chrome here: without ${BROWSER.join(", ")}`);
-    const worker = async () => { for (let suite; (suite = left.shift());) { const r = await run(process.execPath, [`app/tests/${suite}.mjs`]); if (!r.ok) failed.push(suite); say(r.ok, suite, r.s, r.ok ? "" : "\n" + tail(r.out)); } };
+    const worker = async () => { for (let suite; (suite = left.shift());) { const r = await run(process.execPath, [`app/tests/${suite}.mjs`], as); if (!r.ok) failed.push(suite); say(r.ok, suite, r.s, r.ok ? "" : "\n" + tail(r.out)); } };
     await Promise.all(Array.from({ length: Math.max(2, os.availableParallelism()) }, worker));
     // Beside the others a suite shares the PC's ports and its processor, with other programs too: what failed there has a second try alone.
-    for (const suite of failed.splice(0)) if (!(await one(`${suite}, alone`, process.execPath, [`app/tests/${suite}.mjs`])).ok) failed.push(suite);
+    for (const suite of failed.splice(0)) if (!(await one(`${suite}, alone`, process.execPath, [`app/tests/${suite}.mjs`], as)).ok) failed.push(suite);
     console.log(`  the app's suites: ${Math.round((Date.now() - since) / 1000)} s${failed.length ? `; failed: ${failed.join(", ")}` : ""}`);
     return !failed.length;
 }

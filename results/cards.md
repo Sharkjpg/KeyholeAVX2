@@ -787,6 +787,29 @@ The code of both drivers, 32.0.32031.5009 and 32.0.32029.2010, stays within thes
 
 **Not checked:** Linux's driver, whose compiler is another.
 
+## The newer kernels of a read in 16 bits, as an RX 9000 card runs them (2026-12-31)
+
+**Status:** Right numbers from the machine code of the same two drivers for an RX 9070, run by the same emulator. No speed. No such card has run them.
+
+Faster reading got new kernels on 31 December: Muse Glimmer's ([how](glimmer.md#on-the-matrix-units)), and NemoChonk-Nano's and Qwen4-35B-A3B's with inputs by tiles ([how](reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)). The unit tests wrote each of them out as such a card gets it, with its inputs, and what the RX 7900 GRE made of the same inputs with its own.
+Of each kernel every workgroup was run, or the first, the middle and the last where there are more than 64. The farthest number of any, in shares of the numbers' usual size (their root mean square); the unit tests allow 4e-3 to 1e-2:
+
+| kernels | how many | the farthest number |
+|---|---:|---:|
+| Muse Glimmer's products, 15 packings, their outputs in 32 and in 16 bits | 30 | 3.4e-3 |
+| its attention, whole and in two parts, with a window and without | 6 | 1.4e-3 |
+| NemoChonk-Nano's products, 8 packings | 24 | 8.8e-5 |
+| its experts' two matrices | 14 | 1.6e-3 |
+| Qwen4-35B-A3B's products in Q4_K, Q5_K and Q6_K and in BF16, and a mixer's output | 9 | 3.4e-3 |
+| its experts' matrices in IQ4_XS and Q3_K | 4 | 1.1e-3 |
+| what lays inputs out: to 16 bits, by tiles, out of RAM | 46 | the same bits |
+
+Some read past the end of a test's short buffers, where the driver gives zeros; none wrote there.
+
+**Registers.** A thread has 256. In Q8_0 and Q6_K a subgroup of these cards with 64 positions of Qwen4-35B-A3B's products needed more, and kept 16 to 128 bytes in memory. They have 32 positions there now, as before that day, and 212 registers. The first matrix of a NemoChonk-Nano expert in Q8_0 keeps 320 bytes in memory, as it did in release 0.1.33, and the emulator does not run such a kernel: two tests of 135 were left out.
+
+**Not checked:** the speed; the kernels one after another in a whole prompt; Linux's driver.
+
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
 **Status:** Read from machine code, no speed. The RX 9070 XT's chip holds every kernel as the RX 7900 GRE's does. On the smaller chips (RX 7600,

@@ -391,8 +391,7 @@ impl Qwen4 {
             let this = pipes.len() - 1;
             known.insert(key, this);
             if let Some((source, grid)) = crate::mma::rounded::halved_marker(&source) {
-                let (words, _) = crate::mma::from_marker(&source).expect("a marker");
-                (pipes.push(gpu.spirv_kernel(&words, crate::mma::uniforms(&source))), kinds.push(kind), labels.push(source.clone()));
+                (pipes.push(crate::mma::rounded::kernel(&gpu, &source).expect("a marker")), kinds.push(kind), labels.push(source.clone()));
                 texts.borrow_mut().push((source, vec![]));
                 halves_of.borrow_mut().push((this, this + 1, grid));
             }
@@ -498,7 +497,7 @@ impl Qwen4 {
         let mixers16 = mixers16.map(|m| m.filter(|_| backs16.is_some()));
         let read16 = matrix_units && !two && crate::mma::rounded::wanted();
         let lowrank16 = read16.then(|| make(small, (crate::mma::rounded::lowrank(), vec![("LOW", f(low)), ("INJECT", f(inject)), ("PARTS", f(crate::mma::rounded::PARTS as usize))])));
-        let halvers: Vec<(usize, usize)> = [d, values * dk, heads * dim].into_iter().filter(|_| read16).map(|wide| (wide, make(small, (crate::mma::rounded::halve(), vec![("ROW", f(wide / 4)), ("TABLES", 0.0)])))).collect();
+        let halvers: Vec<(usize, usize)> = [d, values * dk, heads * dim].into_iter().filter(|_| read16).map(|wide| (wide, make(small, (crate::mma::rounded::halve(), vec![("ROW", f(wide / 4)), ("TABLES", 0.0), ("TILED", 1.0)])))).collect();
         // A mixer's low-rank step, up product and output in one kernel for a step and a short run
         // (k::mixer_up, `mixed` below), by the up product's format: hc_attn_up's, hc_ffn_up's, and
         // output_hc_up's (the same format but in unsloth's files, no inject rows). A batch's piece
@@ -1119,13 +1118,14 @@ impl Qwen4 {
                         let words = rounded::direct_to(rows as u32, (cols / 32) as u32, form, of[part], Rows::Expert { at: at as u32, vec4 }, false, out);
                         // What it only reads said so, so that down waits for nothing that runs beside it (`Grouped::shared`).
                         let bindings = [0, 1, 2, 3, 4].map(|i| wgpu::BufferBindingType::Storage { read_only: i != 3 });
-                        let kernel = add(&mut pipes, gpu.spirv_kernel_reading(&words, &bindings), format!("16 bits {form} {:?} {rows} x {cols}", of[part]));
+                        let made_in = crate::reel::in_subgroups_of(form.lanes() % crate::mma::WAVE, || gpu.spirv_kernel_reading(&words, &bindings));
+                        let kernel = add(&mut pipes, made_in, format!("16 bits {form} {:?} {rows} x {cols}", of[part]));
                         made.push((key, kernel));
                         kernel
                     }))
                 })
                 .collect();
-            let halve = [0.0, 1.0].map(|tables| add(&mut pipes, gpu.kernel(&rounded::halve(), &[("ROW", f(d / 4)), ("TABLES", tables)]), "inputs to 16 bits".into()));
+            let halve = [0.0, 1.0].map(|tables| add(&mut pipes, gpu.kernel(&rounded::halve(), &[("ROW", f(d / 4)), ("TABLES", tables), ("TILED", 0.0)]), "inputs to 16 bits".into()));
             let sum = add(&mut pipes, gpu.kernel(rounded::SUM, &[("D", f(d)), ("USED", f(used))]), "the sum of 16-bit outputs".into());
             (parts, halve, sum, [gate_form, down_form])
         });
@@ -1432,7 +1432,7 @@ impl Qwen4 {
         // f32, for the products that read them, and h′ of a pair's second piece. The normed streams take half of their own rows.
         let past = ROUNDED - 1; // the runs past it are the pieces read in 16 bits
         let in16 = read16.then(|| {
-            let of = |count: usize| gpu.storage((max * count * 2) as u64);
+            let of = |count: usize| gpu.storage((max.next_multiple_of(16) * count * 2) as u64); // whole tiles of positions
             (gpu.storage((max * crate::mma::rounded::PARTS as usize * (low + inject) * 4) as u64), of(low), [of(d), of(d), of((values * dk).max(heads * dim))], of(d))
         });
         // h′ in 16 bits as the experts by expert take it, of each piece of a pair: made with h′, so that the experts' first kernels wait for nothing.
@@ -2732,7 +2732,8 @@ impl Qwen4 {
         grouped.rounded = rounded_parts.map(|(parts, _, sum, forms)| {
             // Twice the pairs of a round in 32 bits: as 16-bit floats their outputs take the same room.
             let pairs = 2 * room;
-            let h16 = gpu.storage((pairs * ff * 2) as u64);
+            // An expert's activations begin at a whole tile of 16 (`rounded::columns`): up to 15 places more for each.
+            let h16 = gpu.storage(((pairs + 16 * experts) * ff * 2) as u64);
             let (columns, columns_down, xrow) = (floats(4 * pairs), floats(4 * pairs), floats(pairs));
             let same = gpu.weights(&slot_bytes(&(0..pairs as u32).collect::<Vec<u32>>()));
             // Each piece of a pair: its picks' weights and its h′.

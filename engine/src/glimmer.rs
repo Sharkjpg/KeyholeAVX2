@@ -22,14 +22,14 @@ pub use commands::{COMMANDS, command};
 pub use open::{Opening, open};
 
 use crate::functions::rsqrt;
-use crate::glimmer_kernels::attention::{self, HEAD, TILE, Turns};
+use crate::glimmer_kernels::attention::{self, HEAD, ROWS, TILE, Turns};
 use crate::glimmer_kernels::draft::{LIST, listed};
 use crate::glimmer_kernels::{begin, squares, tanh};
 use crate::nemo::embed::Embedding;
 use crate::nemo_kernels::{Kernel, Pos};
 use crate::sampling::Row;
 use head::{Guess, Head, Pairs};
-use plan::{Buf, Kernels, Kind, Logits, Plan, Run, Sizes, Slice, Step, Tables};
+use plan::{Buf, Inputs, Kernels, Kind, Logits, Plan, Run, Sizes, Slice, Step, Tables};
 use shape::Shape;
 use std::io;
 use std::path::Path;
@@ -40,6 +40,20 @@ use std::time::Instant;
 const LENGTHS: [usize; 7] = [1, 2, 4, 6, 8, 12, 16];
 /// The rows of a run of a prompt that leaves no logits.
 const READ: usize = 32;
+/// The most rows of one that is read in 16 bits on the card's matrix units, and the fewest: a run reads all matrices from the card's memory once, which takes
+/// as long as computing some twenty rows.
+const LONG: usize = 512;
+const LONG_FROM: usize = 2 * READ;
+
+/// The rows of such a run on a card of so many compute units (`Sizes::long`). Its attention has a group of threads for every four rows of a key/value head, which goes
+/// over all positions, and a compute unit has room for two: what stands behind a full round of them leaves units idle. Behind 60,000 tokens an RX 7900 GRE (80
+/// units) read 320 rows at 910 tok/s, 512 at 890.
+fn long(units: Option<usize>, kv: usize) -> usize {
+    let Some(units) = units else { return LONG };
+    let round = 2 * units * attention::units::ROWS / kv;
+    let idle = |rows: usize| rows.next_multiple_of(round) - rows;
+    (LONG / LONG_FROM / 2..=LONG / LONG_FROM).rev().map(|n| n * LONG_FROM).min_by(|&a, &b| (idle(a) * b).cmp(&(idle(b) * a))).unwrap()
+}
 
 /// The guesses of the draft model that a run takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,6 +125,15 @@ struct Drafter {
     waiting: (usize, usize),
 }
 
+impl Drafter {
+    /// Its turning's numbers for positions from `first` on.
+    fn turned(&self, first: usize, count: usize) -> Vec<f32> {
+        let mut all = vec![0f32; count * HEAD];
+        all.chunks_exact_mut(HEAD).enumerate().for_each(|(t, row)| self.turns.row(first + t, row));
+        all
+    }
+}
+
 /// What a call of `write` came to.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Wrote {
@@ -140,6 +163,11 @@ fn room(count: usize) -> usize {
     LENGTHS.into_iter().chain([READ]).find(|&n| n >= count).expect("a run of the length that there are kernels for")
 }
 
+/// The rows that a long run of so many is planned for: its kernels are the same whatever it has, and only their groups follow from it.
+fn long_room(count: usize) -> usize {
+    count.next_multiple_of(LONG_FROM)
+}
+
 impl Glimmer {
     pub fn shape(&self) -> &Shape {
         &self.shape
@@ -167,7 +195,11 @@ impl Glimmer {
             (0, _) => String::new(),
             (blocks, bytes) => format!("; {blocks} of the blocks lie in RAM, {:.1} GB", bytes as f64 / 1e9),
         };
-        let rounds = if self.rounds { "\n  long prompts are read in 8 bits, faster and not exact (KEYHOLE_READ16=1)" } else { "" };
+        let rounds = match (self.rounds, self.sizes.long) {
+            (false, _) => "",
+            (_, 0) => "\n  long prompts are read in 8 bits, faster and not exact (KEYHOLE_READ16=1)",
+            _ => "\n  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)",
+        };
         format!("loaded in {seconds:.1} s: {} blocks {place}, keys and values for {} positions{with}{old}{aside}{rounds}", self.shape.blocks.len(), self.ctx())
     }
 
@@ -182,12 +214,18 @@ impl Glimmer {
         self.drafter.as_ref().map(|d| d.head.rows)
     }
 
+    /// The most tokens of a run of a prompt.
+    pub fn reads(&self) -> usize {
+        if self.rounds { self.sizes.long.max(READ) } else { READ }
+    }
+
     /// The most tokens of a run that leaves its logits.
     pub fn longest(&self) -> usize {
         self.sizes.ends
     }
 
-    /// Whether long prompts are read with their products' inputs rounded to a byte (`slabs::coarse`).
+    /// Whether long prompts are read faster and not exactly: their products' inputs rounded to 16-bit floats on the card's matrix units (`slabs::units`), or
+    /// to a byte where it has none (`slabs::coarse`).
     pub fn rounds(&self) -> bool {
         self.rounds
     }
@@ -223,7 +261,8 @@ impl Glimmer {
         // Safety: floats as bytes; every pattern of bits is one.
         self.embed.rows(tokens, unsafe { std::slice::from_raw_parts_mut(x.as_mut_ptr() as *mut u8, 4 * x.len()) })?;
         self.laid_over(&mut x);
-        let lines = attention::lines((0..count).map(|row| behind.map_or(row.saturating_sub(1), |b| b[row])));
+        // A long run's rows are a prompt's, one behind another, and no list says so.
+        let lines = (count <= ROWS).then(|| attention::lines((0..count).map(|row| behind.map_or(row.saturating_sub(1), |b| b[row]))));
         let mut a = vec![0f32; count * width];
         let mut turns = vec![0f32; count * HEAD];
         {
@@ -235,22 +274,35 @@ impl Glimmer {
                     x.iter_mut().for_each(|v| *v *= f);
                     begin(x, &self.norm, self.shape.eps, |c, v| a[c] = v);
                 });
-                self.turns.row(self.pos + lines[t].count_ones() as usize - 1, turn);
+                self.turns.row(self.pos + lines.map_or(t, |lines| lines[t].count_ones() as usize - 1), turn);
             });
         }
         let at = |buf: Buf, v: &[f32]| Slice { buf, at: 0, bytes: 4 * v.len() };
         self.exec.write(at(Buf::X, &x), bytes(&x));
         self.exec.write(at(Buf::A, &a), bytes(&a));
         self.exec.write(at(Buf::Turns, &turns), bytes(&turns));
-        self.exec.write(Slice { buf: Buf::Lines, at: 0, bytes: 4 * lines.len() }, &words(&lines));
+        if let Some(lines) = lines {
+            self.exec.write(Slice { buf: Buf::Lines, at: 0, bytes: 4 * lines.len() }, &words(&lines));
+        }
         self.exec.write(Slice { buf: Buf::Pos, at: 0, bytes: 16 }, &Pos { pos: self.pos as u32, count: count as u32, ..Default::default() }.bytes());
         Ok(())
     }
 
-    fn plan(&mut self, count: usize, logits: Logits, rounded: bool) -> (Kind, Arc<Plan>) {
-        assert!(count > 0 && count <= self.sizes.rows && self.pos + count <= self.sizes.ctx, "{count} tokens from position {} on", self.pos);
+    fn plan(&mut self, count: usize, logits: Logits, inputs: Inputs) -> (Kind, Arc<Plan>) {
+        let long = inputs == Inputs::Halves;
+        assert!(count > 0 && count <= if long { self.sizes.long } else { self.sizes.rows } && self.pos + count <= self.sizes.ctx, "{count} tokens from position {} on", self.pos);
         assert!(logits == Logits::None || count <= self.sizes.ends, "logits of {count} tokens");
-        self.planned(Kind::Main(Run { rounded, ..Run::of(room(count), self.pos + count, logits, &self.sizes) }))
+        self.planned(Kind::Main(Run { inputs, ..Run::of(if long { long_room(count) } else { room(count) }, self.pos + count, logits, &self.sizes) }))
+    }
+
+    /// What the products take of a run of so many tokens of a prompt whose logits nobody reads.
+    fn inputs(&self, count: usize) -> Inputs {
+        match count {
+            _ if !self.rounds => Inputs::Whole,
+            READ => Inputs::Bytes,
+            LONG_FROM.. if count <= self.sizes.long => Inputs::Halves,
+            _ => Inputs::Whole,
+        }
     }
 
     fn planned(&mut self, kind: Kind) -> (Kind, Arc<Plan>) {
@@ -258,6 +310,11 @@ impl Glimmer {
             let taps = self.drafter.as_ref().map_or(&[][..], |d| &d.head.taps);
             let plan = match kind {
                 Kind::Main(run) => self.shape.plan(&self.sizes, run, &self.tables, taps, &mut self.kernels),
+                Kind::Part(run, part) => {
+                    let whole = self.planned(Kind::Main(run)).1;
+                    let begin = |part: usize| whole.begins.get(part * self.shape.blocks.len() / run.parts()).copied().unwrap_or(whole.steps.len());
+                    Plan { steps: whole.steps[begin(part)..begin(part + 1)].to_vec(), begins: vec![] }
+                }
                 Kind::Whole(rows) => self.shape.plan_whole(rows, &self.tables, &mut self.kernels),
                 Kind::Settle => self.shape.plan_settle(&self.sizes, taps.len(), &self.tables, &mut self.kernels),
                 Kind::Head { fed, rows } => self.drafter.as_ref().expect("a draft model").head.plan(&self.shape, &self.sizes, fed, rows, &self.tables, &mut self.kernels),
@@ -284,16 +341,19 @@ impl Glimmer {
         if fed == 0 && rows == 0 {
             return Ok(Guess::default());
         }
-        let turned = |first: usize, count: usize| {
-            let mut all = vec![0f32; count * HEAD];
-            all.chunks_exact_mut(HEAD).enumerate().for_each(|(t, row)| d.turns.row(first + t, row));
-            all
-        };
         let at = |buf: Buf, bytes: usize| Slice { buf, at: 0, bytes };
         let said = |pos: usize, count: usize| Pos { pos: pos as u32, count: count as u32, ..Default::default() }.bytes();
+        let turned = d.turned(self.pos, rows);
         if fed > 0 {
+            let turned = d.turned(first, fed);
             self.exec.write(at(Buf::FedPos, 16), &said(first, fed));
-            self.exec.write(at(Buf::FedTurns, 4 * fed * HEAD), bytes(&turned(first, fed)));
+            self.exec.write(at(Buf::FedTurns, 4 * turned.len()), bytes(&turned));
+        }
+        // What a long run left is taken in by itself.
+        let long = fed > READ;
+        if long {
+            let (kind, plan) = self.planned(Kind::Head { fed: long_room(fed), rows: 0 });
+            self.exec.run(kind, &plan, &[]);
         }
         let mut outs = vec![];
         if let Some((token, _)) = last {
@@ -301,11 +361,15 @@ impl Glimmer {
             self.embed.rows(&[token], &mut row)?;
             self.exec.write(at(Buf::Noise, row.len()), &row);
             self.exec.write(at(Buf::HeadPos, 16), &said(self.pos, rows));
-            self.exec.write(at(Buf::HeadTurns, 4 * rows * HEAD), bytes(&turned(self.pos, rows)));
-            outs = d.head.left(rows).to_vec();
+            self.exec.write(at(Buf::HeadTurns, 4 * rows * HEAD), bytes(&turned));
+            outs = self.drafter.as_ref().expect("asked above").head.left(rows).to_vec();
         }
-        let (kind, plan) = self.planned(Kind::Head { fed: if fed > 0 { room(fed) } else { 0 }, rows });
-        let left = self.exec.run(kind, &plan, &outs);
+        let fed = if fed == 0 || long { 0 } else { room(fed) };
+        let mut left = vec![];
+        if fed + rows > 0 {
+            let (kind, plan) = self.planned(Kind::Head { fed, rows });
+            left = self.exec.run(kind, &plan, &outs);
+        }
         let d = self.drafter.as_mut().unwrap();
         d.waiting.1 = 0;
         Ok(last.map_or_else(Guess::default, |(token, _)| d.pairs.walk(token, rows, self.sizes.ends - 1, &left)))
@@ -363,7 +427,7 @@ impl Glimmer {
         let (some, made) = (some(&guess), guess.tokens.len());
         let (tokens, behind) = guess.rows(token, some);
         let few = self.weighs.is_some_and(|k| k <= plan::WEIGHED) || self.reach.is_some_and(|r| r < 8.0);
-        let left = self.ran(&tokens, Some(&behind), if few { Logits::Likely } else { Logits::Whole }, false)?;
+        let left = self.ran(&tokens, Some(&behind), if few { Logits::Likely } else { Logits::Whole }, Inputs::Whole)?;
         let ran = began.elapsed().as_secs_f64();
         let rows = if few { self.weighed(tokens.len(), &left) } else { Err(left) };
         // The rows of the guesses that are right, one behind another.
@@ -395,14 +459,22 @@ impl Glimmer {
 
     /// Runs at most `longest` tokens at the context's end; with `logits` those behind each of them, [token][vocabulary].
     pub fn run(&mut self, tokens: &[u32], logits: bool) -> io::Result<Vec<f32>> {
-        self.ran(tokens, None, if logits { Logits::Whole } else { Logits::None }, false)
+        self.ran(tokens, None, if logits { Logits::Whole } else { Logits::None }, Inputs::Whole)
     }
 
     /// A run, its rows one behind another or each behind the one that `behind` says, and what it leaves of its logits: [token][vocabulary], or [token][`LIST`].
-    fn ran(&mut self, tokens: &[u32], behind: Option<&[usize]>, logits: Logits, rounded: bool) -> io::Result<Vec<f32>> {
+    fn ran(&mut self, tokens: &[u32], behind: Option<&[usize]>, logits: Logits, inputs: Inputs) -> io::Result<Vec<f32>> {
         self.head_run(None)?; // what the run before left for it, which this one writes over
         self.hand_over(tokens, behind)?;
-        let (kind, plan) = self.plan(tokens.len(), logits, rounded);
+        let (mut kind, mut plan) = self.plan(tokens.len(), logits, inputs);
+        if let Kind::Main(run) = kind {
+            for part in (0..run.parts()).filter(|_| run.parts() > 1) {
+                (kind, plan) = self.planned(Kind::Part(run, part));
+                if part + 1 < run.parts() {
+                    self.exec.run(kind, &plan, &[]);
+                }
+            }
+        }
         let out = match logits {
             Logits::None => None,
             Logits::Likely => Some((Buf::Likely, LIST)),
@@ -417,7 +489,7 @@ impl Glimmer {
     /// `run` a block at a time, `see` given each block's number and its input rows before it.
     fn seen(&mut self, tokens: &[u32], see: &mut dyn FnMut(usize, &[f32])) -> io::Result<Vec<f32>> {
         self.hand_over(tokens, None)?;
-        let (_, plan) = self.plan(tokens.len(), Logits::Whole, false);
+        let (_, plan) = self.plan(tokens.len(), Logits::Whole, Inputs::Whole);
         let x = Slice { buf: Buf::X, at: 0, bytes: 4 * tokens.len() * self.shape.width };
         for (b, from) in plan.begins.iter().enumerate() {
             see(b, &self.exec.read(x));
@@ -431,7 +503,7 @@ impl Glimmer {
     fn timed(&mut self, tokens: &[u32]) -> io::Result<Vec<(String, [u64; 2])>> {
         self.hand_over(tokens, None)?;
         let logits = if tokens.len() > self.sizes.ends { Logits::None } else { Logits::Whole };
-        let (_, plan) = self.plan(tokens.len(), logits, logits == Logits::None && self.rounds);
+        let (_, plan) = self.plan(tokens.len(), logits, if logits == Logits::None { self.inputs(tokens.len()) } else { Inputs::Whole });
         let times = self.exec.timed(&plan);
         self.most = self.most.max(self.pos + tokens.len());
         Ok(plan.steps.iter().map(|s| s.kernel.name.clone()).zip(times).collect())
@@ -459,8 +531,14 @@ impl Glimmer {
 
     /// `read` for tokens that others follow: nobody reads their logits.
     pub fn read_on(&mut self, tokens: &[u32], by: usize) -> io::Result<()> {
-        for some in tokens.chunks(by.min(self.sizes.rows)) {
-            self.ran(some, None, Logits::None, self.rounds && some.len() == READ)?;
+        let mut left = tokens;
+        while !left.is_empty() {
+            let most = left.len().min(by);
+            // As long a run as there is, where the card's units read it; what is too short for that in runs of 32.
+            let long = most.min(self.sizes.long);
+            let (some, rest) = left.split_at(if self.inputs(long) == Inputs::Halves { long } else { most.min(READ) });
+            self.ran(some, None, Logits::None, self.inputs(some.len()))?;
+            left = rest;
         }
         Ok(())
     }

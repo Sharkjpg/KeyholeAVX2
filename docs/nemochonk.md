@@ -282,7 +282,7 @@ eleventh expert score within a rounding of each other, another order of sums can
 ([section 12](#12-how-it-is-checked) has an example). The engine's own runs do not part so, since all have one order.
 
 **Faster reading is outside all this.** With `KEYHOLE_READ16=1`, the app's switch of that name, off unless set, runs of 128 positions and more are rounded to 16 bits on AMD's matrix units: the products of the fixed weights, the experts that the card computes, and the
-DeltaProduct, which goes by chunks of ten positions. IQ3_XXS then reads 9,790 tokens at 3,021 tokens a second for 1,666, and none of the promises above holds for what such a prompt leaves behind. How far off it is: [modes.md](modes.md#faster-reading-experimental) and
+DeltaProduct, which goes by chunks of ten positions. IQ3_XXS then reads 9,790 tokens at 3,277 tokens a second for 1,664, and none of the promises above holds for what such a prompt leaves behind. How far off it is: [modes.md](modes.md#faster-reading-experimental) and
 [results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29). What is written behind it is computed as ever, from keys, values and states that are a little off.
 
 ## 9. Where everything lies

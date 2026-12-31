@@ -149,9 +149,11 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
         Access::Uniform => wgpu::BufferBindingType::Uniform,
         a => wgpu::BufferBindingType::Storage { read_only: *a == Access::Read },
     }).collect();
-    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER].iter().any(|m| source.starts_with(m)) {
+    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER, crate::slabs::units::MARKER, crate::glimmer_kernels::attention::units::MARKER].iter().any(|m| source.starts_with(m)) {
         let (words, _) = crate::mma::from_marker(source).unwrap_or_else(|| panic!("{source}: a marker of this engine"));
-        return gpu.spirv_kernel_reading(&words, &bindings);
+        let by_tiles = source.starts_with(crate::slabs::units::MARKER) || source.strip_prefix(crate::mma::rounded::MARKER).is_some_and(crate::mma::rounded::by_tiles);
+        let threads = if by_tiles && crate::mma::lay::threads() == 32 { 32 } else { 0 };
+        return crate::reel::in_subgroups_of(threads, || gpu.spirv_kernel_reading(&words, &bindings));
     }
     let written_out = gpu.unrolled.then(|| crate::unroll::unroll(source, constants));
     let words = spirv(written_out.as_deref().unwrap_or(source), constants, gpu.keeps_denormals()).unwrap_or_else(|e| panic!("a kernel of this engine: {e}"));

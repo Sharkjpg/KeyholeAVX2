@@ -121,7 +121,7 @@ the way. What it brings depends on the text:
 
 Without it a run writes one token: 44 a second on a short reply that came at 106 with it.
 
-**Its own products take inputs of one byte**, as Faster reading's do ([section 9](#9-faster-reading)), which the main model's never do in exact mode. It may, because it only guesses: another guess costs time or saves some, and what is written is still what the main model picks. As many guesses were right as with 16 bits, 945 for 945 on a
+**Its own products take inputs of one byte**, as Faster reading's do on a card without matrix units ([section 9](#9-faster-reading)), which the main model's never do in exact mode. It may, because it only guesses: another guess costs time or saves some, and what is written is still what the main model picks. As many guesses were right as with 16 bits, 945 for 945 on a
 program and 764 for 762 on the prose, and a guess took 6.36 ms for 7.08, which makes code come 2% faster.
 Its ten matrices of 16 bits are rounded to 8 at the load, for 0.13 GB less in VRAM.
 
@@ -176,10 +176,14 @@ keeps long chats on the drive (`KEYHOLE_SAVED`, the app's **Keep long chats read
 
 ## 9. Faster reading
 
-Off unless set (`KEYHOLE_READ16=1`, the app's switch of that name), and **an experiment**. Long prompts go in runs of 32 positions, and with the switch the numbers that go into those runs' products are rounded to one byte in place of two (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. It needs no matrix units, so any card that runs this model takes it.
-A prompt of 14,579 tokens was read at 553 tokens a second for 382. What the model writes is computed as ever, from keys and values that are a little off.
+Off unless set (`KEYHOLE_READ16=1`, the app's switch of that name), and **an experiment**. A long prompt is rounded on its way through the model. What the model writes is computed as ever, from keys and values that are a little off.
 
-It is not exact mode, and none of section 7 holds for what such a prompt leaves behind. A reply of 200 tokens behind that prompt, computed exactly both times, had the same likeliest token at 197 places with a KL of 1.79e-3 on average, and at 198 with 1.86e-5 behind one of 188 tokens. And 24 made-up facts were hidden in a text of 175,989 tokens, longer than what the card held of it, and each was asked for twice: 48 of 48 answers were right. So we found no loss of quality in our tests. No tasks were scored.
+- **On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M** weights and inputs become 16-bit floats, which the cards' matrix units multiply (`slabs/units.rs`), and the attention goes over the units too (`glimmer_kernels/attention/units.rs`). A prompt goes in runs of 320 positions on an RX 7900 GRE, where exact mode's have 32,
+  so that a weight is made ready once for many of them. 16,384 tokens were read at 1,088 tokens a second for 379.
+- **On every other card** the products' inputs are rounded to one byte in place of two, in runs of 32 (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. That needs no matrix units. The RX 7900 GRE read the same tokens at 548 so (`KEYHOLE_READ16_UNITS=0`).
+
+It is not exact mode, and none of section 7 holds for what such a prompt leaves behind. In 16 bits a reply of 200 tokens behind that prompt, computed exactly both times, had the same likeliest token at every place, with a KL of 9.3e-6 on average; in one byte, behind 14,579 tokens, at 197 places with 1.8e-3. And 24 made-up facts were hidden in a text of 175,989 tokens,
+longer than what the card held of it, and each was asked for twice: 48 of 48 answers were right, either way. So we found no loss of quality in our tests. No tasks were scored ([the measurements](../results/glimmer.md#prompts-and-faster-reading)).
 
 ## 10. The chat format and the tokenizer
 

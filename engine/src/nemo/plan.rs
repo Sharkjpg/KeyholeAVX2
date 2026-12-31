@@ -181,7 +181,7 @@ pub enum Buf {
     Classes,
     /// The vectors of the turn's next 16-bit products (`products::halve`).
     Halves,
-    /// `Z` of the run as 16-bit floats, for a long run's experts.
+    /// Two helpings' rows of `Z` as 16-bit floats, for a long run's experts (`by_expert::gather`).
     HalfZ,
     /// What a turn's DeltaProduct in 16 bits multiplies by (`delta::sixteen`).
     Chunks,
@@ -302,7 +302,7 @@ impl Buf {
     /// others with rows have them for a turn, one turn's written over by the next one's.
     pub fn of_the_run(self) -> bool {
         use Buf::*;
-        matches!(self, Embed | Streams | X | U | Z | HalfZ | Picked | Outs | HostIn)
+        matches!(self, Embed | Streams | X | U | Z | Picked | Outs | HostIn)
     }
 
     pub fn holds(self) -> Holds {
@@ -468,6 +468,7 @@ enum Use {
     HelpingRounds(usize),
     HelpingWide(Two, usize),
     /// The two halves of a helping in 16 bits.
+    Gather(usize, bool),
     SixteenUp(Two),
     SixteenDown(Two),
     Routed,
@@ -504,6 +505,7 @@ impl Use {
             Use::Down(of) => routed_experts::down(shape.moe, of),
             Use::HelpingUp(of) => by_expert::up(shape.moe, of, by_expert::shape(of[0])),
             Use::HelpingDown(of) => by_expert::down(shape.moe, of, by_expert::shape(of[1])),
+            Use::Gather(latent, tables) => by_expert::gather(latent, tables),
             Use::SixteenUp(of) => by_expert::up_sixteen(shape.moe, of),
             Use::SixteenDown(of) => by_expert::down_sixteen(shape.moe, of),
             Use::HelpingRounds(pairs) => zeros::rounds(shape.moe, pairs),
@@ -752,10 +754,10 @@ impl<'a> Making<'a> {
         for (i, &Part { weights, rows, at, first }) in parts.iter().enumerate() {
             let bytes = parts.get(i + 1).map_or(matrix.bytes, |next| next.at as u64) - at as u64;
             if let Some(shape) = products::sixteen_shape(weights, cols).filter(|_| rounds) {
-                let halves = Slice { buf: Buf::Halves, at: 0, bytes: (2 * cols * of.count) as u64 };
+                let halves = Slice { buf: Buf::Halves, at: 0, bytes: (2 * cols * of.count.next_multiple_of(16)) as u64 }; // whole tiles
                 let tables = products::by_tables(weights);
                 if laid != Some(tables) {
-                    self.run(Use::Halve(cols, tables), of, [x, halves], [of.count as u32, 1, 1]);
+                    self.run(Use::Halve(cols, tables), of, [x, halves], products::tiled_groups(cols, of.count));
                     laid = Some(tables);
                 }
                 self.run(Use::Product { weights, rows, cols, end: End::Plain, shape, first, all }, of, [Slice { buf: matrix.buf, at: at as u64, bytes }, halves, y], products::groups(rows, of.count, shape));
@@ -827,10 +829,10 @@ pub fn check(plan: &Plan, kernels: &Kernels, bytes_of: &dyn Fn(Buf) -> u64) -> R
     let (mut side, mut helps, mut outs) = (None, 0u8, vec![]);
     let apart = |free: bool, reads: &[&Slice], writes: &[&Slice]| -> Result<(), String> {
         use Buf::*;
-        let theirs = |b: Buf| matches!(b, Hidden | Outs | Lists | Scratch | Experts(_));
+        let theirs = |b: Buf| matches!(b, HalfZ | Hidden | Outs | Lists | Scratch | Experts(_));
         match free {
-            true if reads.iter().chain(writes).any(|s| theirs(s.buf)) || writes.iter().any(|s| matches!(s.buf, Z | HalfZ | Picked | HostIn)) => Err("a step free of the helpings touches what is theirs".into()),
-            false if reads.iter().any(|s| !matches!(s.buf, Z | HalfZ | Hidden | Wide | Lists | Scratch | Experts(_))) || writes.iter().any(|s| !matches!(s.buf, Hidden | Wide | Outs)) => Err("a helping touches what is not its own".into()),
+            true if reads.iter().chain(writes).any(|s| theirs(s.buf)) || writes.iter().any(|s| matches!(s.buf, Z | Picked | HostIn)) => Err("a step free of the helpings touches what is theirs".into()),
+            false if reads.iter().any(|s| !matches!(s.buf, Z | HalfZ | Hidden | Wide | Lists | Scratch | Experts(_))) || writes.iter().any(|s| !matches!(s.buf, HalfZ | Hidden | Wide | Outs)) => Err("a helping touches what is not its own".into()),
             _ => Ok(()),
         }
     };

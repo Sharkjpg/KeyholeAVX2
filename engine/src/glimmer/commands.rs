@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! verify  MODEL CHECK.bin [--ways 1,8,16] [--tokens N]    a text against the lab's reference (`lab/glimmer.py check`): each block's input, each token's likelihoods; one hash a way
-//! run     MODEL TOKENS.bin [--tokens N] [--batch 32] [--drafts 7] [--times 2] [--hash]    reads a text and writes N tokens behind it, the likeliest each time, --times
+//! run     MODEL TOKENS.bin [--tokens N] [--batch N] [--drafts 7] [--times 2] [--hash]    reads a text and writes N tokens behind it, the likeliest each time, --times
 //!         over, or with --temperature T [--seed S] drawn as the file's makers would have it; as many guesses a run as pay, or with --drafts 3,7 so many, one time for each; with --hash one hash of the logits behind every token written, which takes the processor some ms a run
 //! guess   MODEL TOKENS.bin --head DRAFT.gguf              what the draft model guesses behind the text's last token
 //! park    MODEL TOKENS.bin OTHER.bin [--tokens 48] [--drive]    writes behind a text, parks it (with --drive as the files of a kept chat, in memory), reads another
@@ -319,10 +319,12 @@ fn run(words: &Words) -> io::Result<()> {
     let mut told = progress::Text::of(words.path(1, "a model file")?)?;
     let (stats, none) = (Stats::default(), || progress::held(0, 0, &[], 0, |_| false));
     let tokens = crate::nemo::record::tokens(words.path(2, "a file of tokens")?)?;
-    let (count, by, ways) = (words.count("--tokens", 64)?, words.count("--batch", 32)?, words.word("--drafts")?.map(|_| words.list("--drafts", "")).transpose()?);
+    let (count, ways) = (words.count("--tokens", 64)?, words.word("--drafts")?.map(|_| words.list("--drafts", "")).transpose()?);
     let ways = ways.map_or(vec![Guesses::Best; words.count("--times", 1)?], |all| all.into_iter().map(Guesses::Fixed).collect());
     let hashed = words.0.iter().any(|a| a == "--hash");
     let mut model = words.model(tokens.len() + count + 16)?;
+    let longest = model.reads();
+    let by = words.count("--batch", longest)?;
     model.weighs = (!hashed).then_some(1); // the hash is over whole rows
     words.picture(&mut model, &tokens)?;
     // Once through, so that no kernel is made within the time taken.
@@ -333,7 +335,7 @@ fn run(words: &Words) -> io::Result<()> {
     let (temperature, seed) = (words.word("--temperature")?.map(|t| t.parse::<f64>().expect("a temperature")), words.count("--seed", 1)? as u64);
     // Past a run's rows `--batch` is how the prompt comes: in pieces of so many tokens, each read to its end as a tool's result is. A prompt in one goes in parts all
     // the same, so that it can tell how far it is.
-    let (pieces, each) = if by > super::READ { (true, by) } else { (false, 512) };
+    let (pieces, each) = if by > longest { (true, by) } else { (false, 512usize.next_multiple_of(longest)) };
     // A reply is over at its end's mark, but for a hash of so many tokens.
     let ends: Vec<u32> = crate::sources::read_model(words.path(1, "a model file")?)?.tokens.iter().enumerate().filter(|(_, t)| ["<|eot|>", "<|end_of_text|>"].contains(&t.as_str())).map(|(i, _)| i as u32).collect();
     let over = |token: u32| !hashed && ends.contains(&token);
@@ -351,7 +353,7 @@ fn run(words: &Words) -> io::Result<()> {
             progress::reading(done, tokens.len(), &[each], &stats, none);
             let part = &tokens[done..done + each];
             if pieces {
-                model.read(part, super::READ)?;
+                model.read(part, longest)?;
             } else {
                 model.read_on(part, by)?;
             }
@@ -501,7 +503,7 @@ fn close(words: &Words) -> io::Result<()> {
 
 /// The kernels of runs of these lengths, short and deep in a context, and of the draft model's, as a driver gets them: a file each, and `index.tsv` with their names.
 fn kernels(words: &Words) -> io::Result<()> {
-    use super::plan::{Kernels, Sizes, Tables};
+    use super::plan::{Inputs, Kernels, Sizes, Tables};
     let (path, dir) = (words.path(1, "a model file")?, words.path(2, "a folder")?);
     let g = crate::sources::read_model(path)?;
     let shape = super::shape::Shape::of(&g).map_err(wrong)?;
@@ -510,16 +512,19 @@ fn kernels(words: &Words) -> io::Result<()> {
         Some(path) => Some(super::head::Head::of(&crate::sources::read_model(Path::new(path))?, &shape).map_err(wrong)?),
     };
     let tables = Tables::of(shape.packings().chain(head.iter().flat_map(|h| h.packings())));
-    let sizes = Sizes { ctx: 131_072, held: 131_072, aside: 0, ring: 4 * shape.window, rows: super::READ, ends: 16 };
+    let sizes = Sizes { ctx: 131_072, held: 131_072, aside: 0, ring: 4 * shape.window, rows: super::READ, ends: 16, long: if shape.on_units() { super::LONG } else { 0 } };
     let lengths = words.list("--lengths", "1,8,16,32")?;
-    let all = [false, true].map(|rounded| Kernels::of(&shape, &sizes, &tables, head.as_ref(), &lengths, rounded));
+    let all = [Inputs::Whole, Inputs::Bytes].map(|inputs| Kernels::of(&shape, &sizes, &tables, head.as_ref(), &lengths, inputs));
     std::fs::create_dir_all(dir)?;
     let mut index = String::new();
     let mut list: Vec<_> = all.iter().flat_map(Kernels::all).collect();
     list.sort_by_key(|k| &k.name);
     list.dedup_by_key(|k| &k.name);
     for (i, k) in list.iter().enumerate() {
-        let spirv = crate::precise::spirv(&k.text, &k.constants, true).map_err(|e| io::Error::other(format!("{}: {e}", k.name)))?;
+        let spirv = match crate::mma::from_marker(&k.text) {
+            Some((words, _)) => words,
+            None => crate::precise::spirv(&k.text, &k.constants, true).map_err(|e| io::Error::other(format!("{}: {e}", k.name)))?,
+        };
         std::fs::write(dir.join(format!("k{i:03}.spv")), spirv.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>())?;
         index += &format!("k{i:03}\t{}\n", k.name);
     }

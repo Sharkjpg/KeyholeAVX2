@@ -169,6 +169,7 @@ pub mod op {
     pub const VECTOR_SHUFFLE: u32 = 79;
     pub const COMPOSITE_CONSTRUCT: u32 = 80;
     pub const COMPOSITE_EXTRACT: u32 = 81;
+    pub const COMPOSITE_INSERT: u32 = 82;
     pub const CONVERT_F_TO_S: u32 = 110;
     pub const CONVERT_S_TO_F: u32 = 111;
     pub const CONVERT_U_TO_F: u32 = 112;
@@ -195,6 +196,8 @@ pub mod op {
     pub const S_GREATER_THAN: u32 = 173;
     pub const U_LESS_THAN: u32 = 176;
     pub const S_LESS_THAN: u32 = 177;
+    pub const U_LESS_THAN_EQUAL: u32 = 178;
+    pub const F_ORD_GREATER_THAN: u32 = 186;
     pub const SHIFT_RIGHT_LOGICAL: u32 = 194;
     pub const SHIFT_RIGHT_ARITHMETIC: u32 = 195;
     pub const SHIFT_LEFT_LOGICAL: u32 = 196;
@@ -215,6 +218,7 @@ pub mod op {
     pub const COOPERATIVE_MATRIX_STORE: u32 = 4458;
     pub const COOPERATIVE_MATRIX_MUL_ADD: u32 = 4459;
     pub const COOPERATIVE_MATRIX_LENGTH: u32 = 4460;
+    pub const GROUP_NON_UNIFORM_BROADCAST_FIRST: u32 = 338;
     pub const GROUP_NON_UNIFORM_U_MAX: u32 = 357;
     pub const GROUP_NON_UNIFORM_I_ADD: u32 = 349;
     pub const S_GREATER_THAN_EQUAL: u32 = 175;
@@ -226,6 +230,8 @@ pub mod op {
     // GLSL.std.450's instructions.
     pub const GLSL_FMA: u32 = 50;
     pub const GLSL_EXP: u32 = 27;
+    pub const GLSL_EXP2: u32 = 29;
+    pub const GLSL_F_MAX: u32 = 40;
     pub const GLSL_U_MIN: u32 = 38;
     pub const GLSL_U_MAX: u32 = 41;
     pub const GLSL_S_MIN: u32 = 39;
@@ -236,6 +242,7 @@ pub mod op {
     pub const INT8: u32 = 39;
     pub const GROUP_NON_UNIFORM: u32 = 61;
     pub const GROUP_NON_UNIFORM_ARITHMETIC: u32 = 63;
+    pub const GROUP_NON_UNIFORM_BALLOT: u32 = 64;
     pub const GROUP_NON_UNIFORM_CLUSTERED: u32 = 67;
     pub const COOPERATIVE_MATRIX: u32 = 6022;
     pub const VULKAN_MEMORY_MODEL: u32 = 5345;
@@ -463,9 +470,11 @@ impl Spv {
     pub fn uniform4(&mut self, binding: u32) -> u32 {
         let u = self.u32t();
         let block = self.ty(op::TYPE_STRUCT, &[u, u, u, u]);
-        self.decorate(block, &[op::BLOCK]);
-        for i in 0..4 {
-            put(&mut self.notes, op::MEMBER_DECORATE, &[block, i, op::OFFSET, 4 * i]);
+        if !self.notes_has(block) {
+            self.decorate(block, &[op::BLOCK]);
+            for i in 0..4 {
+                put(&mut self.notes, op::MEMBER_DECORATE, &[block, i, op::OFFSET, 4 * i]);
+            }
         }
         let p = self.ptr(op::UNIFORM, block);
         let v = self.id();
@@ -1424,6 +1433,12 @@ pub fn from_marker_on(source: &str, way: Way) -> Option<(Vec<u32>, Option<usize>
     }
     if let Some(rest) = source.strip_prefix(rounded::MARKER) {
         return Some((rounded::from_marker(rest)?, None));
+    }
+    if let Some(rest) = source.strip_prefix(crate::slabs::units::MARKER) {
+        return Some((crate::slabs::units::from_marker(rest)?, None));
+    }
+    if let Some(rest) = source.strip_prefix(crate::glimmer_kernels::attention::units::MARKER) {
+        return Some((crate::glimmer_kernels::attention::units::from_marker(rest)?, None));
     }
     if let Some(rest) = source.strip_prefix("mma held ") {
         return Some((held::from_marker(rest)?, None));

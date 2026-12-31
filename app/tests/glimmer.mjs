@@ -29,7 +29,7 @@ const DIR = "models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", [GGUF, GGUF2, DRAFT, EYE
 const box = await scratch("keyhole-glimmer-"), LOADED = "loaded in 8.7 s: 52 blocks in VRAM, keys and values for 131072 positions; it writes with the draft model";
 /** The same line of a context longer than the card holds; and of a card with less room than the model takes, which has a part of the context too. */
 const LONG = `${LOADED.replace("131072", "262144")}; those of all but the last 155648 lie in RAM`, MOVED = `${LONG}; 5 of the blocks lie in RAM, 0.8 GB`;
-const FASTER = "  long prompts are read in 8 bits, faster and not exact (KEYHOLE_READ16=1)";
+const FASTER = "  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)";
 delete process.env.KEYHOLE_NO_GPU; // for the engine's unit tests alone, set for every job on GitHub: the starts below are held to their variables, one by one
 let host = null, page = null;
 try {
@@ -139,7 +139,7 @@ try {
     assert.deepStrictEqual(await lies(), [["Model, draft model 12.2 GB", "Context 1.6 GB", "Other programs 1.1 GB"], "Fits this card: all of it lies in VRAM. 0.6 GB of the card's 16 GB stay free.", 1]);
     assert.strictEqual(await page.run(`document.querySelector(".mode-left")?.textContent ?? ""`), "Left out for this mode: Stale steps leave from (Qwen3.8-Flash-Next and Qwen4-35B-A3B only).");
     // Faster reading, off: said to be an experiment, with what our tests found, and the way to its measurement.
-    assert.deepStrictEqual(await page.run(`[document.querySelector(".start-fast").innerText.replace(/\\s+/g, " "), ${field("start-fast")}.checked]`), ["Reading Faster reading EXPERIMENTAL Up to 50% faster, no quality loss in our tests. Measure your card and share it!", false]);
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".start-fast").innerText.replace(/\\s+/g, " "), ${field("start-fast")}.checked]`), ["Reading Faster reading EXPERIMENTAL Up to 2.9 times as fast, no quality loss in our tests. Measure your card and share it!", false]);
     await silent("the Start page", ".choose");
     await shot("glimmer-start");
     // The Settings: what it takes, with no fold of other models' settings, and its own switches alone.
@@ -147,7 +147,7 @@ try {
     await page.until(`document.querySelector(".settings-screen")`, "the Settings");
     assert.deepStrictEqual(await page.run(`[!!document.querySelector(".others"), [...document.querySelectorAll(".setting[data-key]")].map(r => r.dataset.key).filter(k => !["look", "asks", "updates", "mcp"].includes(k)).sort(), [...${field("switch-name")}.options].map(o => o.value)]`),
         [false, TAKEN.filter(key => key !== "savedGb").sort(), ["KEYHOLE_PARK", "KEYHOLE_SAMPLING"]]); // the room for kept chats shows once they are kept
-    assert.deepStrictEqual(await page.run(`["head", "fast", "vision"].map(key => document.getElementById("says-" + key).textContent.slice(0, 60))`), ["The model's draft model, a small one of its own, guesses the", "Reads long prompts faster by rounding to 8 bits on the way: ", "The model sees pictures through its vision file, which is re"]);
+    assert.deepStrictEqual(await page.run(`["head", "fast", "vision"].map(key => document.getElementById("says-" + key).textContent.slice(0, 60))`), ["The model's draft model, a small one of its own, guesses the", "Reads long prompts faster by rounding on the way: an experim", "The model sees pictures through its vision file, which is re"]);
     assert.deepStrictEqual(await page.run(`[${field("spareGb")}.value, ${field("spareGb")}.placeholder, ${field("saved-note")}.textContent]`), ["", "auto", "100,000 tokens \u2248 1.5 GB on the drive."]);
     await silent("the Settings", ".settings-screen");
     await shot("glimmer-settings");
@@ -214,7 +214,7 @@ try {
     await page.click("Restart with other choices");
     await pick("context", 262144);
     await page.run(`${field("start-fast")}.click()`);
-    await page.until(`document.querySelector(".modes-row .mode-says").textContent === "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 8 bits."`, "what the mode does with Faster reading");
+    await page.until(`document.querySelector(".modes-row .mode-says").textContent === "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 16 bits."`, "what the mode does with Faster reading");
     await page.run(`${field("start")}.click()`);
     await page.until(`document.querySelector(".top-state .state").textContent === "Ready" && /256k/.test(document.querySelector(".running-chip").textContent)`, "the start with a long context");
     assert.deepStrictEqual([box.starts().at(-1).args.slice(1, 3), box.starts().at(-1).env.KEYHOLE_READ16, begun.env.KEYHOLE_READ16], [["--ctx", "262144"], "1", undefined]);
@@ -246,8 +246,8 @@ try {
     };
     const led = "GSQ-RCO-IQ2_XS is the file for this PC: less of it lies in RAM. See Models";
     assert.deepStrictEqual(await card(12, 1.2e9), ["Fits this PC with 2.4 GB of the model in RAM. Each GB there slows replies down.", "Auto: 32k tokens", 7, led]);
-    // Its card has no matrix units that anyone knows: Faster reading is there for this model, which needs none, and not for Qwen4-35B-A3B's files.
-    assert.strictEqual(await page.run(`!!${field("start-fast")}`), true);
+    // Its card has no matrix units that anyone knows: Faster reading is there for this model, which needs none, in 8 bits, and not for Qwen4-35B-A3B's files.
+    assert.strictEqual(await page.run(`document.querySelector("#says-start-fast").textContent`), "Up to 50% faster, no quality loss in our tests. Measure your card and share it!");
     await shot("glimmer-start-small-card-large-file");
     await pick("file", small.id);
     await page.until(`/1\\.0 GB of the model/.test(document.querySelector(".spread-source").textContent)`, "the smaller file");

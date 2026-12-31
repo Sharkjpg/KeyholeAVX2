@@ -1,10 +1,11 @@
 //! The products of a dense model (`keyhole_engine::slabs`) on this card: us a matrix by packing, size and the positions of a run.
 //!
-//!   kbench tiles [ROUNDS] [only=19968x6656,...] [packings=IQ3_XXS,IQ3_S] [counts=1,2,4,6,8,16] [deep=2] [same] [apart] [fix]
+//!   kbench tiles [ROUNDS] [only=19968x6656,...] [packings=IQ3_XXS,IQ3_S] [counts=1,2,4,6,8,16] [deep=2] [same] [apart] [fix] [units=32x4,...]
 //!
 //! `counts` are runs of `slabs::few` with a kernel of just so many positions. With `same` the matrix lies in the
 //! card's cache where it fits: what the computing takes by itself. With `apart` each product of a turn writes to a place of its own, so that no
 //! barrier stands between them: what a product takes while others are at work. `text=FILE` writes the first kernel's text, for `kbench isa`.
+//! With `units` the products of `slabs::units`, in 16-bit floats on the card's matrix units, in these cuts; `text=` writes the SPIR-V of the first.
 
 use crate::isa::Teller;
 use keyhole_engine::gpu::Gpu;
@@ -25,12 +26,18 @@ pub fn tiles(args: &[String]) {
     let deep = args.iter().find_map(|a| a.strip_prefix("deep=")).map(|v| v.parse::<usize>().unwrap());
     let file = args.iter().find_map(|a| a.strip_prefix("text="));
     let rounded = args.iter().any(|a| a == "rounded"); // inputs of one byte (`slabs::coarse`)
+    let cuts: Vec<slabs::units::Cutting> = list("units=", "").iter().map(|c| c.parse().unwrap_or_else(|e| panic!("{e}"))).collect();
     let gpu = if file.is_none() { Some(Gpu::new().expect("a GPU")) } else { None };
     let teller = Teller::new();
     for packing in list("packings=", "IQ3_XXS,IQ3_S") {
         let weights: Weights = packing.parse().unwrap_or_else(|_| if packing == "BF16" { Weights::Bf16 } else { Weights::Kq(keyhole_engine::kquants::Kq::ALL.into_iter().find(|k| k.name() == packing).expect("a packing")) });
         for size in list("only=", "19968x6656") {
             let (rows, cols) = size.split_once('x').map(|(r, c)| (r.parse::<usize>().unwrap(), c.parse::<usize>().unwrap())).expect("ROWSxCOLS");
+            if let (Some(file), Some(cut)) = (file, cuts.first()) {
+                let words = slabs::units::product(weights, rows as u32, cols as u32, *cut, false);
+                std::fs::write(file, words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).expect("the file");
+                return;
+            }
             if let Some(file) = file {
                 let kernel = if fixes { slabs::fix(cols, slabs::takes_sums(weights)) } else { slabs::few_by(weights, rows, cols, counts[0], deep.unwrap_or(slabs::deep(weights, rows, cols, counts[0])), rounded) };
                 std::fs::write(file, kernel.text).expect("the file");
@@ -53,12 +60,16 @@ pub fn tiles(args: &[String]) {
             let table = slabs::table(weights);
             let table = gpu.weights(&if table.is_empty() { vec![0u8; 16] } else { table.iter().flat_map(|w| w.to_le_bytes()).collect() });
             println!("{packing} {rows} x {cols}: {bytes} bytes ({:.3} of the file's), at 540 GB/s {:.1} us", bytes as f64 / (rows * row) as f64, bytes as f64 / 540e3);
-            for &count in &counts {
+            let ways: Vec<Option<slabs::units::Cutting>> = if cuts.is_empty() { vec![None] } else { cuts.iter().copied().map(Some).collect() };
+            for (&count, way) in counts.iter().flat_map(|count| ways.iter().map(move |way| (count, *way))) {
                 let deep = deep.unwrap_or(slabs::deep(weights, rows, cols, count));
-                let (kernel, groups) = (slabs::few_by(weights, rows, cols, count, deep, rounded), slabs::few_groups_by(rows, cols, count, count, deep));
+                let (kernel, groups) = match way {
+                    Some(cut) => (slabs::units::kernel(weights, rows, cols, cut, false), cut.groups(rows, count)),
+                    None => (slabs::few_by(weights, rows, cols, count, deep, rounded), slabs::few_groups_by(rows, cols, count, count, deep)),
+                };
                 let pipe = precise::kernel(gpu, &kernel.text, &kernel.constants, &kernel.access);
-                let x = bench::input(gpu, &bench::numbers(if slabs::whole_inputs(weights) { slabs::fixed_bytes(cols, count) / 4 } else { cols * count }, 1.0, 7));
-                let y_bytes = (4 * rows * count * slabs::Sums::of(rows, cols).count()) as u64;
+                let x = bench::input(gpu, &bench::numbers(if way.is_some() { cols * count / 2 } else if slabs::whole_inputs(weights) { slabs::fixed_bytes(cols, count) / 4 } else { cols * count }, 1.0, 7));
+                let y_bytes = (4 * rows * count * if way.is_some() { 1 } else { slabs::Sums::of(rows, cols).count() }) as u64;
                 let ys: Vec<wgpu::Buffer> = (0..if apart { copies } else { 1 }).map(|_| gpu.storage(y_bytes)).collect();
                 let pos = gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
                 gpu.queue.write_buffer(&pos, 0, &Pos { count: count as u32, ..Default::default() }.bytes());
@@ -73,7 +84,8 @@ pub fn tiles(args: &[String]) {
                 let times = crate::nemo::races(gpu, rounds, 1, |enc, _| run(enc, copies / 2), |enc, _| run(enc, 0));
                 let us = median(&times[0]) / turns as f64;
                 let told = teller.as_ref().and_then(|t| t.told(&kernel.text, &kernel.constants).ok()).and_then(|(_, _, said)| said.iter().find(|s| s.0 == "numUsedVgprs").map(|s| s.1.clone()));
-                println!("  {count:>5} positions, {deep} deep {:>9.1} us {:>6.2} T weights a second   {} registers", us * 1e6, (rows * cols * count) as f64 / us / 1e12, told.unwrap_or_default());
+                let how = way.map_or(format!("{deep} deep"), |cut| cut.to_string());
+                println!("  {count:>5} positions, {how} {:>9.1} us {:>6.2} T weights a second   {} registers", us * 1e6, (rows * cols * count) as f64 / us / 1e12, told.unwrap_or_default());
             }
         }
     }

@@ -27,6 +27,8 @@
 //! **Pieces.** What `attend` leaves for `join` would not fit the card's cache in a long context or a long run: `Piece` names some rows and, where a
 //! block sees all positions, `span` of them; `join` then takes over the totals of the piece before.
 
+pub mod units; // the same for a long prompt that is read faster and not exactly, on the card's matrix units
+
 use super::{SHARED, whole};
 use crate::slabs::Sums;
 use crate::functions::{self, exp, hex, recip, rsqrt, sigmoid};
@@ -46,6 +48,17 @@ pub const MOST: f32 = 60.0;
 /// The rows of the longest run whose rows see each other by `lines`.
 pub const ROWS: usize = 32;
 
+/// What a row sees of the run that it stands in, itself always.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Own {
+    /// The rows of its line, which `lines` names: of a run of no more than `ROWS` rows.
+    Line,
+    /// Those before it: of a prompt's run, however long it is (`units` alone).
+    Before,
+    /// All, those behind it too, as the draft model's do.
+    All,
+}
+
 /// The heads of a block, and what they see.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Sight {
@@ -53,8 +66,8 @@ pub struct Sight {
     pub kv: usize,
     /// A position sees itself and the window - 1 before it; None: all before it.
     pub window: Option<usize>,
-    /// Whether it sees the run's positions behind it too, as the draft model's do.
-    pub ahead: bool,
+    /// What it sees of its run.
+    pub own: Own,
     /// Positions that the cache has room for, a multiple of 128.
     pub room: usize,
     /// Positions of a piece, a multiple of 128: with a window all that a piece's rows see (`Sight::spanned`).
@@ -89,7 +102,7 @@ impl Sight {
     fn sound(&self) {
         assert!(self.heads % self.kv == 0 && self.per() % 4 == 0 && self.room % BLOCK == 0 && self.span % BLOCK == 0 && self.span <= self.room, "{self:?}");
         assert!(self.window.is_none_or(|w| self.span >= Sight::spanned(w, 1)), "{self:?}: the span holds the window");
-        assert!(!self.ahead || self.window.is_some(), "{self:?}: only with a window");
+        assert!(self.own != Own::All || self.window.is_some(), "{self:?}: only with a window");
     }
 }
 
@@ -119,7 +132,7 @@ struct Seen {
 fn seen(sight: &Sight, b: &Bound) -> Seen {
     let (pos, piece) = (b.pos(), b.u32s(1));
     let end = (piece[1] + piece[2]).min(pos.count) as usize;
-    let last = pos.pos as usize + if sight.ahead { pos.count as usize } else { end } - 1;
+    let last = pos.pos as usize + if sight.own == Own::All { pos.count as usize } else { end } - 1;
     let rows = piece[1] as usize..end;
     match sight.window {
         Some(w) => Seen { begin: (pos.pos as usize + rows.start).saturating_sub(w - 1) / BLOCK * BLOCK, last, rows },
@@ -134,7 +147,7 @@ fn piece_text(sight: &Sight) -> String {
         None => "piece.first".into(),
     };
     let last = match sight.window {
-        Some(_) if sight.ahead => "pp.pos + pp.count - 1u".into(),
+        Some(_) if sight.own == Own::All => "pp.pos + pp.count - 1u".into(),
         Some(_) => "pp.pos + end_() - 1u".into(),
         None => format!("min(pp.pos + end_() - 1u, piece.first + {}u)", sight.span - 1),
     };
@@ -283,19 +296,19 @@ fn normed(head: &mut [f32], norm: &[f32], eps: f32, turn: Option<&[f32]>) {
 /// | 1 | the product, [row][part][heads][128] | read |
 /// | 2 | the norm's 128 numbers | read |
 /// | 3 | with `turned`: [row][64][cosine, sine] (`Turns`) | read |
-/// | then | [row][kv head][number][query of the kv head] | write |
+/// | then | [row][kv head][number][query of the kv head]; with `halves` 16-bit floats, [row][kv head][16 numbers][query][number], as `units` takes them | write |
 ///
 /// Dispatch [kv, rows, 1].
-pub fn heads(sight: &Sight, parts: Sums, eps: f32, turned: bool) -> Kernel {
+pub fn heads(sight: &Sight, parts: Sums, eps: f32, turned: bool, halves: bool) -> Kernel {
     use Access::*;
     let (heads, kv, per) = (sight.heads, sight.kv, sight.per());
     let out = if turned { 4 } else { 3 };
-    let mut b = [POS, functions::wgsl()].concat();
+    let mut b = [POS, functions::wgsl(), if halves { HALF } else { "" }].concat();
     b += &format!(
         "
 @group(0) @binding(1) var<storage, read> y: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> norm: array<vec4<f32>, 32>;
-{}@group(0) @binding({out}) var<storage, read_write> q: array<f32>;
+{}@group(0) @binding({out}) var<storage, read_write> q: array<{}>;
 var<workgroup> eight: array<f32, {}>;
 
 @compute @workgroup_size({})
@@ -309,6 +322,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let at = (row * {}u + group.x * {per}u + query) * 32u + s * 4u;
 ",
         if turned { "@group(0) @binding(3) var<storage, read> turn: array<vec4<f32>>;\n" } else { "" },
+        if halves { "vec4<u32>" } else { "f32" },
         8 * per,
         8 * per,
         parts.count() * heads,
@@ -316,14 +330,28 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     b += &(0..4).map(|i| format!("    let a{i} = {};\n", parts.text("add4_", |p| format!("y[at + {}u]", p * heads * 32 + i)))).collect::<String>();
     b += &norm_text(eps);
     b += &turn_text(turned);
-    b += &format!("    let to = ((row * {kv}u + group.x) * 128u + s * 16u) * {per}u + query;\n");
-    b += &(0..16).map(|j| format!("    q[to + {}u] = u{}.{};\n", j * per, j / 4, ["x", "y", "z", "w"][j % 4])).collect::<String>();
+    if halves {
+        b += &format!("    let to = (((row * {kv}u + group.x) * 8u + s) * {per}u + query) * 2u;\n");
+        b += "    q[to] = vec4<u32>(half2_(u0.xy), half2_(u0.zw), half2_(u1.xy), half2_(u1.zw));\n    q[to + 1u] = vec4<u32>(half2_(u2.xy), half2_(u2.zw), half2_(u3.xy), half2_(u3.zw));\n";
+    } else {
+        b += &format!("    let to = ((row * {kv}u + group.x) * 128u + s * 16u) * {per}u + query;\n");
+        b += &(0..16).map(|j| format!("    q[to + {}u] = u{}.{};\n", j * per, j / 4, ["x", "y", "z", "w"][j % 4])).collect::<String>();
+    }
     b += "}\n";
     let twin = Arc::new(move |b: &Bound, _: [u32; 3]| {
         for t in 0..b.pos().count as usize {
             for h in 0..heads {
                 let mut head: Vec<f32> = (0..HEAD).map(|j| whole(b.f32s(1), parts, heads * HEAD, t, h * HEAD + j)).collect();
                 normed(&mut head, &b.f32s(2)[..HEAD], eps, turned.then(|| &b.f32s(3)[t * HEAD..(t + 1) * HEAD]));
+                if halves {
+                    for (i, two) in head.chunks_exact(2).enumerate() {
+                        let at = (((t * kv + h / per) * 8 + i / 8) * per + h % per) * 8 + i % 8;
+                        // Safety: this call alone writes.
+                        let to = unsafe { b.u32s_mut(out, at..at + 1) };
+                        to[0] = half(two[0]) as u32 | (half(two[1]) as u32) << 16;
+                    }
+                    continue;
+                }
                 for (j, v) in head.iter().enumerate() {
                     let at = ((t * kv + h / per) * HEAD + j) * per + h % per;
                     // Safety: this call alone writes.
@@ -334,7 +362,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         }
     });
     let access = [Uniform, Read, Read].into_iter().chain(turned.then_some(Read)).chain([Write]).collect();
-    Kernel { name: format!("heads {heads}/{kv} of {parts} parts, turned {turned}"), text: b, constants: vec![], access, twin }
+    Kernel { name: format!("heads {heads}/{kv} of {parts} parts, turned {turned}{}", if halves { ", 16 bits" } else { "" }), text: b, constants: vec![], access, twin }
 }
 
 /// The run's keys, normed and turned, and its values into the cache.
@@ -451,13 +479,15 @@ fn exp4_(x: vec4<f32>) -> vec4<f32> { return vec4<f32>(exp_(x.x), exp_(x.y), exp
 /// | 4 | its values | read |
 /// | 5 | [row of the piece][block of the span][head][128] | write |
 /// | 6 | [row of the piece][block of the span][head] | write |
-/// | 7 | `lines`; nothing where a row sees the positions behind it too | uniform |
+/// | 7 | with `Own::Line`: `lines` | uniform |
 ///
 /// Dispatch [span / 128, kv, rows of the piece].
 pub fn attend(sight: &Sight) -> Kernel {
     use Access::*;
     sight.sound();
-    let Sight { heads, kv, window, ahead, room, .. } = *sight;
+    assert!(sight.own != Own::Before, "{sight:?}: the rows of a short run stand in lines");
+    let Sight { heads, kv, window, own: seen_, room, .. } = *sight;
+    let (lined, ahead) = (seen_ == Own::Line, seen_ == Own::All);
     let (per, fours, blocks) = (sight.per(), sight.per() / 4, sight.blocks());
     // A thread has a position for the scores, then a pair of a value's numbers for half of the queries.
     let own = fours.div_ceil(2);
@@ -465,7 +495,7 @@ pub fn attend(sight: &Sight) -> Kernel {
     let of_own = |line: &dyn Fn(usize) -> String| (0..own).map(line).collect::<String>();
     const QUADS: usize = BLOCK / 4;
     let mut b = [POS, &piece_text(sight), functions::wgsl(), SHARED, EXP4].concat();
-    if !ahead {
+    if lined {
         b += &format!("@group(0) @binding(7) var<uniform> lines: array<vec4<u32>, {}>;\n", ROWS / 4);
     }
     b += &format!(
@@ -520,7 +550,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         }
     }
     b += "    }\n";
-    if !ahead {
+    if lined {
         b += &format!("    let line = lines[row / 4u][row % 4u];\n    let on_it = p < pp.pos || (p < pp.pos + {ROWS}u && ((line >> ((p - pp.pos) % {ROWS}u)) & 1u) == 1u);\n");
     }
     let sees = match window {
@@ -575,15 +605,15 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         let (pos, scale) = (b.pos().pos as usize, 1.0 / (HEAD as f32).sqrt());
         crate::cpu::run(rows.len(), &|local| {
             fast(|| {
-                let line = if ahead { 0 } else { b.u32s(7)[rows.start + local] };
-                let own = pos + if ahead { rows.start + local } else { line.count_ones() as usize - 1 };
+                let line = if lined { b.u32s(7)[rows.start + local] } else { 0 };
+                let own = pos + if lined { line.count_ones() as usize - 1 } else { rows.start + local };
                 for h in 0..heads {
                     let q = &b.f32s(2)[((rows.start + local) * kv + h / per) * HEAD * per..][..HEAD * per];
                     for block in (0..blocks).take_while(|i| begin + i * BLOCK <= last) {
                         let (mut sums, mut tiles) = ([0f32; HEAD], [0f32; BLOCK / TILE]);
                         for i in 0..BLOCK {
                             let p = begin + block * BLOCK + i;
-                            let on_it = if ahead { p <= last } else { p < pos || p < pos + ROWS && line >> (p - pos) & 1 == 1 };
+                            let on_it = if lined { p < pos || p < pos + ROWS && line >> (p - pos) & 1 == 1 } else { p <= last };
                             let sees = on_it && window.is_none_or(|w| p + w > own);
                             let e = if sees {
                                 let keys = (0..HEAD / 2).flat_map(|i| pair(b.u32s(3)[key_word(&sight, h / per, p % room, i)]));
@@ -608,7 +638,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             })
         });
     });
-    let access = [Uniform, Uniform, Read, Read, Read, Write, Write].into_iter().chain((!ahead).then_some(Uniform)).collect();
+    let access = [Uniform, Uniform, Read, Read, Read, Write, Write].into_iter().chain(lined.then_some(Uniform)).collect();
     Kernel { name: format!("attend, {sight:?}"), text: b, constants: vec![], access, twin }
 }
 
@@ -667,6 +697,50 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         }
     });
     Kernel { name: format!("settle {kv} heads in {room}"), text, constants: vec![], access: vec![Uniform, Uniform, Write, Write], twin }
+}
+
+/// A piece of a block's keys and values out of a cache in RAM of `room` positions into one of `span` in the card's memory, for kernels with `Sight::room` =
+/// `span`: they read a position again for every few rows, and over the link once has to do.
+///
+/// | binding | holds | |
+/// |---|---|---|
+/// | 0, 1 | `Pos`, `Piece` | uniform |
+/// | 2, 3 | the keys and the values in RAM | read |
+/// | 4, 5 | the piece's | write |
+///
+/// Dispatch [span / 16, kv, 1].
+pub fn fetch(kv: usize, room: usize, span: usize) -> Kernel {
+    use Access::*;
+    let text = format!(
+        "{POS}
+struct Piece {{ first: u32, row: u32, rows: u32, none: u32, }}
+@group(0) @binding(1) var<uniform> piece: Piece;
+@group(0) @binding(2) var<storage, read> keys: array<vec4<u32>>;
+@group(0) @binding(3) var<storage, read> values: array<vec4<u32>>;
+@group(0) @binding(4) var<storage, read_write> k: array<vec4<u32>>;
+@group(0) @binding(5) var<storage, read_write> v: array<vec4<u32>>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {{
+    // A position has 16 vec4 of a head's keys, as many of its values, and both caches have whole tiles of positions one behind another.
+    let at = group.x * 256u + lane;
+    let old = (group.y * {room}u + piece.first) * 16u + at;
+    let to = group.y * {}u + at;
+    k[to] = keys[old];
+    v[to] = values[old];
+}}
+",
+        span * 16,
+    );
+    let twin = Arc::new(move |b: &Bound, _: [u32; 3]| {
+        let first = b.u32s(1)[0] as usize;
+        for (h, binding) in (0..kv).flat_map(|h| [2, 3].map(|binding| (h, binding))) {
+            let (from, to) = ((h * room + first) * 64, h * span * 64);
+            // Safety: this call alone writes.
+            unsafe { b.u32s_mut(binding + 2, to..to + span * 64) }.copy_from_slice(&b.u32s(binding)[from..from + span * 64]);
+        }
+    });
+    Kernel { name: format!("fetch {span} positions of {room}, {kv} heads"), text, constants: vec![], access: vec![Uniform, Uniform, Read, Read, Write, Write], twin }
 }
 
 /// The words of a path, and binding 1 of the kernels that take one.
@@ -866,14 +940,16 @@ mod tests {
     #[test]
     fn queries_and_keys() {
         for (heads_, kv, parts, rows, pos, window) in [(32, 2, Sums { parts: 4, quarters: 4 }, 3, 700, Some(200)), (8, 2, Sums::WHOLE, 5, 254, None), (32, 8, Sums { parts: 4, quarters: 1 }, 2, 3, Some(64))] {
-            let sight = Sight { heads: heads_, kv, window, ahead: false, room: 512, span: 512 };
+            let sight = Sight { heads: heads_, kv, window, own: Own::Line, room: 512, span: 512 };
             let turned = window.is_some();
             let at = Pos { pos, count: rows as u32, ..Default::default() };
             let turn = || turned.then(|| turned_rows(pos as usize, rows));
-            let kernel = heads(&sight, parts, EPS, turned);
-            text_is_sound(&kernel);
-            let room = Room::new(at, [of(1, rows * parts.count() * heads_ * HEAD, 0.5), of(2, HEAD, 3.0)].into_iter().chain(turn()).chain([vec![0; rows * heads_ * HEAD]]));
-            same_on_the_card(&kernel, &room, [kv as u32, rows as u32, 1]);
+            for halves in [false, true] {
+                let kernel = heads(&sight, parts, EPS, turned, halves);
+                text_is_sound(&kernel);
+                let room = Room::new(at, [of(1, rows * parts.count() * heads_ * HEAD, 0.5), of(2, HEAD, 3.0)].into_iter().chain(turn()).chain([vec![0; rows * heads_ * HEAD / (1 + halves as usize)]]));
+                same_on_the_card(&kernel, &room, [kv as u32, rows as u32, 1]);
+            }
             let kernel = keys(&sight, parts, EPS, turned);
             text_is_sound(&kernel);
             let small = [of(3, rows * parts.count() * kv * HEAD, 0.5), of(4, rows * parts.count() * kv * HEAD, 1e-4), of(5, HEAD, 1.0)];
@@ -895,7 +971,7 @@ mod tests {
         // Queries of a position are the same whichever run it comes in.
         let q: Vec<u32> = run.iter().flat_map(|r| of(1000 + r.1, sight.heads * HEAD, 1.5)).collect();
         let gate: Vec<u32> = run.iter().flat_map(|r| of(5000 + r.1, sight.heads * HEAD, 2.0)).collect();
-        let lines = (!sight.ahead).then(|| lines(run.iter().map(|r| r.0)).to_vec());
+        let lines = (sight.own == Own::Line).then(|| lines(run.iter().map(|r| r.0)).to_vec());
         let mut out = vec![0u32; rows * sight.heads * HEAD];
         let most = pieces.iter().map(|p| p.rows as usize).max().unwrap();
         let left = sight.left().map(|n| n * most);
@@ -911,7 +987,7 @@ mod tests {
             let words = piece.words().to_vec();
             let mut two = Room::new(at, [words.clone(), q.clone(), keys.clone(), values_.clone(), vec![0; left[0]], vec![0; left[1]]].into_iter().chain(lines.clone()));
             run(&attend(sight), &mut two, [sight.blocks() as u32, sight.kv as u32, piece.rows]);
-            let turn = Turn { goes_on: i > 0 && pieces[i - 1].row == piece.row, ends: pieces.get(i + 1).is_none_or(|next| next.row != piece.row), gated: !sight.ahead };
+            let turn = Turn { goes_on: i > 0 && pieces[i - 1].row == piece.row, ends: pieces.get(i + 1).is_none_or(|next| next.row != piece.row), gated: sight.own != Own::All };
             let kernel = join(sight, Sums::WHOLE, turn);
             let mut three = Room::new(at, [words, two.0[5].clone(), two.0[6].clone()].into_iter().chain((turn.ends && turn.gated).then(|| gate.clone())).chain((turn.goes_on || !turn.ends).then(|| kept.clone())).chain(turn.ends.then(|| out.clone())));
             run(&kernel, &mut three, [sight.heads as u32, piece.rows, 1]);
@@ -926,8 +1002,9 @@ mod tests {
 
     #[test]
     fn the_attention_is_the_formula() {
-        for (window, ahead) in [(None, false), (Some(100), false), (Some(100), true)] {
-            let sight = Sight { heads: 8, kv: 2, window, ahead, room: 1024, span: 512 };
+        for (window, own) in [(None, Own::Line), (Some(100), Own::Line), (Some(100), Own::All)] {
+            let ahead = own == Own::All;
+            let sight = Sight { heads: 8, kv: 2, window, own, room: 1024, span: 512 };
             let (pos, rows) = (301, 3);
             let got = attention(&sight, pos, rows, &[all_rows(0, rows)], false);
             let (keys, values) = (cache(&sight, 11, 1.0), cache(&sight, 12, 4.0));
@@ -960,7 +1037,7 @@ mod tests {
     fn every_way_to_cut_a_run_gives_the_same_bits() {
         let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         for (heads, kv, window) in [(16, 2, None), (32, 2, Some(300))] {
-            let sight = |span: usize| Sight { heads, kv, window, ahead: false, room: 2048, span };
+            let sight = |span: usize| Sight { heads, kv, window, own: Own::Line, room: 2048, span };
             let (pos, rows, width) = (1530, 6, heads * HEAD);
             let wide = window.map_or(2048, |w| Sight::spanned(w, rows));
             let one = attention(&sight(wide), pos, rows, &[all_rows(0, rows)], true);
@@ -984,7 +1061,7 @@ mod tests {
         let behind = [0, 0, 1, 1, 3, 2, 4];
         let paths: [&[usize]; 2] = [&[0, 1, 2, 5], &[0, 1, 3, 4, 6]];
         for (window, pos) in [(None, 1536), (Some(300), 1539), (Some(300), 1977)] {
-            let sight = Sight { heads: 16, kv: 2, window, ahead: false, room: 2048, span: window.map_or(2048, |w| Sight::spanned(w, 7)) };
+            let sight = Sight { heads: 16, kv: 2, window, own: Own::Line, room: 2048, span: window.map_or(2048, |w| Sight::spanned(w, 7)) };
             let caches = || [cache(&sight, 11, 1.0), cache(&sight, 12, 4.0)];
             let tree: Vec<(usize, u64)> = behind.iter().enumerate().map(|(row, &b)| (b, 70 + row as u64)).collect();
             let all = attention_of(&sight, pos, &tree, caches(), &[all_rows(0, 7)], true);
@@ -1011,8 +1088,8 @@ mod tests {
 
     #[test]
     fn a_context_that_begins() {
-        for (window, ahead) in [(None, false), (Some(300), false), (Some(300), true)] {
-            let sight = Sight { heads: 8, kv: 2, window, ahead, room: 1024, span: 1024 };
+        for (window, own) in [(None, Own::Line), (Some(300), Own::Line), (Some(300), Own::All)] {
+            let sight = Sight { heads: 8, kv: 2, window, own, room: 1024, span: 1024 };
             attention(&sight, 0, 5, &[all_rows(0, 5)], true);
         }
     }

@@ -202,6 +202,8 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The head's long products with two columns of positions over one staged copy of the codes, in sixteen parts, or with the next quarter asked for ahead | measured | lost | 0.855 ms for 0.446; 0.749 for 0.621; 0.470 for 0.449 | 2026-12-24 |
 | IQ4_XS's levels two at a time from a table of 256 pairs | measured | no gain | gate 0.848 ms for 0.831 in a piece of 1,024; with the additions in one operation 1.072 | 2026-12-24 |
 | Q5_K's codes made floats as the bytes they lie in | measured | no gain | gate 0.986 ms for 0.971 in a piece of 1,024, 0.942 for 0.953 with the additions in one operation | 2026-12-24 |
+| In 16 bits, the experts' gate and up in subgroups of 32 threads, or in columns of 64 pairs | measured | no gain | 1,948 and 2,126 us a layer's experts for 1,946 | 2026-12-31 |
+| In 16 bits, the mixers' two products in other forms | measured | lost | down 10.4, 11.3, 12.5 and 13.6 us a position for 9.5; up 9.7, 11.0 and 14.0 for 9.1 | 2026-12-31 |
 
 ### Small things on the GPU
 
@@ -476,6 +478,8 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | In 16 bits, an expert's second matrix by two subgroups a workgroup, each with half of its columns | measured | lost | 2,875 and 2,867 tok/s for 2,952 and 2,947 on 16,384 tokens | 2026-12-29 |
 | In 16 bits, four or six groups of experts with hidden values of their own in place of two | measured | no gain | 2,957 and 2,953 tok/s for 2,958; with one 2,924 | 2026-12-29 |
 | In 16 bits, a kernel of the mixer between an expert's two | measured | too small | 3,050 and 3,037 tok/s for 3,029 and 3,022 | 2026-12-29 |
+| Exact mode's products over 64 positions with their inputs by tiles of 8 positions | measured | lost | 17 to 133% slower by product, 4,510 ms for 3,296 over 38 of them | 2026-12-31 |
+| In 16 bits, room for three times the pairs in a helping of experts in place of twice | measured | not taken | 2.8% faster for 2.0%, for half as much VRAM again | 2026-12-31 |
 
 ### Muse Glimmer
 
@@ -493,7 +497,9 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | Faster reading in runs of 64 positions | measured | lost | 6.2 us a position for 6.0 in IQ3_XXS; 764 us a product in IQ2_S, for 224.5 at half as many | 2026-12-30 |
 | Faster reading's bytes scaled by a power of two | measured in the lab | not taken | a KL of 4.46e-3 for 2.27e-3 with the greatest of each 32 inputs at 127 | 2026-12-30 |
 | The draft model's part of a prompt in the main model's submission | measured | taken out | 541 tok/s for 539.5 | 2026-12-30 |
-| The products on the card's matrix units | priced | not built | 47.7 T products of bytes a second at their best, as much as the shader's own operation | 2026-12-30 |
+| Exact mode's products on the card's matrix units | priced | not built | 47.7 T products of bytes a second at their best, as much as the shader's own operation; a quarter more at best with two of them a weight | 2026-12-31 |
+| In 16 bits on the units, a weight made ready once for 128 positions of a subgroup | measured | lost | 9.2 and 9.3 T multiply-adds a second for 33.8 and 32.5 at 64 | 2026-12-31 |
+| In 16 bits on the units, runs longer than the attention's groups fill the card (384, 448, 512 for 320) | measured | no gain | 897, 921 and 890 tok/s behind 60,000 tokens for 910 | 2026-12-31 |
 | Tokens copied from the context in place of the draft model's guesses | measured | no gain | 135.2 tok/s for 134.5 on an edit of a file 3,000 tokens back, 197 runs for 197; never taken on new code | 2026-12-31 |
 | The attention in subgroups of 32 threads in place of 64 | measured | lost | 60.2 us for 59.4 at 8 rows, 197 for 172 at 32 | 2026-12-31 |
 | The next guesses weighed by the sampler's known numbers: how many to run, and which candidate | simulated | no gain | 107.4 tok/s for 106.6 on code, 73.4 for 73.7 on prose | 2026-12-31 |
@@ -1528,6 +1534,9 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - **A short piece's experts in other shapes** (measured, 2026-12-24, `KBENCH_COUNTS=24,48,96,165 kbench xmany`). AMD's shape 0.984,
   0.742, 0.568 and 0.503 us a pair; `4x1x1024/w16/alt2` 0.880, 0.738, 0.643 and 0.641, `8x1x1024/w16` and `16x1x1024/w16` with copies for
   2 to 4 pairs 1.035 to 1.162 at 24 positions and 0.670 to 0.709 at 165.
+- **Around Qwen4-35B-A3B's kernels in 16 bits** (measured, 2026-12-31, UD-IQ4_XS with `KEYHOLE_READ16=1`, 16,384 tokens in pieces of 1,280, `KEYHOLE_TIMES=2` and `3`; the record is [results/reading.md](../results/reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)). Subgroups of 32 threads, which help the products whose inputs lie by tiles, bring the
+  experts' gate and up nothing: their inputs are the positions' own rows, and 1,948 us a layer for 1,946 is no difference; in columns of 32 pairs 2,115, in columns of 64 with 64 threads 2,126. The mixers' products in every other form that was tried are slower than the ones they have (`KEYHOLE_READ16_MIXER`): the product down to 260 rows takes 9.5 us a position over all layers, and with 128 rows a
+  workgroup 10.4, with 128 rows and 128 positions 11.3, with 32 positions 12.5 and with 256 rows 13.6; the product up 9.1, and 9.7, 11.0 and 14.0 in the others.
 
 ## Small things on the GPU
 
@@ -3079,6 +3088,8 @@ to itself unless an entry says otherwise, and of the engine as it was that hour:
   as many. So shorter runs multiply all values, and are 2 to 3% faster for it.
 - **A second set of places for a long run's experts.** While the card computes the 48 experts laid out for it the processor waits for places. With 96, in two sets that take turns, 400 tokens were read at 849 tok/s for 864, 1,060 at 1,289 for 1,264 and 6,579 at 1,565 for 1,567: the wait
   for places was 6 to 14 ms of a run, and 48 more places are 48 fewer experts that stay in VRAM.
+- **Exact mode's products with their inputs by tiles** (measured, 2026-12-31). In 16 bits the matrix units gain by inputs that lie side by side for 16 positions ([results/reading.md](../results/reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)). The exact kernel over 64 positions (`Shape::Shared`) has eight subgroups of eight positions, and with the inputs by tiles of eight
+  its products took 17 to 133% longer, 4,510 ms for 3,296 over the 38 kernels of a read of 16,384 tokens. There a scalar load brings a position's neighbouring numbers, which are used one after the other.
 - **Around the experts of a run in 16 bits** (measured, 2026-12-29, IQ3_XXS with `KEYHOLE_READ16=1`, prompts of 16,384 tokens; the record is [results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)). An expert's second matrix, 768 x 4,096, takes 252 us where the first, as many weights, takes 165.
   *Two subgroups a workgroup*, each with half of the columns, their sums added at the end, on the guess that so few rows give the card too few threads to hide its waits: 1,063 ms a prompt for 920, kernel by kernel, and 2,875 and 2,867 tokens a second for 2,952 and 2,947. (Without a barrier before the sums it seemed to gain 1.4%: the numbers were wrong, and the run then picked 782 experts in all.)
   *More groups of experts at once*: with hidden values of their own for four and six groups 2,957 and 2,953 tokens a second for 2,958 with two, which are kept; with one 2,924.
@@ -3104,7 +3115,10 @@ Measured on the reference PC's RX 7900 GRE on 2026-12-30 and 31, while the model
 - **Faster reading in runs of 64.** IQ3_XXS 395 us a product, 6.2 a position for 6.0 at 32. IQ2_S 764 us, for its kernel then needs 232 registers and fewer threads fit on the card.
 - **Faster reading's scale as a power of two**, by which a scale would cost nothing: in the reference over 128 tokens a KL of 4.46e-3 and the same likeliest token at 121, for 2.27e-3 and 124 with the greatest of each 32 inputs at 127.
 - **The draft model's part of a prompt in one submission.** It takes in what each run leaves for it. In the same submission as the run, and not in one of its own: 541 tokens a second for 539.5.
-- **The card's matrix units** (priced). They multiply bytes at 47.7 T a second ([results/reading.md](../results/reading.md)), about what the shader's operation for four bytes does at its peak, and a kernel for them would need another layout of all weights.
+- **The card's matrix units for exact mode** (priced). They multiply bytes at 47.7 T a second ([results/reading.md](../results/reading.md)), about what the shader's operation for four bytes does at its peak. An input of 16 bits is two bytes, so two products a weight, with a weight's scale to be applied between them: a quarter faster than now at best. Not built. In 16-bit floats the units pay,
+  for there one product does it: that is Faster reading ([results/glimmer.md](../results/glimmer.md#on-the-matrix-units)).
+- **Faster reading on the units with more positions a subgroup.** `$KB tiles 2 counts=512 units=128x4x2` on 19,968 x 6,656: 9.3 T multiply-adds a second in IQ3_XXS and 9.2 in IQ2_S, where 64 positions with as many tiles of rows make 32.5 and 33.8. The sums of 128 do not fit a thread's registers and go through memory.
+- **Faster reading in longer runs.** `$E passes $MODEL LONG.bin --deep 60000 --ways 256,320,384,448,512 --rounded`: 882, 910, 897, 921 and 890 tokens a second. The attention's groups go over all positions, two of them fit each of the card's 80 compute units, and 512 rows are more than one round of them.
 - **Tokens copied from the context.** Where the last tokens stood in the context before, what followed them there is a guess that costs nothing (`engine/src/lookup.rs`), and the other models gain by it. Here a run took them where they were reckoned to bring 15% more tokens a millisecond than the draft model's. A prompt of 9,241 tokens asks for three edits of a file 3,000 tokens
   back, old lines and new: 135.2 tokens a second for 134.5, in 197 runs with them and without. On new code none was ever taken. The draft model guesses quoted text as well as a copy does, also from further back than its own 2,048 positions.
 - **The attention in subgroups of 32 threads** (`$E passes $MODEL LONG.bin --deep 60000 --ctx 65536 --ways 8,32 --head $DRAFT`): 60.2 us a piece of 8,192 positions for 59.4 in subgroups of 64 at 8 rows, 197 for 172 at 32, and none of the other small kernels was faster so. By its machine code there is little left to gain: of some 5,200 vector instructions a block of 128 positions 4,096 are

@@ -291,8 +291,8 @@ fn rounded_products_of_every_packing_are_near_the_true_sums() {
         let halved = rounded::halved_marker(&source);
         assert!(halved.is_none() || codes != Codes::Iq4xs, "the tables' codes have their numbers in another order than the others");
         for (what, (source, grid), from) in [Some(("f32", (source, form.grid(rows)), &x)), halved.map(|h| ("16-bit", h, &x16))].into_iter().flatten() {
-            let kernel = gpu.spirv_kernel(&from_marker(&source).expect("a kernel").0, uniforms(&source));
-            let halve = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", 0.0)]);
+            let kernel = rounded::kernel(&gpu, &source).expect("a kernel");
+            let halve = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", 0.0), ("TILED", 1.0)]);
             let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&kernel, &[&pos, &w, from, &y])];
             let steps: [Step; 2] = [(&halve, &binds[0], (1, count as u32, 1)), (&kernel, &binds[1], (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
             let got = read_back(&gpu, &steps, &y, count * rows);
@@ -325,7 +325,7 @@ fn rounded_experts_of_every_packing_are_near_the_true_sums() {
         let form: rounded::Lines = form.parse().expect("a form");
         let words = rounded::direct(rows as u32, (cols / 32) as u32, form, codes, Rows::Run { row: rows as u32, at: 0 }, false);
         let kernel = gpu.spirv_kernel(&words, &[true, false, false, false]);
-        let halve = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", (kind == Kq::Iq4xs) as u32 as f64)]);
+        let halve = gpu.kernel(&rounded::halve(), &[("ROW", (cols / 4) as f64), ("TABLES", (kind == Kq::Iq4xs) as u32 as f64), ("TILED", 0.0)]);
         let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&kernel, &[&pos, &w, &x16, &y])];
         let steps: [Step; 2] = [(&halve, &binds[0], (1, count as u32, 1)), (&kernel, &binds[1], (count.div_ceil(form.pt as usize) as u32, rows.div_ceil(form.rt as usize) as u32, 1))];
         let got = read_back(&gpu, &steps, &y, count * rows);
@@ -339,6 +339,84 @@ fn rounded_experts_of_every_packing_are_near_the_true_sums() {
             }
         }
     }
+}
+
+/// A layer's experts by expert as a piece runs them (`rounded::many`, `rounded::columns`): gate and up with the activation from the positions' rows, down from what they
+/// leave, for experts of several numbers of pairs. Each output is near the true one.
+#[test]
+fn rounded_experts_by_expert_are_near_the_true_ones() {
+    use crate::kquants::{tests::random_blocks, Kq};
+    use crate::search::bench::{numbers, read_back, Step};
+    let Some(gpu) = crate::gpu::Gpu::of_a_test() else { return };
+    if !rounded::fits(&gpu) {
+        return; // a card that holds its matrices otherwise: no load gives it these kernels
+    }
+    let (d, ff, positions, runs) = (2048usize, 512usize, 90usize, [70usize, 1, 37, 16]);
+    let words = |v: &[u32]| gpu.weights(&v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    for (kind, looked) in [(Kq::Iq4xs, true), (Kq::Q3k, false)] {
+        let packing = rounded::expert(kind).expect("a packing with kernels");
+        // Each expert's gate, up and down, a file's blocks with the scale of a block (its place by packing) small enough for 16-bit activations.
+        let one = crate::kquant_kernels::vram_bytes(kind, ff * d / 256, 256);
+        let at = if kind == Kq::Iq4xs { 0 } else { kind.block_bytes() - 2 };
+        let (mut packed, mut weights) = (vec![0u8; runs.len() * 3 * one], vec![]);
+        for m in 0..runs.len() * 3 {
+            let mut file = random_blocks(kind, ff * d / 256, 300 + m as u64);
+            file.chunks_exact_mut(kind.block_bytes()).for_each(|b| b[at..at + 2].copy_from_slice(&0x0400u16.to_le_bytes()));
+            crate::kquant_kernels::pack(kind, &file, &mut packed[m * one..][..one]);
+            let mut all = vec![0f32; ff * d];
+            kind.dequantize(&file, &mut all);
+            weights.push(all);
+        }
+        let xs = numbers(positions * d, 1.0, 330);
+        let pos = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        gpu.queue.write_buffer(&pos, 0, &crate::qwen4_kernels::pos(0, positions));
+        let pairs: usize = runs.iter().sum();
+        let rows: Vec<u32> = runs.iter().enumerate().flat_map(|(e, &n)| (0..n).map(move |i| ((7 * i + e) % positions) as u32)).collect();
+        let forms = rounded::many();
+        let experts: Vec<(u32, usize)> = runs.iter().enumerate().map(|(e, &n)| ((e * 3 * one / 16) as u32, n)).collect();
+        let columns = [false, true].map(|down| rounded::columns(&experts, forms[down as usize].pt as usize, down));
+        let (x, x16) = (crate::search::bench::input(&gpu, &xs), gpu.storage((positions * d * 2) as u64));
+        let (h16, y) = (gpu.storage(((pairs + 16 * runs.len()) * ff * 2) as u64), gpu.storage((pairs * d * 2) as u64));
+        let kernels = [
+            (ff, d, 0, rounded::Out::Activation { up: (one / 16) as u32, tables: looked }),
+            (d, ff, 2 * one / 16, rounded::Out::Halves),
+        ];
+        let made: Vec<_> = (kernels.into_iter().zip(forms))
+            .map(|((rows, cols, at, out), form)| {
+                let words = rounded::direct_to(rows as u32, (cols / 32) as u32, form, packing, Rows::Expert { at: at as u32, vec4: true }, false, out);
+                crate::reel::in_subgroups_of(form.lanes() % WAVE, || gpu.spirv_kernel(&words, &[false; 5]))
+            })
+            .collect();
+        let halve = gpu.kernel(&rounded::halve(), &[("ROW", (d / 4) as f64), ("TABLES", looked as u32 as f64), ("TILED", 0.0)]);
+        let (w, same) = (gpu.weights(&packed), words(&(0..pairs as u32).collect::<Vec<u32>>()));
+        let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&made[0], &[&words(&columns[0]), &w, &x16, &h16, &words(&rows)]), gpu.bind(&made[1], &[&words(&columns[1]), &w, &h16, &y, &same])];
+        let steps: [Step; 3] = [
+            (&halve, &binds[0], (1, positions as u32, 1)),
+            (&made[0], &binds[1], (columns[0].len() as u32 / 4, (ff / 32) as u32, 1)),
+            (&made[1], &binds[2], (columns[1].len() as u32 / 4, (d / 64) as u32, 1)),
+        ];
+        let got = read_back(&gpu, &steps, &y, pairs * d / 2);
+        let mut pair = 0;
+        for (e, &n) in runs.iter().enumerate() {
+            for _ in 0..n {
+                let x = &xs[rows[pair] as usize * d..][..d];
+                let of = |m: usize, r: usize| weights[3 * e + m][r * d..][..d].iter().zip(x).map(|(&w, &x)| w as f64 * x as f64).sum::<f64>();
+                let hidden: Vec<f64> = (0..ff).map(|r| { let g = of(0, r); g / (1.0 + (-g).exp()) * of(1, r) }).collect();
+                let want: Vec<f64> = (0..d).map(|r| weights[3 * e + 2][r * ff..][..ff].iter().zip(&hidden).map(|(&w, &h)| w as f64 * h).sum()).collect();
+                let halves: Vec<u32> = (0..d).map(|r| half((got[(pair * d + r) / 2] >> (16 * (r % 2))) as u16).to_bits()).collect();
+                let off = apart(&halves, &want);
+                assert!(off < 5e-3, "{kind:?}, expert {e}, pair {pair}: {off:.1e} of its largest off");
+                pair += 1;
+            }
+        }
+    }
+}
+
+/// A 16-bit float's value.
+fn half(bits: u16) -> f32 {
+    let (sign, e, m) = ((bits >> 15) as u32, (bits >> 10 & 31) as i32, (bits & 1023) as f32);
+    let size = if e == 0 { m / 1024.0 * 2f32.powi(-14) } else { (1.0 + m / 1024.0) * 2f32.powi(e - 15) };
+    if sign == 1 { -size } else { size }
 }
 
 /// The same kernels in a long piece's size, six times over on workgroup memory that another kernel has written full (`DIRT`): the same numbers each time. IQ4_XS's read a
@@ -385,8 +463,8 @@ fn the_shaders_of_a_read_in_16_bits_index_nothing_of_theirs_by_a_loops_counter()
     let delta = vec![("KEYS", 16.0), ("VALUES", 32.0), ("EPS", 1e-6), ("SCALE", 0.088_388_346_135_616_3), ("ROW", 12352.0), ("COPIES", 2.0), ("SLOT_OF", 17.0)];
     let kernels = [
         ("the delta rule's preparation", delta16::prep(&k::delta_chunk_prep()), delta),
-        ("the inputs", rounded::halve(), vec![("ROW", (d / 4) as f64), ("TABLES", 0.0)]),
-        ("the inputs of the tables' codes", rounded::halve(), vec![("ROW", (d / 4) as f64), ("TABLES", 1.0)]),
+        ("the inputs", rounded::halve(), vec![("ROW", (d / 4) as f64), ("TABLES", 0.0), ("TILED", 1.0)]),
+        ("the inputs of the tables' codes", rounded::halve(), vec![("ROW", (d / 4) as f64), ("TABLES", 1.0), ("TILED", 0.0)]),
         ("the experts' sum", rounded::SUM.to_string(), vec![("D", d as f64), ("USED", 8.0)]),
         ("the mixers' low rank", rounded::lowrank(), vec![("LOW", 256.0), ("INJECT", 4.0), ("PARTS", rounded::PARTS as f64)]),
         ("the indexer's queries", index16::QUERIES.to_string(), vec![]),
@@ -489,13 +567,13 @@ fn the_other_kernels_in_16_bits_are_near_the_exact_ones() {
     // bf16 and f32 weights: 257 rows, no whole number of tiles.
     let (rows, cols, count) = (257usize, 2048usize, 100usize);
     let (pos, xs) = (at(0, count), numbers(count * cols, 1.0, 51));
-    let (x, x16, y) = (input(&gpu, &xs), gpu.storage((count * cols * 2) as u64), gpu.storage((count * rows * 4) as u64));
-    let halve = |row: usize| gpu.kernel(&rounded::halve(), &[("ROW", (row / 4) as f64), ("TABLES", 0.0)]);
+    let (x, x16, y) = (input(&gpu, &xs), gpu.storage((count.next_multiple_of(16) * cols * 2) as u64), gpu.storage((count * rows * 4) as u64));
+    let halve = |row: usize, tiled: bool| gpu.kernel(&rounded::halve(), &[("ROW", (row / 4) as f64), ("TABLES", 0.0), ("TILED", tiled as u32 as f64)]);
     for wide in [false, true] {
         let ws: Vec<f32> = numbers(rows * cols, 0.01, 52).into_iter().map(|v| if wide { v } else { f32::from_bits(v.to_bits() & 0xffff_0000) }).collect();
         let packed: Vec<u8> = if wide { bytes(&ws) } else { ws.iter().flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes()).collect() };
         let (marker, grid) = rounded::bf16_marker(rows, cols, wide);
-        let (kernel, halve) = (gpu.spirv_kernel(&from_marker(&marker).expect("a kernel").0, uniforms(&marker)), halve(cols));
+        let (kernel, halve) = (gpu.spirv_kernel(&from_marker(&marker).expect("a kernel").0, uniforms(&marker)), halve(cols, true));
         let binds = [gpu.bind(&halve, &[&pos, &x, &x16]), gpu.bind(&kernel, &[&pos, &gpu.weights(&packed), &x16, &y])];
         let steps: [Step; 2] = [(&halve, &binds[0], (1, count as u32, 1)), (&kernel, &binds[1], (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
         let got = read_back(&gpu, &steps, &y, count * rows);
@@ -512,10 +590,10 @@ fn the_other_kernels_in_16_bits_are_near_the_exact_ones() {
     crate::kquant_kernels::pack(kind, &file, &mut packed);
     let (gs, ns) = (numbers(count * low, 1.0, 62), numbers(count * 4 * d, 1.0, 63));
     let (g, g16, n, n16) = (input(&gpu, &gs), gpu.storage((count * low * 2) as u64), input(&gpu, &ns), gpu.storage((count * 4 * d * 2) as u64));
-    let (h, h16) = (gpu.storage((count * d * 4) as u64), gpu.storage((count * d * 2) as u64));
+    let (h, h16) = (gpu.storage((count * d * 4) as u64), gpu.storage((count.next_multiple_of(16) * d * 2) as u64));
     let form = "128x64x4x4/1ah".parse().expect("a form");
     let source = format!("{} {}", rounded::marker(Codes::of(kind), 4 * d, low, 4 * d, 0, form), rounded::MIXED);
-    let (kernel, halves) = (gpu.spirv_kernel(&from_marker(&source).expect("a kernel").0, uniforms(&source)), [halve(low), halve(4 * d)]);
+    let (kernel, halves) = (gpu.spirv_kernel(&from_marker(&source).expect("a kernel").0, uniforms(&source)), [halve(low, false), halve(4 * d, false)]);
     let binds = [gpu.bind(&halves[0], &[&pos, &g, &g16]), gpu.bind(&halves[1], &[&pos, &n, &n16]), gpu.bind(&kernel, &[&pos, &gpu.weights(&packed), &g16, &h, &n16, &h16])];
     let grid = form.grid(4 * d);
     let steps: [Step; 3] = [(&halves[0], &binds[0], (1, count as u32, 1)), (&halves[1], &binds[1], (1, count as u32, 1)), (&kernel, &binds[2], (count.div_ceil(grid[0] as usize) as u32, grid[1], grid[2]))];
@@ -533,5 +611,15 @@ fn the_other_kernels_in_16_bits_are_near_the_exact_ones() {
         })
         .collect();
     near("a mixer's output", apart(&got, &want), 3e-3);
+    // The same as 16-bit floats, by tiles of 16 positions: numbers 0 and 2, 1 and 3 of each four share a word.
+    let halves = read_back(&gpu, &[], &h16, count.next_multiple_of(16) * d / 2);
+    let got: Vec<u32> = (0..count * d)
+        .map(|i| {
+            let (t, i) = (i / d, i % d);
+            let word = halves[4 * (16 * (t / 16 * (d / 8) + i / 8) + t % 16) + i % 8 / 4 * 2 + i % 2];
+            half((word >> (16 * (i % 4 / 2))) as u16).to_bits()
+        })
+        .collect();
+    near("the same in 16 bits", apart(&got, &want), 3e-3);
     assert!(far.is_empty(), "{far:?}");
 }

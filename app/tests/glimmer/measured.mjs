@@ -67,12 +67,12 @@ export async function measuredWhole(large, small, draft, home) {
     others = 1.2e9;
     assert.deepStrictEqual([(await measure(WORD, { FAKE_ASIDE: "15" })).verdict.change, (await measure(SMALL, { FAKE_ASIDE: "15" })).verdict.change], ["GSQ-RCO-IQ2_XS, the file that the Models page picks for this PC, has less there.", "Other programs hold 1.2 GB of the GPU's memory: closing them lets about 7 of these into VRAM."]);
     assert.strictEqual(verdictWhole({ load: { blocks: 52, moved: 15, movedGb: 2.4 }, others: 0.5e9 }).change, null);
-    // Without its draft model, which is to be downloaded; with Faster reading, in 8 bits.
+    // Without its draft model, which is to be downloaded; with Faster reading, on a card without matrix units, in 8 bits.
     fs.rmSync(path.join(models, draft.folder, draft.shards[0].name));
     const alone = await measure(WORD);
     assert.deepStrictEqual([alone.got.pass, alone.verdict.limit, alone.verdict.change, seen(WORD).box.lines[0]], [1, "head", "Download the draft model on the Models page.", "Limit: no draft model."]);
     // (of the run that reads the code prompt so for its speed, and of the two that read alone).
     env = { KEYHOLE_READ16: "1" };
-    const quick = await measure(WORD);
+    const quick = await measure(WORD, { FAKE_BITS: "8" });
     assert.ok(quick.fast && / GSQ-RCO-IQ3_XXS, Faster reading, /.test(quick.report.title) && quick.report.text.includes("prompts read in 8 bits, but exactly before the code reply"), quick.report.text);
 }

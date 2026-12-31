@@ -68,15 +68,17 @@ And with NemoChonk-Nano's GSQ-RCO-IQ3_XXS:
 | Tokens read | Exact | Faster reading | |
 |---:|---:|---:|---:|
 | 1,055 | 1,406 | **1,769** | +26% |
-| 5,437 | 1,654 | **2,976** | +80% |
-| 60,405 | 1,609 | **2,863** | +78% |
+| 5,437 | 1,654 | **3,195** | +93% |
+| 60,405 | 1,608 | **3,097** | +93% |
 
-And with Muse Glimmer's GSQ-RCO-IQ3_XXS, whose prompts are rounded to 8 bits, on any card:
+And with Muse Glimmer's GSQ-RCO-IQ3_XXS:
 
 | Tokens read | Exact | Faster reading | |
 |---:|---:|---:|---:|
-| 14,579 | 382 | **553** | +45% |
-| 16,384 | 379 | **548** | +45% |
+| 1,200 | 404 | **1,078** | 2.7 times |
+| 16,384 | 379 | **1,088** | 2.9 times |
+
+A card without such matrix units rounds Muse Glimmer's prompts to 8 bits: 548 for 379 on the same card.
 
 An RX 9070 read a prompt of 16,384 tokens with Qwen4-35B-A3B at **3,308** for 2,273, +46% ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)).
 

@@ -434,7 +434,7 @@ impl Long {
             let Some(expert) = first else { break };
             let end = expert.pairs.end.min(expert.pairs.start + laid.deep().min(left));
             columns.push((expert.at, expert.pairs.start..end));
-            left -= end - expert.pairs.start;
+            left -= laid.places(end - expert.pairs.start);
             expert.pairs.start = end;
             if !expert.pairs.is_empty() {
                 continue;

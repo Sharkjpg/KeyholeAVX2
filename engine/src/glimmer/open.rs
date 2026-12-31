@@ -2,9 +2,9 @@
 //! laid out anew on all of the processor's threads (`slabs::lay_slab`), written into the card's memory.
 
 use super::head::{self, Head, Pairs};
-use super::plan::{Buf, Kernels, PIECE as PIECE_, Sizes, Slice, Tables};
+use super::plan::{Buf, Inputs, Kernels, PIECE as PIECE_, Sizes, Slice, Tables};
 use super::shape::{ALIGN, Matrix, Norm, Shape};
-use super::{Drafter, Exec, Glimmer, LENGTHS, READ, card::Card, twin::Twin};
+use super::{Drafter, Exec, Glimmer, LENGTHS, READ, card::Card, long, twin::Twin};
 use crate::gguf::{BF16, Gguf, Tensor};
 use crate::glimmer_kernels::attention::{BLOCK, HEAD, Sight, Turns, safe};
 use crate::gpu::Gpu;
@@ -28,7 +28,7 @@ pub struct Opening {
     pub aside: Option<usize>,
     /// The bytes of VRAM that the load may take; None: what is free.
     pub room: Option<u64>,
-    /// Long prompts are read with their products' inputs rounded to a byte.
+    /// Long prompts are read faster and not exactly (`Glimmer::rounds`).
     pub rounds: bool,
     /// Bytes of it that the load leaves for what is made later: the pictures' encoder.
     pub left: usize,
@@ -152,7 +152,7 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     let shape = Shape::of(g).map_err(|e| invalid(format!("{}: {e}", model.display())))?;
     let rows = READ;
     let ctx = how.ctx.clamp(1, shape.longest).next_multiple_of(BLOCK);
-    let mut sizes = Sizes { ctx, held: ctx, aside: 0, ring: (4 * shape.window).next_multiple_of(BLOCK).max(Sight::spanned(shape.window, rows)), rows, ends: *LENGTHS.last().unwrap() };
+    let mut sizes = Sizes { ctx, held: ctx, aside: 0, ring: (4 * shape.window).next_multiple_of(BLOCK).max(Sight::spanned(shape.window, rows)), rows, ends: *LENGTHS.last().unwrap(), long: 0 };
     let tensor = |name: &str| &g.tensors[name];
     let head = match &how.head {
         None => None,
@@ -172,6 +172,10 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     let gpu = if how.twin { None } else { Some(Gpu::new().map_err(io::Error::other)?) };
     if gpu.as_ref().is_some_and(|gpu| !gpu.dots()) {
         return Err(io::Error::other("this graphics card's driver does not offer products of packed bytes (VK_KHR_shader_integer_dot_product), which this model's kernels use: a newer driver does"));
+    }
+    // KEYHOLE_READ16_UNITS=0: not on the matrix units, as on a card that has none.
+    if let Some(gpu) = gpu.as_ref().filter(|gpu| how.rounds && shape.on_units() && crate::mma::rounded::fits(gpu) && std::env::var_os("KEYHOLE_READ16_UNITS").is_none_or(|v| v != "0")) {
+        sizes.long = long(gpu.compute_units(), shape.kv);
     }
     let head_ = head.as_ref().map(|(h, _)| h);
     let sized = |held: usize, aside: usize| Sizes { held: held.min(ctx), aside, ..sizes };
@@ -212,7 +216,7 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
             exec.write(shape.norm(b, n), super::bytes(&files.floats(tensor(&n.name(b)))?));
         }
     }
-    let kernels = Kernels::of(&shape, &sizes, &tables, head_, &[&LENGTHS[..], &[READ]].concat(), how.rounds);
+    let kernels = Kernels::of(&shape, &sizes, &tables, head_, &[&LENGTHS[..], &[READ]].concat(), if how.rounds { Inputs::Bytes } else { Inputs::Whole });
     exec.make(kernels.all().cloned().collect());
     let output = (tensor("output.weight"), shape.output, Slice { buf: Buf::Output, at: 0, bytes: shape.output_bytes() });
     let every = shape.blocks.iter().enumerate().flat_map(|(b, block)| Matrix::ALL.map(|m| (tensor(&m.name(b)), block.packing(m), shape.matrix(b, m))));

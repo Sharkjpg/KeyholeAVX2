@@ -31,6 +31,7 @@ use crate::precise::SDOT4;
 use std::sync::Arc;
 
 pub mod coarse;
+pub mod units;
 
 /// Rows of a slab, and weights of a half-block.
 pub const ROWS: usize = 64;
@@ -1300,13 +1301,13 @@ mod tests {
     use crate::nemo_kernels::Pos;
     use crate::nemo_kernels::testing::{Room, floats, numbers, same_on_the_card, text_is_sound};
 
-    const ALL: [Weights; 16] = [
+    pub(super) const ALL: [Weights; 16] = [
         Weights::Kq(Kq::Iq3xxs), Weights::Kq(Kq::Iq3s), Weights::Kq(Kq::Iq2s), Weights::Kq(Kq::Iq2xs), Weights::Kq(Kq::Iq2xxs), Weights::Kq(Kq::Iq1s), Weights::Kq(Kq::Iq1m), Weights::Kq(Kq::Q2k),
         Weights::Kq(Kq::Q3k), Weights::Kq(Kq::Q20), Weights::Kq(Kq::Iq4xs), Weights::Kq(Kq::Q4k), Weights::Kq(Kq::Q5k), Weights::Kq(Kq::Q6k), Weights::Q8, Weights::Bf16,
     ];
 
     /// Rows of random codes with half floats that are numbers.
-    fn made(weights: Weights, rows: usize, cols: usize, seed: u64) -> Vec<u8> {
+    pub(super) fn made(weights: Weights, rows: usize, cols: usize, seed: u64) -> Vec<u8> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = || {
             state ^= state << 13;

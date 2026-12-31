@@ -82,12 +82,13 @@ function lede(app) {
     return `${size}: the engine keeps the experts it uses most in VRAM, `
         + (f.fits ? "the others in RAM, so no token reads the drive." : f.nearly ? "nearly all others in RAM, so that a token seldom waits for the drive." : "more in RAM, and reads the rest from the drive when a token picks them.");
 }
-/** What each mode does (`Faster`: exact mode with Faster reading; `Whole` and `WholeFaster`: that of a model without experts), in a line and no speed (the Engine screen shows the speeds this PC gets). */
+/** What each mode does (`Faster`: exact mode with Faster reading; `Whole`, and `WholeFaster` by the bits it rounds to: that of a model without experts), in a line and no speed (the Engine screen shows the speeds this PC gets). */
 const SAYS = {
     Exact: "Every expert a token picks is computed: the text is the file's own, the same at every run, and one on the drive is waited for.",
     Faster: "Every expert a token picks is computed, and one on the drive is waited for. With Faster reading on, long prompts are rounded to 16 bits.",
     Whole: "Every weight is computed for every token: the text is the file's own.",
-    WholeFaster: "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 8 bits.",
+    WholeFaster: "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 16 bits.",
+    WholeFaster8: "Every weight is computed for every token. With Faster reading on, long prompts are rounded to 8 bits.",
     "Never waiting": "A wanted expert that neither VRAM nor RAM holds is stood in for by the best one held, so no token waits for the drive: faster where the drive is read, and the text is a little different from exact.",
 };
 const when = t => new Date(t).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -229,7 +230,7 @@ const troubleNotice = app => app.trouble && el("p", { class: "notice warm", "dat
  *  chosen keeps the mode's name where it has that mode, else takes its mode for daily use. */
 function picker(app, files, set) {
     const file = files.find(f => f.modes.some(m => m.word === draft.mode)) ?? null, item = (app.models ?? []).find(i => i.id === file?.id);
-    const named = file?.modes.find(m => m.word === draft.mode)?.name, chosen = file?.modes.find(m => m.word === draft.mode) ?? file?.modes[0];
+    const named = file?.modes.find(m => m.word === draft.mode)?.name, chosen = file?.modes.find(m => m.word === draft.mode) ?? file?.modes[0], quick = file && fastHere(app, chosen.word);
     const toFile = id => { const next = files.find(f => f.id === id); set("mode", next.modes.find(m => m.name === named && !m.more)?.word ?? daily(next)); };
     return el("div", { class: "pick" },
         el("label", { class: "field-row" }, el("span", {}, "Model"),
@@ -244,7 +245,7 @@ function picker(app, files, set) {
                 ? el("div", { class: "segments", role: "group", "aria-label": "Mode" }, file.modes.map(m => el("button", { type: "button", "data-name": `mode-${m.word}`, "aria-pressed": String(m.word === chosen.word), onclick: () => set("mode", m.word) },
                     m.name, m.more && el("span", { class: "tag" }, "experimental"))))
                 : el("div", { class: "mode-one" }, el("b", {}, chosen.name), chosen.more && el("span", { class: "tag" }, "experimental"), el("span", { class: "faint small" }, "this file's one mode")),
-            el("p", { class: "mode-says" }, SAYS[(F.dense(chosen.word) ? "Whole" : "") + (fastHere(app, chosen.word) && app.settings.fast ? "Faster" : F.dense(chosen.word) ? "" : chosen.name)] ?? ""))),
+            el("p", { class: "mode-says" }, SAYS[(F.dense(chosen.word) ? "Whole" : "") + (quick && app.settings.fast ? quick.lacks ? "Faster8" : "Faster" : F.dense(chosen.word) ? "" : chosen.name)] ?? ""))),
         file && el("div", { class: "field-row spread-row" }, el("span", {}, F.dense(chosen.word) ? "Memory" : "Experts"), spread(app)),
         file && lacks(app, draft.mode),
         file && better(app, file),
@@ -260,7 +261,7 @@ function fastRow(app, word) {
     return el("div", { class: "field-row start-fast" }, el("span", {}, "Reading"), el("div", { class: "mode-pick" },
         el("label", { class: "switch" }, el("input", { type: "checkbox", checked: !!app.settings.fast, "data-name": "start-fast", "aria-describedby": "says-start-fast", onchange: e => keep({ fast: e.target.checked }) }),
             el("span", {}, item.label), el("span", { class: "tag" }, item.tag)),
-        el("p", { class: "mode-says", id: "says-start-fast" }, `Up to ${F.dense(word) ? 50 : F.exactAlone(word) ? 81 : 49}% faster, no quality loss in our tests. `, el("button", { type: "button", class: "link", "data-name": "start-measure", onclick: () => redraw.benchmark(word) }, "Measure your card"), " and share it!")));
+        el("p", { class: "mode-says", id: "says-start-fast" }, `${F.dense(word) && !item.lacks ? "Up to 2.9 times as fast" : `Up to ${F.dense(word) ? 50 : F.exactAlone(word) ? 97 : 49}% faster`}, no quality loss in our tests. `, el("button", { type: "button", class: "link", "data-name": "start-measure", onclick: () => redraw.benchmark(word) }, "Measure your card"), " and share it!")));
 }
 
 /** Where NemoChonk-Nano's chosen file reads the drive for many of its experts and another keeps 99% of the full model in this PC's

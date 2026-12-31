@@ -17,10 +17,10 @@
 //! and keys' matrices, and their norms, in the kernels' order, which changes no score.
 
 use super::pace;
-use super::plan::{Attention, Buf, Kernels, List, Plan, Sizes, Slice, Tables};
+use super::plan::{Attention, Buf, Inputs, Kernels, List, Plan, Sizes, Slice, Tables};
 use super::shape::{ALIGN, Shape, packing};
 use crate::gguf::{BF16, F32, Gguf, Tensor, type_name};
-use crate::glimmer_kernels::attention::{HEAD, Sight};
+use crate::glimmer_kernels::attention::{HEAD, Own, Sight};
 use crate::glimmer_kernels::draft::{self, Conv, LIST};
 use crate::nemo_kernels::products::Weights;
 use crate::slabs::{self, Sums};
@@ -276,7 +276,7 @@ impl Head {
     }
 
     pub fn sight(&self, sizes: &Sizes) -> Sight {
-        Sight { heads: self.heads, kv: self.kv, window: Some(self.window), ahead: true, room: self.ring(sizes), span: Sight::spanned(self.window, self.rows) }
+        Sight { heads: self.heads, kv: self.kv, window: Some(self.window), own: Own::All, room: self.ring(sizes), span: Sight::spanned(self.window, self.rows) }
     }
 
     /// The positions that its caches hold: as far back as the main model's go.
@@ -334,9 +334,13 @@ impl Head {
         ];
         let fuse = self.size(Matrix::Fuse).1;
         all.push((Buf::Fixed, slabs::fixed_bytes(fuse, sizes.rows).max(slabs::fixed_bytes(self.width.max(inner).max(self.hidden), self.rows))));
-        let fed = [(Buf::FedTurns, HEAD), (Buf::Kept, fuse), (Buf::Fused, numbers(Matrix::Fuse)), (Buf::Fed, self.width), (Buf::FedKeys, count * numbers(Matrix::K)), (Buf::FedValues, count * numbers(Matrix::V))];
+        let fed = [(Buf::FedTurns, HEAD), (Buf::Fused, numbers(Matrix::Fuse)), (Buf::Fed, self.width), (Buf::FedKeys, count * numbers(Matrix::K)), (Buf::FedValues, count * numbers(Matrix::V))];
         all.extend(guess.map(|(buf, a_row)| (buf, 4 * a_row * self.rows)));
         all.extend(fed.map(|(buf, a_row)| (buf, 4 * a_row * sizes.rows)));
+        // What a long run leaves is taken in at once, on the card's matrix units, in memory that the main model's run is done with (`fed_places`).
+        all.extend([(Buf::Kept, 4 * fuse * sizes.long.max(sizes.rows)), (Buf::FedTurns, 4 * HEAD * sizes.long), (Buf::Fixed, 2 * fuse * sizes.long)]);
+        let blocks = count * self.size(Matrix::K).0;
+        all.extend([(Buf::Out, self.width), (Buf::Open, self.width), (Buf::Up, blocks), (Buf::A, blocks)].map(|(buf, a_row)| (buf, 4 * a_row * sizes.long)));
         all
     }
 
@@ -357,18 +361,27 @@ impl Head {
         }
     }
 
+    /// Where the rows taken in stand on their way: through the first product, normed, and each block's keys and values.
+    fn fed_places(long: bool) -> [Buf; 4] {
+        if long { [Buf::Out, Buf::Open, Buf::Up, Buf::A] } else { [Buf::Fused, Buf::Fed, Buf::FedKeys, Buf::FedValues] }
+    }
+
     /// Its kernels: `fed` rows of the main model's last run taken in, 0 for none, then a guess of `rows`, 0 for none.
+    /// Those of a long run are taken in 16 bits.
     pub fn plan(&self, main: &Shape, sizes: &Sizes, fed: usize, rows: usize, tables: &Tables, kernels: &mut Kernels) -> Plan {
         let width = self.width;
-        let mut list = List { kernels, tables, pos: Slice { buf: Buf::FedPos, at: 0, bytes: 16 }, rows: fed, steps: vec![], fixed: None, rounded: true };
+        let long = fed > sizes.rows;
+        assert!(!long || rows == 0, "a long run's rows are taken in by themselves");
+        let mut list = List { kernels, tables, pos: Slice { buf: Buf::FedPos, at: 0, bytes: 16 }, rows: fed, steps: vec![], fixed: None, inputs: if long { Inputs::Halves } else { Inputs::Bytes } };
         if fed > 0 {
-            let cols = self.size(Matrix::Fuse).1;
-            let (kept, fused, g) = (list.all(Buf::Kept, cols), list.all(Buf::Fused, width * self.sums(Matrix::Fuse).count()), list.all(Buf::Fed, width));
+            let ((_, cols), [fused, normed, keys, values]) = (self.size(Matrix::Fuse), Head::fed_places(long));
+            let [of_fuse, of_keys] = [Matrix::Fuse, Matrix::K].map(|m| list.sums(self.size(m)));
+            let (kept, fused, g) = (list.all(Buf::Kept, cols), list.all(fused, width * of_fuse.count()), list.all(normed, width));
             let (w, matrix) = self.matrix(0, Matrix::Fuse);
             list.product(w, (width, cols), matrix, kept, fused);
-            list.step("normed fused".into(), || draft::normed(width, self.sums(Matrix::Fuse), self.eps), vec![list_pos(Buf::FedPos), fused, self.end(0), g], [fed as u32, 1, 1]);
-            let keys = 4 * self.kv * HEAD * self.sums(Matrix::K).count() * fed;
-            let places = |b: usize| [Buf::FedKeys, Buf::FedValues].map(|buf| Slice { buf, at: b * keys.next_multiple_of(ALIGN), bytes: keys });
+            list.step(format!("normed fused {of_fuse}"), || draft::normed(width, of_fuse, self.eps), vec![list_pos(Buf::FedPos), fused, self.end(0), g], [fed as u32, 1, 1]);
+            let bytes = 4 * self.kv * HEAD * of_keys.count() * fed;
+            let places = |b: usize| [keys, values].map(|buf| Slice { buf, at: b * bytes.next_multiple_of(ALIGN), bytes });
             for b in 0..self.blocks.len() {
                 for (m, to) in [Matrix::K, Matrix::V].into_iter().zip(places(b)) {
                     let (w, matrix) = self.matrix(b, m);
@@ -378,7 +391,7 @@ impl Head {
             let turns = list.all(Buf::FedTurns, HEAD);
             for b in 0..self.blocks.len() {
                 let [k, v] = places(b);
-                list.keys(&self.attention(sizes, b, turns), k, v);
+                list.keys(&Attention { key_sums: of_keys, ..self.attention(sizes, b, turns) }, k, v);
             }
         }
         if rows > 0 {

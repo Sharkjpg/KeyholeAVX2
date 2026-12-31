@@ -53,13 +53,21 @@ impl Laid {
     pub fn deep(self) -> usize {
         if self == Laid::Sixteen { SIXTEEN_DEEP } else { DEEP }
     }
+
+    /// The pairs' places that a column of so many takes: the 16-bit kernels take whole tiles of 16.
+    pub fn places(self, pairs: usize) -> usize {
+        if self == Laid::Sixteen { pairs.next_multiple_of(TILE) } else { pairs }
+    }
 }
+
+/// Pairs of a tile (`products::halve`).
+const TILE: usize = 16;
 
 /// A row of the run, and the row of the outputs [row of the run][pick] where its result goes.
 pub type Pair = [u32; 2];
 
 /// Words of a helping with room for so many pairs: the columns, [the expert's slot (`super::experts`), its first pair, its pairs, whether a wide
-/// column has them] each; the wide columns, [the slot, its first pair, its pairs, its first squad (`super::zeros`)]; then the pairs.
+/// column has them; in `Laid::Sixteen` the places of all columns' pairs in the first one] each; the wide columns, [the slot, its first pair, its pairs, its first squad (`super::zeros`)]; then the pairs.
 pub const fn words(pairs: usize) -> usize {
     4 * (COLUMNS + WIDE_COLUMNS) + 2 * pairs
 }
@@ -72,8 +80,14 @@ pub fn fill<'a>(helping: &mut [u32], columns: impl IntoIterator<Item = (u32, &'a
     for (n, (slot, own)) in columns.into_iter().enumerate() {
         assert!(n < COLUMNS && (1..=laid.deep()).contains(&own.len()), "column {n} of {} pairs", own.len());
         all[4 * n..][..3].copy_from_slice(&[slot, first as u32, own.len() as u32]);
+        let places = laid.places(own.len());
         pairs[2 * first..][..2 * own.len()].copy_from_slice(own.as_flattened());
-        (first, used) = (first + own.len(), n + 1);
+        // What is left of its last tile has the last pair again: a row that there is, for the kernel that brings the tiles' inputs.
+        pairs[2 * (first + own.len())..][..2 * (places - own.len())].as_chunks_mut::<2>().0.fill(own[own.len() - 1]);
+        (first, used) = (first + places, n + 1);
+    }
+    if laid == Laid::Sixteen {
+        all[3] = first as u32;
     }
     let (narrow, broad) = all.split_at_mut(4 * COLUMNS);
     let (mut broad, mut squads) = (broad.chunks_exact_mut(4), 0);
@@ -191,8 +205,8 @@ fn pair(k: u32) -> vec2<u32> {{
 /// |---|---|---|
 /// | 0 | the helping's columns | read |
 /// | 1 | experts | read |
-/// | 2 | z as 16-bit floats (`products::halve` for this packing), [row of the run][latent / 2] | read |
-/// | 3 | hidden values as 16-bit floats, laid for `down`'s packing, [pair][ff / 2] | write |
+/// | 2 | the pairs' z, what `gather` left for this packing | read |
+/// | 3 | hidden values as 16-bit floats, laid for `down`'s packing, by tiles of 16 pairs | write |
 /// | 4 | the helping's pairs | read |
 ///
 /// Dispatch `sixteen_groups(m.ff)`.
@@ -208,6 +222,44 @@ pub fn down_sixteen(m: Moe, of: Two) -> Kernel {
 /// Whether both of a stage's matrices have such kernels.
 pub fn takes_sixteen(m: Moe, of: Two) -> bool {
     m.latent % 256 == 0 && m.ff % 256 == 0 && of.into_iter().all(|w| products::in_sixteen(w).is_some())
+}
+
+/// The z of a helping's pairs as `products::halve` lays rows, for `up` or its tables: each column's groups read them once for every 64 rows of the matrix,
+/// and from the rows of the run, which lie anywhere, each thread would ask for a line of the card's cache of its own.
+///
+/// | binding | holds | |
+/// |---|---|---|
+/// | 0 | the helping's columns | read |
+/// | 1 | its pairs | read |
+/// | 2 | z, [row of the run][latent] | read |
+/// | 3 | the pairs', by tiles | write |
+///
+/// Dispatch `products::tiled_groups(latent, pairs)`, for as many as a helping has room for.
+pub fn gather(latent: usize, tables: bool) -> Kernel {
+    use Access::*;
+    let text = format!(
+        "{}
+@group(0) @binding(0) var<storage, read> columns: array<vec4<u32>, {COLUMNS}>;
+@group(0) @binding(1) var<storage, read> pairs: array<vec2<u32>>;
+@group(0) @binding(2) var<storage, read> x: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> halves: array<vec4<u32>>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {{
+    if (group.y * 16u >= columns[0].w) {{
+        return;
+    }}
+    let eight = group.x * 16u + lane % 16u;
+    let at = pairs[group.y * 16u + lane / 16u].x * {}u;
+{}    halves[(group.y * {}u + eight) * 16u + lane / 16u] = four;
+}}
+",
+        rounded::NEAREST,
+        latent / 4,
+        products::eight_text(tables),
+        latent / 8,
+    );
+    Kernel { name: format!("gather {latent}{}", if tables { " for tables" } else { "" }), text, constants: vec![], access: vec![Read, Read, Read, Write], twin: Arc::new(|_, _| unreachable!("16-bit kernels run on the card alone")) }
 }
 
 fn in_sixteen(m: Moe, of: Two, down: bool) -> Kernel {
@@ -392,9 +444,7 @@ mod tests {
             assert!(takes_sixteen(m, of));
             let (experts, (picked, pairs)) = (weights(m, of), picks(m, of));
             let want: Vec<f32> = by_position(m, of, &experts, &picked, &z).iter().map(|&w| f32::from_bits(w)).collect();
-            let mut laid = Room::new(Pos { count: PICKED[6] as u32, ..Pos::default() }, [floats(&z), vec![0; PICKED[6] * m.latent / 2]]);
-            laid.card(&gpu, &products::halve(m.latent, products::by_tables(of[0])), [PICKED[6] as u32, 1, 1]);
-            let (halves, mut outs) = (laid.0.pop().unwrap(), vec![LEFT; PICKED[6] * m.used * m.latent]);
+            let mut outs = vec![LEFT; PICKED[6] * m.used * m.latent];
             let columns: Vec<(u32, &[Pair])> = pairs.iter().enumerate().flat_map(|(e, own)| own.chunks(SIXTEEN_DEEP).map(move |c| (place(m, of, e), c))).collect();
             for some in columns.chunks(PAIRS / SIXTEEN_DEEP) {
                 let mut helping = vec![0xdead; words(PAIRS)];
@@ -405,7 +455,9 @@ mod tests {
                     room.card(&gpu, &kernel, sixteen_groups(rows));
                     room.0.swap_remove(3)
                 };
-                let hidden = run(up_sixteen(m, of), halves.clone(), vec![0; PAIRS * m.ff / 2], m.ff);
+                let mut tiles = Room(vec![heads[..4 * COLUMNS].to_vec(), own.to_vec(), floats(&z), vec![0; PAIRS * m.latent / 2]]);
+                tiles.card(&gpu, &gather(m.latent, products::by_tables(of[0])), products::tiled_groups(m.latent, PAIRS));
+                let hidden = run(up_sixteen(m, of), tiles.0.pop().unwrap(), vec![0; PAIRS * m.ff / 2], m.ff);
                 outs = run(down_sixteen(m, of), hidden, outs, m.latent);
             }
             let size = (want.iter().filter(|v| !v.is_nan()).map(|&v| (v as f64).powi(2)).sum::<f64>() / want.iter().filter(|v| !v.is_nan()).count() as f64).sqrt();

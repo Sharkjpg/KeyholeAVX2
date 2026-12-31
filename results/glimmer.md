@@ -8,9 +8,9 @@ A dense model of 28 billion weights on one card: how close the engine's numbers 
 Everything was measured on 30 and 31 December 2026 on the reference PC (`rig.json`: an RX 7900 GRE of 16 GB, a Ryzen 7 7800X3D, 32 GB of RAM), a run each unless a line says otherwise. Written text is the likeliest token each time, but in the Benchmark tab's test, whose reply is drawn as the app draws one.
 
 - The engine is 6.75e-7 (KL, on average) from a reference in 32-bit floats over 320 tokens, with the same likeliest token at all of them, though its products take their inputs as 16-bit whole numbers; with 32-bit floats it was 9.60e-7 ([the numbers](#the-numbers-against-the-reference)).
-- In the Benchmark tab's test IQ3_XXS writes at 133.9 tok/s with its draft model and reads the long prompt at 379.4, with Faster reading, which rounds, at 548.4 (the table below). A short program, the likeliest token each time, comes at 174.4, an explanation in prose at 89.1 and thinking with a function behind it at 127.6 ([written replies](#written-replies)).
+- In the Benchmark tab's test IQ3_XXS writes at 133.9 tok/s with its draft model and reads the long prompt at 379.4, with Faster reading, which rounds, at 1,088 on its matrix units and at 548 as a card without such units does it (the table below). A short program, the likeliest token each time, comes at 174.4, an explanation in prose at 89.1 and thinking with a function behind it at 127.6 ([written replies](#written-replies)).
 - A run takes guesses side by side where the draft model is unsure, which changes no bit and brings 5 to 10% ([how](#guesses-side-by-side)).
-- Read with Faster reading, a text of 175,989 tokens gave the right answer to 48 of 48 questions about facts hidden in it ([prompts](#prompts-and-faster-reading)).
+- Behind 16,384 tokens read with Faster reading in 16 bits a reply of 200 tokens has the exact read's likeliest token at every place, with a KL of 9.3e-6; a text of 175,989 tokens gave the right answer to 48 of 48 questions about facts hidden in it ([prompts](#prompts-and-faster-reading)).
 - IQ3_XXS takes 13.27 GB of VRAM with its draft model at a context of 32,768 and IQ2_XS 11.69, by Windows' count, and each further position 13,312 bytes ([the memory](#what-the-card-has-no-room-for)).
 - What the card has no room for costs little in an old part of the context, 3.7 ms a run for 8,192 positions, and much in the model itself, 31 ms a run for each GB ([the same place](#what-the-card-has-no-room-for)).
 - A conversation of 14,578 tokens is parked in 0.32 s and back in 0.12 ([parked and kept](#conversations-parked-and-kept)).
@@ -26,7 +26,8 @@ The Benchmark tab's test, in one sitting on 31 December (commit 20777252; [the c
 | Reads the prompt before them, 1,354 tokens | 402 | 400 |
 | Reads an article, 1,200 tokens in pieces of 300 | 400 | 399 |
 | Reads a long prompt, 16,384 tokens | 379.4 | 378 |
-| The same with Faster reading | 548.4 | 540 |
+| The same with Faster reading, in 16 bits on the matrix units (commit 5be52be6) | 1,088 | 1,083 |
+| The same in one byte, as on a card without them | 548.4 | 540 |
 
 IQ2_XS writes another text behind the same prompt, and one that is easier to guess: a run takes as long with either file.
 
@@ -223,28 +224,54 @@ Through the app with **Keep long chats ready** on (31 December): 12,660 tokens o
 
 ## Prompts, and Faster reading
 
-`$E run $MODEL LONG.bin --ctx 131072 --tokens 120 --head $DRAFT --hash [--rounded]` (0c3375a9), 14,579 tokens, in two sittings, and in a third since the products' threads stay together (20777252, `--ctx 32768 --tokens 2`):
+With the switch, off unless it is set, a long prompt is rounded on its way through the model. AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M round to 16-bit floats and compute on their matrix units; every other card rounds the products' inputs to one byte. `KEYHOLE_READ16_UNITS=0` has the byte on all.
 
-| | Exact | Faster reading | |
-|---|---:|---:|---:|
-| the first | 338.6 tok/s | 512.7 tok/s | +51% |
-| the second | 360.4 tok/s | 541.0 tok/s | +50% |
-| the third | 381.9 tok/s | 552.6 tok/s | +45% |
+`KEYHOLE_READ16=1 $E run $MODEL $F/glimmer-long-16k.bin --tokens 2 --head $DRAFT --ctx 32768` (and `glimmer-wiki-1200.bin`; without the variable: exact), tokens a second:
 
-With the switch each run of 32 positions has its products' inputs rounded to one byte in place of two, so that the greatest of each 32 of them becomes 127 (`slabs/coarse.rs`). A product for 32 positions then takes 224.5 us in IQ2_S, 192.5 in IQ3_XXS and 220.5 in IQ3_S, where the exact one takes 192, 170 and 191 for 16
-(`$KB tiles 3 rounded deep=1 packings=IQ2_S,IQ3_XXS,IQ3_S counts=32`). Prompts of 3,116 and 1,583 tokens sent to `KEYHOLE_READ16=1 $E serve $MODEL --head $DRAFT` went in at 477 and 579 tok/s by its log.
+| | Tokens read | Exact | One byte | 16 bits, matrix units | |
+|---|---:|---:|---:|---:|---:|
+| IQ3_XXS | 16,384 | 379 | 548 | 1,088 | 2.9 times exact |
+| | 1,200 | 404 | | 1,078 | 2.7 times |
+| IQ2_XS | 16,384 | 378 | 540 | 1,083 | 2.9 times |
+| | 1,200 | | | 1,076 | |
 
-**How far off it is.** `$E close $MODEL LONG.bin --ctx 32768 --tokens 200` (9ed4cdd9) writes 200 tokens behind the text read exactly, and computes the same tokens, exactly, behind the text read with rounding:
+Deeper in a conversation each token has more to look back on. `$E passes $MODEL LONG.bin --deep N --rounded` times runs behind N tokens: 320 tokens behind 8,000 go in at 1,129 tokens a second, behind 60,000 at 909, and behind 200,000, of which the card held 66,000 and RAM the rest, at 617.
+In exact mode a run of 32 there takes 215 ms (149 tokens a second); while each of its rows fetched the old part from RAM for itself it took 1,367.
+
+### On the matrix units
+
+A run has 320 tokens there on an RX 7900 GRE, ten times what the other kernels take, so that a weight is made ready once for many tokens.
+
+- **The products** (`slabs/units.rs`). A weight becomes the 16-bit float nearest to it, and so does an input; the units add their products into 32-bit floats. `$KB tiles 2 counts=512 units=64x2x1,...` on 19,968 x 6,656 in IQ3_XXS: 35.5 T multiply-adds a second, where the byte's kernel makes 22. Three things that AMD's units want were found on the way:
+  - They work in subgroups of 32 threads as well as of 64, at the same rate (49 to 50 T with nothing else to do), and then a thread holds half as many numbers, so more of them fit the registers.
+  - Inputs that lie one token behind the other make 16 threads ask for 16 cache lines. Laid out by tiles of 16 tokens, IQ3_S went from 33 to 39.8 T at 256 tokens.
+  - Then the card's power is the limit: 290 W, at which it runs at 2,205 MHz with real numbers and at 2,670 with zeros. So a trial that leaves zeros in the factors measures the clock.
+- **The attention** (`glimmer_kernels/attention/units.rs`). Queries against keys and the values' sums are products of matrices too, once the exponentials stand between them as 16-bit floats, relative to the greatest score so far. Behind 60,000 tokens it takes 69 ms of a run of 320, 33 T; the exact kernel makes 8.2.
+  Its groups of threads each go over all positions, two of them fit a compute unit, and the card has 80 units: so 256 tokens take as long as 320, and 512 gain nothing (882, 910, 897, 921 and 890 tokens a second for runs of 256, 320, 384, 448 and 512 behind 60,000). Other cards get the run that fills their units.
+- **The older part of a long context, which lies in RAM**, is brought to the card once for a whole run.
+
+### In one byte
+
+Each run of 32 tokens has its products' inputs rounded to one byte in place of two, so that the greatest of each 32 of them becomes 127 (`slabs/coarse.rs`). A product for 32 positions then takes 224.5 us in IQ2_S, 192.5 in IQ3_XXS and 220.5 in IQ3_S, where the exact one takes 192, 170 and 191 for 16
+(`$KB tiles 3 rounded deep=1 packings=IQ2_S,IQ3_XXS,IQ3_S counts=32`). In three sittings 14,579 tokens went in 51, 50 and 45% faster than exactly.
+
+### How far off it is
+
+`$E close $MODEL LONG.bin --ctx 32768 --tokens 200` writes 200 tokens behind the text read exactly, and computes the same tokens, exactly, behind the text read with rounding:
 
 | Behind | KL on average | At most | The same likeliest token |
 |---|---:|---:|---:|
-| 14,579 tokens | 1.79e-3 | 4.66e-2 | 197 of 200 |
-| 188 tokens, of which 160 go in rounded runs | 1.86e-5 | 3.2e-4 | 198 of 200 |
+| 16,384 tokens in 16 bits | 9.28e-6 | 3.85e-4 | 200 of 200 |
+| 14,579 tokens in 16 bits | 1.95e-5 | 3.74e-4 | 200 of 200 |
+| 14,579 tokens in one byte | 1.79e-3 | 4.66e-2 | 197 of 200 |
+| 188 tokens, of which 160 in one byte | 1.86e-5 | 3.2e-4 | 198 of 200 |
 
-In the reference, with every input of a pass rounded so and nothing exact behind it, the KL over 128 tokens is 2.27e-3, 1.8e-2 at most, and the likeliest token the same at 124. With a power of two as the scale of each 32 inputs in place of their greatest it was 4.46e-3 and 121.
+In the reference, with every input of a pass rounded to a byte so and nothing exact behind it, the KL over 128 tokens is 2.27e-3, 1.8e-2 at most, and the likeliest token the same at 124. With a power of two as the scale of each 32 inputs in place of their greatest it was 4.46e-3 and 121.
 
-**A long text read so.** 24 made-up facts ("the access code of the AMBER vault is ...") were hidden evenly in 175,989 tokens of an editor's manual, a longer text than the card held of it, and each was asked for twice, by its name and by its code. 48 of 48 answers were right, through `KEYHOLE_READ16=1 $E serve $MODEL --ctx 262144 --head $DRAFT`. The text went in at 537 tokens a
-second at its beginning, at 329 behind 90,000 tokens and at 311 on the whole, 565.7 s until the first answer. The script with the questions is not in the repository. No tasks were scored.
+**A long text read so.** 24 made-up facts ("the access code of the AMBER vault is ...") were hidden evenly in 175,989 tokens of an editor's manual, a longer text than the card held of it, and each was asked for twice, by its name and by its code, through `KEYHOLE_READ16=1 $E serve $MODEL --ctx 262144 --head $DRAFT`. 48 of 48 answers were right in 16 bits, and in one byte.
+The first answer came after 212.8 s in 16 bits, 827 tokens a second on the whole and 980 over the first 73,000; in one byte after 565.7. The script with the questions is not in the repository. No tasks were scored.
+
+**Not checked:** any card but the RX 7900 GRE. The kernels are written for the RX 9000's order of a matrix's numbers too. What AMD's compiler makes of them for an RX 9070 gives right numbers in an emulator ([cards.md](cards.md#the-newer-kernels-of-a-read-in-16-bits-as-an-rx-9000-card-runs-them-2026-12-31)); nobody has run them there.
 
 ## The load
 
