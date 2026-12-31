@@ -25,6 +25,9 @@
 //! the attention reads, and their order, are the same: so are the bits. The pool's RAM is taken from
 //! what `--ram-gb` gives the experts. The head's own layer keeps its cache as it is.
 //!
+//! A run that finds too few slots for its blocks, which a part's length rules out, would attend to wrong keys and values:
+//! `resolve` counts it, and the engine stops the reply with an error (`Faults`).
+//!
 //! Past a context of LONG (262,144) positions the switch is on unless KEYHOLE_KVRAM=0: every
 //! position's keys and values in VRAM would take 10.7 GB at 524,288 in 16 bits, more than the card
 //! beside the model. There the load also checks what grows with the context and that wgpu 24 does
@@ -267,6 +270,45 @@ pub(super) struct At {
     pub(super) cache: usize,
 }
 
+/// The runs that found too few slots (`resolve`'s state[3]) as the CPU hears of them: each run copies every sparse layer's
+/// count into RAM behind its last layer, before the event or the staging buffer by which the CPU reads the run's logits or
+/// picks, so that no wait is added (`KvRam::faults_out`). The counts are 0 while the context is sound: a run that leaves one
+/// is an error (`Qwen4::kvram_sound`), and `reset` puts them back to 0 with the context forgotten. So a context parked
+/// before a fault, whose state is copied back with it, brings a 0.
+struct Faults {
+    seen: Buffer,    // [sparse layer]: its state[3], in RAM
+    at: usize,       // where the CPU reads it
+    layers: usize,
+    past: u64,       // those of the contexts that were forgotten for them
+}
+
+impl Faults {
+    fn new(gpu: &Gpu, layers: usize) -> Faults {
+        let (seen, at) = gpu.host(4 * layers.max(1) as u64, true);
+        // Safety: the buffer's own memory, which no work uses yet.
+        unsafe { std::ptr::write_bytes(at, 0, 4 * layers) };
+        Faults { seen, at: at as usize, layers, past: 0 }
+    }
+
+    /// The copies of the counts of `states`, one a layer: from a buffer and the offset in it, to a buffer and the offset there.
+    fn copies<'a>(&'a self, states: impl Iterator<Item = &'a Buffer>) -> impl Iterator<Item = (&'a Buffer, u64, &'a Buffer, u64)> {
+        states.enumerate().map(|(a, state)| (state, 12, &self.seen, 4 * a as u64))
+    }
+
+    /// The counts of the last run whose logits or picks the CPU has.
+    fn now(&self) -> u64 {
+        // Safety: `layers` words of mapped RAM; the run that wrote them is done, and a later one writes a word whole.
+        (0..self.layers).map(|a| unsafe { std::ptr::read_volatile((self.at as *const u32).add(a)) } as u64).sum()
+    }
+
+    /// Back to 0, those there were remembered for the report. No work that writes them may be on its way.
+    fn forget(&mut self) {
+        self.past += self.now();
+        // Safety: as `now`'s, and nothing writes them meanwhile.
+        (0..self.layers).for_each(|a| unsafe { std::ptr::write_volatile((self.at as *mut u32).add(a), 0) });
+    }
+}
+
 /// The switch's state (module documentation).
 pub(super) struct KvRam {
     kernels: Kernels,
@@ -292,6 +334,7 @@ pub(super) struct KvRam {
     /// within them (`spill`, `back`). What a run's commands are made of depends on it (`Ahead`).
     pub(super) past: bool,
     spills: usize,
+    faults: Faults,
     saver: std::sync::OnceLock<Saver>,
 }
 
@@ -310,7 +353,8 @@ impl KvRam {
     pub(super) fn new(gpu: &Gpu, kernels: Kernels, layers: usize, sparse: usize, ctx: usize, slots: usize, key_bytes: usize, budget: usize, most: usize) -> KvRam {
         // A position reads the budget's blocks and its own (or, dense, its own and every one before:
         // as many at most); a part of one position at least, of as many as always fit.
-        assert!(slots >= budget + 2, "KEYHOLE_KVRAM_SLOTS {slots}: a cache holds fewer blocks than one position reads ({})", budget + 2);
+        // (A test of what fewer slots do has them.)
+        assert!(cfg!(test) || slots >= budget + 2, "KEYHOLE_KVRAM_SLOTS {slots}: a cache holds fewer blocks than one position reads ({})", budget + 2);
         assert!(slots < 65_536, "KEYHOLE_KVRAM_SLOTS {slots}: `resolve` counts a cache's slots in 16 bits");
         let part = ((slots - 2) / (budget + 1)).max(1);
         let (blocks, pool_slots) = (ctx.div_ceil(4), pool_slots(ctx, slots));
@@ -332,12 +376,25 @@ impl KvRam {
         let subs = [0, 1].map(|_| (0..most.div_ceil(part)).map(|_| uniform()).collect());
         let bigs = [0, 1].map(|_| (0..most.div_ceil(part * big_parts())).map(|_| uniform()).collect());
         println!("  KEYHOLE_KVRAM: in VRAM a cache of {slots} blocks of 4 positions a layer, {:.0} MB in all, in use once the context passes {} positions; in RAM the blocks it does not hold, {:.2} GB; a run's attention there in parts of {part} positions", (2 * sparse * slots * 4 * key_bytes) as f64 / 1e6, 4 * slots, pool as f64 / 1e9);
-        KvRam { kernels, slots, pool_slots, part, caches, of: vec![None; layers], subs, bigs, parts: [vec![], vec![]], either: [vec![], vec![]], written: Default::default(), forget: uniform(), pool, key_bytes, blocks, past: false, spills: 0, saver: std::sync::OnceLock::new() }
+        KvRam { kernels, slots, pool_slots, part, caches, of: vec![None; layers], subs, bigs, parts: [vec![], vec![]], either: [vec![], vec![]], written: Default::default(), forget: uniform(), pool, key_bytes, blocks, past: false, spills: 0, faults: Faults::new(gpu, sparse), saver: std::sync::OnceLock::new() }
     }
 
     /// Positions a layer's keys take in VRAM from the first on at most: the cache's rows.
     pub(super) fn cap(&self) -> usize {
         4 * self.slots
+    }
+
+    /// With the cache in use, the copies that bring a run's faults to the CPU (`Faults`), for the end of its commands; none before.
+    pub(super) fn fault_copies(&self) -> impl Iterator<Item = (&Buffer, u64, &Buffer, u64)> {
+        self.faults.copies(self.caches.iter().map(|c| &c.state).filter(|_| self.past))
+    }
+
+    /// `fault_copies` into `enc`, seen by the CPU once the submission is done, or an event behind them is set.
+    pub(super) fn faults_out(&self, gpu: &Gpu, enc: &mut wgpu::CommandEncoder) {
+        if self.past {
+            self.fault_copies().for_each(|(from, at, to, to_at)| enc.copy_buffer_to_buffer(from, at, to, to_at, 4));
+            gpu.copies_seen(enc);
+        }
     }
 
     /// Each sparse layer's table (park.rs reads them for `parts`' `used`).
@@ -656,6 +713,29 @@ impl Qwen4 {
         }
     }
 
+    /// With KEYHOLE_KVRAM, after a run, its logits or its last layer's picks read: an error where a layer of it found too few
+    /// slots for the blocks it reads, whose attention then read others' keys and values. Nothing the context holds can be
+    /// told right from wrong then, so every checkpoint is let go: `rewind` starts the sequence over (`reset`).
+    pub(super) fn kvram_sound(&mut self) -> io::Result<()> {
+        let Some(kv) = self.kvram.as_ref().filter(|kv| kv.past) else { return Ok(()) };
+        let faults = kv.faults.now();
+        if faults == 0 {
+            return Ok(());
+        }
+        let slots = kv.slots;
+        self.spare.extend(self.checkpoints.drain(..).map(|c| c.state));
+        self.pinned = [None; super::keep::STAYS];
+        self.broken = true;
+        Err(io::Error::other(format!("KEYHOLE_KVRAM: the cache of old keys and values, {slots} blocks a layer, had too few slots for what a run at position {} reads ({faults} faults): its attention read wrong keys and values, so the reply is stopped and the context is to be read again (KEYHOLE_KVRAM_SLOTS sets a larger cache)", self.pos)))
+    }
+
+    /// With KEYHOLE_KVRAM, as the context is forgotten and the GPU has nothing left to do (`reset`): no faults any more.
+    pub(super) fn kvram_sound_again(&mut self) {
+        let Some(kv) = self.kvram.as_mut().filter(|kv| kv.faults.now() > 0) else { return };
+        kv.faults.forget();
+        kv.caches.iter().for_each(|c| self.gpu.queue.write_buffer(&c.state, 12, &[0; 4]));
+    }
+
     /// With KEYHOLE_KVRAM, what the caches did since the load: a line for the end of a run.
     pub fn kvram_report(&self) -> Option<String> {
         let kv = self.kvram.as_ref()?;
@@ -671,7 +751,7 @@ impl Qwen4 {
                 sums[i % 16] += u32::from_le_bytes(w.try_into().unwrap()) as u64;
             }
         });
-        let [faults, found, read, new, runs, _, written] = [sums[3], sums[4], sums[5], sums[6], sums[7], sums[8], sums[9]];
+        let [faults, found, read, new, runs, _, written] = [sums[3] + kv.faults.past, sums[4], sums[5], sums[6], sums[7], sums[8], sums[9]];
         let per = |n: u64| n as f64 / runs.max(1) as f64;
         let kb = |n: u64| per(n) * 2.0 * kv.key_bytes as f64 * 4.0 / 1e3;
         Some(format!(
@@ -693,7 +773,10 @@ impl Qwen4 {
 
 #[cfg(test)]
 mod tests {
-    use super::{asked_by, growing, k, largest, long_check, resolve_source, workgroup_bytes, words, LONG, SLOTS};
+    use crate::sampling::Row;
+    use super::{asked_by, growing, k, largest, long_check, resolve_source, workgroup_bytes, words, Faults, Gpu, Qwen4, LONG, SLOTS};
+    use crate::tiers::Trace;
+    use std::path::Path;
 
     /// A card as AMD's give it to wgpu on Vulkan (64 KB of workgroup memory, 4 GB a buffer), or as
     /// NVIDIA's (48 KB).
@@ -777,5 +860,112 @@ mod tests {
             assert!(workgroup_bytes(&k::idx_select_rows(k::score_row(ctx)), &select).is_ok(), "the indexer's choice at {ctx}");
             assert!(workgroup_bytes(&resolve_source(ctx, SLOTS), &resolve).is_ok(), "resolve at {ctx}");
         }
+    }
+
+    /// A run whose blocks are more than the cache's slots: its fault is in RAM by the time an event behind the run is set, with no
+    /// wait of its own; one whose blocks fit leaves 0. (The kernel itself, on a table of blocks that are nowhere yet.)
+    #[test]
+    fn a_run_with_too_few_slots_tells_the_cpu() {
+        let Some(gpu) = Gpu::of_a_test() else { return };
+        let (budget, blocks, pos) = (8usize, 2048usize, 4000usize);
+        let whole = |words: Vec<u32>| gpu.weights(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>());
+        let mut faults = Faults::new(&gpu, 2);
+        for (slots, found) in [(20usize, 0u64), (6, 1), (20, 0)] {
+            let kernel = gpu.kernel(&k::resolve(slots), &[("BUDGET", budget as f64), ("SLOTS", slots as f64), ("WORDS", (blocks / 32) as f64)]);
+            let at = gpu.buffer(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            gpu.queue.write_buffer(&at, 0, &k::run(pos, 1, 0, 0));
+            // The blocks it reads are filed, in the pool; its own is new.
+            let table = whole((0..blocks as u32).map(|b| if b < 8 { super::POOL | b } else { u32::MAX }).collect());
+            let state = whole((0..16).map(|i| if i == 8 { blocks as u32 - 8 } else { 0 }).collect());
+            let sound = whole(vec![0; 16]); // another layer, that no run touched
+            let [chosen, owner, stamp] = [(0..8).collect(), vec![u32::MAX; slots], vec![0; slots]].map(&whole);
+            let [list, free, queue] = [vec![0; 4 * slots], (8..blocks as u32 + 8).collect(), vec![0; slots]].map(&whole);
+            let bind = gpu.bind(&kernel, &[&at, &chosen, &table, &owner, &stamp, &state, &list, &free, &queue]);
+            let (event, mut enc) = (gpu.event(), gpu.device.create_command_encoder(&Default::default()));
+            crate::gpu::run(&mut enc.begin_compute_pass(&Default::default()), &kernel, &bind, (1, 1));
+            faults.copies([&sound, &state].into_iter()).for_each(|(from, at, to, to_at)| enc.copy_buffer_to_buffer(from, at, to, to_at, 4));
+            gpu.signal_cpu(&mut enc, event);
+            gpu.submit([enc.finish()]);
+            gpu.wait_for_gpu(event);
+            assert_eq!(faults.now(), found, "{slots} slots for 9 blocks");
+            gpu.wait();
+            faults.forget();
+            assert_eq!(faults.now(), 0);
+        }
+        assert_eq!(faults.past, 1, "remembered for the report");
+    }
+
+    /// A cache of fewer slots than one position reads, which only a test can have: the first run past it, a written token's, a
+    /// pass's with drafts, a prompt's short run, piece or pair, is stopped with the error, and no token is picked of it. Then the
+    /// context starts over, and what it computes is what it was before the fault, to the bit: no expert was written over.
+    /// Needs the model: KEYHOLE_TEST_MODEL, KEYHOLE_TEST_WARM and KEYHOLE_TEST_HEAD name the files (keep.rs), with
+    /// KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=100.
+    #[test]
+    #[ignore]
+    fn a_run_the_cache_has_no_slots_for_is_stopped() {
+        let named = |name: &str| std::env::var_os(name).unwrap_or_else(|| panic!("{name} names the file"));
+        let (model, warm, head) = (named("KEYHOLE_TEST_MODEL"), named("KEYHOLE_TEST_WARM"), named("KEYHOLE_TEST_HEAD"));
+        let mut m = Qwen4::open_with(Path::new(&model), &Trace::read(Path::new(&warm)).unwrap(), 11e9, 13_000_000_000, 8192, Some(512), None, true, Some((Path::new(&head), 4, 0))).unwrap();
+        m.still = true;
+        let cap = m.kvram.as_ref().expect("KEYHOLE_KVRAM=1").cap();
+        assert_eq!(cap, 400, "KEYHOLE_KVRAM_SLOTS=100");
+        let text: Vec<u32> = (0..3000).map(|i| 1000 + (997 * i) % 50_000).collect();
+        let prompt = &text[..cap - 12];
+        let hash = |m: &mut Qwen4| -> Vec<u64> {
+            let read = super::fnv_f(&m.batch(prompt, false).unwrap());
+            std::iter::once(read).chain(text[cap - 12..cap - 6].iter().map(|&t| super::fnv_f(m.step(t).unwrap()))).collect()
+        };
+        let want = hash(&mut m);
+        let stopped = |m: &mut Qwen4, e: std::io::Error, what: &str| {
+            let said = e.to_string();
+            assert!(said.contains("too few slots"), "{what}: {said}");
+            assert!(m.step(1000).is_err(), "{what}: nothing runs on");
+            assert_eq!(m.rewind(prompt.len()), 0, "{what}: no checkpoint of it is gone on from");
+            assert!(m.kvram_sound().is_ok());
+            assert_eq!(hash(m), want, "{what}: afterwards as before");
+            println!("{what}: {said}");
+        };
+        // A step a token.
+        let e = loop {
+            if let Err(e) = m.step(1234).map(|_| ()) {
+                break e;
+            }
+            assert!(m.pos <= cap, "a step past the cache's rows went on");
+        };
+        stopped(&mut m, e, "a written token");
+        // Passes, which draft: the text repeats itself, so that the head's drafts are kept.
+        for greedy in [true, false] {
+            m.reset();
+            m.batch(&[&text[..40], &[1234; 330][..]].concat(), false).unwrap();
+            let (mut token, mut picks) = (1234, 370);
+            let e = loop {
+                let run = token;
+                let done = match greedy {
+                    true => m.write_most_likely(run, &mut |best| {
+                        (token, picks) = (best, picks + 1);
+                        true
+                    }),
+                    false => m.write(run, &mut |row: Row, _| {
+                        (token, picks) = (row.most_likely(), picks + 1);
+                        (token, true)
+                    }),
+                };
+                match done {
+                    Err(e) => break e,
+                    Ok(()) => assert!(m.pos <= cap, "a pass past the cache's rows went on"),
+                }
+            };
+            assert!(picks <= cap, "{picks}: a token picked of a run that found no slots");
+            let drafted = m.drafted.iter().skip(1).flatten().sum::<usize>();
+            stopped(&mut m, e, &format!("a pass ({drafted} with drafts so far)"));
+        }
+        // A prompt: read on past the rows by a short run, a piece, two as a pair, and many.
+        for more in [20, 200, 1024, 2600] {
+            m.reset();
+            m.batch(prompt, false).unwrap();
+            let e = m.batch(&text[prompt.len()..prompt.len() + more], false).map(|_| ()).unwrap_err();
+            stopped(&mut m, e, &format!("a prompt's {more} tokens"));
+        }
+        println!("{}", m.kvram_report().unwrap());
     }
 }

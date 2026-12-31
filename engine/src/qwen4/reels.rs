@@ -204,6 +204,7 @@ impl Enc<'_> {
         if self.record {
             acts.push(copy(self.record_buffer, 0, self.record_staging, 0, self.record_buffer.size()));
         }
+        acts.extend(self.kvram.into_iter().flat_map(|kv| kv.fault_copies()).map(|(from, at, to, to_at)| copy(from, at, to, to_at, 4)));
         acts.push(Act::Signal(logits_set, false));
         if let Some((pool, places)) = clock {
             stamp(&mut acts, places as usize - 1);

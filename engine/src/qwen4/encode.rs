@@ -497,6 +497,9 @@ impl Enc<'_> {
                 }
             }
         }
+        if let Some(kv) = self.kvram {
+            kv.faults_out(self.gpu, enc); // read once the logits are (`Qwen4::kvram_sound`)
+        }
         // The logits in RAM, for the CPU behind this event (`step_inner`); with few.rs's, written by kernels.
         if let Some((_, event)) = self.logits_ram {
             match self.few {

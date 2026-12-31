@@ -830,6 +830,7 @@ impl Qwen4 {
             let done = self.step_inner(&run, false, false);
             self.pass_step = false;
             done?;
+            self.kvram_sound()?;
             let picking = Instant::now();
             picked.push(pick(self, &[]).0);
             let (picking, back) = (picking.elapsed().as_secs_f64(), Instant::now());
@@ -840,6 +841,7 @@ impl Qwen4 {
             (1, picking, back)
         } else {
             self.step_inner(&run, true, true)?;
+            self.kvram_sound()?;
             let (mut kept, picking) = (1, Instant::now());
             while let (next, true) = pick(self, &run[1..kept]) {
                 picked.push(next);
@@ -2016,6 +2018,9 @@ impl SplitRun<'_> {
             dispatch(&mut pass, self.pipes, self.output_all, count);
         }
         enc.copy_buffer_to_buffer(self.logits_all, 0, self.logits_staging, 0, (count * self.vocab * 4) as u64);
+        if let Some(kv) = self.kvram {
+            kv.faults_out(self.gpu, enc);
+        }
         if let Some((_, places)) = clock {
             self.stamp(enc, clock, places as usize - 1);
         }

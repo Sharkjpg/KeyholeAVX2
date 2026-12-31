@@ -13,6 +13,8 @@
 - Where 8.7 GB of RAM are free at the load, Muse Glimmer's table of tokens is read into it, and no written token waits for a drive that has gone to sleep.
 - **A conversation too large to park no longer costs another one its place.** With every slot of `KEYHOLE_PARK` taken, the oldest parked conversation was let go before the engine asked whether the new one fits (`KEYHOLE_PARK_GB`, 1.5 GB of RAM left free). Where it did not, that conversation was lost for nothing and read again at its next request. The slots,
   the cap and the free RAM are now looked at first, together. Where the RAM is refused all the same, only the conversations whose room the copy needed are gone.
+- **A context past the old keys' cache can no longer go wrong in silence.** Past a context of 131,072 the old keys and values are in RAM and a cache of them in VRAM (`KEYHOLE_KVRAM`). Were a run ever to need more of them than the cache has room for, its attention would have read wrong ones and nothing said so.
+  The engine now sees it at that run, stops the request with an error that says what happened, and reads the conversation again. No text is known that does this at the cache's own size, and a chat grown to 369,625 tokens did not. The same bits and the same speed otherwise ([results/long-context.md](results/long-context.md#too-few-slots-the-request-is-stopped-2026-12-30-an-rx-9070-xt-under-linux)).
 
 ### The app (`app/`)
 
