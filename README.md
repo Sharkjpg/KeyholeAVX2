@@ -40,7 +40,7 @@ tokens a second (tok/s):
 | **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **326 tok/s** | **2,163 tok/s** |
 | **Qwen4-35B-A3B** on an RX 7900 XTX 24 GB<br>UD-IQ4_XS, 32 GB, by [aejii](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) | **419 tok/s** | **2,989 tok/s** |
 | **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **183 tok/s** | **1,648 tok/s** |
-| **Muse-Glimmer-1.5-30B**<br>GSQ-RCO-IQ3_XXS, 13 GB | **134 tok/s** | **379 tok/s** |
+| **Muse-Glimmer-1.5-30B**<br>GSQ-RCO-IQ3_XXS, 13 GB (Not Released yet) | **134 tok/s** | **379 tok/s** |
 | **Qwen3.8-Flash-Next**<br>IQ4_NL, 102 GB | **52 tok/s** | **196 tok/s** |
 
 Each row is the same test: 3,000 tokens of code written, and a prompt of 16,384 tokens read, Flash-Next's of 1,354. aejii's PC
