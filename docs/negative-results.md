@@ -23,6 +23,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | A deeper line of reads for a short prompt's pieces | priced | not built | could not take 15% off a short read | — |
 | Counting an expert as held only from the second token after its read | measured | lost | 0.4 to 1.8 points more picks were stood in for | — |
 | `READERS=16` in place of `8` on Flash-Next (`CT2000P3PSSD8`, ABBA) | measured | split (prefill +9.1%, decode −1.8%) | drive `3.21`/`3.28` → `3.62`/`3.61 GB/s`, prompt `101.85`/`102.64` → `111.24`/`111.77 tok/s`, decode `15.71`/`15.69` → `15.64`/`15.20 tok/s` (`already taken` `12.3k` → `19.5k`) | 2026-12-31 |
+| Streaming `gate`+`up` ahead of `down` on arriving SSD experts (`KEYHOLE_STREAM_SSD=2`) | measured | no gain vs whole-expert streaming | `17.88 tok/s` for `17.92` (`STREAM=1`, `--vram-gb 6.0`) | 2026-12-31 |
 
 ### What RAM and VRAM hold
 
@@ -59,6 +60,9 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The moves' counts at two time scales; RAM keeping a copy of what moves into VRAM; four layers or all of them sharing a buffer | replayed | not built | no better at as many moves; 2 to 33% of the leavers found in RAM; 1 to 4 points fewer RAM experts than two layers | 2026-12-22 |
 | A layer's likely experts in RAM read into the processor's cache while the GPU computes the layer up to its picks, on UD-IQ4_XS | measured, built and left out | too small | with 2.6 RAM experts a layer, runs of 4 +0.2% and of 8 -1.1%; with 4.0, -1.2 and -1.9%, -2.9 and -2.2%; whole replies 231.96 to 236.97 tok/s for 233.01 to 238.58 | 2026-12-22 |
 | 12 of wgpu's encoders made at the load, where a written run's commands are recorded once | measured | not taken: 30 | 23 more experts in VRAM than with 30, and 98 MB of growth after the load for 58 | 2026-12-22 |
+| Drafting head experts and KV cache in host RAM over PCIe (`KEYHOLE_HEAD_HOST=1/all`) | measured | split (neutral at equal RAM / on ref PC; slower on 35B) | Flash-Next (`CT2000P3PSSD8`, +1.5 GB RAM): `18.25` → `19.05 tok/s` at 32k, `16.59` → `17.81` at 128k; equal RAM `18.18`; ref PC: same speed with +512 VRAM experts; Qwen4-35B-A3B ref PC: `262 tok/s` for `301` to `308` | 2026-12-31 |
+| Multi-position `touch_run` counting in `Store::worth` (`KEYHOLE_WORTH_RUN=1`) on Flash-Next | measured | no gain | `56.9` for `57.2` SSD picks/tok, `15.87` for `15.92 tok/s` (300 tokens) | 2026-12-31 |
+| `KEYHOLE_TRADES=shared` enabled on Flash-Next (`!late`) | measured | lost | `15.39 tok/s` for `15.92` (−3.3%, 300 tokens, `57.2` SSD picks/tok) | 2026-12-31 |
 
 ### Fewer bits
 
@@ -118,6 +122,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The model's own logits by a first look, with a proof of what it leaves out | counted | not built | along 1,280 of 2,048 directions the bound is 29 where the best and the 20th best token are 12 apart: no row ruled out | 2026-12-28 |
 | A draft step's small kernels merged | priced | not built | some 28 µs of a pass of 12.4 ms at best | 2026-12-28 |
 | A correction of the head's ten learned as a chat goes on | replayed | no gain | 73.07 to 73.51% of first drafts kept for 73.52% | 2026-12-24 |
+| Deep high-confidence drafts on SSD-bound Flash-Next (`--draft 7 --sure 0.7`, `KEYHOLE_DEEP=0.95/0.90`) | measured | lost | `17.19` and `17.10 tok/s` for `17.92` (`52.0` → `61.9` SSD picks/tok, +19%) | 2026-12-31 |
 
 ### The mode that never waits
 
@@ -593,6 +598,11 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   thread before `hurry` rose from 12,343/12,320 to 19,559/19,547 (+58.6%). Reverted `READERS` to 8 so
   decode does not regress; depth 16 would only help if confined to prompt reads where urgent waits do not
   compete with read-ahead. Not checked on the reference PC's NVMe.
+- **Streaming `gate`+`up` ahead of `down` on arriving SSD experts (`KEYHOLE_STREAM_SSD=2`)** (measured, 2026-12-31,
+  Linux, `CT2000P3PSSD8` / Btrfs, RX 7900 GRE / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL,
+  `--vram-gb 6.0 --tokens 128`, exact mode, bit-identical). Computing `gate` and `up` as soon as both matrices
+  arrived while waiting for `down` gave 17.88 tok/s for 17.92 tok/s with whole-expert streaming (`STREAM=1`).
+  `down` alone takes roughly 40 µs on CPU, which does not pay for the extra thread-pool wake-up per expert. Not kept.
 
 ## What RAM and VRAM hold
 
@@ -811,6 +821,27 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   "A written pass, on the CPU, on the GPU and in the app's window"), so the load makes 30 for 110. With 12, VRAM held
   23 more experts than with 30, but over a served session (reads of 31,227 and 75,228 tokens, a reply of 1,500, a new
   conversation) the engine's VRAM grew by 98 MB after the load, for 58 with 30 in that build. 30 kept.
+- **Drafting head experts and KV cache in host RAM over PCIe (`KEYHOLE_HEAD_HOST=1/all`)** (measured, 2026-12-31,
+  Linux, `CT2000P3PSSD8` / Btrfs, RX 7900 GRE 16 GB / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL
+  + MTP, `--tokens 128`, over `KEYHOLE_HALVES=0` and `KEYHOLE_HEAD_LIST`, exact mode, bit-identical). Moving the
+  drafting head's experts (1,415.6 MB) and, with `all`, its KV cache (`cache_k`/`cache_v`: 134 MB at 32k, 537 MB at
+  128k) into host-mapped RAM freed VRAM for the main model's shared pool. On the slow-NVMe Linux machine:
+  `KEYHOLE_HEAD_HOST=1` at `--ctx 32768 --ram-gb 14` moved +506 experts into VRAM (2,397 → 2,902), cut SSD picks
+  by 9.0% (49.9 → 45.4/tok), and raised decode from 18.25 to 19.05 tok/s (+4.4%, 6 bit-identical runs); an equal
+  total-RAM control (`--ram-gb 12.6`) ran at 18.18 tok/s, so the gain only appears with ~1.5 GB extra host RAM.
+  `KEYHOLE_HEAD_HOST=all` at `--ctx 131072 --ram-gb 13` freed 1,952.5 MB (+603 VRAM experts, 2,228 → 2,831, VRAM
+  hit rate 62.6% → 67.7%), cut SSD picks by 10.7% (55.1 → 49.2/tok) and 4-position passes by 12.0 ms (224.8 →
+  212.8 ms), and raised decode from 16.59 to 17.81 tok/s (+7.32%, 4 bit-identical runs). On the reference PC
+  (PR #100 review), Flash-Next gained 512 VRAM experts but wrote at the same speed, and Qwen4-35B-A3B ran slower
+  (262 tok/s instead of 301 to 308). Not kept as a switch.
+- **Multi-position `touch_run` counting in `Store::worth` (`KEYHOLE_WORTH_RUN=1`) on Flash-Next** (measured,
+  2026-12-31, Linux, `CT2000P3PSSD8`, RX 7900 GRE / RADV, 300 tokens, bit-identical). Counting each expert's uses
+  across a pass rather than once gave 56.9 for 57.2 SSD picks/tok and 15.87 for 15.92 tok/s: the 400-token half-life
+  smooths out the difference between +1 and +4 over passes averaging 3.77 tokens.
+- **`KEYHOLE_TRADES=shared` enabled on Flash-Next (`!late`)** (measured, 2026-12-31, Linux, `CT2000P3PSSD8`,
+  RX 7900 GRE / RADV, 300 tokens, bit-identical). Enabling cross-layer shared trading without late moves slowed
+  decode from 15.92 to 15.39 tok/s (−3.3%), with the same 57.2 SSD picks/tok: the extra synchronous moves cost time
+  without lowering drive reads.
 
 ## Fewer bits
 
@@ -1185,6 +1216,11 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   the places, and where it differs it is right in 2.7%. *The refused draft itself a word later*: it is the text in 4.5% of the
   places, and the head gives it 4.9%. *A correction of the head's ten learned as the chat goes on*, by the token, the one before
   it and the two before it: 73.07 to 73.51% of first drafts kept for 73.52% without.
+- **Deep high-confidence drafts on SSD-bound Flash-Next** (measured, 2026-12-31, Linux, `CT2000P3PSSD8` / Btrfs,
+  RX 7900 GRE / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL, `--vram-gb 6.0 --tokens 128`).
+  Extending drafts to 7 with `--draft 7 --sure 0.4` dropped decode to 15.68 to 17.27 tok/s. Even raising the floor
+  sharply with `--draft 7 --sure 0.7 KEYHOLE_DEEP=0.95/0.90` lost against `17.92 tok/s` (`17.19` and `17.10 tok/s`),
+  as SSD picks climbed from 52.0 to 61.9/tok (+19%) whenever position 7 or 8 missed.
 
 ## The mode that never waits
 
