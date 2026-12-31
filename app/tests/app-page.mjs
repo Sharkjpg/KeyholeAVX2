@@ -674,9 +674,9 @@ try {
     const family = async id => { await page.run(`document.querySelector("[data-name='family-${id}']").click()`); await page.until(`document.querySelector("[data-name='family-${id}']").getAttribute("aria-pressed") === "true"`, `the model ${id}`); };
     const shown = async id => { await page.run(`(document.querySelector("[data-name='file-${id}']") ?? document.querySelector("[data-name='part-${id}']")).click()`); await page.until(`document.querySelector("[data-panel='${id}']")`, `the panel of ${id}`); };
     const SHOWN = `[document.querySelectorAll(".model tr.file").length, [...document.querySelectorAll(".model tr.file.here b")].map(b => b.textContent), [...document.querySelectorAll(".part.here b")].map(b => b.textContent)]`;
-    await page.until(`document.querySelectorAll(".family").length === 6 && document.querySelector("[data-name='family-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
+    await page.until(`document.querySelectorAll(".family").length === 7 && document.querySelector("[data-name='family-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".screen .notice")].filter(n => !n.closest(".model")).length, [...document.querySelectorAll(".family")].map(b => [b.title.split(":")[0], b.firstChild.textContent, !!b.querySelector(".check-sign")])]`),
-        [0, [["Qwen4-35B-A3B", "Qwen4", true], ["Qwen4-35B-A3B-GSQ-RCO", "Qwen4 GSQ-RCO", false], ["Qwen4-35B-A3B-Uncensored", "Qwen4 Uncensored", false], ["Swift-Qwen4-35B-A3B", "Qwen4 Swift", true], ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", true], ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Nano", false]]]);
+        [0, [["Qwen4-35B-A3B", "Qwen4", true], ["Qwen4-35B-A3B-GSQ-RCO", "Qwen4 GSQ-RCO", false], ["Qwen4-35B-A3B-Uncensored", "Qwen4 Uncensored", false], ["Swift-Qwen4-35B-A3B", "Qwen4 Swift", true], ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", true], ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Nano", false], ["Muse-Glimmer-1.5-30B", "Muse Glimmer 1.5", false]]]);
     // The model shown is the first with a file here: a row a file, under its name within the model, and its file here in
     // the panel under its whole name, with what can be done to it. The picks are files that fit this PC.
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='family-qwen4-35b']").getAttribute("aria-pressed"), ${SHOWN}, document.querySelector(".file-panel h2").textContent, [...document.querySelectorAll(".file-panel .file-tools .btn")].map(b => b.textContent),
@@ -708,8 +708,8 @@ try {
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='sort-near']").textContent, document.querySelector("[data-file='Swift-Qwen4-35B-A3B-IQ4_XS'] .file-near").textContent]`), ["From BF16", "KLD 0.0668"]);
     const without = "Without Qwen4-35B-A3B's drafting head, replies come slower; without Qwen4-35B-A3B's vision file, the model does not see pictures. Download them, 2.9 GB";
     const uses = "Its starts use Qwen4-35B-A3B's drafting head and vision file, listed under Qwen4-35B-A3B.", extrasLines = [];
-    for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk"]) { await family(id); extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`)); }
-    assert.deepStrictEqual(extrasLines, ["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", uses, uses, without, null, null]);
+    for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk", "muse-glimmer"]) { await family(id); extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`)); }
+    assert.deepStrictEqual(extrasLines, ["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", uses, uses, without, null, null, null]);
     // Files that another program has here already (app/models/elsewhere.mjs; here Hugging Face's cache, of a home of the
     // check's own): a line names them, with Use it, and so do the file's row or its panel; what a download would fetch does
     // not count them. One whose bytes are others is read, not used, and said so. Import from a folder looks through a folder

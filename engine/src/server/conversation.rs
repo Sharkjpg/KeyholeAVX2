@@ -1,5 +1,5 @@
 //! A conversation with tools, as the server reads it from a request of either API and the chat format
-//! (qwen.rs, mistral.rs) renders it; and what the model writes, as the reader of its reply (`format.rs`, `Reader`) gives it out.
+//! (qwen.rs, mistral.rs, muse.rs) renders it; and what the model writes, as the reader of its reply (`format.rs`, `Reader`) gives it out.
 //!
 //! The messages here are the conversation itself, not any API's shape of it: `request.rs` makes them from an
 //! OpenAI chat-completions request, `messages/convert.rs` from a request of Anthropic's Messages API.
@@ -20,7 +20,8 @@ pub struct Message {
     pub content: String,
     /// An assistant's reasoning, if the client sent it back.
     pub reasoning: String,
-    /// An assistant's calls to tools.
+    /// An assistant's calls to tools; of a tool's result the call it answers, by the tool's name alone, where the format writes that and
+    /// the request says it (`request::answered`).
     pub calls: Vec<Call>,
     /// The pictures of a user's message or a tool's result that the model is to see (when the server sees
     /// pictures: server.rs): where in `content` each stands, as a byte offset, and its grid of tokens (nx, ny).

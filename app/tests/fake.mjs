@@ -152,15 +152,17 @@ export function pdfOf(words) {
 }
 /** What the scripted `run` tells while it goes on, in the forms of the engine's (engine/src/progress.rs): its load by layer, VRAM's experts and then RAM's; its
  *  prompt, NemoChonk-Nano's in pieces of up to 16,384, layer by layer, Qwen4-35B-A3B's in pieces of up to 1,024, two at once; its reply, THEME's text over and over, 4.2 tokens a
- *  pass (1.8; a token, and no passes counted, without a drafting head). Ten lines a second of the time given, by the seconds that its last lines say (1.4 the prompt's, 12.0 the reply's); no time: a line of each. */
+ *  pass (1.8; a token, and no passes counted, without a drafting head). Ten lines a second of the time given, by the seconds that its last lines say (1.4 the prompt's, 12.0 the reply's); no time: a line of each.
+ *  Muse Glimmer's (`whole`: the numbers of its own last lines) has no experts to tell of: nothing of its load, its prompt in parts of 512 and its reply, whose passes are counted without its draft model too. */
 class Going {
-    constructor({ nano, drafts, tokens, written, batch, vram }) {
+    constructor({ nano, whole = null, drafts, tokens, written, batch, vram }) {
         const layers = nano ? 28 : 40, each = nano ? 512 : 256, shape = Array.from({ length: layers }, (_, l) => 1 + 0.13 * Math.sin(l * 0.42 + 0.6) + 0.07 * Math.sin(l * 1.3)), all = shape.reduce((a, b) => a + b);
         this.hold = process.env.FAKE_RUN_HOLD === (written >= 100 ? "write" : batch < tokens ? "tool" : "long") ? "run" : process.env.FAKE_RUN_HOLD === "load" ? "load" : "";
         const upTo = l => Math.round(vram * shape.slice(0, l).reduce((a, b) => a + b, 0) / all);
-        Object.assign(this, { nano, drafts, tokens, written, batch, vram, layers, each, tells: process.env.KEYHOLE_PROGRESS === "1" && !process.env.FAKE_NO_PROGRESS });
+        Object.assign(this, { nano, whole, drafts, tokens, written, batch, vram, layers, each, tells: process.env.KEYHOLE_PROGRESS === "1" && !process.env.FAKE_NO_PROGRESS });
         this.held = { vram: shape.map((_, l) => upTo(l + 1) - upTo(l)), ram: [] };
         this.held.ram = this.held.vram.map(n => Math.floor((each - n) * (nano ? 0.9 : 1))); // the rest of NemoChonk-Nano's on the drive
+        if (whole) this.held = { vram: [], ram: [] };
     }
     say(line) { if (this.tells) console.log(`progress ${JSON.stringify(line)}`); }
     async over(ms, each, part = "") {
@@ -168,6 +170,7 @@ class Going {
         for (let i = 0; i < steps; i++) { each(i / steps); await sleep(held && i === 2 ? 2e9 : held ? 120 : ms / steps); }
     }
     async load(ms) {
+        if (this.whole) return this.over(ms, () => {}, "load");
         const { vram, ram } = this.held, { each } = this, sum = list => list.reduce((a, b) => a + b, 0), all = [sum(vram), sum(ram)];
         await this.over(ms, share => {
             let here = share * (all[0] + all[1]);
@@ -177,20 +180,20 @@ class Going {
         this.say({ at: "loaded", each, picks: 8, ...this.held });
     }
     async run(ms) {
-        const { nano, tokens, written, batch, layers } = this, reads = { ms: { gpu: 0.71, cpu: 0.22, drive: 0.18 }, from: { vram: 96.3, ram: 3.5, drive: 0.2 } };
-        const piece = Math.min(batch, nano ? 16384 : 1024), together = nano ? 1 : 2, times = Math.ceil(tokens / piece / together), reading = ms * (written < 100 ? 0.9 : 0.15);
+        const { nano, whole, tokens, written, batch, layers } = this, [readsIn, writesIn] = whole ? [whole.reads, whole.writes] : [1.4, 12], reads = whole ? {} : { ms: { gpu: 0.71, cpu: 0.22, drive: 0.18 }, from: { vram: 96.3, ram: 3.5, drive: 0.2 } };
+        const piece = Math.min(batch, nano ? 16384 : whole ? 512 : 1024), together = nano || whole ? 1 : 2, times = Math.ceil(tokens / piece / together), reading = ms * (written < 100 ? 0.9 : 0.15);
         let told = -1;
         await this.over(reading, share => {
-            const s = +(1.4 * share).toFixed(3), at = Math.floor(share * times), done = at * together * piece, rest = tokens - done;
+            const s = +(readsIn * share).toFixed(3), at = Math.floor(share * times), done = at * together * piece, rest = tokens - done;
             if (at > told) { told = at; this.say({ at: "reading", tokens: done, of: tokens, s, pieces: [Math.min(piece, rest), Math.min(piece, rest - piece)].slice(0, together).filter(n => n > 0), ...(at && reads) }); }
             if (nano) this.say({ at: "reading", layer: Math.floor((share * times - at) * layers), layers, s, ...(share && { from: reads.from }) });
         }, written < 100 ? "run" : "");
-        this.say({ at: "read", tokens, of: tokens, s: 1.4, ...reads, ...this.held });
-        const pass = nano ? 1.8 : 4.2, text = (from, to) => { let out = ""; for (let i = Math.round(from * 3.4); i < Math.round(to * 3.4); i++) out += THEME[i % THEME.length]; return out; };
+        this.say({ at: "read", tokens, of: tokens, s: readsIn, ...reads, ...this.held });
+        const pass = nano ? 1.8 : whole ? whole.pass : 4.2, text = (from, to) => { let out = ""; for (let i = Math.round(from * 3.4); i < Math.round(to * 3.4); i++) out += THEME[i % THEME.length]; return out; };
         let before = 0;
         const write = (at, n) => {
-            const passes = this.drafts ? Math.round(n / pass) : 0, newest = Math.max(before, passes ? Math.round((passes - 1) * pass) : n - 1);
-            this.say({ at, tokens: n, of: written, passes, s: +(12 * n / written).toFixed(3), text: text(before, newest), newest: text(newest, n), ms: { gpu: 3.04, cpu: 0.58, drive: 0.31 }, from: { vram: 96.1, ram: 3.8, drive: 0.1 }, ...(at === "written" && this.held) });
+            const passes = this.drafts || whole ? Math.round(n / pass) : 0, newest = Math.max(before, passes ? Math.round((passes - 1) * pass) : n - 1);
+            this.say({ at, tokens: n, of: written, passes, s: +(writesIn * n / written).toFixed(3), text: text(before, newest), newest: text(newest, n), ...(!whole && { ms: { gpu: 3.04, cpu: 0.58, drive: 0.31 }, from: { vram: 96.1, ram: 3.8, drive: 0.1 } }), ...(at === "written" && this.held) });
             before = n;
         };
         await this.over(ms - reading, share => { const n = Math.round(Math.max(1, share * written)); if (n < written) write("writing", n); }, written < 100 ? "" : "run");
@@ -294,6 +297,8 @@ if (process.argv[2] === "serve") {
 // cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot. A stop is taken as the engine takes it (the file
 // KEYHOLE_STOP names appears: it ends with status 0), and said in the file FAKE_STOPPED names, where one is named, with
 // this process's id.
+// Muse Glimmer's run (engine/src/glimmer/commands.rs), which has no warm-up file: the lines and the speeds of one of its IQ3_XXS file on the reference PC; FAKE_ASIDE: with so many
+// of its blocks in RAM, each of which takes every pass 5 ms more.
 if (process.argv[2] === "run") {
     const args = process.argv.slice(3), flag = name => (args.includes(name) ? args[args.indexOf(name) + 1] : null), fs = await import("node:fs");
     const stop = process.env.KEYHOLE_STOP;
@@ -304,9 +309,12 @@ if (process.argv[2] === "run") {
         process.exit(0);
     }, 50).unref();
     if (process.env.FAKE_PIDS) fs.appendFileSync(process.env.FAKE_PIDS, `${process.pid}\n`);
-    console.error("  RAM: 16.0 GB locked of the 16.0 asked for, after 3.1 s of asking: the PC had no more free at first");
-    const tokens = Math.floor(fs.statSync(args[2]).size / 4), written = +(flag("--tokens") ?? 20), batch = +(flag("--batch") ?? tokens), nano = /NemoChonk/.test(args[0]), half = +(process.env.FAKE_RUN_MS ?? 0) / 2;
-    const going = new Going({ nano, drafts: nano || !!flag("--head"), tokens, written, batch, vram: batch < tokens ? 6622 : 6305 });
+    const muse = /Muse-Glimmer/.test(args[0]), nano = /NemoChonk/.test(args[0]);
+    if (!muse) console.error("  RAM: 16.0 GB locked of the 16.0 asked for, after 3.1 s of asking: the PC had no more free at first");
+    const tokens = Math.floor(fs.statSync(args[muse ? 1 : 2]).size / 4), written = +(flag("--tokens") ?? 20), batch = +(flag("--batch") ?? tokens), half = +(process.env.FAKE_RUN_MS ?? 0) / 2;
+    const aside = +(process.env.FAKE_ASIDE ?? 0), pass = flag("--head") ? 4.64 : 1, model = 29.82 + 5 * aside, took = (flag("--head") ? 7.25 : 0) + model + 0.03;
+    const whole = muse ? { pass, reads: +(tokens / (batch < tokens ? 379.6 : tokens > 2000 ? 355.3 : 337.2)).toFixed(3), writes: +(written / pass * took / 1000).toFixed(3) } : null;
+    const going = new Going({ nano, whole, drafts: nano || !!flag("--head"), tokens, written, batch, vram: batch < tokens ? 6622 : 6305 });
     if (process.env.FAKE_RUN_FAIL) {
         await sleep(half);
         if (process.env.FAKE_RUN_FAIL === "panic") {
@@ -318,6 +326,15 @@ if (process.argv[2] === "run") {
         process.exit(1);
     }
     await going.load(half);
+    if (whole) {
+        console.log(`loaded in 6.8 s: 52 blocks in VRAM, keys and values for 32768 positions${flag("--head") ? "; it writes with the draft model" : ""}${aside ? `; ${aside} of the blocks lie in RAM, ${(0.16 * aside).toFixed(1)} GB` : ""}`);
+        if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 8 bits, faster and not exact (KEYHOLE_READ16=1)");
+        await going.run(half);
+        const passes = Math.round(written / pass), made = flag("--head") ? 4027 : 0;
+        console.log(`prompt, in batches of up to ${Math.min(batch, 32)}: ${tokens} tokens in ${whole.reads.toFixed(2)} s = ${(tokens / whole.reads).toFixed(1)} tok/s\nwritten: ${written - 1} tokens in ${whole.writes.toFixed(2)} s = ${(written / whole.writes).toFixed(1)} tok/s`);
+        console.log(`  ${passes} passes, ${pass.toFixed(2)} tokens a pass; ${made} drafts made, ${made ? 2352 : 0} kept\n  ms a pass: ${took.toFixed(2)}, of it the drafts ${flag("--head") ? "7.25" : "0.00"}, the run ${model.toFixed(2)}, the picks 0.03\n[100, 101, 102]`);
+        process.exit(0);
+    }
     const told = tuneLine(await tuneFile(), !(await headOf(args[0])).startsWith("flash"));
     if (told) console.log(told);
     console.log("  the VRAM experts' kernels of this card's own shape (KEYHOLE_KQ_SHAPE=0: as built): gate and up in IQ4_XS 32x1g32, down in Q4_K 16x2");

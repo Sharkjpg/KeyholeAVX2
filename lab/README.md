@@ -25,6 +25,7 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | `qwen4_vision.py` | the vision encoder read from its projector file: a picture to the rows the text model reads, exact on the CPU; Flash-Next's file and Qwen4-35B-A3B's, and any projector of the same encoder (it was also checked on the BF16 files of a model since removed) |
 | `qwen4_vision_llama.py` | llama.cpp's own answers about a picture, for `qwen4_vision.py` to be checked against, on any of the three vision parts; and prompts with pictures cut as llama.cpp cuts them (`cut`) |
 | `qwen4-vision-check.sh` | `qwen4_vision.py` against llama.cpp, in short jobs |
+| `pixels.py` | what the references of the picture encoders share: a PNG read and written, Pillow's cubic and Lanczos resizing pixel for pixel, rows compared |
 | `vision_proof.py` | a picture in a Messages request reaches the model, from end to end, without Claude Code |
 
 ## NemoChonk-Nano: the reference and its checks
@@ -34,6 +35,14 @@ routing: counts only, no model and no GPU, unless its line says otherwise.
 | `nemochonk.py` | the model read straight from its GGUF file, exact on the CPU in 32-bit floats (or 64: `--f64`): the reference of its exact mode; makes the engine's check files (`check`, `expert-check`), sets two passes against each other (`same`) and a pass against llama.cpp's logits (`compare`) |
 | `nemoscore.py` | how far one way of reading a prompt is from another, by what `keyhole-engine score` kept of each: the distance of the next token's distribution, how often the most likely one is the same, and what each makes of the text's own next token |
 | `nemocheck.py` | the other files that hold the engine to the reference: a text's tokens, inner tensors by name, the experts picked, a small made-up model with all its files; the warm-up file from the publisher's counts (`warm`); and which rule for equal scores of the indexer suits the model (`ties`) |
+
+## Muse Glimmer: the reference and its checks
+
+| Script | What it does |
+|---|---|
+| `glimmer.py` | the model read straight from its GGUF file, in 32-bit floats on the CPU (or 64: `--f64`): the reference of its exact mode; makes the engine's check files (`check`), sets a pass against llama.cpp's logits (`compare`), makes a small made-up model for that (`like`), and guesses as the draft model does (`guess`) |
+| `glimmerfixture.py` | requests rendered by the model file's own chat template, for the engine's renderer to be held to: `engine/fixtures/glimmer-requests.json` |
+| `glimmer_vision.py` | the picture encoder read from its file: a picture to the rows the text model reads, on the CPU in 32-bit floats (or 64: `--f64`); llama.cpp's own rows of a picture (`llama`), and each block held against llama.cpp's by itself (`blocks`) |
 
 ## References for the engine's text side
 

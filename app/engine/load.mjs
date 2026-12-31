@@ -16,14 +16,24 @@ export function driveOf(lines) {
     return m ? { gb: +m[1], file: +m[2], seconds: +m[3], rate: +m[4] } : null;
 }
 
-/** A load, or null until its line "loaded in" is there: its seconds; the experts it put in VRAM (`vram`) and RAM's room
+/** The load of a model without experts (Muse Glimmer's), all of it in VRAM: its seconds, its `blocks`, the `positions` its context has room for, whether it
+ *  writes with its draft model (`drafts`); where the card does not hold the whole context, the last positions that it does (`held`), whose older ones' keys and
+ *  values are read in RAM; and where it does not hold the whole model, the blocks that lie in RAM (`moved`) and their GB (`movedGb`); from the one line that
+ *  engine/src/cli/open.rs says; null for another load's. */
+const wholeOf = line => {
+    const m = /^loaded in ([\d.]+) s: (\d+) blocks in VRAM, keys and values for (\d+) positions(; it writes with the draft model)?(?:; those of all but the last (\d+) lie in RAM)?(?:; (\d+) of the blocks lie in RAM, ([\d.]+) GB)?/.exec(line);
+    return m && { seconds: +m[1], blocks: +m[2], positions: +m[3], drafts: !!m[4], ...(m[5] && { held: +m[5] }), ...(m[6] && { moved: +m[6], movedGb: +m[7] }) };
+};
+
+/** A load, or null until its line "loaded in" is there: `wholeOf`'s figures for a model without experts; else its seconds; the experts it put in VRAM (`vram`) and RAM's room
  *  for experts (`ram`, as many as RAM can hold: those VRAM does not hold, up to that); whether RAM is locked; VRAM used
  *  and the budget, in GB of 1e9 bytes as the engine says them; the context's keys and values (`positions`, `kv16` where
  *  they are in 16 bits); of VRAM's experts, how many stay once the context is full (`stay`, where some leave as it
  *  fills); RAM locked where the engine says it locked less than asked or took long to, or kept less because VRAM holds every
  *  expert (`lockedGb`); and the drive. */
 export function loadOf(lines) {
-    const find = rule => lines.map(line => rule.exec(line)).find(Boolean);
+    const find = rule => lines.map(line => rule.exec(line)).find(Boolean), whole = lines.map(wholeOf).find(Boolean);
+    if (whole) return whole;
     const loaded = find(/^loaded in ([\d.]+) s: (\d+) experts in VRAM, room for (\d+) in RAM( \(NOT locked\))?/);
     if (!loaded) return null;
     const vram = find(/^\s*VRAM: ([\d.]+) GB used of a budget of ([\d.]+) GB(?:, keys and values for (\d+) positions( in 16 bits)?)?/);

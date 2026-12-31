@@ -96,14 +96,20 @@
 .spread-row > span:first-child { margin-top: -4px; } /* on the middle of the bar, 10 pixels tall */
 .spread { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .spread-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--well); }
+.spread-bars { display: flex; gap: 4px; } /* the card's and RAM's part of a long context, on one scale */
+.spread-bars > .spread-bar { flex: 1 1 0; }
 .spread-bar > span { flex: none; transition: width 0.9s linear; }
 .spread-bar .sp-vram { background: var(--good); }
 .spread-bar .sp-leaves { background: repeating-linear-gradient(135deg, var(--good) 0 3px, var(--good-soft) 3px 6px); }
 .spread-bar .sp-ram { background: var(--warm); }
+.spread-bar .sp-old { background: repeating-linear-gradient(135deg, var(--warm) 0 3px, var(--warm-soft) 3px 6px); }
 .spread-bar .sp-ssd { background: var(--bad); }
+.spread-bar .sp-others { background: var(--faint); opacity: 0.55; }
 .spread-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); font-size: var(--small); }
 .spread-legend > span { display: inline-flex; align-items: center; gap: 6px; }
 .spread-legend .key { width: 8px; height: 8px; border-radius: 50%; }
+.spread-legend .key.leaves { background: repeating-linear-gradient(135deg, var(--good) 0 2px, var(--good-soft) 2px 4px); }
+.spread-legend .key.old { background: repeating-linear-gradient(135deg, var(--warm) 0 2px, var(--warm-soft) 2px 4px); }
 .spread-legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .spread-source { margin: 0; color: var(--faint); font-size: var(--tiny); line-height: 1.45; }
 .spread-source .fit { font-size: var(--tiny); white-space: normal; }
@@ -204,8 +210,9 @@ button.model-pick:hover { background: var(--hover); }
 .pick-name { font-weight: 600; overflow-wrap: anywhere; }
 .pick-name.num { font-size: var(--small); }
 .pick-says { color: var(--muted); font-size: var(--small); }
-.families { display: flex; flex-wrap: wrap; gap: 6px; }
-.family { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: none; color: var(--second); font: inherit; font-weight: 500; cursor: pointer; }
+/* Two rows of tabs in most windows: as low as the buttons under them, so that the table begins in the window's upper half. */
+.families { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.family { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: none; color: var(--second); font: inherit; font-weight: 500; cursor: pointer; }
 .family:hover { background: var(--hover); }
 .family[aria-pressed="true"] { background: var(--here); color: var(--text); }
 .family .count { color: var(--faint); font-family: var(--mono); font-size: var(--tiny); }
@@ -254,7 +261,7 @@ button.model-pick:hover { background: var(--hover); }
 .near-bar { flex: 1; min-width: 28px; }
 .near-bar .is { background: var(--second); }
 /* The tiers in the side bar's colours: VRAM green, RAM amber, the drive red, as the Start card's experts' row. */
-.bar-of .in-vram { background: var(--good); }
+.bar-of .in-vram, .ram-bar .in-vram { background: var(--good); }
 .in-ram { background: var(--warm); }
 .on-drive { background: var(--bad); }
 .ram-fit { display: flex; flex-direction: column; gap: 5px; }

@@ -40,6 +40,7 @@ tokens a second (tok/s):
 | **Qwen4-35B-A3B**<br>UD-IQ4_XS, 32 GB | **326 tok/s** | **2,163 tok/s** |
 | **Qwen4-35B-A3B** on an RX 7900 XTX 24 GB<br>UD-IQ4_XS, 32 GB, by [aejii](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) | **419 tok/s** | **2,989 tok/s** |
 | **NemoChonk-Nano-95B-A7B**<br>GSQ-RCO-IQ3_XXS, 37 GB | **183 tok/s** | **1,648 tok/s** |
+| **Muse-Glimmer-1.5-30B**<br>GSQ-RCO-IQ3_XXS, 13 GB | **134 tok/s** | **379 tok/s** |
 | **Qwen3.8-Flash-Next**<br>IQ4_NL, 102 GB | **52 tok/s** | **196 tok/s** |
 
 Each row is the same test: 3,000 tokens of code written, and a prompt of 16,384 tokens read, Flash-Next's of 1,354. aejii's PC
@@ -94,11 +95,12 @@ WebKitGTK 4.1 (Ubuntu 24.04, Fedora 40, Debian 13 or newer) and updates itself f
 | **Qwen4-35B-A3B-Uncensored** | OpenUncensored's 8-bit download and a file with 4-bit experts made from it, and AtomicChat's AD files of 2 to 5 bits: IQ2_XXS, IQ2_XS, IQ3_S, IQ4_XS, Q4_K_M and Q5_K_M (23 to 44 GB) |
 | **NemoChonk-Nano-95B-A7B** | a preview by Mistral AI and NVIDIA with 95 billion weights: unsloth's UD-Q4_K_XL (53 GB) and ISTA-DASLab's five GSQ-RCO files of 2.25 to 3.25 bits a weight (28 to 40 GB), with its drafting head and vision file. IQ3_XXS (37 GB), the one for a 16 GB card and 32 GB of RAM, writes **147 tok/s** on the PC above. Read [its licence](docs/nemochonk.md#1-the-model-and-its-licence) first |
 | **Qwen3.8-Flash-Next** | IQ4_NL (102 GB), with its drafting head and vision file |
+| **Muse-Glimmer-1.5-30B** | a model by Meta with 28 billion weights and no experts, which belongs on the graphics card: ISTA-DASLab's GSQ-RCO-IQ3_XXS (13 GB) for a card of 16 GB or more, and IQ2_XS (11 GB) for 12 or 8 GB, where a part of it lies in RAM; with its draft model and vision file. IQ3_XXS writes at **134 tok/s** in the Benchmark tab's test on the PC above |
 
 **Exact** mode gives each file's own output. Flash-Next's default, **Never waiting**, keeps the same most likely token
 at 233 to 244 of 249 positions. **Faster reading**, an experiment that is off by default, reads long prompts faster on AMD's
 RX 7000 and RX 9000 cards by rounding to 16 bits: on the PC above 17 to 49% with Qwen4-35B-A3B and 40 to 81% with
-NemoChonk-Nano. Every mode: [docs/modes.md](docs/modes.md).
+NemoChonk-Nano. Muse Glimmer's rounds to 8 bits and needs no such card: 50% there. Every mode: [docs/modes.md](docs/modes.md).
 
 ## How it works
 
@@ -120,7 +122,8 @@ Qwen4-35B-A3B uses 8 of 256 in each of its 40 layers. Keyhole keeps the ones use
 
 Qwen3.8-Flash-Next (48 layers of 512 experts) and NemoChonk-Nano (28 of 512) add a third place, the NVMe drive, for the
 experts neither VRAM nor RAM holds. NemoChonk-Nano waits for each of them; Flash-Next's default mode stands in for some rather
-than wait. [docs/architecture.md](docs/architecture.md) follows a token through the code.
+than wait. Muse Glimmer has no experts: the card computes all of it, and reads from RAM what it has no room for
+([docs/muse-glimmer.md](docs/muse-glimmer.md)). [docs/architecture.md](docs/architecture.md) follows a token through the code.
 
 ## Use it from
 
@@ -138,6 +141,7 @@ than wait. [docs/architecture.md](docs/architecture.md) follows a token through 
   moves its output a little.
 - **A near tie can fall differently** from one load to the next, with the experts VRAM holds.
 - **Flash-Next and NemoChonk-Nano's 53 GB file are as fast as the SSD**, and slower on a file that has aged there.
+- **Muse Glimmer needs the graphics card**: each GB of it that lies in RAM slows every token.
 
 All of them: [docs/limits.md](docs/limits.md). What did not pay, with numbers:
 [docs/negative-results.md](docs/negative-results.md).

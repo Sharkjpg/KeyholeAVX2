@@ -47,6 +47,8 @@ replies are used: code after a 1,354-token code prompt, and prose after a 46-tok
 | `qwen-q8` (experimental) | Qwen3.8-Flash-Next, the 8-bit file | exact, without the head | yes, among the experimental files |
 | `nemochonk-q4kxl` | NemoChonk-Nano-95B-A7B, a preview by Mistral AI and NVIDIA, unsloth's UD-Q4_K_XL file | exact, the one mode it has; with the head where its file is given (`--head`) | yes |
 | `nemochonk-gsq-iq3xxs`, `-gsq-iq3s`, `-gsq-iq2s`, `-gsq-iq2xs`, `-gsq-iq2xxs` | the same model, ISTA-DASLab's GSQ-RCO files of 28 to 40 GB | exact, as `nemochonk-q4kxl`, with the same head | IQ3_XXS and IQ2_XXS; the other three have not been run, and are shown and not offered |
+| `muse-glimmer-gsq-iq3xxs` | Muse Glimmer 1.5 30B, a model by Meta without experts, ISTA-DASLab's GSQ-RCO-IQ3_XXS file (13 GB) | exact, the one mode it has; with its draft model where that file is | yes |
+| `muse-glimmer-gsq-iq2xs` | the same model, the IQ2_XS file (11 GB), for cards of 12 and 8 GB | the same | yes |
 | `qwen-lean` (experimental) | the 4-bit file, two attention projections in 4 bits | never waiting, 16-bit keys and values | no: `chat.sh` only |
 | `qwen-fixed8` (experimental) | the 4-bit file, its always-used tensors from the 8-bit file | never waiting | no: `chat.sh` only |
 
@@ -153,9 +155,13 @@ differed from the reference's pass in 64-bit floats and 127 from its pass in 32;
 ([nemochonk.md](nemochonk.md#12-how-it-is-checked)). Its passes check up to three drafts, copied from the context or made by
 its drafting head, with the bits of a token at a time: one text and one hash of the logits with the head, without it, and with neither kind of draft.
 
+**On Muse Glimmer** (the `muse-glimmer-` words) exact is the only mode too. It has no experts, so a token uses every weight, and it keeps NemoChonk-Nano's promise: one file, one prompt and one seed give one text, however the prompt was cut, with the draft model and without, and however much of
+the model lies in RAM. What goes into its products is rounded to 16-bit whole numbers, where the other models have 32-bit floats, and its keys and values are 16-bit floats at every length. That is as close to a reference in 32-bit floats as products in 32-bit floats were, KL 6.75e-7 for 9.60e-7 over 320 tokens, with the same likeliest token at all of
+them ([muse-glimmer.md](muse-glimmer.md#7-what-exact-means-here)).
+
 ### Faster reading (experimental)
 
-Off by default. It is for the exact modes of Qwen4-35B-A3B and for NemoChonk-Nano, on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
+Off by default. It is for the exact modes of Qwen4-35B-A3B and for NemoChonk-Nano, on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, whose matrix units multiply 16-bit numbers; elsewhere it changes nothing. Muse Glimmer has it on every card, for it rounds in another way (below). In the app it is a switch on the Start page, right under the model, and under Settings, Chat; in a terminal `keyhole-cli serve --faster-reading`, or `KEYHOLE_READ16=1`
 for the engine itself. It is taken at a start.
 
 **On the RX 9000 cards** it computes right numbers since 0.1.32; 0.1.31 ended in an error there. Their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
@@ -192,6 +198,9 @@ The texts' own words were no less likely. Eight texts of 12,288 tokens were a li
 NemoChonk-Nano's exact reads have the same bits every time, so there any distance is this switch's. Behind three texts of 32,768 tokens and one of 100,000 the most likely next token was the exact read's at 99.4% of 4,096 positions, the KL 0.0005, an eighth of what two exact reads of Qwen4-35B-A3B have between them, and the texts' own words were no less likely.
 All of 48 questions about facts hidden in a long manual were answered right, and of 15 programs whose tasks stood 48,695 tokens back 12 passed all their tests, 10 of 15 behind an exact read
 ([results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
+
+**On Muse Glimmer** it is an experiment as well, and another one. Runs of 32 positions of a prompt have what goes into their products rounded to one byte in place of two, which needs no matrix units. With GSQ-RCO-IQ3_XXS on the same PC a prompt of 14,579 tokens was read at 553 tokens a second for 382, 45% faster. A reply of 200 tokens behind it, computed exactly both times,
+had the same most likely token at 197 places, with a KL of 0.0018 on average; behind a prompt of 188 tokens at 198, with 0.00002. All of 48 questions about facts hidden in a text of 175,989 tokens were answered right. No loss of quality in our tests, which are few: no tasks were scored ([results/glimmer.md](../results/glimmer.md#prompts-and-faster-reading)).
 
 **Try it, please.** Most of the numbers above are one card's. On another RX 7000 or RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure with the switch off and with it on, and share both reports. If a reply looks wrong with it on, switch it off and say so in an
 [issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.
@@ -301,13 +310,14 @@ to a start; `chat.sh` leaves out an adapter whose file name says Flash-Next on a
 ## Effort: how hard a reply thinks
 
 The model thinks before it answers or calls a tool. The effort is what the model's template tells it, and each model has
-three of its makers' own, which are the ones the app offers. Any other word that a client sends is taken as the nearest of them
-(`engine/src/qwen/template.rs`, `engine/src/mistral/template.rs`):
+three or four of its makers' own, which are the ones the app offers. Any other word that a client sends is taken as the nearest of them
+(`engine/src/qwen/template.rs`, `engine/src/mistral/template.rs`, `engine/src/muse/template.rs`):
 
 | Model | Its own efforts | none | minimal, low | medium | high | xhigh, max | nothing, or a word that is no effort |
 |---|---|---|---|---|---|---|---|
 | Qwen4-35B-A3B | low, high, xhigh | no thinking | low | high | high | xhigh | high |
 | NemoChonk-Nano | low, high, max | low: it always thinks | low | high | high | max | high |
+| Muse Glimmer | low, medium, high, xhigh | low, and no thinking where the request has no tools | low | medium | high | xhigh | high |
 | Qwen3.8-Flash-Next | low, medium, xhigh | no thinking | low | medium | xhigh | xhigh | xhigh |
 
 Where a client may say it is in [other-tools.md](other-tools.md#what-a-request-may-ask). None of the app's efforts turns thinking off. The models' makers
@@ -363,7 +373,7 @@ The choices are 32,768 tokens (the scripts' default), 49,152, 65,536, 98,304 and
 words 262,144, and for its exact words of the files in 4 to 6 bits 524,288: past 262,144 the old positions' keys and
 values go to RAM (9.06 GB of the RAM for experts at 524,288 in 16 bits; [results/long-context.md](../results/long-context.md#past-262144-in-the-engine-2026-12-11-run-on-the-rx-9070-xt),
 "Past 262,144 in the engine"), so that RAM holds fewer experts; the 8-bit files and the never-waiting mode do not offer
-it. A longer context also takes VRAM from the experts whether or not it fills: UD-IQ4_XS 85,000 tokens deep wrote
+it. Muse Glimmer's words go to 1,048,576. A longer context also takes VRAM from the experts whether or not it fills: UD-IQ4_XS 85,000 tokens deep wrote
 248 tok/s with a context of 524,288 and 277 with 262,144 ([results/long-context.md](../results/long-context.md#a-longer-context-deep-in-a-conversation-and-what-more-experts-in-vram-give-there-2026-12-17), "A longer
 context deep in a conversation"), and a recorded coding session's replies from 80,000 tokens on 189 and 200 (the
 section after it), so the shortest context that holds the work is the fastest one. In the app the context is "auto"
@@ -378,6 +388,9 @@ context reaches it, so a load holds as many experts at any size ([architecture.m
 131,072. The load makes that room whole, and experts lie in it until the text comes: loads at 32,768, 65,536, 131,072 and 262,144 had 2,760 to 2,779 in
 VRAM on the reference PC's 16 GB card, of which 2,603, 2,385, 1,949 and 1,073 stay in a full context ([nemochonk.md](nemochonk.md#9-where-everything-lies)).
 A card must still have the whole room free at the load. Its keys are in 32 bits at every length, and 262,144 is the longest.
+
+**On Muse Glimmer** a position takes 13,312 bytes, in 16-bit floats at every length: 0.44 GB at 32,768 and 1.74 at 131,072, whose room the load makes whole. Where the card has less, it holds the last positions, 32,768 at the least, and RAM holds all of them, 3.5 GB at 262,144 and 14 at 1,048,576. A chat slows down faster once it reaches back to those in RAM: each 8,192
+positions read there cost a run 3.7 ms ([muse-glimmer.md](muse-glimmer.md#8-where-everything-lies)).
 
 **What a full context costs.** On Flash-Next, with the whole room taken at the load (so as many experts as a full
 context leaves) but few positions held, the short code reply was 2, 5, 11 and 21% slower at 49,152, 65,536, 98,304 and

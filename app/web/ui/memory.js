@@ -2,6 +2,7 @@
 // them, from facts.js's `memory` and `pcParts`: VRAM and RAM, each its figure over a bar of the engine's part and the
 // other programs' on the scale of the whole (what is left of the bar is free), what each part is, and a line on the
 // experts it holds; and the parts, a line each. GB here are Windows' (2^30 bytes), as Task Manager shows them.
+import { blocksGb } from "../figures.js";
 import { el, number } from "./dom.js";
 
 const gb = x => x.toFixed(1);
@@ -35,10 +36,10 @@ function row(name, part, under) {
 
 /** VRAM's and RAM's rows from `m` (facts.js, `memory`); `wide` on the Engine screen, which has the room to say more. */
 export function memoryRows(m, wide = false) {
-    const e = m.experts, v = m.vram, r = m.ram;
-    const vramWords = e ? [`${number(e.vram)} experts`, e.stay != null && `${number(e.stay)} once the context is full`, wide && v?.positions && `the keys of ${number(v.positions)} positions${v.kv16 ? " in 16 bits" : ""}`].filter(Boolean).join(", ")
+    const e = m.experts, w = m.whole, v = m.vram, r = m.ram;
+    const vramWords = w ? `${w.moved ? `${w.blocks - w.moved} of ${w.blocks} blocks` : "the whole model"}${w.drafts ? ", its draft model" : ""}${wide ? ` and the keys of ${w.held ? "the last " : ""}${number(w.held ?? w.positions)} positions` : ""}` : e ? [`${number(e.vram)} experts`, e.stay != null && `${number(e.stay)} once the context is full`, wide && v?.positions && `the keys of ${number(v.positions)} positions${v.kv16 ? " in 16 bits" : ""}`].filter(Boolean).join(", ")
         : "loading…";
-    const ramWords = e ? [el("span", { class: e.locked ? "" : "bad" }, `${number(e.ram)} experts${e.locked ? ", locked" : ", not locked: Windows may page them out"}`),
+    const ramWords = w ? [w.moved && `${w.moved} of ${w.blocks} blocks`, w.held && `the keys of all ${number(w.positions)} positions`].filter(Boolean).join(" and ") || "next to nothing of the model" : e ? [el("span", { class: e.locked ? "" : "bad" }, `${number(e.ram)} experts${e.locked ? ", locked" : ", not locked: Windows may page them out"}`),
         e.drive > 0 ? `; ${number(e.drive)} on the drive` : wide ? `; none on the drive (room for ${number(e.room)})` : "; none on the drive"] : "loading…";
     const alone = (name, words) => el("div", { class: "mem" }, el("div", { class: "mem-head" }, el("b", {}, name)), el("div", { class: "mem-under" }, words));
     return [v ? row("VRAM", v, vramWords) : e && alone("VRAM", vramWords), r ? row("RAM", r, ramWords) : e && alone("RAM", ramWords)];
@@ -76,15 +77,18 @@ function loadRow(key, name, series, top, said, title, span) {
 }
 const rate = bytes => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB/s` : `${Math.round(bytes / 1e6)} MB/s`);
 
+/** What the CPU and the drives do for a model with experts, and for one without. */
+const LOADS = [{ cpu: "The CPU's load, all programs: the engine computes the experts RAM holds on it", drive: "The drives' reads, all programs: the engine reads there the experts neither VRAM nor RAM holds" },
+    { cpu: "The CPU's load, all programs: the model is computed on the GPU", drive: "The drives' reads, all programs: the engine reads there a token's row of the embedding" }];
 /** The hardware as the panels show it, by part: the GPU's load over its memory (VRAM), the CPU's over RAM, then the
  *  drives' reads (app.mjs's twice a second, `hw`); without the loads, VRAM and RAM alone (`memoryRows`). */
 export function hardwareRows(m, hw, wide = false) {
-    const [vram, ram] = m ? memoryRows(m, wide) : [null, null];
+    const [vram, ram] = m ? memoryRows(m, wide) : [null, null], says = LOADS[m?.whole ? 1 : 0];
     if (!hw) return [vram, ram];
     const top = Math.max(0.1e9, ...hw.drive.filter(v => v != null)), part = (...rows) => el("div", { class: "hw-part" }, rows);
     return [part(loadRow("gpu", "GPU", hw.gpu, 100, v => `${Math.round(v)}%`, "The GPU's load by the engine, as Task Manager counts it: its busiest part", hw.points), vram),
-        part(loadRow("cpu", "CPU", hw.cpu, 100, v => `${Math.round(v)}%`, "The CPU's load, all programs: the engine computes the experts RAM holds on it", hw.points), ram),
-        part(loadRow("drive", "Drive", hw.drive, top, rate, "The drives' reads, all programs: the engine reads there the experts neither VRAM nor RAM holds", hw.points))];
+        part(loadRow("cpu", "CPU", hw.cpu, 100, v => `${Math.round(v)}%`, says.cpu, hw.points), ram),
+        part(loadRow("drive", "Drive", hw.drive, top, rate, says.drive, hw.points))];
 }
 
 /** The side bar's hardware, compact: the GPU with VRAM and the CPU with RAM side by side, each its load now and the last
@@ -92,7 +96,7 @@ export function hardwareRows(m, hw, wide = false) {
  *  and the experts it holds, the words of every figure in its hover text; then the drives' reads on a line. Without
  *  the loads, a tile is its memory alone. The Engine screen keeps the rows (`hardwareRows`). */
 export function hardwareTiles(m, hw) {
-    const e = m?.experts, v = m?.vram, r = m?.ram;
+    const e = m?.experts, w = m?.whole, v = m?.vram, r = m?.ram, says = LOADS[w ? 1 : 0];
     const said = (name, part) => part && `${name}: ${split(part).said}${split(part).whole ? ` of ${gb(split(part).whole)} GB` : ""}`;
     const tile = (cls, name, series, memName, part, under, words) => {
         const whole = part && split(part).whole;
@@ -105,15 +109,16 @@ export function hardwareTiles(m, hw) {
             whole && memBar(memName, part),
             under && el("div", { class: "tile-under" }, under));
     };
-    const vramUnder = e ? `${number(e.vram)} experts` : m && "loading…";
-    const ramUnder = e ? [el("span", { class: e.locked ? "" : "bad" }, `${number(e.ram)} experts${e.locked ? "" : ", not locked"}`), e.drive > 0 && `; ${number(e.drive)} on the drive`] : m && "loading…";
+    const vramUnder = w ? (w.moved ? `${w.blocks - w.moved} of ${w.blocks} blocks` : "the whole model") : e ? `${number(e.vram)} experts` : m && "loading…";
+    const ramUnder = w ? (w.moved ? `${w.moved} of ${w.blocks} blocks` : w.held ? "the whole context" : "none of the model") : e ? [el("span", { class: e.locked ? "" : "bad" }, `${number(e.ram)} experts${e.locked ? "" : ", not locked"}`), e.drive > 0 && `; ${number(e.drive)} on the drive`] : m && "loading…";
     const gpu = [hw && "The GPU's load by the engine, as Task Manager counts it: its busiest part", said("VRAM", v),
+        w && `${w.moved ? `${w.blocks - w.moved} of the model's ${w.blocks} blocks` : "The whole model"}${w.drafts ? ", its draft model" : ""} and the keys and values of ${w.held ? "the last " : ""}${number(w.held ?? w.positions)} positions`,
         e && `${number(e.vram)} experts in VRAM${e.stay != null ? `, ${number(e.stay)} once the context is full` : ""}`, v?.positions && `The keys and values of ${number(v.positions)} positions${v.kv16 ? ", in 16 bits" : ""}`];
-    const cpu = [hw && "The CPU's load, all programs: the engine computes the experts RAM holds on it", said("RAM", r),
+    const cpu = [hw && says.cpu, said("RAM", r), w && ([w.moved && `${w.moved} of the model's ${w.blocks} blocks (${blocksGb(w)} GB), which the GPU reads there for every token`, w.held && `The keys and values of all ${number(w.positions)} positions, the older ones read there`].filter(Boolean).join("\n") || "The model lies in VRAM"),
         e && `${number(e.ram)} experts in RAM, ${e.locked ? "locked: Windows keeps them there" : "not locked: Windows may page them out"}`, e && (e.drive > 0 ? `${number(e.drive)} on the drive` : `None on the drive (room for ${number(e.room)})`)];
     const tiles = el("div", { class: "tiles" }, tile("gpu", "GPU", hw?.gpu, "VRAM", v, vramUnder, gpu), tile("cpu", "CPU", hw?.cpu, "RAM", r, ramUnder, cpu));
     if (!hw) return [tiles];
     const top = Math.max(0.1e9, ...hw.drive.filter(x => x != null)), now = hw.drive.at(-1);
-    return [tiles, el("div", { class: "hw-line drive", title: "The drives' reads, all programs: the engine reads there the experts neither VRAM nor RAM holds" },
+    return [tiles, el("div", { class: "hw-line drive", title: says.drive },
         el("b", {}, "Drive"), el("span", { class: "num" }, now == null ? "–" : rate(now)), plot("drive", hw.drive, top, hw.points))];
 }

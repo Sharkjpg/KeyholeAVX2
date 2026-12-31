@@ -33,6 +33,9 @@
 // take, which differ from file to file; `head`, the drafting head's own experts, with the bytes each takes of RAM (`slot`) and VRAM (`mean`); `score`, the
 // percent of the full model's score that the file keeps in its makers' own tests, not measured here (`released`: the file whose experts are the ones the makers
 // released, which has no such score); and `tps`, the tok/s it wrote on the reference PC over ordinary requests. Each has a line that says which PC it is for (`says`).
+// A file of a model without experts, Muse Glimmer's (app/fit/dense.mjs), has the bytes of VRAM that it takes for the model, what its passes write and what makes its
+// pictures (`whole`), for its draft model (`draft`), and for each position of its context (`position`); and the MB of each of its blocks, the first to the last (`blocks`),
+// of which the last ones lie in RAM on a card with less room. Each has a line that says which card it is for (`says`).
 import path from "node:path";
 
 const UNSLOTH = { repo: "unsloth/Qwen4-35B-A3B-GGUF", revision: "85a51187d937d87d799be9a10fa30732ee31432c" };
@@ -71,6 +74,8 @@ const EXACT = word => ({ word, name: "Exact" }), NEVER = word => ({ word, name: 
 const HEAD = "Writes a few tokens ahead, which the model checks in one pass: replies come faster, and exact mode's text stays the model's own. Optional.";
 const VISION = "Lets the model see the pictures attached to a message. Optional.";
 const SLOWER = "replies come slower", BLIND = "the model does not see pictures";
+/** ISTA-DASLab's files of Muse Glimmer 1.5 at the revision they were read at: the model's, its draft model's and its vision file, at the repository's root. */
+const MUSE = { repo: "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", revision: "910b6e20c9764098ef08b708df2e2be98a3c8394", folder: "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF" };
 
 export const MODELS = [
     {
@@ -336,6 +341,32 @@ export const MODELS = [
                     sizes: [[2023424, 1], [1925120, 3], [1826816, 6], [1728512, 8], [1630208, 1], [1605632, 2], [1531904, 1], [1507328, 2], [1433600, 1], [1384448, 2], [1310720, 1]] } },
         ],
     },
+    {
+        id: "muse-glimmer", name: "Muse-Glimmer-1.5-30B", short: "Muse Glimmer 1.5",
+        about: "By Meta: 28 billion weights, every one of them used for every token, in exact mode. So it belongs on the graphics card: one of 16 GB holds the 3-bit file with its draft model and a context of 131,072 tokens. What a card has no room for lies in RAM, a longer context first, and replies come slower the more of the model lies there.",
+        extras: [
+            { id: "dflash-Muse-Glimmer-1.5-30B-Q4_K", what: "the draft model", kind: "head", about: "Guesses the next few tokens, which the model checks in one pass: replies come faster, and the text stays the model's own. Optional.", lack: SLOWER, ...MUSE,
+                shards: [{ name: "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf", size: 1883988992, sha256: "0293c28e24edb27727b0609e0bcf26a19dc1b9b3d19bdf5f34274e08a0be1745" }] },
+            { id: "mmproj-Muse-Glimmer-1.5-30B-Q8_0", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, ...MUSE,
+                shards: [{ name: "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", size: 2055298080, sha256: "8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107" }] },
+        ],
+        files: [
+            // By their headers 52 blocks of width 6,656, their matrices in packings of their own; the embedding, 2.7 GB of each file, stays on the drive, where a token's row is read as it
+            // is needed. `whole`, `draft` and `position` by Windows' count of the engine's VRAM on the RX 7900 GRE behind a prompt and its reply: 13.27 GB of the first file
+            // and 11.69 of the second at a context of 32,768; 1.80 less without the draft model. `whole` has 0.22 GB more, which the first picture takes and
+            // which stay taken (13.31 GB before and 13.53 after it): counted without the vision file too. `blocks` by the packings of their matrices as the engine lays them out.
+            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS", ...MUSE, kind: "muse", says: "For a card of 16 GB, which holds all of it",
+                quant: "matrices IQ1_S to Q4_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", size: 12627774976, sha256: "744d7b43e7b256047920671588dc3e6ad6fb23b99f5cc68e512cfc856c620762" }],
+                modes: [EXACT("muse-glimmer-gsq-iq3xxs")], fit: { whole: 11.25e9, draft: 1.8e9, position: 13312,
+                    blocks: [177, 171, 149, 189, 188, 171, 193, 207, 143, 174, 181, 182, 170, 189, 182, 150, 180, 155, 200, 188, 191, 195, 206, 198, 218, 204, 192, 200, 190, 199, 198, 195, 201, 187, 189, 197, 181, 204, 174, 192, 191, 182, 175, 183, 207, 196, 184, 178, 176, 174, 184, 201] } },
+            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS", ...MUSE, kind: "muse", says: "For cards of 12 and 8 GB: less of it lies in RAM",
+                quant: "matrices IQ1_S to Q3_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf", size: 10989277440, sha256: "06ad2611f6118d314d478f52d9b99bc74e58e6185b6f7fe923e3d97ce81f9484" }],
+                modes: [EXACT("muse-glimmer-gsq-iq2xs")], fit: { whole: 9.68e9, draft: 1.8e9, position: 13312,
+                    blocks: [126, 170, 139, 149, 149, 138, 164, 151, 155, 165, 143, 147, 145, 152, 132, 141, 123, 142, 133, 145, 157, 176, 174, 156, 170, 184, 164, 168, 174, 188, 165, 157, 162, 157, 162, 172, 183, 185, 176, 163, 163, 171, 181, 164, 155, 157, 164, 158, 153, 144, 160, 170] } },
+        ],
+    },
 ];
 
 /** Every file and extra a download can bring, flat, each with its model's id; and every file with a mode, by its id. */
@@ -351,8 +382,9 @@ export const STARTS = KNOWN.filter(s => !s.file.checking);
  *  524,288: past 262,144 the keys no longer fit VRAM even in 16 bits, and the old ones go to RAM (KEYHOLE_KVRAM, exact;
  *  9.06 GB of the RAM for experts at 524,288; results/long-context.md, "Past 262,144 in the engine"). Not the 8-bit files,
  *  whose experts the drive serves in part already, and not the never-waiting mode, not tried with the old keys in RAM.
- *  NemoChonk-Nano takes 262,144, its engine's longest, in 32 bits at every length. Flash-Next's modes take 131,072. */
-export const longest = (file, mode) => (file.kind === "q35-4bit" && mode.name === "Exact" ? 524288 : file.kind.startsWith("flash") ? 131072 : 262144);
+ *  NemoChonk-Nano takes 262,144, its engine's longest, in 32 bits at every length. Flash-Next's modes take 131,072. Muse
+ *  Glimmer takes the 1,048,576 it was made for, as many of them as the card has the VRAM for. */
+export const longest = (file, mode) => (file.kind === "q35-4bit" && mode.name === "Exact" ? 524288 : file.kind === "muse" ? 1048576 : file.kind.startsWith("flash") ? 131072 : 262144);
 /** A file's address: its repository at the pinned revision, at its path there. */
 export const url = (item, shard) => `https://huggingface.co/${item.repo}/resolve/${item.revision}/${shard.at ?? shard.name}`;
 /** Where an item's shards go: its folder under the models' folder. */

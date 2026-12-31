@@ -17,7 +17,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CTX, PIECE, parse } from "../bench.mjs";
+import { detail } from "../bench/lines.mjs";
 import { TOKENS, testOf } from "../bench/tests.mjs";
+import { blocksIn } from "../bench/whole.mjs";
 import { KEYHOLE } from "../common.mjs";
 import { take } from "../engine/rig.mjs";
 import { STARTS } from "../models/catalog.mjs";
@@ -33,8 +35,8 @@ const NUMBERS = path.join(KEYHOLE, "app", "numbers.json"), RECORD = path.join(KE
 const sha = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 
 /** A file's short name (UD-IQ4_XS), and its model's before it. */
-const nameOf = word => (STARTS.find(s => s.word === word) ?? stop(`${word} is not a start of the app's`)).file.id.replace(/^Qwen4-35B-A3B-|^.*-Preview-/, "");
-const long = word => `${testOf(word).nemo ? "NemoChonk-Nano" : "Qwen4-35B-A3B"}, ${nameOf(word)}`;
+const nameOf = word => (STARTS.find(s => s.word === word) ?? stop(`${word} is not a start of the app's`)).file.id.replace(/^Qwen4-35B-A3B-|^.*-Preview-|^Muse-Glimmer-1\.5-30B-/, "");
+const long = word => `${testOf(word).nemo ? "NemoChonk-Nano" : testOf(word).blocks ? "Muse Glimmer 1.5" : "Qwen4-35B-A3B"}, ${nameOf(word)}`;
 words.forEach(nameOf);
 /** Each part of the test: its text, the tokens written behind it, its pieces' length (0: the engine's own) and how they are drawn. */
 const partOf = (word, kind) => { const t = testOf(word); return { writing: [t.code, TOKENS.written, 0, t.draw], tool: [t.tool, 32, PIECE, []], long: [t.long, 2, 0, []] }[kind]; };
@@ -70,10 +72,11 @@ for (const [s, word, kind] of legs) {
         text = fs.readFileSync(log, "utf8");
         if (code !== 0) stop(`${long(word)}, ${kind}: the engine ended with ${code}; ${log}`);
     }
-    const r = parse(text), rate = kind === "writing" ? r.written?.rate : r.prompt?.rate;
-    if (!rate || !r.vram) stop(`${log} does not say how fast it went`);
-    runs.push({ rate, vram: r.vram, pass: r.pass, prompt: r.prompt?.rate });
-    console.log(`${version} ${long(word)}, ${kind}: ${rate} tok/s, ${r.vram} experts in VRAM${kind === "writing" ? `, ${r.pass} tokens a pass` : ""} (${Math.round((Date.now() - since) / 1000)} s)`);
+    // What VRAM held of the model: so many of its experts, or of a model without experts so many of its blocks.
+    const { blocks } = testOf(word), r = parse(text), rate = kind === "writing" ? r.written?.rate : r.prompt?.rate, held = blocks ? { blocks: blocksIn(detail(text).load) } : { vram: r.vram };
+    if (!rate || !Object.values(held)[0]) stop(`${log} does not say how fast it went`);
+    runs.push({ rate, held, pass: r.pass, prompt: r.prompt?.rate });
+    console.log(`${version} ${long(word)}, ${kind}: ${rate} tok/s, ${blocks ? `${held.blocks} of ${blocks} blocks` : `${held.vram} experts`} in VRAM${kind === "writing" ? `, ${r.pass} tokens a pass` : ""} (${Math.round((Date.now() - since) / 1000)} s)`);
 }
 
 const two = x => x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), whole = x => Math.round(x).toLocaleString("en-US");
@@ -92,7 +95,7 @@ const best = runs => runs.reduce((a, b) => (b.rate > a.rate ? b : a));
 /** One line a file, as app/numbers.json is written by hand: in the place of the file's own, or behind the last. */
 let text = fs.readFileSync(NUMBERS, "utf8");
 for (const word of words) {
-    const g = got.now[word], w = best(g.writing), row = { name: nameOf(word), version: VERSION, date, writing: w.rate, pass: w.pass, prompt: w.prompt, vram: w.vram, tool: best(g.tool).rate, long: best(g.long).rate };
+    const g = got.now[word], w = best(g.writing), row = { name: nameOf(word), version: VERSION, date, writing: w.rate, pass: w.pass, prompt: w.prompt, ...w.held, tool: best(g.tool).rate, long: best(g.long).rate };
     const line = `"${word}": { ${Object.entries(row).map(([k, v]) => `"${k}": ${JSON.stringify(v)}`).join(", ")} }`, own = new RegExp(`"${word}": \\{ "name"[^}]*\\}`);
     text = own.test(text) ? text.replace(own, () => line) : text.replace(/ \}(\n    \},\n    "llamacpp")/, (all, rest) => ` },\n        ${line}${rest}`);
 }
@@ -102,7 +105,7 @@ fs.writeFileSync(NUMBERS, text);
 const rates = runs => runs.map(r => two(r.rate)).join(", ");
 const rows = words.flatMap(word => (before ? ["now", "before"] : ["now"]).map(s => {
     const g = got[s][word], w = best(g.writing);
-    return `| ${sides[s].version}${s === "before" ? `, beside ${VERSION}` : ""} | ${date} | ${nameOf(word)} | ${rates(g.writing)} | ${two(w.pass)} | ${whole(w.vram)} | ${two(w.prompt)} | – | ${rates(g.tool)} | ${rates(g.long)} | – |`;
+    return `| ${sides[s].version}${s === "before" ? `, beside ${VERSION}` : ""} | ${date} | ${testOf(word).blocks ? "Muse Glimmer's " : ""}${nameOf(word)} | ${rates(g.writing)} | ${two(w.pass)} | ${w.held.vram ? whole(w.held.vram) : "–"} | ${two(w.prompt)} | – | ${rates(g.tool)} | ${rates(g.long)} | – |`;
 }));
 const record = fs.readFileSync(RECORD, "utf8"), head = /(### Each release on its day\n[\s\S]*?\n\|---[^\n]*\n)/;
 if (!head.test(record)) stop(`${RECORD} has no table "Each release on its day": the numbers are in app/numbers.json, the rows are\n${rows.join("\n")}`);

@@ -11,9 +11,10 @@ use super::{messages, Api};
 use crate::gguf::{self, Gguf};
 use crate::json::Json;
 use crate::model::{pieces, Model, Picture, Stay};
-use crate::{mistral, qwen};
+use crate::{mistral, muse, qwen};
 use crate::sampling::{Penalties, Sampler, Sampling};
 use crate::tokenizer::Tokenizer;
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -117,7 +118,7 @@ pub(super) fn ask_for_json(body: &Json, chat: Format, messages: &mut Vec<Message
     let schema = own.get("schema").filter(|s| s.truthy());
     let asked = match (format.get("type").and_then(Json::str), schema) {
         (Some("text"), _) => return Ok(()),
-        _ if chat == Format::Mistral && mistral::schema(format).is_some() => return Ok(()),
+        _ if chat == Format::Mistral && mistral::schema(format).is_some() || chat == Format::Muse && muse::schema(format).is_some() => return Ok(()),
         (Some("json_object"), None) => format!("{asked} It is one JSON object."),
         (Some("json_object" | "json_schema"), schema) => {
             let of = own.get("description").and_then(Json::str).map_or(String::new(), |d| format!(" ({d})"));
@@ -162,11 +163,12 @@ pub(super) fn left_out(body: &Json, format: Format) -> Vec<&'static str> {
     let number = |key: &str| body.get(key).and_then(Json::number).is_some_and(|n| n != 0.0);
     out.extend(["thread", "mcp_servers", "logit_bias"].into_iter().filter(|key| body.get(key).is_some_and(Json::truthy)));
     out.extend(["frequency_penalty"].into_iter().filter(|key| number(key)));
-    // NemoChonk-Nano always thinks (`mistral::effort`).
-    let mute = format != Format::Mistral && effort(body) == Ok(Some("none"));
+    // NemoChonk-Nano always thinks (`mistral::effort`), and Muse Glimmer may where it has tools (`muse::effort`).
+    let thinks = format == Format::Mistral || format == Format::Muse && body.get("tools").is_some_and(Json::truthy);
+    let mute = !thinks && effort(body) == Ok(Some("none"));
     let repeats = |key: &&str| number(key) && body.get(key).and_then(Json::number) != Some(1.0);
     out.extend((mute && (number("presence_penalty") || ["repetition_penalty", "repeat_penalty"].iter().any(repeats))).then_some("a penalty, which acts on the thinking alone"));
-    out.extend((format == Format::Mistral && preserved(body) == Some(false)).then_some("preserve_thinking, which this model's format does not have"));
+    out.extend((format.template().is_none() && preserved(body) == Some(false)).then_some("preserve_thinking, which this model's format does not have"));
     out.extend(body.get("thinking").and_then(|t| t.get("budget_tokens")).map(|_| "thinking.budget_tokens"));
     out.extend(effort(body).err());
     out.dedup();
@@ -174,7 +176,7 @@ pub(super) fn left_out(body: &Json, format: Format) -> Vec<&'static str> {
 }
 
 /// The reasoning effort a request asks for, in the words that every template's own `effort` takes (`qwen::effort_in`,
-/// `mistral::effort`): `none` where it turns the thinking off, None where it says nothing of it. Programs say it in several
+/// `mistral::effort`, `muse::effort`): `none` where it turns the thinking off, None where it says nothing of it. Programs say it in several
 /// places, and either API takes them all: `reasoning_effort` (OpenAI's), `output_config.effort` (Anthropic's), `reasoning`
 /// {"effort", "enabled"} (OpenRouter's) and `chat_template_kwargs` {"reasoning_effort", "enable_thinking", "thinking"} (vLLM's and
 /// llama.cpp's), the first of them that is there; and `thinking` {"type": "disabled"} or `enable_thinking` false turn the
@@ -212,9 +214,9 @@ fn preserved(body: &Json) -> Option<bool> {
 }
 
 /// Whether the thinking of a conversation's earlier replies leaves its prompt: as the request says (`preserved`), else as the engine was
-/// started (KEYHOLE_PRESERVE_THINKING=0). Never in NemoChonk-Nano's format, whose template has no word for it.
+/// started (KEYHOLE_PRESERVE_THINKING=0). Never in NemoChonk-Nano's and Muse Glimmer's formats, whose templates have no word for it.
 pub(super) fn forgets(body: Option<&Json>, format: Format) -> bool {
-    format != Format::Mistral && !body.and_then(preserved).unwrap_or_else(|| !std::env::var("KEYHOLE_PRESERVE_THINKING").is_ok_and(|v| v == "0"))
+    format.template().is_some() && !body.and_then(preserved).unwrap_or_else(|| !std::env::var("KEYHOLE_PRESERVE_THINKING").is_ok_and(|v| v == "0"))
 }
 
 /// The person's last message, before which the replies have lost their thinking in the prompt of a request that `forgets`, as Qwen's templates have
@@ -232,12 +234,21 @@ pub(super) fn old(messages: &[Message], format: Format, body: &Json, beside: boo
     (0..messages.len()).rev().find(|&i| asks(i) && !(beside && i > 0 && messages[i - 1].role == Role::Tool))
 }
 
+/// The call that a tool's result answers (`Message::calls`), in the format whose template writes its tool's name, Muse Glimmer's: that of
+/// the tool that the result names, or of the one whose call has its id (`known`: the tools of the calls so far, by their ids). An id that no
+/// call has stands for the name, as the template has it. None where the result says neither, and in the other formats.
+pub(super) fn answered(format: Format, name: Option<&Json>, id: Option<&Json>, known: &HashMap<String, String>) -> Vec<Call> {
+    let word = |v: Option<&Json>| v.and_then(Json::str).filter(|w| !w.is_empty() && format == Format::Muse).map(str::to_string);
+    let name = word(name).or_else(|| word(id).map(|id| known.get(&id).cloned().unwrap_or(id)));
+    name.map(|name| Call { name, arguments: String::new() }).into_iter().collect()
+}
+
 /// The request's messages and tools, as `format` renders them; text parts joined by nothing, as the templates
 /// write them.
 fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>, Vec<Tool>), String> {
     let sep = "";
     let Some(Json::Array(list)) = body.get("messages").filter(|m| m.truthy()) else { return Err("\"messages\" must be a list of at least one message".into()) };
-    let mut messages = vec![];
+    let (mut messages, mut known) = (vec![], HashMap::new());
     for m in list {
         let role = match m.get("role").and_then(Json::str) {
             Some("system") => Role::System,
@@ -259,10 +270,16 @@ fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>, Vec<Tool>)
                         None | Some(Json::Null) => "{}".into(),
                         Some(a) => a.to_string(), // an object instead of its JSON text
                     };
+                    if let Some(id) = c.get("id").and_then(Json::str) {
+                        known.insert(id.to_string(), name.to_string());
+                    }
                     calls.push(Call { name: name.into(), arguments });
                 }
             }
             Some(_) => return Err("tool_calls must be a list".into()),
+        }
+        if role == Role::Tool {
+            calls = answered(format, m.get("name"), m.get("tool_call_id"), &known);
         }
         let reasoning = text(m.get("reasoning_content").or(m.get("reasoning")), sep)?;
         let (content, pictures) = content(m.get("content"), sep)?;

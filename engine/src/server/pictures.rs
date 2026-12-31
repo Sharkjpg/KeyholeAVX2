@@ -33,7 +33,8 @@ pub(super) struct Eyes {
 }
 
 /// Bytes of rows that stay from one request to the next, of the pictures that can be encoded again: a picture of NemoChonk-Nano's
-/// has 12 MB of them at 1,024 tokens, and thirty screenshots in a conversation 0.4 GB, on a PC whose RAM the experts fill.
+/// has 12 MB of them at 1,024 tokens, and thirty screenshots in a conversation 0.4 GB, on a PC whose RAM the experts fill. One of Muse Glimmer's
+/// has 27 MB.
 const ROWS: usize = 256_000_000;
 
 /// `Eyes::free`. On a PC of 32 GB whose experts have 21, 0.1 to 1 GB are free beside the usual programs.
@@ -52,7 +53,7 @@ fn short(pictures: usize, need: u64, free: Option<u64>, spare: u64) -> Option<St
 /// A picture of the last request: the hash of its bytes, its grid of tokens (nx, ny), and its rows, 4 bytes a number: 10 MB for a
 /// picture of Qwen4's at the cap. One that no read has come to yet, since the context held it already when the server
 /// first saw it (a chat taken back from the drive, saved.rs), has no rows, and what was kept of it (`Kind::hold`) in case one does.
-/// Of NemoChonk-Nano's pictures that stays beside the rows too, since those may be let go of (`Server::let_go`).
+/// Of NemoChonk-Nano's and Muse Glimmer's pictures that stays beside the rows too, since those may be let go of (`Server::let_go`).
 pub(super) struct Seen {
     hash: u64,
     grid: [usize; 2],
@@ -327,7 +328,7 @@ impl Server {
         };
         let kind = self.format.sees_by(file, d)?;
         if self.format.marks(&self.tok).is_none_or(|marks| marks.token != token) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "the model's picture token is not its vocabulary's <|image_pad|>: the model file does not take pictures as the engine gives them"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the model's picture token is not its vocabulary's: the model file does not take pictures as the engine gives them"));
         }
         let cap = cap.unwrap_or(kind.cap());
         self.eyes = Some(Eyes::new(file.to_path_buf(), kind, cap));
@@ -397,7 +398,7 @@ impl Server {
         }
         if !new.is_empty() {
             // Qwen4's encoder holds its weights and works in RAM that the experts leave anyway, so nothing is asked for it.
-            if let (Kind::Pixtral, Some((width, _))) = (kind, m.pictures()) {
+            if let Some((width, _)) = m.pictures().filter(|_| kind != Kind::Qwen) {
                 let need = new.iter().map(|&k| 4 * width * shape.rows(eyes.seen[k].grid)).sum::<usize>() as u64;
                 let mut lent = 0;
                 for _ in 0..ASKED {

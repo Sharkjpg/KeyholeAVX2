@@ -27,7 +27,7 @@ const WHOLE: f32 = 12582912.0;
 /// e^r for |r| <= ln 2 / 2, from r^7's factor down to r^2's.
 const EXP: [f32; 6] = [1.9875691500e-4, 1.3981999507e-3, 8.3334519073e-3, 4.1665795894e-2, 1.6666665459e-1, 5.0000001201e-1];
 /// tanh(u) for u < 0.625, from u^11's factor down to u^3's.
-const TANH: [f32; 5] = [-5.70498872745e-3, 2.06390887954e-2, -5.37397155531e-2, 1.33314422036e-1, -3.33332819422e-1];
+pub(crate) const TANH: [f32; 5] = [-5.70498872745e-3, 2.06390887954e-2, -5.37397155531e-2, 1.33314422036e-1, -3.33332819422e-1];
 /// ln((1 + s) / (1 - s)) = 2 s (1 + s^2 / 3 + s^4 / 5 + ...), from the last factor down to the first.
 const LOG: [f32; 7] = [1.0 / 15.0, 1.0 / 13.0, 1.0 / 11.0, 1.0 / 9.0, 1.0 / 7.0, 1.0 / 5.0, 1.0 / 3.0];
 /// The first guesses of 1/y and 1/sqrt(x) from their bits.

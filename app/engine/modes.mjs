@@ -29,6 +29,8 @@ export const FAMILIES = {
 };
 /** NemoChonk-Nano's warm-up: the experts its publisher's counts of use rank first, in the form of the two above. */
 const NEMO_WARM = "engine/fixtures/nemo-warm-1200.bin", NEMO = "NemoChonk-Nano-95B-A7B-Preview-GGUF";
+/** Muse Glimmer's draft model and its vision file, beside each of its files. */
+const MUSE_DRAFT = "dflash-Muse-Glimmer-1.5-30B-Q4_K", MUSE_EYES = "mmproj-Muse-Glimmer-1.5-30B-Q8_0";
 
 /** A start's word from a word, or from a file and a mode (its word, or its name: "Exact", "Never waiting"). */
 export function wordOf(choice) {
@@ -86,6 +88,12 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = [], exists = fs.e
         const head = path.join(models, NEMO, "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf");
         const drafts = env.KEYHOLE_HEAD !== "0" && wanted(head, "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0") ? ["--head", head] : [];
         args = [model, NEMO_WARM, "--ctx", ctx, "--ram-gb", ram(24), ...drafts, ...sees(path.join(models, NEMO, "mmproj-BF16.gguf"), "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16"), ...extra];
+    } else if (file.kind === "muse") {
+        // Muse Glimmer has no experts: nothing to warm up, no part for RAM and no share of the card to choose. Its engine refuses the flags of
+        // the others by their names. It drafts with its draft model where that is (KEYHOLE_HEAD=0: without), sees pictures through its vision file where that is,
+        // and parks conversations as every exact mode does (`parkVars`).
+        const draft = path.join(models, file.folder, `${MUSE_DRAFT}.gguf`), drafts = env.KEYHOLE_HEAD !== "0" && wanted(draft, MUSE_DRAFT) ? ["--head", draft] : [];
+        return { args: [model, "--ctx", ctx, ...drafts, ...sees(path.join(models, file.folder, `${MUSE_EYES}.gguf`), MUSE_EYES), ...extra], env: { KEYHOLE_SAMPLING: vars.KEYHOLE_SAMPLING, KEYHOLE_PARK: env.KEYHOLE_PARK ?? "2" }, used, without, faster };
     } else {
         // Qwen4-35B-A3B and its uncensored copy, as chat.sh's qwen4-35b words. The 8-bit files: 24 GB of RAM. The files whose
         // experts are in 4 or 5 bits (the one made from the 8-bit file, unsloth's UD files, results/files.md): the head's 4-bit

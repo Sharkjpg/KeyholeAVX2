@@ -218,7 +218,7 @@ impl Server {
             }
             Err(None) => return Ok(()), // the client has gone
         };
-        let turns: Own = &mut |before, m| own(&self.turns, &self.held, before, m);
+        let turns: Own = &mut |before, m| if self.format.parts() { self.own_turn(before, m) } else { own(&self.turns, &self.held, before, m) };
         match rendered(self.shed, self.edge, &mut |short| prompt(&self.tok, self.format, &b, &mut *turns, short)) {
             Ok(((p, ..), _, made)) => {
                 let mut count = vec![("input_tokens".to_string(), Json::from(p.len()))];

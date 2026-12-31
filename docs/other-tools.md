@@ -18,7 +18,7 @@ written by Keyhole, at your word, and taken out again the same way (below); ever
 | Whether it is up | `GET /health` (since 0.1.17): 503 with `{"status":"loading"}` while the model loads, then 200 with `{"status":"ok","busy":false}`, `busy` true while a request is with the model. It and `GET /v1/models` are answered while a reply is written |
 | A reply's length | a quarter of the context, as the launchers give Claude Code (`code.sh`): the rest is the prompt's |
 | The API key | none on this PC; where a program asks for one, any text. On another device, the key ("From another device on the network") |
-| Sampling | the model's own (temperature 1, top_p 0.95, top_k 20 for the Qwen models; temperature 1, min_p 0.005 for NemoChonk-Nano), whatever a program asks: the app and `chat.sh` set `KEYHOLE_SAMPLING=model` (below, VS Code) |
+| Sampling | the model's own (temperature 1, top_p 0.95, top_k 20 for the Qwen models; temperature 1, min_p 0.005 for NemoChonk-Nano; temperature 1, top_p 0.95, top_k 64 for Muse Glimmer), whatever a program asks: the app and `chat.sh` set `KEYHOLE_SAMPLING=model` (below, VS Code) |
 
 Below, `PORT`, `MODEL`, `CONTEXT` and `REPLY` stand for those values (on port 8080 at a context of 262,144 with
 UD-IQ4_XS: `8080`, `Qwen4-35B-A3B-UD-IQ4_XS`, `262144`, `65536`).
@@ -48,8 +48,8 @@ field that is not here is passed over.
 | `stream_options.include_usage` | | taken | The usage comes in a chunk of its own behind the last, with no choice. Without it, it is in the last chunk |
 | `reasoning_effort` | `output_config.effort` | taken | `none` (or `off`), `minimal`, `low`, `medium`, `high`, `xhigh` and `max`, each as the nearest of the model's own efforts ([modes.md](modes.md#effort-how-hard-a-reply-thinks)). Another word is answered at the model's default, and the log says so |
 | `reasoning` `{"effort": ...}`, `chat_template_kwargs` `{"reasoning_effort": ...}` | the same | taken | The same, where the field above is not there |
-| `preserve_thinking` `false`, alone or in `chat_template_kwargs` | the same | taken | The thinking of the replies before the person's last message leaves the prompt, as Qwen's own templates have it ([modes.md](modes.md#old-thinking)); `true` keeps it where the engine was started with `KEYHOLE_PRESERVE_THINKING=0`. NemoChonk-Nano's format has no such word and keeps it, which the log says |
-| `thinking` `{"type": "disabled"}`, `reasoning` `{"enabled": false}`, `enable_thinking` `false`, alone or in `chat_template_kwargs` | the same | taken | No thinking, whatever the effort. NemoChonk-Nano always thinks: its lowest effort |
+| `preserve_thinking` `false`, alone or in `chat_template_kwargs` | the same | taken | The thinking of the replies before the person's last message leaves the prompt, as Qwen's own templates have it ([modes.md](modes.md#old-thinking)); `true` keeps it where the engine was started with `KEYHOLE_PRESERVE_THINKING=0`. NemoChonk-Nano's and Muse Glimmer's formats have no such word and keep it, which the log says |
+| `thinking` `{"type": "disabled"}`, `reasoning` `{"enabled": false}`, `enable_thinking` `false`, alone or in `chat_template_kwargs` | the same | taken | No thinking, whatever the effort. NemoChonk-Nano always thinks: its lowest effort; so does Muse Glimmer where the request has tools |
 | `seed` | | taken | |
 | `temperature`, `top_p`, `top_k` | the same | taken, or not | Where `KEYHOLE_SAMPLING=model` is set, as the app and the launchers set it, the model's own hold whatever a request asks (above) |
 | `min_p` | the same | taken, or not | The same. A number from 0 (none) to 1: only the tokens that are at least this share as likely as the most likely one can be drawn, before the temperature. The drafting head then drafts without knowing the draws ahead, which can make writing slower (not measured) |
@@ -321,7 +321,7 @@ app/cli.mjs`), so that the process it holds is the one that serves.
 
 NAME is a file's name as `list` gives it, or its short name, the word that starts it ([modes.md](modes.md)), which says
 its mode too: `Qwen4-35B-A3B-UD-IQ4_XS` and `qwen4-35b-iq4xs` are one. For a person at a terminal the start that most of
-them share may be left out (`UD-IQ4_XS`, `iq4xs`); a program does best to give the whole name. `nemochonk` alone is the file of NemoChonk-Nano that suits this PC's VRAM and RAM
+them share may be left out (`UD-IQ4_XS`, `iq4xs`); a program does best to give the whole name. `nemochonk` alone is the file of NemoChonk-Nano, and `muse-glimmer` that of Muse Glimmer, that suits this PC's VRAM and RAM
 ([app.md](app.md#defaults-from-this-pc)), for `pull`, and for `serve` and `tune` the one of the model's files here that suits it best.
 
 `serve` and `tune` take **a model file of your own** too, by the name it has in the app under **Use own model**

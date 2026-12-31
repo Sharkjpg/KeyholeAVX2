@@ -152,6 +152,8 @@ pub fn isa(args: &[String]) {
     };
     let stage = naga::back::spv::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: "main".into() };
     let words = naga::back::spv::write_vec(&module, &info, &options, Some(&stage)).expect("SPIR-V");
+    // A kernel of the engine's own making (`precise::SDOT4`): as the engine gives it to the driver.
+    let words = if src.contains("fn sdot4_(") { keyhole_engine::precise::spirv(&src, &[], true).expect("a kernel of this engine") } else { words };
     // KBENCH_SPV=FILE: the kernel's SPIR-V into a file, for a compiler of another card, and nothing on this one.
     if let Some(file) = std::env::var_os("KBENCH_SPV") {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -178,7 +180,7 @@ pub fn isa(args: &[String]) {
         let extensions = [ash::amd::shader_info::NAME.as_ptr()];
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priorities)];
-        let mut zeroed = vk::PhysicalDeviceVulkan13Features::default().shader_zero_initialize_workgroup_memory(true).subgroup_size_control(true);
+        let mut zeroed = vk::PhysicalDeviceVulkan13Features::default().shader_zero_initialize_workgroup_memory(true).shader_integer_dot_product(true).subgroup_size_control(true);
         let device = instance.create_device(physical, &vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions).push_next(&mut zeroed), None).expect("a device with VK_AMD_shader_info");
         let shader = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None).expect("a shader module");
         let sets = [device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None).expect("a set's layout")];
@@ -281,7 +283,7 @@ impl Teller {
             let extensions = [name.as_ptr()];
             let priorities = [1.0f32];
             let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priorities)];
-            let mut zeroed = vk::PhysicalDeviceVulkan13Features::default().shader_zero_initialize_workgroup_memory(true);
+            let mut zeroed = vk::PhysicalDeviceVulkan13Features::default().shader_zero_initialize_workgroup_memory(true).shader_integer_dot_product(true);
             let mut told = vk::PhysicalDevicePipelineExecutablePropertiesFeaturesKHR::default().pipeline_executable_info(true);
             let device = instance.create_device(physical, &vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions).push_next(&mut zeroed).push_next(&mut told), None).ok()?;
             let tell = ash::khr::pipeline_executable_properties::Device::new(&instance, &device);
@@ -299,6 +301,7 @@ impl Teller {
         let options = naga::back::spv::Options { lang_version: (1, 0), bounds_check_policies: naga::proc::BoundsCheckPolicies { index: Unchecked, buffer: Unchecked, image_load: Unchecked, binding_array: Unchecked }, zero_initialize_workgroup_memory: naga::back::spv::ZeroInitializeWorkgroupMemoryMode::Native, ..Default::default() };
         let stage = naga::back::spv::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: "main".into() };
         let words = naga::back::spv::write_vec(&module, &info, &options, Some(&stage)).map_err(|e| e.to_string())?;
+        let words = if source.contains("fn sdot4_(") { keyhole_engine::precise::spirv(source, &[], true)? } else { words };
         let bindings: Vec<vk::DescriptorSetLayoutBinding> = module
             .global_variables
             .iter()
@@ -360,7 +363,7 @@ pub fn scan(dir: &std::path::Path) {
         let extensions = [ash::amd::shader_info::NAME.as_ptr()];
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priorities)];
-        let mut zeroed = vk::PhysicalDeviceVulkan13Features::default().shader_zero_initialize_workgroup_memory(true).subgroup_size_control(true);
+        let mut zeroed = vk::PhysicalDeviceVulkan13Features::default().shader_zero_initialize_workgroup_memory(true).shader_integer_dot_product(true).subgroup_size_control(true);
         let device = instance.create_device(physical, &vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions).push_next(&mut zeroed), None).expect("a device with VK_AMD_shader_info");
         let amd = ash::amd::shader_info::Device::new(&instance, &device);
         for line in list.lines() {

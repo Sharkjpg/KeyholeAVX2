@@ -40,9 +40,12 @@ export function scope(app, word, ctx = 0) {
 /** Whether a start of the mode `word` takes the setting. */
 export const takes = (item, word) => !item.only || item.only.words.includes(word);
 
+/** The words for a setting that is not set, where a model without experts has more than one number for it (`byWhole`), or "". */
+const ownWords = (item, at) => (F.dense(at.word) && item.byWhole) || "";
 /** The value a setting has when it is not set, as a number for its field: this PC's own (RAM, VRAM), what the server
  *  reckons from the context (the shed), the effort's own cap, or the setting's default. Null where only words say it. */
 function defaultOf(item, at) {
+    if (ownWords(item, at)) return null;
     if (item.key === "ramGb" || item.key === "vramGb") return at.auto[item.key] ?? null;
     if (item.key === "shedWhole") return at.ctxNow >= 131072 ? 4 : 2;
     if (item.key === "think") return F.EFFORTS.includes(at.s.effort) ? F.reply(at.ctxNow, F.effortOf(at.word, at.s.effort)) / 2 : null;
@@ -56,18 +59,18 @@ function defaultWords(item, at) {
     if (item.kind === "bool" || item.kind === "switches" || item.kind === "choice") return "";
     if (item.kind === "folder" || item.kind === "file") return item.by ?? "";
     const n = defaultOf(item, at);
-    return n != null ? `${shown(item, n)}${item.unit ? " " + item.unit : ""}` : item.by ?? shown(item, item.default);
+    return n != null || ownWords(item, at) ? `${ownWords(item, at) || shown(item, n)}${item.unit ? " " + item.unit : ""}` : item.by ?? shown(item, item.default);
 }
-const meta = (item, at) => [at.auto[item.key] != null ? `auto on this PC: ${at.auto[item.key]} ${item.unit ?? ""}`.trim() : item.by ? `default ${item.by}` : `default ${shown(item, item.default)}`,
+const meta = (item, at) => [at.auto[item.key] != null ? `auto on this PC: ${at.auto[item.key]} ${item.unit ?? ""}`.trim() : item.by ? `default ${item.by}` : `default ${ownWords(item, at) || shown(item, item.default)}`,
     item.min != null && `${shown(item, item.min)} to ${shown(item, item.max)}`].filter(Boolean).join("; ");
 /** What a setting does, then the starts that take it, its default and its range: the row's title and the line under it. */
 export function about(item, at) {
     const plain = WIDE.includes(item.kind) || item.kind === "choice" || item.kind === "bool";
-    return [(F.exactAlone(at.word) && item.saysAlone) || item.says, item.only?.says, !plain && meta(item, at).replace(/^./, c => c.toUpperCase()) + "."].filter(Boolean).join(" ");
+    return [(F.dense(at.word) && item.saysWhole) || (F.exactAlone(at.word) && item.saysAlone) || item.says, item.only?.says, !plain && meta(item, at).replace(/^./, c => c.toUpperCase()) + "."].filter(Boolean).join(" ");
 }
 
 function control(item, at) {
-    const value = at.s[item.key], named = { "data-name": item.key, "aria-label": item.label, "aria-describedby": "says-" + item.key };
+    const own = ownWords(item, at), value = own && !moved(at.s, item) ? null : at.s[item.key], named = { "data-name": item.key, "aria-label": item.label, "aria-describedby": "says-" + item.key };
     if (item.kind === "bool") return el("label", { class: "switch" }, el("input", { type: "checkbox", checked: !!value, ...named, onchange: e => set({ [item.key]: e.target.checked }) }),
         el("span", {}, item.words ? item.words[+!!value] : value ? "on" : "off"));
     if (item.kind === "choice") return [el("select", { ...named, onchange: e => set({ [item.key]: e.target.value }) }, item.choices.map(([v, words]) => el("option", { value: v, selected: v === value }, words))), unitOf(item)];
@@ -84,7 +87,7 @@ function control(item, at) {
     // The field always says its value: one not set shows the value it has then (this PC's, the server's reckoning, the
     // effort's cap, the default), dimmer, and words only where no number says it.
     const fallback = value == null ? defaultOf(item, at) : null;
-    return [el("input", { type: "number", ...named, class: fallback != null ? "is-default" : "", value: value ?? fallback ?? "", placeholder: fallback == null && value == null && item.by ? item.by : "",
+    return [el("input", { type: "number", ...named, class: fallback != null ? "is-default" : "", value: value ?? fallback ?? "", placeholder: fallback == null && value == null ? (own ? "auto" : item.by ?? "") : "",
         min: item.min, max: item.max, step: item.step ?? 1,
         onchange: e => set({ [item.key]: e.target.value === "" ? null : Number(e.target.value) }) }), unitOf(item)];
 }
@@ -102,12 +105,12 @@ function ramShort(at) {
         el("button", { type: "button", class: "link", "data-name": "ram-use", onclick: () => set({ ramGb: best }) }, `Use ${best} GB`));
 }
 /** Under the switch that keeps long chats ready: what a chat takes on the drive (the engine's own figures,
- *  results/long-context.md: Flash-Next's, NemoChonk-Nano's, and Qwen4-35B-A3B's by the bits of its context's keys and values,
- *  16 past 131,072 positions and 32 up to there), and what the ones kept take now. */
+ *  results/long-context.md and results/glimmer.md: Flash-Next's, NemoChonk-Nano's, Muse Glimmer's, and Qwen4-35B-A3B's by the bits of its
+ *  context's keys and values, 16 past 131,072 positions and 32 up to there), and what the ones kept take now. */
 function savedNote(at) {
     const { chats = 0, bytes = 0 } = at.app.saved ?? {}, own = at.word === "own" && at.s.own?.find(p => p.id === at.s.ownId)?.family;
     const of = id => (at.app.catalog ?? []).some(m => m.id === id && m.files.some(f => f.modes.some(x => x.word === at.word)));
-    const size = (own ? own === "Qwen3.8-Flash-Next" : of("flash-next")) ? "6" : of("nemochonk") ? "2.5" : at.ctxNow > 131072 ? "2.7" : "5";
+    const size = (own ? own === "Qwen3.8-Flash-Next" : of("flash-next")) ? "6" : of("nemochonk") ? "2.5" : of("muse-glimmer") ? "1.5" : at.ctxNow > 131072 ? "2.7" : "5";
     return el("p", { class: "setting-note plain", "data-name": "saved-note" }, `100,000 tokens ≈ ${size} GB on the drive.`,
         at.s.saved && ` Kept now: ${chats} chat${chats === 1 ? "" : "s"}, ${(bytes / 1e9).toFixed(1)} GB.`);
 }
@@ -119,7 +122,7 @@ function switches(list, known) {
     const name = el("select", { "aria-label": "The switch's name", "data-name": "switch-name" }, known.filter(k => !list.some(sw => sw.name === k.name)).map(k => el("option", { value: k.name }, k.name)));
     const value = el("input", { type: "text", "aria-label": "The switch's value", "data-name": "switch-value", placeholder: "value", maxLength: 200 });
     const says = el("span", { class: "setting-says shown", "aria-live": "polite" });
-    const tell = () => { const k = known.find(k => k.name === name.value); says.textContent = k ? (k.only ? `${k.only.says} ` : "") + k.says : ""; };
+    const tell = () => { const k = known.find(k => k.name === name.value); says.textContent = k ? (k.only?.says ? `${k.only.says} ` : "") + k.says : ""; };
     name.addEventListener("change", tell);
     tell();
     return el("span", { class: "switch-list" }, rows, known.length > list.length && el("span", { class: "switch-line" }, name, value,

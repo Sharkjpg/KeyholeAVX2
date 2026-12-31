@@ -8,9 +8,9 @@ below is needed for that. The release is made from a clone by `node app/release/
 how to check a downloaded release by its signature.
 
 This page takes a clone from `git clone` to the model answering in the Keyhole app (`Keyhole.cmd`), in its chat or in
-Claude Code, and says what the terminal's scripts read. The engine runs three models: Qwen4-35B-A3B, in several files of
-32 to 60 GB whose experts all fit VRAM and RAM, and two that read experts from the drive as they write, Qwen3.8-Flash-Next,
-102 GB in 4 bits, and NemoChonk-Nano, 53 GB. Each step gives the command, its cost where a record has it, and a check.
+Claude Code, and says what the terminal's scripts read. The engine runs four models: Qwen4-35B-A3B, in several files of
+32 to 60 GB whose experts all fit VRAM and RAM, two that read experts from the drive as they write, Qwen3.8-Flash-Next,
+102 GB in 4 bits, and NemoChonk-Nano, 53 GB, and Muse Glimmer 1.5, 11 or 13 GB, which has no experts and lies on the graphics card. Each step gives the command, its cost where a record has it, and a check.
 
 Words used below:
 
@@ -179,6 +179,23 @@ Which file is for which PC, the app says on its Models page ([app.md](app.md#def
 .venv/Scripts/hf download ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf --revision e91443894077fb5c48c426c242fe05e277bf9137 --local-dir models/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF
 ```
 
+### Muse Glimmer 1.5, for the `muse-glimmer-` words
+
+A model by Meta under Apache 2.0, in ISTA-DASLab's files. `muse-glimmer-gsq-iq3xxs` is for a card of 16 GB or more, `muse-glimmer-gsq-iq2xs` for one of 12 or 8 GB; the draft model and the vision file go with either and may be left out. For the second, `IQ2_XS` stands in the place of `IQ3_XXS`:
+
+```
+.venv/Scripts/hf download ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf --revision 910b6e20c9764098ef08b708df2e2be98a3c8394 --local-dir models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF
+```
+
+| File in `models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/` | Bytes |
+|---|---|
+| `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf` | 12,627,774,976 |
+| `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf` | 10,989,277,440 |
+| `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf`: the draft model, optional; the same text, written faster | 1,883,988,992 |
+| `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`: the vision file, optional: without it the model does not see pictures | 2,055,298,080 |
+
+Their SHA-256 are in [muse-glimmer.md](muse-glimmer.md#2-the-files). There is no warm-up file, for there are no experts. `keyhole-cli pull muse-glimmer` brings the file that suits this PC with both others.
+
 ### Write the large file anew, in order (worth a few minutes)
 
 Flash-Next reads experts from the drive as it writes, so its speed follows the rate at which the drive gives single
@@ -344,12 +361,12 @@ first group from its settings, and a terminal can set any.
 
 | Variable | Read by | What it does | Unset |
 |---|---|---|---|
-| `KEYHOLE_CTX` | `chat.sh`, the app | the context; 262,144 only for the Qwen4-35B-A3B words, 524,288 in the app only for their exact words of the files in 4 to 6 bits | `chat.sh` 32,768; the app's "auto" (below) |
+| `KEYHOLE_CTX` | `chat.sh`, the app | the context; 262,144 only for the Qwen4-35B-A3B words, 524,288 in the app only for their exact words of the files in 4 to 6 bits, and up to 1,048,576 for the `muse-glimmer-` words | `chat.sh` 32,768; the app's "auto" (below) |
 | `KEYHOLE_MODELS` | `chat.sh`, the app | the folder that holds the model folders | `models/` beside the scripts |
 | `KEYHOLE_ELSEWHERE` | the app, `keyhole-cli list` and `pull` | a folder's whole path: it is looked through for files Keyhole runs, beside the folders where Lemonade, LM Studio and Hugging Face's tools keep their models ([app.md](app.md#models)); `0`: none of them is | those three programs' folders |
 | `KEYHOLE_RAM_GB` | `chat.sh`, the app | the RAM locked for experts, in GB (`--ram-gb`): the most, where VRAM turns out to hold every expert ("The log says `RAM: VRAM holds every expert`", below) | `chat.sh`: 24; 16 for the 4- to 6-bit Qwen4-35B-A3B words, 17 for `qwen4-35b-q5kxl` and `qwen4-35b-q6kxl`, 21 for `qwen4-35b-q4km` and `qwen4-35b-q4kxl` past a context of 131,072 (results/files.md, "The XL files" and "A context of 262,144 with 16-bit keys"). The app: what it reckons for this PC ([app.md](app.md), "Defaults from this PC") |
 | `KEYHOLE_RAM_ROOMS=1` | `chat.sh`, the app | for a file with packings under 4 bits (the GSQ-RCO builds, UD-Q3_K_XL, UD-Q2_K_XL, UD-IQ2_XXS): RAM keeps each expert at its own size, and holds up to a half more of them; the first read after a load is slower ([quants.md](quants.md), "The files with packings under 4 bits") | `chat.sh`: whole slots; the app and `keyhole-cli` set it where whole slots of the start's RAM would not hold the experts VRAM lacks |
-| `KEYHOLE_HEAD=0` | `chat.sh`, the app | no drafting head: its VRAM goes to experts; exact modes write the same text slower | with it, where its file is |
+| `KEYHOLE_HEAD=0` | `chat.sh`, the app | no drafting head, and of Muse Glimmer no draft model: its VRAM goes to experts, or stays free; exact modes write the same text slower | with it, where its file is |
 | `KEYHOLE_VISION=0` | `chat.sh`, the app | served without the vision file: no pictures | with it, where its file is |
 | `KEYHOLE_OWN_MODEL`, `KEYHOLE_OWN_PLE`, `KEYHOLE_OWN_MTP`, `KEYHOLE_OWN_VISION`, `KEYHOLE_OWN_NAME`, `KEYHOLE_OWN_FAMILY` | `chat.sh` (the word `own`) | a model file of one's own of either family (a fine-tune): its GGUF file (its first part, where it is split); its n-gram (engram, PLE) table's file, which a fine-tune's file often leaves out (`--ple`); its drafting head, `default`, `off` or a head's file (`--mtp`, `--no-mtp`); a vision file; the model's id the server gives (`--name`); its family, `Qwen4-35B-A3B` or `Qwen3.8-Flash-Next` (its warm-up, RAM and switches). The app's "Use own model" ([app.md](app.md)) starts the same | `own` stops without the model's file; no table given apart; the head `default`; no pictures; the file's name; the family `keyhole-engine inspect` reads from the file |
 | `KEYHOLE_SPARE_GB` | the engine | the GPU memory the engine leaves free for other programs, in GB (below) | 0.5 in the engine; the scripts and the app set 0.6 |
@@ -363,9 +380,9 @@ first group from its settings, and a terminal can set any.
 | `KEYHOLE_LAN_AT` | the engine (`engine serve`), with `KEYHOLE_LAN_KEY` | this PC's addresses, separated by commas, that the network's other devices are let in on; a connection to another of its addresses is closed unread. The app sets it to the addresses of the home or office network, and gives the engine the new ones as they change ([other-tools.md](other-tools.md), "Which of this PC's addresses") | unset: every address of the PC |
 | `KEYHOLE_SHED` | `code.sh`, the app | the mark in tokens from which stale steps of a session's history leave the prompt (`engine serve --shed`); `0`: none | `0` |
 | `KEYHOLE_SHED_WHOLE` | `code.sh`, the app | how many of a session's last steps a shed leaves whole at most | 2; 4 at a context of 131,072 or more |
-| `KEYHOLE_PARK` | the engine (`engine serve`) | `N`: up to N conversations' contexts kept in RAM while another is served, each put back when its conversation returns, the same bits as a context never parked; with `KEYHOLE_KVRAM` (the exact Qwen4-35B-A3B words turn it on past a context of 131,072) its VRAM cache's slots and its RAM pools' blocks too; not with `--shed` or the never-waiting mode; some 50 KB of RAM a position (30 with `KEYHOLE_KV16`; NemoChonk-Nano 20.5, and 32 MB for each place it can go back to), and a park leaves 1.5 GB of RAM free ([results/long-context.md](../results/long-context.md#conversations-parked-in-ram-keyhole_parkn-off-in-the-engine-alone)). The launchers and the app set `2` for the exact words where nothing is shed; `0`: none | none in the engine alone: a second conversation overwrites the first's positions |
+| `KEYHOLE_PARK` | the engine (`engine serve`) | `N`: up to N conversations' contexts kept in RAM while another is served, each put back when its conversation returns, the same bits as a context never parked; with `KEYHOLE_KVRAM` (the exact Qwen4-35B-A3B words turn it on past a context of 131,072) its VRAM cache's slots and its RAM pools' blocks too; not with `--shed` or the never-waiting mode; some 50 KB of RAM a position (30 with `KEYHOLE_KV16`; NemoChonk-Nano 20.5, and 32 MB for each place it can go back to; Muse Glimmer 13.3, and 60 more for each of its last 8,192 positions), and a park leaves 1.5 GB of RAM free ([results/long-context.md](../results/long-context.md#conversations-parked-in-ram-keyhole_parkn-off-in-the-engine-alone)). The launchers and the app set `2` for the exact words where nothing is shed; `0`: none | none in the engine alone: a second conversation overwrites the first's positions |
 | `KEYHOLE_PARK_GB` | the engine | the most RAM all parked contexts take together, in GB | 8 |
-| `KEYHOLE_READ16` | the engine | `1`: Qwen4-35B-A3B's and NemoChonk-Nano's prompts are read in 16 bits on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, which is faster, an experiment ([modes.md](modes.md#faster-reading-experimental)); Qwen4-35B-A3B's then go in pieces of 1,280 unless `--batch` says otherwise. Another model or card: nothing changes, and the load says so | off |
+| `KEYHOLE_READ16` | the engine | `1`: Qwen4-35B-A3B's and NemoChonk-Nano's prompts are read in 16 bits on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, which is faster, an experiment ([modes.md](modes.md#faster-reading-experimental)); Qwen4-35B-A3B's then go in pieces of 1,280 unless `--batch` says otherwise. Muse Glimmer's are read in 8 bits, on any card. Another model or card: nothing changes, and the load says so | off |
 | `KEYHOLE_SAVED` | the engine (`engine serve`) | a folder in which what the engine has read of each long chat is kept, so that it goes on after a new start without being read again, the same bits ([results/long-context.md](../results/long-context.md#chats-kept-on-the-drive-keyhole_saveddir-off-unless-set)); for requests that name their chat (`keyhole_chat`, [other-tools.md](other-tools.md)), not with `--shed` or the never-waiting mode. The app sets it, with its setting **Keep long chats ready** ([app.md](app.md), "Long chats kept ready") | none is kept |
 | `KEYHOLE_SAVED_GB` | the engine, with `KEYHOLE_SAVED` | the most those chats take together, in GB; the ones used longest ago leave first. `0`: none is kept until `POST /keyhole/saved {"gb": N}` says otherwise | 20 |
 | `KEYHOLE_SAMPLING` | the engine (`engine serve`) | `model`: every request drawn at the model file's temperature, top_p, top_k and min_p, whatever it asks (the log says what a request asked for where it differs); `request`: as the request asks. A client that asks for nearly the most likely token at every step, as VS Code's Copilot does, makes a thinking model repeat itself without end ([other-tools.md](other-tools.md)) | `request` (the app and `chat.sh`: `model`) |
@@ -468,7 +485,7 @@ GPU ([results/placement.md](../results/placement.md#another-programs-gpu-memory-
 
 ### Tune for this card
 
-Which shape of a kernel is fastest differs by card and driver; every shape gives the same bits. A load takes, in order:
+Which shape of a kernel is fastest differs by card and driver; every shape gives the same bits. (Muse Glimmer's kernels have one shape, the same on every card: there is nothing to tune.) A load takes, in order:
 this card's tune of the model, if the tune file has one for its driver; else the built-in set of the card's family by
 its PCI device number (the RX 7900 GRE's, 0x744C, which the RX 7900 XT, XTX and the laptops' 7900M share; the RTX 3090's,
 0x2204: both as the PCI ID list `pci.ids` names them; the Radeon 890M's, 0x150E, for the files like those its tunes ran:
@@ -586,14 +603,26 @@ and `KEYHOLE_FIXED8`. `KEYHOLE_PARK`, `KEYHOLE_SAVED`,
 switches that set how the Qwen models' kernels run (the second table above) change nothing here. `keyhole-engine tune` takes it ([above](#tune-for-this-card));
 `KEYHOLE_PRODUCT_SHAPES` gives the shapes that it would find.
 
+### Muse Glimmer's flags
+
+`bash chat.sh muse-glimmer-gsq-iq3xxs` and `bash serve.sh muse-glimmer-gsq-iq3xxs` start it with a context of 32,768; `KEYHOLE_CTX` changes that, and `KEYHOLE_DRY=1` prints the command. The engine by itself:
+
+```
+keyhole-engine serve MODEL.gguf --ctx 131072 [--head DRAFT.gguf] [--vision MMPROJ.gguf [--picture-tokens N]] [--port N] [--name NAME]
+```
+
+It takes these flags and no others: `--ctx` (1 to 1,048,576), `--head` (the draft model: the same text, written faster) and `--twin` (the model on the CPU, slow, the same text); with `serve` also `--vision`, `--picture-tokens` (1,024 unless said), `--port` and `--name`; with `chat` also `--reasoning`,
+`--temperature`, `--top-p`, `--top-k`, `--seed`, `--tokens` and `--show-reasoning`. There is no warm-up file to name and no share of the card or of RAM to give: the load takes what is free and puts into RAM what the card has no room for. It leaves 0.6 GB of the card to other programs where it holds all of the model and more than 32,768 positions, and 0.3 GB elsewhere; or what `KEYHOLE_SPARE_GB` says, 0.3 at the least, which the scripts set to 0.6. On a GPU that shares the PC's RAM it leaves 2 GB of what is free to the system, and ends with a sentence that says so where that is too little. **A flag of the other models is refused** before anything loads, by its name, and so are the variables
+`KEYHOLE_LORA`, `KEYHOLE_MIX` and `KEYHOLE_FIXED8`. `KEYHOLE_READ16`, `KEYHOLE_PARK`, `KEYHOLE_SAVED`, `KEYHOLE_THINK`, `KEYHOLE_PRESENCE_PENALTY`, `KEYHOLE_REPETITION_PENALTY`, `KEYHOLE_SAMPLING`, `KEYHOLE_LAN_KEY` and `KEYHOLE_TURNS` work as for the others; the switches that set how the other models' kernels run change nothing here.
+
 ### Contexts
 
 [modes.md](modes.md), "Context", says what each context costs. The scripts' default is 32,768 tokens; the choices are
 32,768, 49,152, 65,536, 98,304 and 131,072, 262,144 for the words of Qwen4-35B-A3B and NemoChonk-Nano, and 524,288 for Qwen4-35B-A3B's exact words of the
-files in 4 to 6 bits (`app/settings.mjs`). The app's
+files in 4 to 6 bits (`app/settings.mjs`); Muse Glimmer's words take all of these and 1,048,576. The app's
 "auto" is the longest context whose full keys and values in 32 bits fit in 45% of the card, and for Qwen4-35B-A3B and
 NemoChonk-Nano within what the driver's budget leaves beside the model's other parts (49,152 and, by the file, 65,536 or 98,304 on an 8 GB card), never past 131,072
-(`app/fit.mjs`, `app/fit/nemochonk.mjs`). Claude Code's longest reply is a quarter of the context (`code.sh`).
+(`app/fit.mjs`, `app/fit/nemochonk.mjs`); for Muse Glimmer the longest that leaves the whole model in VRAM, never past 131,072 (`app/fit/dense.mjs`). Claude Code's longest reply is a quarter of the context (`code.sh`).
 
 ### The first minute
 

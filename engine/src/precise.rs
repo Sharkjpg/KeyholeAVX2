@@ -50,7 +50,49 @@ pub fn spirv(source: &str, constants: &[(&str, f64)], denormals: bool) -> Result
     };
     let stage = naga::back::spv::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: "main".into() };
     let words = naga::back::spv::write_vec(&module, &info, &options, Some(&stage)).map_err(|e| e.to_string())?;
+    let words = if source.contains("fn sdot4_(") { with_dots(words)? } else { words };
     Ok(marked(if denormals { with_denormals(words) } else { words }))
+}
+
+/// The products of four signed bytes with four, added to a sum, which this version of WGSL's reader has no word for: a kernel's text has this
+/// function, and in its SPIR-V every call of it becomes the operation (SPV_KHR_integer_dot_product), as long as the call. It is the one whose sum
+/// stops at 32 bits' ends, which no sum here comes near: of the one without a sum AMD's compiler makes the products and adds them up apart.
+pub const SDOT4: &str = "
+fn sdot4_(a: u32, b: u32, sum: i32) -> i32 { return bitcast<i32>((a ^ b) + 1561282369u) + sum; }
+";
+const SDOT4_MARK: u32 = 1561282369;
+
+fn with_dots(mut words: Vec<u32>) -> Result<Vec<u32>, String> {
+    const CONSTANT: u32 = 43;
+    const FUNCTION: u32 = 54;
+    const CALL: u32 = 57;
+    const SDOT: u32 = 4453;
+    let mark = instructions(&words).find(|&(at, op, len)| op == CONSTANT && len == 4 && words[at + 3] == SDOT4_MARK).map(|(at, ..)| words[at + 2]);
+    let mut function = None;
+    let mut now = 0;
+    for (at, op, len) in instructions(&words) {
+        if op == FUNCTION {
+            now = words[at + 2];
+        } else if op > FUNCTION && mark.is_some_and(|m| words[at + 1..at + len].contains(&m)) {
+            function = Some(now);
+        }
+    }
+    let function = function.ok_or("a kernel's sdot4_ is not to be found in its SPIR-V")?;
+    let calls: Vec<usize> = instructions(&words).filter(|&(at, op, len)| op == CALL && len == 7 && words[at + 3] == function).map(|(at, ..)| at).collect();
+    for at in calls {
+        let (a, b, sum) = (words[at + 4], words[at + 5], words[at + 6]);
+        words[at] = 7 << 16 | SDOT;
+        (words[at + 3], words[at + 4], words[at + 5], words[at + 6]) = (a, b, sum, 0); // packed vectors of 4x8 bits
+    }
+    let name: Vec<u32> = b"SPV_KHR_integer_dot_product\0".chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    let imports = instructions(&words).find(|(_, op, _)| [OP_EXT_INST_IMPORT, OP_MEMORY_MODEL].contains(op)).expect("every module has it").0;
+    let mut out = words[..5].to_vec();
+    out.extend([2 << 16 | OP_CAPABILITY, 6019, 2 << 16 | OP_CAPABILITY, 6018]);
+    out.extend_from_slice(&words[5..imports]);
+    out.push((1 + name.len() as u32) << 16 | OP_EXTENSION);
+    out.extend(name);
+    out.extend_from_slice(&words[imports..]);
+    Ok(out)
 }
 
 /// The instructions of a module: where each begins, its operation's number and its length in words.
@@ -246,7 +288,8 @@ pub mod tests {
             all.extend([by_expert::up(shape.moe, [weights; 2], by_expert::SHAPE), by_expert::down(shape.moe, [weights; 2], by_expert::SHAPE)]);
         }
         // And those that see pictures.
-        all.extend(crate::pixtral::encoder::kernels_of(&crate::pixtral::file::Sizes { width: 1024, heads: 16, hidden: 4096, out: 3072, blocks: 24, longest: 1540, eps: 1e-5, base: 1e4, mean: [0.5; 3], std: [0.5; 3] }));
+        all.extend(crate::pixtral::steps::kernels_of(&crate::pixtral::file::Sizes { width: 1024, heads: 16, hidden: 4096, out: 3072, blocks: 24, longest: 1540, eps: 1e-5, base: 1e4, mean: [0.5; 3], std: [0.5; 3] }));
+        all.extend(crate::glimmer_vision::kernels_of(&crate::glimmer_vision::Sizes { width: 1536, heads: 16, hidden: 8960, middle: 4096, out: 6656, blocks: 50, side: 32, eps: 1e-5 }));
         let mut seen = std::collections::HashSet::new();
         for k in all.iter().filter(|k| seen.insert(&k.name)) {
             assert_eq!(by_a_variable(&unroll(&k.text, &k.constants)), Vec::<String>::new(), "{}", k.name);

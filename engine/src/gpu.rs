@@ -642,6 +642,11 @@ mod registers_tests {
     }
 }
 
+/// KEYHOLE_SPARE_GB, where it is set to a number: the VRAM that a load is to leave free for other programs, in bytes.
+pub fn spare_asked() -> Option<f64> {
+    std::env::var("KEYHOLE_SPARE_GB").ok().and_then(|v| v.parse::<f64>().ok()).filter(|gb| gb.is_finite() && *gb >= 0.0).map(|gb| gb * 1e9)
+}
+
 /// Whether the engine asks `adapter`'s device for subgroup operations, for the kernels that pass values among a
 /// subgroup's threads (kquant_wide.rs, step_shapes.rs). With the feature on, wgpu leaves every kernel's subgroup size to
 /// the driver, which may then choose another than it does without: so they are on where it has one size alone, NVIDIA's
@@ -678,6 +683,32 @@ fn seen_by_cpu(vendor: u32, least: u32, asked: Option<&str>) -> vk::PipelineStag
 pub fn wave_of(adapter: &wgpu::Adapter) -> u32 {
     let limits = adapter.limits();
     if subgroups_of(adapter) && limits.min_subgroup_size == limits.max_subgroup_size { limits.min_subgroup_size } else { 0 }
+}
+
+/// A buffer in VRAM on memory of exactly its size, given back when it is dropped (`Gpu::try_owned`).
+pub struct Owned {
+    buffer: Option<wgpu::Buffer>,
+    memory: vk::DeviceMemory,
+    device: wgpu::Device,
+    raw: ash::Device,
+}
+
+impl std::ops::Deref for Owned {
+    type Target = wgpu::Buffer;
+
+    fn deref(&self) -> &wgpu::Buffer {
+        self.buffer.as_ref().expect("the buffer, until it is dropped")
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // wgpu destroys the buffer once no work under way uses it, and nothing stands on its memory then.
+        drop(self.buffer.take());
+        self.device.poll(wgpu::Maintain::Wait);
+        // Safety: as said, and no one else has the memory.
+        unsafe { self.raw.free_memory(self.memory, None) };
+    }
 }
 
 impl Gpu {
@@ -747,6 +778,8 @@ impl Gpu {
                 let a = a?;
                 let uncached = a.physical_device_capabilities().supports_extension(coherent);
                 let imports = a.physical_device_capabilities().supports_extension(host);
+                // Products of four signed bytes and their sum in one operation (`precise::SDOT4`).
+                let dots = a.physical_device_capabilities().supports_extension(ash::khr::shader_integer_dot_product::NAME);
                 let mma = units && mma::offered(a.shared_instance().entry(), a.shared_instance().raw_instance(), a.raw_physical_device());
                 let mut extensions = a.required_device_extensions(descriptor.required_features);
                 if uncached {
@@ -754,6 +787,9 @@ impl Gpu {
                 }
                 if imports {
                     extensions.push(host);
+                }
+                if dots {
+                    extensions.push(ash::khr::shader_integer_dot_product::NAME);
                 }
                 if mma {
                     extensions.push(ash::khr::cooperative_matrix::NAME);
@@ -780,7 +816,11 @@ impl Gpu {
                 // The units' kernels of NVIDIA's arrangement in Vulkan's memory model, where KEYHOLE_MMA_MODEL=vulkan asks for it (mma::vulkan_model).
                 let mut model = vk::PhysicalDeviceVulkanMemoryModelFeatures::default().vulkan_memory_model(true);
                 let (mut ranked, mut pageable) = (vk::PhysicalDeviceMemoryPriorityFeaturesEXT::default().memory_priority(true), vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT::default().pageable_device_local_memory(true));
+                let mut bytes = vk::PhysicalDeviceShaderIntegerDotProductFeatures::default().shader_integer_dot_product(true);
                 let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&families).enabled_extension_names(&names);
+                if dots {
+                    info = info.push_next(&mut bytes);
+                }
                 if uncached {
                     info = info.push_next(&mut on);
                 }
@@ -1099,6 +1139,24 @@ impl Gpu {
         Some((free.map_or(budget, |free| budget.min(used + free)), used))
     }
 
+    /// Whether the driver offers products of four signed bytes and their sum in one operation (`precise::SDOT4`): the device then has it.
+    pub fn dots(&self) -> bool {
+        let offered = unsafe { self.instance.enumerate_device_extension_properties(self.physical) }.unwrap_or_default();
+        offered.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::khr::shader_integer_dot_product::NAME))
+    }
+
+    /// The VRAM that is free by the system's own count of what every program holds, and never more than the budget leaves: for a load that has to lie
+    /// in VRAM whole. On an RX 7900 GRE beside 1.2 GB of other programs' the budget left 16.29 GB, and a load of 15.9 found no room.
+    pub fn vram_unheld(&self) -> Option<u64> {
+        let free = self.vram_free()?;
+        let held = match &self.held {
+            Some(held) => held.bytes(),
+            None => Held::new(&self.instance, self.physical).and_then(|held| held.bytes()),
+        };
+        let keeps = if cfg!(windows) { WINDOWS_KEEPS } else { 0 };
+        Some(held.map_or(free, |held| free.min(self.vram_size().saturating_sub(keeps + held))))
+    }
+
     /// `vram` as the driver tells it.
     pub fn vram_by_driver(&self) -> Option<(u64, u64)> {
         if !self.budget {
@@ -1293,6 +1351,14 @@ impl Gpu {
     #[track_caller]
     pub fn try_storage(&self, bytes: u64, wait: Duration) -> Option<wgpu::Buffer> {
         self.try_buffer(bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC, wait)
+    }
+
+    /// `try_storage`'s buffer on memory of exactly its size (`vram_raw`), where wgpu's allocator gives one under 32 MiB the next power of two:
+    /// the ten buffers of a picture's encoder took 286 MB for their 186.
+    #[track_caller]
+    pub fn try_owned(&self, bytes: u64, wait: Duration) -> Option<Owned> {
+        let (buffer, _, memory) = self.within(bytes, wait, std::panic::Location::caller(), || self.vram_raw(bytes.max(4))).ok()?;
+        Some(Owned { buffer: Some(buffer), memory, device: self.device.clone(), raw: self.raw.clone() })
     }
 
     /// `weights`' buffer, or None (`try_buffer`).
@@ -2211,6 +2277,21 @@ pub unsafe fn landed(last: *const u8) {
 #[cfg(test)]
 mod mapped_tests {
     use super::*;
+
+    /// The memory of an `Owned` buffer is the card's again once it is dropped, though the GPU was still to write it then. By this process's use of VRAM, which other tests
+    /// have a part in: eight buffers that stayed would be 2.4 GB of it.
+    #[test]
+    fn owned_memory_comes_back() {
+        let Some(gpu) = Gpu::of_a_test() else { return };
+        let Some((_, before)) = gpu.vram_by_driver() else { return };
+        for _ in 0..8 {
+            let buffer = gpu.try_owned(300_000_000, WAIT).expect("300 MB of VRAM");
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(&buffer, 0, None);
+            gpu.submit([encoder.finish()]);
+        }
+        assert!(gpu.vram_by_driver().unwrap().1 < before + 1_200_000_000);
+    }
 
     /// What the CPU writes at once into VRAM that it was just given stays there, however long the GPU has been kept from its work.
     #[test]

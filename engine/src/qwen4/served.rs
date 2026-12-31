@@ -28,6 +28,7 @@ impl Model for Qwen4 {
     fn checkpoints_ahead(&mut self) -> u64 { Qwen4::checkpoints_ahead(self) }
     fn drawing(&mut self, sampled: Option<bool>, draws: Option<Draws>) { (self.sampled, self.draws) = (sampled, draws) }
     fn looking(&mut self, _reach: Option<f64>) {} // the draws of `drawing` say which logits it sends (few.rs)
+    fn weighing(&mut self, _most: Option<usize>) {} // as `looking`
     fn has_head(&self) -> bool { Qwen4::has_head(self) }
     fn kvram_report(&self) -> Option<String> { Qwen4::kvram_report(self) }
 

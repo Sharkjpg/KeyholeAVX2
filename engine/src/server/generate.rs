@@ -245,11 +245,16 @@ impl Server {
         // And where a token picked would begin a call, the most likely other one of its row is written. That one does not end a
         // reply that has given no answer yet: a program asks so for a text, such as a chat's summary, and got none.
         let (call, stops) = (self.format.call_token(&self.tok), self.format.stops(&self.tok));
-        let uncalled = |next: u32, row: Row, answer: &Answer| match never && next == call {
-            true => row.most_likely_but(&[&[call][..], if answer.content.is_empty() { &stops[..] } else { &[] }].concat()).unwrap_or(stops[0]),
+        let uncalled = |next: u32, row: Row, answer: &Answer| match never && Some(next) == call {
+            true => row.most_likely_but(&[&[next][..], if answer.content.is_empty() { &stops[..] } else { &[] }].concat()).unwrap_or(stops[0]),
             false => next,
         };
+        // In a format whose messages say whom they are for, a header is held to those that the request leaves (`muse::Recipients`).
+        let mut recipients = self.format.recipients(&self.tok, &prompt, &tools, never, &mut calls.must);
         let mut next = uncalled(sampler.pick(&logits), Row { logits: &logits, few: None }, &answer);
+        if let Some(r) = &mut recipients {
+            next = r.next(next, true, Row { logits: &logits, few: None });
+        }
         // Tokens the server writes in the model's place, the next first.
         let mut forced: Vec<u32> = vec![];
         let mut reader = self.format.reader(&self.tok, &tools, &prompt);
@@ -395,9 +400,12 @@ impl Server {
                 let (began, before, at, mut these) = (kind, written, Instant::now(), [0usize; 3]);
                 // How sure the head must be follows what is drawn. The draws ahead, where every token of the pass is drawn
                 // (none is forced): the pass's guess of the next one is then the draw itself (`Model::drawing`). Not where
-                // a call's beginning gives way to another token (`uncalled`), which may be none of the few a draw weighs.
-                self.m.drawing((!greedy).then_some(began == 2), if forced.is_empty() && !never { sampler.draws() } else { None });
-                self.m.looking(if never { None } else { sampler.reach() }); // `uncalled` asks for another token than the best, wherever that one stands
+                // a call's beginning gives way to another token (`uncalled`), which may be none of the few a draw weighs, or a header's
+                // token to one that leads to whom it may be for (`recipients`).
+                let other = never || recipients.as_ref().is_some_and(|r| r.holds());
+                self.m.drawing((!greedy).then_some(began == 2), if forced.is_empty() && !other { sampler.draws() } else { None });
+                self.m.looking(if other { None } else { sampler.reach() }); // `uncalled` asks for another token than the best, wherever that one stands
+                self.m.weighing(if other { None } else { sampler.most() });
                 let penalizes = sampler.penalizes(); // by the draws the pass was told
                 let mut followed = false; // a forced token written in this pass
                 self.m.write(next, &mut |row, decided| {
@@ -420,6 +428,9 @@ impl Server {
                     // those behind the thinking's end, where penalties act no more that the pass was told of.
                     followed |= !drawn || sampler.penalizes() != penalizes;
                     next = uncalled(decided.filter(|_| !followed).unwrap_or(next), row, &answer);
+                    if let Some(r) = &mut recipients {
+                        next = r.next(next, drawn, row);
+                    }
                     first = best == next;
                     finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler);
                     (next, finish.is_none())

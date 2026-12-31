@@ -55,7 +55,7 @@ struct Reader {
     got: io::Result<Vec<u8>>,
 }
 
-pub(super) struct Embedding {
+pub(crate) struct Embedding {
     readers: Vec<Mutex<Reader>>,
     /// Where in the file the table begins, its rows, and a row's bytes there.
     at: u64,
@@ -74,14 +74,14 @@ pub(super) struct Embedding {
 
 impl Embedding {
     /// Of a table in Q8_0 or BF16.
-    pub(super) fn open(table: &gguf::Tensor) -> io::Result<Embedding> {
+    pub(crate) fn open(table: &gguf::Tensor) -> io::Result<Embedding> {
         let reader = || -> io::Result<_> { Ok(Mutex::new(Reader { file: crate::store::open_unbuffered(&table.file)?, pages: Pages::default(), got: Ok(vec![]) })) };
         let count = table.dims[1] as usize;
         Ok(Embedding { readers: (0..READERS).map(|_| reader()).collect::<io::Result<_>>()?, at: table.offset, count, row: table.bytes() / count, halves: table.typ == BF16, place: HashMap::new(), token: vec![], used: vec![], rows: vec![], hand: 0, kept: KEPT })
     }
 
     /// The tokens' rows as f32, one behind another, into `out`. An error leaves what is kept as it was.
-    pub(super) fn rows(&mut self, tokens: &[u32], out: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn rows(&mut self, tokens: &[u32], out: &mut [u8]) -> io::Result<()> {
         assert!(tokens.iter().all(|&t| (t as usize) < self.count), "a token of the vocabulary");
         let mut fresh: Vec<u32> = tokens.iter().copied().filter(|t| !self.place.contains_key(t)).collect();
         fresh.sort_unstable();

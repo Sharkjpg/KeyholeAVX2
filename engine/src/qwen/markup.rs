@@ -33,7 +33,7 @@ fn types(schema: &Json) -> Vec<&str> {
 /// declare, or declares without a type, may be anything. llama.cpp holds the model to JSON with a grammar;
 /// here nothing does, and the model writes Python's True, False and None at times (Qwen3.8-27B was seen to):
 /// they are read as JSON's.
-pub(super) fn value(text: &str, schema: Option<&Json>) -> Json {
+pub(crate) fn value(text: &str, schema: Option<&Json>) -> Json {
     let allowed = schema.map(types).unwrap_or_default();
     if allowed.is_empty() || allowed.iter().any(|&t| t != "string") {
         let json = match text {
@@ -61,7 +61,7 @@ pub(super) fn value(text: &str, schema: Option<&Json>) -> Json {
 
 /// Whether a parameter's value goes out as a JSON string whatever the model writes (`value`): its schema
 /// allows strings and nothing else.
-pub(super) fn string_only(schema: Option<&Json>) -> bool {
+pub(crate) fn string_only(schema: Option<&Json>) -> bool {
     let allowed = schema.map(types).unwrap_or_default();
     !allowed.is_empty() && allowed.iter().all(|&t| t == "string")
 }

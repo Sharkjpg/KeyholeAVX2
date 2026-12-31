@@ -116,10 +116,10 @@ export function fitMark(f) {
     return null;
 }
 
-/** The records' tags of a file among those that fit this PC: the fastest, and the nearest the 8-bit file's output; and of NemoChonk-Nano's
- *  files the one to begin with here and the fastest (app/fit/picks.mjs). */
+/** The records' tags of a file among those that fit this PC: the fastest, and the nearest the 8-bit file's output; and of the models with picks
+ *  of their own, NemoChonk-Nano and Muse Glimmer, the file to begin with here and the fastest (app/fit/picks.mjs). */
 export const tagsOf = (fits, id) => [
-    Object.values(fits?.picks ?? {}).filter(p => p.begin === id && !p.least.length).map(p => el("span", { class: "tag good", title: p.keeps ? "Of the files that this PC holds, the fastest that keeps 99% or more of the full model's score, by its makers' tests" : "This PC holds no file that keeps 99% of the full model's score: this one is the best of those it holds, by its makers' tests" }, "best for this PC")),
-    Object.values(fits?.picks ?? {}).some(p => p.fastest === id) && el("span", { class: "tag good", title: "Of the files that this PC holds, the one that wrote fastest on the reference PC" }, "fastest"),
+    Object.values(fits?.picks ?? {}).filter(p => p.begin === id && !p.least.length).map(p => el("span", { class: "tag good", title: "slower" in p ? "Of this model's files, the one with the least in RAM on this PC, and of those the largest" : p.keeps ? "Of the files that this PC holds, the fastest that keeps 99% or more of the full model's score, by its makers' tests" : "This PC holds no file that keeps 99% of the full model's score: this one is the best of those it holds, by its makers' tests" }, "best for this PC")),
+    Object.values(fits?.picks ?? {}).some(p => p.fastest === id && !("slower" in p)) && el("span", { class: "tag good", title: "Of the files that this PC holds, the one that wrote fastest on the reference PC" }, "fastest"), // of Muse Glimmer's it is always the best for this PC too
     fits?.fastest === id && el("span", { class: "tag good", title: "Of the files that fit this PC, the one that wrote the same reply fastest (results/files.md, like for like)" }, "fastest"),
     fits?.nearest === id && el("span", { class: "tag good", title: "Of the files that fit this PC, the one whose output is nearest the 8-bit file's (results/files.md, the KL on a code reply)" }, "nearest the 8-bit file")];

@@ -236,6 +236,15 @@ try {
     // An engine that ends by itself: status 1, and what to do after the engine's own words.
     [code, out, err] = await whole(["serve", IQ4], { FAKE_END_MS: "100" });
     assert.ok(code === 1 && out.includes("Error: the device was lost") && err.endsWith(`the engine ended by itself, with status 1: its last lines above say why, and "What can go wrong" in docs/setup.md what to do\n`), `${code}: ${out}${err}`);
+    // A model without experts whose context is longer than the card holds: the RAM it takes and the length past which a chat slows down faster are said before the
+    // engine's lines, by what other programs hold of the card: the scripted engine's 0.84 GB, or, while an engine runs on this PC, 1.2 GB in their place.
+    const muse = "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS", home = "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", draft = "dflash-Muse-Glimmer-1.5-30B-Q4_K";
+    sparse(folder, { [`${home}/${muse}.gguf`]: 12627774976, [`${home}/${draft}.gguf`]: 1883988992 });
+    [code, out, err] = await whole(["serve", "muse-glimmer", "--ctx", "262144"], { FAKE_END_MS: "100" });
+    assert.match(err, new RegExp(`^${muse}: the older part of this context lies in RAM, which takes 3\\.5 GB: a chat slows down faster past (?:155,648|131,072) tokens\n`));
+    const long = JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1));
+    assert.deepEqual([code, long.args.slice(1), long.env.KEYHOLE_PARK, long.env.KEYHOLE_RAM_GB], [1, ["--ctx", "262144", "--head", path.join(folder, home, `${draft}.gguf`), "--port", String(port), "--ctx", "262144"], "2", undefined]);
+    fs.rmSync(path.join(folder, home), { recursive: true });
     // For a program (docs/other-tools.md, "A serve, as JSON lines"): its lines alone on standard output, the engine's on
     // standard error; when the model is loaded; the key of --lan in them and nowhere else; its end as asked, here through
     // the engine's stop file as `keyhole-cli stop` asks it, or by itself with the engine's words. Without a name, the file

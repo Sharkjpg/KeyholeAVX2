@@ -8,11 +8,13 @@ import { el } from "../ui/dom.js";
 import { gb, getWords, itemOf, making, nameOf, usable } from "./files.js";
 import { shortWords } from "./models-picks.js";
 import { bar, distance, distanceWords, nearness, scoreShare, scored, short } from "./models-shared.js";
+import { isWhole, vramCell } from "./whole.js";
 
 const OWN = "The KL of the file's output from the 8-bit file's, on a code reply (results/files.md): less is nearer";
 const THEIRS = "The mean KL from the model's BF16 parent, as its publisher's card gives it (llama.cpp, WikiText-2): another yardstick than the distance from an 8-bit file";
 const SCORE = "The makers' own score of the file, the average of five benchmarks as a share of the full model's: not measured by Keyhole. The file whose experts are as the makers released them has none";
 const RAM = "The RAM a start locks for the experts that VRAM does not hold once the context is full, and what of them would be read from the drive";
+const VRAM = "The VRAM that a start takes for the model, its draft model and its context, of all that this PC's card has";
 
 /** A file's state in a word or two, for its row, with Download, Use it or Make where that is what it waits for. */
 function brief(app, m, entry, item, on) {
@@ -67,7 +69,8 @@ function nearCell(entry) {
  *  `on`: `show(id)`, `sort(key)`, `get(id)` (a download), `make(id)`. */
 export function table(app, m, ui, on) {
     const by = app.fits?.byFile ?? {}, scores = m.files.some(scored), picks = app.fits?.picks?.[m.id], theirs = !m.files.some(e => e.fit?.kl != null) && m.files.some(e => e.fit?.kld != null);
-    const value = { size: e => itemOf(app, e.id)?.size ?? 0, near: e => (scored(e) ? 100 - (e.fit.score ?? 100) : distance(e)?.is ?? Infinity), ram: e => by[e.id]?.need ?? Infinity };
+    const inVram = m.files.some(e => isWhole(e.fit)), nears = scores || m.files.some(distance); // a model without experts; whether a file's nearness is known at all
+    const value = { size: e => itemOf(app, e.id)?.size ?? 0, near: e => (scored(e) ? 100 - (e.fit.score ?? 100) : distance(e)?.is ?? Infinity), ram: e => (isWhole(by[e.id]) ? by[e.id].whole : by[e.id]?.need ?? Infinity) };
     // One scale for every row's bar, so that the bars compare: the most a file of this model takes here of RAM and the
     // drive, or the RAM this PC leaves the engine, whichever is more.
     const whole = Math.max(1, ...m.files.map(e => by[e.id]).filter(f => f?.fits != null && !(f.more > 0) && !(f.short > 0)).map(f => (f.fits ? Math.max(f.room, f.ram) : f.ram + f.drive)));
@@ -84,14 +87,14 @@ export function table(app, m, ui, on) {
                     picks?.begin === entry.id && !picks.least.length && el("span", { class: "tag good" }, "best here"), picks?.fastest === entry.id && el("span", { class: "tag good" }, "fastest")), el("span", { class: "file-says" }, entry.says)) : el("b", {}, short(m, entry.id)),
                 app.fits?.fastest === entry.id && el("span", { class: "tag good" }, "fastest"), app.fits?.nearest === entry.id && el("span", { class: "tag good" }, "nearest 8-bit"))),
             el("td", { class: "file-size num" }, gb(item?.size ?? 0)),
-            el("td", { class: "file-near" }, nearCell(entry)),
-            el("td", { class: "file-fit" }, ramCell(by[entry.id], whole)),
+            nears && el("td", { class: "file-near" }, nearCell(entry)),
+            el("td", { class: "file-fit" }, inVram ? vramCell(by[entry.id] ?? {}, app.pc?.gpu) : ramCell(by[entry.id], whole)),
             el("td", { class: "file-do" }, brief(app, m, entry, item, on)));
     };
     return el("div", { class: "files-wrap" },
         el("table", { class: "mfiles" },
             el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "File"), sorted("size", "Size", "Sort by the size on the drive", "to-right"),
-                sorted("near", scores ? "Score kept" : theirs ? "From BF16" : "From 8-bit", scores ? SCORE : theirs ? THEIRS : OWN), sorted("ram", "RAM on this PC", RAM), el("th", { scope: "col", class: "to-right" }, "State"))),
+                nears && sorted("near", scores ? "Score kept" : theirs ? "From BF16" : "From 8-bit", scores ? SCORE : theirs ? THEIRS : OWN), inVram ? sorted("ram", "VRAM on this PC", VRAM) : sorted("ram", "RAM on this PC", RAM), el("th", { scope: "col", class: "to-right" }, "State"))),
             el("tbody", {}, rows.map(row))),
         !rows.length && el("p", { class: "mfiles-none" }, `No file of this model ${ui.only === "here" ? "is on this PC" : "fits this PC whole"}. All shows every file.`));
 }

@@ -514,6 +514,16 @@ impl Sampler {
         Some(falls + 0.01 + if self.greedy() { 0.0 } else { min_p.min(25.0 * self.temperature) })
     }
 
+    /// How many of a position's greatest logits a pick weighs at the most: a row's few that hold as many of its greatest give the pick that the row
+    /// gives. None: no bound, or penalties act, which take from logits by what stands before them.
+    pub fn most(&self) -> Option<usize> {
+        match self {
+            _ if self.penalizes => None,
+            _ if self.greedy() => Some(1),
+            _ => (self.top_k > 0).then_some(self.top_k),
+        }
+    }
+
     pub fn pick(&mut self, logits: &[f32]) -> u32 {
         self.pick_and_best(logits).0
     }

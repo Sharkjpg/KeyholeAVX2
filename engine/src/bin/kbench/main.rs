@@ -66,6 +66,8 @@
 //!   kbench qshort [ROUNDS]              a step's and short runs' dense products at those shapes by rows x positions a workgroup (qread.rs)
 //!   kbench qtiles MODEL                 an IQ4_NL expert's gate on the CPU for 4 to 16 vectors: the kernel that
 //!                                       passes over every vector a row, against the columns in tiles (qread.rs)
+//!   kbench tiles [ROUNDS] [packings=IQ3_XXS,..] [counts=1,8,..] [rounded] ...   Muse Glimmer's products by packing, size and the positions of a run (tiles.rs)
+//!   kbench dots [ROUNDS] [counts=1,8,..] | rate   the trial that Muse Glimmer's products on whole numbers came from, and what the card multiplies a second (dots.rs)
 //!   kbench pages FILE [READS] [THREADS...]   random reads of a row of the n-gram table, unbuffered, by threads
 //!                                       each a read at a time and through a completion port: the drive's reads a second (qread.rs)
 //!   kbench warm [ROUNDS]                a layer's products cold, and with part of its weights read first into the card's cache (warm.rs)
@@ -292,6 +294,9 @@ mod search;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod step;
 #[cfg(windows)]
+mod tiles;
+#[cfg(windows)]
+mod dots;
 mod warm;
 #[cfg(windows)]
 mod bfrows;
@@ -434,6 +439,8 @@ fn main() {
         Some("look") => look::look(std::path::Path::new(args.get(1).expect("the head's file")), num(2, 32768), num(3, 5), args.get(4..).unwrap_or(&[])),
         Some("headlong") => headlong::headlong(num(1, 1024), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("nemo") => nemo::nemo(&args[1..]),
+        Some("tiles") => tiles::tiles(&args[1..]),
+        Some("dots") => dots::dots(&args[1..]),
         Some("isa") => isa::isa(&args[1..]),
         Some("registers") => isa::registers(),
         Some("stats") => isa::stats(),

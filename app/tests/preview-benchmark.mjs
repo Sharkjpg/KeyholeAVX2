@@ -1,6 +1,6 @@
 // The Benchmark tab in each of its states, for app/tests/preview.mjs: nothing measured, waiting for the GPU, loading, the three runs of each model where they
-// differ, done, stopped, failed, measured by an engine that does not say how far it is, a file of one's own, a file that only a tune covers, the engine
-// serving, the tune's own states, and no file here. The scripted engine stands still where a picture is taken (FAKE_RUN_HOLD, app/tests/fake.mjs).
+// differ, done, stopped, failed, measured by an engine that does not say how far it is, a file of one's own, a file that only a tune covers, a model without
+// experts, whole in VRAM and with blocks of it in RAM, the engine serving, the tune's own states, and no file here. The scripted engine stands still where a picture is taken (FAKE_RUN_HOLD, app/tests/fake.mjs).
 import fs from "node:fs";
 import path from "node:path";
 import { take } from "../engine/rig.mjs";
@@ -9,7 +9,7 @@ import { sparse } from "./scratch.mjs";
 
 /** The window as it opens, and larger ones that hold the whole tab at each width it is looked at. */
 const SIZES = [[1240, 860], [1240, 1020], [760, 1480], [480, 1960], [1920, 1080], [1000, 1300]];
-const QWEN = "qwen4-35b-iq4xs", NEMO = "nemochonk-gsq-iq3xxs", SWIFT = "qwen4-35b-swift";
+const QWEN = "qwen4-35b-iq4xs", NEMO = "nemochonk-gsq-iq3xxs", SWIFT = "qwen4-35b-swift", GLIMMER = "muse-glimmer-gsq-iq3xxs";
 const DRIVERS = ["AMD proprietary driver 26.12.1 (LLPC)", "AMD proprietary driver 26.20.1 (LLPC)"];
 
 /** Draws them: `page` the browser's (app/tests/browser.mjs), `every(name, sizes)` a picture in both looks at each size, `go(place)` a place of the top
@@ -25,9 +25,10 @@ export async function benchmark({ page, every, go, box, settings, models }) {
     const state = async (name, hold, words) => { env({ FAKE_RUN_HOLD: hold }); await act(); await doing(words, name); await every(`benchmark-${name}`, SIZES); env({ FAKE_RUN_HOLD: null }); await act(); await doing(/^stopped$/, "the measurement stopped"); };
     const file = word => STARTS.find(s => s.word === word).file, put = word => sparse(path.join(models, file(word).folder), Object.fromEntries(file(word).shards.map(s => [s.name, s.size])));
 
-    for (const word of [QWEN, NEMO, SWIFT]) put(word);
+    for (const word of [QWEN, NEMO, SWIFT, GLIMMER]) put(word);
     sparse(path.join(models, "Qwen4-35B-A3B-GGUF"), { "mtp-Qwen4-35B-A3B-Q4_0.gguf": 1000 });
     sparse(path.join(models, "NemoChonk-Nano-95B-A7B-Preview-GGUF"), { "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf": 1000 });
+    sparse(path.join(models, "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF"), { "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf": 1000 });
     env({ FAKE_RUN_MS: "400", FAKE_TUNE_FAIL: null, FAKE_TUNE_MS: "400" });
     await api("/api/app/check");
     await go("Benchmark");
@@ -69,6 +70,18 @@ export async function benchmark({ page, every, go, box, settings, models }) {
     await act();
     await doing(/^done$/, "the measurement's end");
     await every("benchmark-nemo-done", SIZES);
+    await pick(GLIMMER);
+    await state("glimmer-writing", "write", /^writing, pass 259$/);
+    await state("glimmer-long", "long", /^reading, piece 13 of 32$/);
+    await act();
+    await doing(/^done$/, "the measurement's end");
+    await every("benchmark-glimmer-done", SIZES);
+    env({ FAKE_ASIDE: "8" });
+    await act();
+    await doing(/^(?!done)/, "the next one's begin");
+    await doing(/^done$/, "its end");
+    await every("benchmark-glimmer-ram", SIZES);
+    env({ FAKE_ASIDE: null });
     const mine = path.join(box.home, "my models", "A-fine-tune-of-my-own-with-a-long-name-Qwen4-35B-A3B-UD-IQ4_XS.gguf");
     fs.mkdirSync(path.dirname(mine), { recursive: true });
     fs.writeFileSync(mine, "GGUF a fine-tune of the model");

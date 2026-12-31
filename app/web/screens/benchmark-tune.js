@@ -1,5 +1,6 @@
 // The Benchmark tab's card "Tune this card" (app/tune.mjs): Tune, Re-check and Forget for the file chosen, a run's progress with Stop, what the file's tune
-// comes to in three rows, one sentence of its state or of what goes on, and the report of a finished one to share. A question (a reply being written stops
+// comes to in three rows, one sentence of its state or of what goes on, and the report of a finished one to share. For a model that has nothing to tune, a sentence that
+// says so stands alone. A question (a reply being written stops
 // with the engine; Forget) takes the buttons' place. The words are tune.js's.
 import { el, put } from "../ui/dom.js";
 import { page, post } from "../ui/page.js";
@@ -45,14 +46,21 @@ export function tuneCard(again) {
     const share = shareRow("tune", "It holds the card, its driver and the verdict, no folder or name of yours: each one helps choose the shapes a release builds in.",
         done => { said = { word: word(), text: done ? "The rest of the report is on the clipboard: paste it where the form asks for it." : "The rest of the report could not be copied: use Copy report, and paste the whole of it.", bad: !done }; again(); });
     const buttons = [yes, no, stop, tune, check, forgets], head = el("div", { class: "card-head" }, el("h2", {}, "Tune this card"), count, buttons);
-    const node = el("section", { class: "card benchmark-tune", "aria-label": "Tune this card", "data-name": "benchmark-tune" }, head,
-        el("div", { class: "benchmark-rows" }, el("span", { class: "benchmark-line", "aria-hidden": "true" }, line), rows.map(r => el("div", { class: "benchmark-between" }, r.name, r.got))),
-        words, share.node);
+    const table = el("div", { class: "benchmark-rows" }, el("span", { class: "benchmark-line", "aria-hidden": "true" }, line), rows.map(r => el("div", { class: "benchmark-between" }, r.name, r.got)));
+    const node = el("section", { class: "card benchmark-tune", "aria-label": "Tune this card", "data-name": "benchmark-tune" }, head, table, words, share.node);
 
     function draw(chosen, measuring) {
         const st = page.state, app = st.app, job = app.tune?.job;
         if (chosen?.word !== pick?.word) asked = null;
         pick = chosen;
+        const none = !!pick?.blocks; // Muse Glimmer's kernels have no shapes to choose
+        for (const part of [table, share.node]) put(part, none, "hidden");
+        if (none) {
+            for (const b of [count, ...buttons]) put(b, true, "hidden");
+            put(words, "Nothing to tune for this model: its kernels are the same on every card.");
+            put(words, "", "title");
+            return put(words, "benchmark-words", "className");
+        }
         const file = fileOf(app, word()), t = tuneOf(st, word()), under = tuning(app), mine = !!job && job.file === file?.id, far = under ? progress(job) : null, end = mine && job.since !== seen ? ended(job) : null, own = !!pick?.own;
         if (end) told = job.since;
         const off = under || going || measuring || !!app.tune?.forgetting || !file || t?.covers === false, saved = !!t?.entry;

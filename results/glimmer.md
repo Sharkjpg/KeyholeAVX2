@@ -1,0 +1,286 @@
+# Muse Glimmer 1.5
+
+A dense model of 28 billion weights on one card: how close the engine's numbers are to a reference, what a product and a run take, what a long context and a small card cost, and how a prompt is read. How the engine computes it is in
+[docs/muse-glimmer.md](../docs/muse-glimmer.md), its pictures and their measurements in [docs/muse-glimmer-vision.md](../docs/muse-glimmer-vision.md), what did not pay in [docs/negative-results.md](../docs/negative-results.md#muse-glimmer).
+
+## What holds now
+
+Everything was measured on 30 and 31 December 2026 on the reference PC (`rig.json`: an RX 7900 GRE of 16 GB, a Ryzen 7 7800X3D, 32 GB of RAM), a run each unless a line says otherwise. Written text is the likeliest token each time, but in the Benchmark tab's test, whose reply is drawn as the app draws one.
+
+- The engine is 6.75e-7 (KL, on average) from a reference in 32-bit floats over 320 tokens, with the same likeliest token at all of them, though its products take their inputs as 16-bit whole numbers; with 32-bit floats it was 9.60e-7 ([the numbers](#the-numbers-against-the-reference)).
+- In the Benchmark tab's test IQ3_XXS writes at 133.9 tok/s with its draft model and reads the long prompt at 379.4, with Faster reading, which rounds, at 548.4 (the table below). A short program, the likeliest token each time, comes at 174.4, an explanation in prose at 89.1 and thinking with a function behind it at 127.6 ([written replies](#written-replies)).
+- A run takes guesses side by side where the draft model is unsure, which changes no bit and brings 5 to 10% ([how](#guesses-side-by-side)).
+- Read with Faster reading, a text of 175,989 tokens gave the right answer to 48 of 48 questions about facts hidden in it ([prompts](#prompts-and-faster-reading)).
+- IQ3_XXS takes 13.27 GB of VRAM with its draft model at a context of 32,768 and IQ2_XS 11.69, by Windows' count, and each further position 13,312 bytes ([the memory](#what-the-card-has-no-room-for)).
+- What the card has no room for costs little in an old part of the context, 3.7 ms a run for 8,192 positions, and much in the model itself, 31 ms a run for each GB ([the same place](#what-the-card-has-no-room-for)).
+- A conversation of 14,578 tokens is parked in 0.32 s and back in 0.12 ([parked and kept](#conversations-parked-and-kept)).
+- The model and its draft model are loaded in 6.7 to 8 s, as the drive reads that day ([the load](#the-load)).
+- No other card has run it. In an emulator of an RX 9070 its kernels gave this card's bits ([cards that are not here](#on-radeon-cards-that-are-not-here)).
+
+The Benchmark tab's test, in one sitting on 31 December (commit 20777252; [the commands](#written-replies)), in tokens a second:
+
+| | IQ3_XXS | IQ2_XS |
+|---|---:|---:|
+| Writes 3,000 tokens of code, drawn | 133.9 | 182.9 |
+| Its tokens a run, and a run's time | 5.04, 37.6 ms | 6.82, 37.3 ms |
+| Reads the prompt before them, 1,354 tokens | 402 | 400 |
+| Reads an article, 1,200 tokens in pieces of 300 | 400 | 399 |
+| Reads a long prompt, 16,384 tokens | 379.4 | 378 |
+| The same with Faster reading | 548.4 | 540 |
+
+IQ2_XS writes another text behind the same prompt, and one that is easier to guess: a run takes as long with either file.
+
+## The names and the texts
+
+```
+E=engine/target/release/keyhole-engine.exe    KB=engine/target/release/kbench.exe
+MUSE=$MAIN/models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF
+MODEL=$MUSE/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf    SMALL=$MUSE/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf
+DRAFT=$MUSE/dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf    F=engine/fixtures
+```
+
+The prompts are first turns in the model's chat format, as tokens (`$E tokens $MODEL @TEXT.txt OUT.bin`). These are not in the repository:
+
+- **CODE.bin**, 188 tokens, effort low: "Write a complete Python script for a Snake game with pygame: a grid, a score, walls that kill, food that never spawns on the snake, and a restart key."
+- **CHAT.bin**, 180 tokens, effort low: "Explain to a curious friend why the sky is blue but sunsets are red, and what would change on a planet with a thicker atmosphere."
+- **THINK.bin**, 204 tokens, effort high: "A farmer has 17 sheep, all but 9 run away, then he buys twice as many as he has left and sells a third of all. How many sheep does he have? Then write a small Rust function that computes this for any starting numbers."
+- **LONG.bin**, 14,579 tokens: three pages of this repository's documentation and a question about them.
+
+The Benchmark tab's three are, in this model's tokens: `$F/glimmer-code-prompt.bin`, 1,354 tokens, a file of code and a task; `$F/glimmer-wiki-1200.bin`, the beginning of an article; `$F/glimmer-long-16k.bin`, 16,384 tokens of documentation.
+
+## The numbers against the reference
+
+**The reference against llama.cpp.** `lab/glimmer.py` is held to llama.cpp b13708's own program on the processor, on a small made-up model in F32 (8 blocks, a window of 16, 69 tokens; `lab/glimmer.py like`): KL 1.4e-10 on average, 1.1e-9 at most, the same likeliest token at 69 of 69, and
+the largest difference 2.3e-4 of numbers up to 11.7.
+
+**The engine against the reference.** The same 320 tokens, a prompt and the program behind it, on two engines: the one whose products still took 32-bit floats (commit f235b688) and the one whose products take whole numbers (419e4c5a and all since):
+
+```
+python -I lab/glimmer.py run $MODEL TOKENS.bin STATE SECONDS --logits all --tensors all      # 183 s in all
+python -I lab/glimmer.py check STATE CHECK.bin
+$E verify $MODEL CHECK.bin --ways 16,7
+```
+
+| The products' inputs | KL on average | At most | The same likeliest token |
+|---|---:|---:|---:|
+| 32-bit floats | 9.60e-7 | 1.43e-4 | 320 of 320 |
+| 16-bit whole numbers | 6.75e-7 | 3.89e-5 | 320 of 320 |
+
+With whole numbers the logits have one hash in runs of 16 and of 7, `0e401ab6f0b8d62a`. That it could be so was seen first in the reference itself, with every product's input rounded and nothing else changed: 3.06e-8 on average and 1.42e-7 at most over the first 32 of 69 tokens, where the engine in floats was 1.31e-7 and 8.9e-7 over all of them.
+
+**Whatever lies where.** The logits behind LONG.bin have one hash with every position held by the card and with 16,384 of them (`--held 16384`, commit 3667342f), and 200 tokens written behind CODE.bin one hash with 0, 5 and 15 of the model's blocks in RAM:
+`$E run $MODEL CODE.bin --tokens 200 --head $DRAFT --hash [--aside 5]`, `01fd15e78ed494e7` (c1c9ff59). The gate is of another prompt, `$F/glimmer-code-prompt.bin`, and prints `cc5280acedfc20c4`.
+
+## A product
+
+The largest matrices are 19,968 x 6,656 and the reverse, three to a block. In microseconds for a run of so many positions, with the products in floats as they were first built (`$KB tiles 3 counts=1,4,6,8`, commit 4d420ae8); "bytes" is what the matrix takes to be read at 540 GB/s:
+
+| Matrix | 1 | 4 | 6 | 8 | bytes |
+|---|---:|---:|---:|---:|---:|
+| 19,968 x 6,656 in IQ3_XXS | 109 | 117 | 133 | 141 | 100 |
+| in IQ3_S | 121 | 131 | 144 | 147 | 108 |
+| in IQ2_S | 85 | 93 | 116 | 120 | 81 |
+| in Q3_K | 119 | 129 | 143 | 151 | 108 |
+| in Q2_K | 89 | 98 | 110 | 119 | 81 |
+| in IQ4_XS | 134 | 142 | 156 | 164 | 131 |
+| the output matrix, 202,048 x 6,656 in IQ4_XS | 1,326 | | 1,476 | 1,536 | 1,324 |
+
+The product kernels that the engine had before took 139, 154 and 174 for the first line at 1, 4 and 8 positions.
+
+**Why whole numbers.** From weights in the card's cache the first line's matrix takes 47 us at one position and 87 to 93 at eight: the computing alone is by then as long as the reading. A position costs one cycle a weight for 64 threads, and decoding a weight into a float some seven, as much as six positions.
+With whole numbers nothing is decoded: a weight stays a signed byte. The card did 21 T multiply-adds a second in floats and 12.3 T operations that multiply four bytes each and add them (`$KB dots rate`, e748b133).
+
+| 19,968 x 6,656 in IQ3_XXS's words, us (`DOTS_TOUCH=1 $KB dots 3 counts=4,8,12,16`) | 4 | 8 | 12 | 16 |
+|---|---:|---:|---:|---:|
+| floats | 108 | 124.4 | 162 to 165 | 197 to 211 |
+| whole numbers | 104 | 120.5 | 139 to 145 | 178 |
+
+**The card is at its power limit.** By the driver's sensors it runs a product for one position at 2,717 MHz and 265 W, for 8 at 2,313 MHz and 289 W, and the model while it writes at 2,224 MHz and 289 W. So arithmetic saved is time saved even where memory seems to be the limit.
+
+**What a compiler made of it.** AMD's turned `n * 255u`, by which a code's signs become bytes, into a whole multiplication at four times the price of other operations. Without it, and with simpler bytes, a matrix in IQ1_M went from 223 us to 107 and one in IQ2_XS from 169 to 117 (419e4c5a).
+The shift and the subtraction that took its place it turned back into the same multiplication in four packings, 32 of them in 128 weights by the driver's own machine code (`$KB isa FILE`). `((e ^ (n + 127)) ^ 127) + n`, a byte each, it leaves alone.
+
+**Threads that stay together.** AMD's profiler had the card's vector units at work for 45% of a product of 32 positions, and each position's inputs asked for and waited for, 128 times in 128 weights. The inputs come through a scalar cache of 16 KB that several groups of threads share, and threads at different places of a row push each other's numbers out of it. So the 256 threads
+of a group now meet at the head of every half-block, and four positions' sums are made side by side, so that one goes on while another waits for its last number. The sums and their order are the same. Of 20 shapes of a product (one to six positions side by side, with and without the meeting, one and two rows a thread) for nine packings and runs of 4 to 32, this one was the fastest or within
+1% of it, but for two that have their own number of positions (`side_by_side` in `slabs.rs`). A matrix of 19,968 x 6,656 in microseconds, the engine before and after in turn (4c47c501 and 20777252, `$KB tiles 5 only=19968x6656 packings=.. counts=1,4,8,12,16,32`, the better of two each):
+
+| | | 1 | 4 | 8 | 12 | 16 | 32 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| IQ3_XXS | before | 99.6 | 103.1 | 120.0 | 138.2 | 163.9 | 320.9 |
+| | after | 99.6 | 103.0 | 112.2 | 127.7 | 155.2 | 306.8 |
+| IQ3_S | before | 113.2 | 121.9 | 135.4 | 161.3 | 186.1 | 361.4 |
+| | after | 112.6 | 122.6 | 133.1 | 152.4 | 178.0 | 345.4 |
+| IQ2_S | before | 83.6 | 90.5 | 115.2 | 152.5 | 186.5 | 366.9 |
+| | after | 82.4 | 89.4 | 108.7 | 145.2 | 178.9 | 355.0 |
+| IQ2_XXS | before | 70.7 | 83.0 | 105.6 | 134.8 | 164.4 | 316.9 |
+| | after | 70.5 | 77.7 | 96.3 | 125.8 | 156.0 | 306.1 |
+| Q2_K | before | 80.1 | 86.9 | 109.9 | 144.5 | 180.4 | 430.9 |
+| | after | 81.0 | 86.7 | 105.8 | 138.6 | 172.4 | 369.5 |
+
+It is worth 4 to 5% of a prompt and 1% of a written reply, whose runs are held up by the reading of the weights.
+
+## Written replies
+
+**The Benchmark tab's test** writes 3,000 tokens behind a prompt with a file of code, drawn at temperature 1 with seed 1, a text that has no end by then. Its numbers are [above](#what-holds-now). Of a run's 37.6 ms with IQ3_XXS the guess took 6.3 and the model 31.3. The same text came at 128.3 tok/s in 4.64 tokens a run before there were guesses side by side (cccc879e), and at 124.9 before the draft model took inputs of one byte (91b6802a).
+With `$MODEL` or `$SMALL`:
+
+```
+$E run $MODEL $F/glimmer-code-prompt.bin --tokens 3000 --head $DRAFT --ctx 32768 --temperature 1 --seed 1
+$E run $MODEL $F/glimmer-wiki-1200.bin --tokens 32 --batch 300 --head $DRAFT --ctx 32768
+[KEYHOLE_READ16=1] $E run $MODEL $F/glimmer-long-16k.bin --tokens 2 --head $DRAFT --ctx 32768
+```
+
+**Shorter ones, the likeliest token each time**, stopped at their ends, and THINK.bin's, which has none by then, at 1,200 tokens (`$E run $MODEL CODE.bin --tokens 1200 --head $DRAFT --ctx 32768`, commit 20777252), and drawn at temperature 1 with seed 1, other texts:
+
+| | Its tokens | Tokens a run | Tokens a second | Drawn: its tokens | a run | a second |
+|---|---:|---:|---:|---:|---:|---:|
+| CODE.bin | 1,108 | 6.88 | 174.4 | 1,200 | 5.79 | 152.3 |
+| THINK.bin | 1,200 | 4.49 | 127.6 | 1,200 | 3.93 | 113.3 |
+| CHAT.bin | 767 | 3.02 | 89.1 | 813 | 2.89 | 84.6 |
+
+In the first a run with its guess took 39.5 ms.
+
+## Guesses side by side
+
+The draft model names 16 likely tokens for each place, and a run used to take the likeliest line of them. Now it takes a tree: where the draft model is unsure, the second and third likeliest tokens of a place stand beside the first, each with what is likely to follow it (`Pairs::walk` in `glimmer/head.rs`). Trees of guesses are known from SpecInfer and Medusa. What had to be found here is
+how to run one without moving a bit of the reply.
+
+**Why no bit moves.** Each row of a run has its keys and values in a place of its own behind the text, and a mask of a bit for each row says which of them it sees: those of its own line (`attention::lines`). The sums of the attention go over the positions one by one, and a position that a row does not see adds +0, which changes nothing. So a line's sums are those that it has alone. That
+holds within a tile of 64 positions. Where a run's positions lie in two tiles, some one run in eight, its guesses are one line as before. The rows that turn out to be the text are then moved to their positions (`attention::settle`), where they are not there already. A test holds each line of a tree to its bits alone, on the card and on the processor, and the hash of the gate is the one it was
+before, `cc5280acedfc20c4`. Behind LONG.bin's 14,579 tokens the logits of 150 written ones have one hash, `c5f6d77a13afc3d7`, with guesses and without a draft model, with the keys and values of all but the last 16,384 positions in RAM (`--held 16384`) and with three blocks there (`--aside 3`):
+`$E run $MODEL LONG.bin --tokens 150 --ctx 32768 --hash [--head $DRAFT] [..]`.
+
+**What to guess, and how much.** The next guess is always the likeliest of all that could come next, by how often the draft model was right when it was so sure: 77,447 places of seven replies (`RIGHT` in `glimmer/pace.rs`). Of what the first candidate leaves, the second and third get seven tenths by their shares, which did as well as a function fitted to those places. A run takes as many as pay.
+These rules were found on a record of the draft model's candidates at every place of the seven replies, over which any rule can be tried in seconds, for a reply does not depend on its guesses. It promised 1.5 to 9.5%, 6% on average; the engine gave this, 600 tokens drawn at temperature 1, the engine before and after in turn (4c47c501 and 20777252) and the same text each time
+(`$E run $MODEL TEXT.bin --tokens 600 --head $DRAFT --ctx 32768 --temperature 1 --seed 1`), the products' gain of 1% in it:
+
+| | Tokens a run | A run with its guess | Tokens a second |
+|---|---:|---:|---:|
+| CHAT.bin | 2.97 for 2.56 | 34.0 ms for 32.0 | 87.2 for 80.0 |
+| THINK.bin | 4.64 for 4.07 | 35.1 ms for 33.9 | 132.3 for 120.1 |
+| the Benchmark tab's code | 3.00 for 2.67 | 35.0 ms for 32.8 | 85.5 for 81.6 |
+
+What was tried beside it and brought nothing is in [docs/negative-results.md](../docs/negative-results.md#muse-glimmer).
+
+## A written run
+
+By the processor's clock a run of 2 positions takes 22.7 ms, of 4 24.5, of 6 26.7, of 8 28.9, of 12 35.0 and of 16 41.3 (`$E run $MODEL $F/glimmer-code-prompt.bin --tokens 250 --head $DRAFT --temperature 1 --drafts 1,3,5,7,11,15`, 7df2453d), and a guess of the draft model 5.9 for 8 rows and 7.1 for 16. Only some 0.6 ms of the two lie between card and processor. By the card's clock a run of 8 has 28.1 ms
+(`$E passes $MODEL LONG.bin --at 1400 --ways 8`): 24.8 in the products, whose bytes alone take some 19, 1.8 in the attention at that depth, and 1.5 in everything else. A run of 12 was at 34.8 ms by the card before and one of 16 at 42.5 (2e50cfb6), in floats some 37 and 45.
+
+What each step brought, in tokens a second over 1,200 tokens. **These numbers are too low for a reply, and compare with one another alone:** the program ends at token 1,108, and `run` went on behind it, where the model writes one end mark a run, 92 of them.
+
+| | CODE.bin | CHAT.bin | THINK.bin |
+|---|---:|---:|---:|
+| 7 guesses in every run | 112.7 | 74.0 | 109.2 |
+| as many as pay, by how sure the draft model is and what runs take (bf9dde1f) | 124.0 | 79.6 | 111.5 |
+| products on whole numbers (3c5b9216) | 125.1 | 81.8 | 114.8 |
+| the gate's product beside the attention, the next run's commands recorded while the card works (d1d87ff8) | 129.2 | not run again | not run again |
+| the draft model on inputs of 16 bits, a sitting of its own | 128.2 | 83.5 | not run |
+| and on inputs of one byte, the same sitting (4be7bc5d) | 130.8 | 85.4 | not run |
+
+The guesses change no text. Before the last step a guess took 7.08 ms, and 6.36 with it, and as many guesses were right: 945 for 945 on CODE.bin, 764 for 762 on CHAT.bin. The draft model may round where the main model may not, for it only guesses. 
+Without the draft model, 63 tokens behind a prompt with a picture were written at 44.1 tok/s, 22.7 ms each, and at 106.5 with it, the same tokens ([the command](../docs/muse-glimmer-vision.md#how-it-is-checked)).
+
+## The attention in a long text
+
+Since commit dc7c5b1b one kernel does the scores and the sums of the values at every depth, in pieces of 8,192 positions: 59 to 69 us a piece for a run of 8 rows, where two kernels took 45 and 60 and a third added their pieces. Behind 60,000 positions a run of 8 takes 37.3 ms for 41.8
+(`$E passes $MODEL CODE.bin --deep 60000 --ways 8`).
+
+## What the card has no room for
+
+**What it takes**, by Windows' count of the engine's VRAM behind a prompt of 2,430 tokens and its reply, with the draft model: IQ3_XXS 13.40 GB at a context of 32,768, IQ2_XS 11.82 there and 13.14 at 131,072. Since the draft model's ten matrices of 16 bits are rounded to 8 at the load (6249ed40) it is 0.13 less, 13.27 and 11.69 behind another prompt. Without the draft model it was 1.93 GB less. The first picture takes 0.22 GB.
+
+**A context longer than the card holds** (3667342f). The 13 blocks that see all positions keep the keys and values of the last ones on the card and those of all in RAM. How many the card holds is what other programs leave: at a context of 262,144 between 130,000 and 170,000 here, 131,072 beside some 1.5 GB of them. Each piece of 8,192 that a run reads in RAM adds 3.7 ms to it. Since commit 4be7bc5d a load leaves 0.6 GB of the card to other programs where it holds all of the model and more than 32,768 positions, and not 0.3: some 22,000 positions fewer.
+
+**Blocks of the model in RAM** (c1c9ff59). The card reads their matrices over its link for every run, some 31 ms a run for each GB on PCIe 4.0 x16. The first 400 tokens behind CODE.bin by IQ3_XXS, `$E run $MODEL CODE.bin --tokens 400 --head $DRAFT --aside N`:
+
+| Blocks in RAM | Tokens a second | A run |
+|---:|---:|---:|
+| 0 | 129 | |
+| 5 | 69.5 | 66.7 ms |
+| 15 | 36.1 | 127.1 ms |
+
+The first 500 tokens by IQ2_XS on the same card, told to take no more VRAM than so much, `$E run $SMALL CODE.bin --ctx 65536 --tokens 500 --head $DRAFT --room GB`:
+
+| VRAM | Blocks in RAM | The prompt read | Written |
+|---:|---:|---:|---:|
+| as much as it wants | 0 | 374 tok/s | 130.3 tok/s |
+| 11.2 GB | 5, 0.78 GB | 243 tok/s | 74.2 tok/s |
+| 7.1 GB | 29, 4.83 GB | 83.5 tok/s | 24.3 tok/s |
+
+These are not a smaller card's speeds: the arithmetic and the memory are still the RX 7900 GRE's.
+
+**Windows' count, not the driver's.** The load goes by what every program holds of the card by Windows' count. The driver's own budget left 0.8 GB too much (16.29 GB beside 1.2 GB of other programs', where a load of 15.9 found no room).
+
+## Conversations parked and kept
+
+A text of 14,578 positions is 689 MB, most of it the last positions of the 39 blocks with a window. It went into RAM in 0.32 s and came back in 0.12, with the same bits behind it (`$E park $MODEL LONG.bin OTHER.bin`, 5254de1b). With `KEYHOLE_PARK=1 $E serve $MODEL --head $DRAFT` and two conversations asked in turns, the first was back in 0.09 s by the server's log, where reading it took 8.8.
+
+Kept on the drive (`KEYHOLE_SAVED`) a text leaves the same bits too: `$E park $MODEL LONG.bin OTHER.bin --drive --ctx 32768 --held 16384 --head $DRAFT` makes a kept chat's files of the 14,578 positions in memory, 332 MB in 0.12 s, and takes them back in 0.09. The drive's own time comes to that and was not taken. The last positions of the windowed blocks are kept
+for the text's end alone, some 124 MB, so a chat goes on from there and not from an earlier place. With 13,312 bytes for each position of the other 13 blocks 100,000 tokens come to some 1.5 GB.
+
+Through the app with **Keep long chats ready** on (31 December): 12,660 tokens of a chat were read in 35.5 s. After a stop of the engine and a new start the chat's 13,234 tokens were back in 0.10 s, and the 23 new ones took 0.50 s. The chat takes 0.30 GB on the drive. The replies were not compared there; the bits are, by `park ... --drive` above.
+
+## Prompts, and Faster reading
+
+`$E run $MODEL LONG.bin --ctx 131072 --tokens 120 --head $DRAFT --hash [--rounded]` (0c3375a9), 14,579 tokens, in two sittings, and in a third since the products' threads stay together (20777252, `--ctx 32768 --tokens 2`):
+
+| | Exact | Faster reading | |
+|---|---:|---:|---:|
+| the first | 338.6 tok/s | 512.7 tok/s | +51% |
+| the second | 360.4 tok/s | 541.0 tok/s | +50% |
+| the third | 381.9 tok/s | 552.6 tok/s | +45% |
+
+With the switch each run of 32 positions has its products' inputs rounded to one byte in place of two, so that the greatest of each 32 of them becomes 127 (`slabs/coarse.rs`). A product for 32 positions then takes 224.5 us in IQ2_S, 192.5 in IQ3_XXS and 220.5 in IQ3_S, where the exact one takes 192, 170 and 191 for 16
+(`$KB tiles 3 rounded deep=1 packings=IQ2_S,IQ3_XXS,IQ3_S counts=32`). Prompts of 3,116 and 1,583 tokens sent to `KEYHOLE_READ16=1 $E serve $MODEL --head $DRAFT` went in at 477 and 579 tok/s by its log.
+
+**How far off it is.** `$E close $MODEL LONG.bin --ctx 32768 --tokens 200` (9ed4cdd9) writes 200 tokens behind the text read exactly, and computes the same tokens, exactly, behind the text read with rounding:
+
+| Behind | KL on average | At most | The same likeliest token |
+|---|---:|---:|---:|
+| 14,579 tokens | 1.79e-3 | 4.66e-2 | 197 of 200 |
+| 188 tokens, of which 160 go in rounded runs | 1.86e-5 | 3.2e-4 | 198 of 200 |
+
+In the reference, with every input of a pass rounded so and nothing exact behind it, the KL over 128 tokens is 2.27e-3, 1.8e-2 at most, and the likeliest token the same at 124. With a power of two as the scale of each 32 inputs in place of their greatest it was 4.46e-3 and 121.
+
+**A long text read so.** 24 made-up facts ("the access code of the AMBER vault is ...") were hidden evenly in 175,989 tokens of an editor's manual, a longer text than the card held of it, and each was asked for twice, by its name and by its code. 48 of 48 answers were right, through `KEYHOLE_READ16=1 $E serve $MODEL --ctx 262144 --head $DRAFT`. The text went in at 537 tokens a
+second at its beginning, at 329 behind 90,000 tokens and at 311 on the whole, 565.7 s until the first answer. The script with the questions is not in the repository. No tasks were scored.
+
+## The load
+
+IQ3_XXS with its draft model is loaded in 6.7 s for 13.1 before, without it in 5.5 for 10.5 (`$E run $MODEL CODE.bin --tokens 2 [--head $DRAFT]`, commit 631def3a against the one before). The files are read past the system's cache, laid out anew and sent to the card side by side, where one waited for the other.
+
+**The kernels** that runs will want are made meanwhile, on other threads (4be7bc5d). The driver keeps each that it has made, so what this saves is the first start after an update of the driver or of the engine's name: there the 188 tokens of CODE.bin were read in 0.50 s for 3.72, and load, prompt and 300 tokens took 15.4 s for 22.2 in all. Later starts took 11.4 s for 11.9.
+
+## Claude Code
+
+Claude Code was given one small task with IQ3_XXS at a context of 65,536 (`KEYHOLE_CTX=65536 bash code.sh muse-glimmer-gsq-iq3xxs -p TASK`): a module of statistics, four unit tests for it, and to run them. It took three kinds of tools. Both files were right and the tests passed, 81 s with the load. Replies that call tools came at 179 to 217 tok/s, one of 473 tokens at 125.
+Each new turn, of 100 to 280 tokens, was read in 0.3 to 0.8 s, and everything before it was kept.
+
+## On Radeon cards that are not here
+
+**Status:** Read from machine code, and run in an emulator. No speed. None of these cards has run the model.
+
+**RX 9000: this card's bits.** The unit tests wrote out the 147 kernels that they run (9c693c42), with what each was given and what the RX 7900 GRE left. The compilers of two of AMD's Windows drivers, 32.0.32029.2010 and 32.0.32031.5009, built them for an RX 9070 (gfx1201), and the emulator that
+[results/cards.md](cards.md#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29) describes ran the first, the middle and the last workgroup of each, 392 in all, once with the code of either. Both times 390 left this card's bits, 27 of which had nothing to write. The other two are of the kernel that fills a list in whatever order its threads come to it, and all its workgroups together left the
+same lists. None of the kernels puts anything on a stack, so the fault of the older driver that is described there has nothing to hit.
+
+**Registers.** AMD's Radeon GPU Analyzer 2.13.0 built the 230 kernels of runs of 8, 16 and 32 positions and of the draft model (`$E kernels $MODEL DIR --lengths 8,16,32 --head $DRAFT`, 20777252) for gfx1030 (RX 6800 to 6950 XT), gfx1102 (RX 7600), gfx1150 (Radeon 880M and 890M) and gfx1201 (RX 9070 and 9070 XT), and for this card's gfx1100.
+None keeps a value in memory for want of registers. The most that a thread takes is 168 of 256, on gfx1201 and here, in the products for 16 positions; 154 on gfx1030 and 153 on the other two. For gfx1032 (RX 6600) the 221 kernels of a day before were built, 154 at the most too.
+
+```
+$E kernels $MODEL DIR --head $DRAFT --lengths 8,16,32          # every kernel's SPIR-V, no GPU (a80707b9)
+rga -s vk-spv-offline -c gfx1102 -c gfx1150 -c gfx1201 -a STATISTICS.csv --isa ISA.txt --comp DIR/kNUMBER.spv
+```
+
+**The operation for four bytes.** The products live on one instruction that multiplies four signed bytes and adds them up. On the RX 6000 chips it is there: a product of 4,096 x 6,656 weights in IQ3_XXS for 8 positions has 512 of them among 781 vector instructions, and among 782 on the RX 7900 GRE's. RX 5000 (gfx1010) has none, and 2,048 multiplications and 992 additions
+stand in for the 512: it would work there, and more slowly. For Vega AMD's compiler no longer builds.
+
+**Not checked:** the speed; the kernels one after another in a whole run, which only a card shows; Linux's driver, whose compiler is another.
+
+## Not measured
+
+- Another card, and Linux.
+- The bits of a text longer than the card would hold by itself. The hashes above are of 14,579 tokens with the card told to hold less; the text of 175,989 was judged by its answers.
+- IQ2_XS against a reference of its own.
+- How good the model is at tasks, in either file, read exactly or not.

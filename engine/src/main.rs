@@ -7,6 +7,9 @@
 //!       context going back (`back`), the GPU's kernels timed (`timing`), the drafting head against
 //!       its reference (`mtp`).
 //!
+//!   engine verify | run | passes | guess | park | close | kernels GLIMMER.gguf ...
+//!       The same for a model of the architecture muse-glimmer (Muse Glimmer 1.5; glimmer/commands.rs says what each takes).
+//!
 //!   engine verify | against | trace | back | lockstep | run | passes | check NEMOCHONK.gguf ...
 //!       The same for a model of the architecture nemochonk (NemoChonk-Nano; nemo/commands.rs says what each takes): the whole
 //!       model, the numbers inside its blocks and a long text's picks against the lab's reference, the context going back,
@@ -70,6 +73,9 @@
 //!       Of NemoChonk-Nano, which has exact mode alone, chat and serve take --ctx, --vram-gb, --ram-gb and what is the
 //!       conversation's or the server's own (--port, --name, --reasoning, the sampling), and --twin: on the CPU, by the
 //!       kernels' twins, for a check. Every other flag is refused by name (cli/open.rs).
+//!       Muse Glimmer, a dense model whose weights all lie in the card's memory, takes --ctx, --twin, --head DRAFT.gguf (its draft model)
+//!       and the conversation's or the server's own (--vision among them), and no other. WARM.bin says nothing of a model without experts: it is not
+//!       read, and may be left out.
 //!
 //!   engine servecheck MODEL.gguf REQUESTS.json TOKENS.bin
 //!       Whether chat-completions requests with tools (engine/fixtures, from `python lab/qwenfixture.py
@@ -148,9 +154,12 @@ fn run() -> io::Result<()> {
         let starts = args.len() >= 2 && ["serve", "chat"].contains(&args[0].as_str());
         keyhole_engine::sources::use_ple(Path::new(file)).map_err(|e| if starts { cli::open::own_error(&args, Path::new(&args[1]), e) } else { e })?;
     }
-    // The commands that run a model are its own (qwen4/commands.rs, nemo/commands.rs); the text side goes on below.
+    // The commands that run a model are its own (qwen4/commands.rs, glimmer/commands.rs, nemo/commands.rs); the text side goes on below.
     if args.len() >= 2 && ["verify", "run", "against", "back", "timing", "mtp", "dump"].contains(&args[0].as_str()) && keyhole_engine::qwen4::runs(Path::new(&args[1]))? {
         return keyhole_engine::qwen4::command(&args);
+    }
+    if args.len() >= 2 && keyhole_engine::glimmer::COMMANDS.contains(&args[0].as_str()) && keyhole_engine::glimmer::runs(Path::new(&args[1]))? {
+        return keyhole_engine::glimmer::command(&args);
     }
     if args.len() >= 2 && keyhole_engine::nemo::COMMANDS.contains(&args[0].as_str()) && keyhole_engine::nemo::runs(Path::new(&args[1]))? {
         return keyhole_engine::nemo::command(&args);
@@ -158,6 +167,9 @@ fn run() -> io::Result<()> {
     let flag = |name: &str, default: f64| flag(&args, name, default);
     let count = |name: &str, default: usize, least: usize, most: usize| count(&args, name, default, least, most);
     let word = |name: &str, what: &str| word(&args, name, what);
+    // A model without experts starts without WARM.bin too. (What is said of any other start is said as ever.)
+    let alone = args.len() == 2 && ["serve", "chat"].contains(&args[0].as_str()) && keyhole_engine::glimmer::runs(Path::new(&args[1])).unwrap_or(false);
+    let warm = Path::new(args.get(2).map_or("", String::as_str));
     match args.first().map(String::as_str) {
         Some("tokens") if args.len() == 3 || args.len() == 4 => tokens(Path::new(&args[1]), &args[2], args.get(3).map(Path::new)),
         Some("tokcheck") if args.len() >= 3 => tokcheck(Path::new(&args[1]), &args[2..]),
@@ -184,17 +196,17 @@ fn run() -> io::Result<()> {
         Some("gpu") if args.len() == 1 => gpu(),
         Some("watch") if (2..=3).contains(&args.len()) => watch(&args),
         Some("servecheck") if args.len() == 4 => servecheck(Path::new(&args[1]), Path::new(&args[2]), Path::new(&args[3])),
-        Some("serve") if args.len() >= 3 => serve(
+        Some("serve") if args.len() >= 3 || alone => serve(
             Path::new(&args[1]),
-            Path::new(&args[2]),
+            warm,
             count("--port", 8080, 1, u16::MAX as usize)? as u16,
             flag("--vram-gb", f64::INFINITY)?,
             flag("--ram-gb", 20.0)?,
             count("--ctx", 4096, 1, u32::MAX as usize)?,
         ),
-        Some("chat") if args.len() >= 3 => chat(
+        Some("chat") if args.len() >= 3 || alone => chat(
             Path::new(&args[1]),
-            Path::new(&args[2]),
+            warm,
             flag("--vram-gb", f64::INFINITY)?,
             flag("--ram-gb", 20.0)?,
             count("--ctx", 4096, 1, u32::MAX as usize)?,
@@ -207,6 +219,7 @@ fn run() -> io::Result<()> {
         _ => {
             eprintln!("usage: engine verify | run | against | back | timing | mtp MODEL.gguf ...   (qwen4/commands.rs)");
             eprintln!("       engine verify | against | trace | back | lockstep | run | passes | check NEMOCHONK.gguf ...   (nemo/commands.rs)");
+            eprintln!("       engine verify | run | passes | guess | park | close | kernels GLIMMER.gguf ...   (glimmer/commands.rs)");
             eprintln!("       engine check MODEL.gguf CHECK.bin [--small-ram LEVELS.bin]");
             eprintln!("       engine keep TRACE.bin WARM.bin [--ram N] [--vram N] [--prompt N] [--rule lru|worth] [--back]");
             eprintln!("       engine kernels MODEL.gguf");
@@ -217,6 +230,7 @@ fn run() -> io::Result<()> {
             eprintln!("       engine tokcheck MODEL.gguf FILE.bin...");
             eprintln!("       engine chat MODEL.gguf WARM.bin [--reasoning none|low|medium|high|xhigh] [--temperature T] [--top-p P] [--top-k K] [--seed S] [--tokens N] [--show-reasoning] [--ctx N] ...");
             eprintln!("       engine serve MODEL.gguf WARM.bin [--port N] [--ctx N] [--vram-gb G] [--ram-gb G] [--vision MMPROJ.gguf [--picture-tokens N]] [--shed MARK [--shed-whole K] [--shed-whole-tokens T]]");
+            eprintln!("       engine chat | serve GLIMMER.gguf [--ctx N] [--head DRAFT.gguf] [--twin] ...   (Muse Glimmer: no WARM.bin, no --vram-gb and --ram-gb)");
             eprintln!("       engine servecheck MODEL.gguf REQUESTS.json TOKENS.bin");
             eprintln!("       engine make head-q4|experts-iq4nl|uncensored-iq4nl IN OUT [--threads N]   (or IN --against REF [--tensors FROM..TO]: make.rs)");
             eprintln!("       engine job keep NAME | engine job run NAME PROGRAM [ARGS...]   (the app's tools: cli/job.rs)");

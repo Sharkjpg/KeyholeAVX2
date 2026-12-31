@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **A fourth model: Muse Glimmer 1.5 30B**, by Meta, under Apache 2.0. It is the first one here without experts: each of its 28 billion weights is used for every token, so it lies on the graphics card. ISTA-DASLab's GSQ-RCO-IQ3_XXS (13 GB) is for a card of 16 GB or more, which holds it with its draft model and a context of 131,072 tokens, and IQ2_XS (11 GB) for 12 and 8 GB.
+  On an RX 7900 GRE IQ3_XXS writes at 134 tok/s in the Benchmark tab's test, and reads that test's long prompt at 379; IQ2_XS writes at 183. A short program, the likeliest token each time, comes at 174, thinking at 128 and prose at 89. It has exact mode alone: one file, one prompt and one seed give one text to the last bit, however the prompt was cut and whatever lies in RAM. What goes into its products is rounded to 16-bit whole numbers, which came as near to a reference
+  in 32-bit floats as 32-bit floats did (a KL of 6.75e-7 for 9.60e-7 over 320 tokens, the same likeliest token at all of them). It has run on that one card so far, under Windows ([docs/muse-glimmer.md](docs/muse-glimmer.md), [results/glimmer.md](results/glimmer.md)).
+- **Its draft model** guesses up to 15 tokens at once, and the engine runs as many of them as pay. Where the draft model is unsure, its second and third choice for a place are run beside the first in the same pass, which brings 5 to 10%: 6.9 tokens a pass on that short program, 3.0 on prose. The text is the same without all this, and comes at less than half the speed
+  ([results/glimmer.md](results/glimmer.md#guesses-side-by-side)).
+- **What the card has no room for lies in RAM.** Of a context longer than the card holds, up to 1,048,576 tokens, the older part does, and a chat slows down faster once it is that long. On a card with too little room for the model its last blocks do, and that costs every token: IQ2_XS told to take 11.2 GB of that card wrote the first 500 tokens of a program at 74 tok/s for 130, and with 7.1 GB at 24.
+- **It sees pictures**: a screenshot of 1920 x 1080 is encoded in 1.15 s, for 0.22 GB of VRAM from the first picture on ([docs/muse-glimmer-vision.md](docs/muse-glimmer-vision.md)).
+- **Faster reading for Muse Glimmer** (`KEYHOLE_READ16=1`), an experiment that is off by default as for the other models. It rounds what goes into a long prompt's products to one byte, for which no card needs matrix units, so it is offered on all: 16,384 tokens at 548 tok/s for 379 on the RX 7900 GRE. It is not exact mode: behind that prompt the likeliest token was the exact read's at 197 of 200 places. No loss of quality in our tests: of 48 questions about facts hidden in 175,989 tokens it answered 48 right
+  ([docs/modes.md](docs/modes.md#faster-reading-experimental)).
+- Muse Glimmer's conversations are parked in RAM and its long chats kept on the drive like the other models': one of 14,578 tokens was back in 0.12 s, where reading it takes 40.
+
+### The app (`app/`)
+
+- **Muse Glimmer 1.5** has a tab on the Models page, which names the file for this PC, and the Start page shows how it lies here before a start: in VRAM, with its context, and what of either in RAM. Its efforts are low, medium, high and xhigh. In a terminal `keyhole-cli pull muse-glimmer` brings the file that suits the PC, and `muse-glimmer-gsq-iq3xxs` and
+  `muse-glimmer-gsq-iq2xs` start the two.
+- **Measure this PC** on the Benchmark tab takes its files too, by the same test, and says how many of the model's blocks lie in VRAM and in RAM. There is nothing to tune for it: its kernels are the same on every card.
+
 ## 0.1.33 (2026-12-30)
 
 ### The engine (`engine/`)

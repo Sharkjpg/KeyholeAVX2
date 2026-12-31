@@ -3,13 +3,15 @@
 // fits this PC at its full speed, and the files the page tags "fastest" and "nearest the 8-bit file". Each is a reckoning from the records' figures that the
 // catalog carries (a file's experts, the bytes of a slot, the experts a 16 GB card held at the load); a setting set by
 // hand is used as it is. docs/app.md, "Defaults from this PC", says the same in words.
-// NemoChonk-Nano's files are reckoned in a file of their own (app/fit/nemochonk.mjs), and picked in another (picks.mjs).
+// NemoChonk-Nano's files are reckoned in a file of their own (app/fit/nemochonk.mjs), and picked in another (picks.mjs); those of a
+// model without experts, which lies whole in VRAM, in a third (dense.mjs).
 import { FILES, longest } from "./models/catalog.mjs";
+import { fitDense, heldAt, vramShort as denseShort } from "./fit/dense.mjs";
 import { fitNano, vramShort as nanoShort } from "./fit/nemochonk.mjs";
-import { BUDGET, CARD, CONTEXTS, GB, GIB, KV_SHARE, OTHERS, ramMost, reserve } from "./fit/pc.mjs";
-import { picksOf } from "./fit/picks.mjs";
+import { BUDGET, CARD, CONTEXTS, GB, GIB, KV_SHARE, OTHERS, ramMost, reserve, sparing } from "./fit/pc.mjs";
+import { picksOf, picksWhole } from "./fit/picks.mjs";
 import { ramHolds, ramTakes } from "./web/figures.js";
-export { CONTEXTS, ramMost, reserve };
+export { CONTEXTS, heldAt, ramMost, reserve, sparing };
 
 
 // "auto" is the longest context whose full keys take at most `KV_SHARE` of the card in 32 bits (`FAMILY`, below, has the
@@ -28,12 +30,15 @@ const Q35_BESIDE = 4.61e9 + 0.5e9;
  *  (Flash-Next's 52 KB, Qwen4-35B-A3B's 10.7 GB at 262,144). */
 const FAMILY = { flash: { layers: 48, kv: 52e3 }, q35: { layers: 40, kv: 10.7e9 / 262144, beside: Q35_BESIDE } };
 const familyOf = file => FAMILY[Object.keys(FAMILY).find(name => file.kind.startsWith(name))];
-/** Whether a load of `file` makes the room of its context's keys all at once, and RAM keeps each of its experts at its own size
- *  without being asked: NemoChonk-Nano's. */
-export const keysAtOnce = file => file.kind === "nemo";
-/** The GB of VRAM that this PC's card lacks for a load of `file` at a context of `ctx`, whatever other programs hold: NemoChonk-Nano's
- *  alone, whose load makes all its room at once; 0 for the other families, whose keys take the room of experts as the context fills. */
-export const vramShort = (file, pc, ctx) => (keysAtOnce(file) ? nanoShort(file, pc, ctx) : 0);
+const nano = file => file.kind === "nemo";
+/** Whether `file` is of a model without experts, all of it in VRAM: Muse Glimmer's. No start of it locks RAM. */
+export const dense = file => file?.kind === "muse";
+/** Whether a load of `file` makes the room of its context's keys all at once: NemoChonk-Nano's, whose experts RAM keeps each at its own size
+ *  without being asked, and a model's without experts. */
+export const keysAtOnce = file => nano(file) || dense(file);
+/** The GB of VRAM that this PC's card lacks for a load of `file` at a context of `ctx`, whatever other programs hold: of the models
+ *  whose load makes all its room at once; 0 for the other families, whose keys take the room of experts as the context fills. */
+export const vramShort = (file, pc, ctx) => (dense(file) ? denseShort(file, pc, ctx) : nano(file) ? nanoShort(file, pc, ctx) : 0);
 /** Past 131,072 positions Qwen4-35B-A3B's starts hold only a cache of 81,920 positions' keys and values in VRAM (1.68 GB in
  *  16 bits) and the rest, at least as many, in a pool in RAM that comes out of the RAM locked (KEYHOLE_KVRAM, which
  *  app/engine/modes.mjs sets for the exact modes; engine/src/qwen4/kvram.rs): 3.69 GB at 262,144, 9.06 at 524,288. The
@@ -65,11 +70,13 @@ const BESIDE = 5248;
  *  memory (no GPU read), only the RAM's: the room for experts in VRAM is not known, so no file is said to fit or not, and
  *  the context stays at the shortest (a 16 GB card's reckoning in its place said every file fit an 8 GB laptop).
  *  NemoChonk-Nano's figures are `fitNano`'s: these, `atOnce` (the load makes the context's keys their whole room, and every context is
- *  in one precision), `short` (the GB of VRAM this card lacks to load it at all at that context) and those that file names. */
+ *  in one precision), `short` (the GB of VRAM this card lacks to load it at all at that context) and those that file names. A model's
+ *  without experts are `fitDense`'s: no experts, no RAM for them and no drive, but `atOnce`, `short` and those that file names. */
 export function fit(file, pc, ctx = 0, seen = null) {
     const f = file?.fit, total = pc?.ram, card = pc?.gpu?.bytes;
     if (!f || !total) return { ram: null, need: null, room: null, fits: null, more: null, drive: null, context: null, vram: null, pool: null, loaded: null, full: null, seen: null };
-    if (keysAtOnce(file)) return fitNano(file, pc, ctx, seen);
+    if (dense(file)) return fitDense(file, pc, ctx);
+    if (nano(file)) return fitNano(file, pc, ctx, seen);
     // Where a file's layers differ in size, an expert takes `mean` bytes of VRAM on average (app/models/catalog.mjs).
     const { layers, kv, beside: parts = 0 } = familyOf(file), inCard = f.mean ?? f.slot;
     // Qwen4-35B-A3B's keys also fit beside its other parts (Q35_BESIDE).
@@ -131,6 +138,7 @@ export const fitHere = (file, pc, ctx = 0, loads = null) => {
  *  whose layers' experts differ in size, where whole slots of that RAM do not hold the experts VRAM lacks: RAM then
  *  keeps each expert at its own size (engine/src/store.rs, `own_rooms`). One that `env` holds stays as it is. */
 export function ramVars(file, pc, ctx, env = {}, loads = null) {
+    if (dense(file)) return {}; // it has no experts for RAM, and takes the RAM of a long context by itself
     const auto = fitHere(file, pc, ctx, loads), gb = env.KEYHOLE_RAM_GB ?? auto.ram;
     const own = env.KEYHOLE_RAM_ROOMS == null && gb != null && !!file?.fit?.sizes && !keysAtOnce(file) && auto.lacks != null && ramHolds(file.fit, (+gb - auto.pool) * GB, false) < auto.lacks;
     return { ...(gb != null && { KEYHOLE_RAM_GB: String(gb) }), ...(own && { KEYHOLE_RAM_ROOMS: "1" }) };
@@ -163,20 +171,25 @@ export const fastest = (pc, ctx = 0, loads = null) => best(pc, ctx, f => f?.tps 
 export const nearest = (pc, ctx = 0, loads = null) => best(pc, ctx, f => f?.kl != null, (a, b) => a.kl - b.kl, loads);
 
 /** Every file's defaults at the context the settings name (0: auto), by its id, the two tags' files, and the files picked of a model that has
- *  picks of its own, by the model's id (`picks`: NemoChonk-Nano's, app/fit/picks.mjs): what the page is told. `loads`: this PC's own
- *  (app.mjs), whose counts stand in for the reckoned ones. Where none loads at a context chosen, `auto` is the one to begin with at the auto one. */
+ *  picks of its own, by the model's id (`picks`: NemoChonk-Nano's and Muse Glimmer's, app/fit/picks.mjs): what the page is told. `loads`: this PC's own
+ *  (app.mjs), whose counts stand in for the reckoned ones. Where none loads at a context chosen, `auto` is the one to begin with at the auto one.
+ *  A model without experts is reckoned at the context that a start of it would take in place of one that does not load here. */
 export const fits = (pc, ctx = 0, loads = null) => {
-    const byFile = Object.fromEntries(FILES.map(f => [f.id, fitHere(f, pc, ctx, loads)]));
-    return { byFile, fastest: pc ? fastest(pc, ctx, loads) : null, nearest: pc ? nearest(pc, ctx, loads) : null, picks: { nemochonk: nanoPicks(pc, ctx, loads, byFile) } };
+    const byFile = Object.fromEntries(FILES.map(f => [f.id, fitHere(f, pc, dense(f) ? heldAt(f, pc, ctx) : ctx, loads)]));
+    return { byFile, fastest: pc ? fastest(pc, ctx, loads) : null, nearest: pc ? nearest(pc, ctx, loads) : null, picks: { nemochonk: nanoPicks(pc, ctx, loads, byFile), "muse-glimmer": picksWhole(MUSE, byFile) } };
 };
-const NANO = FILES.filter(keysAtOnce);
+const NANO = FILES.filter(nano), MUSE = FILES.filter(dense);
 function nanoPicks(pc, ctx, loads, byFile) {
     const picks = picksOf(NANO, byFile);
     return ctx && !picks.begin ? { ...picks, auto: beginNano(pc, 0, loads) } : picks;
 }
-/** The file of NemoChonk-Nano to begin with on this PC, by its id, or null where none loads here or this PC is not read; with `among`, of
- *  the files with those ids alone (the ones on this PC). */
-export const beginNano = (pc, ctx = 0, loads = null, among = null) => picksOf(NANO.filter(f => !among || among.includes(f.id)), Object.fromEntries(NANO.map(f => [f.id, fitHere(f, pc, ctx, loads)]))).begin;
+/** The file to begin with on this PC of a model that has picks of its own, by its id, or null where none loads here or this PC is not read; with `among`, of
+ *  the files with those ids alone (the ones on this PC): NemoChonk-Nano's, and either's by the model's id. */
+export const beginNano = (pc, ctx = 0, loads = null, among = null) => beginOf("nemochonk", pc, ctx, loads, among);
+export function beginOf(model, pc, ctx = 0, loads = null, among = null) {
+    const [files, pick] = { nemochonk: [NANO, picksOf], "muse-glimmer": [MUSE, picksWhole] }[model];
+    return pick(files.filter(f => !among || among.includes(f.id)), Object.fromEntries(files.map(f => [f.id, fitHere(f, pc, ctx, loads)]))).begin;
+}
 /** Every file's defaults at each of `contexts`, by context and id: the Start page's RAM row follows the context chosen
  *  there before it is started (the settings' context changes only at a start). */
 export const fitsAt = (pc, contexts, loads = null) => Object.fromEntries(contexts.map(n => [n, Object.fromEntries(FILES.map(f => [f.id, fitHere(f, pc, n, loads)]))]));

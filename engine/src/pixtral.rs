@@ -1,22 +1,24 @@
-//! NemoChonk-Nano's picture encoder (a picture file whose projector is `pixtral`): a picture in, the rows out that the text model
-//! takes at the picture's places.
+//! The picture encoders whose weights stay on the drive: a picture in, the rows out that the text model takes at the picture's places.
+//! NemoChonk-Nano's (a picture file whose projector is `pixtral`) has its own steps in `steps`, Muse Glimmer's (`muse-glimmer-1.5`) in
+//! `crate::glimmer_vision`; the rest is theirs together.
 //!
-//! A picture of nx by ny tokens of 28 by 28 pixels becomes ny (nx + 1) - 1 rows: nx of a line of tokens, the file's row of a
-//! break, the next line, and so on, no break behind the last. What marks the picture's end is a token of the text.
+//! On the CPU a picture is decoded, laid on white where it is transparent, resized and cut into patches (`size`). Then a transformer's blocks over
+//! the patches and a projection of each four of them to a token's row: kernels that are fixed lists of 32-bit operations (`kernels`, and the text
+//! model's own products), so that a picture's rows have the same bits on every card and by the kernels' twins on the CPU.
 //!
-//! On the CPU the picture is decoded, laid on white where it is transparent, resized and cut into patches (`size`). Then 30 blocks of a
-//! transformer in which every patch sees every patch, a merger of four patches to a token and a projection: kernels that are fixed lists of
-//! 32-bit operations (`kernels`, and the text model's own products), so that a picture's rows have the same bits on every
-//! card and by the kernels' twins on the CPU.
+//! NemoChonk-Nano's: a picture of nx by ny tokens of 28 by 28 pixels becomes ny (nx + 1) - 1 rows: nx of a line of tokens, the file's row of a
+//! break, the next line, and so on, no break behind the last. What marks the picture's end is a token of the text. 30 blocks, in which every patch
+//! sees every patch.
 //!
-//! **The weights stay on the drive** (3.4 GB: `file`). For each new picture they are read once, a block at a time, while the card
-//! computes the block before. Kept in VRAM or RAM they would take the place of experts, and every written token would wait
-//! longer for the drive. VRAM holds one block and the working memory, 355 MB for 1,536 tokens, made when the encoder is opened.
-//! Several pictures may share a pass over the file (`Vision::together`).
+//! **The weights stay on the drive** (3.4 GB, and 2.1 of Muse Glimmer's: `file`). For each new picture they are read once, a block at a time, while
+//! the card computes the block before. Kept in VRAM or RAM they would take the place of experts, and every written token would wait
+//! longer for the drive; and Muse Glimmer fills the card by itself. VRAM holds one block and the working memory, 355 MB for 1,536 tokens of
+//! NemoChonk-Nano's, made when the encoder is opened. Several pictures may share a pass over the file (`Vision::together`).
 
 use crate::gpu::{self, Gpu};
 use crate::nemo::record::hash;
-use crate::vision::{Kind, Report, compare, decode, decode_rgba, npy};
+use crate::vision::{Kind, Report, compare, decode, npy};
+use encoder::Make;
 use std::io;
 use std::path::Path;
 use std::time::Instant;
@@ -25,6 +27,7 @@ pub mod encoder;
 pub mod file;
 pub mod kernels;
 pub mod size;
+pub mod steps;
 #[cfg(test)]
 pub(crate) mod tiny;
 
@@ -34,25 +37,25 @@ pub use file::header;
 pub(crate) const LEAST_RAM: u64 = if cfg!(test) { 0 } else { 300_000_000 };
 
 pub struct Vision {
-    encoder: encoder::Encoder,
-}
-
-/// A picture ready for the encoder: its size in pixels and its patches.
-struct Ready {
-    size: [usize; 2],
-    pixels: Vec<f32>,
+    pub(crate) encoder: encoder::Encoder,
 }
 
 impl Vision {
-    /// Of the picture file at `path`, for pictures of up to `cap` tokens; all its VRAM is made here, or nothing is and the error says
-    /// so. Without a card the kernels' twins compute.
+    /// NemoChonk-Nano's, of the picture file at `path`, for pictures of up to `cap` tokens; all its VRAM is made here, or nothing is and the error
+    /// says so. Without a card the kernels' twins compute.
     pub fn open(path: &Path, gpu: Option<&Gpu>, cap: usize) -> io::Result<Vision> {
-        Ok(Vision { encoder: encoder::Encoder::open(path, gpu, cap)? })
+        let (make, weights) = steps::Nemo::open(path)?;
+        Vision::of(Box::new(make), weights, gpu, cap)
+    }
+
+    /// `open` of any encoder, whose file `weights` reads.
+    pub fn of(make: Box<dyn Make>, weights: file::Weights, gpu: Option<&Gpu>, cap: usize) -> io::Result<Vision> {
+        Ok(Vision { encoder: encoder::Encoder::open(make, weights, gpu, cap)? })
     }
 
     /// Numbers of a row: the text model's width.
     pub fn width(&self) -> usize {
-        self.encoder.sizes.out
+        self.encoder.make.out()
     }
 
     /// Bytes of the memory that the encoder holds, in VRAM or for the twins in RAM.
@@ -62,8 +65,7 @@ impl Vision {
 
     /// The tokens across and down of a picture of `w` by `h` pixels.
     pub fn grid(&self, w: usize, h: usize) -> [usize; 2] {
-        let (w2, h2) = size::target(w, h, self.encoder.sizes.longest, self.encoder.cap());
-        [w2 / size::UNIT, h2 / size::UNIT]
+        self.encoder.make.grid(w, h, self.encoder.cap())
     }
 
     /// How many of these pictures, given by their tokens across and down, one pass over the file takes, from the first on.
@@ -76,7 +78,7 @@ impl Vision {
         fits.count().max(1).min(grids.len())
     }
 
-    /// The rows of each picture, given by its tokens across and down and its file's bytes, in one pass over the encoder's file: no more
+    /// The rows of each picture, given by its tokens across and down and what `Kind::hold` kept of it, in one pass over the encoder's file: no more
     /// pictures than `together` says. An error, of a picture that cannot be read, of the file or of memory that is short, leaves the
     /// encoder ready for the next.
     pub fn encode(&mut self, gpu: Option<&Gpu>, pictures: &[([usize; 2], &[u8])]) -> io::Result<(Vec<Vec<f32>>, Report)> {
@@ -84,58 +86,36 @@ impl Vision {
     }
 
     /// `encode`; `watch` is shown the pixels, and by the twins every step's numbers.
-    fn encode_watched(&mut self, gpu: Option<&Gpu>, pictures: &[([usize; 2], &[u8])], watch: encoder::Watch) -> io::Result<(Vec<Vec<f32>>, Report)> {
+    pub(crate) fn encode_watched(&mut self, gpu: Option<&Gpu>, pictures: &[([usize; 2], &[u8])], watch: encoder::Watch) -> io::Result<(Vec<Vec<f32>>, Report)> {
         let wrong = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
         let start = Instant::now();
         if let Some(free) = crate::server::park::available().filter(|&free| free < LEAST_RAM) {
             return Err(io::Error::new(io::ErrorKind::OutOfMemory, format!("the PC has {:.1} GB of RAM free, and looking at a picture takes {:.1}", free as f64 / 1e9, LEAST_RAM as f64 / 1e9)));
         }
-        let grids: Vec<[usize; 2]> = pictures.iter().map(|p| p.0).collect();
-        if grids.is_empty() || self.together(&grids) < grids.len() || grids.iter().any(|[nx, ny]| nx * ny == 0 || nx * ny > self.encoder.cap()) {
-            return Err(wrong(format!("pictures of {grids:?} tokens do not go through the encoder together, which takes {}", self.encoder.cap())));
+        let (grids, cap): (Vec<[usize; 2]>, usize) = (pictures.iter().map(|p| p.0).collect(), self.encoder.cap());
+        if grids.is_empty() || self.together(&grids) < grids.len() || grids.iter().any(|[nx, ny]| nx * ny == 0 || nx * ny > cap) {
+            return Err(wrong(format!("pictures of {grids:?} tokens do not go through the encoder together, which takes {cap}")));
         }
-        let (mut patches, mut sizes) = (vec![], vec![]);
-        for (grid, bytes) in pictures {
-            let Ready { size, pixels } = self.ready(bytes).map_err(wrong)?;
-            if size.map(|side| side / size::UNIT) != *grid {
-                return Err(wrong(format!("a picture of {size:?} pixels is not one of {grid:?} tokens")));
+        let mut given: Vec<(encoder::Room, Vec<f32>)> = vec![];
+        for (grid, held) in pictures {
+            for (i, (room, numbers)) in self.encoder.make.ready(*grid, held, cap, watch).map_err(wrong)?.into_iter().enumerate() {
+                match given.get_mut(i) {
+                    Some((_, before)) => before.extend(numbers),
+                    None => given.push((room, numbers)),
+                }
             }
-            watch("pixels", 0, &pixels);
-            patches.extend(size::patches(&pixels, size));
-            sizes.push(size.map(|side| side / size::PATCH));
         }
         let cpu_s = start.elapsed().as_secs_f64();
-        let (rows, took) = self.encoder.pass(gpu, &sizes, &patches, watch)?;
+        let sizes: Vec<[usize; 2]> = grids.iter().map(|grid| grid.map(|n| n * size::MERGE)).collect();
+        let (rows, took) = self.encoder.pass(gpu, &sizes, &given, watch)?;
         let mut rest = &rows[..];
-        let with_breaks = grids.iter().map(|&[nx, ny]| {
+        let lines = grids.iter().map(|&[nx, ny]| {
             let (own, behind) = rest.split_at(nx * ny * self.width());
             rest = behind;
-            own.chunks_exact(nx * self.width()).collect::<Vec<_>>().join(&self.encoder.row_break[..])
+            self.encoder.make.lines(own, [nx, ny])
         }).collect();
-        Ok((with_breaks, Report { cpu_s, gpu_s: took.seconds, peak_vram: gpu.and_then(|g| g.vram()).map(|v| v.1), profile: took.profile }))
+        Ok((lines, Report { cpu_s, gpu_s: took.seconds, peak_vram: gpu.and_then(|g| g.vram()).map(|v| v.1), profile: took.profile }))
     }
-
-    /// A picture file decoded, on white, resized.
-    fn ready(&self, bytes: &[u8]) -> Result<Ready, String> {
-        let (w, h, rgba) = decode_rgba(bytes)?;
-        let size = self.grid(w, h).map(|n| n * size::UNIT);
-        let s = &self.encoder.sizes;
-        Ok(Ready { size, pixels: size::pixels(&size::on_white(rgba), [w, h], size, s.mean, s.std) })
-    }
-}
-
-/// The reference's name of the numbers that a step of block `b` makes, if it has them.
-fn stage(what: &str, binding: usize, b: usize) -> Option<String> {
-    Some(match (what, binding) {
-        ("pixels" | "patch" | "pre" | "normed" | "merged" | "folded" | "fc1" | "act" | "rows", _) => what.to_string(),
-        ("block", _) => format!("block_{b}"),
-        ("q" | "k" | "v", _) if b == 0 => format!("{what}0"),
-        ("turn", 2) if b == 0 => "qr0".to_string(),
-        ("attention", _) if b == 0 => "att0".to_string(),
-        ("middle", _) if b == 0 => "mid0".to_string(),
-        ("feed-forward", _) if b == 0 => "ffn0".to_string(),
-        _ => return None,
-    })
 }
 
 /// |a - b| / |b|.
@@ -144,8 +124,8 @@ fn apart(a: &[f32], b: &[f32]) -> f64 {
     (d / of).sqrt()
 }
 
-/// How the encoder is run alone.
-pub(crate) const USAGE: &str = "engine vision MMPROJ.gguf PICTURE.. [--twin] [--max-tokens N] [--against REF.npy] [--stages DIR] [--out OUT.bin]   (of NemoChonk-Nano)";
+/// How such an encoder is run alone.
+pub(crate) const USAGE: &str = "engine vision MMPROJ.gguf PICTURE.. [--twin] [--max-tokens N] [--against REF.npy] [--stages DIR] [--out OUT.bin]   (of NemoChonk-Nano and of Muse Glimmer)";
 
 /// The largest distance of the rows from a reference's (`--against`) that passes: of the tokens with content, and of all. Where a token's
 /// pixels are all of one colour its row hangs on the last bits: another program in 32 bits is 9e-4 from 64 bits on a picture of
@@ -166,10 +146,10 @@ fn with_content(pixels: &[f32], [nx, ny]: [usize; 2]) -> Vec<bool> {
 /// many pictures a pass as go together, with one hash a picture. --twin: by the kernels' twins, without a card. --against: the
 /// first picture's rows, without the breaks, against a reference's; status 1 beyond `TOLERANCE`. --stages, with
 /// --twin and one picture: every number inside that DIR has a NAME.npy of, against that. --out: the first picture's rows into a file:
-/// nx, ny (u32 each), then the rows with the breaks as f32.
-pub(crate) fn command(args: &[String]) -> io::Result<()> {
+/// nx, ny (u32 each), then the rows with the breaks as f32. `kind`: the file's.
+pub(crate) fn command(args: &[String], kind: Kind) -> io::Result<()> {
     let wrong = |what: String| io::Error::new(io::ErrorKind::InvalidInput, what);
-    let (mut files, mut twin, mut cap, mut flags) = (vec![], false, Kind::Pixtral.cap(), [None, None, None]);
+    let (mut files, mut twin, mut cap, mut flags) = (vec![], false, kind.cap(), [None, None, None]);
     let mut rest = args[1..].iter();
     while let Some(arg) = rest.next() {
         let mut value = || rest.next().ok_or_else(|| wrong(format!("{arg} needs a value after it")));
@@ -193,17 +173,22 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
     let gpu = if twin { None } else { Some(Gpu::new().map_err(io::Error::other)?) };
     let used = |gpu: &Option<Gpu>| gpu.as_ref().and_then(Gpu::vram).map_or(String::new(), |v| format!("; VRAM in use {:.0} MB", v.1 as f64 / 1e6));
     let (before, start) = (used(&gpu), Instant::now());
-    let mut vision = Vision::open(Path::new(files[0]), gpu.as_ref(), cap)?;
+    let mut vision = match kind {
+        Kind::Muse => crate::glimmer_vision::open(Path::new(files[0]), gpu.as_ref(), cap)?,
+        _ => Vision::open(Path::new(files[0]), gpu.as_ref(), cap)?,
+    };
     println!("opened in {:.2} s on {}, for {} tokens: {:.0} MB{before} before{}", start.elapsed().as_secs_f64(), gpu.as_ref().map_or("the CPU", |g| &g.name), vision.encoder.cap(), vision.memory() as f64 / 1e6, used(&gpu));
 
     let bytes = files[1..].iter().map(|f| std::fs::read(f).map_err(|e| io::Error::new(e.kind(), format!("{f}: {e}")))).collect::<io::Result<Vec<_>>>()?;
     let mut pictures = vec![];
     for (name, bytes) in files[1..].iter().zip(&bytes) {
         let (w, h, _) = decode(bytes).map_err(|e| wrong(format!("{name}: {e}")))?;
-        let grid = vision.grid(w, h);
-        println!("{name}: {w} x {h} to {} x {}, {} x {} tokens, {} rows", grid[0] * size::UNIT, grid[1] * size::UNIT, grid[0], grid[1], grid[1] * (grid[0] + 1) - 1);
-        pictures.push((grid, &bytes[..]));
+        let (grid, held) = kind.hold(bytes, vision.encoder.cap()).ok_or_else(|| wrong(format!("{name}: the picture cannot be read")))?;
+        println!("{name}: {w} x {h} to {} x {}, {} x {} tokens, {} rows", grid[0] * size::UNIT, grid[1] * size::UNIT, grid[0], grid[1], vision.encoder.make.rows(grid));
+        pictures.push((grid, held));
     }
+    let pictures: Vec<([usize; 2], &[u8])> = pictures.iter().map(|(grid, held)| (*grid, &held[..])).collect();
+    let stage = vision.encoder.make.stages();
     let (mut first, mut b, mut good, mut seen) = (None, 0, true, vec![]);
     let mut at = 0;
     while at < pictures.len() {
@@ -237,7 +222,8 @@ pub(crate) fn command(args: &[String]) -> io::Result<()> {
     }
     if let Some(path) = against {
         let (shape, want) = npy(Path::new(path))?;
-        let tokens: Vec<f32> = rows.chunks((nx + 1) * width).flat_map(|line| &line[..nx * width]).copied().collect();
+        let line = if rows.len() == nx * ny * width { nx } else { nx + 1 }; // with the row of its break
+        let tokens: Vec<f32> = rows.chunks(line * width).flat_map(|line| &line[..nx * width]).copied().collect();
         if want.len() != tokens.len() {
             return Err(wrong(format!("{path} holds {shape:?}, and the picture has {nx} x {ny} tokens of {width}")));
         }

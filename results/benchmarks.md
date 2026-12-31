@@ -199,6 +199,8 @@ of 300 10% faster, with 620 fewer experts in VRAM; the drive served 0.1% of the 
 
 The RX 6800 waits for its graphics card: 88% of a written token's time. Its own tune saves 14.1% of the GPU's time in writing and 8.1% in reading. With it the card writes 13% faster and reads the 16,384 tokens 10% faster, with 207 more experts in VRAM ([issue #75](https://github.com/iTroy0/Keyhole/issues/75)).
 
+Another RX 7900 GRE, with driver 26.11.2, found two shapes that read 9.0% faster (noise 2.3%) in its tune of UD-IQ4_XS with 0.1.32: `q5k@2048=8x4x8g128/apart/from16` and `gate=16x1x512/w8/alt8` ([issue #78](https://github.com/iTroy0/Keyhole/issues/78)). On the reference PC, the same card with driver 26.12.1, the tune of 0.1.33 finds the engine's defaults best: 0.0% in writing and in reading, noise 0.2% and 0.1% (`$E tune MODEL --head HEAD --ctx 131072 --ram-gb 14`). So the built-in shapes stay. Whether the driver makes the difference was not looked into.
+
 The RX 9070 XT's two runs of 0.1.32 wait for the drive, which gave 1.15 GB/s at the load and 4.95 in its run of 0.1.27: a test begins with a fresh engine, and what neither VRAM nor RAM holds then comes from the drive in the first prompts. In a chat that has gone on for a while nothing does.
 
 The Vega Frontier Edition is the first card from before the RX 5000 in the table. Without its drafting head it wrote 42.2 tokens a second. Its tune saves 6.3% of the GPU's time in writing and 39.1% in reading
@@ -368,6 +370,10 @@ env KEYHOLE_SPARE_GB=0.6 $E run $MN $F/nemo-warm-1200.bin PROMPT.bin --tokens 30
 
 One run each on 2026-12-26. The loads took 15 to 25 s (`loaded in ... s`), a file's first one some 10 to 20 s more, while the graphics driver compiles its kernels. The command prints for the prompt and for the
 reply the share of the picks that came from VRAM, RAM and the drive, and the milliseconds a token waited for each.
+
+## Muse Glimmer 1.5 30B
+
+Its two files in the same test on the reference PC, with the commands, are in [glimmer.md](glimmer.md#what-holds-now). Nobody else has sent a run yet.
 
 ## How to repeat one
 

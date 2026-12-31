@@ -34,7 +34,8 @@ fn rows_do_not_depend_on_how_the_work_is_cut() {
             assert_eq!(bits(&all), bits(&alone), "together and alone, slices of {slice}, rounds of {round}");
             assert_eq!(*want.get_or_insert(bits(&all)), bits(&all), "slices of {slice}, rounds of {round}, on a card: {}", on.is_some());
             // The breaks: behind every line but the last, the file's own row.
-            let breaks: Vec<usize> = (0..14).filter(|r| all[1][256 * r..][..256] == vision.encoder.row_break[..]).collect();
+            let row_break = crate::pixtral::steps::Nemo::open(&path).unwrap().0.row_break;
+            let breaks: Vec<usize> = (0..14).filter(|r| all[1][256 * r..][..256] == row_break[..]).collect();
             assert_eq!(breaks, [4, 9]);
             assert!(all.iter().flatten().all(|v| v.is_finite()) && all[1][0] != all[1][256]);
         }

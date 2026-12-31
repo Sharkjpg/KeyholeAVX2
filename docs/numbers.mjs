@@ -17,14 +17,14 @@ const { files, llamacpp } = read('numbers.json'), { cards } = read('cards.json')
 
 const places = (n) => (x) => x.toLocaleString('en-US', { minimumFractionDigits: n, maximumFractionDigits: n });
 const [whole, one, two] = [places(0), places(1), places(2)];
-/** Qwen4-35B-A3B's files, each with llama.cpp's numbers on it (`l`), and NemoChonk-Nano's, as [name, numbers]. */
+/** Qwen4-35B-A3B's files, each with llama.cpp's numbers on it (`l`), NemoChonk-Nano's and Muse Glimmer's. */
 const qwen4 = Object.entries(files).filter(([word]) => word.startsWith('qwen4')).map(([word, f]) => ({ ...f, l: llamacpp.files[word] }));
-const nemo = Object.entries(files).filter(([word]) => word.startsWith('nemochonk')).map(([, f]) => f);
-const [xs, iq3] = [qwen4.find((f) => f.name === 'UD-IQ4_XS'), nemo.find((f) => f.name === 'GSQ-RCO-IQ3_XXS')];
+const [nemo, muse] = ['nemochonk', 'muse-glimmer'].map((model) => Object.entries(files).filter(([word]) => word.startsWith(model)).map(([, f]) => f));
+const [xs, iq3, glimmer] = [[qwen4, 'UD-IQ4_XS'], [nemo, 'GSQ-RCO-IQ3_XXS'], [muse, 'GSQ-RCO-IQ3_XXS']].map(([of, name]) => of.find((f) => f.name === name));
 const faster = (f, what) => one(f[what] / f.l[what]);
-/** How the benchmarks' page names a file: its size, and the app's default in bold. */
-const SIZES = { 'UD-IQ4_XS': 32, 'UD-Q4_K_XL': 36, 'UD-Q5_K_M': 42, 'UD-Q6_K_XL': 52 };
-const sized = (f) => `${f === xs ? `**${f.name}**` : f.name}, ${SIZES[f.name]} GB`;
+/** How the benchmarks' page names a file of the models whose files it lists: its size, and in bold the one that a card of 16 GB is led to. */
+const SIZES = { 'UD-IQ4_XS': 32, 'UD-Q4_K_XL': 36, 'UD-Q5_K_M': 42, 'UD-Q6_K_XL': 52, 'GSQ-RCO-IQ3_XXS': 13, 'GSQ-RCO-IQ2_XS': 11 };
+const sized = (f) => `${f === xs || f === glimmer ? `**${f.name}**` : f.name}, ${SIZES[f.name]} GB`;
 
 /** A place: `find` finds its words whatever numbers stand between them, `now` is what it must be. A value given as { raw } is words
  *  too. */
@@ -38,7 +38,7 @@ const place = (words, numbers) => ({
   now: words.reduce((text, w, i) => text + w + (numbers[i] ?? ''), ''),
 });
 
-/** A file's row in the benchmarks' page and in the full record: the one test of both models (app/bench/tests.mjs), and the release. */
+/** A file's row in the benchmarks' page and in the full record: the one test of every model (app/bench/tests.mjs), and the release. */
 const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(f.long)}** | ${f.version} |`;
 /** The graphics cards measured with the file of `word`, in the section of its model: a row each, the fastest writer first, the reference PC's with the numbers of
  *  app/numbers.json, the others' with a link to their report. */
@@ -56,10 +56,12 @@ const PAGES = {
     at`NemoChonk-Nano, 95 billion weights, writes **${whole(iq3.writing)} tok/s**`,
     at`UD-IQ4_XS, 32 GB | **${whole(xs.writing)} tok/s** | **${whole(xs.long)} tok/s** |`,
     at`GSQ-RCO-IQ3_XXS, 37 GB | **${whole(iq3.writing)} tok/s** | **${whole(iq3.long)} tok/s** |`,
+    at`GSQ-RCO-IQ3_XXS, 13 GB | **${whole(glimmer.writing)} tok/s** | **${whole(glimmer.long)} tok/s** |`,
+    at`IQ3_XXS writes at **${whole(glimmer.writing)} tok/s** in the Benchmark tab's test`,
     at`VRAM holds the ${whole(xs.vram)} most used of the 10,240 experts`,
   ],
   'docs/benchmarks.md': [
-    ...qwen4.map((f) => row(sized(f), f)),
+    ...[...qwen4, ...muse].map((f) => row(sized(f), f)),
     table('Qwen4-35B-A3B', 'qwen4-35b-iq4xs'),
     table('NemoChonk-Nano-95B-A7B', 'nemochonk-gsq-iq3xxs'),
     ...qwen4.map((f) => at`| ${{ raw: f.name }} | **${whole(f.writing)}** (${faster(f, 'writing')}x) | ${whole(f.l.writing)} | **${whole(f.tool)}** (${faster(f, 'tool')}x) | ${whole(f.l.tool)} |`),

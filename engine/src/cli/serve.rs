@@ -40,12 +40,12 @@ impl Serving {
 
 /// The vision part's header against the model's, before the load (`Server::sees` checks it again after): a projector
 /// the engine reads, of the model's kind and with rows as wide, and of Qwen4 the model's picture token the vocabulary's
-/// `<|image_pad|>`.
-pub fn vision_fits(file: &Path, model: &Path, g: &keyhole_engine::gguf::Gguf) -> io::Result<()> {
+/// `<|image_pad|>`. Gives its kind.
+pub fn vision_fits(file: &Path, model: &Path, g: &keyhole_engine::gguf::Gguf) -> io::Result<Kind> {
     let format = server::Format::of(g).map_err(|e| io::Error::other(format!("{}: {e}", model.display())))?;
     let kind = format.sees_by(file, g.tensors.get("token_embd.weight").map_or(0, |t| t.dims[0] as usize))?;
     if kind != Kind::Qwen {
-        return Ok(()); // its marks go by number, and the format's own check holds the vocabulary against them (`Format::check`)
+        return Ok(kind); // its marks go by number, and the format's own check holds the vocabulary against them (`Format::check`)
     }
     let pad = g.tokens.iter().zip(&g.token_types).position(|(t, &k)| t == "<|image_pad|>" && (k == 3 || k == 4));
     let image = g.ints.get("qwen4exp.ple.image_token_id").map(|&n| n as usize);
@@ -53,7 +53,7 @@ pub fn vision_fits(file: &Path, model: &Path, g: &keyhole_engine::gguf::Gguf) ->
         let said = |n: Option<usize>| n.map_or("none".to_string(), |n| n.to_string());
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: its picture token (qwen4exp.ple.image_token_id) is {} and its vocabulary's <|image_pad|> is {}: the model file does not take pictures as the engine gives them, so --vision cannot be used with it", model.display(), said(image), said(pad))));
     }
-    Ok(())
+    Ok(kind)
 }
 
 /// OpenAI's chat-completions API over HTTP (server.rs): on 127.0.0.1, for this PC's programs; with KEYHOLE_LAN_KEY set, on
@@ -67,7 +67,7 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
     // Every flag, before the port is taken and anything is read: a wrong one ends the start at once.
     let args: Vec<String> = std::env::args().collect();
     let flags = || -> io::Result<_> { Ok((Serving::read(&args)?, keyhole_engine::qwen4::mtp::mode(&args)?.map_or("none", |m| m.word()), Loading::read(&args, model)?)) };
-    let (serving, mtp, loading) = flags().map_err(|e| own_error(&args, model, e))?;
+    let (serving, mtp, mut loading) = flags().map_err(|e| own_error(&args, model, e))?;
     // Before the model loads: a port in use fails at once, and /health says that it loads. 127.0.0.1 comes first in any
     // case: Windows gives a program every address of a port that another one holds on 127.0.0.1.
     let mut listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
@@ -82,11 +82,11 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
     let format = server::Format::of(&g).map_err(|e| io::Error::other(format!("{}: {e}", model.display())))?; // before the model loads too
     // And the tokenizer, the chat format's tokens, the warm-up trace and the vision part, from their headers.
     let trace = before_load(model, &g, format, warm, serving.vision.is_some())?;
-    if let Some((file, _)) = &serving.vision {
-        vision_fits(file, model, &g)?;
+    if let Some((file, cap)) = &serving.vision {
+        loading.eyes = vision_fits(file, model, &g)?.room(file, *cap)?;
     }
     let head = loading.head.0.as_ref().map(|h| h.0.clone());
-    let m = open_model(model, &g, &trace, vram_gb, ram_gb, ctx, loading)?;
+    let m = open_model(model, &g, trace.as_ref(), vram_gb, ram_gb, ctx, loading)?;
     let name = serving.name.unwrap_or_else(|| keyhole_engine::sources::display_name(model));
     let mut server = Server::new(m, &g, format, name);
     let file_name = |p: &Path| p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());

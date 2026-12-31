@@ -2,19 +2,22 @@
 import fs from "node:fs";
 import path from "node:path";
 import { KEYHOLE, engineExe } from "../common.mjs";
+import { othersNow } from "../bench.mjs";
 import { cause } from "../engine/ended.mjs";
 import { address } from "../engine/lan.mjs";
 import { served } from "../engine/modes.mjs";
 import { says, take } from "../engine/rig.mjs";
 import { running } from "../engine/running.mjs";
 import { launch as launchEngine } from "../engine/serve.mjs";
+import { dense, fitHere } from "../fit.mjs";
 import { releaseHome, tidy } from "../host/update-install.mjs";
 import { appOpen } from "../logs.mjs";
 import { ITEMS } from "../models/catalog.mjs";
 import { ONLY, takes } from "../settings.mjs";
-import { SIGNS, say } from "../terminal.mjs";
+import { SIGNS, gb, say } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
-import { choices, planned, startFor } from "./plan.mjs";
+import { asStarted } from "../web/figures.js";
+import { choices, noLoad, planned, startFor } from "./plan.mjs";
 import { portTaken } from "./port.mjs";
 import { inWords } from "./words.mjs";
 
@@ -28,10 +31,18 @@ const ready = port => fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSi
  *  output (docs/other-tools.md, "A serve, as JSON lines"), and the engine's lines go to standard error. */
 export async function serve(name, given, { engine = [engineExe()], json = false } = {}) {
     const line = json ? event => process.stdout.write(`${JSON.stringify(event)}\n`) : () => {};
-    const start = startFor(name, given), chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = await planned(start, chosen, given, engine);
+    const start = startFor(name, given);
+    // A model that lies whole in VRAM finds its room beside what other programs hold of the card: its context is reckoned with that, where no engine is among them.
+    if (dense(start.file) && given.pc?.gpu && !(await running(KEYHOLE)).line) given = { ...given, pc: { ...given.pc, gpu: { ...given.pc.gpu, others: await othersNow(engine) } } };
+    if (dense(start.file) && given.flags?.KEYHOLE_RAM_GB != null) say(`--ram-gb is for models with experts: ${start.file.id} lies in the GPU's memory`);
+    const chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = await planned(start, chosen, given, engine);
     if (!name) say(`${file.id}: no name was given, so the file that the app would start`);
+    const f = dense(file) ? asStarted(fitHere(file, given.pc, +vars.KEYHOLE_CTX, given.loads), made.used.length > 0) : null, not = f ? noLoad(file, f) : "";
+    if (not) say(not); // the engine is started all the same, and ends where there is no room
+    if (f?.fits && f.moved > 0) say(`${file.id}: the card has no room for ${gb(f.moved)} of the model, which lie in RAM: each GB there slows replies down`);
+    if (f?.fits && f.slowsAt > 0) say(`${file.id}: the older part of this context lies in RAM, which takes ${gb(f.old)}: a chat slows down faster past ${f.slowsAt.toLocaleString("en-US")} tokens`);
     if (vars.KEYHOLE_READ16 === "1" && !takes(ONLY.quick, start.word)) {
-        say(`--faster-reading is for the exact modes of Qwen4-35B-A3B's files and for NemoChonk-Nano's: ${file.id} is read as without it`);
+        say(`--faster-reading is for the exact modes of Qwen4-35B-A3B's files and for NemoChonk-Nano's and Muse Glimmer's: ${file.id} is read as without it`);
         delete vars.KEYHOLE_READ16;
     }
     // Of a file of one's own the plan names what it lacks by its kind, and a pull does not bring it.
@@ -43,7 +54,7 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
     const stop = () => { end.abort(); run?.stop(); };
     for (const sign of SIGNS) process.on(sign, stop);
     const lan = key ? { url: `http://${await address()}:${port}/v1`, key } : null;
-    line({ event: "start", version: VERSION, model: file.id, mode: start.word, url, port, context, ram_gb: +made.args[made.args.indexOf("--ram-gb") + 1], lan, without: lacks.map(x => x.id) });
+    line({ event: "start", version: VERSION, model: file.id, mode: start.word, url, port, context, ram_gb: made.args.includes("--ram-gb") ? +made.args[made.args.indexOf("--ram-gb") + 1] : null, lan, without: lacks.map(x => x.id) });
     const over = () => { line({ event: "done", model: file.id, stopped: true, exit_code: 0 }); return 0; };
     const rig = await take(KEYHOLE, { signal: end.signal, told: async who => {
         if (!who) return;

@@ -10,7 +10,7 @@ use keyhole_engine::tokenizer::Tokenizer;
 use keyhole_engine::tiers::Trace;
 use keyhole_engine::gguf;
 use super::flags::{count, flag};
-use super::open::{is_nemo, open_model, own_error, own_flags};
+use super::open::{is_glimmer, is_nemo, open_model, own_error, own_flags};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -27,7 +27,8 @@ pub struct Loading {
     pub(super) moves: Option<usize>,
     pub(super) trades: Option<usize>,
     pub(super) never: Option<(usize, Option<u32>, Option<u32>, f32)>, // wanted, stand, wait, share
-    pub(super) twin: bool, // --twin: NemoChonk-Nano's alone (open.rs)
+    pub(super) twin: bool, // --twin: NemoChonk-Nano's and Muse Glimmer's (open.rs)
+    pub(super) eyes: usize, // bytes of VRAM that Muse Glimmer's load leaves for its pictures' encoder (serve.rs; vision.rs `Kind::room`)
 }
 
 impl Loading {
@@ -59,6 +60,7 @@ impl Loading {
             trades: some("--trades")?, // a piece of fewer positions trades no experts (qwen4.rs)
             never,
             twin: args.iter().any(|a| a == "--twin"),
+            eyes: 0,
         })
     }
 }
@@ -66,14 +68,17 @@ impl Loading {
 /// What a start of `serve` or `chat` checks before the model loads, from the files' headers, that the load would find
 /// only after it: the vocabulary and pre-tokenizer (tokenizer.rs `check`), the special tokens the chat format writes and
 /// reads (server::Format::check; with `pictures`, a picture's too), and that the warm-up trace `warm` is of this model.
-/// Gives the trace.
-pub fn before_load(model: &Path, g: &gguf::Gguf, format: server::Format, warm: &Path, pictures: bool) -> io::Result<Trace> {
+/// Gives the trace; none of a dense model, which has no experts to warm up: what is given for one is not read.
+pub fn before_load(model: &Path, g: &gguf::Gguf, format: server::Format, warm: &Path, pictures: bool) -> io::Result<Option<Trace>> {
     let named = |e: String| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", model.display()));
     keyhole_engine::tokenizer::check(g).map_err(named)?;
     format.check(g, pictures).map_err(named)?;
+    if is_glimmer(g) {
+        return Ok(None);
+    }
     let trace = Trace::read(warm)?;
     warmed(g, &trace).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {e}", warm.display())))?;
-    Ok(trace)
+    Ok(Some(trace))
 }
 
 /// Whether a warm-up trace is of the model of this header. (A file whose shape cannot be told is the load's to refuse.)
@@ -137,7 +142,7 @@ pub fn open_qwen(model: &Path, warm: &Trace, vram_gb: f64, ram_gb: f64, ctx: usi
 }
 
 /// A conversation with the model, line by line from standard input, in the file's own format (`server::Format::of`: the
-/// template of Flash-Next, of Qwen4-35B-A3B or of NemoChonk-Nano). The model sees the whole conversation so far: it is rendered
+/// template of Flash-Next, of Qwen4-35B-A3B, of NemoChonk-Nano or of Muse Glimmer). The model sees the whole conversation so far: it is rendered
 /// whole every turn, each answer as the tokens the model wrote (its text rendered again is not always those tokens,
 /// and the whole conversation was then run again; `serve` does the same), so the context keeps every token and runs
 /// only the new turn. `effort` is a word of `qwen::effort` (none given: the template's default; none: no reasoning).
@@ -155,7 +160,7 @@ pub fn chat(model: &Path, warm: &Path, vram_gb: f64, ram_gb: f64, ctx: usize, ef
     let own = server::sampling(&g);
     let mut sampler = Sampling { temperature: sampling[0].unwrap_or(own.temperature), top_p: sampling[1].unwrap_or(own.top_p), top_k: sampling[2].map_or(own.top_k, |k| (k >= 1.0).then_some(k as usize)), ..own }.sampler(seed);
     let stops = format.stops(&tok);
-    let mut m = open_model(model, &g, &warm, vram_gb, ram_gb, ctx, loading)?;
+    let mut m = open_model(model, &g, warm.as_ref(), vram_gb, ram_gb, ctx, loading)?;
     let sampled = (!sampler.greedy()).then_some(false); // no tools are declared: thinking and answers
     m.drawing(sampled, None); // the first prompt's read knows it too
     let (mut messages, mut held): (Vec<Message>, Vec<u32>) = (vec![], vec![]); // the conversation; the tokens the context holds

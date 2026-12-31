@@ -54,7 +54,7 @@ export const COMMANDS = [
         flags: { "--ctx": CTX, "--port": "the port; else the app's setting, else 8080", "--ram-gb": "the most RAM to lock for the model's experts, in GB; else reckoned for this PC",
             "--presence-penalty": "against thinking that goes round in circles: 0 (none) to 2, 1.5 the value to try; else the app's setting", "--repetition-penalty": "the same by another sum: 1 (none) to 1.5, 1.05 the value to try; one of the two, not both",
             "--drop-old-thinking": "at each new message the thinking before it leaves the chat (Qwen's models)",
-            "--faster-reading": "experimental: long prompts are read faster, rounded to 16 bits: Qwen4-35B-A3B's by 17 to 49%, NemoChonk-Nano's by 40 to 81% (on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M; elsewhere it changes nothing)",
+            "--faster-reading": "experimental: long prompts are read faster, rounded to 16 bits: Qwen4-35B-A3B's by 17 to 49%, NemoChonk-Nano's by 40 to 81% (on AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M; elsewhere it changes nothing); Muse Glimmer's to 8 bits, by up to 50% on any card",
             "--lan": "the network's other devices may use it too, with a key that this prints", "--json": "what it does as one JSON object a line on standard output (docs/other-tools.md), the engine's lines on standard error", "--models": MODELS },
         examples: ["keyhole-cli serve qwen4-35b-iq4xs", "keyhole-cli serve qwen4-35b-iq4xs --ctx 65536 --port 8099", "keyhole-cli serve qwen4-35b-iq4xs --faster-reading", "keyhole-cli serve qwen4-35b-iq4xs --repetition-penalty 1.05"],
     },

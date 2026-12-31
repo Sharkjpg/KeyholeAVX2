@@ -3,20 +3,28 @@
 // the advice, as they are. Words that match no cause give no advice: the log is then the place to look (the Start page
 // offers it).
 import os from "node:os";
-import { keysAtOnce, vramShort } from "../fit.mjs";
+import { dense, keysAtOnce, vramShort } from "../fit.mjs";
 
 const GB = 1e9, GIB = 2 ** 30;
 /** A figure of GB in steps of half a GB, down. */
 const half = gb => Math.floor(gb * 2) / 2;
+/** What to do where the RAM that a start needs was not there: a model without experts takes it for what VRAM has no room for, the others for experts. */
+const ramSays = ({ settings, file, context = 0 }) => {
+    if (dense(file)) return `This PC did not give the engine the RAM for what the graphics card has no room for at a context of ${context.toLocaleString("en-US")}. Choose a shorter context or a smaller file, or close programs that hold RAM, and start again.`;
+    const free = Math.floor(os.freemem() / GB), set = settings?.ramGb, to = Math.max(8, Math.min(set ? set - 2 : free - 2, free - 2));
+    return `This PC did not give the engine the RAM it needed. Set "RAM for experts" to ${to} GB under Settings${set ? ` (it is ${set} GB now)` : ""}, or close programs that hold RAM, and start again.`;
+};
 
 /** Each known cause: its test on the words, and what to do, given what the start was (`at`: `settings`, the app's;
  *  `pc`, this PC's parts, pc.mjs; `file`, the catalog's file of the start, or none; `context`, its context; `load`, the
  *  load's figures where the engine said them, engine/load.mjs). */
 export const CAUSES = [
+    // The engine's words where the GPU was given no more of the PC's RAM (gpu.rs, `host_bound`), which the driver calls its own memory: before the VRAM's.
+    { cause: "ram", test: /allocating a host storage buffer|lie in RAM, and the PC has no room for them/, says: ramSays },
     {
         cause: "vram",
-        // wgpu's own words, Vulkan's, and the engine's where the context's keys and values do not fit (qwen4/open.rs).
-        test: /Not enough memory left|OUT_OF_DEVICE_MEMORY|OutOfDeviceMemory|out of device memory|VRAM has no room|no room in VRAM/i,
+        // wgpu's own words, Vulkan's, and the engine's where the context's keys and values do not fit (qwen4/open.rs), or a model that has none but its own part in RAM (glimmer/open.rs).
+        test: /Not enough memory left|OUT_OF_DEVICE_MEMORY|OutOfDeviceMemory|out of device memory|VRAM has no room|no room in VRAM|graphics card has [\d.]+ GB free: too little/i,
         says: ({ settings, pc, file, load, context = 0 }) => {
             // 1 GB under what the experts took of VRAM: this load's count where it got that far, else the records' load on a
             // 16 GB card scaled to this card, else the cap set.
@@ -44,11 +52,7 @@ export const CAUSES = [
         cause: "ram",
         // The engine's own words where RAM holds too few experts, Rust's where an allocation failed, and the systems'.
         test: /RAM for \d+ experts is too little|memory allocation of \d+ bytes failed|ENOMEM|Cannot allocate memory|out of memory|could not lock/i,
-        says: ({ settings }) => {
-            const free = Math.floor(os.freemem() / GB), set = settings?.ramGb;
-            const to = Math.max(8, Math.min(set ? set - 2 : free - 2, free - 2));
-            return `This PC did not give the engine the RAM it needed. Set "RAM for experts" to ${to} GB under Settings${set ? ` (it is ${set} GB now)` : ""}, or close programs that hold RAM, and start again.`;
-        },
+        says: ramSays,
     },
     {
         cause: "file",

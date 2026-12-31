@@ -27,6 +27,7 @@ mod template;
 mod tests;
 
 pub use markup::{Markup, Shape};
+pub(crate) use markup::{string_only, value};
 pub use reader::{Reader, CUT};
 pub use crate::prompt::TOO_LONG;
 pub use template::{asks, effort, effort_in, qwen4exp, render, Template, CLOSE};

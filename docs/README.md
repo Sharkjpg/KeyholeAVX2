@@ -18,6 +18,8 @@ topic, each opening with what holds now.
 | [qwen4exp.md](qwen4exp.md) | Qwen3.8-Flash-Next's architecture as the engine reads it | reference |
 | [nemochonk.md](nemochonk.md) | NemoChonk-Nano-95B-A7B: its formulas as the engine computes them, what exact means for it, where its weights lie, how it is checked, what it does not do | reference |
 | [qwen4-vision.md](qwen4-vision.md) | Pictures: the vision part and how its rows join the text | reference, long |
+| [muse-glimmer.md](muse-glimmer.md) | Muse Glimmer 1.5 30B, a model without experts: its files, its formulas as the engine computes them, what exact means for it, where it lies on cards of every size, how it is checked, what it does not do | reference |
+| [muse-glimmer-vision.md](muse-glimmer-vision.md) | Muse Glimmer's pictures: what one costs, its encoder, how it was checked | reference |
 | [qwen4-35b.md](qwen4-35b.md) | Qwen4-35B-A3B, Flash-Next's architecture smaller: its files, what differs, its chat format, its gate, its 4-bit-experts and uncensored files | reference |
 | [custom-models.md](custom-models.md) | Other people's files of the same models (fine-tunes): the n-gram table apart (`--ple`), packings repacked as they load, the drafting head chosen (`--mtp`), `engine inspect` | how things are |
 | [quants.md](quants.md) | unsloth's GGUF files of Qwen4-35B-A3B (UD-IQ4_XS, UD-Q4_K_M and _XL, UD-Q5_K_M and _XL, UD-Q6_K_XL), and the files with packings under 4 bits (three more of unsloth's, ISTA-DASLab's GSQ-RCO builds): what they hold, how close and how fast each is, how to run them | how things are |

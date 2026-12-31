@@ -221,15 +221,16 @@ def walk(S, q, k, v, beta, decay, out):
 
 
 # ---- the model
-class Model:
-    def __init__(self, path, threads=0, f64=False, top_k=None):
+class Weights:
+    """The tensors of a model's file, or of a split one: their rows, packed and decoded, products with them side by side in threads, and
+    the likelihoods that the output matrix gives. `keep` names the settings that are lists with a number a block."""
+    def __init__(self, path, arch, threads=0, f64=False, keep=()):
         parts = [path]
         if "-00001-of-" in path:  # a split file: the settings are in its first part, the tensors in all
             parts = [path.replace("-00001-of-", f"-{i:05d}-of-") for i in range(1, int(path.split("-00001-of-")[1][:5]) + 1)]
-        lists = ("attention.head_count_kv", "feed_forward_length", "expert_feed_forward_length")
-        held = [header(p, keep=tuple("nemochonk." + k for k in lists)) for p in parts]
-        meta = held[0][0]
-        assert meta["general.architecture"] == "nemochonk", f"{path} is a model of the architecture {meta['general.architecture']}"
+        held = [header(p, keep=tuple(f"{arch}.{k}" for k in keep)) for p in parts]
+        self.meta = meta = held[0][0]
+        assert meta["general.architecture"] == arch, f"{path} is a model of the architecture {meta['general.architecture']}"
         self.at = {}  # tensor -> (dims, the contiguous one first; type; file; offset)
         for p, (_, tensors) in zip(parts, held):
             for name, (dims, typ, offset, _) in tensors.items():
@@ -237,38 +238,20 @@ class Model:
                     dims = dims[:-1]
                 self.at[name] = (dims, typ, p, offset)
         assert len(self.at) == meta.get("split.tensors.count", len(self.at)), f"{len(self.at)} tensors of {meta['split.tensors.count']}: a part is missing"
-
-        def m(key, *default):
-            return meta.get("nemochonk." + key, *default) if default else meta["nemochonk." + key]
-
-        self.blocks = m("block_count") - m("nextn_predict_layers", 0)  # a drafting head's block is not one of the model's
-
-        def each(key):  # one number a block
-            v = m(key)
-            return v[:self.blocks] if isinstance(v, list) else [v] * self.blocks
-
-        self.recurrent = [n == 0 for n in each("attention.head_count_kv")]
-        self.dense, self.ff = each("feed_forward_length"), each("expert_feed_forward_length")
-        self.width, self.streams, self.vocab = m("embedding_length"), m("hyper_connection.count"), self.at["output.weight"][0][1]
-        self.eps, self.eps_ln, self.eps_l2 = m("attention.layer_norm_rms_epsilon"), m("attention.layer_norm_epsilon"), float(np.float32(1e-6))
-        self.heads, self.key, self.taps = m("ssm.group_count"), m("ssm.state_size"), m("ssm.conv_kernel")  # the DeltaProduct's
-        self.value, self.decay_min = m("ssm.inner_size") // self.heads, m("ssm.decay_min", None)
-        self.queries, self.head = m("attention.head_count"), m("attention.key_length")  # the attention's
-        self.idx_heads, self.idx_key = m("attention.indexer.head_count"), m("attention.indexer.key_length")
-        self.top_k = top_k or m("attention.indexer.top_k")
-        self.experts, self.used, self.latent, self.scale = m("expert_count"), m("expert_used_count"), m("moe_latent_size"), m("expert_weights_scale")
-        assert set(each("attention.head_count_kv")) <= {0, 1} and m("attention.value_length") == self.head and m("ssm.time_step_rank") == self.heads
-        assert (m("expert_gating_func"), m("expert_weights_norm"), m("expert_shared_count"), m("router_bias_space")) == (2, True, 1, "score"), "a router of another kind"
-
+        self.vocab = self.at["output.weight"][0][1] if "output.weight" in self.at else None
         self.eos = meta.get("tokenizer.ggml.eos_token_id")
         self.F = np.float64 if f64 else np.float32  # the arithmetic
         self.threads = threads or os.cpu_count()
         self.pool, self.local, self.lock = ThreadPoolExecutor(self.threads), threading.local(), threading.Lock()
         self.like_llama_cpu = False  # True: every product rounds as `eight_bits` says; that is not the model
         self.files = []  # every open file, to close
-        self.held = {}  # packed tensors kept in RAM (`hold`), for a pass a token
+        self.held = {}  # packed tensors kept in RAM, for a pass a token
         self.read_bytes, self.read_seconds = 0, 0.0  # from the files, the seconds of all threads together
         self.seconds, self.since = {}, time.perf_counter()  # by part of the pass
+
+    def ends(self, y):
+        """What a model makes of its output matrix's products."""
+        return y
 
     # ---- reading the file, and products with what it holds
     def raw(self, name, start=0, count=None):
@@ -297,12 +280,6 @@ class Model:
         self.pool.shutdown()
         for f in self.files:
             f.close()
-
-    def hold(self):
-        """Keeps every tensor packed in RAM but the experts and the embedding, of which a token needs little."""
-        names = [n for n in self.at if "_exps." not in n and n != "token_embd.weight"]
-        self.held = dict(zip(names, self.pool.map(self.raw, names)))
-        return sum(v.size for v in self.held.values())
 
     def rows(self, name, start=0, count=None):
         """Rows start..start+count-1 of a tensor, by default all, decoded: [count, row length]."""
@@ -343,6 +320,69 @@ class Model:
         now = time.perf_counter()
         self.seconds[part] = self.seconds.get(part, 0.0) + now - self.since
         self.since = now
+
+    # ---- the end
+    def logits(self, f):
+        """[T, vocabulary] for final states f."""
+        return self.ends(self.product(f, "output.weight"))
+
+    def judge(self, f, targets, want, top=8):
+        """For final states f [T, width], without holding all logits: a dict of `total` [T], the log of the sum of the exponentials of a
+        position's logits; `nll` [T], what the position gives its target, a token (NaN where that is -1); `top_ids` and `top_logits` [T, top], the
+        greatest first; and `logits` [len(want), vocabulary] of the positions `want`."""
+        T, targets, some = len(f), np.asarray(targets), np.empty((len(want), self.vocab), self.F)
+        hit = np.full(T, np.nan)
+
+        def rows(a, b):
+            y = self.ends(self.times(f, "output.weight", a, b - a, np.empty((T, b - a), self.F)))
+            some[:, a:b] = y[want]
+            inside = np.flatnonzero((targets >= a) & (targets < b))
+            hit[inside] = y[inside, targets[inside] - a]
+            most = y.max(1).astype(np.float64)
+            ids = np.argpartition(-y, min(top, b - a) - 1, axis=1)[:, :top]
+            return most, np.exp(y - most[:, None]).sum(1), ids + a, np.take_along_axis(y, ids, 1)
+        parts = self.side_by_side(rows, self.vocab, 1024)
+        most, sums = np.stack([p[0] for p in parts]), np.stack([p[1] for p in parts])
+        peak = most.max(0)
+        total = peak + np.log((np.exp(most - peak) * sums).sum(0))
+        ids, y = np.concatenate([p[2] for p in parts], 1), np.concatenate([p[3] for p in parts], 1)
+        order = np.lexsort((ids, -y), axis=1)[:, :top]
+        self.lap("output matrix")
+        return {"nll": total - hit, "total": total, "top_ids": np.take_along_axis(ids, order, 1), "top_logits": np.take_along_axis(y, order, 1), "logits": some}
+
+
+class Model(Weights):
+    def __init__(self, path, threads=0, f64=False, top_k=None):
+        super().__init__(path, "nemochonk", threads, f64, ("attention.head_count_kv", "feed_forward_length", "expert_feed_forward_length"))
+        meta = self.meta
+
+        def m(key, *default):
+            return meta.get("nemochonk." + key, *default) if default else meta["nemochonk." + key]
+
+        self.blocks = m("block_count") - m("nextn_predict_layers", 0)  # a drafting head's block is not one of the model's
+
+        def each(key):  # one number a block
+            v = m(key)
+            return v[:self.blocks] if isinstance(v, list) else [v] * self.blocks
+
+        self.recurrent = [n == 0 for n in each("attention.head_count_kv")]
+        self.dense, self.ff = each("feed_forward_length"), each("expert_feed_forward_length")
+        self.width, self.streams = m("embedding_length"), m("hyper_connection.count")
+        self.eps, self.eps_ln, self.eps_l2 = m("attention.layer_norm_rms_epsilon"), m("attention.layer_norm_epsilon"), float(np.float32(1e-6))
+        self.heads, self.key, self.taps = m("ssm.group_count"), m("ssm.state_size"), m("ssm.conv_kernel")  # the DeltaProduct's
+        self.value, self.decay_min = m("ssm.inner_size") // self.heads, m("ssm.decay_min", None)
+        self.queries, self.head = m("attention.head_count"), m("attention.key_length")  # the attention's
+        self.idx_heads, self.idx_key = m("attention.indexer.head_count"), m("attention.indexer.key_length")
+        self.top_k = top_k or m("attention.indexer.top_k")
+        self.experts, self.used, self.latent, self.scale = m("expert_count"), m("expert_used_count"), m("moe_latent_size"), m("expert_weights_scale")
+        assert set(each("attention.head_count_kv")) <= {0, 1} and m("attention.value_length") == self.head and m("ssm.time_step_rank") == self.heads
+        assert (m("expert_gating_func"), m("expert_weights_norm"), m("expert_shared_count"), m("router_bias_space")) == (2, True, 1, "score"), "a router of another kind"
+
+    def hold(self):
+        """Keeps every tensor packed in RAM but the experts and the embedding, of which a token needs little."""
+        names = [n for n in self.at if "_exps." not in n and n != "token_embd.weight"]
+        self.held = dict(zip(names, self.pool.map(self.raw, names)))
+        return sum(v.size for v in self.held.values())
 
     # ---- the streams
     def embed(self, tokens):
@@ -559,35 +599,6 @@ class Model:
     def final(self, s):
         """What the output matrix and a drafting head take: [T, width]."""
         return self.read("hc_head_read.weight", "output_norm.weight", s)
-
-    def logits(self, f):
-        """[T, vocabulary] for final states f."""
-        return self.product(f, "output.weight")
-
-    def judge(self, f, targets, want, top=8):
-        """For final states f [T, width], without holding all logits: a dict of `total` [T], the log of the sum of the exponentials of a
-        position's logits; `nll` [T], what the position gives its target, a token (NaN where that is -1); `top_ids` and `top_logits` [T, top], the
-        greatest first; and `logits` [len(want), vocabulary] of the positions `want`."""
-        T, targets, some = len(f), np.asarray(targets), np.empty((len(want), self.vocab), self.F)
-        hit = np.full(T, np.nan)
-
-        def rows(a, b):
-            y = self.times(f, "output.weight", a, b - a, np.empty((T, b - a), self.F))
-            some[:, a:b] = y[want]
-            inside = np.flatnonzero((targets >= a) & (targets < b))
-            hit[inside] = y[inside, targets[inside] - a]
-            most = y.max(1).astype(np.float64)
-            ids = np.argpartition(-y, min(top, b - a) - 1, axis=1)[:, :top]
-            return most, np.exp(y - most[:, None]).sum(1), ids + a, np.take_along_axis(y, ids, 1)
-        parts = self.side_by_side(rows, self.vocab, 1024)
-        most, sums = np.stack([p[0] for p in parts]), np.stack([p[1] for p in parts])
-        peak = most.max(0)
-        total = peak + np.log((np.exp(most - peak) * sums).sum(0))
-        ids, y = np.concatenate([p[2] for p in parts], 1), np.concatenate([p[3] for p in parts], 1)
-        order = np.lexsort((ids, -y), axis=1)[:, :top]
-        self.lap("output matrix")
-        return {"nll": total - hit, "total": total, "top_ids": np.take_along_axis(ids, order, 1), "top_logits": np.take_along_axis(y, order, 1), "logits": some}
-
 
 # ---- a pass over a text, in jobs
 def read_tokens(path):
@@ -938,52 +949,103 @@ def expert_check(model_path, out_path, block=5, expert=7):
 
 
 # ---- checks without the model
-def tiny(path, seed=1, blocks=("M-", "M", "*E", "ME", "M", "*E", "M-"), small=False, parts=1, top_k=6, streams_mixed=True):
-    """Writes a small random model of this architecture, with real packings (small: those of the 2-bit file, else those of the 4-bit
-    file), four stored dims and, if parts is 2, split. blocks: M a DeltaProduct, * attention; - a dense part, E experts, nothing: neither.
-    Without `streams_mixed` a stream keeps a share of itself alone, as in the makers' file: the engine refuses any other."""
-    r, tensors = np.random.default_rng(seed), []
-    W, H, D, J, U, Q, HD, h, d, E, lat, ff, wide, vocab = 256, 2, 128, 64, 3, 2, 32, 2, 32, 12, 256, 256, 256, 64
+def halves(blocks_, values):
+    """The blocks with the half floats at these bytes of each set to these values."""
+    b = blocks_.copy()
+    for at, v in values.items():
+        b[:, at:at + 2] = np.frombuffer(np.array(v, "<f2").tobytes(), np.uint8)
+    return b
 
-    def put(name, typ, dims, raw):
-        tensors.append((name, list(dims) + [1] * (4 - len(dims)), typ, raw))
 
-    def plain(name, a, typ=F32):
+def scaled(blocks_, typ, scale, low=None):
+    """K-quant and IQ blocks of 256 weights with their half floats set: `scale`, and `low` times it for the least weight where there is one."""
+    if typ == kquants.IQ1_M:  # its scale is the top four bits of its four u16
+        b = blocks_.copy()
+        s, bits = b[:, 48:56].copy().view("<u2"), int(np.array(scale, "<f2").view("<u2"))
+        for i in range(4):
+            s[:, i] = s[:, i] & 0x0FFF | (bits >> 4 * i & 15) << 12
+        b[:, 48:56] = s.view(np.uint8)
+        return b
+    per = 18 if typ == kquants.Q2_0 else blocks_.shape[1]  # Q2_0's own blocks are of 64 weights
+    return halves(blocks_.reshape(-1, per), dict(zip(kquants.HALVES[typ], (scale, low and low * scale)))).reshape(blocks_.shape)
+
+
+def text(v):
+    return len(v.encode()).to_bytes(8, "little") + v.encode()
+
+
+def setting(key, v):
+    if isinstance(v, list) and isinstance(v[0], bool):
+        return text(key) + np.array([9, 7], "<u4").tobytes() + np.array(len(v), "<u8").tobytes() + bytes(v)
+    if isinstance(v, list):
+        typ, of = (6, "<f4") if isinstance(v[0], float) else (5, "<i4")
+        return text(key) + np.array([9, typ], "<u4").tobytes() + np.array(len(v), "<u8").tobytes() + np.array(v, of).tobytes()
+    of = {bool: (7, lambda: bytes([v])), int: (4, lambda: np.array(v, "<u4").tobytes()), float: (6, lambda: np.array(v, "<f4").tobytes()), str: (8, lambda: text(v))}
+    typ, raw = of[type(v)]
+    return text(key) + np.array(typ, "<u4").tobytes() + raw()
+
+
+class Made:
+    """A small made-up model: its tensors one after another, random ones in real packings, then the file."""
+    def __init__(self, seed):
+        self.r, self.tensors = np.random.default_rng(seed), []
+
+    def put(self, name, typ, dims, raw):
+        self.tensors.append((name, list(dims) + [1] * (4 - len(dims)), typ, raw))
+
+    def plain(self, name, a, typ=F32):
         a = np.ascontiguousarray(a, np.float32)
         raw = {F32: a, F16: a.astype("<f2"), BF16: (a.view(np.uint32) >> 16).astype("<u2")}[typ]
-        put(name, typ, a.shape[::-1], raw.tobytes())
+        self.put(name, typ, a.shape[::-1], raw.tobytes())
 
-    def matrix(name, typ, dims, gain=1.0):
+    def matrix(self, name, typ, dims, gain=1.0):
         """Random bytes whose scales make a product of this matrix with numbers near 1 come out near `gain`."""
         n, size = math.prod(dims), gain / math.sqrt(dims[0])
         if dims[0] % BLOCK[typ][0]:
             typ = Q8_0
         if typ in (F32, F16, BF16):
-            return plain(name, r.standard_normal(dims[::-1]) * size, typ)
+            return self.plain(name, self.r.standard_normal(dims[::-1]) * size, typ)
         if typ in kquants.BLOCK:
-            b = np.frombuffer(kquants.random_blocks(typ, n // 256, r), np.uint8).reshape(n // 256, -1)
-            scales = dict(zip(kquants.HALVES[typ], (1.0, {13: 15.5, 10: 1.5}.get(typ))))  # Q5_K and Q2_K: a minimum that brings the mean to 0
-            unit = float(np.sqrt(np.mean(np.square(decode(halves(b, scales).reshape(-1), typ)))))
-            b = halves(b, {at: v * size / unit for at, v in scales.items()})
+            b = np.frombuffer(kquants.random_blocks(typ, n // 256, self.r), np.uint8).reshape(n // 256, -1)
+            low = {12: 7.5, 13: 15.5, 10: 1.5}.get(typ)  # Q4_K, Q5_K and Q2_K: a minimum that brings the mean to 0
+            unit = float(np.sqrt(np.mean(np.square(decode(scaled(b, typ, 1.0, low).reshape(-1), typ)))))
+            b = scaled(b, typ, size / unit, low)
         else:
-            b = r.integers(0, 256, (n // 32, BLOCK[typ][1]), dtype=np.uint8)
+            b = self.r.integers(0, 256, (n // 32, BLOCK[typ][1]), dtype=np.uint8)
             if typ == Q8_0:
                 b = halves(b, {0: size / 74})
             else:
-                b[:, 0] = round(math.log2(size / 5.9)) + 128 + r.integers(-1, 2, len(b))
-        put(name, typ, dims, b.tobytes())
+                b[:, 0] = round(math.log2(size / 5.9)) + 128 + self.r.integers(-1, 2, len(b))
+        self.put(name, typ, dims, b.tobytes())
 
-    def halves(blocks_, values):
-        """The blocks with the half floats at these bytes of each set to these values."""
-        b = blocks_.copy()
-        for at, v in values.items():
-            b[:, at:at + 2] = np.frombuffer(np.array(v, "<f2").tobytes(), np.uint8)
-        return b
-
-    def norm(name, n, bias=0.0):
-        plain(name + ".weight", 1 + 0.2 * r.standard_normal(n))
+    def norm(self, name, n, bias=0.0):
+        self.plain(name + ".weight", 1 + 0.2 * self.r.standard_normal(n))
         if bias:
-            plain(name + ".bias", bias * r.standard_normal(n))
+            self.plain(name + ".bias", bias * self.r.standard_normal(n))
+
+    def write(self, path, settings, parts=1, more=(b"", 0)):
+        """The file, or its parts; `more` holds settings as another file has them, their bytes and their number. Returns the first part's name."""
+        tensors = self.tensors
+        names = [path] if parts == 1 else [f"{path[:-5]}-{i + 1:05d}-of-{parts:05d}.gguf" for i in range(parts)]
+        for i, name in enumerate(names):
+            mine = tensors[len(tensors) * i // parts:len(tensors) * (i + 1) // parts]
+            keys = (settings if i == 0 else {}) | ({"split.no": i, "split.count": parts, "split.tensors.count": len(tensors)} if parts > 1 else {})
+            head, data = b"GGUF" + np.array(3, "<u4").tobytes() + np.array([len(mine), len(keys) + more[1]], "<u8").tobytes() + b"".join(setting(k, v) for k, v in keys.items()) + more[0], b""
+            for tensor, dims, typ, raw in mine:
+                head += text(tensor) + np.array(len(dims), "<u4").tobytes() + np.array(dims, "<u8").tobytes() + np.array(typ, "<u4").tobytes() + np.array(len(data), "<u8").tobytes()
+                data += raw + bytes(-len(raw) % 32)
+            with open(name, "wb") as f:
+                f.write(head + bytes(-len(head) % 32) + data)
+        return names[0]
+
+
+def tiny(path, seed=1, blocks=("M-", "M", "*E", "ME", "M", "*E", "M-"), small=False, parts=1, top_k=6, streams_mixed=True):
+    """Writes a small random model of this architecture, with real packings (small: those of the 2-bit file, else those of the 4-bit
+    file), four stored dims and, if parts is 2, split. blocks: M a DeltaProduct, * attention; - a dense part, E experts, nothing: neither.
+    Without `streams_mixed` a stream keeps a share of itself alone, as in the makers' file: the engine refuses any other."""
+    made = Made(seed)
+    r, plain, matrix, norm = made.r, made.plain, made.matrix, made.norm
+    W, H, D, J, U, Q, HD, h, d, E, lat, ff, wide, vocab = 256, 2, 128, 64, 3, 2, 32, 2, 32, 12, 256, 256, 256, 64
 
     def streams(p, part):
         some = lambda: 1 / (1 + np.exp(-r.standard_normal(3)))  # noqa: E731
@@ -1031,15 +1093,6 @@ def tiny(path, seed=1, blocks=("M-", "M", "*E", "ME", "M", "*E", "M-"), small=Fa
                                           ("ffn_up_exps", up[b % len(up)], (lat, ff, E), 3), ("ffn_down_exps", down[b % len(down)], (ff, lat, E), 1)):
                 matrix(f"{p}{name}.weight", typ, dims, gain)
 
-    def text(v):
-        return len(v.encode()).to_bytes(8, "little") + v.encode()
-
-    def setting(key, v):
-        if isinstance(v, list):
-            return text(key) + np.array([9, 5], "<u4").tobytes() + np.array(len(v), "<u8").tobytes() + np.array(v, "<i4").tobytes()
-        of = {bool: (7, lambda: bytes([v])), int: (4, lambda: np.array(v, "<u4").tobytes()), float: (6, lambda: np.array(v, "<f4").tobytes()), str: (8, lambda: text(v))}
-        typ, raw = of[type(v)]
-        return text(key) + np.array(typ, "<u4").tobytes() + raw()
     settings = {
         "block_count": len(blocks), "embedding_length": W, "feed_forward_length": [wide * (k[1:] == "-") for k in blocks],
         "expert_feed_forward_length": [ff * (k[1:] == "E") for k in blocks], "attention.head_count": Q, "attention.head_count_kv": [int(k[0] == "*") for k in blocks],
@@ -1048,18 +1101,7 @@ def tiny(path, seed=1, blocks=("M-", "M", "*E", "ME", "M", "*E", "M-"), small=Fa
         "expert_shared_count": 1, "expert_weights_scale": 3.16, "expert_weights_norm": True, "expert_gating_func": 2, "moe_latent_size": lat,
         "router_bias_space": "score", "ssm.conv_kernel": 4, "ssm.group_count": H, "ssm.state_size": D, "ssm.time_step_rank": H, "ssm.inner_size": H * J,
         "hyper_connection.count": 3}
-    settings = {"general.architecture": "nemochonk", **{"nemochonk." + k: v for k, v in settings.items()}}
-    names = [path] if parts == 1 else [f"{path[:-5]}-{i + 1:05d}-of-{parts:05d}.gguf" for i in range(parts)]
-    for i, name in enumerate(names):
-        mine = tensors[len(tensors) * i // parts:len(tensors) * (i + 1) // parts]
-        keys = (settings if i == 0 else {}) | ({"split.no": i, "split.count": parts, "split.tensors.count": len(tensors)} if parts > 1 else {})
-        head, data = b"GGUF" + np.array(3, "<u4").tobytes() + np.array([len(mine), len(keys)], "<u8").tobytes() + b"".join(setting(k, v) for k, v in keys.items()), b""
-        for tensor, dims, typ, raw in mine:
-            head += text(tensor) + np.array(len(dims), "<u4").tobytes() + np.array(dims, "<u8").tobytes() + np.array(typ, "<u4").tobytes() + np.array(len(data), "<u8").tobytes()
-            data += raw + bytes(-len(raw) % 32)
-        with open(name, "wb") as f:
-            f.write(head + bytes(-len(head) % 32) + data)
-    return names[0]
+    return made.write(path, {"general.architecture": "nemochonk", **{"nemochonk." + k: v for k, v in settings.items()}}, parts)
 
 
 def passes(m, tokens, cuts):

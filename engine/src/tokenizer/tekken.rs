@@ -10,6 +10,9 @@
 //!   \s+
 //!
 //! Written by Sharkjpg (#32); here the end of a run of digits is found once for all of its pieces.
+//!
+//! And `llama4` (`LLAMA_VOCAB_PRE_TYPE_GPT4O`), Muse Glimmer's: the same rules, but digits go in threes from the left, and a word takes an English
+//! ending with it, (?i:'s|'t|'re|'ve|'m|'ll|'d).
 
 use super::cats::{CATS, STARTS};
 
@@ -33,6 +36,15 @@ fn category(c: char) -> u8 {
 
 /// The pieces of `text`, each given to `each` as a part of it, in order.
 pub(super) fn pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
+    cut_each(text, false, each)
+}
+
+/// The same for `llama4`.
+pub(super) fn with_endings_each(text: &str, each: &mut dyn FnMut(&str)) {
+    cut_each(text, true, each)
+}
+
+fn cut_each(text: &str, endings: bool, each: &mut dyn FnMut(&str)) {
     let cs: Vec<char> = text.chars().collect();
     let k: Vec<u8> = cs.iter().map(|&c| category(c)).collect();
     let n = cs.len();
@@ -52,6 +64,15 @@ pub(super) fn pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
             end + run(end, LOWER)
         })
     };
+    // An English ending at `q`: where it ends, or `q`. No other character lowers to these letters.
+    let ending = |q: usize| {
+        let low = |i: usize| cs.get(q + i).map(|c| c.to_ascii_lowercase());
+        match (low(0), low(1), low(2)) {
+            (Some('\''), Some('s' | 't' | 'm' | 'd'), _) => q + 2,
+            (Some('\''), Some('r' | 'v'), Some('e')) | (Some('\''), Some('l'), Some('l')) => q + 3,
+            _ => q,
+        }
+    };
     let (mut pos, mut at) = (0, 0); // where the piece begins: in characters, and in bytes of `text`
     let mut digits = 0; // where the run of digits at `pos` ends: counted again for every three of them, a run of n took n² looks
     while pos < n {
@@ -59,7 +80,9 @@ pub(super) fn pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
         let after = prefix(pos).then_some(pos + 1);
         let word = after.and_then(lower_ends).or_else(|| lower_ends(pos)).or_else(|| after.and_then(upper_begins)).or_else(|| upper_begins(pos));
         let end = if let Some(end) = word {
-            end
+            if endings { ending(end) } else { end }
+        } else if endings && has(pos, NUMBER) {
+            pos + (pos..n.min(pos + 3)).take_while(|&i| has(i, NUMBER)).count()
         } else if has(pos, NUMBER) {
             if digits <= pos {
                 digits = pos + run(pos, NUMBER);
@@ -97,8 +120,12 @@ mod tests {
     use crate::json::Json;
 
     fn cut(text: &str) -> Vec<&str> {
+        cut_by(pieces_each, text)
+    }
+
+    fn cut_by(by: fn(&str, &mut dyn FnMut(&str)), text: &str) -> Vec<&str> {
         let (mut out, mut at) = (vec![], 0);
-        pieces_each(text, &mut |p| {
+        by(text, &mut |p| {
             assert_eq!(&text[at..at + p.len()], p, "the pieces are the text, in order");
             out.push(&text[at..at + p.len()]);
             at += p.len();
@@ -119,6 +146,15 @@ mod tests {
         assert_eq!(cut("\u{301}a \u{301}"), ["\u{301}a", " \u{301}"]); // a mark begins a word
         assert_eq!(cut("中ABC中d"), ["中ABC中d"]);
         assert_eq!(cut(""), [""; 0]);
+    }
+
+    #[test]
+    fn the_rule_with_endings_by_hand() {
+        let cut = |text| cut_by(with_endings_each, text);
+        assert_eq!(cut("1234567 12 3456"), ["123", "456", "7", " ", "12", " ", "345", "6"]);
+        assert_eq!(cut("don't I'LL we're X's 'tis it'd've"), ["don't", " I'LL", " we're", " X's", " '", "tis", " it'd", "'ve"]);
+        assert_eq!(cut("HTTPServer's end.\n/"), ["HTTPServer's", " end", ".\n/"]);
+        assert_eq!(cut("a\n\n  b  \n"), ["a", "\n\n", " ", " b", "  \n"]);
     }
 
     /// The texts of `tekken-pieces.json`, each with the lengths of its pieces in bytes: 171 cut by llama.cpp's own regular

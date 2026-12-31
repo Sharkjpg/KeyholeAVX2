@@ -61,13 +61,14 @@ async function run(command, name, flags, on, own) {
     const how = { ...own, ...Object.fromEntries(["json", "quiet", "yes", "check", "forget", "share"].map(f => [f, on.has(`--${f}`)])) }, lan = on.has("--lan");
     if (command.name === "update") return (await import("./host/update-command.mjs")).updateCommand({ ...how, get: own.fetched });
     if (command.name === "completion") return (await import("./cli/completion.mjs")).completion(name);
-    const { store } = await import("./settings.mjs"), { loadsKept } = await import("./engine/load.mjs");
+    const { spareSet, store } = await import("./settings.mjs"), { sparing } = await import("./fit.mjs"), { loadsKept } = await import("./engine/load.mjs");
     const kept = store(path.join(DATA, "settings.json")), trouble = kept.trouble();
     if (trouble) say(trouble.says);
     if (lan && !kept.get().lanKey) kept.set({ lanKey: null }); // one is made, and kept for the next start
     if (on.has("--drop-old-thinking")) flags.KEYHOLE_PRESERVE_THINKING = "0";
     if (on.has("--faster-reading")) flags.KEYHOLE_READ16 = "1";
-    const given = { flags, settings: { ...kept.get(), ...(lan && { lan }) }, absent: kept.absent(), loads: loadsKept(kept.file), pc: command.pc ? await (await import("./pc.mjs")).parts() : null };
+    const given = { flags, settings: { ...kept.get(), ...(lan && { lan }) }, absent: kept.absent(), loads: loadsKept(kept.file),
+        pc: command.pc ? sparing(await (await import("./pc.mjs")).parts(own.engine), process.env.KEYHOLE_SPARE_GB ?? spareSet(kept.get())) : null };
     return (await import(`./cli/${command.name}.mjs`))[command.name](name, given, how);
 }
 

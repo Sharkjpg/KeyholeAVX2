@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { models, table } from "../../cli/list.mjs";
-import { choices, missing, notThere, startOf } from "../../cli/plan.mjs";
+import { choices, missing, noLoad, notThere, startOf } from "../../cli/plan.mjs";
+import { fit } from "../../fit.mjs";
 import { FILES } from "../../models/catalog.mjs";
 import { store } from "../../settings.mjs";
 
@@ -37,6 +38,14 @@ export function lists(folder, sparse) {
         "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL does not load on this PC's card at a context of 131,072: 65,536 is the longest it has the VRAM for", "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS does not load on this PC: it lacks 3 GB of RAM"]);
     assert.ok(!list.models.some(m => "loads" in m || "why" in m) && !small(4).models.some(m => m.name.startsWith("Qwen") && "loads" in m));
     assert.deepEqual([small(4), list].map(l => [/IQ2_XXS +28\.1 GB +no +too big /.test(table(l)), /too big for it does not load/.test(table(l, 200).replaceAll("\n", " "))]), [[true, true], [false, false]]);
+    // Muse Glimmer has no experts: no RAM to lock; what a card has no room for lies in RAM, and it is too big for one that has not the room with every block there.
+    const muse = of => { const m = of.models.find(m => m.family === "Muse-Glimmer-1.5-30B"); return [m.fits, m.ram_gb, m.context, m.context_max, m.why ?? ""]; };
+    // The app's context, chosen for another file, is taken as far as this PC holds it: past the card's room RAM has a part of it.
+    assert.deepEqual([muse(list), muse(small(12)), muse(small(4)), ...[[16, 34e9, 262144], [16, 17e9, 1048576], [24, 17e9, 262144]].map(at => muse(small(...at)))], [[true, null, 131072, 1048576, ""], [true, null, 32768, 1048576, ""],
+        [false, null, 32768, 1048576, "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS does not load on this PC: it lacks 2 GB of VRAM"], [true, null, 262144, 1048576, ""], [true, null, 524288, 1048576, ""], [true, null, 262144, 1048576, ""]]);
+    assert.deepEqual([[34e9, 262144], [17e9, 1048576]].map(([ram, ctx]) => noLoad(startOf("muse-glimmer-gsq-iq3xxs").file, fit(startOf("muse-glimmer-gsq-iq3xxs").file, { ram, gpu: { bytes: 16 * 2 ** 30 } }, ctx))),
+        ["", "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS does not load on this PC at a context of 1,048,576: 524,288 is the longest it has the RAM for"]);
+    assert.deepEqual(["20", undefined].map(ram => choices(startOf("muse-glimmer-gsq-iq3xxs"), { ...given, flags: ram ? { KEYHOLE_RAM_GB: ram } : {} }).vars.KEYHOLE_RAM_GB), [undefined, undefined]);
     // A file not here, one here in part, a folder that is not there: named for this command, or the app's.
     const says = (of, file = q5) => missing(of, file, choices(startOf(file.id), of).vars.KEYHOLE_MODELS).message, gone = path.join(folder, "gone");
     assert.equal(says(given, startOf("iq4xs").file), `Qwen4-35B-A3B-UD-IQ4_XS is not in ${folder}: keyhole-cli pull Qwen4-35B-A3B-UD-IQ4_XS brings it`);

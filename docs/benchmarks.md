@@ -42,6 +42,17 @@ With GSQ-RCO-IQ3_XXS, 37 GB:
 | RX 9070 XT 16 GB | **181** | **1,435** | Ryzen 7 9800X3D | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/66) |
 | Vega Frontier Edition 16 GB | **32** | **184** | Core i5-9600K | 16&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8184589343) |
 
+## Muse Glimmer 1.5 30B
+
+By file, on the RX 7900 GRE 16 GB beside a Ryzen 7 7800X3D and 32 GB of RAM:
+
+| File | Writes | Reads | Keyhole |
+|---|---:|---:|---|
+| **GSQ-RCO-IQ3_XXS**, 13 GB | **134** | **379** | 0.1.34 |
+| GSQ-RCO-IQ2_XS, 11 GB | **183** | **378** | 0.1.34 |
+
+IQ2_XS writes another text in this test, one that the draft model guesses more easily: 6.3 tokens a pass for 4.6. A pass takes as long with either file.
+
 ## Faster reading
 
 An experimental switch, off by default ([what it does](modes.md#faster-reading-experimental)). A chat's messages on the RX 7900 GRE, read with Qwen4-35B-A3B's UD-IQ4_XS:
@@ -59,6 +70,13 @@ And with NemoChonk-Nano's GSQ-RCO-IQ3_XXS:
 | 1,055 | 1,406 | **1,769** | +26% |
 | 5,437 | 1,654 | **2,976** | +80% |
 | 60,405 | 1,609 | **2,863** | +78% |
+
+And with Muse Glimmer's GSQ-RCO-IQ3_XXS, whose prompts are rounded to 8 bits, on any card:
+
+| Tokens read | Exact | Faster reading | |
+|---:|---:|---:|---:|
+| 14,579 | 382 | **553** | +45% |
+| 16,384 | 379 | **548** | +45% |
 
 An RX 9070 read a prompt of 16,384 tokens with Qwen4-35B-A3B at **3,308** for 2,273, +46% ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)).
 

@@ -499,7 +499,7 @@ fn against(got: &[Vec<u32>; 2], want: &[Vec<u32>; 3]) -> String {
 }
 
 /// Seconds of each of `n` works, every one timed forward and then back each round (A B B A) after `warm`.
-fn races(gpu: &Gpu, rounds: usize, n: usize, warm: impl Fn(&mut wgpu::CommandEncoder, usize), work: impl Fn(&mut wgpu::CommandEncoder, usize)) -> Vec<Vec<f64>> {
+pub(super) fn races(gpu: &Gpu, rounds: usize, n: usize, warm: impl Fn(&mut wgpu::CommandEncoder, usize), work: impl Fn(&mut wgpu::CommandEncoder, usize)) -> Vec<Vec<f64>> {
     let stamps = Stamps::new(gpu, 2);
     let mut all = vec![vec![]; n];
     for _ in 0..rounds {

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # For the user: talk to the engine from a terminal, or (serve.sh) serve it to other programs.
 #
-#   bash chat.sh [qwen|qwen-lean|qwen-exact|qwen-fixed8|qwen-q8|qwen4-35b-q4|qwen4-35b-unc|qwen4-35b-exact|qwen4-35b|qwen4-35b-q5km|qwen4-35b-q4km|qwen4-35b-iq4xs|qwen4-35b-q4kxl|qwen4-35b-q5kxl|qwen4-35b-q6kxl|qwen4-35b-q3kxl|qwen4-35b-q2kxl|qwen4-35b-iq2xxs|qwen4-35b-gsq-q3k|qwen4-35b-gsq-q3kxl|qwen4-35b-gsq-q4ks|qwen4-35b-gsq-q3kxxs|qwen4-35b-gsq-iq3xxs|qwen4-35b-gsq-iq3s|qwen4-35b-gsq-q2kxl|qwen4-35b-gsq-iq2s|qwen4-35b-unc-q8|qwen4-35b-unc-iq4xs|qwen4-35b-unc-q4km|qwen4-35b-unc-q5km|qwen4-35b-unc-iq3s|qwen4-35b-unc-iq2xs|qwen4-35b-unc-iq2xxs|qwen4-35b-swift|qwen4-35b-swift-exact|qwen4-35b-swift-q5km|qwen4-35b-swift-q4km|qwen4-35b-swift-q4kxl|qwen4-35b-swift-q5kxl|qwen4-35b-swift-q6kxl|nemochonk-q4kxl|nemochonk-gsq-iq3xxs|nemochonk-gsq-iq3s|nemochonk-gsq-iq2s|nemochonk-gsq-iq2xs|nemochonk-gsq-iq2xxs|own] [flags of `engine chat`: --reasoning low, --show-reasoning, --temperature 0.8 ...]
-#   bash serve.sh [qwen|qwen-lean|qwen-exact|qwen-fixed8|qwen-q8|qwen4-35b-q4|qwen4-35b-unc|qwen4-35b-exact|qwen4-35b|qwen4-35b-q5km|qwen4-35b-q4km|qwen4-35b-iq4xs|qwen4-35b-q4kxl|qwen4-35b-q5kxl|qwen4-35b-q6kxl|qwen4-35b-q3kxl|qwen4-35b-q2kxl|qwen4-35b-iq2xxs|qwen4-35b-gsq-q3k|qwen4-35b-gsq-q3kxl|qwen4-35b-gsq-q4ks|qwen4-35b-gsq-q3kxxs|qwen4-35b-gsq-iq3xxs|qwen4-35b-gsq-iq3s|qwen4-35b-gsq-q2kxl|qwen4-35b-gsq-iq2s|qwen4-35b-unc-q8|qwen4-35b-unc-iq4xs|qwen4-35b-unc-q4km|qwen4-35b-unc-q5km|qwen4-35b-unc-iq3s|qwen4-35b-unc-iq2xs|qwen4-35b-unc-iq2xxs|qwen4-35b-swift|qwen4-35b-swift-exact|qwen4-35b-swift-q5km|qwen4-35b-swift-q4km|qwen4-35b-swift-q4kxl|qwen4-35b-swift-q5kxl|qwen4-35b-swift-q6kxl|nemochonk-q4kxl|nemochonk-gsq-iq3xxs|nemochonk-gsq-iq3s|nemochonk-gsq-iq2s|nemochonk-gsq-iq2xs|nemochonk-gsq-iq2xxs|own] [flags of `engine serve`: --port 8080, --ctx 4096 ...]
+#   bash chat.sh [qwen|qwen-lean|qwen-exact|qwen-fixed8|qwen-q8|qwen4-35b-q4|qwen4-35b-unc|qwen4-35b-exact|qwen4-35b|qwen4-35b-q5km|qwen4-35b-q4km|qwen4-35b-iq4xs|qwen4-35b-q4kxl|qwen4-35b-q5kxl|qwen4-35b-q6kxl|qwen4-35b-q3kxl|qwen4-35b-q2kxl|qwen4-35b-iq2xxs|qwen4-35b-gsq-q3k|qwen4-35b-gsq-q3kxl|qwen4-35b-gsq-q4ks|qwen4-35b-gsq-q3kxxs|qwen4-35b-gsq-iq3xxs|qwen4-35b-gsq-iq3s|qwen4-35b-gsq-q2kxl|qwen4-35b-gsq-iq2s|qwen4-35b-unc-q8|qwen4-35b-unc-iq4xs|qwen4-35b-unc-q4km|qwen4-35b-unc-q5km|qwen4-35b-unc-iq3s|qwen4-35b-unc-iq2xs|qwen4-35b-unc-iq2xxs|qwen4-35b-swift|qwen4-35b-swift-exact|qwen4-35b-swift-q5km|qwen4-35b-swift-q4km|qwen4-35b-swift-q4kxl|qwen4-35b-swift-q5kxl|qwen4-35b-swift-q6kxl|nemochonk-q4kxl|nemochonk-gsq-iq3xxs|nemochonk-gsq-iq3s|nemochonk-gsq-iq2s|nemochonk-gsq-iq2xs|nemochonk-gsq-iq2xxs|muse-glimmer-gsq-iq3xxs|muse-glimmer-gsq-iq2xs|own] [flags of `engine chat`: --reasoning low, --show-reasoning, --temperature 0.8 ...]
+#   bash serve.sh [qwen|qwen-lean|qwen-exact|qwen-fixed8|qwen-q8|qwen4-35b-q4|qwen4-35b-unc|qwen4-35b-exact|qwen4-35b|qwen4-35b-q5km|qwen4-35b-q4km|qwen4-35b-iq4xs|qwen4-35b-q4kxl|qwen4-35b-q5kxl|qwen4-35b-q6kxl|qwen4-35b-q3kxl|qwen4-35b-q2kxl|qwen4-35b-iq2xxs|qwen4-35b-gsq-q3k|qwen4-35b-gsq-q3kxl|qwen4-35b-gsq-q4ks|qwen4-35b-gsq-q3kxxs|qwen4-35b-gsq-iq3xxs|qwen4-35b-gsq-iq3s|qwen4-35b-gsq-q2kxl|qwen4-35b-gsq-iq2s|qwen4-35b-unc-q8|qwen4-35b-unc-iq4xs|qwen4-35b-unc-q4km|qwen4-35b-unc-q5km|qwen4-35b-unc-iq3s|qwen4-35b-unc-iq2xs|qwen4-35b-unc-iq2xxs|qwen4-35b-swift|qwen4-35b-swift-exact|qwen4-35b-swift-q5km|qwen4-35b-swift-q4km|qwen4-35b-swift-q4kxl|qwen4-35b-swift-q5kxl|qwen4-35b-swift-q6kxl|nemochonk-q4kxl|nemochonk-gsq-iq3xxs|nemochonk-gsq-iq3s|nemochonk-gsq-iq2s|nemochonk-gsq-iq2xs|nemochonk-gsq-iq2xxs|muse-glimmer-gsq-iq3xxs|muse-glimmer-gsq-iq2xs|own] [flags of `engine serve`: --port 8080, --ctx 4096 ...]
 #
 # No word, or qwen: Qwen3.8-Flash-Next with a context of 32,768, never waiting for the SSD, with
 # its drafting head where the head's file is (its output differs from exact). qwen-lean: the same, with two
@@ -18,8 +18,9 @@
 # reply); qwen4-35b-q4: the same model with its experts in 4 bits, a file made once from the 8-bit one, exact (98
 # to 120 tok/s; see below). nemochonk-q4kxl: a third model, NemoChonk-Nano-95B-A7B, a preview by Mistral and NVIDIA (53 GB
 # in 4 bits), exact, its one mode (see below); nemochonk-gsq-iq3xxs and the other nemochonk-gsq- words: the same model from ISTA-DASLab's
-# files of 28 to 40 GB. own: a model file of one's own of either family (a fine-tune), from KEYHOLE_OWN_MODEL and
-# the variables beside it (see below). `bash chat.sh models` lists the words.
+# files of 28 to 40 GB. muse-glimmer-gsq-iq3xxs: a fourth model, Muse Glimmer 1.5 30B by Meta, which has no experts and lies in VRAM, exact, its one mode
+# (see below); muse-glimmer-gsq-iq2xs: the same from a smaller file, for cards of 12 and 8 GB. own: a model file of one's own of either family (a fine-tune),
+# from KEYHOLE_OWN_MODEL and the variables beside it (see below). `bash chat.sh models` lists the words.
 #
 # It takes the rig (`rig.sh`) for as long as the chat lasts and gives it back at the end: two
 # engines do not fit in this PC's memory, so other jobs wait meanwhile. It takes its turn in
@@ -40,9 +41,10 @@
 # with 191 experts more of Qwen4-35B-A3B's 4-bit-experts file in VRAM than the load of 1.2 held, and 122 more of
 # Flash-Next's (section 7). A browser's first seconds with a video page take 1.2 GB, and 1.07 GB is what another
 # program can take beside an engine that left 0.5 before the engine's memory moves out and its tokens stall: set 1.2
-# to keep room for one.
+# to keep room for one. Muse Glimmer's load has numbers of its own where it is not set (0.6, or 0.3 for a card with little room), so its words name none.
 set -u
 cd "$(dirname "$0")" || exit 1
+spare=${KEYHOLE_SPARE_GB:-}
 export KEYHOLE_SPARE_GB=${KEYHOLE_SPARE_GB:-0.6}
 # Every request served is drawn at the model's own temperature, top_p and top_k, whatever a client asks
 # (KEYHOLE_SAMPLING=model; "request": the client's own): VS Code's Copilot asks for nearly the most likely token at every
@@ -97,9 +99,11 @@ case "$word" in
             nemochonk-gsq-iq2s "NemoChonk-Nano-95B-A7B-Preview from ISTA-DASLab's GSQ-RCO IQ2_S file (2.75 bits a weight, 34 GB): exact, with NemoChonk-Nano's drafting head and vision file" \
             nemochonk-gsq-iq2xs "NemoChonk-Nano-95B-A7B-Preview from ISTA-DASLab's GSQ-RCO IQ2_XS file (2.5 bits a weight, 31 GB): exact, with NemoChonk-Nano's drafting head and vision file" \
             nemochonk-gsq-iq2xxs "NemoChonk-Nano-95B-A7B-Preview from ISTA-DASLab's GSQ-RCO IQ2_XXS file (2.25 bits a weight, 28 GB): exact, with NemoChonk-Nano's drafting head and vision file" \
+            muse-glimmer-gsq-iq3xxs "Muse-Glimmer-1.5-30B, a model by Meta without experts, from ISTA-DASLab's GSQ-RCO IQ3_XXS file (12.6 GB): exact, all of it in the VRAM of a 16 GB card, with its draft model and its vision file" \
+            muse-glimmer-gsq-iq2xs "Muse-Glimmer-1.5-30B from ISTA-DASLab's GSQ-RCO IQ2_XS file (11.0 GB), for cards of 12 and 8 GB: exact, what the card has no room for in RAM, with its draft model and its vision file" \
             own "A model file of one's own of Qwen4-35B-A3B or Qwen3.8-Flash-Next (a fine-tune), named by KEYHOLE_OWN_MODEL: exact, with the drafting head the engine finds that fits"
         exit ;;
-    qwen | qwen-lean | qwen-exact | qwen-fixed8 | qwen-q8 | qwen4-35b-q4 | qwen4-35b-unc | qwen4-35b-exact | qwen4-35b | qwen4-35b-q5km | qwen4-35b-q4km | qwen4-35b-iq4xs | qwen4-35b-q4kxl | qwen4-35b-q5kxl | qwen4-35b-q6kxl | qwen4-35b-q3kxl | qwen4-35b-q2kxl | qwen4-35b-iq2xxs | qwen4-35b-gsq-q3k | qwen4-35b-gsq-q3kxl | qwen4-35b-gsq-q4ks | qwen4-35b-gsq-q3kxxs | qwen4-35b-gsq-iq3xxs | qwen4-35b-gsq-iq3s | qwen4-35b-gsq-q2kxl | qwen4-35b-gsq-iq2s | qwen4-35b-unc-q8 | qwen4-35b-unc-iq4xs | qwen4-35b-unc-q4km | qwen4-35b-unc-q5km | qwen4-35b-unc-iq3s | qwen4-35b-unc-iq2xs | qwen4-35b-unc-iq2xxs | qwen4-35b-swift | qwen4-35b-swift-exact | qwen4-35b-swift-q5km | qwen4-35b-swift-q4km | qwen4-35b-swift-q4kxl | qwen4-35b-swift-q5kxl | qwen4-35b-swift-q6kxl | nemochonk-q4kxl | nemochonk-gsq-iq3xxs | nemochonk-gsq-iq3s | nemochonk-gsq-iq2s | nemochonk-gsq-iq2xs | nemochonk-gsq-iq2xxs | own) shift ;;
+    qwen | qwen-lean | qwen-exact | qwen-fixed8 | qwen-q8 | qwen4-35b-q4 | qwen4-35b-unc | qwen4-35b-exact | qwen4-35b | qwen4-35b-q5km | qwen4-35b-q4km | qwen4-35b-iq4xs | qwen4-35b-q4kxl | qwen4-35b-q5kxl | qwen4-35b-q6kxl | qwen4-35b-q3kxl | qwen4-35b-q2kxl | qwen4-35b-iq2xxs | qwen4-35b-gsq-q3k | qwen4-35b-gsq-q3kxl | qwen4-35b-gsq-q4ks | qwen4-35b-gsq-q3kxxs | qwen4-35b-gsq-iq3xxs | qwen4-35b-gsq-iq3s | qwen4-35b-gsq-q2kxl | qwen4-35b-gsq-iq2s | qwen4-35b-unc-q8 | qwen4-35b-unc-iq4xs | qwen4-35b-unc-q4km | qwen4-35b-unc-q5km | qwen4-35b-unc-iq3s | qwen4-35b-unc-iq2xs | qwen4-35b-unc-iq2xxs | qwen4-35b-swift | qwen4-35b-swift-exact | qwen4-35b-swift-q5km | qwen4-35b-swift-q4km | qwen4-35b-swift-q4kxl | qwen4-35b-swift-q5kxl | qwen4-35b-swift-q6kxl | nemochonk-q4kxl | nemochonk-gsq-iq3xxs | nemochonk-gsq-iq3s | nemochonk-gsq-iq2s | nemochonk-gsq-iq2xs | nemochonk-gsq-iq2xxs | muse-glimmer-gsq-iq3xxs | muse-glimmer-gsq-iq2xs | own) shift ;;
     *) word=qwen ;; # no word (what follows is the engine's flags): the model this project is built for
 esac
 case "$word" in
@@ -338,6 +342,20 @@ case "$word" in
         [ "${KEYHOLE_COMMAND:-chat}" != chat ] && [ -f "$eyes" ] && [ "${KEYHOLE_VISION:-1}" != 0 ] && vision=(--vision "$eyes")
         set -- "$model" engine/fixtures/nemo-warm-1200.bin \
             --ctx "${KEYHOLE_CTX:-32768}" --ram-gb "${KEYHOLE_RAM_GB:-24}" "${fast[@]}" "${vision[@]}" "$@" ;;
+    # The muse-glimmer- words: Muse Glimmer 1.5, which has no experts: no warm-up, no RAM to lock and none of the switches above. Its load takes the VRAM that it finds, and puts
+    # what the card has no room for into RAM, a long context's older part before any of the model. It drafts with its draft model where that is (KEYHOLE_HEAD=0: without)
+    # and, served, sees pictures through its vision file where that is there (KEYHOLE_VISION=0: without). KEYHOLE_READ16=1: long prompts rounded to 8 bits.
+    muse-glimmer-*)
+        muse=$models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF
+        case "$word" in
+            muse-glimmer-gsq-iq3xxs) model=$muse/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf ;;
+            muse-glimmer-gsq-iq2xs) model=$muse/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf ;;
+        esac
+        [ -n "$spare" ] || unset KEYHOLE_SPARE_GB
+        head=$muse/dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf fast=() eyes=$muse/mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf vision=()
+        [ "${KEYHOLE_HEAD:-1}" != 0 ] && [ -f "$head" ] && fast=(--head "$head")
+        [ "${KEYHOLE_COMMAND:-chat}" != chat ] && [ -f "$eyes" ] && [ "${KEYHOLE_VISION:-1}" != 0 ] && vision=(--vision "$eyes")
+        set -- "$model" --ctx "${KEYHOLE_CTX:-32768}" "${fast[@]}" "${vision[@]}" "$@" ;;
     # own: a model file of one's own, as the app's "Use own model" starts it (app/engine/modes.mjs, `ownPlan`), exact.
     # KEYHOLE_OWN_MODEL: the model's GGUF file (its first part, where it is split). KEYHOLE_OWN_PLE: the n-gram (engram,
     # PLE) table's file, for a fine-tune's file that leaves it out (`--ple`: a file of the table alone, unsloth's

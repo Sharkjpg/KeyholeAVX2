@@ -1,4 +1,4 @@
-// The files of NemoChonk-Nano picked for this PC out of the reckoned figures of each (app/fit.mjs, `fits`): the one to begin with, the
+// The files of a model with picks of its own, picked for this PC. First those of NemoChonk-Nano, out of the reckoned figures of each (app/fit.mjs, `fits`): the one to begin with, the
 // fastest, the nearest the full model and the smallest, of those whose experts VRAM and RAM hold or nearly hold; where they hold none
 // so, those that load and read the least from the drive. A file being checked, one whose speed was not measured, or one that does not load here, is never picked.
 // Two things order them: `tps`, the tok/s a file wrote on the reference PC over ordinary requests, where the drive was hardly read; and `score`,
@@ -27,4 +27,14 @@ export function picksOf(files, by) {
     const least = [];
     for (const f of [...loads].sort((a, b) => by[a.id].drive - by[b.id].drive || near(a, b))) if (least.length < 3 && least.every(l => nearnessOf(f) > nearnessOf(l))) least.push(f);
     return { begin: least[0]?.id ?? null, fastest: null, nearest: null, smallest: null, nearer: null, least: least.map(f => f.id), keeps: false };
+}
+
+/** The same of a model without experts, Muse Glimmer's `files` by their figures (app/fit/dense.mjs): the one to begin with has the least of the model in RAM here, and
+ *  of those that have as little it is the largest, with the most bits a weight. `fastest`: that one again, where another file has more in RAM and so is slower here;
+ *  `smallest`: of those that load, where there are two; `slower`: the largest that loads, where it is not the one to begin with. */
+export function picksWhole(files, by) {
+    const size = f => f.shards.reduce((n, s) => n + s.size, 0), loads = files.filter(f => !f.checking && by[f.id]?.fits), sorted = better => [...loads].sort(better);
+    const begin = sorted((a, b) => by[a.id].moved - by[b.id].moved || size(b) - size(a))[0], [largest] = sorted((a, b) => size(b) - size(a));
+    return { begin: begin?.id ?? null, fastest: loads.some(f => by[f.id].moved > by[begin.id].moved) ? begin.id : null, nearest: null, nearer: null,
+        smallest: loads.length > 1 ? sorted((a, b) => size(a) - size(b))[0].id : null, slower: largest && largest !== begin ? largest.id : null, least: [], keeps: false };
 }

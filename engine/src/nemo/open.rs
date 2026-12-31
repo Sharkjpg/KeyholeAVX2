@@ -221,7 +221,7 @@ fn slots(shape: &Shape, bytes: f64) -> usize {
 
 /// The VRAM left free beside the engine, in bytes: 0.5 GB, or KEYHOLE_SPARE_GB, as Qwen4's load reads it.
 fn spare() -> f64 {
-    std::env::var("KEYHOLE_SPARE_GB").ok().and_then(|v| v.parse::<f64>().ok()).filter(|gb| gb.is_finite() && *gb >= 0.0).map_or(0.5e9, |gb| gb * 1e9)
+    crate::gpu::spare_asked().unwrap_or(0.5e9)
 }
 
 /// On an integrated GPU: the RAM that a load leaves free for the system and other programs, and the least that it locks for experts, through

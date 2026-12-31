@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-mod pictures;
+pub(super) mod pictures;
 
 const VOCAB: usize = 1344;
 const CTX: usize = 1024;

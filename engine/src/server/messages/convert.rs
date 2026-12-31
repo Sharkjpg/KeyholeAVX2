@@ -4,6 +4,7 @@ use crate::json::{object, Json};
 use crate::server::conversation::{Call, Event, Message, Role, Tool};
 use crate::server::{call_id, format::Format, generate::Answer, request::{self, Own}, shed::{after, shorten, Rendered}, Api};
 use crate::tokenizer::Tokenizer;
+use std::collections::HashMap;
 
 /// The signature of every thinking block written. The API's is a check on the reasoning; nothing here
 /// needs one, but Claude Code was seen to take and return a block that has one.
@@ -20,7 +21,7 @@ fn add(to: &mut String, text: &str) {
 /// The request's conversation and tools, as `format` renders them.
 pub(super) fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>, Vec<Tool>), String> {
     let message = |role, content: String| Message { role, content, reasoning: String::new(), calls: vec![], pictures: vec![] };
-    let mut messages = vec![];
+    let (mut messages, mut known) = (vec![], HashMap::new());
     let system = match body.get("system") {
         Some(Json::Array(blocks)) => Json::Array(blocks.iter().filter(|b| !b.get("text").and_then(Json::str).is_some_and(|t| t.starts_with("x-anthropic-billing-header:"))).cloned().collect()),
         other => other.cloned().unwrap_or(Json::Null),
@@ -72,6 +73,9 @@ pub(super) fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>,
                 (false, Some("thinking")) => add(&mut said.reasoning, b.get("thinking").and_then(Json::str).unwrap_or("")),
                 (false, Some("tool_use")) => {
                     let name = b.get("name").and_then(Json::str).ok_or("a tool_use block needs a name")?;
+                    if let Some(id) = b.get("id").and_then(Json::str) {
+                        known.insert(id.to_string(), name.to_string());
+                    }
                     said.calls.push(Call { name: name.into(), arguments: b.get("input").map_or("{}".into(), Json::to_string) });
                 }
                 (true, Some("tool_result")) => {
@@ -83,7 +87,7 @@ pub(super) fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>,
                         content = format!("Error: {content}");
                         pictures.iter_mut().for_each(|p| p.0 += "Error: ".len());
                     }
-                    messages.push(Message { pictures, ..message(Role::Tool, content) });
+                    messages.push(Message { pictures, calls: request::answered(format, None, b.get("tool_use_id"), &known), ..message(Role::Tool, content) });
                 }
                 // A block of any other type is the text it holds (`request::attached`), or said in a line (a PDF, which
                 // Claude Code's Read gives) where a user's message had it, and left out of an assistant's. Refusing it would end the session:

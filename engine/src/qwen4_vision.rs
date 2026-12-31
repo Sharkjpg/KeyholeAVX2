@@ -628,12 +628,25 @@ pub fn target_size(w: usize, h: usize, min: usize, max: usize) -> (usize, usize)
     }
 }
 
-/// llama.cpp's resize (mtmd-image.cpp resize_pillow, a copy of Pillow's): bicubic with a = -0.5,
-/// widened by the ratio when shrinking, weights rounded to 22 fractional bits, a horizontal pass
-/// to 8 bits and then a vertical one. RGB [y][x][3] of w x h to w2 x h2. Each pass's rows are made
-/// beside one another (`rows_beside`): a screenshot of 1920 x 1080 took 25 ms on one thread.
-pub fn resize(rgb: &[u8], w: usize, h: usize, w2: usize, h2: usize) -> Vec<u8> {
-    fn cubic(x: f64) -> f64 {
+/// A filter of Pillow's, by which `resize_by` weighs the pixels about a place.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Filter {
+    /// Bicubic with a = -0.5, two pixels on either side.
+    Bicubic,
+    /// Lanczos, three pixels on either side.
+    Lanczos,
+}
+
+impl Filter {
+    fn wide(self) -> f64 {
+        if self == Filter::Bicubic { 2.0 } else { 3.0 }
+    }
+
+    fn at(self, x: f64) -> f64 {
+        if self == Filter::Lanczos {
+            let sinc = |v: f64| if v == 0.0 { 1.0 } else { (std::f64::consts::PI * v).sin() / (std::f64::consts::PI * v) };
+            return if (-3.0..3.0).contains(&x) { sinc(x) * sinc(x / 3.0) } else { 0.0 };
+        }
         let (x, a) = (x.abs(), -0.5);
         if x < 1.0 {
             ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
@@ -643,17 +656,29 @@ pub fn resize(rgb: &[u8], w: usize, h: usize, w2: usize, h2: usize) -> Vec<u8> {
             0.0
         }
     }
+}
+
+/// `resize_by` the bicubic filter, which the Qwen models' pictures take.
+pub fn resize(rgb: &[u8], w: usize, h: usize, w2: usize, h2: usize) -> Vec<u8> {
+    resize_by(Filter::Bicubic, rgb, w, h, w2, h2)
+}
+
+/// llama.cpp's resize (mtmd-image.cpp resize_pillow, a copy of Pillow's): the filter
+/// widened by the ratio when shrinking, weights rounded to 22 fractional bits, a horizontal pass
+/// to 8 bits and then a vertical one. RGB [y][x][3] of w x h to w2 x h2. Each pass's rows are made
+/// beside one another (`rows_beside`): a screenshot of 1920 x 1080 took 25 ms on one thread.
+pub fn resize_by(filter: Filter, rgb: &[u8], w: usize, h: usize, w2: usize, h2: usize) -> Vec<u8> {
     // For each output pixel: its first input pixel and the weights of those from there.
-    fn weights(n_in: usize, n_out: usize) -> Vec<(usize, Vec<i64>)> {
+    let weights = |n_in: usize, n_out: usize| -> Vec<(usize, Vec<i64>)> {
         let scale = n_in as f64 / n_out as f64;
         let fs = scale.max(1.0);
-        let support = 2.0 * fs;
+        let support = filter.wide() * fs;
         (0..n_out)
             .map(|o| {
                 let c = (o as f64 + 0.5) * scale;
                 let lo = ((c - support + 0.5) as i64).max(0) as usize; // `as` truncates toward zero, as C's cast does
                 let hi = ((c + support + 0.5) as i64).min(n_in as i64) as usize;
-                let ws: Vec<f64> = (0..hi - lo).map(|x| cubic((x as f64 + lo as f64 - c + 0.5) / fs)).collect();
+                let ws: Vec<f64> = (0..hi - lo).map(|x| filter.at((x as f64 + lo as f64 - c + 0.5) / fs)).collect();
                 let total: f64 = ws.iter().sum();
                 let fixed = ws.iter().map(|&v| {
                     let v = if total != 0.0 { v / total } else { v };
@@ -662,7 +687,7 @@ pub fn resize(rgb: &[u8], w: usize, h: usize, w2: usize, h2: usize) -> Vec<u8> {
                 (lo, fixed.collect())
             })
             .collect()
-    }
+    };
     let clip = |acc: i64| ((acc + (1 << 21)) >> 22).clamp(0, 255) as u8;
     let mut img = rgb.to_vec();
     let (mut cw, ch) = (w, h);
@@ -1074,7 +1099,22 @@ pub(crate) mod tests {
         ];
         assert_eq!(resize(&rgb, 7, 5, 9, 6), up);
         assert_eq!(resize(&[77; 60], 5, 4, 32, 16), vec![77; 32 * 16 * 3]); // a flat picture stays flat
+        // lab/pixels.py resize by its lanczos on the same pixels, which gives Pillow's own.
+        assert_eq!(resize_by(Filter::Lanczos, &rgb, 7, 5, 4, 3), LANCZOS_DOWN);
+        assert_eq!(resize_by(Filter::Lanczos, &rgb, 7, 5, 9, 6), LANCZOS_UP);
+        assert_eq!(resize_by(Filter::Lanczos, &[77; 60], 5, 4, 32, 16), vec![77; 32 * 16 * 3]);
     }
+
+    const LANCZOS_DOWN: [u8; 36] = [
+        60, 87, 122, 172, 68, 113, 121, 163, 59, 112, 147, 171, 76, 102, 137, 200, 82, 128, 135, 191, 73, 127, 163, 199, 84, 116, 152, 120, 103, 140, 156, 111, 100, 141, 171, 121,
+    ];
+    const LANCZOS_UP: [u8; 162] = [
+        0, 27, 64, 56, 127, 164, 195, 91, 122, 196, 0, 51, 77, 114, 151, 177, 229, 32, 106, 137, 33, 64, 101, 172, 164, 201, 233, 2, 33, 70, 62, 133, 170, 201, 97, 128,
+        202, 5, 57, 83, 120, 157, 183, 235, 38, 112, 143, 39, 70, 107, 178, 170, 207, 239, 9, 42, 79, 72, 142, 179, 206, 106, 137, 204, 14, 66, 92, 129, 166, 192, 237, 47,
+        121, 148, 49, 79, 117, 184, 179, 216, 241, 17, 48, 85, 73, 148, 185, 233, 113, 143, 245, 18, 72, 98, 135, 172, 196, 255, 54, 128, 175, 50, 85, 118, 204, 185, 223, 255,
+        24, 57, 94, 95, 157, 194, 189, 119, 152, 167, 33, 81, 107, 144, 181, 211, 198, 60, 134, 131, 73, 94, 140, 179, 194, 230, 190, 26, 63, 100, 128, 163, 200, 83, 121, 158,
+        0, 51, 87, 113, 150, 187, 229, 20, 60, 136, 25, 109, 100, 173, 114, 200, 232, 0,
+    ];
 
     #[test]
     fn patches_go_by_token() {

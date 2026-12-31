@@ -1,6 +1,6 @@
 //! Text -> tokens: byte-level BPE from the vocabulary, merges and token types in the model file, with the
 //! pre-tokenizer it names (`tokenizer.ggml.pre`): `qwen35` for Qwen3.8-Flash-Next, `qwen4`
-//! for Qwen4-35B-A3B, `tekken-num3` (tekken.rs) for NemoChonk-Nano. Written to give what llama.cpp gives.
+//! for Qwen4-35B-A3B, `tekken-num3` (tekken.rs) for NemoChonk-Nano, `llama4` (tekken.rs too) for Muse Glimmer. Written to give what llama.cpp gives.
 //!
 //! The model file of Flash-Next asks for NFC normalization (`tokenizer.ggml.normalizer.nfc`); llama.cpp
 //! applies it to SentencePiece-unigram vocabularies only, not to BPE, and neither does this tokenizer:
@@ -143,7 +143,7 @@ pub fn qwen_pieces_each(text: &str, each: &mut dyn FnMut(&str)) {
 }
 
 /// The pre-tokenizers the engine cuts text as, by the file's `tokenizer.ggml.pre` (`Tokenizer::new`).
-const PRE: [&str; 3] = ["qwen35", "qwen4", "tekken-num3"];
+const PRE: [&str; 4] = ["qwen35", "qwen4", "tekken-num3", "llama4"];
 
 /// The most bytes a token is reckoned to hold where a render's text is bounded by the context (`Tokenizer::bound`). It is
 /// Qwen's longest token. NemoChonk-Nano's vocabulary has 14 longer ones, runs of up to 1,024 spaces and the like: reckoned
@@ -159,8 +159,8 @@ pub fn check(g: &Gguf) -> Result<(), String> {
     }
     match g.strings.get("tokenizer.ggml.pre").map(String::as_str) {
         Some(pre) if PRE.contains(&pre) => Ok(()),
-        Some(pre) => Err(format!("the model file's pre-tokenizer (tokenizer.ggml.pre) is \"{pre}\", which the engine does not know: it cuts text as {} (Qwen3.8-Flash-Next's, Qwen4-35B-A3B's and NemoChonk-Nano's)", PRE.join(" or "))),
-        None => Err(format!("the model file names no pre-tokenizer (tokenizer.ggml.pre): the engine cuts text as {} (Qwen3.8-Flash-Next's, Qwen4-35B-A3B's and NemoChonk-Nano's)", PRE.join(" or "))),
+        Some(pre) => Err(format!("the model file's pre-tokenizer (tokenizer.ggml.pre) is \"{pre}\", which the engine does not know: it cuts text as {} (Qwen3.8-Flash-Next's, Qwen4-35B-A3B's, NemoChonk-Nano's and Muse Glimmer's)", PRE.join(" or "))),
+        None => Err(format!("the model file names no pre-tokenizer (tokenizer.ggml.pre): the engine cuts text as {} (Qwen3.8-Flash-Next's, Qwen4-35B-A3B's, NemoChonk-Nano's and Muse Glimmer's)", PRE.join(" or "))),
     }
 }
 
@@ -178,6 +178,7 @@ impl Tokenizer {
             Some("qwen35") => (qwen_pieces_each as fn(&str, &mut dyn FnMut(&str)), false),
             Some("qwen4") => (qwen_pieces_each as fn(&str, &mut dyn FnMut(&str)), true),
             Some("tekken-num3") => (tekken::pieces_each as fn(&str, &mut dyn FnMut(&str)), true),
+            Some("llama4") => (tekken::with_endings_each as fn(&str, &mut dyn FnMut(&str)), false),
             _ => unreachable!("`check` takes no other pre-tokenizer"),
         };
         let longest = g.tokens.iter().map(|t| t.chars().count()).max().unwrap_or(1); // a vocabulary character is a byte
@@ -326,8 +327,11 @@ impl Tokenizer {
         let mut out = vec![];
         let mut plain = 0; // where the text since the last special token starts
         let mut i = 0;
+        // Muse Glimmer's vocabulary has 2,000 special tokens, and hardly a character of a text begins one.
+        let begins: Vec<char> = self.special.iter().filter_map(|(t, _)| t.chars().next()).fold(vec![], |all, c| if all.contains(&c) { all } else { [all, vec![c]].concat() });
         while i < text.len() {
-            match self.special_at(&text[i..]) {
+            let found = if text[i..].starts_with(&begins[..]) { self.special_at(&text[i..]) } else { None };
+            match found {
                 Some((len, id)) => {
                     out.extend(self.encode_text(&text[plain..i]));
                     out.push(id);
@@ -375,7 +379,7 @@ mod tests {
             assert_eq!(check(&g), Ok(()));
         }
         g.strings.insert("tokenizer.ggml.pre".into(), "llama-bpe".into());
-        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or tekken-num3 (Qwen3.8-Flash-Next's, Qwen4-35B-A3B's and NemoChonk-Nano's)");
+        assert_eq!(check(&g).unwrap_err(), "the model file's pre-tokenizer (tokenizer.ggml.pre) is \"llama-bpe\", which the engine does not know: it cuts text as qwen35 or qwen4 or tekken-num3 or llama4 (Qwen3.8-Flash-Next's, Qwen4-35B-A3B's, NemoChonk-Nano's and Muse Glimmer's)");
         g.strings.remove("tokenizer.ggml.pre");
         assert!(check(&g).unwrap_err().starts_with("the model file names no pre-tokenizer"));
         g.merges.clear();

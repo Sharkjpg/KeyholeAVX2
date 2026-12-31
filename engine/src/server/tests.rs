@@ -8,6 +8,7 @@ use std::sync::{atomic::Ordering::Relaxed, Arc};
 use std::time::{Duration, Instant};
 
 mod mistral;
+mod muse;
 mod nemo;
 
 /// The whole server on a model that writes what its requests say (scripted.rs), at an address of this PC until the tests'

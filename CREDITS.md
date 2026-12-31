@@ -20,6 +20,7 @@ possible.
 | **Qwen4-35B-A3B, the GSQ-RCO files** | ISTA-DASLab (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`), quantized from the Qwen Team's `Qwen/Qwen4-35B-A3B` by their GSQ and RCO methods | revision `38e9fe264223`: the eight builds (IQ2_S to Q4_K_S) and the n-gram table in Q8_0, downloaded by the app or by hand; none is in this repository | Apache-2.0, on its card (read 2026-12-20) | the catalog's files of 2.75 to 4.5 bits a weight ([docs/quants.md](docs/quants.md), "The files with packings under 4 bits"); their card's figures are quoted as theirs |
 | **NemoChonk-Nano-95B-A7B-Preview** | Mistral AI and NVIDIA (`mistralai/NemoChonk-Nano-95B-A7B-Preview`); GGUF by Unsloth | `unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF`, revision `230bd63684ec`: UD-Q4_K_XL (two files), the drafting head `mtp-...-Q8_0.gguf` and the vision file `mmproj-BF16.gguf`, and `imatrix_unsloth.gguf_file`, whose counts of each expert's uses are the model's warm-up file (`engine/fixtures/nemo-warm-1200.bin`, made by `lab/nemocheck.py`) | `mistral-5-ecosystem-open-weight-license`, as the file's header names it: an MIT licence with a condition by revenue. Read it on the model's page before you use the model | the third model family the engine runs (`engine/src/nemo.rs`, `nemo_kernels.rs`, [docs/nemochonk.md](docs/nemochonk.md)); its tokenizer, chat template and sampling settings come from the file |
 | **NemoChonk-Nano-95B-A7B-Preview, the GSQ-RCO files** | ISTA-DASLab (`ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF`), quantized from the makers' model by their GSQ and RCO methods | revision `e91443894077`: the five builds of 2.25 to 3.25 bits a weight, of which IQ3_XXS and IQ2_XXS were run | `mistral-5-ecosystem-open-weight-license`, on their card (read 2026-12-26): the model's own licence | the catalog's smaller files of it ([docs/nemochonk.md](docs/nemochonk.md#2-the-files)); their card's scores are quoted as theirs |
+| **Muse Glimmer 1.5 30B, the GSQ-RCO files** | Meta (`meta-models/Muse-Glimmer-1.5-30B`); quantized by ISTA-DASLab (`ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF`) by their GSQ and RCO methods | revision `910b6e20c976`: IQ3_XXS and IQ2_XS, the draft model `dflash-...-Q4_K.gguf` and the vision file `mmproj-...-Q8_0.gguf` | Apache-2.0, as each file's header states | the fourth model family the engine runs (`engine/src/glimmer.rs`, `slabs.rs`, [docs/muse-glimmer.md](docs/muse-glimmer.md)); its tokenizer, chat template and sampling settings come from the file |
 | **Qwen4-35B-A3B-Uncensored, the AD files** | AtomicChat (`AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF`), an edit of the Qwen Team's `Qwen/Qwen4-35B-A3B` | revision `15a106ab34b6`: six builds of 2 to 5 bits, whose headers were checked; none was run | Apache-2.0, on its card (read 2026-12-26) | the catalog's **Qwen4 Uncensored** list ([docs/qwen4-35b.md](docs/qwen4-35b.md#10-an-uncensored-copy)) |
 | **Qwen3.8-27B** | the Qwen Team (`Qwen/Qwen3.8-27B`); GGUF by Unsloth | `unsloth/Qwen3.8-27B-GGUF`: `Qwen3.8-27B-UD-Q3_K_XL.gguf` and its head `MTP/mtp-Qwen3.8-27B-Q4_0.gguf` | Apache-2.0, on both cards | the dense model the big one is compared with, on llama.cpp only; it also served as llama.cpp's tokenizer for the text fixtures (`lab/qwenfixture.py`) |
 | **Ornith-1.5-122B, Ornith-1.5-35B-A3B** | `ornith-ai` (by their cards, Ornith-1.0 "was developed on top of Qwen3.5 and Gemma4") | `ornith-ai/Ornith-1.5-122B-GGUF`, revision `8d5893d767c4`: `Ornith-1.5-122B-Q4_K_M.gguf`; `ornith-ai/Ornith-1.5-35B-A3B-GGUF`, revision `12393612fd4f`: `Ornith-1.5-35B-Q4_K_M.gguf` | MIT (`license: mit` on the cards downloaded with the files) | a model the engine ran until 2026-12-04 (`results/archive/ornith.md`): the lab's reference of its architecture, checked against llama.cpp on the file, and the check and warm-up files it makes for the engine (`results/archive/ornith.md`) |
@@ -34,7 +35,9 @@ header of the copy read on the project's PC states) was read, with llama.cpp's `
 (`docs/qwen4exp.md`) and the lab's reference (`lab/qwen4.py`); neither is copied into this
 repository (`docs/prior-art.md`, "What Qwen3.8-Flash-Next is built from"). For NemoChonk-Nano llama.cpp's
 `src/models/nemochonk.cpp` and `src/models/delta-net-base.cpp` were read in the same way, at commit 237d04487, to write
-`docs/nemochonk.md` and `lab/nemochonk.py`.
+`docs/nemochonk.md` and `lab/nemochonk.py`. For Muse Glimmer its `src/models/muse-glimmer.cpp`, its draft models' (`dflash.cpp`,
+`dflash2.cpp`) and the picture encoder's (`tools/mtmd/models/muse-glimmer.cpp` with `mtmd-graph.cpp`, `mtmd-subcontext.cpp` and `mtmd-image.cpp`) were read at the same build, 13708, to write `docs/muse-glimmer.md`,
+`docs/muse-glimmer-vision.md`, `lab/glimmer.py` and `lab/glimmer_vision.py`.
 
 ## llama.cpp and ggml
 
@@ -295,9 +298,9 @@ uses, tried, or only measured against:
   Socher, "Pointer Sentinel Mixture Models", 2016, arXiv 1609.07843), text of Wikipedia's
   contributors. The warm-up file is which experts the model picked on 1,200 tokens of its first
   article (`engine/fixtures/qwen-warm-wiki-1200.bin`: expert numbers only, no text), and so are the
-  other warm-up fixtures; 60 of its rows are among the tokenizer's test texts as tokens
-  (`engine/fixtures/qwen-texts.bin`), and the first 1,200 tokens of that article are the app's measurement of a tool's
-  result (`engine/fixtures/qwen4-35b-wiki-1200.bin`, `app/bench.mjs`); those stay under CC BY-SA, as `NOTICE` says. The lab's
+  other warm-up fixtures; 60 of its rows are among the tokenizers' test texts as tokens
+  (`engine/fixtures/qwen-texts.bin`, `glimmer-texts.bin`), and the first 1,200 tokens of that article are the app's measurement of a tool's
+  result (`engine/fixtures/qwen4-35b-wiki-1200.bin`, `nemo-wiki-1200.bin` and `glimmer-wiki-1200.bin`, `app/bench.mjs`); those stay under CC BY-SA, as `NOTICE` says. The lab's
   long texts come from it, and so does part of gpt-oss's recorded routing in `results/archive/traces/`
   (`wiki-*.npz`); the rest there (`chat-*.npz`) is routing on the lab's own chat prompts.
 - **Wikipedia**: the gates' prose prompt (`engine/fixtures/qwen-ref-prose-tokens.*`) is the opening

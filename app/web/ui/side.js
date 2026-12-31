@@ -137,7 +137,7 @@ export function drawSide() {
     const modeName = modeWord(st, start?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : ""));
     const file = quant, drafts = head.replace(/^on, /, ""), drafting = !!head && head !== "off"; // a head writes ahead, or will once it is loaded
     const pill = (words, on, title) => el("span", { class: "run-pill" + (on === false ? " off" : ""), title }, on != null && el("i", { "aria-hidden": "true" }), words);
-    const pills = [st.effort && pill(`${st.effort} effort`), drafts && pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`),
+    const pills = [st.effort && pill(`${st.effort} effort`), drafts && (F.dense(mode) ? pill("draft model", drafts !== "off", `The draft model: ${drafts}`) : pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`)),
         s.ready && pill("vision", !!s.sees, `Pictures: ${s.sees ? "seen" : "off"}`), c.lora && pill(`LoRA ${c.lora}`)].filter(Boolean);
     // Drawn once the person no longer scrolls the bar, presses in it or has text selected in it (ui/hold.js).
     whenFree(side, () => fill(engineBox,

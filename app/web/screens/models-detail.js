@@ -6,6 +6,7 @@
 import { el, number } from "../ui/dom.js";
 import { alreadyHere, gb, itemOf, tagsOf, toFetch } from "./files.js";
 import { bar, distance, packing, scored } from "./models-shared.js";
+import { isWhole, wholeBlock } from "./whole.js";
 
 /** Where a file's experts are on this PC, by app/fit.mjs's reckoning. */
 function fitBlock(entry, f) {
@@ -34,13 +35,13 @@ export function panel(app, m, entry, extra, parts) {
             !extra && el("div", { class: "panel-tags" }, tagsOf(app.fits, entry.id), entry.made && el("span", { class: "tag made-here" }, "made on this PC"))),
         el("div", { class: "panel-do" }, parts.state, parts.tools),
         parts.words && el("p", { class: "file-said small " + (parts.bad ? "bad-words" : "muted") }, parts.words),
-        !extra && fitBlock(entry, app.fits?.byFile?.[entry.id]),
+        !extra && (isWhole(entry.fit) ? wholeBlock(app.fits?.byFile?.[entry.id] ?? {}, app.pc?.gpu) : fitBlock(entry, app.fits?.byFile?.[entry.id])),
         el("dl", { class: "panel-facts" },
             fact("Size on disk", el("span", { class: "num" }, gb(item?.size ?? 0))),
             fetch && fact("To download", fetch),
             !extra && scored(entry) && fact("Score kept", entry.fit.released ? "its experts are as the makers released them; the makers of the smaller files give none for it" : `${entry.fit.score.toFixed(1)}% of the full model's, by its makers' own tests; not measured by Keyhole`),
             !extra && entry.fit?.head && entry.fit.tps && fact("Speed", `${entry.fit.tps} tok/s written on the reference PC (16 GB card, 32 GB of RAM)`),
-            !extra && !scored(entry) && (d && !d.own ? fact("From BF16", `KLD ${d.is.toFixed(4)}, its publisher's own (llama.cpp, WikiText-2)`)
+            !extra && !scored(entry) && !isWhole(entry.fit) && (d && !d.own ? fact("From BF16", `KLD ${d.is.toFixed(4)}, its publisher's own (llama.cpp, WikiText-2)`)
                 : fact("From the 8-bit file", !d ? "not measured" : d.is === 0 ? "it is the 8-bit file" : `KL ${d.is.toFixed(4)} on a code reply`)),
             !extra && entry.quant && fact("Packing", el("span", { class: "file-quant" }, packing(entry.quant))),
             !extra && entry.modes?.length > 0 && fact(entry.modes.length === 1 ? "Start word" : "Start words", el("span", { class: "num" }, entry.modes.map(mode => mode.word).join(", "))),

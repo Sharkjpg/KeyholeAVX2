@@ -123,6 +123,9 @@ pub trait Model {
     /// Said before each pass of `write`: how far below a position's greatest logit its picks look (`Sampler::reach`); None: they may ask for any.
     fn looking(&mut self, _reach: Option<f64>) {}
 
+    /// Said with it: how many of a position's greatest logits its picks weigh at the most (`Sampler::most`); None: they may ask for any.
+    fn weighing(&mut self, _most: Option<usize>) {}
+
     /// Whether a drafting head is loaded.
     fn has_head(&self) -> bool {
         false
