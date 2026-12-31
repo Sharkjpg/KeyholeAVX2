@@ -2993,6 +2993,27 @@ and the 17,814-token read (`1 - 1 -`, 2 tokens written) at 874.07 and 887.14 tok
 not the default: on the RX 7900 GRE's PC (8 cores, where it leaves 7 workers for 11) it wrote no
 faster (below, "On the reference PC"), and it is not measured on a CPU without two threads a core.
 
+### The pinned pool alone on Linux: 3 to 5% more written, and 40% beside other work (2026-12-30)
+
+**Status:** measured on `82be920` on the same PC under CachyOS (kernel 7.3.9, Mesa 26.3.2), UD-IQ4_XS, with no change to the code. The
+sections above are from Windows. Not measured: a session in the app or in Claude Code, where the reference PC gained under 1%.
+
+`$W $E run` as above (KEYHOLE_SPARE_GB=1.2, the code prompt), `KEYHOLE_POOL_PIN` not set and 1. Desktop programs were running throughout.
+"Other work" is six shells that each keep a thread busy (`while :; do :; done`) for as long as the job runs. The long read is
+`$F/qwen-long-16k.bin`, 2 tokens written.
+
+| What | pinned, tok/s | not pinned, tok/s |
+|---|---|---|
+| 600 tokens, `--ram-gb 16`, in turn in one job | 193.32, 191.87, 191.99, 190.69 | 187.73, 186.02, 187.17, 167.05 |
+| 2,000 tokens, `--ram-gb 12`, three jobs one behind the other | 232.93, 232.48, 232.37 | 222.51, 224.74, 223.01, 225.13, 221.34, 223.00 |
+| 600 tokens, `--ram-gb 12`, beside other work, mixed in one job | **176.98, 176.68, 178.15, 179.22** | 130.41, 119.59, 129.82, 126.35 |
+| the long read, 4,299 experts in VRAM | 1,939.35, 1,937.49 | 1,936.51, 1,942.35 |
+| the long read, `--vram-gb 4 --ram-gb 12`: 2,347 in VRAM | 1,628.53, 1,626.45, 1,625.27 | 1,607.90, 1,611.89, 1,612.67 |
+
+The text was the same in every run of a row (the `written:` line's md5 `6c27cc72e1f3` for the 600 tokens). A call: 9 to 14 us pinned for 9 to
+37 not pinned in the first row, 12 to 18 for 144 to 254 beside other work. The calls' cost is the constant of a fit and moves by 10 us from run to run;
+the CPU's experts together took 12.4 to 12.9 ms a token for 13.3 to 15.2 in the first row, and 14.0 to 14.5 for 22.0 to 25.4 beside other work.
+
 ## A served token against the benchmark's: where the difference goes
 
 ### The draw
