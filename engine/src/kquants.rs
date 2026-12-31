@@ -2321,6 +2321,7 @@ pub(crate) fn experts_by<'a>(cols: usize, ff: usize, count: usize, job: impl Fn(
     });
 }
 
+#[path = "kquants/whole.rs"]
 pub mod whole; // behind `by_vectors`
 
 #[cfg(test)]
