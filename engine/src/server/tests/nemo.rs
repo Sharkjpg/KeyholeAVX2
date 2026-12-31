@@ -611,6 +611,40 @@ fn conversations_in_turn_are_parked() {
     }
 }
 
+/// With KEYHOLE_SAVED_UNNAMED a conversation that no client named is kept as a named one is: each under its own name,
+/// and taken back by an engine started anew.
+#[test]
+fn unnamed_chats_are_kept_where_asked() {
+    let twin = ways().pop().expect("the twin at least");
+    let path = testfile::dir(&format!("served-unnamed-{twin}")).join("small.gguf");
+    let kept = testfile::dir(&format!("served-unnamed-chats-{twin}"));
+    tiny::write_of(&path, VOCAB as u64, 40, 7);
+    let small = Small { path, ctx: 4096, seen: Default::default() };
+    let keeps = || {
+        let dir = kept.clone();
+        move |s: &mut Server, path: &Path| {
+            s.saves(&dir, 1 << 30, vec![path.to_path_buf()]);
+            s.shelf.as_mut().expect("kept").unnamed = true;
+        }
+    };
+    let names = || std::fs::read_dir(&kept).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("auto-")).count();
+    let s = small.starts(twin, keeps());
+    let a = long("A", 2150);
+    let one = hears_chat(&s, "", &a, 8);
+    hears_chat(&s, "", &long("B", 2250), 8); // another task: A is written before it takes the context
+    let on = a + &goes_on(&one, "And then?");
+    let two = hears_chat(&s, "", &on, 8);
+    assert_eq!(two.tokens[1], one.held());
+    hears_chat(&s, "", &user("Something short."), 4); // too short to be kept
+    assert_eq!(names(), 2);
+
+    let s = small.starts(twin, keeps());
+    let last = hears_chat(&s, "", &(on + &goes_on(&two, "Why?")), 8);
+    assert_eq!(last.tokens[1], two.held(), "{last:?}");
+    small.holds_its_own_text();
+    assert_eq!(names(), 2);
+}
+
 /// Chats kept on the drive and opened after a new start of the engine: each goes on from where it ended, one whose text was changed
 /// from the last place before that, one whose files are cut short is read; a model of other files leaves them alone.
 #[test]

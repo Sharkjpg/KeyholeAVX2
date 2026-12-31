@@ -128,14 +128,15 @@ impl Server {
         };
         // Chats kept on the drive (saved.rs): what it lacks of the one the context holds is written before another takes
         // its place.
-        if let Some(line) = self.leave(chat.as_deref()) {
+        let name = self.chat_of(chat.as_deref(), &prompt, &marks);
+        if let Some(line) = self.leave(name.as_deref()) {
             eprintln!("{id}: {line}");
         }
         // Where the prompt leaves the conversations the server holds, the parked ones too (`Stay::Branch`, below).
         let shared = self.shared(&prompt, &marks);
         // KEYHOLE_PARK (park.rs): a parked conversation that holds more of this prompt is taken back, or the context
         // is parked where the prompt throws much of it away.
-        if let Some(line) = self.switch(&prompt, &marks, chat.as_deref())? {
+        if let Some(line) = self.switch(&prompt, &marks, name.as_deref())? {
             eprintln!("{id}: {line}");
         }
         // And one kept on the drive, where that goes on further still.
@@ -143,7 +144,9 @@ impl Server {
         if let Some(line) = self.fetch(&prompt, &marks, here)? {
             eprintln!("{id}: {line}");
         }
-        self.claim(chat.as_deref());
+        // Asked again: the context may now be one taken back from RAM or the drive.
+        let name = self.chat_of(chat.as_deref(), &prompt, &marks).or_else(|| self.new_name());
+        self.claim(name.as_deref());
         let saving = self.shelf.is_some(); // the engine's end then waits for the last save, and a reply under way for neither
         // Keep what the context holds of this prompt; run the rest.
         let kept = self.kept(&prompt, &marks);
