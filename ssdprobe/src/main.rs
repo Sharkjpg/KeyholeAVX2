@@ -71,10 +71,15 @@ mod sources {
 }
 
 /// The store's words for an architecture whose experts it does not find by itself (engine/src/server/format.rs has the
-/// engine's).
+/// engine's), and the free-RAM check `store.rs` calls before touching pages ahead of a lock.
 mod server {
     pub fn not_served(arch: Option<&str>) -> String {
         format!("the architecture is {}, and the probe opens the store of a qwen4exp file alone", arch.unwrap_or("not named"))
+    }
+    pub mod park {
+        pub fn available() -> Option<u64> {
+            None
+        }
     }
 }
 
@@ -108,11 +113,31 @@ use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::hint::black_box;
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(windows)]
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 use store::Store;
+
+#[cfg(windows)]
+const UNBUFFERED: u32 = 0x2000_0000;
+#[cfg(target_os = "linux")]
+const UNBUFFERED: i32 = libc::O_DIRECT;
+
+#[cfg(target_os = "linux")]
+trait SeekExtLinux: FileExt {
+    fn seek_read(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        self.read_at(buf, offset)
+    }
+    fn seek_write(&self, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+        self.write_at(buf, offset)
+    }
+}
+#[cfg(target_os = "linux")]
+impl SeekExtLinux for File {}
 
 const PAGE: usize = 4096;
 
@@ -120,6 +145,7 @@ const PAGE: usize = 4096;
 #[derive(Clone, Copy)]
 struct Page([u8; PAGE]);
 
+#[cfg(windows)]
 #[repr(C)]
 struct MemoryStatusEx {
     length: u32,
@@ -130,6 +156,7 @@ struct MemoryStatusEx {
 }
 
 /// Windows' OVERLAPPED: where in the file a read starts, and the event its end sets.
+#[cfg(windows)]
 #[repr(C)]
 struct Overlapped {
     internal: usize,
@@ -139,6 +166,7 @@ struct Overlapped {
     event: isize,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GlobalMemoryStatusEx(m: *mut MemoryStatusEx) -> i32;
@@ -149,14 +177,16 @@ extern "system" {
 }
 
 /// A handle on the model file for reads of whole pages, each page into a place of its own anywhere
-/// in memory (ReadFileScatter): unbuffered and overlapped, as that call needs, with an event of its
-/// own to wait on. With it, neighbouring matrices read together go each into its own place, as a
-/// store that read them together would put them into their slots, with no copy.
+/// in memory (ReadFileScatter on Windows, preadv on Linux): unbuffered, so neighbouring matrices read
+/// together go each into its own place, as a store that read them together would put them into their
+/// slots, with no copy.
+#[cfg(windows)]
 struct Scatter {
     file: File,
     event: isize,
 }
 
+#[cfg(windows)]
 impl Scatter {
     fn open(path: &Path) -> std::io::Result<Scatter> {
         let file = OpenOptions::new().read(true).custom_flags(0x2000_0000 | 0x4000_0000).open(path)?; // unbuffered, overlapped
@@ -192,10 +222,31 @@ impl Scatter {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Scatter {
     fn drop(&mut self) {
         // Safety: the event is this Scatter's, and no read through it is on its way (`read` waits).
         unsafe { CloseHandle(self.event) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct Scatter {
+    file: File,
+}
+
+#[cfg(target_os = "linux")]
+impl Scatter {
+    fn open(path: &Path) -> std::io::Result<Scatter> {
+        let file = OpenOptions::new().read(true).custom_flags(UNBUFFERED).open(path)?;
+        Ok(Scatter { file })
+    }
+
+    fn read(&self, offset: u64, pages: &mut Vec<u64>) -> std::io::Result<usize> {
+        use std::os::unix::io::AsRawFd;
+        let iovs: Vec<libc::iovec> = pages.iter().map(|&p| libc::iovec { iov_base: p as *mut libc::c_void, iov_len: PAGE }).collect();
+        let n = unsafe { libc::preadv(self.file.as_raw_fd(), iovs.as_ptr(), iovs.len() as libc::c_int, offset as libc::off_t) };
+        if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
     }
 }
 
@@ -222,10 +273,82 @@ fn pages_of(reads: &[(u64, usize, usize)], pages: &mut Vec<u64>) -> Vec<(usize, 
     shared
 }
 
+#[cfg(windows)]
 fn free_gb() -> f64 {
     let mut m = MemoryStatusEx { length: std::mem::size_of::<MemoryStatusEx>() as u32, load: 0, total: 0, avail: 0, rest: [0; 5] };
     unsafe { GlobalMemoryStatusEx(&mut m) };
     m.avail as f64 / 1e9
+}
+
+#[cfg(target_os = "linux")]
+fn free_gb() -> f64 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = text.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
+    kb / 1e6
+}
+
+/// Drops the file's page cache and compares cold 2 MiB O_DIRECT blob reads against cold mmap faults
+/// (plan C.3: separates NVMe read speed from page-cache and fault overhead).
+#[cfg(target_os = "linux")]
+fn faultcold(path: &Path, secs: f64) {
+    use std::os::unix::io::AsRawFd;
+    const BLOB: usize = 2 << 20;
+    let size = std::fs::metadata(path).unwrap().len();
+    let blobs = (size / BLOB as u64).max(1);
+    let drop_cache = |f: &File| unsafe {
+        libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+    };
+    let buf_file = File::open(path).unwrap();
+    drop_cache(&buf_file);
+    drop(buf_file);
+    for threads in [1u64, 8] {
+        let bytes = AtomicU64::new(0);
+        let t0 = Instant::now();
+        std::thread::scope(|s| {
+            for t in 0..threads {
+                let bytes = &bytes;
+                s.spawn(move || {
+                    let f = OpenOptions::new().read(true).custom_flags(UNBUFFERED).open(path).expect("O_DIRECT open");
+                    let mut pages = vec![Page([0; PAGE]); BLOB / PAGE];
+                    let buf = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, BLOB) };
+                    let mut rng = mix(100 + t);
+                    while t0.elapsed().as_secs_f64() < secs {
+                        rng = mix(rng);
+                        let off = (rng % blobs) * BLOB as u64;
+                        let n = f.seek_read(buf, off).expect("O_DIRECT read");
+                        if n == BLOB {
+                            bytes.fetch_add(BLOB as u64, Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        println!("  O_DIRECT 2 MiB random, {threads} thread(s): {:.2} GB/s", bytes.into_inner() as f64 / t0.elapsed().as_secs_f64() / 1e9);
+    }
+    let f = File::open(path).unwrap();
+    drop_cache(&f);
+    let map = unsafe { libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
+    if map == libc::MAP_FAILED {
+        println!("  mmap faultcold failed: {}", std::io::Error::last_os_error());
+        return;
+    }
+    let mut rng = mix(777);
+    let (t0, mut read) = (Instant::now(), 0u64);
+    while t0.elapsed().as_secs_f64() < secs {
+        rng = mix(rng);
+        let off = ((rng % blobs) * BLOB as u64) as usize;
+        for p in (off..off + BLOB).step_by(PAGE) {
+            unsafe { black_box((map as *const u8).add(p).read_volatile()) };
+        }
+        read += BLOB as u64;
+    }
+    unsafe { libc::munmap(map, size as usize) };
+    println!("  mmap cold random 2 MiB faults, 1 thread: {:.2} GB/s", read as f64 / t0.elapsed().as_secs_f64() / 1e9);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn faultcold(_path: &Path, _secs: f64) {
+    println!("  faultcold is Linux only (uses posix_fadvise + O_DIRECT + mmap)");
 }
 
 /// splitmix64, as rigprobe.
@@ -277,7 +400,7 @@ fn raw(path: &Path, places: &[u64], matrix: usize, secs: f64, threads: u64, grid
         for t in 0..threads {
             let bytes = &bytes;
             s.spawn(move || {
-                let file = OpenOptions::new().read(true).custom_flags(0x2000_0000).open(path).expect("open the model file");
+                let file = OpenOptions::new().read(true).custom_flags(UNBUFFERED).open(path).expect("open the model file");
                 let scattered = Scatter::open(path).expect("open the model file for scattered reads");
                 // Room for one read in one piece, or for each matrix's place with a page between them.
                 let mut pages = vec![Page([0; PAGE]); (run * matrix / PAGE + 2).max(run * (room / PAGE + 1))];
@@ -448,8 +571,8 @@ fn main() {
             "write" => {
                 // The span's bytes into the copy, in order, 64 MiB at a time, read and written unbuffered.
                 let ((from, to), copy) = (span.expect("write needs --span FROM:TO"), copy.expect("write needs --copy FILE"));
-                let source = OpenOptions::new().read(true).custom_flags(0x2000_0000).open(path).expect("open the model file");
-                let target = OpenOptions::new().write(true).create(true).truncate(true).custom_flags(0x2000_0000).open(copy).expect("make the copy");
+                let source = OpenOptions::new().read(true).custom_flags(UNBUFFERED).open(path).expect("open the model file");
+                let target = OpenOptions::new().write(true).create(true).truncate(true).custom_flags(UNBUFFERED).open(copy).expect("make the copy");
                 let mut pages = vec![Page([0; PAGE]); (64 << 20) / PAGE];
                 let buf = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, pages.len() * PAGE) };
                 let (t, mut at) = (Instant::now(), from);
@@ -502,7 +625,7 @@ fn main() {
             "lat" => {
                 // One page at a time from random pages of the experts' matrices: how long the drive
                 // takes to answer, over all of them and then within four windows of 0.5 GB.
-                let file = OpenOptions::new().read(true).custom_flags(0x2000_0000).open(path).unwrap();
+                let file = OpenOptions::new().read(true).custom_flags(UNBUFFERED).open(path).unwrap();
                 let mut page = [Page([0; PAGE])];
                 let buf = unsafe { std::slice::from_raw_parts_mut(page.as_mut_ptr() as *mut u8, PAGE) };
                 let mut sorted = places.clone();
@@ -543,6 +666,7 @@ fn main() {
                     println!("  matrices from {:.1} to {:.1} GB into the file: {rate:.2} GB/s", part[0] as f64 / 1e9, (part[part.len() - 1] + matrix as u64) as f64 / 1e9);
                 }
             }
+            "faultcold" => faultcold(read, secs),
             "line" => line(store.as_mut().unwrap(), &mut rng, secs, 0, 0),
             "kernel" => line(store.as_mut().unwrap(), &mut rng, secs, 6, 0),
             "spin" => line(store.as_mut().unwrap(), &mut rng, secs, 0, 11),
