@@ -15,6 +15,10 @@
 //! of its own, and a last kernel adds up each position's in the order of its picks, from zero, as the kernel by position does:
 //! the same bits.
 //!
+//! The pairs' outputs lie in buffers of the mixers', which have rows for the positions of a batch: four of down's a position,
+//! where a position may have picked eight experts in VRAM. A run whose pairs might not fit, in a load with batches under twice
+//! its length (`--batch 8`), goes by position.
+//!
 //! Only in a run whose commands go past wgpu (reels.rs), and where a prompt's experts by expert take kquant_many's kernels
 //! (AMD's cards, or a tune that says so). KEYHOLE_RUN_EXPERTS=N: from runs of N positions on; 0: every run by position, as before.
 
@@ -88,10 +92,17 @@ pub(super) struct RunExperts {
     sum: Call,
     d: usize,
     grids: Buffer,
+    /// The most positions whose pairs fit the buffers.
+    fit: usize,
+}
+
+/// The most positions of `used` picks each whose pairs all have a row in every one of `buffers`: (its bytes, a row's floats).
+fn positions(used: usize, buffers: &[(u64, usize)]) -> usize {
+    buffers.iter().map(|&(bytes, row)| bytes as usize / (4 * row * used)).min().unwrap_or(0)
 }
 
 impl RunExperts {
-    pub(super) fn new(gpu: &Gpu, pipes: &[ComputePipeline], kernels: &Kernels, on: On, d: usize, used: usize) -> RunExperts {
+    pub(super) fn new(gpu: &Gpu, pipes: &[ComputePipeline], kernels: &Kernels, on: On, d: usize, ff: usize, used: usize) -> RunExperts {
         use wgpu::BufferUsages as Is;
         let most = SHORT * used; // pairs
         let (columns, xrow, take) = (gpu.storage(most as u64 * 16), gpu.storage(most as u64 * 4), gpu.storage((SHORT * PICKS * 4) as u64));
@@ -108,15 +119,16 @@ impl RunExperts {
                 ]
             })
             .collect();
+        let fit = positions(used, &[(on.g_up.size(), ff), (on.act_experts.size(), ff), (on.downs.size(), d)]);
         let act = call(kernels.act, &[on.g_up, on.act_experts]);
         let sum = call(kernels.sum, &[on.routed, on.downs, on.mix, &take]);
-        RunExperts { from: from().expect("runs by expert"), layers, act, sum, d, grids }
+        RunExperts { from: from().expect("runs by expert"), layers, act, sum, d, grids, fit }
     }
 
     /// Layer `l`'s experts of a run of `count` positions: the table's kernel; gate and up, behind it; and behind those, one
     /// after the other, the activation, down and the weighted sum. None where the run goes by position.
     pub(super) fn acts(&self, l: usize, count: usize) -> Option<(Act, [Act; 2], [Act; 3])> {
-        if count < self.from {
+        if count < self.from || count > self.fit {
             return None;
         }
         let [table, gate, up, down] = &self.layers[l];
@@ -124,5 +136,20 @@ impl RunExperts {
         let told = |c: &Call, grid: u64| Act::Told(c.0.clone(), c.1.clone(), self.grids.clone(), 12 * grid);
         let sum = run(&self.sum, [self.d.div_ceil(64) as u32, count as u32, 1]);
         Some((run(table, [1, 1, 1]), [told(gate, 0), told(up, 0)], [told(&self.act, 2), told(down, 1), sum]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::positions;
+
+    /// Four rows of down's a position of the batch, eight pairs a position: a run goes by expert up to half the batch's length.
+    #[test]
+    fn a_run_by_expert_has_a_row_for_every_pair() {
+        let (d, ff, used) = (2048, 512, 8);
+        for (batch, most) in [(1, 0), (8, 4), (15, 7), (16, 8), (32, 16), (1024, 512)] {
+            let row = |floats: usize| (batch * floats * 4) as u64;
+            assert_eq!(positions(used, &[(row(4 * d), ff), (row(12 * ff), ff), (row(4 * d), d)]), most, "batches of {batch}");
+        }
     }
 }
