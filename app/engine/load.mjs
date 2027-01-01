@@ -34,7 +34,7 @@ const wholeOf = line => {
 export function loadOf(lines) {
     const find = rule => lines.map(line => rule.exec(line)).find(Boolean), whole = lines.map(wholeOf).find(Boolean);
     if (whole) return whole;
-    const loaded = find(/^loaded in ([\d.]+) s: (\d+) experts in VRAM, room for (\d+) in RAM( \(NOT locked\))?/);
+    const loaded = find(/^loaded in ([\d.]+) s: (\d+) experts in VRAM, room for (\d+) in RAM( \(NOT locked\)| \(([\d.]+) of ([\d.]+) GB locked\))?/);
     if (!loaded) return null;
     const vram = find(/^\s*VRAM: ([\d.]+) GB used of a budget of ([\d.]+) GB(?:, keys and values for (\d+) positions( in 16 bits)?)?/);
     const leave = find(/^\s*\d+ of the experts in VRAM are where a full context's keys and values go: .* and (\d+) stay/);
@@ -42,5 +42,5 @@ export function loadOf(lines) {
     const drive = driveOf(lines);
     return { seconds: +loaded[1], vram: +loaded[2], ram: +loaded[3], locked: !loaded[4],
         ...(vram && { used: +vram[1], budget: +vram[2], ...(vram[3] && { positions: +vram[3] }), ...(vram[4] && { kv16: true }) }),
-        ...(leave && { stay: +leave[1] }), ...(locked && { lockedGb: +locked[1] }), ...(drive && { drive }) };
+        ...(leave && { stay: +leave[1] }), ...(loaded[5] ? { lockedGb: +loaded[5] } : locked && { lockedGb: +locked[1] }), ...(drive && { drive }) };
 }

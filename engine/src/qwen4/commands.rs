@@ -108,8 +108,8 @@ fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: O
         (m.stand, m.wait, m.share) = (number("--stand", m.stand as f64) as u32, number("--wait-heaviest", m.wait as f64) as u32, number("--wait-share", 0.0) as f32);
         println!("never waiting: stand-in rule {}, the {} heaviest picks waited for{}, admitted the {}th time wanted", m.stand, m.wait, if m.share > 0.0 { format!(" if their weight is at least {}", m.share) } else { String::new() }, m.wanted);
     }
-    let (slots, locked) = m.ram();
-    println!("loaded in {:.1} s: {} experts in VRAM, room for {slots} in RAM{}", t0.elapsed().as_secs_f64(), m.in_vram, if locked { " (locked)" } else { " (NOT locked)" });
+    let (slots, _) = m.ram();
+    println!("loaded in {:.1} s: {} experts in VRAM, room for {slots} in RAM{}", t0.elapsed().as_secs_f64(), m.in_vram, m.lock_note());
     m.gpu.watch("the load's end");
     if let Some((budget, used)) = m.vram {
         println!("  VRAM: {:.2} GB used of a budget of {:.2} GB, keys and values for {} positions{}, batches of up to {}", used as f64 / 1e9, budget as f64 / 1e9, m.ctx, if m.kv16 { " in 16 bits" } else { "" }, m.batch_max);

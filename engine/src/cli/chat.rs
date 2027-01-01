@@ -110,12 +110,12 @@ pub fn open_qwen(model: &Path, warm: &Trace, vram_gb: f64, ram_gb: f64, ctx: usi
         (m.stand, m.wait) = (stand.unwrap_or(m.stand), wait.unwrap_or(m.wait));
         m.share = share;
     }
-    let (slots, locked) = m.ram();
+    let (slots, _) = m.ram();
     println!(
         "loaded in {:.1} s: {} experts in VRAM, room for {slots} in RAM{}{}",
         t0.elapsed().as_secs_f64(),
         m.in_vram,
-        if locked { " (locked)" } else { " (NOT locked)" },
+        m.lock_note(),
         if never { format!("; a reply never waits for the SSD but for a layer's {} heaviest missing experts", m.wait) } else { String::new() }
     );
     if let Some((budget, used)) = m.vram {
