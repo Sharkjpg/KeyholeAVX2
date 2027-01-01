@@ -1477,7 +1477,7 @@ impl Qwen4 {
         let (logits_buffer, record_buffer, h_out) = (floats(vocab), floats(1), floats(d)); // the record's room is made when `record` is first used (`record_room`)
         // KEYHOLE_PAIRS (pairs.rs): the rows a pair's second piece keeps of its own (the router's
         // outputs, w′, the picks, their table), made before the hot set is sized.
-        let pair_rows = (super::pairs::asked() && block.is_none()).then(|| [floats(max * (experts + 1)), floats(max * inject), floats(max * 3 * used), gpu.storage((max * 112) as u64)]);
+        let pair_rows = super::pairs::asked().then(|| [floats(max * (experts + 1)), floats(max * inject), floats(max * 3 * used), gpu.storage((max * 112) as u64)]);
         // And where A's CPU sum is in VRAM the CPU writes (`cpu_bar`), B's own there too, so that each piece's CPU part
         // writes its sums straight into its own, the GPU copying none (batch.rs `piece_bar`): 8 KB a position.
         let cpu_in2 = (pair_rows.is_some() && cpu_bar.is_some() && super::batch::piece_bar_asked()).then(|| gpu.vram_mapped((max * d * 4) as u64)).flatten();
