@@ -146,7 +146,7 @@ try {
     assert.deepStrictEqual(await page.run(`[!!document.querySelector(".others"), [...document.querySelectorAll(".setting[data-key]")].map(r => r.dataset.key).filter(k => !["look", "asks", "updates", "mcp"].includes(k)).sort(), [...${field("switch-name")}.options].map(o => o.value)]`),
         [false, TAKEN.filter(key => key !== "savedGb").sort(), ["KEYHOLE_PARK", "KEYHOLE_SAMPLING"]]); // the room for kept chats shows once they are kept
     assert.strictEqual(await page.run(`${field("faster")}.checked`), true);
-    assert.deepStrictEqual(await page.run(`["head", "faster", "vision"].map(key => document.getElementById("says-" + key).textContent.slice(0, 60))`), ["The model's draft model, a small one of its own, guesses the", "Long prompts are read up to 2.9 times as fast. With 16-bit n", "The model sees pictures through its vision file, which is re"]);
+    assert.deepStrictEqual(await page.run(`["head", "faster", "vision"].map(key => document.getElementById("says-" + key).textContent.slice(0, 60))`), ["The model's draft model, a small one of its own, guesses the", "Long prompts are read up to 2.9 times as fast. On AMD's RX 7", "The model sees pictures through its vision file, which is re"]);
     assert.deepStrictEqual(await page.run(`[${field("spareGb")}.value, ${field("spareGb")}.placeholder, ${field("saved-note")}.textContent]`), ["", "auto", "100,000 tokens \u2248 1.5 GB on the drive."]);
     await silent("the Settings", ".settings-screen");
     await shot("glimmer-settings");

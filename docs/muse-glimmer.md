@@ -3,7 +3,8 @@
 Muse Glimmer 1.5 30B is a model by Meta with 28 billion weights. It has no experts: every token needs every weight but the embedding's, so
 the model belongs on the graphics card whole. It is an architecture of its own (`muse-glimmer`) and has a path of its own through the engine: `engine/src/glimmer.rs`
 with `glimmer/`, its products in `engine/src/slabs.rs` and its other kernels in `engine/src/glimmer_kernels.rs`. This page writes the model down as the engine computes it, says what
-"exact" means for it, where everything lies and how it is checked. It has one mode, exact, and reads long prompts with fewer bits unless that is switched off ([section 9](#9-faster-reading)).
+"exact" means for it, where everything lies and how it is checked. It has one mode, exact, and reads long prompts and writes replies with fewer bits unless that is switched off
+([section 9](#9-faster-reading-and-writing)).
 
 - [1. The model and its licence](#1-the-model-and-its-licence)
 - [2. The files](#2-the-files)
@@ -13,7 +14,7 @@ with `glimmer/`, its products in `engine/src/slabs.rs` and its other kernels in 
 - [6. The draft model](#6-the-draft-model)
 - [7. What exact means here](#7-what-exact-means-here)
 - [8. Where everything lies](#8-where-everything-lies)
-- [9. Faster reading](#9-faster-reading)
+- [9. Faster reading and writing](#9-faster-reading-and-writing)
 - [10. The chat format and the tokenizer](#10-the-chat-format-and-the-tokenizer)
 - [11. How it is checked](#11-how-it-is-checked)
 - [12. What it does not do](#12-what-it-does-not-do)
@@ -87,6 +88,7 @@ card is at its power limit all the while, so an operation saved is time saved. T
   ([what it brings](../results/glimmer.md#a-product)).
 
 A run of 8 positions takes 28.1 ms by the card's clock, where one alone takes some 22: seven tokens more cost a quarter more. That is what the draft model lives on.
+(This section and the next are about exact numbers. How the same is done in 16 bits on AMD's matrix units, where fifteen tokens more cost a fourteenth, is in [section 9](#9-faster-reading-and-writing).)
 
 ## 5. The attention
 
@@ -108,26 +110,27 @@ The makers' draft model (`--head`; `glimmer/head.rs`) is five blocks of the main
 model runs the guesses behind the last token in one run and keeps those that it would have written itself, so **a guess changes no text, only its speed**. That holds for a drawn reply as for the likeliest tokens.
 
 **Guesses side by side.** Where the draft model is unsure of a place, a run takes its second and third choice too, each with what is likely to follow it: a tree of guesses in place of a line. Each row of the run sees the rows of its own line alone, by a mask of a bit for each. The attention's sums skip the others by adding +0, so a line's numbers are to the bit those that it has
-alone. The rows that turn out to be the text are moved to their positions afterwards. That holds while a run's positions lie in one tile of 64; elsewhere, one run in eight, the guesses are one line ([how it was found and what it brings](../results/glimmer.md#guesses-side-by-side)).
+alone. The rows that turn out to be the text are moved to their positions afterwards. In exact mode that holds while a run's positions lie in one tile of 64; elsewhere, one run in eight, the guesses are one line ([how it was found and what it brings](../results/glimmer.md#guesses-side-by-side)).
 
 **How many guesses a run takes** (`glimmer/pace.rs`): none, 1, 3, 5, 7, 11 or 15, the likeliest ones, as many as bring the most tokens for their time. It goes by how sure the draft model was of each and by what runs of each length take on this card, which it learns on
-the way. What it brings depends on the text:
+the way. In 16 bits a run takes as long with one guess as with fifteen, so there it always has all of them. What it brings depends on the text:
 
-| Text | Tokens a run | Tokens a second |
-|---|---:|---:|
-| 3,000 tokens of code, drawn (the Benchmark tab's test) | 5.0 | 133.9 |
-| thinking, then a function, the likeliest token each time | 4.5 | 127.6 |
-| an explanation in prose, the same | 3.0 | 89.1 |
+| Text | Exact: tokens a run | tokens a second | In 16 bits: tokens a run | tokens a second |
+|---|---:|---:|---:|---:|
+| 3,000 tokens of code, drawn (the Benchmark tab's test) | 5.0 | 134 | 6.2 | 190 |
+| a short program, the likeliest token each time | 6.9 | 178 | 8.5 | 263 |
+| thinking, then a function, the same | 4.5 | 130 | 5.5 | 172 |
+| an explanation in prose, the same | 3.1 | 91 | 3.7 | 114 |
 
-Without it a run writes one token: 44 a second on a short reply that came at 106 with it.
+Without it a run writes one token: 44 a second on a short reply that came at 106 with it, exactly.
 
-**Its own products take inputs of one byte**, as Faster reading's do on a card without matrix units ([section 9](#9-faster-reading)), which the main model's never do in exact mode. It may, because it only guesses: another guess costs time or saves some, and what is written is still what the main model picks. As many guesses were right as with 16 bits, 945 for 945 on a
+**Its own products take inputs of one byte** where the main model's are exact, as Faster reading's do on a card without matrix units ([section 9](#9-faster-reading-and-writing)), which the main model's never do in exact mode. It may, because it only guesses: another guess costs time or saves some, and what is written is still what the main model picks. As many guesses were right as with 16 bits, 945 for 945 on a
 program and 764 for 762 on the prose, and a guess took 6.36 ms for 7.08, which makes code come 2% faster.
 Its ten matrices of 16 bits are rounded to 8 at the load, for 0.13 GB less in VRAM.
 
 ## 7. What exact means here
 
-Every weight enters as the number that its bytes stand for. **For one file, one prompt and one seed there is one text, to the last bit of its logits**, whatever the length of the runs it was cut into, however much of the model and its context lies in RAM,
+This is what the engine does by itself, and the app with its switch **Faster reading** off. Every weight enters as the number that its bytes stand for. **For one file, one prompt and one seed there is one text, to the last bit of its logits**, whatever the length of the runs it was cut into, however much of the model and its context lies in RAM,
 and with the draft model as without. Each kernel has a twin in Rust that gives the card's bits on the processor (`--twin` runs the model by them, slowly). It holds because each sum has one order and each function is a fixed list of
 operations that the driver may neither merge nor regroup, as for NemoChonk-Nano ([nemochonk.md](nemochonk.md#8-what-exact-means-here)).
 
@@ -138,6 +141,7 @@ from a reference that computes the whole model in 32-bit floats, over the 320 to
 |---|---:|---:|---:|
 | 32-bit floats, as the engine first had them | 9.60e-7 | 1.43e-4 | 320 of 320 |
 | 16-bit whole numbers, as it has them | 6.75e-7 | 3.89e-5 | 320 of 320 |
+| 16-bit floats, which is not exact mode ([section 9](#9-faster-reading-and-writing)) | 1.43e-6 | 1.51e-5 | 320 of 320 |
 
 So whole numbers are no further from the reference than floats, and a little nearer here. KL is how far the whole prediction of the next token is from the reference's; 0 is equal. For scale, a program that rounds the inputs to 8 bits
 is 4e-4 to 3e-2 from its model ([modes.md](modes.md#what-further-from-exact-means)).
@@ -146,7 +150,7 @@ is 4e-4 to 3e-2 from its model ([modes.md](modes.md#what-further-from-exact-mean
 
 **In VRAM, all that a token needs**, if the card has the room. With the draft model at a context of 32,768 IQ3_XXS takes 13.27 GB by Windows' count and IQ2_XS 11.69. The draft model is 1.80 GB of it. A position of the context takes 13,312 bytes, so 131,072 of them 1.74 GB, whose room the load
 makes at once; the 39 blocks with a window hold the last 8,192 positions whatever the context. The first picture takes 0.22 GB more ([muse-glimmer-vision.md](muse-glimmer-vision.md#what-a-picture-costs)). The embedding stays on the drive, and its rows are read as
-tokens need them. A load takes 6.7 to 8 s, or 5.5 without the draft model. While it reads the files the driver makes the kernels that runs will want. It keeps them, so only the first start after an update of the driver has that work, and there the first prompt was read in 0.50 s, where it took 3.72 as long as
+tokens need them; where 8.7 GB of RAM are free at the load, a thread brings all of its 2.7 GB there meanwhile, so that no run waits for a drive that dozes off between two rows. A load takes 6.7 to 8 s, or 5.5 without the draft model. While it reads the files the driver makes the kernels that runs will want. It keeps them, so only the first start after an update of the driver has that work, and there the first prompt was read in 0.50 s, where it took 3.72 as long as
 each kernel was made when a run asked for it.
 
 **What the card has no room for lies in RAM, where the card reads it**, with the same bits. The load decides by itself, by what other programs leave free (`glimmer/open.rs`), and says so in its line:
@@ -174,16 +178,34 @@ keeps long chats on the drive (`KEYHOLE_SAVED`, the app's **Keep long chats read
 
 **Going back.** Keys and values lie by position, so a text goes back to any place that its windows still hold, some 6,000 positions, and is read again from the start beyond that.
 
-## 9. Faster reading
+## 9. Faster reading and writing
 
-`KEYHOLE_READ16=1`, the app's switch of that name, which is on unless it is switched off. A long prompt is rounded on its way through the model. What the model writes is computed as ever, from keys and values that are a little off.
+`KEYHOLE_READ16=1`, the app's switch **Faster reading**, which is on unless it is switched off. Long prompts are rounded on their way through the model, and on some cards replies too. Elsewhere a reply is computed as ever, from keys and values that are a little off.
+
+**Long prompts:**
 
 - **On AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M** weights and inputs become 16-bit floats, which the cards' matrix units multiply (`slabs/units.rs`), and the attention goes over the units too (`glimmer_kernels/attention/units.rs`). A prompt goes in runs of 320 positions on an RX 7900 GRE, where they have 32 without it,
   so that a weight is made ready once for many of them. 16,384 tokens were read at 1,088 tokens a second for 379.
 - **On every other card** the products' inputs are rounded to one byte in place of two, in runs of 32 (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. That needs no matrix units. The RX 7900 GRE read the same tokens at 548 so (`KEYHOLE_READ16_UNITS=0`).
 
-None of section 7 is about what such a prompt leaves behind. In 16 bits a reply of 200 tokens behind that prompt had the same likeliest token at every place, with it and without, with a KL of 9.3e-6 on average; in one byte, behind 14,579 tokens, at 197 places with 1.8e-3. And 24 made-up facts were hidden in a text of 175,989 tokens,
-longer than what the card held of it, and each was asked for twice: 48 of 48 answers were right, either way. So we found no loss of quality in our tests. No tasks were scored ([the measurements](../results/glimmer.md#prompts-and-faster-reading)).
+**Replies**, and prompts of up to 32 tokens at a time, go over the matrix units as well, where there is a draft model and the card's units work in halves (below), as the RX 7900 GRE's do. `KEYHOLE_WRITE16=0` leaves them exact, and `KEYHOLE_WRITE16=1` alone has them so without the prompts.
+
+- **The products** (`slabs/own.rs`). The units multiply 16 rows by 16 numbers of 16 columns in a step. For a long prompt each weight is made ready once, in memory, for hundreds of tokens; a run of 16 is too short for that to pay. Here a thread keeps a row of the matrix for itself and makes 16 of its weights at a time in its registers. They are a column of the units' factor as they stand there, and the
+  numbers of the run's 16 tokens are the other factor: no weight is made twice, and none passes through memory. A subgroup of 32 threads holds both factors twice, and each half makes half of the sums. So each half gets rows of its own, 32 in all, and a second step with neighbouring tokens changed for each other makes the other half. No specification says that the halves keep to themselves. The load asks the
+  card, by a product of whole numbers whose answer it knows, and leaves replies exact where it does not (`halves_apart` in `mma/lay.rs`). The RX 9000 cards hold a matrix in another way, and no kernel is written for that yet.
+- **A weight is a whole number times a half float** that 128 of them share. The whole number has 11 bits at most in nearly every packing and is a 16-bit float without rounding; the half float is multiplied with the sum of 128 products, in 32 bits. What is rounded are the inputs, and the weights of a few packings.
+- **The attention** (`glimmer_kernels/attention/tree.rs`). Groups of threads each go over a stretch of the positions, 256 to 8,192 of them, and the stretches' sums are added up one after another. The units add 16 products at a time, and one of them that is nothing can still move the sum's last bit. So they get whole tiles of 16 positions that a row sees all of, and both ends of what it sees, 47 positions at
+  the most, are added in 32 bits: a row has the bits that it has alone, whatever stands beside it.
+
+So a run of 16 takes 25.2 ms by the card's clock for 41.8 in exact mode, and one of 1 23.5 for 21.9. The weights' 9.9 GB alone take 18 ms of that to be read, at the 540 GB a second that the card's memory gives.
+
+**What it means for the output.** None of section 7 is about what is rounded so, but one promise of it holds: on one card one file, one prompt and one seed give one text, with any number of guesses and with a part of the model in RAM. It is another text than exact mode's as soon as a last bit decides a word. How far it is from the model, by three tests:
+
+- Against the reference in 32-bit floats, over the 320 tokens of section 7, the KL is 1.43e-6, where exact mode has 6.75e-7 and 32-bit floats have 9.60e-7, and the likeliest token is the same at all of them.
+- 2,048 tokens of documentation and code behind 14,336 others, read and computed in 16 bits: the same likeliest token as in exact mode at 2,044, with a KL of 1.1e-5, and the text's own tokens as likely as there, 1.7789 nats each and 0.0002 +- 0.0001 more.
+- 24 made-up facts hidden in a text of 132,103 tokens, and each asked for twice: 48 of 48 answers were right, as with prompts alone in 16 bits or in one byte in a text of 175,989.
+
+So we found no loss of quality in our tests. In one byte it is farther off: behind 14,579 tokens the likeliest token was the same at 197 of 200 places, with a KL of 1.8e-3. No tasks were scored ([the measurements](../results/glimmer.md#replies-in-16-bits)).
 
 ## 10. The chat format and the tokenizer
 
@@ -208,6 +230,7 @@ python -I lab/glimmer.py check STATE CHECK.bin
 $E verify $MODEL CHECK.bin --ways 16,7,1                                                # the distances, and one hash for each length of run
 $E run $MODEL TOKENS.bin --head $DRAFT --tokens 200 --hash --aside 5                    # the hash of a reply, here with 5 blocks in RAM
 $E park $MODEL TOKENS.bin OTHER.bin [--drive]                                           # a text parked, or kept as on the drive, and taken back: the same bits
+$E close $MODEL TOKENS.bin --own 2048 --writes --head $DRAFT                            # a text's last tokens, exact against read and computed in 16 bits
 ```
 
 The 320 tokens of section 7 printed one hash in runs of 16 and of 7. A prompt of 14,579 left the same bits in runs of 16 and of 7 and with only 16,384 positions held by the card, and a reply was the same with 0, 5 and 15 blocks in RAM.

@@ -18,6 +18,14 @@ tune-test = []
 [profile.release]
 incremental = true
 
+# For trying things: `cargo build --offline --profile quick`, some 13 to 30 s after a change to the engine where the release build
+# takes 77, for that one optimizes across the whole program. The GPU's kernels are the same; the CPU's code may be a little slower,
+# so speeds that count come from the release build.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 256
+
 [dependencies]
 wgpu = "24" # Vulkan, as rigprobe uses it
 ash = "0.38" # wgpu's own Vulkan device, for events and mapped RAM; the version wgpu-hal 24 uses

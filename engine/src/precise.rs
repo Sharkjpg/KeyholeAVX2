@@ -149,9 +149,9 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
         Access::Uniform => wgpu::BufferBindingType::Uniform,
         a => wgpu::BufferBindingType::Storage { read_only: *a == Access::Read },
     }).collect();
-    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER, crate::slabs::units::MARKER, crate::glimmer_kernels::attention::units::MARKER].iter().any(|m| source.starts_with(m)) {
+    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER, crate::slabs::units::MARKER, crate::slabs::own::MARKER, crate::glimmer_kernels::attention::units::MARKER, crate::glimmer_kernels::attention::tree::MARKER].iter().any(|m| source.starts_with(m)) {
         let (words, _) = crate::mma::from_marker(source).unwrap_or_else(|| panic!("{source}: a marker of this engine"));
-        let by_tiles = source.starts_with(crate::slabs::units::MARKER) || source.strip_prefix(crate::mma::rounded::MARKER).is_some_and(crate::mma::rounded::by_tiles);
+        let by_tiles = source.starts_with(crate::slabs::units::MARKER) || source.starts_with(crate::slabs::own::MARKER) || source.starts_with(crate::glimmer_kernels::attention::tree::MARKER) || source.strip_prefix(crate::mma::rounded::MARKER).is_some_and(crate::mma::rounded::by_tiles);
         let threads = if by_tiles && crate::mma::lay::threads() == 32 { 32 } else { 0 };
         return crate::reel::in_subgroups_of(threads, || gpu.spirv_kernel_reading(&words, &bindings));
     }

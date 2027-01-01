@@ -1,13 +1,13 @@
 // The reference PC's numbers for a release: its engine's runs of two files, Qwen4-35B-A3B's UD-IQ4_XS and NemoChonk-Nano's
 // GSQ-RCO-IQ3_XXS, each as the app starts it, in the one test of "Measure this PC" (app/bench/tests.mjs): 3,000 tokens of code
 // written, a tool's result and a long prompt read, without Faster reading; and the code prompt, the tool's result and the long prompt with it, as the app reads
-// them unless it is switched off (`faster`). They go into app/numbers.json, from there into the README and the documents
+// them unless it is switched off (`faster`), of Muse Glimmer the code reply too, which is then written in 16 bits. They go into app/numbers.json, from there into the README and the documents
 // (docs/numbers.mjs), and as rows of "Each release on its day" into results/vs-llamacpp.md. Some five minutes, three more with
 // the release before, with nothing else running on the PC:
 //
 //   node app/release/measure.mjs [--before FOLDER] [--files WORD,WORD] [--reads]
 //
-// --reads: the prompts with Faster reading alone, some 80 seconds a file; the other numbers stay as they are, and no row is added.
+// --reads: what Faster reading changes alone, some 80 seconds a file; the other numbers stay as they are, and no row is added.
 // The engine is the release's own, built as pack.mjs says. FOLDER is the release before it, unpacked: its engine and its app's
 // starts run the same test in the same sitting, the writing in the order before, now, now, before, since a number of another day
 // does not compare; the table of both, for the release's notes, is printed at the end. --files: other files than those two, by the
@@ -48,10 +48,13 @@ async function side(root, engine) {
     const has = file => import(pathToFileURL(path.join(root, "app", ...file.split("/"))));
     return { root, engine, sha: sha(engine), version: (await has("version.mjs")).VERSION, plan: (await has("engine/modes.mjs")).plan, runArgs: (await has("bench.mjs")).runArgs };
 }
+/** Whether Faster reading writes a model's replies faster too: then the code reply written so is a part of its own, "faster-writing", behind the prompt read as without it (app/bench.mjs). */
+const shorter = word => !!testOf(word).blocks;
 const sides = { now: await side(KEYHOLE, path.join(KEYHOLE, "results", "cache", "release", "target", "release", "keyhole-engine.exe")), ...(before && { before: await side(before, path.join(before, "bin", "keyhole-engine.exe")) }) };
 const legs = words.flatMap(word => [
     ...(reads ? [] : before ? ["before", "now", "now", "before"] : ["now", "now"]).map(s => [s, word, "writing"]),
     ...(reads ? [] : ["tool", "long"]).flatMap(kind => (before ? ["now", "before"] : ["now"]).map(s => [s, word, kind])),
+    ...(!shorter(word) ? [] : before ? ["before", "now", "now", "before"] : ["now", "now"]).map(s => [s, word, "faster-writing"]),
     ...["faster-code", "faster-tool", "faster-long"].map(kind => ["now", word, kind]),
 ]);
 
@@ -64,7 +67,7 @@ for (const [s, word, kind] of legs) {
     if (!text.endsWith("\nended with 0\n")) {
         const [prompt, tokens, piece, draw] = partOf(word, kind);
         // The RAM for experts as every release's numbers were taken: 16 GB, 17 for Qwen4-35B-A3B's largest file, 21 for NemoChonk-Nano's.
-        const env = { KEYHOLE_MODELS: path.join(MAIN, "models"), KEYHOLE_CTX: String(CTX), KEYHOLE_RAM_GB: testOf(word).nemo ? "21" : word.endsWith("q6kxl") ? "17" : "16", ...(kind.startsWith("faster-") && { KEYHOLE_READ16: "1" }) }, made = plan(word, env, root, []);
+        const env = { KEYHOLE_MODELS: path.join(MAIN, "models"), KEYHOLE_CTX: String(CTX), KEYHOLE_RAM_GB: testOf(word).nemo ? "21" : word.endsWith("q6kxl") ? "17" : "16", ...(kind === "faster-writing" ? { KEYHOLE_READ16: "0", KEYHOLE_WRITE16: "1" } : kind.startsWith("faster-") && { KEYHOLE_READ16: "1" }) }, made = plan(word, env, root, []);
         if (made.error) stop(made.error);
         const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KEYHOLE_")));
         fs.mkdirSync(dir, { recursive: true });
@@ -76,11 +79,13 @@ for (const [s, word, kind] of legs) {
         if (code !== 0) stop(`${long(word)}, ${kind}: the engine ended with ${code}; ${log}`);
     }
     // What VRAM held of the model: so many of its experts, or of a model without experts so many of its blocks.
-    const { blocks } = testOf(word), r = parse(text), rate = kind === "writing" ? r.written?.rate : r.prompt?.rate, held = blocks ? { blocks: blocksIn(detail(text).load) } : { vram: r.vram };
+    const { blocks } = testOf(word), r = parse(text), wrote = kind.endsWith("writing"), rate = wrote ? r.written?.rate : r.prompt?.rate, held = blocks ? { blocks: blocksIn(detail(text).load) } : { vram: r.vram };
     if (!rate || !Object.values(held)[0]) stop(`${log} does not say how fast it went`);
-    if (kind.startsWith("faster-") !== /^\s*long prompts are read in 16 bits/m.test(text)) stop(`${log} was ${kind.startsWith("faster-") ? "not " : ""}read with Faster reading`);
+    const quick = kind.startsWith("faster-");
+    if ((quick && !wrote) !== /^\s*long prompts are read in 16 bits/m.test(text)) stop(`${log} was ${quick ? "not " : ""}read with Faster reading`);
+    if (wrote && s === "now" && quick !== /^\s*replies are written in 16 bits/m.test(text)) stop(`${log} was ${quick ? "not " : ""}written in 16 bits`);
     runs.push({ rate, held, pass: r.pass, prompt: r.prompt?.rate });
-    console.log(`${version} ${long(word)}, ${kind}: ${rate} tok/s, ${blocks ? `${held.blocks} of ${blocks} blocks` : `${held.vram} experts`} in VRAM${kind === "writing" ? `, ${r.pass} tokens a pass` : ""} (${Math.round((Date.now() - since) / 1000)} s)`);
+    console.log(`${version} ${long(word)}, ${kind}: ${rate} tok/s, ${blocks ? `${held.blocks} of ${blocks} blocks` : `${held.vram} experts`} in VRAM${wrote ? `, ${r.pass} tokens a pass` : ""} (${Math.round((Date.now() - since) / 1000)} s)`);
 }
 
 const two = x => x.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }), whole = x => Math.round(x).toLocaleString("en-US");
@@ -90,7 +95,7 @@ if (before) {
     const more = (x, y) => { const d = 100 * (mean(y) / mean(x) - 1), noise = x.length < 2 ? 3 : Math.max(1.5, ...[x, y].map(v => 100 * Math.abs(v[0].rate / v[1].rate - 1))); return Math.abs(d) <= noise ? "the same" : `${d > 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}%`; };
     const PARTS = [[`${TOKENS.written.toLocaleString("en-US")} tokens of code written`, "writing"], ["a tool's result read", "tool"], [`${TOKENS.long.toLocaleString("en-US")} tokens read`, "long"]];
     console.log(["", "On the reference PC, both in one sitting:", "", `| | ${sides.before.version} | ${VERSION} | |`, "|---|---:|---:|---:|",
-        ...words.flatMap(word => PARTS.map(([what, kind]) => [`${long(word)}: ${what}`, got.before[word][kind], got.now[word][kind]]))
+        ...words.flatMap(word => PARTS.map(([what, kind]) => [`${long(word)}: ${what}`, ...[got.before, got.now].map(side => side[word][`${kind === "writing" ? "faster-" : ""}${kind}`] ?? side[word][kind])]))
             .map(([what, a, b]) => `| ${what} | ${whole(mean(a))} tok/s | **${whole(mean(b))} tok/s** | ${more(a, b)} |`), ""].join("\n"));
 }
 
@@ -100,10 +105,10 @@ const best = runs => runs.reduce((a, b) => (b.rate > a.rate ? b : a));
 let text = fs.readFileSync(NUMBERS, "utf8");
 const inLine = row => `{ ${Object.entries(row).map(([k, v]) => `"${k}": ${v !== null && typeof v === "object" ? inLine(v) : JSON.stringify(v)}`).join(", ")} }`;
 for (const word of words) {
-    const g = got.now[word], w = reads ? null : best(g.writing), { faster: was, ...kept } = JSON.parse(text).files[word] ?? {};
+    const g = got.now[word], w = reads ? null : best(g.writing), quick = g["faster-writing"] && best(g["faster-writing"]), { faster: was, ...kept } = JSON.parse(text).files[word] ?? {};
     if (reads && !kept.name) stop(`${word} has no numbers without Faster reading yet: measure it whole`);
     const row = { ...(reads ? kept : { name: nameOf(word), version: VERSION, date, writing: w.rate, pass: w.pass, prompt: w.prompt, ...w.held, tool: best(g.tool).rate, long: best(g.long).rate }),
-        faster: { version: VERSION, date, prompt: g["faster-code"][0].rate, tool: g["faster-tool"][0].rate, long: g["faster-long"][0].rate } };
+        faster: { version: VERSION, date, ...(quick && { writing: quick.rate, pass: quick.pass }), prompt: g["faster-code"][0].rate, tool: g["faster-tool"][0].rate, long: g["faster-long"][0].rate } };
     const line = `"${word}": ${inLine(row)}`, own = new RegExp(`(?<=\\n        )"${word}": \\{ "name".*\\}(?=,?\\n)`);
     text = own.test(text) ? text.replace(own, () => line) : text.replace(/ \}(\n    \},\n    "llamacpp")/, (all, rest) => ` },\n        ${line}${rest}`);
 }

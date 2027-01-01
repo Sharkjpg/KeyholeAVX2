@@ -440,7 +440,7 @@ mod tests {
         let Some(gpu) = Gpu::of_a_test().filter(rounded::fits) else { return };
         let m = moe(768, 4096);
         let z: Vec<f32> = vectors(17, PICKED[6] * m.latent).iter().map(|v| v.clamp(-8.0, 8.0)).collect();
-        for of in [[PACKED[2], PACKED[3]], [PACKED[4], PACKED[1]], [PACKED[6], PACKED[5]], [Weights::Q8, PACKED[0]]] {
+        for of in [[PACKED[2], PACKED[3]], [PACKED[4], PACKED[1]], [PACKED[6], PACKED[5]], [Weights::Q8, PACKED[0]], [Weights::Mxfp4; 2]] {
             assert!(takes_sixteen(m, of));
             let (experts, (picked, pairs)) = (weights(m, of), picks(m, of));
             let want: Vec<f32> = by_position(m, of, &experts, &picked, &z).iter().map(|&w| f32::from_bits(w)).collect();

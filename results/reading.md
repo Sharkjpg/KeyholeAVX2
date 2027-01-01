@@ -24,7 +24,7 @@ Where a section further down says otherwise, this list is the later word. What w
   that are 0: IQ3_XXS reads 400 tokens at 832 tok/s for 650, 1,060 at 1,292 for 1,095 and 12,177 at 1,565 for 1,463, the same bits ([how](#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27); `KEYHOLE_RAW_RUNS=0`, `KEYHOLE_ZEROS=0`).
 - A long read's submissions follow one another without a pause, and the expert that every token shares runs beside the others: 1.6% faster, the same bits ([how](#exact-long-reads-16-faster-with-the-same-bits-2026-12-28); `KEYHOLE_READ_ORDERED=0`, `KEYHOLE_SHARED_BESIDE=0`).
 - With `KEYHOLE_READ16=1`, the app's switch **Faster reading** (on unless switched off since release 0.1.34), Qwen4-35B-A3B's prompts are read in 16 bits, which is faster: UD-IQ4_XS reads a message of 55,561 tokens at 3,639 tok/s for 2,533 ([how, and how far from exact](#prompts-read-in-16-bits-faster-reading-2026-12-28)).
-- NemoChonk-Nano's too: IQ3_XXS reads a message of 1,055 tokens at 1,769 tok/s for 1,406 and one of 60,405 at 3,097 for 1,608 ([how, and how far from exact](#nemochonk-nanos-prompts-in-16-bits-2026-12-29)).
+- NemoChonk-Nano's too: IQ3_XXS reads a message of 1,055 tokens at 1,769 tok/s for 1,406 and one of 60,405 at 3,097 for 1,608 ([how, and how far from exact](#nemochonk-nanos-prompts-in-16-bits-2026-12-29)). The experts of its 53 GB file, in MXFP4, go in 16 bits as well since 2027-01-01: 16,384 tokens at 2,449 and 2,507 tok/s for 1,640 ([how](#nemochonk-nanos-experts-in-mxfp4-in-16-bits-too-2027-01-01)).
 - For both the matrix units get their inputs by tiles of 16 positions, in subgroups of 32 threads: 8% faster on NemoChonk-Nano's long prompts and 1 to 3% on Qwen4-35B-A3B's than without ([how](#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)).
 - NemoChonk-Nano's long runs give the card the mixers' kernels while it still has others to do: 16,384 tokens 1% faster in exact mode, the same bits, and 3.6% in 16 bits ([how](#nemochonk-nanos-long-runs-the-next-commands-before-the-card-has-none-2026-12-29)).
 - Judge a change on a replay of a session with its replies written (`KEYHOLE_READS=@KINDS`): one without them misled ([how](#a-sessions-reads-after-its-replies-2026-12-14)).
@@ -4496,7 +4496,7 @@ KEYHOLE_SPARE_GB=0.6 $E run FILE.gguf $F/nemo-warm-1200.bin $F/nemo-long-16k.bin
 | GSQ-RCO-IQ3_S | 1,688 | 3,053 | +81% |
 | UD-Q4_K_XL | 1,633 | 2,293 | +40% |
 
-UD-Q4_K_XL's experts are in MXFP4, for which there is no kernel in 16 bits: they are computed exactly, and the drive has to give some. A tool's result of 1,200 tokens in pieces of 300 goes in at 872 tok/s for 820.
+UD-Q4_K_XL's experts are in MXFP4, for which there was no kernel in 16 bits then ([there is one now](#nemochonk-nanos-experts-in-mxfp4-in-16-bits-too-2027-01-01)): they are computed exactly, and the drive has to give some. A tool's result of 1,200 tokens in pieces of 300 goes in at 872 tok/s for 820.
 
 #### What it does
 
@@ -4605,6 +4605,18 @@ texts' own words no less likely (-0.0003 +- 0.0007 nats a token).
 What did not pay is in [negative-results.md](../docs/negative-results.md#prompts): exact mode's products with inputs by tiles, among others.
 
 **Not checked:** any card but the RX 7900 GRE. The kernels are written for the RX 9000's order of a matrix's numbers too, in shapes that fit its registers. What AMD's compiler makes of them for an RX 9070 gives right numbers in an emulator ([cards.md](cards.md#the-newer-kernels-of-a-read-in-16-bits-as-an-rx-9000-card-runs-them-2026-12-31)); nobody has run these there. The other files. Linux.
+
+### NemoChonk-Nano's experts in MXFP4 in 16 bits too (2027-01-01)
+
+**Status:** On wherever `KEYHOLE_READ16=1` is, for UD-Q4_K_XL, the one file of the model whose experts are in MXFP4. Exact mode is as it was. RX 7900 GRE, Ryzen 7 7800X3D, 32 GB, Windows 11.
+
+An MXFP4 weight is one of 16 levels times a power of two that 32 weights share. Both fit a 16-bit float without rounding, so here the inputs alone are rounded. A thread takes eight codes of four bits from a word and looks the levels up in a table of its own (`Packing::Mxfp4` in `mma/rounded.rs`); all else is as for the other packings.
+
+16,384 tokens with `KEYHOLE_SPARE_GB=0.6 KEYHOLE_READ16=1 $E run` as in the sections above, release builds, in one sitting: 2,507 and 2,449 tok/s for the 2,353 of release 0.1.34, and 1,640 exactly. An hour before, with builds that are compiled faster, it was 2,570 and 2,630 for 2,387. The drive brings a fifth of this file's picks, and its pace is most of the difference between two runs.
+
+Against an exact read, 512 positions behind 8,192 tokens of JavaScript (`$E score`, `lab/nemoscore.py`): the same most likely token at 99.0% for 98.7% with exact experts, a mean KL of 6.2e-4 for 1.0e-3, and the text's own words no less likely (-0.0000 +- 0.0018 nats a token). So rounding the experts' inputs as well took it no farther off.
+
+**Not checked:** other texts, any other card. Linux.
 
 ## NemoChonk-Nano's long runs wait for whichever expert comes first (2026-12-31)
 

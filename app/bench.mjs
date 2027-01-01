@@ -59,19 +59,25 @@ const UNDER_WAY = ["waiting", "writing", "reading", "long"];
 const EVERY = 100;
 /** The load's line where the engine reads long prompts in 16 bits: Faster reading (engine/src/qwen4/room.rs, `rounding`); Muse Glimmer's in 8 where the card has no matrix units. */
 const READS16 = /^\s*long prompts are read in (16|8) bits/;
+/** The same where it writes replies in 16 bits too: Muse Glimmer's (engine/src/slabs/own.rs). */
+const WRITES16 = /^\s*replies are written in 16 bits/m;
 
 /** The reference PC's numbers (app/numbers.json, which the README and docs/ take theirs from too): each file as the app starts it, with the
  *  release whose engine was measured (`version`), the writing the faster of two runs. `writing`, `pass` (tokens a pass), `prompt` (its
- *  tokens read), `vram` (experts in VRAM at that load) or `blocks` (a model's without experts), `tool` (the pieces of 300), `long` (the long read). */
+ *  tokens read), `vram` (experts in VRAM at that load) or `blocks` (a model's without experts), `tool` (the pieces of 300), `long` (the long read);
+ *  `faster`: the prompts with Faster reading, and the writing of a model whose replies go in 16 bits with it. */
 export const REFERENCE = {
     pc: NUMBERS.pc,
     words: Object.fromEntries(Object.entries(NUMBERS.files).map(([word, { name, date, ...numbers }]) => [word, numbers])),
 };
-/** Those of the start `word`, or null; of a measurement with Faster reading (`fast`) its prompts as they were read with it, and the release of that, `reads`, where they are known. */
+/** Those of the start `word`, or null; of a measurement with Faster reading (`fast`) its prompts as they were read with it, its reply where it was written so, and the release of
+ *  that, `reads`, where they are known. */
 export function referenceOf(word, fast = false) {
     if (!REFERENCE.words[word]) return null;
     const { faster, ...ref } = REFERENCE.words[word];
-    return fast && faster ? { ...ref, prompt: faster.prompt, tool: faster.tool, long: faster.long, reads: faster.version } : ref;
+    if (!fast || !faster) return ref;
+    const { version, date, ...got } = faster;
+    return { ...ref, ...got, reads: version };
 }
 
 /** The starts that can be measured, those with a reference first. */
@@ -135,8 +141,9 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
  *  issue with (app/web/issue.js). `own`: the name of a file of one's own measured (`measurable`), whose numbers stand beside
  *  no reference and which the report says do not compare with the table's; never its path. `headless`: NemoChonk-Nano's reply was
  *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so; or Muse Glimmer's without its draft model. `fast`: measured with
- *  Faster reading, which the title and the text say; `bits`: what it rounds to; `unborne`: why the engine ended with it on, where the measurement went without it for that. */
-export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false, bits = 16, unborne = "" }) {
+ *  Faster reading, which the title and the text say; `bits`: what it rounds to, and `short`: the reply was written in 16 bits too; `unborne`: why the engine ended with it on, where
+ *  the measurement went without it for that. */
+export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false, bits = 16, short: writes = false, unborne = "" }) {
     const start = STARTS.find(s => s.word === word), ref = own ? null : referenceOf(word, fast), file = own ?? start?.file.id ?? word, { experts, nemo, blocks } = testOf(word);
     const short = own ? `${own} (own file)` : file.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ").replace(/^Muse-Glimmer-1\.5-30B-/, "Muse Glimmer 1.5 ");
     const title = `Benchmark: ${pc?.gpu?.name ?? "a PC"}, ${short}${fast ? ", Faster reading" : ""}, Keyhole ${VERSION}`;
@@ -154,7 +161,7 @@ export function report({ word, got, pc, ram = null, extra = [], why = [], shapes
         row(`A long read, ${num(LONG_TOKENS, 0)} tokens, tok/s`, got.long, ref?.long),
         blocks ? row(`Blocks in VRAM, of ${blocks}`, got.blocks, ref?.blocks, 0) : row(`Experts in VRAM, of ${num(experts, 0)}`, got.vram, ref?.vram, 0),
         "",
-        `- Keyhole ${VERSION}, ${file}, exact, ${fast ? `with Faster reading: prompts read in ${bits} bits, but for the one before the code reply, whose text is then the same on every PC` : "without Faster reading"}`,
+        `- Keyhole ${VERSION}, ${file}, exact, ${fast ? `with Faster reading: prompts read in ${bits} bits, ${writes ? "and the code reply written in 16" : "but for the one before the code reply, whose text is then the same on every PC"}` : "without Faster reading"}`,
         ...(unborne ? [`- Faster reading was on, but the engine ended with it: ${unborne}`] : []),
         ...(own ? ["- A file of one's own, not one of the app's catalog: its numbers do not compare with the reference PC's, nor with the table of docs/benchmarks.md"] : []),
         `- This PC: ${pcLine(pc)}${ram ? `; ${ram} GB of RAM locked for experts` : ""}`,
@@ -300,12 +307,13 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             let runEnv = env({ ...v.env, ...made.env });
             // With Faster reading the code prompt's speed has a run of its own, and the reply is written behind the prompt read exactly. What is written is computed
             // exactly either way, but behind a prompt read in 16 bits it is another text, and one that repeats itself has nearly every draft kept: 328 to 496 tok/s on
-            // the reference PC for 325 (results/benchmarks.md, "With Faster reading").
+            // the reference PC for 325 (results/benchmarks.md, "With Faster reading"). Muse Glimmer's reply, and the prompt before it, are computed in 16 bits with it on, where
+            // the card does that: so they are here (KEYHOLE_WRITE16, which the other models do not know).
             const code = path.join(root, test.code), quick = job.asked ? await measure("writing", runArgs(made.args, code, 2), runEnv, abort, rig, false).catch(e => { if (abort.signal.aborted) throw e; return e; }) : null;
             // A card or a driver that does not bear it (engine/faster.mjs): all of the measurement goes without it, and the report says so.
             const unborne = quick instanceof Error ? quick.message : "";
             if (unborne) [runEnv, job.fast] = [{ ...runEnv, KEYHOLE_READ16: "0" }, false];
-            const first = await measure("writing", [...runArgs(made.args, code, WRITTEN), ...test.draw], quick ? { ...runEnv, KEYHOLE_READ16: "0" } : runEnv, abort, rig), a = parse(first.text), write = detail(first.text);
+            const first = await measure("writing", [...runArgs(made.args, code, WRITTEN), ...test.draw], quick ? { ...runEnv, KEYHOLE_READ16: "0", ...(!unborne && { KEYHOLE_WRITE16: "1" }) } : runEnv, abort, rig), a = parse(first.text), write = detail(first.text);
             const prompt = quick && !unborne ? parse(quick.text).prompt : a.prompt;
             if (!a.written || !prompt) throw new Error("the engine's run did not say how fast it wrote");
             Object.assign(job, { got: { writing: a.written.rate, pass: a.pass, prompt: prompt.rate, ...(test.blocks ? { blocks: blocksIn(write.load) } : { vram: a.vram }) }, drafts: a.drafts, runs: { writing: figures(first.written, write, "written") },
@@ -325,7 +333,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             const told = test.blocks ? verdictWhole({ got, ref, load: write.load, others: theirs, headless, instead: otherFile(s(word), sparing(beside, v.env.KEYHOLE_SPARE_GB)) })
                 : verdict({ got, ref, write, card: shared ? null : card, others: theirs, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
             const why = test.blocks ? whereWhole({ write, drafts: job.drafts, others: otherVram, card, verdict: told.line }) : where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
-            const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: test.blocks ? null : shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast, ...(fast && { bits }), unborne });
+            const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: test.blocks ? null : shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast, ...(fast && { bits, short: WRITES16.test(first.text) }), unborne });
             const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(editionOf(test, fast) && { edition: editionOf(test, fast) }), ...(fast && { fast }), ...(!fast && job.asked && { asked: true }),
                 got, drafts: job.drafts, runs, experts: job.experts, limit: told.limit, verdict: told, report: shown };
             const before = results.last(word, test, fast);

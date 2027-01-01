@@ -388,13 +388,19 @@ pub enum Packing {
     Iq2xxs,
     Iq2xs,
     Iq2s,
+    /// Every block's codes (128 bytes), IQ4_NL's way, then the units' exponent bytes, 8 a block: NemoChonk-Nano's experts as their makers released them
+    /// (`nemo_kernels::products`). A code is one of sixteen levels (`MXFP4_LEVELS`), a unit's scale a power of two, so a weight is a 16-bit float as it is.
+    Mxfp4,
 }
+
+/// The levels of MXFP4's codes, twice.
+const MXFP4_LEVELS: [i32; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12];
 
 impl Packing {
     /// Every packing by its name in a marker.
     fn named(name: &str) -> Option<Packing> {
         use Packing::*;
-        [Q8, Iq4, Iq4xs, Q4k, Q5k, Q6k, Q3k, Q2k, Iq3s, Iq3xxs, Iq2xxs, Iq2xs, Iq2s].into_iter().find(|p| format!("{p:?}") == name)
+        [Q8, Iq4, Iq4xs, Q4k, Q5k, Q6k, Q3k, Q2k, Iq3s, Iq3xxs, Iq2xxs, Iq2xs, Iq2s, Mxfp4].into_iter().find(|p| format!("{p:?}") == name)
     }
 }
 
@@ -1578,7 +1584,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
     let share = threads / rt; // threads a row: the first makes the first 16 weights of a unit, the second the last 16
     let wr = rt / (16 * tr);
     let k = 2 * units; // lines of 16 weights a step
-    let tables = matches!(codes, Codes::Iq4 | Codes::Iq4xs);
+    let tables = matches!(codes, Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4);
     let cut = super::CUT.load(std::sync::atomic::Ordering::Relaxed);
     assert!(blocks.is_multiple_of(8), "{blocks} units of 32 weights in {codes:?}");
     assert!(!turned || codes == Codes::Q5k, "a packing whose matrices do not turn");
@@ -1657,7 +1663,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         };
         match codes {
             Codes::Q8 => (0..8).for_each(|j| line(2 * j, j)),
-            Codes::Iq4 | Codes::Iq4xs => {}
+            Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4 => {}
             Codes::Q4k => (0..4).for_each(|g| line(1 + 2 * g, 2 * g)),
             Codes::Q5k => {
                 line(1, 0);
@@ -1678,7 +1684,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
             }
         }
         match codes {
-            Codes::Iq4 | Codes::Iq4xs => {
+            Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4 => {
                 (0..8).for_each(|j| v.push((Of::Cell(j), j)));
                 v.push((Of::Tail, 0));
             }
@@ -1749,11 +1755,12 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         if tables {
             let few = s.ult(tid, c16);
             s.when(few, |s| {
-                let mut value = s.cu(half_bits(LEVELS[15] as f32));
-                for (at, &v) in LEVELS.iter().enumerate().take(15) {
+                let levels: [f32; 16] = std::array::from_fn(|at| if codes == Codes::Mxfp4 { MXFP4_LEVELS[at] as f32 } else { LEVELS[at] as f32 });
+                let mut value = s.cu(half_bits(levels[15]));
+                for (at, &v) in levels.iter().enumerate().take(15) {
                     let c = s.cu(at as u32);
                     let is = s.ieq(tid, c);
-                    let v = s.cu(half_bits(v as f32));
+                    let v = s.cu(half_bits(v));
                     value = s.select(u, is, v, value);
                 }
                 let p = s.at(op::WORKGROUP, u, level, tid);
@@ -1825,7 +1832,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         let ask = |s: &mut Spv, b8: u32, of: Of| -> u32 {
             let size = match codes {
                 Codes::Q8 => 16,
-                Codes::Iq4 | Codes::Iq4xs => 8,
+                Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4 => 8,
                 _ => block_vec4s(codes),
             };
             let blk = s.iadd(r_blocks, b8);
@@ -1834,7 +1841,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                     let (tails, two) = match codes {
                         Codes::Q8 => (rows * blocks * 2, 1),                // a vec4 of scales a block
                         Codes::Iq4 => (rows * blocks, 1),                   // a vec4 of scales a block of eight units, as Q8_0's
-                        Codes::Iq4xs => (rows * blocks, 2),                 // two blocks' d and scales
+                        Codes::Iq4xs | Codes::Mxfp4 => (rows * blocks, 2),  // two blocks' d and scales, or exponents
                         Codes::Q3k => (rows * (blocks / 8) * 6, 1),         // a block's scales and d
                         Codes::Q2k => (rows * (blocks / 8) * 5, 4),         // four blocks' d and dmin
                         Codes::Iq3s => (rows * (blocks / 8) * 6, 1),        // a block's ninth bits, scales and d
@@ -2049,6 +2056,16 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                 let tail = four_of(s, now[find(Of::Tail)]);
                 let a = if codes == Codes::Iq4 {
                     halves(s, tail[j as usize / 2])[j as usize % 2]
+                } else if codes == Codes::Mxfp4 {
+                    // 2^(exponent - 128): the exponent is 2 at the least (nemo/shape.rs).
+                    let blk = s.iadd(r_blocks, b8);
+                    let odd = s.umod(blk, c2);
+                    let odd = s.ieq(odd, c1);
+                    let word = s.select(u, odd, tail[2 + j as usize / 4], tail[j as usize / 4]);
+                    let e = s.byte(word, 8 * (j % 4));
+                    let (e, c23) = (s.op(op::I_SUB, u, &[e, c1]), s.cu(23));
+                    let bits = s.op(op::SHIFT_LEFT_LOGICAL, u, &[e, c23]);
+                    s.bitcast(f, bits)
                 } else {
                     let blk = s.iadd(r_blocks, b8);
                     let odd = s.umod(blk, c2);

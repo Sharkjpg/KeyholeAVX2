@@ -30,6 +30,8 @@ pub struct Opening {
     pub room: Option<u64>,
     /// Long prompts are read faster and not exactly (`Glimmer::rounds`).
     pub rounds: bool,
+    /// Replies are written so too, where the card's matrix units do what that takes (`Glimmer::writes_short`); None: as KEYHOLE_WRITE16 says, or else like the prompts.
+    pub writes: Option<bool>,
     /// Bytes of it that the load leaves for what is made later: the pictures' encoder.
     pub left: usize,
     /// The pass on the processor, by the kernels' twins.
@@ -152,9 +154,9 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     let shape = Shape::of(g).map_err(|e| invalid(format!("{}: {e}", model.display())))?;
     let rows = READ;
     let ctx = how.ctx.clamp(1, shape.longest).next_multiple_of(BLOCK);
-    let mut sizes = Sizes { ctx, held: ctx, aside: 0, ring: (4 * shape.window).next_multiple_of(BLOCK).max(Sight::spanned(shape.window, rows)), rows, ends: *LENGTHS.last().unwrap(), long: 0 };
+    let mut sizes = Sizes { ctx, held: ctx, aside: 0, ring: (4 * shape.window).next_multiple_of(BLOCK).max(Sight::spanned(shape.window, rows)), rows, ends: *LENGTHS.last().unwrap(), long: 0, own: false };
     let tensor = |name: &str| &g.tensors[name];
-    let head = match &how.head {
+    let mut head = match &how.head {
         None => None,
         Some(path) => {
             let g = crate::sources::read_model(path)?;
@@ -176,6 +178,12 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     // KEYHOLE_READ16_UNITS=0: not on the matrix units, as on a card that has none.
     if let Some(gpu) = gpu.as_ref().filter(|gpu| how.rounds && shape.on_units() && crate::mma::rounded::fits(gpu) && std::env::var_os("KEYHOLE_READ16_UNITS").is_none_or(|v| v != "0")) {
         sizes.long = long(gpu.compute_units(), shape.kv);
+    }
+    // The other runs too, where a draft model makes them long enough: one of a row or two takes longer so.
+    let writes = how.writes.unwrap_or_else(|| std::env::var("KEYHOLE_WRITE16").map_or(how.rounds, |v| v == "1"));
+    if let Some((h, _)) = head.as_mut().filter(|_| writes) {
+        h.own = shape.on_units() && shape.packings().chain(h.packings()).all(slabs::units::takes) && gpu.as_ref().is_some_and(slabs::own::fits);
+        sizes.own = h.own;
     }
     let head_ = head.as_ref().map(|(h, _)| h);
     let sized = |held: usize, aside: usize| Sizes { held: held.min(ctx), aside, ..sizes };
@@ -216,7 +224,7 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
             exec.write(shape.norm(b, n), super::bytes(&files.floats(tensor(&n.name(b)))?));
         }
     }
-    let kernels = Kernels::of(&shape, &sizes, &tables, head_, &[&LENGTHS[..], &[READ]].concat(), if how.rounds { Inputs::Bytes } else { Inputs::Whole });
+    let kernels = Kernels::of(&shape, &sizes, &tables, head_, &[&LENGTHS[..], &[READ]].concat(), if sizes.own { Inputs::Own } else if how.rounds { Inputs::Bytes } else { Inputs::Whole });
     exec.make(kernels.all().cloned().collect());
     let output = (tensor("output.weight"), shape.output, Slice { buf: Buf::Output, at: 0, bytes: shape.output_bytes() });
     let every = shape.blocks.iter().enumerate().flat_map(|(b, block)| Matrix::ALL.map(|m| (tensor(&m.name(b)), block.packing(m), shape.matrix(b, m))));
@@ -231,12 +239,13 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     }
     let norm = files.floats(tensor(&Norm::Attention.name(0)))?;
     let (mut embed, turns) = (Embedding::open(tensor("token_embd.weight"))?, Turns::new(shape.base));
+    embed.hold(6 << 30);
     let patch = g.tokens.iter().position(|t| t == super::picture::PATCH).map(|at| at as u32);
     let drafter = match head {
         None => None,
         Some((head, g)) => Some(drafter(&mut *exec, &mut files, head, &g, &mut embed)?),
     };
-    Ok(Glimmer { shape: Arc::new(shape), sizes, exec, kernels, tables, plans: HashMap::new(), drafter, embed, pictures: vec![], patch, turns, norm, pos: 0, most: 0, from: 0, back: None, wrote: vec![], weighs: None, reach: None, pace: super::pace::Pace::new(), rounds: how.rounds })
+    Ok(Glimmer { shape: Arc::new(shape), sizes, exec, kernels, tables, plans: HashMap::new(), drafter, embed, handed: Default::default(), pictures: vec![], patch, turns, norm, pos: 0, most: 0, from: 0, back: None, wrote: vec![], weighs: None, reach: None, pace: super::pace::Pace::new(sizes.own), rounds: how.rounds })
 }
 
 /// The draft model's weights into their places.
@@ -270,6 +279,6 @@ fn drafter(exec: &mut dyn Exec, files: &mut Files, head: Head, g: &Gguf, embed: 
     embed.rows(&vec![head.mask; head.rows], &mut masks)?;
     exec.write(Slice { buf: Buf::Noise, at: 0, bytes: masks.len() }, &masks);
     let mut table = |name: &str| files.read(tensor(name), 0, tensor(name).bytes()).map(<[u8]>::to_vec);
-    let pairs = Pairs { before: table(head::PAIRS[0])?, after: table(head::PAIRS[1])?, rank: head.rank, sums: slabs::Sums::of(head.rank, head.width) };
+    let pairs = Pairs { before: table(head::PAIRS[0])?, after: table(head::PAIRS[1])?, rank: head.rank, sums: head.sums(head::Matrix::Gate) };
     Ok(Drafter { turns: Turns::new(head.base), pairs, head, waiting: (0, 0) })
 }

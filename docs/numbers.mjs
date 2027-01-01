@@ -38,15 +38,16 @@ const place = (words, numbers) => ({
   now: words.reduce((text, w, i) => text + w + (numbers[i] ?? ''), ''),
 });
 
-/** How a long prompt is read as the app starts a file: with Faster reading, or marked where that was not measured; and the release, a read's behind the writing's where it is another. */
-const long = (f) => f.faster?.long ?? f.long, mark = (f) => ({ raw: f.faster ? '' : '\\*' });
-const releases = (f) => ({ raw: f.faster && f.faster.version !== f.version ? `${f.version}, ${f.faster.version}` : f.version });
+/** How a long prompt is read as the app starts a file: with Faster reading, or marked where that was not measured; how a reply is written so, which Faster reading changes of Muse
+ *  Glimmer's alone; and the release, a read's behind the writing's where it is another. */
+const long = (f) => f.faster?.long ?? f.long, mark = (f) => ({ raw: f.faster ? '' : '\\*' }), writes = (f) => f.faster?.writing ?? f.writing;
+const releases = (f) => ({ raw: f.faster && f.faster.version !== f.version && !f.faster.writing ? `${f.version}, ${f.faster.version}` : (f.faster?.writing ? f.faster : f).version });
 /** A file's row in the benchmarks' page: the one test of every model (app/bench/tests.mjs), and the release. */
-const row = (name, f) => at`| ${{ raw: name }} | **${whole(f.writing)}** | **${whole(long(f))}**${mark(f)} | ${releases(f)} |`;
+const row = (name, f) => at`| ${{ raw: name }} | **${whole(writes(f))}** | **${whole(long(f))}**${mark(f)} | ${releases(f)} |`;
 /** The graphics cards measured with the file of `word`, in the section of its model: a row each, the fastest writer first, the reference PC's with the numbers of
  *  app/numbers.json, the others' with a link to their report. */
 const table = (section, word) => {
-  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: files[word].writing, reads: files[word].long, version: files[word].version, faster: files[word].faster?.long, with: [files[word].faster?.version], plain: !files[word].faster } : c)).sort((a, b) => b.writes - a.writes);
+  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: writes(files[word]), reads: files[word].long, version: files[word].version, faster: files[word].faster?.long, with: [files[word].faster?.version], plain: !files[word].faster } : c)).sort((a, b) => b.writes - a.writes);
   const report = (version, from) => (from ? `[${version}](https://github.com/iTroy0/Keyhole/${from})` : version);
   const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${c.reads == null ? '–' : `**${whole(c.faster ?? c.reads)}**${c.plain ? '\\*' : ''}`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
     + `${report(c.version, c.from)}${c.faster && (c.with[0] !== c.version || c.with[1] !== c.from) ? `, ${report(...c.with)}` : ''} |\n`);
@@ -63,8 +64,8 @@ const PAGES = {
     at`UD-IQ4_XS, 32 GB | **${whole(xs.writing)} tok/s** | **${whole(long(xs))} tok/s** |`,
     at`GSQ-RCO-IQ3_XXS, 37 GB | **${whole(iq3.writing)} tok/s** | **${whole(long(iq3))} tok/s** |`,
     at`32 GB of RAM, writes **${whole(iq3.writing)} tok/s** on the PC above`,
-    at`GSQ-RCO-IQ3_XXS, 13 GB | **${whole(glimmer.writing)} tok/s** | **${whole(long(glimmer))} tok/s** |`,
-    at`IQ3_XXS writes at **${whole(glimmer.writing)} tok/s** in the Benchmark tab's test`,
+    at`GSQ-RCO-IQ3_XXS, 13 GB | **${whole(writes(glimmer))} tok/s** | **${whole(long(glimmer))} tok/s** |`,
+    at`IQ3_XXS writes at **${whole(writes(glimmer))} tok/s** in the Benchmark tab's test`,
     at`VRAM holds the ${whole(xs.vram)} most used of the 10,240 experts`,
   ],
   'docs/benchmarks.md': [

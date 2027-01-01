@@ -3,7 +3,7 @@
 import assert from "node:assert";
 import fs from "node:fs";
 import path from "node:path";
-import { REFERENCE, bencher, measurable, parse, runArgs } from "../../bench.mjs";
+import { REFERENCE, bencher, measurable, parse, referenceOf, runArgs } from "../../bench.mjs";
 import { detail } from "../../bench/lines.mjs";
 import { TOKENS, testOf } from "../../bench/tests.mjs";
 import { verdictWhole } from "../../bench/whole.mjs";
@@ -67,6 +67,14 @@ export async function measuredWhole(large, small, draft, home) {
     others = 1.2e9;
     assert.deepStrictEqual([(await measure(WORD, { FAKE_ASIDE: "15" })).verdict.change, (await measure(SMALL, { FAKE_ASIDE: "15" })).verdict.change], ["GSQ-RCO-IQ2_XS, the file that the Models page picks for this PC, has less there.", "Other programs hold 1.2 GB of the GPU's memory: closing them lets about 7 of these into VRAM."]);
     assert.strictEqual(verdictWhole({ load: { blocks: 52, moved: 15, movedGb: 2.4 }, others: 0.5e9 }).change, null);
+    // With Faster reading, on a card with matrix units: the prompts read in 16 bits and the reply written so, which is compared with the reference PC's written so.
+    env = { KEYHOLE_READ16: "1" };
+    const both = await measure(WORD), { faster, ...plain } = refs[0];
+    assert.ok(both.fast && both.report.text.includes("exact, with Faster reading: prompts read in 16 bits, and the code reply written in 16"), both.report.text);
+    REFERENCE.words[WORD] = { ...plain, faster: { ...faster, writing: 190.3, pass: 6.21 } };
+    assert.deepStrictEqual([true, false].map(fast => { const { writing, pass, long } = referenceOf(WORD, fast); return [writing, pass, long]; }), [[190.3, 6.21, faster.long], [plain.writing, plain.pass, plain.long]]);
+    REFERENCE.words[WORD] = refs[0];
+    env = {};
     // Without its draft model, which is to be downloaded; with Faster reading, on a card without matrix units, in 8 bits.
     fs.rmSync(path.join(models, draft.folder, draft.shards[0].name));
     const alone = await measure(WORD);

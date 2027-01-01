@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::mma::rounded::{NEAREST, half_bits as whole_half};
-use crate::nemo_kernels::products::{tiled_row, tiled_word};
+use crate::nemo_kernels::products::{tiled_row, tiled_word, to_sixteen};
 use crate::glimmer_kernels::attention::half as nearest_half;
 use crate::mma::{Spv, lay, op};
 
@@ -80,7 +80,7 @@ pub fn from_marker(rest: &str) -> Option<Vec<u32>> {
     Some(product(named(v[0])?, n(1)?, n(2)?, v.get(3)?.parse().ok()?, v.get(4) == Some(&"halves")))
 }
 
-/// silu(gate) up of two products that were left in 16 bits (`kernel`), [position][hidden], as the next one takes its inputs (`products::halve`).
+/// silu(gate) up of two products, [position][hidden], in 16 bits where these left them so (`kernel`), as the next one takes its inputs (`products::halve`).
 ///
 /// | binding | holds | |
 /// |---|---|---|
@@ -89,17 +89,21 @@ pub fn from_marker(rest: &str) -> Option<Vec<u32>> {
 /// | 3 | the inputs | write |
 ///
 /// Dispatch `products::tiled_groups`.
-pub fn swiglu(hidden: usize) -> Kernel {
+pub fn swiglu(hidden: usize, of_halves: bool) -> Kernel {
     use Access::*;
+    // Four numbers of the eight, as [0, 1] and [2, 3].
+    let (of, pair) = if of_halves { ("vec4<u32>", "unpack2x16float") } else { ("mat2x4<f32>", "vec2<f32>") };
+    let four = |k: usize| if of_halves { format!("act(g.{0}, u.{0})", ["x", "y", "z", "w"][k]) } else { format!("act(g[{}].{1}, u[{0}].{1})", k / 2, ["xy", "zw"][k % 2]) };
+    let given = if of_halves { "u32" } else { "vec2<f32>" };
     let text = format!(
         "{POS}{}{NEAREST}
-@group(0) @binding(1) var<storage, read> gate: array<vec4<u32>>;
-@group(0) @binding(2) var<storage, read> up: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> gate: array<{of}>;
+@group(0) @binding(2) var<storage, read> up: array<{of}>;
 @group(0) @binding(3) var<storage, read_write> halves: array<vec4<u32>>;
 
-fn act(g: u32, u: u32) -> vec2<f32> {{
-    let v = unpack2x16float(g);
-    return vec2<f32>(silu_(v.x), silu_(v.y)) * unpack2x16float(u);
+fn act(g: {given}, u: {given}) -> vec2<f32> {{
+    let v = {pair}(g);
+    return vec2<f32>(silu_(v.x), silu_(v.y)) * {pair}(u);
 }}
 
 @compute @workgroup_size(256)
@@ -111,21 +115,25 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let eight = group.x * 16u + lane % 16u;
     let g = gate[position * {eights}u + eight];
     let u = up[position * {eights}u + eight];
-    let a = act(g.x, u.x);
-    let b = act(g.y, u.y);
-    let c = act(g.z, u.z);
-    let d = act(g.w, u.w);
+    let a = {};
+    let b = {};
+    let c = {};
+    let d = {};
     halves[(group.y * {eights}u + eight) * 16u + lane / 16u] = vec4<u32>(nearest(vec2<f32>(a.x, b.x)), nearest(vec2<f32>(a.y, b.y)), nearest(vec2<f32>(c.x, d.x)), nearest(vec2<f32>(c.y, d.y)));
 }}
 ",
         crate::functions::wgsl(),
+        four(0),
+        four(1),
+        four(2),
+        four(3),
         eights = hidden / 8,
     );
     let twin = Arc::new(move |b: &Bound, _: [u32; 3]| {
-        let of = |i: usize, at: usize| whole((b.u32s(i)[at / 2] >> (16 * (at % 2))) as u16);
+        let of = |i: usize, at: usize| if of_halves { whole((b.u32s(i)[at / 2] >> (16 * (at % 2))) as u16) } else { b.f32s(i)[at] };
         for t in 0..b.pos().count as usize {
             for c in (0..hidden).step_by(4) {
-                let four = [0, 1, 2, 3].map(|k| { let at = t * hidden + c + k; nearest_half(crate::functions::silu(of(1, at)) * of(2, at)) as u32 });
+                let four = [0, 1, 2, 3].map(|k| { let at = t * hidden + c + k; to_sixteen(crate::functions::silu(of(1, at)) * of(2, at)) as u32 });
                 let at = tiled_word(hidden, t, c / 2);
                 // Safety: this call alone writes.
                 let to = unsafe { b.u32s_mut(3, at..at + 2) };
@@ -133,7 +141,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             }
         }
     });
-    Kernel { name: format!("swiglu {hidden} in 16 bits"), text, constants: vec![], access: vec![Uniform, Read, Read, Write], twin }
+    Kernel { name: format!("swiglu {hidden} in 16 bits{}", if of_halves { ", of such" } else { "" }), text, constants: vec![], access: vec![Uniform, Read, Read, Write], twin }
 }
 
 /// y = W x for a run of any length.
@@ -184,7 +192,7 @@ pub fn kernel(weights: Weights, rows: usize, cols: usize, cut: Cutting, halves: 
 }
 
 /// A group's factor is d (scale + the first) times the second, and its scale a signed byte where the third says so: `factor` in three numbers.
-fn scaling(weights: Weights) -> (f32, f32, bool) {
+pub(super) fn scaling(weights: Weights) -> (f32, f32, bool) {
     match weights {
         Weights::Kq(Kq::Iq3xxs) => (0.5, 0.5, false),
         Weights::Kq(Kq::Iq2s | Kq::Iq2xs | Kq::Iq2xxs | Kq::Iq1s | Kq::Iq1m) => (0.5, 0.25, false),

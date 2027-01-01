@@ -128,6 +128,8 @@ pub struct Head {
     pub taps: Vec<usize>,
     /// The token that stands for one not known yet.
     pub mask: u32,
+    /// Its products go over the card's matrix units (`Sizes::own`).
+    pub own: bool,
 }
 
 impl Head {
@@ -155,6 +157,7 @@ impl Head {
             rank: int("selector_rank")?,
             taps,
             mask: g.ints.get("tokenizer.ggml.mask_token_id").copied().ok_or("the file names no mask")? as u32,
+            own: false,
         };
         let has = |name: &str| g.tensors.contains_key(name);
         if head.width != main.width || int("attention.key_length")? != HEAD || int("conv_kernel_size")? != 2 || int("selector_top_k")? != draft::LEAST {
@@ -289,9 +292,9 @@ impl Head {
     }
 
     /// What the product of a matrix leaves.
-    fn sums(&self, m: Matrix) -> Sums {
+    pub fn sums(&self, m: Matrix) -> Sums {
         let (rows, cols) = self.size(m);
-        Sums::of(rows, cols)
+        if self.own { slabs::own::sums(rows, cols) } else { Sums::of(rows, cols) }
     }
 
     /// Its buffers with their bytes, and those of the main model's runs that it uses as well.
@@ -333,7 +336,7 @@ impl Head {
             (Buf::Likely, LIST),
         ];
         let fuse = self.size(Matrix::Fuse).1;
-        all.push((Buf::Fixed, slabs::fixed_bytes(fuse, sizes.rows).max(slabs::fixed_bytes(self.width.max(inner).max(self.hidden), self.rows))));
+        all.push((Buf::Fixed, sizes.fixed(fuse, sizes.rows).max(sizes.fixed(self.width.max(inner).max(self.hidden), self.rows))));
         let fed = [(Buf::FedTurns, HEAD), (Buf::Fused, numbers(Matrix::Fuse)), (Buf::Fed, self.width), (Buf::FedKeys, count * numbers(Matrix::K)), (Buf::FedValues, count * numbers(Matrix::V))];
         all.extend(guess.map(|(buf, a_row)| (buf, 4 * a_row * self.rows)));
         all.extend(fed.map(|(buf, a_row)| (buf, 4 * a_row * sizes.rows)));
@@ -372,7 +375,7 @@ impl Head {
         let width = self.width;
         let long = fed > sizes.rows;
         assert!(!long || rows == 0, "a long run's rows are taken in by themselves");
-        let mut list = List { kernels, tables, pos: Slice { buf: Buf::FedPos, at: 0, bytes: 16 }, rows: fed, steps: vec![], fixed: None, inputs: if long { Inputs::Halves } else { Inputs::Bytes } };
+        let mut list = List { kernels, tables, pos: Slice { buf: Buf::FedPos, at: 0, bytes: 16 }, rows: fed, steps: vec![], fixed: None, inputs: if long { Inputs::Halves } else if self.own { Inputs::Own } else { Inputs::Bytes } };
         if fed > 0 {
             let ((_, cols), [fused, normed, keys, values]) = (self.size(Matrix::Fuse), Head::fed_places(long));
             let [of_fuse, of_keys] = [Matrix::Fuse, Matrix::K].map(|m| list.sums(self.size(m)));
@@ -444,7 +447,8 @@ impl Head {
         let gates = list.all(Buf::Gates, self.rank * self.sums(Matrix::Gate).count());
         list.product(w, (self.rank, width), matrix, a, gates);
         let ends = main.ends(list, a);
-        list.likely(main.vocab, Sums::of(main.vocab, width), ends, draft::LEAST, 0.0);
+        let parts = list.sums((main.vocab, width));
+        list.likely(main.vocab, parts, ends, draft::LEAST, 0.0);
     }
 
     /// What a guess leaves for `Pairs::walk`.
@@ -512,9 +516,19 @@ impl Guess {
     }
 }
 
+/// The sum of the products, sixteen running sums side by side.
+#[inline(always)]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut sums = [0f32; 16];
+    for (a, b) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
+        (0..16).for_each(|i| sums[i] = a[i].mul_add(b[i], sums[i]));
+    }
+    sums.iter().sum()
+}
+
 impl Pairs {
-    fn row<'a>(&self, table: &'a [u8], token: u32) -> impl Iterator<Item = f32> + 'a {
-        table[token as usize * 2 * self.rank..][..2 * self.rank].chunks_exact(2).map(|b| f32::from_bits((u16::from_le_bytes([b[0], b[1]]) as u32) << 16))
+    fn row(&self, table: &[u8], token: u32) -> Vec<f32> {
+        table[token as usize * 2 * self.rank..][..2 * self.rank].chunks_exact(2).map(|b| f32::from_bits((u16::from_le_bytes([b[0], b[1]]) as u32) << 16)).collect()
     }
 
     /// The likeliest `most` guesses behind `last`, from what a run of the draft model of so many rows left at `Head::left`: a row's scores depend on the
@@ -536,8 +550,11 @@ impl Pairs {
                     let gate = &gates[row * self.sums.count() * self.rank..][..self.sums.count() * self.rank];
                     (some, (0..self.rank).map(|r| self.sums.whole(|p| gate[p * self.rank + r])).collect())
                 });
-                let by: Vec<f32> = self.row(&self.before, before).zip(gate.iter()).map(|(b, g)| b * g).collect();
-                let mut scores: Vec<(f32, u32)> = some.iter().map(|&(token, sum)| (sum + self.row(&self.after, token).zip(&by).map(|(a, b)| a * b).sum::<f32>(), token)).collect();
+                let mut scores: Vec<(f32, u32)> = crate::nemo_kernels::fast(|| {
+                    let mut by = self.row(&self.before, before);
+                    by.iter_mut().zip(gate.iter()).for_each(|(b, g)| *b *= g);
+                    some.iter().map(|&(token, sum)| (sum + dot(&self.row(&self.after, token), &by), token)).collect()
+                });
                 scores.sort_by(|a, b| b.0.total_cmp(&a.0));
                 let parts: Vec<f32> = scores.iter().map(|s| (s.0 - scores[0].0).exp()).collect();
                 let whole: f32 = parts.iter().sum();

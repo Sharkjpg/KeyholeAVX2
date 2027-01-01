@@ -72,7 +72,8 @@ trait Exec {
     fn read(&mut self, from: Slice) -> Vec<f32>;
     /// Some steps now, one behind another.
     fn steps(&mut self, steps: &[Step]);
-    /// A whole plan, of which it may keep what it made of it for the next run of its kind; then what stands at `outs`, one behind another.
+    /// A whole plan, of which it may keep what it made of it for the next run of its kind; then what stands at `outs`, one behind another. With nothing there it
+    /// may still be under way when this returns, and whatever comes next finds what it leaves.
     fn run(&mut self, kind: Kind, plan: &Plan, outs: &[Slice]) -> Vec<f32>;
     /// A whole plan, and in nanoseconds of the card's clock when each step could begin and when it was done; nothing where there is no such clock.
     fn timed(&mut self, _: &Plan) -> Vec<[u64; 2]> {
@@ -93,6 +94,8 @@ pub struct Glimmer {
     plans: std::collections::HashMap<Kind, Arc<Plan>>,
     drafter: Option<Drafter>,
     embed: Embedding,
+    /// The last run's first rows, their norms and turns: memory for the next one's.
+    handed: [Vec<f32>; 3],
     /// The text's pictures (`picture`), and the token of their places where the vocabulary has one.
     pictures: Vec<crate::model::Picture>,
     patch: Option<u32>,
@@ -200,7 +203,8 @@ impl Glimmer {
             (_, 0) => "\n  long prompts are read in 8 bits, faster (KEYHOLE_READ16=1)",
             _ => "\n  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)",
         };
-        format!("loaded in {seconds:.1} s: {} blocks {place}, keys and values for {} positions{with}{old}{aside}{rounds}", self.shape.blocks.len(), self.ctx())
+        let writes = if self.writes_short() { "\n  replies are written in 16 bits, faster (KEYHOLE_WRITE16=0: without)" } else { "" };
+        format!("loaded in {seconds:.1} s: {} blocks {place}, keys and values for {} positions{with}{old}{aside}{rounds}{writes}", self.shape.blocks.len(), self.ctx())
     }
 
     /// The blocks whose matrices lie in RAM, and their bytes.
@@ -230,6 +234,11 @@ impl Glimmer {
         self.rounds
     }
 
+    /// Whether replies are written in 16-bit floats on the card's matrix units (`slabs::own`), and prompts shorter than `LONG_FROM` are read so.
+    pub fn writes_short(&self) -> bool {
+        self.sizes.own
+    }
+
     /// Where `rewind` would go for position `pos`, one that the context holds or its end.
     fn reaches(&self, pos: usize) -> usize {
         // A token at `pos` sees the window - 1 positions before it, and the ring has the last ones written.
@@ -257,22 +266,31 @@ impl Glimmer {
     /// the row that each stands behind; None: the one before it.
     fn hand_over(&mut self, tokens: &[u32], behind: Option<&[usize]>) -> io::Result<()> {
         let (width, count) = (self.shape.width, tokens.len());
-        let mut x = vec![0f32; count * width];
-        // Safety: floats as bytes; every pattern of bits is one.
-        self.embed.rows(tokens, unsafe { std::slice::from_raw_parts_mut(x.as_mut_ptr() as *mut u8, 4 * x.len()) })?;
-        self.laid_over(&mut x);
+        let [mut x, mut a, mut turns] = std::mem::take(&mut self.handed);
+        x.resize(count * width, 0.0);
+        a.resize(count * width, 0.0);
+        turns.resize(count * HEAD, 0.0);
+        // Rows that are in RAM already are made floats beside the rest.
+        let there = self.pictures.is_empty() && self.embed.at_hand(tokens).is_some();
+        if !there {
+            // Safety: floats as bytes; every pattern of bits is one.
+            self.embed.rows(tokens, unsafe { std::slice::from_raw_parts_mut(x.as_mut_ptr() as *mut u8, 4 * x.len()) })?;
+            self.laid_over(&mut x);
+        }
+        let stored = self.embed.at_hand(tokens).filter(|_| there);
         // A long run's rows are a prompt's, one behind another, and no list says so.
         let lines = (count <= ROWS).then(|| attention::lines((0..count).map(|row| behind.map_or(row.saturating_sub(1), |b| b[row]))));
-        let mut a = vec![0f32; count * width];
-        let mut turns = vec![0f32; count * HEAD];
         {
             let tasks: Vec<_> = x.chunks_exact_mut(width).zip(a.chunks_exact_mut(width)).zip(turns.chunks_exact_mut(HEAD)).map(Mutex::new).collect();
             crate::cpu::run(count, &|t| {
                 let ((x, a), turn) = &mut *tasks[t].lock().unwrap();
+                if let Some(stored) = &stored {
+                    self.embed.row_of(stored[t], x);
+                }
                 crate::nemo_kernels::fast(|| {
-                    let f = rsqrt(squares(x.iter().copied()).mul_add(1.0 / width as f32, self.shape.eps));
+                    let f = rsqrt(squares(x).mul_add(1.0 / width as f32, self.shape.eps));
                     x.iter_mut().for_each(|v| *v *= f);
-                    begin(x, &self.norm, self.shape.eps, |c, v| a[c] = v);
+                    begin(x, &self.norm, self.shape.eps, a);
                 });
                 self.turns.row(self.pos + lines.map_or(t, |lines| lines[t].count_ones() as usize - 1), turn);
             });
@@ -281,6 +299,7 @@ impl Glimmer {
         self.exec.write(at(Buf::X, &x), bytes(&x));
         self.exec.write(at(Buf::A, &a), bytes(&a));
         self.exec.write(at(Buf::Turns, &turns), bytes(&turns));
+        self.handed = [x, a, turns];
         if let Some(lines) = lines {
             self.exec.write(Slice { buf: Buf::Lines, at: 0, bytes: 4 * lines.len() }, &words(&lines));
         }
@@ -290,6 +309,7 @@ impl Glimmer {
 
     fn plan(&mut self, count: usize, logits: Logits, inputs: Inputs) -> (Kind, Arc<Plan>) {
         let long = inputs == Inputs::Halves;
+        let inputs = if self.sizes.own && !long { Inputs::Own } else { inputs };
         assert!(count > 0 && count <= if long { self.sizes.long } else { self.sizes.rows } && self.pos + count <= self.sizes.ctx, "{count} tokens from position {} on", self.pos);
         assert!(logits == Logits::None || count <= self.sizes.ends, "logits of {count} tokens");
         self.planned(Kind::Main(Run { inputs, ..Run::of(if long { long_room(count) } else { room(count) }, self.pos + count, logits, &self.sizes) }))
@@ -315,7 +335,7 @@ impl Glimmer {
                     let begin = |part: usize| whole.begins.get(part * self.shape.blocks.len() / run.parts()).copied().unwrap_or(whole.steps.len());
                     Plan { steps: whole.steps[begin(part)..begin(part + 1)].to_vec(), begins: vec![] }
                 }
-                Kind::Whole(rows) => self.shape.plan_whole(rows, &self.tables, &mut self.kernels),
+                Kind::Whole(rows) => self.shape.plan_whole(rows, if self.sizes.own { Inputs::Own } else { Inputs::Whole }, &self.tables, &mut self.kernels),
                 Kind::Settle => self.shape.plan_settle(&self.sizes, taps.len(), &self.tables, &mut self.kernels),
                 Kind::Head { fed, rows } => self.drafter.as_ref().expect("a draft model").head.plan(&self.shape, &self.sizes, fed, rows, &self.tables, &mut self.kernels),
             };
@@ -421,8 +441,8 @@ impl Glimmer {
             }
         };
         // Guesses side by side only where the run's positions lie in one tile, whose sums go over its positions one by one: elsewhere a row could stand in
-        // another tile than its position does, and its sums would have other bits.
-        let line = if from / TILE == (from + some(&guess)) / TILE { None } else { Some(guess.line()) };
+        // another tile than its position does, and its sums would have other bits. (`attention::tree` finds each row's line itself.)
+        let line = if self.sizes.own || from / TILE == (from + some(&guess)) / TILE { None } else { Some(guess.line()) };
         let guess = line.unwrap_or(guess);
         let (some, made) = (some(&guess), guess.tokens.len());
         let (tokens, behind) = guess.rows(token, some);

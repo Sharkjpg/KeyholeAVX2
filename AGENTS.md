@@ -57,7 +57,7 @@ Anthropic's API. Windows 11, and Linux ([docs/linux-app.md](docs/linux-app.md));
 1. **Every claim has a number and the command that made it.** A negative result with its numbers
    is a result; it goes into `docs/negative-results.md`.
 2. **Exact mode's bits do not move.** The gates print what they print today. A change that moves
-   the output on purpose stays behind a switch that is off unless set. (The app sets one of them, `KEYHOLE_READ16`, by default: [docs/modes.md](docs/modes.md#faster-reading).)
+   the output on purpose stays behind a switch that is off unless set. (The app sets one of them, `KEYHOLE_READ16`, by default, and Muse Glimmer's replies go by it too: [docs/modes.md](docs/modes.md#faster-reading).)
 3. **One job on the machine at a time.** Builds, runs and benchmarks go through
    `bash rig.sh WHO SECONDS COMMAND ...` (at most 180 seconds a job). A running launcher holds the
    machine for as long as it runs: wait for it.

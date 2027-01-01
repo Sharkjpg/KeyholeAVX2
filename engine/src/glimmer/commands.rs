@@ -55,11 +55,16 @@ impl Words<'_> {
     }
 
     fn model(&self, least: usize) -> io::Result<Glimmer> {
+        self.written(least, None)
+    }
+
+    /// The same, its replies written in 16 bits or not (`Opening::writes`).
+    fn written(&self, least: usize, writes: Option<bool>) -> io::Result<Glimmer> {
         let path = self.path(1, "a model")?;
         let g = crate::sources::read_model(path)?;
         let began = Instant::now();
         let ctx = self.count("--ctx", 8192)?.max(least);
-        let model = open(path, &g, Opening { ctx, held: self.word("--held")?.map(|n| n.parse().expect("positions")), aside: self.word("--aside")?.map(|n| n.parse().expect("blocks")), room: self.word("--room")?.map(|n| (1e9 * n.parse::<f64>().expect("GB")) as u64), left: 0, rounds: self.0.iter().any(|a| a == "--rounded") || crate::mma::rounded::asked(), twin: self.0.iter().any(|a| a == "--twin"), head: self.word("--head")?.map(Into::into) })?;
+        let model = open(path, &g, Opening { ctx, held: self.word("--held")?.map(|n| n.parse().expect("positions")), aside: self.word("--aside")?.map(|n| n.parse().expect("blocks")), room: self.word("--room")?.map(|n| (1e9 * n.parse::<f64>().expect("GB")) as u64), left: 0, rounds: self.0.iter().any(|a| a == "--rounded") || crate::mma::rounded::asked(), writes, twin: self.0.iter().any(|a| a == "--twin"), head: self.word("--head")?.map(Into::into) })?;
         println!("{}", model.loaded(began.elapsed().as_secs_f64()));
         Ok(model)
     }
@@ -463,10 +468,14 @@ fn park(words: &Words) -> io::Result<()> {
     if before == behind { Ok(()) } else { Err(io::Error::other("another text")) }
 }
 
-/// Writes a reply behind a text that was read exactly, the likeliest token each time, and computes the same reply behind the text read rounded.
+/// Writes a reply behind a text that was read exactly, the likeliest token each time, and computes the same reply behind the text read rounded; with --own N the text's last
+/// N tokens stand in for the reply. With --writes what follows the text is computed in 16 bits the second time too, by a load that writes so.
 fn close(words: &Words) -> io::Result<()> {
-    let (text, count) = (crate::nemo::record::tokens(words.path(2, "a file of tokens")?)?, words.count("--tokens", 200)?);
-    let mut model = words.model(text.len() + count + 16)?;
+    let (mut text, own) = (crate::nemo::record::tokens(words.path(2, "a file of tokens")?)?, words.word("--own")?.is_some());
+    let count = words.count(if own { "--own" } else { "--tokens" }, 200)?;
+    let mut reply = if own { text.split_off(text.len() - count) } else { vec![] };
+    let least = text.len() + count + 16;
+    let mut model = words.written(least, Some(false))?;
     let mut seconds = [0f64; 2];
     let mut read = |model: &mut Glimmer, rounded: bool| -> io::Result<Vec<f32>> {
         model.rewind(0);
@@ -477,27 +486,45 @@ fn close(words: &Words) -> io::Result<()> {
         Ok(last)
     };
     let mut rows = read(&mut model, false)?;
-    let mut reply = vec![];
     while reply.len() < count {
         reply.push(likeliest(&rows[rows.len() - model.shape().vocab..]));
         if reply.len() < count {
             rows.extend(model.run(&reply[reply.len() - 1..], true)?);
         }
     }
-    let mut other = read(&mut model, true)?;
-    for some in reply[..count - 1].chunks(model.longest()) {
-        other.extend(model.run(some, true)?);
+    let rest = |model: &mut Glimmer, rows: &mut Vec<f32>| -> io::Result<()> {
+        for some in reply[..count - 1].chunks(model.longest().min(32)) {
+            rows.extend(model.run(some, true)?);
+        }
+        Ok(())
+    };
+    if own {
+        rest(&mut model, &mut rows)?;
     }
+    if words.0.iter().any(|a| a == "--writes") {
+        drop(model);
+        model = words.written(least, Some(true))?;
+    }
+    let mut other = read(&mut model, true)?;
+    rest(&mut model, &mut other)?;
     let vocab = model.shape().vocab;
-    let (mut all, mut most, mut same) = (0f64, 0f64, 0);
-    for (a, b) in rows.chunks_exact(vocab).zip(other.chunks_exact(vocab)) {
+    let (mut all, mut most, mut same, mut less) = (0f64, 0f64, 0, vec![]);
+    for ((a, b), &token) in rows.chunks_exact(vocab).zip(other.chunks_exact(vocab)).zip(&reply) {
         let (p, q) = (log_softmax(a), log_softmax(b));
+        less.push((-p[token as usize], p[token as usize] - q[token as usize]));
         let kl: f64 = p.iter().zip(&q).map(|(p, q)| p.exp() * (p - q)).sum();
         (all, most) = (all + kl, most.max(kl));
         same += (likeliest(a) == likeliest(b)) as usize;
     }
     println!("{} tokens read in {:.1} s exactly ({:.0} tok/s) and in {:.1} s rounded ({:.0} tok/s)", text.len(), seconds[0], text.len() as f64 / seconds[0], seconds[1], text.len() as f64 / seconds[1]);
-    println!("a reply of {count} tokens behind them: KL {:.2e} on average, {most:.2e} at most; the likeliest token is the same at {same}", all / count as f64);
+    println!("{} of {count} tokens behind them: KL {:.2e} on average, {most:.2e} at most; the likeliest token is the same at {same}", if own { "the text's own rest" } else { "a reply" }, all / count as f64);
+    if own {
+        // The text was not written by the model: how likely it makes the tokens that do stand there, in nats a token.
+        let mean = |of: fn(&(f64, f64)) -> f64| less.iter().map(of).sum::<f64>() / count as f64;
+        let (first, more) = (mean(|l| l.0), mean(|l| l.1));
+        let spread = (less.iter().map(|l| (l.1 - more).powi(2)).sum::<f64>() / (count as f64 * (count as f64 - 1.0))).sqrt();
+        println!("  these tokens cost it {first:.4} nats each, and {more:+.5} +- {spread:.5} more the second time");
+    }
     Ok(())
 }
 
@@ -507,14 +534,23 @@ fn kernels(words: &Words) -> io::Result<()> {
     let (path, dir) = (words.path(1, "a model file")?, words.path(2, "a folder")?);
     let g = crate::sources::read_model(path)?;
     let shape = super::shape::Shape::of(&g).map_err(wrong)?;
-    let head = match words.word("--head")? {
+    let mut head = match words.word("--head")? {
         None => None,
         Some(path) => Some(super::head::Head::of(&crate::sources::read_model(Path::new(path))?, &shape).map_err(wrong)?),
     };
     let tables = Tables::of(shape.packings().chain(head.iter().flat_map(|h| h.packings())));
-    let sizes = Sizes { ctx: 131_072, held: 131_072, aside: 0, ring: 4 * shape.window, rows: super::READ, ends: 16, long: if shape.on_units() { super::LONG } else { 0 } };
+    let sizes = Sizes { ctx: 131_072, held: 131_072, aside: 0, ring: 4 * shape.window, rows: super::READ, ends: 16, long: if shape.on_units() { super::LONG } else { 0 }, own: false };
     let lengths = words.list("--lengths", "1,8,16,32")?;
-    let all = [Inputs::Whole, Inputs::Bytes].map(|inputs| Kernels::of(&shape, &sizes, &tables, head.as_ref(), &lengths, inputs));
+    let mut all = vec![Inputs::Whole, Inputs::Bytes];
+    all.extend(shape.on_units().then_some(Inputs::Own));
+    let all: Vec<Kernels> = all
+        .into_iter()
+        .map(|inputs| {
+            let own = inputs == Inputs::Own;
+            head.iter_mut().for_each(|h| h.own = own);
+            Kernels::of(&shape, &Sizes { own, ..sizes }, &tables, head.as_ref(), &lengths, inputs)
+        })
+        .collect();
     std::fs::create_dir_all(dir)?;
     let mut index = String::new();
     let mut list: Vec<_> = all.iter().flat_map(Kernels::all).collect();

@@ -288,6 +288,11 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | Weights in memory the card's second-level cache does not keep | measured | no gain | 559 GB/s for 550 over 160 MB, 484 for 1,275 over 16 MB | 2026-12-28 |
 | A pass's attention with its queries in scalar registers and its values asked for in a stream | measured | too small | the kernels 4 to 28% shorter, the same four texts +0.8, -0.2, -0.9 and 0.0% | 2026-12-24 |
 | A second queue that reads the next layer's weights into the card's cache beside a written token's kernels | measured in kbench | lost | 52.5, 55.7, 48.3 and 47.2 us a layer with 16, 40, 80 and 160 workgroups for 47.7 | 2026-12-29 |
+| A layer's kernels as a few whose workgroups stay and wait for each other by words in VRAM, with no barrier between them | measured on a layer alone | no gain | 133.1 us a layer up to the picks for 132.2; 20% less on a stand-in of eight norms and a product | 2026-12-31 |
+| The VRAM experts as two crews of workgroups that stay, `down` begun position by position | measured on a layer alone | lost | 103 to 153 us a layer for 83 at 4 positions | 2026-12-31 |
+| The experts' down weights read ahead beside gate and up, two loads at once | measured on a layer alone | lost | 86.7 to 144 us a layer for 83.2 at 4 positions, 32.6 to 47.6 for 33.3 at one | 2026-12-31 |
+| Workgroups that take several tiles of rows in turn | measured | too small | the linear layers' input by three tiles 0.03 to 0.06 ms less a pass of 1, 3 and 4 positions and 0.5 more at 6, the output matrix by two 0.03 to 0.04 less at 3 and 4 | 2026-12-31 |
+| A pass in two halves, the second half a layer behind the first, one's large products beside the other's small kernels | reckoned from measured kernels | not built | some 235 us a layer for 223 at 4 positions | 2026-12-31 |
 | The experts' down weights read ahead beside gate and up | measured in kbench | no gain | 82.1 to 89.6 us a layer for 79.9 and 81.5 at 4 positions | 2026-12-29 |
 
 ### A step's commands and a prompt's trades
@@ -456,6 +461,7 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | The commands behind a stage of a long run made while its picks are waited for, not at the stage's end | measured | no gain | 981 tok/s for 1,014 and 1,024 on 1,060 tokens, though the card stood still for 1.3 ms a stage there | 2026-12-26 |
 | Experts that leave VRAM before a prompt put back in place in RAM by all threads in place of one | measured | no gain alone; built the next day beside the card's copies and with stores past the caches | 127 of them in 50.5 ms for 52 to 53.6; with their pages brought in by all threads too, 379 in 128 and 129 ms for 136 and 154; as built 385 in 73 for 125 ([reading.md](../results/reading.md#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27)) | 2026-12-26 |
 | A page looked at drawn at seven eighths, 1,000 picture tokens for 1,334 | measured | not taken | 16 of 576 small numbers written down wrong for 8; a picture encoded in 2.1 s for 3.15 | 2026-12-26 |
+| Weights read ahead with two loads at once a thread in place of eight, beside single positions, and in passes of up to 4 too, on IQ3_XXS | measured | no gain | 139.6 and 138.0 tok/s for 140.9, one run each | 2026-12-31 |
 | The same attention kernels for rounds of few rows as for rounds of 64 | measured | not taken | 61.7 us for 33.1 at one row, 106.8 for 121.1 at 32 | 2026-12-26 |
 | Two or more rows of the attention's scores a thread, or two keys | measured | no gain | 60.7 to 78 us a round for 65.4; 70 with two keys | 2026-12-26 |
 | A picture's attention one head at a time, its shares through workgroup memory, or its scores with a thread a key over keys as they lie | measured | lost | 34.2 ms a block for 28.1; 13.7 for 10.9; 63 to 101 for 8.2 | 2026-12-26 |
@@ -483,11 +489,13 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | In 16 bits, a kernel of the mixer between an expert's two | measured | too small | 3,050 and 3,037 tok/s for 3,029 and 3,022 | 2026-12-29 |
 | Exact mode's products over 64 positions with their inputs by tiles of 8 positions | measured | lost | 17 to 133% slower by product, 4,510 ms for 3,296 over 38 of them | 2026-12-31 |
 | In 16 bits, room for three times the pairs in a helping of experts in place of twice | measured | not taken | 2.8% faster for 2.0%, for half as much VRAM again | 2026-12-31 |
+| Written tokens in 16 bits on the matrix units, as Muse Glimmer's | priced | not built | its runs have 1 to 4 positions, and there the units are slower: 23.5, 23.7 and 24.1 ms of Muse Glimmer for 21.9, 22.6 and 24.2 exactly at 1, 2 and 4 | 2027-01-01 |
 
 ### Muse Glimmer
 
 | Idea | How judged | Verdict | The number that decided it | When |
 |---|---|---|---|---|
+| Guesses that are seen to be wrong half way through a run left out of the rest of it | simulated | no gain | +5.0% tok/s if every wrong one were seen, +0.3 to -3.2% with 40 to 80% of them seen and 1 to 3% of the right ones lost | 2026-12-31 |
 | The draft model's guesses drawn with the numbers that the sampler will draw with | measured | lost | 115.5 tok/s for 117.0 on a program, 64.3 for 66.9 on prose | 2026-12-30 |
 | The next products' weights read ahead beside the small kernels | measured | lost | 31.6 ms a run for 31.1 with little of them, 32.1 to 32.3 with much | 2026-12-30 |
 | The draft model over a part of the vocabulary | counted | not built | 9.7% of the tokens it writes are above number 65,536, 2.9% above 131,072 | 2026-12-30 |
@@ -516,6 +524,17 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | A product's subgroups of 32 threads | measured | lost | 15 to 35% slower | 2026-12-31 |
 | Fewer of a product's groups at once | measured | lost | 113 to 119 us for 108 at 8 positions in IQ2_S | 2026-12-31 |
 | The feed-forward part overlapped: three chunks of it that wait for each other by events | measured | lost | 31.0 ms a run of 8 for 28.8, 47.3 for 41.0 of 16, prompts at 358 tok/s for 402 | 2026-12-31 |
+| In 16 bits on the units, a written run with only as many guesses as pay | measured | lost | 4.5% fewer tokens a second over seven replies than with all 15 every time | 2027-01-01 |
+| In 16 bits, 31 guesses a run in place of 15 | simulated | lost | 7 to 9% more tokens for 26% more time | 2027-01-01 |
+| In 16 bits, guesses drawn by the draft model's own odds and kept by rejection, as a tree | simulated | too small | +1.5% tokens a run, 0 to 4% by the text, and another text for the same seed | 2027-01-01 |
+| A guess's odds by how far it stands from the last right token as well | simulated | no gain | +0.2% tok/s on top of the +0.5% that six candidates a place bring | 2027-01-01 |
+| In 16 bits, a packing's table as ready floats, so that a weight needs no arithmetic | measured | no gain | 109.0 us for 110 with the weights from memory (72 for 85.9 from the cache), for twice the workgroup memory | 2027-01-01 |
+| In 16 bits, the smaller matrices cut into 16 parts a row in place of 8 | measured | lost | 25.48 ms a run of 16 for 25.24 | 2027-01-01 |
+| In 16 bits, the next weights read ahead beside the attention, or a matrix's first ones before its table is filled | measured | no gain | 25.73 to 25.96 ms a run for 25.74; 110.4 us a product for 110.7 | 2027-01-01 |
+| In 16 bits, the attention beside the products of the keys, values and the gate | measured | no gain | 25.59 and 25.64 ms a run for 25.66 and 25.70 | 2027-01-01 |
+| In 16 bits, the attention's keys and values asked for 4 or 8 steps ahead | measured | no gain | 80.4 and 88.3 us for 80.4 | 2027-01-01 |
+| In 16 bits, the rows of right guesses moved to their places with the next run's commands, not in a submission of their own | measured | no gain | 32.13 to 32.19 ms from run to run in three ways | 2027-01-01 |
+| The draft model left out while a long prompt is read, and given its part at the end | measured | too small | 0.05 s of 14.9 for 16,384 tokens | 2027-01-01 |
 
 ## Index by area
 
@@ -2266,6 +2285,12 @@ kept"):
   turn at a context of 262,144 (UD-IQ4_XS on the RX 7900 GRE), the code reply took 235.12 tok/s before and 236.92 after, a file again 569.33 and 568.44, an
   edit 238.20 and 235.96, a chat 218.28 and 218.31: nothing over the runs' spread, so AMD's cards keep the shapes they have.
 
+- **One kernel for many** (measured, 2026-12-31, in a bench that is not kept: a layer's kernels as a written pass of UD-IQ4_XS lists them, on made-up numbers, 12 to 30 layers one behind the other on the RX 7900 GRE). Engines on data center cards write faster with a whole pass in one kernel,
+  whose workgroups stay and wait for each other by words in memory (AMD's for the MI355X, [Hazy Research's](https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles) for the H100; for the experts alone [arXiv 2609.04244](https://arxiv.org/abs/2609.04244)). Here a layer's small kernels were merged by their text into two that stay,
+  the same words written: 133.1 us a layer up to the picks at 4 positions with 320 workgroups and 134.5 with 512, for 132.2 as they are, both without reads ahead; longer rests between the looks at a word changed nothing. On a stand-in, eight norms in a chain and a product over 17.3 MB, the same way took 38.3 us for 42.9, and 34.1 with the weights read ahead meanwhile:
+  a barrier costs little beside what a real small kernel waits for its own reads, and those want many workgroups at once, where few can stay. The experts' two kernels as crews that stay took 103 to 153 us for 83.
+- **Workgroups that take tiles in turn** (the same bench, and the engine by `KEYHOLE_TIMES=1`). Alone a layer took 119.4 us for 123.6 with three tiles a workgroup in the linear layers' input matrix and 119.9 with two in the shared expert's first product. In the engine the first brought 0.03 to 0.06 ms a pass of 1, 3 and 4 positions, nothing at 2, and cost 0.5 at 6 and 0.1 at 8
+  (five, six and eight tiles there cost as much or more); the second nothing, for it runs beside the picks; the output matrix by two tiles 0.03 to 0.04 at 3 and 4.
 - **A written token's weights read ahead** (measured, 2026-12-29, in benches that are not kept, UD-IQ4_XS's shapes on the RX 7900 GRE). The card's memory idles in some 40% of a pass, under small kernels that wait for one another, while the large products behind them run at the memory's rate. So their weights could be in the card's cache of 64 MB by then.
   *By a second queue*, the card's for compute alone, which follows the first and reads each layer's bytes: 40 layers of eight small kernels in a chain and a product over 17.3 MB took 47.7 us a layer without it and 52.5, 55.7, 48.3 and 47.2 with 16, 40, 80 and 160 workgroups that read. The product got some 8 us shorter and the chain as much longer: a barrier of the first queue takes some 3 us
   instead of 1 while another queue's reads are under way.
@@ -3170,3 +3195,11 @@ Measured on the reference PC's RX 7900 GRE on 2026-12-30 and 31, while the model
   cache, and what helps is to keep them together ([the order that is built](../results/glimmer.md#a-product)).
 - **The feed-forward part overlapped.** At the end of every product the card waits for its last threads. Two products side by side take 9% less than one behind the other in the packings that have one slab a thread (`$KB tiles 5 packings=IQ2_S counts=8 [apart]`: 99 us for 109), so the part was cut in three chunks: the last product's columns need a range of the rows of the two before it alone. Each
   chunk waited for its own by an event, not by a barrier for all, with the same kernels bound at an offset and the same bits. A run of 8 took 31.0 ms for 28.8, one of 16 47.3 for 41.0, and a prompt was read at 358 tokens a second for 402. Whether the wait names all memory or its buffers alone made no difference. Chunks at different places of the inputs meet in the scalar cache again.
+- **Replies in 16 bits on the matrix units** (2027-01-01; what is built is in [results/glimmer.md](../results/glimmer.md#replies-in-16-bits)). A run of 16 went from 41.8 ms to 25.2, of which the weights' way out of memory is 18. What was tried for the rest, by the card's clock for a run of 16 behind 1,400 tokens, or from run to run by the processor's, and brought nothing:
+  - *Fewer or more guesses.* Exact mode runs as many as pay. Here a run of 4 takes 24.1 ms and one of 16 25.2, so a short run behind a row of bad guesses saves next to nothing: 4.5% fewer tokens a second over seven replies. 31 guesses need two tiles of 16 and take 33 ms: 26% more time for 7 to 9% more tokens, by the simulator of the entry above.
+  - *Guesses by rejection.* The draft model draws its guess from its own odds, and the main model keeps it with the odds that make the reply's as if it had drawn alone, with a second and third guess beside it. +1.5% tokens a run on the seven recorded texts, 0 to 4%, and a seed would no longer give one text with any number of guesses.
+  - *Odds by distance.* A guess far from the last right token is right a little less often than its score says. A table by distance fits the record better (a log loss of 0.2917 for 0.3026) and writes 0.2% faster: which guesses stand in a tree hardly changes.
+  - *Ready floats.* The table of IQ3_XXS in workgroup memory as 16-bit floats takes 200 vector instructions for a half-block of 128 weights in place of 307, and 72 us a product for 85.9 where the weights lie in the card's cache. They do not: from memory it is 109.0 for 110. Signed bytes put in their places by other instructions were 113.9.
+  - *Other cuts.* The matrices of 4,096 rows in 16 parts a row in place of 8: 25.48 ms a run for 25.24. The attention's rows each over several groups of threads, 33.2 to 34.7 us a block for 34.0; its stretches in pieces of 128 positions, 12.6 and 7.2 us for its two kernels for 14.5 and 4.7.
+  - *Reading ahead.* The next products' weights beside the attention: 25.73 to 25.96 ms for 25.74. A matrix's first weights asked for before its group fills its table: 110.4 us for 110.7. The attention's keys asked for 4 and 8 steps ahead: 80.4 and 88.3 us for 80.4.
+  - *Side by side.* The attention beside the products that make keys, values and the gate: 25.59 and 25.64 ms for 25.66 and 25.70, within what two runs differ by.

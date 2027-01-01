@@ -223,6 +223,7 @@ pub mod op {
     pub const GROUP_NON_UNIFORM_I_ADD: u32 = 349;
     pub const S_GREATER_THAN_EQUAL: u32 = 175;
     pub const LOGICAL_OR: u32 = 166;
+    pub const BIT_COUNT: u32 = 205;
     pub const LOGICAL_NOT: u32 = 168;
     pub const CONSTANT_TRUE: u32 = 41;
     pub const CONSTANT_FALSE: u32 = 42;
@@ -475,6 +476,26 @@ impl Spv {
             for i in 0..4 {
                 put(&mut self.notes, op::MEMBER_DECORATE, &[block, i, op::OFFSET, 4 * i]);
             }
+        }
+        let p = self.ptr(op::UNIFORM, block);
+        let v = self.id();
+        put(&mut self.globals, op::VARIABLE, &[p, v, op::UNIFORM]);
+        self.decorate(v, &[op::DESCRIPTOR_SET, 0]);
+        self.decorate(v, &[op::BINDING, binding]);
+        v
+    }
+
+    /// The uniform buffer at `binding` of group 0 holding a list of so many vectors of four u32.
+    pub fn uniform_list(&mut self, binding: u32, count: u32) -> u32 {
+        let u = self.u32t();
+        let four = self.ty(op::TYPE_VECTOR, &[u, 4]);
+        let n = self.cu(count);
+        let list = self.ty(op::TYPE_ARRAY, &[four, n]);
+        let block = self.ty(op::TYPE_STRUCT, &[list]);
+        if !self.notes_has(list) {
+            self.decorate(list, &[op::ARRAY_STRIDE, 16]);
+            self.decorate(block, &[op::BLOCK]);
+            put(&mut self.notes, op::MEMBER_DECORATE, &[block, 0, op::OFFSET, 0]);
         }
         let p = self.ptr(op::UNIFORM, block);
         let v = self.id();
@@ -1436,6 +1457,12 @@ pub fn from_marker_on(source: &str, way: Way) -> Option<(Vec<u32>, Option<usize>
     }
     if let Some(rest) = source.strip_prefix(crate::slabs::units::MARKER) {
         return Some((crate::slabs::units::from_marker(rest)?, None));
+    }
+    if let Some(rest) = source.strip_prefix(crate::slabs::own::MARKER) {
+        return Some((crate::slabs::own::from_marker(rest)?, None));
+    }
+    if let Some(rest) = source.strip_prefix(crate::glimmer_kernels::attention::tree::MARKER) {
+        return Some((crate::glimmer_kernels::attention::tree::from_marker(rest)?, None));
     }
     if let Some(rest) = source.strip_prefix(crate::glimmer_kernels::attention::units::MARKER) {
         return Some((crate::glimmer_kernels::attention::units::from_marker(rest)?, None));

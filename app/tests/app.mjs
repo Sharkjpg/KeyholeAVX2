@@ -144,8 +144,9 @@ try {
         "The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units; RAM is locked short of what was asked, 15.0 of 20.0 GB: fewer experts fit in RAM, and more are read from the SSD");
     assert.strictEqual(notes(lines35), "");
     assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
-    // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead.
-    const reads = line => { const v = said([...linesAll, line]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes("Exact, faster reading,")]; };
+    // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead. So is the writing of Muse Glimmer's replies.
+    const reads = (...lines) => { const v = said([...linesAll, ...lines]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes(`Exact, faster reading${lines[1] ? " and writing" : ""},`)]; };
+    assert.deepStrictEqual(reads("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)", "  replies are written in 16 bits, faster (KEYHOLE_WRITE16=0: without)"), [true, true]);
     assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for")], [[true, true], [false, false]]);
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,

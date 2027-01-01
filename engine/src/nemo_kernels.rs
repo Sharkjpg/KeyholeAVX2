@@ -377,6 +377,20 @@ pub(crate) mod testing {
         }
     }
 
+    /// The same for a kernel that leaves pairs of 16-bit floats at binding `at`. Below 2^-14 a driver rounds these as it likes: there they may lie a step of the
+    /// least number apart.
+    pub fn same_but_near_nothing(kernel: &Kernel, room: &Room, groups: [u32; 3], at: usize) {
+        let Some(gpu) = Gpu::of_a_test() else { return };
+        let (mut twin, mut card) = (room.clone(), room.clone());
+        twin.twin(kernel, groups);
+        card.card(&gpu, kernel, groups);
+        for (i, (twin, card)) in twin.0.iter().zip(&card.0).enumerate() {
+            let near = |t: u32, c: u32| t == c || i == at && t & 0x7fff <= 0x400 && t.abs_diff(c) <= 1;
+            let parted = (0..twin.len()).find(|&k| ![0, 16].iter().all(|by| near(twin[k] >> by & 0xffff, card[k] >> by & 0xffff)));
+            assert!(parted.is_none(), "{}: word {} of binding {i} is {:08x} by the twin, {:08x} on the card", kernel.name, parted.unwrap(), twin[parted.unwrap()], card[parted.unwrap()]);
+        }
+    }
+
     /// Numbers of both signs, most of them near `size`, the same for the same seed.
     pub fn numbers(seed: u64, count: usize, size: f32) -> Vec<f32> {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;

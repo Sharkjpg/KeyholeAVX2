@@ -42,6 +42,7 @@ import { parts, watch as pcWatch } from "./pc.mjs";
 import { resets, wevtutil } from "./resets.mjs";
 import { tuner } from "./tune.mjs";
 import { ADVANCED, AUTO, CONTEXTS, OWN, PLAIN, SWITCHES, contexts, described, file as realFile, folder as real, launch, ownFiles, spareSet, takes } from "./settings.mjs";
+import { VERSION } from "./version.mjs";
 import { asStarted, drafting, effortOf } from "./web/figures.js";
 
 /** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes
@@ -196,8 +197,9 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         loads = { ...loads, [key]: load };
         try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept + ".part", JSON.stringify(loads)); fs.renameSync(kept + ".part", kept); } catch {}
     }
-    /** Whether a long prompt of the start `word` has been read with Faster reading on this PC, with the card's driver of now (engine/faster.mjs): an engine that ends later ends of something else. */
-    const driver = () => pc?.gpu?.driver || "unknown", works = word => Object.entries(loads).some(([key, l]) => key.startsWith(`${word} `) && l.faster === driver());
+    /** Whether a long prompt of the start `word` has been read with Faster reading on this PC, by this release, whose kernels may be new, and with the card's driver of now
+     *  (engine/faster.mjs): an engine that ends later ends of something else. */
+    const borne = () => `${VERSION}, driver ${pc?.gpu?.driver || "unknown"}`, works = word => Object.entries(loads).some(([key, l]) => key.startsWith(`${word} `) && l.faster === borne());
     const watching = setInterval(() => {
         if (!winpid && phase !== "ended") return;
         const now = fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0;
@@ -216,7 +218,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 watchLoads(); // and, twice a second from now on, the loads it puts on the GPU, the CPU and the drive
             }
         }
-        if (load && !works(ran.mode) && used && asksFaster(JSON.parse(used).env) && proven(lines)) keep({ ...load, faster: driver() });
+        if (load && !works(ran.mode) && used && asksFaster(JSON.parse(used).env) && proven(lines)) keep({ ...load, faster: borne() });
         tell();
     }, 1000);
     watching.unref();

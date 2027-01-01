@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **Muse Glimmer writes 20 to 59% faster on AMD's RX 7000 cards.** With Faster reading on, its replies go over the card's matrix units in 16 bits too, as its long prompts do since 0.1.34. On an RX 7900 GRE with GSQ-RCO-IQ3_XXS the Benchmark tab's reply comes at 190 tok/s for 134, a snake game at 237 for 165, a maths problem at 245 for 176, an explanation at 119 for 89, an essay at 97 for 81 and rows of JSON at 492 for 309;
+  IQ2_XS writes that reply at 259 for 184. A run of 16 tokens takes 25 ms of the card's time for 42, little more than one of a single token, so all 15 guesses of the draft model are always tried. It needs the draft model. No loss of quality in our tests: over 320 tokens it is as near to a reference in 32-bit floats as plain 32-bit floats are (a KL of 1.43e-6 for 9.60e-7, 6.75e-7 in exact mode), with the same likeliest token
+  at all of them; behind a long prompt 2,044 of 2,048 likeliest tokens were exact mode's, and 48 of 48 questions about facts hidden in 132,103 tokens were answered right. The same file, prompt and seed still give one text on a card, but another than exact mode's. `KEYHOLE_WRITE16=0` leaves replies exact ([docs/modes.md](docs/modes.md#faster-reading), [results/glimmer.md](results/glimmer.md#replies-in-16-bits)).
+  On other cards replies are written as before. Only the RX 7900 GRE has run it: the engine asks a card at the load whether its units work as these kernels need it.
+- **Faster reading is faster for two files**: Muse Glimmer's long prompts by 4% (16,384 tokens at 1,128 tok/s for 1,085), and those of NemoChonk-Nano's UD-Q4_K_XL, whose experts go in 16 bits now too, by 4 to 10% (2,449 to 2,507 for 2,353; [results/reading.md](results/reading.md#nemochonk-nanos-experts-in-mxfp4-in-16-bits-too-2027-01-01)).
+- Where 8.7 GB of RAM are free at the load, Muse Glimmer's table of tokens is read into it, and no written token waits for a drive that has gone to sleep.
+
+### The app (`app/`)
+
+- **The switch Faster reading** counts for Muse Glimmer's replies too, and the Engine page says "faster reading and writing" where the engine does both. An engine that ends by itself is started again without it, as before, until a long prompt was read so on this PC and its reply written. That is now asked of each release anew, since a release brings kernels that a card has not run.
+- **Measure this PC** writes Muse Glimmer's reply as the app does, in 16 bits where the card can, and the report says so.
+
 ## 0.1.34 (2026-12-31)
 
 ### The engine (`engine/`)

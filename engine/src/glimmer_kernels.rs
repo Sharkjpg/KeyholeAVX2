@@ -22,6 +22,8 @@
 //! Everything between them lies as [row][column].
 
 use crate::functions::{self, exp, hex, recip, rsqrt, silu};
+use crate::mma::rounded::NEAREST;
+use crate::nemo_kernels::products::tile_row;
 use crate::nemo_kernels::{Access, Bound, Kernel, POS, fast, halve};
 use crate::slabs::Sums;
 use std::sync::Arc;
@@ -30,11 +32,10 @@ pub mod attention;
 pub mod draft;
 
 /// The squares of a row in order W.
-pub fn squares(row: impl Iterator<Item = f32>) -> f32 {
+pub fn squares(row: &[f32]) -> f32 {
     let mut sums = [0f32; 512];
-    for (i, v) in row.enumerate() {
-        let s = &mut sums[i % 512];
-        *s = v.mul_add(v, *s);
+    for some in row.chunks(512) {
+        sums.iter_mut().zip(some).for_each(|(s, v)| *s = v.mul_add(*v, *s));
     }
     halve(&mut sums)
 }
@@ -94,15 +95,15 @@ fn whole(y: &[f32], parts: Sums, width: usize, t: usize, c: usize) -> f32 {
 /// | 2 | post, `width` numbers | read |
 /// | 3 | norm, `width` numbers | read |
 /// | 4 | x, [row][width] | write (read too) |
-/// | 5 | a, as `to` says | write |
+/// | 5 | a, [row][width]; with `halves` as `products::halve` leaves it | write |
 ///
 /// Dispatch [rows, 1, 1].
-pub fn after(width: usize, parts: Sums, eps: [f32; 2]) -> Kernel {
+pub fn after(width: usize, parts: Sums, eps: [f32; 2], halves: bool) -> Kernel {
     use Access::*;
     assert!(width % 512 == 0, "rows of {width}: order W takes a multiple of 512");
     let each = |line: &dyn Fn(usize) -> String| (0..width / 512).map(line).collect::<String>();
     let half = width / 2;
-    let mut b = [POS, functions::wgsl(), SHARED, WHOLE_W].concat();
+    let mut b = [POS, functions::wgsl(), SHARED, WHOLE_W, &if halves { paired() } else { String::new() }].concat();
     b += &format!(
         "
 @group(0) @binding(1) var<storage, read> y: array<vec2<f32>>;
@@ -122,7 +123,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     var s = vec2<f32>();
     var t = vec2<f32>();
 ",
-        "vec2<f32>",
+        if halves { "u32" } else { "vec2<f32>" },
         parts.count() * half,
     );
     b += &each(&|m| format!("    let r{m} = {};\n    let old{m} = x[at + {}u];\n", parts.text("add2_", |p| format!("y[from_here + {}u]", p * half + 256 * m)), 256 * m));
@@ -132,7 +133,9 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     b += &format!("    let g = vec2<f32>(rsqrt_(fma(whole_w(lane, 256u, t), {}, {})));\n", hex(1.0 / width as f32), hex(eps[1]));
     b += &each(&|m| {
         let value = format!("mul2_(mul2_(x{m}, g), norm[lane + {}u])", 256 * m);
-        format!("    x[at + {}u] = x{m};\n    a[at + {}u] = {value};\n", 256 * m, 256 * m)
+        let place = if halves { paired_place(width, &format!("lane + {}u", 256 * m)) } else { format!("at + {}u", 256 * m) };
+        let value = if halves { format!("paired({value}, lane)") } else { value };
+        format!("    x[at + {}u] = x{m};\n    a[{place}] = {value};\n", 256 * m)
     });
     b += "}\n";
     let twin = Arc::new(move |b: &Bound, _: [u32; 3]| {
@@ -140,20 +143,23 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             fast(|| {
                 let (y, post) = (b.f32s(1), &b.f32s(2)[..width]);
                 let r: Vec<f32> = (0..width).map(|c| whole(y, parts, width, t, c)).collect();
-                let f = rsqrt(squares(r.iter().copied()).mul_add(1.0 / width as f32, eps[0]));
+                let f = rsqrt(squares(&r).mul_add(1.0 / width as f32, eps[0]));
                 // Safety: a row of its own for each task.
                 let x = unsafe { b.f32s_mut(4, t * width..(t + 1) * width) };
                 (0..width).for_each(|c| x[c] = (r[c] * f).mul_add(post[c], x[c]));
-                begin(x, &b.f32s(3)[..width], eps[1], |c, v| {
-                    let at = t * width + c;
+                if halves {
+                    let mut a = vec![0f32; width];
+                    begin(x, &b.f32s(3)[..width], eps[1], &mut a);
+                    // Safety: words of this row alone.
+                    tile_row(&a, t, false, |at, word| unsafe { b.u32s_mut(5, at..at + 1) }[0] = word);
+                } else {
                     // Safety: numbers of this row alone.
-                    let to = unsafe { b.f32s_mut(5, at..at + 1) };
-                    to[0] = v;
-                });
+                    begin(x, &b.f32s(3)[..width], eps[1], unsafe { b.f32s_mut(5, t * width..(t + 1) * width) });
+                }
             })
         })
     });
-    Kernel { name: format!("after {width} of {parts} parts"), text: b, constants: vec![], access: vec![Uniform, Read, Read, Read, Write, Write], twin }
+    Kernel { name: format!("after {width} of {parts} parts{}", if halves { " in 16 bits" } else { "" }), text: b, constants: vec![], access: vec![Uniform, Read, Read, Read, Write, Write], twin }
 }
 
 /// The parts of a product's sums added up: a kernel that goes along a row with few threads then has one number to ask for, not `parts`.
@@ -197,10 +203,32 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     Kernel { name: format!("whole sums {width} of {parts} parts"), text: b, constants: vec![], access: vec![Uniform, Read, Write], twin }
 }
 
-/// rms(x) * norm, number by number to `put`: what a block takes, for the row that the processor hands over.
-pub fn begin(x: &[f32], norm: &[f32], eps: f32, mut put: impl FnMut(usize, f32)) {
-    let g = rsqrt(squares(x.iter().copied()).mul_add(1.0 / x.len() as f32, eps));
-    x.iter().zip(norm).enumerate().for_each(|(c, (x, n))| put(c, x * g * n));
+/// rms(x) * norm: what a block takes, for the row that the processor hands over.
+pub fn begin(x: &[f32], norm: &[f32], eps: f32, a: &mut [f32]) {
+    let g = rsqrt(squares(x).mul_add(1.0 / x.len() as f32, eps));
+    a.iter_mut().zip(x.iter().zip(norm)).for_each(|(a, (x, n))| *a = x * g * n);
+}
+
+/// For a kernel whose thread `lane` has numbers 2 c and 2 c + 1 of a row and leaves them as `products::halve` does, two numbers of 16 bits a word, 4 q + j and
+/// 4 q + j + 2: neighbouring threads have two such words between them, and give each other a number. Theirs are neighbours of a subgroup, as AMD's
+/// drivers place threads; word c of the row is the thread's then, at `paired_place`.
+pub(crate) fn paired() -> String {
+    [
+        NEAREST,
+        "
+fn paired(own: vec2<f32>, lane: u32) -> u32 {
+    let odd = lane % 2u == 1u;
+    let other = subgroupShuffleXor(select(own.y, own.x, odd), 1u);
+    return nearest(select(vec2<f32>(own.x, other), vec2<f32>(other, own.y), odd));
+}
+",
+    ]
+    .concat()
+}
+
+/// Where word `c` of row `row` lies in rows of `cols` numbers (`products::tiled_word`).
+pub(crate) fn paired_place(cols: usize, c: &str) -> String {
+    format!("((row / 16u * {}u + ({c}) / 4u) * 16u + row % 16u) * 4u + ({c}) % 4u", cols / 8)
 }
 
 /// silu(gate) * up, what the feed-forward part's last product takes.
@@ -344,7 +372,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 mod tests {
     use super::*;
     use crate::nemo_kernels::Pos;
-    use crate::nemo_kernels::testing::{Room, floats, numbers, same_on_the_card, text_is_sound};
+    use crate::nemo_kernels::testing::{Room, floats, numbers, same_but_near_nothing, same_on_the_card, text_is_sound};
 
     #[test]
     fn a_tangent() {
@@ -359,7 +387,7 @@ mod tests {
     fn after_a_product() {
         let (width, eps) = (1024, [1e-8, 1e-5]);
         for (parts, rows) in [(Sums { parts: 4, quarters: 1 }, 1), (Sums { parts: 12, quarters: 1 }, 5), (Sums::WHOLE, 40), (Sums { parts: 4, quarters: 4 }, 3)] {
-            let kernel = after(width, parts, eps);
+            let kernel = after(width, parts, eps, false);
             text_is_sound(&kernel);
             let of = |seed, count, size| floats(&numbers(seed, count, size));
             let room = Room::new(
@@ -367,6 +395,11 @@ mod tests {
                 [of(1, rows * parts.count() * width, 0.3), of(2, width, 1.0), of(3, width, 1.0), of(4, rows * width, 2.0), vec![0; width * rows]],
             );
             same_on_the_card(&kernel, &room, [rows as u32, 1, 1]);
+            // The same with what comes behind the norm in 16 bits, as the products on the matrix units take it.
+            let (short, mut halves) = (after(width, parts, eps, true), room.clone());
+            text_is_sound(&short);
+            halves.0[5] = vec![0; rows.next_multiple_of(16) * width / 2];
+            same_but_near_nothing(&short, &halves, [rows as u32, 1, 1], 5);
             // The twin against the formula in 64 bits.
             let mut done = room.clone();
             done.twin(&kernel, [rows as u32, 1, 1]);
@@ -396,6 +429,16 @@ mod tests {
                 [floats(&numbers(5, rows * parts.count() * hidden, 3.0)), floats(&numbers(6, rows * parts.count() * hidden, 3.0)), vec![0; hidden * rows]],
             );
             same_on_the_card(&kernel, &room, [hidden as u32 / 256, rows as u32, 1]);
+        }
+        for (of_halves, rows) in [(false, 3), (true, 40)] {
+            let (kernel, hidden) = (crate::slabs::units::swiglu(1536, of_halves), 1536);
+            text_is_sound(&kernel);
+            let given = |seed| {
+                let v = numbers(seed, rows * hidden, 3.0);
+                if of_halves { v.chunks_exact(2).map(|v| attention::half(v[0]) as u32 | (attention::half(v[1]) as u32) << 16).collect() } else { floats(&v) }
+            };
+            let room = Room::new(Pos { count: rows as u32, ..Default::default() }, [given(5), given(6), vec![0; rows.next_multiple_of(16) * hidden / 2]]);
+            same_but_near_nothing(&kernel, &room, crate::nemo_kernels::products::tiled_groups(hidden, rows), 3);
         }
         let kernel = whole_sums(1024, Sums { parts: 12, quarters: 1 });
         text_is_sound(&kernel);

@@ -334,6 +334,7 @@ if (process.argv[2] === "run") {
     if (whole) {
         console.log(`loaded in 6.8 s: 52 blocks in VRAM, keys and values for 32768 positions${flag("--head") ? "; it writes with the draft model" : ""}${aside ? `; ${aside} of the blocks lie in RAM, ${(0.16 * aside).toFixed(1)} GB` : ""}`);
         if (process.env.KEYHOLE_READ16 === "1") console.log(`  long prompts are read in ${process.env.FAKE_BITS ?? 16} bits, faster (KEYHOLE_READ16=1)`); // 8 on a card without matrix units
+        if ((process.env.KEYHOLE_WRITE16 ?? process.env.KEYHOLE_READ16) === "1" && flag("--head") && !process.env.FAKE_BITS) console.log("  replies are written in 16 bits, faster (KEYHOLE_WRITE16=0: without)");
         await going.run(half);
         const passes = Math.round(written / pass), made = flag("--head") ? 4027 : 0;
         console.log(`prompt, in batches of up to ${Math.min(batch, 32)}: ${tokens} tokens in ${whole.reads.toFixed(2)} s = ${(tokens / whole.reads).toFixed(1)} tok/s\nwritten: ${written - 1} tokens in ${whole.writes.toFixed(2)} s = ${(written / whole.writes).toFixed(1)} tok/s`);

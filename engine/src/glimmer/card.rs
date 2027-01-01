@@ -1,12 +1,12 @@
 //! A plan carried out on the GPU. A run's commands are the same every time for its kind, but for what the processor writes before it: they are kept
 //! as the driver's own (`crate::reel`) and recorded anew for each run. Where the device's functions are not watched, they go through wgpu.
 
-use super::plan::{Buf, Kind, Plan, Slice, Step};
+use super::plan::{Buf, Kind, Logits, Plan, Run, Slice, Step};
 use super::Exec;
 use crate::gpu::{self, Gpu};
 use crate::nemo_kernels::Kernel;
 use crate::reel::{Act, Reel};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
@@ -19,6 +19,9 @@ const REELS: usize = 48;
 /// the model has some 1,100, which take the processor 0.4 ms.
 const AHEAD: usize = 6;
 const LONG: usize = 400;
+/// Submissions of a prompt that are under way at once: a run, what the draft model takes in of it, and the next run. So the card goes from one to the next
+/// while the processor makes what the one behind them takes.
+const UNDER_WAY: usize = 3;
 
 pub(super) struct Card {
     gpu: Arc<Gpu>,
@@ -35,6 +38,9 @@ pub(super) struct Card {
     /// RAM that runs copy their results into, its bytes, and the event that says they are there.
     back: Option<(wgpu::Buffer, *mut u8, usize)>,
     done: ash::vk::Event,
+    /// The events of the submissions that nobody has waited for, the oldest first; and those that are free.
+    under_way: VecDeque<ash::vk::Event>,
+    free: Vec<ash::vk::Event>,
 }
 
 /// What the processor writes before a run.
@@ -86,7 +92,8 @@ impl Card {
         gpu.submit([encoder.finish()]);
         gpu.wait();
         let done = gpu.event();
-        Card { gpu: Arc::new(gpu), buffers, seen, pipelines: HashMap::new(), making: None, reels: vec![], lately: vec![], ahead: vec![], back: None, done }
+        let free = (0..=UNDER_WAY).map(|_| gpu.event()).collect();
+        Card { gpu: Arc::new(gpu), buffers, seen, pipelines: HashMap::new(), making: None, reels: vec![], lately: vec![], ahead: vec![], back: None, done, under_way: VecDeque::new(), free }
     }
 
     /// Those of the kernels that are not made yet, once the ones being made are there.
@@ -134,8 +141,29 @@ impl Card {
         self.gpu.submit([encoder.finish()]);
         self.record_ahead();
         self.gpu.wait_polling(self.done);
+        self.free.extend(self.under_way.drain(..)); // all that came before is done too
         // Safety: the run is done, and what it copied there is seen.
         unsafe { std::slice::from_raw_parts(seen as *const f32, bytes / 4) }.to_vec()
+    }
+
+    /// Submits and goes on, but for the oldest of more than `UNDER_WAY`. What the next run is handed meanwhile goes through the queue (`write`).
+    fn let_go(&mut self, mut encoder: wgpu::CommandEncoder) {
+        let done = self.free.pop().expect("an event for each submission under way");
+        gpu::wrote_host();
+        self.gpu.reset(done);
+        self.gpu.signal_cpu_written(&mut encoder, done);
+        self.gpu.submit([encoder.finish()]);
+        self.under_way.push_back(done);
+        self.settle(UNDER_WAY);
+    }
+
+    /// Waits until no more than so many submissions are under way.
+    fn settle(&mut self, most: usize) {
+        while self.under_way.len() > most {
+            let oldest = self.under_way.pop_front().unwrap();
+            self.gpu.wait_polling(oldest);
+            self.free.push(oldest);
+        }
     }
 
     /// Records, while the card works, the next run of each kind that came lately.
@@ -180,6 +208,10 @@ impl Exec for Card {
 
     fn write(&mut self, to: Slice, bytes: &[u8]) {
         assert!(bytes.len() <= to.bytes);
+        if !self.under_way.is_empty() && HANDED.contains(&to.buf) {
+            return self.gpu.queue.write_buffer(&self.buffers[&to.buf], to.at as u64, bytes); // behind the runs that the queue has, in front of the next
+        }
+        self.settle(0);
         if let Some(at) = self.seen.get(&to.buf) {
             // Safety: inside the buffer, which no run uses now.
             return unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at.add(to.at), bytes.len()) };
@@ -208,9 +240,11 @@ impl Exec for Card {
             self.lately.insert(0, kind);
             self.lately.truncate(AHEAD);
         }
+        // A prompt's: nobody waits for what it leaves.
+        let goes_on = outs.is_empty() && matches!(kind, Kind::Main(Run { logits: Logits::None, .. }) | Kind::Part(..) | Kind::Head { rows: 0, .. });
         if let Some(i) = self.ahead.iter().position(|a| a.0 == kind) {
             let encoder = self.ahead.swap_remove(i).1;
-            return self.finish(encoder, outs);
+            return if goes_on { self.let_go(encoder); vec![] } else { self.finish(encoder, outs) };
         }
         let at = self.reels.iter().position(|(have, _)| *have == kind).or_else(|| {
             self.compile(plan.steps.iter().map(|s| &s.kernel));
@@ -234,6 +268,10 @@ impl Exec for Card {
             }
             None => self.recorded(&plan.steps),
         };
+        if goes_on {
+            self.let_go(encoder);
+            return vec![];
+        }
         self.finish(encoder, outs)
     }
 

@@ -97,6 +97,70 @@ pub fn factor(s: &mut Spv, mat: u32, g: u32, v: &[u32]) -> u32 {
     m
 }
 
+/// Whether each half of a subgroup of 32 makes its sums of what its own 16 threads hold: `crate::slabs::own` gives the halves other right factors, and to a thread
+/// a row of the left one only where its half makes that row's sums. No specification says so of a card: it is asked, once a process, by such a product of
+/// whole numbers.
+pub fn halves_apart(gpu: &crate::gpu::Gpu) -> bool {
+    static APART: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *APART.get_or_init(|| threads() == 32 && !split() && apart(gpu))
+}
+
+fn apart(gpu: &crate::gpu::Gpu) -> bool {
+    // Number `i` of row `r` of the left factor, and of column `c` of the right one that half `g` has.
+    let (left, right) = (|r: u32, i: u32| (3 * r + 5 * i + 1) % 8, |g: u32, c: u32, i: u32| (7 * c + 3 * i + 5 * g + 3) % 8);
+    let mut s = Spv::new([32, 1, 1], &[op::FLOAT16, op::GROUP_NON_UNIFORM, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
+    let (u, f, h) = (s.u32t(), s.f32t(), s.f16t());
+    let out = s.storage(0, u, 4);
+    let lane = s.builtin(u, op::SUBGROUP_LOCAL_INVOCATION_ID);
+    let (ma, mb, mc) = (s.mat(h, op::USE_A), s.mat(h, op::USE_B), s.mat(f, op::USE_ACC));
+    let [c2, c8, c16] = [2, 8, 16].map(|v| s.cu(v));
+    let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
+    // (by[0] column + by[1] g + more) % 8 as a 16-bit float.
+    let number = |s: &mut Spv, by: [u32; 2], more: u32| {
+        let mut all = s.cu(more);
+        for (v, by) in [column, g].into_iter().zip(by) {
+            let by = s.cu(by);
+            let v = s.imul(v, by);
+            all = s.iadd(all, v);
+        }
+        let v = s.umod(all, c8);
+        s.op(op::CONVERT_U_TO_F, h, &[v])
+    };
+    let needed = { let odd = s.umod(column, c2); s.ieq(odd, g) };
+    let wrong = s.konst(op::CONSTANT, h, &[super::rounded::half_bits(1000.0)]);
+    let rows: Vec<u32> = (0..16).map(|i| { let v = number(&mut s, [3, 0], 5 * i + 1); s.select(h, needed, v, wrong) }).collect();
+    let columns: Vec<u32> = (0..16).map(|i| number(&mut s, [7, 5], 3 * i + 3)).collect();
+    let (a, b) = (factor(&mut s, ma, g, &rows), factor(&mut s, mb, g, &columns));
+    let zero = s.cf(0.0);
+    let zero = s.fill(mc, zero);
+    let once = s.mma(mc, a, b, zero, 0);
+    let twice = s.mma(mc, a, b, once, 0);
+    let base = s.imul(lane, c8);
+    for j in 0..8 {
+        let v = s.op(op::COMPOSITE_EXTRACT, f, &[twice, j]);
+        let v = s.bitcast(u, v);
+        let j = s.cu(j);
+        let at = s.iadd(base, j);
+        let p = s.at(op::STORAGE_BUFFER, u, out, at);
+        s.store(p, v);
+    }
+    let kernel = crate::reel::in_subgroups_of(32, || gpu.spirv_kernel(&s.finish(), &[false]));
+    let got = told(gpu, &kernel, 32 * 8);
+    let sum = |l: u32, j: u32| (0..16).map(|i| 2 * left(2 * j + l / 16, i) * right(l / 16, l % 16, i)).sum::<u32>() as f32;
+    (0..32).all(|l| (0..8).all(|j| got[(8 * l + j) as usize] == sum(l, j)))
+}
+
+/// What one group of such a kernel writes.
+fn told(gpu: &crate::gpu::Gpu, kernel: &wgpu::ComputePipeline, words: usize) -> Vec<f32> {
+    let out = gpu.storage(words as u64 * 4);
+    let bind = gpu.bind(kernel, &[&out]);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    crate::gpu::run(&mut encoder.begin_compute_pass(&Default::default()), kernel, &bind, (1, 1));
+    let mut got = vec![0f32; words];
+    gpu.finish(encoder, &out, &gpu.staging(words as u64 * 4), &mut got);
+    got
+}
+
 /// u32s a thread writes of each matrix: how many numbers it holds, and up to 16 of them.
 const EACH: usize = 17;
 
@@ -161,14 +225,7 @@ fn probe(threads: u32) -> Vec<u32> {
 /// What `probe` finds, in subgroups of `threads`.
 fn probed(gpu: &crate::gpu::Gpu, threads: usize) -> Vec<f32> {
     let kernel = crate::reel::in_subgroups_of(if threads == 32 { 32 } else { 0 }, || gpu.spirv_kernel(&probe(threads as u32), &[false]));
-    let words = threads * 3 * EACH;
-    let out = gpu.storage(words as u64 * 4);
-    let bind = gpu.bind(&kernel, &[&out]);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    crate::gpu::run(&mut encoder.begin_compute_pass(&Default::default()), &kernel, &bind, (1, 1));
-    let mut got = vec![0f32; words];
-    gpu.finish(encoder, &out, &gpu.staging(words as u64 * 4), &mut got);
-    got
+    told(gpu, &kernel, threads * 3 * EACH)
 }
 
 /// Whether in subgroups of 32 thread l holds the 16 numbers of row l % 16 of a left factor, those of column l % 16 of a right one, and the sums of rows

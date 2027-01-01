@@ -134,7 +134,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 let r: Vec<f32> = (0..width).map(|c| whole(b.f32s(1), parts, width, t, c)).collect();
                 // Safety: a row of its own for each task.
                 let a = unsafe { b.f32s_mut(3, t * width..(t + 1) * width) };
-                super::begin(&r, &b.f32s(2)[..width], eps, |c, v| a[c] = v);
+                super::begin(&r, &b.f32s(2)[..width], eps, a);
             })
         })
     });
@@ -306,7 +306,7 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                     let old = if t > 0 { whole(b.f32s(1), parts, width, t - 1, c) } else { 0.0 };
                     *x += w0.mul_add(whole(b.f32s(1), parts, width, t, c), w1 * old);
                 }
-                let f = rsqrt(squares(x.iter().copied()).mul_add(1.0 / width as f32, eps));
+                let f = rsqrt(squares(&x).mul_add(1.0 / width as f32, eps));
                 a.iter_mut().zip(x.iter()).zip(b.f32s(4)).for_each(|((a, x), n)| *a = x * f * n);
             })
         })

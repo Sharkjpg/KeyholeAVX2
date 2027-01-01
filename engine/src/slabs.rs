@@ -31,6 +31,7 @@ use crate::precise::SDOT4;
 use std::sync::Arc;
 
 pub mod coarse;
+pub mod own;
 pub mod units;
 
 /// Rows of a slab, and weights of a half-block.

@@ -1150,6 +1150,7 @@ pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, 
 pub fn in_sixteen(weights: Weights) -> Option<rounded::Packing> {
     match weights {
         Weights::Q8 => Some(rounded::Packing::Q8),
+        Weights::Mxfp4 => Some(rounded::Packing::Mxfp4),
         Weights::Kq(kq) => rounded::expert(kq),
         _ => None,
     }
@@ -1164,7 +1165,7 @@ pub fn sixteen_shape(weights: Weights, cols: usize) -> Option<Shape> {
 
 /// Whether the 16-bit product of such a matrix looks its weights up in tables on the units, which want the vectors in another order (`halve`).
 pub fn by_tables(weights: Weights) -> bool {
-    weights == Weights::Kq(Kq::Iq4xs)
+    matches!(weights, Weights::Kq(Kq::Iq4xs) | Weights::Mxfp4)
 }
 
 /// `part` in `Shape::Sixteen`: x of `halve`. Its twin has the vectors as rounded, and the weights as they are.
@@ -1195,7 +1196,7 @@ fn laid(w: usize, tables: bool) -> [usize; 2] {
 }
 
 /// The 16-bit float nearest to a number, of two as near the one away from 0, as `halve`'s text rounds it; past the greatest an infinity.
-fn to_sixteen(v: f32) -> u16 {
+pub(crate) fn to_sixteen(v: f32) -> u16 {
     let sign = (v.to_bits() >> 16 & 0x8000) as u16;
     let size = f32::from_bits((v.to_bits() & 0x7fff_ffff).saturating_add(0x1000) & 0x7fff_e000);
     sign | if size >= 65_536.0 {
@@ -1261,15 +1262,8 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         access: vec![Uniform, Read, Write],
         twin: Arc::new(move |b, _| {
             for row in 0..b.pos().count as usize {
-                for (u, unit) in b.f32s(1)[row * cols..(row + 1) * cols].chunks_exact(32).enumerate() {
-                    for w in 0..16 {
-                        let [lo, hi] = laid(w, tables).map(|place| to_sixteen(unit[place]) as u32);
-                        let at = tiled_word(cols, row, 16 * u + w);
-                        // Safety: this call alone writes them.
-                        let to = unsafe { b.u32s_mut(2, at..at + 1) };
-                        to[0] = lo | hi << 16;
-                    }
-                }
+                // Safety: this call alone writes them.
+                tile_row(&b.f32s(1)[row * cols..(row + 1) * cols], row, tables, |at, word| unsafe { b.u32s_mut(2, at..at + 1) }[0] = word);
             }
         }),
     }
@@ -1283,6 +1277,16 @@ pub fn eight_text(tables: bool) -> String {
 
 pub fn tiled_groups(cols: usize, count: usize) -> [u32; 3] {
     [(cols / 128) as u32, count.div_ceil(16) as u32, 1]
+}
+
+/// Row `row` as `halve` leaves it: each word's place and the word.
+pub(crate) fn tile_row(x: &[f32], row: usize, tables: bool, mut put: impl FnMut(usize, u32)) {
+    for (u, unit) in x.chunks_exact(32).enumerate() {
+        for w in 0..16 {
+            let [lo, hi] = laid(w, tables).map(|place| to_sixteen(unit[place]) as u32);
+            put(tiled_word(x.len(), row, 16 * u + w), lo | hi << 16);
+        }
+    }
 }
 
 /// Where word `w` of a row lies in what `halve` leaves: word w of each 16 has two of 32 numbers (`laid`).

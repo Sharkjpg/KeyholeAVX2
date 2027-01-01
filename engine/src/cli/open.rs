@@ -114,7 +114,7 @@ impl Own {
 pub fn open_model(model: &Path, g: &Gguf, warm: Option<&Trace>, vram_gb: f64, ram_gb: f64, ctx: usize, loading: Loading) -> io::Result<Box<dyn Model>> {
     if is_glimmer(g) {
         let began = Instant::now();
-        let m = glimmer::open(model, g, glimmer::Opening { ctx, held: None, aside: None, room: None, rounds: keyhole_engine::mma::rounded::asked(), left: loading.eyes, twin: loading.twin, head: loading.head.0.map(|head| head.0) })?;
+        let m = glimmer::open(model, g, glimmer::Opening { ctx, held: None, aside: None, room: None, rounds: keyhole_engine::mma::rounded::asked(), writes: None, left: loading.eyes, twin: loading.twin, head: loading.head.0.map(|head| head.0) })?;
         eprintln!("{}", m.loaded(began.elapsed().as_secs_f64()));
         return Ok(Box::new(m));
     }

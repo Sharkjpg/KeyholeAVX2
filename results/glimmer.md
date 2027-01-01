@@ -5,10 +5,11 @@ A dense model of 28 billion weights on one card: how close the engine's numbers 
 
 ## What holds now
 
-Everything was measured on 30 and 31 December 2026 on the reference PC (`rig.json`: an RX 7900 GRE of 16 GB, a Ryzen 7 7800X3D, 32 GB of RAM), a run each unless a line says otherwise. Written text is the likeliest token each time, but in the Benchmark tab's test, whose reply is drawn as the app draws one.
+Everything was measured from 30 December 2026 to 1 January 2027 on the reference PC (`rig.json`: an RX 7900 GRE of 16 GB, a Ryzen 7 7800X3D, 32 GB of RAM), a run each unless a line says otherwise. Written text is the likeliest token each time, but in the Benchmark tab's test, whose reply is drawn as the app draws one.
 
 - The engine is 6.75e-7 (KL, on average) from a reference in 32-bit floats over 320 tokens, with the same likeliest token at all of them, though its products take their inputs as 16-bit whole numbers; with 32-bit floats it was 9.60e-7 ([the numbers](#the-numbers-against-the-reference)).
 - In the Benchmark tab's test IQ3_XXS writes at 133.9 tok/s with its draft model and reads the long prompt at 379.4, with Faster reading, which rounds, at 1,088 on its matrix units and at 548 as a card without such units does it (the table below). A short program, the likeliest token each time, comes at 174.4, an explanation in prose at 89.1 and thinking with a function behind it at 127.6 ([written replies](#written-replies)).
+- With Faster reading on, as the app starts it, replies are computed in 16 bits on the card's matrix units as well: the same test writes at 190.3 tok/s, seven other replies 20 to 59% faster than exactly, 1.43e-6 from the reference with the same likeliest token at all of the 320 ([replies in 16 bits](#replies-in-16-bits)). Everything else in this list is about exact replies.
 - A run takes guesses side by side where the draft model is unsure, which changes no bit and brings 5 to 10% ([how](#guesses-side-by-side)).
 - Behind 16,384 tokens read with Faster reading in 16 bits a reply of 200 tokens has the exact read's likeliest token at every place, with a KL of 9.3e-6; a text of 175,989 tokens gave the right answer to 48 of 48 questions about facts hidden in it ([prompts](#prompts-and-faster-reading)).
 - IQ3_XXS takes 13.27 GB of VRAM with its draft model at a context of 32,768 and IQ2_XS 11.69, by Windows' count, and each further position 13,312 bytes ([the memory](#what-the-card-has-no-room-for)).
@@ -28,6 +29,15 @@ The Benchmark tab's test, in one sitting on 31 December (commit 20777252; [the c
 | Reads a long prompt, 16,384 tokens | 379.4 | 378 |
 | The same with Faster reading, in 16 bits on the matrix units (commit 5be52be6) | 1,088 | 1,083 |
 | The same in one byte, as on a card without them | 548.4 | 540 |
+
+And with the replies in 16 bits too, on 1 January, the release build of the next version beside the engine of release 0.1.34, in one sitting:
+
+| | IQ3_XXS | 0.1.34 | IQ2_XS | 0.1.34 |
+|---|---:|---:|---:|---:|
+| Writes 3,000 tokens of code, drawn | 190.3 | 134.2 | 259.3 | 183.8 |
+| Its tokens a run, and a run's time | 6.21, 32.6 ms | 5.03, 37.5 ms | 7.98, 30.8 ms | 6.82, 37.1 ms |
+| Reads an article, 1,200 tokens in pieces of 300 | 1,084 | 992 | | |
+| Reads a long prompt, 16,384 tokens | 1,128 | 1,085 | 1,126 | 1,082 |
 
 IQ2_XS writes another text behind the same prompt, and one that is easier to guess: a run takes as long with either file.
 
@@ -182,6 +192,61 @@ What each step brought, in tokens a second over 1,200 tokens. **These numbers ar
 The guesses change no text. Before the last step a guess took 7.08 ms, and 6.36 with it, and as many guesses were right: 945 for 945 on CODE.bin, 764 for 762 on CHAT.bin. The draft model may round where the main model may not, for it only guesses. 
 Without the draft model, 63 tokens behind a prompt with a picture were written at 44.1 tok/s, 22.7 ms each, and at 106.5 with it, the same tokens ([the command](../docs/muse-glimmer-vision.md#how-it-is-checked)).
 
+## Replies in 16 bits
+
+With `KEYHOLE_READ16=1` (or `KEYHOLE_WRITE16=1` alone; `KEYHOLE_WRITE16=0`: exactly) a written run goes over the card's matrix units, as long prompts do. How is in [docs/muse-glimmer.md](../docs/muse-glimmer.md#9-faster-reading-and-writing). Measured on 1 January 2027 with release builds.
+
+**Seven questions through the server**, as the app asks them, the likeliest token each time, 600 tokens or to the reply's end: release 0.1.34 and then this engine, in one sitting, both started with `KEYHOLE_READ16=1`. The script with the questions is not in the repository.
+
+| | 0.1.34: tokens a run | tokens a second | now: tokens a run | tokens a second | |
+|---|---:|---:|---:|---:|---:|
+| a snake game | 6.45 | 164.5 | 7.62 | 237.1 | +44% |
+| a cache in Python | 8.21 | 195.8 | 9.14 | 284.8 | +45% |
+| thinking, then code | 5.75 | 153.5 | 6.93 | 207.1 | +35% |
+| a maths problem | 6.77 | 175.6 | 7.90 | 244.7 | +39% |
+| an explanation | 3.11 | 88.9 | 3.82 | 118.7 | +34% |
+| an essay | 2.78 | 81.1 | 3.12 | 97.2 | +20% |
+| rows of JSON | 15.62 | 308.9 | 15.87 | 492.3 | +59% |
+
+A run with its guess took 32.0 to 33.4 ms in each of them, for 34.3 to 50.6. The prompts of the record, exactly and in 16 bits by the same engine (`KEYHOLE_WRITE16=0` and `1`, `$E run $MODEL CODE.bin --tokens 1108 --head $DRAFT --ctx 32768`; 1,200 tokens of THINK.bin, 767 of CHAT.bin):
+
+| | Exact: tokens a run | tokens a second | 16 bits: tokens a run | tokens a second | |
+|---|---:|---:|---:|---:|---:|
+| CODE.bin | 6.92 | 177.7 | 8.45 | 263.0 | +48% |
+| THINK.bin | 4.52 | 129.7 | 5.53 | 172.1 | +33% |
+| CHAT.bin | 3.06 | 90.8 | 3.65 | 113.7 | +25% |
+
+**A run by its length**, by the card's clock, behind 1,400 tokens, in ms (`KEYHOLE_WRITE16=0|1 $E passes $MODEL $F/glimmer-long-16k.bin --head $DRAFT --at 1400 --ways 1,2,4,8,12,16,32 --times 6`):
+
+| | 1 | 2 | 4 | 8 | 12 | 16 | 32 | a guess |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| exact | 21.93 | 22.55 | 24.17 | 28.07 | 34.03 | 41.75 | 75.11 | 6.40 |
+| 16 bits | 23.52 | 23.74 | 24.06 | 24.56 | 25.26 | 25.19 | 33.20 | 5.30 |
+
+The weights' 9.9 GB take 18 ms of it at 540 GB/s. A run of one or two is slower so, for the units work on 16 positions whether there are as many or not: without a draft model replies stay exact. And as 16 cost no more than 8, every guess of the draft model is run: with as many as pay, as in exact mode, seven replies came 4.5% slower than with all of them.
+Behind 14,000 tokens a run of 16 takes some 26.2 ms, behind 30,000 26.9, behind 60,000 28.8 (`--deep N`).
+
+**The matrix of 19,968 x 6,656 in IQ3_XXS** for 16 positions takes 111 us (`$KB tiles 5 only=19968x6656 packings=IQ3_XXS counts=16 own=1x4x2x1`) where its bytes take 100 and the exact product 155.
+
+**How far off it is.** Against the 32-bit reference, over the same 320 tokens as [above](#the-numbers-against-the-reference), `KEYHOLE_WRITE16=1 $E verify $MODEL CHECK.bin --head $DRAFT --ways 1,7,16,32`:
+
+| | KL on average | At most | The same likeliest token |
+|---|---:|---:|---:|
+| exact mode | 6.75e-7 | 3.89e-5 | 320 of 320 |
+| products in 32-bit floats | 9.60e-7 | 1.43e-4 | 320 of 320 |
+| 16-bit floats on the matrix units | 1.43e-6 | 1.51e-5 | 320 of 320 |
+
+Behind a long prompt, all of it as the app has it: the first 14,336 tokens of `glimmer-long-16k.bin` read in 16 bits and its last 2,048, documentation and code that the model did not write, computed in 16 bits, against both exactly (`$E close $MODEL $F/glimmer-long-16k.bin --own 2048 --writes --head $DRAFT --ctx 32768`): a KL of 1.12e-5 on average and 1.41e-3 at most, the same likeliest token at 2,044 of 2,048,
+and the text's own tokens cost 1.7789 nats each exactly and 0.00020 +- 0.00012 more so. Most of that distance is the prompt's: behind 16,384 tokens in 16 bits exact replies are [9.28e-6](#how-far-off-it-is) off.
+
+The 24 made-up facts of [below](#how-far-off-it-is), this time in 132,103 tokens of the manual, with the answers written in 16 bits too: 48 of 48 right, the first answer after 143.0 s. No tasks were scored.
+
+**One text on one card.** The logits have one hash in runs of 1, 7, 16 and 32 (`9b9d2e46d256a026` of the 320 tokens). `KEYHOLE_READ16=1 $E run $MODEL $F/glimmer-code-prompt.bin --tokens 40 --head $DRAFT --ctx 32768 --hash --drafts 1,15` prints `30fdce1181f59f48` twice, and once more with `--aside 6`, six blocks of the model in RAM. With `KEYHOLE_WRITE16=1` alone 24 tokens behind `glimmer-long-16k.bin`
+have the hash `fd60ce9a1ee93b92` with all keys and values on the card and with all but the last 16,384 positions in RAM (`--held 16384`). With a long prompt read in 16 bits that last pair differs, in release 0.1.34 as well: there the older part in RAM is added up in other pieces. It took one more step to get there than in exact mode: at first a row's last bit depended on what stood behind it in the run, for the units
+add 16 products at a time and one that is nothing counts in their rounding.
+
+**Not checked:** any card but the RX 7900 GRE. The RX 7000 cards and the Radeon 780M, 880M and 890M have the same units, and the load asks the card whether they work as the kernels need it; where not, replies stay exact. On the RX 9000 cards they stay exact in any case, for their units hold a matrix in another order, for which these kernels are not written. Linux.
+
 ## The attention in a long text
 
 Since commit dc7c5b1b one kernel does the scores and the sums of the values at every depth, in pieces of 8,192 positions: 59 to 69 us a piece for a run of 8 rows, where two kernels took 45 and 60 and a third added their pieces. Behind 60,000 positions a run of 8 takes 37.3 ms for 41.8
@@ -226,7 +291,8 @@ Through the app with **Keep long chats ready** on (31 December): 12,660 tokens o
 
 With the switch, which the app has on unless it is switched off, a long prompt is rounded on its way through the model. AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M round to 16-bit floats and compute on their matrix units; every other card rounds the products' inputs to one byte. `KEYHOLE_READ16_UNITS=0` has the byte on all.
 
-`KEYHOLE_READ16=1 $E run $MODEL $F/glimmer-long-16k.bin --tokens 2 --head $DRAFT --ctx 32768` (and `glimmer-wiki-1200.bin`; without the variable: exact), tokens a second:
+`KEYHOLE_READ16=1 $E run $MODEL $F/glimmer-long-16k.bin --tokens 2 --head $DRAFT --ctx 32768` (and `glimmer-wiki-1200.bin`; without the variable: exact), tokens a second (of release 0.1.34; on 1 January 2027 the matrix units read the long prompt at 1,128 with IQ3_XXS and 1,126 with IQ2_XS, for the next run's commands are now made while the card works on the last, and the last block computes
+nothing but its keys and values):
 
 | | Tokens read | Exact | One byte | 16 bits, matrix units | |
 |---|---:|---:|---:|---:|---:|

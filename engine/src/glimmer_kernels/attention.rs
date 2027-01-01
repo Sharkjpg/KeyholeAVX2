@@ -27,6 +27,7 @@
 //! **Pieces.** What `attend` leaves for `join` would not fit the card's cache in a long context or a long run: `Piece` names some rows and, where a
 //! block sees all positions, `span` of them; `join` then takes over the totals of the piece before.
 
+pub mod tree; // of a written run, on the card's matrix units
 pub mod units; // the same for a long prompt that is read faster and not exactly, on the card's matrix units
 
 use super::{SHARED, whole};

@@ -7,7 +7,8 @@ use std::fs::File;
 use std::io;
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(target_os = "linux")]
 use crate::store::SeekReadExt as _;
 
@@ -57,6 +58,9 @@ struct Reader {
 
 pub(crate) struct Embedding {
     readers: Vec<Mutex<Reader>>,
+    file: PathBuf,
+    /// All of the table, from when a thread has read it (`hold`).
+    whole: Arc<OnceLock<Vec<u8>>>,
     /// Where in the file the table begins, its rows, and a row's bytes there.
     at: u64,
     count: usize,
@@ -77,12 +81,51 @@ impl Embedding {
     pub(crate) fn open(table: &gguf::Tensor) -> io::Result<Embedding> {
         let reader = || -> io::Result<_> { Ok(Mutex::new(Reader { file: crate::store::open_unbuffered(&table.file)?, pages: Pages::default(), got: Ok(vec![]) })) };
         let count = table.dims[1] as usize;
-        Ok(Embedding { readers: (0..READERS).map(|_| reader()).collect::<io::Result<_>>()?, at: table.offset, count, row: table.bytes() / count, halves: table.typ == BF16, place: HashMap::new(), token: vec![], used: vec![], rows: vec![], hand: 0, kept: KEPT })
+        Ok(Embedding { readers: (0..READERS).map(|_| reader()).collect::<io::Result<_>>()?, file: table.file.clone(), whole: Default::default(), at: table.offset, count, row: table.bytes() / count, halves: table.typ == BF16, place: HashMap::new(), token: vec![], used: vec![], rows: vec![], hand: 0, kept: KEPT })
+    }
+
+    /// Has a thread of its own read the whole table into RAM, if the PC has room for it and `spare` bytes more. From then on a row is there at once: a drive
+    /// that is asked for one now and then takes half a millisecond, for it dozes off in between. Where that fails the rows are read as before.
+    pub(crate) fn hold(&self, spare: u64) {
+        let (bytes, at, file, whole) = (self.count * self.row, self.at, self.file.clone(), self.whole.clone());
+        if crate::server::park::available().is_none_or(|free| free < bytes as u64 + spare) {
+            return;
+        }
+        std::thread::spawn(move || {
+            const AT_ONCE: usize = 16 << 20;
+            let (Ok(file), mut pages, mut all) = (crate::store::open_unbuffered(&file), Pages::default(), Vec::with_capacity(bytes)) else { return };
+            while all.len() < bytes {
+                let Ok(some) = pages.read(&file, at + all.len() as u64, AT_ONCE.min(bytes - all.len())) else { return };
+                all.extend_from_slice(some);
+            }
+            let _ = whole.set(all);
+        });
+    }
+
+    /// The tokens' rows as the file stores them, for `row_of`, where the whole table is in RAM.
+    pub(crate) fn at_hand(&self, tokens: &[u32]) -> Option<Vec<&[u8]>> {
+        let all = self.whole.get()?;
+        assert!(tokens.iter().all(|&t| (t as usize) < self.count), "a token of the vocabulary");
+        Some(tokens.iter().map(|&t| &all[t as usize * self.row..][..self.row]).collect())
+    }
+
+    /// One of them as f32.
+    pub(crate) fn row_of(&self, stored: &[u8], out: &mut [f32]) {
+        if self.halves {
+            crate::nemo_kernels::fast(|| stored.chunks_exact(2).zip(out.iter_mut()).for_each(|(half, out)| *out = f32::from_bits((u16::from_le_bytes([half[0], half[1]]) as u32) << 16)));
+        } else {
+            out.copy_from_slice(&crate::cpu::q8_row(stored));
+        }
     }
 
     /// The tokens' rows as f32, one behind another, into `out`. An error leaves what is kept as it was.
     pub(crate) fn rows(&mut self, tokens: &[u32], out: &mut [u8]) -> io::Result<()> {
         assert!(tokens.iter().all(|&t| (t as usize) < self.count), "a token of the vocabulary");
+        if let Some(all) = self.whole.get() {
+            let stored = tokens.iter().map(|&t| &all[t as usize * self.row..][..self.row]).collect();
+            floats(self.row, self.halves, stored, out);
+            return Ok(());
+        }
         let mut fresh: Vec<u32> = tokens.iter().copied().filter(|t| !self.place.contains_key(t)).collect();
         fresh.sort_unstable();
         fresh.dedup();
@@ -106,24 +149,8 @@ impl Embedding {
             }
             None => of_fresh(fresh.binary_search(token).expect("read above")),
         });
-        let (stored, one, halves): (Vec<&[u8]>, _, _) = (stored.collect(), if self.halves { 2 * row } else { row / 34 * 32 * 4 }, self.halves);
-        let tasks: Vec<_> = stored.chunks(AT_ONCE).zip(out.chunks_mut(AT_ONCE * one)).map(Mutex::new).collect();
-        let task = |t: usize| {
-            let (stored, out) = &mut *tasks[t].lock().unwrap();
-            for (stored, out) in stored.iter().zip(out.chunks_exact_mut(one)) {
-                if halves {
-                    // A number's upper half; the lower one is zero.
-                    stored.chunks_exact(2).zip(out.chunks_exact_mut(4)).for_each(|(half, out)| out.copy_from_slice(&[0, 0, half[0], half[1]]));
-                } else {
-                    out.copy_from_slice(crate::gpu::bytes(&crate::cpu::q8_row(stored)));
-                }
-            }
-        };
-        match tasks.len() {
-            0 | 1 => (0..tasks.len()).for_each(task),
-            some => crate::cpu::run(some, &task),
-        }
-        drop(tasks);
+        let stored = stored.collect();
+        floats(self.row, self.halves, stored, out);
         for (i, &token) in fresh.iter().enumerate() {
             let place = self.room();
             self.place.insert(token, place);
@@ -149,6 +176,27 @@ impl Embedding {
                 return place;
             }
         }
+    }
+}
+
+/// Rows of so many bytes, as the file stores them, in BF16 or in Q8_0, as f32.
+fn floats(row: usize, halves: bool, stored: Vec<&[u8]>, out: &mut [u8]) {
+    let one = if halves { 2 * row } else { row / 34 * 32 * 4 };
+    let tasks: Vec<_> = stored.chunks(AT_ONCE).zip(out.chunks_mut(AT_ONCE * one)).map(Mutex::new).collect();
+    let task = |t: usize| {
+        let (stored, out) = &mut *tasks[t].lock().unwrap();
+        for (stored, out) in stored.iter().zip(out.chunks_exact_mut(one)) {
+            if halves {
+                // A number's upper half; the lower one is zero.
+                stored.chunks_exact(2).zip(out.chunks_exact_mut(4)).for_each(|(half, out)| out.copy_from_slice(&[0, 0, half[0], half[1]]));
+            } else {
+                out.copy_from_slice(crate::gpu::bytes(&crate::cpu::q8_row(stored)));
+            }
+        }
+    };
+    match tasks.len() {
+        0 | 1 => (0..tasks.len()).for_each(task),
+        some => crate::cpu::run(some, &task),
     }
 }
 

@@ -161,16 +161,16 @@ them ([muse-glimmer.md](muse-glimmer.md#7-what-exact-means-here)).
 
 ### Faster reading
 
-On by default since 0.1.34. Long prompts are read with 16-bit numbers on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, in the exact modes of Qwen4-35B-A3B and with NemoChonk-Nano. Muse Glimmer has it on every card: where there are no such units it takes 8-bit numbers (below). Elsewhere it changes nothing.
-In the app its switch is under Settings, Chat, taken at a start; in a terminal `keyhole-cli serve` follows that setting, and `--no-faster-reading` leaves it out. The engine by itself, and the launch scripts with it, read so with `KEYHOLE_READ16=1`; [the gates](../CONTRIBUTING.md#the-gates) run without it.
+On by default since 0.1.34. Long prompts are read with 16-bit numbers on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, in the exact modes of Qwen4-35B-A3B and with NemoChonk-Nano. Muse Glimmer has it on every card: where there are no such units it takes 8-bit numbers (below), and on the RX 7000 cards its replies are written in 16 bits too. Elsewhere it changes nothing.
+In the app its switch is under Settings, Chat, taken at a start; in a terminal `keyhole-cli serve` follows that setting, and `--no-faster-reading` leaves it out. The engine by itself, and the launch scripts with it, read and write so with `KEYHOLE_READ16=1`; [the gates](../CONTRIBUTING.md#the-gates) run without it.
 
-**A card that does not bear it** is not stuck. One without such units is not asked for it. Where the engine ends by itself before it has read a long prompt so on this PC with this driver, or the card's scores are no numbers, the app starts it again without, sends the message that was under way to that engine, switches the setting off and says so on the Engine page, with a click to try it again
+**A card that does not bear it** is not stuck. One without such units is not asked for it. Where the engine ends by itself before this release has read a long prompt so on this PC with this driver, and written the reply, or the card's scores are no numbers, the app starts it again without, sends the message that was under way to that engine, switches the setting off and says so on the Engine page, with a click to try it again
 (`app/engine/faster.mjs`). `keyhole-cli serve` does the same for an engine that ends as it loads, and **Measure this PC** goes on without it.
 
 **On the RX 9000 cards** it computes right numbers since 0.1.32; 0.1.31 ended in an error there. Their matrix units hold the numbers of a matrix in another order than the RX 7000's, for which it was written. The engine asks the card at the start which order it has, and reads exactly where it knows neither.
 Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and at 2,273 without, 46% faster ([issue #65](https://github.com/iTroy0/Keyhole/issues/65)). An RX 9070 XT under Linux read as many at 2,224 for 1,853, 20% faster ([issue #70](https://github.com/iTroy0/Keyhole/issues/70)). An RX 7800 XT read them at 2,325, 37% more than its exact run of release 0.1.30 had ([issue #67](https://github.com/iTroy0/Keyhole/issues/67)).
 
-**What it does.** While a prompt is read, weights and inputs are rounded to 16 bits: in the last 26 of Qwen4-35B-A3B's 40 layers, and in every block of NemoChonk-Nano. The first 14 layers of Qwen4-35B-A3B keep 32 bits, since an error made there grows through all the layers behind it. So do pieces of fewer than 512 tokens (NemoChonk-Nano's: fewer than 128) and everything the model writes. Every expert a token picks is computed, as without it.
+**What it does.** While a prompt is read, weights and inputs are rounded to 16 bits: in the last 26 of Qwen4-35B-A3B's 40 layers, and in every block of NemoChonk-Nano. The first 14 layers of Qwen4-35B-A3B keep 32 bits, since an error made there grows through all the layers behind it. So do pieces of fewer than 512 tokens (NemoChonk-Nano's: fewer than 128) and everything that these two models write. Every expert a token picks is computed, as without it.
 
 **What it gives, Qwen4-35B-A3B.** With UD-IQ4_XS on an RX 7900 GRE prompts of 600 to 1,300 tokens go in 10 to 31% faster and those from 2,300 on 40 to 49%; a message of 55,561 tokens at 3,639 tokens a second for 2,533. The other files that fit its memories gained 17 to 40%, the 8-bit file, which does not fit, 5%.
 
@@ -184,7 +184,7 @@ Under Windows an RX 9070 read 16,384 tokens at 3,308 tokens a second with it and
 | 5,437 | 1,654 | 3,195 | +93% |
 | 60,405 | 1,608 | 3,097 | +93% |
 
-The other GSQ-RCO files gained 62 to 81% on 16,384 tokens when this one gained 78%. It gains 94% now; they were not measured again. UD-Q4_K_XL, whose experts have no kernel in 16 bits, gained 40%.
+The other GSQ-RCO files gained 62 to 81% on 16,384 tokens when this one gained 78%. It gains 94% now; they were not measured again. UD-Q4_K_XL, a fifth of whose picks the drive brings, goes at 2,449 and 2,507 for 1,640, its experts, which are in MXFP4, in 16 bits as well since 0.1.35: 49 and 53%.
 
 **How close it is.** What a prompt leaves behind is rounded, so a reply can be worded otherwise than behind a read in 32 bits. With Qwen4-35B-A3B the distance was held against that of two reads in 32 bits of one long text from each other, since those differ too: which experts lie in which memory decides
 their last bits. At the ends of four texts of 100,000 tokens (UD-IQ4_XS):
@@ -205,12 +205,28 @@ All of 48 questions about facts hidden in a long manual were answered right, and
 **What it gives, Muse Glimmer.** All of its products and its attention go over the matrix units, where a read without it has neither. With GSQ-RCO-IQ3_XXS on the same PC 16,384 tokens are read at 1,088 tokens a second for 379, and 1,200 at 1,078 for 404. A reply of 200 tokens behind the long prompt had the same most likely token at every place, with it and without,
 with a KL of 0.000009 on average. All of 48 questions about facts hidden in a text of 175,989 tokens were answered right. No loss of quality in our tests, which are few: no tasks were scored ([results/glimmer.md](../results/glimmer.md#prompts-and-faster-reading)).
 
+**What Muse Glimmer writes** is computed in 16 bits with the switch on as well, where the card's matrix units do what that takes, as the RX 7900 GRE's do and, by their build, every RX 7000's should; the engine asks the card at the load. It needs the draft model. Tokens a second on that card, release 0.1.34 and now in one sitting, the likeliest token each time:
+
+| | Exact | In 16 bits | |
+|---|---:|---:|---:|
+| a snake game | 165 | 237 | +44% |
+| a cache in Python | 196 | 285 | +45% |
+| thinking, then code | 154 | 207 | +35% |
+| a maths problem | 176 | 245 | +39% |
+| an explanation | 89 | 119 | +34% |
+| an essay | 81 | 97 | +20% |
+| rows of JSON | 309 | 492 | +59% |
+| the Benchmark tab's reply, drawn | 134 | 190 | +42% |
+
+It is not exact mode's text, but it is one text: the same file, prompt and seed give it again on the same card. Against a reference in 32-bit floats it is as near as plain 32-bit floats were, a KL of 1.43e-6 over 320 tokens with the same most likely token at all of them, for 9.60e-7, and 6.75e-7 in exact mode. Behind a prompt of 14,336 tokens read so, 2,044 of 2,048 most likely tokens
+were exact mode's, and the text's own words were as likely. All of 48 questions about facts in a text of 132,103 tokens were answered right ([results/glimmer.md](../results/glimmer.md#replies-in-16-bits)). `KEYHOLE_WRITE16=0` leaves the replies exact and the prompts fast.
+
 On a card without such units the products' inputs are rounded to one byte in place of two. That was 45% faster than without on the RX 7900 GRE, at 548 tokens a second, and a little farther off: behind 14,579 tokens the same most likely token at 197 of 200 places, with a KL of 0.0018. The 48 questions were answered right this way too.
 
 **Measure it, please.** Most of the numbers above are one card's. On another RX 7000 or RX 9000, or a Radeon 780M, 880M or 890M, open the app's **Benchmark** tab, measure, and share the report. If a reply looks wrong, switch it off and say so in an
 [issue](https://github.com/iTroy0/Keyhole/issues): the log's first lines help.
 
-With **Keep long chats ready**, a start without it never goes on from a chat that was read with it: it reads that chat again. The other way round a chat read in 32 bits is taken up as it is.
+With **Keep long chats ready**, a start without it never goes on from a chat that was read or written with it: it reads that chat again. The other way round a chat read in 32 bits is taken up as it is.
 
 ## Never waiting (`qwen`, `qwen4-35b`)
 

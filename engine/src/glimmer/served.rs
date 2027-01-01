@@ -47,7 +47,7 @@ impl Model for Glimmer {
     }
 
     fn rounds(&self) -> bool {
-        Glimmer::rounds(self)
+        Glimmer::rounds(self) || self.writes_short()
     }
 
     fn has_head(&self) -> bool {

@@ -46,6 +46,7 @@ export function reader(log, effort, take = null) {
         [/writing with the head: at most (\d+) drafts a pass|^\s*drafting head: at most (\d+) tokens a pass/, m => { s.head = `on, up to ${m[1] ?? m[2]} drafts a pass`; }],
         [/^\s*KEYHOLE_IQ4:/, () => { n.lean = true; }],
         [/^\s*long prompts are read in (?:16|8) bits/, () => { n.fast = true; }], // Faster reading, on a card that can (engine/src/cli/chat.rs); in 8 bits, Muse Glimmer's on any other (glimmer.rs)
+        [/^\s*replies are written in 16 bits/, () => { n.short = true; }], // and Muse Glimmer's replies with it, where the card does that
         [/^KEYHOLE_LORA: \d+ tensors merged from (.+?): ranks? /, m => { n.lora = m[1].split(/[\\/]/).pop().replace(/\.gguf$/i, ""); }],
         // The drafting head a start chose with --mtp or --no-mtp (engine/src/qwen4/mtp.rs): its mode, its file and packing;
         // off; or why it writes without one, which is a note too.
@@ -150,9 +151,9 @@ export function reader(log, effort, take = null) {
         },
         view() {
             const share = i => Math.round(n.tiers[i] / n.told);
-            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? ", faster reading" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && (s.load?.blocks ? `draft model ${s.head}` : `MTP ${s.head}`), `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
+            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? `, faster reading${n.short ? " and writing" : ""}` : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && (s.load?.blocks ? `draft model ${s.head}` : `MTP ${s.head}`), `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
             // counts: the rows' figures as numbers, for the side bar's panel to say them short
-            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean, fast: n.fast,
+            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean, fast: n.fast, short: n.short,
                 head: s.head, lora: n.lora, mtp: n.mtp, ple: n.ple, repacked: n.repacked, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, speeds: n.speeds,
                 session: n.wrote ? n.written / n.wrote : null, read: n.read ? n.run / n.read : null, lastRead: s.readRate ?? null, peakRead: n.peakRead || null, peakWrite: n.peakWrite || null, perPass: n.passes ? n.drafted / n.passes : null, keptShare: n.made ? n.held / n.made : null,
                 lastWrite: n.lastWrite, kinds: { session: n.kinds.map(([tokens, seconds]) => (seconds > 0 ? tokens / seconds : null)), last: [...n.kindLast], best: n.kindBest.map(v => v || null) },

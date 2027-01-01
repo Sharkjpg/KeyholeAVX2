@@ -10,12 +10,12 @@ const bare = name => String(name).toLowerCase().replace(/\((tm|r)\)/g, " ").repl
 const same = (row, pc) => !!pc?.gpu && !!pc.cpu && bare(row.card) === bare(pc.gpu.name) && `${pc.cpu.name} `.includes(`${row.cpu} `) && Math.abs(pc.ram / GIB - row.ram) <= row.ram / 8;
 
 /** The cards measured with the file of `word`, the fastest writer first, as { card, writes, reads }; `own` marks a PC with this one's parts, which this
- *  PC's own numbers take the place of. With `fast` (this PC reads with Faster reading) `reads` is with it where the card was measured so, and `plain` marks one
- *  that can read so and was measured without. None for a file that nobody's numbers are known of. */
+ *  PC's own numbers take the place of. With `fast` (this PC reads with Faster reading) `reads` is with it where the card was measured so, and so is `writes` where the model's replies
+ *  go faster with it; `plain` marks one that can read so and was measured without. None for a file that nobody's numbers are known of. */
 export function cardsOf(word, pc, fast = false) {
     const reference = NUMBERS.files[word], rows = Object.entries(CARDS.cards).flatMap(([list, all]) => all.filter(row => (row.word ?? list) === word));
     if (!rows.length && reference) rows.push(Object.values(CARDS.cards).flat().find(row => row.reference));
-    const known = row => (row.reference ? { ...row, writes: reference.writing, reads: reference.long, ...(reference.faster ? { faster: reference.faster.long } : { plain: true }) } : row);
-    return rows.map(known).map(row => ({ card: row.card, writes: row.writes, reads: fast ? row.faster ?? row.reads : row.reads, ...(fast && row.plain && { plain: true }), ...(same(row, pc) && { own: true }) }))
+    const known = row => (row.reference ? { ...row, writes: reference.writing, reads: reference.long, ...(reference.faster ? { faster: reference.faster.long, quick: reference.faster.writing } : { plain: true }) } : row);
+    return rows.map(known).map(row => ({ card: row.card, writes: fast ? row.quick ?? row.writes : row.writes, reads: fast ? row.faster ?? row.reads : row.reads, ...(fast && row.plain && { plain: true }), ...(same(row, pc) && { own: true }) }))
         .sort((a, b) => b.writes - a.writes);
 }
