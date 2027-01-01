@@ -66,6 +66,7 @@ pub(super) fn verdict(model: &Path, lists: &[String], does: Does, args: &[String
         top: None,
         head: None, // its products are of the model's sizes, or keep their defaults
         list: None,
+        ways: None,
         shapes: Some([Shapes::default(), over]),
     };
     let mut m = nemo::open(model, &keyhole_engine::sources::read_model(model)?, &Trace::read(&warm)?, how)?;

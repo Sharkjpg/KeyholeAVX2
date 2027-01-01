@@ -275,6 +275,18 @@ impl Exec for Card {
         self.finish(encoder, outs)
     }
 
+    fn rest(&mut self) {
+        self.settle(0);
+        if let Some(making) = self.making.take() {
+            let _ = making.join(); // it has the card too
+        }
+        // The commands first, then the kernels that they name, which go with the card.
+        self.lately.clear();
+        self.ahead.clear();
+        self.reels.clear();
+        self.gpu.wait();
+    }
+
     fn gpu(&self) -> Option<&Gpu> {
         Some(&self.gpu)
     }

@@ -35,8 +35,24 @@ fn served_on(listener: TcpListener, format: Format, ctx: usize, set: impl FnOnce
     Served { at, script }
 }
 
+/// The tests' servers never end, and their models keep files and a device open: together more than the 1,024 files that a program on Linux may have
+/// open unless it asks for more.
+#[cfg(target_os = "linux")]
+fn many_files() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // Safety: plain calls with a struct of ours.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 /// The address of the server that `made` makes, in the thread that runs it.
 fn serves(listener: TcpListener, made: impl FnOnce() -> Server + Send + 'static) -> SocketAddr {
+    #[cfg(target_os = "linux")]
+    many_files();
     let door = Door::open(listener, String::new()).unwrap();
     let at = door.at;
     std::thread::spawn(move || made().run(door));

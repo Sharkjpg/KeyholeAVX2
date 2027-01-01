@@ -98,6 +98,9 @@ pub struct Opening {
     /// The head drafts among so many first tokens of the vocabulary, and among so many others that the text held last, for a check; None:
     /// `head::LIST` and `head::SEEN`.
     pub list: Option<[usize; 2]>,
+    /// A twin that is compared with a card step by step has the card's `Sizes::aside` and `Sizes::zeros`, which say what buffers and steps there are;
+    /// None: a load finds its own.
+    pub ways: Option<[bool; 2]>,
     /// The shapes of the products, and others whose kernels are made beside theirs (`Nemo::other_shapes`); None: what `tune` says for
     /// the card.
     pub shapes: Option<[Shapes; 2]>,

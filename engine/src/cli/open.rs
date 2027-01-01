@@ -123,7 +123,7 @@ pub fn open_model(model: &Path, g: &Gguf, warm: Option<&Trace>, vram_gb: f64, ra
         return Ok(Box::new(open_qwen(model, warm, vram_gb, ram_gb, ctx, loading)?));
     }
     let vram = if loading.twin && vram_gb.is_infinite() { TWIN } else { vram_gb };
-    let how = Opening { vram, ram: (ram_gb * 1e9) as usize, ctx, rows: nemo::RUN, logits: nemo::SHORT, twin: loading.twin, still: false, record: false, top: None, head: loading.head.0.map(|head| head.0), list: None, shapes: None };
+    let how = Opening { vram, ram: (ram_gb * 1e9) as usize, ctx, rows: nemo::RUN, logits: nemo::SHORT, twin: loading.twin, still: false, record: false, top: None, head: loading.head.0.map(|head| head.0), list: None, ways: None, shapes: None };
     Ok(Box::new(nemo::open(model, g, warm, how)?))
 }
 

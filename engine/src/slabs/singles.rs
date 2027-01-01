@@ -48,8 +48,9 @@ pub fn together(positions: usize) -> usize {
     if on() { positions.min(SIDE) } else { positions }
 }
 
-/// The statements by which a thread of `fix` leaves its four numbers `n`, the `quad`-th four of half-block `here` and the `row`-th of 16 positions.
-pub(super) const LEAVES: &str = "    let f = bitcast<vec4<u32>>(vec4<f32>(n));
+/// The statements by which a thread of `fix` leaves its four numbers `n`, the `quad`-th four of half-block `here` and the `row`-th of 16 positions. A 0 is
+/// written as such: Mesa's driver makes one rounding of the way to an integer and back, which leaves -0 for what lies between -0.5 and 0.
+pub(super) const LEAVES: &str = "    let f = select(bitcast<vec4<u32>>(vec4<f32>(n)), vec4<u32>(0u), n == vec4<i32>(0));
     let at = here + ((quad >> 3u) * 16u + row) * 32u + 4u * (quad & 7u);
     y[at] = f.x;
     y[at + 1u] = f.y;

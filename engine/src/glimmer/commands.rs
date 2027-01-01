@@ -502,7 +502,7 @@ fn close(words: &Words) -> io::Result<()> {
         rest(&mut model, &mut rows)?;
     }
     if words.0.iter().any(|a| a == "--writes") {
-        drop(model);
+        model.close(); // a card of 16 GB has no room for two
         model = words.written(least, Some(true))?;
     }
     let mut other = read(&mut model, true)?;

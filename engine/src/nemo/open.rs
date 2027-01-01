@@ -409,9 +409,9 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
         println!("{}", rounded::said(sixteen.is_some()));
     }
     let apart = card.as_ref().map(copies_apart);
-    let aside = apart.as_ref().map_or(cfg!(test), Result::is_ok);
     let shares = card.as_ref().is_some_and(products::shares);
-    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), zeros: (shares || how.twin) && without_zeros(), sixteen, list, seen, record: how.record };
+    let [aside, zeros] = how.ways.unwrap_or_else(|| [apart.as_ref().map_or(cfg!(test), Result::is_ok), (shares || how.twin) && without_zeros()]);
+    let mut sizes = Sizes { ctx, rows, long, long_from, scratch, direct, aside, round, chunk, logits: how.logits.min(long), experts: vec![], floats, shapes: Default::default(), zeros, sixteen, list, seen, record: how.record };
     let (shapes, beside, state) = match how.shapes {
         Some([shapes, beside]) => (shapes, Some(beside), State::None),
         None => tune::for_load(card.as_ref(), model_alone).map(|(shapes, state)| (shapes, None, state))?,
