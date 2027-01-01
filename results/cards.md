@@ -880,6 +880,8 @@ One byte is 3.4 times exact here, for 1.4 times on the RX 7900 GRE. Why was not 
 
 **NemoChonk-Nano's reads with inputs by tiles** (IQ3_XXS, `KEYHOLE_SPARE_GB=0.6 KEYHOLE_READ16=0|1 $E run $MN3 $F/nemo-warm-1200.bin $F/nemo-long-16k.bin --tokens 2 --ctx 32768 --ram-gb 9 --head $HN`, MN3 and HN the file and its head): 16,384 tokens at 1,056.5 and 1,051.8 tok/s exactly and at **2,352.5 and 2,354.6** in 16 bits, 2.2 times, in the order exact, 16, 16, exact, with the same 2 tokens behind them.
 Only 9 GB of experts lay in RAM, less than the app takes, and a third of the picks came from the drive both ways, so these are no speeds of the app's.
+By the app's Measure, with its own 20 GB of experts in RAM and Faster reading on, it writes at **117.3 tok/s** (2.28 tokens a pass) and reads the code prompt at **780.3**, the pieces of 300 at **369.7** and 16,384 tokens at **3,212.1**. Other programs held 4.0 GB of VRAM, so 3,769 experts lay there for the reference PC's 4,864.
+The processor computes 25.2% of the picks of a written token from RAM, which takes 5.2 of its 7.7 ms; the card takes 2.0, and the drive gives 0.3% of the picks. The load left the PC 1.2 GB of free RAM. Measured once, without a tune.
 Exactly, the gate of prompts read again (`again ... --ways 90,300,1100,2500 --times 2 --vram-gb 7`, here with `--ram-gb 9`) prints the reference PC's `3a86b0484ba4c9e9`. With `KEYHOLE_READ16=1` the 90 tokens, read exactly, keep their bits, and those of 300, 1,100 and 2,500 have other bits the second time. The gate is not meant for that switch; whether that is only an expert computed on the CPU one time and in 16 bits on the card the other was not looked into.
 
 **Qwen4-35B-A3B's UD-IQ4_XS** with Faster reading, by the app's Measure: writes at 248.9 tok/s, reads the code prompt at 1,276.6, the pieces of 300 at 1,458.2 and 16,384 tokens at 2,603.0, with 4,833 experts in VRAM beside 4.0 GB of other programs.
@@ -891,7 +893,7 @@ Exactly, the gate of prompts read again (`again ... --ways 90,300,1100,2500 --ti
 
 In one process the tests slow down until some fail that pass alone: each `Gpu` opened on Linux leaves its "vram held" thread, which reads every program's fdinfo once a second and never ends. 726 of them were counted. So 767 tests passed in one process, and the other 141, those that failed in it among them, were run in a process each.
 
-**Not checked:** Windows; a desktop that leaves IQ3_XXS all of its room at 32,768; NemoChonk-Nano at the app's share of RAM; its gates, whose check files were not made here.
+**Not checked:** Windows; a desktop that leaves IQ3_XXS all of its room at 32,768; NemoChonk-Nano's gates against the reference, whose check files were not made here.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
