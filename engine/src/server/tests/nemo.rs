@@ -256,7 +256,7 @@ fn opened(path: &Path, twin: bool, ctx: usize) -> Nemo {
     let warm = path.with_file_name("warm.bin");
     let picks: Vec<u8> = (0..4 * 9).map(|i| (i * 5 % 12) as u8).collect();
     Trace::write(&warm, 3, 3, 12, &picks).unwrap();
-    let how = Opening { vram: 0.0005, ram: 5 * 2 * 40_960, ctx, rows: if ctx > CTX { 512 } else { 48 }, logits: 4, twin, still: false, record: false, top: None, head: Some(path.with_file_name("head.gguf")).filter(|head| head.exists()), list: None, shapes: None };
+    let how = Opening { vram: 0.0005, ram: 5 * 2 * 40_960, ctx, rows: if ctx > CTX { 512 } else { 48 }, logits: 4, twin, still: false, record: false, top: None, head: Some(path.with_file_name("head.gguf")).filter(|head| head.exists()), list: None, ways: None, shapes: None };
     crate::nemo::open(path, &gguf::read(path).unwrap(), &Trace::read(&warm).unwrap(), how).unwrap()
 }
 

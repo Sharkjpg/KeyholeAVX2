@@ -96,6 +96,11 @@ impl Words<'_> {
 
     /// The model, with room for `ctx` positions, in runs of `rows` at most.
     fn open(&self, ctx: usize, rows: usize, record: bool, top: Option<usize>, twin: bool) -> io::Result<Nemo> {
+        self.open_as(ctx, rows, record, top, twin, None)
+    }
+
+    /// The same, with `Opening::ways`.
+    fn open_as(&self, ctx: usize, rows: usize, record: bool, top: Option<usize>, twin: bool, ways: Option<[bool; 2]>) -> io::Result<Nemo> {
         let (model, warm) = (self.path(1, "a model")?, Trace::read(self.path(2, "a warm-up file")?)?);
         let g = crate::sources::read_model(model)?;
         let how = Opening {
@@ -112,6 +117,7 @@ impl Words<'_> {
             head: self.word("--head")?.map(Into::into),
             // The reference drafts among the vocabulary's first alone.
             list: (self.0[0] == "drafting").then_some([super::head::LIST, 0]),
+            ways,
             shapes: None,
         };
         super::open(model, &g, &warm, how)
@@ -518,7 +524,10 @@ fn in_lockstep(words: &Words) -> io::Result<()> {
     let rows = batch.min(tokens.len());
     let top = words.count("--top-k")?;
     let mut card = words.open(tokens.len(), rows, false, top, false)?;
-    let mut twin = words.open(tokens.len(), rows, false, top, true)?;
+    let mut twin = words.open_as(tokens.len(), rows, false, top, true, Some([card.sizes.aside, card.sizes.zeros]))?;
+    if card.sizes != twin.sizes && card.in_vram() == twin.in_vram() {
+        return Err(wrong(format!("the card and the twin do not run the same steps: {:?}, and the twin {:?}", card.sizes, twin.sizes)));
+    }
     if card.sizes != twin.sizes || card.slot != twin.slot {
         return Err(wrong(format!("the card holds {} experts and the twin {}: --vram-gb has to be what both have room for", card.in_vram(), twin.in_vram())));
     }

@@ -101,7 +101,7 @@ impl Small {
 
 /// On the twin, with `slots` experts a stage in VRAM and `places` in RAM.
 fn how(slots: usize, places: usize) -> Opening {
-    Opening { vram: (3 * slots * EXPERT) as f64 / 1e9 + 1e-9, ram: places * PLACE, ctx: 160, rows: 160, logits: 160, twin: true, still: false, record: false, top: None, head: None, list: None, shapes: None }
+    Opening { vram: (3 * slots * EXPERT) as f64 / 1e9 + 1e-9, ram: places * PLACE, ctx: 160, rows: 160, logits: 160, twin: true, still: false, record: false, top: None, head: None, list: None, ways: None, shapes: None }
 }
 
 fn bits(v: &[f32]) -> Vec<u32> {

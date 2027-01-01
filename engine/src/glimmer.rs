@@ -79,6 +79,8 @@ trait Exec {
     fn timed(&mut self, _: &Plan) -> Vec<[u64; 2]> {
         vec![]
     }
+    /// Waits for all that is under way and lets go of what it recorded for later runs, so that it can be dropped (`Glimmer::close`).
+    fn rest(&mut self) {}
     /// The card it runs on.
     fn gpu(&self) -> Option<&crate::gpu::Gpu> {
         None
@@ -88,7 +90,7 @@ trait Exec {
 pub struct Glimmer {
     shape: Arc<Shape>,
     sizes: Sizes,
-    /// It lives as long as the program: dropped, it would take the kernels from under the commands recorded ahead (`card::Card`), which a
+    /// It lives as long as the program, unless `close` ends it: dropped as it stands, it would take the kernels from under the commands recorded ahead (`card::Card`), which a
     /// driver need not bear (`gpu::stop::leave`).
     exec: std::mem::ManuallyDrop<Box<dyn Exec>>,
     kernels: Kernels,
@@ -174,6 +176,13 @@ fn long_room(count: usize) -> usize {
 }
 
 impl Glimmer {
+    /// Gives the card's memory back, for another load in the same program. An engine that ends does without (`gpu::stop::leave`).
+    fn close(mut self) {
+        self.exec.rest();
+        // Safety: `self` ends here, and nothing else drops it.
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.exec) };
+    }
+
     pub fn shape(&self) -> &Shape {
         &self.shape
     }

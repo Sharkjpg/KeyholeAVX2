@@ -195,10 +195,13 @@ impl Held {
         let evicted = Arc::new(std::sync::atomic::AtomicU64::new(linux_evicted(&pci)));
         let held = Held { pci: pci.clone(), evicted: evicted.clone() };
         held.bytes()?;
+        // The thread ends within a second of `held`: `cargo test` opens hundreds of devices in one process.
+        let evicted = Arc::downgrade(&evicted);
         std::thread::Builder::new()
             .name("vram held".into())
             .spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(1));
+                let Some(evicted) = evicted.upgrade() else { return };
                 evicted.store(linux_evicted(&pci), std::sync::atomic::Ordering::Relaxed);
             })
             .ok()?;
