@@ -204,7 +204,8 @@ use keyhole_engine::gpu::Gpu;
 mod attn;
 #[cfg(windows)]
 mod attnparts;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod walk;
 #[cfg(windows)]
 mod bar;
@@ -474,6 +475,8 @@ fn main() {
         Some("search") => search::search(&args[1..]),
         Some("mma") if args.get(1).is_some_and(|a| a == "wide") => mma::wide(),
         Some("mma") if args.get(1).is_some_and(|a| a == "wide-alone") => mma::wide_alone(), // `mma wide`'s probe, in a process of its own
+        Some("halves") => halves::halves(&args[1..]),
+        Some("walk") => walk::walk(num(1, 2048), num(2, 5), args.get(3..).unwrap_or(&[])),
         Some("nemo") if args.get(1).is_some_and(|a| a == "token") => nemo_token::token(&args[2..]),
         _ => {
             eprintln!("usage on Linux: kbench nemo token [POS] [ROUNDS] [cpu=US] [rows=N] | card | mma wide | kqwide MODEL [ROUNDS] | reads MODEL [ROUNDS] | writes MODEL [HEAD] [ROUNDS] | search MODEL [HEAD] [ROUNDS] [neighbours]. The other benchmarks are Windows only yet: they use kernel32 and a completion port.");
