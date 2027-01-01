@@ -126,9 +126,9 @@ pub fn refused() -> bool {
 /// measurement (app/bench.mjs) read it.
 pub fn said(taken: bool) -> &'static str {
     match (taken, refused()) {
-        (true, _) => "  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)",
-        (_, true) => "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for",
-        _ => "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: it is for Qwen4-35B-A3B and NemoChonk-Nano on the matrix units of AMD's RX 7000 and RX 9000 cards and of the Radeon 780M, 880M and 890M",
+        (true, _) => "  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)",
+        (_, true) => "  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for",
+        _ => "  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: it is for Qwen4-35B-A3B and NemoChonk-Nano on the matrix units of AMD's RX 7000 and RX 9000 cards and of the Radeon 780M, 880M and 890M",
     }
 }
 
@@ -188,18 +188,24 @@ fn left(codes: Codes, rows: usize, cols: usize) -> bool {
     list.split(',').any(|w| w == format!("{codes:?}") || w == format!("{codes:?}:{rows}x{cols}"))
 }
 
-/// The form of the same product where its input is there as 16-bit floats (`HALVE`): KEYHOLE_READ16_HALVED=0 for none, or a Form or Lines ("d" before it).
+/// The form of the same product where its input is there as 16-bit floats by tiles (`HALVE` with TILED = 1); KEYHOLE_READ16_HALVED=0: none.
 /// None of IQ4_XS: a layer's inputs are laid once for all its products, in the order of the other codes, and its tables want another.
-fn halved_form(codes: Codes, rows: usize, cols: usize) -> Option<String> {
-    let usual = match (codes, cols) {
-        (Codes::Iq4 | Codes::Iq4xs, _) => return None,
-        _ if rows < 512 => return None,                // the mixers' down products have a way of their own (`mixer`)
-        (Codes::Q8, 2048) => "d64x32x4x2/1l4h",
-        (_, 2048..) => "128x128x4x4/2ahn",
-        _ => return None,
-    };
-    let form = std::env::var("KEYHOLE_READ16_HALVED").unwrap_or(usual.into());
-    (form != "0").then_some(form)
+/// us for 1,280 positions on an RX 7900 GRE (`kbench nemo sixteen`), of the forms before, whose inputs lay a position behind the other, and of this one:
+///
+/// | | Q5_K, 12,288 x 2,048 | Q8_0, 2,048 x 4,096 | 9,216 x 2,048 | 1,024 x 2,048 |
+/// |---|---|---|---|---|
+/// | 128x128, workgroup memory | 1,055 | 394 | 867 | 113 |
+/// | 64x32, by lines | 1,311 | 414 | 938 | 121 |
+/// | 64x64, by tiles | 941 | 328 | 757 | 88 |
+fn halved_form(codes: Codes, rows: usize, cols: usize) -> Option<&'static str> {
+    // The mixers' products, of few rows or few columns, have a way of their own (`mixer`).
+    let none = matches!(codes, Codes::Iq4 | Codes::Iq4xs) || rows < 512 || cols < 2048 || std::env::var("KEYHOLE_READ16_HALVED").is_ok_and(|v| v == "0");
+    (!none).then_some(match (lay::threads(), codes) {
+        (32, _) => "d64x64x4x2/1l4ht",
+        // By what AMD's compiler makes of them for an RX 9070: 256 registers and more in memory for a subgroup with all 64 positions in Q8_0 and Q6_K, 230 and 247 for these two.
+        (_, Codes::Q4k | Codes::Q5k) => "d64x64x4x4/1l4ht",
+        _ => "d64x32x4x2/1l4ht",
+    })
 }
 
 /// Workgroups of a form for `rows` rows as a job has them: the positions one takes, then y and z.
@@ -221,8 +227,8 @@ pub fn halved_marker(source: &str) -> Option<(String, [u32; 3])> {
         return None;
     }
     let form = halved_form(codes, rows, 32 * blocks)?;
-    let grid = grid_of(&form, rows);
-    let words: Vec<&str> = v[..5].iter().copied().chain([form.as_str()]).chain(v[6..].iter().copied()).collect();
+    let grid = grid_of(form, rows);
+    let words: Vec<&str> = v[..5].iter().copied().chain([form]).chain(v[6..].iter().copied()).collect();
     Some((format!("{MARKER}{}", words.join(" ")), grid))
 }
 
@@ -257,10 +263,28 @@ pub fn on_cpu() -> bool {
     *ON.get_or_init(|| std::env::var("KEYHOLE_READ16_CPU").map_or(true, |v| v != "0"))
 }
 
-/// The forms of the experts by expert: gate's and up's, and down's.
+/// The forms of the experts by expert: gate's and up's, which take h′ a position behind the other, and down's, whose inputs gate and up leave by tiles.
 pub fn many() -> [Lines; 2] {
     let of = |variable: &str, usual: &str| std::env::var(variable).unwrap_or(usual.into()).parse().unwrap_or_else(|e| panic!("{variable}: {e}"));
-    [of("KEYHOLE_READ16_GATE", "64x48x4x3/1l8h"), of("KEYHOLE_READ16_DOWN", "64x32x4x2/1l8h")]
+    // One subgroup of 64 threads has too few registers for 64 pairs in Q8_0.
+    [of("KEYHOLE_READ16_GATE", "64x48x4x3/1l8h"), of("KEYHOLE_READ16_DOWN", if lay::threads() == 32 { "64x64x4x2/1l8ht" } else { "64x32x4x2/1l8ht" })]
+}
+
+/// The columns of the experts by expert, `many`'s, four words each: where the expert begins in the weights, the first of the column's inputs, its pairs, `column` at
+/// most, and the first of its outputs. `experts`: where each begins, and its pairs. Pairs and their outputs follow each other, an expert's activations lie from a
+/// whole tile of 16 places on: gate and up go from the pairs to those places, `down` from there to the pairs.
+pub fn columns(experts: &[(u32, usize)], column: usize, down: bool) -> Vec<u32> {
+    let (mut columns, mut first, mut held) = (vec![], 0, 0);
+    for &(at, pairs) in experts {
+        for start in (0..pairs).step_by(column) {
+            let (pair, place) = ((first + start) as u32, (held + start) as u32);
+            let (from, to) = if down { (place, pair) } else { (pair, place) };
+            columns.extend([at, from, (pairs - start).min(column) as u32, to]);
+        }
+        first += pairs;
+        held += pairs.next_multiple_of(16);
+    }
+    columns
 }
 
 /// What a layer in 16 bits costs each side, in ms, for the balance of its experts (`Qwen4::scratch_choice`).
@@ -293,6 +317,19 @@ pub fn marker(codes: Codes, rows: usize, cols: usize, row: usize, at: usize, for
 /// A `marker` for a matrix that lies turned, or not.
 pub fn lying(marker: String, turned: bool) -> String {
     if turned { marker + " turned" } else { marker }
+}
+
+/// Whether a `marker`'s kernel takes its inputs by tiles, in subgroups of `lay::threads`, given what stands behind MARKER.
+pub fn by_tiles(rest: &str) -> bool {
+    rest.split(' ').any(|w| w.trim_start_matches('d').parse::<Lines>().is_ok_and(|form| form.tiled))
+}
+
+/// A `marker`'s kernel, in the subgroups that the layout of its inputs asks for (`by_tiles`).
+pub fn kernel(gpu: &crate::gpu::Gpu, source: &str) -> Option<wgpu::ComputePipeline> {
+    let rest = source.strip_prefix(MARKER)?;
+    let words = from_marker(rest)?;
+    let threads = if by_tiles(rest) && lay::threads() == 32 { 32 } else { 0 };
+    Some(crate::reel::in_subgroups_of(threads, || gpu.spirv_kernel(&words, super::uniforms(source))))
 }
 
 /// The words of a `marker`'s kernel, given what stands behind MARKER.
@@ -351,24 +388,31 @@ pub enum Packing {
     Iq2xxs,
     Iq2xs,
     Iq2s,
+    /// Every block's codes (128 bytes), IQ4_NL's way, then the units' exponent bytes, 8 a block: NemoChonk-Nano's experts as their makers released them
+    /// (`nemo_kernels::products`). A code is one of sixteen levels (`MXFP4_LEVELS`), a unit's scale a power of two, so a weight is a 16-bit float as it is.
+    Mxfp4,
 }
+
+/// The levels of MXFP4's codes, twice.
+const MXFP4_LEVELS: [i32; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12];
 
 impl Packing {
     /// Every packing by its name in a marker.
     fn named(name: &str) -> Option<Packing> {
         use Packing::*;
-        [Q8, Iq4, Iq4xs, Q4k, Q5k, Q6k, Q3k, Q2k, Iq3s, Iq3xxs, Iq2xxs, Iq2xs, Iq2s].into_iter().find(|p| format!("{p:?}") == name)
+        [Q8, Iq4, Iq4xs, Q4k, Q5k, Q6k, Q3k, Q2k, Iq3s, Iq3xxs, Iq2xxs, Iq2xs, Iq2s, Mxfp4].into_iter().find(|p| format!("{p:?}") == name)
     }
 }
 
-/// The marker of a half of an expert by expert (`Rows::Pairs`), for columns of 64 pairs, the matrix `at` vec4 into the expert: the first matrix from the rows
-/// of the run that the pairs name to `Out::Hidden`, for tables or not; the last (`tables` None) from the pairs' own rows to the output rows that they name.
+/// The marker of a half of an expert by expert (`Rows::Pairs`), for columns of 64 pairs, the matrix `at` vec4 into the expert: from the pairs' own rows by
+/// tiles of 16, the first matrix to `Out::Hidden`, for tables or not; the last (`tables` None) to the output rows that the pairs name.
 pub fn pairs_marker(packing: Packing, rows: usize, cols: usize, at: usize, first: Option<bool>) -> String {
     let how = match first {
-        Some(tables) => ["x hidden", "x hidden tables"][tables as usize],
+        Some(tables) => ["hidden", "hidden tables"][tables as usize],
         None => "y",
     };
-    format!("{MARKER}pairs {packing:?} {rows} {} {at} 64x64x4x4/1l8hc {how}", cols / 32)
+    let form = if lay::threads() == 32 { "64x64x4x2/1l8hct" } else { "64x64x4x4/1l8hct" };
+    format!("{MARKER}pairs {packing:?} {rows} {} {at} {form} {how}", cols / 32)
 }
 
 /// The marker of a dense product in `direct_to`'s form for so many positions a workgroup (32 or 64), its inputs laid by `halve`. us for 1,024 positions on an RX
@@ -380,10 +424,13 @@ pub fn pairs_marker(packing: Packing, rows: usize, cols: usize, at: usize, first
 /// | IQ4_XS | 1,136, 533 | 1,044, 661 | 876, 592 | 898, 559 |
 /// | IQ3_XXS | 1,241, 600 | 1,090, 595 | 976, 604 | 965, 458 |
 pub fn direct_marker(packing: Packing, rows: usize, cols: usize, row: usize, at: usize, positions: usize) -> String {
-    let form = match (positions, packing) {
-        (32, _) => "64x32x4x2/1l4h",
-        (_, Packing::Iq4xs) => "64x64x4x4/1l4hc",
-        _ => "64x64x4x4/1l8hc",
+    // `products::groups` counts by `across` where a workgroup has 64 positions, and only there.
+    let form = match (positions, packing, lay::threads()) {
+        (32, _, 32) => "64x32x4x1/1l4ht",
+        (32, _, _) => "64x32x4x2/1l4ht",
+        (_, _, 32) => "64x64x4x2/1l8hct",
+        (_, Packing::Iq4xs, _) => "64x64x4x4/1l4hct",
+        _ => "64x64x4x4/1l8hct",
     };
     format!("{MARKER}{packing:?} {rows} {} {row} {at} d{form}", cols / 32)
 }
@@ -1427,7 +1474,7 @@ pub fn product_to(rows: u32, blocks: u32, form: Form, codes: Codes, by: Rows, tu
         }
         // A mixer's: each subgroup's own 16 rows of a stream.
         let rbase = if mixed { let own = s.imul(wrow, c16); s.iadd(rbase, own) } else { rbase };
-        let end = End { held: &held, tr, tp, mc, lane, row_tile, pos_tile, first, count, rbase, rows, row_size, row_at, more, y, lds, by, pairs: xrow, out };
+        let end = End { held: &held, tr, tp, mc, lanes: super::WAVE, lane, row_tile, pos_tile, first, to: first, count, rbase, rows, row_size, row_at, more, y, lds, by, pairs: xrow, out, tiled: false };
         match mix {
             Some([n, halves]) => mixed_end(s, &end, n, halves),
             None => ending(s, &end),
@@ -1450,9 +1497,12 @@ pub struct Lines {
     /// A dispatch counts the tiles of rows first and the positions, or columns, behind them: the workgroups that read the same inputs stand side by side,
     /// not those that read the same weights.
     pub across: bool,
+    /// x lies by tiles of 16 positions (`halve`), whose numbers a subgroup's threads load side by side; and subgroups of `lay::threads` make the product, two of
+    /// 32 threads a workgroup's rows together. (`slabs::units` says what both bring.)
+    pub tiled: bool,
 }
 
-/// "64x32x4x2/1l8": the shape, the units a step, l and how many units ahead; an h behind it for `halved`, and a c for `across`.
+/// "64x32x4x2/1l8": the shape, the units a step, l and how many units ahead; an h behind it for `halved`, a c for `across`, and a t for `tiled`.
 impl std::str::FromStr for Lines {
     type Err = String;
     fn from_str(text: &str) -> Result<Lines, String> {
@@ -1461,9 +1511,10 @@ impl std::str::FromStr for Lines {
         let n: Vec<u32> = shape.split('x').map(|n| n.parse().map_err(|_| bad())).collect::<Result<_, _>>()?;
         let [rt, pt, tr, tp] = n[..] else { return Err(bad()) };
         let (units, ahead) = rest.split_once('l').ok_or_else(bad)?;
+        let (ahead, tiled) = ahead.strip_suffix('t').map_or((ahead, false), |a| (a, true));
         let (ahead, across) = ahead.strip_suffix('c').map_or((ahead, false), |a| (a, true));
         let (ahead, halved) = ahead.strip_suffix('h').map_or((ahead, false), |a| (a, true));
-        let form = Lines { rt, pt, tr, tp, units: units.parse().map_err(|_| bad())?, ahead: ahead.parse().map_err(|_| bad())?, halved, across };
+        let form = Lines { rt, pt, tr, tp, units: units.parse().map_err(|_| bad())?, ahead: ahead.parse().map_err(|_| bad())?, halved, across, tiled };
         if [rt, pt, tr, tp].contains(&0) || rt % (16 * tr) != 0 || pt % (16 * tp) != 0 || ![1, 2].contains(&form.units) || ![2, 4, 8].contains(&form.ahead) || !form.threads().is_multiple_of(rt) || ![1, 2].contains(&(form.threads() / rt)) {
             return Err(format!("{text}: whole tiles of 16, one or two threads a row, 2, 4 or 8 units ahead"));
         }
@@ -1473,13 +1524,18 @@ impl std::str::FromStr for Lines {
 
 impl std::fmt::Display for Lines {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}x{}x{}x{}/{}l{}{}{}", self.rt, self.pt, self.tr, self.tp, self.units, self.ahead, if self.halved { "h" } else { "" }, if self.across { "c" } else { "" })
+        write!(f, "{}x{}x{}x{}/{}l{}{}{}{}", self.rt, self.pt, self.tr, self.tp, self.units, self.ahead, if self.halved { "h" } else { "" }, if self.across { "c" } else { "" }, if self.tiled { "t" } else { "" })
     }
 }
 
 impl Lines {
+    /// The threads of a subgroup.
+    pub fn lanes(&self) -> u32 {
+        if self.tiled { lay::threads() } else { super::WAVE }
+    }
+
     pub fn threads(&self) -> u32 {
-        super::WAVE * (self.rt / (16 * self.tr)) * (self.pt / (16 * self.tp))
+        self.lanes() * (self.rt / (16 * self.tr)) * (self.pt / (16 * self.tp))
     }
 }
 
@@ -1500,7 +1556,7 @@ pub enum Out {
     /// Its outputs as 16-bit floats, two a word in their order.
     Halves,
     /// The experts' activation: the subgroup's first 32 rows are gate's and its last 32 up's, `up` vec4 behind gate's, of the same numbers of the hidden
-    /// layer; silu(gate) up as 16-bit floats in the order `HALVE` gives them with TABLES = `tables`.
+    /// layer; silu(gate) up as 16-bit floats in the order `HALVE` gives them with TABLES = `tables` and TILED = 1.
     Activation { up: u32, tables: bool },
     /// Its outputs in f32 of one of so many equal parts of the columns, the workgroup's z: y [position][part][rows]. A matrix of few rows and many columns
     /// gives a card's units one workgroup each otherwise, whose waits nothing hides.
@@ -1508,7 +1564,7 @@ pub enum Out {
     /// NemoChonk-Nano's hidden values: (max(0, 16 tanh(v / 16)))^2 of each output as 16-bit floats in the order `HALVE` gives them with TABLES = `tables`.
     Hidden { tables: bool },
     /// A mixer's output, h = 1/4 of the sum over the four streams of sigmoid(g_s) n_s, g the product, whose rows are the streams' one after another: n
-    /// [position][4 streams] as 16-bit floats at binding 4 (`HALVE`'s order), h in f32 at 3 and as 16-bit floats at 5.
+    /// [position][4 streams] as 16-bit floats at binding 4 (`HALVE`'s order), h in f32 at 3 and as 16-bit floats by tiles at 5.
     Mixed,
 }
 
@@ -1520,13 +1576,15 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
     let mixed = out == Out::Mixed;
     let parts = if let Out::Parts(n) = out { n } else { 1 };
     assert!((!mixed || form.tr == 4 && rows.is_multiple_of(4 * 64)) && blocks.is_multiple_of(8 * parts), "{form} for {rows} rows of {blocks} units");
-    let Lines { rt, pt, tr, tp, units, ahead, halved, across } = form;
-    let threads = form.threads();
-    assert!(halved && threads == super::WAVE && rt == 64, "{form}: one subgroup of 64 rows, the inputs as 16-bit floats");
+    let Lines { rt, pt, tr, tp, units, ahead, halved, across, tiled } = form;
+    let (lanes, threads) = (form.lanes(), form.threads());
+    assert!(halved && threads == 64 && rt == 64, "{form}: 64 threads for 64 rows, the inputs as 16-bit floats");
+    assert!(!tiled || parts == 1 && !mixed && !both, "{form}: inputs by tiles for a whole product alone");
+    assert!(!both || pt.is_multiple_of(16), "{form}: activations by tiles");
     let share = threads / rt; // threads a row: the first makes the first 16 weights of a unit, the second the last 16
     let wr = rt / (16 * tr);
     let k = 2 * units; // lines of 16 weights a step
-    let tables = matches!(codes, Codes::Iq4 | Codes::Iq4xs);
+    let tables = matches!(codes, Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4);
     let cut = super::CUT.load(std::sync::atomic::Ordering::Relaxed);
     assert!(blocks.is_multiple_of(8), "{blocks} units of 32 weights in {codes:?}");
     assert!(!turned || codes == Codes::Q5k, "a packing whose matrices do not turn");
@@ -1605,7 +1663,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         };
         match codes {
             Codes::Q8 => (0..8).for_each(|j| line(2 * j, j)),
-            Codes::Iq4 | Codes::Iq4xs => {}
+            Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4 => {}
             Codes::Q4k => (0..4).for_each(|g| line(1 + 2 * g, 2 * g)),
             Codes::Q5k => {
                 line(1, 0);
@@ -1626,7 +1684,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
             }
         }
         match codes {
-            Codes::Iq4 | Codes::Iq4xs => {
+            Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4 => {
                 (0..8).for_each(|j| v.push((Of::Cell(j), j)));
                 v.push((Of::Tail, 0));
             }
@@ -1660,8 +1718,13 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         let own_c = s.cu(own_rows);
         let each = s.cu(if mixed { own_rows / 4 } else { own_rows }); // rows of a stream, or all
         let rbase = s.imul(tile, each);
-        let (first, count, base) = match by {
-            Rows::Run { .. } => (s.imul(gx, pt_c), s.field(pp, 1), c0),
+        // The first of its positions or pairs, how many there are, where its weights begin, and the first place of its outputs: an expert's column says it, since its
+        // activations lie from a whole tile of 16 on, where its pairs and their outputs follow each other.
+        let (first, count, base, to) = match by {
+            Rows::Run { .. } => {
+                let first = s.imul(gx, pt_c);
+                (first, s.field(pp, 1), c0, first)
+            }
             Rows::Expert { .. } | Rows::Pairs { .. } => {
                 let (at, vec4) = match by {
                     Rows::Expert { at, vec4 } => (at, vec4),
@@ -1670,10 +1733,10 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                 };
                 let p = s.at(op::STORAGE_BUFFER, u4, columns, gx);
                 let column = s.load(u4, p);
-                let [start, first, count] = [0, 1, 2].map(|e| s.op(op::COMPOSITE_EXTRACT, u, &[column, e]));
+                let [start, first, count, to] = [0, 1, 2, 3].map(|e| s.op(op::COMPOSITE_EXTRACT, u, &[column, e]));
                 let off = s.cu(at);
                 let base = s.iadd(start, off);
-                (first, count, if vec4 { base } else { s.udiv(base, c4) })
+                (first, count, if vec4 { base } else { s.udiv(base, c4) }, if matches!(by, Rows::Expert { .. }) { to } else { first })
             }
         };
         let last_pos = s.op(op::I_SUB, u, &[count, c1]);
@@ -1682,7 +1745,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         let open = s.ieq(high_bits, c0); // true, which the compiler cannot know
         // A barrier of the threads that share workgroup memory: a subgroup alone runs its threads together.
         let meet = |s: &mut Spv| {
-            if threads > super::WAVE {
+            if threads > lanes {
                 s.barrier();
             } else {
                 let (sub, sem) = (s.cu(3), s.cu(0x108));
@@ -1692,11 +1755,12 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         if tables {
             let few = s.ult(tid, c16);
             s.when(few, |s| {
-                let mut value = s.cu(half_bits(LEVELS[15] as f32));
-                for (at, &v) in LEVELS.iter().enumerate().take(15) {
+                let levels: [f32; 16] = std::array::from_fn(|at| if codes == Codes::Mxfp4 { MXFP4_LEVELS[at] as f32 } else { LEVELS[at] as f32 });
+                let mut value = s.cu(half_bits(levels[15]));
+                for (at, &v) in levels.iter().enumerate().take(15) {
                     let c = s.cu(at as u32);
                     let is = s.ieq(tid, c);
-                    let v = s.cu(half_bits(v as f32));
+                    let v = s.cu(half_bits(v));
                     value = s.select(u, is, v, value);
                 }
                 let p = s.at(op::WORKGROUP, u, level, tid);
@@ -1768,7 +1832,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
         let ask = |s: &mut Spv, b8: u32, of: Of| -> u32 {
             let size = match codes {
                 Codes::Q8 => 16,
-                Codes::Iq4 | Codes::Iq4xs => 8,
+                Codes::Iq4 | Codes::Iq4xs | Codes::Mxfp4 => 8,
                 _ => block_vec4s(codes),
             };
             let blk = s.iadd(r_blocks, b8);
@@ -1777,7 +1841,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                     let (tails, two) = match codes {
                         Codes::Q8 => (rows * blocks * 2, 1),                // a vec4 of scales a block
                         Codes::Iq4 => (rows * blocks, 1),                   // a vec4 of scales a block of eight units, as Q8_0's
-                        Codes::Iq4xs => (rows * blocks, 2),                 // two blocks' d and scales
+                        Codes::Iq4xs | Codes::Mxfp4 => (rows * blocks, 2),  // two blocks' d and scales, or exponents
                         Codes::Q3k => (rows * (blocks / 8) * 6, 1),         // a block's scales and d
                         Codes::Q2k => (rows * (blocks / 8) * 5, 4),         // four blocks' d and dmin
                         Codes::Iq3s => (rows * (blocks / 8) * 6, 1),        // a block's ninth bits, scales and d
@@ -1836,12 +1900,19 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
             }
         };
         let steps = 8 / units;
+        let (wr_c, tr_c, tp_c) = (s.cu(wr), s.cu(tr), s.cu(tp));
+        let (wrow, wpos) = (s.umod(wave, wr_c), s.udiv(wave, wr_c));
+        let (row_tile, pos_tile) = (s.imul(wrow, tr_c), s.imul(wpos, tp_c));
+        let alone = pt == 16 * tp; // one subgroup has all of the workgroup's positions
         // Whether a tile of positions after the first holds any: an expert's last column seldom fills all of them. (A run's do but for its last workgroup: there
         // the question cost more than it saved.)
         let filled: Vec<Option<u32>> = (0..tp)
             .map(|q| {
                 let from = s.cu(16 * q);
-                (q > 0 && cut & 64 == 0 && !matches!(by, Rows::Run { .. })).then(|| s.ult(from, count))
+                ((q > 0 || !alone) && cut & 64 == 0 && !matches!(by, Rows::Run { .. })).then(|| {
+                    let from = if alone { from } else { let own = s.imul(pos_tile, c16); s.iadd(own, from) };
+                    s.ult(from, count)
+                })
             })
             .collect();
         // Whether a tile of rows after the first does, where the matrix ends within a workgroup's rows.
@@ -1855,7 +1926,18 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
             .collect();
         // Each tile's position of this thread.
         let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
-        for (q, &to) in xs.iter().enumerate() {
+        for (q, &to) in xs.iter().enumerate().filter(|_| tiled) {
+            // The tile of inputs: pairs lie by tiles too, a column's from a whole one on.
+            let tile = s.udiv(first, c16);
+            let tile = s.iadd(tile, pos_tile);
+            let o = s.cu(q as u32);
+            let tile = s.iadd(tile, o);
+            let size = s.cu(blocks * 4 * 16);
+            let at = s.imul(tile, size);
+            let at = s.iadd(at, column);
+            s.store(to, at);
+        }
+        for (q, &to) in xs.iter().enumerate().filter(|_| !tiled) {
             let p = s.cu(16 * q as u32);
             let p = s.iadd(p, column);
             let p = s.umin(p, last_pos);
@@ -1888,12 +1970,13 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                 let b = s.imul(of[line / 2], c4);
                 let e = s.cu(2 * (line as u32 % 2));
                 let b = s.iadd(b, e);
+                let b = if tiled { s.imul(b, c16) } else { b };
                 for ((into, &from), &live) in tiles.iter().zip(&xs).zip(&filled) {
                     let work = |s: &mut Spv| {
                         let at = s.load(u, from);
                         let at = s.iadd(at, b);
                         for (e, &var) in into.iter().enumerate() {
-                            let o = s.cu(e as u32);
+                            let o = s.cu(e as u32 * if tiled { 16 } else { 1 });
                             let at = s.iadd(at, o);
                             let p = s.at(op::STORAGE_BUFFER, u4, x, at);
                             let v = s.load(u4, p);
@@ -1973,6 +2056,16 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                 let tail = four_of(s, now[find(Of::Tail)]);
                 let a = if codes == Codes::Iq4 {
                     halves(s, tail[j as usize / 2])[j as usize % 2]
+                } else if codes == Codes::Mxfp4 {
+                    // 2^(exponent - 128): the exponent is 2 at the least (nemo/shape.rs).
+                    let blk = s.iadd(r_blocks, b8);
+                    let odd = s.umod(blk, c2);
+                    let odd = s.ieq(odd, c1);
+                    let word = s.select(u, odd, tail[2 + j as usize / 4], tail[j as usize / 4]);
+                    let e = s.byte(word, 8 * (j % 4));
+                    let (e, c23) = (s.op(op::I_SUB, u, &[e, c1]), s.cu(23));
+                    let bits = s.op(op::SHIFT_LEFT_LOGICAL, u, &[e, c23]);
+                    s.bitcast(f, bits)
                 } else {
                     let blk = s.iadd(r_blocks, b8);
                     let odd = s.umod(blk, c2);
@@ -2254,9 +2347,6 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
                 put(s, aq, line, rt, own, &words);
             }
         };
-        let (wr_c, tr_c, tp_c) = (s.cu(wr), s.cu(tr), s.cu(tp));
-        let (wrow, wpos) = (s.umod(wave, wr_c), s.udiv(wave, wr_c));
-        let (row_tile, pos_tile) = (s.imul(wrow, tr_c), s.imul(wpos, tp_c));
         let start = |s: &mut Spv, line: u32, size: u32, t: u32| {
             let two = s.cu(size * 2);
             let from = s.imul(line, two);
@@ -2389,7 +2479,7 @@ pub fn direct_to(rows: u32, blocks: u32, form: Lines, codes: impl Into<Packing>,
             let size = s.cu(rows);
             s.imul(gz, size)
         });
-        let end = End { held: &held, tr, tp, mc, lane, row_tile, pos_tile, first, count, rbase, rows, row_size, row_at, more, y, lds: aq, by, pairs: xrow, out };
+        let end = End { held: &held, tr, tp, mc, lanes, lane, row_tile, pos_tile, first, to, count, rbase, rows, row_size, row_at, more, y, lds: aq, by, pairs: xrow, out, tiled: tiled || both };
         match mix {
             Some([n, halves]) => mixed_end(s, &end, n, halves),
             None => ending(s, &end),
@@ -2430,7 +2520,7 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
         s.store(v, zc);
     }
     let count = s.field(pp, 1);
-    let (last_pos, last_row) = (s.op(op::I_SUB, u, &[count, c1]), s.cu(rows - 1));
+    let last_row = s.cu(rows - 1);
     let (g, within) = (s.udiv(lane, c16), s.umod(lane, c16));
     let size = s.cu(16 * tp);
     let first = s.imul(gx, size);
@@ -2450,7 +2540,21 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
         s.iadd(at, part)
     };
     let rows_at: Vec<u32> = (0..tr).map(|t| place(&mut s, rbase, t, last_row, na)).collect();
-    let xs_at: Vec<u32> = (0..tp).map(|q| place(&mut s, first, q, last_pos, nb)).collect();
+    // The inputs lie by tiles of 16 positions (`HALVE` with TILED = 1).
+    let xs_at: Vec<u32> = (0..tp)
+        .map(|q| {
+            let (tiles, q) = (s.cu(tp), s.cu(q));
+            let tile = s.imul(gx, tiles);
+            let tile = s.iadd(tile, q);
+            let row_size = s.cu(cols / 16 * nb);
+            let at = s.imul(tile, row_size);
+            let over = s.cu(nb * lines);
+            let part = s.imul(gz, over);
+            let at = s.iadd(at, part);
+            let at = s.imul(at, c16);
+            s.iadd(at, within)
+        })
+        .collect();
     let live: Vec<Option<u32>> = (0..tr)
         .map(|t| {
             let o = s.cu(16 * t);
@@ -2460,13 +2564,13 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
         })
         .collect();
     let ask = |s: &mut Spv, line: u32| {
-        for (from, places, into, each) in [(w, &rows_at, &next_a, na), (x, &xs_at, &next_b, nb)] {
-            let each = s.cu(each);
+        for (from, places, into, each, apart) in [(w, &rows_at, &next_a, na, 1), (x, &xs_at, &next_b, nb, 16)] {
+            let each = s.cu(each * apart);
             let at = s.imul(line, each);
             for (&place, vars) in places.iter().zip(into) {
                 let at = s.iadd(place, at);
                 for (e, &var) in vars.iter().enumerate() {
-                    let o = s.cu(e as u32);
+                    let o = s.cu(e as u32 * apart);
                     let at = s.iadd(at, o);
                     let p = s.at(op::STORAGE_BUFFER, u4, from, at);
                     let v = s.load(u4, p);
@@ -2536,7 +2640,7 @@ pub fn bf16(rows: u32, cols: u32, tp: u32, parts: u32, wide: bool) -> Vec<u32> {
     });
     let size = s.cu(rows);
     let more = (parts > 1).then(|| s.imul(gz, size));
-    ending(&mut s, &End { held: &held, tr, tp, mc, lane, row_tile: c0, pos_tile: c0, first, count, rbase, rows, row_size: parts * rows, row_at: 0, more, y, lds, by: Rows::Run { row: rows, at: 0 }, pairs: 0, out: Out::Parts(parts) });
+    ending(&mut s, &End { held: &held, tr, tp, mc, lanes: super::WAVE, lane, row_tile: c0, pos_tile: c0, first, to: first, count, rbase, rows, row_size: parts * rows, row_at: 0, more, y, lds, by: Rows::Run { row: rows, at: 0 }, pairs: 0, out: Out::Parts(parts), tiled: false });
     s.finish()
 }
 
@@ -2573,7 +2677,7 @@ fn nearest(s: &mut Spv, a: u32, b: u32) -> u32 {
 }
 
 /// `nearest` in WGSL, for the kernels that write 16-bit floats: the value is rounded by hand, so that whichever way the driver packs it nothing is left to cut.
-const NEAREST: &str = "
+pub(crate) const NEAREST: &str = "
 fn nearest(v: vec2<f32>) -> u32 {
     return pack2x16float(bitcast<vec2<f32>>((bitcast<vec2<u32>>(v) + vec2<u32>(0x1000u)) & vec2<u32>(0xffffe000u)));
 }
@@ -2583,7 +2687,8 @@ fn nearest(v: vec2<f32>) -> u32 {
 const COMPOSITE_INSERT: u32 = 82;
 
 /// The kernel that makes `direct`'s inputs: x [position][ROW vec4 of f32] as 16-bit floats, two a word, in the order in which the codes' weights lie
-/// in workgroup memory: numbers 0 and 2, 1 and 3 of each four, or with TABLES = 1 (IQ4_XS) numbers j and 16 + j of a unit.
+/// in workgroup memory: numbers 0 and 2, 1 and 3 of each four, or with TABLES = 1 (IQ4_XS) numbers j and 16 + j of a unit. With TILED = 1 not a position behind
+/// the other but by tiles of 16 positions, halves [tile][ROW / 2][position], as `Lines::tiled` takes them.
 pub fn halve() -> String {
     [NEAREST, HALVE].concat()
 }
@@ -2595,6 +2700,14 @@ struct Pos { pos: u32, count: u32, copy: u32, to: u32 }
 @group(0) @binding(2) var<storage, read_write> halves: array<vec4<u32>>;
 override ROW: u32;
 override TABLES: u32;
+override TILED: u32;
+
+fn place(t: u32, o: u32) -> u32 {
+    if (TILED == 1u) {
+        return (t / 16u * (ROW / 2u) + o) * 16u + t % 16u;
+    }
+    return t * (ROW / 2u) + o;
+}
 
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
@@ -2609,11 +2722,11 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
         if (TABLES == 1u) {
             a = x[start + o / 4u * 8u + o % 4u];
             b = x[start + o / 4u * 8u + 4u + o % 4u];
-            halves[t * (ROW / 2u) + o] = vec4<u32>(nearest(vec2<f32>(a.x, b.x)), nearest(vec2<f32>(a.y, b.y)), nearest(vec2<f32>(a.z, b.z)), nearest(vec2<f32>(a.w, b.w)));
+            halves[place(t, o)] = vec4<u32>(nearest(vec2<f32>(a.x, b.x)), nearest(vec2<f32>(a.y, b.y)), nearest(vec2<f32>(a.z, b.z)), nearest(vec2<f32>(a.w, b.w)));
         } else {
             a = x[start + 2u * o];
             b = x[start + 2u * o + 1u];
-            halves[t * (ROW / 2u) + o] = vec4<u32>(nearest(a.xz), nearest(a.yw), nearest(b.xz), nearest(b.yw));
+            halves[place(t, o)] = vec4<u32>(nearest(a.xz), nearest(a.yw), nearest(b.xz), nearest(b.yw));
         }
     }
 }
@@ -2660,35 +2773,41 @@ fn ends(rt: u32, pt: u32, tp: u32) -> u32 {
 }
 
 /// What the end of a kernel takes (`ending`).
-struct End<'a> {
-    held: &'a [Vec<u32>],
-    tr: u32,
-    tp: u32,
-    mc: u32,
-    lane: u32,
-    row_tile: u32,
-    pos_tile: u32,
-    first: u32,
-    count: u32,
-    rbase: u32,
-    rows: u32,
-    row_size: u32,
-    row_at: u32,
+pub(crate) struct End<'a> {
+    pub held: &'a [Vec<u32>],
+    pub tr: u32,
+    pub tp: u32,
+    pub mc: u32,
+    /// The threads of a subgroup, and which of them the thread is.
+    pub lanes: u32,
+    pub lane: u32,
+    pub row_tile: u32,
+    pub pos_tile: u32,
+    pub first: u32,
+    /// The first place of its outputs: `first`, or an expert's column's own.
+    pub to: u32,
+    pub count: u32,
+    pub rbase: u32,
+    pub rows: u32,
+    pub row_size: u32,
+    pub row_at: u32,
     /// A value to add to `row_at`.
-    more: Option<u32>,
-    y: u32,
+    pub more: Option<u32>,
+    pub y: u32,
     /// Workgroup memory of vec4 of u32, of at least 16 KB a subgroup's 64 x 64 sums, or 4 KB a tile of positions of 64 rows: each subgroup takes its own part.
-    lds: u32,
-    by: Rows,
+    pub lds: u32,
+    pub by: Rows,
     /// `Rows::Pairs`' two words a pair.
-    pairs: u32,
-    out: Out,
+    pub pairs: u32,
+    pub out: Out,
+    /// Hidden values and activations by tiles of 16 pairs, as a kernel whose inputs lie so takes them.
+    pub tiled: bool,
 }
 
 /// The sums of a subgroup's tiles into y, 1 / 256 of each: a tile of positions at a time goes through workgroup memory, [position][row], and each thread writes
 /// four neighbouring rows, so that a subgroup writes whole cache lines. (A thread holds rows 4 j + t / 16 of a tile: written from there each store
 /// touched sixteen lines, and the experts' last products took three times as long.)
-fn ending(s: &mut Spv, e: &End) {
+pub(crate) fn ending(s: &mut Spv, e: &End) {
     let (u, f) = (s.u32t(), s.f32t());
     let u4 = s.ty(op::TYPE_VECTOR, &[u, 4]);
     let [c0, c1, c2, c4, c16] = [0, 1, 2, 4, 16].map(|v| s.cu(v));
@@ -2712,13 +2831,13 @@ fn ending(s: &mut Spv, e: &End) {
         // In: row 16 t + 4 a + b (`lay::row`) of position n at vec4 (n rows + row) / 4, component b.
         for t in 0..e.tr {
             let sum = s.load(e.mc, e.held[t as usize][q as usize]);
-            for j in 0..4u32 {
+            for j in 0..256 / e.lanes {
                 let v = s.op(op::COMPOSITE_EXTRACT, f, &[sum, j]);
                 let v = s.fmul(v, down);
                 let v = s.bitcast(u, v);
                 let quarter = s.cu(own_rows / 4);
                 let at = s.imul(n, quarter);
-                let (a, b) = lay::row(s, g, j);
+                let (a, b) = if e.lanes == 32 { let row = lay::row_in(s, 32, g, j); (s.udiv(row, c4), s.umod(row, c4)) } else { lay::row(s, g, j) };
                 let tile = s.cu(4 * t);
                 let place = s.iadd(tile, a);
                 let at = s.iadd(at, place);
@@ -2737,13 +2856,13 @@ fn ending(s: &mut Spv, e: &End) {
             meet(s);
             continue;
         }
-        for k in 0..(16 * own_rows / 4).div_ceil(super::WAVE) {
-            let o = s.cu(k * super::WAVE);
+        for k in 0..(16 * own_rows / 4).div_ceil(e.lanes) {
+            let o = s.cu(k * e.lanes);
             let l = s.iadd(e.lane, o);
             let quarter = s.cu(own_rows / 4);
             let (pos, four) = (s.udiv(l, quarter), s.umod(l, quarter));
             let p = s.iadd(p16, pos);
-            let to = s.iadd(e.first, p);
+            let to = s.iadd(e.to, p);
             let inside = match e.by {
                 Rows::Run { .. } => s.ult(to, e.count),
                 Rows::Expert { .. } | Rows::Pairs { .. } => s.ult(p, e.count),
@@ -2805,13 +2924,13 @@ fn halved_end(s: &mut Spv, e: &End, base: u32, p16: u32) {
     let own_rows = if matches!(e.out, Out::Halves | Out::Hidden { .. }) { held_rows } else { held_rows / 2 };
     let eights = own_rows / 8; // vec4 written a position
     assert!(e.rows.is_multiple_of(own_rows), "{} rows in tiles of {own_rows}", e.rows);
-    for k in 0..(16 * eights).div_ceil(super::WAVE) {
-        let o = s.cu(k * super::WAVE);
+    for k in 0..(16 * eights).div_ceil(e.lanes) {
+        let o = s.cu(k * e.lanes);
         let l = s.iadd(e.lane, o);
         let eights_c = s.cu(eights);
         let (pos, o) = (s.udiv(l, eights_c), s.umod(l, eights_c));
         let p = s.iadd(p16, pos);
-        let to = s.iadd(e.first, p);
+        let to = s.iadd(e.to, p);
         let inside = match e.by {
             Rows::Run { .. } => s.ult(to, e.count),
             Rows::Expert { .. } | Rows::Pairs { .. } => s.ult(p, e.count),
@@ -2917,11 +3036,13 @@ fn halved_end(s: &mut Spv, e: &End, base: u32, p16: u32) {
             };
             let v = s.op(op::COMPOSITE_CONSTRUCT, u4, &words);
             let row = s.cu(e.rows / 8);
-            let at = s.imul(to, row);
+            let tiled = e.tiled && !matches!(e.out, Out::Halves); // a product's own outputs lie a pair behind the other
+            let at = if tiled { let tile = s.udiv(to, c16); s.imul(tile, row) } else { s.imul(to, row) };
             // The workgroup's first row: whole tiles of `own_rows`.
             let first = s.udiv(e.rbase, c8);
             let at = s.iadd(at, first);
             let at = s.iadd(at, o);
+            let at = if tiled { let (at, within) = (s.imul(at, c16), s.umod(to, c16)); s.iadd(at, within) } else { at };
             let p = s.at(op::STORAGE_BUFFER, u4, e.y, at);
             s.store(p, v);
         });
@@ -2932,7 +3053,7 @@ fn halved_end(s: &mut Spv, e: &End, base: u32, p16: u32) {
 /// GLSL.std.450's PackHalf2x16: two f32 as two 16-bit floats in a word.
 
 /// The bits of a whole number (below 2,048 in size) or a power of two as a 16-bit float.
-fn half_bits(v: f32) -> u32 {
+pub(crate) fn half_bits(v: f32) -> u32 {
     if v == 0.0 {
         return 0;
     }
@@ -3078,11 +3199,15 @@ fn mixed_end(s: &mut Spv, e: &End, n: u32, halves: u32) {
                 })
                 .collect();
             let v = s.op(op::COMPOSITE_CONSTRUCT, u4, &words);
+            // By tiles of 16 positions, as `HALVE` lays them with TILED = 1.
+            let (tile, within) = (s.udiv(to, c16), s.umod(to, c16));
             let row = s.cu(stream / 8);
-            let to = s.imul(to, row);
+            let to = s.imul(tile, row);
             let over = s.udiv(e.rbase, c8);
             let to = s.iadd(to, over);
             let to = s.iadd(to, eight);
+            let to = s.imul(to, c16);
+            let to = s.iadd(to, within);
             let p = s.at(op::STORAGE_BUFFER, u4, halves, to);
             s.store(p, v);
         });

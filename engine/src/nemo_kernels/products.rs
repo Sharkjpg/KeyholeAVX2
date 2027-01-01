@@ -1150,6 +1150,7 @@ pub fn part(weights: Weights, rows: usize, cols: usize, end: End, shape: Shape, 
 pub fn in_sixteen(weights: Weights) -> Option<rounded::Packing> {
     match weights {
         Weights::Q8 => Some(rounded::Packing::Q8),
+        Weights::Mxfp4 => Some(rounded::Packing::Mxfp4),
         Weights::Kq(kq) => rounded::expert(kq),
         _ => None,
     }
@@ -1164,10 +1165,10 @@ pub fn sixteen_shape(weights: Weights, cols: usize) -> Option<Shape> {
 
 /// Whether the 16-bit product of such a matrix looks its weights up in tables on the units, which want the vectors in another order (`halve`).
 pub fn by_tables(weights: Weights) -> bool {
-    weights == Weights::Kq(Kq::Iq4xs)
+    matches!(weights, Weights::Kq(Kq::Iq4xs) | Weights::Mxfp4)
 }
 
-/// `part` in `Shape::Sixteen`: x, of `halve`, [row][cols / 2 words]. Its twin has the vectors as rounded, and the weights as they are.
+/// `part` in `Shape::Sixteen`: x of `halve`. Its twin has the vectors as rounded, and the weights as they are.
 fn sixteen(weights: Weights, rows: usize, cols: usize, positions: usize, first: usize, all: usize) -> Kernel {
     use Access::*;
     let packing = in_sixteen(weights).expect("a packing with 16-bit kernels");
@@ -1178,7 +1179,7 @@ fn sixteen(weights: Weights, rows: usize, cols: usize, positions: usize, first: 
         access: vec![Uniform, Read, Read, Write],
         twin: Arc::new(move |b, _| {
             let count = b.pos().count as usize;
-            let x: Vec<f32> = b.u32s(2)[..count * cols / 2].chunks_exact(16).flat_map(|unit| laid_back(unit, by_tables(weights))).collect();
+            let x: Vec<f32> = (0..count).flat_map(|row| tiled_row(b.u32s(2), cols, row, by_tables(weights))).collect();
             let mut own = vec![0.0; count * rows];
             product_all(&Matrix::split(weights.kind(), rows, cols, b.bytes(1)), count, &x, &mut own, false);
             for (row, own) in own.chunks_exact(rows).enumerate() {
@@ -1195,7 +1196,7 @@ fn laid(w: usize, tables: bool) -> [usize; 2] {
 }
 
 /// The 16-bit float nearest to a number, of two as near the one away from 0, as `halve`'s text rounds it; past the greatest an infinity.
-fn to_sixteen(v: f32) -> u16 {
+pub(crate) fn to_sixteen(v: f32) -> u16 {
     let sign = (v.to_bits() >> 16 & 0x8000) as u16;
     let size = f32::from_bits((v.to_bits() & 0x7fff_ffff).saturating_add(0x1000) & 0x7fff_e000);
     sign | if size >= 65_536.0 {
@@ -1226,27 +1227,77 @@ fn laid_back(unit: &[u32], tables: bool) -> [f32; 32] {
     out
 }
 
-/// The vectors of a run's 16-bit products, [row][cols], as 16-bit floats two a word in the order that the kernels read them, which is another for
-/// `tables` (`by_tables`): x, then the halves [row][cols / 2 words]. Dispatch (count, 1, 1).
+/// The vectors of a run's 16-bit products, [row][cols], as 16-bit floats, two a word in an order that is another for `tables` (`by_tables`), by tiles of 16 rows:
+/// x, then the halves [tile][cols / 8][row of the tile][4 words], as the kernels on the matrix units take them (`rounded::Lines::tiled`, `slabs::units`). What a
+/// subgroup's threads load at a time lies side by side: with each row's words by themselves every thread asked for another line of the card's cache, and an
+/// RX 7900 GRE's largest products took up to half as long again. Dispatch `tiled_groups`.
 pub fn halve(cols: usize, tables: bool) -> Kernel {
     use Access::*;
+    assert!(cols.is_multiple_of(128));
+    let text = format!(
+        "{POS}{}
+@group(0) @binding(1) var<storage, read> x: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> halves: array<vec4<u32>>;
+
+@compute @workgroup_size(256)
+fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {{
+    let row = group.y * 16u + lane / 16u;
+    if (row >= pp.count) {{
+        return;
+    }}
+    let eight = group.x * 16u + lane % 16u;
+    let at = row * {}u;
+{}    halves[(group.y * {}u + eight) * 16u + lane / 16u] = four;
+}}
+",
+        rounded::NEAREST,
+        cols / 4,
+        eight_text(tables),
+        cols / 8,
+    );
     Kernel {
-        name: format!("halve {cols}{}", if tables { " for tables" } else { "" }),
-        text: rounded::halve(),
-        constants: vec![("ROW", (cols / 4) as f64), ("TABLES", tables as u8 as f64)],
+        name: format!("halve {cols} by tiles{}", if tables { " for tables" } else { "" }),
+        text,
+        constants: vec![],
         access: vec![Uniform, Read, Write],
         twin: Arc::new(move |b, _| {
-            let count = b.pos().count as usize;
-            let words: Vec<f32> = b.f32s(1)[..count * cols].chunks_exact(32).flat_map(|unit| {
-                (0..16).map(|w| {
-                    let [lo, hi] = laid(w, tables).map(|place| to_sixteen(unit[place]) as u32);
-                    f32::from_bits(lo | hi << 16)
-                }).collect::<Vec<_>>()
-            }).collect();
-            // Safety: this call alone writes them.
-            unsafe { b.f32s_mut(2, 0..count * cols / 2) }.copy_from_slice(&words);
+            for row in 0..b.pos().count as usize {
+                // Safety: this call alone writes them.
+                tile_row(&b.f32s(1)[row * cols..(row + 1) * cols], row, tables, |at, word| unsafe { b.u32s_mut(2, at..at + 1) }[0] = word);
+            }
         }),
     }
+}
+
+/// In a kernel's text: `four`, the words of the row's eight numbers `eight`, which begins at vec4 `at` of x; with tables of numbers j and 16 + j of a unit.
+pub fn eight_text(tables: bool) -> String {
+    let (first, more, words) = if tables { ("eight / 4u * 8u + eight % 4u", 4, ["a.x, b.x", "a.y, b.y", "a.z, b.z", "a.w, b.w"]) } else { ("2u * eight", 1, ["a.x, a.z", "a.y, a.w", "b.x, b.z", "b.y, b.w"]) };
+    format!("    let a = x[at + {first}];\n    let b = x[at + {first} + {more}u];\n    let four = vec4<u32>({});\n", words.map(|w| format!("nearest(vec2<f32>({w}))")).join(", "))
+}
+
+pub fn tiled_groups(cols: usize, count: usize) -> [u32; 3] {
+    [(cols / 128) as u32, count.div_ceil(16) as u32, 1]
+}
+
+/// Row `row` as `halve` leaves it: each word's place and the word.
+pub(crate) fn tile_row(x: &[f32], row: usize, tables: bool, mut put: impl FnMut(usize, u32)) {
+    for (u, unit) in x.chunks_exact(32).enumerate() {
+        for w in 0..16 {
+            let [lo, hi] = laid(w, tables).map(|place| to_sixteen(unit[place]) as u32);
+            put(tiled_word(x.len(), row, 16 * u + w), lo | hi << 16);
+        }
+    }
+}
+
+/// Where word `w` of a row lies in what `halve` leaves: word w of each 16 has two of 32 numbers (`laid`).
+pub fn tiled_word(cols: usize, row: usize, w: usize) -> usize {
+    ((row / 16 * (cols / 8) + w / 4) * 16 + row % 16) * 4 + w % 4
+}
+
+/// A row's numbers from what `halve` left.
+pub fn tiled_row(words: &[u32], cols: usize, row: usize, tables: bool) -> Vec<f32> {
+    let own: Vec<u32> = (0..cols / 2).map(|w| words[tiled_word(cols, row, w)]).collect();
+    own.chunks_exact(16).flat_map(|unit| laid_back(unit, tables)).collect()
 }
 
 /// `phi` of the `rows` numbers that a 16-bit product left for each position, in their place. Dispatch `phi_groups`.
@@ -1901,9 +1952,9 @@ mod tests {
             for (rows, cols, first, all, count) in [(768, 4096, 0, 768, 129), (200, 1536, 64, 320, 200), (4096, 768, 0, 4096, 64)] {
                 let (w, x) = (matrix(weights, rows, cols, 3), vectors(5, count * cols).iter().map(|v| if v.abs() < 1e-4 { 0.0 } else { v.clamp(-8.0, 8.0) }).collect::<Vec<f32>>());
                 let (pos, tables) = (Pos { count: count as u32, ..Pos::default() }, by_tables(weights));
-                same(&gpu, &halve(cols, tables), Room::new(pos, [floats(&x), vec![0; count * cols / 2]]), [count as u32, 1, 1]);
-                let mut laid = Room::new(pos, [floats(&x), vec![0; count * cols / 2]]);
-                laid.twin(&halve(cols, tables), [count as u32, 1, 1]);
+                let mut laid = Room::new(pos, [floats(&x), vec![0; count.next_multiple_of(16) * cols / 2]]);
+                same(&gpu, &halve(cols, tables), laid.clone(), tiled_groups(cols, count));
+                laid.twin(&halve(cols, tables), tiled_groups(cols, count));
                 let shape = sixteen_shape(weights, cols).expect("a shape");
                 let kernel = part(weights, rows, cols, End::Plain, shape, first, all);
                 let room = Room::new(pos, [w, laid.0.pop().unwrap(), vec![LEFT; count * all]]);

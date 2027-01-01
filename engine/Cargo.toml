@@ -1,6 +1,6 @@
 [package]
 name = "keyhole-engine"
-version = "0.1.32"
+version = "0.1.36"
 edition = "2021"
 description = "An engine that runs a large mixture-of-experts language model on one consumer PC, its experts in VRAM, in RAM and on the SSD"
 license = "Apache-2.0"
@@ -17,6 +17,14 @@ tune-test = []
 # same bits and the same speed. A release is built whole, with CARGO_INCREMENTAL=0 (app/release/pack.mjs).
 [profile.release]
 incremental = true
+
+# For trying things: `cargo build --offline --profile quick`, some 13 to 30 s after a change to the engine where the release build
+# takes 77, for that one optimizes across the whole program. The GPU's kernels are the same; the CPU's code may be a little slower,
+# so speeds that count come from the release build.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 256
 
 [dependencies]
 wgpu = "24" # Vulkan, as rigprobe uses it

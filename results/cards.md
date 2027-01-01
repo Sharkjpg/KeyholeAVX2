@@ -7,10 +7,12 @@ What ran on other cards and PCs, on Linux, and on a processor without AVX-512. T
 Where a section further down says otherwise, this list is the later word. What was replaced or did not pay is in the [history](archive/cards-history.md).
 
 - The RX 9000 cards' threads hold a matrix's numbers in another order than the RX 7000's. Faster reading (`KEYHOLE_READ16=1`) takes the order the card has, and reads exactly where it knows neither ([the orders, by chip](#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
-- RDNA4 (RX 9000): the driver computed loops over arrays wrong, so the engine probes for that at the load and writes them out ([the fault](#the-unit-tests-on-this-card-five-of-the-gpus-failed-and-why)). It reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
+- Muse Glimmer's replies in 16 bits have kernels for the RX 9000's order as well, right in an emulator and run on no such card yet ([there](#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)).
+- RDNA4 (RX 9000) under Windows: AMD's drivers up to 32.0.32029.2010 (Adrenalin 26.11.2) give some of a kernel's own arrays and vectors places in other threads' memory, so the engine probes for that at the load and writes the loops that fill them out ([what the driver does](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29)). 32.0.32031.5009 (26.12.1) does not. The card reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
 - The RX 7600, the Radeon 740M to 890M and the RX 5000 and RX 6000 cards have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
 - RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
 - NemoChonk-Nano on cards that are not here: no kernel of its three measured files runs out of registers on the smaller chips, none needs what an RX 9070 XT's driver computes wrong, and as on cards of 8, 10 and 12 GB its 2- and 3-bit files load at 131,072 positions ([there](#nemochonk-nano-on-cards-that-are-not-here-2026-12-26)). Not run on such a card.
+- Muse Glimmer on cards that are not here: its kernels gave the RX 7900 GRE's bits as two of AMD's drivers build them for an RX 9070, in an emulator, and none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([there](glimmer.md#on-radeon-cards-that-are-not-here)). Not run on such a card.
 - On Linux NemoChonk-Nano's load read the card's budget before Mesa's driver counted the memory of the load's own trial as free, and left over half of the card empty. It waits for that now, some 0.2 s: 5,383 experts in VRAM for 1,022, and 177.1 tok/s written for 82.5 ([there](#nemochonk-nano-on-linux-a-budget-read-too-soon-an-rx-7900-gre-2026-12-27)).
 - NVIDIA's cards take their matrix units where the load's own check gives every output the CPU's bits: an RTX 3070 Laptop GPU read 8,192 tokens at 549.53 and 550.67 tok/s for 391.90 ([there](#a-long-pieces-products-on-nvidias-matrix-units-the-same-arithmetic-in-products-of-16-x-16-x-32-2026-12-18)). An RTX 3090 wrote UD-IQ4_XS at 245.5 and 249.2 ([there](#what-it-measured)).
 - Without AVX-512 the CPU takes AVX2 kernels with the same bits, 3 to 5% slower where forced on the reference PC ([AVX2](archive/cards-history.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)); a Ryzen 9 5900X runs on them.
@@ -720,6 +722,119 @@ Every kernel on the matrix units that a start of UD-IQ4_XS (35) and one of UD-Q3
 
 **Not checked:** the forms of the kernels are those chosen on an RX 7900 GRE. An RX 7000 or a Radeon 780M to 890M under Linux: nobody has said what order Mesa gives them, and the load's question settles it on each card.
 
+## What the driver does wrong on the RX 9000 cards (2026-12-29)
+
+**Status:** Read from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), on a PC that has another card, and run there by an emulator. Since then the reporter's RX 9070 has read Qwen4-35B-A3B with Faster reading under that driver on release 0.1.33, without the fault ([issue #80](https://github.com/iTroy0/Keyhole/issues/80)).
+
+**What was reported** ([issue #76](https://github.com/iTroy0/Keyhole/issues/76)): an RX 9070 16 GB under Windows with driver 32.0.32029.2010, Qwen4-35B-A3B-Uncensored with its experts in IQ4_NL, Faster reading on (`KEYHOLE_READ16=1`). The load went well, 2,137 tokens were read, and then no score of the next token was a number. An RX 9070 and an RX 9070 XT
+with driver 32.0.32031.5009 read with the switch on without a fault ([#58](https://github.com/iTroy0/Keyhole/issues/58), [#63](https://github.com/iTroy0/Keyhole/issues/63), [#65](https://github.com/iTroy0/Keyhole/issues/65)).
+
+**The cause** is that of [the unit tests that failed on such a card](#the-unit-tests-on-this-card-five-of-the-gpus-failed-and-why), which was not known until now:
+
+- A kernel has its workgroup memory zeroed by the driver before it starts, as wgpu asks for. The driver's compiler puts that before the kernel's first block, and what the kernel declares there then counts as made while it runs.
+- A variable of the kernel's own that is not in registers by then, an array or a vector that a loop fills number by number, gets a place on a stack in the card's scratch memory.
+- On these chips an address there is a thread's own, but the compiler moves the stack on by the bytes of all 64 threads: 1,024 for four numbers, not 16. And it reserves 16 bytes a thread. So the first such variable lies at byte 16, the second at 1,040 and the third at 2,064, in the parts of other subgroups.
+- One variable alone harms nobody: every subgroup's lies in a part that its owner does not use. Of two or more, one subgroup's second lies where the first of another does that runs at the same time.
+
+Without the zeroing none of the 123 kernels that have workgroup memory puts anything there, with their loops as written.
+
+The 202 shaders of that load, in the shapes that the reporter's card was tuned to, and how many have such places:
+
+| the driver, the chip | as written | loops that index arrays written out (0.1.32) | and loops that index vectors |
+|---|---:|---:|---:|
+| 32.0.32029.2010, gfx1201 (RX 9070) | 33 | 7 | 0 |
+| 32.0.32031.5009, gfx1201 | 0 | 0 | 0 |
+| 32.0.32029.2010, gfx1101 (RX 7900 GRE) | 0 | | |
+
+Of the seven, six are in exact mode too and have one variable each. The seventh is the preparation of the delta rule in 16 bits (`mma::delta16`), which Faster reading alone has, with three.
+
+**What it did.** The machine code of the seventh, 12 workgroups side by side, their 48 subgroups a few instructions at a time in a random order and in parts of the scratch memory as on a busy card: 66 of the 49,968 numbers it writes were others than those of the newer driver's code. With the subgroups' places kept apart, none. With its loops written out, none, and nothing in scratch memory.
+
+**The change:** `engine/src/unroll.rs` writes out loops that index a vector, as it did for arrays. Only a load whose probe finds the fault takes it; for every other driver and card each kernel is what it was. On an RX 7900 GRE told to do the same (`KEYHOLE_UNROLL=1`), the engine before and after it: UD-IQ4_XS's exact gate in a long
+piece's kernels prints the same hash, `cf945904c446ecb1`, as without, and the reported file with Faster reading on writes the same 24 tokens behind 2,137.
+
+**NemoChonk-Nano** has no such place: the older driver built its 438 kernels and the 53 more of a read in 16 bits for gfx1201 (`K nemo kernels G dir=DIR sixteen` with `KEYHOLE_UNROLL=1`; `G` its IQ3_XXS), and none puts anything into scratch memory.
+
+**What was looked at besides, and was right:** the 42 kernels on the matrix units, in 16 bits and exact, by both drivers: the same numbers, and those of the IQ4_NL experts within 4.7e-4 of the largest true one in 16 bits and 3.6e-7 exact.
+
+To repeat it with AMD's public tools (the Radeon GPU Analyzer 2.15.1 compiles as the older driver does):
+
+```
+KEYHOLE_KERNELS_DIR=DIR KEYHOLE_READ16=1 $E run MODEL WARM PROMPT ...     # each shader of a load into DIR/N.wgsl, its constants into DIR/list.txt
+KBENCH_SPV=N.spv $K isa DIR/N.wgsl NAME=VALUE ...                         # one as SPIR-V, as the load hands it to the driver
+rga -s vk-spv-offline -c gfx1201 --isa ISA.txt -a STATISTICS.csv --comp N.spv     # `s_add_co_i32 s32, ..., 0x400` moves the stack on, `scratch_store` and `scratch_load` use it
+```
+
+The drivers' own code came from their files (`amdvlk64.dll`), loaded by a small program with `AMDVLK_NULL_GPU=NAVI48:gfx1201` in its environment, through `VK_AMD_shader_info`; that program and the emulator, which knows the 160 or so instructions of these kernels, are not in the repository.
+
+**Not checked:** older drivers than the two, but for the unit tests of 2026-12-09 and 10.
+
+## NemoChonk-Nano's kernels of a read in 16 bits, as an RX 9000 card runs them (2026-12-29)
+
+**Status:** Right numbers from the machine code that two of AMD's Windows drivers make for an RX 9070 (gfx1201), run by the emulator of [the section above](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29). Such cards have run them since, on release 0.1.33 under Windows: 16,384 tokens read at 2,851 a second for the 1,435 of the same RX 9070 XT's exact read (IQ3_XXS, issues [#86](https://github.com/iTroy0/Keyhole/issues/86) and [#66](https://github.com/iTroy0/Keyhole/issues/66)), and at 2,613 for 1,197 on an RX 9070 (IQ2_XXS, issues [#79](https://github.com/iTroy0/Keyhole/issues/79) and [#77](https://github.com/iTroy0/Keyhole/issues/77)).
+
+These cards hold a matrix on their units in another order than the RX 7000 cards, so a kernel that takes a matrix's numbers one by one is written for each of the two orders, and only the RX 7000's had been run. What was run: every kernel that Faster reading gives this model in place of an exact one, for
+its six files, 131 in all, as a load on an RX 9000 has them. Random weights of each packing, 70 positions, experts that 64, 37 and 1 positions picked, the delta rule over 133 and 1,024 positions; the true numbers from the same statements on the CPU. The distances are in shares of the numbers' usual size (their root mean square):
+
+| kernels | how many | the farthest number | usual distance, in the worst workgroup | the unit tests allow |
+|---|---:|---:|---:|---:|
+| products of a matrix | 81 | 2.4e-3 | 3.6e-4 | 6e-3 |
+| the experts' first matrix with the activation | 19 | 7.3e-3 | 6.2e-4 | 1e-2 of the output |
+| the experts' last matrix | 19 | 2.2e-3 | 3.8e-4 | 1e-2 |
+| the inputs to 16 bits, the activation alone | 10 | the same bits | the same bits | the same bits |
+| the delta rule, its preparation and then its walk | 2 | | state 6.6e-4, outputs 6.3e-4 | 2e-3 |
+
+The code of both drivers, 32.0.32031.5009 and 32.0.32029.2010, stays within these distances (the older one's delta rule in three heads of 24). No kernel wrote a word beside its own or read outside a buffer.
+
+**Not checked:** Linux's driver, whose compiler is another.
+
+## The newer kernels of a read in 16 bits, as an RX 9000 card runs them (2026-12-31)
+
+**Status:** Right numbers from the machine code of the same two drivers for an RX 9070, run by the same emulator. No speed. No such card has run them.
+
+Faster reading got new kernels on 31 December: Muse Glimmer's ([how](glimmer.md#on-the-matrix-units)), and NemoChonk-Nano's and Qwen4-35B-A3B's with inputs by tiles ([how](reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)). The unit tests wrote each of them out as such a card gets it, with its inputs, and what the RX 7900 GRE made of the same inputs with its own.
+Of each kernel every workgroup was run, or the first, the middle and the last where there are more than 64. The farthest number of any, in shares of the numbers' usual size (their root mean square); the unit tests allow 4e-3 to 1e-2:
+
+| kernels | how many | the farthest number |
+|---|---:|---:|
+| Muse Glimmer's products, 15 packings, their outputs in 32 and in 16 bits | 30 | 3.4e-3 |
+| its attention, whole and in two parts, with a window and without | 6 | 1.4e-3 |
+| NemoChonk-Nano's products, 8 packings | 24 | 8.8e-5 |
+| its experts' two matrices | 14 | 1.6e-3 |
+| Qwen4-35B-A3B's products in Q4_K, Q5_K and Q6_K and in BF16, and a mixer's output | 9 | 3.4e-3 |
+| its experts' matrices in IQ4_XS and Q3_K | 4 | 1.1e-3 |
+| what lays inputs out: to 16 bits, by tiles, out of RAM | 46 | the same bits |
+
+Some read past the end of a test's short buffers, where the driver gives zeros; none wrote there.
+
+**Registers.** A thread has 256. In Q8_0 and Q6_K a subgroup of these cards with 64 positions of Qwen4-35B-A3B's products needed more, and kept 16 to 128 bytes in memory. They have 32 positions there now, as before that day, and 212 registers. The first matrix of a NemoChonk-Nano expert in Q8_0 keeps 320 bytes in memory, as it did in release 0.1.33, and the emulator does not run such a kernel: two tests of 135 were left out.
+
+**Not checked:** the speed; the kernels one after another in a whole prompt; Linux's driver.
+
+## Muse Glimmer's written runs in 16 bits, as an RX 9000 card runs them (2027-01-01)
+
+**Status:** On by default on these cards with Faster reading. Right numbers from the machine code of two drivers for an RX 9070, run by an emulator. No speed. No such card has run them.
+
+Since 1 January Muse Glimmer's replies go over the matrix units ([how](glimmer.md#replies-in-16-bits)). On the RX 7000 cards each half of a subgroup of 32 threads has all numbers of a factor; an RX 9000 card splits them among 64 threads, four each. So the products and the attention's scores have a walk of their own there (`slabs/own/split.rs`, and the same kernel in two forms in `glimmer_kernels/attention/tree.rs`),
+in which no thread reads or makes what it does not hold. The unit tests wrote each kernel out as such a card gets it, with its inputs, and what the RX 7900 GRE made of the same inputs with its own. The compilers of the drivers 32.0.32029.2010 and 32.0.32031.5009 built them for gfx1201, and the emulator ran all workgroups of a kernel, or the first, the middle and the last where there are more than 64.
+Both times the same:
+
+| kernels | how many | the farthest number |
+|---|---:|---:|
+| a written run's products, 14 packings cut in five ways | 70 | 2.4e-6 |
+| its attention's scores and sums, with a window and without, lines and trees of guesses | 8 | 1.4e-3 |
+| what adds these up, with the positions at both ends | 7 | the same bits |
+| the other kernels of a written run, the draft model's among them, and a long prompt's | 116 | 3.4e-3 |
+
+The number is the farthest of any from this card's, in shares of their usual size (the root mean square); the unit tests allow 4e-3 to 1e-2. One of the 116 fills a list in whatever order its threads come to it, and all its workgroups together left the same lists; one had nothing to write. The emulator had to learn seven instructions first, and was wrong in two that it knew: a 16-bit float from the upper half of a scalar register, and a move that exchanges neighbouring threads' numbers. Until then the kernels of the third line came out wrong.
+
+**Registers and work.** All 464 kernels of a load of IQ3_XXS with its draft model and the 442 of IQ2_XS, for runs of 1, 4, 16 and 32 rows, were built too (`$E kernels $MODEL DIR --split --lengths 1,4,16,32 --head $DRAFT`). None keeps a value in memory for want of registers. The products take 39 to 58 of a thread's 256 for 16 rows and up to 82 for 32, the attention 95.
+For 128 weights of a row and 16 positions a thread of IQ3_XXS's product has 76 vector instructions, 8 look-ups in its table and 8 products of the units. By these counts such a card would wait for its memory and not for the computing, as the RX 7900 GRE does. That is a reckoning, no measurement.
+
+On the RX 7000 cards nothing changed: their kernels have the same instructions in the same order as before, all 176 that the two files' written runs have of these, and replies the same bits (`30fdce1181f59f48`).
+
+**Not checked:** the speed, above all whether it is faster there than exact replies; the kernels one after another in a whole reply; Linux's driver. An engine that ends by itself before it has written a reply so is started again without it by the app.
+
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 
 **Status:** Read from machine code, no speed. The RX 9070 XT's chip holds every kernel as the RX 7900 GRE's does. On the smaller chips (RX 7600,
@@ -864,8 +979,8 @@ What it gives there is not measured: the delta rule is some 4% of the RX 7900 GR
 
 ### RDNA4: no kernel indexes an array by a loop's counter
 
-An RX 9070 XT's driver computes a function's array wrong where a loop's counter indexes it ([the fault](#the-unit-tests-on-this-card-five-of-the-gpus-failed-and-why)), and the engine
-writes such loops out for it (`engine/src/unroll.rs`). A loop that breaks off, or whose count only the run knows, cannot be written out, nor is one for the sake of a vector. Four of this
+An RX 9070 XT's driver computes a function's array wrong where a loop's counter indexes it ([the fault](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29)), and the engine
+writes such loops out for it (`engine/src/unroll.rs`). A loop that breaks off, or whose count only the run knows, cannot be written out, nor was one for the sake of a vector until 2026-12-29. Four of this
 model's kernels had one: the residual streams' reads and the routed experts' sum (`break`), the choice of the positions that the attention reads (the numbers of a vector, one by one) and the attention's
 softmax (the same). The first two are in every pass. They now do the same without. A unit test (`precise::tests::no_kernel_indexes_an_array_by_a_loops_counter`) goes through every kernel of the model, in
 every packing and in the shapes that a tune may name, and through those of its picture encoder, with their loops written out, and fails where one is left, also where a function indexes by a number that it is handed. What it lets pass is a decode step

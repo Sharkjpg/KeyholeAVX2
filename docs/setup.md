@@ -8,9 +8,9 @@ below is needed for that. The release is made from a clone by `node app/release/
 how to check a downloaded release by its signature.
 
 This page takes a clone from `git clone` to the model answering in the Keyhole app (`Keyhole.cmd`), in its chat or in
-Claude Code, and says what the terminal's scripts read. The engine runs three models: Qwen4-35B-A3B, in several files of
-32 to 60 GB whose experts all fit VRAM and RAM, and two that read experts from the drive as they write, Qwen3.8-Flash-Next,
-102 GB in 4 bits, and NemoChonk-Nano, 53 GB. Each step gives the command, its cost where a record has it, and a check.
+Claude Code, and says what the terminal's scripts read. The engine runs four models: Qwen4-35B-A3B, in several files of
+32 to 60 GB whose experts all fit VRAM and RAM, two that read experts from the drive as they write, Qwen3.8-Flash-Next,
+102 GB in 4 bits, and NemoChonk-Nano, 53 GB, and Muse Glimmer 1.5, 11 or 13 GB, which has no experts and lies on the graphics card. Each step gives the command, its cost where a record has it, and a check.
 
 Words used below:
 
@@ -38,7 +38,7 @@ Other setups may work and are not verified.
 
 | What | The project's PC ([results/rig.json](../results/rig.json)) | Also run on |
 |---|---|---|
-| GPU | AMD Radeon RX 7900 GRE, 16 GB, through Vulkan (no CUDA), driver Adrenalin 26.11.2. In the BIOS, set the PCIe x16 slot to Gen4, not Auto (step 8). | An RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010), whose driver computes some kernels' arrays wrong: the engine finds that at its start and compiles their loops written out ([results/cards.md](../results/cards.md#a-second-pc-rx-9070-xt-rdna4-and-ryzen-9-5900x-no-avx-512)). |
+| GPU | AMD Radeon RX 7900 GRE, 16 GB, through Vulkan (no CUDA), driver Adrenalin 26.11.2. In the BIOS, set the PCIe x16 slot to Gen4, not Auto (step 8). | An RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010), whose driver computes some kernels' arrays wrong: the engine finds that at its start and compiles their loops written out ([results/cards.md](../results/cards.md#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29)). Adrenalin 26.12.1 and newer have it right: on an RX 9000 card, update the driver. |
 | CPU | x86-64 with AVX2, FMA and F16C at least. AVX-512 (F and BW) is used where the processor has it; forced onto the AVX2 path, the project's PC wrote 3 to 5% slower, with the same bits ([results/cards.md](../results/cards.md#the-cpus-kernels-with-avx2-the-same-bits-3-to-5-slower-on-the-reference-pc)). Without AVX2 the CPU's kernels run in plain code, far slower. The project's PC: Ryzen 7 7800X3D. | A Ryzen 9 5900X (AVX2, no AVX-512). |
 | RAM | 32 GB. The engine locks 16 to 24 GB of it for experts, by file (step 7). | 32 GB of DDR4. |
 | Drive | An NVMe SSD with room for the model files (step 4). Flash-Next's speed follows the drive's: the project's drive reads its file at 6.2 to 6.6 GB/s when the file is new (step 4). | |
@@ -100,7 +100,7 @@ catalog's; each file's SHA-256 is in the catalog, in [qwen4-35b.md](qwen4-35b.md
 
 | Folder in `models/` | File | Repository | Words |
 |---|---|---|---|
-| `Qwen4-35B-A3B-UD-GGUF/` | unsloth's `UD-IQ4_XS` (32.0 GB), `UD-Q4_K_M` (35.2), `UD-Q4_K_XL` (36.2), `UD-Q5_K_M` (42.4), `UD-Q5_K_XL` (43.2), `UD-Q6_K_XL` (52.2), each in two parts | `unsloth/Qwen4-35B-A3B-GGUF`, revision `85a51187d937`, a folder of each name there | `qwen4-35b-iq4xs`, `-q4km`, `-q4kxl`, `-q5km`, `-q5kxl`, `-q6kxl` ([quants.md](quants.md)) |
+| `Qwen4-35B-A3B-UD-GGUF/` | unsloth's `UD-IQ4_XS` (32.0 GB), `UD-Q4_K_M` (35.2), `UD-Q4_K_XL` (36.6), `UD-Q5_K_M` (42.4), `UD-Q5_K_XL` (43.2), `UD-Q6_K_XL` (52.2), `UD-Q6_K` (50.9), each in two parts | `unsloth/Qwen4-35B-A3B-GGUF`, revision `85a51187d937`, for `UD-Q4_K_XL` and `UD-Q6_K` `e1bd2361e113`, a folder of each name there | `qwen4-35b-iq4xs`, `-q4km`, `-q4kxl`, `-q5km`, `-q5kxl`, `-q6kxl`, `-q6k` ([quants.md](quants.md)) |
 | `Qwen4-35B-A3B-GGUF/` | `Qwen4-35B-A3B-Q8_0` (60.0 GB in two parts) and the vision file `mmproj-F16.gguf` (0.9 GB) | the same | `qwen4-35b-exact`, `qwen4-35b` |
 | `Qwen4-35B-A3B-GGUF/` | the drafting head `mtp-Qwen4-35B-A3B-Q8_0.gguf` (2.0 GB), used by every word | the same, revision `252c8a4e6592`, `MTP/` there | |
 | `Qwen4-35B-A3B-GGUF/` | `Qwen4-35B-A3B-Q8_0-experts-IQ4_NL` (43.5 GB) and the head's 4-bit copy `mtp-Qwen4-35B-A3B-Q4_0.gguf` (1.1 GB), made on this PC | not downloaded | `qwen4-35b-q4`; the copy serves every 4- to 6-bit word |
@@ -178,6 +178,23 @@ Which file is for which PC, the app says on its Models page ([app.md](app.md#def
 ```
 .venv/Scripts/hf download ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS.gguf --revision e91443894077fb5c48c426c242fe05e277bf9137 --local-dir models/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF
 ```
+
+### Muse Glimmer 1.5, for the `muse-glimmer-` words
+
+A model by Meta under Apache 2.0, in ISTA-DASLab's files. `muse-glimmer-gsq-iq3xxs` is for a card of 16 GB or more, `muse-glimmer-gsq-iq2xs` for one of 12 or 8 GB; the draft model and the vision file go with either and may be left out. For the second, `IQ2_XS` stands in the place of `IQ3_XXS`:
+
+```
+.venv/Scripts/hf download ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf --revision 910b6e20c9764098ef08b708df2e2be98a3c8394 --local-dir models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF
+```
+
+| File in `models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF/` | Bytes |
+|---|---|
+| `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf` | 12,627,774,976 |
+| `Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf` | 10,989,277,440 |
+| `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf`: the draft model, optional; the same text, written faster | 1,883,988,992 |
+| `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`: the vision file, optional: without it the model does not see pictures | 2,055,298,080 |
+
+Their SHA-256 are in [muse-glimmer.md](muse-glimmer.md#2-the-files). There is no warm-up file, for there are no experts. `keyhole-cli pull muse-glimmer` brings the file that suits this PC with both others.
 
 ### Write the large file anew, in order (worth a few minutes)
 
@@ -344,12 +361,12 @@ first group from its settings, and a terminal can set any.
 
 | Variable | Read by | What it does | Unset |
 |---|---|---|---|
-| `KEYHOLE_CTX` | `chat.sh`, the app | the context; 262,144 only for the Qwen4-35B-A3B words, 524,288 in the app only for their exact words of the files in 4 to 6 bits | `chat.sh` 32,768; the app's "auto" (below) |
+| `KEYHOLE_CTX` | `chat.sh`, the app | the context; 262,144 only for the Qwen4-35B-A3B words, 524,288 in the app only for their exact words of the files in 4 to 6 bits, and up to 1,048,576 for the `muse-glimmer-` words | `chat.sh` 32,768; the app's "auto" (below) |
 | `KEYHOLE_MODELS` | `chat.sh`, the app | the folder that holds the model folders | `models/` beside the scripts |
 | `KEYHOLE_ELSEWHERE` | the app, `keyhole-cli list` and `pull` | a folder's whole path: it is looked through for files Keyhole runs, beside the folders where Lemonade, LM Studio and Hugging Face's tools keep their models ([app.md](app.md#models)); `0`: none of them is | those three programs' folders |
 | `KEYHOLE_RAM_GB` | `chat.sh`, the app | the RAM locked for experts, in GB (`--ram-gb`): the most, where VRAM turns out to hold every expert ("The log says `RAM: VRAM holds every expert`", below) | `chat.sh`: 24; 16 for the 4- to 6-bit Qwen4-35B-A3B words, 17 for `qwen4-35b-q5kxl` and `qwen4-35b-q6kxl`, 21 for `qwen4-35b-q4km` and `qwen4-35b-q4kxl` past a context of 131,072 (results/files.md, "The XL files" and "A context of 262,144 with 16-bit keys"). The app: what it reckons for this PC ([app.md](app.md), "Defaults from this PC") |
 | `KEYHOLE_RAM_ROOMS=1` | `chat.sh`, the app | for a file with packings under 4 bits (the GSQ-RCO builds, UD-Q3_K_XL, UD-Q2_K_XL, UD-IQ2_XXS): RAM keeps each expert at its own size, and holds up to a half more of them; the first read after a load is slower ([quants.md](quants.md), "The files with packings under 4 bits") | `chat.sh`: whole slots; the app and `keyhole-cli` set it where whole slots of the start's RAM would not hold the experts VRAM lacks |
-| `KEYHOLE_HEAD=0` | `chat.sh`, the app | no drafting head: its VRAM goes to experts; exact modes write the same text slower | with it, where its file is |
+| `KEYHOLE_HEAD=0` | `chat.sh`, the app | no drafting head, and of Muse Glimmer no draft model: its VRAM goes to experts, or stays free; exact modes write the same text slower | with it, where its file is |
 | `KEYHOLE_VISION=0` | `chat.sh`, the app | served without the vision file: no pictures | with it, where its file is |
 | `KEYHOLE_OWN_MODEL`, `KEYHOLE_OWN_PLE`, `KEYHOLE_OWN_MTP`, `KEYHOLE_OWN_VISION`, `KEYHOLE_OWN_NAME`, `KEYHOLE_OWN_FAMILY` | `chat.sh` (the word `own`) | a model file of one's own of either family (a fine-tune): its GGUF file (its first part, where it is split); its n-gram (engram, PLE) table's file, which a fine-tune's file often leaves out (`--ple`); its drafting head, `default`, `off` or a head's file (`--mtp`, `--no-mtp`); a vision file; the model's id the server gives (`--name`); its family, `Qwen4-35B-A3B` or `Qwen3.8-Flash-Next` (its warm-up, RAM and switches). The app's "Use own model" ([app.md](app.md)) starts the same | `own` stops without the model's file; no table given apart; the head `default`; no pictures; the file's name; the family `keyhole-engine inspect` reads from the file |
 | `KEYHOLE_SPARE_GB` | the engine | the GPU memory the engine leaves free for other programs, in GB (below) | 0.5 in the engine; the scripts and the app set 0.6 |
@@ -363,12 +380,14 @@ first group from its settings, and a terminal can set any.
 | `KEYHOLE_LAN_AT` | the engine (`engine serve`), with `KEYHOLE_LAN_KEY` | this PC's addresses, separated by commas, that the network's other devices are let in on; a connection to another of its addresses is closed unread. The app sets it to the addresses of the home or office network, and gives the engine the new ones as they change ([other-tools.md](other-tools.md), "Which of this PC's addresses") | unset: every address of the PC |
 | `KEYHOLE_SHED` | `code.sh`, the app | the mark in tokens from which stale steps of a session's history leave the prompt (`engine serve --shed`); `0`: none | `0` |
 | `KEYHOLE_SHED_WHOLE` | `code.sh`, the app | how many of a session's last steps a shed leaves whole at most | 2; 4 at a context of 131,072 or more |
-| `KEYHOLE_PARK` | the engine (`engine serve`) | `N`: up to N conversations' contexts kept in RAM while another is served, each put back when its conversation returns, the same bits as a context never parked; with `KEYHOLE_KVRAM` (the exact Qwen4-35B-A3B words turn it on past a context of 131,072) its VRAM cache's slots and its RAM pools' blocks too; not with `--shed` or the never-waiting mode; some 50 KB of RAM a position (30 with `KEYHOLE_KV16`; NemoChonk-Nano 20.5, and 32 MB for each place it can go back to), and a park leaves 1.5 GB of RAM free ([results/long-context.md](../results/long-context.md#conversations-parked-in-ram-keyhole_parkn-off-in-the-engine-alone)). The launchers and the app set `2` for the exact words where nothing is shed; `0`: none | none in the engine alone: a second conversation overwrites the first's positions |
+| `KEYHOLE_PARK` | the engine (`engine serve`) | `N`: up to N conversations' contexts kept in RAM while another is served, each put back when its conversation returns, the same bits as a context never parked; with `KEYHOLE_KVRAM` (the exact Qwen4-35B-A3B words turn it on past a context of 131,072) its VRAM cache's slots and its RAM pools' blocks too; not with `--shed` or the never-waiting mode; some 50 KB of RAM a position (30 with `KEYHOLE_KV16`; NemoChonk-Nano 20.5, and 32 MB for each place it can go back to; Muse Glimmer 13.3, and 60 more for each of its last 8,192 positions), and a park leaves 1.5 GB of RAM free ([results/long-context.md](../results/long-context.md#conversations-parked-in-ram-keyhole_parkn-off-in-the-engine-alone)). The launchers and the app set `2` for the exact words where nothing is shed; `0`: none | none in the engine alone: a second conversation overwrites the first's positions |
 | `KEYHOLE_PARK_GB` | the engine | the most RAM all parked contexts take together, in GB | 8 |
-| `KEYHOLE_DMA` | the engine | the card's copy engine, which copies the experts that move while the kernels run. `1` on Linux: asks Mesa's driver (RADV) for it, which it hides otherwise, an experiment ([results/writing.md](../results/writing.md#the-cards-copy-engine-under-linux-2026-12-30)); the log says at the load whether one was found. `0`: not used, anywhere | on Windows used where the card has one; on Linux not asked for |
-| `KEYHOLE_READ16` | the engine | `1`: Qwen4-35B-A3B's and NemoChonk-Nano's prompts are read in 16 bits on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, which is faster, an experiment ([modes.md](modes.md#faster-reading-experimental)); Qwen4-35B-A3B's then go in pieces of 1,280 unless `--batch` says otherwise. Another model or card: nothing changes, and the load says so | off |
+| `KEYHOLE_DMA` | the engine | which queue copies the experts that move between VRAM and RAM while the kernels run. `1` on Linux: asks Mesa's driver for AMD's cards (RADV) for the card's copy engine, which it hides otherwise, an experiment: 2.6% faster writing on an RX 9070 XT ([results/writing.md](../results/writing.md#the-cards-copy-engine-under-linux-2026-12-30)). `compute`: where the driver shows no queue for copies alone, as Mesa's, its compute queue makes them: NemoChonk-Nano's IQ2_S wrote 74.35 tok/s for 73.30 on one such PC ([#101](https://github.com/iTroy0/Keyhole/pull/101)). `0`: the queue that computes, everywhere. The log says at the load which it is | the copy engine, where the driver shows one: under Windows; on Linux not with Mesa's |
+| `KEYHOLE_READ16` | the engine | `1`: Qwen4-35B-A3B's and NemoChonk-Nano's prompts are read in 16 bits on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, which is faster ([modes.md](modes.md#faster-reading)); Qwen4-35B-A3B's then go in pieces of 1,280 unless `--batch` says otherwise. Muse Glimmer's go in 16 bits on those cards and in 8 on any other, and its replies in 16 where `KEYHOLE_WRITE16` says nothing else. Another model or card: nothing changes, and the load says so. The app and `keyhole-cli serve` set it, unless **Faster reading** is switched off | off |
+| `KEYHOLE_WRITE16` | the engine, Muse Glimmer with its draft model | `1`: replies, and short prompts, are computed in 16 bits on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, on an RX 7900 GRE 20 to 59% faster ([muse-glimmer.md](muse-glimmer.md#9-faster-reading-and-writing)); `0`: exactly, whatever `KEYHOLE_READ16` says of the prompts. A card that does not do it writes exactly either way; the load says when they go in 16 bits | as `KEYHOLE_READ16` |
 | `KEYHOLE_SAVED` | the engine (`engine serve`) | a folder in which what the engine has read of each long chat is kept, so that it goes on after a new start without being read again, the same bits ([results/long-context.md](../results/long-context.md#chats-kept-on-the-drive-keyhole_saveddir-off-unless-set)); for requests that name their chat (`keyhole_chat`, [other-tools.md](other-tools.md)), not with `--shed` or the never-waiting mode. The app sets it, with its setting **Keep long chats ready** ([app.md](app.md), "Long chats kept ready") | none is kept |
 | `KEYHOLE_SAVED_GB` | the engine, with `KEYHOLE_SAVED` | the most those chats take together, in GB; the ones used longest ago leave first. `0`: none is kept until `POST /keyhole/saved {"gb": N}` says otherwise | 20 |
+| `KEYHOLE_SAVED_UNNAMED` | the engine, with `KEYHOLE_SAVED` | `1`: conversations from clients that send no `keyhole_chat` are kept too, each under a name the server makes. A prompt goes on under that name while it holds the conversation up to where its last reply begins; else it is kept as another. A request of another conversation waits while the one before it is written | off |
 | `KEYHOLE_SAMPLING` | the engine (`engine serve`) | `model`: every request drawn at the model file's temperature, top_p, top_k and min_p, whatever it asks (the log says what a request asked for where it differs); `request`: as the request asks. A client that asks for nearly the most likely token at every step, as VS Code's Copilot does, makes a thinking model repeat itself without end ([other-tools.md](other-tools.md)) | `request` (the app and `chat.sh`: `model`) |
 | `KEYHOLE_DECODED=0` | the engine | on the CPU's AVX2 path, an expert's products of 9 vectors and more (7 for gate and up) as before: its weights decoded again for every six of them, not once for up to 16; the same bits either way. IQ4_XS's and MXFP4's are never decoded once: the first gains nothing, the second is slower. `KEYHOLE_SIMD=avx2 cargo test --release --lib decoded_times -- --ignored --nocapture` times both on made-up experts | `1` |
 | `KEYHOLE_HEAD_ROOM` | the engine, the app's further switches | `1`: the drafting head's keys and values, made for the whole context, share their two buffers with the experts of a few layers, those with fewest in VRAM, in what the context has not reached; they leave as it fills them (some 180 more experts in VRAM at the start of a context, none at a full one); the same bits for the same experts. Not on a file whose experts differ in size by layer, with `KEYHOLE_LEND`, or with the moves packed straight into VRAM (`KEYHOLE_BAR`); the load says why | the head's buffers hold its keys and values alone |
@@ -383,11 +402,14 @@ first group from its settings, and a terminal can set any.
 | `KEYHOLE_SERVED=1` | `code.sh` | Claude Code alone, on an engine that runs already on `KEYHOLE_PORT` (the app's): no rig, no server | the engine is started |
 | `KEYHOLE_SIMD` | the engine | `avx2` or `scalar`: the CPU's kernels on that path on a processor that has more, to check it; the same bits, slower | the best the processor has |
 | `KEYHOLE_RAW_RUNS=0` | the engine | a written pass's commands, and those of NemoChonk-Nano's prompts, given to the driver through wgpu, which checks each of them again: for a driver that fails on the engine's own ([results/writing.md](../results/writing.md#a-passs-commands-past-wgpu-the-next-layer-read-ahead-by-the-layers-that-wait-and-passes-of-up-to-16-2026-12-24), [results/reading.md](../results/reading.md#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27)) | the engine's own list of them, recorded anew for every pass |
+| `KEYHOLE_DEEP_QD` | the engine | how many reads of experts may be under way at once while many wait for the drive, 1 to 16 ([#99](https://github.com/iTroy0/Keyhole/pull/99)) | 8; and 16 where the load read the model's file at under 4 GB/s |
+| `KEYHOLE_STREAM_SSD=1` | the engine | Flash-Next's experts that come from the drive are computed as each of them arrives, not once all of a layer's are there: together with 16 reads at once 3.8% more written from a drive of 3 GB/s, and no more from one of 5 ([#99](https://github.com/iTroy0/Keyhole/pull/99)) | once all of them are there |
 | `KEYHOLE_SEEN_WAITS` | the engine | `1`: before the card tells the CPU that a result lies in RAM, the driver is told to wait for the kernels, as on AMD's cards before the RX 5000 ([results/cards.md](../results/cards.md#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)), to try it where a reply has its words twice or a run ends in a panic; `0`: on no card | on those cards alone |
 | `KEYHOLE_TUNED=0` | the engine | the tune file left out: the card's family's built-in set, its maker's, or the kernels as built ([below](#tune-for-this-card)) | this card's tune of the model where the file has one |
 | `KEYHOLE_TUNE_FILE` | the engine | the tune file `engine tune` writes and every load reads, and the folder of its other files | `tune.json` in the app's data folder |
 | `KEYHOLE_PROGRESS=1` | the engine (`engine run`) | a line `progress {JSON}` at most every 100 ms and at each part's end: experts loaded, tokens read and written with their text, where the time and the picks went so far ([`engine/src/progress.rs`](../engine/src/progress.rs) has the forms). The app sets it for a measurement ([app.md](app.md#benchmark)) | the lines at a run's end alone |
-| `KEYHOLE_POOL_PIN=1` | the engine | on a processor with two threads a core, a worker for each core but one, each pinned to its core's first thread and polling between calls: 6% more written on a Ryzen 9 5900X ([results/writing.md](../results/writing.md#host-time-behind-a-written-token-on-an-rx-9070-xt-and-a-ryzen-9-5900x)); on the project's PC 2.6 to 3% more on a benchmark deep in a context and under 1% in a real session beside the app ([results/archive/long-context-history.md](../results/archive/long-context-history.md#a-real-session-on-the-half-cache-and-the-pinned-pool-no-gain-both-off-again-2026-12-13-later), "A real session on the half cache and the pinned pool"); the same bits; taken only where every core has two threads numbered side by side | the processor's threads but four and the caller's |
+| `KEYHOLE_AT_ONCE` | the engine, on Linux | `1`: the CPU's pool's workers run as soon as a call wakes them, ahead of ordinary programs (SCHED_RR at its lowest priority), and all sleep between calls; where the user may run no thread so (`ulimit -r` is 0) the pool is as without. `0`: an engine that was started in SCHED_IDLE stays in it, where otherwise it leaves it at its start. The same bits | the usual scheduling for the workers; out of SCHED_IDLE |
+| `KEYHOLE_POOL_PIN=1` | the engine | on a processor with two threads a core, a worker for each core but one, each pinned to its core's first thread and polling between calls: 6% more written on a Ryzen 9 5900X under Windows ([results/writing.md](../results/writing.md#host-time-behind-a-written-token-on-an-rx-9070-xt-and-a-ryzen-9-5900x)), 3 to 5% under Linux and 40% there beside six threads of other work ([results/writing.md](../results/writing.md#the-pinned-pool-alone-on-linux-3-to-5-more-written-and-40-beside-other-work-2026-12-30)); on the project's PC 2.6 to 3% more on a benchmark deep in a context and under 1% in a real session beside the app ([results/archive/long-context-history.md](../results/archive/long-context-history.md#a-real-session-on-the-half-cache-and-the-pinned-pool-no-gain-both-off-again-2026-12-13-later), "A real session on the half cache and the pinned pool"); the same bits; taken only where every core has two threads numbered side by side | the processor's threads but four and the caller's; on a processor of more than 32 threads this is on by itself, and `0` is without it |
 | `KEYHOLE_TRADES` | the engine | which experts trade places between RAM and VRAM while a reply is written, where RAM holds every expert VRAM lacks. `own`: each layer by itself, as up to release 0.1.23; `back`: a third to a half fewer moves, by a longer memory, a larger lead and with the drafts taken back counted: 1.6 and 2.9% more written with 4,554 experts in VRAM, 0.2 and 1.5% less with 5,511. VRAM then holds other experts, so a near tie may fall the other way ([results/writing.md](../results/writing.md#which-experts-trade-places), "Which experts trade places") | the two layers that share a buffer of VRAM trade with each other |
 | `KEYHOLE_ROWS_CACHE` | the engine | the RAM, in MB, that holds the n-gram rows read lately, beside the experts' own; `0`: none; `check`: held rows are read all the same and compared ([results/reading.md](../results/reading.md#a-prompts-n-gram-rows-held-asked-for-first-and-before-the-experts-that-leave-2026-12-22), "A prompt's n-gram rows") | 64 |
 | `KEYHOLE_DRY` | `chat.sh`, `refresh.sh` | anything: print what would run; take no rig, read no model | the command runs |
@@ -410,6 +432,7 @@ these for the words named, each only where it is not set already; the records of
 | `KEYHOLE_KV16` | `1`: the keys and values in 16 bits | every Qwen4-35B-A3B word past a context of 131,072; `qwen-lean` | 32 bits |
 | `KEYHOLE_KVRAM` | `1`: past a cache of 81,920 positions a layer, the old positions' keys and values in RAM, exact; their RAM (3.69 GB at 262,144 in 16 bits) is taken from `--ram-gb` ([results/long-context.md](../results/long-context.md#ported-free-below-its-cache-and-a-pool-of-the-blocks-it-does-not-hold-2026-12-10), "Ported"); `0`: off | the exact Qwen4-35B-A3B words past 131,072; the engine itself past a context of 262,144, where every position's keys no longer fit VRAM ([results/long-context.md](../results/long-context.md#past-262144-in-the-engine-2026-12-11-run-on-the-rx-9070-xt), "Past 262,144 in the engine") | every position's in VRAM, up to 262,144 |
 | `KEYHOLE_MMA` | `0`: a long prompt's products off the card's matrix units; `dense`: the experts by expert off them; `all`: the K-quant files' experts by expert on AMD's units too | every Flash-Next word | on with AMD's units, and with NVIDIA's where the load's own check of them passes (else the load says why they stay off) |
+| `KEYHOLE_DOTS` | `0`: Muse Glimmer's products take one weight at a time in 32-bit floats, as on a card that has no instruction for the products of four signed bytes; `1`: four at once by that instruction, on a card whose driver offers it; the same bits ([results/glimmer.md](../results/glimmer.md#on-a-card-without-the-instruction-for-four-bytes)) | nothing: to compare | one at a time where the driver says that the card has no such instruction (Radeon RX Vega, RX 5000), else four |
 | `KEYHOLE_MMA_FLOATS` | `0`: every product of a long prompt that has a kernel on AMD's units runs there; `1`: those the shader computes faster in 32-bit floats on an RX 7900 GRE run off them, on any AMD card with the units | nothing: to compare | off the units on RDNA3's cards (RX 7600 to 7900) and RDNA4's (RX 9060 to 9070 XT, Radeon AI PRO R9700), on them elsewhere |
 | `KEYHOLE_TURN` | `0`: the linear attention's input matrices in Q5_K (UD-IQ4_XS's) lie in VRAM in the file's order; `1`: in the order the shader reads them, on any card without matrix units too; the same bits | nothing: to compare | in the shader's order on RDNA3's and RDNA4's cards and with `KEYHOLE_MMA_FLOATS=1`, in the file's elsewhere |
 | `KEYHOLE_SHARED` | `0`: a long prompt's products on the shader decode a weight again for every 16 positions, as before (NemoChonk-Nano's for every 16 or 32); `1`: once for 64, where an RX 7900 GRE was faster so, on any AMD card whose long prompts leave the units; the same bits; `all`: Q8_0's rows of 4,096 weights too, off the units, with other last bits ([results/reading.md](../results/reading.md#a-weight-decoded-once-for-64-positions-a-pieces-experts-in-the-submission-before-them-and-small-rests-as-written-runs-2026-12-24), "A weight decoded once for 64 positions") | nothing: to compare | once for 64 on the RX 7700 XT to the RX 7900 XTX, again for every 16 elsewhere |
@@ -468,7 +491,7 @@ GPU ([results/placement.md](../results/placement.md#another-programs-gpu-memory-
 
 ### Tune for this card
 
-Which shape of a kernel is fastest differs by card and driver; every shape gives the same bits. A load takes, in order:
+Which shape of a kernel is fastest differs by card and driver; every shape gives the same bits. (Muse Glimmer's kernels have one shape, the same on every card: there is nothing to tune.) A load takes, in order:
 this card's tune of the model, if the tune file has one for its driver; else the built-in set of the card's family by
 its PCI device number (the RX 7900 GRE's, 0x744C, which the RX 7900 XT, XTX and the laptops' 7900M share; the RTX 3090's,
 0x2204: both as the PCI ID list `pci.ids` names them; the Radeon 890M's, 0x150E, for the files like those its tunes ran:
@@ -586,14 +609,26 @@ and `KEYHOLE_FIXED8`. `KEYHOLE_PARK`, `KEYHOLE_SAVED`,
 switches that set how the Qwen models' kernels run (the second table above) change nothing here. `keyhole-engine tune` takes it ([above](#tune-for-this-card));
 `KEYHOLE_PRODUCT_SHAPES` gives the shapes that it would find.
 
+### Muse Glimmer's flags
+
+`bash chat.sh muse-glimmer-gsq-iq3xxs` and `bash serve.sh muse-glimmer-gsq-iq3xxs` start it with a context of 32,768; `KEYHOLE_CTX` changes that, and `KEYHOLE_DRY=1` prints the command. The engine by itself:
+
+```
+keyhole-engine serve MODEL.gguf --ctx 131072 [--head DRAFT.gguf] [--vision MMPROJ.gguf [--picture-tokens N]] [--port N] [--name NAME]
+```
+
+It takes these flags and no others: `--ctx` (1 to 1,048,576), `--head` (the draft model: the same text, written faster) and `--twin` (the model on the CPU, slow, the same text); with `serve` also `--vision`, `--picture-tokens` (1,024 unless said), `--port` and `--name`; with `chat` also `--reasoning`,
+`--temperature`, `--top-p`, `--top-k`, `--seed`, `--tokens` and `--show-reasoning`. There is no warm-up file to name and no share of the card or of RAM to give: the load takes what is free and puts into RAM what the card has no room for. It leaves 0.6 GB of the card to other programs where it holds all of the model and more than 32,768 positions, and 0.3 GB elsewhere; or what `KEYHOLE_SPARE_GB` says, 0.3 at the least, which the scripts set to 0.6. On a GPU that shares the PC's RAM it leaves 2 GB of what is free to the system, and ends with a sentence that says so where that is too little. **A flag of the other models is refused** before anything loads, by its name, and so are the variables
+`KEYHOLE_LORA`, `KEYHOLE_MIX` and `KEYHOLE_FIXED8`. `KEYHOLE_READ16`, `KEYHOLE_WRITE16`, `KEYHOLE_PARK`, `KEYHOLE_SAVED`, `KEYHOLE_THINK`, `KEYHOLE_PRESENCE_PENALTY`, `KEYHOLE_REPETITION_PENALTY`, `KEYHOLE_SAMPLING`, `KEYHOLE_LAN_KEY` and `KEYHOLE_TURNS` work as for the others; the switches that set how the other models' kernels run change nothing here.
+
 ### Contexts
 
 [modes.md](modes.md), "Context", says what each context costs. The scripts' default is 32,768 tokens; the choices are
 32,768, 49,152, 65,536, 98,304 and 131,072, 262,144 for the words of Qwen4-35B-A3B and NemoChonk-Nano, and 524,288 for Qwen4-35B-A3B's exact words of the
-files in 4 to 6 bits (`app/settings.mjs`). The app's
+files in 4 to 6 bits (`app/settings.mjs`); Muse Glimmer's words take all of these and 1,048,576. The app's
 "auto" is the longest context whose full keys and values in 32 bits fit in 45% of the card, and for Qwen4-35B-A3B and
 NemoChonk-Nano within what the driver's budget leaves beside the model's other parts (49,152 and, by the file, 65,536 or 98,304 on an 8 GB card), never past 131,072
-(`app/fit.mjs`, `app/fit/nemochonk.mjs`). Claude Code's longest reply is a quarter of the context (`code.sh`).
+(`app/fit.mjs`, `app/fit/nemochonk.mjs`); for Muse Glimmer the longest that leaves the whole model in VRAM, never past 131,072 (`app/fit/dense.mjs`). Claude Code's longest reply is a quarter of the context (`code.sh`).
 
 ### The first minute
 
@@ -686,12 +721,15 @@ WebP's) decoder rounds its own way, so a photo may come out a few values apart f
 model's answer about it may differ slightly between the two. The user needs the GPU's render
 node, usually by the `render` group (`/dev/dri/renderD*`); a CPU adapter is never taken instead.
 The expert RAM is locked only where RLIMIT_MEMLOCK allows it (8 MiB unless raised, by `ulimit -l`
-or `LimitMEMLOCK` in a systemd unit); otherwise the load says "(NOT locked)" and goes on. An
+or `LimitMEMLOCK` in a systemd unit). Where it allows 64 MiB or more but not all of it, a part is locked and the load says how
+much, as "(12.05 of 14.20 GB locked)"; below that the load says "(NOT locked)". It goes on either way. Experts that RAM keeps each
+at its own size, as NemoChonk-Nano's GSQ-RCO files have them, are not locked in part: a limit of three quarters of the RAM asked for
+and more gives them less RAM, all of it locked. An
 integrated GPU's memory is the machine's RAM, so `--ram-gb` and the driver's VRAM budget are one
 pool there, and the load says so where the two are more than the RAM free. Linux's kernel names only the part of
 it the BIOS set aside (often 1 GB), so the app asks the engine, which has the GPU's real budget from the driver
 (`keyhole-engine gpu`: the GPU's name, memory and budget in bytes, whether it is integrated, whether it can read
-prompts faster (`faster_reading`, [modes.md](modes.md#faster-reading-experimental)), and the path the CPU's kernels take, `avx512`, `avx2` or `scalar`; where no GPU can be had, `{"error": ..., "simd": ...}` and status 1), and
+prompts faster (`faster_reading`, [modes.md](modes.md#faster-reading)), and the path the CPU's kernels take, `avx512`, `avx2` or `scalar`; where no GPU can be had, `{"error": ..., "simd": ...}` and status 1), and
 takes what the engine will use of it out of the RAM there is to lock. On Windows it asks the same, for every GPU: a
 laptop's registry can give no memory for its NVIDIA card beside an integrated GPU, and the engine's answer is the card
 it runs on; the registry's largest adapter stands in only where the engine cannot be asked. Where that budget holds every expert, a start asks only for what the load needs

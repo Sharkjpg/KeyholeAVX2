@@ -21,13 +21,16 @@
 //! - `tiers`: which experts start in VRAM and in RAM, and which trade places later
 //! - `qwen4`: Qwen3.8-Flash-Next and Qwen4-35B-A3B (`qwen4exp`): a token's step, a prompt's batch, the head; its GPU kernels in `qwen4_kernels`
 //! - `qwen4_vision`: its vision encoder, a picture to the rows the text model reads
-//! - `pixtral`: NemoChonk-Nano's vision encoder, its weights read from the drive for each new picture
+//! - `pixtral`: NemoChonk-Nano's vision encoder, its weights read from the drive for each new picture; `glimmer_vision`: Muse Glimmer's, run the same way
 //! - `vision`: what the vision encoders share: the picture file's kind, decoding, and how a picture stands in a prompt
 //! - `nemo`: NemoChonk-Nano (`nemochonk`): the pass as a plan, carried out by the card or by its twin on the CPU; its GPU kernels, each beside its twin, in `nemo_kernels`
 //! - `functions`: the functions that model is made of, as fixed lists of operations, for the GPU's text and the CPU
 //! - `precise`: a kernel's text to one whose sums the driver may not change
 //! - `lookup`: drafts copied from the context, for the models that check several tokens in a run
 //! - `lanes`: products and experts on the CPU in the order of sums of those kernels
+//! - `glimmer`: Muse Glimmer 1.5, a dense model of 30 billion weights
+//! - `glimmer_kernels`: Muse Glimmer's other GPU kernels, each beside its twin on the CPU
+//! - `slabs`: the matrix products of a dense model, whose every weight each token needs: a layout of ggml's packings and its kernels
 //! - `scores`: with KEYHOLE_SCORES, the router's best experts and their logits, written for a study
 //! - `json`: JSON read and written
 //! - `qwen`: Qwen's chat format, a conversation with tools into tokens and the model's reply out of them
@@ -43,6 +46,9 @@ pub mod reel;
 pub mod cpu;
 pub mod functions;
 pub mod gguf;
+pub mod glimmer;
+pub mod glimmer_kernels;
+pub mod glimmer_vision;
 pub mod gpu;
 pub mod json;
 pub mod kernels;
@@ -62,6 +68,7 @@ pub mod make;
 pub mod mistral;
 pub mod mma;
 pub mod model;
+pub mod muse;
 pub mod mxfp4;
 pub mod nemo;
 pub mod nemo_kernels;
@@ -80,6 +87,7 @@ pub mod sampling;
 pub mod scores;
 pub mod search;
 pub mod server;
+pub mod slabs;
 pub mod simd;
 pub mod sources;
 pub mod step_shapes;

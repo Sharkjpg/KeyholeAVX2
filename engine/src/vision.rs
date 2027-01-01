@@ -1,6 +1,6 @@
 //! What the server and the commands ask of a vision encoder, whichever model it is of: which one a picture file is for
 //! (`header`), what is kept of a picture until it is encoded (`Kind::hold`), how it stands in a prompt (`Marks`), and its rows
-//! (`Vision`). The encoders are `qwen4_vision.rs` and `pixtral.rs`.
+//! (`Vision`). The encoders are `qwen4_vision.rs`, `pixtral.rs` and `glimmer_vision.rs`.
 //!
 //! And what both need on the CPU: a picture decoded by Windows' own decoder (WIC; only PNG, JPEG, GIF, WebP, BMP and TIFF files,
 //! known by their first bytes, reach it: `decoded_format`), or off Windows by the `image` crate (the same less TIFF; a JPEG's
@@ -8,7 +8,7 @@
 
 use crate::gguf;
 use crate::gpu::{self, Gpu};
-use crate::{pixtral, qwen4_vision};
+use crate::{glimmer_vision, pixtral, qwen4_vision};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -20,6 +20,8 @@ pub enum Kind {
     Qwen,
     /// NemoChonk-Nano's (pixtral.rs).
     Pixtral,
+    /// Muse Glimmer's (glimmer_vision.rs).
+    Muse,
 }
 
 /// What a picture file says of itself.
@@ -29,14 +31,15 @@ pub struct Header {
     pub width: usize,
 }
 
-/// The header of the picture file at `path`, by its own word for its encoder (`clip.projector_type`) and never by a model's.
+/// The header of the picture file at `path`, by its own word for its encoder (`clip.projector_type`, or `clip.vision.projector_type`) and never by a model's.
 /// Refused: a file of another encoder, and one whose sizes its encoder does not take. None of its weights are read.
 pub fn header(path: &Path) -> io::Result<Header> {
     let g = gguf::read(path)?;
-    let kind = match g.strings.get("clip.projector_type").map(String::as_str) {
+    let kind = match g.strings.get("clip.projector_type").or(g.strings.get("clip.vision.projector_type")).map(String::as_str) {
         Some("qwen3vl_merger") => Kind::Qwen,
         Some("pixtral") => Kind::Pixtral,
-        other => return Err(io::Error::other(format!("{} is not a picture file the engine reads: its encoder is {}, and the engine's are qwen3vl_merger (Qwen4-35B-A3B's and Qwen3.8-Flash-Next's) and pixtral (NemoChonk-Nano's)", path.display(), other.unwrap_or("not named")))),
+        Some(glimmer_vision::PROJECTOR) => Kind::Muse,
+        other => return Err(io::Error::other(format!("{} is not a picture file the engine reads: its encoder is {}, and the engine's are qwen3vl_merger (Qwen4-35B-A3B's and Qwen3.8-Flash-Next's), pixtral (NemoChonk-Nano's) and {} (Muse Glimmer's)", path.display(), other.unwrap_or("not named"), glimmer_vision::PROJECTOR))),
     };
     let width = match kind {
         Kind::Qwen => {
@@ -50,6 +53,7 @@ pub fn header(path: &Path) -> io::Result<Header> {
             }
             sizes.out
         }
+        Kind::Muse => glimmer_vision::header(path)?.0.out,
     };
     Ok(Header { kind, width })
 }
@@ -58,7 +62,8 @@ impl Kind {
     /// A picture's grid of tokens (nx, ny), at most `cap` of them, and what is kept of it until it is encoded; None if the picture
     /// cannot be read. Qwen's is resized at once and kept as those pixels (3 MB at 1,024 tokens), and one is refused whose side is so
     /// long that the size rule's smallest other side takes it past the cap. NemoChonk-Nano's is kept as its file, since its resized
-    /// pixels are 32-bit floats and three times that, and decoded once more when it is encoded; its rule fits any size under the cap.
+    /// pixels are 32-bit floats and three times that, and decoded once more when it is encoded; its rule fits any size under the cap. Muse Glimmer's
+    /// is resized at once too, and its rule fits any size as well.
     pub fn hold(self, file: &[u8], cap: usize) -> Option<([usize; 2], Vec<u8>)> {
         match self {
             Kind::Qwen => {
@@ -72,6 +77,7 @@ impl Kind {
                 let (w2, h2) = pixtral::size::target(w, h, pixtral::size::LONGEST, cap);
                 Some(([w2 / pixtral::size::UNIT, h2 / pixtral::size::UNIT], file.to_vec()))
             }
+            Kind::Muse => glimmer_vision::hold(file, cap),
         }
     }
 
@@ -85,18 +91,30 @@ impl Kind {
     /// NemoChonk-Nano's tokens are smaller, 28 pixels a side for 32: with 1,536 a screenshot of 1280 x 800 keeps its size, 46 x 29 tokens,
     /// and one of 1920 x 1080 is 1456 x 812. Of 48 numbers in letters of 14 pixels on such a page the model wrote 8 down wrong
     /// at a cap of 1,024 and none at 1,536 or 1,792 (docs/nemochonk.md, section 13).
+    ///
+    /// Muse Glimmer's are 28 pixels a side too, and 1,024 is llama.cpp's limit for them.
     pub fn cap(self) -> usize {
         match self {
-            Kind::Qwen => 1024,
+            Kind::Qwen | Kind::Muse => 1024,
             Kind::Pixtral => 1536,
         }
     }
 
-    /// The most tokens a picture can be, whatever the cap: Qwen's by llama.cpp's limit, NemoChonk-Nano's of 1540 x 1540 pixels.
+    /// The most tokens a picture can be, whatever the cap: Qwen's and Muse Glimmer's by llama.cpp's limit, NemoChonk-Nano's of 1540 x 1540 pixels.
     pub fn most(self) -> usize {
         match self {
             Kind::Qwen => qwen4_vision::MAX_TOKENS,
             Kind::Pixtral => (pixtral::size::LONGEST / pixtral::size::UNIT).pow(2),
+            Kind::Muse => glimmer_vision::MOST,
+        }
+    }
+
+    /// Bytes of VRAM that a load has to leave free for the encoder of `file`, which is opened when the first picture comes, at `cap` tokens a picture at
+    /// most: Muse Glimmer's load takes all it can use. The others leave some to other programs, which their encoders fit in.
+    pub fn room(self, file: &Path, cap: Option<usize>) -> io::Result<usize> {
+        match self {
+            Kind::Muse => glimmer_vision::room(file, cap.unwrap_or(self.cap())),
+            Kind::Qwen | Kind::Pixtral => Ok(0),
         }
     }
 
@@ -106,7 +124,7 @@ impl Kind {
     pub fn identity(self, hash: u64, grid: [usize; 2]) -> u64 {
         match self {
             Kind::Qwen => hash,
-            Kind::Pixtral => grid.iter().flat_map(|n| (*n as u32).to_le_bytes()).fold(hash, fnv),
+            Kind::Pixtral | Kind::Muse => grid.iter().flat_map(|n| (*n as u32).to_le_bytes()).fold(hash, fnv),
         }
     }
 }
@@ -119,7 +137,8 @@ pub fn fnv(hash: u64, byte: u8) -> u64 {
 /// An encoder, read.
 pub enum Vision {
     Qwen(qwen4_vision::Vision),
-    Pixtral(pixtral::Vision),
+    /// NemoChonk-Nano's or Muse Glimmer's, whose weights stay on the drive.
+    OnDrive(pixtral::Vision),
 }
 
 impl Vision {
@@ -129,7 +148,8 @@ impl Vision {
         match (header(path)?.kind, gpu) {
             (Kind::Qwen, Some(gpu)) => Ok(Vision::Qwen(qwen4_vision::Vision::open(path, gpu, cap)?)),
             (Kind::Qwen, None) => Err(io::Error::other("Qwen4's vision part runs on the card alone")),
-            (Kind::Pixtral, gpu) => Ok(Vision::Pixtral(pixtral::Vision::open(path, gpu, cap)?)),
+            (Kind::Pixtral, gpu) => Ok(Vision::OnDrive(pixtral::Vision::open(path, gpu, cap)?)),
+            (Kind::Muse, gpu) => Ok(Vision::OnDrive(glimmer_vision::open(path, gpu, cap)?)),
         }
     }
 
@@ -137,7 +157,7 @@ impl Vision {
     pub fn together(&self, grids: &[[usize; 2]]) -> usize {
         match self {
             Vision::Qwen(_) => 1,
-            Vision::Pixtral(v) => v.together(grids),
+            Vision::OnDrive(v) => v.together(grids),
         }
     }
 
@@ -155,7 +175,7 @@ impl Vision {
                 }
                 Ok((all, last))
             }
-            Vision::Pixtral(v) => v.encode(gpu, pictures),
+            Vision::OnDrive(v) => v.encode(gpu, pictures),
         }
     }
 }
@@ -359,16 +379,16 @@ pub fn compare(a: &[f32], b: &[f32], width: usize) -> (f64, f64, f64, f64) {
 /// implementations differ by the order of their additions alone (measured in the report).
 const TOLERANCE: f64 = 1e-4;
 
-/// `engine vision MMPROJ.gguf PICTURE ..`: an encoder alone, which the file's header says. NemoChonk-Nano's takes several pictures and has
-/// flags of its own (`pixtral::command`). Qwen4's: `PICTURE OUT.bin [--max-tokens N] [--runs N] [--against LAB.npy [MORE.npy ...]]`: writes the picture's
+/// `engine vision MMPROJ.gguf PICTURE ..`: an encoder alone, which the file's header says. NemoChonk-Nano's and Muse Glimmer's take several
+/// pictures and have flags of their own (`pixtral::command`). Qwen4's: `PICTURE OUT.bin [--max-tokens N] [--runs N] [--against LAB.npy [MORE.npy ...]]`: writes the picture's
 /// rows to OUT.bin (u32 nx, u32 ny, then the rows as the prompt reads them, `Marks::rows` of them in f32, little-endian); with
 /// --against, compares them with the lab's (lab/qwen4_vision.py embed), the first being the gate: exit status 1 beyond TOLERANCE.
 pub fn command(args: &[String]) -> io::Result<()> {
     let number = |name: &str| args.iter().position(|a| a == name).map(|i| args.get(i + 1).and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| panic!("{name} needs a number")));
     let against: Vec<&String> = args.iter().skip_while(|a| *a != "--against").skip(1).take_while(|a| !a.starts_with("--")).collect();
     let known = args.get(1).filter(|a| !a.starts_with("--")).map(|file| header(Path::new(file))).transpose()?;
-    if known.as_ref().is_some_and(|h| h.kind == Kind::Pixtral) {
-        return pixtral::command(args);
+    if let Some(kind) = known.as_ref().map(|h| h.kind).filter(|&kind| kind != Kind::Qwen) {
+        return pixtral::command(args, kind);
     }
     if args.len() < 4 || args[1..4].iter().any(|a| a.starts_with("--")) {
         eprintln!("usage: engine vision MMPROJ.gguf PICTURE OUT.bin [--max-tokens N] [--runs N] [--against LAB.npy [MORE.npy ...]]");
@@ -492,7 +512,9 @@ pub(crate) mod tests {
     fn a_picture_is_known_by_its_file_and_grid() {
         let of = |kind: Kind, grid| kind.identity(7, grid);
         assert_eq!((of(Kind::Qwen, [3, 4]), of(Kind::Qwen, [4, 3])), (7, 7));
-        assert!(of(Kind::Pixtral, [3, 4]) != of(Kind::Pixtral, [4, 3]) && of(Kind::Pixtral, [3, 4]) != of(Kind::Pixtral, [3, 5]));
+        for kind in [Kind::Pixtral, Kind::Muse] {
+            assert!(of(kind, [3, 4]) != of(kind, [4, 3]) && of(kind, [3, 4]) != of(kind, [3, 5]));
+        }
     }
 
     /// Only the formats clients send reach Windows' decoders: a BMP is decoded, and an icon, which Windows decodes

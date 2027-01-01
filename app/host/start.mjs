@@ -67,8 +67,8 @@ export async function start(opts) {
         unclaimed: !!opts.window, // without a window the token goes to whoever started the host, on its standard output
         log: line => opts.quiet || console.error(line),
         quit: () => quit(),
-        // Whether the model is offered the tool Show: the app's setting "Let the model open the preview"; on without the app.
-        showing: () => opts.app?.settings?.get().showPreview !== false,
+        // Whether the model is offered the tool Show: the app's setting "Let the model open the preview"; on without the app, and off where there is no pane to open (`pane`: false, a terminal).
+        showing: () => opts.pane !== false && opts.app?.settings?.get().showPreview !== false,
         preview: null, appOrigin: "", // the live preview's own server (preview.mjs), and the app's page's origin, to which it posts
         // Whether a preview's page may load and send beyond that server: the pane's switch, off at each start. A page the
         // model wrote can read the folder's files and hold anything the model put in it; on, it could send all of that to
@@ -120,7 +120,8 @@ export async function start(opts) {
     const whenEnded = new Promise(resolve => (ended = resolve));
     const tell = pageEvents(h), chats = chatFiles(h, tell), mcp = mcpLink(h, tell), link = engineLink(h);
     // What the engine's log says goes into the conversation whose turn it is too (chat-log.mjs), where there is a log.
-    const keep = opts.log ? chatLog(h, chats) : null, readLog = () => reader(opts.log, opts.effort, keep?.take);
+    // The same incremental poll feeds app.mjs's tail and load so the log file is read once instead of twice.
+    const keep = opts.log ? chatLog(h, chats) : null, readLog = () => reader(opts.log, opts.effort, text => { keep?.take(text); h.app?.onLog?.(text, h.status?.view().load ?? null); });
     h.status = readLog();
     // Background commands (jobs.mjs): each one's row on the page and in its conversation follows how it stands.
     h.jobs = jobs({ folder: path.join(path.dirname(opts.chats), "jobs"), update(job, view) {
@@ -184,16 +185,15 @@ export async function start(opts) {
         effort(word) { if (opts.effort !== word) { opts.effort = word; tell.emit(tell.snapshot()); } },
         settings(now) {
             mcp.sync(); // the MCP servers switched on start now, those switched off end now
-            h.resystem(now.showPreview !== false, now.pickSkills === true); // the tool Show, and the skills' list
+            h.resystem(opts.pane !== false && now.showPreview !== false, now.pickSkills === true); // the tool Show, and the skills' list
             updates?.changed(); // "Check for updates" turned on asks now if this launch has not, off takes the notice away
         },
         port(number) { h.engine = new URL(`http://127.0.0.1:${number}`); h.allowed.ports[0] = number; }, // the web tools never fetch it
         started() { keep?.started(); Object.assign(h, { status: readLog(), ready: false, used: 0 }); },
-        gone() { Object.assign(h, { ready: false, ctx: opts.ctx || 32768 }); h.env.sees = false; },
+        gone() { try { h.status.poll(); } catch {} Object.assign(h, { ready: false, ctx: opts.ctx || 32768 }); h.env.sees = false; }, // its log read to the end
         busy: () => h.busy,
         abort: () => h.abort?.abort(),
         wide: dir => wide(dir),
-        note() { try { h.status.poll(); } catch {} return h.status.view().note; },
         say: line => h.log(line),
         mcp: () => mcp.view(), // the MCP servers as the page shows them
     } });

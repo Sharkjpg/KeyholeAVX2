@@ -19,11 +19,16 @@ const GB = 1e9, GIB = 2 ** 30;
 export const RULES = { part: 0.4, gpu: 0.3, others: 1, keep: 0.5, free: 1 };
 
 const pct = share => Math.round(100 * share);
-const one = n => n.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+export const one = n => n.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const hundreds = n => Math.floor(n / 100) * 100;
 const count = n => n.toLocaleString("en-US");
 
-/** The verdict on a measurement: `got` its headline numbers ({ writing }), `ref` the reference PC's (null where the file has
+/** What every verdict begins with: the writing (`got`), and beside the reference PC's (`ref`) where the file has one. */
+export const headline = (got, ref) => (got.writing != null ? `Writing ${one(got.writing)} tok/s${ref?.writing ? `, ${pct(got.writing / ref.writing)}% of the reference PC` : ""}.` : "");
+/** A verdict: its `limit`, the whole `line` in words, and the `change` alone, or null. */
+export const saying = head => (limit, words, change = null) => ({ limit, line: [head, words, change].filter(Boolean).join(" "), change });
+
+/** The verdict on a measurement (that of a model without experts: whole.mjs): `got` its headline numbers ({ writing }), `ref` the reference PC's (null where the file has
  *  none), `write` the first run's lines read (app/bench/lines.mjs `detail`), `card` the GPU's bytes (app/pc.mjs), `others`
  *  the bytes of VRAM other programs held before the runs (null where not read; both null on an integrated GPU, whose
  *  memory is the PC's RAM), `headless` where the reply was written without a drafting head ({ change }: how this start gets
@@ -33,8 +38,7 @@ const count = n => n.toLocaleString("en-US");
  *  Returns { limit, line, change }: `limit` "memory", "cpu", "drive", "gpu" or null; `line` the whole of it in words;
  *  `change` the suggestion alone, or null. */
 export function verdict({ got = {}, ref = null, write = null, card = null, others = null, headless = null, limits = {}, experts = EXPERTS, instead = null }) {
-    const head = got.writing != null ? `Writing ${one(got.writing)} tok/s${ref?.writing ? `, ${pct(got.writing / ref.writing)}% of the reference PC` : ""}.` : "";
-    const say = (limit, words, change = null) => ({ limit, line: [head, words, change].filter(Boolean).join(" "), change });
+    const say = saying(headline(got, ref));
     // Without a head every pass is paid for one token, where the head's drafts share it among some four; NemoChonk-Nano still
     // drafts by copying from the context there, and its run says the tokens a pass so.
     if (headless) return say("head", `The main limit: no drafting head, so ${got.pass != null ? "only what can be copied from the context is drafted" : "each pass of the GPU writes one token"}.`, headless.change);

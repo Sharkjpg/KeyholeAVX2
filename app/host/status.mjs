@@ -1,6 +1,7 @@
 // The engine's log, read as the page shows it.
 import fs from "node:fs";
 import { loadOf } from "../engine/load.mjs";
+import { blocksOf } from "../web/figures.js";
 
 /** What the engine's log says: the engine writes a line of
  *  record for every finished request and, while it works, lines that begin with "now". Counts and seconds
@@ -33,7 +34,12 @@ export function reader(log, effort, take = null) {
         [/^loaded in [\d.]+ s: \d+ experts in VRAM/, (m, line) => {
             Object.assign(s, { state: "Starting", mode: line.includes("never waits") ? "Never waits for the SSD" : "Exact", head: "off" });
             if (line.includes("NOT locked")) note("RAM is not locked: Windows may page experts out, and replies slow down");
+            const part = /\(([\d.]+) of ([\d.]+) GB locked\)/.exec(line);
+            if (part) note(`RAM is partly locked (${part[1]} of ${part[2]} GB): the rest stays unlocked and may be paged out`);
         }],
+        // A model without experts (engine/src/cli/open.rs), in exact mode; it writes with its draft model where the start named one. What RAM has of it and of a long
+        // context, the same line says (engine/load.mjs).
+        [/^loaded in [\d.]+ s: \d+ blocks in VRAM/, (m, line) => { Object.assign(s, { state: "Starting", mode: "Exact", head: line.includes("writes with the draft model") ? "on" : "off" }); }],
         // Less locked than asked: the engine asks a GB less at a time, down to three quarters (engine/src/store.rs).
         [/^\s*RAM: ([\d.]+) GB locked of the ([\d.]+) asked for/, m => {
             if (m[2] - m[1] >= 0.5) note(`RAM is locked short of what was asked, ${m[1]} of ${m[2]} GB: fewer experts fit in RAM, and more are read from the SSD`);
@@ -41,7 +47,8 @@ export function reader(log, effort, take = null) {
         [/^the GPU is opened as wgpu opens it/, () => { note("The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units"); }],
         [/writing with the head: at most (\d+) drafts a pass|^\s*drafting head: at most (\d+) tokens a pass/, m => { s.head = `on, up to ${m[1] ?? m[2]} drafts a pass`; }],
         [/^\s*KEYHOLE_IQ4:/, () => { n.lean = true; }],
-        [/^\s*long prompts are read in 16 bits/, () => { n.fast = true; }], // Faster reading, on a card that can (engine/src/cli/chat.rs)
+        [/^\s*long prompts are read in (?:16|8) bits/, () => { n.fast = true; }], // Faster reading, on a card that can (engine/src/cli/chat.rs); in 8 bits, Muse Glimmer's on any other (glimmer.rs)
+        [/^\s*replies are written in 16 bits/, () => { n.short = true; }], // and Muse Glimmer's replies with it, where the card does that
         [/^KEYHOLE_LORA: \d+ tensors merged from (.+?): ranks? /, m => { n.lora = m[1].split(/[\\/]/).pop().replace(/\.gguf$/i, ""); }],
         // The drafting head a start chose with --mtp or --no-mtp (engine/src/qwen4/mtp.rs): its mode, its file and packing;
         // off; or why it writes without one, which is a note too.
@@ -115,7 +122,12 @@ export function reader(log, effort, take = null) {
             }
             if (m[5]) [n.stands, n.tiers[3]] = [true, n.tiers[3] + m[1] * m[5]];
         }],
-        [/^error: the engine has ended/, () => { s.ended = true; s.note ||= before; }], // code.sh's line, written when the engine's process is gone: what the log said last is why
+        // The same line of a model without experts, which has no picks (engine/src/glimmer/served.rs).
+        [/^\s*the (\d+) tokens written before this prompt: (\d+) passes, (\d+) drafts made, (\d+) kept/, m => {
+            Object.assign(n, { passes: n.passes + +m[2], drafted: n.drafted + +m[1], made: n.made + +m[3], held: n.held + +m[4] });
+            s.pass = { perPass: m[1] / Math.max(1, +m[2]), kept: +m[3] ? m[4] / m[3] : null };
+        }],
+        [/^error: the engine has ended/, () => { s.ended = true; if (!s.note && before) s.note = `the engine ended and did not say why; its last line was: ${before}`; }], // written when the engine's process is gone
         [/panicked|^error(?!: the engine has ended)|^Error/, (m, line) => { s.note = line.trim(); }],
     ];
     let at = 0, held = "", before = ""; // how far the log is read, its last line if unfinished, and the line before the one at hand
@@ -141,9 +153,9 @@ export function reader(log, effort, take = null) {
         },
         view() {
             const share = i => Math.round(n.tiers[i] / n.told);
-            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? ", faster reading (experimental)" : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && `MTP ${s.head}`, `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
+            const how = [s.mode && s.mode + (n.lean ? ", lighter weights (experimental)" : "") + (n.fast ? `, faster reading${n.short ? " and writing" : ""}` : "") + (n.lora ? `, LoRA adapter ${n.lora}` : ""), s.head && (s.load?.blocks ? `draft model ${s.head}` : `MTP ${s.head}`), `effort ${effort}`, n.caps && `thinking cut at its cap in ${n.caps} ${n.caps === 1 ? "reply" : "replies"}`];
             // counts: the rows' figures as numbers, for the side bar's panel to say them short
-            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean, fast: n.fast,
+            const counts = { vram: s.load?.vram, ram: s.load?.ram, wrote: s.wrote, rate: s.rate, requests: n.requests, written: n.written, exact: s.mode === "Exact", lean: n.lean, fast: n.fast, short: n.short,
                 head: s.head, lora: n.lora, mtp: n.mtp, ple: n.ple, repacked: n.repacked, stood: n.stands && n.told ? n.tiers[3] / n.told : null, pass: s.pass ?? null, speeds: n.speeds,
                 session: n.wrote ? n.written / n.wrote : null, read: n.read ? n.run / n.read : null, lastRead: s.readRate ?? null, peakRead: n.peakRead || null, peakWrite: n.peakWrite || null, perPass: n.passes ? n.drafted / n.passes : null, keptShare: n.made ? n.held / n.made : null,
                 lastWrite: n.lastWrite, kinds: { session: n.kinds.map(([tokens, seconds]) => (seconds > 0 ? tokens / seconds : null)), last: [...n.kindLast], best: n.kindBest.map(v => v || null) },
@@ -153,7 +165,7 @@ export function reader(log, effort, take = null) {
             const file = p => p.split(/[\\/]/).pop(), mtp = n.mtp, files = [
                 mtp && (mtp.mode === "off" ? "no drafting head (off)" : mtp.mode === "warning" ? "no drafting head (none fits)" : `drafting head ${file(mtp.file)} (${mtp.type}, ${mtp.mode})`),
                 n.ple && `n-gram table ${file(n.ple.file)} (${n.ple.type}, ${n.ple.gb.toFixed(2)} GB, given apart)`, n.repacked && `${num(n.repacked)} tensors repacked in Q8_0`].filter(Boolean).join("; ");
-            const load = s.load, memory = load && `${num(load.vram)} experts in VRAM, room for ${num(load.ram)} in RAM${load.used ? `, VRAM ${load.used.toFixed(1)} of ${load.budget.toFixed(1)} GB` : ""}`;
+            const load = s.load, memory = load?.blocks ? `${blocksOf(load).join("")}, keys and values for ${num(load.positions)} positions${load.held ? `, all but the last ${num(load.held)} in RAM` : ""}` : load && `${num(load.vram)} experts in VRAM, room for ${num(load.ram)} in RAM${load.used ? `, VRAM ${load.used.toFixed(1)} of ${load.budget.toFixed(1)} GB` : ""}`;
             return { model: s.model, state: s.state, now: s.now, speed: s.speed, used: s.used, note: s.note, ended: !!s.ended, started: at > 0, load: load ?? null, tiers: n.told ? [share(0), share(1), share(2)] : null, counts, rows: [
                 ["Model", s.model], ["Mode", how.filter(Boolean).join(", ")], ["Files", files], ["Memory", memory], ["Last reply", s.last],
                 ["Session", n.requests && `${n.requests} ${n.requests === 1 ? "request" : "requests"}: wrote ${num(n.written)} at ${rate(n.written, n.wrote, 1)} tok/s, read ${num(n.run)} at ${rate(n.run, n.read)} tok/s`],

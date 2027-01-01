@@ -2,7 +2,7 @@
 // scripts, the scripted engine in its demo mode (a session's history in its log, and one task that reads, edits and
 // runs a command), and a headless Edge. No model, no outside request.
 //
-//   node app/tests/preview.mjs DIR [--benchmark] [--native app/native/target/release/Keyhole.exe]
+//   node app/tests/preview.mjs DIR [--benchmark | --glimmer] [--native app/native/target/release/Keyhole.exe]
 //                                          the pictures go to DIR: each screen (engine-start, chat, engine,
 //                                          restart-choices, models, models-file, models-found, settings, settings-filter: its filter in use) in both
 //                                          looks at six sizes, as NAME-LOOK-WIDTH.png:
@@ -16,11 +16,14 @@
 //                                          preview-desktop at the three sizes, pane-split, preview-tablet, preview-phone and
 //                                          preview-console at 1240; setting-show-preview-1240); then zoom-chat and zoom-restart (the
 //                                          window at a zoom of 125%); engine-start-tune (the Start page's line for a card
-//                                          with no tuned shapes) and settings-tune (what the filter finds of it); and the
-//                                          Benchmark tab in each of its states (preview-benchmark.mjs). Under each picture's name, what it may hide: a text
+//                                          with no tuned shapes) and settings-tune (what the filter finds of it); glimmer-models, glimmer-start,
+//                                          glimmer-settings, glimmer-chat and glimmer-engine (the same screens of a model without experts), and glimmer-long-start,
+//                                          glimmer-long-engine and glimmer-long-models (with a context longer than the card holds),
+//                                          glimmer-small-start, glimmer-small-engine and glimmer-small-models (with a card that has not the
+//                                          room for the whole model); and the Benchmark tab in each of its states (preview-benchmark.mjs). Under each picture's name, what it may hide: a text
 //                                          under WCAG AA's contrast, a text cut with no sign, a control past the edge.
 //
-// --benchmark: the Benchmark tab's pictures alone.
+// --benchmark, --glimmer: the Benchmark tab's pictures alone, or the screens of a model without experts.
 // --native: in Keyhole.exe's own window (WebView2) at the size it opens with, in place of the headless Edge.
 import fs from "node:fs";
 import path from "node:path";
@@ -66,8 +69,9 @@ const settings = store(box.settings), models = path.join(box.home, "models");
 sparse(models, MODEL_FILES);
 settings.set({ models });
 process.chdir(box.work);
+let others = 0.86e9; // what other programs hold of the card: the same in every run, so that two runs' pictures can be compared
 const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine } });
+    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine, others: async () => others } });
 const page = await open(host.url + "/", box.home, { width: 1240, height: 860, motion: "reduce", native });
 const shot = async name => { await new Promise(resolve => setTimeout(resolve, 400)); await page.shot(path.join(out, name + ".png")); console.log("  " + name); };
 const SIZES = [[1240, 860], [760, 860], [480, 560], [1100, 860], [1000, 860], [900, 860]];
@@ -119,6 +123,8 @@ const every = async (name, sizes = SIZES) => {
 };
 /** A place of the top bar, clicked by its name. */
 const go = place => page.run(`[...document.querySelectorAll(".place")].find(p => p.querySelector(".place-name").textContent === "${place}").click()`);
+/** The Settings screen's filter, these words in it. */
+const find = words => page.run(`(() => { const f = document.querySelector("[data-name=settings-filter]"); f.value = ${JSON.stringify(words)}; f.dispatchEvent(new Event("input")); })()`);
 const screens = async () => {
     await page.until(`document.querySelector(".screen:not([hidden]) [data-name=start]") && !document.querySelector("[data-name=start]").disabled`, "the engine's screen, ready to start");
     await every("engine-start");
@@ -250,7 +256,6 @@ const screens = async () => {
     fs.rmSync(hub, { recursive: true });
     for (const [name, was] of Object.entries({ ...were, KEYHOLE_ELSEWHERE: "0" })) if (was === undefined) delete process.env[name]; else process.env[name] = was;
     // The Settings screen, and its filter finding the settings that name the VRAM.
-    const find = words => page.run(`(() => { const f = document.querySelector("[data-name=settings-filter]"); f.value = ${JSON.stringify(words)}; f.dispatchEvent(new Event("input")); })()`);
     await go("Settings");
     await page.until(`document.querySelector(".settings-screen")`, "the Settings screen");
     await every("settings");
@@ -288,10 +293,92 @@ const screens = async () => {
     await every("settings-tune");
     await find("");
 };
+/** The screens of a model without experts, Muse Glimmer: its files come into the models' folder, and it is started, with a session's lines of its engine's log
+ *  (made up, near the records'), then stopped; then with a context longer than the card holds, and beside other programs that leave the card too little room. */
+const glimmer = async () => {
+    const file = ITEMS.find(i => i.kind === "muse"), session = path.join(box.home, "glimmer.log");
+    sparse(models, Object.fromEntries(ITEMS.filter(i => i.model === file.model).map(i => [`${i.folder}/${i.shards[0].name}`, i.shards[0].size])));
+    fs.writeFileSync(session, ["loaded in 8.5 s: 52 blocks in VRAM, keys and values for 131072 positions; it writes with the draft model", `serving ${file.id} on http://127.0.0.1:8080/v1, a context of 131072 tokens; unless a request says otherwise`,
+        ...Array.from({ length: 12 }, (_, i) => { const prompt = 3200 + i * 2300, run = i % 4 ? 120 + 40 * i : 2300, written = 240 + (i * 137) % 700, rate = 78 + (i * 7) % 40, seconds = written / rate, passes = Math.round(written / 4.2);
+            return [`msg_${i + 1}: ${prompt} prompt tokens, ${prompt - run} kept, ${run} run in ${(run / 320).toFixed(2)} s = 320.0 tok/s; ${written} written in ${seconds.toFixed(2)} s = ${rate.toFixed(1)} tok/s; finish_reason end_turn`,
+                `  msg_${i + 1}: written by kind: thinking ${Math.round(written / 4)} in ${(seconds / 3).toFixed(2)} s, answers ${Math.round(written / 4)} in ${(seconds / 3).toFixed(2)} s, calls ${Math.round(written / 2)} in ${(seconds / 3).toFixed(2)} s`,
+                `  the ${written} tokens written before this prompt: ${passes} passes, ${7 * passes} drafts made, ${Math.round(3.2 * passes)} kept`]; }).flat(), ""].join("\n"));
+    await go("Models");
+    await page.click("look again");
+    await page.until(`document.querySelector("[data-name=family-${file.model}] .check-sign")`, "its files found");
+    await page.run(`document.querySelector("[data-name=family-${file.model}]").click()`);
+    await page.until(`document.querySelector("[data-panel='${file.id}']")`, "its panel");
+    await every("glimmer-models");
+    await go("Engine");
+    await page.until(`document.querySelector(".screen:not([hidden]) [data-name=file]")`, "the Start page again");
+    await page.run(`(() => { const n = document.querySelector("[data-name=file]"); n.value = "${file.id}"; n.dispatchEvent(new Event("change")); })()`);
+    await page.until(`document.querySelector(".sp-leaves")`, "where it lies");
+    await every("glimmer-start");
+    await go("Settings");
+    await page.until(`document.querySelector(".settings-screen")`, "the Settings screen");
+    await every("glimmer-settings");
+    await find("");
+    process.env.FAKE_LOG = session;
+    await go("Engine");
+    await page.until(`document.querySelector(".screen:not([hidden]) [data-name=start]")`, "Start");
+    await page.run(`document.querySelector("[data-name=start]").click()`);
+    await page.until(`document.querySelector(".screen").hidden && document.querySelector(".top-state .state").textContent === "Ready"`, "the chat, the engine ready");
+    await page.run(`document.querySelector("#side-tab-engine").click()`); // the bar was left on the files
+    await page.until(`document.querySelector(".run-model")`, "the engine's panel");
+    await every("glimmer-chat");
+    await go("Engine");
+    await page.until(`document.querySelector("[data-part=session] table")`, "the session's table");
+    await every("glimmer-engine");
+    await page.click("Stop");
+    await page.until(`document.querySelector(".top-state .state").textContent === "Not running"`, "the engine to stop");
+    // The same with a context longer than the card holds, whose older part lies in RAM.
+    fs.writeFileSync(session, fs.readFileSync(session, "utf8").replaceAll("131072", "262144").replace("the draft model\n", "the draft model; those of all but the last 155648 lie in RAM\n"));
+    await page.until(`document.querySelector("[data-name=context]")`, "the Start page once more");
+    await page.run(`(() => { const n = document.querySelector("[data-name=context]"); n.value = "262144"; n.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+    await page.until(`document.querySelector(".sp-old")`, "RAM's part");
+    await every("glimmer-long-start");
+    await page.run(`document.querySelector("[data-name=start]").click()`);
+    await page.until(`document.querySelector(".top-state .state").textContent === "Ready"`, "the engine ready again");
+    await go("Engine");
+    await page.until(`document.querySelector("[data-part=session] table")`, "its session's table");
+    await every("glimmer-long-engine");
+    await go("Models");
+    await page.until(`document.querySelector("[data-panel='${file.id}'] .panel-fit")`, "its panel once more");
+    await every("glimmer-long-models");
+    await go("Engine");
+    await page.click("Stop");
+    await page.until(`document.querySelector(".top-state .state").textContent === "Not running"`, "the engine to stop");
+    // The same beside programs that hold 5.5 GB of the card: the model's last blocks lie in RAM too.
+    const before = others;
+    others = 5.5e9;
+    fs.writeFileSync(session, fs.readFileSync(session, "utf8").replace("the last 155648 lie in RAM", "the last 40960 lie in RAM; 15 of the blocks lie in RAM, 2.8 GB"));
+    await go("Models");
+    await page.click("look again");
+    await page.until(`/in RAM/.test(document.querySelector(".model-pick")?.textContent)`, "the picks for a card with less room");
+    await every("glimmer-small-models");
+    await go("Engine");
+    await page.until(`document.querySelector(".sp-ram")`, "the model's part in RAM");
+    await every("glimmer-small-start");
+    await page.run(`document.querySelector("[data-name=start]").click()`);
+    await page.until(`document.querySelector(".top-state .state").textContent === "Ready"`, "the engine ready once more");
+    await go("Engine");
+    await page.until(`document.querySelector("[data-part=session] table")`, "its session's table");
+    await every("glimmer-small-engine");
+    delete process.env.FAKE_LOG;
+    await page.click("Stop");
+    await page.until(`document.querySelector(".top-state .state").textContent === "Not running"`, "the engine to stop");
+    others = before;
+    settings.set({ context: 0 });
+    await go("Models");
+    await page.click("look again"); // the Benchmark tab's pictures are of a card as before
+    await go("Engine");
+};
 try {
-    if (!process.argv.includes("--benchmark")) await screens();
+    const alone = ["--benchmark", "--glimmer"].find(part => process.argv.includes(part));
+    if (!alone) await screens();
     await page.until(`document.querySelector(".place")`, "the page");
-    await benchmark({ page, every, go, box, settings, models });
+    if (alone !== "--benchmark") await glimmer();
+    if (alone !== "--glimmer") await benchmark({ page, every, go, box, settings, models });
 } finally {
     if (page.errors.length) console.log("the page's errors:\n" + [...new Set(page.errors)].join("\n"));
     page.close();

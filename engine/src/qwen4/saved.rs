@@ -193,7 +193,7 @@ impl Qwen4 {
         };
         self.gpu.wait();
         let (stage, at) = self.stage(true);
-        for (window, (offset, bytes)) in windows(&parts) {
+        for (window, (offset, bytes)) in windows(&parts, STAGE) {
             let mut enc = self.gpu.device.create_command_encoder(&Default::default());
             window.iter().for_each(|&(buffer, from, into, n)| enc.copy_buffer_to_buffer(buffer, from, stage, into, n));
             self.gpu.submit([enc.finish()]);
@@ -308,21 +308,21 @@ impl Qwen4 {
     }
 }
 
-/// `parts` (a buffer, the offset in it, the bytes), which lie one behind another in a file, cut into windows of STAGE bytes:
+/// `parts` (a buffer, the offset in it, the bytes), which lie one behind another in a file, cut into windows of `size` bytes:
 /// each window's copies (a buffer, the offset in it, the offset in the window, the bytes), its place in the file and its bytes.
 #[allow(clippy::type_complexity)]
-fn windows<'a, B>(parts: &[(&'a B, u64, u64)]) -> Vec<(Vec<(&'a B, u64, u64, u64)>, (u64, u64))> {
+pub(super) fn windows<'a, B>(parts: &[(&'a B, u64, u64)], size: u64) -> Vec<(Vec<(&'a B, u64, u64, u64)>, (u64, u64))> {
     let mut all: Vec<(Vec<(&B, u64, u64, u64)>, (u64, u64))> = vec![];
     let mut place = 0;
     for &(buffer, from, bytes) in parts {
         let mut done = 0;
         while done < bytes {
-            if place % STAGE == 0 {
+            if place % size == 0 {
                 all.push((vec![], (place, 0)));
             }
             let window = all.last_mut().expect("a window");
-            let n = (bytes - done).min(STAGE - place % STAGE);
-            window.0.push((buffer, from + done, place % STAGE, n));
+            let n = (bytes - done).min(size - place % size);
+            window.0.push((buffer, from + done, place % size, n));
             window.1 .1 += n;
             (done, place) = (done + n, place + n);
         }
@@ -353,11 +353,11 @@ mod tests {
     #[test]
     fn a_state_larger_than_the_staging_buffer_goes_in_windows() {
         let (a, b) = ("a", "b");
-        let cut = windows(&[(&a, 100, STAGE - 8), (&b, 0, STAGE + 16)]);
+        let cut = windows(&[(&a, 100, STAGE - 8), (&b, 0, STAGE + 16)], STAGE);
         assert_eq!(cut.len(), 3);
         assert_eq!(cut[0], (vec![(&a, 100, 0, STAGE - 8), (&b, 0, STAGE - 8, 8)], (0, STAGE)));
         assert_eq!(cut[1], (vec![(&b, 8, 0, STAGE)], (STAGE, STAGE)));
         assert_eq!(cut[2], (vec![(&b, STAGE + 8, 0, 8)], (2 * STAGE, 8)));
-        assert!(windows::<&str>(&[]).is_empty());
+        assert!(windows::<&str>(&[], STAGE).is_empty());
     }
 }

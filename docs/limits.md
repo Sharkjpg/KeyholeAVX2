@@ -11,7 +11,7 @@ of this page.
 - **Other PCs have run the engine**; those measured are in [the full record](../results/benchmarks.md#other-pcs). A contributor's RX 9070 XT (RDNA4, drivers 32.0.31044.16 and 32.0.32029.2010)
   with a Ryzen 9 5900X (no AVX-512) and 32 GB of DDR4. There five of the GPU's unit tests failed (four on the later
   driver) until kernels' loops over function arrays were written out, which the engine now chooses at start
-  (`engine/src/unroll.rs`; [results/cards.md](../results/cards.md#a-second-pc-rx-9070-xt-rdna4-and-ryzen-9-5900x-no-avx-512)). UD-IQ4_XS's code reply of 600 tokens was
+  (`engine/src/unroll.rs`; [what these drivers do](../results/cards.md#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29), which 32.0.32031.5009 no longer does). UD-IQ4_XS's code reply of 600 tokens was
   written there at 140.00 to 164.21 tok/s ([results/archive/exactness-history.md](../results/archive/exactness-history.md#the-checks-run), "The checks
   run"). The model gates' check files were not on that PC, so its gates were not run.
 - **A second RX 9070 XT, with a Ryzen 7 9800X3D** (Zen 5, AVX-512) and 63 GB of RAM, ran release 0.1.19 from the
@@ -73,10 +73,10 @@ of this page.
 - **Vulkan on AMD cards.** The hand-off between the GPU and the CPU uses Vulkan events that the CPU sets while the GPU
   waits inside work already submitted: tested on the two AMD cards above only.
 
-## Three models of two architectures
+## Four models of three architectures
 
 - **The engine runs Qwen3.8-Flash-Next and Qwen4-35B-A3B** (with its uncensored copy and its fine-tune Swift), which share one architecture and
-  one forward pass (`engine/src/qwen4.rs`), **and NemoChonk-Nano**, which has its own (`engine/src/nemo.rs`). Another model, even another mixture of experts, needs its own. gpt-oss,
+  one forward pass (`engine/src/qwen4.rs`), **NemoChonk-Nano**, which has its own (`engine/src/nemo.rs`), **and Muse Glimmer**, which has no experts and a path of its own too (`engine/src/glimmer.rs`). Another model, even another mixture of experts, needs its own. gpt-oss,
   Ornith-1.5 and Qwen3.8-27B ran on earlier versions; their code is gone, and their records are in
   [results/archive/](../results/archive/README.md).
 - **The weight types it reads** are those of these files (`engine/src/gguf.rs`, `engine/src/kquants.rs`): F32, F16,
@@ -133,6 +133,15 @@ of this page.
 - **Checked against the reference to 4,096 tokens.** On one of two such texts 10 of 114,688 choices of experts differ
   from the reference's in 64-bit floats ([nemochonk.md](nemochonk.md#12-how-it-is-checked)). No task was answered with it for a measurement.
 
+## Muse Glimmer
+
+- **It wants the card for itself.** Every weight is needed for every token, so all of the model belongs in VRAM: 13.4 GB with its draft model at a context of 32,768 for IQ3_XXS, 11.8 for IQ2_XS. What the card has no room for is read from RAM for every token, and that is slow: with 11.2 GB of an RX 7900 GRE's
+  VRAM IQ2_XS wrote the first 500 tokens of a program at 74 tokens a second for 130, with 7.1 GB at 24 ([muse-glimmer.md](muse-glimmer.md#8-where-everything-lies)). The processor computes nothing of it.
+- **Exact mode alone**, with inputs of products rounded to 16-bit whole numbers and keys and values to 16-bit floats ([what that comes to](muse-glimmer.md#7-what-exact-means-here)).
+- **Two files were run**, ISTA-DASLab's IQ3_XXS and IQ2_XS. No LoRA adapter, no shed, no films or sound.
+- **Going back costs a read from the start** where it is by more than some 6,000 tokens: most blocks keep only their last 8,192 positions.
+- **Run on one PC**, with an RX 7900 GRE under Windows, checked against the reference over 320 tokens, and asked 48 questions about facts hidden in a long text, all answered right. No tasks were scored.
+
 ## The server
 
 - **One request at a time**, one engine at a time on the PC (`engine/src/server.rs`; the lock of `chat.sh`). The others
@@ -163,10 +172,11 @@ of this page.
 - **JSON is asked for, not enforced.** A request's `response_format` or `output_config.format` reaches the model as an
   instruction with the schema; nothing keeps its answer to it, `strict` or not (`engine/src/server/request.rs`,
   `ask_for_json`).
-- **Not done:** several answers to a request (`n`) and the tokens' probabilities (`logprobs`), which are refused, and files
+- **Not done:** several answers to a request (`n`), which is refused, and files
   in a message that are neither text nor pictures, a PDF for one, which the model is told of in a line
-  ([other-tools.md](other-tools.md), "What a request may ask"). A conversation that ends with an assistant's message is taken as finished, not
-  continued.
+  ([other-tools.md](other-tools.md), "What a request may ask"). The tokens' probabilities (`logprobs`) are given to chat
+  completions alone, and to a stream in its last chunk, not token by token. A conversation that ends with an assistant's
+  message is taken as finished, not continued.
 - **One set of sampling values, with thinking on or off.** The model's makers recommend temperature 1.0, top-p 0.95
   and top-k 20 with thinking on, which is what the model file carries and the server uses, and temperature 0.7, top-p
   0.8, top-k 20 and a presence penalty of 1.5 with thinking off (`https://huggingface.co/Qwen/Qwen3.8-Flash-Next`,
@@ -235,7 +245,7 @@ switched on (`docs/app.md`, "MCP servers"). Within limits:
   (`engine/src/qwen4.rs`, `make_room` and `come_back`). A second conversation between two requests of the first
   overwrites the first's positions (`results/drafting.md`), unless `KEYHOLE_PARK=N` parks them in RAM (the launchers set 2 for the exact modes, since 2026-12-16;
   [results/long-context.md](../results/long-context.md#conversations-parked-in-ram-keyhole_parkn-off-in-the-engine-alone): the same bits, a switch in 0.3 to 1.4 s, 50 KB of RAM a position, 30 with
-  `KEYHOLE_KV16`, NemoChonk-Nano's 20.5 KB; it parks only where 1.5 GB of RAM stays free, which on a 32 GB PC took `--ram-gb 12` (NemoChonk-Nano at `--ram-gb 21` parked one chat of 63,767 tokens, 1.69 GB, with nothing else open, and has no room for a second); not with
+  `KEYHOLE_KV16`, NemoChonk-Nano's 20.5 KB, Muse Glimmer's 13.3 KB and 60 more for each of the last 8,192; it parks only where 1.5 GB of RAM stays free, which on a 32 GB PC took `--ram-gb 12` (NemoChonk-Nano at `--ram-gb 21` parked one chat of 63,767 tokens, 1.69 GB, with nothing else open, and has no room for a second); not with
   `--shed`; with `KEYHOLE_KVRAM`, the cache's slots and the pools' blocks are parked too), or `KEYHOLE_SAVED` keeps them on
   the drive, as the app's **Keep long chats ready** does, for a start after this one too
   ([results/long-context.md](../results/long-context.md#chats-kept-on-the-drive-keyhole_saveddir-off-unless-set)).
@@ -274,7 +284,7 @@ recorded there.
   default in 3, `qwen-lean` in 4; twelve modules tell two modes apart only by a gap like 0 against 5
   (`results/quality.md`). Against Qwen3.8-27B, a dense sibling the engine no longer runs, both solved every
   small task put to both (`results/archive/quality-history.md`).
-- **Pictures**: PNG and JPEG were tested (the decoder also takes GIF, BMP and TIFF), at most 1,024 tokens each, or 1,536 for NemoChonk-Nano; each
+- **Pictures**: PNG and JPEG were tested (the decoder also takes GIF, BMP and TIFF), at most 1,024 tokens each, or 1,536 for NemoChonk-Nano (`--picture-tokens` sets another limit); each
   screenshot stays in the context until a compaction (14 screenshots were 11% of a 127,000-token context). Not tested:
   video, a photograph, a scanned PDF or one of many pages (`results/archive/clients-history.md`, "A picture reaches the model"). A
   message with two text parts and a picture differs from llama.cpp's rendering by one newline

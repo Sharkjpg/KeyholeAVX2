@@ -23,6 +23,7 @@ topic's page: change what holds now, and move the section it replaces to the arc
 | [tune.md](tune.md) | the kernels' shapes by card, and `tune` |
 | [cards.md](cards.md) | other cards and PCs, Linux, processors without AVX-512 |
 | [clients.md](clients.md) | the server and what coding programs ask of it |
+| [glimmer.md](glimmer.md) | Muse Glimmer, the model without experts: its distance from the reference, its products, a written run, long contexts, a part of it in RAM, prompts |
 | [vs-llamacpp.md](vs-llamacpp.md) | beside llama.cpp, and each release's own runs |
 | [benchmarks.md](benchmarks.md) | every number of [docs/benchmarks.md](../docs/benchmarks.md) with its command and record, and what explains the differences between PCs |
 

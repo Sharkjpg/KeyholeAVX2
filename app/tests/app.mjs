@@ -76,6 +76,7 @@ let adapters = HOME;
 const lanFile = path.join(home, "lan.jsonl"), lanSaid = () => (fs.existsSync(lanFile) ? fs.readFileSync(lanFile, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : []);
 process.env.FAKE_LAN = lanFile;
 // And each POST /keyhole/saved and /keyhole/forget in the file FAKE_SAVED names.
+process.env.FAKE_EFFORTS = path.join(home, "efforts.txt");
 const savedFile = (process.env.FAKE_SAVED = path.join(home, "saved.jsonl")), savedSaid = () => (fs.existsSync(savedFile) ? fs.readFileSync(savedFile, "utf8").trim().split("\n").map(line => JSON.parse(line)) : []);
 // The app's last run, as one that did not close leaves it (app/logs.mjs, `lastRun`): its log kept under results/cache/logs.
 // What the page has opened on this PC is noted here, in place of Explorer or the desktop's file manager.
@@ -126,6 +127,9 @@ try {
         "loaded in 8.4 s: 10240 experts in VRAM, room for 656 in RAM (locked)", "  VRAM: 14.42 GB used of a budget of 15.66 GB, keys and values for 32768 positions, batches of up to 1354",
         "  1436 of the experts in VRAM are where a full context's keys and values go: each has a slot to move to as it fills, and all 10240 stay"];
     assert.deepStrictEqual(loadOf(linesAll), { seconds: 8.4, vram: 10240, ram: 656, locked: true, used: 14.42, budget: 15.66, positions: 32768, lockedGb: 0.71 });
+    // RAM locked in part (engine/src/store.rs, `lock_note`): locked, and how much of it; the note says that it is a part.
+    const linesPart = ["loaded in 9.1 s: 2397 experts in VRAM, room for 5300 in RAM (12.05 of 14.20 GB locked)"];
+    assert.deepStrictEqual(loadOf(linesPart), { seconds: 9.1, vram: 2397, ram: 5300, locked: true, lockedGb: 12.05 });
     // 0a. What a load says the engine runs without, as the engine says it (engine/src/gpu.rs, store.rs, qwen4/busy.rs):
     // a note of the engine's panel each, in the order said. A lock of all that was asked for, however late, is none; nor
     // is a card without memory it does not cache (VK_AMD_device_coherent_memory: NVIDIA's cards, for one), since nothing
@@ -144,9 +148,11 @@ try {
         "The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units; RAM is locked short of what was asked, 15.0 of 20.0 GB: fewer experts fit in RAM, and more are read from the SSD");
     assert.strictEqual(notes(lines35), "");
     assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
-    // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead.
-    const reads = line => { const v = said([...linesAll, line]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes("faster reading (experimental)")]; };
-    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for")], [[true, true], [false, false]]);
+    assert.strictEqual(notes(linesPart), "RAM is partly locked (12.05 of 14.20 GB): the rest stays unlocked and may be paged out");
+    // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead. So is the writing of Muse Glimmer's replies.
+    const reads = (...lines) => { const v = said([...linesAll, ...lines]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes(`Exact, faster reading${lines[1] ? " and writing" : ""},`)]; };
+    assert.deepStrictEqual(reads("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)", "  replies are written in 16 bits, faster (KEYHOLE_WRITE16=0: without)"), [true, true]);
+    assert.deepStrictEqual([reads("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)"), reads("  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for")], [[true, true], [false, false]]);
 
     // 0b. The GPU's resets in Windows' logs (app/resets.mjs). The report above, at the reset (19:03:15 on the clock of a PC kept in UTC here,
     // which names its dump by that minute), and sent again a second later; another reset's report sent again then
@@ -179,16 +185,16 @@ try {
 
     // 1. Nothing runs before a start; the scripts' words are the modes; every call of the app's needs the token.
     await until(s => s.app?.modes, "the launch script's modes");
-    assert.deepStrictEqual([state.app.phase, state.status.state, state.status.ready, state.app.modes.map(m => m.word)], ["idle", "Not started", false, ["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen4-35b-q5km", "qwen4-35b-q4km", "qwen4-35b-q4", "qwen4-35b-q4kxl", "qwen4-35b-q5kxl", "qwen4-35b-q6kxl", "qwen4-35b-q3kxl", "qwen4-35b-q2kxl", "qwen4-35b-iq2xxs",
-        "qwen4-35b-gsq-q3k", "qwen4-35b-gsq-q3kxl", "qwen4-35b-gsq-q4ks", "qwen4-35b-gsq-q3kxxs", "qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3s", "qwen4-35b-gsq-q2kxl", "qwen4-35b-gsq-iq2s", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen4-35b-unc-iq4xs", "qwen4-35b-unc-q4km", "qwen4-35b-unc-q5km", "qwen4-35b-unc-iq3s", "qwen4-35b-unc-iq2xs", "qwen4-35b-unc-iq2xxs", "qwen4-35b-swift", "qwen4-35b-swift-exact", "qwen4-35b-swift-q5km", "qwen4-35b-swift-q4km", "qwen4-35b-swift-q4kxl", "qwen4-35b-swift-q5kxl", "qwen4-35b-swift-q6kxl", "qwen", "qwen-exact", "qwen-q8", "nemochonk-q4kxl", "nemochonk-gsq-iq3xxs", "nemochonk-gsq-iq3s", "nemochonk-gsq-iq2s", "nemochonk-gsq-iq2xs", "nemochonk-gsq-iq2xxs"]]);
+    assert.deepStrictEqual([state.app.phase, state.status.state, state.status.ready, state.app.modes.map(m => m.word)], ["idle", "Not started", false, ["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen4-35b-q5km", "qwen4-35b-q4km", "qwen4-35b-q4", "qwen4-35b-q4kxl", "qwen4-35b-q5kxl", "qwen4-35b-q6kxl", "qwen4-35b-q6k", "qwen4-35b-q3kxl", "qwen4-35b-iq3s", "qwen4-35b-q2kxl", "qwen4-35b-iq2xxs",
+        "qwen4-35b-gsq-q3k", "qwen4-35b-gsq-q3kxl", "qwen4-35b-gsq-q4ks", "qwen4-35b-gsq-q3kxxs", "qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3s", "qwen4-35b-gsq-q2kxl", "qwen4-35b-gsq-iq2s", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen4-35b-unc-iq4xs", "qwen4-35b-unc-q4km", "qwen4-35b-unc-q5km", "qwen4-35b-unc-iq3s", "qwen4-35b-unc-iq2xs", "qwen4-35b-unc-iq2xxs", "qwen4-35b-swift", "qwen4-35b-swift-exact", "qwen4-35b-swift-q5km", "qwen4-35b-swift-q4km", "qwen4-35b-swift-q4kxl", "qwen4-35b-swift-q5kxl", "qwen4-35b-swift-q6kxl", "qwen", "qwen-exact", "qwen-q8", "nemochonk-q4kxl", "nemochonk-gsq-iq3xxs", "nemochonk-gsq-iq3s", "nemochonk-gsq-iq2s", "nemochonk-gsq-iq2xs", "nemochonk-gsq-iq2xxs", "muse-glimmer-gsq-iq3xxs", "muse-glimmer-gsq-iq2xs"]]);
     // A start is a file and a mode, each pair a word: a kept word (the settings' mode) is the same file and mode. The UD
     // files run as the 4-bit-experts file does (results/files.md); the files being checked have no start yet.
     assert.deepStrictEqual([wordOf({ file: "Qwen4-35B-A3B-UD-Q5_K_M", mode: "Exact" }), wordOf({ file: "Qwen4-35B-A3B-Q8_0", mode: "Never waiting" }), wordOf("qwen4-35b-q4"), STARTS.find(s => s.word === "qwen4-35b-q4").file.id,
         STARTS.some(s => s.file.checking), plan("qwen4-35b-q6kxl", {}, repo).args.slice(2, 6).join(" ")], ["qwen4-35b-q5km", "qwen4-35b", "qwen4-35b-q4", "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", false, "--ctx 32768 --ram-gb 17"]);
     // The side bar's File of each start: the catalog's name of the file after its model's, unsloth's files included.
-    assert.deepStrictEqual(state.app.modes.map(m => typeOf(m)), ["UD-IQ4_XS", "Q8_0", "Q8_0", "UD-Q5_K_M", "UD-Q4_K_M", "Q8_0-experts-IQ4_NL", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL",
-        "UD-Q3_K_XL", "UD-Q2_K_XL", "UD-IQ2_XXS", "Q3_K", "Q3_K_XL", "Q4_K_S", "Q3_K_XXS", "IQ3_XXS", "IQ3_S", "Q2_K_XL", "IQ2_S",
-        "Q8_0", "Q8_0-experts-IQ4_NL", "AD-IQ4_XS", "AD-Q4_K_M", "AD-Q5_K_M", "AD-IQ3_S", "AD-IQ2_XS", "AD-IQ2_XXS", "IQ4_XS", "Q8_0", "Q5_K_M", "Q4_K_M", "Q4_K_XL", "Q5_K_XL", "Q6_K_XL", "IQ4_NL", "IQ4_NL", "Q8_0", "UD-Q4_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS"]);
+    assert.deepStrictEqual(state.app.modes.map(m => typeOf(m)), ["UD-IQ4_XS", "Q8_0", "Q8_0", "UD-Q5_K_M", "UD-Q4_K_M", "Q8_0-experts-IQ4_NL", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q6_K",
+        "UD-Q3_K_XL", "UD-IQ3_S", "UD-Q2_K_XL", "UD-IQ2_XXS", "Q3_K", "Q3_K_XL", "Q4_K_S", "Q3_K_XXS", "IQ3_XXS", "IQ3_S", "Q2_K_XL", "IQ2_S",
+        "Q8_0", "Q8_0-experts-IQ4_NL", "AD-IQ4_XS", "AD-Q4_K_M", "AD-Q5_K_M", "AD-IQ3_S", "AD-IQ2_XS", "AD-IQ2_XXS", "IQ4_XS", "Q8_0", "Q5_K_M", "Q4_K_M", "Q4_K_XL", "Q5_K_XL", "Q6_K_XL", "IQ4_NL", "IQ4_NL", "Q8_0", "UD-Q4_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_XS"]);
     const ud = plan({ file: "Qwen4-35B-A3B-UD-IQ4_XS", mode: "Exact" }, { KEYHOLE_CTX: "262144" }, repo);
     // Each of Swift's files starts as unsloth's file of its packing does, flag for flag and variable for variable, its own
     // file in its place.
@@ -199,9 +205,9 @@ try {
         const [a, b] = [stock, word].map(w => plan(w, { KEYHOLE_CTX: ctx }, repo));
         assert.deepStrictEqual([b.args[0].replaceAll("\\", "/"), b.args.slice(1), b.env], [`models/Swift-Qwen4-35B-A3B-GGUF/Swift-Qwen4-35B-A3B-${quant}-00001-of-00002.gguf`, a.args.slice(1), a.env], `${word} ${ctx}`);
     }
-    // The files with packings under 4 bits (unsloth's three, and ISTA-DASLab's GSQ-RCO builds, a model of their own on
+    // The files with packings under 4 bits (unsloth's four, and ISTA-DASLab's GSQ-RCO builds, a model of their own on
     // the page) start as UD-IQ4_XS does, flag for flag and variable for variable, each its own file in its place.
-    const lows = { "qwen4-35b-q3kxl": "UD-GGUF/Qwen4-35B-A3B-UD-Q3_K_XL", "qwen4-35b-q2kxl": "UD-GGUF/Qwen4-35B-A3B-UD-Q2_K_XL", "qwen4-35b-iq2xxs": "UD-GGUF/Qwen4-35B-A3B-UD-IQ2_XXS",
+    const lows = { "qwen4-35b-q3kxl": "UD-GGUF/Qwen4-35B-A3B-UD-Q3_K_XL", "qwen4-35b-iq3s": "UD-GGUF/Qwen4-35B-A3B-UD-IQ3_S", "qwen4-35b-q2kxl": "UD-GGUF/Qwen4-35B-A3B-UD-Q2_K_XL", "qwen4-35b-iq2xxs": "UD-GGUF/Qwen4-35B-A3B-UD-IQ2_XXS",
         ...Object.fromEntries(Object.entries({ q3k: "Q3_K", q3kxl: "Q3_K_XL", q4ks: "Q4_K_S", q3kxxs: "Q3_K_XXS", iq3xxs: "IQ3_XXS", iq3s: "IQ3_S", q2kxl: "Q2_K_XL", iq2s: "IQ2_S" })
             .map(([word, name]) => [`qwen4-35b-gsq-${word}`, `GSQ-RCO-GGUF/Qwen4-35B-A3B-GSQ-RCO-${name}`])) };
     assert.deepStrictEqual(STARTS.filter(s => s.file.model === "qwen4-35b-gsq" || s.file.low).map(s => s.word), Object.keys(lows));
@@ -227,6 +233,9 @@ try {
     assert.deepStrictEqual([ramVars(q3k, smallPc, 0), ramVars(q3k, bigPc, 0), ramVars(q3k, bigPc, 0, { KEYHOLE_RAM_GB: "3" }), ramVars(xs, smallPc, 0), ramVars(q3k, smallPc, 0, { KEYHOLE_RAM_ROOMS: "0" })],
         [{ KEYHOLE_RAM_GB: "14", KEYHOLE_RAM_ROOMS: "1" }, { KEYHOLE_RAM_GB: "14" }, { KEYHOLE_RAM_GB: "3", KEYHOLE_RAM_ROOMS: "1" }, { KEYHOLE_RAM_GB: String(fit(xs, smallPc).ram) }, { KEYHOLE_RAM_GB: "14" }]);
     assert.deepStrictEqual([fit(q3k, smallPc).rooms, fit(q3k, bigPc).rooms], [true, false]);
+    // A file of one's own asks for its family's RAM, and for no more than this PC leaves (issue #88: 16 GB of a PC of 16); one set by hand stays.
+    const ofOwn = (gib, env = {}, most = 16) => ramVars(undefined, gib && { ram: gib * 2 ** 30, gpu: null }, 32768, env, null, most);
+    assert.deepStrictEqual([ofOwn(16), ofOwn(32), ofOwn(32, {}, 24), ofOwn(16, { KEYHOLE_RAM_GB: "12" }), ofOwn(8), ofOwn(null)], [{ KEYHOLE_RAM_GB: "10" }, {}, { KEYHOLE_RAM_GB: "21" }, { KEYHOLE_RAM_GB: "12" }, { KEYHOLE_RAM_GB: "8" }, {}]);
     assert.deepStrictEqual([ud.args[0].replaceAll("\\", "/"), ud.args.slice(2).join(" "), ud.env.KEYHOLE_HALVES, ud.env.KEYHOLE_KV16, ud.env.KEYHOLE_WARM],
         ["models/Qwen4-35B-A3B-UD-GGUF/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "--ctx 262144 --ram-gb 16", "0", "1", "card"]);
     // This PC's defaults (app/fit.mjs): what a start that names no RAM locks, and the recommended file.
@@ -353,9 +362,15 @@ try {
     fs.writeFileSync(path.join(stand, made.folder, "mtp-Qwen4-35B-A3B-Q8_0.gguf"), "");
     assert.deepStrictEqual([{}, { KEYHOLE_REJECT: "0" }, { KEYHOLE_HEAD: "0" }].map(set => plan("qwen4-35b-q4", { KEYHOLE_MODELS: stand, ...set }, repo).env.KEYHOLE_REJECT)
         .concat(["qwen4-35b", "qwen"].map(word => plan(word, { KEYHOLE_MODELS: stand }, repo).env?.KEYHOLE_REJECT)), ["1", "0", undefined, undefined, undefined]);
-    // Faster reading reaches Qwen4-35B-A3B's exact modes and NemoChonk-Nano alone, off unless set, and the page has its switch only where the card can.
-    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "own"].map(word => launch({ fast: true }, word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", undefined]);
-    assert.deepStrictEqual([launch({ fast: false }, "qwen4-35b-iq4xs").env.KEYHOLE_READ16, ...[{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => described(gpu).some(item => item.key === "fast"))], [undefined, true, false, false]);
+    // Faster reading reaches Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer alone, on unless it is switched off, and both a start and the page have it only where the card can: the last
+    // model on every card. A card not known yet is asked, for the engine knows. What an earlier version kept under the setting's old name says nothing.
+    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs", "own"].map(word => launch(keptSettings.get(), word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", "1", undefined]);
+    assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => ["qwen4-35b-iq4xs", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs"].map(word => described(gpu).some(item => item.key === "faster" && item.only.words.includes(word)))),
+        [[true, true, true], [false, false, true], [false, false, true]]);
+    assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, null].map(gpu => ["qwen4-35b-iq4xs", "muse-glimmer-gsq-iq3xxs"].map(word => launch({ faster: true }, word, gpu).env.KEYHOLE_READ16)), [["1", "1"], [undefined, "1"], ["1", "1"]]);
+    const from0133 = path.join(home, "from-0.1.33.json");
+    fs.writeFileSync(from0133, JSON.stringify({ v: 2, fast: false }));
+    assert.deepStrictEqual([store(from0133).get().faster, "fast" in store(from0133).get(), store(from0133).trouble(), launch({ faster: false }, "qwen4-35b-iq4xs").env.KEYHOLE_READ16], [true, false, null, undefined]);
     // Each model's LoRA adapter reaches its own modes' starts alone: an adapter for the other's tensors would stop the load.
     assert.deepStrictEqual(["qwen", "qwen4-35b-q4"].map(word => launch({ lora: "F.gguf", lora35: "Q.gguf" }, word).env.KEYHOLE_LORA), ["F.gguf", "Q.gguf"]);
 
@@ -448,6 +463,15 @@ try {
     assert.deepStrictEqual(await post("/api/send", { text: "hello" }), { status: 200 });
     await until(s => !s.busy && s.chat.items.at(-1)?.t === "text", "the reply");
     assert.strictEqual(state.chat.items.at(-1).text, "(the script is over)");
+    // Another effort in the middle of a chat: the next message goes with it, in the model's own word for it, and the engine runs on.
+    await post("/api/app/settings", { set: { effort: "high", effortFor: "qwen4-35b-q5km" } });
+    await until(s => s.app.ran.effort === "high", "the effort taken");
+    assert.deepStrictEqual([state.effort, state.app.ran.thinks, state.app.changed, state.app.stale], ["xhigh", "xhigh", [], false]); // Flash-Next has no high of its own
+    await post("/api/app/settings", { set: { effort: "low", effortFor: "qwen" } });
+    await until(s => s.effort === "low", "another effort");
+    await post("/api/send", { text: "and now" });
+    await until(s => !s.busy && s.chat.items.at(-2)?.text === "and now", "the reply at it");
+    assert.deepStrictEqual([fs.readFileSync(process.env.FAKE_EFFORTS, "utf8").trim().split("\n"), starts().length, state.app.phase], [["xhigh", "low"], 1, "ready"]);
     // The panels' memory and loads: this PC's parts (read once), and twice a second what the engine's process holds and
     // puts on the PC: on Windows what the engine's `watch` says (the scripted engine's made-up figures, fake.mjs), on
     // Linux the kernel's files (the scripted engine's node, whose resident set is some MB). The loads' graphs begin with
@@ -518,7 +542,7 @@ try {
     for (let i = 0; i < 40 && fs.existsSync(lock); i++) await sleep(50); // chat.sh's own end frees it, within 2 s
     const resetLine = `app: Windows reset the GPU at ${local(resetAt)}: a GPU engine stopped answering (LiveKernelEvent 141)`;
     assert.deepStrictEqual([state.app.why, state.status.state, state.status.ready, fs.existsSync(lock), fs.readFileSync(log, "utf8").trim().split("\n").slice(-2), state.app.reset.list[0].at],
-        ["Error: the device was lost", "The engine has stopped", false, false, ["error: the engine has ended", resetLine], resetAt]);
+        ["the device was lost", "The engine has stopped", false, false, ["error: the engine has ended", resetLine], resetAt]);
     // What to do, by the log's words (engine/advice.mjs); and the engine's log, opened on this PC from the page.
     assert.match(state.app.advice, /^The GPU's driver reset the GPU while the engine ran/);
     assert.deepStrictEqual([await post("/api/app/open-log", { which: "engine" }), await post("/api/app/open-log", { which: "logs" }), shown.slice(-2)], [{ status: 200 }, { status: 200 }, [[log, true], [log, false]]]);

@@ -50,12 +50,24 @@ fn same_arguments(wrote: &Json, back: &Json, parameters: &Json) -> bool {
 /// arguments unclosed (the only arguments that are not JSON): a client cannot send that half back as the model
 /// wrote it, so of such a call only the name counts, and the client may leave the call out.
 pub(super) fn same(said: &Answer, m: &Message, tools: &[Tool]) -> bool {
+    same_by(said, m, tools, |a, b| a.trim() == b.trim())
+}
+
+/// `same` of a turn that may hold several texts and several thoughts, one behind another or with calls between them, as Muse Glimmer's does.
+/// The Messages API streams each as a block of its own, and a client's blocks are joined otherwise than the reply's were: blank lines, and
+/// white space at a line's end, do not count.
+fn same_in_parts(said: &Answer, m: &Message, tools: &[Tool]) -> bool {
+    let lines = |text: &str| -> Vec<String> { text.lines().map(str::trim_end).filter(|line| !line.is_empty()).map(str::to_string).collect() };
+    same_by(said, m, tools, |a, b| lines(a) == lines(b))
+}
+
+fn same_by(said: &Answer, m: &Message, tools: &[Tool], alike_text: impl Fn(&str, &str) -> bool) -> bool {
     let value = |a: &str| Json::parse(a).unwrap_or_else(|_| a.into());
     let parameters = |name: &str| tools.iter().find(|t| t.name == name).map_or(&Json::Null, |t| &t.parameters);
     let half = said.calls.last().is_some_and(|c| Json::parse(&c.arguments).is_err());
     let whole = said.calls.len() - half as usize; // the calls that are complete
-    said.content.trim() == m.content.trim()
-        && (m.reasoning.trim().is_empty() || said.reasoning.trim() == m.reasoning.trim())
+    alike_text(&said.content, &m.content)
+        && (m.reasoning.trim().is_empty() || alike_text(&said.reasoning, &m.reasoning))
         && m.calls.len() >= whole
         && said.calls[..whole].iter().zip(&m.calls).all(|(a, b)| a.name == b.name && same_arguments(&value(&a.arguments), &value(&b.arguments), parameters(&a.name)))
         && (m.calls.len() == whole || (half && m.calls.len() == whole + 1 && m.calls[whole].name == said.calls[whole].name))
@@ -65,6 +77,12 @@ pub(super) fn same(said: &Answer, m: &Message, tools: &[Tool]) -> bool {
 /// holds that turn right after `before` (the request's prompt up to the message): the prompt then holds
 /// them in place of the template's rendering of `m` (`Format::render`).
 pub(super) fn own(turns: &[Turn], held: &[u32], before: &[u32], m: &Message) -> Option<Vec<u32>> {
+    own_of(false, turns, held, before, m)
+}
+
+/// `own`; with `parts`, of a format whose turns hold several texts and thoughts (`Format::parts`).
+pub(super) fn own_of(parts: bool, turns: &[Turn], held: &[u32], before: &[u32], m: &Message) -> Option<Vec<u32>> {
+    let same = if parts { same_in_parts } else { same };
     let t = turns.iter().find(|t| t.from == before.len() && same(&t.said, m, &t.tools))?;
     held.get(t.from..t.to).filter(|_| held.starts_with(before)).map(<[u32]>::to_vec)
 }

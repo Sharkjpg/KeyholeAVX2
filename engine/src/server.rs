@@ -74,7 +74,9 @@
 //! reply cut off whose last newline the reader held back, would otherwise each leave the context and run
 //! the whole prompt again. A turn the client changed is rendered by the template, as before. A turn's
 //! tokens are followed by the template's `<|im_end|>\n` whether the model ended it or was cut off: a model
-//! that had stopped there would have written `<|im_end|>` (NemoChonk-Nano: `</s>`).
+//! that had stopped there would have written `<|im_end|>` (NemoChonk-Nano: `</s>`; Muse Glimmer: `<|eot|>`). A turn of
+//! Muse Glimmer's may hold several texts and thoughts, which each API gives its client in its own way: they are known by
+//! their lines, however the client joins them (`Format::parts`).
 //!
 //! Stale parts of a conversation's history leave (`serve --shed MARK [--shed-whole K] [--shed-whole-tokens T]`;
 //! without the flag, or with a mark of 0, nothing of this paragraph happens, and a request renders to the tokens it
@@ -138,7 +140,9 @@
 //! what the context holds of it, and where the model would begin a call its next most likely token is written
 //! (`Calls::never`; llama.cpp drops the calls the model then makes); a reply without tools ends where it would begin one; with
 //! "required" or a named function the server writes the call's opening in the model's place, once its thinking is over
-//! (`Format::begin_call`). The texts of `stop` end the answer (stops.rs). Temperature, top_p, top_k and min_p not given are the
+//! (`Format::begin_call`). In Muse Glimmer's format a message says in front whom it is for, and there the model is held
+//! to whom these leave it (`Format::recipients`).
+//! The texts of `stop` end the answer (stops.rs). Temperature, top_p, top_k and min_p not given are the
 //! model file's (`general.sampling.*`: Qwen3.8-Flash-Next's 1, 0.95 and 20, and no min_p), and with KEYHOLE_SAMPLING=model they are
 //! the model file's whatever a request gives (`request::model_sampling`: a client that asks for nearly the most likely
 //! token makes a thinking model repeat itself),
@@ -158,17 +162,18 @@
 //! enforced (`request::ask_for_json`); what the engine
 //! cannot give is refused by its field's name (`request::cannot`), and what a request is answered without is named in the
 //! log (`request::left_out`). Not understood: parts of content that are neither text nor pictures, and a
-//! conversation that ends with an assistant message (llama.cpp continues that message; for Qwen it is a finished message
-//! like any other here, and NemoChonk-Nano goes on with it, as its template has it).
+//! conversation that ends with an assistant message (llama.cpp continues that message; for Qwen and Muse Glimmer it is a finished
+//! message like any other here, and NemoChonk-Nano goes on with it, as its template has it).
 //!
 //! The chat format is the model's: Qwen3.8-Flash-Next's ChatML with tags (`qwen.rs`), the same format with
-//! Qwen4-35B-A3B's template, which its file's template text selects (`format.rs`, `qwen::qwen4exp`), or NemoChonk-Nano's
-//! (`mistral.rs`). All that is a format's own the server asks of `Format`; above it both APIs are the same. For
-//! Flash-Next, reasoning_effort xhigh, medium and low are the template's own, high
+//! Qwen4-35B-A3B's template, which its file's template text selects (`format.rs`, `qwen::qwen4exp`), NemoChonk-Nano's
+//! (`mistral.rs`) or Muse Glimmer's (`muse.rs`). All that is a format's own the server asks of `Format`; above it both
+//! APIs are the same. For Flash-Next, reasoning_effort xhigh, medium and low are the template's own, high
 //! and max are taken as xhigh, minimal as low, none turns the reasoning off, and none given is the template's
 //! default, xhigh. Qwen4-35B-A3B's template takes xhigh, high and low (`qwen::effort_in`),
-//! NemoChonk-Nano's low, high and max, and it always thinks (`mistral::effort`). Where a request may say it, and the words it may use:
-//! `request::effort`.
+//! NemoChonk-Nano's low, high and max, and it always thinks (`mistral::effort`); Muse Glimmer's low, medium, high and
+//! xhigh, each a number in its prompt, high where a request says nothing, and with none it answers at once where it has no
+//! tools (`muse::effort`). Where a request may say it, and the words it may use: `request::effort`.
 //!
 //! The effort's word is the template's instruction alone: the models' makers set no cap on thinking (Qwen4-35B-A3B's
 //! card: up to 262,144 tokens of reasoning), and the effort's own caps of before (1,024 tokens at low to 16,384 at
@@ -271,7 +276,7 @@ pub struct Server {
     vocab: Vec<String>,
     name: String,   // the model, as /v1/models names it
     held: Vec<u32>, // the tokens the model's context holds
-    turns: Vec<Turn>, // the model's turns among them (Qwen)
+    turns: Vec<Turn>, // the model's turns among them
     eyes: Option<Eyes>, // what pictures are seen with (`sees`); without, a picture is a line of text
     pictured: Vec<(usize, u64)>, // the pictures the context holds: each one's first place among `held`, and its hash
     shed: Option<Shed>, // when stale parts of a history leave (`sheds`); without, none do

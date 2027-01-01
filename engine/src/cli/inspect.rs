@@ -7,13 +7,15 @@
 //! file before a start (app/app.mjs, `inspect`), so that a file the engine would stop at is said there.
 //!
 //! Of a NemoChonk file it says what the file is (nemo/shape.rs), its tokenizer, format, vision file and warm-up, the flags and
-//! switches that a start of it refuses (open.rs), and the kernel shapes it would take here.
+//! switches that a start of it refuses (open.rs), and the kernel shapes it would take here. Of a file of Muse Glimmer the same
+//! (glimmer/shape.rs), but for what the model has not: experts to warm up, shapes to choose from.
 
 use super::chat::{warmed, Loading};
 use super::flags::{count, flag, word};
-use super::open::others;
+use super::open::{others, others_of_glimmer};
 use super::serve::{vision_fits, Serving};
 use keyhole_engine::gguf;
+use keyhole_engine::glimmer;
 use keyhole_engine::json::{object, Json};
 use keyhole_engine::nemo;
 use keyhole_engine::qwen4::shape;
@@ -88,6 +90,28 @@ pub fn report(model: &Path, args: &[String]) -> Json {
     parts.push(("types", Json::Object(types.into_iter().map(|(k, n)| (k, n.into())).collect())));
     let bytes: usize = g.tensors.values().map(|t| t.bytes()).sum();
     parts.push(("gb", Json::Number(format!("{:.2}", bytes as f64 / 1e9))));
+    // What serve would refuse of a model with a path of its own: another model's flags and switches (inspect's own two left out).
+    let own = args.iter().position(|a| a == "--warm").map_or(0..0, |i| i..(i + 2).min(args.len()));
+    let given: Vec<String> = args.iter().enumerate().filter(|(i, a)| !own.contains(i) && *a != "--json").map(|(_, a)| a.clone()).collect();
+    let switch = &|name: &str| std::env::var(name).ok();
+    if arch == glimmer::shape::ARCH {
+        match glimmer::shape::Shape::of(&g) {
+            Ok(s) => {
+                let windowed = s.blocks.iter().filter(|b| b.windowed).count();
+                let sizes = [("width", s.width), ("layers", s.blocks.len()), ("hidden", s.hidden), ("windowed", windowed), ("window", s.window), ("tensors", g.tensors.len())];
+                parts.push(("shape", object(sizes.map(|(name, n)| (name, n.into())))));
+                parts.push(("family", if (s.width, s.blocks.len()) == (6656, 52) { "Muse-Glimmer-1.5-30B".into() } else { Json::Null }));
+            }
+            Err(e) => errors.push(format!("{}: {e}", model.display())),
+        }
+        reads(model, &g, vision_file(args).is_some(), &mut errors);
+        eyes(args, model, &g, &mut parts, &mut errors);
+        match others_of_glimmer(&given, switch) {
+            Some(why) => errors.push(why),
+            None => errors.extend(flags(args).iter().map(io::Error::to_string)),
+        }
+        return finish(parts, errors, warnings);
+    }
     if arch == nemo::shape::ARCH {
         match nemo::shape::Shape::of(&g) {
             Ok(s) => {
@@ -101,10 +125,7 @@ pub fn report(model: &Path, args: &[String]) -> Json {
         reads(model, &g, vision_file(args).is_some(), &mut errors);
         eyes(args, model, &g, &mut parts, &mut errors);
         warm(args, &g, &mut parts, &mut errors);
-        // What serve would refuse: another model's flags and switches (inspect's own two left out), and wrong values.
-        let own = args.iter().position(|a| a == "--warm").map_or(0..0, |i| i..(i + 2).min(args.len()));
-        let given: Vec<String> = args.iter().enumerate().filter(|(i, a)| !own.contains(i) && *a != "--json").map(|(_, a)| a.clone()).collect();
-        match others(&given, &|name| std::env::var(name).ok()) {
+        match others(&given, switch) {
             Some(why) => errors.push(why),
             None => {
                 errors.extend(flags(args).iter().map(io::Error::to_string));
@@ -278,6 +299,11 @@ fn plainly(r: &Json) -> String {
         let n = |k: &str| s.get(k).map(Json::text).unwrap_or_default();
         let family = r.get("family").filter(|f| **f != Json::Null).map_or(String::new(), |f| format!("{}, ", f.text()));
         out += &format!("  {family}{} blocks, {} with experts: {} of {} hidden values, {} used a token; {} tensors\n", n("layers"), n("stages"), n("experts"), n("expert_width"), n("used"), n("tensors"));
+    }
+    if let Some(s) = r.get("shape").filter(|s| s.get("windowed").is_some()) {
+        let n = |k: &str| s.get(k).map(Json::text).unwrap_or_default();
+        let family = r.get("family").filter(|f| **f != Json::Null).map_or(String::new(), |f| format!("{}, ", f.text()));
+        out += &format!("  {family}{} blocks of width {}, {} of them with a window of {} positions; {} tensors\n", n("layers"), n("width"), n("windowed"), n("window"), n("tensors"));
     }
     if let Some(p) = r.get("ple") {
         out += &format!("  n-gram table: {}{}\n", p.get("status").map(Json::text).unwrap_or_default(), p.get("file").map_or(String::new(), |f| format!(", {} ({})", f.text(), p.get("type").map(Json::text).unwrap_or_default())));

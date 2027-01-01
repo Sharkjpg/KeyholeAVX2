@@ -4,7 +4,7 @@ NemoChonk-Nano-95B-A7B is a mixture-of-experts model by Mistral AI and NVIDIA, p
 weights, of which a token uses some 6.8 billion (the embedding counted whole). It is another architecture (`nemochonk`) than the Qwen models of this engine
 (`qwen4exp`) and has a path of its own through it: `engine/src/nemo.rs` with `nemo/`, and `engine/src/nemo_kernels.rs`
 with `nemo_kernels/`. This page writes the model down as the engine computes it, says what "exact" means for it, where
-its weights lie, how it is checked, and what is not there. It has one mode, exact, and a switch that reads long prompts faster and not exactly ([section 8](#8-what-exact-means-here)).
+its weights lie, how it is checked, and what is not there. It has one mode, exact, and reads long prompts with 16-bit numbers unless that is switched off ([section 8](#8-what-exact-means-here)).
 
 Sections:
 
@@ -281,8 +281,8 @@ A device that takes no SPIR-V from the engine gets the WGSL as it is, and the la
 eleventh expert score within a rounding of each other, another order of sums can pick the other one
 ([section 12](#12-how-it-is-checked) has an example). The engine's own runs do not part so, since all have one order.
 
-**Faster reading is outside all this.** With `KEYHOLE_READ16=1`, the app's switch of that name, off unless set, runs of 128 positions and more are rounded to 16 bits on AMD's matrix units: the products of the fixed weights, the experts that the card computes, and the
-DeltaProduct, which goes by chunks of ten positions. IQ3_XXS then reads 9,790 tokens at 3,021 tokens a second for 1,666, and none of the promises above holds for what such a prompt leaves behind. How far off it is: [modes.md](modes.md#faster-reading-experimental) and
+**Faster reading is outside all this.** With `KEYHOLE_READ16=1`, the app's switch of that name, which is on unless it is switched off, runs of 128 positions and more are rounded to 16 bits on AMD's matrix units: the products of the fixed weights, the experts that the card computes, and the
+DeltaProduct, which goes by chunks of ten positions. IQ3_XXS then reads 9,790 tokens at 3,277 tokens a second for 1,664, and none of the promises above holds for what such a prompt leaves behind. How far off it is: [modes.md](modes.md#faster-reading) and
 [results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29). What is written behind it is computed as ever, from keys, values and states that are a little off.
 
 ## 9. Where everything lies
@@ -435,8 +435,9 @@ VRAM to RAM, not back through the drive. No move changes a bit (section 8).
 
 While text is written none of this keeps the card waiting. What a pass chose is laid out beside the next one, in the processor's waits for the card, and the card's copy engine brings those that leave into
 RAM meanwhile. Behind that pass the card copies the others into their slots, after the drafting head's first step, and the processor counts the pass's picks and chooses the next trades beside that step. Between a pass and the
-next draft an RX 7900 GRE stands still for some 160 us so, where it stood still or copied for 720 ([results/writing.md](../results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). A card without such an engine, an
-integrated GPU and any card on Linux make the copies behind the pass, in their one queue; the load says so.
+next draft an RX 7900 GRE stands still for some 160 us so, where it stood still or copied for 720 ([results/writing.md](../results/writing.md#between-a-pass-and-the-next-draft-trades-beside-the-passes-and-the-few-logits-a-pick-weighs-2026-12-27)). A card without such an engine and an
+integrated GPU make the copies behind the pass, in their one queue; the load says so. On Linux that is so with Mesa's driver for AMD's cards (RADV), which shows no queue for copies alone unless asked; with `KEYHOLE_DMA=1` the
+card's copy engine makes them beside the pass, and with `KEYHOLE_DMA=compute` the driver's compute queue.
 
 **Going back.** Keys and values lie by position and are written again. The states sum up every position before, so the
 engine keeps copies of them, 32 MB each: at a prompt's end, behind each run of a longer one, and where the

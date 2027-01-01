@@ -15,6 +15,7 @@ import { downloads, free, httpGet } from "../models/download.mjs";
 import { elsewhere, places } from "../models/elsewhere.mjs";
 import { maker } from "../models/make.mjs";
 import { file as realFile } from "../settings.mjs";
+import { release } from "../web/figures.js";
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "keyhole-models-")), models = path.join(home, "models"), root = path.join(home, "keyhole");
@@ -25,8 +26,10 @@ const big = bytes(6 << 20), small = bytes(300 << 10);
 // A file of two shards, and another whose second shard is the same bytes as the first file's (as two quantizations'
 // second parts are one n-gram table): that one is linked, not fetched.
 const other = bytes(200 << 10);
-// Two releases of one file, at one size (catalog.mjs, `older`).
-const newer = bytes(500 << 10), earlier = bytes(500 << 10);
+// Three releases of one file, the two later ones at one size (catalog.mjs, `older`).
+const newer = bytes(500 << 10), earlier = bytes(500 << 10), oldest = bytes(400 << 10);
+// The release said beside a file's name in the lists and menus: not where the one here is an earlier one.
+assert.deepStrictEqual([undefined, { here: true }, { here: true, older: true }].map(item => release({ version: "v3.5" }, item)).concat(release({}, null)), ["v3.5", "v3.5", "", ""]);
 const catalog = [{ id: "m", folder: "A-GGUF", repo: "someone/A-GGUF", revision: "abc", shards: [{ name: "a.gguf", size: big.length, sha256: sha(big) }, { name: "mmproj-a.gguf", size: small.length, sha256: sha(small) }] },
     { id: "n", folder: "B-GGUF", repo: "someone/A-GGUF", revision: "abc", shards: [{ name: "b.gguf", size: other.length, sha256: sha(other) }, { name: "b-2.gguf", size: small.length, sha256: sha(small) }] }];
 
@@ -188,6 +191,29 @@ try {
     assert.deepStrictEqual(fs.readdirSync(dir), []);
     await d.start("m");
 
+    // 4b. A person's own file under a shard's name, of another size, beside the file's other shard: no download that waits, and nothing writes
+    // over it or deletes it: no download, cancel or delete, nor a download under way when it was put there, which goes on once it is gone.
+    {
+        const own = Buffer.from("a person's own file"), put = () => fs.writeFileSync(path.join(dir, "a.gguf"), own), both = () => [fs.readFileSync(path.join(dir, "a.gguf")).equals(own), fs.existsSync(path.join(dir, "mmproj-a.gguf"))];
+        put();
+        assert.deepStrictEqual([state().here, state().got, state().part], [false, 0, 0]);
+        for (const step of ["start", "remove"]) assert.throws(() => d[step]("m"), e => e.status === 409 && /^another file has the name a\.gguf in /.test(e.message), step);
+        d.cancel("m");
+        assert.deepStrictEqual(both(), [true, true]);
+        fs.rmSync(path.join(dir, "a.gguf"));
+        slow = 20;
+        const late = d.start("m");
+        await until(() => state().job?.state === "downloading", "the download");
+        put();
+        slow = 0;
+        await late;
+        assert.deepStrictEqual([state().job.state, /^another file has the name a\.gguf in /.test(state().job.error), ...both()], ["error", true, true, true]);
+        [asked.length] = [0];
+        fs.rmSync(path.join(dir, "a.gguf"));
+        await d.start("m");
+        assert.deepStrictEqual([state().here, asked], [true, []]);
+    }
+
     // 5. One download at a time: a file asked for while another downloads is queued, and comes after it, its shared
     // shard linked to the first's, not fetched; one that leaves the queue (a pause) does not come. A download the drive
     // has no room for is refused at once, counting what is still to come of the downloads before it.
@@ -325,12 +351,12 @@ setInterval(() => {}, 1000);
             if (engine && alive(engine)) process.kill(engine);
         }
     }
-    // 7. An earlier release here (a shard's `older`): read once while no engine runs, its SHA-256 kept in `sums` (another
+    // 7. An earlier release here (a shard's `older`): known by its size where that is another, else read once while no engine runs, its SHA-256 kept in `sums` (another
     // start of the app knows it without reading it), updated by its download over it (refused while the engine runs) and
     // told as an update; a check does not name it as bad; a file made from it is made again over its own earlier release.
     const sums = path.join(home, "sums.json"), hdir = path.join(models, "H-GGUF"), back = b => Buffer.from(b).reverse();
-    const hcat = [{ id: "h", folder: "H-GGUF", repo: "someone/H-GGUF", revision: "new", shards: [{ name: "h.gguf", size: newer.length, sha256: sha(newer), older: [sha(earlier)] }] },
-        { id: "hc", folder: "H-GGUF", made: "made here", from: "h", recipe: "back", shards: [{ name: "hc.gguf", size: newer.length, sha256: sha(back(newer)), older: [sha(back(earlier))] }] }];
+    const hcat = [{ id: "h", folder: "H-GGUF", repo: "someone/H-GGUF", revision: "new", shards: [{ name: "h.gguf", size: newer.length, sha256: sha(newer), older: [{ size: oldest.length, sha256: sha(oldest) }, { size: earlier.length, sha256: sha(earlier) }] }] },
+        { id: "hc", folder: "H-GGUF", made: "made here", from: "h", recipe: "back", shards: [{ name: "hc.gguf", size: newer.length, sha256: sha(back(newer)), older: [{ size: earlier.length, sha256: sha(back(earlier)) }] }] }];
     fs.mkdirSync(hdir, { recursive: true });
     fs.writeFileSync(path.join(hdir, "h.gguf"), earlier);
     fs.writeFileSync(path.join(hdir, "hc.gguf"), back(earlier));
@@ -338,6 +364,9 @@ setInterval(() => {}, 1000);
     const updates = [];
     const h = downloads({ folder: () => models, tell: () => {}, done: (id, how) => updates.push([id, how.updated]), get, catalog: hcat, sums, running: () => engineOn });
     const hv = () => Object.fromEntries(h.view().map(i => [i.id, i.older]));
+    fs.writeFileSync(path.join(hdir, "h.gguf"), oldest);
+    assert.deepStrictEqual([hv(), h.view()[0].here], [{ h: true, hc: false }, true]); // another size: known without a look at its bytes
+    fs.writeFileSync(path.join(hdir, "h.gguf"), earlier);
     assert.deepStrictEqual(hv(), { h: false, hc: false }); // not read while the engine runs
     engineOn = false;
     await until(() => hv().h && hv().hc, "both earlier releases known");

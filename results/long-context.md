@@ -216,6 +216,32 @@ same without `KEYHOLE_KV16`, with `KEYHOLE_SPARE_GB=1.2`, on `engine/fixtures/qw
 Not checked: the text of a prompt that fills 524,288 against another build's; the head's own layer (1.41 GB in VRAM at 524,288) and the scores' buffer (0.54 GB at
 batches of 1,024), which still grow with the context; Flash-Next; a 48 KB or 64 KB card.
 
+#### Too few slots: the request is stopped (2026-12-30; an RX 9070 XT under Linux)
+
+A run whose blocks are more than the cache has slots adds to the state's count of faults (`resolve`, `state[3]`), and its
+attention then reads another block's keys. Only the report of `KEYHOLE_TIMES=1` read that count: a reply would have gone on
+with wrong numbers. Every run past the cache's rows now copies the count of each sparse layer (40 bytes for the ten) into RAM the CPU
+sees, ahead of the event the CPU waits for anyway for the logits or the picks, and the engine looks at it there
+(`engine/src/qwen4/kvram.rs`, `Faults`, `kvram_sound`): no wait is added. A rise stops the request with an error that names the
+cache, the position and `KEYHOLE_KVRAM_SLOTS`, and the context is read again from its start. `kvram_prep` no longer files a key
+whose block has no slot: its row could lie past the cache, where the experts of VRAM are.
+
+No input is known that has the default's 20,480 slots run short. Forced on UD-IQ4_XS with 100 slots a layer (400 positions), the
+first run past them was stopped at a written token, at a pass with drafts (drawn and not) and at prompts of 20, 200, 1,024 and
+2,600 tokens, and what the engine computed afterwards was what it computed before, to the bit:
+
+```
+KEYHOLE_TEST_MODEL=$MUX KEYHOLE_TEST_WARM=engine/fixtures/qwen4-35b-warm-wiki-1200.bin KEYHOLE_TEST_HEAD=$HEAD4Q KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=100 cargo test --release --offline --manifest-path engine/Cargo.toml -- --ignored --exact qwen4::kvram::tests::a_run_the_cache_has_no_slots_for_is_stopped --nocapture
+```
+
+- **The same bits.** 6,000 tokens of `qwen-long-16k.bin` and 60 written past a cache of 1,024 slots, at 262,144 with `--still --batch 256
+  --vram-gb 6` (3,521 experts in VRAM in both): KL 0 at every token against the build before, as without the cache at 32,768.
+- **The same speed.** 16,384 tokens read and 600 written at 262,144 past a cache of 4,096 slots, the two builds in turn: 244.61 and
+  245.43 tok/s before, 245.61 and 244.73 since, one text.
+- **Past 262,144.** A chat served at 524,288 as `chat.sh` serves it, grown over eight engine runs (`KEYHOLE_SAVED`), since one of 180 s does not
+  read that far: 369,625 tokens, the last 251 of them written behind a prompt of 369,374. 0 faults in each of the five runs that
+  ended with the report; the three cut off by the time limit stopped at none.
+
 ### Prior art
 
 Searched on 2026-12-05 (the search's summaries only; the papers were not read), and `docs/prior-art.md`
@@ -744,6 +770,33 @@ right after them lost it again: 1,327 and 1,266 tok/s for 1,413 and 1,327, each 
 so that the eighteen requests took 44.85 and 46.53 s for 44.85 and 46.91. With one thread copying the reads ran at 1,402
 again. Why the reads lose was not found. One thread copies on Windows, as before.
 
+**The GPU and the CPU copy at once, since 2026-12-30.** A park and a take back went through the staging buffer 64 MB at a time, and
+each waited for the other: the GPU copied and the CPU waited, then the CPU copied and the GPU had nothing. The same buffer
+is now two halves of 32 MB that take turns, one filled while the other is emptied (`read_out`, `write_in`), and many small
+buffers share a half. No more memory: 64 MB each way, as before. And the table that says how much of the pools a park takes, read back from the GPU up
+to three times a park, is read once (`Need`). Two conversations in turn, served on a Ryzen 9 5900X and an RX 9070 XT under Linux as
+`chat.sh` serves UD-IQ4_XS, the seconds of the log's switch lines, the build before and this one in one job, twice, the other way
+round the second time:
+
+| | Before | Since |
+|---|---|---|
+| at 65,536: 17,425 tokens parked (1.41 GB), nothing taken back | 1.125, 0.975 | 0.583, 0.543 |
+| 17,492 and 17,559 tokens parked (1.41 GB), 7,336 taken back (0.74 GB) | 1.044, 1.201, 1.301, 1.288 | 0.734, 0.732, 0.709, 1.023 |
+| 7,336 parked, 17,425 to 17,559 taken back | 0.775, 0.885, 0.857, 0.703, 0.937, 0.894 | 0.458, 0.591, 0.609, 0.428, 0.634, 0.579 |
+| at 262,144, past the cache: 92,587 and 92,654 tokens parked (2.62 and 2.76 GB), 7,336 taken back (0.57 GB) | 1.043, 1.429; 1.683, 2.541 | 1.074, 1.009; 1.606, 1.959 |
+| 7,336 parked, 92,587 and 92,654 taken back | 0.765, 0.813; 1.482, 1.526 | 0.593, 0.573; 1.168, 1.112 |
+
+- At the long context the second job ran slower with both builds (its loads too: 15.6 and 18.8 s for 11), so its times (after the
+  semicolon) compare only with each other. The first park of the 92,587 tokens gained nothing in the first job (1.074 s for 1.043).
+- The replies were the same in both builds in each job, word for word.
+- **The same bits.** `KEYHOLE_PARK_PROBE` after 6,000 tokens, `--still --batch 256 --vram-gb 6`, against a run never parked: KL 0 at every token at 32,768 with the head,
+  and past a cache of 1,024 slots at 262,144 without it.
+- **With the head, past the cache, not to the last bit, before and since.** There 59 of 59 tokens are the kept run's most likely, but the KL
+  is 1.2e-8 on average (6.9e-7 at most), the same number with the build before. The drafts made after a take back are others
+  (38 for 37), so the same tokens are run in passes of other lengths, and past the cache those round otherwise.
+- **Under Windows, where one thread copies**, measured by the maintainer on an RX 7900 GRE and a Ryzen 7 7800X3D with a chat of 100,000 tokens, two runs
+  each ([#98](https://github.com/iTroy0/Keyhole/pull/98)): taken back in 0.25 and 0.25 s for 0.35 and 0.33, parked in 1.22 and 0.56 s for 1.26 and 0.74, with the same text.
+
 **With pictures too, since 2026-12-23.** A context that holds pictures was never parked, and the first picture after a park
 turned parking off for good, since the rotary table's rows are then the pictures' own. A run reads that table only for the
 block of four positions its end is in (`k::IDX_POOL`), so those few rows are written again when a context comes back
@@ -1056,6 +1109,23 @@ gathers a chunk's blocks (`k::save`, `qwen4_kernels/kvram.rs`).
   went on from it: four replies of four the same.
 - **Qwen3.8-Flash-Next**, exact with its drafting head (3,478 tokens): both replies the same, 0.46 GB taken back in 0.20 s,
   the message answered after 1.71 s where the read took 15.8.
+
+### Chats that no program names (`KEYHOLE_SAVED_UNNAMED=1`, 2026-12-31)
+
+Two conversations whose requests carry no `keyhole_chat`, in turn, then the engine ended and started: `engine serve` on UD-IQ4_XS on the reference PC
+at a context of 32,768 with 12 GB of RAM for experts, the drafting head, `KEYHOLE_SAVED=DIR KEYHOLE_SAVED_UNNAMED=1`, no `KEYHOLE_PARK`, 40 tokens a reply
+at temperature 0. The first message of each is 30,000 characters of the engine's source with a question.
+
+| | tokens | of them held already | the whole request |
+|---|---:|---:|---:|
+| A's first message | 6,510 | 0 | 5.39 s |
+| B's first | 9,214 | 0 | 4.50 s, 0.28 of them A's save |
+| A's second | 6,566 | 6,550 | 0.82 s, 0.31 of them B's save |
+| B's second | 9,267 | 9,254 | 0.47 s |
+| A's third, after the start | 6,620 | 6,550 | 1.20 s |
+
+Two folders lay in DIR at the end, one a conversation. A's 56 tokens more were not written before B's second message: a chat that is read again in some 3 s
+is not kept (`least`), named or not. Not checked: a program whose requests change what stands before the last reply, each of which begins another chat.
 
 ### NemoChonk-Nano, parked and kept (2026-12-25)
 

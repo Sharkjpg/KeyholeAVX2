@@ -40,8 +40,8 @@ most), and WHO is any name of yours, which keeps your place in the queue.
 ## The gates
 
 `node check.mjs gates` runs those of `engine/fixtures/gates.json`: each file of the models that is there, a token at a time, in
-runs of 8 and of 16 and as a batch, in one load (`verify ... --ways 1,8,16,46`). There are 40, 29 of the Qwen models and
-twelve of NemoChonk-Nano: 9 minutes together on the reference PC. A change to the engine runs the twelve quick ones with `node check.mjs`. A gate whose model or check
+runs of 8 and of 16 and as a batch, in one load (`verify ... --ways 1,8,16,46`). There are 43: 29 of the Qwen models and
+twelve of NemoChonk-Nano, 9 minutes together on the reference PC, and two of Muse Glimmer. A change to the engine runs the fourteen quick ones with `node check.mjs`. A gate whose model or check
 file is not there is named and left out. By hand:
 
 `results/README.md` says how to read the records: the variables their commands use (`E`,
@@ -129,8 +129,11 @@ it ([results/cards.md](results/cards.md#the-cpus-kernels-with-avx2-the-same-bits
 | Its picture encoder | `$E vision $MNV $F/nemo-strip-1700x200.png` | `rows hash to 10fa6e206fce041e` |
 | Its tokenizer | `$E tokcheck $MN $F/nemo-texts.bin` | 224 of 224 texts, as llama.cpp cuts them |
 | Its chat format | `$E servecheck $MN $F/nemo-requests.json $F/nemo-requests.bin` | 46 of 46 requests, as the file's own template renders them |
+| Muse Glimmer, 200 tokens written behind a prompt of 1,354 with its draft model | `$E run $MODEL $F/glimmer-code-prompt.bin --tokens 200 --head $DRAFT --hash` (`MODEL`, `DRAFT`: [results/glimmer.md](results/glimmer.md#the-names-and-the-texts)) | `hash cc5280acedfc20c4` |
+| Muse Glimmer's picture encoder | `$E vision $SEES $F/nemo-strip-1700x200.png` (`SEES`: [docs/muse-glimmer-vision.md](docs/muse-glimmer-vision.md#how-it-is-checked)) | `rows hash to ffb973fbaafbda69` |
 | The lab's reference | `python -I lab/qwen4.py selfcheck` | its self-check passes |
 | The lab's reference of NemoChonk-Nano | `python -I lab/nemochonk.py selfcheck`, `python -I lab/nemocheck.py selfcheck` | `all right`, without the model |
+| The lab's references of Muse Glimmer | `python -I lab/glimmer.py selfcheck`, `python -I lab/glimmer_vision.py selfcheck` | both pass, without the model |
 | Kernel rewrites | `engine/target/release/kbench.exe rewrites` | ends with "the same bits" |
 | The tools for Claude Code | `node app/tests/claude-tools.mjs` | `ok` |
 

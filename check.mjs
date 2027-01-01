@@ -27,8 +27,8 @@ import { appBrowser } from "./app/host/window.mjs";
 const HERE = import.meta.dirname, WINDOWS = process.platform === "win32", SECONDS = 600;
 /** The app's suites, the longest first, so that none is left to run alone at the end (`cli` is, by far, on GitHub's Windows); those
  *  that drive a page in a browser. */
-const SUITES = ["cli", "page", "app-page", "host", "app", "page-line", "look", "tools", "updates", "pane", "mcp", "tune", "models", "bench", "own", "small-pc", "nemochonk", "nemo-start", "shell", "opencode", "claude-tools", "skills", "side", "nemo-fit", "formulas"];
-const BROWSER = ["page", "page-line", "app-page", "look", "updates", "pane", "small-pc", "nemochonk", "nemo-start"];
+const SUITES = ["cli", "page", "app-page", "host", "app", "tui", "page-line", "look", "tools", "updates", "pane", "mcp", "tune", "models", "bench", "own", "small-pc", "nemochonk", "nemo-start", "glimmer", "faster", "shell", "opencode", "claude-tools", "skills", "side", "nemo-fit", "formulas"];
+const BROWSER = ["page", "page-line", "app-page", "look", "updates", "pane", "small-pc", "nemochonk", "nemo-start", "glimmer", "faster"];
 /** Each part's files. */
 const PARTS = {
     docs: ["*.md", "docs", "app/numbers.json", "app/cards.json"],
@@ -84,11 +84,12 @@ const cargo = (what, a) => one(what, "cargo", [...a, "--release", "--locked"], {
 
 async function app() {
     const browser = appBrowser(), left = SUITES.filter(s => browser || !BROWSER.includes(s)), failed = [], since = Date.now();
+    const as = { env: { KEYHOLE_NO_GPU: "1" } }; // as every job on GitHub has it (.github/workflows/build.yml): a suite that minds it fails here first
     if (!browser) console.log(`  no Edge or Chrome here: without ${BROWSER.join(", ")}`);
-    const worker = async () => { for (let suite; (suite = left.shift());) { const r = await run(process.execPath, [`app/tests/${suite}.mjs`]); if (!r.ok) failed.push(suite); say(r.ok, suite, r.s, r.ok ? "" : "\n" + tail(r.out)); } };
+    const worker = async () => { for (let suite; (suite = left.shift());) { const r = await run(process.execPath, [`app/tests/${suite}.mjs`], as); if (!r.ok) failed.push(suite); say(r.ok, suite, r.s, r.ok ? "" : "\n" + tail(r.out)); } };
     await Promise.all(Array.from({ length: Math.max(2, os.availableParallelism()) }, worker));
     // Beside the others a suite shares the PC's ports and its processor, with other programs too: what failed there has a second try alone.
-    for (const suite of failed.splice(0)) if (!(await one(`${suite}, alone`, process.execPath, [`app/tests/${suite}.mjs`])).ok) failed.push(suite);
+    for (const suite of failed.splice(0)) if (!(await one(`${suite}, alone`, process.execPath, [`app/tests/${suite}.mjs`], as)).ok) failed.push(suite);
     console.log(`  the app's suites: ${Math.round((Date.now() - since) / 1000)} s${failed.length ? `; failed: ${failed.join(", ")}` : ""}`);
     return !failed.length;
 }

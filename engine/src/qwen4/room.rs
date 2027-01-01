@@ -493,6 +493,11 @@ impl Qwen4 {
         (self.store.slots, self.store.locked)
     }
 
+    /// How the `loaded in` line describes the expert RAM's lock.
+    pub fn lock_note(&self) -> String {
+        self.store.lock_note()
+    }
+
     /// With KEYHOLE_RAM_FILL=1, after the load, once the mode is set: where RAM has room for every expert VRAM does not
     /// hold (`held_whole`) and the mode waits for the drive, starts reading those RAM lacks, in the experts' order, and
     /// returns how many; they are not waited for (`ram_settled`). The load puts in RAM the experts the warm-up used
@@ -571,8 +576,10 @@ impl Qwen4 {
         Ok(ids.len())
     }
 
-    /// Waits until RAM holds the experts `ram_fill` started reading.
+    /// Waits until RAM holds the experts `ram_fill` started reading, and the GPU has the RAM that it began to take there (`scratch_take`).
     pub fn ram_settled(&mut self) -> io::Result<()> {
-        self.store.settled()
+        self.store.settled()?;
+        self.direct.iter().for_each(|direct| direct.settled());
+        Ok(())
     }
 }

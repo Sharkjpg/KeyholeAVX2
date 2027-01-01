@@ -2,10 +2,12 @@
 // key, a serve of one and a tune of it, planned as the app plans its start, what the engine's check of its files refuses,
 // the names, and a pull and a remove, which are not for them. app/tests/cli.mjs runs it with its kit, on a copy of the app.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { startFor, startOf } from "../../cli/plan.mjs";
 import { plan, served } from "../../engine/modes.mjs";
+import { ramVars } from "../../fit.mjs";
 import { LISTED } from "./list.mjs";
 import { launch, store } from "../../settings.mjs";
 
@@ -20,11 +22,15 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
     const file = path.join(data, "settings.json"), set = more => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...more }));
     set({ own, context: 262144 });
 
+    // The RAM of a start of one: what its family asks for, or what this PC leaves where that is less (app/tests/app.mjs has the numbers); this process says 32 GB
+    // (pc32.mjs), the commands it runs read the PC's own.
+    const total = +spawnSync(process.execPath, ["-p", "os.totalmem()"], { encoding: "utf8" }).stdout, starts = most => ramVars(undefined, { ram: total }, 0, {}, null, most);
+    const less = starts(16), ram = most => +(starts(most).KEYHOLE_RAM_GB ?? most), unknown = +less.KEYHOLE_RAM_GB || null;
     // 1. The list: they are apart from the catalog's, each with what a serve of it takes; in the table a line each, below it.
     let [code, out, err] = await whole(["list", "--json"]);
     const list = JSON.parse(out), row = (p, installed, family, max, ram_gb) => ({ name: p.name, family, path: p.model, installed, context: max, context_max: max, ram_gb });
     assert.deepEqual([code, list.models.map(m => m.name)], [0, LISTED.map(f => f.id)]);
-    assert.deepEqual(list.own, [row(fable, true, null, 262144, null), row(own[1], true, null, 262144, null), row(own[2], false, null, 262144, null), row(flash, true, "Qwen3.8-Flash-Next", 131072, 24), row(own[4], true, "Qwen4-35B-A3B", 262144, 16)]);
+    assert.deepEqual(list.own, [row(fable, true, null, 262144, unknown), row(own[1], true, null, 262144, unknown), row(own[2], false, null, 262144, unknown), row(flash, true, "Qwen3.8-Flash-Next", 131072, ram(24)), row(own[4], true, "Qwen4-35B-A3B", 262144, ram(16))]);
     [code, out] = await whole(["list"]);
     const said = out.trimEnd().split("\n"), at = said.indexOf(`The models' folder: ${folder}`);
     assert.deepEqual([at, said.slice(at + 1, at + 3), said[at + 5]], [LISTED.length + 1, ["", "Your own files, by their names in Keyhole's window (\"Use own model\"), which serve and tune take:"], `${"Gone".padEnd(Q5.length)}  ${gone} (not there now)`]);
@@ -41,12 +47,12 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
         assert.equal(await r.ended, 0, r.err);
         return { ...JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1)), said: lines(r.out), err: r.err };
     };
-    const given = launch(store(file).get(), "own"), vars = { ...given.env, KEYHOLE_CTX: "262144" }, made = plan({ own: { ...fable, family: "Qwen4-35B-A3B" } }, vars, home, given.flags);
+    const given = launch(store(file).get(), "own"), vars = { ...given.env, KEYHOLE_CTX: "262144", ...less }, made = plan({ own: { ...fable, family: "Qwen4-35B-A3B" } }, vars, home, given.flags);
     let ran = await start(["fable-5"]);
     assert.deepEqual(ran.args, served(made.args, vars, port, made.family));
     for (const [name, value] of Object.entries({ ...vars, ...made.env })) assert.equal(ran.env[name], value, name);
     const { version, url, lan, ...first } = ran.said[0];
-    assert.deepEqual(first, { event: "start", model: "Fable-5", mode: "own", port, context: 262144, ram_gb: 16, without: [] });
+    assert.deepEqual(first, { event: "start", model: "Fable-5", mode: "own", port, context: 262144, ram_gb: ram(16), without: [] });
     fs.rmSync(head);
     ran = await start(["Fable-5", "--ctx", "64k", "--ram-gb", "9"]);
     assert.deepEqual([ran.args.slice(2, 6), ran.args.includes("--no-mtp"), ran.said[0].without], [["--ctx", "65536", "--ram-gb", "9"], true, ["mtp"]]);
@@ -54,7 +60,7 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
     // Without a name: the one the app's settings have chosen.
     set({ mode: "own", ownId: "flash" });
     ran = await start([]);
-    assert.deepEqual([ran.args[0], ran.said[0].model, ran.said[0].context, ran.said[0].ram_gb], [flash.model, "Flash-Tune", 131072, 24]);
+    assert.deepEqual([ran.args[0], ran.said[0].model, ran.said[0].context, ran.said[0].ram_gb], [flash.model, "Flash-Tune", 131072, ram(24)]);
 
     // 3. What the engine's check says no to does not start; nor does a pull or a remove take one of them.
     assert.deepEqual(await whole(["serve", "Bare"]), [1, "", `Bare would not start: ${own[1].model} has no per_layer_token_embd.weight, the model's n-gram (engram, PLE) table: give it with --ple FILE\n`]);
@@ -68,7 +74,7 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
     // 4. A tune: the same start at the tune's context, without the served name and the vision file.
     [code, out, err] = await whole(["tune", "Fable-5", "--json"], { FAKE_TUNE: path.join(top, "tune.json"), FAKE_TUNE_MS: "100", KEYHOLE_TEST_BATTERY: "0" });
     assert.deepEqual([code, err, lines(out).at(-1).event], [0, "", "done"]);
-    assert.deepEqual(JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1)).tune, [fable.model, "--warm", made.args[1], "--ctx", "32768", "--ram-gb", "16", "--ple", table, "--no-mtp", "--json"]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1)).tune, [fable.model, "--warm", made.args[1], "--ctx", "32768", "--ram-gb", String(ram(16)), "--ple", table, "--no-mtp", "--json"]);
 
     // 5. The names: in any case of letters, as the catalog's; the file's own; a word near one; a path, which is no name. One
     // that is a name of the list's too is the list's file where that is here, else one's own.

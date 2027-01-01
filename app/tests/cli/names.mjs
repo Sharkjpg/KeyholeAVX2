@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { NAMES, namesNano, nanoStart, startFor, startOf } from "../../cli/plan.mjs";
+import { NAMES, modelOf, pickedStart, startFor, startOf } from "../../cli/plan.mjs";
 import { STARTS } from "../../models/catalog.mjs";
 
 /** `folder`: an empty folder of its own, `sparse`: app/tests/scratch.mjs. */
@@ -16,8 +16,8 @@ export function names(folder, sparse) {
         ["Swift-Qwen4-35B-A3B-Q5_K_M", "qwen4-35b-swift-q5km"], ["qwen4-35b", "qwen4-35b"], ["qwen", "qwen"], ["Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "qwen4-35b-iq4xs"]]) assert.equal(startOf(name).word, word, name);
     // NemoChonk-Nano by its own name: the file picked for the PC, and of a serve one that is here.
     const pc = (card, ram) => ({ ram: ram * 2 ** 30, gpu: { bytes: card * 2 ** 30 } }), given = more => ({ settings: {}, env: { KEYHOLE_MODELS: "none/there" }, ...more });
-    assert.deepEqual(["nemochonk", "NemoChonk-Nano", "nemochonk-q4kxl", "", undefined].map(namesNano), [true, true, false, false, false]);
-    assert.deepEqual([[16, 32], [8, 32], [16, 64]].map(([card, ram]) => nanoStart(given({ pc: pc(card, ram) })).word), ["nemochonk-gsq-iq3xxs", "nemochonk-gsq-iq2xxs", "nemochonk-gsq-iq3xxs"]);
+    assert.deepEqual(["nemochonk", "NemoChonk-Nano", "nemochonk-q4kxl", "", undefined].map(modelOf), ["nemochonk", "nemochonk", "", "", ""]);
+    assert.deepEqual([[16, 32], [8, 32], [16, 64]].map(([card, ram]) => pickedStart("nemochonk", given({ pc: pc(card, ram) })).word), ["nemochonk-gsq-iq3xxs", "nemochonk-gsq-iq2xxs", "nemochonk-gsq-iq3xxs"]);
     assert.equal(startFor("nemochonk", given({ pc: pc(16, 32) })).word, "nemochonk-gsq-iq3xxs");
     // Of the files that are here, the one that suits the PC: IQ3_XXS before the 53 GB file on 8 GB, where that one reads twice as much from the drive, and
     // on 6 GB, where it does not load at all; the 53 GB one where RAM holds it. One alone here is taken, whatever this PC.
@@ -29,11 +29,18 @@ export function names(folder, sparse) {
     fs.rmSync(path.join(folder, startOf("nemochonk-gsq-iq3xxs").file.folder), { recursive: true });
     put("nemochonk-gsq-iq2xxs");
     assert.deepEqual([[16, 32], [16, 64]].map(([card, ram]) => among(card, ram)), ["nemochonk-gsq-iq2xxs", "nemochonk-q4kxl"]);
-    assert.throws(() => nanoStart(given({ pc: pc(4, 32) })), /no file of NemoChonk-Nano loads on this PC/);
-    assert.throws(() => nanoStart(given({ pc: null })), /could not be read/);
+    assert.throws(() => pickedStart("nemochonk", given({ pc: pc(4, 32) })), /no file of NemoChonk-Nano loads on this PC/);
+    assert.throws(() => pickedStart("nemochonk", given({ pc: null })), /could not be read/);
+    // Muse Glimmer by its own name likewise: the larger file for a card of 16 GB, the smaller for one of 12 or 8; of one file here, that one.
+    assert.deepEqual(["muse-glimmer", "Muse Glimmer 1.5", "Muse-Glimmer-1.5-30B", "muse-glimmer-gsq-iq2xs"].map(modelOf), ["muse-glimmer", "muse-glimmer", "muse-glimmer", ""]);
+    assert.deepEqual([16, 12, 8].map(card => startFor("muse-glimmer", given({ pc: pc(card, 32) })).word), ["muse-glimmer-gsq-iq3xxs", "muse-glimmer-gsq-iq2xs", "muse-glimmer-gsq-iq2xs"]);
+    put("muse-glimmer-gsq-iq3xxs");
+    assert.equal(startFor("muse-glimmer", { ...given({ pc: pc(12, 32) }), env: { KEYHOLE_MODELS: folder } }).word, "muse-glimmer-gsq-iq3xxs");
+    fs.rmSync(path.join(folder, startOf("muse-glimmer-gsq-iq3xxs").file.folder), { recursive: true });
+    assert.throws(() => pickedStart("muse-glimmer", given({ pc: pc(4, 32) })), /no file of Muse Glimmer 1\.5 loads on this PC/);
     for (const [name, message] of [
         ["nothing", "there is no model nothing: keyhole-cli list names them"], [undefined, "which model? keyhole-cli list names them"],
-        ["qwen4-35b-iq4sx", "there is no model qwen4-35b-iq4sx: did you mean qwen4-35b-iq4xs? keyhole-cli list names them"],
+        ["qwen4-35b-iq4sx", "there is no model qwen4-35b-iq4sx: did you mean qwen4-35b-iq4xs or qwen4-35b-iq3s? keyhole-cli list names them"],
         ["q4_k_l", "there is no model q4_k_l: did you mean qwen4-35b-q4km or qwen4-35b-q4kxl? keyhole-cli list names them"],
         ["q5", "there is no model q5: did you mean qwen4-35b-q5km, qwen4-35b-q5kxl or qwen4-35b-unc-q5km? keyhole-cli list names them"],
         ["D:\\models\\my finetune.gguf", "my finetune.gguf is not a file of Keyhole's list: a model file of your own is added in Keyhole's window, with \"Use own model\", and served here by the name it has there"],

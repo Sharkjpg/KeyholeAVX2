@@ -221,7 +221,7 @@ fn slots(shape: &Shape, bytes: f64) -> usize {
 
 /// The VRAM left free beside the engine, in bytes: 0.5 GB, or KEYHOLE_SPARE_GB, as Qwen4's load reads it.
 fn spare() -> f64 {
-    std::env::var("KEYHOLE_SPARE_GB").ok().and_then(|v| v.parse::<f64>().ok()).filter(|gb| gb.is_finite() && *gb >= 0.0).map_or(0.5e9, |gb| gb * 1e9)
+    crate::gpu::spare_asked().unwrap_or(0.5e9)
 }
 
 /// On an integrated GPU: the RAM that a load leaves free for the system and other programs, and the least that it locks for experts, through
@@ -563,8 +563,8 @@ pub(super) fn load(model: &Path, g: &Gguf, warm: &Trace, how: Opening, pieces: P
         eprintln!("  the load's time: {made:.2} s to the buffers and kernels, {:.2} s for RAM, {:.2} s for the fixed weights, {:.2} s for the experts", locked - made, weights - locked, whole - weights);
     }
     // The app reads this line, `leaving`'s and VRAM's word for word (app/engine/load.mjs).
-    let (room, locked) = nemo.ram();
-    eprintln!("loaded in {:.1} s: {} experts in VRAM, room for {room} in RAM{}", began.elapsed().as_secs_f64(), nemo.in_vram(), if locked { " (locked)" } else { " (NOT locked)" });
+    let (room, _) = nemo.ram();
+    eprintln!("loaded in {:.1} s: {} experts in VRAM, room for {room} in RAM{}", began.elapsed().as_secs_f64(), nemo.in_vram(), nemo.lock_note());
     if nemo.has_head() {
         eprintln!("  drafting head: at most {} tokens a pass, while its confidence stays at {} or above; {} of its {} experts in VRAM", SHORT - 1, super::draft::SURE, nemo.held(stages - 1..stages), m.experts);
     }

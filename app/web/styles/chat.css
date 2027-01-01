@@ -248,6 +248,9 @@ details.tool img { max-width: 100%; max-height: 280px; border-radius: 6px; }
 .controls { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .controls .asks { margin-right: auto; font-size: var(--small); }
 .controls .asks.off span { color: var(--bad); }
+.controls .asks { white-space: nowrap; }
+.controls .effort { min-width: 0; text-overflow: ellipsis; border-color: transparent; background: transparent; color: var(--muted); font-weight: 500; }
+.controls .effort:hover, .controls .effort:focus { border-color: var(--edge); color: var(--text); }
 .action .btn { height: 34px; min-width: 64px; }
 .under { height: 17px; overflow: hidden; color: var(--faint); font-size: var(--tiny); line-height: 17px; white-space: nowrap; text-overflow: ellipsis; }
 .said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

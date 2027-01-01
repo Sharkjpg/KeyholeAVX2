@@ -95,6 +95,7 @@ def libs():
     mtmd.mtmd_helper_bitmap_init_from_file.restype = BitmapWrapper
     mtmd.mtmd_helper_bitmap_init_from_buf.argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_bool, InitOpt]
     mtmd.mtmd_helper_bitmap_init_from_buf.restype = BitmapWrapper
+    mtmd.mtmd_bitmap_init.argtypes, mtmd.mtmd_bitmap_init.restype = [C.c_uint32, C.c_uint32, C.c_char_p], C.c_void_p
     mtmd.mtmd_input_chunks_init.restype = C.c_void_p
     mtmd.mtmd_tokenize.argtypes = [C.c_void_p, C.c_void_p, C.POINTER(InputText), C.POINTER(C.c_void_p), C.c_size_t]
     mtmd.mtmd_input_chunks_size.argtypes, mtmd.mtmd_input_chunks_size.restype = [C.c_void_p], C.c_size_t
@@ -114,9 +115,9 @@ def libs():
     return llama, mtmd
 
 
-def context(cpu, mmproj=MMPROJ, model_path=MODEL):
+def context(cpu, mmproj=MMPROJ, model_path=MODEL, **others):
     """The projector on the GPU (Vulkan) or the CPU, with the text model's vocabulary only (no weights; for
-    Flash-Next its shard 1)."""
+    Flash-Next its shard 1). `others`: more of mtmd_context_params."""
     llama, mtmd = libs()
     mp = llama.llama_model_default_params()
     assert (mp.n_gpu_layers, mp.split_mode, mp.use_extra_bufts, mp.vocab_only, mp.load_mtp) == (-1, 1, True, False, False), "llama_model_params layout"
@@ -126,13 +127,17 @@ def context(cpu, mmproj=MMPROJ, model_path=MODEL):
     p = mtmd.mtmd_context_params_default()
     assert (p.use_gpu, p.n_threads, p.media_marker, p.image_min_tokens, p.batch_max_tokens) == (True, 4, b"<__media__>", -1, 1024), "mtmd_context_params layout"
     p.use_gpu, p.n_threads, p.warmup, p.print_timings = not cpu, 8, False, True
+    for name, value in others.items():
+        setattr(p, name, value)
     ctx = mtmd.mtmd_init_from_file(mmproj.encode(), model, p)
-    assert ctx and mtmd.mtmd_decode_use_mrope(ctx), "the projector did not load"
+    assert ctx, "the projector did not load"
     return mtmd, ctx
 
 
 def bitmap(mtmd, ctx, picture):
-    """A picture for mtmd, read by llama.cpp's own loader: from a file, or from its bytes."""
+    """A picture for mtmd, read by llama.cpp's own loader: from a file, or from its bytes; or its pixels, uint8 [H, W, 3]."""
+    if isinstance(picture, np.ndarray):
+        return mtmd.mtmd_bitmap_init(picture.shape[1], picture.shape[0], picture.tobytes())
     opt = mtmd.mtmd_helper_init_opt_default()
     assert (opt.video_params.fps_target, opt.video_params.timestamp_interval_ms) == (4.0, 5000), "mtmd_helper_init_opt layout"
     if isinstance(picture, bytes):
@@ -225,6 +230,7 @@ def pass_spec(png, prompt_txt, server_json, emb, out, *opts):
     token i of a grid nx wide is (p0, p0 + i // nx, p0 + i % nx), and the text after the image starts at
     p0 + max(nx, ny)."""
     mtmd, ctx = context(True, option(opts, "--mmproj", MMPROJ), option(opts, "--model", MODEL))
+    assert mtmd.mtmd_decode_use_mrope(ctx), "a model whose pictures have rotary positions of their own"
     srv = json.load(open(server_json))
     tokens, positions, p = [], [], 0
     for c in chunks(mtmd, ctx, png, open(prompt_txt, encoding="utf-8").read()):

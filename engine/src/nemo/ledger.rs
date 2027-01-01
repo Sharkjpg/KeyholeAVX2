@@ -45,9 +45,10 @@ pub fn slots_of(shape: &Shape, stage: usize) -> Slice {
     Slice { buf: Buf::Slots, at: stage as u64 * bytes.next_multiple_of(256), bytes }
 }
 
-/// Pairs of a helping of a long run at most: as many as `Buf::Hidden` has rows for.
+/// Pairs of a helping of a long run at most: as many as `Buf::Hidden` has rows for. Twice as many where they go in 16 bits, whose kernels have a workgroup for 64
+/// pairs: an RX 7900 GRE read 16,384 tokens 2% faster so.
 pub fn pairs(shape: &Shape, sizes: &Sizes) -> usize {
-    sizes.chunk * shape.moe.used
+    sizes.chunk * shape.moe.used * (1 + sizes.sixteen.is_some() as usize)
 }
 
 /// A place of `Buf::Lists`, one behind another.
@@ -160,12 +161,12 @@ pub fn bytes(shape: &Shape, sizes: &Sizes, buf: Buf) -> u64 {
         Soft => sizes.round * attention::Way::Many.words(*a),
         Total => sizes.round * a.queries,
         Classes => sizes.round * a.queries * attention::CLASSES * a.head,
-        Hidden => sizes.chunk * m.used * m.ff,
+        Hidden => pairs(shape, sizes) * m.ff,
         Halves | HalfZ | Chunks if sizes.sixteen.is_none() => 0,
         Chunks if !delta::sixteen::takes(*d) => 0,
         Chunks => delta::sixteen::bytes(*d, rows) / 4,
-        HalfZ => sizes.long * m.latent / 2,
-        Halves => rows * shape.dense.max(width).max(d.inner()).max(a.inner()).max(m.ff) / 2,
+        HalfZ => pairs(shape, sizes) * m.latent, // two helpings'
+        Halves => rows.next_multiple_of(16) * shape.dense.max(width).max(d.inner()).max(a.inner()).max(m.ff) / 2, // whole tiles
         HostIn => rows * host_words(m.latent, m.used),
         HostLogits => logit_rows(sizes) * shape.vocab,
         Logits => SHORT.min(sizes.rows) * shape.vocab,

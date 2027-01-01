@@ -10,7 +10,8 @@ const PART = { prompt: /^prompt, in batches of up to (\d+): (\d+) tokens in ([\d
 /** The lines under a part's own (`prompt, in batches ...` or `written: N tokens ...`), as `report` prints them: the share
  *  of the experts' picks VRAM, RAM and the drive served (%), a token's ms on the CPU's clock (`gpu`: the GPU's work and the
  *  hand-offs, the CPU waiting for it; `cpu`: the CPU's own experts; `ssd`: reads of experts from the drive), the picks a
- *  token read from the drive (`drive`), and the experts moved into VRAM. Null where the part's line is not there. */
+ *  token read from the drive (`drive`), and the experts moved into VRAM. A model without experts (engine/src/glimmer/commands.rs) says a pass's ms instead
+ *  (`pass`): the whole of it (`all`), and of that its drafts, the model's own run and the choice of its tokens. Null where the part's line is not there. */
 function part(lines, head) {
     const at = lines.findIndex(line => head.test(line));
     if (at < 0) return null;
@@ -23,6 +24,7 @@ function part(lines, head) {
         else if ((r = /^\s+ms per token: GPU and hand-offs ([\d.]+), SSD ([\d.]+), CPU experts ([\d.]+)/.exec(line))) out.ms = { gpu: +r[1], ssd: +r[2], cpu: +r[3] };
         else if ((r = /^\s+per token: ([\d.]+) picks of experts read from the SSD/.exec(line))) out.drive = +r[1];
         else if ((r = /^\s+(\d+) experts moved into VRAM/.exec(line))) out.moved = +r[1];
+        else if ((r = /^\s+ms a pass: ([\d.]+), of it the drafts ([\d.]+), the run ([\d.]+), the picks ([\d.]+)/.exec(line))) out.pass = { all: +r[1], drafts: +r[2], model: +r[3], sampling: +r[4] };
     }
     return out;
 }

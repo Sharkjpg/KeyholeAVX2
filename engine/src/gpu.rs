@@ -398,6 +398,8 @@ pub mod stop {
     static WATCHED: Once = Once::new();
     static LISTENED: Once = Once::new();
     static BEFORE_END: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+    /// The first device opened, and every event made on it: what `watch` and `leave` release.
+    static OPENED: std::sync::OnceLock<(wgpu::Device, ash::Device, Arc<Mutex<Vec<vk::Event>>>)> = std::sync::OnceLock::new();
 
     #[cfg(windows)]
     #[repr(C)]
@@ -567,6 +569,19 @@ pub mod stop {
         let _ = BEFORE_END.set(f);
     }
 
+    /// Ends the process with `status` once its work is done and said. Where it opened a GPU, as a stop ends it: nothing of the
+    /// driver's is given back first. On an RX 9070 under Windows the engine ended every run of Muse Glimmer with an access violation
+    /// there, after its last line (issue #117), so that the app's Measure took the run for a failed one.
+    pub fn leave(status: u8) -> ! {
+        use std::io::Write;
+        let _ = (std::io::stdout().flush(), std::io::stderr().flush());
+        if let Some((device, raw, events)) = OPENED.get() {
+            release(device, raw, events);
+            unsafe { TerminateProcess(GetCurrentProcess(), status as u32) };
+        }
+        std::process::exit(status as i32)
+    }
+
     /// The threads of the engine's own that the model cannot go on without, by their names: the one that packs and copies the
     /// moves that arrive late, the one of a prompt's piece's moves (qwen4/moves.rs) and the one that waits for the experts
     /// the copy engine stages (qwen4/direct.rs), and those that read rows of the file (qwen4/rows.rs). The main thread, or the GPU, waits for what they do. Not a request's
@@ -577,6 +592,7 @@ pub mod stop {
     /// ends the process.
     pub(super) fn watch(device: wgpu::Device, raw: ash::Device, events: Arc<Mutex<Vec<vk::Event>>>) {
         WATCHED.call_once(|| {
+            let _ = OPENED.set((device.clone(), raw.clone(), events.clone()));
             listen();
             let (on_panic, file) = ((device.clone(), raw.clone(), events.clone()), std::env::var_os("KEYHOLE_STOP").filter(|f| !f.is_empty()).map(std::path::PathBuf::from));
             let before = std::panic::take_hook();
@@ -661,13 +677,15 @@ pub fn ask_for_the_copy_engine() {
 #[cfg(target_os = "linux")]
 const RADV_COPIES: &str = "radv_enable_transfer_queue";
 
-/// The load's line on the copy engine: whether `found`, and where it is not, what `KEYHOLE_DMA` has to do with it.
-fn copies_line(found: bool, asked: Option<&str>) -> String {
+/// The load's line on the copy engine: whether a queue for the copies was `found`, and if so whether it `computes` too
+/// (`KEYHOLE_DMA=compute`: the driver's compute queue, not the copy engine); where none was, what `KEYHOLE_DMA` has to do with it.
+fn copies_line(found: Option<bool>, asked: Option<&str>) -> String {
     match (found, asked) {
-        (true, _) => "the card's copy engine: found".into(),
-        (false, Some("0")) => "the card's copy engine: not used (KEYHOLE_DMA=0)".into(),
-        (false, None) if cfg!(target_os = "linux") => "the card's copy engine: none found (KEYHOLE_DMA=1 asks Mesa's driver for it)".into(),
-        (false, _) => "the card's copy engine: none found".into(),
+        (Some(false), _) => "the card's copy engine: found".into(),
+        (Some(true), _) => "the card's copy engine: not used, the driver's compute queue makes its copies (KEYHOLE_DMA=compute)".into(),
+        (None, Some("0")) => "the card's copy engine: not used (KEYHOLE_DMA=0)".into(),
+        (None, None) if cfg!(target_os = "linux") => "the card's copy engine: none found (KEYHOLE_DMA=1 asks Mesa's driver for it)".into(),
+        (None, _) => "the card's copy engine: none found".into(),
     }
 }
 
@@ -724,6 +742,19 @@ impl Registers {
     }
 }
 
+impl Gpu {
+    /// The compute units of an AMD card (VK_AMD_shader_core_properties2); None where the driver does not say.
+    pub fn compute_units(&self) -> Option<usize> {
+        let names = unsafe { self.instance.enumerate_device_extension_properties(self.physical) }.unwrap_or_default();
+        if !names.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::amd::shader_core_properties2::NAME)) {
+            return None;
+        }
+        let mut core = vk::PhysicalDeviceShaderCoreProperties2AMD::default();
+        unsafe { self.instance.get_physical_device_properties2(self.physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut core)) };
+        Some(core.active_compute_unit_count as usize).filter(|&n| n > 0)
+    }
+}
+
 #[cfg(test)]
 mod registers_tests {
     use super::*;
@@ -764,6 +795,11 @@ mod registers_tests {
     }
 }
 
+/// KEYHOLE_SPARE_GB, where it is set to a number: the VRAM that a load is to leave free for other programs, in bytes.
+pub fn spare_asked() -> Option<f64> {
+    std::env::var("KEYHOLE_SPARE_GB").ok().and_then(|v| v.parse::<f64>().ok()).filter(|gb| gb.is_finite() && *gb >= 0.0).map(|gb| gb * 1e9)
+}
+
 /// Whether the engine asks `adapter`'s device for subgroup operations, for the kernels that pass values among a
 /// subgroup's threads (kquant_wide.rs, step_shapes.rs). With the feature on, wgpu leaves every kernel's subgroup size to
 /// the driver, which may then choose another than it does without: so they are on where it has one size alone, NVIDIA's
@@ -800,6 +836,32 @@ fn seen_by_cpu(vendor: u32, least: u32, asked: Option<&str>) -> vk::PipelineStag
 pub fn wave_of(adapter: &wgpu::Adapter) -> u32 {
     let limits = adapter.limits();
     if subgroups_of(adapter) && limits.min_subgroup_size == limits.max_subgroup_size { limits.min_subgroup_size } else { 0 }
+}
+
+/// A buffer in VRAM on memory of exactly its size, given back when it is dropped (`Gpu::try_owned`).
+pub struct Owned {
+    buffer: Option<wgpu::Buffer>,
+    memory: vk::DeviceMemory,
+    device: wgpu::Device,
+    raw: ash::Device,
+}
+
+impl std::ops::Deref for Owned {
+    type Target = wgpu::Buffer;
+
+    fn deref(&self) -> &wgpu::Buffer {
+        self.buffer.as_ref().expect("the buffer, until it is dropped")
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // wgpu destroys the buffer once no work under way uses it, and nothing stands on its memory then.
+        drop(self.buffer.take());
+        self.device.poll(wgpu::Maintain::Wait);
+        // Safety: as said, and no one else has the memory.
+        unsafe { self.raw.free_memory(self.memory, None) };
+    }
 }
 
 impl Gpu {
@@ -869,6 +931,8 @@ impl Gpu {
                 let a = a?;
                 let uncached = a.physical_device_capabilities().supports_extension(coherent);
                 let imports = a.physical_device_capabilities().supports_extension(host);
+                // Products of four signed bytes and their sum in one operation (`precise::SDOT4`).
+                let dots = a.physical_device_capabilities().supports_extension(ash::khr::shader_integer_dot_product::NAME);
                 let mma = units && mma::offered(a.shared_instance().entry(), a.shared_instance().raw_instance(), a.raw_physical_device());
                 let mut extensions = a.required_device_extensions(descriptor.required_features);
                 if uncached {
@@ -876,6 +940,9 @@ impl Gpu {
                 }
                 if imports {
                     extensions.push(host);
+                }
+                if dots {
+                    extensions.push(ash::khr::shader_integer_dot_product::NAME);
                 }
                 if mma {
                     extensions.push(ash::khr::cooperative_matrix::NAME);
@@ -889,10 +956,23 @@ impl Gpu {
                 }
                 let mut features = a.physical_device_features(&extensions, descriptor.required_features);
                 // A queue of the family that only copies, if there is one, beside wgpu's: the copy engine (`Dma`).
+                // On drivers that expose no transfer-only family (e.g. Mesa RADV on Linux), KEYHOLE_DMA=compute
+                // falls back to an async compute+transfer queue family (non-graphics) beside queue family 0.
                 let kinds = a.shared_instance().raw_instance().get_physical_device_queue_family_properties(a.raw_physical_device());
                 let only = vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE | vk::QueueFlags::TRANSFER;
-                let off = std::env::var_os("KEYHOLE_DMA").is_some_and(|v| v == "0");
-                let copier = (1..kinds.len() as u32).find(|&f| !off && kinds[f as usize].queue_flags & only == vk::QueueFlags::TRANSFER && kinds[f as usize].queue_count > 0);
+                let dma_env = std::env::var("KEYHOLE_DMA").ok();
+                let off = dma_env.as_deref() == Some("0");
+                let compute_dma = dma_env.as_deref() == Some("compute");
+                let copier = (1..kinds.len() as u32)
+                    .find(|&f| !off && kinds[f as usize].queue_flags & only == vk::QueueFlags::TRANSFER && kinds[f as usize].queue_count > 0)
+                    .or_else(|| {
+                        compute_dma.then(|| {
+                            (1..kinds.len() as u32).find(|&f| {
+                                let flags = kinds[f as usize].queue_flags & only;
+                                flags.contains(vk::QueueFlags::TRANSFER) && !flags.contains(vk::QueueFlags::GRAPHICS) && kinds[f as usize].queue_count > 0
+                            })
+                        }).flatten()
+                    });
                 let mut families = vec![vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&[1.0])];
                 families.extend(copier.map(|f| vk::DeviceQueueCreateInfo::default().queue_family_index(f).queue_priorities(&[1.0])));
                 let names: Vec<_> = extensions.iter().map(|e| e.as_ptr()).collect();
@@ -902,7 +982,11 @@ impl Gpu {
                 // The units' kernels of NVIDIA's arrangement in Vulkan's memory model, where KEYHOLE_MMA_MODEL=vulkan asks for it (mma::vulkan_model).
                 let mut model = vk::PhysicalDeviceVulkanMemoryModelFeatures::default().vulkan_memory_model(true);
                 let (mut ranked, mut pageable) = (vk::PhysicalDeviceMemoryPriorityFeaturesEXT::default().memory_priority(true), vk::PhysicalDevicePageableDeviceLocalMemoryFeaturesEXT::default().pageable_device_local_memory(true));
+                let mut bytes = vk::PhysicalDeviceShaderIntegerDotProductFeatures::default().shader_integer_dot_product(true);
                 let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&families).enabled_extension_names(&names);
+                if dots {
+                    info = info.push_next(&mut bytes);
+                }
                 if uncached {
                     info = info.push_next(&mut on);
                 }
@@ -965,12 +1049,13 @@ impl Gpu {
             .any(|e| e.extension_name_as_c_str() == Ok(ash::ext::memory_budget::NAME));
         let events = Arc::new(std::sync::Mutex::new(vec![]));
         stop::watch(device.clone(), raw.clone(), events.clone());
+        let computes = copier.map(|f| unsafe { instance.get_physical_device_queue_family_properties(physical) }[f as usize].queue_flags.contains(vk::QueueFlags::COMPUTE));
         let dma = copier.and_then(|family| unsafe {
             let info = vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
             let pool = raw.create_command_pool(&info, None).ok()?;
             Some(Dma { families: [0, family], raw: raw.clone(), queue: raw.get_device_queue(family, 0), pool: Arc::new(std::sync::Mutex::new(pool)) })
         });
-        eprintln!("{}", copies_line(dma.is_some(), std::env::var("KEYHOLE_DMA").ok().as_deref()));
+        eprintln!("{}", copies_line(dma.as_ref().and(computes), std::env::var("KEYHOLE_DMA").ok().as_deref()));
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
         let wave = wave_of(&adapter);
@@ -1005,7 +1090,8 @@ impl Gpu {
             _ => !gpu.loops_as_written(),
         };
         if gpu.unrolled {
-            eprintln!("this driver computes arrays that loops index wrong: kernels are compiled with their loops written out (crate::unroll; KEYHOLE_UNROLL=0: as written)");
+            let newer = if gpu.vendor == 0x1002 { "; AMD's Adrenalin 26.12.1 and newer compute them right" } else { "" };
+            eprintln!("this driver computes arrays that loops index wrong: kernels are compiled with their loops written out (crate::unroll; KEYHOLE_UNROLL=0: as written){newer}");
         }
         Ok(gpu)
     }
@@ -1221,6 +1307,36 @@ impl Gpu {
         Some((free.map_or(budget, |free| budget.min(used + free)), used))
     }
 
+    /// Whether the driver offers products of four signed bytes and their sum in one operation (`precise::SDOT4`): the device then has it.
+    pub fn dots(&self) -> bool {
+        let offered = unsafe { self.instance.enumerate_device_extension_properties(self.physical) }.unwrap_or_default();
+        offered.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::khr::shader_integer_dot_product::NAME))
+    }
+
+    /// Whether the card has an instruction for them, with the sum or without. Where it has neither the driver writes them out in ordinary ones, a good many
+    /// (Radeon RX Vega, RX 5000).
+    pub fn dots_in_one(&self) -> bool {
+        if !self.dots() {
+            return false;
+        }
+        let mut dots = vk::PhysicalDeviceShaderIntegerDotProductProperties::default();
+        let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut dots);
+        unsafe { self.instance.get_physical_device_properties2(self.physical, &mut all) };
+        dots.integer_dot_product_accumulating_saturating4x8_bit_packed_signed_accelerated | dots.integer_dot_product4x8_bit_packed_signed_accelerated != 0
+    }
+
+    /// The VRAM that is free by the system's own count of what every program holds, and never more than the budget leaves: for a load that has to lie
+    /// in VRAM whole. On an RX 7900 GRE beside 1.2 GB of other programs' the budget left 16.29 GB, and a load of 15.9 found no room.
+    pub fn vram_unheld(&self) -> Option<u64> {
+        let free = self.vram_free()?;
+        let held = match &self.held {
+            Some(held) => held.bytes(),
+            None => Held::new(&self.instance, self.physical).and_then(|held| held.bytes()),
+        };
+        let keeps = if cfg!(windows) { WINDOWS_KEEPS } else { 0 };
+        Some(held.map_or(free, |held| free.min(self.vram_size().saturating_sub(keeps + held))))
+    }
+
     /// `vram` as the driver tells it.
     pub fn vram_by_driver(&self) -> Option<(u64, u64)> {
         if !self.budget {
@@ -1415,6 +1531,14 @@ impl Gpu {
     #[track_caller]
     pub fn try_storage(&self, bytes: u64, wait: Duration) -> Option<wgpu::Buffer> {
         self.try_buffer(bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC, wait)
+    }
+
+    /// `try_storage`'s buffer on memory of exactly its size (`vram_raw`), where wgpu's allocator gives one under 32 MiB the next power of two:
+    /// the ten buffers of a picture's encoder took 286 MB for their 186.
+    #[track_caller]
+    pub fn try_owned(&self, bytes: u64, wait: Duration) -> Option<Owned> {
+        let (buffer, _, memory) = self.within(bytes, wait, std::panic::Location::caller(), || self.vram_raw(bytes.max(4))).ok()?;
+        Some(Owned { buffer: Some(buffer), memory, device: self.device.clone(), raw: self.raw.clone() })
     }
 
     /// `weights`' buffer, or None (`try_buffer`).
@@ -1780,16 +1904,18 @@ impl Gpu {
     /// A GPU that has not set it after `gpu_wait_limit` (30 s) has had the submission ended under it: amdgpu resets a
     /// queue whose work runs 10 s ("ring gfx_0.0.0 timeout") without always losing the device, and the event is then never
     /// set. The process ends with a line that says so (`stop::fatal`), where before it spun on this event until it was killed.
+    #[track_caller]
     pub fn wait_for_gpu(&self, event: vk::Event) {
         // A lost device (the driver reset the GPU) ends the process with a line that says so (`stop::fatal`), off the
         // loop's own path; so does an event not set for `gpu_wait_limit`, where amdgpu reset the ring without losing the device.
+        let caller = std::panic::Location::caller();
         let mut spins = 0u32;
         let mut since: Option<Instant> = None;
-        while !unsafe { self.raw.get_event_status(event) }.unwrap_or_else(|e| stop::fatal("reading an event", e)) {
+        while !unsafe { self.raw.get_event_status(event) }.unwrap_or_else(|e| stop::fatal(&format!("reading an event at {caller}"), e)) {
             std::hint::spin_loop();
             spins = spins.wrapping_add(1);
             if spins % (1 << 16) == 0 {
-                overdue("an event", *since.get_or_insert_with(Instant::now));
+                overdue(&format!("an event at {caller} ({:#x})", vk::Handle::as_raw(event)), *since.get_or_insert_with(Instant::now));
             }
         }
         if stop::stopping() {
@@ -2332,6 +2458,21 @@ pub unsafe fn landed(last: *const u8) {
 #[cfg(test)]
 mod mapped_tests {
     use super::*;
+
+    /// The memory of an `Owned` buffer is the card's again once it is dropped, though the GPU was still to write it then. By this process's use of VRAM, which other tests
+    /// have a part in: eight buffers that stayed would be 2.4 GB of it.
+    #[test]
+    fn owned_memory_comes_back() {
+        let Some(gpu) = Gpu::of_a_test() else { return };
+        let Some((_, before)) = gpu.vram_by_driver() else { return };
+        for _ in 0..8 {
+            let buffer = gpu.try_owned(300_000_000, WAIT).expect("300 MB of VRAM");
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.clear_buffer(&buffer, 0, None);
+            gpu.submit([encoder.finish()]);
+        }
+        assert!(gpu.vram_by_driver().unwrap().1 < before + 1_200_000_000);
+    }
 
     /// What the CPU writes at once into VRAM that it was just given stays there, however long the GPU has been kept from its work.
     #[test]

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Keyhole without its window, for a terminal and for a program that starts the engine itself: the model files it runs and
+// Keyhole without its window. With no command, in a terminal, it is the app itself, drawn there (tui/main.mjs). With one, it is for a terminal and for a program that starts the engine itself: the model files it runs and
 // which of them are here, their downloads, and the engine served to other programs. It is the app's own catalog
 // (models/catalog.mjs), downloads (models/download.mjs), settings (settings.mjs) and starts (engine/modes.mjs), so a file
 // that came by one is there for the other, and a start here is the app's, flag for flag. docs/other-tools.md, "A program
@@ -39,6 +39,7 @@ export async function main(argv, own = {}) {
     const { read } = await import("./cli/args.mjs");
     try { asked = read(argv); } catch (e) {
         if (!e.usage) throw e;
+        if (!argv.length && process.stdin.isTTY && process.stdout.isTTY) return (await import("./tui/main.mjs")).terminal();
         if (!argv.length) say((await import("./cli/help.mjs")).overview());
         else say(`${e.message}\n${e.of ? `keyhole-cli ${e.of} --help says how it is used` : "keyhole-cli --help lists the commands"}`);
         return 2;
@@ -61,13 +62,15 @@ async function run(command, name, flags, on, own) {
     const how = { ...own, ...Object.fromEntries(["json", "quiet", "yes", "check", "forget", "share"].map(f => [f, on.has(`--${f}`)])) }, lan = on.has("--lan");
     if (command.name === "update") return (await import("./host/update-command.mjs")).updateCommand({ ...how, get: own.fetched });
     if (command.name === "completion") return (await import("./cli/completion.mjs")).completion(name);
-    const { store } = await import("./settings.mjs"), { loadsKept } = await import("./engine/load.mjs");
+    const { spareSet, store } = await import("./settings.mjs"), { sparing } = await import("./fit.mjs"), { loadsKept } = await import("./engine/load.mjs");
     const kept = store(path.join(DATA, "settings.json")), trouble = kept.trouble();
     if (trouble) say(trouble.says);
     if (lan && !kept.get().lanKey) kept.set({ lanKey: null }); // one is made, and kept for the next start
     if (on.has("--drop-old-thinking")) flags.KEYHOLE_PRESERVE_THINKING = "0";
     if (on.has("--faster-reading")) flags.KEYHOLE_READ16 = "1";
-    const given = { flags, settings: { ...kept.get(), ...(lan && { lan }) }, absent: kept.absent(), loads: loadsKept(kept.file), pc: command.pc ? await (await import("./pc.mjs")).parts() : null };
+    if (on.has("--no-faster-reading")) flags.KEYHOLE_READ16 = "0";
+    const given = { flags, settings: { ...kept.get(), ...(lan && { lan }) }, absent: kept.absent(), loads: loadsKept(kept.file),
+        pc: command.pc ? sparing(await (await import("./pc.mjs")).parts(own.engine), process.env.KEYHOLE_SPARE_GB ?? spareSet(kept.get())) : null };
     return (await import(`./cli/${command.name}.mjs`))[command.name](name, given, how);
 }
 

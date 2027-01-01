@@ -50,7 +50,49 @@ pub fn spirv(source: &str, constants: &[(&str, f64)], denormals: bool) -> Result
     };
     let stage = naga::back::spv::PipelineOptions { shader_stage: naga::ShaderStage::Compute, entry_point: "main".into() };
     let words = naga::back::spv::write_vec(&module, &info, &options, Some(&stage)).map_err(|e| e.to_string())?;
+    let words = if source.contains("fn sdot4_(") { with_dots(words)? } else { words };
     Ok(marked(if denormals { with_denormals(words) } else { words }))
+}
+
+/// The products of four signed bytes with four, added to a sum, which this version of WGSL's reader has no word for: a kernel's text has this
+/// function, and in its SPIR-V every call of it becomes the operation (SPV_KHR_integer_dot_product), as long as the call. It is the one whose sum
+/// stops at 32 bits' ends, which no sum here comes near: of the one without a sum AMD's compiler makes the products and adds them up apart.
+pub const SDOT4: &str = "
+fn sdot4_(a: u32, b: u32, sum: i32) -> i32 { return bitcast<i32>((a ^ b) + 1561282369u) + sum; }
+";
+const SDOT4_MARK: u32 = 1561282369;
+
+fn with_dots(mut words: Vec<u32>) -> Result<Vec<u32>, String> {
+    const CONSTANT: u32 = 43;
+    const FUNCTION: u32 = 54;
+    const CALL: u32 = 57;
+    const SDOT: u32 = 4453;
+    let mark = instructions(&words).find(|&(at, op, len)| op == CONSTANT && len == 4 && words[at + 3] == SDOT4_MARK).map(|(at, ..)| words[at + 2]);
+    let mut function = None;
+    let mut now = 0;
+    for (at, op, len) in instructions(&words) {
+        if op == FUNCTION {
+            now = words[at + 2];
+        } else if op > FUNCTION && mark.is_some_and(|m| words[at + 1..at + len].contains(&m)) {
+            function = Some(now);
+        }
+    }
+    let function = function.ok_or("a kernel's sdot4_ is not to be found in its SPIR-V")?;
+    let calls: Vec<usize> = instructions(&words).filter(|&(at, op, len)| op == CALL && len == 7 && words[at + 3] == function).map(|(at, ..)| at).collect();
+    for at in calls {
+        let (a, b, sum) = (words[at + 4], words[at + 5], words[at + 6]);
+        words[at] = 7 << 16 | SDOT;
+        (words[at + 3], words[at + 4], words[at + 5], words[at + 6]) = (a, b, sum, 0); // packed vectors of 4x8 bits
+    }
+    let name: Vec<u32> = b"SPV_KHR_integer_dot_product\0".chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+    let imports = instructions(&words).find(|(_, op, _)| [OP_EXT_INST_IMPORT, OP_MEMORY_MODEL].contains(op)).expect("every module has it").0;
+    let mut out = words[..5].to_vec();
+    out.extend([2 << 16 | OP_CAPABILITY, 6019, 2 << 16 | OP_CAPABILITY, 6018]);
+    out.extend_from_slice(&words[5..imports]);
+    out.push((1 + name.len() as u32) << 16 | OP_EXTENSION);
+    out.extend(name);
+    out.extend_from_slice(&words[imports..]);
+    Ok(out)
 }
 
 /// The instructions of a module: where each begins, its operation's number and its length in words.
@@ -107,9 +149,11 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
         Access::Uniform => wgpu::BufferBindingType::Uniform,
         a => wgpu::BufferBindingType::Storage { read_only: *a == Access::Read },
     }).collect();
-    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER].iter().any(|m| source.starts_with(m)) {
+    if [crate::mma::rounded::MARKER, crate::mma::delta16::product::MARKER, crate::slabs::units::MARKER, crate::slabs::own::MARKER, crate::glimmer_kernels::attention::units::MARKER, crate::glimmer_kernels::attention::tree::MARKER].iter().any(|m| source.starts_with(m)) {
         let (words, _) = crate::mma::from_marker(source).unwrap_or_else(|| panic!("{source}: a marker of this engine"));
-        return gpu.spirv_kernel_reading(&words, &bindings);
+        let by_tiles = source.starts_with(crate::slabs::units::MARKER) || source.starts_with(crate::slabs::own::MARKER) || source.starts_with(crate::glimmer_kernels::attention::tree::MARKER) || source.strip_prefix(crate::mma::rounded::MARKER).is_some_and(crate::mma::rounded::by_tiles);
+        let threads = if by_tiles && crate::mma::lay::threads() == 32 { 32 } else { 0 };
+        return crate::reel::in_subgroups_of(threads, || gpu.spirv_kernel_reading(&words, &bindings));
     }
     let written_out = gpu.unrolled.then(|| crate::unroll::unroll(source, constants));
     let words = spirv(written_out.as_deref().unwrap_or(source), constants, gpu.keeps_denormals()).unwrap_or_else(|e| panic!("a kernel of this engine: {e}"));
@@ -117,7 +161,7 @@ pub fn kernel(gpu: &Gpu, source: &str, constants: &[(&str, f64)], access: &[Acce
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::nemo::plan::{Kernels, Sizes};
     use crate::nemo::shape::Shape;
@@ -127,7 +171,7 @@ mod tests {
 
     /// Where a text indexes an array or a vector of a function, not of a buffer or of a workgroup, by something that a variable of the
     /// function says, as a loop's counter is one: the pieces of text, or the function that does it with a number that it is handed.
-    fn by_a_variable(text: &str) -> Vec<String> {
+    pub fn by_a_variable(text: &str) -> Vec<String> {
         use naga::{AddressSpace, Block, Expression as E, Function, Handle, Statement as S, TypeInner};
         type Calls<'a> = Vec<(Handle<Function>, &'a [Handle<E>])>;
         let module = naga::front::wgsl::parse_str(text).unwrap_or_else(|e| panic!("{}", e.emit_to_string(text)));
@@ -219,7 +263,7 @@ mod tests {
         let (plain, breaks) = ("    for (var i = 0u; i < 3u; i++) { a[i] = v[i].x; }\n", "    for (var i = 0u; i < 3u; i++) { if (i > l) { break; } a[i] = 1.0; }\n");
         assert_eq!((by_a_variable(&of(plain)), by_a_variable(&unroll(&of(plain), &[]))), (vec!["a[i]".to_string()], vec![]));
         assert_eq!(by_a_variable(&unroll(&of(breaks), &[])), ["a[i]"], "no loop that breaks off is written out");
-        assert_eq!(by_a_variable(&unroll(&of("    for (var i = 0u; i < 4u; i++) { x[i] = 1.0; }\n"), &[])), ["x[i]"], "nor one for a vector's sake");
+        assert_eq!(by_a_variable(&unroll(&of("    for (var i = 0u; i < 4u; i++) { x[i] = 1.0; }\n"), &[])), ["x[i]"], "nor one for the sake of a vector that the text does not call one");
         assert_eq!(by_a_variable(&of("    for (var i = 0u; i < 8u; i++) { w[i] = v[i][l % 4u]; }\n    x[l % 4u] = 1.0;\n")), Vec::<String>::new());
         // Through a function that calls another.
         let through = |body: &str| format!("fn part(x: vec4<f32>, i: u32) -> f32 {{\n    return x[i / 2u];\n}}\nfn twice(x: vec4<f32>, i: u32) -> f32 {{\n    return 2.0 * part(x, i);\n}}\n{}", of(body));
@@ -234,13 +278,20 @@ mod tests {
         let sizes = Sizes { ctx: 131_072, rows: 1024, long: 4096, long_from: 128, scratch: 48, direct: true, aside: false, round: 64, chunk: 128, logits: 16, experts: vec![], floats: Weights::Bf16, shapes: Default::default(), zeros: true, sixteen: None, list: 1 << 16, seen: 2048, record: false };
         let mut all = Kernels::of(&shape, &sizes).list;
         all.extend(Kernels::of(&Shape { head: true, ..Shape::nano() }, &sizes).list);
+        // And those of long runs in 16 bits, without the ones on the matrix units, which are SPIR-V from here.
+        let rounded = Kernels::of(&Shape { head: true, ..Shape::nano() }, &Sizes { sixteen: Some(0), ..sizes.clone() }).list;
+        let known = all.iter().map(|k| k.name.clone()).collect::<std::collections::HashSet<_>>();
+        let rounded = rounded.into_iter().filter(|k| !known.contains(&k.name) && !k.text.starts_with("mma ")).collect::<Vec<_>>();
+        assert!(!rounded.is_empty());
+        all.extend(rounded);
         // And the shapes that a card's tune may name.
         for weights in [&products::made::ALL[..], &products::made::PACKED].concat() {
             all.extend(["1x1", "8x4", "4x8", "m4", "m8a", "m16", "m16a", "8t1x1", "2t2x2", "1t4x3"].map(|s| products::product(weights, 1024, 3072, End::Phi, s.parse().unwrap())));
             all.extend([by_expert::up(shape.moe, [weights; 2], by_expert::SHAPE), by_expert::down(shape.moe, [weights; 2], by_expert::SHAPE)]);
         }
         // And those that see pictures.
-        all.extend(crate::pixtral::encoder::kernels_of(&crate::pixtral::file::Sizes { width: 1024, heads: 16, hidden: 4096, out: 3072, blocks: 24, longest: 1540, eps: 1e-5, base: 1e4, mean: [0.5; 3], std: [0.5; 3] }));
+        all.extend(crate::pixtral::steps::kernels_of(&crate::pixtral::file::Sizes { width: 1024, heads: 16, hidden: 4096, out: 3072, blocks: 24, longest: 1540, eps: 1e-5, base: 1e4, mean: [0.5; 3], std: [0.5; 3] }));
+        all.extend(crate::glimmer_vision::kernels_of(&crate::glimmer_vision::Sizes { width: 1536, heads: 16, hidden: 8960, middle: 4096, out: 6656, blocks: 50, side: 32, eps: 1e-5 }));
         let mut seen = std::collections::HashSet::new();
         for k in all.iter().filter(|k| seen.insert(&k.name)) {
             assert_eq!(by_a_variable(&unroll(&k.text, &k.constants)), Vec::<String>::new(), "{}", k.name);

@@ -175,17 +175,8 @@ try {
     await page.until(`/^\\d+$/.test(${field("ramGb")}.value)`, "this PC's RAM in its field");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".form .setting")].map(r => r.dataset.key), /^\\d+$/.test(${field("ramGb")}.value), ${field("ramGb")}.closest(".setting").querySelector(".setting-name").textContent,
         document.querySelectorAll(".screen .setting-group, .screen .settings-card").length, ${field("all-settings")}.textContent]`), [["ramGb", "vision", "lora35"], true, "RAM", 0, "All settings"]);
-    // Faster reading right under the model, where this PC's card can do it: off, marked experimental, its few words the switch's description. Switched on it is
-    // kept as the setting, and the mode's line no longer says that the text is the file's own.
-    const FAST = `(() => { const box = ${field("start-fast")}, row = box?.closest(".field-row"); return box && [box.checked, row.querySelector(".switch").textContent, document.getElementById(box.getAttribute("aria-describedby")) === row.querySelector(".mode-says"),
-        row.previousElementSibling.classList.contains("file-facts") && row.nextElementSibling.classList.contains("modes-row"), document.querySelector(".modes-row .mode-says").textContent.includes("the file's own")]; })()`;
-    assert.deepStrictEqual(await page.run(FAST), [false, "Faster readingexperimental", true, true, true]);
-    await page.run(`${field("start-fast")}.click()`);
-    await page.until(`${field("start-fast")}?.checked && document.querySelector(".modes-row .mode-says").textContent.includes("With Faster reading on")`, "the switch taken");
-    assert.strictEqual(JSON.parse(fs.readFileSync(box.settings, "utf8")).fast, true);
-    assert.deepStrictEqual(await page.run(contrast([".start-fast .switch", ".start-fast .tag", ".start-fast .mode-says"])), []);
-    await page.run(`${field("start-fast")}.click()`);
-    await page.until(`!${field("start-fast")}.checked && document.querySelector(".modes-row .mode-says").textContent.includes("the file's own")`, "the switch off again");
+    // What the mode does. Faster reading is no choice of this page: the Settings have its switch.
+    assert.deepStrictEqual(await page.run(`[document.querySelector(".modes-row").textContent, /Faster reading/.test(document.querySelector(".screen").textContent)]`), ["ModeExactthis file's one modeEvery expert a token picks is computed, and one on the drive is waited for: nothing is left out.", false]);
     // Before the first start (no load kept): one sentence of what the engine does with the chosen file on this PC.
     assert.match(await page.run(`[...document.querySelectorAll(".screen-head .lede")].map(l => l.textContent).join("|")`),
         /^Qwen4-35B-A3B-UD-IQ4_XS is 32 GB( and this PC's card holds \d+ GB)?: the engine keeps the experts it uses most in VRAM, (more in RAM, and reads the rest from the drive when a token picks them|the others in RAM, so no token reads the drive)\.$/);
@@ -258,11 +249,14 @@ try {
     const at = name => `document.querySelector("[data-name=${name}]")`, KPIS = `[...document.querySelectorAll(".benchmark-figure")].map(f => [...f.children].slice(0, 3).map(c => c.textContent))`;
     const RUNS = `[...document.querySelectorAll(".benchmark-runs tbody tr")].map(r => [...r.cells].map(c => c.textContent))`, NOTE = `[...${at("benchmark-note")}.children].map(p => p.textContent)`, RANKED = `[...document.querySelectorAll(".benchmark-others tbody tr")].map(r => [...r.cells].map(c => c.textContent))`;
     const PLACED = `JSON.stringify([...document.querySelectorAll(".benchmark-head, .benchmark-pick, [data-name=benchmark-go], .benchmark-figure, .benchmark .card, .benchmark-canvas, .benchmark-box, .benchmark-tiers, .benchmark-shares, .benchmark-share")].map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, e.matches(".benchmark-cards") ? 0 : r.height].join(" "); }))`;
+    // Without Faster reading first, whose own measurement has a run more (below).
+    const switchFast = on => page.run(`fetch("/api/app/settings", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ set: { faster: ${on} } }) }).then(r => r.status)`);
+    assert.strictEqual(await switchFast(false), 200);
     await page.run(clickText(".place", "Benchmark"));
     await page.until(`document.querySelector(".place[aria-current=page]").textContent === "Benchmark" && document.querySelector(".screen h1")?.textContent === "Benchmark"`, "the Benchmark tab");
     assert.deepStrictEqual(await page.run(`[${at("benchmark-file")}.selectedOptions[0].textContent, ${at("benchmark-go")}.textContent, ${at("benchmark-go")}.getBoundingClientRect().bottom < innerHeight, document.querySelector(".benchmark .lede").textContent, ${at("benchmark-doing")}.textContent, ${at("benchmark-when")}.textContent,
         ${KPIS}, ${NOTE}, ${at("benchmark-share")}.href, ${at("benchmark-copy")}.disabled, ${RANKED}.at(-1)]`),
-        ["Qwen4-35B-A3B-UD-IQ4_XS", "Measure", true, "Exact, at a context of 32,768, as the app starts the file", "not measuring", "not measured yet",
+        ["Qwen4-35B-A3B-UD-IQ4_XS", "Measure", true, "Exact, without Faster reading, at a context of 32,768", "not measuring", "not measured yet",
             [["Writing", "–tok/s", "3,000 tokens of code"], ["Reading a tool's result", "–tok/s", "1,200 tokens, 300 at a time"], ["Reading a long prompt", "–tok/s", "16,384 tokens"], ["Tokens a pass", "–", "no drafting head"]],
             ["Three runs: writing, a tool's result, a long prompt.", "About two minutes. The engine does not serve meanwhile."], "", true, ["This PC", "–", "–"]]);
     const placed = {};
@@ -344,13 +338,12 @@ try {
     await page.run(clickText(".place", "Benchmark"));
     assert.deepStrictEqual(await page.run(`[${at("benchmark-doing")}.textContent, ${NOTE}[0]]`), ["not measuring", "Limit: no drafting head."]);
 
-    // With Faster reading switched on the tab says so, that the other cards read exactly, and shows no exact result for one of it.
-    const switchFast = on => page.run(`fetch("/api/app/settings", { method: "POST", headers: { authorization: "Bearer " + sessionStorage.getItem("keyhole"), "content-type": "application/json" }, body: JSON.stringify({ set: { fast: ${on} } }) }).then(r => r.status)`);
+    // With Faster reading switched on the tab says so, shows the other cards' prompts read with it, and no result without it for one of it.
     assert.strictEqual(await switchFast(true), 200);
-    await page.until(`document.querySelector(".benchmark .lede").textContent === "Faster reading, at a context of 32,768, as the app starts the file"`, "the tab with Faster reading switched on");
-    assert.deepStrictEqual(await page.run(`[${KPIS}.map(k => k[1]), document.querySelector(".benchmark-cards .card-note").textContent, ${at("benchmark-when")}.textContent]`), [["–tok/s", "–tok/s", "–tok/s", "–"], "tok/s, the same file; the others in exact mode", "not measured yet"]);
+    await page.until(`document.querySelector(".benchmark .lede").textContent === "Exact, with Faster reading, at a context of 32,768"`, "the tab with Faster reading switched on");
+    assert.deepStrictEqual(await page.run(`[${KPIS}.map(k => k[1]), document.querySelector(".benchmark-cards .card-note").textContent, ${at("benchmark-when")}.textContent]`), [["–tok/s", "–tok/s", "–tok/s", "–"], "tok/s, the same file; * without Faster reading", "not measured yet"]);
     await switchFast(false);
-    await page.until(`/^Exact, /.test(document.querySelector(".benchmark .lede").textContent) && ${KPIS}[0][1] === "250.0tok/s"`, "the tab with it switched off");
+    await page.until(`/^Exact, without /.test(document.querySelector(".benchmark .lede").textContent) && ${KPIS}[0][1] === "250.0tok/s"`, "the tab with it switched off");
 
     // Tune this card (screens/benchmark-tune.js), the card a scripted one of no known family, never tuned (fake.mjs, `tuneFile`): the Start page's line under the
     // IQ4_XS file leads to the tab's card, its Tune with the focus; a tune from there with its progress, its end and Share; the line then says tuned; then the
@@ -438,6 +431,13 @@ try {
         [...document.querySelectorAll(".side .now .stat")].map(s => [...s.children].map(c => c.textContent).join(" "))]`), ["\u2013".repeat(15), 2, ["\u2013 tokens a pass", "\u2013 drafts kept", "0 requests", "0 written"]]); // this start has a drafting head
     await page.run(`(() => { const box = document.querySelector(".box"); box.value = "Hello"; box.dispatchEvent(new Event("input")); document.querySelector(".send").click(); })()`);
     await page.until(`document.querySelector(".reply")?.textContent.includes("(the script is over)") && document.querySelector(".send")`, "the reply");
+    // The effort beside Send: the model's own, and another from the next message on, said under the box until it is taken back.
+    const think = word => page.run(`(() => { const e = document.querySelector(".composer .effort"); e.value = "${word}"; e.dispatchEvent(new Event("change")); })()`), under = `document.querySelector(".composer .under").textContent`;
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".composer .effort option")].map(o => o.textContent + (o.selected ? " *" : ""))`), ["low effort *", "medium effort", "xhigh effort"]);
+    await think("medium");
+    await page.until(`${under}.startsWith("Medium effort from your next message on.")`, "the other effort said");
+    await think("low");
+    await page.until(`${under}.startsWith("Enter sends") && document.querySelector(".side .run-pill").textContent === "low effort"`, "the first effort again");
     // The right bar: what runs; the context window held; the memory, with where the load put the experts (the scripted
     // engine's figures: 3,589 in VRAM and room for 8,642 in RAM, of Flash-Next's 24,576); this PC's parts, the drive's
     // figure in its hover text, as a plain figure; none of its values cut, none of it a control. The scripted engine's
@@ -674,14 +674,14 @@ try {
     const family = async id => { await page.run(`document.querySelector("[data-name='family-${id}']").click()`); await page.until(`document.querySelector("[data-name='family-${id}']").getAttribute("aria-pressed") === "true"`, `the model ${id}`); };
     const shown = async id => { await page.run(`(document.querySelector("[data-name='file-${id}']") ?? document.querySelector("[data-name='part-${id}']")).click()`); await page.until(`document.querySelector("[data-panel='${id}']")`, `the panel of ${id}`); };
     const SHOWN = `[document.querySelectorAll(".model tr.file").length, [...document.querySelectorAll(".model tr.file.here b")].map(b => b.textContent), [...document.querySelectorAll(".part.here b")].map(b => b.textContent)]`;
-    await page.until(`document.querySelectorAll(".family").length === 6 && document.querySelector("[data-name='family-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
+    await page.until(`document.querySelectorAll(".family").length === 7 && document.querySelector("[data-name='family-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".screen .notice")].filter(n => !n.closest(".model")).length, [...document.querySelectorAll(".family")].map(b => [b.title.split(":")[0], b.firstChild.textContent, !!b.querySelector(".check-sign")])]`),
-        [0, [["Qwen4-35B-A3B", "Qwen4", true], ["Qwen4-35B-A3B-GSQ-RCO", "Qwen4 GSQ-RCO", false], ["Qwen4-35B-A3B-Uncensored", "Qwen4 Uncensored", false], ["Swift-Qwen4-35B-A3B", "Qwen4 Swift", true], ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", true], ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Nano", false]]]);
+        [0, [["Qwen4-35B-A3B", "Qwen4", true], ["Qwen4-35B-A3B-GSQ-RCO", "Qwen4 GSQ-RCO", false], ["Qwen4-35B-A3B-Uncensored", "Qwen4 Uncensored", false], ["Swift-Qwen4-35B-A3B", "Qwen4 Swift", true], ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", true], ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Nano", false], ["Muse-Glimmer-1.5-30B", "Muse Glimmer 1.5", false]]]);
     // The model shown is the first with a file here: a row a file, under its name within the model, and its file here in
     // the panel under its whole name, with what can be done to it. The picks are files that fit this PC.
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='family-qwen4-35b']").getAttribute("aria-pressed"), ${SHOWN}, document.querySelector(".file-panel h2").textContent, [...document.querySelectorAll(".file-panel .file-tools .btn")].map(b => b.textContent),
         [...document.querySelectorAll(".model-pick .pick-kind")].map(k => k.textContent), document.querySelector("[data-name=pick-smallest] .pick-name").textContent, document.querySelector(".models-pc").textContent.startsWith("This PC: ")]`),
-        ["true", [11, ["UD-IQ4_XS"], []], "Qwen4-35B-A3B-UD-IQ4_XS", ["Check", "Delete"], ["Fastest here", "Nearest the 8-bit file", "Smallest that fits"], "Qwen4-35B-A3B-UD-IQ2_XXS", true]);
+        ["true", [13, ["UD-IQ4_XS"], []], "Qwen4-35B-A3B-UD-IQ4_XS", ["Check", "Delete"], ["Fastest here", "Nearest the 8-bit file", "Smallest that fits"], "Qwen4-35B-A3B-UD-IQ2_XXS", true]);
     assert.ok(await page.run(`document.querySelector(".mfiles").getBoundingClientRect().top < innerHeight / 2`), "the table begins in the window's upper half, everything over it in view");
     // In the panel: what an extra gives; for a file made on this PC from another, how it is made, and in its row what it
     // is made from while that is not here; for a file here that shares a part with another file here, which part, with
@@ -708,8 +708,8 @@ try {
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='sort-near']").textContent, document.querySelector("[data-file='Swift-Qwen4-35B-A3B-IQ4_XS'] .file-near").textContent]`), ["From BF16", "KLD 0.0668"]);
     const without = "Without Qwen4-35B-A3B's drafting head, replies come slower; without Qwen4-35B-A3B's vision file, the model does not see pictures. Download them, 2.9 GB";
     const uses = "Its starts use Qwen4-35B-A3B's drafting head and vision file, listed under Qwen4-35B-A3B.", extrasLines = [];
-    for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk"]) { await family(id); extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`)); }
-    assert.deepStrictEqual(extrasLines, ["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", uses, uses, without, null, null]);
+    for (const id of ["qwen4-35b", "qwen4-35b-gsq", "qwen4-35b-unc", "qwen4-35b-swift", "flash-next", "nemochonk", "muse-glimmer"]) { await family(id); extrasLines.push(await page.run(`document.querySelector(".model-extras")?.textContent ?? null`)); }
+    assert.deepStrictEqual(extrasLines, ["Without the drafting head, replies come slower; without the vision file, the model does not see pictures. Download them, 2.9 GB", uses, uses, without, null, null, null]);
     // Files that another program has here already (app/models/elsewhere.mjs; here Hugging Face's cache, of a home of the
     // check's own): a line names them, with Use it, and so do the file's row or its panel; what a download would fetch does
     // not count them. One whose bytes are others is read, not used, and said so. Import from a folder looks through a folder
@@ -761,9 +761,9 @@ try {
     // The table narrowed to the files here, and sorted by size: the smallest first, then the largest.
     await page.run(`${field("only-here")}.click()`);
     await page.until(`document.querySelectorAll(".model tr.file").length === 1`, "the files here alone");
-    assert.strictEqual(await page.run(`document.querySelector(".files-count").textContent`), "1 of 11 files");
+    assert.strictEqual(await page.run(`document.querySelector(".files-count").textContent`), "1 of 13 files");
     await page.run(`${field("only-all")}.click()`);
-    await page.until(`document.querySelectorAll(".model tr.file").length === 11`, "every file again");
+    await page.until(`document.querySelectorAll(".model tr.file").length === 13`, "every file again");
     const firstRow = `document.querySelector(".model tr.file").dataset.file`;
     await page.run(`${field("sort-size")}.click()`);
     await page.until(`${firstRow} === "Qwen4-35B-A3B-UD-IQ2_XXS"`, "the smallest file first");
@@ -826,7 +826,7 @@ try {
     if (await page.run(`document.querySelector(".screen").hidden`)) await page.run(clickText(".place", "Engine"));
     await page.until(`document.querySelector(".notice.bad")`, "the Start page's word of the end");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".top-state .lamp").className, document.querySelector(".notice.bad").textContent]`), ["lamp stop", "The engine stopped by itself. The GPU's driver reset the GPU while the engine ran, and the engine lost it: nothing is wrong with the model's files. "
-        + "Start again. If it happens again at the same point, update the GPU's driver, and close what else uses the GPU. Its log's last word: Error: the device was lost. Open the log"]);
+        + "Start again. If it happens again at the same point, update the GPU's driver, and close what else uses the GPU. Its log's last word: the device was lost. Open the log"]);
     assert.deepStrictEqual(await page.run(contrast([".notice.bad", ".notice.bad .said-words", ".top-state .state"])), []);
     await shot("8-start-ended-dark");
 

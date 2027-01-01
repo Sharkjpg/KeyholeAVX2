@@ -247,8 +247,13 @@ impl Gguf {
 
 /// A tensor's bytes as `stored` packs them, repacked in Q8_0 row by row (`Gguf::as_q8_0`).
 fn to_q8_0(stored: &Tensor, raw: &[u8]) -> Vec<u8> {
-    let cols = stored.dims[0] as usize;
     let rows = (stored.dims.iter().product::<u64>() / stored.dims[0]) as usize;
+    rows_to_q8_0(stored, rows, raw)
+}
+
+/// The same for `rows` rows of it.
+pub fn rows_to_q8_0(stored: &Tensor, rows: usize, raw: &[u8]) -> Vec<u8> {
+    let cols = stored.dims[0] as usize;
     let row_in = raw.len() / rows.max(1);
     let mut out = vec![0u8; rows * cols / 32 * 34];
     let mut row = vec![0f32; cols];
@@ -393,7 +398,7 @@ impl Header {
             }
         }
         Ok(match of {
-            0..=5 | 10 | 11 => Value::Ints(ints),
+            0..=5 | 7 | 10 | 11 => Value::Ints(ints), // booleans as 0 and 1
             6 | 12 => Value::Floats(floats),
             _ => Value::Other,
         })

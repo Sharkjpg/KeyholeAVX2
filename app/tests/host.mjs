@@ -290,7 +290,8 @@ try {
             assert.ok(!(await run("Bash", { command: "echo again" }, watched)).includes(`port ${free}`), "a listening port was told twice");
             // A conversation that goes on from here on is told of no server that was there before it (`begin`): it is another one's.
             ports.begin("two");
-            assert.strictEqual(await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }), "elsewhere\n");
+            const elsewhere = await run("Bash", { command: "echo elsewhere" }, { ...watched, chat: "two" }); // other programs of this PC may open ports meanwhile, and it is told of those
+            assert.ok(elsewhere.startsWith("elsewhere\n") && !elsewhere.includes(`port ${free} `) && !elsewhere.includes(`port ${other} `), elsewhere);
             assert.ok((await ports.open()).some(l => l.port === free && l.pid === pid));
             // The preview pane's list (the host's /api/servers): the server, by its port, at localhost.
             const listed = (await ports.servers()).find(s => s.port === free);
@@ -543,9 +544,9 @@ try {
     assert.deepStrictEqual([first.max_tokens, first.output_config, first.stream, first.tools.map(t => t.name)], [8192, { effort: "medium" }, true, ["Read", "Write", "Edit", "Bash", "Stop", "Glob", "Grep", "WebSearch", "WebFetch", "Show", "Ask"]]);
     // A reply's room by the effort, low to max: more at xhigh and max, the highest of the models', and never more than half of the context.
     assert.deepStrictEqual([32768, 65536, 131072].map(c => EFFORTS.map(e => reply(c, e))), [[8192, 8192, 8192, 16384, 16384], [16384, 16384, 16384, 32768, 32768], [32768, 32768, 32768, 65536, 65536]]);
-    // Each model's own efforts, and what every word means to it: as the engine's templates have it (engine/src/server/messages/tests.rs, tests/mistral.rs).
+    // Each model's own efforts, and what every word means to it: as the engine's templates have it (engine/src/server/messages/tests.rs, tests/mistral.rs, tests/muse.rs).
     for (const [models, own, says] of [[["nemochonk-q4kxl", "NemoChonk-Nano-95B-A7B-Preview"], ["low", "high", "max"], ["low", "high", "high", "max", "max"]], [["qwen4-35b-iq4xs", "Qwen4-35B-A3B", ""], ["low", "high", "xhigh"], ["low", "high", "high", "xhigh", "xhigh"]],
-        [["qwen", "qwen-exact", "Qwen3.8-Flash-Next"], ["low", "medium", "xhigh"], ["low", "medium", "xhigh", "xhigh", "xhigh"]]])
+        [["qwen", "qwen-exact", "Qwen3.8-Flash-Next"], ["low", "medium", "xhigh"], ["low", "medium", "xhigh", "xhigh", "xhigh"]], [["muse-glimmer-gsq-iq3xxs", "Muse-Glimmer-1.5-30B"], ["low", "medium", "high", "xhigh"], ["low", "medium", "high", "xhigh", "xhigh"]]])
         for (const model of models) assert.deepStrictEqual([efforts(model), EFFORTS.map(e => effortOf(model, e))], [own, says], model);
     assert.deepStrictEqual(Object.keys(first.tools[1].input_schema.properties), ["file_path", "mode", "content", "cut_by_limit"]); // the path and the mode before the content; the engine's mark declared
     assert.ok(first.system.includes(`Your working folder is ${root} `) && /Today is \d{4}-\d\d-\d\d\.$/.test(first.system));
@@ -838,14 +839,15 @@ try {
     // 8c. A new conversation begins without what the others left running (left.mjs): a server started with `&`, with the program
     // it started, and a background command. Its page says so, its model is told of no port of theirs, and theirs is told what
     // ended. What holds no port runs on, and so does a server beside the app, which is the person's; an old conversation that
-    // goes on ends nothing.
+    // goes on ends nothing. Other programs of this PC may open and close ports meanwhile: the line tells of theirs too.
     {
         const other = await begin({ listening: undefined, chats: path.join(home, "left", "chats") }), q = await page(other), held = !WINDOWS || fs.existsSync(engineExe()); // without a built engine there is no job on Windows
         await q.post("/api/allow", { all: true });
         const sent = () => fake.seen.at(-1).messages.at(-1).content, answers = port => new Promise(done => { const c = net.connect(port, "127.0.0.1", () => { c.destroy(); done(true); }).on("error", () => done(false)); });
-        const beats = name => `setInterval(() => require('fs').writeFileSync('${name}', String(Date.now())), 100);`, beating = name => Date.now() - +(fs.readFileSync(name, "utf8") || Date.now()) < 1500;
+        const beats = name => `setInterval(() => require('fs').writeFileSync('${name}', String(Date.now())), 100); setTimeout(() => process.exit(), 120000);`, // where there is no job to end them they end by themselves, long after this check
+             beating = name => Date.now() - +(fs.readFileSync(name, "utf8") || Date.now()) < 1500;
         fs.writeFileSync("serves.js", `${beats("child.txt").replace("setInterval", "if (process.argv[2]) setInterval")}
-            if (!process.argv[2]) { require("child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" }); require("http").createServer().listen(0, "127.0.0.1", function () { require("fs").writeFileSync("port.txt", String(this.address().port)); }); }`);
+            if (!process.argv[2]) { require("child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" }); require("http").createServer().listen(0, "127.0.0.1", function () { require("fs").writeFileSync("port.txt", String(this.address().port)); }); setTimeout(() => process.exit(), 120000); }`);
         fs.writeFileSync("runs.js", beats("runs.txt"));
         const mine = net.createServer().listen(0, "127.0.0.1"); // a server of the person's own, there since before the task
         await new Promise(resolve => mine.once("listening", resolve));
@@ -854,13 +856,14 @@ try {
         background("sleep 30", { blocks: [{ text: "both run" }] });
         const one = await q.turn("a server and a job"), port = +fs.readFileSync("port.txt", "utf8"), job9 = startedBy(one.filter(i => i.name === "Bash")[1].result)[0], id9 = q.state.chat.id;
         assert.ok(await answers(port), "the server runs on after its command");
-        if (WINDOWS) assert.match(one[1].result, new RegExp(`^up\n\n\\[listening on this PC, as it changed: port ${port} now by node\\.exe`));
+        if (WINDOWS) assert.match(one[1].result, new RegExp(`^up\n\n\\[listening on this PC, as it changed: .*port ${port} now by node\\.exe`));
         await q.post("/api/new", {});
         assert.ok(await answers(port), "a new conversation with nothing said yet ends nothing");
         fake.script.push({ blocks: [{ name: "Bash", input: { command: "echo hi" } }] }, { blocks: [{ text: "hello" }] });
         const two = await q.turn("begin"), id10 = q.state.chat.id;
         if (held) {
-            assert.deepStrictEqual([two[1].kind, two[1].text, two[2].result], ["left", `Stopped what other chats left running: sleep 30, the server at port ${port}.`, "hi\n"]);
+            assert.deepStrictEqual([two[1].kind, two[1].text], ["left", `Stopped what other chats left running: sleep 30, the server at port ${port}.`]);
+            assert.ok(two[2].result.startsWith("hi\n") && !two[2].result.includes(`port ${port} `), two[2].result);
             assert.strictEqual(await answers(port), false, "the server outlived its conversation");
             await sleep(1700);
             assert.deepStrictEqual([beating("child.txt"), beating("runs.txt"), await answers(mine.address().port)], [false, true, true], "what the server started, a program without a port, and the person's own server");
@@ -874,7 +877,7 @@ try {
         fake.script.push({ blocks: [{ name: "Bash", input: { command: "echo back" } }] }, { blocks: [{ text: "again" }] });
         const back = await q.turn("go on"), words9 = fake.seen.at(-2).messages.at(-1).content.map(b => seconds9(b.text));
         assert.deepStrictEqual([words9.length, words9[0].startsWith(`Background job ${job9} (sleep 30) was stopped after S s, when the user began another conversation; output: `), words9[1]], [2, true, "go on"]);
-        if (held) assert.ok(WINDOWS ? new RegExp(`^back\n\n\\[listening on this PC, as it changed: port ${port} no longer \\(pid \\d+\\)\\]$`).test(back[1].result) : back[1].result === "back\n", back[1].result);
+        if (held) assert.ok(WINDOWS ? new RegExp(`^back\n\n\\[listening on this PC, as it changed: .*port ${port} no longer \\(pid \\d+\\)`).test(back[1].result) : back[1].result === "back\n", back[1].result);
         await opened(id10);
         assert.strictEqual(q.items().find(i => i.id === row10).job.state, "running", "an old conversation that went on ended another's job");
         await q.post("/api/jobs/stop", { n: job10 });

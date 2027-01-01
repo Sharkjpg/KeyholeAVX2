@@ -80,6 +80,78 @@ impl Guard {
     }
 }
 
+/// One token's log-probability entry in OpenAI's chat-completions format (`choices[0].logprobs.content`).
+/// Computed in `f64` from the full vocabulary logits with max-subtraction for numerical stability.
+pub(super) fn token_logprob(vocab: &[String], logits: &[f32], token: u32, top_k: usize) -> Json {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
+    let sum: f64 = logits.iter().map(|&l| (l as f64 - max).exp()).sum();
+    let log_z = max + sum.ln();
+    let json_lp = |v: f64| if v.is_finite() { Json::Number(format!("{v}")) } else { Json::Null };
+    let entry = |id: u32| {
+        let raw = gguf::bytes(vocab, &[id]);
+        let lp = logits.get(id as usize).copied().unwrap_or(f32::NEG_INFINITY) as f64 - log_z;
+        let bytes: Vec<Json> = raw.iter().map(|&b| Json::from(b as usize)).collect();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        (text, json_lp(lp), bytes)
+    };
+    let (text, lp, bytes) = entry(token);
+    let mut fields = vec![
+        ("token".to_string(), Json::from(text)),
+        ("logprob".into(), lp),
+        ("bytes".into(), Json::Array(bytes)),
+    ];
+    if top_k > 0 {
+        let mut best: Vec<(u32, f32)> = Vec::with_capacity(top_k + 1);
+        for (i, &l) in logits.iter().enumerate() {
+            if best.len() < top_k || l > best.last().unwrap().1 {
+                let at = best.partition_point(|&(_, v)| v > l);
+                best.insert(at, (i as u32, l));
+                best.truncate(top_k);
+            }
+        }
+        let tops = best.into_iter().map(|(id, _)| {
+            let (t, p, b) = entry(id);
+            object([("token", t.into()), ("logprob", p), ("bytes", Json::Array(b))])
+        }).collect();
+        fields.push(("top_logprobs".into(), Json::Array(tops)));
+    }
+    Json::Object(fields)
+}
+
+/// A reply's entries for `logprobs`, of the tokens alone that the answer's text is made of. The reader may hold a token's text back: the first
+/// bytes of a character, or what may begin a call or a text that ends the answer. Each token waits here until its text comes, or something that
+/// says it was none: the blank line behind the thinking, a call, the text that ended the answer.
+#[derive(Default)]
+struct Listed {
+    waiting: Vec<(Vec<u8>, Option<Json>)>, // each token's bytes that have not come, and its entry, unless other bytes of it have
+    said: Vec<Json>,
+}
+
+impl Listed {
+    /// `text` of the answer's has come, perhaps none. With `over` what waits then is no text of it.
+    fn text(&mut self, text: &str, over: bool) {
+        if !text.is_empty() {
+            let held: Vec<u8> = self.waiting.iter().flat_map(|(bytes, _)| bytes.iter().copied()).collect();
+            // Text that does not stand there to the byte (a character cut short, told as U+FFFD) is taken as all of theirs.
+            let (from, to) = held.windows(text.len()).position(|w| w == text.as_bytes()).map_or((0, held.len()), |at| (at, at + text.len()));
+            let mut at = 0;
+            for (bytes, mut entry) in std::mem::take(&mut self.waiting) {
+                let (begin, end) = (at, at + bytes.len());
+                at = end;
+                if begin < to && end > from {
+                    self.said.extend(entry.take());
+                }
+                if end > to {
+                    self.waiting.push((bytes[to.saturating_sub(begin)..].to_vec(), entry));
+                }
+            }
+        }
+        if over {
+            self.waiting.clear();
+        }
+    }
+}
+
 /// A reply, written.
 pub(super) struct Reply {
     pub(super) answer: Answer,
@@ -88,6 +160,7 @@ pub(super) struct Reply {
     pub(super) kept: usize,          // the prompt's tokens the context held already
     pub(super) written: usize,       // the reply's tokens, but for the one that ended its turn
     pub(super) thought: usize,       // and those of them that are thinking
+    pub(super) logprobs: Vec<Json>,  // per-token entries when requested by chat completions
 }
 
 impl Server {
@@ -105,7 +178,7 @@ impl Server {
     /// times; the client sees only what follows. Else, and after the last try, the reply ends without the call,
     /// with a line that says so (`HELD_LINE`).
     pub(super) fn generate(&mut self, s: &TcpStream, r: Request, id: &str, say: &mut dyn FnMut(Option<&Event>, usize) -> bool) -> io::Result<Reply> {
-        let Request { prompt, mut pictures, marks, tools, mut sampler, limit, mut calls, stops: texts, restart, at, made, edge: shed_edge, asked, chat, fresh: forgets, .. } = r;
+        let Request { prompt, mut pictures, marks, tools, mut sampler, limit, mut calls, stops: texts, restart, at, made, edge: shed_edge, asked, chat, fresh: forgets, logprobs: want_lp, .. } = r;
         // With tool_choice none (`Calls::never`) the reply is read as one without tools, so that nothing in it is taken for a
         // call of theirs, also not one written without its `<tool_call>` (`qwen::Reader`).
         let (never, tools) = (calls.never, if calls.never { vec![] } else { tools });
@@ -128,14 +201,15 @@ impl Server {
         };
         // Chats kept on the drive (saved.rs): what it lacks of the one the context holds is written before another takes
         // its place.
-        if let Some(line) = self.leave(chat.as_deref()) {
+        let name = self.chat_of(chat.as_deref(), &prompt, &marks);
+        if let Some(line) = self.leave(name.as_deref()) {
             eprintln!("{id}: {line}");
         }
         // Where the prompt leaves the conversations the server holds, the parked ones too (`Stay::Branch`, below).
         let shared = self.shared(&prompt, &marks);
         // KEYHOLE_PARK (park.rs): a parked conversation that holds more of this prompt is taken back, or the context
         // is parked where the prompt throws much of it away.
-        if let Some(line) = self.switch(&prompt, &marks, chat.as_deref())? {
+        if let Some(line) = self.switch(&prompt, &marks, name.as_deref())? {
             eprintln!("{id}: {line}");
         }
         // And one kept on the drive, where that goes on further still.
@@ -143,7 +217,9 @@ impl Server {
         if let Some(line) = self.fetch(&prompt, &marks, here)? {
             eprintln!("{id}: {line}");
         }
-        self.claim(chat.as_deref());
+        // Asked again: the context may now be one taken back from RAM or the drive.
+        let name = self.chat_of(chat.as_deref(), &prompt, &marks).or_else(|| self.new_name());
+        self.claim(name.as_deref());
         let saving = self.shelf.is_some(); // the engine's end then waits for the last save, and a reply under way for neither
         // Keep what the context holds of this prompt; run the rest.
         let kept = self.kept(&prompt, &marks);
@@ -167,7 +243,7 @@ impl Server {
                 // The client has gone. What the context keeps are the pictures' places, and from the first of them on it is read again.
                 self.m.see(vec![]);
                 self.pictured.clear();
-                return Ok(Reply { answer: Answer::default(), finish: "gone", stopped: None, kept: same, written: 0, thought: 0 });
+                return Ok(Reply { answer: Answer::default(), finish: "gone", stopped: None, kept: same, written: 0, thought: 0, logprobs: vec![] });
             };
             return Err(io::Error::other(why));
         }
@@ -229,7 +305,7 @@ impl Server {
                 run as f64 / read_s,
                 same + run
             );
-            return Ok(Reply { answer: Answer::default(), finish: "gone", stopped: None, kept: same, written: 0, thought: 0 });
+            return Ok(Reply { answer: Answer::default(), finish: "gone", stopped: None, kept: same, written: 0, thought: 0, logprobs: vec![] });
         }
         // Where old thinking leaves the prompt with the person's next message, the first to go begins here: the place stays, and what
         // stands behind it is all that the next message reads again.
@@ -245,11 +321,16 @@ impl Server {
         // And where a token picked would begin a call, the most likely other one of its row is written. That one does not end a
         // reply that has given no answer yet: a program asks so for a text, such as a chat's summary, and got none.
         let (call, stops) = (self.format.call_token(&self.tok), self.format.stops(&self.tok));
-        let uncalled = |next: u32, row: Row, answer: &Answer| match never && next == call {
-            true => row.most_likely_but(&[&[call][..], if answer.content.is_empty() { &stops[..] } else { &[] }].concat()).unwrap_or(stops[0]),
+        let uncalled = |next: u32, row: Row, answer: &Answer| match never && Some(next) == call {
+            true => row.most_likely_but(&[&[next][..], if answer.content.is_empty() { &stops[..] } else { &[] }].concat()).unwrap_or(stops[0]),
             false => next,
         };
+        // In a format whose messages say whom they are for, a header is held to those that the request leaves (`muse::Recipients`).
+        let mut recipients = self.format.recipients(&self.tok, &prompt, &tools, never, &mut calls.must);
         let mut next = uncalled(sampler.pick(&logits), Row { logits: &logits, few: None }, &answer);
+        if let Some(r) = &mut recipients {
+            next = r.next(next, true, Row { logits: &logits, few: None });
+        }
         // Tokens the server writes in the model's place, the next first.
         let mut forced: Vec<u32> = vec![];
         let mut reader = self.format.reader(&self.tok, &tools, &prompt);
@@ -257,7 +338,9 @@ impl Server {
             forced = self.format.begin_call(&self.tok, name.as_deref(), false); // it does not think first
             next = forced.remove(0);
         }
-        let (mut first, mut kind, mut likely) = (most_likely(&logits) == next, 0, [[0usize; 2]; 3]); // kinds: thinking, answers, calls
+        let mut listed = Listed::default();
+        let mut step_logits = logits;
+        let (mut first, mut kind, mut likely) = (most_likely(&step_logits) == next, 0, [[0usize; 2]; 3]); // kinds: thinking, answers, calls
         self.held.extend(&prompt[same..]);
         self.let_go(pictures, &marks);
         self.pictured = marks;
@@ -295,12 +378,13 @@ impl Server {
         let (mut tries, mut begun) = (0, 0);
         let finish = loop {
             let mut text_at = None;
+            let mut lp_at = None;
             // What the token `next` says, the `written`-th of the reply and not yet run: its pieces
             // go into the answer and through the guard to the client. Returns how the reply ends there, or None: the
             // token is then run, and the reply goes on. At the thinking's cap the tokens that close
             // it go into `forced`, to be written next in place of the model's picks; so do the tokens
             // that end a call the limit would cut, the last of which ends the turn.
-            let mut said = |say: &mut dyn FnMut(Option<&Event>, usize) -> bool, next: u32, written: usize, answer: &mut Answer, kind: &mut usize, alive: &mut bool, forced: &mut Vec<u32>, sampler: &mut Sampler| -> Option<&'static str> {
+            let mut said = |say: &mut dyn FnMut(Option<&Event>, usize) -> bool, next: u32, written: usize, answer: &mut Answer, kind: &mut usize, alive: &mut bool, forced: &mut Vec<u32>, sampler: &mut Sampler, row_logits: &[f32]| -> Option<&'static str> {
                 let stop = stops.contains(&next);
                 // A reply that only repeats itself ends here as at the limit, and `next` is not written.
                 let looped = if stop || written == room { None } else { repeats.as_ref().and_then(|r| r.looped(LOOP_REPLY)) };
@@ -312,20 +396,30 @@ impl Server {
                 let length = !stop && (written == room || looped.is_some());
                 let pieces = if length { reader.rest() } else { reader.push(next, &gguf::bytes(vocab, &[next]), stop) };
                 let (pieces, ended) = ends.sift(pieces, length || stop);
+                // Where the answer's text that this token brings begins, whether it brings anything else, and whether a call begins.
+                let (before, mut other, mut call_begun) = (answer.content.len(), false, false);
                 for piece in pieces {
                     match &piece {
-                        Event::Reasoning(t) => answer.reasoning += t,
+                        Event::Reasoning(t) => {
+                            other = true;
+                            answer.reasoning += t;
+                        }
                         Event::Content(t) => answer.content += t,
                         // Asked for no call, or for one at most: the reply ends where the next would begin.
                         Event::Call(_) if calls.none || (calls.one && !answer.calls.is_empty()) => {
+                            listed.text(&answer.content[before..], true);
                             cut = true;
                             return Some(if answer.calls.is_empty() { "stop" } else { "tool_calls" });
                         }
                         Event::Call(function) => {
+                            (other, call_begun) = (true, true);
                             text_at.get_or_insert(answer.content.len());
                             answer.calls.push(Call { name: function.clone(), arguments: String::new() });
                         }
-                        Event::Arguments(t) => answer.calls.last_mut().expect("arguments follow a call").arguments += t,
+                        Event::Arguments(t) => {
+                            other = true;
+                            answer.calls.last_mut().expect("arguments follow a call").arguments += t;
+                        }
                     }
                     *kind = match &piece {
                         Event::Reasoning(_) => 0,
@@ -335,6 +429,16 @@ impl Server {
                     let arguments = (*kind == 2).then(|| answer.calls.last().map_or("", |c| c.arguments.as_str()));
                     for (piece, n) in guard.pass(piece, arguments) {
                         *alive = *alive && say(Some(&piece), n);
+                    }
+                }
+                if let Some(top_k) = want_lp {
+                    let (text, last) = (&answer.content[before..], stop || length); // the last is not of the reply
+                    if !last && (!text.is_empty() || !other) {
+                        listed.waiting.push((gguf::bytes(vocab, &[next]), Some(token_logprob(vocab, row_logits, next, top_k))));
+                    }
+                    listed.text(text, last || other || ended.is_some());
+                    if call_begun {
+                        lp_at.get_or_insert(listed.said.len());
                     }
                 }
                 if ended.is_some() {
@@ -384,7 +488,7 @@ impl Server {
                 }
                 (!*alive).then_some("gone")
             };
-            let mut finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler);
+            let mut finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler, &step_logits);
             while finish.is_none() {
                 // What the tokens said goes out before each pass, in one write, and there the client is looked for.
                 alive = alive && say(None, 0) && !gone(s) && !(saving && crate::gpu::stop::begun());
@@ -395,9 +499,12 @@ impl Server {
                 let (began, before, at, mut these) = (kind, written, Instant::now(), [0usize; 3]);
                 // How sure the head must be follows what is drawn. The draws ahead, where every token of the pass is drawn
                 // (none is forced): the pass's guess of the next one is then the draw itself (`Model::drawing`). Not where
-                // a call's beginning gives way to another token (`uncalled`), which may be none of the few a draw weighs.
-                self.m.drawing((!greedy).then_some(began == 2), if forced.is_empty() && !never { sampler.draws() } else { None });
-                self.m.looking(if never { None } else { sampler.reach() }); // `uncalled` asks for another token than the best, wherever that one stands
+                // a call's beginning gives way to another token (`uncalled`), which may be none of the few a draw weighs, or a header's
+                // token to one that leads to whom it may be for (`recipients`), or when logprobs asks for the full vocabulary.
+                let other = never || want_lp.is_some() || recipients.as_ref().is_some_and(|r| r.holds());
+                self.m.drawing((!greedy).then_some(began == 2), if forced.is_empty() && !other { sampler.draws() } else { None });
+                self.m.looking(if other { None } else { sampler.reach() }); // `uncalled` asks for another token than the best, wherever that one stands
+                self.m.weighing(if other { None } else { sampler.most() });
                 let penalizes = sampler.penalizes(); // by the draws the pass was told
                 let mut followed = false; // a forced token written in this pass
                 self.m.write(next, &mut |row, decided| {
@@ -420,8 +527,11 @@ impl Server {
                     // those behind the thinking's end, where penalties act no more that the pass was told of.
                     followed |= !drawn || sampler.penalizes() != penalizes;
                     next = uncalled(decided.filter(|_| !followed).unwrap_or(next), row, &answer);
+                    if let Some(r) = &mut recipients {
+                        next = r.next(next, drawn, row);
+                    }
                     first = best == next;
-                    finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler);
+                    finish = said(say, next, written, &mut answer, &mut kind, &mut alive, &mut forced, &mut sampler, row.logits);
                     (next, finish.is_none())
                 })?;
                 passes[began] = [passes[began][0] + 1, passes[began][1] + written - before];
@@ -444,6 +554,8 @@ impl Server {
             (guard.held, guard.flowing) = (vec![], false);
             answer.calls.truncate(begun);
             answer.content.truncate(text_at.unwrap_or(answer.content.len()));
+            listed.said.truncate(lp_at.unwrap_or(listed.said.len()));
+            listed.waiting.clear();
             // (In Qwen's words: only a server that sheds comes here, and no other format's does.)
             let inject = tok.encode(&format!("<|im_end|>\n<|im_start|>user\n<tool_response>\n{HELD}\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"));
             let again = finish == "tool_calls" && tries < TRIES && self.held.len() + inject.len() + 256 < ctx && written + 256 < limit;
@@ -465,6 +577,7 @@ impl Server {
             self.held.extend(&inject);
             next = sampler.pick(&logits);
             first = most_likely(&logits) == next;
+            step_logits = logits;
             reader = format.reader(tok, &tools, &self.held);
             repeats = looping();
             forced.clear();
@@ -508,7 +621,7 @@ impl Server {
         if let Some(marked) = marked {
             eprintln!("  {id}: call markup: {marked}");
         }
-        Ok(Reply { answer, finish, stopped, kept: same, written, thought: likely[0][0] })
+        Ok(Reply { answer, finish, stopped, kept: same, written, thought: likely[0][0], logprobs: listed.said })
     }
 
     pub(super) fn chat(&mut self, client: &Client, body: &[u8]) -> io::Result<()> {
@@ -529,7 +642,7 @@ impl Server {
             Err((kind, why)) => return refuse(kind, why),
         };
         self.served += 1;
-        let (id, created, name, served, start, stream, size, made) = (request_id(Api::Chat, self.start, self.served), now(), self.name.clone(), self.served, self.start, r.stream, r.prompt.len(), r.made);
+        let (id, created, name, served, start, stream, size, made, want_lp) = (request_id(Api::Chat, self.start, self.served), now(), self.name.clone(), self.served, self.start, r.stream, r.prompt.len(), r.made, r.logprobs.is_some());
         let left = left_out(&b, self.format);
         if !left.is_empty() {
             eprintln!("{id}: answered without what the engine has not: {}", left.join(", "));
@@ -580,13 +693,14 @@ impl Server {
             true
         });
         out.send(); // what the reply said last
-        let Reply { answer, finish, kept: same, written, thought, .. } = match replied {
+        let Reply { answer, finish, kept: same, written, thought, logprobs, .. } = match replied {
             Ok(reply) => reply,
             Err(e) => return self.failed(client, &id, e),
         };
         if finish == "gone" {
             return Ok(());
         }
+        let lp_field = || object([("content", Json::Array(logprobs.clone())), ("refusal", Json::Null)]);
 
         let completion = written + (finish != "length") as usize; // the token that ended the turn counts
         let mut usage = object([
@@ -601,11 +715,18 @@ impl Server {
         }
         if stream {
             // The usage is in the last chunk, or, asked for by name, behind it in one with no choice, as OpenAI sends it.
+            let final_choice = || {
+                let mut fields = vec![("index".to_string(), 0usize.into()), ("delta".into(), object([])), ("finish_reason".into(), finish.into())];
+                if want_lp {
+                    fields.push(("logprobs".into(), lp_field()));
+                }
+                vec![Json::Object(fields)]
+            };
             if count {
-                client.send(&chunk(object([]), finish.into()))?;
+                client.send(&chunk_of(final_choice(), None))?;
                 client.send(&chunk_of(vec![], Some(usage)))?;
             } else {
-                client.send(&chunk_of(choice(object([]), finish.into()), Some(usage)))?;
+                client.send(&chunk_of(final_choice(), Some(usage)))?;
             }
             return client.end();
         }
@@ -620,7 +741,11 @@ impl Server {
         if !calls.is_empty() {
             message.push(("tool_calls".into(), Json::Array(calls)));
         }
-        let choice = object([("index", 0usize.into()), ("message", Json::Object(message)), ("finish_reason", finish.into())]);
+        let mut choice_fields = vec![("index".to_string(), 0usize.into()), ("message".into(), Json::Object(message)), ("finish_reason".into(), finish.into())];
+        if want_lp {
+            choice_fields.push(("logprobs".into(), lp_field()));
+        }
+        let choice = Json::Object(choice_fields);
         let completion = object([("id", id.into()), ("object", "chat.completion".into()), ("created", created.into()), ("model", self.name.as_str().into()), ("choices", Json::Array(vec![choice])), ("usage", usage)]);
         client.whole(&completion)
     }

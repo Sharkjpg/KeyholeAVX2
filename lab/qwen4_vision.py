@@ -44,6 +44,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves the script's own directory out
 from gguf_bytes import header
+from pixels import compare, png_read, png_write, resize, rows
 from qwen4 import BF16, BYTES32, F16, Q8_0, decode, q8, rope
 
 PATCH, MERGE, FACTOR = 16, 2, 32  # pixels per patch side; patches per merged token side; pixels per token side
@@ -52,66 +53,6 @@ torch.set_grad_enabled(False)
 
 
 # ---- section 2: from a file to pixels
-
-def png_read(path):
-    """An 8-bit, not interlaced PNG (gray, RGB, palette, gray and alpha, RGBA) as uint8 [H, W, 3].
-    Alpha is dropped, not blended, as llama.cpp's loader (stb_image asked for 3 channels) does."""
-    data = open(path, "rb").read()
-    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG"
-    pos, idat, plte = 8, [], None
-    while pos < len(data):
-        n, kind = struct.unpack(">I4s", data[pos : pos + 8])
-        body = data[pos + 8 : pos + 8 + n]
-        pos += 12 + n
-        if kind == b"IHDR":
-            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
-        elif kind == b"PLTE":
-            plte = np.frombuffer(body, np.uint8).reshape(-1, 3)
-        elif kind == b"IDAT":
-            idat.append(body)
-        elif kind == b"IEND":
-            break
-    assert depth == 8 and interlace == 0, f"{path}: only 8-bit, not interlaced PNGs are read here"
-    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
-    raw = np.frombuffer(zlib.decompress(b"".join(idat)), np.uint8).reshape(h, 1 + w * ch)
-    img = np.zeros((h, w * ch), np.uint8)
-    prev = np.zeros(w * ch, np.int64)
-    for y in range(h):
-        f, line = raw[y, 0], raw[y, 1:].astype(np.int64)
-        assert f <= 4, f"{path}: unknown PNG filter {f}"
-        if f == 0:  # None
-            cur = line
-        elif f == 1:  # Sub: each byte adds the same channel of the pixel to its left
-            cur = np.cumsum(line.reshape(w, ch), axis=0).reshape(-1) & 255
-        elif f == 2:  # Up
-            cur = (line + prev) & 255
-        else:  # Average (3) and Paeth (4) depend on the byte just decoded: one byte at a time
-            cur, up = line.tolist(), prev.tolist()
-            for i in range(w * ch):
-                a = cur[i - ch] if i >= ch else 0
-                b, c = up[i], (up[i - ch] if i >= ch else 0)
-                if f == 3:
-                    cur[i] = (cur[i] + (a + b) // 2) & 255
-                else:
-                    p = a + b - c
-                    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                    cur[i] = (cur[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-            cur = np.array(cur, np.int64)
-        img[y], prev = cur, cur
-    img = img.reshape(h, w, ch)
-    if ctype == 3:
-        return plte[img[..., 0]]
-    return np.repeat(img[..., :1], 3, axis=2) if ch <= 2 else img[..., :3].copy()
-
-
-def png_write(path, rgb):
-    """uint8 [H, W, 3] as an RGB PNG, every row unfiltered."""
-    h, w, _ = rgb.shape
-    raw = np.concatenate([np.zeros((h, 1), np.uint8), rgb.reshape(h, w * 3)], axis=1).tobytes()
-    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
-    with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
-
 
 def target_size(w, h, min_tokens=8, max_tokens=4096):
     """The size a w x h picture is resized to: llama.cpp's rule (mtmd-image.cpp calc_size_preserved_ratio,
@@ -129,37 +70,6 @@ def target_size(w, h, min_tokens=8, max_tokens=4096):
         beta = np.sqrt(f32(min_tokens * f * f) / (f32(h) * f32(w)))
         w2, h2 = (int(np.ceil(f32(v) * beta / f32(f))) * f for v in (w, h))
     return w2, h2
-
-
-def resize(rgb, w2, h2):
-    """llama.cpp's resize (mtmd-image.cpp resize_pillow, a copy of Pillow's): bicubic with a = -0.5, the
-    filter widened by the ratio when shrinking, weights rounded to 22 fractional bits, a horizontal
-    pass to uint8 and then a vertical one."""
-    def cubic(x):
-        x, a = abs(x), -0.5
-        return ((a + 2) * x - (a + 3)) * x * x + 1 if x < 1 else (((x - 5) * x + 8) * x - 4) * a if x < 2 else 0.0
-
-    def weights(n_in, n_out):
-        scale = n_in / n_out
-        fs = max(scale, 1.0)
-        support = 2.0 * fs
-        W = np.zeros((n_out, n_in), np.int64)
-        for o in range(n_out):
-            c = (o + 0.5) * scale
-            lo, hi = max(int(c - support + 0.5), 0), min(int(c + support + 0.5), n_in)
-            ws = [cubic((x + lo - c + 0.5) / fs) for x in range(hi - lo)]
-            total = sum(ws)
-            for i, v in enumerate(ws):
-                v = v / total if total != 0 else v
-                W[o, lo + i] = int(v * (1 << 22) + (-0.5 if v < 0 else 0.5))  # truncated toward zero, as Pillow
-        return W
-
-    out = rgb.astype(np.int64)
-    if w2 != out.shape[1]:
-        out = np.clip((np.einsum("ox,yxc->yoc", weights(out.shape[1], w2), out) + (1 << 21)) >> 22, 0, 255)
-    if h2 != out.shape[0]:
-        out = np.clip((np.einsum("oy,yxc->oxc", weights(out.shape[0], h2), out) + (1 << 21)) >> 22, 0, 255)
-    return out.astype(np.uint8)
 
 
 def pixels(rgb, max_tokens=4096):
@@ -288,29 +198,6 @@ def embed(mmproj, png, out, *opts):
     e = model.encode(img).numpy()
     np.save(out, e)
     print(f"{png}: {img.shape[1]} x {img.shape[0]} pixels, {e.shape[0]} tokens of {e.shape[1]} -> {out}")
-
-
-def rows(npy, nx, out):
-    """A picture's rows (`embed`'s .npy, nx tokens wide) as `engine vision` writes them, for `engine verify --picture`:
-    u32 nx, u32 ny, then f32 [ny * nx][width], little-endian."""
-    e = np.load(npy).astype("<f4")
-    nx = int(nx)
-    assert e.shape[0] % nx == 0, f"{e.shape[0]} rows are no grid {nx} wide"
-    open(out, "wb").write(struct.pack("<II", nx, e.shape[0] // nx) + e.tobytes())
-    print(f"{npy}: {nx} x {e.shape[0] // nx} tokens of {e.shape[1]} -> {out}")
-
-
-def compare(*paths):
-    """Image embeddings against the first: relative difference per token and in all, cosine, largest gap."""
-    ref = np.load(paths[0]).astype(np.float64)
-    for p in paths[1:]:
-        e = np.load(p).astype(np.float64)
-        assert e.shape == ref.shape, f"{p}: {e.shape}, {paths[0]}: {ref.shape}"
-        rel = np.linalg.norm(e - ref, axis=1) / np.linalg.norm(ref, axis=1)
-        cos = (e * ref).sum(1) / np.linalg.norm(e, axis=1) / np.linalg.norm(ref, axis=1)
-        print(f"{os.path.basename(p)} vs {os.path.basename(paths[0])}: {e.shape[0]} tokens; relative difference "
-              f"{np.linalg.norm(e - ref) / np.linalg.norm(ref):.2e} in all, per token median {np.median(rel):.2e} max {rel.max():.2e}; "
-              f"cosine min {cos.min():.6f}; largest |difference| {np.abs(e - ref).max():.3e} (largest |value| {np.abs(ref).max():.2f})")
 
 
 def steps_against(srv, n_prompt, reply, logp_at, name):

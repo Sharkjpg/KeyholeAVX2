@@ -164,6 +164,7 @@ impl Qwen4 {
         self.gpu.submit([enc.finish()]);
         self.kvram_back(0); // KEYHOLE_KVRAM: the attention's own kernels again
         self.gpu.wait(); // also what a run that failed half way left on the queue (`rewind`)
+        self.kvram_sound_again();
         (self.pos, self.before, self.broken, self.ring, self.guess, self.went_back) = (0, [None; 2], false, 0, None, 0);
         self.behind_made = None;
         if let Some(lookup) = &mut self.lookup {

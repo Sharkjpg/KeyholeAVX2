@@ -23,7 +23,7 @@ import { EXPERTS, verdict } from "../bench/verdict.mjs";
 import { where } from "../bench/where.mjs";
 import { shapesOf } from "../tune/shapes.mjs";
 import { APP, KEYHOLE } from "../common.mjs";
-import { cause } from "../engine/ended.mjs";
+import { cause, status, whyEnded } from "../engine/ended.mjs";
 import { plan } from "../engine/modes.mjs";
 import { STARTS } from "../models/catalog.mjs";
 import { tabWords } from "./bench-words.mjs";
@@ -69,10 +69,13 @@ try {
     assert.equal(url.origin + url.pathname, ISSUES);
     assert.deepEqual([url.searchParams.get("template"), url.searchParams.get("title"), url.searchParams.get("body")], ["benchmark.md", r.title, r.text]);
     assert.ok(encodeURIComponent(url.href).length <= LONGEST, `${url.href.length} characters`); // as GitHub's sign-in page gets it
-    // With Faster reading the title and the text say so, and that the reference PC's numbers are exact mode's.
+    // With Faster reading the title and the text say so, and the reference PC's prompts were read with it too, where they were.
     const quick = report({ word: "qwen4-35b-iq4xs", got, pc, fast: true });
     assert.equal(quick.title, r.title.replace("IQ4_XS,", "IQ4_XS, Faster reading,"));
-    assert.ok(quick.text.includes("Qwen4-35B-A3B-UD-IQ4_XS, with Faster reading (experimental): prompts read in 16 bits, but exactly before the code reply") && /\n- The reference PC: .*, in exact mode/.test(quick.text) && !/exact\n|in exact mode/.test(r.text.replace(/\n- Keyhole [^\n]*, exact\n/, "\n")), quick.text);
+    assert.ok(quick.text.includes("Qwen4-35B-A3B-UD-IQ4_XS, exact, with Faster reading: prompts read in 16 bits, but for the one before the code reply") && r.text.includes("Qwen4-35B-A3B-UD-IQ4_XS, exact, without Faster reading\n"), quick.text);
+    assert.ok(quick.text.includes(`| ${as(IQ4.faster.long)} |`) && quick.text.includes(`, its reads ${IQ4.faster.version} (docs/benchmarks.md)`) && r.text.includes(`| ${as(IQ4.long)} |`) && !/its reads|- Faster reading/.test(r.text), quick.text);
+    const plainly = report({ word: "qwen4-35b-q6kxl", got, pc, fast: true }), unborne = report({ word: "qwen4-35b-iq4xs", got, pc, unborne: "the driver refused a kernel" });
+    assert.ok(/\n- The reference PC: .*, without Faster reading/.test(plainly.text) && unborne.text.includes("\n- Faster reading was on, but the engine ended with it: the driver refused a kernel\n") && !/Faster/.test(unborne.title), plainly.text);
     const other = report({ word: "qwen4-35b-q4km", got, pc: null }); // no reference, no parts read
     // The kernel shapes the run's load took, as its lines say them (app/tune/shapes.mjs), in the report: shared numbers
     // compare only where they are known.
@@ -197,6 +200,9 @@ try {
     assert.deepEqual(others.map(c => c.writes), others.map(c => c.writes).sort((a, b) => b - a));
     assert.deepEqual(others.filter(c => c.own), [{ card: "RX 7900 GRE", writes: IQ4.writing, reads: IQ4.long, own: true }]);
     assert.ok(others.length > 4 && !others.some(c => /740M/.test(c.card)) && others.some(c => c.card === "RX 9070") && others.some(c => c.reads === null), "a card measured with another file is not among them, one whose long read was not measured is");
+    // With Faster reading here: the cards' reads with it, where they were measured so, and one that can and was not is marked.
+    const faster = cardsOf("qwen4-35b-iq4xs", pc, true), read = (list, card) => { const { reads, plain } = list.find(c => c.card === card); return [reads, plain]; };
+    assert.deepEqual([read(faster, "RX 7900 GRE"), read(faster, "RX 9070"), read(others, "RX 9070"), read(faster, "RX 7900 XTX"), read(faster, "RX 6800")], [[IQ4.faster.long, undefined], [3308, undefined], [2273, undefined], [2989, true], [724, undefined]]);
     assert.deepEqual([cardsOf("qwen4-35b-q2kxl", pc), cardsOf("qwen4-35b-q3kxl", pc)], [[{ card: "Radeon 740M", writes: 19, reads: 65 }], []]); // but with that file's
     assert.deepEqual([marked("AMD Radeon RX 7900 XTX"), marked("AMD Radeon RX 7900 XT"), marked("AMD Radeon RX 7900 XTX", "AMD Ryzen 9 7950X3D 16-Core Processor"), marked("AMD Radeon RX 7900 XTX", undefined, 32)], [["RX 7900 XTX"], [], [], []]);
     assert.deepEqual([marked("AMD Radeon(TM) 890M Graphics", "AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M", 94), marked("NVIDIA GeForce RTX 3090")], [["Radeon 890M"], []]);
@@ -243,7 +249,7 @@ try {
     assert.deepEqual(measurable(models), [{ word: "qwen4-35b-iq4xs", file: "Qwen4-35B-A3B-UD-IQ4_XS", reference: true, layers: 40, experts: 10240 }]);
     let serving = false, tells = 0, parts = pc, read16 = {};
     const logged = [], steps = [], fars = []; // each state and step the page is told, once each in a row; and how far the runs were, as it is told
-    const b = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, pc: () => parts, running: () => serving, others: () => 0.9e9, kept: keptFile,
+    const b = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, pc: () => parts, running: () => serving, others: () => 0.9e9, kept: keptFile, printed: path.join(top, "measure-last.log"),
         tell: () => { tells++; const j = b.view().job, now = j && `${j.state}${j.step ? ` ${j.step}` : ""}`; if (now && steps.at(-1) !== now) steps.push(now); }, far: live => fars.push({ ...live, state: b.view().job.state }), say: line => logged.push(line), vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768", ...read16 }, flags: [], extra: [] }) });
     assert.deepEqual(b.view(), { files: measurable(models), last: {}, cards: { "qwen4-35b-iq4xs": others }, job: null });
     assert.throws(() => b.start("qwen"), e => e.status === 400);
@@ -301,7 +307,7 @@ try {
     await b.start("qwen4-35b-iq4xs");
     delete process.env.FAKE_NO_READ16;
     const refused = b.view().job;
-    assert.deepEqual([refused.asked, refused.fast, refused.before.got, /, exact\n/.test(refused.report.text), b.view().last["qwen4-35b-iq4xs"].asked, history(keptFile).all().map(e => !!e.asked)], [true, false, job.got, true, true, [false, false, true]]);
+    assert.deepEqual([refused.asked, refused.fast, refused.before.got, /, exact, without Faster reading\n/.test(refused.report.text), b.view().last["qwen4-35b-iq4xs"].asked, history(keptFile).all().map(e => !!e.asked)], [true, false, job.got, true, true, [false, false, true]]);
     read16 = {};
     assert.deepEqual([b.view().files[0].fast, b.view().last["qwen4-35b-iq4xs"].asked], [undefined, true]);
     // An engine that tells nothing of its runs, of a release before that: measured as before, its last lines' figures, no experts by layer.
@@ -327,7 +333,7 @@ try {
     await b.start("qwen4-35b-iq4xs");
     delete process.env.KEYHOLE_READ16;
     const quickJob = b.view().job, entries = history(keptFile).all();
-    assert.ok(/, IQ4_XS, Faster reading, Keyhole /.test(quickJob.report.title) && !/, exact\n/.test(quickJob.report.text), quickJob.report.title);
+    assert.ok(/, IQ4_XS, Faster reading, Keyhole /.test(quickJob.report.title) && /, exact, with Faster reading: /.test(quickJob.report.text), quickJob.report.title);
     assert.deepEqual([entries.at(-1).fast, entries.at(-2).fast, quickJob.before], [true, undefined, null]);
     // Its prompt was read so in a run of its own; the reply is the one behind a prompt read exactly, where the scripted engine writes 7.9 tokens a pass behind one read in 16 bits.
     assert.deepEqual([quickJob.got, entries.at(-1).edition], [job.got, 2]);
@@ -335,13 +341,32 @@ try {
     read16 = { KEYHOLE_READ16: "1" };
     assert.equal(b.view().last["qwen4-35b-iq4xs"].report.title, quickJob.report.title);
     read16 = {};
+    // A card that does not bear it: the first run ends of it, and all is measured without, which the report says.
+    [read16, process.env.FAKE_BREAK16] = [{ KEYHOLE_READ16: "1" }, "run"];
+    await b.start("qwen4-35b-iq4xs");
+    delete process.env.FAKE_BREAK16;
+    const without = b.view().job;
+    assert.deepEqual([without.state, without.asked, without.fast, without.got, without.report.text.includes("the engine ended with it: the driver refused a kernel")], ["done", true, false, job.got, true]);
+    read16 = {};
     // A run that panics says what lies under the panic, not the last line of what the engine says as it puts its things away.
     process.env.FAKE_RUN_FAIL = "panic";
     await b.start("qwen4-35b-iq4xs");
     assert.deepEqual([b.view().job.state, b.view().job.error], ["error", "no score of the next token is a number: what the GPU computed is broken"]);
     assert.deepEqual(["", "error: the GPU stopped answering\nread ahead: 5 experts", "one\ntwo", "thread 'main' panicked at a.rs:1:2:\nwgpu error: Validation Error\n\nCaused by:\n  In Device::create_buffer\n    Not enough memory left.\n\nread ahead"].map(cause),
-        ["", "the GPU stopped answering", "two", "wgpu error: Validation Error; In Device::create_buffer; Not enough memory left.; read ahead"]);
-    // A run that fails otherwise says the engine's last line; one stopped says so and keeps nothing. Its engine was asked to stop
+        ["", "the GPU stopped answering", "", "wgpu error: Validation Error; In Device::create_buffer; Not enough memory left.; read ahead"]);
+    // A run that ends without a word on why, as in a crash of the card's driver, says so: its last line is no cause (issue #117). What it printed is kept for a report, and
+    // the key for other devices, which its variables may hold, is not in that file.
+    assert.deepEqual([status(1), status(0xC0000005), status("SIGKILL")], ["status 1", "status 0xC0000005 (a crash)", "status SIGKILL"]);
+    assert.deepEqual([whyEnded("one\ntwo\nerror: the engine has ended\n", 3), whyEnded("", 3), whyEnded("error: no file\ntwo", 1)],
+        ["the engine ended by itself, with status 3, and did not say why; its last line was: two", "the engine ended by itself, with status 3, and did not say why", "no file"]);
+    read16 = { KEYHOLE_READ16: "1", KEYHOLE_LAN_KEY: "a-key-of-this-check" };
+    process.env.FAKE_RUN_FAIL = "silent";
+    await b.start("qwen4-35b-iq4xs");
+    read16 = {};
+    const silent = b.view().job, printed = fs.readFileSync(path.join(top, "measure-last.log"), "utf8");
+    assert.deepEqual([silent.state, silent.error, silent.log], ["error", "the engine ended by itself, with status 3, and did not say why; its last line was: the matrix units: a run's products in the engine's own kernels", path.relative(KEYHOLE, path.join(top, "measure-last.log"))]);
+    assert.ok(/^Keyhole [\d.]+, /.test(printed) && printed.split("the engine ended with status 3\n").length === 3 && printed.split(" (Faster reading)\n").length === 2 && !printed.includes("a-key-of-this-check"), printed);
+    // A run that fails otherwise says the engine's error; one stopped says so and keeps nothing. Its engine was asked to stop
     // through its stop file, as the app's engine is, so that it leaves the GPU nothing to wait on: not ended hard.
     process.env.FAKE_RUN_FAIL = "1";
     await b.start("qwen4-35b-iq4xs");

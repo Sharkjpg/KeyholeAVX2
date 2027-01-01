@@ -24,7 +24,7 @@ engine or the page differs.
 - **The GPU's render node** for the engine: your user in the `render` group (`ls -l /dev/dri/renderD*`;
   `sudo usermod -aG render $USER`, then log out and in). AMD on Mesa's RADV is what the engine was checked on.
 - **Locked RAM for the experts**: raise RLIMIT_MEMLOCK above the RAM you give the engine, or the load says
-  "(NOT locked)" and goes on slower. For a desktop session, in `/etc/security/limits.d/keyhole.conf`:
+  "(NOT locked)", or how much of it is locked, and goes on slower. For a desktop session, in `/etc/security/limits.d/keyhole.conf`:
   `YOURUSER - memlock unlimited`, then log in again (`ulimit -l` says `unlimited`). Under systemd, `LimitMEMLOCK=infinity`.
 - **A folder chooser** for Change folder… and the like: `zenity` (GNOME and most others) or `kdialog` (KDE).
 - **A terminal** for Open in Claude Code: `$TERMINAL`, or the first of konsole, gnome-terminal, kitty, alacritty,

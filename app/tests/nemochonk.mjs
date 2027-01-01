@@ -15,7 +15,7 @@ import { shellEnv } from "../app.mjs";
 import { APP, KEYHOLE } from "../common.mjs";
 import { advice } from "../engine/advice.mjs";
 import { WORDS, plan, served } from "../engine/modes.mjs";
-import { fit, fitHere, ramVars, vramShort } from "../fit.mjs";
+import { fit, fitHere, keysAtOnce, ramVars, vramShort } from "../fit.mjs";
 import { FILES, KNOWN, MODELS, STARTS, bytes, longest } from "../models/catalog.mjs";
 import { downloads } from "../models/download.mjs";
 import { ADVANCED, SWITCHES, launch } from "../settings.mjs";
@@ -59,10 +59,10 @@ try {
 
     // 3. The settings, every one set away from its default: this start gets those that every start takes (the pictures' switch is one), those of every exact mode,
     // the drafting head's switch and Faster reading, and none that is for the other families; the others get what they got.
-    const set = { saved: true, fast: true, savedGb: 30, shed: 8192, shedWhole: 3, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, presence: 1.5, repetition: 1.1, preserve: false, head: false, headNever: false, draft: 4, vision: false, waitHeaviest: 2, waitShare: 0.16, port: 8099, models: "M", lora: "F.gguf", lora35: "Q.gguf",
+    const set = { saved: true, faster: true, savedGb: 30, shed: 8192, shedWhole: 3, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, presence: 1.5, repetition: 1.1, preserve: false, head: false, headNever: false, draft: 4, vision: false, waitHeaviest: 2, waitShare: 0.16, port: 8099, models: "M", lora: "F.gguf", lora35: "Q.gguf",
         switches: SWITCHES.map(sw => ({ name: sw.name, value: "1" })) };
     assert.deepStrictEqual(launch(set, WORD), { env: { KEYHOLE_RAM_GB: "20", KEYHOLE_SPARE_GB: "2", KEYHOLE_THINK: "1536", KEYHOLE_PRESENCE_PENALTY: "1.5", KEYHOLE_REPETITION_PENALTY: "1.1", KEYHOLE_READ16: "1", KEYHOLE_HEAD: "0", KEYHOLE_VISION: "0", KEYHOLE_PORT: "8099", KEYHOLE_SAVED_GB: "30", KEYHOLE_MODELS: "M", KEYHOLE_PARK: "1", KEYHOLE_SAMPLING: "1", KEYHOLE_SSD_LOG: "1" }, flags: ["--vram-gb", "9"] });
-    assert.deepStrictEqual([...Object.entries(ADVANCED), ...SWITCHES.map(sw => [sw.name, sw])].filter(([, x]) => x.only?.words.includes(WORD)).map(([name]) => name), ["saved", "fast", "savedGb", "head", "KEYHOLE_PARK"]);
+    assert.deepStrictEqual([...Object.entries(ADVANCED), ...SWITCHES.map(sw => [sw.name, sw])].filter(([, x]) => x.only?.says && x.only.words.includes(WORD)).map(([name]) => name), ["saved", "faster", "savedGb", "head", "KEYHOLE_PARK"]);
     for (const [word, lora, park, more] of [["qwen4-35b-iq4xs", "Q.gguf", "1", ["--draft", "4"]], ["qwen", "F.gguf", undefined, ["--wait-heaviest", "2", "--wait-share", "0.16"]]]) {
         const got = launch(set, word);
         assert.deepStrictEqual([got.env.KEYHOLE_LORA, got.env.KEYHOLE_SHED, got.env.KEYHOLE_VISION, got.env.KEYHOLE_HEAD, got.env.KEYHOLE_PARK, got.env.KEYHOLE_RAM_GB, got.env.KEYHOLE_THINK, got.env.KEYHOLE_PRESENCE_PENALTY, got.env.KEYHOLE_PRESERVE_THINKING, got.flags], [lora, "8192", "0", "0", park, "20", "1536", "1.5", "0", ["--vram-gb", "9", ...more]], word);
@@ -106,12 +106,12 @@ try {
     const own = fitHere(file, pc(32, 16), 0, { [`${WORD} 131072`]: { vram: 2772, stay: 1949, when: 1 } });
     assert.deepStrictEqual([own.loaded, own.lacks, own.seen], [2772, 14336 - 1949, 1]);
     // A card with no room for its parts, the context's keys and an expert a layer does not load it, and is said not to: 6 GB
-    // at any context, 8 GB at 131,072. A load this PC has made is believed over that. No other family is said to lack VRAM.
+    // at any context, 8 GB at 131,072. A load this PC has made is believed over that. No family whose keys take the room of experts is said to lack VRAM.
     const short = (at, ctx) => { const { short, fits } = fit(file, at, ctx); return [short, fits]; };
     assert.deepStrictEqual([[4, 0], [6, 0], [6, 131072], [8, 0], [8, 65536], [8, 131072], [12, 131072], [12, 262144], [16, 262144]].map(([card, ctx]) => short(pc(64, card), ctx)[0]), [4, 2, 4, 0, 0, 2, 0, 1, 0]);
     assert.deepStrictEqual([short(pc(128, 6), 0), short(pc(128, 8), 0)], [[2, false], [0, true]]);
     assert.strictEqual(fit(file, pc(64, 6), 32768, { vram: 28, when: 1 }).short, 0);
-    for (const f of FILES.filter(f => f.kind !== "nemo")) assert.strictEqual(vramShort(f, pc(32, 4), 131072), 0, f.id);
+    for (const f of FILES.filter(f => !keysAtOnce(f))) assert.strictEqual(vramShort(f, pc(32, 4), 131072), 0, f.id);
     // Out of VRAM: its load takes what the card gives, so no cap on its experts is offered, but a shorter context and other programs closed.
     const said = (card, context) => advice("Not enough memory left", { pc: pc(32, card), file, context }).says;
     assert.match(said(6, 32768), /takes 2 GB of VRAM more than this PC's card has\. It is too large for this card at any context/);
@@ -200,7 +200,7 @@ try {
     const [begun] = box.starts(), given = begun.args.map(a => a.replaceAll("\\", "/"));
     assert.ok(given[0].endsWith(GGUF.replace(/^models/, "")), given[0]);
     assert.strictEqual(given.slice(1).join(" ").replace(/--ram-gb \d+/, "--ram-gb N"), `engine/fixtures/nemo-warm-1200.bin --ctx 131072 --ram-gb N ${[["--head", head], ["--vision", eyes]].map(([flag, x]) => `${flag} ${path.join(models, file.folder, x.shards[0].name).replaceAll("\\", "/")}`).join(" ")} --port ${box.port} --ctx 131072`);
-    assert.deepStrictEqual(Object.keys(begun.env).sort(), ["KEYHOLE_CTX", "KEYHOLE_MODELS", "KEYHOLE_PARK", "KEYHOLE_PORT", "KEYHOLE_RAM_GB", "KEYHOLE_SAMPLING", "KEYHOLE_SAVED", "KEYHOLE_SAVED_GB", "KEYHOLE_SPARE_GB", "KEYHOLE_STOP", "KEYHOLE_TIMES", "KEYHOLE_TURNS"]);
+    assert.deepStrictEqual(Object.keys(begun.env).sort(), ["KEYHOLE_CTX", "KEYHOLE_MODELS", "KEYHOLE_PARK", "KEYHOLE_PORT", "KEYHOLE_RAM_GB", "KEYHOLE_READ16", "KEYHOLE_SAMPLING", "KEYHOLE_SAVED", "KEYHOLE_SAVED_GB", "KEYHOLE_SPARE_GB", "KEYHOLE_STOP", "KEYHOLE_TIMES", "KEYHOLE_TURNS"]);
     await go("Engine");
     await page.until(`document.querySelector("[data-part=session] table")`, "the session's table");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll("[data-part=session] th")].map(h => h.textContent), [...document.querySelectorAll("[data-part=session] tbody tr:first-child td")].length, [...document.querySelectorAll(".fact")].find(f => f.textContent.startsWith("Experts")).querySelector("dd").textContent]`),

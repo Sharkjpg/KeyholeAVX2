@@ -7,7 +7,7 @@ use super::draft::Drafted;
 use super::plan::Rows;
 use crate::gpu::Gpu;
 use crate::mistral::IMG;
-use crate::model::{Model, Parked, Picture, Piece, Plan, Saved, Stay};
+use crate::model::{Model, Need, Parked, Picture, Piece, Plan, Saved, Stay};
 use crate::report::Stats;
 use crate::sampling::Row;
 use crate::tune::State;
@@ -152,11 +152,11 @@ impl Model for Nemo {
     }
 
     /// The same whatever the next prompt shares: every checkpoint goes with the text.
-    fn park_bytes(&self, _shared: usize) -> u64 {
-        Nemo::park_bytes(self)
+    fn park_need(&self, _shared: usize) -> Need {
+        Need::of(Nemo::park_bytes(self))
     }
 
-    fn park(&mut self, _shared: usize) -> Option<Parked> {
+    fn park(&mut self, _shared: usize, _need: Need) -> Option<Parked> {
         Nemo::park(self)
     }
 

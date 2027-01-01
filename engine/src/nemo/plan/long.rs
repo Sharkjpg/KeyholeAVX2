@@ -18,11 +18,6 @@ impl Making<'_> {
                 m.go_on(before, b);
                 m.block = b;
                 m.choose_experts(s);
-                if ledger::sixteen_experts(m.shape, m.sizes, s) {
-                    let (of, latent) = (m.all(), m.shape.moe.latent);
-                    let halves = Slice { buf: Buf::HalfZ, at: (of.first * 2 * latent) as u64, bytes: (of.count * 2 * latent) as u64 };
-                    m.run(Use::Halve(latent, products::by_tables(m.shape.two(s)[0])), of, [row(Buf::Z, latent, of), halves], [of.count as u32, 1, 1]);
-                }
             });
             self.steps.push(Step::Signal(s as u8));
             self.in_turns(&turns, |m| m.beside_the_experts(b, s));
@@ -86,10 +81,12 @@ impl Making<'_> {
         if ledger::sixteen_experts(self.shape, self.sizes, s) {
             let head = 4 * by_expert::words(0) as u64;
             let (columns, pairs) = (Slice { bytes: 16 * by_expert::COLUMNS as u64, ..list }, Slice { at: list.at + head, bytes: list.bytes - head, ..list });
-            let z = Slice { buf: Buf::HalfZ, at: 0, bytes: (run.count * 2 * m.latent) as u64 };
-            // Half as many bytes as the exact hidden values: two helpings one behind the other each have their own, so that `up` of the next runs beside `down` of this one.
-            let bytes = (2 * m.ff * ledger::pairs(self.shape, self.sizes)) as u64;
-            let halves = Slice { at: (place % 2) as u64 * bytes, bytes, ..hidden };
+            // Half as many bytes as the exact hidden values: two helpings one behind the other each have their own, and inputs of their own, so that the next one's are
+            // brought beside `down` of this one.
+            let room = ledger::pairs(self.shape, self.sizes);
+            let [z, halves] = [(Buf::HalfZ, m.latent), (hidden.buf, m.ff)].map(|(buf, numbers)| { let bytes = (2 * numbers * room) as u64; Slice { buf, at: (place % 2) as u64 * bytes, bytes } });
+            let kernel = (self.place)(Use::Gather(m.latent, products::by_tables(of[0])));
+            self.steps.push(Step::Run { kernel, bind: vec![columns, pairs, row(Buf::Z, m.latent, run), z], groups: products::tiled_groups(m.latent, room), block: self.block as u8 });
             for (what, x, y, rows) in [(Use::SixteenUp(of), z, halves, m.ff), (Use::SixteenDown(of), halves, row(Buf::Outs, m.used * m.latent, run), m.latent)] {
                 let kernel = (self.place)(what);
                 self.steps.push(Step::Run { kernel, bind: vec![columns, experts, x, y, pairs], groups: by_expert::sixteen_groups(rows), block: self.block as u8 });

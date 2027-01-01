@@ -108,8 +108,8 @@ fn open_budget(args: &[String], warm: &Path, ctx: usize, batch: usize, budget: O
         (m.stand, m.wait, m.share) = (number("--stand", m.stand as f64) as u32, number("--wait-heaviest", m.wait as f64) as u32, number("--wait-share", 0.0) as f32);
         println!("never waiting: stand-in rule {}, the {} heaviest picks waited for{}, admitted the {}th time wanted", m.stand, m.wait, if m.share > 0.0 { format!(" if their weight is at least {}", m.share) } else { String::new() }, m.wanted);
     }
-    let (slots, locked) = m.ram();
-    println!("loaded in {:.1} s: {} experts in VRAM, room for {slots} in RAM{}", t0.elapsed().as_secs_f64(), m.in_vram, if locked { " (locked)" } else { " (NOT locked)" });
+    let (slots, _) = m.ram();
+    println!("loaded in {:.1} s: {} experts in VRAM, room for {slots} in RAM{}", t0.elapsed().as_secs_f64(), m.in_vram, m.lock_note());
     m.gpu.watch("the load's end");
     if let Some((budget, used)) = m.vram {
         println!("  VRAM: {:.2} GB used of a budget of {:.2} GB, keys and values for {} positions{}, batches of up to {}", used as f64 / 1e9, budget as f64 / 1e9, m.ctx, if m.kv16 { " in 16 bits" } else { "" }, m.batch_max);
@@ -894,10 +894,13 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
         println!("  each written token drawn: {}{floor}", ["--temperature", "--top-p", "--top-k", "--seed"].map(|f| format!("{f} {}", number(f).map_or("-".into(), |v| v.to_string()))).join(" "));
     }
     // RAM's other experts (`ram_fill`), waited for: a server reads them behind its load while nobody asks, and the
-    // prompt's time here is then a read's with them there, not a process's first seconds.
+    // prompt's time here is then a read's with them there, not a process's first seconds. So is the GPU's taking of the store's RAM, which a load that reads long
+    // prompts in 16 bits begins there: beside it 1,200 tokens in pieces of 300 were read at 1,180 tok/s for 1,550.
     let (filling, filled) = (Instant::now(), m.ram_fill()?);
-    if filled > 0 {
+    if filled > 0 || m.read16 {
         m.ram_settled()?;
+    }
+    if filled > 0 {
         println!("  RAM's other {filled} experts read in {:.2} s, before the prompt (KEYHOLE_RAM_FILL)", filling.elapsed().as_secs_f64());
     }
     progress::loaded(m.experts, m.used, || m.held_by_layer());
@@ -981,7 +984,8 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             saved_probe(&mut m, &prompt, &other)?;
         } else {
         let t = Instant::now();
-        let parked = m.park(0).ok_or_else(|| io::Error::other(format!("the context was not parked: {}", m.park_refused().unwrap_or("?"))))?;
+        let need = m.park_need(0);
+        let parked = m.park(0, need).ok_or_else(|| io::Error::other(format!("the context was not parked: {}", m.park_refused().unwrap_or("?"))))?;
         m.gpu.wait();
         let (pos, bytes, parked_s) = (parked.pos, parked.bytes, t.elapsed().as_secs_f64());
         let t = Instant::now();

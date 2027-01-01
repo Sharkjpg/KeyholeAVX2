@@ -20,3 +20,6 @@ export const BUDGET = 0.885;
 /** "auto" is the longest context whose full keys take at most this share of the card in 32 bits. */
 export const KV_SHARE = 0.45;
 export const CONTEXTS = [32768, 49152, 65536, 98304, 131072, 262144];
+/** This PC, `pc` (app/pc.mjs), where the person has set how many GB of the GPU's memory a start leaves free (KEYHOLE_SPARE_GB; null where not): `gpu.spare`, in bytes, which the
+ *  reckoning of a model without experts counts (dense.mjs). */
+export const sparing = (pc, gb) => (pc?.gpu && gb != null && gb * GB >= 0 ? { ...pc, gpu: { ...pc.gpu, spare: gb * GB } } : pc);

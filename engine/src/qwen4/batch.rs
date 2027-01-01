@@ -881,6 +881,10 @@ impl Qwen4 {
             self.fast = false;
             let out = out?;
             in_pieces += piece_at.elapsed().as_secs_f64();
+            if let Err(e) = self.kvram_sound() {
+                self.pieces_end();
+                return Err(e);
+            }
             // The head, if it is loaded, keeps up with the run: its positions' entries in its
             // cache. Only a short run with every output has written the last layer back on its rows.
             let head_at = Instant::now();
@@ -1370,6 +1374,10 @@ impl Qwen4 {
         }
         if guessing {
             enc.copy_buffer_to_buffer(&self.rows.guess, 0, staging[2], 0, (count * (experts + 1) * 4) as u64);
+        }
+        // Behind the run's last attention, its caches' faults, which the CPU has with these picks (`kvram_sound`).
+        if let Some(kv) = self.kvram.as_ref().filter(|_| l + 1 == layers) {
+            kv.faults_out(&self.gpu, &mut enc);
         }
         self.gpu_moment(&mut enc, l, p.who, "picks copied back");
         self.gpu.submit([enc.finish()]);
@@ -2610,18 +2618,23 @@ impl Qwen4 {
         }
         for (i, chunk) in rounds.iter().enumerate() {
             let mut take = vec![NONE; count * used];
-            let of_up_to = |column: usize| {
+            // Where each expert begins in the weights, and its pairs.
+            let experts: Vec<(u32, usize)> = chunk.chunk_by(|a, b| a.0 == b.0).map(|pairs| (pairs[0].0 * if scratch { g.unit } else { g.units_of[l] }, pairs.len())).collect();
+            let of_up_to = |column: usize, down: bool| {
+                if rounded.is_some() {
+                    return crate::mma::rounded::columns(&experts, column, down);
+                }
                 let (mut columns, mut first) = (vec![], 0);
-                for expert in chunk.chunk_by(|a, b| a.0 == b.0) {
-                    for start in (0..expert.len()).step_by(column) {
-                        columns.extend([expert[0].0 * if scratch { g.unit } else { g.units_of[l] }, (first + start) as u32, (expert.len() - start).min(column) as u32, 0]);
+                for &(at, pairs) in &experts {
+                    for start in (0..pairs).step_by(column) {
+                        columns.extend([at, (first + start) as u32, (pairs - start).min(column) as u32, 0]);
                     }
-                    first += expert.len();
+                    first += pairs;
                 }
                 columns
             };
-            let columns = of_up_to(column[0]);
-            let columns_down = (rounded.is_some() || g.column[0] != g.column[1]).then(|| of_up_to(column[1])); // a buffer of their own then
+            let columns = of_up_to(column[0], false);
+            let columns_down = (rounded.is_some() || g.column[0] != g.column[1]).then(|| of_up_to(column[1], true)); // a buffer of their own then
             chunk.iter().enumerate().for_each(|(pair, &(_, t, j))| take[t as usize * used + j as usize] = pair as u32);
             let xrow: Vec<u32> = chunk.iter().map(|pair| pair.1).collect();
             self.gpu.queue.write_buffer(rounded.map_or(&g.columns, |r| &r.columns), 0, words(&columns));

@@ -13,12 +13,13 @@ export function toldOf(line) {
     try { return JSON.parse(line.slice("progress ".length)); } catch { return null; }
 }
 
-/** What holds of the run after `told`: with `live`, what held before it (null: nothing yet), the experts by layer as they were last told of, and of
+/** What holds of the run after `told`: with `live`, what held before it (null: nothing yet), the experts by layer as they were last told of (or how many of its blocks a
+ *  model without experts has in VRAM, by its load's line: app/bench.mjs, `heard`), and of
  *  the same part of the run whatever `told` does not say anew. `size` is that of a prompt's pieces, of which the last may be shorter. A reply's text is
  *  `text` and then `newest`, what the last pass wrote. */
 export function merged(live, told) {
-    const part = PART[told.at], goesOn = PART[live?.at] === part, { each, picks, vram, ram } = live ?? {};
-    const now = { ...(goesOn ? live : { each, picks, vram, ram }), ...told };
+    const part = PART[told.at], goesOn = PART[live?.at] === part, { each, picks, vram, ram, blocks } = live ?? {};
+    const now = { ...(goesOn ? live : { each, picks, vram, ram, blocks }), ...told };
     if (told.pieces) now.size = Math.max(0, ...told.pieces, ...(goesOn ? [live.size ?? 0] : []));
     if (told.pieces && told.layer == null) delete now.layer; // it was of the pieces before these
     if (told.at === "read") delete now.layer; // every piece is through every layer

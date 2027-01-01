@@ -72,7 +72,8 @@ memory on the Start page, 188 MB while a long reply streams, and no GPU memory; 
 the window or picked with the button, up to 8 a message, while the model sees pictures; each is scaled to at most 1,568
 pixels on its longer side and sent as a PNG. `/` at the start opens the list of skills ("Skills" below). The switch
 beside it, **Ask first** or **Ask first: off**, is the same as **Allow everything** ("What it may do" below); it starts as
-the setting **Asks before commands** says.
+the setting **Asks before commands** says. Beside **Send** stands the **effort**: another one counts from your next message on, with the engine running on. Every model's prompt begins with its
+effort, so the engine reads the chat again once, and the line under the box says about how long that takes. A reply under way keeps the effort it began with, with all its steps.
 
 **Replies** are drawn from their Markdown as text, never as HTML (`app/web/text.js`): headings, lists, tables, quotes, formulas
 in LaTeX (`$..$`, `\(..\)`, `$$..$$`, `\[..\]`; drawn by the window's own browser as MathML, `app/web/formula.js`; one with a command it does not know stays as written),
@@ -116,10 +117,7 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
 
 - **What to start.** **Model** lists the model files on this PC by their published names, under their models' names
   (Qwen4-35B-A3B, Qwen4-35B-A3B-Uncensored, Swift-Qwen4-35B-A3B, Qwen3.8-Flash-Next). Under it: the file's size, what its weights are packed
-  in, and the tags **fastest** and **nearest the 8-bit file** ("Defaults from this PC"). Then, for Qwen4-35B-A3B's files
-  in exact mode and NemoChonk-Nano's on a card that can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), **Faster reading**,
-  marked experimental: a switch that the Settings screen has too, taken at the next start
-  ([modes.md](modes.md#faster-reading-experimental)). Then **Mode**: a switch of the
+  in, and the tags **fastest** and **nearest the 8-bit file** ("Defaults from this PC"). Then **Mode**: a switch of the
   modes the file has (a file of one mode shows its name alone), with a line of what the chosen one does
   ([modes.md](modes.md)); a file or mode for experiments is marked so. Then **Experts**: where the file's experts sit on
   this PC, one bar on one scale, in VRAM (hatched: those a full context's keys and values take back from it), in RAM and
@@ -154,8 +152,8 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
   `keyhole-cli serve NAME`; its files are checked
   again first, and a start that would stop says why and does not begin. A check that said a start would stop holds
   the button.
-- **Beside the list**: the effort (the chosen model's own three: low, high and xhigh for Qwen4-35B-A3B, low, high and max for
-  NemoChonk-Nano), the context, a line of what they give (how long a reply may think and be), the **RAM for experts**, **Vision** and the mode's **LoRA adapter** (the Settings screen's
+- **Beside the list**: the effort (the chosen model's own: low, high and xhigh for Qwen4-35B-A3B, low, high and max for
+  NemoChonk-Nano, low, medium, high and xhigh for Muse Glimmer), the context, a line of what they give (how long a reply may think and be), the **RAM for experts**, **Vision** and the mode's **LoRA adapter** (the Settings screen's
   rows, here as well), a line naming any setting the chosen mode's engine does not take,
   the folder the model works in (typed, or chosen in Windows' folder dialog, with the folders used before), and **All
   settings** with how many are changed. What the effort and the context do is in [modes.md](modes.md), "Effort" and
@@ -253,6 +251,10 @@ It is the fastest of the files held, or nearly, that keep 99% of the full model'
 the one that reads the least from the drive. The integrated graphics' figures are for a GPU that may use 52% of the RAM, and no such PC has run it yet.
 RAM that the BIOS set aside for such a GPU is not counted as the PC's by the system, so it is not taken from it again.
 
+**Muse Glimmer's files** have no experts, so where another model's page shows them, its own shows how the model lies here (`app/fit/dense.mjs`): one bar for the card, with the model and its draft model, the context's keys and values and what other programs hold, and one for RAM where something of the model or of its
+context lies there. **Fits this card: all of it lies in VRAM** is the best that can be said. What the card has no room for goes to RAM, the older part of a long context first, and then blocks of the model, each GB of which slows replies down; the page says how much before a start. **Auto** is the longest context up to 131,072 that leaves
+the whole model in VRAM. The file to begin with is the one that has the least of it in RAM, and of those that have as little the one with the most bits: IQ3_XXS on a card of 16 GB or more, IQ2_XS on one of 12 or 8. It takes none of the settings for experts, and its Start page has none.
+
 ### The Engine screen
 
 With an engine running: its state, **Restart with other choices** (the Start page again, with **Restart with these**)
@@ -325,7 +327,9 @@ the model would go without one, a line that says what that costs, with **Downloa
 
 The folder the files go to is beside the title, with **Change folder…** (the setting **Model files**). A download takes
 each missing shard from the file's repository at the revision Keyhole pins (`app/models/catalog.mjs`) into `NAME.part`;
-**Pause** keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file. A shard is checked
+**Pause** keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file. A file of your own
+in that folder under the name of one of the list, known by its size, is neither written over nor deleted: **Download** says that
+another file has the name, and **Use own model** runs yours as it is. A shard is checked
 by its SHA-256 before it takes its name: one that differs is deleted and never used. A shard whose bytes another file
 already has here (two files' second parts that are one n-gram table, such as UD-Q4_K_M's and UD-IQ4_XS's, or each of
 Swift-Qwen4-35B-A3B's files and unsloth's of the same packing) is a hard link to it, not fetched again, whichever of the two came first;
@@ -413,7 +417,7 @@ only for some uses.
 ## Benchmark
 
 What a file does on this PC, measured in one click, and what this PC's graphics card can be tuned to for it. On top a file
-is chosen from a list: those that can be measured (Qwen4-35B-A3B's own files and NemoChonk-Nano's that are here, and files of
+is chosen from a list: those that can be measured (Qwen4-35B-A3B's own files, NemoChonk-Nano's and Muse Glimmer's that are here, and files of
 one's own that are Qwen4-35B-A3B's), then those that only a tune covers (the fine-tunes); with none here the button leads to Models.
 Under it, the parts stay where they are before, during and after a measurement (`app/web/screens/benchmark*.js`):
 
@@ -425,8 +429,9 @@ Under it, the parts stay where they are before, during and after a measurement (
   time beside it, lights the tiers by their share of its picks; a long prompt goes through as the engine reads it,
   Qwen4-35B-A3B's in pieces of 1,024 tokens, two at once, NemoChonk-Nano's whole, layer by layer. Then the experts by tier; a
   token's milliseconds and its picks as bars; and under them the text as it is written, the pieces as they are read, or the verdict in a line.
+  Muse Glimmer has no experts, so in place of the map and the picks the card has the model's blocks, how many lie in VRAM and how many in RAM, and a pass's milliseconds: the model's run, the drafts, the choice of the tokens.
 - **Details**: the milliseconds a token of the GPU, the CPU and the drive and the share of the picks from VRAM, for each of
-  the three runs, with **Share on GitHub** and **Copy report**.
+  the three runs (Muse Glimmer's: a token's milliseconds and the load's seconds), with **Share on GitHub** and **Copy report**.
 - **Tune this card** ("Tune for this card", below).
 - **Other graphics cards**: what other PCs gave with the same file in the same test, the fastest writer first, and this PC
   among them. The rows are `app/cards.json`'s, from which the tables of [benchmarks.md](benchmarks.md) are written too; a file that nobody
@@ -436,24 +441,27 @@ While a measurement or a tune runs, the top bar says so on every screen.
 
 ### Measure this PC
 
-The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs (four with Faster reading, below) of the
+The README's own measurement of a file on this PC (`app/bench.mjs`), in three runs (four with Faster reading, which is on unless switched off, below) of the
 engine's `run`, the file as the app starts it at a context of 32,768 with this PC's settings (its RAM, its folder, its
 switches; no LoRA adapter): the code prompt's reply of 3,000 tokens after its 1,354 tokens are read, then 1,200 tokens of
 an article read 300 at a time, then a long read: the first 16,384 tokens of the README's long prompt
 (`engine/fixtures/qwen-long-16k.bin`), in the engine's own pieces as the app reads a long prompt, which the card's matrix
 units take where they are on. NemoChonk-Nano's test is the same, of as many tokens: the article and the documents in that model's own tokens, and as its code prompt the same file of code in
-the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`). Up to release 0.1.29 it wrote
+the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`); Muse Glimmer's is made in the same way. Up to release 0.1.29 NemoChonk-Nano's wrote
 1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
 too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
-the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. With **Faster reading** switched on
-the line under the tab's name says so, and so does the report, where the engine says at its load that it reads so; on a card that cannot both say
-exact. A result with it is held against none without it. The code prompt is then read in a run of its own, and the reply is written behind the prompt read exactly, so that every PC writes the same text: behind a prompt read in
+the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. The line under the tab's name says whether it is measured with **Faster reading**,
+and so does the report, by what the engine says at its load. A result with it is held against none without it, and the reference PC's prompts beside it were read with it too. The code prompt is then read in a run of its own, and the reply is written behind the prompt read without it, so that every PC writes the same text: behind a prompt read in
 16 bits it is another, and one that repeats itself is written faster, since nearly every draft is kept. Up to release 0.1.32 it was written so, and the writing speed of such a report does not compare ([the record](../results/benchmarks.md#other-pcs)).
 
 An engine that serves is stopped first (the button says so), and the rig is held, as for a
 start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the
 app's own engine is asked, and ends it 3 s later only if it is still there; if the host itself is gone, the engine does
 not run on and the rig is freed at once (`app/engine/watch.mjs`). It takes about two minutes.
+
+A run whose engine ends by itself fails the measurement, and the tab says why in the engine's own words. An engine that crashes gives none, as where the graphics card's driver falls: the
+tab then says that, with the status Windows has for it (`0xC0000005`) and the engine's last line, which is no cause but says how far it was. What the failed runs printed is kept in
+`results\cache\measure-last.log`, under a line with this PC's card, driver and RAM: that is the file to attach to a report.
 
 The engine says itself how far a run is: the app starts it with `KEYHOLE_PROGRESS=1`, and it prints a line `progress {JSON}` at most
 every 100 ms ([setup.md](setup.md#the-launch-scripts-switches)). The lines are made of the counters that a run keeps anyway and prints at its
@@ -513,6 +521,9 @@ order:
    None holds: no change is named.
 5. Between 30% and 40%, no part stands out, and the line says the split alone.
 
+Muse Glimmer has rules of its own (`app/bench/whole.mjs`): the limit is a missing draft model, else the blocks of the model that lie in RAM, else the GPU itself. Where blocks lie in RAM the change is the first of these that holds: other programs hold 1 GB of VRAM or more, enough for all of those blocks; the file that the Models page picks for this PC has less in RAM; other
+programs' VRAM would take some of the blocks.
+
 The CPU's clock counts the CPU's experts whole, where part of them run while the GPU computes VRAM's; the thresholds
 leave room for that: on the reference PC they were 23% of a token on the CPU's clock and the GPU waited for the CPU 10%
 of its time on its own clock, and on an RTX 3070 Laptop GPU both said 58%. The test (`app/tests/bench.mjs`) holds the
@@ -529,13 +540,16 @@ where either changed since, so that an update that moved the speed shows at once
 
 ### Tune for this card
 
+There is nothing to tune for Muse Glimmer, whose kernels are the same on every card, and the tab's card says so in a line. For the others:
+
 Which shape of a kernel is fastest differs by card and driver ([setup.md](setup.md#tune-for-this-card)): the engine
 builds in its sets for the card families it knows, and a tune finds a card's own. The tab's card **Tune this card** has, for the
 file chosen, **Tune**, **Re-check** (the verdict alone on the saved tune, offered for a tune that runs or one left
 unverified) and **Forget** (asked first: the defaults run from the engine's next start). Under them, whose kernel shapes run (this card's own, its
 family's built-in ones, the defaults), and what the tune gained in writing and in reading, with "left as built" for a gain too small to
 keep; then a sentence: when the card was tuned and with which driver, when it was checked and the defaults found best, that the driver
-changed since and the defaults run until a Re-check, or that it is not tuned yet. The Start page has one small line under
+changed since and the defaults run until a Re-check, or that it is not tuned yet. A file of one's own (**Use own model**) that is
+Qwen4-35B-A3B's by its last check is tuned like the list's. The Start page has one small line under
 the file chosen, for every card a tune covers: the link **Tune for this card**, which opens the tab at that card, and the state in a few
 words, marked where a tune can matter. No window pops up, and a tune starts from the tab's card only. While another file's
 tune is under way, the card says so and its buttons wait.
@@ -591,18 +605,18 @@ default and the range that `app/settings.mjs` checks:
 | Asks before commands | yes | yes or no | whether the model asks first when the app opens |
 | MCP servers | none switched on | the app's own list, Claude Code's servers for the folder and its own | a card of its own over the groups: "MCP servers" below |
 | Keep long chats ready (exact modes) | off | on or off | whether what the engine has read of a long chat is kept on the drive ("Long chats kept ready" below; `KEYHOLE_SAVED`) |
-| Faster reading (Qwen4-35B-A3B's exact modes and NemoChonk-Nano; experimental) | off | on or off | whether prompts are read in 16 bits, which is faster (`KEYHOLE_READ16`; [modes.md](modes.md#faster-reading-experimental)); listed where this PC's card can do it, and on the Start page under the model too |
+| Faster reading (Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer) | on | on or off | whether long prompts are read in 16 bits, Muse Glimmer's in 8 on a card that cannot, and its replies written in 16 on a card that can, which is faster (`KEYHOLE_READ16`; [modes.md](modes.md#faster-reading)); listed where this PC's card can do it (AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, by the engine's own word), for Muse Glimmer on any |
 | Room for them, at most (while it is on) | 20 GB | 2 to 1,000 GB | what the chats kept ready take on the drive at most (`KEYHOLE_SAVED_GB`) |
 | RAM for experts | this PC's figure | 8 GB to all of the PC's RAM but 4 (28 on a 32 GB PC) | the RAM the engine locks for experts (`KEYHOLE_RAM_GB`; the scripts' own is 24), less where VRAM holds every one |
 | VRAM for experts, at most | all the driver gives | 1 to 16 GB, steps of 0.5 | a cap on the VRAM the experts take (`--vram-gb`) |
-| Room left on the GPU for other programs | 0.6 GB | 0.5 to 4 GB, steps of 0.1 | the GPU memory left free at a start (`KEYHOLE_SPARE_GB`; [modes.md](modes.md)) |
+| Room left on the GPU for other programs | 0.6 GB; Muse Glimmer: 0.6 or 0.3 | 0.5 to 4 GB, steps of 0.1 | the GPU memory left free at a start (`KEYHOLE_SPARE_GB`; [modes.md](modes.md)). Not set, Muse Glimmer's load leaves 0.6 GB, and 0.3 where the context is no longer than 32,768 tokens or blocks of the model lie in RAM ([muse-glimmer.md](muse-glimmer.md#8-where-everything-lies)) |
 | Stale steps leave from | 0 (off) | 0 to 262,144 tokens, steps of 1,024 | where the engine holds a session's older steps in a short form (`KEYHOLE_SHED`) |
 | Steps left whole | 2 (4 from a context of 131,072) | 1 to 16 | how many of the last steps a shed leaves whole at most (`KEYHOLE_SHED_WHOLE`) |
 | Thinking cap | half of a reply's room | 0 (none) to 32,768 tokens, steps of 256 | a cap on a reply's thinking at every effort (`KEYHOLE_THINK`) |
 | Presence penalty | 0 (none) | 0 to 2, steps of 0.05 | for thinking that goes round in circles: a token the reply's thinking has written already becomes less likely there; 1.5 is the value to try (`KEYHOLE_PRESENCE_PENALTY`; [modes.md](modes.md#thinking-that-goes-round-in-circles)) |
 | Repetition penalty | 1 (none) | 1 to 1.5, steps of 0.01 | the same purpose by another sum, with 1.05 the value to try; one of the two, not both (`KEYHOLE_REPETITION_PENALTY`) |
 | Keep old thinking (Qwen4-35B-A3B and Flash-Next) | on | on or off | off: at each new message the thinking before it leaves the chat (`KEYHOLE_PRESERVE_THINKING`; [modes.md](modes.md#old-thinking)) |
-| Drafting head (exact modes; the never-waiting modes have a switch of their own) | on | on or off | the model's own head drafts tokens for the model to check (`KEYHOLE_HEAD`) |
+| Drafting head (exact modes; the never-waiting modes have a switch of their own) | on | on or off | the model's own head, or Muse Glimmer's draft model, drafts tokens for the model to check (`KEYHOLE_HEAD`) |
 | Drafts a pass (exact modes) | 3 | 1 to 8 | what the head proposes a pass (`--draft`) |
 | Vision | on | on or off | the vision file, read when the first picture comes (`KEYHOLE_VISION`) |
 | Let the model open the preview | on | on or off | whether the model is offered its tool Show |
@@ -815,14 +829,14 @@ Chat; off by default) keeps it on the drive. A long chat you open again goes on 
 ([results/long-context.md](../results/long-context.md#chats-kept-on-the-drive-keyhole_saveddir-off-unless-set)).
 
 - **What it takes.** 100,000 tokens take some 2.7 GB on the drive at a context past 131,072, 5 GB up to there, 6 GB with
-  Qwen3.8-Flash-Next and 2.5 GB with NemoChonk-Nano; the setting says it for the chosen start, and what the chats kept now take. **Room for them, at most**
+  Qwen3.8-Flash-Next, 2.5 GB with NemoChonk-Nano and 1.5 GB with Muse Glimmer; the setting says it for the chosen start, and what the chats kept now take. **Room for them, at most**
   is 20 GB unless you set another: the ones used longest ago leave first, and 10 GB of the drive always stay free.
 - **When a chat is written.** When another chat takes its place, after two minutes without a message, and as Keyhole closes;
   each time only what is new. A message you send meanwhile does not wait for it. The engine may run on for some seconds after
   the window has closed, 20 at most. A chat that is read again in some 3 seconds is not kept, but the start that all of them
   have in common is.
 - **When it is used.** Where the model file is the same and so is the text: a chat whose last message you changed, or whose
-  older part became a summary, goes on from the last place that is as it was, and the rest is read. An exact mode, and
+  older part became a summary, goes on from the last place that is as it was, and the rest is read. (Muse Glimmer's go on from their end alone: one changed before that is read from the start.) An exact mode, and
   **Stale steps leave from** at 0.
 - **Switching it.** The engine that runs takes the switch and the room at once, at the end of a reply under way, with its
   context kept. Turning it off deletes what was kept; your chats stay. Deleting a chat deletes what was kept of it.
@@ -1160,6 +1174,7 @@ After the restart the new version runs with your rights ([SECURITY.md](../SECURI
 | the host's browser | `%LOCALAPPDATA%\Keyhole\browser\` | while it runs, the profile of the browser without a window that Look and Show use, in a folder of each start's own, removed when the browser has ended; what a page stored goes with each look |
 | the models' files | `models\` in Keyhole's folder, or the folder **Model files** names | each model in a folder of its own, as its repository names it; while a shard comes, `NAME.part` and its lock `NAME.part.lock` (the downloader's process id) |
 | the engine's log | `results\cache\code.log` in Keyhole's folder | counts and seconds of each request, never what was said; emptied at each start of the engine, the last one first copied to `results\cache\logs\code-DATE-TIME.log` (the newest 40 kept) |
+| what a failed Measure printed | `results\cache\measure-last.log` in Keyhole's folder | the engine's lines of the last measurement that failed, with this PC's card, driver, processor and RAM |
 | the app's log | `results\cache\app.log` in Keyhole's folder | the host's lines: counts of requests, tokens and calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours (the line of a failed update or make, or the stack of a failure that ended the host, carries the error's own words, which may name a file of Keyhole's folder or of the temporary folder); your home folder is written as `~` in every line; emptied at each start of the app, the last one first copied to `results\cache\logs\app-DATE-TIME.log` (the newest 40 kept), and offered on the Start page where that run did not close |
 
 A conversation deleted on the page takes its log, its pictures, its jobs' output and what was kept ready of it with it. Conversations are plain files, readable by
@@ -1173,7 +1188,7 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 |---|---|
 | `app/main.mjs` | starts the host: `--app` (the Keyhole app), `--shell` (inside `Keyhole.exe`), `--detach` (`Keyhole.cmd`), or the chat window alone on an engine that runs (`code.sh`) |
 | `app/app.mjs` | the app's hold on the engine: starts, stops and restarts, the rig, Claude Code's terminal, what the page is told of it |
-| `app/settings.mjs`, `fit.mjs`, `pc.mjs`, `checks.mjs`, `resets.mjs` | the settings and their rules, this PC's defaults (NemoChonk-Nano's and its picks in `fit/`), its parts and loads, the look at this PC, the GPU's resets |
+| `app/settings.mjs`, `fit.mjs`, `pc.mjs`, `checks.mjs`, `resets.mjs` | the settings and their rules, this PC's defaults (NemoChonk-Nano's, Muse Glimmer's and their picks in `fit/`), its parts and loads, the look at this PC, the GPU's resets |
 | `app/engine/` | the launch table (`modes.mjs`: a word to the engine's files and flags, as `chat.sh` has them), the engine's check of a file of one's own (`inspect.mjs`), the rig's lock (`rig.mjs`), a record beside it of the engine that runs (`running.mjs`), the engine's process and log (`serve.mjs`, `load.mjs`), its watcher (`watch.mjs`), the chats kept ready on the drive (`saved.mjs`), the key for the network's other devices, this PC's addresses they are let in on and those left closed, and the one shown (`lan.mjs`) |
 | `app/models/` | the catalog, downloads, SHA-256, files made on this PC (`make.mjs`) |
 | `app/proxy.mjs` | the proxy that `HTTPS_PROXY` names, for downloads and updates |
@@ -1182,9 +1197,9 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/mcp/` | the MCP servers: where they come from and what of them the page sees (`config.mjs`), how each is reached (`wire.mjs`: a program, streamable HTTP, the older SSE), the protocol's client (`client.mjs`), the servers that run and how each stands (`pool.mjs`), what the model is offered and what a call gives back (`offer.mjs`) |
 | `app/mcp.mjs` | `serve` for Claude Code (a server a process) and `count` for measuring a server |
 | `app/opencode.mjs` | OpenCode set up for the engine and taken out again, from the Engine screen or a terminal ([other-tools.md](other-tools.md)) |
-| `app/bench.mjs` | Measure this PC: the README's measurement of a file of Qwen4-35B-A3B or NemoChonk-Nano here, and its report to share |
-| `app/numbers.json` | the reference PC's numbers, for Measure's report, the README and `docs/` alike; `app/release/measure.mjs` measures two files' at a release, one of each model, and `docs/numbers.mjs` puts them into the pages |
-| `app/bench/` | its parts: the texts of each model and the files measured (`tests.mjs`), the runs' lines read (`lines.mjs`), how far a run is as its engine tells it (`progress.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), the results kept (`history.mjs`), other PCs' numbers of a file (`cards.mjs`) |
+| `app/bench.mjs` | Measure this PC: the README's measurement of a file of Qwen4-35B-A3B, NemoChonk-Nano or Muse Glimmer here, and its report to share |
+| `app/numbers.json` | the reference PC's numbers, for Measure's report, the README and `docs/` alike; `app/release/measure.mjs` measures two files' at a release, one of Qwen4-35B-A3B and one of NemoChonk-Nano unless told others, and `docs/numbers.mjs` puts them into the pages |
+| `app/bench/` | its parts: the texts of each model and the files measured (`tests.mjs`), the runs' lines read (`lines.mjs`), how far a run is as its engine tells it (`progress.mjs`), the verdict (`verdict.mjs`), where the time goes (`where.mjs`), both of a model without experts (`whole.mjs`), the results kept (`history.mjs`), other PCs' numbers of a file (`cards.mjs`) |
 | `app/cards.json` | the graphics cards that were measured, a row each, for the Benchmark tab and for the tables of [benchmarks.md](benchmarks.md), which `docs/numbers.mjs` writes from it |
 | `app/tune.mjs` | Tune for this card: the engine's tune of a file with the engine stopped, Re-check, Forget, and each file's tune as `engine inspect` gives it |
 | `app/tune/` | its parts: the engine's `tune` run and its JSON lines read (`run.mjs`), the report to share (`report.mjs`), the shapes a run's load took (`shapes.mjs`), the power state (`power.mjs`), and `keyhole-cli tune` (`command.mjs`) |
@@ -1271,6 +1286,7 @@ node app/tests/own.mjs           # a model of one's own: its settings, its flags
 node app/tests/nemochonk.mjs [DIR]   # NemoChonk-Nano, a family in exact mode alone: its command line in the app and in chat.sh, no other family's setting or switch, its screens (pictures of them to DIR)
 node app/tests/nemo-start.mjs    # the Start page with files of NemoChonk-Nano alone: the one that suits the PC offered once that is read, the one chosen kept
 node app/tests/nemo-fit.mjs      # what its files take on cards of 6 to 24 GB beside the engine's own reckoning, on PCs of 16 to 128 GB and integrated graphics, and which is picked for each
+node app/tests/glimmer.mjs [DIR]  # Muse Glimmer, a model without experts: its command line, its settings, how it lies on cards of several sizes and beside other programs, its screens without a word of experts (pictures of them to DIR)
 node app/tests/models.mjs        # downloads (a pause and its range, a shared shard linked, a file that differs, a server that sends too much or stops, a cancel, the queue, the room refused), a check, a delete, a file made by a stand-in of the engine, and its make ended with a host ended hard
 node app/tests/skills.mjs        # skills: a SKILL.md read, the skills found, what a message asks for, what the model is sent and told
 node app/tests/opencode.mjs      # OpenCode's settings: found as OpenCode finds them, set up, kept as they were, left alone with comments, undone, the terminal's command

@@ -15,7 +15,7 @@ const CAP: usize = 64;
 const WAYS: [(By, bool); 4] = [(By::Chat, false), (By::Chat, true), (By::Messages, false), (By::Messages, true)];
 
 /// A picture file of w x h pixels of the colours that `seed` gives.
-fn board(w: usize, h: usize, seed: u64) -> Vec<u8> {
+pub(in crate::server::tests) fn board(w: usize, h: usize, seed: u64) -> Vec<u8> {
     let pixels: Vec<u8> = (0..w * h).flat_map(|i| [i % w / 7, i / w / 7, 3].map(|n| (seed.wrapping_mul(2 * n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8)).collect();
     png(w, h, 3, &pixels)
 }
@@ -39,12 +39,12 @@ fn parts(by: By, said: &str, files: &[&[u8]]) -> String {
     format!("[{}]", out.join(", "))
 }
 
-fn shows(by: By, said: &str, files: &[&[u8]]) -> String {
+pub(in crate::server::tests) fn shows(by: By, said: &str, files: &[&[u8]]) -> String {
     format!(r#"{{"role": "user", "content": {}}}"#, parts(by, said, files))
 }
 
 /// A call of the assistant's, and its result.
-fn called(by: By, said: &str, files: &[&[u8]]) -> String {
+pub(in crate::server::tests) fn called(by: By, said: &str, files: &[&[u8]]) -> String {
     let result = parts(by, said, files);
     match by {
         By::Chat => format!(r#", {{"role": "assistant", "content": "", "tool_calls": [{{"id": "a", "type": "function", "function": {{"name": "Look", "arguments": "{{}}"}}}}]}}, {{"role": "tool", "tool_call_id": "a", "content": {result}}}"#),

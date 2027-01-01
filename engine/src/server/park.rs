@@ -7,7 +7,8 @@
 //! Before a request's read (`switch`): where the prompt would go on from a parked conversation LEAST tokens
 //! further than from the context, the context is parked and that one taken back (qwen4/park.rs: the same bytes
 //! into the same places, so exact); else, where the prompt would throw away LEAST tokens of the context
-//! or more, the context is parked as it goes back, the oldest parked one leaving where all N are taken.
+//! or more, the context is parked as it goes back, the oldest parked one leaving where all N are taken and the
+//! context fits (`room`): one that does not fit is not parked, and those that are stay.
 //! Further is by where each can go on from (`Parked::goes_on_from`: its end, or a checkpoint), not by the tokens
 //! it shares with the prompt. A conversation parked for a prompt that kept a part of it has no checkpoint in that
 //! part: of two side requests of VS Code's that shared 4,139 tokens with the next one, the one parked so was
@@ -124,16 +125,42 @@ pub(crate) fn available() -> Option<u64> {
     None
 }
 
-/// How many of the parked conversations (their bytes, oldest first) must leave so that a park of `need`
-/// bytes keeps all of them within `cap` and leaves `margin` of `available` RAM free (each that leaves gives
-/// its bytes back), or None where even all of them leaving is not enough: the context is then not parked.
-pub(super) fn room(parked: &[u64], need: u64, cap: u64, available: Option<u64>, margin: u64) -> Option<usize> {
-    let fits = |gone: usize| {
-        let freed: u64 = parked[..gone].iter().sum();
-        let kept: u64 = parked[gone..].iter().sum();
-        kept + need <= cap && available.is_none_or(|a| a + freed >= need + margin)
-    };
-    (0..=parked.len()).find(|&gone| fits(gone))
+/// What a park must keep to: the slots, the most RAM of all parked conversations, and the physical RAM available now, of which
+/// `margin` stays free.
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) slots: usize,
+    pub(super) cap: u64,
+    pub(super) available: Option<u64>,
+    pub(super) margin: u64,
+}
+
+impl Limits {
+    fn now() -> Limits {
+        Limits { slots: slots(), cap: cap(), available: available(), margin: MARGIN }
+    }
+}
+
+/// How many of the parked conversations, the oldest first, leave for a park (`room`).
+#[derive(Debug, PartialEq)]
+pub(super) struct Leaving {
+    /// Before the copy is made, which needs the RAM they give back.
+    pub(super) before: usize,
+    /// In all: the others only once the copy is there, so that a park that finds no RAM after all loses none of them.
+    pub(super) all: usize,
+}
+
+/// Which of the parked conversations (their bytes, oldest first) must leave so that a park of `need` bytes keeps to `limits`: a slot
+/// for it, all of them within the cap, and the margin of RAM free (each that leaves gives its bytes back); or None where even all of
+/// them leaving is not enough: the context is then not parked, and none leaves. Where the RAM available is not known, all that leave
+/// do so before the copy.
+pub(super) fn room(parked: &[u64], need: u64, limits: Limits) -> Option<Leaving> {
+    let bytes = |of: &[u64]| of.iter().sum::<u64>();
+    let copies = |gone: usize| limits.available.is_none_or(|a| a + bytes(&parked[..gone]) >= need + limits.margin);
+    let stays = |gone: usize| parked.len() - gone < limits.slots && bytes(&parked[gone..]) + need <= limits.cap;
+    let all = (0..=parked.len()).find(|&gone| copies(gone) && stays(gone))?;
+    let before = if limits.available.is_some() { (0..=all).find(|&gone| copies(gone)).unwrap_or(all) } else { all };
+    Some(Leaving { before, all })
 }
 
 /// A context is parked, or a parked one taken back, only for this many tokens of a prompt or more: a
@@ -224,33 +251,33 @@ impl Server {
         let taken = back.map(|i| self.parked.remove(i));
         if park {
             self.parked.sort_by_key(|p| p.used); // oldest first
-            while self.parked.len() >= slots() {
-                let gone = self.parked.remove(0);
-                said.push(format!("the one parked with {} tokens leaves", gone.held.len()));
-            }
-            let need = self.m.park_bytes(kept);
+            let need = self.m.park_need(kept);
             let sizes: Vec<u64> = self.parked.iter().map(|p| p.parked.bytes).collect();
-            let free = available();
-            match room(&sizes, need, cap(), free, MARGIN) {
+            let limits = Limits::now();
+            // Whether the context is parked at all first: one that does not fit makes no other conversation leave.
+            match room(&sizes, need.bytes, limits) {
                 None => said.push(format!(
                     "the context's {} tokens are not parked: {:.2} GB would pass KEYHOLE_PARK_GB {:.1} or leave less than {:.1} GB of RAM free ({} GB available)",
                     self.held.len(),
-                    need as f64 / 1e9,
-                    cap() as f64 / 1e9,
-                    MARGIN as f64 / 1e9,
-                    free.map_or("?".into(), |a| format!("{:.2}", a as f64 / 1e9))
+                    need.bytes as f64 / 1e9,
+                    limits.cap as f64 / 1e9,
+                    limits.margin as f64 / 1e9,
+                    limits.available.map_or("?".into(), |a| format!("{:.2}", a as f64 / 1e9))
                 )),
-                Some(gone) => {
-                    for old in self.parked.drain(..gone) {
+                Some(Leaving { before, all }) => {
+                    for old in self.parked.drain(..before) {
                         said.push(format!("the one parked with {} tokens leaves for RAM", old.held.len()));
                     }
-                    let live = self.set_aside(chat);
-                    match self.m.park(kept) {
+                    match self.m.park(kept, need) {
                         Some(parked) => {
+                            for old in self.parked.drain(..all - before) {
+                                said.push(format!("the one parked with {} tokens leaves", old.held.len()));
+                            }
                             said.push(format!("the context's {} tokens parked ({:.2} GB)", self.held.len(), parked.bytes as f64 / 1e9));
+                            let live = self.set_aside(chat);
                             self.parked.push(Slot { held: self.held.clone(), turns: self.turns.clone(), pictured: self.pictured.clone(), parked, used: Instant::now(), live });
                         }
-                        None => said.push(format!("the context's {} tokens are not parked: no RAM for {:.2} GB", self.held.len(), need as f64 / 1e9)),
+                        None => said.push(format!("the context's {} tokens are not parked: no RAM for {:.2} GB", self.held.len(), need.bytes as f64 / 1e9)),
                     }
                 }
             }
@@ -281,30 +308,94 @@ impl Server {
     /// The model's own turn for message `m` after `before`: the context's, a parked conversation's or a chat's kept on the
     /// drive (`repeats::own`), so that a request of any of them renders as the context would have it.
     pub(super) fn own_turn(&self, before: &[u32], m: &conversation::Message) -> Option<Vec<u32>> {
-        let parked = || self.parked.iter().find_map(|s| super::repeats::own(&s.turns, &s.held, before, m));
-        super::repeats::own(&self.turns, &self.held, before, m).or_else(parked).or_else(|| self.shelf.as_ref()?.own(before, m))
+        let own = |turns: &[Turn], held: &[u32]| super::repeats::own_of(self.format.parts(), turns, held, before, m);
+        let parked = || self.parked.iter().find_map(|s| own(&s.turns, &s.held));
+        own(&self.turns, &self.held).or_else(parked).or_else(|| self.shelf.as_ref()?.own(before, m))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{best, common, holds, off, plan, room, Plan, LEAST};
+    use super::super::scripted::{self, Script, Scripted};
+    use super::super::{Format, Server};
+    use super::{best, common, holds, off, plan, room, Leaving, Limits, Plan, LEAST};
+    use std::sync::{atomic::Ordering::Relaxed, Arc};
+
+    /// A server of the scripted model whose every slot (`slots`, two in the tests) holds a parked conversation of `bytes`, and whose
+    /// context holds a third; the prompt that comes next shares nothing with any of them.
+    fn full(bytes: u64) -> (Server, Arc<Script>, Vec<u32>) {
+        let (script, g) = (Arc::new(Script::default()), scripted::head_of(Format::Qwen));
+        let mut server = Server::new(Box::new(Scripted::new(&g, 100_000, script.clone())), &g, Format::Qwen, "scripted".into());
+        script.parks.store(bytes, Relaxed);
+        for n in 0..3u32 {
+            server.switch(&talk(n), &[], None).unwrap();
+            server.m.rewind(0);
+            server.m.batch(&talk(n)).unwrap();
+            server.held = talk(n);
+        }
+        assert_eq!(first(&server), [0, 1], "both slots taken");
+        (server, script, talk(3))
+    }
+
+    /// A conversation of its own from its first token on, of LEAST tokens and `n`.
+    fn talk(n: u32) -> Vec<u32> {
+        vec![n; LEAST + n as usize]
+    }
+
+    /// Which conversations (`talk`) are parked, in their order.
+    fn first(server: &Server) -> Vec<u32> {
+        server.parked.iter().map(|p| p.held[0]).collect()
+    }
+
+    /// With every slot taken the oldest conversation left before the engine asked whether the context fits at all: one that did not
+    /// was not parked, and the oldest was lost for nothing.
+    #[test]
+    fn a_context_too_large_to_park_leaves_the_parked_as_they_are() {
+        let (mut server, script, prompt) = full(1000);
+        script.parks.store(1 << 40, Relaxed);
+        let said = server.switch(&prompt, &[], None).unwrap().unwrap();
+        assert!(said.contains("are not parked") && !said.contains("leaves"), "{said}");
+        assert_eq!(first(&server), [0, 1]);
+        // One that fits takes the oldest's slot.
+        script.parks.store(1000, Relaxed);
+        let said = server.switch(&prompt, &[], None).unwrap().unwrap();
+        assert!(said.contains("tokens parked"), "{said}");
+        assert_eq!(first(&server), [1, 2]);
+    }
+
+    /// A park that finds no RAM after all, though there seemed enough: whoever would have left only for the slot stays.
+    #[test]
+    fn a_park_that_finds_no_ram_leaves_the_parked_as_they_are() {
+        let (mut server, script, prompt) = full(1000);
+        script.no_ram.store(true, Relaxed);
+        let said = server.switch(&prompt, &[], None).unwrap().unwrap();
+        assert!(said.contains("no RAM"), "{said}");
+        assert_eq!(first(&server), [0, 1]);
+    }
 
     #[test]
     fn a_park_never_passes_the_cap_or_the_free_ram() {
         let gb = 1_000_000_000u64;
+        let to = |slots: usize, available: Option<u64>| Limits { slots, cap: 8 * gb, available, margin: gb };
+        let leaving = |before: usize, all: usize| Some(Leaving { before, all });
         // Room enough: nothing leaves.
-        assert_eq!(room(&[2 * gb], gb, 8 * gb, Some(10 * gb), gb), Some(0));
-        // Past the cap: the oldest leaves first, as many as it takes.
-        assert_eq!(room(&[3 * gb, 3 * gb], 3 * gb, 8 * gb, Some(20 * gb), gb), Some(1));
-        // Short of free RAM: leaving gives its bytes back (0.6 GB free, as the served session had).
-        assert_eq!(room(&[2 * gb, 2 * gb], 2 * gb, 8 * gb, Some(600_000_000), gb), Some(2));
-        // Never enough, even with all gone: not parked.
-        assert_eq!(room(&[], 2 * gb, 8 * gb, Some(600_000_000), gb), None);
-        assert_eq!(room(&[gb], 9 * gb, 8 * gb, None, gb), None);
-        // A cap of 0 parks nothing; free RAM unknown: the cap alone.
-        assert_eq!(room(&[], 1, 0, None, gb), None);
-        assert_eq!(room(&[], gb, 8 * gb, None, gb), Some(0));
+        assert_eq!(room(&[2 * gb], gb, to(2, Some(10 * gb))), leaving(0, 0));
+        // Past the cap: the oldest leaves first, as many as it takes, and once the copy is there where the RAM has room for both.
+        assert_eq!(room(&[3 * gb, 3 * gb], 3 * gb, to(3, Some(20 * gb))), leaving(0, 1));
+        // The slots taken: the same.
+        assert_eq!(room(&[gb, gb], gb, to(2, Some(20 * gb))), leaving(0, 1));
+        // Short of free RAM: leaving gives its bytes back (0.6 GB free, as the served session had), which the copy needs.
+        assert_eq!(room(&[2 * gb, 2 * gb], 2 * gb, to(3, Some(600_000_000))), leaving(2, 2));
+        // One leaves for the RAM and another for its slot.
+        assert_eq!(room(&[2 * gb, gb, gb], gb, to(2, Some(gb))), leaving(1, 2));
+        // Never enough, even with all gone: not parked, whatever the slots.
+        assert_eq!(room(&[], 2 * gb, to(2, Some(600_000_000))), None);
+        assert_eq!(room(&[gb], 9 * gb, to(2, None)), None);
+        assert_eq!(room(&[gb, gb], 9 * gb, to(2, Some(20 * gb))), None);
+        // A cap of 0 parks nothing; free RAM unknown: the cap and the slots alone, and all that leave do so first.
+        assert_eq!(room(&[], 1, Limits { cap: 0, ..to(2, None) }), None);
+        assert_eq!(room(&[], gb, to(2, None)), leaving(0, 0));
+        assert_eq!(room(&[gb, gb], gb, to(2, None)), leaving(1, 1));
     }
 
     #[test]

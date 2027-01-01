@@ -22,6 +22,9 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The moves' leavers put back into RAM with ordinary stores | measured | kept in part | 47.2 us an expert for 44.9 | — |
 | A deeper line of reads for a short prompt's pieces | priced | not built | could not take 15% off a short read | — |
 | Counting an expert as held only from the second token after its read | measured | lost | 0.4 to 1.8 points more picks were stood in for | — |
+| `READERS=16` in place of `8` on Flash-Next (`CT2000P3PSSD8`, ABBA) | measured | split (prefill +9.1%, decode −1.8%) | drive `3.21`/`3.28` → `3.62`/`3.61 GB/s`, prompt `101.85`/`102.64` → `111.24`/`111.77 tok/s`, decode `15.71`/`15.69` → `15.64`/`15.20 tok/s` (`already taken` `12.3k` → `19.5k`) | 2026-12-31 |
+| Streaming `gate`+`up` ahead of `down` on arriving SSD experts (`KEYHOLE_STREAM_SSD=2`) | measured | no gain vs whole-expert streaming | `17.88 tok/s` for `17.92` (`STREAM=1`, `--vram-gb 6.0`) | 2026-12-31 |
+| `io_uring` from one thread in place of a thread a read, in `ssdprobe` on Linux | measured | too small | reads of 0.92 MB: `2.69 GB/s` for `2.71` with 8 in flight, `3.02` for `3.08` with 16; of 1.20 MB: `3.13` for `3.07`, `3.20` for `3.09` | 2026-12-31 |
 
 ### What RAM and VRAM hold
 
@@ -58,6 +61,9 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The moves' counts at two time scales; RAM keeping a copy of what moves into VRAM; four layers or all of them sharing a buffer | replayed | not built | no better at as many moves; 2 to 33% of the leavers found in RAM; 1 to 4 points fewer RAM experts than two layers | 2026-12-22 |
 | A layer's likely experts in RAM read into the processor's cache while the GPU computes the layer up to its picks, on UD-IQ4_XS | measured, built and left out | too small | with 2.6 RAM experts a layer, runs of 4 +0.2% and of 8 -1.1%; with 4.0, -1.2 and -1.9%, -2.9 and -2.2%; whole replies 231.96 to 236.97 tok/s for 233.01 to 238.58 | 2026-12-22 |
 | 12 of wgpu's encoders made at the load, where a written run's commands are recorded once | measured | not taken: 30 | 23 more experts in VRAM than with 30, and 98 MB of growth after the load for 58 | 2026-12-22 |
+| Drafting head experts and KV cache in host RAM over PCIe (`KEYHOLE_HEAD_HOST=1/all`) | measured | split (neutral at equal RAM / on ref PC; slower on 35B) | Flash-Next (`CT2000P3PSSD8`, +1.5 GB RAM): `18.25` → `19.05 tok/s` at 32k, `16.59` → `17.81` at 128k; equal RAM `18.18`; ref PC: same speed with +512 VRAM experts; Qwen4-35B-A3B ref PC: `262 tok/s` for `301` to `308` | 2026-12-31 |
+| Multi-position `touch_run` counting in `Store::worth` (`KEYHOLE_WORTH_RUN=1`) on Flash-Next | measured | no gain | `56.9` for `57.2` SSD picks/tok, `15.87` for `15.92 tok/s` (300 tokens) | 2026-12-31 |
+| `KEYHOLE_TRADES=shared` enabled on Flash-Next (`!late`) | measured | lost | `15.39 tok/s` for `15.92` (−3.3%, 300 tokens, `57.2` SSD picks/tok) | 2026-12-31 |
 
 ### Fewer bits
 
@@ -117,6 +123,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The model's own logits by a first look, with a proof of what it leaves out | counted | not built | along 1,280 of 2,048 directions the bound is 29 where the best and the 20th best token are 12 apart: no row ruled out | 2026-12-28 |
 | A draft step's small kernels merged | priced | not built | some 28 µs of a pass of 12.4 ms at best | 2026-12-28 |
 | A correction of the head's ten learned as a chat goes on | replayed | no gain | 73.07 to 73.51% of first drafts kept for 73.52% | 2026-12-24 |
+| Deep high-confidence drafts on SSD-bound Flash-Next (`--draft 7 --sure 0.7`, `KEYHOLE_DEEP=0.95/0.90`) | measured | lost | `17.19` and `17.10 tok/s` for `17.92` (`52.0` → `61.9` SSD picks/tok, +19%) | 2026-12-31 |
 
 ### The mode that never waits
 
@@ -202,6 +209,8 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | The head's long products with two columns of positions over one staged copy of the codes, in sixteen parts, or with the next quarter asked for ahead | measured | lost | 0.855 ms for 0.446; 0.749 for 0.621; 0.470 for 0.449 | 2026-12-24 |
 | IQ4_XS's levels two at a time from a table of 256 pairs | measured | no gain | gate 0.848 ms for 0.831 in a piece of 1,024; with the additions in one operation 1.072 | 2026-12-24 |
 | Q5_K's codes made floats as the bytes they lie in | measured | no gain | gate 0.986 ms for 0.971 in a piece of 1,024, 0.942 for 0.953 with the additions in one operation | 2026-12-24 |
+| In 16 bits, the experts' gate and up in subgroups of 32 threads, or in columns of 64 pairs | measured | no gain | 1,948 and 2,126 us a layer's experts for 1,946 | 2026-12-31 |
+| In 16 bits, the mixers' two products in other forms | measured | lost | down 10.4, 11.3, 12.5 and 13.6 us a position for 9.5; up 9.7, 11.0 and 14.0 for 9.1 | 2026-12-31 |
 
 ### Small things on the GPU
 
@@ -285,6 +294,11 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | Weights in memory the card's second-level cache does not keep | measured | no gain | 559 GB/s for 550 over 160 MB, 484 for 1,275 over 16 MB | 2026-12-28 |
 | A pass's attention with its queries in scalar registers and its values asked for in a stream | measured | too small | the kernels 4 to 28% shorter, the same four texts +0.8, -0.2, -0.9 and 0.0% | 2026-12-24 |
 | A second queue that reads the next layer's weights into the card's cache beside a written token's kernels | measured in kbench | lost | 52.5, 55.7, 48.3 and 47.2 us a layer with 16, 40, 80 and 160 workgroups for 47.7 | 2026-12-29 |
+| A layer's kernels as a few whose workgroups stay and wait for each other by words in VRAM, with no barrier between them | measured on a layer alone | no gain | 133.1 us a layer up to the picks for 132.2; 20% less on a stand-in of eight norms and a product | 2026-12-31 |
+| The VRAM experts as two crews of workgroups that stay, `down` begun position by position | measured on a layer alone | lost | 103 to 153 us a layer for 83 at 4 positions | 2026-12-31 |
+| The experts' down weights read ahead beside gate and up, two loads at once | measured on a layer alone | lost | 86.7 to 144 us a layer for 83.2 at 4 positions, 32.6 to 47.6 for 33.3 at one | 2026-12-31 |
+| Workgroups that take several tiles of rows in turn | measured | too small | the linear layers' input by three tiles 0.03 to 0.06 ms less a pass of 1, 3 and 4 positions and 0.5 more at 6, the output matrix by two 0.03 to 0.04 less at 3 and 4 | 2026-12-31 |
+| A pass in two halves, the second half a layer behind the first, one's large products beside the other's small kernels | reckoned from measured kernels | not built | some 235 us a layer for 223 at 4 positions | 2026-12-31 |
 | The experts' down weights read ahead beside gate and up | measured in kbench | no gain | 82.1 to 89.6 us a layer for 79.9 and 81.5 at 4 positions | 2026-12-29 |
 
 ### A step's commands and a prompt's trades
@@ -350,6 +364,8 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | A run that finds every block in the cache stopping its slots' choice there | measured | too small | 92.0 us for 144.2 over ten layers, where a run seldom misses none | 2026-12-11 |
 | A cache of half the size, for 360 more experts in VRAM, on UD-Q5_K_M | measured, a real session too | no gain: off again | a drawn chat's passes 1.5% shorter at 106,000 positions and 3% at 138,000; a reply that copies its context 5.5% faster at 85,354 and 5.1% at 150,000; a real session's passes 0.4 to 4.2% longer from 40,960 to 81,920 and 1.5 to 5.7% shorter past them | 2026-12-13 |
 | The buffers sized for the whole context grown with it | measured by emulation | too small on a drawn chat; overturned on a reply that copies its context | 270 more experts: a drawn chat's passes inside the spread of the runs without; the copied reply 200.20 tok/s for 183.21 | 2026-12-13 |
+| Old keys and values in RAM at a context of 131,072 too, where they are held in 32 bits | measured | no gain | 356.48 and 367.07 tok/s written for 360.26 at 85,354 positions, the prompt read at 2,276 and 1,998 for 2,323 | 2026-12-31 |
+| Reducing `KEYHOLE_KVRAM`'s RAM pool below `pool_slots` (`ctx.div_ceil(4).saturating_sub(slots).max(slots)`) | measured and priced | cannot reduce | at 262,144 positions `pool` is `45,056` blocks (7.38 GB, all needed past `cap()`); at 131,072 `.max(slots)` keeps `20,480` blocks (3.36 GB) for `STAGE`/`UNSTAGE` on `back()`; on Linux `VmRSS` was 11.18 GiB (131k) and 11.13 GiB (262k) with 0 MiB faulted into RSS at load | 2026-12-30 |
 
 ### A pass's commands and the CPU's pool
 
@@ -372,6 +388,11 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | The cache warm-up in every run on the files in 4 or 5 bits | measured | no gain behind the experts; beside them, where a layer waits, kept since 2026-12-24 | 168.66 tok/s against 168.72 by the CPU's share | 2026-12-13 |
 | The pinned pool (`KEYHOLE_POOL_PIN=1`) by default, after the shared wake-ups | measured, a real session too | no gain beside the app: off again | UD-Q5_K_M written 1.3 and 2.3% more, its long read 2% less within a 7% spread; on a reply that copies its context at 85,354 positions 192.72 tok/s for 187.8, UD-IQ4_XS 268.33 for 260.61; in a real session an expert 43.1 us for 43.4 and a call 18 us for 22: under 1% | 2026-12-13 |
 | The pool's wake-ups shared, alone, outside the engine | measured | no gain there; kept, as it gains in the engine | a call of one 68.5 us for 64.1 | 2026-12-13 |
+| The pool's counts of tasks left and done on cache lines of their own ([the record](#the-cpu-pools-fixed-cost-on-a-ryzen-9-5900x-under-linux-2026-12-30)) | measured | no gain | 2,000 tokens at 228.5 tok/s for 230.3, pinned 235.3 for 233.5 | 2026-12-30 |
+| Each expert's count of chunks done on a cache line of its own | measured | no gain | 180.2 tok/s for 179.1, pinned 187.8 for 188.7 | 2026-12-30 |
+| A task taken by one subtraction for a compare-and-swap loop | measured | too small; outside the engine a call of 40 tasks took 63 us for 82 to 92 | 2,000 tokens at 224.4 tok/s for 223.3, six runs each, 221.3 to 226.4; pinned 231.1 for 232.6 | 2026-12-30 |
+| `taken()` of a K-quant call once its last task is taken, not once the call is done | measured where nothing listens to it | no gain on an RX 9070 XT; not measured on a card with the cache warm-up | 187.3 tok/s for 186.6 | 2026-12-30 |
+| Pages of 2 MB asked for the experts' RAM on Linux | measured | no gain, a longer load | 181.1 tok/s for 179.8, the load 12.2 to 12.7 s for 10.2 to 10.8 | 2026-12-30 |
 | The GPU's share of a written pass's RAM experts, fetched by the copy engine (built and taken out) | measured | no gain | the same 1,100 tokens 182.27 and 185.81 tok/s with it, 182.24 and 187.20 without | 2026-12-13 |
 | The moves kept out of the CPU's expert window | measured | not built | the CPU's experts some 2.5% slower beside the moves: at most 0.3 ms of a pass of 8 of 38.0 | 2026-12-13 |
 | A written pass's commands recorded once and played again | measured, in real chats too | lost: 2.4 to 2.6% faster, but it had the GPU reset in long chats; since 2026-12-24 the same list is recorded anew for every pass, and kept | four chats past 81,920 positions died after 400 to 4,702 passes; one without it went on for 34,387, one with the list recorded anew for 20,065 | 2026-12-22, 2026-12-24 |
@@ -447,6 +468,7 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | The commands behind a stage of a long run made while its picks are waited for, not at the stage's end | measured | no gain | 981 tok/s for 1,014 and 1,024 on 1,060 tokens, though the card stood still for 1.3 ms a stage there | 2026-12-26 |
 | Experts that leave VRAM before a prompt put back in place in RAM by all threads in place of one | measured | no gain alone; built the next day beside the card's copies and with stores past the caches | 127 of them in 50.5 ms for 52 to 53.6; with their pages brought in by all threads too, 379 in 128 and 129 ms for 136 and 154; as built 385 in 73 for 125 ([reading.md](../results/reading.md#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27)) | 2026-12-26 |
 | A page looked at drawn at seven eighths, 1,000 picture tokens for 1,334 | measured | not taken | 16 of 576 small numbers written down wrong for 8; a picture encoded in 2.1 s for 3.15 | 2026-12-26 |
+| Weights read ahead with two loads at once a thread in place of eight, beside single positions, and in passes of up to 4 too, on IQ3_XXS | measured | no gain | 139.6 and 138.0 tok/s for 140.9, one run each | 2026-12-31 |
 | The same attention kernels for rounds of few rows as for rounds of 64 | measured | not taken | 61.7 us for 33.1 at one row, 106.8 for 121.1 at 32 | 2026-12-26 |
 | Two or more rows of the attention's scores a thread, or two keys | measured | no gain | 60.7 to 78 us a round for 65.4; 70 with two keys | 2026-12-26 |
 | A picture's attention one head at a time, its shares through workgroup memory, or its scores with a thread a key over keys as they lie | measured | lost | 34.2 ms a block for 28.1; 13.7 for 10.9; 63 to 101 for 8.2 | 2026-12-26 |
@@ -472,6 +494,59 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | In 16 bits, an expert's second matrix by two subgroups a workgroup, each with half of its columns | measured | lost | 2,875 and 2,867 tok/s for 2,952 and 2,947 on 16,384 tokens | 2026-12-29 |
 | In 16 bits, four or six groups of experts with hidden values of their own in place of two | measured | no gain | 2,957 and 2,953 tok/s for 2,958; with one 2,924 | 2026-12-29 |
 | In 16 bits, a kernel of the mixer between an expert's two | measured | too small | 3,050 and 3,037 tok/s for 3,029 and 3,022 | 2026-12-29 |
+| Exact mode's products over 64 positions with their inputs by tiles of 8 positions | measured | lost | 17 to 133% slower by product, 4,510 ms for 3,296 over 38 of them | 2026-12-31 |
+| In 16 bits, room for three times the pairs in a helping of experts in place of twice | measured | not taken | 2.8% faster for 2.0%, for half as much VRAM again | 2026-12-31 |
+| The processor's share of an expert in smaller tasks, 32 to 256 rows of its first matrix in place of 344 | measured | no gain | 41.3 to 44.9 us an expert for 40.9 and 43.5 (IQ3_XXS, three a call) | 2027-01-01 |
+| The pool's threads held to the cores (`KEYHOLE_POOL_PIN=1`), on IQ3_XXS | measured | no gain | 7.86, 10.06, 11.60 and 13.43 ms a pass of 1 to 4 tokens for 7.88, 10.05, 11.57 and 13.31, though a call of three experts alone is 6 to 10% shorter | 2027-01-01 |
+| The head's drafts at lower floors, now that a pass costs 7.9 to 13.3 ms | measured | no gain | 174.7, 174.4, 174.4 and 172.8 tok/s with 0.6 and 0.5 in place of 0.75, for 176.1 and 175.6; the same 2,000 tokens | 2027-01-01 |
+| A pass in two halves, one on the card while the processor has the other | reckoned from measured passes | not built | two halves of 2 tokens take the card 13.4 ms, a pass of 4 as it is 13.3: the fixed weights would be read twice | 2027-01-01 |
+| One or two of a stage's experts in RAM computed by the card over its link, beside the processor's | its upper bound measured | not built | with one of three and two of six left out for nothing 9.92, 11.32 and 12.96 ms a pass of 2, 3 and 4 tokens for 10.08, 11.60 and 13.36: the card's own experts are not done much sooner | 2027-01-01 |
+| Written tokens in 16 bits on the matrix units, as Muse Glimmer's | priced | not built | its runs have 1 to 4 positions, and there the units are slower: 23.5, 23.7 and 24.1 ms of Muse Glimmer for 21.9, 22.6 and 24.2 exactly at 1, 2 and 4 | 2027-01-01 |
+
+### Muse Glimmer
+
+| Idea | How judged | Verdict | The number that decided it | When |
+|---|---|---|---|---|
+| Guesses that are seen to be wrong half way through a run left out of the rest of it | simulated | no gain | +5.0% tok/s if every wrong one were seen, +0.3 to -3.2% with 40 to 80% of them seen and 1 to 3% of the right ones lost | 2026-12-31 |
+| The draft model's guesses drawn with the numbers that the sampler will draw with | measured | lost | 115.5 tok/s for 117.0 on a program, 64.3 for 66.9 on prose | 2026-12-30 |
+| The next products' weights read ahead beside the small kernels | measured | lost | 31.6 ms a run for 31.1 with little of them, 32.1 to 32.3 with much | 2026-12-30 |
+| The draft model over a part of the vocabulary | counted | not built | 9.7% of the tokens it writes are above number 65,536, 2.9% above 131,072 | 2026-12-30 |
+| More guesses, and more of them run, where a part of the model lies in RAM | measured | taken out | 75.9 tok/s for 74.2 with 5 blocks there, 24.2 for 24.3 with 29 | 2026-12-30 |
+| Two rows a workgroup in the attention | measured | lost | 62.4 to 64.2 us for 59.3 at 8 rows, 98.9 to 102.6 for 96.1 at 16 | 2026-12-30 |
+| Larger groups of threads for a product, 8 slabs in place of 4 | measured | no gain | 117.9 to 121.0 us for 119.4 to 120.6 at 8 positions, 332.5 for 325.5 at 32 | 2026-12-30 |
+| A product's inputs as [column][position] | measured | lost | 1.7 times as slow | 2026-12-30 |
+| A prompt in runs of 1,024 positions with products in floats | measured | replaced | 5 to 7 T multiply-adds a second for 10 to 11 in runs of 16 | 2026-12-30 |
+| Exact prompts in runs of 32 positions in place of 16 | measured | no gain | 338.6 tok/s for 341.7; kept, for Faster reading needs them | 2026-12-30 |
+| Faster reading in runs of 64 positions | measured | lost | 6.2 us a position for 6.0 in IQ3_XXS; 764 us a product in IQ2_S, for 224.5 at half as many | 2026-12-30 |
+| Faster reading's bytes scaled by a power of two | measured in the lab | not taken | a KL of 4.46e-3 for 2.27e-3 with the greatest of each 32 inputs at 127 | 2026-12-30 |
+| The draft model's part of a prompt in the main model's submission | measured | taken out | 541 tok/s for 539.5 | 2026-12-30 |
+| Exact mode's products on the card's matrix units | priced | not built | 47.7 T products of bytes a second at their best, as much as the shader's own operation; a quarter more at best with two of them a weight | 2026-12-31 |
+| In 16 bits on the units, a weight made ready once for 128 positions of a subgroup | measured | lost | 9.2 and 9.3 T multiply-adds a second for 33.8 and 32.5 at 64 | 2026-12-31 |
+| In 16 bits on the units, runs longer than the attention's groups fill the card (384, 448, 512 for 320) | measured | no gain | 897, 921 and 890 tok/s behind 60,000 tokens for 910 | 2026-12-31 |
+| Tokens copied from the context in place of the draft model's guesses | measured | no gain | 135.2 tok/s for 134.5 on an edit of a file 3,000 tokens back, 197 runs for 197; never taken on new code | 2026-12-31 |
+| The attention in subgroups of 32 threads in place of 64 | measured | lost | 60.2 us for 59.4 at 8 rows, 197 for 172 at 32 | 2026-12-31 |
+| The next guesses weighed by the sampler's known numbers: how many to run, and which candidate | simulated | no gain | 107.4 tok/s for 106.6 on code, 73.4 for 73.7 on prose | 2026-12-31 |
+| What the main model said behind a wrong guess, and what followed the same tokens before, as hints for the next guesses | simulated | no gain | +0.4% and +0.7% tok/s, 0.0% together | 2026-12-31 |
+| The guesses that the draft model has left where all that were run are right, run without a new draft | simulated | lost | -5.2% tok/s, -0.9 to -2.7% with a margin | 2026-12-31 |
+| The draft model over the vocabulary's first part and the tokens that the text had before | simulated | lost | -0.1% tok/s with 131,072 rows, -1.5% with 101,120, -5.0% with 32,768 | 2026-12-31 |
+| The draft model's likeliest tokens by a first look along 768 learned directions | judged on recorded rows | not built | 1.25 ms of a run's 35 saved, and 1 to 2% of the guesses lost | 2026-12-31 |
+| The draft model's feed-forward part in 3 or 2 bits | measured | not taken | 109.9 and 107.9 tok/s for 109.2 over four replies | 2026-12-31 |
+| A large product by quarters of its rows, four times as many and shorter subgroups | measured | not taken | 290 us for 322 at 32 positions, but four times the sums to read again; 140 for 121 at 8 | 2026-12-31 |
+| A product's running sums in memory in place of registers | measured | lost | 149 us for 120 at 8 positions, 347 for 328 at 32 | 2026-12-31 |
+| A product's subgroups of 32 threads | measured | lost | 15 to 35% slower | 2026-12-31 |
+| Fewer of a product's groups at once | measured | lost | 113 to 119 us for 108 at 8 positions in IQ2_S | 2026-12-31 |
+| The feed-forward part overlapped: three chunks of it that wait for each other by events | measured | lost | 31.0 ms a run of 8 for 28.8, 47.3 for 41.0 of 16, prompts at 358 tok/s for 402 | 2026-12-31 |
+| In 16 bits on the units, a written run with only as many guesses as pay | measured | lost | 4.5% fewer tokens a second over seven replies than with all 15 every time | 2027-01-01 |
+| In 16 bits, 31 guesses a run in place of 15 | simulated | lost | 7 to 9% more tokens for 26% more time | 2027-01-01 |
+| In 16 bits, guesses drawn by the draft model's own odds and kept by rejection, as a tree | simulated | too small | +1.5% tokens a run, 0 to 4% by the text, and another text for the same seed | 2027-01-01 |
+| A guess's odds by how far it stands from the last right token as well | simulated | no gain | +0.2% tok/s on top of the +0.5% that six candidates a place bring | 2027-01-01 |
+| In 16 bits, a packing's table as ready floats, so that a weight needs no arithmetic | measured | no gain | 109.0 us for 110 with the weights from memory (72 for 85.9 from the cache), for twice the workgroup memory | 2027-01-01 |
+| In 16 bits, the smaller matrices cut into 16 parts a row in place of 8 | measured | lost | 25.48 ms a run of 16 for 25.24 | 2027-01-01 |
+| In 16 bits, the next weights read ahead beside the attention, or a matrix's first ones before its table is filled | measured | no gain | 25.73 to 25.96 ms a run for 25.74; 110.4 us a product for 110.7 | 2027-01-01 |
+| In 16 bits, the attention beside the products of the keys, values and the gate | measured | no gain | 25.59 and 25.64 ms a run for 25.66 and 25.70 | 2027-01-01 |
+| In 16 bits, the attention's keys and values asked for 4 or 8 steps ahead | measured | no gain | 80.4 and 88.3 us for 80.4 | 2027-01-01 |
+| In 16 bits, the rows of right guesses moved to their places with the next run's commands, not in a submission of their own | measured | no gain | 32.13 to 32.19 ms from run to run in three ways | 2027-01-01 |
+| The draft model left out while a long prompt is read, and given its part at the end | measured | too small | 0.05 s of 14.9 for 16,384 tokens | 2027-01-01 |
 
 ## Index by area
 
@@ -495,6 +570,7 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - [Tuning a card's kernel shapes](#tuning-a-cards-kernel-shapes): Q5_K's batch product as built on the RX 7900 GRE; the verdict's runs timed as they come after a change of set; the bits compared from the first run after the timed session; the verdict's pieces read once each, at their own depths; every piece read by the three arms.
 - [On an RX 9070 XT and a Ryzen 9 5900X](#on-an-rx-9070-xt-and-a-ryzen-9-5900x): the CPU's pool on fewer threads; UD-IQ4_XS's experts by expert on RDNA4's matrix units; the scratch from RAM at the default load; the scratch's own room in VRAM.
 - [NemoChonk-Nano](#nemochonk-nano): passes of six tokens; joint products in longer runs; the IQ packings' grids in workgroup memory; reading ahead by what a token picked before; the processor's cache filled ahead; an expert's reads in other pieces; the picks handed over without a barrier; products for a few positions at once; more trades a pass; trades between a prompt's short pieces; the drafting head's experts in VRAM and lower floors for its drafts; a picture's attention laid out otherwise, one head at a time, or through workgroup memory; long products on the matrix units in halves of 16 bits; experts whose weights are decoded once for 64 positions; experts laid out, or read, before their stage's picks are known; an expert's first matrix in whole numbers first; the few logits found by the processor; sixteen trades a pass; the first draft step in the pass's submission, or on a guess; an expert's last matrix without its zeros in short runs; a second set of places for a long run's experts.
+- [Muse Glimmer](#muse-glimmer): guesses by the sampler's own numbers; four ideas for better guesses; a first look over the vocabulary; the draft model in fewer bits; other shapes of a product; the feed-forward part overlapped; weights read ahead; the draft model over fewer tokens; more guesses where a part of the model lies in RAM; two rows a workgroup in the attention; larger groups of threads; inputs by columns; prompts in runs of 1,024, of 32 and of 64; Faster reading's bytes by powers of two; the draft model's part of a prompt in one submission; the matrix units; tokens copied from the context; the attention in subgroups of 32 threads.
 
 ## Reading from the drive
 
@@ -538,6 +614,28 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   waited 4.71 ms instead of 4.76, and 0.4 to 1.8 points more picks were stood in for: the router
   wanted the expert again a token later, and it was still on its way. From the fourth token it was
   worse on every count. (`results/archive/placement-history.md`, "Two trials outside the store".)
+- **`READERS=16` in place of `8` on Flash-Next** (measured, 2026-12-31, Linux, `CT2000P3PSSD8` / Btrfs,
+  `Qwen3.8-Flash-Next-IQ4_NL`, `qwen-code-prompt.bin`, `--vram-gb 11 --ram-gb 14 --ctx 32768 --tokens 64`,
+  `KEYHOLE_TIMES=1`, ABBA order `r8, r16, r16, r8`, all 4 runs wrote identical tokens).
+  `READERS=16` raised drive throughput from 3.21/3.28 to 3.62/3.61 GB/s (+11.4%) and sped up the 1,354-token
+  prompt from 101.85/102.64 to 111.24/111.77 tok/s (+9.1%, SSD wait 7.0/6.9 → 6.1/6.1 ms a token).
+  However, decode slowed slightly from 15.71/15.69 to 15.64/15.20 tok/s (−1.8%; SSD wait 44.59/44.84 →
+  44.70/46.73 ms a token, `asking the store` 0.42/0.41 → 0.60/0.60 ms), because reads already taken by a
+  thread before `hurry` rose from 12,343/12,320 to 19,559/19,547 (+58.6%). Reverted `READERS` to 8 so
+  decode does not regress; depth 16 would only help if confined to prompt reads where urgent waits do not
+  compete with read-ahead. Not checked on the reference PC's NVMe.
+- **Streaming `gate`+`up` ahead of `down` on arriving SSD experts (`KEYHOLE_STREAM_SSD=2`)** (measured, 2026-12-31,
+  Linux, `CT2000P3PSSD8` / Btrfs, RX 7900 GRE / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL,
+  `--vram-gb 6.0 --tokens 128`, exact mode, bit-identical). Computing `gate` and `up` as soon as both matrices
+  arrived while waiting for `down` gave 17.88 tok/s for 17.92 tok/s with whole-expert streaming (`STREAM=1`).
+  `down` alone takes roughly 40 µs on CPU, which does not pay for the extra thread-pool wake-up per expert. Not kept.
+- **`io_uring` from one thread in place of a thread for each read, on Linux** (measured in `ssdprobe`, 2026-12-31, Linux 7.4,
+  Ryzen 7 9700X, `CT2000P3PSSD8` / Btrfs, phases of 6 s in turns; the code is in
+  [pull request #114](https://github.com/iTroy0/Keyhole/pull/114), which was not merged). Flash-Next's matrices of 0.92 MB came at
+  2.69 GB/s for the threads' 2.71 with 8 reads in flight, and at 3.02 for 3.08 with 16. NemoChonk-Nano's of 1.20 MB (IQ2_S) came at
+  3.13 for 3.07 with 8, without the threads' first pass, whose rate rose from 1.33 to 3.10 while it ran, and at 3.20 for 3.09 with 16.
+  Too little to change the engine's readers for. Not checked: a drive of 5 GB/s and more, another file system, and what
+  either way takes of the processor.
 
 ## What RAM and VRAM hold
 
@@ -756,6 +854,27 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   "A written pass, on the CPU, on the GPU and in the app's window"), so the load makes 30 for 110. With 12, VRAM held
   23 more experts than with 30, but over a served session (reads of 31,227 and 75,228 tokens, a reply of 1,500, a new
   conversation) the engine's VRAM grew by 98 MB after the load, for 58 with 30 in that build. 30 kept.
+- **Drafting head experts and KV cache in host RAM over PCIe (`KEYHOLE_HEAD_HOST=1/all`)** (measured, 2026-12-31,
+  Linux, `CT2000P3PSSD8` / Btrfs, RX 7900 GRE 16 GB / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL
+  + MTP, `--tokens 128`, over `KEYHOLE_HALVES=0` and `KEYHOLE_HEAD_LIST`, exact mode, bit-identical). Moving the
+  drafting head's experts (1,415.6 MB) and, with `all`, its KV cache (`cache_k`/`cache_v`: 134 MB at 32k, 537 MB at
+  128k) into host-mapped RAM freed VRAM for the main model's shared pool. On the slow-NVMe Linux machine:
+  `KEYHOLE_HEAD_HOST=1` at `--ctx 32768 --ram-gb 14` moved +506 experts into VRAM (2,397 → 2,902), cut SSD picks
+  by 9.0% (49.9 → 45.4/tok), and raised decode from 18.25 to 19.05 tok/s (+4.4%, 6 bit-identical runs); an equal
+  total-RAM control (`--ram-gb 12.6`) ran at 18.18 tok/s, so the gain only appears with ~1.5 GB extra host RAM.
+  `KEYHOLE_HEAD_HOST=all` at `--ctx 131072 --ram-gb 13` freed 1,952.5 MB (+603 VRAM experts, 2,228 → 2,831, VRAM
+  hit rate 62.6% → 67.7%), cut SSD picks by 10.7% (55.1 → 49.2/tok) and 4-position passes by 12.0 ms (224.8 →
+  212.8 ms), and raised decode from 16.59 to 17.81 tok/s (+7.32%, 4 bit-identical runs). On the reference PC
+  (PR #100 review), Flash-Next gained 512 VRAM experts but wrote at the same speed, and Qwen4-35B-A3B ran slower
+  (262 tok/s instead of 301 to 308). Not kept as a switch.
+- **Multi-position `touch_run` counting in `Store::worth` (`KEYHOLE_WORTH_RUN=1`) on Flash-Next** (measured,
+  2026-12-31, Linux, `CT2000P3PSSD8`, RX 7900 GRE / RADV, 300 tokens, bit-identical). Counting each expert's uses
+  across a pass rather than once gave 56.9 for 57.2 SSD picks/tok and 15.87 for 15.92 tok/s: the 400-token half-life
+  smooths out the difference between +1 and +4 over passes averaging 3.77 tokens.
+- **`KEYHOLE_TRADES=shared` enabled on Flash-Next (`!late`)** (measured, 2026-12-31, Linux, `CT2000P3PSSD8`,
+  RX 7900 GRE / RADV, 300 tokens, bit-identical). Enabling cross-layer shared trading without late moves slowed
+  decode from 15.92 to 15.39 tok/s (−3.3%), with the same 57.2 SSD picks/tok: the extra synchronous moves cost time
+  without lowering drive reads.
 
 ## Fewer bits
 
@@ -1130,6 +1249,11 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   the places, and where it differs it is right in 2.7%. *The refused draft itself a word later*: it is the text in 4.5% of the
   places, and the head gives it 4.9%. *A correction of the head's ten learned as the chat goes on*, by the token, the one before
   it and the two before it: 73.07 to 73.51% of first drafts kept for 73.52% without.
+- **Deep high-confidence drafts on SSD-bound Flash-Next** (measured, 2026-12-31, Linux, `CT2000P3PSSD8` / Btrfs,
+  RX 7900 GRE / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL, `--vram-gb 6.0 --tokens 128`).
+  Extending drafts to 7 with `--draft 7 --sure 0.4` dropped decode to 15.68 to 17.27 tok/s. Even raising the floor
+  sharply with `--draft 7 --sure 0.7 KEYHOLE_DEEP=0.95/0.90` lost against `17.92 tok/s` (`17.19` and `17.10 tok/s`),
+  as SSD picks climbed from 52.0 to 61.9/tok (+19%) whenever position 7 or 8 missed.
 
 ## The mode that never waits
 
@@ -1492,6 +1616,9 @@ One line an area; every entry is below, in the order listed. Overturned ones are
 - **A short piece's experts in other shapes** (measured, 2026-12-24, `KBENCH_COUNTS=24,48,96,165 kbench xmany`). AMD's shape 0.984,
   0.742, 0.568 and 0.503 us a pair; `4x1x1024/w16/alt2` 0.880, 0.738, 0.643 and 0.641, `8x1x1024/w16` and `16x1x1024/w16` with copies for
   2 to 4 pairs 1.035 to 1.162 at 24 positions and 0.670 to 0.709 at 165.
+- **Around Qwen4-35B-A3B's kernels in 16 bits** (measured, 2026-12-31, UD-IQ4_XS with `KEYHOLE_READ16=1`, 16,384 tokens in pieces of 1,280, `KEYHOLE_TIMES=2` and `3`; the record is [results/reading.md](../results/reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)). Subgroups of 32 threads, which help the products whose inputs lie by tiles, bring the
+  experts' gate and up nothing: their inputs are the positions' own rows, and 1,948 us a layer for 1,946 is no difference; in columns of 32 pairs 2,115, in columns of 64 with 64 threads 2,126. The mixers' products in every other form that was tried are slower than the ones they have (`KEYHOLE_READ16_MIXER`): the product down to 260 rows takes 9.5 us a position over all layers, and with 128 rows a
+  workgroup 10.4, with 128 rows and 128 positions 11.3, with 32 positions 12.5 and with 256 rows 13.6; the product up 9.1, and 9.7, 11.0 and 14.0 in the others.
 
 ## Small things on the GPU
 
@@ -2208,6 +2335,12 @@ kept"):
   turn at a context of 262,144 (UD-IQ4_XS on the RX 7900 GRE), the code reply took 235.12 tok/s before and 236.92 after, a file again 569.33 and 568.44, an
   edit 238.20 and 235.96, a chat 218.28 and 218.31: nothing over the runs' spread, so AMD's cards keep the shapes they have.
 
+- **One kernel for many** (measured, 2026-12-31, in a bench that is not kept: a layer's kernels as a written pass of UD-IQ4_XS lists them, on made-up numbers, 12 to 30 layers one behind the other on the RX 7900 GRE). Engines on data center cards write faster with a whole pass in one kernel,
+  whose workgroups stay and wait for each other by words in memory (AMD's for the MI355X, [Hazy Research's](https://hazyresearch.stanford.edu/blog/2025-05-27-no-bubbles) for the H100; for the experts alone [arXiv 2609.04244](https://arxiv.org/abs/2609.04244)). Here a layer's small kernels were merged by their text into two that stay,
+  the same words written: 133.1 us a layer up to the picks at 4 positions with 320 workgroups and 134.5 with 512, for 132.2 as they are, both without reads ahead; longer rests between the looks at a word changed nothing. On a stand-in, eight norms in a chain and a product over 17.3 MB, the same way took 38.3 us for 42.9, and 34.1 with the weights read ahead meanwhile:
+  a barrier costs little beside what a real small kernel waits for its own reads, and those want many workgroups at once, where few can stay. The experts' two kernels as crews that stay took 103 to 153 us for 83.
+- **Workgroups that take tiles in turn** (the same bench, and the engine by `KEYHOLE_TIMES=1`). Alone a layer took 119.4 us for 123.6 with three tiles a workgroup in the linear layers' input matrix and 119.9 with two in the shared expert's first product. In the engine the first brought 0.03 to 0.06 ms a pass of 1, 3 and 4 positions, nothing at 2, and cost 0.5 at 6 and 0.1 at 8
+  (five, six and eight tiles there cost as much or more); the second nothing, for it runs beside the picks; the output matrix by two tiles 0.03 to 0.04 at 3 and 4.
 - **A written token's weights read ahead** (measured, 2026-12-29, in benches that are not kept, UD-IQ4_XS's shapes on the RX 7900 GRE). The card's memory idles in some 40% of a pass, under small kernels that wait for one another, while the large products behind them run at the memory's rate. So their weights could be in the card's cache of 64 MB by then.
   *By a second queue*, the card's for compute alone, which follows the first and reads each layer's bytes: 40 layers of eight small kernels in a chain and a product over 17.3 MB took 47.7 us a layer without it and 52.5, 55.7, 48.3 and 47.2 with 16, 40, 80 and 160 workgroups that read. The product got some 8 us shorter and the chain as much longer: a barrier of the first queue takes some 3 us
   instead of 1 while another queue's reads are under way.
@@ -2537,6 +2670,23 @@ layer at a time and comes 18 to 22 ms after it where it came after 12 to 14:
   183.21 in one sitting, a pass of 8 in 36.9 ms for 40.3 with the GPU idle 8.65 for 10.99 and the layers up to their
   picks 10.47 for 10.61, the prompt read as fast: experts kept with no cache's misses to pay for them
   ([results/archive/long-context-history.md](../results/archive/long-context-history.md#a-real-session-on-the-half-cache-and-the-pinned-pool-no-gain-both-off-again-2026-12-13-later), "A real session on the half cache and the pinned pool").
+- **Old keys and values in RAM at a context of 131,072 too, where they are held in 32 bits** (`KEYHOLE_KVRAM=1`, measured, 2026-12-31). Up to that context the exact modes keep every position's keys and values in VRAM, in 32 bits, and
+  up to 3,120 of the experts there leave as it fills. The switch gives the same bits, so it was tried on UD-IQ4_XS with caches of 16,384 and 8,192 slots: 85,354 tokens read, then one text of 2,000 tokens written (`lab/copytext.py`, `--follow`),
+  each once on an RX 7900 GRE. VRAM served 89.0 and 92.5% of the picks for 86.2, but a block in 32 bits is twice as large to fetch: 356.48 and 367.07 tok/s written for 360.26, and the prompt read at 2,276 and 1,998 tok/s for 2,323. With the keys in 16 bits as well
+  (`KEYHOLE_KV16=1`, another output) the same text came at 443.83 and 442.66 with 8,192 slots, `--ram-gb 12` and `KEYHOLE_TRADES=back`. Command: `KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_REJECT=1 KEYHOLE_DEEP=0.9 KEYHOLE_SURE=0.5 KEYHOLE_SURE_DRAWN=0.5 KEYHOLE_FEW=1 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=32768
+  KEYHOLE_HEAD_SEEN=4096 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=card [KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=S] $E run $MUX $C4/warm-wiki-1200.bin deep.bin --tokens 0 --ctx 131072 --ram-gb 14 --batch 1024 --head $HEAD4Q --draft 8 --follow copy8.save` (`deep.bin` and `copy8.save` as in
+  [long-context-history.md](../results/archive/long-context-history.md#what-a-sessions-calls-cost-deep-in-a-context-and-a-reply-that-copies-its-context-2026-12-13)). Not checked: more than 85,354 positions, other files.
+- **Reducing `KEYHOLE_KVRAM`'s RAM pool below `pool_slots`** (measured and priced, 2026-12-30, Linux 7.4.0-6-cachyos, Ryzen 7 9700X,
+  RX 7900 GRE / RADV, `Qwen4-35B-A3B-UD-IQ3_XXS`, `KEYHOLE_KVRAM=1`). `engine/src/qwen4/kvram.rs:86-88` sets
+  `pool_slots(ctx, slots) = ctx.div_ceil(4).saturating_sub(slots).max(slots)`. At `--ctx 131072 --ram-gb 14` (`32,768` blocks,
+  `slots = 20,480`), `ctx/4 - slots = 12,288` blocks and `.max(slots)` keeps `20,480` blocks (`3.36 GB` reserved in `pools`),
+  giving `6,202` experts in RAM (`VmPeak`/`VmSize` `16,034.0 MiB`, `VmLck` `10,150.9 MiB`, `VmHWM`/`VmRSS` `11,184.1 MiB`).
+  At `--ctx 262144 --ram-gb 18` (`65,536` blocks), `ctx/4 - slots = 45,056 > slots`, so `.max(slots)` adds 0 blocks and the
+  `7.38 GB` pool is every block past the cache's `20,480` slots, giving `6,186` experts in RAM (`VmPeak`/`VmSize` `19,831.4 MiB`,
+  `VmLck` `10,124.7 MiB`, `VmHWM`/`VmRSS` `11,127.1 MiB`). On Linux `host_storage` pages are demand-faulted, so the pool adds
+  0 MiB to `VmRSS` at load; reducing `pool_slots` below `ctx/4 - slots` at 262k overflows `free` on a full-context run
+  (`resolve` underflows `state[8]`), and reducing it below `slots` at 131k breaks `back()` (`STAGE` moves up to `slots` cache
+  blocks into the pool before `UNSTAGE` restores `0..from`). Closed without modifying code.
 
 ## A pass's commands and the CPU's pool
 
@@ -2746,6 +2896,28 @@ each build against main in turn in one rig job (`results/archive/writing-history
   each), and with a task a thread it is kept: outside the engine a call of one then took 59.3 us, and the engine
   wrote 3.2 and 5.3% more on UD-Q5_K_M in two sittings ([results/writing.md](../results/writing.md#a-call-of-the-cpus-experts-its-wake-ups-shared-a-task-a-thread-nothing-allocated-2026-12-13)).
 
+<a id="the-cpu-pools-fixed-cost-on-a-ryzen-9-5900x-under-linux-2026-12-30"></a>
+- **The CPU pool's fixed cost on a Ryzen 9 5900X under Linux** (measured, 2026-12-30, five changes on `82be920`, none kept). The PC and the
+  command are those of `results/writing.md`, "The pinned pool alone on Linux": UD-IQ4_XS, the code prompt, each change in turn with the build
+  without it in one rig job, the same text in all runs of a job. Speeds are means in tok/s.
+  - *`LEFT` and `DONE` on lines of their own.* In this build `DONE`, `LEFT` and `TASKS` lay on one line of 64 bytes and `JOB` on the one before
+    (`nm`). With 128 bytes each for the first two (the experts' counts below with them): 600 tokens at 187.5 for 184.2 (179.4 to 190.2, three
+    runs each), pinned 192.0 for 192.8; 2,000 tokens at 228.5 for 230.3, pinned 235.3 for 233.5. A long read at 1,944.50 for 1,936.51 and
+    1,942.35.
+  - *Each expert's `ready` count on a line of its own*, in `cpu.rs` and `kquants.rs`: 180.2 for 179.1, pinned 187.8 for 188.7, a long read at
+    1,866.25 for 1,863.33 and 1,866.83.
+  - *`take` by `fetch_sub`.* It can be made right: with `LEFT` signed, a subtraction that finds none left takes it below zero, where every
+    thread reads "none left", until the next call's store writes over it; one behind that store takes a task of the new call, whose `JOB` it then
+    reads. A search through every interleaving of two and three calls on one and two workers (a model in Python, sequentially consistent) found each task run
+    once, by its own call, and no worker left asleep, and 40,000 calls back to back passed as a unit test. Outside the engine, 40 tasks of some
+    20 us, 400 us apart: 62.4 to 63.2 us for 82.4 to 91.8 (medians), no difference pinned; why it is so much was not found. In the engine
+    2,000 tokens at 221.81, 224.62, 226.44, 222.62, 225.72 and 225.33 for 222.51, 224.74, 223.01, 225.13, 221.34 and 223.00: 0.5%, inside the
+    spread. Pinned 231.1 for 232.6.
+  - *`taken()` passed to `run_then` for K-quants.* It tells the cache warm-up to stop, and on this card there is none: the load says that a kernel
+    does not see the CPU's word while it runs. 187.3 for 186.6, as expected. Worth measuring on a card where the load names the MiB it reads ahead.
+  - *`MADV_HUGEPAGE` in the store's `VirtualAlloc`.* The system had `transparent_hugepage/enabled` at `always`: after the load 3.3 to 5.5 GB of the
+    process's 12 were in pages of 2 MB without the request (AnonHugePages in `smaps`), 5.2 to 5.5 with it. 181.1 for 179.8, the load 2 s longer.
+    Not measured with that setting at `madvise`, where the request is what gives them.
 - **The GPU's share of a written pass's RAM experts** (measured, 2026-12-13; built behind `KEYHOLE_GPU_SHARE=N` and
   taken out). Priced at some 4.6% of a long session's writing, the GPU computes a few
   of a layer's RAM experts in runs of 3 positions or more: the copy engine copies them from the store's RAM, which
@@ -3026,7 +3198,63 @@ to itself unless an entry says otherwise, and of the engine as it was that hour:
   as many. So shorter runs multiply all values, and are 2 to 3% faster for it.
 - **A second set of places for a long run's experts.** While the card computes the 48 experts laid out for it the processor waits for places. With 96, in two sets that take turns, 400 tokens were read at 849 tok/s for 864, 1,060 at 1,289 for 1,264 and 6,579 at 1,565 for 1,567: the wait
   for places was 6 to 14 ms of a run, and 48 more places are 48 fewer experts that stay in VRAM.
+- **Exact mode's products with their inputs by tiles** (measured, 2026-12-31). In 16 bits the matrix units gain by inputs that lie side by side for 16 positions ([results/reading.md](../results/reading.md#faster-readings-inputs-by-tiles-in-subgroups-of-32-threads-2026-12-31)). The exact kernel over 64 positions (`Shape::Shared`) has eight subgroups of eight positions, and with the inputs by tiles of eight
+  its products took 17 to 133% longer, 4,510 ms for 3,296 over the 38 kernels of a read of 16,384 tokens. There a scalar load brings a position's neighbouring numbers, which are used one after the other.
 - **Around the experts of a run in 16 bits** (measured, 2026-12-29, IQ3_XXS with `KEYHOLE_READ16=1`, prompts of 16,384 tokens; the record is [results/reading.md](../results/reading.md#nemochonk-nanos-prompts-in-16-bits-2026-12-29)). An expert's second matrix, 768 x 4,096, takes 252 us where the first, as many weights, takes 165.
   *Two subgroups a workgroup*, each with half of the columns, their sums added at the end, on the guess that so few rows give the card too few threads to hide its waits: 1,063 ms a prompt for 920, kernel by kernel, and 2,875 and 2,867 tokens a second for 2,952 and 2,947. (Without a barrier before the sums it seemed to gain 1.4%: the numbers were wrong, and the run then picked 782 experts in all.)
   *More groups of experts at once*: with hidden values of their own for four and six groups 2,957 and 2,953 tokens a second for 2,958 with two, which are kept; with one 2,924.
   *A kernel of the mixer between an expert's two*, so that both chains share their barriers, 24,300 for 25,950 a prompt: 3,050 and 3,037 tokens a second for 3,029 and 3,022 where it stands behind the second matrix, nothing behind the first or behind both. Not worth its code.
+
+## Muse Glimmer
+
+Measured on the reference PC's RX 7900 GRE on 2026-12-30 and 31, while the model's path was built, on ISTA-DASLab's IQ3_XXS file unless an entry says otherwise. An entry's numbers compare with their partner in the same line and not with today's speeds. The texts and names are those of
+[results/glimmer.md](../results/glimmer.md#the-names-and-the-texts), and how the path works now is in [muse-glimmer.md](muse-glimmer.md).
+
+- **Guesses drawn as the reply will be.** Where a reply is drawn, the number that will draw each token is known before the draft model guesses it. So its guess was drawn with that number from its own scores, in the hope that both would draw the same token more often than the main model draws the draft
+  model's likeliest. At temperature 1 with 7 guesses a run, over 800 tokens: 115.5 tokens a second for 117.0 on a program, 64.3 for 66.9 on prose. With the scores times 1.4, 0.7 and 0.5 first, none was better.
+- **Weights read ahead.** While the small kernels between two products run, a kernel beside them read the first 5 to 18 MB of the next block's weights into the card's cache, which pays for the other models. A run went from 31.1 ms to 31.6 with small amounts and to 32.1 to 32.3 with large ones: here
+  the products run beside each other already, and what follows them is short.
+- **The draft model over fewer tokens.** Its output matrix has 202,048 rows, and Qwen4-35B-A3B's head gains by looking at the first 65,536 tokens alone. Of the tokens that this model writes 9.7% have a higher number, and 2.9% one above 131,072. Each would be a guess lost, and those behind it.
+- **More guesses where the link is what a run waits for.** With blocks of the model in RAM a run takes 60 to 190 ms whatever its length, so more guesses should be nearly free: 16 rows a guess every time, and more of them run. IQ2_XS with 5 blocks there wrote 75.9 tokens a second for 74.2, with 29 blocks 24.2 for 24.3. The guesses beyond the ones that are
+  run anyway are seldom right.
+- **Two rows a workgroup in the attention** (`$E passes $MODEL CODE.bin --deep 60000`), so that two rows share the keys and values that a workgroup loads: 62.4 to 64.2 us a piece of 8,192 positions for 59.3 at 8 rows, 98.9 to 102.6 for 96.1 at 16. Reading the queries and the exponentials is what limits it, and that is a row's own.
+- **Larger groups of threads.** A packing's table is filled into workgroup memory by every group, 4 us of a product by the clock. With 8 slabs a group in place of 4 half as many fill it (`DOTS_TEAM=8 $KB dots 3`): 117.9 to 121.0 us for 119.4 to 120.6 at 8 positions, and 332.5 for 325.5 at 32.
+- **Inputs by columns.** All positions' number of one column side by side, as a product takes them one column after another: 1.7 times as slow as each position's eight neighbours side by side, since a scalar load then brings few numbers that are used together.
+- **Prompts in long runs, in floats.** Each weight decoded once for 32 of 1,024 positions made 5 to 7 T multiply-adds a second, with 181 registers and with 131, for 10 to 11 in runs of 16. The scalar cache brings some 8 bytes a clock for two compute units, which is 4 bytes for each 64 multiply-adds. Products on whole numbers took the place of both.
+- **Exact prompts in runs of 32.** 338.6 tokens a second for 341.7 in runs of 16 on 14,579 tokens. In a benchmark a position took 10.0 us for 10.5. They go in runs of 32 all the same, since Faster reading does and one length is simpler; the bits are the same.
+- **Faster reading in runs of 64.** IQ3_XXS 395 us a product, 6.2 a position for 6.0 at 32. IQ2_S 764 us, for its kernel then needs 232 registers and fewer threads fit on the card.
+- **Faster reading's scale as a power of two**, by which a scale would cost nothing: in the reference over 128 tokens a KL of 4.46e-3 and the same likeliest token at 121, for 2.27e-3 and 124 with the greatest of each 32 inputs at 127.
+- **The draft model's part of a prompt in one submission.** It takes in what each run leaves for it. In the same submission as the run, and not in one of its own: 541 tokens a second for 539.5.
+- **The card's matrix units for exact mode** (priced). They multiply bytes at 47.7 T a second ([results/reading.md](../results/reading.md)), about what the shader's operation for four bytes does at its peak. An input of 16 bits is two bytes, so two products a weight, with a weight's scale to be applied between them: a quarter faster than now at best. Not built. In 16-bit floats the units pay,
+  for there one product does it: that is Faster reading ([results/glimmer.md](../results/glimmer.md#on-the-matrix-units)).
+- **Faster reading on the units with more positions a subgroup.** `$KB tiles 2 counts=512 units=128x4x2` on 19,968 x 6,656: 9.3 T multiply-adds a second in IQ3_XXS and 9.2 in IQ2_S, where 64 positions with as many tiles of rows make 32.5 and 33.8. The sums of 128 do not fit a thread's registers and go through memory.
+- **Faster reading in longer runs.** `$E passes $MODEL LONG.bin --deep 60000 --ways 256,320,384,448,512 --rounded`: 882, 910, 897, 921 and 890 tokens a second. The attention's groups go over all positions, two of them fit each of the card's 80 compute units, and 512 rows are more than one round of them.
+- **Tokens copied from the context.** Where the last tokens stood in the context before, what followed them there is a guess that costs nothing (`engine/src/lookup.rs`), and the other models gain by it. Here a run took them where they were reckoned to bring 15% more tokens a millisecond than the draft model's. A prompt of 9,241 tokens asks for three edits of a file 3,000 tokens
+  back, old lines and new: 135.2 tokens a second for 134.5, in 197 runs with them and without. On new code none was ever taken. The draft model guesses quoted text as well as a copy does, also from further back than its own 2,048 positions.
+- **The attention in subgroups of 32 threads** (`$E passes $MODEL LONG.bin --deep 60000 --ctx 65536 --ways 8,32 --head $DRAFT`): 60.2 us a piece of 8,192 positions for 59.4 in subgroups of 64 at 8 rows, 197 for 172 at 32, and none of the other small kernels was faster so. By its machine code there is little left to gain: of some 5,200 vector instructions a block of 128 positions 4,096 are
+  the products themselves, a row takes 1.26 clocks an instruction, and 22 us of a piece are the reading of its 8.4 MB.
+- **Four ideas for better guesses, judged by a simulation.** The draft model's 16 likeliest tokens for each place were recorded at every place of seven texts, 7,488 tokens of programs, prose, thinking and an edit, together with the number that the sampler would draw with. A reply does not depend on its guesses, so any rule
+  for them can be run over such a record, with the times that runs of each length take; the engine then gave what the simulation had said for the one that was built ([guesses side by side](../results/glimmer.md#guesses-side-by-side)). The recorder and the simulator are not in the repository. What it said of the others:
+  - *The sampler's known numbers.* A number near 0 draws the main model's likeliest token for certain, one near 1 seldom, and the record shows it: of the guesses in a program of which the draft model was 80 to 90% sure 65 to 82% were right where the number was below 0.6, and 5% where it was above 0.97. But a run that takes its length by them wrote 107.4 tokens a second for 106.6 on code and 73.4 for
+    73.7 on prose, and with the candidate chosen by them too 109.3 and 72.3: such places are few, and the pace already stops at most of them.
+  - *Hints.* The main model's likeliest tokens in the rows behind a wrong guess, and what followed the same one or two tokens earlier in the text, weighed with the draft model's own scores by a fit on other texts: +0.4%, +0.7% and, both together, 0.0%. The draft model knows it already.
+  - *The guesses that are left.* Where all the guesses of a run were right, the draft model often had more. Run without asking it again they save its 6 ms and lose more: -5.2%, and -0.9 to -2.7% where they are taken only when they look much better.
+  - *A smaller vocabulary with the tokens of the text.* The first 131,072 rows of the output matrix and those of the tokens that the text had before: -0.1%; the first 101,120: -1.5%; 32,768: -5.0%. Programs bring rare tokens for the first time again and again.
+- **A first look over the vocabulary for the draft model**, as Qwen4-35B-A3B's head has one ([results/drafting.md](../results/drafting.md#the-heads-ten-found-by-a-first-look-at-its-list-keyhole_head_look-2026-12-28)). Its product with the output matrix and the search behind it take 1.7 to 1.8 ms of a run's 35. The directions that the matrix's own rows give, Qwen4's way, are of no use here: along 768 of
+  them the likeliest token is among the first 314 of the approximate list in 95% of 1,155 rows. Learned from the draft model's own rows, 2,925 along a text of 1,560 tokens in 14 languages and eight kinds of code, they are far better: with the numbers in 4 bits it is among the first 128 in 97.8 to 99.7% of the rows of five other texts. That saves 1.25 ms and loses 1 to 2% of
+  the guesses, so some 1.5 to 2.5% would be left, for 7 to 10 s of learning at the first start with a file and 92 MB of VRAM.
+- **The draft model in fewer bits** (llama-quantize from its Q4_K file, the feed-forward part alone; 3,810 tokens of four replies drawn at temperature 1): in Q3_K a guess took 5.66 ms for 6.12 and 996 runs were needed for 989, 109.9 tokens a second for 109.2; in Q2_K 5.44 ms, 1,016 runs and 107.9. Its ten matrices in 16 bits are rounded to 8 at the load, which costs no
+  guess and saves 128 MB.
+- **Other shapes of a large product** (`$KB tiles 3 only=19968x6656`, IQ3_XXS unless a packing is named). Quarters of a row a group, so that four times as many subgroups each do a quarter of the work: 290 us for 322 at 32 positions, 140 for 121 at 8 and 183 for 167 at 16, and what reads the sums has four times as many to add. The running sums of a part kept in the output
+  buffer, which frees a quarter of the registers: 149 us for 120 at 8, 347 for 328 at 32. Subgroups of 32 threads: 15 to 35% slower. A group's workgroup memory made larger, so that fewer groups fit on the card at once: 113 to 119 us for 108 in IQ2_S at 8. All of them say the same: subgroups that stand at different places of the inputs push each other's numbers out of the scalar
+  cache, and what helps is to keep them together ([the order that is built](../results/glimmer.md#a-product)).
+- **The feed-forward part overlapped.** At the end of every product the card waits for its last threads. Two products side by side take 9% less than one behind the other in the packings that have one slab a thread (`$KB tiles 5 packings=IQ2_S counts=8 [apart]`: 99 us for 109), so the part was cut in three chunks: the last product's columns need a range of the rows of the two before it alone. Each
+  chunk waited for its own by an event, not by a barrier for all, with the same kernels bound at an offset and the same bits. A run of 8 took 31.0 ms for 28.8, one of 16 47.3 for 41.0, and a prompt was read at 358 tokens a second for 402. Whether the wait names all memory or its buffers alone made no difference. Chunks at different places of the inputs meet in the scalar cache again.
+- **Replies in 16 bits on the matrix units** (2027-01-01; what is built is in [results/glimmer.md](../results/glimmer.md#replies-in-16-bits)). A run of 16 went from 41.8 ms to 25.2, of which the weights' way out of memory is 18. What was tried for the rest, by the card's clock for a run of 16 behind 1,400 tokens, or from run to run by the processor's, and brought nothing:
+  - *Fewer or more guesses.* Exact mode runs as many as pay. Here a run of 4 takes 24.1 ms and one of 16 25.2, so a short run behind a row of bad guesses saves next to nothing: 4.5% fewer tokens a second over seven replies. 31 guesses need two tiles of 16 and take 33 ms: 26% more time for 7 to 9% more tokens, by the simulator of the entry above.
+  - *Guesses by rejection.* The draft model draws its guess from its own odds, and the main model keeps it with the odds that make the reply's as if it had drawn alone, with a second and third guess beside it. +1.5% tokens a run on the seven recorded texts, 0 to 4%, and a seed would no longer give one text with any number of guesses.
+  - *Odds by distance.* A guess far from the last right token is right a little less often than its score says. A table by distance fits the record better (a log loss of 0.2917 for 0.3026) and writes 0.2% faster: which guesses stand in a tree hardly changes.
+  - *Ready floats.* The table of IQ3_XXS in workgroup memory as 16-bit floats takes 200 vector instructions for a half-block of 128 weights in place of 307, and 72 us a product for 85.9 where the weights lie in the card's cache. They do not: from memory it is 109.0 for 110. Signed bytes put in their places by other instructions were 113.9.
+  - *Other cuts.* The matrices of 4,096 rows in 16 parts a row in place of 8: 25.48 ms a run for 25.24. The attention's rows each over several groups of threads, 33.2 to 34.7 us a block for 34.0; its stretches in pieces of 128 positions, 12.6 and 7.2 us for its two kernels for 14.5 and 4.7.
+  - *Reading ahead.* The next products' weights beside the attention: 25.73 to 25.96 ms for 25.74. A matrix's first weights asked for before its group fills its table: 110.4 us for 110.7. The attention's keys asked for 4 and 8 steps ahead: 80.4 and 88.3 us for 80.4.
+  - *Side by side.* The attention beside the products that make keys, values and the gate: 25.59 and 25.64 ms for 25.66 and 25.70, within what two runs differ by.

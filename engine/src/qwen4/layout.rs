@@ -12,7 +12,7 @@ pub(super) const MARGIN: f64 = 0.5e9;
 /// environment (in GB of 1e9 bytes), for a PC where another program takes GPU memory while the
 /// engine runs (results/placement.md). Each GB more is a GB of experts fewer in VRAM.
 pub(super) fn spare() -> f64 {
-    std::env::var("KEYHOLE_SPARE_GB").ok().and_then(|v| v.parse::<f64>().ok()).filter(|gb| gb.is_finite() && *gb >= 0.0).map_or(MARGIN, |gb| gb * 1e9)
+    crate::gpu::spare_asked().unwrap_or(MARGIN)
 }
 
 /// The slots of a shared buffer, of `one` bytes each, that the keys of the first `positions`

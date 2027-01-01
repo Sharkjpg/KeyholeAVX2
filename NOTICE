@@ -20,6 +20,12 @@ taken from WikiText-2. They stay under the Creative Commons Attribution-ShareAli
 the Apache License: the dataset's card tags it cc-by-sa-3.0 (and gfdl), and its licensing
 information says CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). The rest of that
 file is texts written for this project and pieces of this repository's own public files.
+engine/fixtures/glimmer-texts.bin holds the same rows as another model's tokens, under the same
+license.
+
+engine/fixtures/qwen4-35b-wiki-1200.bin, nemo-wiki-1200.bin and glimmer-wiki-1200.bin hold, each as
+1,200 tokens of one model, the beginning of the same test set, Wikipedia's article on Robert Boulter:
+under the same license as those rows.
 
 engine/fixtures/qwen-ref-prose-tokens.bin and .json hold, as 46 tokens, the opening of Wikipedia's
 article on the Eiffel Tower, text of Wikipedia's contributors: under Wikipedia's Creative Commons
@@ -192,8 +198,13 @@ Written for this project, or measured by it, under the Apache License with the r
 - engine/fixtures/nemo-warm-1200.bin holds expert numbers only too. They follow how often each expert of
   NemoChonk-Nano was used while Unsloth took its statistics, as the file imatrix_unsloth.gguf_file of
   unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF counts it (lab/nemocheck.py, `warm`).
+- engine/fixtures/glimmer-requests.json holds conversations written for this project, as Muse Glimmer's own chat template
+  renders them (lab/glimmerfixture.py), and glimmer-texts.bin the texts of nemo-texts.bin and qwen-texts.bin with a few lines
+  more, cut into that model's tokens.
 - engine/fixtures/qwen-code-prompt.bin holds the tokens of the first 4,200 bytes of an earlier
-  engine/src/tiers.rs: this project's own text.
+  engine/src/tiers.rs: this project's own text. nemo-code-prompt.bin and glimmer-code-prompt.bin hold it in
+  a question written for this project, and qwen-long-16k.bin, nemo-long-16k.bin and glimmer-long-16k.bin
+  hold this project's documentation.
 - engine/fixtures/qwen-ref-code-tokens.bin and .json hold the 55 tokens of the short code prompt the
   checkpoint gate reads: seven lines of a prime test, typed for the check; no record names another
   source.
@@ -250,6 +261,8 @@ license on the model's page before you use the model.
     revenue: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md. The GGUF
     files used are Unsloth's (unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF), whose header names the same license,
     and ISTA-DASLab's (ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF), whose card does (read 2026-12-26).
+  Muse Glimmer 1.5 30B, by Meta (meta-models/Muse-Glimmer-1.5-30B), its draft model and its vision part: apache-2.0. The
+    GGUF files used are ISTA-DASLab's (ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF), whose headers name that license.
   A LoRA adapter for Qwen3.8-Flash-Next (nazeshinjite/Qwen3.8-Flash-Next-Abliterated-LoRA, the file
     HUIHUI-V2-Qwen3.8-Flash-Next-LoRA-F32.gguf), used to check KEYHOLE_LORA and not needed to run the
     engine: license tag "other" (qwen-community-1.0), as the card downloaded with the file states

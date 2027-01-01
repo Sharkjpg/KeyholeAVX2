@@ -16,10 +16,6 @@ export function factValue(f) {
     return f.text;
 }
 
-/** The word for the mode that runs, `mode` by the catalog: with Faster reading, which the engine's load says it has, that one, since its prompts are not
- *  read exactly. */
-export const modeWord = (state, mode) => (state.status?.counts?.fast ? "Faster reading" : mode);
-
 /** The engine's state in one word, and the lamp's shape for it: the panel's first row, and the top bar's lamp while the side bar is closed. */
 export function engineState(state) {
     const s = state.status ?? {}, asking = state.chat.items.some(item => item.state === "asking");
@@ -37,8 +33,8 @@ const expertsOf = state => (state.app?.catalog ?? []).flatMap(m => m.files).find
  *  so that the two agree. For VRAM and RAM each: the engine's part, the other programs' and the whole (the card's, this
  *  PC's), and `live` where Windows' counters gave the engine's part (app.mjs, every 0.5 s) and not the load's line; VRAM
  *  also the engine's budget and its context's keys. And where the model's experts sit, by the load's line: in VRAM, in
- *  RAM (as many as its room holds of those VRAM does not), on the drive. Null while the engine has neither a process
- *  that Windows counts nor a load. */
+ *  RAM (as many as its room holds of those VRAM does not), on the drive; or, of a model without experts, `whole`: the load itself (engine/load.mjs), all
+ *  of the model in VRAM. Null while the engine has neither a process that Windows counts nor a load. */
 export function memory(state) {
     const s = state.status ?? {}, app = state.app, load = s.load ?? app?.load, now = app?.usage, pc = app?.pc;
     if (!load && now?.ram == null && now?.vram == null) return null;
@@ -47,11 +43,11 @@ export function memory(state) {
     const vram = now?.vram != null ? part(now.vram, now.card, pc?.gpu?.bytes) : part(load?.used ? load.used * 1e9 : null, null, pc?.gpu?.bytes);
     const ram = part(now?.ram, now?.used, now?.total ?? pc?.ram);
     let experts = null;
-    if (load) {
+    if (load && !load.blocks) {
         const all = expertsOf(state), inRam = Math.max(0, Math.min(load.ram, all - load.vram));
         experts = { all, vram: load.vram, ram: inRam, drive: Math.max(0, all - load.vram - inRam), room: load.ram, locked: load.locked, stay: load.stay ?? null };
     }
-    return { experts,
+    return { experts, whole: load?.blocks ? load : null,
         vram: vram && { ...vram, live: now?.vram != null, budget: load?.budget ? (load.budget * 1e9) / GIB : null, positions: load?.positions ?? null, kv16: !!load?.kv16 },
         ram: ram && { ...ram, live: true } };
 }
@@ -77,7 +73,7 @@ export function pcParts(state) {
  *  the session, and the log's last word of trouble. Where the app owns the engine and none has been started, there are
  *  none; without the app (code.sh's chat window), the facts are the log's. */
 export function facts(state, now = Date.now()) {
-    const app = state.app, s = state.status ?? {}, ran = app?.ran, load = s.load ?? app?.load, held = memory(state)?.experts;
+    const app = state.app, s = state.status ?? {}, ran = app?.ran, load = s.load ?? app?.load, held = memory(state)?.experts, whole = F.dense(ran?.mode ?? s.model); // whole: a model without experts, so without picks
     const rows = Object.fromEntries((s.rows ?? []).map(([name, value]) => [name, value]));
     if (app ? !ran : !s.ready && !rows.Memory) return []; // nothing started yet, or (code.sh's chat window) nothing loaded yet
     const running = ["waiting", "starting", "loading", "ready"].includes(app?.phase);
@@ -86,14 +82,15 @@ export function facts(state, now = Date.now()) {
     const many = (n, one, more) => `${number(n)} ${n === 1 ? one : more}`;
     const out = [];
     if (ran?.own) out.push({ name: "Mode", text: `${ran.own.name}, a model of one's own, exact (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
-    else if (ran) out.push({ name: "Mode", text: `${F.startOf(state.app, ran.mode) ? `${F.startOf(state.app, ran.mode).file}, ${s.counts?.fast ? "faster reading (experimental)" : F.startOf(state.app, ran.mode).mode.toLowerCase()}` : F.MODES[ran.mode]?.name ?? ran.mode} (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
+    else if (ran) out.push({ name: "Mode", text: `${F.startOf(state.app, ran.mode) ? `${F.startOf(state.app, ran.mode).file}, ${F.startOf(state.app, ran.mode).mode.toLowerCase()}${s.counts?.fast ? `, faster reading${s.counts.short ? " and writing" : ""}` : ""}` : F.MODES[ran.mode]?.name ?? ran.mode} (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
     else if (rows.Mode || rows.Model) out.push({ name: "Mode", text: [rows.Model, rows.Mode].filter(Boolean).join(", ") });
     if (rows.Files) out.push({ name: "Files", text: rows.Files });
     if (held) out.push({ name: "Experts", text: `${number(held.vram)} in VRAM, ${number(held.ram)} in RAM${load.locked ? " (locked)" : " (not locked: Windows may page them out)"}, ${number(held.drive)} on the drive, of ${number(held.all)}; loaded in ${load.seconds.toFixed(1)} s` });
+    if (load?.blocks) out.push({ name: "Memory", text: `${F.blocksOf(load)[0]}${load.drafts ? ", the draft model with them" : ""}${F.blocksOf(load)[1]}, keys and values for ${number(load.positions)} positions${load.held ? `, all but the last ${number(load.held)} in RAM` : ""}; loaded in ${load.seconds.toFixed(1)} s` });
     if (up > 0) out.push({ name: "Running for", text: `${Math.floor(up / 60)} min ${up % 60} s` });
     const pct = Math.round((100 * (s.used ?? 0)) / s.room);
     out.push({ name: "Context held", text: s.room ? `${number(s.used ?? 0)} of ${number(s.room)} tokens (${pct}%)` : "not known yet" });
-    out.push(s.tiers ? { name: "Picks by tier", text: `VRAM ${s.tiers[0]}%, RAM ${s.tiers[1]}%, SSD ${s.tiers[2]}%`, tiers: s.tiers } : { name: "Picks by tier", text: s.counts?.requests ? "told once the next message is sent" : "no reply written yet" }); // the engine writes a reply's picks before its next prompt
+    if (!whole) out.push(s.tiers ? { name: "Picks by tier", text: `VRAM ${s.tiers[0]}%, RAM ${s.tiers[1]}%, SSD ${s.tiers[2]}%`, tiers: s.tiers } : { name: "Picks by tier", text: s.counts?.requests ? "told once the next message is sent" : "no reply written yet" }); // the engine writes a reply's picks before its next prompt
     out.push({ name: "Made room", text: [!F.exactAlone(ran?.mode) && many(notes("shed"), "shed", "sheds"), many(notes("compact"), "summary", "summaries")].filter(Boolean).join(", ") }); // a model of exact mode alone has no shed
     if (rows["Last reply"]) out.push({ name: "Last reply", text: rows["Last reply"] });
     if (rows.Session) out.push({ name: "Session", text: rows.Session + (rows.Kept ? `; ${rows.Kept}` : "") });

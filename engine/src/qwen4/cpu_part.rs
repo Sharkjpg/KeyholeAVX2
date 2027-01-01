@@ -292,10 +292,22 @@ impl CpuPart<'_> {
             e
         };
         let late = self.store.late;
+        let stream_ssd = {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("KEYHOLE_STREAM_SSD").is_ok_and(|v| v == "1"))
+        };
         // The reads of the experts RAM lacks start at once. The CPU computes those that are there
         // while the others are on their way, then waits for those and computes them, last.
-        let ids: Vec<u32> = jobs.iter().map(|job| job.0).collect();
+        let mut ids: Vec<u32> = jobs.iter().map(|job| job.0).collect();
         let read = pairs.iter().filter(|pair| !self.store.holds(ids[pair.1])).count(); // picks of experts the SSD is asked for
+        // When streaming SSD arrivals, request experts needed by the most positions last in `ids`
+        // so `push_many(..., true)` places them at the front of the queue and heaviest CPU compute
+        // starts earliest while lighter single-position experts finish reading.
+        if stream_ssd && count > 1 && read > 0 {
+            let mut order: Vec<(usize, usize)> = jobs.iter().enumerate().map(|(k, j)| (k, j.1.len())).collect();
+            order.sort_by(|a, b| a.1.cmp(&b.1));
+            ids = order.into_iter().map(|(k, _)| jobs[k].0).collect();
+        }
         let fetched = self.store.ask(&ids).map_err(&release)?;
         #[cfg(test)]
         failing(l).map_err(&release)?;
@@ -333,8 +345,8 @@ impl CpuPart<'_> {
             groups[group].push(job);
         }
         let rest: Vec<u32> = groups[1].iter().map(|job| job.0).collect();
-        if self.many.len() < 2 {
-            self.many.resize_with(2, Default::default);
+        if self.many.len() < if stream_ssd { 3 } else { 2 } {
+            self.many.resize_with(if stream_ssd { 3 } else { 2 }, Default::default);
         }
         // The cache warm-up's read of the next layer's weights (`WarmUp`) stops once the last call's
         // tasks are all taken: it stops some 5 us after the word, which is then about when the
@@ -348,10 +360,66 @@ impl CpuPart<'_> {
         let t2 = Instant::now();
         cpu::experts_many_then(&self.store, &groups[0], &x, &mut self.many[0], &stop(0));
         let t3 = Instant::now();
-        self.store.wait(&rest).map_err(&release)?; // it starts no read: what the store gave stays valid
-        let t4 = Instant::now();
-        cpu::experts_many_then(&self.store, &groups[1], &x, &mut self.many[1], &stop(1));
-        let t5 = Instant::now();
+        let (t4, t5, ssd_wait, cpu_after) = if !stream_ssd || groups[1].is_empty() {
+            self.store.wait(&rest).map_err(&release)?; // it starts no read: what the store gave stays valid
+            let t4 = Instant::now();
+            cpu::experts_many_then(&self.store, &groups[1], &x, &mut self.many[1], &stop(1));
+            let t5 = Instant::now();
+            (t4, t5, t4 - t3, t5 - t4)
+        } else {
+            let total_pairs1: usize = groups[1].iter().map(|job| job.1.len()).sum();
+            self.many[1].out.resize(total_pairs1 * d, 0.0);
+            let mut offset = 0usize;
+            let mut pending: Vec<(usize, u32, Vec<usize>)> = groups[1]
+                .drain(..)
+                .map(|(id, rows)| {
+                    let first = offset;
+                    offset += rows.len();
+                    (first, id, rows)
+                })
+                .collect();
+            let (mut wait_dur, mut comp_dur) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+            let (mut whole_offsets, mut whole_jobs, mut wait_ids) = (Vec::with_capacity(pending.len()), Vec::with_capacity(pending.len()), Vec::with_capacity(pending.len()));
+            while !pending.is_empty() {
+                let tw = Instant::now();
+                self.store.look().map_err(&release)?;
+                let (ready, still): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(_, id, _)| self.store.arrived(*id));
+                wait_dur += tw.elapsed();
+                if !ready.is_empty() {
+                    let tc = Instant::now();
+                    let is_last_batch = still.is_empty();
+                    whole_offsets.clear();
+                    whole_jobs.clear();
+                    for (first, id, rows) in ready {
+                        whole_offsets.push((first, rows.len()));
+                        whole_jobs.push((id, rows));
+                    }
+                    let stop_now = || {
+                        if is_last_batch {
+                            stop(1)();
+                        }
+                    };
+                    let (out1, scratch) = self.many.split_at_mut(2);
+                    cpu::experts_many_then(&self.store, &whole_jobs, &x, &mut scratch[0], &stop_now);
+                    let mut src = 0usize;
+                    for &(first, pairs_n) in &whole_offsets {
+                        out1[1].out[first * d..(first + pairs_n) * d].copy_from_slice(&scratch[0].out[src * d..(src + pairs_n) * d]);
+                        src += pairs_n;
+                    }
+                    comp_dur += tc.elapsed();
+                    pending = still;
+                } else {
+                    let tw = Instant::now();
+                    wait_ids.clear();
+                    wait_ids.extend(still.iter().map(|(_, id, _)| *id));
+                    self.store.wait_on(&wait_ids).map_err(&release)?;
+                    wait_dur += tw.elapsed();
+                    pending = still;
+                }
+            }
+            let t5 = Instant::now();
+            (t5 - comp_dur, t5, wait_dur, comp_dur)
+        };
         // Each position's sum in the order of its picks, whichever group an expert was computed in.
         self.sum[..count * d].fill(0.0);
         for &(t, k, i, w) in &pairs {
@@ -456,10 +524,11 @@ impl CpuPart<'_> {
             }
         }
         if let Some(t) = &mut self.times {
-            let parts = [t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4.elapsed() - waited]; // the wait for the n-gram rows is `around`'s
+            let post_compute = t9 - t5;
+            let parts = [t1 - t0, t2 - t1, t3 - t2, ssd_wait, (cpu_after + post_compute).saturating_sub(waited)]; // the wait for the n-gram rows is `around`'s
             t.cpu[1..].iter_mut().zip(parts).for_each(|(sum, part)| *sum += part.as_secs_f64());
             // The last of those in its parts.
-            let last = [t5 - t4, t6 - t5, t7 - t6, t8 - t7, t9 - rows_done];
+            let last = [cpu_after, t6 - t5, t7 - t6, t8 - t7, t9 - rows_done];
             t.last.iter_mut().zip(last).for_each(|(sum, part)| *sum += part.as_secs_f64());
             t.late += late_for_it as usize;
             t.copying += copying;
@@ -468,13 +537,14 @@ impl CpuPart<'_> {
                 t.calls.push((groups[0].len() as f64, (t3 - t2).as_secs_f64()));
             }
             let (arrive, seen, set) = (t.at(t0), t.at(t1), t.at(t9));
-            let experts = ((t3 - t2) + (t5 - t4)).as_secs_f64();
+            let experts = ((t3 - t2) + cpu_after).as_secs_f64();
             t.hand.push(Hand { count, ram: ids.len(), pairs: pairs.len(), late: late_for_it, arrive, seen, set, experts, gpu: [0.0; 4] });
         }
         let s = &mut self.stats;
         s.gpu += (t1 - *since).as_secs_f64();
-        s.ssd += ((t2 - t1) + (t4 - t3) + waited).as_secs_f64();
-        s.cpu_experts += ((t3 - t2) + t4.elapsed() - waited).as_secs_f64();
+        s.ssd += ((t2 - t1) + ssd_wait + waited).as_secs_f64();
+        s.cpu_experts += ((t3 - t2) + cpu_after + (t9 - t5).saturating_sub(waited)).as_secs_f64();
+        let _ = t4;
         s.from_vram += in_vram;
         s.from_ssd += read;
         s.from_ram += pairs.len() - read;

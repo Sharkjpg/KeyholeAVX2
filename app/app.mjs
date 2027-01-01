@@ -23,14 +23,15 @@ import path from "node:path";
 import { CTX as BENCH_CTX, OWN_PREFIX, bencher, othersNow } from "./bench.mjs";
 import { engineExe } from "./common.mjs";
 import { checks, fileLine } from "./checks.mjs";
-import { earlierFigures, fitHere, fits, fitsAt, ramVars } from "./fit.mjs";
+import { dense, earlierFigures, fitHere, fits, fitsAt, ramVars, sparing } from "./fit.mjs";
 import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { advice } from "./engine/advice.mjs";
-import { underPanic } from "./engine/ended.mjs";
+import { asked as asksFaster, leftOut, proven } from "./engine/faster.mjs";
+import { cause, whyEnded } from "./engine/ended.mjs";
 import { brief, inspect } from "./engine/inspect.mjs";
 import { address, addresses } from "./engine/lan.mjs";
 import { loadOf, loadsFile, loadsKept } from "./engine/load.mjs";
-import { FAMILIES, WORDS, plan, served } from "./engine/modes.mjs";
+import { FAMILIES, WORDS, plan, ramAsked, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
 import { savedChats } from "./engine/saved.mjs";
 import { answers, launch as launchEngine, patience } from "./engine/serve.mjs";
@@ -40,14 +41,15 @@ import { maker } from "./models/make.mjs";
 import { parts, watch as pcWatch } from "./pc.mjs";
 import { resets, wevtutil } from "./resets.mjs";
 import { tuner } from "./tune.mjs";
-import { ADVANCED, AUTO, CONTEXTS, OWN, SWITCHES, contexts, described, file as realFile, folder as real, launch, ownFiles, takes } from "./settings.mjs";
-import { effortOf } from "./web/figures.js";
+import { ADVANCED, AUTO, CONTEXTS, OWN, PLAIN, SWITCHES, contexts, described, file as realFile, folder as real, launch, ownFiles, spareSet, takes } from "./settings.mjs";
+import { VERSION } from "./version.mjs";
+import { asStarted, drafting, effortOf } from "./web/figures.js";
 
 /** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes
  *  (`sums`: whether every shard has one, so that it can be checked). */
 const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, short: m.short ?? "", tab: m.tab ?? "", about: m.about, uses: m.uses ?? "",
     extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", lack: x.lack ?? "", made: x.made ?? "", from: x.from ?? "", how: x.how ?? "", news: x.news ?? "", sums: x.shards.every(s => !!s.sha256) })),
-    files: m.files.map(f => ({ id: f.id, says: f.says ?? "", repo: f.repo ?? "", quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, low: !!f.low, fit: f.fit ?? null,
+    files: m.files.map(f => ({ id: f.id, says: f.says ?? "", version: f.version ?? "", news: f.news ?? "", repo: f.repo ?? "", quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, low: !!f.low, fit: f.fit ?? null,
         modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) })) }));
 
 const refuse = (status, words) => Object.assign(new Error(words), { status });
@@ -104,12 +106,9 @@ async function pickLinux(from, file, title = PICKS.lora) {
     throw refuse(500, "the folder dialog needs zenity or kdialog, and neither was found");
 }
 
-/** Why an engine ended, in its log's words: after a panic its cause (engine/ended.mjs), else the log's last error line, as the
- *  host's reader has it (`note`). */
-export function lastWords(log, note) {
-    let text = "";
-    try { const size = fs.statSync(log).size, fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(size, 8192)); fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch {}
-    return underPanic(text) || note;
+/** The last of a log, for why its engine ended (engine/ended.mjs). */
+function endOf(log) {
+    try { const size = fs.statSync(log).size, fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(size, 65536)); fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length); fs.closeSync(fd); return bytes.toString("utf8"); } catch { return ""; }
 }
 
 /** Resolves when Windows no longer lists the process `pid`, or after 30 s; gives the milliseconds it took. Its exit
@@ -183,13 +182,44 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     contextsOf[OWN] = ownContexts["Qwen4-35B-A3B"];
     let checking = null;
     let claudeAt = "", terminal = null; // Claude Code's command, if this PC has one, and its terminal while it is open
-    // The engine's log, once a second while it runs: this engine's load (its own line of what went where), and its
-    // last lines (counts and seconds, as the engine writes them). The last load under each mode and context is kept
-    // beside the settings, so that the start screen shows this PC's own figures after its first start.
+    // The engine's log: fed by host/start.mjs's single incremental poll (`onLog`) when running inside the host, so the
+    // log is read once instead of twice. Falls back to the 1 s tail poll only when nothing has fed `onLog`.
     const kept = loadsFile(settings.file);
-    let loads = loadsKept(settings.file), load = null, tail = [], size = -1;
+    let loads = loadsKept(settings.file), load = null, tail = [], size = -1, fed = false;
+    /** The load of the engine that runs, kept as this PC's last one of its file and context; what the one before had proven of the card stays (`works`). */
+    function keep(now) {
+        const key = `${ran.mode} ${ran.context}`, faster = now.faster ?? loads[key]?.faster;
+        load = { ...now, ...(faster && { faster }) };
+        loads = { ...loads, [key]: load };
+        try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept + ".part", JSON.stringify(loads)); fs.renameSync(kept + ".part", kept); } catch {}
+    }
+    /** Whether a long prompt of the start `word` has been read with Faster reading on this PC, by this release, whose kernels may be new, and with the card's driver of now
+     *  (engine/faster.mjs): an engine that ends later ends of something else. */
+    const borne = () => `${VERSION}, driver ${pc?.gpu?.driver || "unknown"}`, works = word => Object.entries(loads).some(([key, l]) => key.startsWith(`${word} `) && l.faster === borne());
+    function takeLog(lines, seen = null) {
+        let changed = false;
+        if (!load && ran && seen) {
+            keep({ ...seen, when: Date.now() });
+            // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
+            if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
+            watchLoads(); // and, twice a second from now on, the loads it puts on the GPU, the CPU and the drive
+            changed = true;
+        }
+        if (load && ran && !works(ran.mode) && used && asksFaster(JSON.parse(used).env) && proven(lines)) {
+            keep({ ...load, faster: borne() });
+            changed = true;
+        }
+        return changed;
+    }
+    const onLog = (text, seen = null) => {
+        fed = true;
+        const lines = text.split(/\r?\n/).filter(line => line.trim()).map(line => line.slice(0, 300));
+        if (lines.length) tail = [...tail, ...lines].slice(-14);
+        if (takeLog(lines, seen)) tell();
+        else if (lines.length) hooks.emit({ type: "tail", tail });
+    };
     const watching = setInterval(() => {
-        if (!winpid && phase !== "ended") return;
+        if (fed || (!winpid && phase !== "ended")) return;
         const now = fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0;
         if (now === size) return;
         size = now;
@@ -197,18 +227,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         try { const fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(now, 16384)); fs.readSync(fd, bytes, 0, bytes.length, now - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch { return; }
         const lines = text.split(/\r?\n/).filter(line => line.trim());
         tail = lines.slice(-14).map(line => line.slice(0, 300));
-        if (!load && ran) {
-            const seen = loadOf(lines); // engine/load.mjs: the lines of the load, the drive's among them
-            if (seen) {
-                load = { ...seen, when: Date.now() };
-                loads = { ...loads, [`${ran.mode} ${ran.context}`]: load };
-                try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept + ".part", JSON.stringify(loads)); fs.renameSync(kept + ".part", kept); } catch {}
-                // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
-                if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
-                watchLoads(); // and, twice a second from now on, the loads it puts on the GPU, the CPU and the drive
-            }
-        }
-        tell();
+        if (takeLog(lines, loadOf(lines))) tell();
+        else hooks.emit({ type: "tail", tail });
     }, 1000);
     watching.unref();
     // This PC's parts (pc.mjs), read once, for the panels.
@@ -219,8 +239,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     let others = null;
     const readOthers = () => (child || winpid ? Promise.resolve() : othersHold().then(bytes => { if (bytes != null && !child && !winpid) { others = bytes; tell(); } }, () => {}));
     reading.then(readOthers);
-    /** This PC as its defaults are reckoned: its parts, with what its other programs held of the card when last read. */
-    const pcNow = () => (pc?.gpu && others != null && !pc.gpu.integrated ? { ...pc, gpu: { ...pc.gpu, others } } : pc);
+    /** This PC as its defaults are reckoned: its parts, with what its other programs held of the card when last read, and what the person has set to be left free there. */
+    const pcNow = () => sparing(pc?.gpu && others != null && !pc.gpu.integrated ? { ...pc, gpu: { ...pc.gpu, others } } : pc, spareSet(settings.get()));
     reading.then(() => tunes.look()).catch(() => {}); // each file's tune, as a load would take it (tune.mjs), once this PC's defaults are known
     /** The context and the RAM stay "auto" (a context of 0, no RAM set) until the person sets them: each start reckons
      *  them from its own file and this PC (fit.mjs), and the Start page shows that file's figures before it is started.
@@ -289,8 +309,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     if (crashed) hooks.say(`app: the app's last run ended without closing${crashed.log ? `; its log is kept as ${path.relative(repo, crashed.log)}` : ""}`);
     const trouble = settings.trouble?.() ?? null;
     if (trouble) hooks.say(`app: the settings file could not be taken whole: ${trouble.why}; it is kept as ${path.basename(trouble.kept)}`);
-    const view = () => ({ phase, holder, why, lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
-        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
+    const view = () => ({ phase, holder, why, slowed: slowed?.ready && !settings.get().faster ? slowed.why : "", lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
+        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode, cardThen)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
         mcp: hooks.mcp?.() ?? null, models: fetched.view(), catalog: SHOWN, fits: fits(pcNow(), settings.get().context, loads), fitsAt: fitsAt(pcNow(), CONTEXTS, loads), make: makes.view(), bench: bench.view(), tune: tunes.view(), starts: startsNow(), reset, update: updates?.view() ?? null,
         own: { contexts: ownContexts, families: Object.keys(FAMILIES), checking } });
     // Where the network's other devices reach the engine started last, the key they need, and this PC's addresses they
@@ -304,7 +324,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const found = settings.get().lan ? addresses(nics()) : null, next = found && { ...found, address: await address(found) };
         if (JSON.stringify(next) !== JSON.stringify(lanNear)) { lanNear = next; tell(); }
     }
-    let startedWith = null; // the settings the engine running now was started with, for what has changed since (`changedSince`)
+    let startedWith = null, cardThen = null; // the settings the engine running now was started with, for what has changed since (`changedSince`), and this PC's card as it was known then
     /** A start's variables and flags in one order, so that two of the same compare the same however they were made. */
     const same = given => JSON.stringify({ env: Object.fromEntries(Object.entries(given.env ?? {}).sort()), flags: given.flags ?? [] });
     /** The settings that take a start (`restart`, settings.mjs) and have changed since the engine running now was started
@@ -412,7 +432,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** Each start's word with what a start of it would lack now (app/engine/modes.mjs): why it cannot start, the extras
      *  it would go without, and the ones made on this PC that would make it faster. */
     const startsNow = () => Object.fromEntries(STARTS.map(s => {
-        const p = plan(s.word, launch(settings.get(), s.word).env, repo);
+        const p = plan(s.word, launch(settings.get(), s.word, pc?.gpu).env, repo);
         return [s.word, { error: absentFor(s.word) || p.error || "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [] }];
     }));
     /** The settings a start of `word` reads that name a folder or a file which is not there now (settings.mjs, `absent`):
@@ -433,10 +453,11 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // and flags of the settings go into its report (Faster reading by the engine's own word, bench.mjs). Its results are kept beside the settings (benchmarks.json). A file of
     // one's own ("own:ID") takes the settings a start of one takes (OWN), and its family's RAM where none is set, as a start.
     const measured = word => {
-        const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
+        const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word, pc?.gpu), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
+        const family = own && settings.get().own.find(p => OWN_PREFIX + p.id === word)?.family;
         delete given.env.KEYHOLE_LORA;
         const extra = [...(settings.get().switches ?? []).filter(sw => given.env[sw.name] === sw.value).map(sw => `${sw.name}=${sw.value}`), ...given.flags];
-        return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads) }, flags: given.flags, extra,
+        return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads, own ? ramAsked(family) : null) }, flags: given.flags, extra,
             ramDefault: auto.ram, ramSet: given.env.KEYHOLE_RAM_GB != null };
     };
     const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
@@ -444,9 +465,9 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // "Tune for this card" (tune.mjs): the engine's tune of a start's file with its files, flags and switches as "Measure
     // this PC" runs it (a context of 32,768, no LoRA adapter), with the engine stopped; and each file's tune as a load
     // would take it, from `engine inspect`, for the Start page and the Benchmark tab. Its shapes are of exact mode's kernels:
-    // it runs without Faster reading, which has its own.
+    // it runs without Faster reading, whose kernels are others.
     const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
-    const tunes = tuner({ root: repo, engine, folder: modelsFolder, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
+    const tunes = tuner({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || bench.busy() });
     let closing = false; // the host's end: a tune stopped then does not start the engine again
     // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and
@@ -465,7 +486,9 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         readOthers();
         const s = settings.get(), given = launch(s), file = STARTS.find(x => x.word === s.mode)?.file;
         // What the next start of the settings' mode locks for experts: the setting, else this PC's own figure for its file.
-        const auto = file && fitHere(file, pcNow(), s.context, loads).ram, ram = s.ramGb != null ? { gb: s.ramGb, file: file?.id ?? s.mode, auto: false } : auto != null ? { gb: auto, file: file.id, auto: true } : null;
+        // A model without experts lies in VRAM: a start of it locks none, and takes RAM for what of the model and its context the card has no room for.
+        const its = dense(file) ? fits(pcNow(), s.context).byFile[file.id] : null;
+        const auto = file && fitHere(file, pcNow(), s.context, loads).ram, ram = its ? { gb: ((its.old ?? 0) + (its.moved ?? 0)) / 1e9, file: file.id, whole: true } : s.ramGb != null ? { gb: s.ramGb, file: file?.id ?? s.mode, auto: false } : auto != null ? { gb: auto, file: file.id, auto: true } : null;
         const lines = withDrive(await checks({ repo, bash, env: env(given.env), starts: startsNow(), port: +(given.env.KEYHOLE_PORT ?? 8080), ours: !!child, dialogs: dialog !== pick, engine, ram }).catch(e => [{ what: "The look", ok: false, says: e.message, todo: "" }]));
         await Promise.race([searched, new Promise(resolve => setTimeout(resolve, 5000).unref())]); // a folder on a drive that does not answer: it is told when it does
         for (const c of programs.closed()) lines.push({ what: `The models in ${c.by}`, ok: "optional", says: `${c.dir} is closed to your user, so Keyhole cannot see whether a file it runs is there already`,
@@ -494,7 +517,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         if (hooks.busy()) throw refuse(409, "a reply is being written: stop it first");
         const starter = WINDOWS ? path.resolve(bash, "..", "..", "..", "bin", "bash.exe") : bash || "/bin/bash", script = path.join(repo, "code.sh"), folder = process.cwd();
         if ([starter, script].some(p => /["%^&|<>!\r\n]/.test(p))) throw refuse(409, "Keyhole's folder or Git's has a character in its path that a terminal's command line would read: start Claude Code from a terminal with code.sh (docs/setup.md)");
-        const { effort, mcp } = settings.get(), port = launch(settings.get()).env.KEYHOLE_PORT ?? "8080";
+        const { effort: chosen, mcp } = settings.get(), effort = dense(fileOf(ran?.mode)) ? ran.thinks : chosen, port = launch(settings.get()).env.KEYHOLE_PORT ?? "8080";
         const servers = mcp.length ? { KEYHOLE_MCP: mcp.join(","), KEYHOLE_MCP_OWN: path.join(path.dirname(settings.file), "mcp-servers.json") } : {};
         const child = (opens ?? terminalOf)({ starter, script, effort, folder, env: env({ KEYHOLE_SERVED: "1", KEYHOLE_PORT: port, KEYHOLE_CLAUDE_IN: folder, KEYHOLE_NODE: process.execPath, ...servers }) });
         terminal = { child, folder, since: Date.now() };
@@ -511,17 +534,28 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** A saved model of one's own by its id, or a refusal. */
     const ownOf = id => settings.get().own.find(p => p.id === id) ?? (() => { throw refuse(400, "there is no model of one's own by that id"); })();
     /** Checks a start's choices, each by its rule; a mode must be one of the modes' words, or `own` with the id of a
-     *  model of one's own (`own`, else the one the settings have chosen). `effort` is the word chosen, which the settings keep, and
-     *  `thinks` the model's own effort by it. */
+     *  model of one's own (`own`, else the one the settings have chosen). `effort` is the word chosen, which the settings keep with the start it was
+     *  chosen for (`effortFor`, this one where the call does not say), and `thinks` the model's own effort by it. */
     function choose(b) {
         const mode = String(b.mode ?? "");
         if (mode !== OWN && !modes.some(m => m.word === mode)) throw refuse(400, "a mode is one of the launch script's words");
         const own = mode === OWN ? ownOf(typeof b.own === "string" ? b.own : settings.get().ownId) : null, takes = contexts(mode, own?.family);
-        const effort = b.effort ?? settings.get().effort, context = b.context ?? settings.get().context;
+        const effort = b.effort ?? settings.get().effort, effortFor = PLAIN.effortFor.check(b.effortFor ?? (b.effort == null ? settings.get().effortFor : mode)), context = b.context ?? settings.get().context;
         if (!["low", "medium", "high", "xhigh", "max"].includes(effort)) throw refuse(400, "the effort is low, medium, high, xhigh or max");
         if (context !== AUTO && !takes.includes(context)) throw refuse(400, `the context of ${own ? own.name : mode} is one of ${takes.join(", ")}, or 0 for this PC's longest`);
-        return { mode, effort, thinks: effortOf(own ? own.family : mode, effort), context, folder: real(b.folder ?? settings.get().folder), ...(own && { own: { id: own.id, name: own.name } }) };
+        return { mode, effort, effortFor, thinks: effortOf(own ? own.family : mode, effort, effortFor), context, folder: real(b.folder ?? settings.get().folder), ...(own && { own: { id: own.id, name: own.name } }) };
     }
+
+    /** The settings' effort taken by the chat of the engine that runs, from its next message on: it goes with each request (host/turn.mjs), so that no start is needed. */
+    function thinkNow() {
+        if (!ran) return;
+        const { effort, effortFor, own } = settings.get(), thinks = effortOf(ran.own ? own.find(p => p.id === ran.own.id)?.family : ran.mode, effort, effortFor);
+        Object.assign(ran, { effort, effortFor, thinks });
+        hooks.effort(thinks);
+    }
+
+    /** The catalog's file of a start's word; undefined for a model of one's own. */
+    const fileOf = word => STARTS.find(s => s.word === word)?.file;
 
     /** Checks a model of one's own with the engine (`inspect`), one check at a time. With `id`, a saved one: the family
      *  found is kept with it, for its starts' flags (app/engine/modes.mjs). */
@@ -532,7 +566,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         try {
             const said = await inspect(engine, files);
             const family = Object.hasOwn(FAMILIES, said.family) ? said.family : "", now = settings.get().own, at = now.findIndex(p => p.id === id && JSON.stringify(ownFiles(p, false)) === JSON.stringify(files));
-            if (at >= 0 && now[at].family !== family) try { settings.set({ own: now.map((p, i) => (i === at ? { ...p, family } : p)) }); } catch {}
+            if (at >= 0 && now[at].family !== family) try { settings.set({ own: now.map((p, i) => (i === at ? { ...p, family } : p)) }); tunes.look(); } catch {}
             hooks.say(`app: the engine checked a model's files: ${said.ok ? "it would start" : "it would not start"}${family ? `, ${family}` : ""}, ${said.errors.length} errors, ${said.warnings.length} warnings`);
             return said;
         } finally { checking = null; tell(); }
@@ -557,10 +591,11 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         }
     }
     async function beginning(choice, mine, held) {
-        settings.set({ mode: choice.mode, effort: choice.effort, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
+        const wished = choice; // as it was asked for, its context perhaps "auto"
+        settings.set({ mode: choice.mode, effort: choice.effort, effortFor: choice.effortFor, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
         hooks.move(choice.folder);
         hooks.effort(choice.thinks);
-        [phase, ran, why, holder, said, winpid, since, load, tail, size, usage, advised] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, null, null];
+        [phase, ran, why, holder, said, winpid, since, load, tail, size, fed, usage, advised] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, false, null, null];
         const gone = () => mine !== attempt || mine.abort.signal.aborted;
         tell(); // the page hears of the start before its answer comes back
         // This PC's defaults for the file (fit.mjs): the context where the choice is "auto", the RAM to lock where no setting
@@ -570,15 +605,16 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         if (gone()) return ended(mine);
         // The context and the RAM where the settings say "auto": the chosen file's on this PC, reckoned at each start, and
         // kept "auto" (so that a start of another file reckons its own).
-        const auto = fitHere(STARTS.find(s => s.word === choice.mode)?.file, pcNow(), choice.context === AUTO ? 0 : choice.context, loads);
-        ran = choice = { ...choice, context: choice.context === AUTO ? auto.context ?? 32768 : choice.context };
-        const given = launch(settings.get(), choice.mode);
+        const file = fileOf(choice.mode), asked = choice.context, given = launch(settings.get(), choice.mode, (cardThen = pc?.gpu ?? null));
+        // A model without experts takes a longer context where it goes without its draft model.
+        const drafts = dense(file) && drafting(plan(choice.mode, given.env, repo).used), autoNow = () => asStarted(fitHere(file, pcNow(), 0, loads), drafts).context ?? 32768;
+        ran = choice = { ...choice, context: asked === AUTO ? autoNow() : asked };
         used = JSON.stringify(given);
         startedWith = settings.get();
         const port = +(given.env.KEYHOLE_PORT ?? 8080), key = given.env.KEYHOLE_LAN_KEY;
         hooks.port(port);
         const lanAt = await lanStart(port, key);
-        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(STARTS.find(s => s.word === choice.mode)?.file, pcNow(), choice.context, given.env, loads) };
+        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(file, pcNow(), choice.context, given.env, loads, choice.own ? ramAsked(settings.get().own.find(p => p.id === choice.own.id)?.family) : null) };
         hooks.say(`app: a start for a context of ${choice.context}`);
         tell();
         // A model of one's own is checked again first (its files may have changed since it was saved): a start that would
@@ -592,7 +628,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             if (!said.ok) return failed(mine, `${own.name} would not start: ${said.errors.join("; ") || "the engine's check says so"}`);
             own = settings.get().own.find(p => p.id === own.id) ?? own;
         }
-        const made = plan(own ? { own } : choice.mode, vars, repo, given.flags), away = absentFor(own ? OWN : choice.mode);
+        let made = plan(own ? { own } : choice.mode, vars, repo, given.flags);
+        const away = absentFor(own ? OWN : choice.mode);
         if (away || made.error) return failed(mine, away || made.error);
         const rig = (held.rig = await take(repo, { signal: mine.abort.signal, told: who => { if (!gone()) { [phase, holder] = who ? ["waiting", who] : ["starting", ""]; tell(); } } }));
         if (!rig) return ended(mine);
@@ -600,6 +637,17 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         [phase, holder] = ["starting", ""];
         tell();
         if (await answers(port)) { rig.release(); return failed(mine, `port ${port} already answers: another server runs there (this engine in another window, or another program). Close it and start again`); }
+        // A model that lies whole in VRAM finds its room beside what the other programs hold now: where its context is auto, that is read once more with the rig
+        // taken, since an engine that this start waited for is not among them any longer.
+        if (dense(file) && asked === AUTO) {
+            await readOthers();
+            const context = autoNow();
+            if (context !== choice.context) {
+                ran = choice = { ...choice, context };
+                made = plan(choice.mode, Object.assign(vars, { KEYHOLE_CTX: String(context) }), repo, given.flags);
+                hooks.say(`app: beside what other programs hold of the GPU now, a context of ${context}`);
+            }
+        }
         const found = [...pending.splice(0), ...(await gpu.look())]; // Windows' resets of the GPU since the last look: the log's first lines
         reset = { when: "start", since: found[0]?.since ?? null, list: found };
         if (found.length) hooks.say(`app: Windows logged ${found.length} reset${found.length === 1 ? "" : "s"} of the GPU since the app's last look`);
@@ -612,27 +660,44 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             if (mine !== attempt) return;
             const asked = phase === "stopping", pid = winpid;
             hooks.gone();
-            const words = lastWords(log, hooks.note()); // why it ended, in the log's words
+            const end = endOf(log), words = cause(end); // why it ended, in the log's words; "" where it gave no cause
             [child, winpid, holder, usage, hw] = [null, 0, "", null, null];
             unwatch();
             // The engine's process may still be letting go of its memory once it has ended: on the real engine it was still
             // listed half a second later. Nothing is said to have stopped, and no next start begins, before it is gone.
             const after = pid ? await vanished(pid) : 0;
             teardown = after;
-            if (asked) phase = "idle";
-            else [phase, why, advised] = ["ended", words || `the engine ended with status ${code} before it said anything`, advice(words, adviceAt())];
-            if (!asked) look(); // what this PC has, after an engine that ended by itself
             hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${asked ? ", as asked" : ", by itself"}; its process was gone ${(after / 1000).toFixed(1)} s later`);
             tidySaved().catch(() => {}); // the chat it wrote as it ended, or the last of them where the setting is off
+            const last = whyEnded(end, code);
+            if (!asked && !closing && leftOut({ env: given.env, words, worked: works(choice.mode) })) return slower(wished, last);
+            if (slowed && !slowed.ready) restored(); // the start without it came no further: it was something else
+            if (asked) phase = "idle";
+            else [phase, why, advised] = ["ended", last, advice(words, adviceAt())];
+            if (!asked) look(); // what this PC has, after an engine that ended by itself
             settle(asked);
             if (!asked) lookAfter(mine); // did Windows reset the GPU?
         }).catch(e => hooks.say(`app: the engine's end was not followed to its last step (${e.code ?? e.name ?? "error"})`));
         hooks.started();
         tell();
     }
+    // An engine that ended with Faster reading on, `why` in its log's words, before that had worked on this card (engine/faster.mjs): the same start again without it, the setting
+    // off from then on, which the page says once that engine is `ready`. Where it does not get so far the setting is put back. Null where there was none.
+    let slowed = null;
+    function slower(choice, words) {
+        slowed = { why: words, ready: false };
+        settings.set({ faster: false });
+        hooks.say("app: the engine ended with Faster reading on, which has not worked on this card yet: it is started again without it");
+        begin(choice);
+    }
+    function restored() {
+        slowed = null;
+        settings.set({ faster: true });
+    }
     /** A start that could not begin: why, in the page's words. */
     function failed(mine, words) {
         if (mine !== attempt) return;
+        if (slowed && !slowed.ready) restored();
         if (phase === "stopping") return ended(mine);
         [phase, why, holder, said, advised] = ["ended", words, "", [words], advice(words, adviceAt())];
         look();
@@ -642,6 +707,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** A start that was stopped before its engine ran. */
     function ended(mine) {
         if (mine !== attempt) return;
+        if (slowed && !slowed.ready) restored();
         [phase, holder] = ["idle", ""];
         settle(true);
     }
@@ -672,7 +738,15 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     return {
         view, word,
         /** The engine answers: it is ready. */
-        answered() { if (phase === "loading") { phase = "ready"; tell(); } },
+        answered() { if (phase === "loading") { phase = "ready"; if (slowed) slowed.ready = true; tell(); } },
+        /** For a request whose connection broke before a word of its reply had come: whether its engine has ended and is started again by itself (`slower`), so that the request can go
+         *  to that one. Resolves once it answers, or false: at once where the engine runs on or has ended for good, 3 s later where its end is not seen by then. */
+        async comesBack(signal) {
+            const mine = child, since = Date.now();
+            const under = () => (phase === "ready" ? !child || (child === mine && Date.now() - since < 3000) : !!slowed && !slowed.ready && phase !== "ended" && phase !== "idle");
+            while (!signal?.aborted && under()) await new Promise(resolve => setTimeout(resolve, 100));
+            return !signal?.aborted && phase === "ready" && !!child && child !== mine;
+        },
         /** Whether the host should look for the engine's answer. */
         looking: () => phase === "loading" || phase === "ready",
         /** Where the network's other devices reach the engine, and their key; null where the start let none in. */
@@ -691,6 +765,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             if (terminal) { hooks.say("app: the window is closed; the engine stays until Claude Code's terminal is closed"); await new Promise(resolve => closed.push(resolve)); }
             return stop();
         },
+        onLog,
         routes: {
             "POST /api/app/check": () => { look(); tunes.look(); return {}; }, // this PC looked at again, each file's tune with it
             // The logs, opened on this PC: the engine's (results/cache/code.log), the last run's that did not close, or the
@@ -704,6 +779,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 shows(target, which !== "logs");
                 return {};
             },
+            // The notice that Faster reading was switched off by the app, put away: it stays off.
+            "POST /api/app/slowed-seen": () => { slowed = null; tell(); return {}; },
             // The notice of the last run that did not close, put away.
             "POST /api/app/crash-seen": () => { crashed = null; tell(); return {}; },
             // The notice of the GPU's resets before this start, put away: each is told once, so it does not come back.
@@ -750,7 +827,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 const was = !!child || starting();
                 if (was && b.stop !== true) throw refuse(409, "the engine is running: stop it first");
                 if (was && hooks.busy() && b.reply !== true) throw refuse(409, "a reply is being written: stop it first");
-                const s = settings.get(), again = ran && { mode: ran.mode, effort: s.effort, context: s.context, folder: ran.folder, ...(ran.own && { own: ran.own.id }) };
+                const s = settings.get(), again = ran && { mode: ran.mode, effort: s.effort, effortFor: s.effortFor, context: s.context, folder: ran.folder, ...(ran.own && { own: ran.own.id }) };
                 await tunes.start(String(b.word ?? ""), { check: b.check === true,
                     before: was ? () => stop() : null,
                     after: was && again ? () => { if (!closing && !child && !starting() && phase !== "stopping") begin(choose(again)); } : null });
@@ -782,6 +859,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             "POST /api/app/settings": async b => {
                 const now = settings.set(b.set ?? {});
                 hooks.settings?.(now);
+                if ("effort" in (b.set ?? {})) thinkNow();
                 if (["switches", "models"].some(k => k in (b.set ?? {}))) tunes.look(); // a switch over the shapes, or another folder of files
                 if ("lan" in (b.set ?? {}) || "lanKey" in (b.set ?? {})) { await switchLan(); await lookNear().catch(() => {}); } // at once, where the engine runs
                 if ("saved" in (b.set ?? {}) || "savedGb" in (b.set ?? {})) switchSaved(); // at once too, or at the end of the reply being written
@@ -808,6 +886,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 const next = { ...p, id, family: same ? old.family : "" }; // other files: the family is the next check's to say
                 const set = settings.set({ own: old ? now.map(q => (q.id === id ? next : q)) : [...now, next], ownId: id });
                 hooks.settings?.(set);
+                if (old && !same) tunes.look();
                 tell();
                 return { id, settings: set };
             },
@@ -815,6 +894,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 const id = ownOf(String(b.id ?? "")).id, s = settings.get();
                 const set = settings.set({ own: s.own.filter(p => p.id !== id), ...(s.ownId === id && { ownId: "" }) });
                 hooks.settings?.(set);
+                tunes.look();
                 tell();
                 return { settings: set };
             },

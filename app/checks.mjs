@@ -68,7 +68,8 @@ async function vulkanLoader() {
  *  so PowerShell 7 is not needed for them; `engine`: the engine's command ([the exe], or a stand-in's [node, script]),
  *  asked which GPU it finds and which path its CPU kernels take (`keyhole-engine gpu`) and what other programs hold of
  *  the GPU (`keyhole-engine watch --users`); `ram`: what the next start locks for experts ({ gb, file, auto }: the
- *  setting, or this PC's own figure for the chosen file, app/fit.mjs; null where neither says). Each line: { what, ok,
+ *  setting, or this PC's own figure for the chosen file, app/fit.mjs; `whole` for a model without experts, which lies in
+ *  VRAM and locks none: `gb` is then what lies in RAM since the card has no room for it; null where neither says). Each line: { what, ok,
  *  says, todo }, ok being true, false, or "optional" for what only some uses need; the lines about the model files have
  *  `files` too. */
 export async function checks({ repo, bash, env, port, ours, last = null, dialogs = false, engine = [engineExe(repo)], ram = null, starts = Object.fromEntries(STARTS.map(s => [s.word, plan(s.word, env, repo)])) }) {
@@ -88,7 +89,7 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
         line("The model files", runs.length > 0, runs.length ? `${runs.length} to start: ${runs.map(f => f.id).join(", ")}` : `none to start in ${models}`,
             "Download one on the Models page, or choose there the folder your model files are in.", true);
         const extra = id => ITEMS.find(i => i.id === id), named = ids => [...new Set(ids)].map(extra).filter(Boolean);
-        const KINDS = { head: "drafting head", vision: "vision file" };
+        const kindOf = x => x.what.replace(/^the /, "").replace(/'s 4-bit copy$/, ""); // "drafting head", "draft model", "vision file"
         for (const m of MODELS) {
             const mine = runs.filter(f => f.model === m.id);
             if (!mine.length) continue;
@@ -96,7 +97,7 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
             const [used, lacks, faster] = ["used", "without", "faster"].map(of);
             // Another model's extras by that model's name (the uncensored copy's are the stock model's), its own as "its".
             const files = mine.map(f => f.id.slice(m.name.length + 1)).join(", "), whose = m.uses ? `${MODELS.find(u => u.id === m.uses)?.name}'s` : "";
-            const kinds = [...new Set(used.map(x => KINDS[x.kind]).filter(Boolean))];
+            const kinds = [...new Set(used.map(kindOf))];
             const says = lacks.length ? `${files}; without ${lacks.map(x => `${whose ? `${whose} ${x.what.replace(/^the /, "")}` : x.what} (${x.lack})`).join(" or ")}`
                 : `${files}${kinds.length ? `; ${whose || "its"} ${kinds.join(" and ")} here` : ""}${faster.length ? `; ${faster.map(x => x.what).join(" and ")}, made on the Models page, would draft faster` : ""}`;
             line(m.name, lacks.length ? "optional" : true, says, `Download ${lacks.length === 1 ? "it" : "them"} on the Models page.`, true);
@@ -110,6 +111,8 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
     const gb = n => (n / 1e9).toFixed(1), linux = process.platform === "linux";
     const limit = linux ? memlock() : null;
     if (ours) line("RAM", true, `${gb(os.totalmem())} GB in all; the engine running now holds its part`);
+    else if (ram?.whole) line("RAM", os.freemem() >= (ram.gb + 2) * 1e9 ? true : "optional", `${gb(os.freemem())} GB free of ${gb(os.totalmem())}; ${ram.file} lies in the GPU's memory, and a start of it takes about ${Math.ceil(ram.gb + 1)} GB of RAM${ram.gb ? ", most of it for what the card has no room for" : ""}`,
+        "Close what holds RAM before a start.");
     else if (ram?.gb != null) {
         const want = ram.gb * 1e9, free = os.freemem(), most = os.totalmem() - 4 * 2 ** 30;
         line("RAM", want > most ? false : free >= want + 1e9 ? true : "optional",

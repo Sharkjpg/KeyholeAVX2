@@ -1497,3 +1497,43 @@ $E1 run Q8 $F/qwen4-35b-warm-wiki-1200.bin $F/qwen-code-prompt.bin --ple T --ctx
 and the same with `--mtp models/Qwen4-35B-A3B-GGUF/mtp-Qwen4-35B-A3B-Q4_0.gguf` in place of its own head layer, which
 `--mtp default` takes. Each pair's `written:` lines must match (the head drafts, the model decides); the head's line says
 drafts made and kept.
+
+## unsloth's Dynamic v3.5 (2027-01-01)
+
+**Status:** Three of the four files of Keyhole's list that unsloth made anew on 28 December 2026 run, each exact to itself, and are in the list; no gain shows in this distance. The fourth does not load.
+
+`unsloth/Qwen4-35B-A3B-GGUF` at revision `e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda`, the first parts (the second ones are the bytes they were):
+
+| file | bytes | SHA-256 | against the one before it, by the headers |
+|---|---|---|---|
+| UD-Q4_K_XL | 25,096,552,544 | `a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce` | the embedding in Q8_0 for IQ4_NL, the output matrix in Q8_0 for Q6_K |
+| UD-Q3_K_XL | 19,360,743,520 | `00a6fed8ad4548162940ba7e112ab9150f416fd452da5b78394bfc043aa9b5be` | the same packings and places, other numbers |
+| UD-Q2_K_XL | 16,161,538,144 | `ba1ed0ef5fb65487e798b3cda07960e525329a6de4f99370507962f0cf124e70` | the same |
+| UD-IQ2_XXS | 12,396,617,824 | `ec9685f94d5e0340e5a13c1064d6aaaf0b595fc7720ac4c2bc808fc5a5d5fa80` | 112 tensors in larger packings, an expert's gate and up in two |
+
+The gate, and the distance from the 8-bit file, with the commands of "The gate" and "How far from the 8-bit file, and how fast, like for like" above, on the RX 7900 GRE:
+
+| file | against its own reference, 46 tokens: KL; the same most likely token | hash, 1, 8, 16 and 46 positions a run | KL from the 8-bit file on code; before | on prose; before |
+|---|---|---|---|---|
+| UD-Q4_K_XL | -9.7e-11; 46 | `67175b1a7ec17570` | 1.04e-2; 9.44e-3 | 2.35e-2; 2.73e-2 |
+| UD-Q3_K_XL | -1.1e-9; 46 | `79f222c790273216` | 1.51e-2; 1.53e-2 | 3.20e-2; 3.03e-2 |
+| UD-Q2_K_XL | -2.8e-9; 46 | `44b30b3824cef371` | 3.13e-2; 2.93e-2 | 7.13e-2; 5.58e-2 |
+
+UD-IQ4_XS, run with them, gave its 1.77e-2 and 3.64e-2 again to the digit. Each mean is of 249 tokens, and one token alone makes 15% of UD-Q4_K_XL's sum on code and 23% on prose: these differences do not say which release is
+nearer. unsloth measures against the model at full precision and on more text, and finds the new ones nearer; that was not repeated here.
+
+UD-IQ2_XXS ends at the load: "layer 0's experts' gate is IQ2_XXS and its up IQ2_XS, where the engine reads both in one packing". The one before it stays in the list. Not checked: the speeds of the three, whose experts have the
+packings they had, and any task.
+
+**The other seven of the eleven** (2027-01-01, from their headers at the same revision; UD-IQ3_S alone was downloaded whole). UD-IQ3_S and UD-Q6_K are in the list too, which had neither before:
+
+| file | bytes | SHA-256 | an expert's gate, up and down, by layers |
+|---|---|---|---|
+| UD-IQ3_S | 18,365,120,608 | `2a4b83f05d1f335012f9dc1368c8ddfc7ab409d4a00361c6fe8931e075be80bf` | 8 IQ3_XXS, IQ3_XXS, IQ3_S; 16 IQ3_S, IQ3_S, IQ4_XS; 16 IQ4_XS, IQ4_XS, Q4_K |
+| UD-Q6_K | 29,186,981,984 | `803fa804febe849e9a649f688b158fd1aeaf2a47e4a2a73379987f08e8948745` | 16 Q5_K, Q5_K, Q6_K; 24 Q6_K |
+
+What the list says of their room is reckoned: 1,523,712 bytes of VRAM an expert of UD-IQ3_S in the mean, and some 6,900 of them on a card of 16 GB as the reference PC's loads leave it. On a Radeon Vega Frontier Edition release 0.1.33 held 7,404 of them, and wrote the Benchmark tab's reply at 55.8 tok/s and at 67.7 once the card was tuned; it read the long prompt at 139.8 and then
+233.6 ([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8280130138)). UD-Q6_K has run nowhere yet that we know of. UD-IQ2_XS, UD-IQ3_XXS and UD-Q8_K_XL have an expert's gate and up in one packing in every layer, as the engine needs, and are not in the list; UD-IQ1_S and UD-IQ1_M have them in two in 20 and in all 40 layers, as UD-IQ2_XXS in 32, and would not load.
+UD-IQ3_S on the RX 7900 GRE, with the commands of the three above: against its own reference the same most likely token at 46 of 46 positions, a KL of 6.7e-5 and 44 of 1,840 picks that differ, since the engine loads some of its tensors in Q8_0 as it does other low-bit files'; the hash `f9461418bdbed02c` at 1, 8, 16 and 46 positions a run. From the 8-bit file a KL of 1.90e-2 on code and 3.59e-2 on prose, the same most likely token at 235 and 244 of 249. In the Benchmark tab of release 0.1.34, with Faster reading, it wrote at 393.2 tok/s with 7,126 experts in VRAM, and read a tool's result at 1,559 tok/s and the long prompt at 3,013; other work ran on the PC meanwhile.
+
+Not checked: UD-Q6_K's gate, its distance from the 8-bit file and its speed.

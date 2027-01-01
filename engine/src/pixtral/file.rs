@@ -1,6 +1,6 @@
-//! The picture file: what its header says of the encoder and where its weights lie, and their reading. The weights stay on the
-//! drive: for each pass over the file its blocks are read one behind another, each as the one stretch of bytes that it is there,
-//! which is also how the kernels read it.
+//! The picture file: what NemoChonk-Nano's header says of the encoder and where its weights lie, and the reading of either encoder's. The
+//! weights stay on the drive: for each pass over the file its blocks are read one behind another, NemoChonk-Nano's each as the one stretch of
+//! bytes that it is there, which is also how the kernels read it.
 
 use super::size::{MERGE, NUMBERS, PATCH, UNIT};
 use crate::gguf::{self, BF16, F32, Gguf};
@@ -94,7 +94,13 @@ pub struct Span {
     pub at: u64,
     pub to: usize,
     pub bytes: usize,
+    /// Of a matrix in Q8_0, whose units of 32 weights are a half float and 32 codes in the file: they are taken apart, all codes first and the half
+    /// floats behind them, as the products read them.
+    pub apart: bool,
 }
+
+/// Bytes of a unit of Q8_0 in the file.
+const UNIT_OF_Q8: usize = 34;
 
 /// Where the weights lie.
 pub struct Layout {
@@ -119,7 +125,7 @@ impl Layout {
             if t.typ != typ || t.dims.iter().map(|&d| d as usize).ne(dims.iter().copied()) {
                 return Err(format!("{name} is {} {:?}, where the encoder reads {} {dims:?}", gguf::type_name(t.typ), t.dims, gguf::type_name(typ)));
             }
-            Ok(Span { at: t.offset, to: 0, bytes: t.bytes() })
+            Ok(Span { at: t.offset, to: 0, bytes: t.bytes(), apart: false })
         };
         let (w, h) = (s.width, s.hidden);
         let tensors: [(&str, u32, &[usize]); 9] = [
@@ -204,15 +210,30 @@ impl Weights {
 
     /// The bytes of `spans` into `memory`, which is only written. After an error it holds some of them.
     pub fn read(&self, spans: &[Span], memory: &mut [u8]) -> io::Result<()> {
-        assert!(spans.iter().all(|s| s.to + s.bytes <= memory.len()));
-        let pieces: Vec<Span> = spans.iter().flat_map(|s| (0..s.bytes).step_by(PIECE).map(|p| Span { at: s.at + p as u64, to: s.to + p, bytes: PIECE.min(s.bytes - p) })).collect();
+        assert!(spans.iter().all(|s| s.to + s.bytes <= memory.len() && (!s.apart || s.bytes % UNIT_OF_Q8 == 0)));
+        // Each piece's first byte within its span, and its bytes.
+        let pieces_of = |s: Span| {
+            let piece = if s.apart { PIECE / UNIT_OF_Q8 * UNIT_OF_Q8 } else { PIECE };
+            (0..s.bytes).step_by(piece).map(move |p| (s, p, piece.min(s.bytes - p)))
+        };
+        let pieces: Vec<(Span, usize, usize)> = spans.iter().copied().flat_map(pieces_of).collect();
         let (next, memory) = (AtomicUsize::new(0), Shared(memory.as_mut_ptr()));
         crate::cpu::run(READERS.min(pieces.len()), &|r| {
             let Reader { file, pages, failed } = &mut *self.readers[r].lock().unwrap();
-            while let Some(p) = pieces.get(next.fetch_add(1, Relaxed)) {
-                match pages.read(file, p.at, p.bytes) {
+            while let Some(&(span, from, bytes)) = pieces.get(next.fetch_add(1, Relaxed)) {
+                match pages.read(file, span.at + from as u64, bytes) {
+                    Ok(read) if span.apart => {
+                        let halves = span.to + span.bytes / UNIT_OF_Q8 * 32;
+                        for (unit, u) in read.chunks_exact(UNIT_OF_Q8).zip(from / UNIT_OF_Q8..) {
+                            // Safety: as below, a unit's codes and its half float.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(unit[2..].as_ptr(), memory.at(span.to + 32 * u), 32);
+                                std::ptr::copy_nonoverlapping(unit.as_ptr(), memory.at(halves + 2 * u), 2);
+                            }
+                        }
+                    }
                     // Safety: inside `memory`, as asserted; each piece has places of its own, where the spans do not overlap.
-                    Ok(bytes) => unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.at(p.to), p.bytes) },
+                    Ok(read) => unsafe { std::ptr::copy_nonoverlapping(read.as_ptr(), memory.at(span.to + from), bytes) },
                     Err(e) => {
                         *failed = Some(e);
                         next.store(pieces.len(), Relaxed);

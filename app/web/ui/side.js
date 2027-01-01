@@ -7,7 +7,7 @@
 // reply. It moves by itself and takes no focus. A switch on top shows, in its place, the files this conversation wrote,
 // edited and read (files-list.js); while the preview pane is open the bar folds to a strip (strip.js), which brings it
 // back over the pane on either tab.
-import { engineState, hardware, memory, modeWord, pcParts } from "../facts.js";
+import { engineState, hardware, memory, pcParts } from "../facts.js";
 import * as F from "../figures.js";
 import { el, fill, number } from "./dom.js";
 import { drawFiles, filesBox } from "./files-list.js";
@@ -134,10 +134,10 @@ export function drawSide() {
     // family, or the log's name without the file's type.
     const start = F.startOf(st.app, mode);
     const model = start?.short ?? start?.model ?? (words[0] ?? "Starting").replace(/\s*\((?:IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)$/, "");
-    const modeName = modeWord(st, start?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : ""));
+    const modeName = start?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : "");
     const file = quant, drafts = head.replace(/^on, /, ""), drafting = !!head && head !== "off"; // a head writes ahead, or will once it is loaded
     const pill = (words, on, title) => el("span", { class: "run-pill" + (on === false ? " off" : ""), title }, on != null && el("i", { "aria-hidden": "true" }), words);
-    const pills = [st.effort && pill(`${st.effort} effort`), drafts && pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`),
+    const pills = [st.effort && pill(`${st.effort} effort`), drafts && (F.dense(mode) ? pill("draft model", drafts !== "off", `The draft model: ${drafts}`) : pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`)),
         s.ready && pill("vision", !!s.sees, `Pictures: ${s.sees ? "seen" : "off"}`), c.lora && pill(`LoRA ${c.lora}`)].filter(Boolean);
     // Drawn once the person no longer scrolls the bar, presses in it or has text selected in it (ui/hold.js).
     whenFree(side, () => fill(engineBox,

@@ -11,6 +11,7 @@ import { drawLine, soon } from "./ui/line.js";
 import { change, chatHead, drawHead, drawLog, log, place, runningRows, strips, trim } from "./ui/log.js";
 import { divider, heard, live, pane, unsaved } from "./pane/pane.js";
 import { page, post, redraw } from "./ui/page.js";
+import { underWay } from "./screens/benchmark-view.js";
 import { drawRail, rail } from "./ui/rail.js";
 import { drawScreens, screen } from "./ui/screens.js";
 import { drawSide, side } from "./ui/side.js";
@@ -55,6 +56,8 @@ function on(e) {
     // The hardware's loads and the engine's memory, twice a second while the engine runs (app.mjs): into the app's view,
     // for the panels alone.
     if (e.type === "hw") { apply(page.state, e); drawScreens(); drawSide(); return; }
+    // The engine's last log lines (app.mjs): sent alone instead of the app's whole state.
+    if (e.type === "tail") { apply(page.state, e); drawScreens(); return; }
     // How far a measurement's run is, ten times a second (app/bench.mjs): the Benchmark tab takes it with its next step.
     if (e.type === "bench") { apply(page.state, e); return; }
     const st = page.state, n = apply(st, e), asking = e.type === "patch" && e.patch.state === "asking";
@@ -87,13 +90,17 @@ drawTop(); drawHead(); drawRail(); drawLog(); drawComposer(); drawSide(); drawLi
 focusBox();
 
 // Once a second: the seconds of a model that is loading and of each command that runs. Four times a second while a
-// turn runs: its seconds in the status line, so that they step evenly.
+// turn runs: its seconds in the status line, so that they step evenly. Of a measurement the top bar says the speed on
+// every screen, and no event draws that. With none of these the bars and the screens are drawn by their events alone.
 setInterval(() => {
+    const st = page.state, rows = runningRows(), jobs = document.querySelectorAll(".tool.job-live");
+    const loading = st.app && ["waiting", "starting", "loading"].includes(st.app.phase);
+    if (!loading && !st.busy && !rows.length && !jobs.length && !underWay(st.app?.bench?.job)) return;
     drawTop();
     drawScreens();
     drawSide();
-    for (const node of runningRows()) node.querySelector(".went").textContent = seconds({ id: node.dataset.id });
-    for (const node of document.querySelectorAll(".tool.job-live")) { const job = page.state.chat.items.find(i => i.id === node.dataset.id)?.job; if (job) node.querySelector(".went").textContent = jobWords(job); } // a background job's seconds
+    for (const node of rows) node.querySelector(".went").textContent = seconds({ id: node.dataset.id });
+    for (const node of jobs) { const job = st.chat.items.find(i => i.id === node.dataset.id)?.job; if (job) node.querySelector(".went").textContent = jobWords(job); } // a background job's seconds
 }, 1000);
 setInterval(() => page.state.busy && drawLine(), 250);
 // Esc stops a reply; a question is answered by its buttons alone. An Esc that closes a picture shown whole, or that

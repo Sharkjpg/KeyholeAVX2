@@ -1,5 +1,41 @@
-use super::{held, keep, own_rooms, smaller, GetCurrentProcess, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, PAGE};
+use super::{held, keep, lock_pieces, locks_whole, own_rooms, smaller, GetCurrentProcess, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, VirtualUnlock, PAGE};
 use crate::kquants::Kq;
+
+#[test]
+fn lock_pieces_locks_up_to_the_given_limit() {
+    const MB: usize = 1 << 20;
+    let bytes = 80 * MB;
+    unsafe {
+        let ram = VirtualAlloc(std::ptr::null_mut(), bytes, 0x3000, 4);
+        assert!(!ram.is_null());
+        let got = lock_pieces(ram, bytes, Some((70 * MB) as u64), 0);
+        #[cfg(target_os = "linux")]
+        let allowed = super::memlock_limit().unwrap_or(u64::MAX).min((70 * MB) as u64) as usize;
+        #[cfg(not(target_os = "linux"))]
+        let allowed = 70 * MB;
+        assert!(got <= allowed, "locked {got} past {allowed}");
+        if allowed >= 70 * MB {
+            assert_eq!(got, 68 * MB, "expected one 64 MiB chunk and one 4 MiB chunk");
+        }
+        if got > 0 {
+            VirtualUnlock(ram, got);
+        }
+        if crate::server::park::available().is_some() {
+            assert_eq!(lock_pieces(ram, bytes, None, u64::MAX - (1 << 30)), 0, "reserve must stop locking before exceeding free RAM");
+        }
+        VirtualFree(ram, 0, 0x8000);
+    }
+}
+
+/// A bound on locked memory a little under the room asked for: a store of whole slots goes by pieces, one of experts at their own sizes takes less room.
+#[test]
+fn a_bound_on_locked_memory_decides_how_a_store_is_locked() {
+    const GB: usize = 1 << 30;
+    let whole = |limit: Option<usize>, own| locks_whole(limit.map(|l| l as u64), 20 * GB, 20 * GB, own);
+    assert!(whole(None, false) && whole(None, true) && whole(Some(20 * GB), false) && whole(Some(20 * GB), true));
+    assert!(!whole(Some(19 * GB), false) && whole(Some(19 * GB), true) && whole(Some(15 * GB), true));
+    assert!(!whole(Some(14 * GB), false) && !whole(Some(14 * GB), true));
+}
 
 #[test]
 fn a_store_that_cannot_be_locked_takes_less_room() {

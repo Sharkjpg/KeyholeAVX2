@@ -3,12 +3,14 @@
 // held, the progress from the tune's JSON lines (app/tune/run.mjs), Stop at any time (nothing changes), then the verdict in
 // a sentence and its report to share (app/tune/report.mjs). Re-check judges a saved tune again; Forget takes it out.
 //
-// And what the app knows of each file's tune without starting the engine: for each of Qwen4-35B-A3B's files and NemoChonk-Nano's that is here,
+// And what the app knows of each file's tune without starting the engine: for each of Qwen4-35B-A3B's files and NemoChonk-Nano's that is here, one's own (the
+// settings' `own`) among them,
 // `engine inspect`'s account by the load's own rule (the state /health would say, the tune file's entry of this card and
 // the file, and whether a tune covers the file at all), looked at again after a tune, a Forget, a download or a make, and
 // a change of the settings. A file whose account could not be had has none: the page then says nothing of it.
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { ownOnes, ownWord } from "./bench.mjs";
 import { KEYHOLE, engineExe } from "./common.mjs";
 import { holder, take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
@@ -53,10 +55,10 @@ export function inspectTune({ program, model, env, cwd }) {
 /** Tuning: `root` Keyhole's folder, `engine` the engine's command, `folder()` the models' folder, `vars(word)` a start's
  *  variables and flags as "Measure this PC" has them (a context of 32,768; { env, flags }), `env(vars)` the process's
  *  environment for them, `running()` whether an engine serves, `pc()` this PC's parts; `tell()` and `say(line)` as the
- *  app's. */
-export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars, env = v => ({ ...process.env, ...v }), running = () => false, pc = () => null, tell = () => {}, say = () => {} }) {
-    // job: { word, file, check, state, since, step, card, said, verdict, done, error, report, abort }: `state` waiting (for
-    // the engine to stop and the rig), running, done, stopped or error; `step` the last progress event (searching or
+ *  app's; `owns()` the files of one's own (the settings' `own`), each known here by its word, "own:ID" (bench.mjs). */
+export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, owns = () => [], vars, env = v => ({ ...process.env, ...v }), running = () => false, pc = () => null, tell = () => {}, say = () => {} }) {
+    // job: { word, file, name, check, state, since, step, card, said, verdict, done, error, report, abort }: `state` waiting (for
+    // the engine to stop and the rig), running, done, stopped or error; `file` the file's id, or the word of one of one's own, and `name` its name; `step` the last progress event (searching or
     // deciding, its done and total, and whether it is of a second judging: `again`, or of a load for the shapes' bits alone:
     // `bits`), `card` the start event's card, `verdict` and `done` the engine's events.
     let job = null, under = Promise.resolve(), files = {}, looking = null, more = false, forgetting = false, starting = false;
@@ -65,10 +67,11 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
     const busy = () => starting || (!!job && UNDER_WAY.includes(job.state));
     const stops = path.join(root, "results", "cache");
     sweepStops(stops); // those a host that ended hard left
-    const view = () => ({ files, forgetting, job: job && { word: job.word, file: job.file, check: job.check, state: job.state, since: job.since, step: job.step, card: job.card, said: job.said,
+    const view = () => ({ files, forgetting, job: job && { word: job.word, file: job.file, name: job.name, check: job.check, state: job.state, since: job.since, step: job.step, card: job.card, said: job.said,
         verdict: job.verdict, done: job.done, error: job.error, report: job.report, restart: job.restart, holder: job.holder } });
-    /** The files here among those a tune may cover, each with its start's word and its model's path. */
-    const here = () => CANDIDATES.filter(f => f.shards.every(s => present(folder(), f, s))).map(f => ({ file: f, word: wordOf(f), model: path.join(folder(), f.folder, f.shards[0].name) }));
+    /** The files here among those a tune may cover, each with what it is known by, its start's word and its model's path. */
+    const here = () => [...CANDIDATES.filter(f => f.shards.every(s => present(folder(), f, s))).map(f => ({ id: f.id, word: wordOf(f), model: path.join(folder(), f.folder, f.shards[0].name) })),
+        ...ownOnes(owns()).map(p => ({ id: ownWord(p), word: ownWord(p), model: p.model }))];
 
     /** Looks at each file's tune again (one look at a time: one asked during a look comes after it). */
     function look() {
@@ -79,7 +82,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
                 const next = {};
                 for (const h of here()) {
                     const said = await inspectTune({ program: engine, model: h.model, env: env(vars(h.word).env), cwd: root });
-                    if (said) next[h.file.id] = said;
+                    if (said) next[h.id] = said;
                 }
                 if (JSON.stringify(next) !== JSON.stringify(files)) { files = next; tell(); }
             } while (more);
@@ -89,13 +92,15 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
 
     /** A start of `word` as a tune plans it: its file, its engine arguments and its variables; refusals in words. */
     function planned(word) {
-        const s = STARTS.find(x => x.word === word);
-        if (!s || !CANDIDATES.includes(s.file)) throw refuse(400, `${word || "that"} is not a file a tune covers: one of Qwen4-35B-A3B's or NemoChonk-Nano's`);
-        if (!s.file.shards.every(sh => present(folder(), s.file, sh))) throw refuse(409, `${s.file.id} is not downloaded`);
-        if (files[s.file.id]?.covers === false) throw refuse(409, `a tune is of the files whose experts are in K-quants or IQ4_XS (unsloth's); ${s.file.id} takes the engine's own shapes`);
-        const v = vars(word), made = plan(word, v.env, root, v.flags);
+        const own = owns().find(p => ownWord(p) === word), s = own ? null : STARTS.find(x => x.word === word);
+        if (!own && (!s || !CANDIDATES.includes(s.file))) throw refuse(400, `${word || "that"} is not a file a tune covers: one of Qwen4-35B-A3B's or NemoChonk-Nano's`);
+        if (own && !ownOnes([own]).length) throw refuse(409, `${own.name} is not Qwen4-35B-A3B's by its last check, or its file is not there`);
+        if (!own && !s.file.shards.every(sh => present(folder(), s.file, sh))) throw refuse(409, `${s.file.id} is not downloaded`);
+        const file = own ? { id: word, name: own.name, quant: "a file of one's own" } : { id: s.file.id, name: s.file.id, quant: s.file.quant };
+        if (files[file.id]?.covers === false) throw refuse(409, `a tune is of the files whose experts are in K-quants or IQ4_XS (unsloth's); ${file.name} takes the engine's own shapes`);
+        const v = vars(word), made = plan(own ? { own } : word, v.env, root, v.flags);
         if (made.error) throw refuse(409, made.error);
-        return { file: s.file, args: made.args, env: env({ ...v.env, ...made.env }) };
+        return { file, args: made.args, env: env({ ...v.env, ...made.env }) };
     }
 
     /** Begins a tune of `word`'s file (`check`: the verdict alone on its saved tune): refused while one is under way, while
@@ -118,7 +123,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
             starting = false;
         }
         const abort = new AbortController();
-        job = { word, file: p.file.id, check, state: "waiting", since: Date.now(), step: null, card: null, said: "", verdict: null, done: null, error: "", report: null, restart: !!after, holder: "", abort };
+        job = { word, file: p.file.id, name: p.file.name, check, state: "waiting", since: Date.now(), step: null, card: null, said: "", verdict: null, done: null, error: "", report: null, restart: !!after, holder: "", abort };
         tell();
         under = run(p, abort, before, after);
     }
@@ -135,7 +140,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
             job.holder = "";
             [job.state, job.since] = ["running", Date.now()];
             tell();
-            say(`tune: ${job.file}${job.check ? ", a re-check of its saved tune" : ""}`);
+            say(`tune: ${job.name}${job.check ? ", a re-check of its saved tune" : ""}`);
             const ran = await tuneRun({ program: engine, args: tuneArgs(p.args, { check: job.check }), env: p.env, cwd: root, folder: stops, signal: abort.signal, rig,
                 heard: e => {
                     if (e.event === "start") Object.assign(job, { card: e.card, said: e.said, startEvent: e });
@@ -148,8 +153,8 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
             if (abort.signal.aborted) throw new Error("stopped");
             if (ran.code !== 0 || !job.done) throw new Error(job.error || (ran.error ? `the engine could not be started (${ran.error.code ?? ran.error.message})` : `the engine's tune ended with status ${ran.code}`));
             const seconds = (Date.now() - job.since) / 1000;
-            Object.assign(job, { state: "done", since: Date.now(), report: tuneReport({ start: job.startEvent, verdict: job.verdict, done: job.done, file: FILES.find(f => f.id === job.file), seconds }) });
-            say(`tune: ${job.file}: ${job.done.state}, in ${seconds.toFixed(0)} s`);
+            Object.assign(job, { state: "done", since: Date.now(), report: tuneReport({ start: job.startEvent, verdict: job.verdict, done: job.done, file: { id: p.file.name, quant: p.file.quant }, seconds }) });
+            say(`tune: ${job.name}: ${job.done.state}, in ${seconds.toFixed(0)} s`);
         } catch (e) {
             const stopped = abort.signal.aborted;
             Object.assign(job, { state: stopped ? "stopped" : "error", since: Date.now(), error: stopped ? "" : e.message });
@@ -175,7 +180,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, vars
             const ran = await tuneRun({ program: engine, args: tuneArgs(p.args, { forget: true }), env: p.env, cwd: root, folder: stops,
                 heard: e => { if (e.event === "done") done = e; if (e.event === "error") failed = e.message; } });
             if (ran.code !== 0 || !done) throw refuse(500, failed || `the engine's tune ended with status ${ran.code}`);
-            say(`tune: ${p.file.id}: ${done.said}`);
+            say(`tune: ${p.file.name}: ${done.said}`);
             return done.said;
         } finally {
             forgetting = false;

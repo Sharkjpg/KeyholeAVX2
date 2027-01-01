@@ -1387,3 +1387,28 @@ Since 27 December 2026 the pages are written to ahead of the lock only where the
 file for it, where a lock gives up. And a slot that keeps only its expert's pages has them locked once, when it takes them, not for every expert that comes into it.
 
 **Not checked:** a PC with less RAM free than was asked for; Linux with a limit high enough for the lock, where `mlock` brings pages in the same way; a PC with 96 GB of RAM or more; a hard disk or a SATA drive.
+
+## A large matrix loaded in pieces of 16 MB (2026-12-31)
+
+**Status:** On for every load of the Qwen models. The same bytes in VRAM and the same tokens; at the tightest moment of Flash-Next's load a PC with 32 GB of RAM has some 0.4 GB more free.
+
+A matrix that is a tensor of its own was read whole into RAM, packed into a second copy as VRAM holds it, and then given to the card. `load_stream` (`engine/src/qwen4/open.rs`, by [@theexitisnear](https://github.com/theexitisnear) in
+[#103](https://github.com/iTroy0/Keyhole/pull/103)) reads, packs and gives a tensor of more than 32 MB 16 MB at a time. It leaves out tensors that an adapter or a repacking changes on the way, and those that lie turned. A test packs 13 blocks of each packing whole and in pieces
+and compares the bytes (`pack_stream_matches_pack_for_every_packing`).
+
+Its author measured 764 MiB less at the process's peak under Linux. On a Ryzen 7 7800X3D with 32 GB of RAM and an RX 7900 GRE under Windows 11, the RAM that Windows had free was sampled every 10 ms while the engine loaded, each engine twice, in turns:
+
+```
+KEYHOLE_MMA=0 $E run $MFLASH engine/fixtures/qwen-warm-wiki-1200.bin engine/fixtures/qwen-code-prompt.bin --tokens 2 --ctx 32768 --ram-gb 24 --head $HEAD
+```
+
+| | whole | in pieces |
+|---|---:|---:|
+| free before the start, GB | 27.32, 27.70 | 27.57, 27.66 |
+| free at the tightest moment, GB | 1.67, 1.71 | 2.16, 2.08 |
+| the process's largest working set, GB | 25.67, 25.67 | 25.50, 25.51 |
+| the load, s | 17.8, 18.1 | 17.0, 17.1 |
+
+With Qwen4-35B-A3B's UD-IQ4_XS and 14 GB for experts nothing changed: 11.05 and 11.02 GB were free at the least, for what a load takes last is more than its matrices.
+
+**Not checked:** a PC with 16 GB of RAM.

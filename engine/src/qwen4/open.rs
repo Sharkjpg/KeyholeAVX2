@@ -29,11 +29,97 @@ pub(super) fn load(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String], typ: 
     load_lying(g, file, gpu, names, typ, None)
 }
 
+/// Streams a single large tensor directly from `file` into a VRAM buffer in chunks of ~16 MiB so
+/// neither the full raw tensor nor the full packed copy sits in RAM at once.
+fn load_stream(g: &Gguf, file: &mut File, gpu: &Gpu, name: &str, typ: u32) -> io::Result<Option<Buffer>> {
+    const CHUNK: usize = 16 << 20;
+    if g.lora.is_some() || g.converted.contains_key(name) || g.promoted.contains_key(name) {
+        return Ok(None);
+    }
+    let t = g.stored(name, typ)?;
+    let total_bytes = t.bytes();
+    if total_bytes <= 32 << 20 {
+        return Ok(None);
+    }
+    let kq = crate::kquants::Kq::of(typ);
+    let plain_split = match typ {
+        gguf::Q8_0 => Some((2usize, 32usize)),
+        gguf::IQ4_NL | gguf::Q4_0 => Some((2, 16)),
+        _ => None,
+    };
+    if plain_split.is_none() && kq.is_none() && !matches!(typ, gguf::F32 | gguf::BF16) {
+        return Ok(None);
+    }
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: tensor {name}: {e}", t.file.display()));
+    let mut own = match g.taken.contains(name) {
+        true => Some(File::open(&t.file).map_err(named)?),
+        false => None,
+    };
+    let reader = own.as_mut().unwrap_or(file);
+    reader.seek(SeekFrom::Start(t.offset)).map_err(named)?;
+    if let Some((head, body)) = plain_split {
+        let block = head + body;
+        let total = total_bytes / block;
+        if total % 2 != 0 {
+            return Ok(None);
+        }
+        // Multiple of 8 blocks keeps every chunk's head/body offset and size 16-byte aligned for write_buffer.
+        let per = (CHUNK / block / 8 * 8).max(8);
+        let buffer = gpu.storage(total_bytes as u64);
+        let mut raw = vec![0u8; per * block];
+        let mut bodies = vec![0u8; per * body];
+        let mut heads = vec![0u8; per * head];
+        let mut done = 0;
+        while done < total {
+            let n = per.min(total - done);
+            reader.read_exact(&mut raw[..n * block]).map_err(named)?;
+            kernels::split_into(&raw[..n * block], &mut bodies[..n * body], &mut heads[..n * head], head, body);
+            gpu.load(&buffer, (done * body) as u64, &bodies[..n * body]);
+            gpu.load(&buffer, (total * body + done * head) as u64, &heads[..n * head]);
+            done += n;
+        }
+        return Ok(Some(buffer));
+    }
+    if let Some(kq) = kq {
+        let block = kq.block_bytes();
+        let total = total_bytes / block;
+        // Multiple of 8 blocks keeps every body/tail chunk offset and size 16-byte aligned for write_buffer.
+        let per = (CHUNK / block / 8 * 8).max(8);
+        let buffer = gpu.storage(crate::kquant_kernels::vram_bytes(kq, total, 256) as u64);
+        let mut raw = vec![0u8; per * block];
+        let mut done = 0;
+        while done < total {
+            let n = per.min(total - done);
+            reader.read_exact(&mut raw[..n * block]).map_err(named)?;
+            crate::kquant_kernels::pack_stream(kq, &raw[..n * block], done, total, |off, bytes| {
+                gpu.load(&buffer, off, bytes);
+            });
+            done += n;
+        }
+        return Ok(Some(buffer));
+    }
+    let buffer = gpu.storage(total_bytes as u64);
+    let mut raw = vec![0u8; CHUNK];
+    let mut done = 0;
+    while done < total_bytes {
+        let n = CHUNK.min(total_bytes - done);
+        reader.read_exact(&mut raw[..n]).map_err(named)?;
+        gpu.load(&buffer, done as u64, &raw[..n]);
+        done += n;
+    }
+    Ok(Some(buffer))
+}
+
 /// `load`, with `turn` (its rows and columns) a K-quant's matrix turned (kquant_kernels::turn).
 fn load_lying(g: &Gguf, file: &mut File, gpu: &Gpu, names: &[String], typ: u32, turn: Option<(usize, usize)>) -> io::Result<Buffer> {
     // F16 is asked for where a kernel reads f32 (the n-gram layer's convolution). A file that holds such a tensor in
     // BF16 (OpenUncensored's 8-bit file) gives the kernel the same f32: each weight is exactly its BF16 value.
     let wide = typ == gguf::F16 && names.iter().all(|name| g.tensors.get(name).is_some_and(|t| t.typ == gguf::BF16));
+    if names.len() == 1 && turn.is_none() && !wide {
+        if let Some(buffer) = load_stream(g, file, gpu, &names[0], typ)? {
+            return Ok(buffer);
+        }
+    }
     let mut raw = vec![];
     for name in names {
         raw.extend(g.bytes(file, name, if wide { gguf::BF16 } else { typ })?);
@@ -391,8 +477,7 @@ impl Qwen4 {
             let this = pipes.len() - 1;
             known.insert(key, this);
             if let Some((source, grid)) = crate::mma::rounded::halved_marker(&source) {
-                let (words, _) = crate::mma::from_marker(&source).expect("a marker");
-                (pipes.push(gpu.spirv_kernel(&words, crate::mma::uniforms(&source))), kinds.push(kind), labels.push(source.clone()));
+                (pipes.push(crate::mma::rounded::kernel(&gpu, &source).expect("a marker")), kinds.push(kind), labels.push(source.clone()));
                 texts.borrow_mut().push((source, vec![]));
                 halves_of.borrow_mut().push((this, this + 1, grid));
             }
@@ -498,7 +583,7 @@ impl Qwen4 {
         let mixers16 = mixers16.map(|m| m.filter(|_| backs16.is_some()));
         let read16 = matrix_units && !two && crate::mma::rounded::wanted();
         let lowrank16 = read16.then(|| make(small, (crate::mma::rounded::lowrank(), vec![("LOW", f(low)), ("INJECT", f(inject)), ("PARTS", f(crate::mma::rounded::PARTS as usize))])));
-        let halvers: Vec<(usize, usize)> = [d, values * dk, heads * dim].into_iter().filter(|_| read16).map(|wide| (wide, make(small, (crate::mma::rounded::halve(), vec![("ROW", f(wide / 4)), ("TABLES", 0.0)])))).collect();
+        let halvers: Vec<(usize, usize)> = [d, values * dk, heads * dim].into_iter().filter(|_| read16).map(|wide| (wide, make(small, (crate::mma::rounded::halve(), vec![("ROW", f(wide / 4)), ("TABLES", 0.0), ("TILED", 1.0)])))).collect();
         // A mixer's low-rank step, up product and output in one kernel for a step and a short run
         // (k::mixer_up, `mixed` below), by the up product's format: hc_attn_up's, hc_ffn_up's, and
         // output_hc_up's (the same format but in unsloth's files, no inject rows). A batch's piece
@@ -1119,13 +1204,14 @@ impl Qwen4 {
                         let words = rounded::direct_to(rows as u32, (cols / 32) as u32, form, of[part], Rows::Expert { at: at as u32, vec4 }, false, out);
                         // What it only reads said so, so that down waits for nothing that runs beside it (`Grouped::shared`).
                         let bindings = [0, 1, 2, 3, 4].map(|i| wgpu::BufferBindingType::Storage { read_only: i != 3 });
-                        let kernel = add(&mut pipes, gpu.spirv_kernel_reading(&words, &bindings), format!("16 bits {form} {:?} {rows} x {cols}", of[part]));
+                        let made_in = crate::reel::in_subgroups_of(form.lanes() % crate::mma::WAVE, || gpu.spirv_kernel_reading(&words, &bindings));
+                        let kernel = add(&mut pipes, made_in, format!("16 bits {form} {:?} {rows} x {cols}", of[part]));
                         made.push((key, kernel));
                         kernel
                     }))
                 })
                 .collect();
-            let halve = [0.0, 1.0].map(|tables| add(&mut pipes, gpu.kernel(&rounded::halve(), &[("ROW", f(d / 4)), ("TABLES", tables)]), "inputs to 16 bits".into()));
+            let halve = [0.0, 1.0].map(|tables| add(&mut pipes, gpu.kernel(&rounded::halve(), &[("ROW", f(d / 4)), ("TABLES", tables), ("TILED", 0.0)]), "inputs to 16 bits".into()));
             let sum = add(&mut pipes, gpu.kernel(rounded::SUM, &[("D", f(d)), ("USED", f(used))]), "the sum of 16-bit outputs".into());
             (parts, halve, sum, [gate_form, down_form])
         });
@@ -1432,7 +1518,7 @@ impl Qwen4 {
         // f32, for the products that read them, and h′ of a pair's second piece. The normed streams take half of their own rows.
         let past = ROUNDED - 1; // the runs past it are the pieces read in 16 bits
         let in16 = read16.then(|| {
-            let of = |count: usize| gpu.storage((max * count * 2) as u64);
+            let of = |count: usize| gpu.storage((max.next_multiple_of(16) * count * 2) as u64); // whole tiles of positions
             (gpu.storage((max * crate::mma::rounded::PARTS as usize * (low + inject) * 4) as u64), of(low), [of(d), of(d), of((values * dk).max(heads * dim))], of(d))
         });
         // h′ in 16 bits as the experts by expert take it, of each piece of a pair: made with h′, so that the experts' first kernels wait for nothing.
@@ -2649,7 +2735,7 @@ impl Qwen4 {
         };
         let run_experts = run_kernels.map(|kernels| {
             let on = super::run_experts::On { params: &params, routed: &routed, hm: &hm, act_experts: &act_experts, g_up: &g_up, downs: &n, mix: &moe_gpu, hot: &hot_buffers };
-            super::run_experts::RunExperts::new(&gpu, &pipes, &kernels, on, d, used)
+            super::run_experts::RunExperts::new(&gpu, &pipes, &kernels, on, d, ff, used)
         });
         // KEYHOLE_PAIRS: a pair's second piece's runs, each bound to its own rows where it has
         // them, its picks through the layer's part of the mask as above (`Pair`, pairs.rs). Its x
@@ -2732,7 +2818,8 @@ impl Qwen4 {
         grouped.rounded = rounded_parts.map(|(parts, _, sum, forms)| {
             // Twice the pairs of a round in 32 bits: as 16-bit floats their outputs take the same room.
             let pairs = 2 * room;
-            let h16 = gpu.storage((pairs * ff * 2) as u64);
+            // An expert's activations begin at a whole tile of 16 (`rounded::columns`): up to 15 places more for each.
+            let h16 = gpu.storage(((pairs + 16 * experts) * ff * 2) as u64);
             let (columns, columns_down, xrow) = (floats(4 * pairs), floats(4 * pairs), floats(pairs));
             let same = gpu.weights(&slot_bytes(&(0..pairs as u32).collect::<Vec<u32>>()));
             // Each piece of a pair: its picks' weights and its h′.

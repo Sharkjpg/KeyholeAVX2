@@ -2,19 +2,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import { KEYHOLE, engineExe } from "../common.mjs";
-import { cause } from "../engine/ended.mjs";
+import { othersNow } from "../bench.mjs";
+import { status, whyEnded } from "../engine/ended.mjs";
+import { asked } from "../engine/faster.mjs";
 import { address } from "../engine/lan.mjs";
 import { served } from "../engine/modes.mjs";
 import { says, take } from "../engine/rig.mjs";
 import { running } from "../engine/running.mjs";
 import { launch as launchEngine } from "../engine/serve.mjs";
+import { dense, fitHere } from "../fit.mjs";
 import { releaseHome, tidy } from "../host/update-install.mjs";
 import { appOpen } from "../logs.mjs";
 import { ITEMS } from "../models/catalog.mjs";
 import { ONLY, takes } from "../settings.mjs";
-import { SIGNS, say } from "../terminal.mjs";
+import { SIGNS, gb, say } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
-import { choices, planned, startFor } from "./plan.mjs";
+import { asStarted } from "../web/figures.js";
+import { choices, noLoad, planned, startFor } from "./plan.mjs";
 import { portTaken } from "./port.mjs";
 import { inWords } from "./words.mjs";
 
@@ -28,10 +32,18 @@ const ready = port => fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSi
  *  output (docs/other-tools.md, "A serve, as JSON lines"), and the engine's lines go to standard error. */
 export async function serve(name, given, { engine = [engineExe()], json = false } = {}) {
     const line = json ? event => process.stdout.write(`${JSON.stringify(event)}\n`) : () => {};
-    const start = startFor(name, given), chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = await planned(start, chosen, given, engine);
+    const start = startFor(name, given);
+    // A model that lies whole in VRAM finds its room beside what other programs hold of the card: its context is reckoned with that, where no engine is among them.
+    if (dense(start.file) && given.pc?.gpu && !(await running(KEYHOLE)).line) given = { ...given, pc: { ...given.pc, gpu: { ...given.pc.gpu, others: await othersNow(engine) } } };
+    if (dense(start.file) && given.flags?.KEYHOLE_RAM_GB != null) say(`--ram-gb is for models with experts: ${start.file.id} lies in the GPU's memory`);
+    const chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = await planned(start, chosen, given, engine);
     if (!name) say(`${file.id}: no name was given, so the file that the app would start`);
-    if (vars.KEYHOLE_READ16 === "1" && !takes(ONLY.quick, start.word)) {
-        say(`--faster-reading is for the exact modes of Qwen4-35B-A3B's files and for NemoChonk-Nano's: ${file.id} is read as without it`);
+    const f = dense(file) ? asStarted(fitHere(file, given.pc, +vars.KEYHOLE_CTX, given.loads), made.used.length > 0) : null, not = f ? noLoad(file, f) : "";
+    if (not) say(not); // the engine is started all the same, and ends where there is no room
+    if (f?.fits && f.moved > 0) say(`${file.id}: the card has no room for ${gb(f.moved)} of the model, which lie in RAM: each GB there slows replies down`);
+    if (f?.fits && f.slowsAt > 0) say(`${file.id}: the older part of this context lies in RAM, which takes ${gb(f.old)}: a chat slows down faster past ${f.slowsAt.toLocaleString("en-US")} tokens`);
+    if (asked(vars) && !takes(ONLY.quick, start.word)) {
+        say(`--faster-reading is for the exact modes of Qwen4-35B-A3B's files and for NemoChonk-Nano's and Muse Glimmer's: ${file.id} is read as without it`);
         delete vars.KEYHOLE_READ16;
     }
     // Of a file of one's own the plan names what it lacks by its kind, and a pull does not bring it.
@@ -43,7 +55,7 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
     const stop = () => { end.abort(); run?.stop(); };
     for (const sign of SIGNS) process.on(sign, stop);
     const lan = key ? { url: `http://${await address()}:${port}/v1`, key } : null;
-    line({ event: "start", version: VERSION, model: file.id, mode: start.word, url, port, context, ram_gb: +made.args[made.args.indexOf("--ram-gb") + 1], lan, without: lacks.map(x => x.id) });
+    line({ event: "start", version: VERSION, model: file.id, mode: start.word, url, port, context, ram_gb: made.args.includes("--ram-gb") ? +made.args[made.args.indexOf("--ram-gb") + 1] : null, lan, without: lacks.map(x => x.id) });
     const over = () => { line({ event: "done", model: file.id, stopped: true, exit_code: 0 }); return 0; };
     const rig = await take(KEYHOLE, { signal: end.signal, told: async who => {
         if (!who) return;
@@ -59,24 +71,31 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
         // What an update left to finish or to delete here: no other update runs while the rig is held, but the app's own.
         if (releaseHome(KEYHOLE) && !(await appOpen(path.join(KEYHOLE, "results", "cache", "app.running")))) tidy(KEYHOLE, { say });
         if (lan && !json) say(`other devices on the network reach it at ${lan.url}, with the API key ${lan.key}`);
-        let words = "";
-        run = launchEngine({ root: KEYHOLE, program: engine, args: served(made.args, vars, port, made.family), env: { ...process.env, ...vars, ...made.env }, rig, by: "keyhole-cli",
-            ...(json && { heard: text => { process.stderr.write(text); words = (words + text).slice(-8192); } }) });
-        if (end.signal.aborted) run.stop(); // asked while the engine was being started
-        if (run.child.pid) line({ event: "loading", pid: run.child.pid });
-        // A stop asked by `keyhole-cli stop`, through the engine's stop file, is taken as this command's own: an engine that
-        // does not see it (it looks from its GPU's opening on) is ended a little later. And, for a program, the model loaded.
-        let loaded = false;
-        const looking = setInterval(async () => {
-            if (!end.signal.aborted && fs.existsSync(run.file)) return stop();
-            if (json && !loaded && !end.signal.aborted && await ready(port) && !loaded) { loaded = true; line({ event: "ready", model: file.id, url, context }); }
-        }, 250);
-        const code = await run.ended;
-        clearInterval(looking);
-        loaded = true;
-        if (!run.child.pid) throw new Error(`the engine could not be started: ${run.error() ? inWords(run.error()) : engine[0]}`);
-        if (end.signal.aborted || run.stopped()) return over();
-        throw new Error(json && words ? cause(words) : `the engine ended by itself, with status ${code}: its last lines above say why, and "What can go wrong" in docs/setup.md what to do`);
+        for (let words = ""; ; words = "") {
+            run = launchEngine({ root: KEYHOLE, program: engine, args: served(made.args, vars, port, made.family), env: { ...process.env, ...vars, ...made.env }, rig, by: "keyhole-cli",
+                ...(json && { heard: text => { process.stderr.write(text); words = (words + text).slice(-8192); } }) });
+            if (end.signal.aborted) run.stop(); // asked while the engine was being started
+            if (run.child.pid) line({ event: "loading", pid: run.child.pid });
+            // A stop asked by `keyhole-cli stop`, through the engine's stop file, is taken as this command's own: an engine that
+            // does not see it (it looks from its GPU's opening on) is ended a little later. And the model loaded, for a program and for what follows.
+            let loaded = false;
+            const looking = setInterval(async () => {
+                if (!end.signal.aborted && fs.existsSync(run.file)) return stop();
+                if (!loaded && !end.signal.aborted && await ready(port) && !loaded) { loaded = true; line({ event: "ready", model: file.id, url, context }); }
+            }, 250);
+            const code = await run.ended, was = loaded;
+            clearInterval(looking);
+            loaded = true;
+            if (!run.child.pid) throw new Error(`the engine could not be started: ${run.error() ? inWords(run.error()) : engine[0]}`);
+            if (end.signal.aborted || run.stopped()) return over();
+            // A load that ended with Faster reading on goes again without it (engine/faster.mjs): the card or its driver may not bear it.
+            if (!was && asked(vars)) {
+                say("the engine ended as it loaded, with Faster reading on: it is started again without it (--no-faster-reading leaves out this try)");
+                vars.KEYHOLE_READ16 = "0";
+                continue;
+            }
+            throw new Error(json && words ? whyEnded(words, code) : `the engine ended by itself, with ${status(code)}: its last lines above say why, and "What can go wrong" in docs/setup.md what to do`);
+        }
     } finally {
         rig.release();
     }

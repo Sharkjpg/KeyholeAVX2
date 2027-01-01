@@ -502,14 +502,21 @@ pub fn isa_of(words: &[u32], count: usize, what: &str) {
         let queues = [vk::DeviceQueueCreateInfo::default().queue_family_index(0).queue_priorities(&priorities)];
         let mut matrices = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default().cooperative_matrix(true);
         let mut v12 = vk::PhysicalDeviceVulkan12Features::default().shader_float16(true).shader_int8(true);
-        let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions).push_next(&mut matrices).push_next(&mut v12);
+        let mut v13 = vk::PhysicalDeviceVulkan13Features::default().subgroup_size_control(true);
+        let info = vk::DeviceCreateInfo::default().queue_create_infos(&queues).enabled_extension_names(&extensions).push_next(&mut matrices).push_next(&mut v12).push_next(&mut v13);
         let device = instance.create_device(physical, &info, None).expect("a device with VK_AMD_shader_info and cooperative matrices");
         let shader = device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None).expect("a shader module");
         let kinds: Vec<vk::DescriptorType> = (0..count).map(|b| if b == 0 { vk::DescriptorType::UNIFORM_BUFFER } else { vk::DescriptorType::STORAGE_BUFFER }).collect();
         let bindings: Vec<vk::DescriptorSetLayoutBinding> = kinds.iter().enumerate().map(|(b, &k)| vk::DescriptorSetLayoutBinding::default().binding(b as u32).descriptor_type(k).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE)).collect();
         let sets = [device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None).expect("a set's layout")];
         let layout = device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&sets), None).expect("a pipeline's layout");
-        let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(shader).name(c"main");
+        // KBENCH_WAVE=32: with subgroups of so many threads, not the driver's choice.
+        let wave = std::env::var("KBENCH_WAVE").ok().and_then(|v| v.parse::<u32>().ok());
+        let mut asked = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default().required_subgroup_size(wave.unwrap_or(64));
+        let mut stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(shader).name(c"main");
+        if wave.is_some() {
+            stage = stage.push_next(&mut asked);
+        }
         let pipeline = device.create_compute_pipelines(vk::PipelineCache::null(), &[vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)], None).expect("a pipeline")[0];
         let amd = ash::amd::shader_info::Device::new(&instance, &device);
         let text = amd.get_shader_info_disassembly(pipeline, vk::ShaderStageFlags::COMPUTE).expect("the disassembly");

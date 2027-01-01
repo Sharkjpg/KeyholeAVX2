@@ -2,6 +2,7 @@
 // a list, and Measure, or Stop while it runs; four figures; the engine at work beside the details and the tune; and what other graphics cards gave with the
 // same file. The tab is the same before, during and after a measurement: it is made once, and its words, bars and cells are written in place. While one runs
 // the engine tells how far it is (`bench` events, ten a second at most), and what moves here moves in steps (benchmark-map.js).
+import { release } from "../figures.js";
 import { el, fill, put } from "../ui/dom.js";
 import { drew, whenFree } from "../ui/hold.js";
 import { page, post, redraw } from "../ui/page.js";
@@ -35,7 +36,7 @@ function state() {
     const app = page.state.app, job = app.bench?.job;
     return job && job.since === seen ? { ...app, bench: { ...app.bench, job: null } } : app;
 }
-const nameOf = f => `${f.file.replace("NemoChonk-Nano-95B-A7B-Preview-", "NemoChonk-Nano-")}${f.own ? " (own file)" : ""}`;
+const nameOf = (app, f) => [f.file.replace("NemoChonk-Nano-95B-A7B-Preview-", "NemoChonk-Nano-"), !f.own && release((app.catalog ?? []).flatMap(m => m.files).find(x => x.id === f.file), (app.models ?? []).find(i => i.id === f.file)), f.own && "(own file)"].filter(Boolean).join(" ");
 const again = () => redraw.screens();
 
 async function act() {
@@ -73,22 +74,22 @@ const RUNNING = { waiting: "The measurement waits for the GPU.", writing: "Run 1
 let listed = "";
 /** The tab's words and figures brought up to the state as it is now. */
 function draw() {
-    const app = state(), all = files(app), pick = pickOf(app, all), s = stand(app, pick), busy = underWay(app.bench?.job), serves = running(app), key = JSON.stringify(all.map(f => [f.word, nameOf(f), !!f.tuneOnly]));
+    const app = state(), all = files(app), pick = pickOf(app, all), s = stand(app, pick), busy = underWay(app.bench?.job), serves = running(app), key = JSON.stringify(all.map(f => [f.word, nameOf(app, f), !!f.tuneOnly]));
     if (["stopped", "error"].includes(s.job?.state)) told = s.job.since;
     if (busy) asked = false;
     goes(app, pick, s);
     if (key !== listed) {
         listed = key;
-        const option = f => el("option", { value: f.word }, nameOf(f)), only = all.filter(f => f.tuneOnly);
+        const option = f => el("option", { value: f.word }, nameOf(app, f)), only = all.filter(f => f.tuneOnly);
         fill(list, all.filter(f => !f.tuneOnly).map(option), only.length > 0 && el("optgroup", { label: "Tune only" }, only.map(option)), !all.length && el("option", { value: "" }, "No file here"));
     }
     if (pick) put(list, pick.word, "value");
     put(list, busy || asked || !all.length, "disabled");
-    put(lede, !pick ? "Measures a model file on this PC, and tunes the graphics card for it" : pick.tuneOnly ? "The card's kernel shapes for this file, as the app starts it" : `${s.fast ? "Faster reading" : "Exact"}, at a context of 32,768, as the app starts the file`);
+    put(lede, !pick ? "Measures a model file on this PC, and tunes the graphics card for it" : pick.tuneOnly ? "The card's kernel shapes for this file, as the app starts it" : `Exact, ${s.fast ? "with" : "without"} Faster reading, at a context of 32,768`);
     const label = asked ? go.textContent : !pick ? "Go to Models" : busy ? "Stop" : serves ? "Stop the engine and measure" : "Measure";
     if (go.textContent !== label) { if (go.textContent) turned = performance.now(); go.textContent = label; go.className = `btn ${busy ? "danger" : "primary"}`; }
     put(go, !busy && (!!pick?.tuneOnly || tuning(app)), "disabled");
-    put(go, busy ? "" : tuning(app) ? "This card is being tuned" : pick && !pick.tuneOnly ? "Three runs, about two minutes" : "", "title");
+    put(go, busy ? "" : tuning(app) ? "This card is being tuned" : pick && !pick.tuneOnly ? `${s.fast ? "Four" : "Three"} runs, about two minutes` : "", "title");
     detail.draw(details(app, pick));
     tune.draw(pick, busy || asked);
     put(spoken, s.job?.state === "done" ? `The measurement is done: writing ${one(s.job.got.writing)} tokens a second.` : RUNNING[s.job?.state] ?? "");
@@ -103,7 +104,7 @@ function goes(app, pick, s = stand(app, pick)) {
         put(f.node, `benchmark-figure${k.now ? " benchmark-now" : ""}${k.was ? " benchmark-was" : ""}`, "className");
     });
     working.draw(work(app, pick, { asked, stops, said: said?.word === pick?.word ? said?.text : "", writes: running(app) && page.state.busy }));
-    others.draw(cards(app, pick), s.fast);
+    others.draw(cards(app, pick));
 }
 
 const shown = () => redraw.shown?.() === "benchmark";

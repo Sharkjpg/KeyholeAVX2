@@ -54,8 +54,10 @@
 .benchmark-figures { color: var(--text); font-variant-numeric: tabular-nums; text-align: right; }
 .benchmark-bar { display: flex; gap: 2px; height: 8px; border-radius: 2px; overflow: hidden; background: var(--chip); }
 
-/* The box under them, of one height: the text as it is written, the pieces of a prompt, or a note. */
+/* The box under them, of one height: the text as it is written, the pieces of a prompt, or a note. It has the map's room for a model without one. */
 .benchmark-box { display: grid; height: 72px; padding: 10px 12px; border-radius: var(--r-control); background: var(--well); overflow: hidden; }
+.benchmark-layers[hidden] ~ .benchmark-box { flex: 1 1 0; height: auto; min-height: 72px; }
+.benchmark-layers[hidden] ~ .benchmark-box > .benchmark-text { align-self: end; height: round(down, 100%, 17px); } /* whole lines */
 .benchmark-text { display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: hidden; color: var(--code); font: 12px/17px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .benchmark-newest { border-radius: 2px; background: color-mix(in srgb, var(--accent) 38%, var(--well)); color: var(--text); }
 .benchmark-pieces { display: flex; flex-direction: column; justify-content: center; gap: 8px; color: var(--second); font-variant-numeric: tabular-nums; }
@@ -106,7 +108,7 @@
 .benchmark-others thead th { padding-bottom: 4px; color: var(--faint); font-weight: 500; text-align: right; }
 .benchmark-others thead th:first-child { width: 130px; text-align: left; }
 .benchmark-others td > div { display: flex; align-items: center; gap: 10px; }
-.benchmark-others td > div > :last-child { min-width: 40px; text-align: right; }
+.benchmark-others td > div > :last-child { min-width: 46px; text-align: right; }
 .benchmark-track { flex: 1 1 0; height: 6px; border-radius: 2px; background: var(--chip); overflow: hidden; }
 .benchmark-track > span { display: block; height: 100%; background: color-mix(in srgb, var(--faint) 65%, var(--card)); }
 .benchmark-me { color: var(--text); font-weight: 600; }

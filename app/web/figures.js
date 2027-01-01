@@ -5,17 +5,29 @@
 
 /** The model a mode's word runs. */
 export const MODEL = word => (/^qwen4-35b/.test(word) ? "Qwen4-35B-A3B" : /^qwen/.test(word) ? "Qwen3.8-Flash-Next" : /^nemochonk/.test(word) ? "NemoChonk-Nano-95B-A7B-Preview"
-    : word);
-/** Whether a start's model, by its word or its file's name, has exact mode alone (NemoChonk-Nano): the page then says nothing
- *  of picks stood in for, and lists no setting that such a start does not take. The engine has no
- *  pictures for it either. */
-export const exactAlone = word => /^nemochonk/i.test(word ?? "");
+    : dense(word) ? "Muse-Glimmer-1.5-30B" : word);
+/** Whether a start's model, by its word or its file's name, has no experts (Muse Glimmer): all of it lies in VRAM, and the page says nothing of
+ *  experts, nor of what RAM and the drive hold of them. */
+export const dense = word => /^muse-glimmer/i.test(word ?? "");
+/** Whether a start's model, by its word or its file's name, has exact mode alone (NemoChonk-Nano, Muse Glimmer): the page then says nothing
+ *  of picks stood in for, and lists no setting that such a start does not take. */
+export const exactAlone = word => /^nemochonk/i.test(word ?? "") || dense(word);
 
 /** A start's word as the catalog names it: its file, its mode, its model (the app's `modes`). */
 export const startOf = (app, word) => app?.modes?.find(m => m.word === word) ?? null;
 /** A start's file type, as the side bar names it: the catalog's name of the file after its model's
  *  (Qwen4-35B-A3B-UD-IQ4_XS: UD-IQ4_XS; Qwen3.8-Flash-Next-IQ4_NL: IQ4_NL). Empty without a start. */
 export const typeOf = start => (start?.file.startsWith(`${start.model}-`) ? start.file.slice(start.model.length + 1) : "");
+
+/** The figures (app/fit/dense.mjs) of a start of a model without experts that has its draft model (`drafts`), or goes without it: its file is not here, or it is switched
+ *  off. Those of another model as they are. */
+export const asStarted = (f, drafts) => (f.bare && !drafts ? { ...f, ...f.bare } : f);
+/** The GB of its blocks that lie in RAM: the engine counts them in GB of 1e9 bytes, the page in those of 2^30, as Task Manager does. */
+export const blocksGb = load => ((load.movedGb * 1e9) / 2 ** 30).toFixed(1);
+/** Where the blocks of a model without experts lie, by its load (app/engine/load.mjs): those in VRAM, and the rest in RAM or "". */
+export const blocksOf = load => (load.moved ? [`${load.blocks - load.moved} of ${load.blocks} blocks in VRAM`, `, the other ${load.moved} in RAM (${blocksGb(load)} GB)`] : [`all ${load.blocks} blocks in VRAM`, ""]);
+/** Whether a drafting head or a draft model is among what a start uses (`used`, ids of the catalog's extras). */
+export const drafting = used => !!used?.some(id => /^(mtp|dflash)-/.test(id));
 
 /** How many of a file's experts RAM of `bytes` holds whichever they are, by the catalog's `fit` of it: slots of one
  *  size (`slot`); or, where RAM keeps each expert at its own size (`own`, of a file with `sizes`: [bytes, layers] from
@@ -153,15 +165,18 @@ export const FULL = {
     qwen: { 32768: [2748, 0], 49152: [2426, 2], 65536: [2129, 5], 98304: [1510, 11], 131072: [893, 21] },
 };
 
-/** Every word for an effort that the app and the clients' APIs know. A model has three of its own (`efforts`). */
+/** Every word for an effort that the app and the clients' APIs know. A model has three or four of its own (`efforts`). */
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** The efforts that a model's makers gave it, in the order the start screen offers them, by a start's word or the model's name:
  *  its template tells it how hard to think, in these words alone (docs/modes.md, "Effort"). None of them caps the
  *  thinking, which the engine lets run up to half of the reply's room. */
-export const efforts = model => (exactAlone(model) ? ["low", "high", "max"] : /^qwen(?!4)/i.test(model ?? "") ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"]);
+export const efforts = model => (dense(model) ? ["low", "medium", "high", "xhigh"] : exactAlone(model) ? ["low", "high", "max"] : /^qwen(?!4)/i.test(model ?? "") ? ["low", "medium", "xhigh"] : ["low", "high", "xhigh"]);
 /** The model's own effort that any effort's word means to it, as the engine takes the word (engine/src/qwen/template.rs,
- *  engine/src/mistral/template.rs). The settings keep the word that was chosen, whichever model it was chosen for. */
-export const effortOf = (model, word) => {
+ *  engine/src/mistral/template.rs, engine/src/muse/template.rs). The settings keep the word that was chosen, whichever model it was chosen for.
+ *  `chosen`: the start or model it was chosen for ("": none was chosen, and the word is the settings' default). Muse Glimmer has a medium of its own beside high, its makers' default: the word
+ *  medium means that one only where it was chosen for this model, and high otherwise, as it means the middle one of the other models' three. */
+export const effortOf = (model, word, chosen = model) => {
+    if (dense(model)) return word === "medium" && !dense(chosen) ? "high" : efforts(model).includes(word) ? word : "xhigh";
     const [low, middle, top] = efforts(model);
     return { [low]: low, [middle]: middle, [top]: top }[word] ?? { low, medium: middle }[word] ?? top;
 };
@@ -175,13 +190,19 @@ export const reply = (context, effort) => Math.min(Math.max(context >> 2, effort
 export const effort = (e, context) => `Thinking up to ${(reply(context, e) / 2).toLocaleString("en-US")} tokens`
     + ({ low: ": fastest", xhigh: ": slowest", max: ": slowest" }[e] ?? "");
 
+/** What another effort costs a chat of `used` tokens, in a sentence: every model's prompt begins with its effort, so the engine reads all of the chat again, once, here at `rate` tokens a second. "" for a short one. */
+export const readsAgain = (used, rate) => (used < 4000 ? "" : `The model reads this chat of ${Math.round(used).toLocaleString("en-US")} tokens again first${rate > 0 ? `, in about ${Math.max(1, Math.round(used / rate))} s` : ""}.`);
+
 /** A context's longest reply at an effort (`reply`); a larger context costs speed only as it fills (docs/modes.md): by
  *  Qwen3.8-Flash-Next's default mode's measure, or a mode of another model's own. */
 export const context = (n, e, mode) => {
     return `Replies up to ${reply(n, e).toLocaleString("en-US")} tokens` // no speed here: the Start page gives none (the Engine screen shows this PC's)
         + (n > 131072 && !exactAlone(mode) ? "; the attention's keys and values in 16 bits, to fit VRAM: a little further from exact" : "")
-        + (n > 262144 ? "; the old ones in RAM, 9 GB of the RAM for experts" : "");
+        + (n > 262144 && !exactAlone(mode) ? "; the old ones in RAM, 9 GB of the RAM for experts" : "");
 };
+
+/** The release that a file of the catalog says beside its name (unsloth's v3.5), or "": not where the one on this PC is an earlier one. */
+export const release = (file, item) => (item?.older ? "" : file?.version ?? "");
 
 /** Whether a model file or extra (the host's list, app/models/download.mjs) has a download or a check under way, and
  *  how far it is: the share done, 0 to 1. The Models screen's line and its tab's mark, and the top bar's mark. */

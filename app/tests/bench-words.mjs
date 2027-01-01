@@ -56,6 +56,9 @@ export function tabWords() {
     assert.deepEqual([[at(null), IQ], [at(null), switched], [run("writing", wrote, { asked: true, fast: true }), switched], [run("writing", wrote, { asked: true, fast: false }), switched], [over({ asked: true, fast: true }), switched], [over({ asked: true, fast: false }), switched], [over(), IQ],
         [at(null, { [IQ.word]: { ...done, asked: true } }), switched], [at(null, { [IQ.word]: { ...done, fast: true } }), switched]].map(([app, pick]) => stand(app, pick).fast), [false, true, true, false, true, false, false, false, true]);
     assert.equal(kpis(over({ asked: true, fast: false }), switched)[0].got, "325.7"); // measured with the switch on
+    // One of the other cards whose long prompt was read without Faster reading is marked, where this PC's is read with it.
+    const marks = plain => { const app = at(null); app.bench.cards = { [IQ.word]: [{ card: "A", writes: 419, reads: 2989, ...(plain && { plain }) }] }; const c = cards(app, IQ); return [c.rows[0].reads, c.plain]; };
+    assert.deepEqual([marks(true), marks(false)], [["2,989*", true], ["2,989", false]]);
     // This PC among the other cards: last while nothing of it is known, at its last result's place while it is measured again, by its writing after. A PC of its parts gives way.
     const others3 = [{ card: "A", writes: 419, reads: 2989 }, { card: "B", writes: 326, reads: 2163, own: true }, { card: "C", writes: 47, reads: null }], ranks = (job, last) => { const app = at(job, last); app.bench.cards = { [IQ.word]: others3 }; return cards(app, IQ).rows.map(r => `${r.name} ${r.writes} ${r.reads}`); };
     assert.deepEqual(ranks(null), ["A 419 2,989", "B 326 2,163", "C 47 –", "This PC – –"]);

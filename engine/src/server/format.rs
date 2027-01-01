@@ -1,25 +1,27 @@
 //! The chat format of the model a server runs, and all the server and `engine chat` ask of one: the prompts' template, the
-//! reader of replies, and the format's own tokens where the server looks for them or writes them itself (qwen.rs, mistral.rs).
+//! reader of replies, and the format's own tokens where the server looks for them or writes them itself (qwen.rs, mistral.rs, muse.rs).
 
 use super::conversation::{Event, Message, Tool};
 use super::request::{asked_at, system_end};
 use crate::gguf::Gguf;
 use crate::json::Json;
 use crate::mistral;
+use crate::muse;
 use crate::qwen;
 use crate::tokenizer::Tokenizer;
 use crate::vision::{self, Kind, Marks};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Why a file of the architecture `arch` is not a model the server runs, in words for the person who gave it: the
 /// architecture as the file names it, and what to give instead where that is known. A model's vision part (`clip`) is
 /// given after `--vision`. (This said `the architecture Some("clip")`, the program's own spelling of it.)
 pub fn not_served(arch: Option<&str>) -> String {
     match arch {
-        Some("clip") => "its architecture is \"clip\": it is a model's vision part, which serve takes after --vision, with the model's own file (architecture qwen4exp or nemochonk) as the model".into(),
-        Some(arch) => format!("no chat format is known for the architecture \"{arch}\": the engine runs qwen4exp (Qwen4-35B-A3B and Qwen3.8-Flash-Next, and fine-tunes of them) and nemochonk (NemoChonk-Nano)"),
-        None => "the file names no architecture (general.architecture): the engine runs qwen4exp (Qwen4-35B-A3B and Qwen3.8-Flash-Next, and fine-tunes of them) and nemochonk (NemoChonk-Nano)".into(),
+        Some("clip") => "its architecture is \"clip\": it is a model's vision part, which serve takes after --vision, with the model's own file (architecture qwen4exp, nemochonk or muse-glimmer) as the model".into(),
+        Some(arch) => format!("no chat format is known for the architecture \"{arch}\": the engine runs qwen4exp (Qwen4-35B-A3B and Qwen3.8-Flash-Next, and fine-tunes of them), nemochonk (NemoChonk-Nano) and muse-glimmer (Muse Glimmer 1.5)"),
+        None => "the file names no architecture (general.architecture): the engine runs qwen4exp (Qwen4-35B-A3B and Qwen3.8-Flash-Next, and fine-tunes of them), nemochonk (NemoChonk-Nano) and muse-glimmer (Muse Glimmer 1.5)".into(),
     }
 }
 
@@ -30,7 +32,7 @@ const TOKENS: [&str; 7] = ["<|im_start|>", "<|im_end|>", "<|endoftext|>", "<thin
 const PICTURE_TOKENS: [&str; 3] = ["<|vision_start|>", "<|image_pad|>", "<|vision_end|>"];
 
 /// The reader of a reply, token by token into thinking, text and calls. What each question means is said at the format's own
-/// (`qwen::Reader`, `mistral::Reader`).
+/// (`qwen::Reader`, `mistral::Reader`, `muse::Reader`).
 pub trait Reader {
     /// What the token `id` adds to the reply, its text being `bytes`; `stop`: it ends the turn.
     fn push(&mut self, id: u32, bytes: &[u8], stop: bool) -> Vec<Event>;
@@ -61,7 +63,7 @@ macro_rules! readers {
         }
     )*};
 }
-readers!(qwen, mistral); // each by the reader's own methods, which go before a trait's of the same name
+readers!(qwen, mistral, muse); // each by the reader's own methods, which go before a trait's of the same name
 
 /// The chat format of a model: how a conversation becomes its tokens, and its reply events.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -72,6 +74,8 @@ pub enum Format {
     Templated(qwen::Template),
     /// NemoChonk-Nano's (mistral.rs).
     Mistral,
+    /// Muse Glimmer 1.5's (muse.rs).
+    Muse,
 }
 
 impl Format {
@@ -85,6 +89,7 @@ impl Format {
                 template => Format::Templated(template),
             }),
             Some("nemochonk") => Ok(Format::Mistral),
+            Some("muse-glimmer") => Ok(Format::Muse),
             other => Err(not_served(other)),
         }
     }
@@ -94,7 +99,7 @@ impl Format {
         match self {
             Format::Qwen => Some(qwen::Template::FlashNext),
             Format::Templated(template) => Some(template),
-            Format::Mistral => None,
+            Format::Mistral | Format::Muse => None,
         }
     }
 
@@ -107,6 +112,7 @@ impl Format {
     pub fn render(self, tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Option<&str>, answer: Option<&Json>, old: usize, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
         match self.template() {
             Some(template) => qwen::render(tok, template, messages, tools, qwen::effort_in(template, effort)?, old, own),
+            None if self == Format::Muse => muse::render(tok, messages, tools, muse::effort(effort)?, answer.and_then(muse::schema), &muse::day(messages), own),
             None => mistral::render(tok, messages, tools, mistral::effort(effort)?, answer.and_then(mistral::schema).as_ref(), own),
         }
     }
@@ -115,6 +121,7 @@ impl Format {
     pub fn reader(self, tok: &Tokenizer, tools: &[Tool], prompt: &[u32]) -> Box<dyn Reader> {
         match self {
             Format::Mistral => Box::new(mistral::Reader::new(tools, prompt)),
+            Format::Muse => Box::new(muse::Reader::new(tok, tools, prompt)),
             _ => Box::new(qwen::Reader::new(tok, tools, prompt)),
         }
     }
@@ -124,7 +131,10 @@ impl Format {
     pub fn turn_begins(self, prompt: &[u32], tok: &Tokenizer) -> usize {
         match self {
             Format::Mistral => prompt.len(),
-            _ => prompt.iter().rposition(|&t| t == tok.special("<|im_start|>")).expect("the prompt ends with the assistant's turn"),
+            _ => {
+                let opens = tok.special(if self == Format::Muse { "<|start|>" } else { "<|im_start|>" });
+                prompt.iter().rposition(|&t| t == opens).expect("the prompt ends with the assistant's turn")
+            }
         }
     }
 
@@ -133,6 +143,11 @@ impl Format {
     pub(super) fn first_question(self, prompt: &[u32], vocab: &[String], tok: &Tokenizer) -> usize {
         match self {
             Format::Mistral => prompt.iter().position(|&t| t == mistral::INST).unwrap_or(0),
+            // The system message is always there, and the next one begins the conversation.
+            Format::Muse => {
+                let start = tok.special("<|start|>");
+                (0..prompt.len()).filter(|&at| prompt[at] == start).nth(1).unwrap_or(0)
+            }
             _ => system_end(prompt, vocab, tok.special("<|im_start|>")),
         }
     }
@@ -141,6 +156,10 @@ impl Format {
     pub(super) fn last_question(self, prompt: &[u32], vocab: &[String], tok: &Tokenizer) -> Option<usize> {
         match self {
             Format::Mistral => prompt.iter().rposition(|&t| t == mistral::INST),
+            Format::Muse => {
+                let header = tok.encode("<|start|>user<|message|>");
+                prompt.windows(header.len()).rposition(|there| *there == header[..])
+            }
             _ => asked_at(prompt, vocab, tok.special("<|im_start|>")),
         }
     }
@@ -149,16 +168,24 @@ impl Format {
     pub(super) fn close_thinking(self) -> &'static str {
         match self {
             Format::Mistral => "[/THINK]",
+            Format::Muse => "<|eom|>",
             _ => qwen::CLOSE,
         }
     }
 
-    /// The token that begins a call.
-    pub(super) fn call_token(self, tok: &Tokenizer) -> u32 {
+    /// The token that begins a call, where one does. In Muse Glimmer's format a header says that a message is one (`recipients`).
+    pub(super) fn call_token(self, tok: &Tokenizer) -> Option<u32> {
         match self {
-            Format::Mistral => mistral::CALL,
-            _ => tok.special("<tool_call>"),
+            Format::Mistral => Some(mistral::CALL),
+            Format::Muse => None,
+            _ => Some(tok.special("<tool_call>")),
         }
+    }
+
+    /// In a format whose messages say whom they are for, those that the messages of the reply to `prompt` may be for, by what the request
+    /// says of its calls: none (`never`), or one that it asks for, which is taken out of `must` and seen to there.
+    pub(super) fn recipients(self, tok: &Arc<Tokenizer>, prompt: &[u32], tools: &[Tool], never: bool, must: &mut Option<Option<String>>) -> Option<muse::Recipients> {
+        (self == Format::Muse).then(|| muse::Recipients::new(tok.clone(), prompt, tools, never, must.take()))
     }
 
     /// The tokens with which the server begins the answer of a reply that must be a call (`request::Calls::must`), once the
@@ -169,8 +196,9 @@ impl Format {
     pub(super) fn begin_call(self, tok: &Tokenizer, name: Option<&str>, apart: bool) -> Vec<u32> {
         let gap = if apart && self.template() == Some(qwen::Template::FlashNext) { "\n\n" } else { "" };
         let mut tokens = tok.encode_text(gap);
-        tokens.push(self.call_token(tok));
+        tokens.extend(self.call_token(tok));
         match (self, name) {
+            (Format::Muse, _) => unreachable!("a call begins with its message's header (`recipients`)"),
             (_, None) => {}
             (Format::Mistral, Some(name)) => {
                 tokens.extend(tok.encode_text(name));
@@ -187,13 +215,19 @@ impl Format {
         self == Format::Mistral && first != mistral::THINK
     }
 
-    /// The tags of a call that are text, which a reply may have written where no call was read (`repeats::markup`). The
-    /// other format's calls are special tokens throughout.
+    /// The tags of a call that are text, which a reply may have written where no call was read (`repeats::markup`).
+    /// NemoChonk-Nano's calls are special tokens throughout.
     pub(super) fn tags(self) -> &'static [&'static str] {
         match self {
             Format::Mistral => &[],
+            Format::Muse => &muse::TAGS,
             _ => &["<function=", "<tool_call>"],
         }
+    }
+
+    /// Whether a turn of the model's may hold several texts and several thoughts, each a message of its own (`repeats::own_of`).
+    pub(super) fn parts(self) -> bool {
+        self == Format::Muse
     }
 
     /// Whether the vocabulary of the model in `g` has every special token this format writes and reads, each as a control
@@ -212,11 +246,19 @@ impl Format {
             };
         }
         let special = |name: &str| g.tokens.iter().zip(&g.token_types).any(|(t, &k)| t == name && (k == 3 || k == 4));
-        let pictures = if pictures { &PICTURE_TOKENS[..] } else { &[] };
-        let missing: Vec<&str> = TOKENS.iter().chain(pictures).copied().filter(|t| !special(t)).collect();
+        let (tokens, models) = match self {
+            Format::Muse => (&muse::MARKS[..], "Muse Glimmer"),
+            _ => (&TOKENS[..], "Qwen4-35B-A3B or Qwen3.8-Flash-Next"),
+        };
+        let pictures = match self {
+            _ if !pictures => &[],
+            Format::Muse => &muse::PICTURE_MARKS[..],
+            _ => &PICTURE_TOKENS[..],
+        };
+        let missing: Vec<&str> = tokens.iter().chain(pictures).copied().filter(|t| !special(t)).collect();
         match missing.is_empty() {
             true => Ok(()),
-            false => Err(format!("the model's vocabulary has no special token {}, which its chat format writes or reads: it is not a Qwen4-35B-A3B or Qwen3.8-Flash-Next file, or its tokenizer was changed", missing.join(", "))),
+            false => Err(format!("the model's vocabulary has no special token {}, which its chat format writes or reads: it is not a {models} file, or its tokenizer was changed", missing.join(", "))),
         }
     }
 
@@ -224,20 +266,23 @@ impl Format {
     pub fn kind(self) -> Kind {
         match self {
             Format::Mistral => Kind::Pixtral,
+            Format::Muse => Kind::Muse,
             _ => Kind::Qwen,
         }
     }
 
     /// How a picture stands in a prompt; None where the vocabulary has no token for one.
     pub fn marks(self, tok: &Tokenizer) -> Option<Marks> {
-        match self {
-            Format::Mistral => Some(mistral::PICTURE),
-            _ => tok.id("<|image_pad|>").map(|token| Marks { token, behind_a_row: None, end: None }),
-        }
+        let token = match self {
+            Format::Mistral => return Some(mistral::PICTURE),
+            Format::Muse => muse::PICTURE_MARKS[1],
+            _ => PICTURE_TOKENS[1],
+        };
+        tok.id(token).map(|token| Marks { token, behind_a_row: None, end: None })
     }
 
     /// Whether the picture file at `file` is of this format's model, whose rows are `width` numbers wide, by its header: its kind, or
-    /// why not. A vision part of another model (Flash-Next's rows are 2560 wide, Qwen4-35B-A3B's 2048, NemoChonk-Nano's 3072) is refused.
+    /// why not. A vision part of another model (Flash-Next's rows are 2560 wide, Qwen4-35B-A3B's 2048, NemoChonk-Nano's 3072, Muse Glimmer's 6656) is refused.
     pub fn sees_by(self, file: &Path, width: usize) -> io::Result<Kind> {
         let header = vision::header(file)?;
         let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: {why}: the vision part of another model", file.display())));
@@ -252,6 +297,7 @@ impl Format {
     pub fn stops(self, tok: &Tokenizer) -> Vec<u32> {
         match self {
             Format::Mistral => vec![mistral::END],
+            Format::Muse => ["<|eot|>", "<|end_of_text|>"].map(|t| tok.special(t)).to_vec(),
             _ => ["<|im_end|>", "<|endoftext|>"].iter().map(|t| tok.special(t)).collect(),
         }
     }

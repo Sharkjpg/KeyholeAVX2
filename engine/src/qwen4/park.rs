@@ -20,7 +20,7 @@
 //! pinned buffers count against Windows' budget of RAM shared with the GPU (about half of it), which the
 //! store and the scratch already take, and a served session of 3.7 GB parked that way failed its next
 //! submission ("Not enough memory left", results/long-context.md). They go through one staging buffer of STAGE
-//! bytes each way.
+//! bytes each way, whose two halves take turns: the GPU copies through one while the CPU copies the other.
 //!
 //! Not parked: the never-waiting mode's (its `restart` puts VRAM back to the switch); `park_refused` says so. A
 //! context with pictures parks as any: their rows are in its keys and values, and beside them it keeps where each stands,
@@ -38,6 +38,8 @@
 //! Taking back first puts the engine where its context starts again (`reset`, which takes the cache out of use).
 
 use super::keep::Checkpoint;
+use super::saved::windows;
+use crate::model::Need;
 use super::*;
 
 /// A checkpoint of a parked context: its place, n-gram tokens, number and its state's bytes.
@@ -78,6 +80,15 @@ impl Parked {
 /// The staging buffer's bytes through which parked bytes go, each way.
 pub(super) const STAGE: u64 = 64 << 20;
 
+/// A park and a take back use it as two halves, so that the GPU and the CPU copy at once (`read_out`, `write_in`): no more
+/// memory than one copy of all of it at a time, which the other waited for.
+const HALF: u64 = STAGE / 2;
+
+/// Where window `i`'s half begins.
+fn half(i: usize) -> u64 {
+    i as u64 % 2 * HALF
+}
+
 /// Why no context can be parked or taken back, or None: the never-waiting mode (`no_wait`: its `restart` puts VRAM
 /// back to the switch).
 pub(super) fn refused(no_wait: bool) -> Option<&'static str> {
@@ -93,7 +104,8 @@ pub(super) fn refused(no_wait: bool) -> Option<&'static str> {
 /// As `std::ptr::copy_nonoverlapping`: `n` bytes to read at `from` and to write at `to`, apart.
 unsafe fn copy(from: *const u8, to: *mut u8, n: usize) {
     if cfg!(windows) {
-        return unsafe { std::ptr::copy_nonoverlapping(from, to, n) };
+        unsafe { std::ptr::copy_nonoverlapping(from, to, n) };
+        return crate::gpu::wrote_host();
     }
     const PIECE: usize = 2 << 20;
     let (from, to) = (from as usize, to as usize);
@@ -101,6 +113,7 @@ unsafe fn copy(from: *const u8, to: *mut u8, n: usize) {
         let at = i * PIECE;
         // Safety: the caller's, each task its own piece.
         unsafe { std::ptr::copy_nonoverlapping((from + at) as *const u8, (to + at) as *mut u8, PIECE.min(n - at)) };
+        crate::gpu::wrote_host(); // where `to` is the staging buffer, which the GPU copies from next
     });
 }
 
@@ -127,9 +140,9 @@ impl Qwen4 {
     }
 
     /// With KEYHOLE_KVRAM's cache in use, the pools' slots a park of the context takes of them: one past the
-    /// highest slot any block of it is in by the tables (read back), each pool's slots being given from the
-    /// lowest; None where the cache is not in use.
-    pub(super) fn pool_used(&self) -> Option<usize> {
+    /// highest slot any block of it is in by the tables (read back: `park_need` alone asks, once a park), each pool's
+    /// slots being given from the lowest; None where the cache is not in use.
+    fn pool_used(&self) -> Option<usize> {
         let kv = self.kvram.as_ref().filter(|kv| kv.past)?;
         let mut words = Vec::new();
         self.read_out(&kv.tables().into_iter().map(|t| (t, 0, t.size())).collect::<Vec<_>>(), &mut words);
@@ -164,12 +177,13 @@ impl Qwen4 {
         filed
     }
 
-    /// The bytes a park of the context now would take in RAM, with its checkpoints past `shared`.
-    pub fn park_bytes(&self, shared: usize) -> u64 {
+    /// What a park of the context now would take, with its checkpoints past `shared`: for `park`, before anything else is run.
+    pub fn park_need(&self, shared: usize) -> Need {
         let state: u64 = self.carried(0).map(|(_, one, _, _)| one).sum();
         let filed: u64 = self.filed_upto(self.pos).iter().map(|&(_, b)| b).sum();
-        let cache: u64 = self.cache_parts(self.pool_used()).iter().map(|&(_, _, b)| b).sum();
-        state + filed + cache + self.checkpoints.iter().filter(|c| c.pos > shared).map(|c| c.size()).sum::<u64>()
+        let pool = self.pool_used();
+        let cache: u64 = self.cache_parts(pool).iter().map(|&(_, _, b)| b).sum();
+        Need { bytes: state + filed + cache + self.checkpoints.iter().filter(|c| c.pos > shared).map(|c| c.size()).sum::<u64>(), pool }
     }
 
     /// The memory of a checkpoint of `bytes`: the spare's of that size, or new.
@@ -191,66 +205,74 @@ impl Qwen4 {
     }
 
     /// Copies `parts` (a buffer, the offset in it, the bytes) out of GPU-visible memory into `out`, in their
-    /// order, through a staging buffer of STAGE bytes: each chunk copied by the GPU and waited for.
+    /// order, through the two halves of the staging buffer: the GPU fills one while the CPU empties the other.
     pub(super) fn read_out(&self, parts: &[(&Buffer, u64, u64)], out: &mut Vec<u8>) {
         let (stage, at) = self.stage(true);
-        for &(buffer, from, bytes) in parts {
-            let mut done = 0;
-            while done < bytes {
-                let n = (bytes - done).min(STAGE);
-                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-                enc.copy_buffer_to_buffer(buffer, from + done, stage, 0, n);
-                self.gpu.submit([enc.finish()]);
-                self.gpu.wait();
-                let (len, n) = (out.len(), n as usize);
-                out.reserve(n);
-                // Safety: `n` bytes of the staging buffer, which the GPU has written (waited for), into the room just made.
-                unsafe {
-                    copy(at, out.as_mut_ptr().add(len), n);
-                    out.set_len(len + n);
-                }
-                let n = n as u64;
-                done += n;
+        let windows = windows(parts, HALF);
+        out.reserve(windows.iter().map(|w| w.1 .1 as usize).sum());
+        let sent = |i: usize| {
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            windows[i].0.iter().for_each(|&(buffer, from, into, n)| enc.copy_buffer_to_buffer(buffer, from, stage, half(i) + into, n));
+            self.gpu.copies_seen(&mut enc);
+            self.gpu.submit([enc.finish()])
+        };
+        let mut on_the_way = std::collections::VecDeque::new();
+        for i in 0..windows.len() {
+            // This window's copy and the next one's, whose half the CPU has emptied.
+            while on_the_way.len() < 2 && i + on_the_way.len() < windows.len() {
+                on_the_way.push_back(sent(i + on_the_way.len()));
+            }
+            self.copied_to(on_the_way.pop_front().expect("this window's copy"));
+            let (len, n) = (out.len(), windows[i].1 .1 as usize);
+            // Safety: `n` bytes of a half that the GPU has written (waited for), and writes again only once the window after the
+            // next is sent, below them in this loop; into the room reserved.
+            unsafe {
+                copy(at.add(half(i) as usize), out.as_mut_ptr().add(len), n);
+                out.set_len(len + n);
             }
         }
     }
 
-    /// The reverse of `read_out`: `parts` filled from `bytes` in their order.
+    /// The reverse of `read_out`: `parts` filled from `bytes` in their order, the CPU filling one half while the GPU copies
+    /// out of the other.
     fn write_in(&self, parts: &[(&Buffer, u64, u64)], bytes: &[u8]) {
+        assert!(parts.iter().map(|p| p.2).sum::<u64>() == bytes.len() as u64, "a parked context of another size");
         let (stage, at) = self.stage(false);
-        let mut taken = 0usize;
-        for &(buffer, to, size) in parts {
-            let mut done = 0;
-            while done < size {
-                let n = (size - done).min(STAGE);
-                // The slice's bounds are checked: a parked context shorter than its places panics here, before a copy.
-                let from = &bytes[taken..taken + n as usize];
-                unsafe { copy(from.as_ptr(), at, from.len()) };
-                let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-                enc.copy_buffer_to_buffer(stage, 0, buffer, to + done, n);
-                self.gpu.submit([enc.finish()]);
-                self.gpu.wait();
-                (done, taken) = (done + n, taken + n as usize);
+        let mut on_the_way = std::collections::VecDeque::new();
+        for (i, (window, (place, n))) in windows(parts, HALF).into_iter().enumerate() {
+            if on_the_way.len() == 2 {
+                self.copied_to(on_the_way.pop_front().expect("two on their way")); // the copy out of this window's half
             }
+            let from = &bytes[place as usize..(place + n) as usize];
+            // Safety: a half of the staging buffer that no copy on its way reads.
+            unsafe { copy(from.as_ptr(), at.add(half(i) as usize), from.len()) };
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            window.iter().for_each(|&(buffer, to, from, n)| enc.copy_buffer_to_buffer(stage, half(i) + from, buffer, to, n));
+            on_the_way.push_back(self.gpu.submit([enc.finish()]));
         }
-        assert!(taken == bytes.len(), "a parked context of another size");
+        self.gpu.wait();
+    }
+
+    /// Waits until the GPU is done with that submission, whatever was sent after it.
+    fn copied_to(&self, sent: wgpu::SubmissionIndex) {
+        self.gpu.device.poll(wgpu::Maintain::WaitForSubmissionIndex(sent));
     }
 
     /// Copies the context into RAM and gives it, with its checkpoints past `shared` (the positions
     /// the next prompt keeps, which stay the context's own; the memory of those that leave goes back
     /// to the engine's spare); the context is otherwise as it was. None, and nothing changed, where
     /// `park_refused` says why, or where the RAM for it is not there (`Vec::try_reserve`). Waits for
-    /// the GPU: what was submitted before is in the copy.
-    pub fn park(&mut self, shared: usize) -> Option<Parked> {
+    /// the GPU: what was submitted before is in the copy. `need`: `park_need`'s of the same context and `shared`.
+    pub fn park(&mut self, shared: usize, need: Need) -> Option<Parked> {
         if self.park_refused().is_some() {
             return None;
         }
         let pos = self.pos;
         let mut held = Vec::new();
-        held.try_reserve_exact(self.park_bytes(shared) as usize).ok()?;
+        held.try_reserve_exact(need.bytes as usize).ok()?;
         huge(&mut held);
         self.gpu.wait();
-        let past = self.pool_used();
+        let past = need.pool;
         let after = self.checkpoints.iter().position(|c| c.pos > shared).unwrap_or(self.checkpoints.len());
         let leaving: Vec<Checkpoint> = self.checkpoints.split_off(after);
         {
@@ -265,6 +287,7 @@ impl Qwen4 {
         let pinned = self.pinned.map(|stay| stay.filter(|&p| checkpoints.iter().any(|c| c.pos == p)));
         self.pinned = self.pinned.map(|stay| stay.filter(|&p| p <= shared));
         let bytes = held.len() as u64;
+        debug_assert!(bytes == need.bytes, "a park of {bytes} bytes, reckoned as {}: of another context", need.bytes);
         Some(Parked { pos, before: self.before, bytes_held: held, past, checkpoints, pictures: self.places_upto(pos), pinned, bytes })
     }
 

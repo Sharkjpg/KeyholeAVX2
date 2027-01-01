@@ -108,11 +108,16 @@ pub fn pixels(rgb: &[u8], [w, h]: [usize; 2], [w2, h2]: [usize; 2], mean: [f32; 
 /// The patches of such pixels, row by row: [patch][`ROW`], a patch's numbers by colour, row, column.
 pub fn patches(pixels: &[f32], [w2, h2]: [usize; 2]) -> Vec<f32> {
     let across = w2 / PATCH;
-    let mut out = vec![0f32; across * (h2 / PATCH) * ROW];
-    for (p, patch) in out.chunks_exact_mut(ROW).enumerate() {
+    patches_at(pixels, w2, &(0..across * (h2 / PATCH)).map(|p| [p / across, p % across]).collect::<Vec<_>>())
+}
+
+/// Those that stand at these places, [row, column], of pixels `w2` a line, in this order.
+pub fn patches_at(pixels: &[f32], w2: usize, places: &[[usize; 2]]) -> Vec<f32> {
+    let mut out = vec![0f32; places.len() * ROW];
+    for (patch, [row, column]) in out.chunks_exact_mut(ROW).zip(places) {
         for c in 0..3 {
             for y in 0..PATCH {
-                let at = (p / across * PATCH + y) * w2 + p % across * PATCH;
+                let at = (row * PATCH + y) * w2 + column * PATCH;
                 for x in 0..PATCH {
                     patch[(c * PATCH + y) * PATCH + x] = pixels[3 * (at + x) + c];
                 }

@@ -4,8 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { KEYHOLE, fold } from "../common.mjs";
 import { inspect } from "../engine/inspect.mjs";
-import { nameOf, plan } from "../engine/modes.mjs";
-import { beginNano, earlierFigures, fit, ramVars } from "../fit.mjs";
+import { nameOf, plan, ramAsked } from "../engine/modes.mjs";
+import { beginOf, dense, earlierFigures, fit, heldAt, keysAtOnce, ramVars } from "../fit.mjs";
 import { releaseHome } from "../host/update-install.mjs";
 import { STARTS, bytes, where } from "../models/catalog.mjs";
 import { present } from "../models/download.mjs";
@@ -40,21 +40,24 @@ export function startOf(name, own = []) {
     if (file || at) throw new Error(`${last} is not a file of Keyhole's list: a model file of your own is added in Keyhole's window, with "Use own model", and served here by the name it has there`);
     throw new Error(`there is no model ${typed}${meant(near(bare(typed), [...NAMES, ...own.map(p => [p.name])].map(names => [names[0], ...names.map(bare)]))) || ":"} keyhole-cli list names them`);
 }
-/** Whether a name is NemoChonk-Nano's own, no file's: a pull, a serve or a tune then takes the file of it that suits this PC. */
-export const namesNano = name => ["nemochonk", "nemochonknano", "nemochonknano95ba7bpreview"].includes(bare(name ?? ""));
-/** The start of the file of NemoChonk-Nano picked for this PC (app/fit/picks.mjs); with `folder` the one picked of its files there, where there are
+/** The names of a model itself, no file's, by its id: those with picks of their own (app/fit/picks.mjs). */
+const ITSELF = { nemochonk: ["nemochonk", "nemochonknano", "nemochonknano95ba7bpreview"], "muse-glimmer": ["museglimmer", "museglimmer15", "museglimmer1530b"] };
+/** The model, by its id, whose own name `name` is, or "": a pull, a serve or a tune then takes the file of it that suits this PC. */
+export const modelOf = name => Object.keys(ITSELF).find(id => ITSELF[id].includes(bare(name ?? ""))) ?? "";
+/** The start of the file of such a model, `id`, picked for this PC (app/fit/picks.mjs); with `folder` the one picked of its files there, where there are
  *  any: the first of them where none of those loads here or this PC is not read, whose start then says why it does not. */
-export function nanoStart(given, folder = null) {
-    const all = STARTS.filter(s => s.file.kind === "nemo"), there = folder ? all.filter(s => here(folder, s.file)) : [];
-    const id = beginNano(given.pc, 0, given.loads, there.length ? there.map(s => s.file.id) : null), pick = all.find(s => s.file.id === id) ?? there[0];
+export function pickedStart(id, given, folder = null) {
+    const all = STARTS.filter(s => s.file.model === id), there = folder ? all.filter(s => here(folder, s.file)) : [], name = all[0].file.familyShort;
+    const file = beginOf(id, given.pc, 0, given.loads, there.length ? there.map(s => s.file.id) : null), pick = all.find(s => s.file.id === file) ?? there[0];
     if (pick) return pick;
-    throw new Error(given.pc?.gpu ? "no file of NemoChonk-Nano loads on this PC: keyhole-cli list says which files fit it" : "which file of NemoChonk-Nano? This PC's GPU could not be read, so none is picked for it: keyhole-cli list names them");
+    throw new Error(given.pc?.gpu ? `no file of ${name} loads on this PC: keyhole-cli list says which files fit it` : `which file of ${name}? This PC's GPU could not be read, so none is picked for it: keyhole-cli list names them`);
 }
-/** Why a file of NemoChonk-Nano does not load on this PC, by its figures `f` (app/fit.mjs) at the context they are of, and what would; "" where it does,
- *  where this PC's parts are not read, and for the other models. */
+/** Why a file whose load makes all its room at once (NemoChonk-Nano's, Muse Glimmer's) does not load on this PC, by its figures `f` (app/fit.mjs) at the context they are of,
+ *  and what would; "" where it does, where this PC's parts are not read, and for the other models. */
 export function noLoad(file, f) {
-    if (file.kind !== "nemo" || f?.fits == null || !(f.short > 0 || f.more > 0)) return "";
+    if (!keysAtOnce(file) || f?.fits == null || !(f.short > 0 || f.more > 0)) return "";
     if (!(f.more > 0) && f.loadsAt) return `${file.id} does not load on this PC's card at a context of ${f.full.toLocaleString("en-US")}: ${f.loadsAt.toLocaleString("en-US")} is the longest it has the VRAM for`;
+    if (dense(file) && f.loadsAt) return `${file.id} does not load on this PC at a context of ${f.full.toLocaleString("en-US")}: ${f.loadsAt.toLocaleString("en-US")} is the longest it has the RAM for`;
     return `${file.id} does not load on this PC: it lacks ${[f.short > 0 && `${f.short} GB of VRAM`, f.more > 0 && `${f.more} GB of RAM`].filter(Boolean).join(" and ")}`;
 }
 /** `startOf` for a command of the list's files alone, which refuses a file of one's own: `why` ends the sentence. */
@@ -70,7 +73,7 @@ export function listed(name, { settings }, why) {
  *  the list's file where it is here, else one's own. */
 export function startFor(name, given) {
     const { mode, own = [], ownId } = given.settings ?? {};
-    if (namesNano(name)) return nanoStart(given, folderOf(given));
+    if (modelOf(name)) return pickedStart(modelOf(name), given, folderOf(given));
     if (name) {
         const start = startOf(name, own), mine = !start.own && own.find(p => bare(p.name) === bare(name));
         return mine && !here(folderOf(given), start.file) ? ownStart(mine) : start;
@@ -85,19 +88,21 @@ export function startFor(name, given) {
  *  over the app's setting), with the models' folder, the context and the RAM always named; and the app's further flags.
  *  `loads`: this PC's own past loads (engine/load.mjs), by which the RAM is reckoned where there are some, as the app does.
  *  For a file of one's own, as the app has it: the settings' context, or the longest its family takes below it, else
- *  32,768, and the family's own RAM, which the plan names. */
+ *  32,768, and the family's own RAM, which the plan names. For a model that lies whole in VRAM, the settings' context as far as this PC holds it. */
 export function choices(start, { flags = {}, env = process.env, settings: kept, pc, loads }) {
     // The context and the RAM an earlier version of the app settled from Flash-Next's file are auto here too, as the app
     // makes them at its next open (fit.mjs, `earlierFigures`).
     const settings = { ...kept, ...(!kept.fixed?.includes("figures") && earlierFigures(kept, pc)) };
-    const set = launch(settings, start.word), own = Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("KEYHOLE_")));
+    const set = launch(settings, start.word, pc?.gpu), own = Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith("KEYHOLE_")));
     const vars = { ...set.env, ...own, ...flags }, takes = contexts(start.word, start.own?.family), longest = takes.at(-1), file = start.own ? undefined : start.file;
-    const ctx = +(vars.KEYHOLE_CTX ?? takes.findLast(n => (start.own ? n <= settings.context : n === settings.context)) ?? fit(file, pc).context ?? 32768);
+    const wished = dense(file) ? heldAt(file, pc, settings.context) : settings.context;
+    const ctx = +(vars.KEYHOLE_CTX ?? takes.findLast(n => (start.own ? n <= wished : n === wished)) ?? fit(file, pc).context ?? 32768);
     /** A value that does not do, said with where it came from: its flag, the caller's variable, or the app's setting. */
     const refused = (name, words) => new Error(`${flags[name] != null ? `${Object.keys(VALUES).find(flag => VALUES[flag].env === name)} ${flags[name]}` : own[name] != null ? `${name}=${own[name]}` : `${vars[name]}, the app's setting`}: ${words}`);
     const checked = (name, item, value) => { try { item.check(value); } catch (e) { throw refused(name, e.message); } };
     if (!Number.isInteger(ctx) || ctx < LEAST || ctx > longest) throw refused("KEYHOLE_CTX", `the context of ${start.file.id} is a whole number of tokens from ${LEAST} to ${longest}`);
-    const { KEYHOLE_RAM_GB: ram, KEYHOLE_RAM_ROOMS: rooms } = ramVars(file, pc, ctx, vars, loads);
+    if (dense(file)) delete vars.KEYHOLE_RAM_GB; // it has no experts for RAM
+    const { KEYHOLE_RAM_GB: ram, KEYHOLE_RAM_ROOMS: rooms } = ramVars(file, pc, ctx, vars, loads, start.own ? ramAsked(start.own.family) : null);
     if (vars.KEYHOLE_RAM_GB != null) checked("KEYHOLE_RAM_GB", ADVANCED.ramGb, +ram); // a figure given; this PC's own may be less (an integrated GPU that holds every expert)
     checked("KEYHOLE_PORT", ADVANCED.port, +(vars.KEYHOLE_PORT ?? 8080));
     // A penalty that the engine does not take it would pass over with a line in its log.

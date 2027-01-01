@@ -52,8 +52,25 @@ impl Store {
     /// or with `from` (`prefetch_from`) its copy from there. Read ahead and kept by worth, it
     /// enters with `uses` more uses counted (`prefetch_counted`).
     fn fill(&mut self, id: u32, ahead: bool, from: Option<*const u8>, uses: f64) -> io::Result<()> {
+        self.fill_into(id, ahead, from, uses, None)
+    }
+
+    fn fill_into(&mut self, id: u32, ahead: bool, from: Option<*const u8>, uses: f64, mut batch: Option<&mut Vec<[Option<super::copy::Read>; 3]>>) -> io::Result<()> {
+        let l = id as usize / self.experts;
+        if self.budget > 0 && self.taken + self.room(l) > self.budget {
+            if let Some(b) = batch.as_deref_mut().filter(|b| !b.is_empty()) {
+                self.readers.push_many(std::mem::take(b), !ahead);
+            }
+        }
         // Everything asked for in this call carries `now`, so the oldest slot is never one of them.
-        let slot = if self.budget > 0 { self.slot_by_bytes(id as usize / self.experts)? } else { self.next_to_go(None).expect("RAM holds no experts") };
+        let slot = if self.budget > 0 { self.slot_by_bytes(l)? } else { self.next_to_go(None).expect("RAM holds no experts") };
+        // If `slot` has reads sitting in `batch` (possible when a call asks for more experts than RAM has slots),
+        // flush `batch` first so `empty(slot)` can wait for them instead of deadlocking.
+        if self.pending[slot] > 0 {
+            if let Some(b) = batch.as_deref_mut().filter(|b| !b.is_empty()) {
+                self.readers.push_many(std::mem::take(b), !ahead);
+            }
+        }
         // Its last read may still be on its way: wait rather than take another slot, so that
         // which expert makes room does not depend on how fast the SSD is.
         self.empty(slot)?;
@@ -61,7 +78,7 @@ impl Store {
         (self.used[slot], self.ahead[slot]) = (self.now, ahead);
         match from {
             // An expert the token needs now goes to the front of the line; one read ahead waits its turn.
-            None => self.load(slot, id, !ahead),
+            None => self.load_into(slot, id, !ahead, batch),
             // Held and on its way as a read is, until `copy` has put its bytes in place.
             Some(from) => {
                 (self.owner[slot], self.slot_of[id as usize], self.pending[slot], self.came[slot], self.formed[slot]) = (id, slot as u32, self.parts.len() as u8, 0, false);
@@ -361,8 +378,8 @@ impl Store {
         }
     }
 
-    /// Makes the empty `slot` hold `id` and starts its reads, at the front of the line if `front`.
-    fn load(&mut self, slot: usize, id: u32, front: bool) {
+    /// Makes the empty `slot` hold `id` and starts its reads (or appends them to `batch`), at the front of the line if `front`.
+    fn load_into(&mut self, slot: usize, id: u32, front: bool, batch: Option<&mut Vec<[Option<super::copy::Read>; 3]>>) {
         (self.owner[slot], self.slot_of[id as usize], self.pending[slot], self.came[slot], self.formed[slot]) = (id, slot as u32, self.parts.len() as u8, 0, false);
         let kind = if self.behind { BEHIND } else { 0 };
         let reads = [0, 1, 2].map(|part| {
@@ -371,7 +388,10 @@ impl Store {
             self.parts.contains(&part).then(read)
         });
         self.locks_all(slot);
-        self.readers.push(reads, front);
+        match batch {
+            Some(batch) => batch.push(reads),
+            None => self.readers.push(reads, front),
+        }
     }
 
     /// Takes the report of one finished read, waiting for it if `wait`. Returns whether there was one.
@@ -427,10 +447,16 @@ impl Store {
             }
         }
         let missing: Vec<u32> = ids.iter().copied().filter(|&id| self.slot_of[id as usize] == NONE).collect();
+        let mut batch = Vec::with_capacity(missing.len());
+        let mut res = Ok(missing.len());
         for &id in &missing {
-            self.fill(id, false, None, 0.0)?;
+            if let Err(e) = self.fill_into(id, false, None, 0.0, Some(&mut batch)) {
+                res = Err(e);
+                break;
+            }
         }
-        Ok(missing.len())
+        self.readers.push_many(batch, true);
+        res
     }
 
     /// Waits for the reads of these experts, all held (`ask`), moving those no thread has taken
@@ -828,7 +854,12 @@ impl Store {
             self.empty(slot)?;
             // Safety: the slot's own pages; it holds no expert, and no read, copy or work of the GPU's has business there.
             unsafe {
-                VirtualUnlock(self.ram.add(slot * one), one);
+                if self.locked {
+                    let part = self.locked_bytes.saturating_sub(slot * one).min(one);
+                    if part > 0 {
+                        VirtualUnlock(self.ram.add(slot * one), part);
+                    }
+                }
                 VirtualFree(self.ram.add(slot * one), one, 0x4000); // decommit: the pages go back, the addresses stay
             }
             self.pinned[slot] = true;
@@ -851,7 +882,8 @@ impl Store {
             // Safety: the slot's own pages, which `lend` gave back.
             let there = unsafe {
                 let at = self.ram.add(slot as usize * one);
-                let there = !VirtualAlloc(at, one, 0x1000, 4).is_null() && (!self.locked || keep(at, one));
+                let part = if self.locked { self.locked_bytes.saturating_sub(slot as usize * one).min(one) } else { 0 };
+                let there = !VirtualAlloc(at, one, 0x1000, 4).is_null() && (part == 0 || keep(at, part));
                 if !there {
                     VirtualFree(at, one, 0x4000);
                 }
@@ -871,7 +903,13 @@ impl Store {
     fn working_set(&self, lent: usize) {
         if self.locked {
             let (all, one) = (self.slots * self.slot_bytes(), self.slot_bytes());
-            unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), all - lent * one + (1 << 30), all + (2 << 30)) };
+            let (held, lent_locked) = if self.rooms.is_empty() {
+                let away = if lent == 0 { 0 } else { self.lent.iter().map(|&s| self.locked_bytes.saturating_sub(s as usize * one).min(one)).sum::<usize>() };
+                (self.locked_bytes, away)
+            } else {
+                (all, lent * one)
+            };
+            unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), held.saturating_sub(lent_locked) + (1 << 30), all + (2 << 30)) };
         }
     }
 
@@ -898,7 +936,7 @@ impl Store {
             let id = self.kept.0[slot];
             if id != NONE {
                 self.settle(slot, Some(id as usize / self.experts))?;
-                self.load(slot, id, false);
+                self.load_into(slot, id, false, None);
                 read += 1;
             }
         }

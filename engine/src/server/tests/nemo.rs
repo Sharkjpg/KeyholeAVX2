@@ -6,7 +6,7 @@ use super::mistral::{By, Heard, tools};
 use super::*;
 use crate::gguf::{self, Gguf};
 use crate::gpu::Gpu;
-use crate::model::{Model, Parked, Picture, Piece, Plan, Saved, Stay};
+use crate::model::{Model, Need, Parked, Picture, Piece, Plan, Saved, Stay};
 use crate::nemo::{Nemo, Opening, tiny};
 use crate::sampling::Row;
 use crate::sources::testfile;
@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-mod pictures;
+pub(super) mod pictures;
 
 const VOCAB: usize = 1344;
 const CTX: usize = 1024;
@@ -71,7 +71,7 @@ impl Model for Spied {
     fn pin(&mut self, stay: Stay) { Model::pin(&mut self.m, stay) }
     fn checkpoints_ahead(&mut self) -> u64 { self.m.checkpoints_ahead() }
     fn park_refused(&self) -> Option<&'static str> { self.m.park_refused() }
-    fn park_bytes(&self, shared: usize) -> u64 { Model::park_bytes(&self.m, shared) }
+    fn park_need(&self, shared: usize) -> Need { Model::park_need(&self.m, shared) }
     fn plan(&self) -> Result<Plan, &'static str> { self.m.plan() }
     fn went_back(&mut self) -> Option<usize> { self.m.went_back() }
     fn states(&self) -> Vec<Saved> { Model::states(&self.m) }
@@ -105,9 +105,9 @@ impl Model for Spied {
         Model::rows_out(&mut self.m, plan, blocks, put)
     }
 
-    fn park(&mut self, shared: usize) -> Option<Parked> {
+    fn park(&mut self, shared: usize, need: Need) -> Option<Parked> {
         self.leaves();
-        Model::park(&mut self.m, shared)
+        Model::park(&mut self.m, shared, need)
     }
 
     fn unpark(&mut self, parked: Parked, tokens: &[u32]) -> io::Result<()> {
@@ -609,6 +609,40 @@ fn conversations_in_turn_are_parked() {
             (texts[i], last[i]) = (on, h);
         }
     }
+}
+
+/// With KEYHOLE_SAVED_UNNAMED a conversation that no client named is kept as a named one is: each under its own name,
+/// and taken back by an engine started anew.
+#[test]
+fn unnamed_chats_are_kept_where_asked() {
+    let twin = ways().pop().expect("the twin at least");
+    let path = testfile::dir(&format!("served-unnamed-{twin}")).join("small.gguf");
+    let kept = testfile::dir(&format!("served-unnamed-chats-{twin}"));
+    tiny::write_of(&path, VOCAB as u64, 40, 7);
+    let small = Small { path, ctx: 4096, seen: Default::default() };
+    let keeps = || {
+        let dir = kept.clone();
+        move |s: &mut Server, path: &Path| {
+            s.saves(&dir, 1 << 30, vec![path.to_path_buf()]);
+            s.shelf.as_mut().expect("kept").unnamed = true;
+        }
+    };
+    let names = || std::fs::read_dir(&kept).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("auto-")).count();
+    let s = small.starts(twin, keeps());
+    let a = long("A", 2150);
+    let one = hears_chat(&s, "", &a, 8);
+    hears_chat(&s, "", &long("B", 2250), 8); // another task: A is written before it takes the context
+    let on = a + &goes_on(&one, "And then?");
+    let two = hears_chat(&s, "", &on, 8);
+    assert_eq!(two.tokens[1], one.held());
+    hears_chat(&s, "", &user("Something short."), 4); // too short to be kept
+    assert_eq!(names(), 2);
+
+    let s = small.starts(twin, keeps());
+    let last = hears_chat(&s, "", &(on + &goes_on(&two, "Why?")), 8);
+    assert_eq!(last.tokens[1], two.held(), "{last:?}");
+    small.holds_its_own_text();
+    assert_eq!(names(), 2);
 }
 
 /// Chats kept on the drive and opened after a new start of the engine: each goes on from where it ended, one whose text was changed

@@ -62,6 +62,7 @@ export async function engine(at = 0, loads = null) {
             if (req.url === "/v1/messages/count_tokens") return res.end(JSON.stringify({ input_tokens: tokens, ...(made && { keyhole_shed: made }) }));
             edge = { head, cut: whole - tokens, left: made ? made.to : held.left };
             seen.push(body);
+            if (process.env.FAKE_EFFORTS) (await import("node:fs")).appendFileSync(process.env.FAKE_EFFORTS, `${body.output_config?.effort}\n`); // each request's effort, a line each
             const asked = body.messages.at(-1).content.at(-1).text ?? "";
             const reply = asked.includes("replaced by your summary") ? api.summary : script.shift() ?? { blocks: [{ text: "(the script is over)" }] };
             if (reply.refuse) return res.writeHead(400).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: reply.refuse } }));
@@ -79,6 +80,7 @@ export async function engine(at = 0, loads = null) {
                 say({ type: "content_block_stop", index });
             };
             say({ type: "message_start", message: { id: `msg_${seen.length}`, usage: { ...usage, output_tokens: 0 } } });
+            api.broken?.();
             await reply.wait;
             for (const [index, b] of reply.blocks.entries()) {
                 if (reply.slow) await sleep(reply.slow);
@@ -152,15 +154,17 @@ export function pdfOf(words) {
 }
 /** What the scripted `run` tells while it goes on, in the forms of the engine's (engine/src/progress.rs): its load by layer, VRAM's experts and then RAM's; its
  *  prompt, NemoChonk-Nano's in pieces of up to 16,384, layer by layer, Qwen4-35B-A3B's in pieces of up to 1,024, two at once; its reply, THEME's text over and over, 4.2 tokens a
- *  pass (1.8; a token, and no passes counted, without a drafting head). Ten lines a second of the time given, by the seconds that its last lines say (1.4 the prompt's, 12.0 the reply's); no time: a line of each. */
+ *  pass (1.8; a token, and no passes counted, without a drafting head). Ten lines a second of the time given, by the seconds that its last lines say (1.4 the prompt's, 12.0 the reply's); no time: a line of each.
+ *  Muse Glimmer's (`whole`: the numbers of its own last lines) has no experts to tell of: nothing of its load, its prompt in parts of 512 and its reply, whose passes are counted without its draft model too. */
 class Going {
-    constructor({ nano, drafts, tokens, written, batch, vram }) {
+    constructor({ nano, whole = null, drafts, tokens, written, batch, vram }) {
         const layers = nano ? 28 : 40, each = nano ? 512 : 256, shape = Array.from({ length: layers }, (_, l) => 1 + 0.13 * Math.sin(l * 0.42 + 0.6) + 0.07 * Math.sin(l * 1.3)), all = shape.reduce((a, b) => a + b);
-        this.hold = process.env.FAKE_RUN_HOLD === (written >= 100 ? "write" : batch < tokens ? "tool" : "long") ? "run" : process.env.FAKE_RUN_HOLD === "load" ? "load" : "";
+        this.hold = process.env.FAKE_RUN_HOLD === (written >= 100 ? "write" : batch < tokens ? "tool" : tokens > 2000 ? "long" : "prompt") ? "run" : process.env.FAKE_RUN_HOLD === "load" ? "load" : "";
         const upTo = l => Math.round(vram * shape.slice(0, l).reduce((a, b) => a + b, 0) / all);
-        Object.assign(this, { nano, drafts, tokens, written, batch, vram, layers, each, tells: process.env.KEYHOLE_PROGRESS === "1" && !process.env.FAKE_NO_PROGRESS });
+        Object.assign(this, { nano, whole, drafts, tokens, written, batch, vram, layers, each, tells: process.env.KEYHOLE_PROGRESS === "1" && !process.env.FAKE_NO_PROGRESS });
         this.held = { vram: shape.map((_, l) => upTo(l + 1) - upTo(l)), ram: [] };
         this.held.ram = this.held.vram.map(n => Math.floor((each - n) * (nano ? 0.9 : 1))); // the rest of NemoChonk-Nano's on the drive
+        if (whole) this.held = { vram: [], ram: [] };
     }
     say(line) { if (this.tells) console.log(`progress ${JSON.stringify(line)}`); }
     async over(ms, each, part = "") {
@@ -168,6 +172,7 @@ class Going {
         for (let i = 0; i < steps; i++) { each(i / steps); await sleep(held && i === 2 ? 2e9 : held ? 120 : ms / steps); }
     }
     async load(ms) {
+        if (this.whole) return this.over(ms, () => {}, "load");
         const { vram, ram } = this.held, { each } = this, sum = list => list.reduce((a, b) => a + b, 0), all = [sum(vram), sum(ram)];
         await this.over(ms, share => {
             let here = share * (all[0] + all[1]);
@@ -177,20 +182,20 @@ class Going {
         this.say({ at: "loaded", each, picks: 8, ...this.held });
     }
     async run(ms) {
-        const { nano, tokens, written, batch, layers } = this, reads = { ms: { gpu: 0.71, cpu: 0.22, drive: 0.18 }, from: { vram: 96.3, ram: 3.5, drive: 0.2 } };
-        const piece = Math.min(batch, nano ? 16384 : 1024), together = nano ? 1 : 2, times = Math.ceil(tokens / piece / together), reading = ms * (written < 100 ? 0.9 : 0.15);
+        const { nano, whole, tokens, written, batch, layers } = this, [readsIn, writesIn] = whole ? [whole.reads, whole.writes] : [1.4, 12], reads = whole ? {} : { ms: { gpu: 0.71, cpu: 0.22, drive: 0.18 }, from: { vram: 96.3, ram: 3.5, drive: 0.2 } };
+        const piece = Math.min(batch, nano ? 16384 : whole ? 512 : 1024), together = nano || whole ? 1 : 2, times = Math.ceil(tokens / piece / together), reading = ms * (written < 100 ? 0.9 : 0.15);
         let told = -1;
         await this.over(reading, share => {
-            const s = +(1.4 * share).toFixed(3), at = Math.floor(share * times), done = at * together * piece, rest = tokens - done;
+            const s = +(readsIn * share).toFixed(3), at = Math.floor(share * times), done = at * together * piece, rest = tokens - done;
             if (at > told) { told = at; this.say({ at: "reading", tokens: done, of: tokens, s, pieces: [Math.min(piece, rest), Math.min(piece, rest - piece)].slice(0, together).filter(n => n > 0), ...(at && reads) }); }
             if (nano) this.say({ at: "reading", layer: Math.floor((share * times - at) * layers), layers, s, ...(share && { from: reads.from }) });
         }, written < 100 ? "run" : "");
-        this.say({ at: "read", tokens, of: tokens, s: 1.4, ...reads, ...this.held });
-        const pass = nano ? 1.8 : 4.2, text = (from, to) => { let out = ""; for (let i = Math.round(from * 3.4); i < Math.round(to * 3.4); i++) out += THEME[i % THEME.length]; return out; };
+        this.say({ at: "read", tokens, of: tokens, s: readsIn, ...reads, ...this.held });
+        const pass = nano ? 1.8 : whole ? whole.pass : 4.2, text = (from, to) => { let out = ""; for (let i = Math.round(from * 3.4); i < Math.round(to * 3.4); i++) out += THEME[i % THEME.length]; return out; };
         let before = 0;
         const write = (at, n) => {
-            const passes = this.drafts ? Math.round(n / pass) : 0, newest = Math.max(before, passes ? Math.round((passes - 1) * pass) : n - 1);
-            this.say({ at, tokens: n, of: written, passes, s: +(12 * n / written).toFixed(3), text: text(before, newest), newest: text(newest, n), ms: { gpu: 3.04, cpu: 0.58, drive: 0.31 }, from: { vram: 96.1, ram: 3.8, drive: 0.1 }, ...(at === "written" && this.held) });
+            const passes = this.drafts || whole ? Math.round(n / pass) : 0, newest = Math.max(before, passes ? Math.round((passes - 1) * pass) : n - 1);
+            this.say({ at, tokens: n, of: written, passes, s: +(writesIn * n / written).toFixed(3), text: text(before, newest), newest: text(newest, n), ...(!whole && { ms: { gpu: 3.04, cpu: 0.58, drive: 0.31 }, from: { vram: 96.1, ram: 3.8, drive: 0.1 } }), ...(at === "written" && this.held) });
             before = n;
         };
         await this.over(ms - reading, share => { const n = Math.round(Math.max(1, share * written)); if (n < written) write("writing", n); }, written < 100 ? "" : "run");
@@ -236,16 +241,20 @@ function tuneLine(t, covers) {
 // load to its standard output, answers on --port with a context of --ctx, and keeps the arguments and the
 // environment's KEYHOLE_ switches it was started with in the file FAKE_SEEN names, one JSON line a start, for the
 // check to read. FAKE_LOAD_MS: how long its load takes (300), or FAKE_LOAD_FILE: until that file is there; FAKE_END_MS: it ends by itself that long after it
-// answers, with an error line, as an engine that fails does; FAKE_DOOR: it answers from its start, while it loads too.
+// answers, with an error line, as an engine that fails does; FAKE_DOOR: it answers from its start, while it loads too. FAKE_BREAK16: an engine on a card that does
+// not bear Faster reading (app/engine/faster.mjs): with KEYHOLE_READ16=1 it is gone without a word as it loads ("load"), or in a panic as it reads its first prompt ("read"); "any": as it loads, without it too.
 if (process.argv[2] === "serve") {
     const args = process.argv.slice(3), flag = (name, otherwise) => (args.includes(name) ? args[args.indexOf(name) + 1] : otherwise);
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("KEYHOLE_") && name !== "KEYHOLE_ELSEWHERE")); // the check's own switch (scratch.mjs)
     if (process.env.FAKE_SEEN) (await import("node:fs")).appendFileSync(process.env.FAKE_SEEN, JSON.stringify({ args, env, pid: process.pid }) + "\n");
     const load = +(process.env.FAKE_LOAD_MS ?? 300), file = process.env.FAKE_LOAD_FILE;
+    const breaks = process.env.FAKE_BREAK16 === "any" ? "load" : process.env.KEYHOLE_READ16 === "1" ? process.env.FAKE_BREAK16 : "";
     const loads = file ? (async () => { while (!(await import("node:fs")).existsSync(file)) await sleep(50); })() : sleep(load);
     if (!process.env.FAKE_DOOR) await loads;
     const api = await engine(+flag("--port", 8080), process.env.FAKE_DOOR ? loads : null);
     await loads;
+    if (breaks === "load") process.exit(3);
+    if (breaks === "read") api.broken = () => { console.error("\nthread 'main' panicked at src/sampling.rs:595:9:\nno score of the next token is a number: what the GPU computed is broken\nnote: run with `RUST_BACKTRACE=1`"); process.exit(101); };
     api.says.context = +flag("--ctx", 4096);
     // FAKE_STORY: a file whose text is the reply to every message, streamed in pieces of 12 characters, 5 ms apart.
     if (process.env.FAKE_STORY) for (let i = 0; i < 50; i++) api.script.push({ slow: 40, blocks: [{ text: (await import("node:fs")).readFileSync(process.env.FAKE_STORY, "utf8") }] });
@@ -267,7 +276,7 @@ if (process.argv[2] === "serve") {
         console.log(`loaded in ${(load / 1000).toFixed(1)} s: 3589 experts in VRAM, room for 8642 in RAM (locked)${args.includes("--no-wait") ? "; a reply never waits for the SSD but for a layer's 1 heaviest missing experts" : ""}`);
         console.log(`  VRAM: 15.06 GB used of a budget of 15.55 GB, keys and values for ${api.says.context} positions, batches of up to 1024`);
         if (args.includes("--head")) console.log("  writing with the head: at most 3 drafts a pass, while its confidence in them stays at 0.3 or above");
-        if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)");
+        if (process.env.KEYHOLE_READ16 === "1") console.log("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)");
         console.log(`serving ${args[0].split(/[\\/]/).pop().replace(/\.gguf$/, "")} on ${api.url}/v1, a context of ${api.says.context} tokens; unless a request says otherwise`);
     }
     if (process.env.FAKE_DEMO) demo(api);
@@ -290,10 +299,12 @@ if (process.argv[2] === "serve") {
 // long prompt (long) until it is stopped. Its load's and its parts' lines are those of a run of
 // UD-IQ4_XS on the reference PC, but for a long reply behind a prompt read in 16 bits, which repeats itself (7.90 tokens a pass; the drive, VRAM, the kernels' shapes; where a token's time went, where its experts' picks
 // came from), so that "Measure this PC" says where the time goes and its verdict; FAKE_RUN_MS: how long it takes, half of it the load;
-// FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
-// cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot. A stop is taken as the engine takes it (the file
+// FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, with "silent" as one that crashes, without a word on why (issue #117), or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
+// cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot; with FAKE_BREAK16 the engine ends of it. A stop is taken as the engine takes it (the file
 // KEYHOLE_STOP names appears: it ends with status 0), and said in the file FAKE_STOPPED names, where one is named, with
 // this process's id.
+// Muse Glimmer's run (engine/src/glimmer/commands.rs), which has no warm-up file: the lines and the speeds of one of its IQ3_XXS file on the reference PC; FAKE_ASIDE: with so many
+// of its blocks in RAM, each of which takes every pass 5 ms more.
 if (process.argv[2] === "run") {
     const args = process.argv.slice(3), flag = name => (args.includes(name) ? args[args.indexOf(name) + 1] : null), fs = await import("node:fs");
     const stop = process.env.KEYHOLE_STOP;
@@ -304,9 +315,12 @@ if (process.argv[2] === "run") {
         process.exit(0);
     }, 50).unref();
     if (process.env.FAKE_PIDS) fs.appendFileSync(process.env.FAKE_PIDS, `${process.pid}\n`);
-    console.error("  RAM: 16.0 GB locked of the 16.0 asked for, after 3.1 s of asking: the PC had no more free at first");
-    const tokens = Math.floor(fs.statSync(args[2]).size / 4), written = +(flag("--tokens") ?? 20), batch = +(flag("--batch") ?? tokens), nano = /NemoChonk/.test(args[0]), half = +(process.env.FAKE_RUN_MS ?? 0) / 2;
-    const going = new Going({ nano, drafts: nano || !!flag("--head"), tokens, written, batch, vram: batch < tokens ? 6622 : 6305 });
+    const muse = /Muse-Glimmer/.test(args[0]), nano = /NemoChonk/.test(args[0]);
+    if (!muse) console.error("  RAM: 16.0 GB locked of the 16.0 asked for, after 3.1 s of asking: the PC had no more free at first");
+    const tokens = Math.floor(fs.statSync(args[muse ? 1 : 2]).size / 4), written = +(flag("--tokens") ?? 20), batch = +(flag("--batch") ?? tokens), half = +(process.env.FAKE_RUN_MS ?? 0) / 2;
+    const aside = +(process.env.FAKE_ASIDE ?? 0), pass = flag("--head") ? 4.64 : 1, model = 29.82 + 5 * aside, took = (flag("--head") ? 7.25 : 0) + model + 0.03;
+    const whole = muse ? { pass, reads: +(tokens / (batch < tokens ? 379.6 : tokens > 2000 ? 355.3 : 337.2)).toFixed(3), writes: +(written / pass * took / 1000).toFixed(3) } : null;
+    const going = new Going({ nano, whole, drafts: nano || !!flag("--head"), tokens, written, batch, vram: batch < tokens ? 6622 : 6305 });
     if (process.env.FAKE_RUN_FAIL) {
         await sleep(half);
         if (process.env.FAKE_RUN_FAIL === "panic") {
@@ -314,18 +328,33 @@ if (process.argv[2] === "run") {
                 "reads waited for: 6701 moved to the front of the line, 1367 already taken by a thread", "read ahead: 3280 experts, 83 of them asked for while still in RAM"].join("\n"));
             process.exit(101);
         }
-        console.error("the model's file could not be read");
+        if (process.env.FAKE_RUN_FAIL === "silent") {
+            console.error("the matrix units: a run's products in the engine's own kernels");
+            process.exit(3);
+        }
+        console.error("error: the model's file could not be read");
         process.exit(1);
     }
     await going.load(half);
+    if (whole) {
+        console.log(`loaded in 6.8 s: 52 blocks in VRAM, keys and values for 32768 positions${flag("--head") ? "; it writes with the draft model" : ""}${aside ? `; ${aside} of the blocks lie in RAM, ${(0.16 * aside).toFixed(1)} GB` : ""}`);
+        if (process.env.KEYHOLE_READ16 === "1") console.log(`  long prompts are read in ${process.env.FAKE_BITS ?? 16} bits, faster (KEYHOLE_READ16=1)`); // 8 on a card without matrix units
+        if ((process.env.KEYHOLE_WRITE16 ?? process.env.KEYHOLE_READ16) === "1" && flag("--head") && !process.env.FAKE_BITS) console.log("  replies are written in 16 bits, faster (KEYHOLE_WRITE16=0: without)");
+        await going.run(half);
+        const passes = Math.round(written / pass), made = flag("--head") ? 4027 : 0;
+        console.log(`prompt, in batches of up to ${Math.min(batch, 32)}: ${tokens} tokens in ${whole.reads.toFixed(2)} s = ${(tokens / whole.reads).toFixed(1)} tok/s\nwritten: ${written - 1} tokens in ${whole.writes.toFixed(2)} s = ${(written / whole.writes).toFixed(1)} tok/s`);
+        console.log(`  ${passes} passes, ${pass.toFixed(2)} tokens a pass; ${made} drafts made, ${made ? 2352 : 0} kept\n  ms a pass: ${took.toFixed(2)}, of it the drafts ${flag("--head") ? "7.25" : "0.00"}, the run ${model.toFixed(2)}, the picks 0.03\n[100, 101, 102]`);
+        process.exit(0);
+    }
     const told = tuneLine(await tuneFile(), !(await headOf(args[0])).startsWith("flash"));
     if (told) console.log(told);
     console.log("  the VRAM experts' kernels of this card's own shape (KEYHOLE_KQ_SHAPE=0: as built): gate and up in IQ4_XS 32x1g32, down in Q4_K 16x2");
     console.log("  the drive: 11.97 GB read from the model's file of 20.52 GB in 2.94 s of reading: 4.07 GB/s");
     (nano ? console.error : console.log)(`loaded in 1.0 s: ${going.vram} experts in VRAM, room for 9322 in RAM (locked)`); // as each model's run has it
     console.log(`  VRAM: 14.67 GB used of a budget of 15.24 GB, keys and values for 32768 positions, batches of up to ${Math.min(batch, tokens)}`);
-    if (process.env.KEYHOLE_READ16 === "1") console.log(process.env.FAKE_NO_READ16 ? "  KEYHOLE_READ16=1 is not taken, and prompts are read exactly: this card's matrix units hold their numbers in an order that its kernels are not written for"
-        : "  long prompts are read in 16 bits, faster and not exact (KEYHOLE_READ16=1)");
+    if (process.env.KEYHOLE_READ16 === "1" && process.env.FAKE_BREAK16) { console.error("error: the driver refused a kernel"); process.exit(1); }
+    if (process.env.KEYHOLE_READ16 === "1") console.log(process.env.FAKE_NO_READ16 ? "  KEYHOLE_READ16=1 is not taken, and prompts are read in 32 bits: this card's matrix units hold their numbers in an order that its kernels are not written for"
+        : "  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)");
     await going.run(half);
     console.log(`written: [${Array.from({ length: 3 }, (_, i) => 100 + i).join(", ")}]`);
     console.log(`prompt, in batches of up to ${Math.min(batch, tokens)}: ${tokens} tokens in 1.4 s = ${(tokens / 1.4).toFixed(2)} tok/s`);

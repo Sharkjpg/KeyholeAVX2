@@ -4,7 +4,7 @@
 //! KEYHOLE_SAVED_GB while the engine runs by POST /keyhole/saved, the context it holds going on (`Server::keeps`).
 //!
 //! **Which.** A request names its chat (`keyhole_chat`: up to 64 letters, digits and hyphens), as the app's do; a
-//! conversation without a name is never written. Each chat has a folder of its name in DIR: its rows and states as the
+//! conversation without a name is written only where KEYHOLE_SAVED_UNNAMED=1 asks, under one that the server makes (`chat_of`). Each chat has a folder of its name in DIR: its rows and states as the
 //! engine gives them (qwen4/saved.rs), and an index (`index_of`): its tokens, the model's own turns with their text (the
 //! prompt of its next request is rendered with them: `Server::own_turn`), and its pictures' places and hashes. It is as
 //! private as the chat's text, which the app keeps beside it. One chat more, START, holds where every conversation of
@@ -91,11 +91,22 @@ pub(super) struct Shelf {
     all: Vec<Kept>,
     others: Vec<(PathBuf, u64, SystemTime)>, // folders of another model's or layout's chats, their bytes and last use
     speed: f64, // tokens a second of the last long read: how long a chat takes to be read again
+    pub(super) unnamed: bool, // KEYHOLE_SAVED_UNNAMED=1: conversations that no client named are kept too
 }
 
 /// Whether a chat's name is one: it names a folder.
 pub(super) fn named(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// How the names begin that the server gives to conversations no client named.
+const UNNAMED: &str = "auto-";
+
+/// Whether `prompt` goes on with the conversation of `held`: it holds all of it up to where the model's last reply in
+/// it begins. A prompt that leaves it earlier (another task with the same system text and first words, a history
+/// rewritten) is another conversation, and what was kept of this one is not written over.
+fn goes_on(turns: &[Turn], held: &[u32], pictured: &[(usize, u64)], prompt: &[u32], marks: &[(usize, u64)]) -> bool {
+    turns.last().is_some_and(|t| super::park::holds(held, pictured, prompt, marks) + 1 >= t.from)
 }
 
 /// A word for `files`, by which a saved chat knows its model: each one's length and a hash of 4 KB at 64 places of it.
@@ -392,7 +403,8 @@ impl Shelf {
                 Err(()) => clear(&path),
             }
         }
-        Ok(Shelf { dir, cap, model, plan, all, others, speed: 2000.0 })
+        let unnamed = std::env::var("KEYHOLE_SAVED_UNNAMED").is_ok_and(|v| v == "1");
+        Ok(Shelf { dir, cap, model, plan, all, others, speed: 2000.0, unnamed })
     }
 
     fn folder(&self, id: &str) -> PathBuf {
@@ -538,6 +550,24 @@ impl Server {
         if self.live.as_ref().map(|l| l.id.as_str()) != id {
             self.live = id.map(|id| Live { id: id.into(), clean: 0 });
         }
+    }
+
+    /// The chat a request is of: the one its client named, or with KEYHOLE_SAVED_UNNAMED=1 the unnamed one that the
+    /// context holds and the prompt goes on with. None: neither.
+    pub(super) fn chat_of(&self, named: Option<&str>, prompt: &[u32], marks: &[(usize, u64)]) -> Option<String> {
+        if let Some(id) = named {
+            return Some(id.into());
+        }
+        self.shelf.as_ref().filter(|s| s.unnamed)?;
+        let live = self.live.as_ref().filter(|l| l.id.starts_with(UNNAMED))?;
+        goes_on(&self.turns, &self.held, &self.pictured, prompt, marks).then(|| live.id.clone())
+    }
+
+    /// A name for a conversation that begins unnamed, where those are kept.
+    pub(super) fn new_name(&self) -> Option<String> {
+        self.shelf.as_ref().filter(|s| s.unnamed)?;
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        Some(format!("{UNNAMED}{:x}", since.as_nanos()))
     }
 
     /// The context leaves for RAM (`switch`), for a request of chat `id`: the chat it is, with what the drive has of it. Of
@@ -876,5 +906,19 @@ mod tests {
         shelf.within(1);
         assert!(shelf.all.is_empty() && shelf.others.is_empty() && !dir.join("whole").exists() && !dir.join("other").exists() && dir.join("theirs/notes.txt").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_unnamed_chat_keeps_its_name_only_while_the_prompt_goes_on_with_it() {
+        let held: Vec<u32> = (0..100).collect();
+        let turns = [Turn { from: 40, to: 60, said: Default::default(), tools: vec![] }, Turn { from: 80, to: 100, said: Default::default(), tools: vec![] }];
+        let asked = |shared: usize| (0..shared as u32).chain([999_999; 5]).collect::<Vec<u32>>();
+        // the next request, and the last reply asked again
+        assert!(goes_on(&turns, &held, &[], &asked(100), &[]));
+        assert!(goes_on(&turns, &held, &[], &asked(80), &[]));
+        // a branch from an earlier turn, another task with the same start, a context with no reply yet
+        assert!(!goes_on(&turns, &held, &[], &asked(60), &[]));
+        assert!(!goes_on(&turns, &held, &[], &asked(10), &[]));
+        assert!(!goes_on(&[], &held, &[], &asked(100), &[]));
     }
 }

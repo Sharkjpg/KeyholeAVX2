@@ -11,9 +11,9 @@
 // is too long for the page's tabs and side bar has a shorter one for them (`short`); `tab` is one's name on its own tab, and before
 // what sets a model apart that uses its extras. A file the engine is not yet
 // checked on (`checking`) is shown greyed, and neither downloaded nor started. A file or mode for experiments (`more`) is
-// marked as such. A shard's `older` are the SHA-256 of its earlier releases, at the same name and size, which the engine
-// runs too: the app reads such a file once to learn which release it is (download.mjs), and offers the newer one over
-// it, with the file's `news` (what the newer release gives). The models are in the order the screens list them.
+// marked as such. A shard's `older` are the sizes and SHA-256 of its earlier releases, at the same name, which the engine
+// runs too: the app learns which release a file here is (download.mjs), and offers the newer one over
+// it, with the file's `news` (what the newer release gives). `version` is what its makers call the release, which the Models screen shows beside the name. The models are in the order the screens list them.
 //
 // Each file's `quant` is one line of what its weights are packed in, by the files' headers (results/files.md,
 // docs/qwen4-35b.md); `kind` is the engine's flags for it (app/engine/modes.mjs); `fit` the figures this PC's defaults
@@ -33,6 +33,9 @@
 // take, which differ from file to file; `head`, the drafting head's own experts, with the bytes each takes of RAM (`slot`) and VRAM (`mean`); `score`, the
 // percent of the full model's score that the file keeps in its makers' own tests, not measured here (`released`: the file whose experts are the ones the makers
 // released, which has no such score); and `tps`, the tok/s it wrote on the reference PC over ordinary requests. Each has a line that says which PC it is for (`says`).
+// A file of a model without experts, Muse Glimmer's (app/fit/dense.mjs), has the bytes of VRAM that it takes for the model, what its passes write and what makes its
+// pictures (`whole`), for its draft model (`draft`), and for each position of its context (`position`); and the MB of each of its blocks, the first to the last (`blocks`),
+// of which the last ones lie in RAM on a card with less room. Each has a line that says which card it is for (`says`).
 import path from "node:path";
 
 const UNSLOTH = { repo: "unsloth/Qwen4-35B-A3B-GGUF", revision: "85a51187d937d87d799be9a10fa30732ee31432c" };
@@ -42,8 +45,10 @@ const UNSLOTH = { repo: "unsloth/Qwen4-35B-A3B-GGUF", revision: "85a51187d937d87
  *  file. So the model files stay at the revision above (results/drafting.md, "The drafting head of 2026-12-07"). */
 const UNSLOTH_HEAD = { ...UNSLOTH, revision: "252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c" };
 const HEAD_NEWS = "A newer drafting head is out (unsloth's, of 7 December): replies come 7 to 14% faster";
-/** unsloth's files under 4 bits, at the revision of its repository their bytes were checked at: each in its folder there, in two parts as
- *  the others, the second UD-IQ4_XS's n-gram table byte for byte. */
+/** unsloth's Dynamic v3.5 of 2026-12-28: files made anew with other calibration text, under the names that they had. Their second parts, the n-gram
+ *  table, are the same bytes as before. The first parts before them (revisions 85a51187 and 3260a77d) run as they did (`anew`). */
+const UNSLOTH_35 = { ...UNSLOTH, revision: "e1bd2361e113c6445bcacb4f1f9c8b99e46a2dda", version: "v3.5", news: "unsloth made this file anew on 28 December (Dynamic v3.5). In Keyhole's short test it is about as near to the 8-bit file as the one here, which runs as before" };
+/** UD-IQ2_XXS as it was before: the v3.5 file packs an expert's gate and up in two ways, where the engine reads both in one (results/files.md, "unsloth's Dynamic v3.5"). */
 const UNSLOTH_LOW = { ...UNSLOTH, revision: "3260a77d6f04ad2a5b227b1915b6a1d148140fad" };
 /** ISTA-DASLab's GSQ-RCO files of Qwen4-35B-A3B at the revision they were read at (results/files.md, "The files with
  *  packings under 4 bits"), and a build of them: its first part at the repository's root, and as its second the n-gram table in Q8_0
@@ -62,6 +67,8 @@ const NEMO_HEAD = { experts: 512, slot: 3350528, mean: 3342336 };
 const nemoGsq = (name, size, sha256) => [{ name: `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-${name}.gguf`, size, sha256 }];
 /** A file of unsloth's Qwen4-35B-A3B repository in two parts, in its folder there. */
 const ud = (name, sizes, sums) => sizes.map((size, i) => ({ name: `Qwen4-35B-A3B-${name}-0000${i + 1}-of-00002.gguf`, at: `${name}/Qwen4-35B-A3B-${name}-0000${i + 1}-of-00002.gguf`, size, sha256: sums[i] }));
+/** `ud`'s shards whose first was released before, at `size` bytes with this SHA-256. */
+const anew = ([first, ...rest], size, sha256) => [{ ...first, older: [{ size, sha256 }] }, ...rest];
 /** ukisai's Swift-Qwen4-35B-A3B at its revision of 2026-12-18 (results/quality.md), and a file of it in two parts, in its
  *  folder there, named as unsloth's are without their "UD-". */
 const SWIFT = { repo: "ukisai/Swift-Qwen4-35B-A3B-GGUF", revision: "13978aa0c053a7fc10fd10b8e68daf6bb4627f10" };
@@ -71,6 +78,8 @@ const EXACT = word => ({ word, name: "Exact" }), NEVER = word => ({ word, name: 
 const HEAD = "Writes a few tokens ahead, which the model checks in one pass: replies come faster, and exact mode's text stays the model's own. Optional.";
 const VISION = "Lets the model see the pictures attached to a message. Optional.";
 const SLOWER = "replies come slower", BLIND = "the model does not see pictures";
+/** ISTA-DASLab's files of Muse Glimmer 1.5 at the revision they were read at: the model's, its draft model's and its vision file, at the repository's root. */
+const MUSE = { repo: "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", revision: "910b6e20c9764098ef08b708df2e2be98a3c8394", folder: "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF" };
 
 export const MODELS = [
     {
@@ -79,14 +88,14 @@ export const MODELS = [
         extras: [
             { id: "mtp-Qwen4-35B-A3B-Q8_0", what: "the drafting head", kind: "head", about: HEAD, lack: SLOWER, folder: "Qwen4-35B-A3B-GGUF", ...UNSLOTH_HEAD, news: HEAD_NEWS,
                 shards: [{ name: "mtp-Qwen4-35B-A3B-Q8_0.gguf", at: "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", size: 2006805984, sha256: "09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
-                    older: ["397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89"] }] },
+                    older: [{ size: 2006805984, sha256: "397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89" }] }] },
             // docs/qwen4-35b.md, section 9: a draft step 1.0 to 1.2 ms for 1.7, 385 experts more in VRAM.
             { id: "mtp-Qwen4-35B-A3B-Q4_0", what: "the drafting head's 4-bit copy", kind: "head", folder: "Qwen4-35B-A3B-GGUF",
                 about: "A smaller copy of the drafting head. The files with 4- and 5-bit experts use it in place of the 8-bit head when it is here: a draft step takes 1.0 to 1.2 ms instead of 1.7, and VRAM holds 385 more experts. The text is the same with either head. Optional.",
                 made: "made on this PC from the drafting head", from: "mtp-Qwen4-35B-A3B-Q8_0", recipe: "head-q4",
                 how: "Not downloaded: Keyhole makes it from the drafting head above, in a few seconds.",
                 shards: [{ name: "mtp-Qwen4-35B-A3B-Q4_0.gguf", size: 1069870560, sha256: "f4d475ad5dfb93a65c66a454fcb35ffa0fb6004278104513bdcdd9c05eb39988",
-                    older: ["7930a8cbf4f2f007cd7bbff9837f894d88b7b4aed0775b003d6774cfbf4ff96f"] }] },
+                    older: [{ size: 1069870560, sha256: "7930a8cbf4f2f007cd7bbff9837f894d88b7b4aed0775b003d6774cfbf4ff96f" }] }] },
             { id: "mmproj-F16", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, folder: "Qwen4-35B-A3B-GGUF", ...UNSLOTH, shards: [{ name: "mmproj-F16.gguf", size: 899283200, sha256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6" }] },
         ],
         files: [
@@ -111,25 +120,37 @@ export const MODELS = [
                     { name: "Qwen4-35B-A3B-Q8_0-experts-IQ4_NL-00002-of-00002.gguf", size: 21760487616, sha256: "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e" }],
                 modes: [EXACT("qwen4-35b-q4")], fit: { experts: N35, slot: 1769472, vram: 5400, kl: 1.37e-2, tps: 133.87 } },
                         // unsloth's XL files (results/files.md, "The XL files"): each second part is the same bytes as another file's.
-            { id: "Qwen4-35B-A3B-UD-Q4_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH, kind: "q35-4bit", ram: 16, quant: "experts Q4_K, Q5_K and Q6_K by layer, the rest Q8_0",
-                shards: ud("UD-Q4_K_XL", [24719106144, 11520258240], ["c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
-                modes: [EXACT("qwen4-35b-q4kxl")], fit: { experts: N35, slot: 2314240, vram: 4411, kl: 9.44e-3, tps: 119.24 } },
+            { id: "Qwen4-35B-A3B-UD-Q4_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", ram: 16, quant: "experts Q4_K, Q5_K and Q6_K by layer, the rest Q8_0",
+                shards: anew(ud("UD-Q4_K_XL", [25096552544, 11520258240], ["a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
+                    24719106144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"),
+                modes: [EXACT("qwen4-35b-q4kxl")], fit: { experts: N35, slot: 2314240, vram: 4411, kl: 1.04e-2, tps: 119.24 } },
             { id: "Qwen4-35B-A3B-UD-Q5_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH, kind: "q35-4bit", ram: 17, quant: "experts Q5_K and Q6_K by layer, the rest Q8_0",
                 shards: ud("UD-Q5_K_XL", [27838636640, 15360344256], ["763bd7a23d043d632ed6b98554fd29d9dfd9d2e89634c6bb805ddf1a3a4c954a", "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"]),
                 modes: [EXACT("qwen4-35b-q5kxl")], fit: { experts: N35, slot: 2592768, vram: 3885, kl: 4.7e-3, tps: 106.47 } },
             { id: "Qwen4-35B-A3B-UD-Q6_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH, kind: "q35-4bit", ram: 17, quant: "experts Q6_K, the rest Q8_0",
                 shards: ud("UD-Q6_K_XL", [30450999392, 21760487616], ["078773c03d4bbedf5461189204de507bb064c3b6e4cfab6b5b3a24a6d53e7b8d", "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"]),
                 modes: [EXACT("qwen4-35b-q6kxl")], fit: { experts: N35, slot: 2592768, vram: 3885, kl: 5.38e-3, tps: 103.76 } },
+            // In the list since v3.5 and not run on the reference PC: what it takes is reckoned from its header, its experts are in UD-Q5_K_XL's packings.
+            { id: "Qwen4-35B-A3B-UD-Q6_K", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", ram: 17, quant: "experts Q5_K and Q6_K by layer, the rest Q8_0",
+                shards: ud("UD-Q6_K", [29186981984, 21760487616], ["803fa804febe849e9a649f688b158fd1aeaf2a47e4a2a73379987f08e8948745", "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"]),
+                modes: [EXACT("qwen4-35b-q6k")], fit: { experts: N35, slot: 2592768, vram: 3885 } },
             // unsloth's files under 4 bits (results/files.md, "The files with packings under 4 bits"): smaller, and further from the 8-bit file. For a
             // PC whose VRAM and RAM do not hold a 4-bit file's experts (`low`: app/fit.mjs's tags go to such a file only where no
             // other fits). Each second part is UD-IQ4_XS's.
-            { id: "Qwen4-35B-A3B-UD-Q3_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_LOW, kind: "q35-4bit", low: true, quant: "experts IQ3_S, IQ4_XS and Q4_K, the rest Q8_0",
-                shards: ud("UD-Q3_K_XL", [19360743520, 11520258240], ["8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
-                modes: [EXACT("qwen4-35b-q3kxl")], fit: { experts: N35, slot: 1716224, mean: 1585971, vram: 6422, kl: 1.53e-2,
+            { id: "Qwen4-35B-A3B-UD-Q3_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", low: true, quant: "experts IQ3_S, IQ4_XS and Q4_K, the rest Q8_0",
+                shards: anew(ud("UD-Q3_K_XL", [19360743520, 11520258240], ["00a6fed8ad4548162940ba7e112ab9150f416fd452da5b78394bfc043aa9b5be", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
+                    19360743520, "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810"),
+                modes: [EXACT("qwen4-35b-q3kxl")], fit: { experts: N35, slot: 1716224, mean: 1585971, vram: 6422, kl: 1.51e-2,
                     sizes: [[1716224, 16], [1503232, 24]] } },
-            { id: "Qwen4-35B-A3B-UD-Q2_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_LOW, kind: "q35-4bit", low: true, quant: "experts IQ3_XXS, IQ3_S and IQ4_XS, the rest Q8_0, the shared expert Q5_K",
-                shards: ud("UD-Q2_K_XL", [16161538144, 11520258240], ["f24fad17c2c44302e95b501338790ab60b71da283e91460c4222a420cf01d406", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
-                modes: [EXACT("qwen4-35b-q2kxl")], fit: { experts: N35, slot: 1372160, mean: 1300889, vram: 8046, kl: 2.93e-2,
+            // As UD-Q6_K above: not run on the reference PC, its room reckoned from its header. A Vega Frontier Edition of 16 GB held 7,404 of its experts (issue #88).
+            { id: "Qwen4-35B-A3B-UD-IQ3_S", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", low: true, quant: "experts IQ3_XXS to Q4_K by layer, the rest Q8_0 to Q4_K",
+                shards: ud("UD-IQ3_S", [18365120608, 11520258240], ["2a4b83f05d1f335012f9dc1368c8ddfc7ab409d4a00361c6fe8931e075be80bf", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
+                modes: [EXACT("qwen4-35b-iq3s")], fit: { experts: N35, slot: 1716224, mean: 1523712, vram: 6900, kl: 1.90e-2,
+                    sizes: [[1716224, 16], [1470464, 16], [1265664, 8]] } },
+            { id: "Qwen4-35B-A3B-UD-Q2_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", low: true, quant: "experts IQ3_XXS, IQ3_S and IQ4_XS, the rest Q8_0, the shared expert Q5_K",
+                shards: anew(ud("UD-Q2_K_XL", [16161538144, 11520258240], ["ba1ed0ef5fb65487e798b3cda07960e525329a6de4f99370507962f0cf124e70", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
+                    16161538144, "f24fad17c2c44302e95b501338790ab60b71da283e91460c4222a420cf01d406"),
+                modes: [EXACT("qwen4-35b-q2kxl")], fit: { experts: N35, slot: 1372160, mean: 1300889, vram: 8046, kl: 3.13e-2,
                     sizes: [[1372160, 16], [1265664, 24]] } },
             { id: "Qwen4-35B-A3B-UD-IQ2_XXS", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_LOW, kind: "q35-4bit", low: true, quant: "experts IQ2_XXS to IQ3_XXS by layer, the rest Q8_0 and Q4_K, the attention Q6_K",
                 shards: ud("UD-IQ2_XXS", [11876524128, 11520258240], ["a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
@@ -336,6 +357,32 @@ export const MODELS = [
                     sizes: [[2023424, 1], [1925120, 3], [1826816, 6], [1728512, 8], [1630208, 1], [1605632, 2], [1531904, 1], [1507328, 2], [1433600, 1], [1384448, 2], [1310720, 1]] } },
         ],
     },
+    {
+        id: "muse-glimmer", name: "Muse-Glimmer-1.5-30B", short: "Muse Glimmer 1.5",
+        about: "By Meta: 28 billion weights, every one of them used for every token, in exact mode. So it belongs on the graphics card: one of 16 GB holds the 3-bit file with its draft model and a context of 131,072 tokens. What a card has no room for lies in RAM, a longer context first, and replies come slower the more of the model lies there.",
+        extras: [
+            { id: "dflash-Muse-Glimmer-1.5-30B-Q4_K", what: "the draft model", kind: "head", about: "Guesses the next few tokens, which the model checks in one pass: replies come faster, and the text stays the model's own. Optional.", lack: SLOWER, ...MUSE,
+                shards: [{ name: "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf", size: 1883988992, sha256: "0293c28e24edb27727b0609e0bcf26a19dc1b9b3d19bdf5f34274e08a0be1745" }] },
+            { id: "mmproj-Muse-Glimmer-1.5-30B-Q8_0", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, ...MUSE,
+                shards: [{ name: "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", size: 2055298080, sha256: "8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107" }] },
+        ],
+        files: [
+            // By their headers 52 blocks of width 6,656, their matrices in packings of their own; the embedding, 2.7 GB of each file, stays on the drive, where a token's row is read as it
+            // is needed. `whole`, `draft` and `position` by Windows' count of the engine's VRAM on the RX 7900 GRE behind a prompt and its reply: 13.27 GB of the first file
+            // and 11.69 of the second at a context of 32,768; 1.80 less without the draft model. `whole` has 0.22 GB more, which the first picture takes and
+            // which stay taken (13.31 GB before and 13.53 after it): counted without the vision file too. `blocks` by the packings of their matrices as the engine lays them out.
+            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS", ...MUSE, kind: "muse", says: "For a card of 16 GB, which holds all of it",
+                quant: "matrices IQ1_S to Q4_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", size: 12627774976, sha256: "744d7b43e7b256047920671588dc3e6ad6fb23b99f5cc68e512cfc856c620762" }],
+                modes: [EXACT("muse-glimmer-gsq-iq3xxs")], fit: { whole: 11.25e9, draft: 1.8e9, position: 13312,
+                    blocks: [177, 171, 149, 189, 188, 171, 193, 207, 143, 174, 181, 182, 170, 189, 182, 150, 180, 155, 200, 188, 191, 195, 206, 198, 218, 204, 192, 200, 190, 199, 198, 195, 201, 187, 189, 197, 181, 204, 174, 192, 191, 182, 175, 183, 207, 196, 184, 178, 176, 174, 184, 201] } },
+            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS", ...MUSE, kind: "muse", says: "For cards of 12 and 8 GB: less of it lies in RAM",
+                quant: "matrices IQ1_S to Q3_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf", size: 10989277440, sha256: "06ad2611f6118d314d478f52d9b99bc74e58e6185b6f7fe923e3d97ce81f9484" }],
+                modes: [EXACT("muse-glimmer-gsq-iq2xs")], fit: { whole: 9.68e9, draft: 1.8e9, position: 13312,
+                    blocks: [126, 170, 139, 149, 149, 138, 164, 151, 155, 165, 143, 147, 145, 152, 132, 141, 123, 142, 133, 145, 157, 176, 174, 156, 170, 184, 164, 168, 174, 188, 165, 157, 162, 157, 162, 172, 183, 185, 176, 163, 163, 171, 181, 164, 155, 157, 164, 158, 153, 144, 160, 170] } },
+        ],
+    },
 ];
 
 /** Every file and extra a download can bring, flat, each with its model's id; and every file with a mode, by its id. */
@@ -351,8 +398,9 @@ export const STARTS = KNOWN.filter(s => !s.file.checking);
  *  524,288: past 262,144 the keys no longer fit VRAM even in 16 bits, and the old ones go to RAM (KEYHOLE_KVRAM, exact;
  *  9.06 GB of the RAM for experts at 524,288; results/long-context.md, "Past 262,144 in the engine"). Not the 8-bit files,
  *  whose experts the drive serves in part already, and not the never-waiting mode, not tried with the old keys in RAM.
- *  NemoChonk-Nano takes 262,144, its engine's longest, in 32 bits at every length. Flash-Next's modes take 131,072. */
-export const longest = (file, mode) => (file.kind === "q35-4bit" && mode.name === "Exact" ? 524288 : file.kind.startsWith("flash") ? 131072 : 262144);
+ *  NemoChonk-Nano takes 262,144, its engine's longest, in 32 bits at every length. Flash-Next's modes take 131,072. Muse
+ *  Glimmer takes the 1,048,576 it was made for, as many of them as the card has the VRAM for. */
+export const longest = (file, mode) => (file.kind === "q35-4bit" && mode.name === "Exact" ? 524288 : file.kind === "muse" ? 1048576 : file.kind.startsWith("flash") ? 131072 : 262144);
 /** A file's address: its repository at the pinned revision, at its path there. */
 export const url = (item, shard) => `https://huggingface.co/${item.repo}/resolve/${item.revision}/${shard.at ?? shard.name}`;
 /** Where an item's shards go: its folder under the models' folder. */

@@ -53,6 +53,23 @@ env $ENV $E run MODEL $C4/warm-wiki-1200.bin $F/qwen-long-16k.bin --tokens 2 --c
 | UD-Q5_K_M | **272.19** | 6.73 | 808.13 | 1,345.80 | 1,993.62 | 4,736 | 0.1.26, 2026-12-24 |
 | UD-Q6_K_XL | **224.88** | 5.96 | 780.66 | 1,170.04 | 2,002.93 | 4,152 | 0.1.26, 2026-12-24 |
 
+These are without Faster reading, as the app read until release 0.1.33. **With it** ([modes.md](../docs/modes.md#faster-reading)), on by default since 0.1.34, a run each, tokens a second:
+
+| File | The code prompt, 1,354 tokens | A tool's result, 1,200 tokens in pieces of 300 | The long read, 16,384 tokens | Keyhole |
+|---|---:|---:|---:|---|
+| UD-IQ4_XS | 2,011.80 | 1,597.92 | **3,064.66** | 0.1.34, 2026-12-31 |
+| UD-Q5_K_M | 1,456.08 | 1,436.91 | **2,765.21** | 0.1.34, 2026-12-31 |
+| NemoChonk-Nano GSQ-RCO-IQ3_XXS | 1,639.85 | 800.69 | **3,263.88** | 0.1.34, 2026-12-31 |
+| Muse Glimmer GSQ-RCO-IQ3_XXS | 1,121.40 | 1,070.90 | **1,116.40** | 0.1.35, 2027-01-01 |
+| Muse Glimmer GSQ-RCO-IQ2_XS | 1,122.20 | 1,070.90 | **1,114.30** | 0.1.35, 2027-01-01 |
+
+```
+node app/release/measure.mjs --reads --files qwen4-35b-iq4xs,qwen4-35b-q5km,nemochonk-gsq-iq3xxs,muse-glimmer-gsq-iq3xxs,muse-glimmer-gsq-iq2xs
+```
+
+What is written is the same with it: the test's reply comes behind a prompt read without. Qwen4-35B-A3B's pieces of 300 are read in 32 bits either way. A run waits until the load's last work is done, some 4 s in which RAM gets its last experts and the graphics card takes hold of that RAM: a chat's first message comes later than that. Beside that work,
+as `run` did it up to release 0.1.33, UD-IQ4_XS read the pieces of 300 at 1,177 to 1,245 tok/s (five runs), the code prompt at 1,426 and the long one at 2,974 and 2,979; with the wait at 1,618 and 1,640, 1,992 and 3,147, for 1,592 in pieces of 300 without Faster reading in the same sitting.
+
 Release 0.1.26 also read the tool's result in pieces of 150 (`--batch 150`) and 100,000 tokens at a context of 131,072 (`p100k.bin --tokens 2 --ctx 131072`):
 
 | File | Pieces of 150, tok/s | 100,000 tokens, tok/s |
@@ -117,6 +134,7 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | RX 9070 XT 16 GB (Mesa 26.3.2), Ryzen 9 5900X, 31 GB of DDR4, Linux | 0.1.20, UD-IQ4_XS | **274.1** | 4.22 | **899.1** | **1,162.5** | – | 6,652 | [issue #24](https://github.com/iTroy0/Keyhole/issues/24) |
 | Radeon 890M, integrated in a Ryzen AI 9 HX PRO 370, 62 GB of RAM (the GPU up to 42 GB of it), Linux | 0.1.22, UD-IQ2_XXS, the card's own tune | **73.1** | 4.87 | **281.9** | **254.4** | **262.4** | 10,240 | [issue #17](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7915450344) |
 | Radeon 890M, integrated in a Ryzen AI 9 HX PRO 370, one 48 GB module of RAM (16 GB of it set aside for the GPU), Linux | 0.1.22, UD-IQ2_XXS, the card's own tune | **40.8** | 4.87 | **205.2** | **194.7** | **178.7** | 10,240 | [issue #28](https://github.com/iTroy0/Keyhole/issues/28) |
+| Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.34, UD-IQ4_XS, the card's own tune, read with Faster reading | **53.4** | 4.21 | **376.1** | **229.6** | **326.4** | 10,240 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
 | RX 7900 XTX 24 GB (driver 32.0.32031.5009), Ryzen 9 7950X, 64 GB of RAM | 0.1.24, UD-Q4_K_XL | **352.1** | 4.74 | **902.4** | **1,582.2** | **2,474.1** | 8,663 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29) |
 | The same PC | 0.1.24, UD-IQ4_XS | **389.7** | 4.38 | **2,799.6** | **1,868.1** | **2,769.8** | 10,240 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8003180165) |
 | The same PC | 0.1.27, UD-IQ4_XS | **418.8** | 4.38 | **2,988.7** | **1,962.1** | **2,989.1** | 10,240 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
@@ -129,11 +147,13 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | The same PC, its DDR4 at 2,133 MT/s | 0.1.30, UD-IQ4_XS, the card's own tune | **257.4** | 4.21 | **415.9** | **1,152.4** | **1,648.2** | 6,369 | [issue #53](https://github.com/iTroy0/Keyhole/issues/53) |
 | The same PC, its DDR4 at 3,200 MT/s | the same | **269.9** | 4.22 | **401.9** | **1,178.8** | **1,692.2** | 6,323 | [issue #54](https://github.com/iTroy0/Keyhole/issues/54) |
 | The same PC | 0.1.30, Q8_0 with experts in IQ4_NL, which the tune does not cover | **303.2** | 6.65 | **383.5** | **589.7** | **1,405.7** | 5,740 | [issue #55](https://github.com/iTroy0/Keyhole/issues/55) |
+| RX 7800 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 32 GB of RAM, its drive at 0.91 GB/s | 0.1.33, UD-IQ4_XS, the defaults, which the card's own tune found best | **285.0** | 4.22 | **349.3** | **1,142.8** | **1,460.1** | 6,114 | [issue #87](https://github.com/iTroy0/Keyhole/issues/87) |
 | RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.31, UD-Q3_K_XL, the defaults, which the card's own tune found best | **350.7** | 5.37 | **1,294.7** | **1,236.5** | **2,218.3** | 6,396 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58#issuecomment-8172602465) |
 | The same PC | 0.1.32, UD-IQ4_XS | **347.0** | 4.21 | **1,408.8** | **1,466.4** | **2,273.2** | 6,397 | [issue #65](https://github.com/iTroy0/Keyhole/issues/65) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM, its drive at 1.15 GB/s | 0.1.32, UD-IQ4_XS, the defaults, which the card's own tune found best | **337.5** | 4.21 | **303.4** | **1,547.3** | **1,733.9** | 6,129 | [issue #72](https://github.com/iTroy0/Keyhole/issues/72) |
 | The same PC, once more | the same | **337.1** | 4.21 | **304.2** | **1,538.7** | **1,730.4** | 6,124 | [issue #73](https://github.com/iTroy0/Keyhole/issues/73) |
 | RX 6800 16 GB (driver 32.0.21045.29003), Ryzen 7 5800X, 32 GB of RAM | 0.1.32, UD-IQ4_XS | **136.9** | 4.38 | **605.5** | **637.1** | **657.5** | 6,308 | [issue #74](https://github.com/iTroy0/Keyhole/issues/74) |
+| The same PC | the same, the card's own tune | **155.1** | 4.37 | **676.6** | **693.6** | **724.1** | 6,515 | [issue #75](https://github.com/iTroy0/Keyhole/issues/75) |
 | RX 6950 XT 16 GB (driver 32.0.21045.35002), Ryzen 7 5700X, 32 GB of RAM | 0.1.29, UD-IQ4_XS | **155.2** | 4.37 | **573.4** | **765.9** | **859.8** | 6,184 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45) |
 | The same PC | 0.1.30, UD-IQ4_XS, the card's own tune | **181.1** | 4.38 | **756.7** | **853.2** | **928.4** | 6,338 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, UD-IQ4_XS, the card's own tune | **85.6** | 4.38 | – | **335** | **380** | – | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
@@ -196,14 +216,17 @@ The row of 0.1.27 beside a Ryzen 7 9800X3D is the fastest of an RX 9070 XT in th
 changed, and with a tune that found the engine's defaults best, it wrote 16% faster than the reference PC did on 0.1.26, read the 16,384 tokens 30% and the pieces
 of 300 10% faster, with 620 fewer experts in VRAM; the drive served 0.1% of the picks. So the slower pieces of 300 of the row before it are not this card's rule.
 
-The RX 6800 waits for its graphics card: 88% of a written token's time. Its own tune, made behind this run, saves 14.1% of the GPU's time in writing and 8.1% in reading ([issue #75](https://github.com/iTroy0/Keyhole/issues/75)); it was not measured with it yet.
+The RX 6800 waits for its graphics card: 88% of a written token's time. Its own tune saves 14.1% of the GPU's time in writing and 8.1% in reading. With it the card writes 13% faster and reads the 16,384 tokens 10% faster, with 207 more experts in VRAM ([issue #75](https://github.com/iTroy0/Keyhole/issues/75)).
+
+Another RX 7900 GRE, with driver 26.11.2, found two shapes that read 9.0% faster (noise 2.3%) in its tune of UD-IQ4_XS with 0.1.32: `q5k@2048=8x4x8g128/apart/from16` and `gate=16x1x512/w8/alt8` ([issue #78](https://github.com/iTroy0/Keyhole/issues/78)). On the reference PC, the same card with driver 26.12.1, the tune of 0.1.33 finds the engine's defaults best: 0.0% in writing and in reading, noise 0.2% and 0.1% (`$E tune MODEL --head HEAD --ctx 131072 --ram-gb 14`). So the built-in shapes stay. With driver 26.12.1 and release 0.1.33 that card's own tune finds them best too.
 
 The RX 9070 XT's two runs of 0.1.32 wait for the drive, which gave 1.15 GB/s at the load and 4.95 in its run of 0.1.27: a test begins with a fresh engine, and what neither VRAM nor RAM holds then comes from the drive in the first prompts. In a chat that has gone on for a while nothing does.
+The RX 7800 XT beside a Ryzen 7 9800X3D waits for its drive too, which gave 0.91 GB/s: its reads say little about the card. It writes 6% faster than the other RX 7800 XT did on 0.1.30, 285.0 tokens a second for 269.9.
 
 The Vega Frontier Edition is the first card from before the RX 5000 in the table. Without its drafting head it wrote 42.2 tokens a second. Its tune saves 6.3% of the GPU's time in writing and 39.1% in reading
 ([issue #62](https://github.com/iTroy0/Keyhole/issues/62)).
 
-**With Faster reading** ([modes.md](../docs/modes.md#faster-reading-experimental)) on two RX 9000 cards and an RX 7800 XT, release 0.1.32 under Windows 11, no setting changed besides:
+**With Faster reading** ([modes.md](../docs/modes.md#faster-reading)) on two RX 9000 cards and an RX 7800 XT, release 0.1.32 under Windows 11, no setting changed besides:
 
 | PC | File | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
@@ -322,7 +345,11 @@ two of the six files were done with that answer before the end and a third began
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | The long read, tok/s | Experts in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 31 GB of RAM | 0.1.30, IQ3_XXS, the card's own tune | **187.6** | 2.28 | **1,172.1** | **774.5** | **1,299.8** | 4,733 | [issue #58](https://github.com/iTroy0/Keyhole/issues/58) |
+| Another RX 9070 16 GB (driver 32.0.32029.2010), Ryzen 7 9700X, 31 GB of RAM, 15 GB of VRAM asked for (`--vram-gb`) | 0.1.32, IQ2_XXS, the card's own tune | **231.8** | 2.30 | **996.0** | **831.9** | **1,197.3** | 6,073 | [issue #77](https://github.com/iTroy0/Keyhole/issues/77) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 9800X3D, 31 GB of RAM | 0.1.32, IQ3_XXS, the card's own tune | **180.9** | 2.28 | **742.8** | **338.8** | **1,435.4** | 4,733 | [issue #66](https://github.com/iTroy0/Keyhole/issues/66) |
+| RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 5800X3D, 32 GB of RAM | 0.1.33, IQ3_XXS, the card's own tune, read with Faster reading | **135.1** | 2.28 | **1,267.4** | **531.9** | **3,613.1** | 4,530 | [issue #82](https://github.com/iTroy0/Keyhole/issues/82) |
+| RX 7900 GRE 16 GB (driver 32.0.32031.5009), Core i5-12600KF, 64 GB of RAM | 0.1.33, IQ3_XXS, the defaults, which the card's own tune found best, read with Faster reading | **132.1** | 2.28 | **948.2** | **469.2** | **2,973.7** | 4,729 | [issue #96](https://github.com/iTroy0/Keyhole/issues/96) |
+| RX 7900 XT 20 GB, Ryzen 9 9900X, 60 GB of RAM, Linux | 0.1.33, IQ3_S, the family's built-in shapes | **194.8** | 2.20 | **1,227.7** | **761.3** | **1,410.7** | 6,110 | [issue #109](https://github.com/iTroy0/Keyhole/issues/109) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, IQ3_XXS | **29.9** | 2.28 | **94.2** | **71.1** | **111.6** | 4,330 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8182593908) |
 | The same PC | 0.1.32, IQ3_XXS, the card's own tune | **31.5** | 2.28 | – | **89** | **184** | 4,323 | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8184589343) |
 | RX 9070 XT 16 GB (driver 32.0.32031.5009), Core Ultra 7 265K, 47 GB of RAM | 0.1.28, IQ3_XXS, 1,500 tokens written | **154.7** | 1.95 | **854.3** | **586.1** | **1,365.5** | 4,364 | [issue #40](https://github.com/iTroy0/Keyhole/issues/40) |
@@ -332,6 +359,11 @@ The RX 9070 is the first of its kind here. Its tune saves 2.2% of the GPU's time
 ([issue #41](https://github.com/iTroy0/Keyhole/issues/41)). It writes 3% faster than the reference PC on 0.1.29 and reads the long prompt 21% slower, with 131 fewer experts in VRAM; why it reads slower is not known.
 
 The RX 9070 XT of 0.1.32 holds as many experts in VRAM as that RX 9070 and read the pieces of 300 less than half as fast. Its drive gave 1.19 GB/s at the load, the RX 9070's 5.90, and the same PC's 5.89 at the load of a file of Qwen4-35B-A3B: the likely cause, not checked.
+
+The two runs of 0.1.33 show what the processor does. Their reads are with [Faster reading](../docs/modes.md#faster-reading); the text they write, and its speed, are exact mode's. The RX 7900 GRE beside a Core i5-12600KF is the reference PC's card and writes 132.1 tokens a second for 182.6: of a token the card takes 2.5 ms and the processor 4.3, for the 17.6% of the experts' picks that it computes. The RX 9070 XT beside a Ryzen 7 5800X3D takes 2.0 ms and its processor 4.6, for 19.8% of the picks; beside a Ryzen 7 9800X3D such a card took 2.3 ms and the processor 2.1, for 17.5%, and it wrote 174.6 ([issue #86](https://github.com/iTroy0/Keyhole/issues/86)). Neither of the two slower processors has AVX-512. That alone costs the reference PC 11% (above, 131 for 148); what else does was not measured.
+
+The RX 7900 XT is the first of its kind here. With 20 GB it holds 6,110 experts of the larger IQ3_S and has 87.9% of the picks in VRAM, the processor the other 12.1%, and none come from the drive.
+
 The Vega's tune saves 12.2% of the GPU's time in writing and 16.1% in reading. A tune before it ended without a result, because one read gave other numbers a second time ([cards.md](cards.md#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)).
 
 **After long prompts**: the first 1,060, 6,579 and 12,177 tokens of a recorded coding session, not tracked, and 300 tokens written after each, the most likely one every time.
@@ -366,6 +398,17 @@ env KEYHOLE_SPARE_GB=0.6 $E run $MN $F/nemo-warm-1200.bin PROMPT.bin --tokens 30
 
 One run each on 2026-12-26. The loads took 15 to 25 s (`loaded in ... s`), a file's first one some 10 to 20 s more, while the graphics driver compiles its kernels. The command prints for the prompt and for the
 reply the share of the picks that came from VRAM, RAM and the drive, and the milliseconds a token waited for each.
+
+## Muse Glimmer 1.5 30B
+
+Its two files in the same test on the reference PC, with the commands, are in [glimmer.md](glimmer.md#what-holds-now). Other PCs, by the app's Benchmark tab:
+
+| PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Blocks in VRAM | Record |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.35, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **26.8** | 6.12 | **166.9** | **132.1** | **172.9** | 52 of 52 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
+| Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.35, GSQ-RCO-IQ3_XXS, prompts read in 8 bits | **26.4** | 4.61 | **61.0** | **60.0** | **57.8** | 52 of 52 | [issue #88](https://github.com/iTroy0/Keyhole/issues/88) |
+
+The Radeon 780M takes 182 ms for a written run without the drafts, in which it reads the model's 13 GB once from the PC's RAM: some 70 GB a second, near all that such RAM gives. The Vega is limited by its chip ([why, and how it was before](glimmer.md#on-a-card-without-the-instruction-for-four-bytes)).
 
 ## How to repeat one
 
