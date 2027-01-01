@@ -6,7 +6,7 @@ use super::mistral::{By, Heard, tools};
 use super::*;
 use crate::gguf::{self, Gguf};
 use crate::gpu::Gpu;
-use crate::model::{Model, Parked, Picture, Piece, Plan, Saved, Stay};
+use crate::model::{Model, Need, Parked, Picture, Piece, Plan, Saved, Stay};
 use crate::nemo::{Nemo, Opening, tiny};
 use crate::sampling::Row;
 use crate::sources::testfile;
@@ -71,7 +71,7 @@ impl Model for Spied {
     fn pin(&mut self, stay: Stay) { Model::pin(&mut self.m, stay) }
     fn checkpoints_ahead(&mut self) -> u64 { self.m.checkpoints_ahead() }
     fn park_refused(&self) -> Option<&'static str> { self.m.park_refused() }
-    fn park_bytes(&self, shared: usize) -> u64 { Model::park_bytes(&self.m, shared) }
+    fn park_need(&self, shared: usize) -> Need { Model::park_need(&self.m, shared) }
     fn plan(&self) -> Result<Plan, &'static str> { self.m.plan() }
     fn went_back(&mut self) -> Option<usize> { self.m.went_back() }
     fn states(&self) -> Vec<Saved> { Model::states(&self.m) }
@@ -105,9 +105,9 @@ impl Model for Spied {
         Model::rows_out(&mut self.m, plan, blocks, put)
     }
 
-    fn park(&mut self, shared: usize) -> Option<Parked> {
+    fn park(&mut self, shared: usize, need: Need) -> Option<Parked> {
         self.leaves();
-        Model::park(&mut self.m, shared)
+        Model::park(&mut self.m, shared, need)
     }
 
     fn unpark(&mut self, parked: Parked, tokens: &[u32]) -> io::Result<()> {

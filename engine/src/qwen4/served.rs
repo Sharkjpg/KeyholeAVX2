@@ -1,7 +1,7 @@
 //! What the server and `chat` ask of the model (`Model`): each a field or a method of `Qwen4`, described where it stands.
 
 use super::*;
-use crate::model::{self, Model};
+use crate::model::{self, Model, Need};
 use crate::sampling::Draws;
 
 impl Model for Qwen4 {
@@ -40,9 +40,9 @@ impl Model for Qwen4 {
     fn take_back(&mut self) {}
 
     fn park_refused(&self) -> Option<&'static str> { Qwen4::park_refused(self) }
-    fn park_bytes(&self, shared: usize) -> u64 { Qwen4::park_bytes(self, shared) }
-    fn park(&mut self, shared: usize) -> Option<model::Parked> {
-        let parked = Qwen4::park(self, shared);
+    fn park_need(&self, shared: usize) -> Need { Qwen4::park_need(self, shared) }
+    fn park(&mut self, shared: usize, need: Need) -> Option<model::Parked> {
+        let parked = Qwen4::park(self, shared, need);
         self.gpu.wait();
         parked.map(|p| {
             let (end, places, bytes) = (p.pos, p.places(), p.bytes);

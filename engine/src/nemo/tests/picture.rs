@@ -174,7 +174,8 @@ fn the_head_goes_back_into_a_picture() {
         assert_eq!(nemo.rewind(back), back);
         like(&mut nemo, &format!("back to {back}"));
         // Parked in the middle of the picture, another text between.
-        let parked = Model::park(&mut nemo, 0).unwrap();
+        let need = Model::park_need(&nemo, 0);
+        let parked = Model::park(&mut nemo, 0, need).unwrap();
         nemo.see(vec![]);
         nemo.rewind(0);
         read(&mut nemo, &words(9, 30), 30);

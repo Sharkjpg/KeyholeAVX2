@@ -2,7 +2,7 @@
 
 use super::Glimmer;
 use crate::gpu::Gpu;
-use crate::model::{Model, Parked, Picture, Piece, Plan, Saved, Stay};
+use crate::model::{Model, Need, Parked, Picture, Piece, Plan, Saved, Stay};
 use crate::sampling::Row;
 use crate::tune::State;
 use std::io;
@@ -91,11 +91,11 @@ impl Model for Glimmer {
         None
     }
 
-    fn park_bytes(&self, _shared: usize) -> u64 {
-        Glimmer::park_bytes(self)
+    fn park_need(&self, _shared: usize) -> Need {
+        Need::of(Glimmer::park_bytes(self))
     }
 
-    fn park(&mut self, _shared: usize) -> Option<Parked> {
+    fn park(&mut self, _shared: usize, _need: Need) -> Option<Parked> {
         Glimmer::park(self)
     }
 

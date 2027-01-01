@@ -16,7 +16,7 @@
 use super::Format;
 use crate::gguf::{self, Gguf};
 use crate::mistral;
-use crate::model::{Model, Parked, Stay};
+use crate::model::{Model, Need, Parked, Stay};
 use crate::muse;
 use crate::sampling::Row;
 use crate::tokenizer::Tokenizer;
@@ -190,11 +190,11 @@ impl Model for Scripted {
         (self.script.parks.load(Relaxed) == 0).then_some("the test's model parks none")
     }
 
-    fn park_bytes(&self, _shared: usize) -> u64 {
-        self.script.parks.load(Relaxed)
+    fn park_need(&self, _shared: usize) -> Need {
+        Need::of(self.script.parks.load(Relaxed))
     }
 
-    fn park(&mut self, _shared: usize) -> Option<Parked> {
+    fn park(&mut self, _shared: usize, _need: Need) -> Option<Parked> {
         (!self.script.no_ram.load(Relaxed)).then(|| Parked::new(self.held.clone(), self.held.len(), vec![], self.script.parks.load(Relaxed)))
     }
 

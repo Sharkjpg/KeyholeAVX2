@@ -984,7 +984,8 @@ fn generate(args: &[String], warm: &Path, prompt: &Path, tokens: usize, ctx: usi
             saved_probe(&mut m, &prompt, &other)?;
         } else {
         let t = Instant::now();
-        let parked = m.park(0).ok_or_else(|| io::Error::other(format!("the context was not parked: {}", m.park_refused().unwrap_or("?"))))?;
+        let need = m.park_need(0);
+        let parked = m.park(0, need).ok_or_else(|| io::Error::other(format!("the context was not parked: {}", m.park_refused().unwrap_or("?"))))?;
         m.gpu.wait();
         let (pos, bytes, parked_s) = (parked.pos, parked.bytes, t.elapsed().as_secs_f64());
         let t = Instant::now();
