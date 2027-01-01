@@ -407,6 +407,11 @@ Its two files in the same test on the reference PC, with the commands, are in [g
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.35, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **26.8** | 6.12 | **166.9** | **132.1** | **172.9** | 52 of 52 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.35, GSQ-RCO-IQ3_XXS, prompts read in 8 bits | **26.4** | 4.61 | **61.0** | **60.0** | **57.8** | 52 of 52 | [issue #88](https://github.com/iTroy0/Keyhole/issues/88) |
+| RX 9070 XT 16 GB (Mesa 26.3.2), Ryzen 9 5900X, 31 GB of DDR4, Linux, 3.8 GB of VRAM held by other programs | 0.1.36, GSQ-RCO-IQ2_XS, read and written with Faster reading | **328.4** | 7.98 | **1,626.6** | **1,331.6** | **1,663.2** | 52 of 52 | [cards.md](cards.md#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01) |
+| The same PC | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **162.0** | 6.71 | **1,516.5** | **1,185.3** | **1,605.4** | 51 of 52 | [cards.md](cards.md#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01) |
+| The same PC | 0.1.36, GSQ-RCO-IQ3_XXS, without Faster reading | **84.4** | 5.14 | **310.4** | **256.0** | **223.0** | 50 of 52 | [cards.md](cards.md#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01) |
+
+The RX 9070 XT's IQ3_XXS rows are of a card that the desktop left too little room: with all 52 blocks in VRAM, at a context of 8,192, it writes the same reply at 257 tok/s.
 
 The Radeon 780M takes 182 ms for a written run without the drafts, in which it reads the model's 13 GB once from the PC's RAM: some 70 GB a second, near all that such RAM gives. The Vega is limited by its chip ([why, and how it was before](glimmer.md#on-a-card-without-the-instruction-for-four-bytes)).
 

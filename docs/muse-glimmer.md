@@ -260,7 +260,7 @@ cargo test --release --offline --manifest-path engine/Cargo.toml --lib -- glimme
 
 ## 13. Not checked
 
-- Another card than the RX 7900 GRE, an NVIDIA card above all, a GPU that shares the PC's RAM, and Linux. In an emulator of an RX 9070 its kernels gave this card's bits, those for matrix units numbers as near as the tests ask for, and by AMD's compiler none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([results/glimmer.md](../results/glimmer.md#on-radeon-cards-that-are-not-here)). No such card has run it.
+- An NVIDIA card, and most others than the RX 7900 GRE. In an emulator of an RX 9070 its kernels gave this card's bits, those for matrix units numbers as near as the tests ask for, and by AMD's compiler none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([results/glimmer.md](../results/glimmer.md#on-radeon-cards-that-are-not-here)). An RX 9070 XT under Linux has run it since, with the same hashes in exact mode ([results/cards.md](../results/cards.md#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01)).
 - Other programs than Keyhole's app and Claude Code, which was given one small task ([there](../results/glimmer.md#claude-code)).
 - More than 320 tokens against the reference, and languages other than English.
 - The bits of a text longer than what the card would hold by itself. They were compared behind 14,579 tokens, with the card told to hold fewer; the text of 175,989 was judged by its answers.
