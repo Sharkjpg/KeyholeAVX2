@@ -24,6 +24,7 @@ One row an entry, in the order of the entries below. The number in a row is copi
 | Counting an expert as held only from the second token after its read | measured | lost | 0.4 to 1.8 points more picks were stood in for | — |
 | `READERS=16` in place of `8` on Flash-Next (`CT2000P3PSSD8`, ABBA) | measured | split (prefill +9.1%, decode −1.8%) | drive `3.21`/`3.28` → `3.62`/`3.61 GB/s`, prompt `101.85`/`102.64` → `111.24`/`111.77 tok/s`, decode `15.71`/`15.69` → `15.64`/`15.20 tok/s` (`already taken` `12.3k` → `19.5k`) | 2026-12-31 |
 | Streaming `gate`+`up` ahead of `down` on arriving SSD experts (`KEYHOLE_STREAM_SSD=2`) | measured | no gain vs whole-expert streaming | `17.88 tok/s` for `17.92` (`STREAM=1`, `--vram-gb 6.0`) | 2026-12-31 |
+| `io_uring` from one thread in place of a thread a read, in `ssdprobe` on Linux | measured | too small | reads of 0.92 MB: `2.69 GB/s` for `2.71` with 8 in flight, `3.02` for `3.08` with 16; of 1.20 MB: `3.13` for `3.07`, `3.20` for `3.09` | 2026-12-31 |
 
 ### What RAM and VRAM hold
 
@@ -627,6 +628,13 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   `--vram-gb 6.0 --tokens 128`, exact mode, bit-identical). Computing `gate` and `up` as soon as both matrices
   arrived while waiting for `down` gave 17.88 tok/s for 17.92 tok/s with whole-expert streaming (`STREAM=1`).
   `down` alone takes roughly 40 µs on CPU, which does not pay for the extra thread-pool wake-up per expert. Not kept.
+- **`io_uring` from one thread in place of a thread for each read, on Linux** (measured in `ssdprobe`, 2026-12-31, Linux 7.4,
+  Ryzen 7 9700X, `CT2000P3PSSD8` / Btrfs, phases of 6 s in turns; the code is in
+  [pull request #114](https://github.com/iTroy0/Keyhole/pull/114), which was not merged). Flash-Next's matrices of 0.92 MB came at
+  2.69 GB/s for the threads' 2.71 with 8 reads in flight, and at 3.02 for 3.08 with 16. NemoChonk-Nano's of 1.20 MB (IQ2_S) came at
+  3.13 for 3.07 with 8, without the threads' first pass, whose rate rose from 1.33 to 3.10 while it ran, and at 3.20 for 3.09 with 16.
+  Too little to change the engine's readers for. Not checked: a drive of 5 GB/s and more, another file system, and what
+  either way takes of the processor.
 
 ## What RAM and VRAM hold
 

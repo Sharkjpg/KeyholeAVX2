@@ -126,6 +126,9 @@ try {
         "loaded in 8.4 s: 10240 experts in VRAM, room for 656 in RAM (locked)", "  VRAM: 14.42 GB used of a budget of 15.66 GB, keys and values for 32768 positions, batches of up to 1354",
         "  1436 of the experts in VRAM are where a full context's keys and values go: each has a slot to move to as it fills, and all 10240 stay"];
     assert.deepStrictEqual(loadOf(linesAll), { seconds: 8.4, vram: 10240, ram: 656, locked: true, used: 14.42, budget: 15.66, positions: 32768, lockedGb: 0.71 });
+    // RAM locked in part (engine/src/store.rs, `lock_note`): locked, and how much of it; the note says that it is a part.
+    const linesPart = ["loaded in 9.1 s: 2397 experts in VRAM, room for 5300 in RAM (12.05 of 14.20 GB locked)"];
+    assert.deepStrictEqual(loadOf(linesPart), { seconds: 9.1, vram: 2397, ram: 5300, locked: true, lockedGb: 12.05 });
     // 0a. What a load says the engine runs without, as the engine says it (engine/src/gpu.rs, store.rs, qwen4/busy.rs):
     // a note of the engine's panel each, in the order said. A lock of all that was asked for, however late, is none; nor
     // is a card without memory it does not cache (VK_AMD_device_coherent_memory: NVIDIA's cards, for one), since nothing
@@ -144,6 +147,7 @@ try {
         "The GPU is opened without the copy engine, RAM it reads in place, uncached memory and its matrix units; RAM is locked short of what was asked, 15.0 of 20.0 GB: fewer experts fit in RAM, and more are read from the SSD");
     assert.strictEqual(notes(lines35), "");
     assert.strictEqual(notes(linesAll), ""); // RAM given back is not RAM that could not be had
+    assert.strictEqual(notes(linesPart), "RAM is partly locked (12.05 of 14.20 GB): the rest stays unlocked and may be paged out");
     // Faster reading is on by the engine's own line, never by the setting: on a card that cannot, the engine says that instead. So is the writing of Muse Glimmer's replies.
     const reads = (...lines) => { const v = said([...linesAll, ...lines]); return [v.counts.fast, v.rows.find(([name]) => name === "Mode")?.[1].includes(`Exact, faster reading${lines[1] ? " and writing" : ""},`)]; };
     assert.deepStrictEqual(reads("  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)", "  replies are written in 16 bits, faster (KEYHOLE_WRITE16=0: without)"), [true, true]);

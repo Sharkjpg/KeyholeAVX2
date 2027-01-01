@@ -284,6 +284,13 @@ unsafe fn keep(at: *mut u8, bytes: usize) -> bool {
     VirtualLock(at, bytes) != 0
 }
 
+/// Whether the store asks for its room to be locked as a whole, and for less room where it is not: where the system's bound on locked
+/// memory, `limit`, allows all `size` bytes. For experts that each keep their own size (`own`), which no lock by pieces of the room
+/// helps, from three quarters of the bytes `asked` for on, the least that `smaller` comes down to.
+fn locks_whole(limit: Option<u64>, size: usize, asked: usize, own: bool) -> bool {
+    limit.is_none_or(|l| l >= if own { asked / 4 * 3 } else { size } as u64)
+}
+
 /// RAM kept free for other programs when locking expert RAM piece by piece.
 const LOCK_RESERVE: u64 = 2 << 30;
 
@@ -739,20 +746,21 @@ impl Store {
         let release = |ram: *mut u8| unsafe { VirtualFree(ram, 0, 0x8000) }; // MEM_RELEASE: the whole allocation
         let (mut ram, mut slots, mut size) = room(ram_bytes)?;
         // On Linux the lock's bound is known first (RLIMIT_MEMLOCK, 8 MiB unless raised): where it is
-        // under the store's size, no whole-buffer lock can succeed, so skip the retries and shrinking
-        // and lock piece by piece instead when the store keeps whole slots. On Windows (or Linux where
-        // the limit allowed the whole store but memory was tight), retry for up to 10 s, try less room,
-        // and only then fall back to piece-by-piece locking of the full allocation.
+        // under the store's size, no lock of the whole can succeed, and a store of whole slots is locked
+        // piece by piece at once (`lock_pieces`); experts at their own sizes, each of which is locked as it
+        // comes, take less room instead (`locks_whole`). On Windows, or where the bound allows the whole and
+        // memory is short, the lock is asked for again for up to 10 s, then less room is tried, and only
+        // then are pieces locked.
         #[cfg(target_os = "linux")]
         let limit = memlock_limit();
         #[cfg(not(target_os = "linux"))]
         let limit: Option<u64> = None;
         let under_limit = limit.is_some_and(|l| l < size as u64);
-        let worth_asking = !under_limit;
+        let worth_asking = locks_whole(limit, size, ram_bytes, own);
         let asked = Instant::now();
         let mut locked = worth_asking && lock(ram, size);
         let at_once = locked;
-        while worth_asking && !locked && asked.elapsed() < std::time::Duration::from_secs(10) {
+        while worth_asking && !under_limit && !locked && asked.elapsed() < std::time::Duration::from_secs(10) {
             std::thread::sleep(std::time::Duration::from_millis(500));
             locked = lock(ram, size);
         }

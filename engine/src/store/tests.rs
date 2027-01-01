@@ -1,4 +1,4 @@
-use super::{held, keep, lock_pieces, own_rooms, smaller, GetCurrentProcess, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, VirtualUnlock, PAGE};
+use super::{held, keep, lock_pieces, locks_whole, own_rooms, smaller, GetCurrentProcess, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, VirtualUnlock, PAGE};
 use crate::kquants::Kq;
 
 #[test]
@@ -25,6 +25,16 @@ fn lock_pieces_locks_up_to_the_given_limit() {
         }
         VirtualFree(ram, 0, 0x8000);
     }
+}
+
+/// A bound on locked memory a little under the room asked for: a store of whole slots goes by pieces, one of experts at their own sizes takes less room.
+#[test]
+fn a_bound_on_locked_memory_decides_how_a_store_is_locked() {
+    const GB: usize = 1 << 30;
+    let whole = |limit: Option<usize>, own| locks_whole(limit.map(|l| l as u64), 20 * GB, 20 * GB, own);
+    assert!(whole(None, false) && whole(None, true) && whole(Some(20 * GB), false) && whole(Some(20 * GB), true));
+    assert!(!whole(Some(19 * GB), false) && whole(Some(19 * GB), true) && whole(Some(15 * GB), true));
+    assert!(!whole(Some(14 * GB), false) && !whole(Some(14 * GB), true));
 }
 
 #[test]

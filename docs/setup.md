@@ -402,6 +402,8 @@ first group from its settings, and a terminal can set any.
 | `KEYHOLE_SIMD` | the engine | `avx2` or `scalar`: the CPU's kernels on that path on a processor that has more, to check it; the same bits, slower | the best the processor has |
 | `KEYHOLE_RAW_RUNS=0` | the engine | a written pass's commands, and those of NemoChonk-Nano's prompts, given to the driver through wgpu, which checks each of them again: for a driver that fails on the engine's own ([results/writing.md](../results/writing.md#a-passs-commands-past-wgpu-the-next-layer-read-ahead-by-the-layers-that-wait-and-passes-of-up-to-16-2026-12-24), [results/reading.md](../results/reading.md#nemochonk-nanos-long-runs-a-card-that-no-longer-stands-still-and-experts-without-their-zeros-2026-12-27)) | the engine's own list of them, recorded anew for every pass |
 | `KEYHOLE_DMA` | the engine | `0`: experts that move between VRAM and RAM are copied by the queue that computes, not by the card's copy engine. `compute`: where the driver shows no queue for copies alone, as Mesa's for AMD's cards on Linux, its compute queue makes them: NemoChonk-Nano's IQ2_S wrote 74.35 tok/s for 73.30 on one such PC ([#101](https://github.com/iTroy0/Keyhole/pull/101)) | the copy engine, where the driver shows one |
+| `KEYHOLE_DEEP_QD` | the engine | how many reads of experts may be under way at once while many wait for the drive, 1 to 16 ([#99](https://github.com/iTroy0/Keyhole/pull/99)) | 8; and 16 where the load read the model's file at under 4 GB/s |
+| `KEYHOLE_STREAM_SSD=1` | the engine | Flash-Next's experts that come from the drive are computed as each of them arrives, not once all of a layer's are there: together with 16 reads at once 3.8% more written from a drive of 3 GB/s, and no more from one of 5 ([#99](https://github.com/iTroy0/Keyhole/pull/99)) | once all of them are there |
 | `KEYHOLE_SEEN_WAITS` | the engine | `1`: before the card tells the CPU that a result lies in RAM, the driver is told to wait for the kernels, as on AMD's cards before the RX 5000 ([results/cards.md](../results/cards.md#cards-before-rdna-a-hand-off-that-did-not-wait-2026-12-29)), to try it where a reply has its words twice or a run ends in a panic; `0`: on no card | on those cards alone |
 | `KEYHOLE_TUNED=0` | the engine | the tune file left out: the card's family's built-in set, its maker's, or the kernels as built ([below](#tune-for-this-card)) | this card's tune of the model where the file has one |
 | `KEYHOLE_TUNE_FILE` | the engine | the tune file `engine tune` writes and every load reads, and the folder of its other files | `tune.json` in the app's data folder |
@@ -718,7 +720,10 @@ WebP's) decoder rounds its own way, so a photo may come out a few values apart f
 model's answer about it may differ slightly between the two. The user needs the GPU's render
 node, usually by the `render` group (`/dev/dri/renderD*`); a CPU adapter is never taken instead.
 The expert RAM is locked only where RLIMIT_MEMLOCK allows it (8 MiB unless raised, by `ulimit -l`
-or `LimitMEMLOCK` in a systemd unit); otherwise the load says "(NOT locked)" and goes on. An
+or `LimitMEMLOCK` in a systemd unit). Where it allows 64 MiB or more but not all of it, a part is locked and the load says how
+much, as "(12.05 of 14.20 GB locked)"; below that the load says "(NOT locked)". It goes on either way. Experts that RAM keeps each
+at its own size, as NemoChonk-Nano's GSQ-RCO files have them, are not locked in part: a limit of three quarters of the RAM asked for
+and more gives them less RAM, all of it locked. An
 integrated GPU's memory is the machine's RAM, so `--ram-gb` and the driver's VRAM budget are one
 pool there, and the load says so where the two are more than the RAM free. Linux's kernel names only the part of
 it the BIOS set aside (often 1 GB), so the app asks the engine, which has the GPU's real budget from the driver

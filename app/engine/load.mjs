@@ -40,7 +40,7 @@ export function loadOf(lines) {
     const leave = find(/^\s*\d+ of the experts in VRAM are where a full context's keys and values go: .* and (\d+) stay/);
     const locked = find(/^\s*RAM: VRAM holds every expert: ([\d.]+) GB of the /) ?? find(/^\s*RAM: ([\d.]+) GB locked of the [\d.]+ asked for/);
     const drive = driveOf(lines);
-    return { seconds: +loaded[1], vram: +loaded[2], ram: +loaded[3], locked: !loaded[4],
+    return { seconds: +loaded[1], vram: +loaded[2], ram: +loaded[3], locked: !loaded[4]?.includes("NOT"),
         ...(vram && { used: +vram[1], budget: +vram[2], ...(vram[3] && { positions: +vram[3] }), ...(vram[4] && { kv16: true }) }),
         ...(leave && { stay: +leave[1] }), ...(loaded[5] ? { lockedGb: +loaded[5] } : locked && { lockedGb: +locked[1] }), ...(drive && { drive }) };
 }
