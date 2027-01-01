@@ -97,6 +97,16 @@ pub fn factor(s: &mut Spv, mat: u32, g: u32, v: &[u32]) -> u32 {
     m
 }
 
+/// `Split`: a factor of type `mat` from the four numbers `v` that the thread is to hold. Which of a tile's 16 they are is the thread's place (`quarter`); a product does not ask, as long as
+/// both its factors have the same number there.
+pub fn four(s: &mut Spv, mat: u32, v: &[u32]) -> u32 {
+    assert!(split() && v.len() == 4);
+    let h = s.f16t();
+    let zero = s.konst(op::CONSTANT, h, &[0]);
+    let none = s.fill(mat, zero);
+    v.iter().enumerate().fold(none, |m, (j, &v)| s.op(op::COMPOSITE_INSERT, mat, &[v, m, j as u32]))
+}
+
 /// Whether each half of a subgroup of 32 makes its sums of what its own 16 threads hold: `crate::slabs::own` gives the halves other right factors, and to a thread
 /// a row of the left one only where its half makes that row's sums. No specification says so of a card: it is asked, once a process, by such a product of
 /// whole numbers.

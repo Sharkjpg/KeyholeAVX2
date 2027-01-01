@@ -7,6 +7,7 @@ What ran on other cards and PCs, on Linux, and on a processor without AVX-512. T
 Where a section further down says otherwise, this list is the later word. What was replaced or did not pay is in the [history](archive/cards-history.md).
 
 - The RX 9000 cards' threads hold a matrix's numbers in another order than the RX 7000's. Faster reading (`KEYHOLE_READ16=1`) takes the order the card has, and reads exactly where it knows neither ([the orders, by chip](#where-a-cards-threads-hold-a-matrix-by-chip-2026-12-29)).
+- Muse Glimmer's replies in 16 bits have kernels for the RX 9000's order as well, right in an emulator and run on no such card yet ([there](#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)).
 - RDNA4 (RX 9000) under Windows: AMD's drivers up to 32.0.32029.2010 (Adrenalin 26.11.2) give some of a kernel's own arrays and vectors places in other threads' memory, so the engine probes for that at the load and writes the loops that fill them out ([what the driver does](#what-the-driver-does-wrong-on-the-rx-9000-cards-2026-12-29)). 32.0.32031.5009 (26.12.1) does not. The card reads long prompts as RDNA3 does since 2026-12-23 ([its default](reading.md#short-pieces-in-the-experts-form-and-long-pieces-in-f32-2026-12-22)).
 - The RX 7600, the Radeon 740M to 890M and the RX 5000 and RX 6000 cards have two thirds of the RX 7900 GRE's registers. By AMD's compiler a written run's delta rule ran out of them there; on Windows such a card now takes it in a form that fits, with the same bits ([the count](#the-engines-kernels-on-other-radeon-chips-by-amds-compiler-2026-12-24), [the form](#the-delta-rule-for-chips-with-fewer-registers-2026-12-24)). Not measured on such a card.
 - RDNA2 (an RX 6950 XT) takes about twice the RX 7900 GRE's time on the same kernels: its chip does half the 32-bit arithmetic a second ([there](#an-rx-6950-xt-rdna2-half-the-arithmetic-and-one-kernel-out-of-registers-2026-12-27)).
@@ -809,6 +810,30 @@ Some read past the end of a test's short buffers, where the driver gives zeros; 
 **Registers.** A thread has 256. In Q8_0 and Q6_K a subgroup of these cards with 64 positions of Qwen4-35B-A3B's products needed more, and kept 16 to 128 bytes in memory. They have 32 positions there now, as before that day, and 212 registers. The first matrix of a NemoChonk-Nano expert in Q8_0 keeps 320 bytes in memory, as it did in release 0.1.33, and the emulator does not run such a kernel: two tests of 135 were left out.
 
 **Not checked:** the speed; the kernels one after another in a whole prompt; Linux's driver.
+
+## Muse Glimmer's written runs in 16 bits, as an RX 9000 card runs them (2027-01-01)
+
+**Status:** On by default on these cards with Faster reading. Right numbers from the machine code of two drivers for an RX 9070, run by an emulator. No speed. No such card has run them.
+
+Since 1 January Muse Glimmer's replies go over the matrix units ([how](glimmer.md#replies-in-16-bits)). On the RX 7000 cards each half of a subgroup of 32 threads has all numbers of a factor; an RX 9000 card splits them among 64 threads, four each. So the products and the attention's scores have a walk of their own there (`slabs/own/split.rs`, and the same kernel in two forms in `glimmer_kernels/attention/tree.rs`),
+in which no thread reads or makes what it does not hold. The unit tests wrote each kernel out as such a card gets it, with its inputs, and what the RX 7900 GRE made of the same inputs with its own. The compilers of the drivers 32.0.32029.2010 and 32.0.32031.5009 built them for gfx1201, and the emulator ran all workgroups of a kernel, or the first, the middle and the last where there are more than 64.
+Both times the same:
+
+| kernels | how many | the farthest number |
+|---|---:|---:|
+| a written run's products, 14 packings cut in five ways | 70 | 2.4e-6 |
+| its attention's scores and sums, with a window and without, lines and trees of guesses | 8 | 1.4e-3 |
+| what adds these up, with the positions at both ends | 7 | the same bits |
+| the other kernels of a written run, the draft model's among them, and a long prompt's | 116 | 3.4e-3 |
+
+The number is the farthest of any from this card's, in shares of their usual size (the root mean square); the unit tests allow 4e-3 to 1e-2. One of the 116 fills a list in whatever order its threads come to it, and all its workgroups together left the same lists; one had nothing to write. The emulator had to learn seven instructions first, and was wrong in two that it knew: a 16-bit float from the upper half of a scalar register, and a move that exchanges neighbouring threads' numbers. Until then the kernels of the third line came out wrong.
+
+**Registers and work.** All 464 kernels of a load of IQ3_XXS with its draft model and the 442 of IQ2_XS, for runs of 1, 4, 16 and 32 rows, were built too (`$E kernels $MODEL DIR --split --lengths 1,4,16,32 --head $DRAFT`). None keeps a value in memory for want of registers. The products take 39 to 58 of a thread's 256 for 16 rows and up to 82 for 32, the attention 95.
+For 128 weights of a row and 16 positions a thread of IQ3_XXS's product has 76 vector instructions, 8 look-ups in its table and 8 products of the units. By these counts such a card would wait for its memory and not for the computing, as the RX 7900 GRE does. That is a reckoning, no measurement.
+
+On the RX 7000 cards nothing changed: their kernels have the same instructions in the same order as before, all 176 that the two files' written runs have of these, and replies the same bits (`30fdce1181f59f48`).
+
+**Not checked:** the speed, above all whether it is faster there than exact replies; the kernels one after another in a whole reply; Linux's driver. An engine that ends by itself before it has written a reply so is started again without it by the app.
 
 ## The engine's kernels on other Radeon chips, by AMD's compiler (2026-12-24)
 

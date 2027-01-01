@@ -188,11 +188,12 @@ keeps long chats on the drive (`KEYHOLE_SAVED`, the app's **Keep long chats read
   so that a weight is made ready once for many of them. 16,384 tokens were read at 1,088 tokens a second for 379.
 - **On every other card** the products' inputs are rounded to one byte in place of two, in runs of 32 (`slabs/coarse.rs`): half the arithmetic, and half the memory for them. That needs no matrix units. The RX 7900 GRE read the same tokens at 548 so (`KEYHOLE_READ16_UNITS=0`).
 
-**Replies**, and prompts of up to 32 tokens at a time, go over the matrix units as well, where there is a draft model and the card's units work in halves (below), as the RX 7900 GRE's do. `KEYHOLE_WRITE16=0` leaves them exact, and `KEYHOLE_WRITE16=1` alone has them so without the prompts.
+**Replies**, and prompts of up to 32 tokens at a time, go over the matrix units as well, where there is a draft model. `KEYHOLE_WRITE16=0` leaves them exact, and `KEYHOLE_WRITE16=1` alone has them so without the prompts.
 
 - **The products** (`slabs/own.rs`). The units multiply 16 rows by 16 numbers of 16 columns in a step. For a long prompt each weight is made ready once, in memory, for hundreds of tokens; a run of 16 is too short for that to pay. Here a thread keeps a row of the matrix for itself and makes 16 of its weights at a time in its registers. They are a column of the units' factor as they stand there, and the
   numbers of the run's 16 tokens are the other factor: no weight is made twice, and none passes through memory. A subgroup of 32 threads holds both factors twice, and each half makes half of the sums. So each half gets rows of its own, 32 in all, and a second step with neighbouring tokens changed for each other makes the other half. No specification says that the halves keep to themselves. The load asks the
-  card, by a product of whole numbers whose answer it knows, and leaves replies exact where it does not (`halves_apart` in `mma/lay.rs`). The RX 9000 cards hold a matrix in another way, and no kernel is written for that yet.
+  card, by a product of whole numbers whose answer it knows, and leaves replies exact where it does not (`halves_apart` in `mma/lay.rs`).
+- **On the RX 9000 cards** (`slabs/own/split.rs`) nothing is held twice: each of 64 threads has four of a factor's 16 numbers. So four threads share a row of the matrix, and each makes a quarter of its weights, 32 of every 128 that lie one behind another, and reads the inputs that go with them. Which of the 16 numbers they are called does not matter, for both factors call them the same.
 - **A weight is a whole number times a half float** that 128 of them share. The whole number has 11 bits at most in nearly every packing and is a 16-bit float without rounding; the half float is multiplied with the sum of 128 products, in 32 bits. What is rounded are the inputs, and the weights of a few packings.
 - **The attention** (`glimmer_kernels/attention/tree.rs`). Groups of threads each go over a stretch of the positions, 256 to 8,192 of them, and the stretches' sums are added up one after another. The units add 16 products at a time, and one of them that is nothing can still move the sum's last bit. So they get whole tiles of 16 positions that a row sees all of, and both ends of what it sees, 47 positions at
   the most, are added in 32 bits: a row has the bits that it has alone, whatever stands beside it.
@@ -258,7 +259,7 @@ cargo test --release --offline --manifest-path engine/Cargo.toml --lib -- glimme
 
 ## 13. Not checked
 
-- Another card than the RX 7900 GRE, an NVIDIA card above all, a GPU that shares the PC's RAM, and Linux. In an emulator of an RX 9070 its kernels gave this card's bits, and by AMD's compiler none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([results/glimmer.md](../results/glimmer.md#on-radeon-cards-that-are-not-here)). No such card has run it.
+- Another card than the RX 7900 GRE, an NVIDIA card above all, a GPU that shares the PC's RAM, and Linux. In an emulator of an RX 9070 its kernels gave this card's bits, those for matrix units numbers as near as the tests ask for, and by AMD's compiler none runs out of registers on chips from the RX 6600 to the RX 9070 XT ([results/glimmer.md](../results/glimmer.md#on-radeon-cards-that-are-not-here)). No such card has run it.
 - Other programs than Keyhole's app and Claude Code, which was given one small task ([there](../results/glimmer.md#claude-code)).
 - More than 320 tokens against the reference, and languages other than English.
 - The bits of a text longer than what the card would hold by itself. They were compared behind 14,579 tokens, with the card told to hold fewer; the text of 175,989 was judged by its answers.

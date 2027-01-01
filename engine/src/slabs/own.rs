@@ -21,11 +21,14 @@ use super::*;
 use crate::mma::rounded::half_bits;
 use crate::mma::{Spv, lay, op};
 
+mod split;
+
 /// What a product's text begins with: the kernel's words are made from it (`from_marker`).
 pub const MARKER: &str = "mma own ";
 
-/// Threads of a subgroup (`lay::threads`).
+/// Threads of a subgroup (`lay::threads`), and those of a card that splits a matrix's numbers (`split`).
 const LANES: u32 = 32;
+const SPLIT_LANES: u32 = 64;
 /// Words of workgroup memory, which the packing's table and then the parts' sums take: so that four groups fit on a compute unit.
 const ROOM: u32 = 4096;
 
@@ -60,7 +63,7 @@ impl std::fmt::Display for Cutting {
 impl Cutting {
     /// The rows of a group.
     fn rows(&self) -> u32 {
-        LANES * self.across
+        self.across * if lay::split() { 16 } else { LANES }
     }
 
     /// The workgroups for a run of so many positions.
@@ -79,15 +82,20 @@ pub fn sums(rows: usize, cols: usize) -> Sums {
     cutting(rows, cols, 1).sums()
 }
 
-/// How the product of such a matrix is cut for a run of so many rows: a small one in short parts, for else the card would have too few threads at work.
+/// How the product of such a matrix is cut for a run of so many rows: a small one in short parts, for else the card would have too few threads at work. Where
+/// a subgroup has 64 threads for 16 rows, the same threads at work are fewer parts, and groups of fewer rows.
 pub fn cutting(rows: usize, cols: usize, count: usize) -> Cutting {
-    let (parts, across, stretches) = if rows < 1024 { (16, 1, 1) } else if rows * cols < 1 << 25 { (8, 1, 1) } else { (4, 2, cols.div_ceil(STRETCH) as u32) };
+    let stretches = if rows * cols < 1 << 25 { 1 } else { cols.div_ceil(STRETCH) as u32 };
+    let (parts, across) = match lay::split() {
+        true => (if rows < 1024 { 8 } else { 4 }, 1),
+        false => if rows < 1024 { (16, 1) } else if stretches == 1 && rows * cols < 1 << 25 { (8, 1) } else { (4, 2) },
+    };
     Cutting { tiles: count.div_ceil(16) as u32, parts, across, stretches }
 }
 
 /// Whether this card's units make these products, of every packing that `units::takes`.
 pub fn fits(gpu: &crate::gpu::Gpu) -> bool {
-    crate::mma::rounded::fits(gpu) && lay::halves_apart(gpu)
+    crate::mma::rounded::fits(gpu) && (lay::split() || lay::halves_apart(gpu))
 }
 
 /// Whether a weight is a whole number times the half float of its 128.
@@ -156,6 +164,8 @@ struct Maker {
     shared: Vec<u32>,
     /// Whether it is the upper half of its block.
     upper: u32,
+    /// In place of all these where a thread makes a quarter of the weights (`split`): what it has of them, which stands where the first quarter's would.
+    quarter: Vec<Bits>,
     grid: u32,
     f: u32,
     h: u32,
@@ -163,6 +173,15 @@ struct Maker {
     u: u32,
     u2: u32,
     u4: u32,
+}
+
+/// Bits that lie behind one another: of a half-block's own words or of its block's, so many from bit `at` of these on. Bit `off` of `words` is the first.
+struct Bits {
+    half: bool,
+    at: usize,
+    bits: usize,
+    off: usize,
+    words: Vec<(u32, Option<u32>)>,
 }
 
 /// The scale of a group: a, twice, and what is added behind it.
@@ -175,11 +194,27 @@ struct Scale {
 }
 
 impl Maker {
-    fn word(&self, s: &mut Spv, n: usize) -> u32 {
-        match self.own[n] {
-            (var, Some(part)) => { let v = s.load(self.u4, var); s.op(op::COMPOSITE_EXTRACT, self.u, &[v, part]) }
-            (var, None) => s.load(self.u, var),
+    fn one(&self, s: &mut Spv, (var, part): (u32, Option<u32>)) -> u32 {
+        match part {
+            Some(part) => { let v = s.load(self.u4, var); s.op(op::COMPOSITE_EXTRACT, self.u, &[v, part]) }
+            None => s.load(self.u, var),
         }
+    }
+
+    /// The thread's bits that hold these, and where in their words they begin.
+    fn of_quarter(&self, half: bool, bit: usize, width: usize) -> (&Bits, usize) {
+        let there = self.quarter.iter().find(|b| b.half == half && b.at <= bit && bit + width <= b.at + b.bits);
+        let there = there.unwrap_or_else(|| panic!("no quarter has bits {bit} to {} ({half})", bit + width));
+        (there, bit - there.at + there.off)
+    }
+
+    fn word(&self, s: &mut Spv, n: usize) -> u32 {
+        if self.quarter.is_empty() {
+            return self.one(s, self.own[n]);
+        }
+        let (own, at) = self.of_quarter(true, 32 * n, 32);
+        assert_eq!(at % 32, 0, "a word of two");
+        self.one(s, own.words[at / 32])
     }
 
     fn left(&self, s: &mut Spv, a: u32, by: u32) -> u32 {
@@ -216,7 +251,11 @@ impl Maker {
     }
 
     fn bits(&self, s: &mut Spv, bit: usize, width: usize) -> u32 {
-        self.bits_of(s, &|s, n| self.word(s, n), bit, width)
+        if self.quarter.is_empty() {
+            return self.bits_of(s, &|s, n| self.word(s, n), bit, width);
+        }
+        let (own, at) = self.of_quarter(true, bit, width);
+        self.bits_of(s, &|s, n| self.one(s, own.words[n]), at, width)
     }
 
     fn shared_bits(&self, s: &mut Spv, bit: usize, width: usize) -> u32 {
@@ -228,6 +267,10 @@ impl Maker {
         match at {
             Half(bit) => self.bits(s, bit + n * stride, width),
             Shared(bit) => self.shared_bits(s, bit + n * stride, width),
+            Own(bit, _) if !self.quarter.is_empty() => {
+                let (own, at) = self.of_quarter(false, bit + n * stride, width);
+                self.bits_of(s, &|s, n| self.one(s, own.words[n]), at, width)
+            }
             Own(bit, far) => {
                 let (low, high) = (self.shared_bits(s, bit + n * stride, width), self.shared_bits(s, bit + far + n * stride, width));
                 s.select(self.u, self.upper, high, low)
@@ -417,12 +460,61 @@ impl Maker {
 
 /// The kernel's words.
 pub fn product(weights: Weights, rows: u32, cols: u32, by: Cutting) -> Vec<u32> {
+    let (s, on) = ground(weights, rows, cols, by);
+    if lay::split() { split::walk(s, weights, &on) } else { walk(s, weights, &on) }
+}
+
+/// What both walks have of a kernel: the ids of its types, of what is bound to it, of the packing's table, and where the thread stands.
+struct Ground {
+    form: Form,
+    by: Cutting,
+    rows: u32,
+    cols: u32,
+    threads: u32,
+    u: u32,
+    f: u32,
+    h: u32,
+    h2: u32,
+    u2: u32,
+    u4: u32,
+    f4: u32,
+    /// The units' two factors, their sums, and these at nothing.
+    ma: u32,
+    mb: u32,
+    mc: u32,
+    zero: u32,
+    zc: u32,
+    /// The matrix by vec4 and by words, the inputs, what the product leaves, and the packing's table as it is bound.
+    w: u32,
+    single: u32,
+    x: u32,
+    y: u32,
+    asked: u32,
+    tid: u32,
+    lane: u32,
+    gx: u32,
+    gy: u32,
+    gz: u32,
+    count: u32,
+    /// The thread's part of its row; the row in the group; and where that stands: its slab's first vec4, and its place in the slab.
+    part: u32,
+    row: u32,
+    slab: u32,
+    place: u32,
+    /// The workgroup's memory. Four weights an entry of the table as bytes, with every one of the 16 signs where a code has them behind it (`signed`); else as 16-bit
+    /// floats if there is room (`halves`).
+    grid: u32,
+    entries: u32,
+    signed: bool,
+    halves: bool,
+}
+
+fn ground(weights: Weights, rows: u32, cols: u32, by: Cutting) -> (Spv, Ground) {
     let form = Form::of(weights);
-    let Cutting { tiles, parts, across, stretches } = by;
-    let (threads, team) = (LANES * parts * across, by.rows());
-    let halves_of = cols / HALF as u32; // half-blocks of a row
-    assert!(cols % 256 == 0 && rows % 4 == 0 && halves_of >= stretches * parts, "{weights} {rows} x {cols} by {by}");
-    let (half_words, block_words) = (form.half() as u32, form.block() as u32);
+    let Cutting { parts, across, stretches, .. } = by;
+    let (threads, team) = (if lay::split() { SPLIT_LANES } else { LANES } * parts * across, by.rows());
+    assert!(cols % 256 == 0 && rows % 4 == 0 && cols / HALF as u32 >= stretches * parts, "{weights} {rows} x {cols} by {by}");
+    let block_words = form.block() as u32;
     let mut s = Spv::new([threads, 1, 1], &[op::FLOAT16, op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_BALLOT, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
     let (u, f, h) = (s.u32t(), s.f32t(), s.f16t());
     let h2 = s.ty(op::TYPE_VECTOR, &[h, 2]);
@@ -440,7 +532,6 @@ pub fn product(weights: Weights, rows: u32, cols: u32, by: Cutting) -> Vec<u32> 
     let tid = s.builtin(u, op::LOCAL_INVOCATION_INDEX);
     let wave = s.builtin(u, op::SUBGROUP_ID);
     let lane = s.builtin(u, op::SUBGROUP_LOCAL_INVOCATION_ID);
-    // The packing's table: four weights an entry as bytes, with every one of the 16 signs where a code has them behind it; else as 16-bit floats if there is room.
     let (count, each) = entries(weights);
     let entries = (count * each) as u32;
     let signed = form.quads == Quads::Signed;
@@ -451,14 +542,11 @@ pub fn product(weights: Weights, rows: u32, cols: u32, by: Cutting) -> Vec<u32> 
     let (ma, mb, mc) = (s.mat(h, op::USE_A), s.mat(h, op::USE_B), s.mat(f, op::USE_ACC));
     let zero = s.cf(0.0);
     let zc = s.fill(mc, zero);
-    let [c0, c1, c2, c4, c16] = [0, 1, 2, 4, 16].map(|v| s.cu(v));
     let [gx, gy, gz] = [0, 1, 2].map(|n| s.op(op::COMPOSITE_EXTRACT, u, &[group, n]));
     let count_ = s.field(pp, 1);
-    let one_of = |s: &mut Spv, v: u32| { let subgroup = s.cu(3); s.op(op::GROUP_NON_UNIFORM_BROADCAST_FIRST, u, &[subgroup, v]) };
-    let wave = one_of(&mut s, wave);
+    let wave = one_of(&mut s, u, wave);
     let (part, beside) = { let n = s.cu(across); (s.udiv(wave, n), s.umod(wave, n)) };
-    // The thread's row in the group, and where it stands: its slab's first vec4, and its place in the slab.
-    let row = { let n = s.cu(LANES); let from = s.imul(beside, n); s.iadd(from, lane) };
+    let row = { let n = s.cu(by.rows() / across); let from = s.imul(beside, n); let own = if lay::split() { let c16 = s.cu(16); s.umod(lane, c16) } else { lane }; s.iadd(from, own) };
     let (slab, place) = {
         let n = s.cu(team);
         let first = s.imul(gx, n);
@@ -468,73 +556,146 @@ pub fn product(weights: Weights, rows: u32, cols: u32, by: Cutting) -> Vec<u32> 
         let size = s.cu(cols / 256 * 16 * block_words);
         (s.imul(slab, size), place)
     };
-    // True, which the compiler cannot know: what stands behind such a question it leaves where it is.
-    let open = { let c24 = s.cu(24); let high = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[count_, c24]); s.ieq(high, c0) };
-    // The words of a half-block, vec4s, single ones and its block's; and what makes weights of them.
-    let vecs: Vec<u32> = (0..form.vecs).map(|_| s.local(u4)).collect();
-    let words: Vec<u32> = (0..form.words).map(|_| s.local(u)).collect();
-    let shared: Vec<u32> = (0..form.shared).map(|_| s.local(u)).collect();
-    let own = vecs.iter().flat_map(|&v| (0..4).map(move |part| (v, Some(part)))).chain(words.iter().map(|&v| (v, None))).collect();
-    let mut maker = Maker { form, own, shared: shared.clone(), upper: 0, grid, f, h, h2, u, u2, u4 };
-    // Word `n` of the workgroup's memory, whatever its table is made of.
-    let cell = |s: &mut Spv, n: u32| -> u32 {
-        if !halves {
-            return s.at(op::WORKGROUP, u, grid, n);
-        }
-        let (pair, one) = (s.udiv(n, c2), s.umod(n, c2));
-        let p = s.ptr(op::WORKGROUP, u);
-        s.op(op::ACCESS_CHAIN, p, &[grid, pair, one])
-    };
-    if entries > 0 {
-        let flip = s.cu(0x8080_8080);
-        for turn in 0..entries.div_ceil(threads) {
-            let from = s.cu(turn * threads);
-            let at = s.iadd(tid, from);
-            let p = s.at(op::STORAGE_BUFFER, u, asked, at);
-            let four = s.load(u, p);
-            if signed {
-                // An entry a thread from memory, and with each of the sixteen signs from there; each byte 128 too great.
-                for signs in 0..16u32 {
-                    let ones: u32 = (0..4).map(|k| (signs >> k & 1) << (8 * k)).sum();
-                    let (turned, one) = (s.cu(ones * 255), s.cu(ones));
-                    let v = s.op(op::BITWISE_XOR, u, &[four, turned]);
-                    let v = s.iadd(v, one);
-                    let v = s.op(op::BITWISE_XOR, u, &[v, flip]);
-                    let o = s.cu(signs * entries);
-                    let at = s.iadd(at, o);
-                    let p = s.at(op::WORKGROUP, u, grid, at);
-                    s.store(p, v);
-                }
-                continue;
-            }
-            if !halves {
-                let p = s.at(op::WORKGROUP, u, grid, at);
-                s.store(p, four);
-                continue;
-            }
-            // Signed bytes in a table of pairs, numbers without a sign in the others.
-            let over = if form.quads == Quads::Pairs { 128 } else { 0 };
-            let four = if over > 0 { s.op(op::BITWISE_XOR, u, &[four, flip]) } else { four };
-            let back = maker.pair(&mut s, -1024.0 - over as f32);
-            let two = maker.above(&mut s, four).map(|two| { let two = s.op(op::F_ADD, h2, &[two, back]); s.bitcast(u, two) });
-            // Of two weights an entry the upper halves are nothing.
-            let two = if over > 0 { two.map(|v| maker.and(&mut s, v, 0xffff)) } else { two };
-            let two = s.op(op::COMPOSITE_CONSTRUCT, u2, &two);
-            let p = s.at(op::WORKGROUP, u2, grid, at);
-            s.store(p, two);
-        }
-        s.barrier();
+    let on = Ground { form, by, rows, cols, threads, u, f, h, h2, u2, u4, f4, ma, mb, mc, zero, zc, w, single, x, y, asked, tid, lane, gx, gy, gz, count: count_, part, row, slab, place, grid, entries, signed, halves };
+    (s, on)
+}
+
+/// What the first thread of a subgroup has of it.
+fn one_of(s: &mut Spv, u: u32, v: u32) -> u32 {
+    let subgroup = s.cu(3);
+    s.op(op::GROUP_NON_UNIFORM_BROADCAST_FIRST, u, &[subgroup, v])
+}
+
+impl Ground {
+    /// True, which the compiler cannot know: what stands behind such a question it leaves where it is.
+    fn open(&self, s: &mut Spv) -> u32 {
+        let c24 = s.cu(24);
+        let high = s.op(op::SHIFT_RIGHT_LOGICAL, self.u, &[self.count, c24]);
+        let c0 = s.cu(0);
+        s.ieq(high, c0)
     }
-    // The part's half-blocks.
-    let (begins, ends) = {
+
+    /// Word `n` of the workgroup's memory, whatever its table is made of.
+    fn cell(&self, s: &mut Spv, n: u32) -> u32 {
+        if !self.halves {
+            return s.at(op::WORKGROUP, self.u, self.grid, n);
+        }
+        let c2 = s.cu(2);
+        let (pair, one) = (s.udiv(n, c2), s.umod(n, c2));
+        let p = s.ptr(op::WORKGROUP, self.u);
+        s.op(op::ACCESS_CHAIN, p, &[self.grid, pair, one])
+    }
+
+    /// The table into the workgroup's memory.
+    fn fill(&self, s: &mut Spv, maker: &Maker) {
+        let Ground { form, threads, u, h2, u2, asked, tid, grid, entries, signed, halves, .. } = *self;
+        if entries > 0 {
+            let flip = s.cu(0x8080_8080);
+            for turn in 0..entries.div_ceil(threads) {
+                let from = s.cu(turn * threads);
+                let at = s.iadd(tid, from);
+                let p = s.at(op::STORAGE_BUFFER, u, asked, at);
+                let four = s.load(u, p);
+                if signed {
+                    // An entry a thread from memory, and with each of the sixteen signs from there; each byte 128 too great.
+                    for signs in 0..16u32 {
+                        let ones: u32 = (0..4).map(|k| (signs >> k & 1) << (8 * k)).sum();
+                        let (turned, one) = (s.cu(ones * 255), s.cu(ones));
+                        let v = s.op(op::BITWISE_XOR, u, &[four, turned]);
+                        let v = s.iadd(v, one);
+                        let v = s.op(op::BITWISE_XOR, u, &[v, flip]);
+                        let o = s.cu(signs * entries);
+                        let at = s.iadd(at, o);
+                        let p = s.at(op::WORKGROUP, u, grid, at);
+                        s.store(p, v);
+                    }
+                    continue;
+                }
+                if !halves {
+                    let p = s.at(op::WORKGROUP, u, grid, at);
+                    s.store(p, four);
+                    continue;
+                }
+                // Signed bytes in a table of pairs, numbers without a sign in the others.
+                let over = if form.quads == Quads::Pairs { 128 } else { 0 };
+                let four = if over > 0 { s.op(op::BITWISE_XOR, u, &[four, flip]) } else { four };
+                let back = maker.pair(s, -1024.0 - over as f32);
+                let two = maker.above(s, four).map(|two| { let two = s.op(op::F_ADD, h2, &[two, back]); s.bitcast(u, two) });
+                // Of two weights an entry the upper halves are nothing.
+                let two = if over > 0 { two.map(|v| maker.and(s, v, 0xffff)) } else { two };
+                let two = s.op(op::COMPOSITE_CONSTRUCT, u2, &two);
+                let p = s.at(op::WORKGROUP, u2, grid, at);
+                s.store(p, two);
+            }
+            s.barrier();
+        }
+    }
+
+    /// The first half-block of the thread's part, and the one behind its last.
+    fn own_part(&self, s: &mut Spv) -> (u32, u32) {
+        let Ground { by: Cutting { parts, stretches, .. }, cols, u, gz, part, .. } = *self;
+        let (halves_of, c1) = (cols / HALF as u32, s.cu(1));
         let n = s.cu(parts);
         let first = s.imul(gz, n);
         let part = s.iadd(first, part);
         let behind = s.iadd(part, c1);
         let (all, n) = (s.cu(halves_of), s.cu(stretches * parts));
-        let [a, b] = [part, behind].map(|i| { let v = s.imul(i, all); let v = s.udiv(v, n); one_of(&mut s, v) });
+        let [a, b] = [part, behind].map(|i| { let v = s.imul(i, all); let v = s.udiv(v, n); one_of(s, u, v) });
         (a, b)
-    };
+    }
+
+    /// What the parts have of tile `q`'s positions from `from` on, `some` of them, [part][position][row] in the workgroup's memory, added up and left.
+    fn add_up(&self, s: &mut Spv, q: u32, from: u32, some: u32) {
+        let Ground { by: Cutting { tiles, parts, stretches, .. }, rows, threads, u, f, f4, tid, gx, gy, gz, count: count_, y, .. } = *self;
+        let (team, c4) = (self.by.rows(), s.cu(4));
+        let fours = team / 4;
+        s.barrier();
+        for k in 0..(some * fours).div_ceil(threads) {
+            let v = { let o = s.cu(k * threads); s.iadd(tid, o) };
+            let (position, four) = { let n = s.cu(fours); (s.udiv(v, n), s.umod(v, n)) };
+            let place = { let n = s.cu(16 * tiles); let at = s.imul(gy, n); let o = s.cu(16 * q + from); let at = s.iadd(at, o); s.iadd(at, position) };
+            let row4 = { let n = s.cu(fours); let at = s.imul(gx, n); s.iadd(at, four) };
+            let there = { let (all, rows4) = (s.cu(some * fours), s.cu(rows / 4)); let (a, b, c) = (s.ult(v, all), s.ult(place, count_), s.ult(row4, rows4)); let a = s.and(a, b); s.and(a, c) };
+            s.when(there, |s| {
+                let of: Vec<u32> = (0..4)
+                    .map(|c| {
+                        let mut sum = 0;
+                        for p in 0..parts {
+                            let at = { let o = s.cu(p * some); let at = s.iadd(position, o); let n = s.cu(team); let at = s.imul(at, n); let row = s.imul(four, c4); let at = s.iadd(at, row); let c = s.cu(c); s.iadd(at, c) };
+                            let p_ = self.cell(s, at);
+                            let v = s.load(u, p_);
+                            let v = s.bitcast(f, v);
+                            sum = if p == 0 { v } else { s.fadd(sum, v) };
+                        }
+                        sum
+                    })
+                    .collect();
+                let v = s.op(op::COMPOSITE_CONSTRUCT, f4, &of);
+                let at = { let n = s.cu(stretches); let at = s.imul(place, n); let at = s.iadd(at, gz); let n = s.cu(rows / 4); let at = s.imul(at, n); s.iadd(at, row4) };
+                let p = s.at(op::STORAGE_BUFFER, f4, y, at);
+                s.store(p, v);
+            });
+        }
+        s.barrier();
+    }
+}
+
+/// The walk on a card whose threads have both factors twice (`lay::Lay::Whole`), in subgroups of 32.
+fn walk(mut s: Spv, weights: Weights, on: &Ground) -> Vec<u32> {
+    let Ground { form, by, cols, u, f, h, h2, u2, u4, ma, mb, mc, zero, zc, w, single, x, lane, gy, part, row, slab, place, grid, .. } = *on;
+    let Cutting { tiles, parts, .. } = by;
+    let team = by.rows();
+    let (half_words, block_words) = (form.half() as u32, form.block() as u32);
+    let [c1, c2, c4, c16] = [1, 2, 4, 16].map(|v| s.cu(v));
+    let open = on.open(&mut s);
+    // The words of a half-block, vec4s, single ones and its block's; and what makes weights of them.
+    let vecs: Vec<u32> = (0..form.vecs).map(|_| s.local(u4)).collect();
+    let words: Vec<u32> = (0..form.words).map(|_| s.local(u)).collect();
+    let shared: Vec<u32> = (0..form.shared).map(|_| s.local(u)).collect();
+    let own = vecs.iter().flat_map(|&v| (0..4).map(move |part| (v, Some(part)))).chain(words.iter().map(|&v| (v, None))).collect();
+    let mut maker = Maker { form, own, shared: shared.clone(), upper: 0, quarter: vec![], grid, f, h, h2, u, u2, u4 };
+    on.fill(&mut s, &maker);
+    let (begins, ends) = on.own_part(&mut s);
     let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
     let other = s.op(op::BITWISE_XOR, u, &[column, c1]);
     // Where the inputs of the thread's position of each tile begin, and those of its neighbour.
@@ -679,7 +840,6 @@ pub fn product(weights: Weights, rows: u32, cols: u32, by: Cutting) -> Vec<u32> 
     });
     // The parts' sums through workgroup memory, whose table is done with: so many positions at a time as it has room for.
     let some = (1..=16u32).rev().find(|n| 16 % n == 0 && n % 2 == 0 && parts * team * n <= ROOM).expect("room for two positions");
-    let fours = team / 4;
     s.barrier();
     for (q, from) in (0..tiles).flat_map(|q| (0..16 / some).map(move |k| (q, k * some))) {
         for (e, all) in all[q as usize].iter().enumerate() {
@@ -690,38 +850,11 @@ pub fn product(weights: Weights, rows: u32, cols: u32, by: Cutting) -> Vec<u32> 
                 let at = { let n = s.cu(team); let at = s.imul(at, n); s.iadd(at, row) };
                 let v = s.load(f, all[j as usize]);
                 let v = s.bitcast(u, v);
-                let p = cell(&mut s, at);
+                let p = on.cell(&mut s, at);
                 s.store(p, v);
             }
         }
-        s.barrier();
-        for k in 0..(some * fours).div_ceil(threads) {
-            let v = { let o = s.cu(k * threads); s.iadd(tid, o) };
-            let (position, four) = { let n = s.cu(fours); (s.udiv(v, n), s.umod(v, n)) };
-            let place = { let n = s.cu(16 * tiles); let at = s.imul(gy, n); let o = s.cu(16 * q + from); let at = s.iadd(at, o); s.iadd(at, position) };
-            let row4 = { let n = s.cu(fours); let at = s.imul(gx, n); s.iadd(at, four) };
-            let there = { let (all, rows4) = (s.cu(some * fours), s.cu(rows / 4)); let (a, b, c) = (s.ult(v, all), s.ult(place, count_), s.ult(row4, rows4)); let a = s.and(a, b); s.and(a, c) };
-            s.when(there, |s| {
-                let of: Vec<u32> = (0..4)
-                    .map(|c| {
-                        let mut sum = 0;
-                        for p in 0..parts {
-                            let at = { let o = s.cu(p * some); let at = s.iadd(position, o); let n = s.cu(team); let at = s.imul(at, n); let row = s.imul(four, c4); let at = s.iadd(at, row); let c = s.cu(c); s.iadd(at, c) };
-                            let p_ = cell(s, at);
-                            let v = s.load(u, p_);
-                            let v = s.bitcast(f, v);
-                            sum = if p == 0 { v } else { s.fadd(sum, v) };
-                        }
-                        sum
-                    })
-                    .collect();
-                let v = s.op(op::COMPOSITE_CONSTRUCT, f4, &of);
-                let at = { let n = s.cu(stretches); let at = s.imul(place, n); let at = s.iadd(at, gz); let n = s.cu(rows / 4); let at = s.imul(at, n); s.iadd(at, row4) };
-                let p = s.at(op::STORAGE_BUFFER, f4, y, at);
-                s.store(p, v);
-            });
-        }
-        s.barrier();
+        on.add_up(&mut s, q, from, some);
     }
     s.finish()
 }
@@ -743,8 +876,8 @@ mod tests {
         for w in ALL.into_iter().filter(|w| units::takes(*w)) {
             let (laid, table) = (lay(w, rows, cols, &made(w, rows, cols, 5)), table(w));
             let table = if table.is_empty() { vec![0; 4] } else { table };
-            let mut whole: Vec<Vec<u32>> = vec![];
-            for (count, cut) in [(13usize, "1x2x2x1"), (16, "1x2x2x1"), (30, "2x2x2x1")] {
+            let mut whole: Vec<([u32; 2], Vec<u32>)> = vec![];
+            for (count, cut) in [(13usize, "1x2x2x1"), (16, "1x2x2x1"), (16, "1x4x1x1"), (16, "1x2x1x3"), (30, "2x2x2x1")] {
                 let cut: Cutting = cut.parse().unwrap();
                 let leaves = cut.stretches as usize;
                 let pos = || Pos { count: count as u32, ..Default::default() };
@@ -761,10 +894,11 @@ mod tests {
                 let far = got.iter().zip(&want).map(|(a, b)| (*a as f64 - *b as f64).abs()).fold(0.0, f64::max);
                 assert!(size > 0.0 && far < 6e-3 * size, "{w} by {cut}, {count} positions: {far} off, of sums of {size}");
                 eprintln!("{w} by {cut}, {count} positions: {:.2e} off at most", far / size);
-                whole.push(card.0[3].clone());
+                whole.push(([cut.parts, cut.stretches], card.0[3].clone()));
             }
+            // A position's bits are the same in runs of any length, if the rows are cut the same way.
             let same = 13 * rows;
-            assert!(whole.iter().all(|y| y[..same] == whole[0][..same]), "{w}: another length, other bits");
+            assert!(whole.iter().all(|(cut, y)| whole.iter().all(|(other, z)| cut != other || cut[1] > 1 || y[..same] == z[..same])), "{w}: another length, other bits");
         }
     }
 }

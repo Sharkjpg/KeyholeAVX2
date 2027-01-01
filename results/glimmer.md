@@ -245,7 +245,9 @@ The 24 made-up facts of [below](#how-far-off-it-is), this time in 132,103 tokens
 have the hash `fd60ce9a1ee93b92` with all keys and values on the card and with all but the last 16,384 positions in RAM (`--held 16384`). With a long prompt read in 16 bits that last pair differs, in release 0.1.34 as well: there the older part in RAM is added up in other pieces. It took one more step to get there than in exact mode: at first a row's last bit depended on what stood behind it in the run, for the units
 add 16 products at a time and one that is nothing counts in their rounding.
 
-**Not checked:** any card but the RX 7900 GRE. The RX 7000 cards and the Radeon 780M, 880M and 890M have the same units, and the load asks the card whether they work as the kernels need it; where not, replies stay exact. On the RX 9000 cards they stay exact in any case, for their units hold a matrix in another order, for which these kernels are not written. Linux.
+**On the RX 9000 cards** the products and the attention's scores have kernels of their own, for their units hold a matrix's numbers in another order. Built by two of AMD's drivers for an RX 9070 they give right numbers in an emulator ([cards.md](cards.md#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)).
+
+**Not checked:** any card but the RX 7900 GRE. The RX 7000 cards and the Radeon 780M, 880M and 890M have the same units, and the load asks the card whether they work as the kernels need it; where not, replies stay exact. How fast an RX 9000 card writes so, and whether that is faster than exactly. Linux.
 
 ## The attention in a long text
 

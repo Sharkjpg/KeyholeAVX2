@@ -161,7 +161,7 @@ them ([muse-glimmer.md](muse-glimmer.md#7-what-exact-means-here)).
 
 ### Faster reading
 
-On by default since 0.1.34. Long prompts are read with 16-bit numbers on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, in the exact modes of Qwen4-35B-A3B and with NemoChonk-Nano. Muse Glimmer has it on every card: where there are no such units it takes 8-bit numbers (below), and on the RX 7000 cards its replies are written in 16 bits too. Elsewhere it changes nothing.
+On by default since 0.1.34. Long prompts are read with 16-bit numbers on the matrix units of AMD's RX 7000 and RX 9000 cards and the Radeon 780M, 880M and 890M, in the exact modes of Qwen4-35B-A3B and with NemoChonk-Nano. Muse Glimmer has it on every card: where there are no such units it takes 8-bit numbers (below), and where there are, its replies are written in 16 bits too. Elsewhere it changes nothing.
 In the app its switch is under Settings, Chat, taken at a start; in a terminal `keyhole-cli serve` follows that setting, and `--no-faster-reading` leaves it out. The engine by itself, and the launch scripts with it, read and write so with `KEYHOLE_READ16=1`; [the gates](../CONTRIBUTING.md#the-gates) run without it.
 
 **A card that does not bear it** is not stuck. One without such units is not asked for it. Where the engine ends by itself before this release has read a long prompt so on this PC with this driver, and written the reply, or the card's scores are no numbers, the app starts it again without, sends the message that was under way to that engine, switches the setting off and says so on the Engine page, with a click to try it again
@@ -205,7 +205,8 @@ All of 48 questions about facts hidden in a long manual were answered right, and
 **What it gives, Muse Glimmer.** All of its products and its attention go over the matrix units, where a read without it has neither. With GSQ-RCO-IQ3_XXS on the same PC 16,384 tokens are read at 1,088 tokens a second for 379, and 1,200 at 1,078 for 404. A reply of 200 tokens behind the long prompt had the same most likely token at every place, with it and without,
 with a KL of 0.000009 on average. All of 48 questions about facts hidden in a text of 175,989 tokens were answered right. No loss of quality in our tests, which are few: no tasks were scored ([results/glimmer.md](../results/glimmer.md#prompts-and-faster-reading)).
 
-**What Muse Glimmer writes** is computed in 16 bits with the switch on as well, where the card's matrix units do what that takes, as the RX 7900 GRE's do and, by their build, every RX 7000's should; the engine asks the card at the load. It needs the draft model. Tokens a second on that card, release 0.1.34 and now in one sitting, the likeliest token each time:
+**What Muse Glimmer writes** is computed in 16 bits with the switch on as well, on the same matrix units. It needs the draft model. The RX 7000 cards and the Radeon 780M, 880M and 890M have one way for it, which the engine asks the card about at the load, and the RX 9000 cards another, since their units hold a matrix's numbers in another order. Only an RX 7900 GRE has run it. Built by two of AMD's drivers for an RX 9070 the other one's kernels
+give right numbers in an emulator of that chip ([the check](../results/cards.md#muse-glimmers-written-runs-in-16-bits-as-an-rx-9000-card-runs-them-2027-01-01)); how fast they are there nobody has measured. Tokens a second on the RX 7900 GRE, release 0.1.34 and now in one sitting, the likeliest token each time:
 
 | | Exact | In 16 bits | |
 |---|---:|---:|---:|

@@ -8,7 +8,7 @@
 //! park    MODEL TOKENS.bin OTHER.bin [--tokens 48] [--drive]    writes behind a text, parks it (with --drive as the files of a kept chat, in memory), reads another
 //!         one, takes the first back and writes again: the same bits
 //! close   MODEL TOKENS.bin [--tokens 200]                how far the same reply, computed exactly, lies apart behind a text read exactly and read rounded
-//! kernels MODEL DIR [--lengths 1,8,16,32]                  the SPIR-V of every kernel of such runs and of the draft model's into DIR, for the compilers of other cards
+//! kernels MODEL DIR [--lengths 1,8,16,32] [--split]        the SPIR-V of every kernel of such runs and of the draft model's into DIR, for the compilers of other cards; --split: as an RX 9000 card gets them
 //! passes  MODEL TOKENS.bin [--at N] [--deep N] [--ways 1,6,8] [--times 8]    what a run of so many tokens costs behind N of the text (again and again from its beginning), kernel by kernel
 //! ```
 //!
@@ -529,8 +529,12 @@ fn close(words: &Words) -> io::Result<()> {
 }
 
 /// The kernels of runs of these lengths, short and deep in a context, and of the draft model's, as a driver gets them: a file each, and `index.tsv` with their names.
+/// With --split as an RX 9000 card gets them, whose matrix units hold a matrix's numbers in another order.
 fn kernels(words: &Words) -> io::Result<()> {
     use super::plan::{Inputs, Kernels, Sizes, Tables};
+    if words.0.iter().any(|a| a == "--split") {
+        crate::mma::lay::take(crate::mma::lay::Lay::Split);
+    }
     let (path, dir) = (words.path(1, "a model file")?, words.path(2, "a folder")?);
     let g = crate::sources::read_model(path)?;
     let shape = super::shape::Shape::of(&g).map_err(wrong)?;

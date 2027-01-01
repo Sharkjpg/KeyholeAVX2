@@ -21,8 +21,7 @@ use std::sync::Arc;
 /// What the kernel's text begins with: its words are made from it (`from_marker`).
 pub const MARKER: &str = "mma lines ";
 
-/// Threads of a subgroup, the subgroups of a group, and its rows. (With four rows, which share what a group loads, a card has too few groups to fill it evenly.)
-const LANES: u32 = 32;
+/// The subgroups of a group, and its rows. (With four rows, which share what a group loads, a card has too few groups to fill it evenly.)
 const TEAMS: u32 = 4;
 const ROWS: usize = 2;
 const HIGH: f32 = 14.0;
@@ -368,9 +367,11 @@ fn query_word(kv: usize, row: usize, head: usize, i: usize) -> usize {
     (((row * kv + head / QUERIES) * 8 + i / 8) * QUERIES + head % QUERIES) * 8 + i % 8
 }
 
-/// The kernel's words: groups of four subgroups of 32 threads, each of which takes a quarter of a block's positions, then of a value's numbers. Thread l has row
-/// l % 16 of a left factor, column l % 16 of a right one and the sums of rows 2 j + l / 16, and what it has of the left one only its own half of the subgroup
-/// needs (`lay::halves_apart`): so only half of the threads load it.
+/// The kernel's words: groups of four subgroups, each of which takes a quarter of a block's positions, then of a value's numbers.
+///
+/// In subgroups of 32 threads (`lay::Lay::Whole`) thread l has row l % 16 of a left factor, column l % 16 of a right one and the sums of rows 2 j + l / 16, and what it has of
+/// the left one only its own half of the subgroup needs (`lay::halves_apart`): so only half of the threads load it. Where the card splits a matrix's numbers
+/// (`lay::Lay::Split`) a subgroup has 64, and each four neighbours of such a row, of the column and of the sums: it loads the vec4 that has them.
 fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
     /// A block's steps by keys and by values, 16 numbers of the keys or 16 positions each: a thread loads four vec4 for one, so many steps ahead.
     const STEPS: u32 = 8;
@@ -382,7 +383,11 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
     const TILES: u32 = 64;
     let (kv, room, window) = (sight.kv as u32, sight.room as u32, sight.window.map(|w| w as u32));
     let heads = sight.heads as u32;
-    let mut s = Spv::new([LANES * TEAMS, 1, 1], &[op::FLOAT16, op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_BALLOT, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
+    // The threads of a subgroup, those of it that have a query, and the sums that each has of a matrix.
+    let split = lay::split();
+    let (lanes, each) = if split { (64, 4) } else { (32, 8usize) };
+    let of_query = lanes / 16;
+    let mut s = Spv::new([lanes * TEAMS, 1, 1], &[op::FLOAT16, op::GROUP_NON_UNIFORM, op::GROUP_NON_UNIFORM_BALLOT, op::COOPERATIVE_MATRIX], &["SPV_KHR_cooperative_matrix"]);
     let (u, f, h, truth) = (s.u32t(), s.f32t(), s.f16t(), s.boolean());
     let [u2, u3, u4] = [2, 3, 4].map(|n| s.ty(op::TYPE_VECTOR, &[u, n]));
     let [f2, f4] = [2, 4].map(|n| s.ty(op::TYPE_VECTOR, &[f, n]));
@@ -411,15 +416,16 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
     // Of each row: its sums, [the even numbers of a value and the odd ones]; a block's scores, [16 positions], and these as powers of two; its
     // `top`, and the thread's part of the sum of the exponentials.
     let [held, scores] = [0; 2].map(|_| [0; ROWS].map(|_| [0; 2].map(|_| s.local(mc))));
-    let xs = [0; ROWS].map(|_| [0; 4].map(|_| s.local(f4)));
+    let xs = [0; ROWS].map(|_| (0..2 * each / 4).map(|_| s.local(f4)).collect::<Vec<_>>());
     let [tops, sums] = [0; 2].map(|_| [0; ROWS].map(|_| s.local(f)));
-    let slots = [0; AHEAD as usize].map(|_| [0; 4].map(|_| s.local(u4)));
+    let slots = [0; AHEAD as usize].map(|_| (0..if split { 2 } else { 4 }).map(|_| s.local(u4)).collect::<Vec<_>>());
     s.when(live, |s| {
         let one_of = |s: &mut Spv, v: u32| { let subgroup = s.cu(3); s.op(op::GROUP_NON_UNIFORM_BROADCAST_FIRST, u, &[subgroup, v]) };
         let quarter = one_of(s, wave);
         let (g, column) = (s.udiv(lane, c16), s.umod(lane, c16));
-        // Whether the thread's row of a left factor is one whose sums its half makes.
-        let needed = { let odd = s.umod(column, c2); s.ieq(odd, g) };
+        // Whether the thread's row of a left factor is one whose sums its half makes; or the quarter of a tile whose numbers it has.
+        let needed = if split { 0 } else { let odd = s.umod(column, c2); s.ieq(odd, g) };
+        let fourth = if split { lay::row(s, g, 0).0 } else { 0 };
         // True, which the compiler cannot know: what stands behind such a question it leaves where it is.
         let open = { let c24 = s.cu(24); let nothing = s.op(op::SHIFT_RIGHT_LOGICAL, u, &[count, c24]); s.ieq(nothing, c0) };
         let plus = |s: &mut Spv, a: u32, n: u32| { let n = s.cu(n); s.iadd(a, n) };
@@ -460,22 +466,30 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
         // The part of the positions: where it begins and ends, and its number.
         let (from, behind, number) = stretch(s, sight, base, gz, piece);
         let query = { let first = s.imul(head, c16); s.iadd(first, column) };
-        // The thread's eight pairs of a value's numbers.
-        let pairs: Vec<u32> = { let own = s.imul(quarter, c16); let own = s.iadd(own, g); (0..8).map(|j| plus(s, own, 2 * j)).collect() };
+        // The thread's pairs of a value's numbers.
+        let pairs: Vec<u32> = if split {
+            let (own, four) = (s.imul(quarter, c16), s.imul(fourth, c4));
+            let own = s.iadd(own, four);
+            (0..4).map(|j| plus(s, own, j)).collect()
+        } else {
+            let own = s.imul(quarter, c16);
+            let own = s.iadd(own, g);
+            (0..8).map(|j| plus(s, own, 2 * j)).collect()
+        };
         let queries_of = |s: &mut Spv, row: u32| { let from = times(s, row, kv); let from = s.iadd(from, head); times(s, from, ROW) };
         for (t, &row) in rows.iter().enumerate() {
             let from = queries_of(s, row);
-            for turn in 0..ROW / (LANES * TEAMS) {
-                let own = plus(s, tid, turn * LANES * TEAMS);
+            for turn in 0..ROW / (lanes * TEAMS) {
+                let own = plus(s, tid, turn * lanes * TEAMS);
                 let at = s.iadd(from, own);
                 let v = get(s, op::STORAGE_BUFFER, u4, q, at);
                 let to = plus(s, own, ROW * t as u32);
                 put(s, op::WORKGROUP, u4, asked, to, v);
             }
         }
-        // Where a row's totals stand: 65 pairs, the last one `top` and the sum of the exponentials, which the first of the query's 8 threads takes over.
+        // Where a row's totals stand: 65 pairs, the last one `top` and the sum of the exponentials, which the first of the query's threads takes over.
         let kept_at = |s: &mut Spv, row: u32| { let at = times(s, number, stride); let at = s.iadd(at, row); let at = times(s, at, heads); let at = s.iadd(at, query); times(s, at, HEAD as u32 / 2 + 1) };
-        let place = { let two = s.imul(quarter, c2); s.iadd(two, g) };
+        let place = { let before = times(s, quarter, of_query); s.iadd(before, g) };
         let first = s.ieq(place, c0);
         for r in 0..ROWS {
             held[r].iter().for_each(|&m| s.store(m, zc));
@@ -503,8 +517,21 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
             let at = { let room = s.cu(room); let at = s.umod(p0, room); s.imul(at, c16) };
             let by_keys = step < STEPS;
             let at = s.iadd(at, if by_keys { k_own } else { v_own });
+            let slots = &slots[(step % AHEAD) as usize];
+            if split {
+                // Of each of the two tiles the vec4 with the thread's four numbers; or that of its four positions.
+                let own = if by_keys { s.umod(g, c2) } else { fourth };
+                let own = times(s, own, TILE as u32);
+                let at = s.iadd(at, own);
+                for (i, &slot) in slots.iter().enumerate().take(if by_keys { 2 } else { 1 }) {
+                    let at = plus(s, at, if by_keys { TILE as u32 * 2 * step + 16 * i as u32 } else { TILE as u32 * 4 * (step - STEPS) });
+                    let v = get(s, op::STORAGE_BUFFER, u4, if by_keys { k } else { v }, at);
+                    s.store(slot, v);
+                }
+                return;
+            }
             s.when(needed, |s| {
-                for (i, &slot) in slots[(step % AHEAD) as usize].iter().enumerate() {
+                for (i, &slot) in slots.iter().enumerate() {
                     let i = i as u32;
                     let at = plus(s, at, if by_keys { TILE as u32 * (2 * step + i % 2) + 16 * (i / 2) } else { TILE as u32 * (4 * (step - STEPS) + i) });
                     let v = get(s, op::STORAGE_BUFFER, u4, if by_keys { k } else { v }, at);
@@ -514,8 +541,15 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
         };
         // The scores' next 16 numbers.
         let by_keys = |s: &mut Spv, step: u32| {
-            let slot = slots[(step % AHEAD) as usize];
+            let slot = &slots[(step % AHEAD) as usize];
             let a = [0, 1].map(|n| {
+                if split {
+                    // The lower half of the vec4's eight numbers or the upper one.
+                    let v = s.load(u4, slot[n]);
+                    let high = s.ult(c1, g);
+                    let own: Vec<u32> = (0..2).flat_map(|e| { let (a, b) = (part(s, u, v, e), part(s, u, v, 2 + e)); let word = s.select(u, high, b, a); let two = s.bitcast(h2, word); [0, 1].map(|c| part(s, h, two, c)) }).collect();
+                    return lay::four(s, ma, &own);
+                }
                 let numbers: Vec<u32> = (0..2).flat_map(|e| { let v = s.load(u4, slot[2 * n + e]); halves(s, v) }).collect();
                 lay::factor(s, ma, g, &numbers)
             });
@@ -536,11 +570,16 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
             let (behind, before) = (s.op(op::U_LESS_THAN_EQUAL, truth, &[first, tile]), s.ult(tile, behind));
             if window.is_some() { s.and(behind, before) } else { before }
         };
-        // The values of the block's next 16 positions. A tile's stand in the order in which a thread has their exponentials side by side: position 2 (i % 8) + i / 8.
+        // The values of the block's next 16 positions. A tile's stand in the order in which a thread has their exponentials side by side: position 2 (i % 8) + i / 8, or where
+        // it has those of four neighbours as they are.
         let by_values = |s: &mut Spv, step: u32, p0: u32| {
             let tile = { let first = s.udiv(p0, c16); plus(s, first, step) };
-            let numbers: Vec<Vec<u32>> = slots[(step % AHEAD) as usize].map(|slot| { let v = s.load(u4, slot); halves(s, v) }).into();
+            let numbers: Vec<Vec<u32>> = slots[(step % AHEAD) as usize].iter().take(if split { 1 } else { 4 }).map(|&slot| { let v = s.load(u4, slot); halves(s, v) }).collect();
             let a = [0, 1].map(|e| {
+                if split {
+                    let own: Vec<u32> = (0..4).map(|p| numbers[0][2 * p + e]).collect();
+                    return lay::four(s, ma, &own);
+                }
                 let own: Vec<u32> = (0..16).map(|i| 2 * (i % 8) + i / 8).map(|p| numbers[p / 4][2 * (p % 4) + e]).collect();
                 lay::factor(s, ma, g, &own)
             });
@@ -558,7 +597,7 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
                 });
             }
         };
-        // What the 8 threads of a query have for each of the two rows, put together by `with`, in the memory of the exponentials, which nobody may read meanwhile.
+        // What the threads of a query have for each of the two rows, put together by `with`, in the memory of the exponentials, which nobody may read meanwhile.
         let together = |s: &mut Spv, have: &[u32], with: &dyn Fn(&mut Spv, u32, u32) -> u32| -> Vec<u32> {
             let mine = s.imul(place, c16);
             let mine = s.iadd(column, mine);
@@ -566,7 +605,7 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
             let two = s.bitcast(u2, two);
             put(s, op::WORKGROUP, u2, es, mine, two);
             s.barrier();
-            let some: Vec<u32> = (0..8u32).map(|i| { let at = plus(s, column, 16 * i); let two = get(s, op::WORKGROUP, u2, es, at); s.bitcast(f2, two) }).collect();
+            let some: Vec<u32> = (0..of_query * TEAMS).map(|i| { let at = plus(s, column, 16 * i); let two = get(s, op::WORKGROUP, u2, es, at); s.bitcast(f2, two) }).collect();
             let all = some.into_iter().reduce(|a, b| with(s, a, b)).unwrap();
             [0, 1].map(|c| part(s, f, all, c)).into()
         };
@@ -578,8 +617,8 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
             let by = { let by = s.cf(std::f32::consts::LOG2_E / (HEAD as f32).sqrt()); s.konst(op::CONSTANT_COMPOSITE, f4, &[by; 4]) };
             for (scores, xs) in scores.iter().zip(&xs) {
                 for (n, &x) in xs.iter().enumerate() {
-                    let sum = s.load(mc, scores[n / 2]);
-                    let four = [0, 1, 2, 3].map(|j| part(s, f, sum, n % 2 * 4 + j));
+                    let sum = s.load(mc, scores[n / (each / 4)]);
+                    let four = [0, 1, 2, 3].map(|j| part(s, f, sum, n % (each / 4) * 4 + j));
                     let four = s.op(op::COMPOSITE_CONSTRUCT, f4, &four);
                     let four = s.op(op::F_MUL, f4, &[four, by]);
                     s.store(x, four);
@@ -597,11 +636,11 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
                 let none = { let none = s.cf(-1e30); s.konst(op::CONSTANT_COMPOSITE, f4, &[none; 4]) };
                 let first = s.iadd(block, tile);
                 for (r, xs) in xs.iter().enumerate() {
-                    for (n, two) in xs.chunks(2).enumerate() {
+                    for (n, of_tile) in xs.chunks(each / 4).enumerate() {
                         let tile = plus(s, first, n as u32);
                         let there = whole(s, r, tile);
                         let there = s.op(op::COMPOSITE_CONSTRUCT, truth4, &[there; 4]);
-                        for &var in two {
+                        for &var in of_tile {
                             let x = s.load(f4, var);
                             let x = s.select(f4, there, x, none);
                             s.store(var, x);
@@ -610,7 +649,7 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
                 }
             });
             let best: Vec<u32> = xs.iter().map(|xs| {
-                let four = xs.map(|x| s.load(f4, x)).into_iter().reduce(|a, b| most(s, f4, a, b)).unwrap();
+                let four = xs.iter().map(|&x| s.load(f4, x)).collect::<Vec<_>>().into_iter().reduce(|a, b| most(s, f4, a, b)).unwrap();
                 let [a, b, c, d] = [0, 1, 2, 3].map(|j| part(s, f, four, j));
                 let (a, b) = (most(s, f, a, b), most(s, f, c, d));
                 most(s, f, a, b)
@@ -640,7 +679,7 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
                     s.store(sums[r], sum);
                     for &m in &held[r] {
                         let mut all = s.load(mc, m);
-                        for j in 0..8 {
+                        for j in 0..each {
                             let v = part(s, f, all, j);
                             let v = s.fmul(v, by);
                             all = s.op(op::COMPOSITE_INSERT, mc, &[v, all, j as u32]);
@@ -661,7 +700,7 @@ fn walk(sight: &Sight, stride: u32) -> Vec<u32> {
                     let x = s.op(op::F_ADD, f4, &[x, by]);
                     let e = s.glsl(op::GLSL_EXP2, f4, &[x]);
                     let e = s.op(op::F_CONVERT, h4, &[e]);
-                    let at = { let at = times(s, tile, TILES); let query = s.imul(column, c4); let at = s.iadd(at, query); let half = s.imul(g, c2); let at = s.iadd(at, half); plus(s, at, (r as u32 * STEPS + n as u32 / 2) * TILES + n as u32 % 2) };
+                    let at = { let at = times(s, tile, TILES); let query = s.imul(column, c4); let at = s.iadd(at, query); let own = if split { fourth } else { s.imul(g, c2) }; let at = s.iadd(at, own); plus(s, at, (r as u32 * STEPS + (n / (each / 4)) as u32) * TILES + (n % (each / 4)) as u32) };
                     let two = s.bitcast(u2, e);
                     put(s, op::WORKGROUP, u2, es, at, two);
                     // The sum is that of the rounded ones, by which the values are multiplied.
