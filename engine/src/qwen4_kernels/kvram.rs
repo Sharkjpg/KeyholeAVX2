@@ -742,18 +742,19 @@ pub fn unstage() -> String {
 
 /// `prep` (or its 16-bit form, k::kv16) for the cache: a run's rows from `pp.shift` on (a piece's
 /// attention goes in parts, each with a `Pos` of its own), and each key and value filed at its slot's
-/// row (the table's, which `resolve` gave).
+/// row (the table's, which `resolve` gave). One whose block has no slot (a fault, state[3]) is not filed: the run is
+/// stopped for it (qwen4/kvram.rs `Faults`), and its row would be past the cache, where the experts are.
 pub fn kvram_prep(source: String) -> String {
     let mut out = String::new();
     for line in source.lines() {
         let t = line.trim_start();
         if (t.starts_with("keys[") || t.starts_with("values[")) && t.contains("(pos * KV") {
-            out += &line.replace("(pos * KV", "(place * KV");
+            out += &format!("if (held) {{\n{}\n}}", line.replace("(pos * KV", "(place * KV"));
         } else if t == "let at = group.y;" {
             out += &line.replace("group.y;", "group.y + pp.shift;");
         } else if t == "let pos = pp.pos + at;" {
             out += line;
-            out += "\n    let place = 4u * table[pos / 4u] + pos % 4u; // the position's row in the cache";
+            out += "\n    let place = 4u * table[pos / 4u] + pos % 4u; // the position's row in the cache\n    let held = table[pos / 4u] < 0x40000000u; // not where `resolve` found too few slots: 4 x POOL is 0, and the row would be any, an expert's too";
         } else {
             out += line;
         }

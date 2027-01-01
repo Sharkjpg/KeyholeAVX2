@@ -168,6 +168,7 @@ impl Qwen4 {
         self.begin()?;
         let tally = self.tally();
         self.step_inner(&[token], false, false)?;
+        self.kvram_sound()?;
         self.wrote(tally);
         self.lent_reads();
         if let Some(lookup) = &mut self.lookup {

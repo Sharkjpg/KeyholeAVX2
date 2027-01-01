@@ -216,6 +216,32 @@ same without `KEYHOLE_KV16`, with `KEYHOLE_SPARE_GB=1.2`, on `engine/fixtures/qw
 Not checked: the text of a prompt that fills 524,288 against another build's; the head's own layer (1.41 GB in VRAM at 524,288) and the scores' buffer (0.54 GB at
 batches of 1,024), which still grow with the context; Flash-Next; a 48 KB or 64 KB card.
 
+#### Too few slots: the request is stopped (2026-12-30; an RX 9070 XT under Linux)
+
+A run whose blocks are more than the cache has slots adds to the state's count of faults (`resolve`, `state[3]`), and its
+attention then reads another block's keys. Only the report of `KEYHOLE_TIMES=1` read that count: a reply would have gone on
+with wrong numbers. Every run past the cache's rows now copies the count of each sparse layer (40 bytes for the ten) into RAM the CPU
+sees, ahead of the event the CPU waits for anyway for the logits or the picks, and the engine looks at it there
+(`engine/src/qwen4/kvram.rs`, `Faults`, `kvram_sound`): no wait is added. A rise stops the request with an error that names the
+cache, the position and `KEYHOLE_KVRAM_SLOTS`, and the context is read again from its start. `kvram_prep` no longer files a key
+whose block has no slot: its row could lie past the cache, where the experts of VRAM are.
+
+No input is known that has the default's 20,480 slots run short. Forced on UD-IQ4_XS with 100 slots a layer (400 positions), the
+first run past them was stopped at a written token, at a pass with drafts (drawn and not) and at prompts of 20, 200, 1,024 and
+2,600 tokens, and what the engine computed afterwards was what it computed before, to the bit:
+
+```
+KEYHOLE_TEST_MODEL=$MUX KEYHOLE_TEST_WARM=engine/fixtures/qwen4-35b-warm-wiki-1200.bin KEYHOLE_TEST_HEAD=$HEAD4Q KEYHOLE_KVRAM=1 KEYHOLE_KVRAM_SLOTS=100 cargo test --release --offline --manifest-path engine/Cargo.toml -- --ignored --exact qwen4::kvram::tests::a_run_the_cache_has_no_slots_for_is_stopped --nocapture
+```
+
+- **The same bits.** 6,000 tokens of `qwen-long-16k.bin` and 60 written past a cache of 1,024 slots, at 262,144 with `--still --batch 256
+  --vram-gb 6` (3,521 experts in VRAM in both): KL 0 at every token against the build before, as without the cache at 32,768.
+- **The same speed.** 16,384 tokens read and 600 written at 262,144 past a cache of 4,096 slots, the two builds in turn: 244.61 and
+  245.43 tok/s before, 245.61 and 244.73 since, one text.
+- **Past 262,144.** A chat served at 524,288 as `chat.sh` serves it, grown over eight engine runs (`KEYHOLE_SAVED`), since one of 180 s does not
+  read that far: 369,625 tokens, the last 251 of them written behind a prompt of 369,374. 0 faults in each of the five runs that
+  ended with the report; the three cut off by the time limit stopped at none.
+
 ### Prior art
 
 Searched on 2026-12-05 (the search's summaries only; the papers were not read), and `docs/prior-art.md`
