@@ -489,6 +489,11 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | In 16 bits, a kernel of the mixer between an expert's two | measured | too small | 3,050 and 3,037 tok/s for 3,029 and 3,022 | 2026-12-29 |
 | Exact mode's products over 64 positions with their inputs by tiles of 8 positions | measured | lost | 17 to 133% slower by product, 4,510 ms for 3,296 over 38 of them | 2026-12-31 |
 | In 16 bits, room for three times the pairs in a helping of experts in place of twice | measured | not taken | 2.8% faster for 2.0%, for half as much VRAM again | 2026-12-31 |
+| The processor's share of an expert in smaller tasks, 32 to 256 rows of its first matrix in place of 344 | measured | no gain | 41.3 to 44.9 us an expert for 40.9 and 43.5 (IQ3_XXS, three a call) | 2027-01-01 |
+| The pool's threads held to the cores (`KEYHOLE_POOL_PIN=1`), on IQ3_XXS | measured | no gain | 7.86, 10.06, 11.60 and 13.43 ms a pass of 1 to 4 tokens for 7.88, 10.05, 11.57 and 13.31, though a call of three experts alone is 6 to 10% shorter | 2027-01-01 |
+| The head's drafts at lower floors, now that a pass costs 7.9 to 13.3 ms | measured | no gain | 174.7, 174.4, 174.4 and 172.8 tok/s with 0.6 and 0.5 in place of 0.75, for 176.1 and 175.6; the same 2,000 tokens | 2027-01-01 |
+| A pass in two halves, one on the card while the processor has the other | reckoned from measured passes | not built | two halves of 2 tokens take the card 13.4 ms, a pass of 4 as it is 13.3: the fixed weights would be read twice | 2027-01-01 |
+| One or two of a stage's experts in RAM computed by the card over its link, beside the processor's | its upper bound measured | not built | with one of three and two of six left out for nothing 9.92, 11.32 and 12.96 ms a pass of 2, 3 and 4 tokens for 10.08, 11.60 and 13.36: the card's own experts are not done much sooner | 2027-01-01 |
 | Written tokens in 16 bits on the matrix units, as Muse Glimmer's | priced | not built | its runs have 1 to 4 positions, and there the units are slower: 23.5, 23.7 and 24.1 ms of Muse Glimmer for 21.9, 22.6 and 24.2 exactly at 1, 2 and 4 | 2027-01-01 |
 
 ### Muse Glimmer
