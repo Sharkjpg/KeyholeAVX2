@@ -56,7 +56,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
     // to KEEP tokens, stay word for word, and with the summary are what the engine reads again afterwards, at about
     // 100 tokens a second. A compaction comes when a reply would have less than LEAST: the thinking's cap at medium
     // effort, and a call after it; nearer the end, a reply at a higher effort thinks at most half of the room it has.
-    const plan = () => ({ REPLY: reply(h.ctx, h.opts.effort), SUMMARY: Math.min(h.ctx >> 3, 4096), KEEP: Math.min(h.ctx >> 3, 8192), LEAST: Math.min(h.ctx >> 3, 4096) });
+    const plan = () => ({ REPLY: reply(h.ctx, h.effort ?? h.opts.effort), SUMMARY: Math.min(h.ctx >> 3, 4096), KEEP: Math.min(h.ctx >> 3, 8192), LEAST: Math.min(h.ctx >> 3, 4096) });
     const allow = all => { h.allowed.all = all; tell.emit({ type: "allow", allow: all }); };
     const settled = fields => { tell.patch(h.settle.n, { state: "done", ...fields }); h.settle = null; }; // the note of a compaction or of a shed, once the engine has read again
     // The engine makes room by itself for the next request (`shed`): a note of its own from the count that says so until
@@ -329,6 +329,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
     async function turn(dropped) {
         const signal = (h.abort = new AbortController()).signal, t0 = Date.now(), first = h.chat.items.length; // the turn's items begin there
         const tally = (h.tally = { since: t0, requests: 0, written: 0, wrote: 0, calls: {}, failed: {}, asked: 0, denied: 0, compactions: 0, sheds: 0 });
+        h.effort = h.opts.effort; // the turn's own to its end: another one chosen meanwhile is the next message's, since each model's prompt begins with it and would be read again
         tell.told();
         tell.working(true);
         elsewhere();
@@ -407,7 +408,7 @@ export function turns(h, { tell, chats, link, mcp, keep, changes }) {
                 if (h.chat.items.length > first) tell.patch(h.chat.items.length - 1, { end: { at: Date.now(), took: tally.took, written: tally.written, wrote: tally.wrote } });
                 chats.save();
             } finally {
-                h.abort = null;
+                h.abort = h.effort = null;
                 try { tell.told(); } catch {} // before the end of `busy`, so that the page's line goes from the turn's story straight to its last words
                 tell.working(false);
             }

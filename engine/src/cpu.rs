@@ -160,14 +160,25 @@ const LOOK: Duration = Duration::from_millis(1);
 /// (results/archive/long-context-history.md, "A real session on the half cache and the pinned pool"). Only where
 /// every core has two threads, numbered side by side (Windows) or half the threads apart (Linux on a
 /// desktop Ryzen: 0 and 16, 1 and 17, ...; `paired`): elsewhere the pool stays as it is.
+/// On by itself past MANY hardware threads, KEYHOLE_POOL_PIN=0 there without: on a Threadripper 2990WX (32 cores, 64
+/// threads) NemoChonk-Nano's IQ3_XXS wrote 133.6 tok/s for 120.9, the CPU's experts 4.4 ms of a token for 5.0 (one PC, its
+/// owner's measurement; results/writing.md).
 struct Shape {
     workers: usize,
     lookers: usize,
     pin: Option<usize>, // from one core's first thread to the next core's
 }
 
+/// The hardware threads past which the pool is pinned unasked: more than 16 cores of two threads.
+const MANY: usize = 32;
+
+/// Whether the pool is pinned, by what KEYHOLE_POOL_PIN says and this PC's hardware threads.
+fn pins(asked: Option<&str>, threads: usize) -> bool {
+    asked.map_or(threads > MANY, |v| v == "1")
+}
+
 fn shape(threads: usize) -> Shape {
-    let pin = std::env::var_os("KEYHOLE_POOL_PIN").filter(|v| v == "1").and_then(|_| paired(threads));
+    let pin = pins(std::env::var("KEYHOLE_POOL_PIN").ok().as_deref(), threads).then(|| paired(threads)).flatten();
     let workers = if pin.is_some() { (threads / 2).saturating_sub(1) } else { threads.saturating_sub(1 + FREE) };
     // At once (`at_once`), no worker looks: it would hold its processor from everything else of the PC between calls.
     let lookers = if runs_at_once() { 0 } else if pin.is_some() { workers } else { LOOKERS };
@@ -698,6 +709,12 @@ pub(crate) fn experts_many_then(store: &Store, jobs: &[(u32, Vec<usize>)], x: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn past_sixteen_cores_the_pool_is_pinned_unless_told_not_to() {
+        assert_eq!([16, 32, 64].map(|threads| pins(None, threads)), [false, false, true]);
+        assert_eq!([(Some("1"), 16), (Some("0"), 64)].map(|(asked, threads)| pins(asked, threads)), [true, false]);
+    }
 
     #[test]
     fn the_pinned_shape_only_where_the_cores_pairs_are_numbered_alike() {

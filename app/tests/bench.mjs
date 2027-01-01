@@ -23,7 +23,7 @@ import { EXPERTS, verdict } from "../bench/verdict.mjs";
 import { where } from "../bench/where.mjs";
 import { shapesOf } from "../tune/shapes.mjs";
 import { APP, KEYHOLE } from "../common.mjs";
-import { cause } from "../engine/ended.mjs";
+import { cause, status, whyEnded } from "../engine/ended.mjs";
 import { plan } from "../engine/modes.mjs";
 import { STARTS } from "../models/catalog.mjs";
 import { tabWords } from "./bench-words.mjs";
@@ -249,7 +249,7 @@ try {
     assert.deepEqual(measurable(models), [{ word: "qwen4-35b-iq4xs", file: "Qwen4-35B-A3B-UD-IQ4_XS", reference: true, layers: 40, experts: 10240 }]);
     let serving = false, tells = 0, parts = pc, read16 = {};
     const logged = [], steps = [], fars = []; // each state and step the page is told, once each in a row; and how far the runs were, as it is told
-    const b = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, pc: () => parts, running: () => serving, others: () => 0.9e9, kept: keptFile,
+    const b = bencher({ root: KEYHOLE, engine: [process.execPath, path.join(import.meta.dirname, "fake.mjs")], folder: () => models, pc: () => parts, running: () => serving, others: () => 0.9e9, kept: keptFile, printed: path.join(top, "measure-last.log"),
         tell: () => { tells++; const j = b.view().job, now = j && `${j.state}${j.step ? ` ${j.step}` : ""}`; if (now && steps.at(-1) !== now) steps.push(now); }, far: live => fars.push({ ...live, state: b.view().job.state }), say: line => logged.push(line), vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768", ...read16 }, flags: [], extra: [] }) });
     assert.deepEqual(b.view(), { files: measurable(models), last: {}, cards: { "qwen4-35b-iq4xs": others }, job: null });
     assert.throws(() => b.start("qwen"), e => e.status === 400);
@@ -353,8 +353,20 @@ try {
     await b.start("qwen4-35b-iq4xs");
     assert.deepEqual([b.view().job.state, b.view().job.error], ["error", "no score of the next token is a number: what the GPU computed is broken"]);
     assert.deepEqual(["", "error: the GPU stopped answering\nread ahead: 5 experts", "one\ntwo", "thread 'main' panicked at a.rs:1:2:\nwgpu error: Validation Error\n\nCaused by:\n  In Device::create_buffer\n    Not enough memory left.\n\nread ahead"].map(cause),
-        ["", "the GPU stopped answering", "two", "wgpu error: Validation Error; In Device::create_buffer; Not enough memory left.; read ahead"]);
-    // A run that fails otherwise says the engine's last line; one stopped says so and keeps nothing. Its engine was asked to stop
+        ["", "the GPU stopped answering", "", "wgpu error: Validation Error; In Device::create_buffer; Not enough memory left.; read ahead"]);
+    // A run that ends without a word on why, as in a crash of the card's driver, says so: its last line is no cause (issue #117). What it printed is kept for a report, and
+    // the key for other devices, which its variables may hold, is not in that file.
+    assert.deepEqual([status(1), status(0xC0000005), status("SIGKILL")], ["status 1", "status 0xC0000005 (a crash)", "status SIGKILL"]);
+    assert.deepEqual([whyEnded("one\ntwo\nerror: the engine has ended\n", 3), whyEnded("", 3), whyEnded("error: no file\ntwo", 1)],
+        ["the engine ended by itself, with status 3, and did not say why; its last line was: two", "the engine ended by itself, with status 3, and did not say why", "no file"]);
+    read16 = { KEYHOLE_READ16: "1", KEYHOLE_LAN_KEY: "a-key-of-this-check" };
+    process.env.FAKE_RUN_FAIL = "silent";
+    await b.start("qwen4-35b-iq4xs");
+    read16 = {};
+    const silent = b.view().job, printed = fs.readFileSync(path.join(top, "measure-last.log"), "utf8");
+    assert.deepEqual([silent.state, silent.error, silent.log], ["error", "the engine ended by itself, with status 3, and did not say why; its last line was: the matrix units: a run's products in the engine's own kernels", path.relative(KEYHOLE, path.join(top, "measure-last.log"))]);
+    assert.ok(/^Keyhole [\d.]+, /.test(printed) && printed.split("the engine ended with status 3\n").length === 3 && printed.split(" (Faster reading)\n").length === 2 && !printed.includes("a-key-of-this-check"), printed);
+    // A run that fails otherwise says the engine's error; one stopped says so and keeps nothing. Its engine was asked to stop
     // through its stop file, as the app's engine is, so that it leaves the GPU nothing to wait on: not ended hard.
     process.env.FAKE_RUN_FAIL = "1";
     await b.start("qwen4-35b-iq4xs");

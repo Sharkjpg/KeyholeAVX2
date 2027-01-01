@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DATA, KEYHOLE, engineExe, fold } from "./common.mjs";
-import { cause } from "./engine/ended.mjs";
+import { status, whyEnded } from "./engine/ended.mjs";
 import { take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
@@ -38,6 +38,7 @@ import { verdict } from "./bench/verdict.mjs";
 import { where } from "./bench/where.mjs";
 import { blocksIn, verdictWhole, whereWhole } from "./bench/whole.mjs";
 import { beginOf, fit, ramVars, sparing } from "./fit.mjs";
+import { tilde } from "./logs.mjs";
 import { shapesOf } from "./tune/shapes.mjs";
 import { STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
@@ -209,10 +210,10 @@ function headlessOf(pass, made, own, env, { nemo, blocks }) {
  *  start's variables and flags as the app would start it at a context of 32,768 ({ env, flags, extra, ramDefault,
  *  ramSet }; a file of one's own by its word, "own:ID"), `env(vars)` the process's environment for them,
  *  `pc()` this PC's parts (app/pc.mjs), `running()` whether the engine serves now, `others()` the VRAM other programs
- *  hold now (`othersNow`), `kept` the file the results are kept in (null: none kept); `tell()` and `say(line)` as the
+ *  hold now (`othersNow`), `kept` the file the results are kept in (null: none kept), `printed` the one for what failed runs printed; `tell()` and `say(line)` as the
  *  app's, and `far(live)` told how far the run under way is, ten times a second at most, where `tell()` has the page draw
  *  the whole app anew. */
-export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, owns = () => [], vars, env = v => ({ ...process.env, ...v }), pc = () => null, running = () => false, others = () => othersNow(engine), kept = null, tell = () => {}, far = () => {}, say = () => {} }) {
+export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, owns = () => [], vars, env = v => ({ ...process.env, ...v }), pc = () => null, running = () => false, others = () => othersNow(engine), kept = null, printed = path.join(root, "results", "cache", "measure-last.log"), tell = () => {}, far = () => {}, say = () => {} }) {
     // job: { word, file, own, asked, fast, version, state, since, holder, step, stepSince, live, error, got, drafts, runs, experts, verdict, report, before, changed, abort }.
     // A measurement's figures fill in run by run, in the form in which its result is kept (history.mjs): `got` the headline numbers, `drafts` the
     // passes and the drafts made and kept, `runs` a token's milliseconds and where its experts were picked from in each run (writing, tool, long), or for a model
@@ -349,6 +350,13 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
         }
     }
 
+    /** What the failed runs of a measurement printed, in a file to attach to a report: this PC, and of each run its arguments, its lines and its status. Its variables are not
+     *  in it: the key for other devices may be one of them. */
+    function keepFailed(args, envs, all, code) {
+        job.failed = [...(job.failed ?? [`Keyhole ${VERSION}, ${pcLine(pc())}`]), `${args.join(" ")}${envs.KEYHOLE_READ16 === "1" ? " (Faster reading)" : ""}\n${all}the engine ended with ${status(code)}`];
+        try { fs.writeFileSync(printed, `${tilde(job.failed.join("\n\n"))}\n`); job.log = path.relative(root, printed); } catch (e) { say(`bench: what the failed run printed was not kept (${e.code ?? e.message})`); }
+    }
+
     /** One run of the engine; resolves with what it printed, rejects with why it ended (engine/ended.mjs). `heard(line)` has
      *  each line of its output and its errors as it comes, `far(told)` what it tells of its progress, which is not part of
      *  what it printed. As the app's engine is (engine/serve.mjs), a stop asks it first
@@ -361,21 +369,24 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             const ended = new Promise(done => child.on("close", done).on("error", done));
             ended.then(() => fs.rmSync(file, { force: true }));
             watched(child, file, rig);
-            let out = "", err = "";
+            let out = "", err = "", all = ""; // `all`: both streams, as their lines came
             const stop = () => ask(child, file, ended);
             signal.addEventListener("abort", stop, { once: true });
             // Each stream's lines as they come: a piece may end in the middle of one, which waits for its end (`null`: the stream's).
             const lines = each => { let part = ""; return chunk => { const all = (part + (chunk ?? "")).split(/\r?\n/); part = chunk === null ? "" : all.pop(); all.forEach(each); }; };
-            const outLine = lines(line => { const told = toldOf(line); if (told) return far(told); out += `${line}\n`; heard(line); }), errLine = lines(heard);
+            const said = line => { all = `${all}${line}\n`.slice(-(1 << 20)); heard(line); };
+            const outLine = lines(line => { const told = toldOf(line); if (told) return far(told); out += `${line}\n`; said(line); }), errLine = lines(said);
             child.stdout.setEncoding("utf8").on("data", outLine).on("end", () => outLine(null));
             // Its errors' stream whole up to 1 MB: the load's lines on it (the matrix units) come first.
-            child.stderr.setEncoding("utf8").on("data", chunk => { err = (err + chunk).slice(-(1 << 20)); errLine(chunk); });
+            child.stderr.setEncoding("utf8").on("data", chunk => { err = (err + chunk).slice(-(1 << 20)); errLine(chunk); }).on("end", () => errLine(null));
             child.on("error", e => { signal.removeEventListener("abort", stop); reject(new Error(`the engine could not be started (${e.code ?? e.message})`)); });
-            child.on("close", code => {
+            child.on("close", (ends, sign) => {
                 signal.removeEventListener("abort", stop);
-                if (signal.aborted) reject(new Error("stopped")); // an engine stopped as asked ends with status 0
-                else if (code === 0) resolve(out + "\n" + err);
-                else reject(new Error(cause(err) || `the engine's run ended with status ${code}`));
+                const code = ends ?? sign; // the signal that ended it, where there is no status
+                if (signal.aborted) return reject(new Error("stopped")); // an engine stopped as asked ends with status 0
+                if (code === 0) return resolve(out + "\n" + err);
+                keepFailed(args, envs, all, code);
+                reject(new Error(whyEnded(all, code)));
             });
         });
     }
@@ -413,6 +424,6 @@ if (process.argv[1] && fold(fs.realpathSync(process.argv[1])) === fold(fileURLTo
         process.exit(1);
     }
     const job = b.view().job;
-    if (job.state !== "done") { console.error(job.error || job.state); process.exit(1); }
+    if (job.state !== "done") { console.error(`${job.error || job.state}${job.log ? `\nWhat the engine printed is in ${job.log}` : ""}`); process.exit(1); }
     console.log(`# ${job.report.title}\n\n${job.report.text}\n\n${lastTime(job) ? `${lastTime(job)}\n\n` : ""}To share it: ${ISSUES}?template=benchmark.md (or open the link the app's Share button opens)`);
 }

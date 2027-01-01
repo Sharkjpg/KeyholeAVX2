@@ -67,7 +67,7 @@ export function link(h) {
     // `keyhole_chat` names the conversation to the engine, which keeps what it has read of it on the drive under that name
     // where the setting says so (engine/src/server/saved.rs).
     const base = () => ({ model: "keyhole", system: h.mcp?.offer ? told(h.system, h.mcp.offer.instructions) : h.system,
-        tools: h.mcp?.offer ? [...tools(), ...h.mcp.offer.declared] : tools(), messages: h.chat.messages, output_config: { effort: h.opts.effort }, keyhole_chat: h.chat.id });
+        tools: h.mcp?.offer ? [...tools(), ...h.mcp.offer.declared] : tools(), messages: h.chat.messages, output_config: { effort: h.effort ?? h.opts.effort }, keyhole_chat: h.chat.id });
     async function count(signal, messages = h.chat.messages) {
         const said = await post("/v1/messages/count_tokens", { ...base(), messages }, signal, async res => { if (!res.ok) throw new Error(await refusal(res)); return res.json(); });
         return { held: said.input_tokens, made: shed(said) }; // the prompt as the engine will hold it: after its shed, if this request is one that sheds

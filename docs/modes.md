@@ -33,7 +33,7 @@ replies are used: code after a 1,354-token code prompt, and prose after a 46-tok
 
 | Word | Model, file | Mode | In the app |
 |---|---|---|---|
-| `qwen4-35b-iq4xs`, `-q4km`, `-q4kxl`, `-q5km`, `-q5kxl`, `-q6kxl` | Qwen4-35B-A3B, unsloth's UD files | exact, with the head | yes |
+| `qwen4-35b-iq4xs`, `-q4km`, `-q4kxl`, `-q5km`, `-q5kxl`, `-q6kxl`, `-q6k` | Qwen4-35B-A3B, unsloth's UD files | exact, with the head | yes |
 | `qwen4-35b-q4` | Qwen4-35B-A3B, its experts in IQ4_NL, made on this PC from the 8-bit file | exact, with the head | yes |
 | `qwen4-35b-exact` | Qwen4-35B-A3B, the 8-bit file | exact, with the head | yes |
 | `qwen4-35b` | the same | never waiting, with the head | yes |
@@ -60,7 +60,7 @@ RAM (but some 180 of UD-Q5_K_XL's and UD-Q6_K_XL's, which leave 0.2 to 0.3% of a
 files have an exact word only. The speeds are the code prompt's reply of 3,000 tokens on release 0.1.8, the most likely
 token, as the app starts each file ([docs/benchmarks.md](benchmarks.md)); the distance is each file's exact output
 from the 8-bit file's on the kept code and prose replies ([results/files.md](../results/files.md#unsloths-gguf-files-of-qwen4-35b-a3b-on-the-engine-the-gate-the-distance-from-the-8-bit-file-the-speeds); the files in
-[quants.md](quants.md)). The words of the files with packings under 4 bits (`qwen4-35b-q3kxl`, `qwen4-35b-q2kxl`,
+[quants.md](quants.md)). The words of the files with packings under 4 bits (`qwen4-35b-q3kxl`, `qwen4-35b-iq3s`, `qwen4-35b-q2kxl`,
 `qwen4-35b-iq2xxs` and the `qwen4-35b-gsq-` ones) are exact to their files, their fixed weights in BF16 and the
 K-quants computed in those packings ([quants.md](quants.md), "The files with packings under 4 bits").
 
@@ -342,7 +342,7 @@ three or four of its makers' own, which are the ones the app offers. Any other w
 | Muse Glimmer | low, medium, high, xhigh | low, and no thinking where the request has no tools | low | medium | high | xhigh | high |
 | Qwen3.8-Flash-Next | low, medium, xhigh | no thinking | low | medium | xhigh | xhigh | xhigh |
 
-Where a client may say it is in [other-tools.md](other-tools.md#what-a-request-may-ask). None of the app's efforts turns thinking off. The models' makers
+Where a client may say it is in [other-tools.md](other-tools.md#what-a-request-may-ask). The app's chat takes another effort from the next message on, without a new start ([app.md](app.md)). None of the app's efforts turns thinking off. The models' makers
 set no cap on thinking: Qwen4-35B-A3B's card recommends thinking for coding and agentic work and allows up to 262,144
 tokens of reasoning. So the server closes the thinking only where it reaches half of the reply's room (its
 `max_tokens`, or the context left), leaving the other half to act, or where it only repeats itself; `KEYHOLE_THINK`

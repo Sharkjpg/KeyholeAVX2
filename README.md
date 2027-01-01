@@ -132,6 +132,7 @@ than wait. Muse Glimmer has no experts: the card computes all of it, and reads f
 - **The app**: the model reads, writes and runs things in your folder, each step shown, commands asked first.
 - **Claude Code**: the app's **Open in Claude Code**, or `bash PATH/TO/KEYHOLE/code.sh qwen4-35b-iq4xs` from the folder
   to work in.
+- **In a terminal**: `keyhole-cli` by itself is the whole app drawn as text, over SSH too: models, chats, and the model at work in your folder ([docs/terminal.md](docs/terminal.md)).
 - **OpenAI and Anthropic clients**: `keyhole-cli serve qwen4-35b-iq4xs` serves both APIs at `http://127.0.0.1:8080/v1`,
   with streaming, tool calls and pictures; `--lan` opens it to other devices, with a key. Each tool's settings, and
   OpenCode in one click: [docs/other-tools.md](docs/other-tools.md). `keyhole-cli --help` lists what else a terminal can do.

@@ -172,8 +172,8 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
         }
     }
     let gpu = if how.twin { None } else { Some(Gpu::new().map_err(io::Error::other)?) };
-    if gpu.as_ref().is_some_and(|gpu| !gpu.dots()) {
-        return Err(io::Error::other("this graphics card's driver does not offer products of packed bytes (VK_KHR_shader_integer_dot_product), which this model's kernels use: a newer driver does"));
+    if let Some(gpu) = &gpu {
+        slabs::singles::ask(gpu); // whether the card multiplies four bytes at once, for the products' kernels
     }
     // KEYHOLE_READ16_UNITS=0: not on the matrix units, as on a card that has none.
     if let Some(gpu) = gpu.as_ref().filter(|gpu| how.rounds && shape.on_units() && crate::mma::rounded::fits(gpu) && std::env::var_os("KEYHOLE_READ16_UNITS").is_none_or(|v| v != "0")) {

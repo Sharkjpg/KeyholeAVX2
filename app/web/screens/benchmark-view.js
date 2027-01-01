@@ -107,7 +107,7 @@ function box(pick, { asked, said, writes }, s) {
     if (!under) {
         if (!pick) return note("No model file here can be measured.", "The Models tab downloads one.");
         if (pick.tuneOnly) return note("This file can be tuned, not measured.");
-        if (job?.state === "error") return note(`The measurement failed: ${job.error}.`, "", { bad: true, title: job.error });
+        if (job?.state === "error") return note(`The measurement failed: ${job.error}.`, job.log ? `What the engine printed is in ${job.log}` : "", { bad: true, title: job.error });
         if (job?.state === "stopped") return note("Stopped: nothing of it was kept.", f ? "The figures are the last measurement's again." : about);
         const [limit, change] = f ? verdict(f, pick.blocks) : [];
         if (!limit) return note("Three runs: writing, a tool's result, a long prompt.", about);

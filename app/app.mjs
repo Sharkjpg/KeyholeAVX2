@@ -27,11 +27,11 @@ import { dense, earlierFigures, fitHere, fits, fitsAt, ramVars, sparing } from "
 import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { advice } from "./engine/advice.mjs";
 import { asked as asksFaster, leftOut, proven } from "./engine/faster.mjs";
-import { underPanic } from "./engine/ended.mjs";
+import { cause, whyEnded } from "./engine/ended.mjs";
 import { brief, inspect } from "./engine/inspect.mjs";
 import { address, addresses } from "./engine/lan.mjs";
 import { loadOf, loadsFile, loadsKept } from "./engine/load.mjs";
-import { FAMILIES, WORDS, plan, served } from "./engine/modes.mjs";
+import { FAMILIES, WORDS, plan, ramAsked, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
 import { savedChats } from "./engine/saved.mjs";
 import { answers, launch as launchEngine, patience } from "./engine/serve.mjs";
@@ -49,7 +49,7 @@ import { asStarted, drafting, effortOf } from "./web/figures.js";
  *  (`sums`: whether every shard has one, so that it can be checked). */
 const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, short: m.short ?? "", tab: m.tab ?? "", about: m.about, uses: m.uses ?? "",
     extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", lack: x.lack ?? "", made: x.made ?? "", from: x.from ?? "", how: x.how ?? "", news: x.news ?? "", sums: x.shards.every(s => !!s.sha256) })),
-    files: m.files.map(f => ({ id: f.id, says: f.says ?? "", repo: f.repo ?? "", quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, low: !!f.low, fit: f.fit ?? null,
+    files: m.files.map(f => ({ id: f.id, says: f.says ?? "", version: f.version ?? "", news: f.news ?? "", repo: f.repo ?? "", quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, low: !!f.low, fit: f.fit ?? null,
         modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) })) }));
 
 const refuse = (status, words) => Object.assign(new Error(words), { status });
@@ -106,12 +106,9 @@ async function pickLinux(from, file, title = PICKS.lora) {
     throw refuse(500, "the folder dialog needs zenity or kdialog, and neither was found");
 }
 
-/** Why an engine ended, in its log's words: after a panic its cause (engine/ended.mjs), else the log's last error line, as the
- *  host's reader has it (`note`). */
-export function lastWords(log, note) {
-    let text = "";
-    try { const size = fs.statSync(log).size, fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(size, 8192)); fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch {}
-    return underPanic(text) || note;
+/** The last of a log, for why its engine ended (engine/ended.mjs). */
+function endOf(log) {
+    try { const size = fs.statSync(log).size, fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(size, 65536)); fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length); fs.closeSync(fd); return bytes.toString("utf8"); } catch { return ""; }
 }
 
 /** Resolves when Windows no longer lists the process `pid`, or after 30 s; gives the milliseconds it took. Its exit
@@ -457,9 +454,10 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // one's own ("own:ID") takes the settings a start of one takes (OWN), and its family's RAM where none is set, as a start.
     const measured = word => {
         const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word, pc?.gpu), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
+        const family = own && settings.get().own.find(p => OWN_PREFIX + p.id === word)?.family;
         delete given.env.KEYHOLE_LORA;
         const extra = [...(settings.get().switches ?? []).filter(sw => given.env[sw.name] === sw.value).map(sw => `${sw.name}=${sw.value}`), ...given.flags];
-        return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads) }, flags: given.flags, extra,
+        return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads, own ? ramAsked(family) : null) }, flags: given.flags, extra,
             ramDefault: auto.ram, ramSet: given.env.KEYHOLE_RAM_GB != null };
     };
     const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
@@ -548,6 +546,14 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         return { mode, effort, effortFor, thinks: effortOf(own ? own.family : mode, effort, effortFor), context, folder: real(b.folder ?? settings.get().folder), ...(own && { own: { id: own.id, name: own.name } }) };
     }
 
+    /** The settings' effort taken by the chat of the engine that runs, from its next message on: it goes with each request (host/turn.mjs), so that no start is needed. */
+    function thinkNow() {
+        if (!ran) return;
+        const { effort, effortFor, own } = settings.get(), thinks = effortOf(ran.own ? own.find(p => p.id === ran.own.id)?.family : ran.mode, effort, effortFor);
+        Object.assign(ran, { effort, effortFor, thinks });
+        hooks.effort(thinks);
+    }
+
     /** The catalog's file of a start's word; undefined for a model of one's own. */
     const fileOf = word => STARTS.find(s => s.word === word)?.file;
 
@@ -608,7 +614,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const port = +(given.env.KEYHOLE_PORT ?? 8080), key = given.env.KEYHOLE_LAN_KEY;
         hooks.port(port);
         const lanAt = await lanStart(port, key);
-        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(file, pcNow(), choice.context, given.env, loads) };
+        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(file, pcNow(), choice.context, given.env, loads, choice.own ? ramAsked(settings.get().own.find(p => p.id === choice.own.id)?.family) : null) };
         hooks.say(`app: a start for a context of ${choice.context}`);
         tell();
         // A model of one's own is checked again first (its files may have changed since it was saved): a start that would
@@ -654,7 +660,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             if (mine !== attempt) return;
             const asked = phase === "stopping", pid = winpid;
             hooks.gone();
-            const words = lastWords(log, hooks.note()); // why it ended, in the log's words
+            const end = endOf(log), words = cause(end); // why it ended, in the log's words; "" where it gave no cause
             [child, winpid, holder, usage, hw] = [null, 0, "", null, null];
             unwatch();
             // The engine's process may still be letting go of its memory once it has ended: on the real engine it was still
@@ -663,7 +669,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             teardown = after;
             hooks.say(`app: the engine ended (status ${code}) ${((Date.now() - since) / 1000).toFixed(1)} s after its start${asked ? ", as asked" : ", by itself"}; its process was gone ${(after / 1000).toFixed(1)} s later`);
             tidySaved().catch(() => {}); // the chat it wrote as it ended, or the last of them where the setting is off
-            const last = words || `the engine ended with status ${code} before it said anything`;
+            const last = whyEnded(end, code);
             if (!asked && !closing && leftOut({ env: given.env, words, worked: works(choice.mode) })) return slower(wished, last);
             if (slowed && !slowed.ready) restored(); // the start without it came no further: it was something else
             if (asked) phase = "idle";
@@ -853,6 +859,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             "POST /api/app/settings": async b => {
                 const now = settings.set(b.set ?? {});
                 hooks.settings?.(now);
+                if ("effort" in (b.set ?? {})) thinkNow();
                 if (["switches", "models"].some(k => k in (b.set ?? {}))) tunes.look(); // a switch over the shapes, or another folder of files
                 if ("lan" in (b.set ?? {}) || "lanKey" in (b.set ?? {})) { await switchLan(); await lookNear().catch(() => {}); } // at once, where the engine runs
                 if ("saved" in (b.set ?? {}) || "savedGb" in (b.set ?? {})) switchSaved(); // at once too, or at the end of the reply being written

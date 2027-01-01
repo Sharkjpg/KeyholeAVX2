@@ -27,6 +27,8 @@ export const FAMILIES = {
     "Qwen4-35B-A3B": { warm: ["results/cache/qwen4-35b/warm-wiki-1200.bin", "engine/fixtures/qwen4-35b-warm-wiki-1200.bin"], ram: 16 },
     "Qwen3.8-Flash-Next": { warm: ["results/cache/qwen-engine/warm-wiki-1200.bin", "engine/fixtures/qwen-warm-wiki-1200.bin"], ram: 24 },
 };
+/** The GB of RAM that a start of a file of one's own asks for its experts: its family's, or where no check has named the family yet the least that any asks. */
+export const ramAsked = family => FAMILIES[family]?.ram ?? Math.min(...Object.values(FAMILIES).map(f => f.ram));
 /** NemoChonk-Nano's warm-up: the experts its publisher's counts of use rank first, in the form of the two above. */
 const NEMO_WARM = "engine/fixtures/nemo-warm-1200.bin", NEMO = "NemoChonk-Nano-95B-A7B-Preview-GGUF";
 /** Muse Glimmer's draft model and its vision file, beside each of its files. */

@@ -10,7 +10,7 @@
 // One file downloads at a time: a file asked for meanwhile waits its turn, queued, in the order asked,
 // so that a part two files share comes once. A download is refused at once where the drive lacks room for what is still
 // to come of it and of the downloads before it, with 2 GB to spare. Besides: a file's shards checked against their SHA-256 on demand, and a file deleted.
-// A file here whose shard has earlier releases at its size (catalog.mjs, `older`) is read once, in the background and
+// A file here whose shard has earlier releases (catalog.mjs, `older`) is known by its size where that differs; where it is the same, it is read once, in the background and
 // only while no engine runs, to learn which release it is; the SHA-256 read are kept in `sums` by each file's path, size
 // and time of writing, so that a file is read once, not at every start. An earlier release is updated by its download,
 // which comes into NAME.part as any other and takes the file's name over it once checked (refused while an engine
@@ -46,11 +46,11 @@ const copied = file => async (_, { headers, signal }) => {
 };
 const refuse = (status, words) => Object.assign(new Error(words), { status });
 const gb = n => `${(n / 1e9).toFixed(1)} GB`;
-/** Whether an item's shard is here, in the models' folder `models`: at its size, or for a file made on this PC at any
- *  size (a tool of another version may have made it). */
+/** Whether an item's shard is here, in the models' folder `models`: at its size or that of an earlier release of it, or for
+ *  a file made on this PC at any size (a tool of another version may have made it). */
 export const present = (models, item, shard) => {
     const n = size(path.join(where(models, item), shard.name));
-    return item.made ? n != null : n === shard.size;
+    return item.made ? n != null : n === shard.size || !!shard.older?.some(o => o.size === n);
 };
 /** A GET by node:http(s), its redirects followed, answered as fetch answers where a download reads it: `ok`, `status`,
  *  the headers (an object, by lower-case name) and the body, read as it comes. Not Node's fetch: on the project's PC its body came from Hugging Face's CDN at
@@ -153,12 +153,15 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         if (!sums) return;
         try { fs.mkdirSync(path.dirname(sums), { recursive: true }); fs.writeFileSync(sums + ".new", JSON.stringify(kept, null, 1)); fs.renameSync(sums + ".new", sums); } catch {}
     }
-    /** Whether a shard here is an earlier release of the catalog's (its SHA-256 among the shard's `older`): undefined
-     *  while that is not known, false where the shard has no earlier release or is not here. */
+    /** Whether a shard here is an earlier release of the catalog's (the shard's `older`), by its size, or by its SHA-256 where
+     *  the sizes are the same: undefined while that is not known, false where the shard has no earlier release or is not here. */
     const olderShard = (item, shard) => {
         if (!shard.older || !here(item, shard)) return false;
-        const sha = known(at(item, shard));
-        return sha === undefined ? undefined : shard.older.includes(sha);
+        const file = at(item, shard);
+        if (!item.made && size(file) !== shard.size) return true;
+        if (!shard.older.some(o => o.size === shard.size)) return false; // none to tell it from by its bytes
+        const sha = known(file);
+        return sha === undefined ? undefined : shard.older.some(o => o.sha256 === sha);
     };
     const older = item => item.shards.some(s => olderShard(item, s) === true);
     /** Reads the SHA-256 of one shard here whose release is not known, while no engine runs and no other is read. */
@@ -424,7 +427,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
                 soon(true);
                 const sha = await sha256(at(item, shard), { signal: j.abort.signal, progress: n => { j.got = n; soon(); } });
                 keep(at(item, shard), sha);
-                if (sha !== shard.sha256 && !shard.older?.includes(sha)) (j.bad ??= []).push(shard.name);
+                if (sha !== shard.sha256 && !shard.older?.some(o => o.sha256 === sha)) (j.bad ??= []).push(shard.name);
             }
         });
     }

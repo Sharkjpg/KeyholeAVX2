@@ -27,7 +27,7 @@ import { appBrowser } from "./app/host/window.mjs";
 const HERE = import.meta.dirname, WINDOWS = process.platform === "win32", SECONDS = 600;
 /** The app's suites, the longest first, so that none is left to run alone at the end (`cli` is, by far, on GitHub's Windows); those
  *  that drive a page in a browser. */
-const SUITES = ["cli", "page", "app-page", "host", "app", "page-line", "look", "tools", "updates", "pane", "mcp", "tune", "models", "bench", "own", "small-pc", "nemochonk", "nemo-start", "glimmer", "faster", "shell", "opencode", "claude-tools", "skills", "side", "nemo-fit", "formulas"];
+const SUITES = ["cli", "page", "app-page", "host", "app", "tui", "page-line", "look", "tools", "updates", "pane", "mcp", "tune", "models", "bench", "own", "small-pc", "nemochonk", "nemo-start", "glimmer", "faster", "shell", "opencode", "claude-tools", "skills", "side", "nemo-fit", "formulas"];
 const BROWSER = ["page", "page-line", "app-page", "look", "updates", "pane", "small-pc", "nemochonk", "nemo-start", "glimmer", "faster"];
 /** Each part's files. */
 const PARTS = {

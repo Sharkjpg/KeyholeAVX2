@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { KEYHOLE, fold } from "../common.mjs";
 import { inspect } from "../engine/inspect.mjs";
-import { nameOf, plan } from "../engine/modes.mjs";
+import { nameOf, plan, ramAsked } from "../engine/modes.mjs";
 import { beginOf, dense, earlierFigures, fit, heldAt, keysAtOnce, ramVars } from "../fit.mjs";
 import { releaseHome } from "../host/update-install.mjs";
 import { STARTS, bytes, where } from "../models/catalog.mjs";
@@ -102,7 +102,7 @@ export function choices(start, { flags = {}, env = process.env, settings: kept, 
     const checked = (name, item, value) => { try { item.check(value); } catch (e) { throw refused(name, e.message); } };
     if (!Number.isInteger(ctx) || ctx < LEAST || ctx > longest) throw refused("KEYHOLE_CTX", `the context of ${start.file.id} is a whole number of tokens from ${LEAST} to ${longest}`);
     if (dense(file)) delete vars.KEYHOLE_RAM_GB; // it has no experts for RAM
-    const { KEYHOLE_RAM_GB: ram, KEYHOLE_RAM_ROOMS: rooms } = ramVars(file, pc, ctx, vars, loads);
+    const { KEYHOLE_RAM_GB: ram, KEYHOLE_RAM_ROOMS: rooms } = ramVars(file, pc, ctx, vars, loads, start.own ? ramAsked(start.own.family) : null);
     if (vars.KEYHOLE_RAM_GB != null) checked("KEYHOLE_RAM_GB", ADVANCED.ramGb, +ram); // a figure given; this PC's own may be less (an integrated GPU that holds every expert)
     checked("KEYHOLE_PORT", ADVANCED.port, +(vars.KEYHOLE_PORT ?? 8080));
     // A penalty that the engine does not take it would pass over with a line in its log.

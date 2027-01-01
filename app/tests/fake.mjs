@@ -62,6 +62,7 @@ export async function engine(at = 0, loads = null) {
             if (req.url === "/v1/messages/count_tokens") return res.end(JSON.stringify({ input_tokens: tokens, ...(made && { keyhole_shed: made }) }));
             edge = { head, cut: whole - tokens, left: made ? made.to : held.left };
             seen.push(body);
+            if (process.env.FAKE_EFFORTS) (await import("node:fs")).appendFileSync(process.env.FAKE_EFFORTS, `${body.output_config?.effort}\n`); // each request's effort, a line each
             const asked = body.messages.at(-1).content.at(-1).text ?? "";
             const reply = asked.includes("replaced by your summary") ? api.summary : script.shift() ?? { blocks: [{ text: "(the script is over)" }] };
             if (reply.refuse) return res.writeHead(400).end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: reply.refuse } }));
@@ -298,7 +299,7 @@ if (process.argv[2] === "serve") {
 // long prompt (long) until it is stopped. Its load's and its parts' lines are those of a run of
 // UD-IQ4_XS on the reference PC, but for a long reply behind a prompt read in 16 bits, which repeats itself (7.90 tokens a pass; the drive, VRAM, the kernels' shapes; where a token's time went, where its experts' picks
 // came from), so that "Measure this PC" says where the time goes and its verdict; FAKE_RUN_MS: how long it takes, half of it the load;
-// FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
+// FAKE_RUN_FAIL: it ends with status 1, as a load that fails does, with "silent" as one that crashes, without a word on why (issue #117), or with "panic" as a real one's panic in the midst of a run left it (issue #58: its last line is no
 // cause). With KEYHOLE_READ16=1 the load says so, as the real one does, or with FAKE_NO_READ16 that this card cannot; with FAKE_BREAK16 the engine ends of it. A stop is taken as the engine takes it (the file
 // KEYHOLE_STOP names appears: it ends with status 0), and said in the file FAKE_STOPPED names, where one is named, with
 // this process's id.
@@ -327,7 +328,11 @@ if (process.argv[2] === "run") {
                 "reads waited for: 6701 moved to the front of the line, 1367 already taken by a thread", "read ahead: 3280 experts, 83 of them asked for while still in RAM"].join("\n"));
             process.exit(101);
         }
-        console.error("the model's file could not be read");
+        if (process.env.FAKE_RUN_FAIL === "silent") {
+            console.error("the matrix units: a run's products in the engine's own kernels");
+            process.exit(3);
+        }
+        console.error("error: the model's file could not be read");
         process.exit(1);
     }
     await going.load(half);

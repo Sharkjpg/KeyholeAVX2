@@ -52,7 +52,7 @@ function doing(t) {
         if (last.name === "Edit" && named) return [`Editing ${named}`];
         if (last.name === "Bash") return ["Writing a command"];
     }
-    if (last?.t === "think" && last.ms == null) return [`Thinking with ${state.effort || "its own"} effort`];
+    if (last?.t === "think" && last.ms == null) return [`Thinking with ${t.effort || state.effort || "its own"} effort`];
     if (t.reading >= 1000) return [`Reading ${number(t.reading)} tokens${left}`]; // the engine's count of a long prompt it reads
     return [liveliest(t)];
 }

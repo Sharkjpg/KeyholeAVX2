@@ -6,7 +6,7 @@ computes each weight as ggml's f32 value, and its output is the lab's reference 
 model's other files. This page says which files run, what they hold, how the engine reads them, how close each is to
 the model's 8-bit file and how fast each is. The measurements and their commands are in
 [results/files.md](../results/files.md#unsloths-gguf-files-of-qwen4-35b-a3b-on-the-engine-the-gate-the-distance-from-the-8-bit-file-the-speeds); the files' bytes and SHA-256 in [results/files.md](../results/files.md#downloaded-models).
-The files of the model with packings under 4 bits, three more of unsloth's and ISTA-DASLab's GSQ-RCO builds, have a
+The files of the model with packings under 4 bits, four more of unsloth's and ISTA-DASLab's GSQ-RCO builds, have a
 [section of their own](#the-files-with-packings-under-4-bits).
 
 ## The files
@@ -19,10 +19,11 @@ from it with its routed experts in IQ4_NL ([qwen4-35b.md](qwen4-35b.md), section
 |---|---|---|---|---|---|
 | `Qwen4-35B-A3B-UD-IQ4_XS-0000N-of-00002.gguf` | 20.5 (11.5) | 17.4 | 1.77e-2, 3.64e-2 | 134.91, +1% | **247.57** |
 | `Qwen4-35B-A3B-UD-Q4_K_M-0000N-of-00002.gguf` | 23.7 (11.5) | 20.2 | 1.20e-2, 3.41e-2 | 118.21, −12% | |
-| `Qwen4-35B-A3B-UD-Q4_K_XL-0000N-of-00002.gguf` | 24.7 (11.5) | | 9.44e-3, 2.73e-2 | 119.24, −11% | **246.43** |
+| `Qwen4-35B-A3B-UD-Q4_K_XL-0000N-of-00002.gguf` (v3.5) | 25.1 (11.5) | | 1.04e-2, 2.35e-2 | 119.24, −11% | **246.43** |
 | `Qwen4-35B-A3B-UD-Q5_K_M-0000N-of-00002.gguf` | 27.0 (15.4) | 23.6 | 5.90e-3, 2.01e-2 | 114.99, −14% | **227.46** |
 | `Qwen4-35B-A3B-UD-Q5_K_XL-0000N-of-00002.gguf` | 27.8 (15.4) | | 4.70e-3, 1.16e-2 | 106.47, −20% | |
 | `Qwen4-35B-A3B-UD-Q6_K_XL-0000N-of-00002.gguf` | 30.5 (21.8) | 26.4 | 5.38e-3, 6.23e-3 | 103.76, −22% | **192.92** |
+| `Qwen4-35B-A3B-UD-Q6_K-0000N-of-00002.gguf` (v3.5) | 29.2 (21.8) | 25.3 | not measured | not run on the reference PC | |
 | the IQ4_NL-experts file, made on this PC | 21.7 (21.8) | 18.1 | 1.37e-2, 3.86e-2 | 133.87 | |
 
 - **The distance**: the 8-bit file's exact run of 250 tokens after the code prompt and after the prose prompt kept,
@@ -39,7 +40,7 @@ from it with its routed experts in IQ4_NL ([qwen4-35b.md](qwen4-35b.md), section
   [results/benchmarks.md](../results/benchmarks.md)). UD-Q4_K_M, UD-Q5_K_XL and the IQ4_NL-experts file were not measured on 0.1.11.
 
 The second parts are shared: UD-IQ4_XS's and UD-Q4_K_XL's are UD-Q4_K_M's byte for byte, UD-Q5_K_XL's UD-Q5_K_M's,
-and UD-Q6_K_XL's the 8-bit file's. What each holds where the model's 8-bit file holds Q8_0:
+and UD-Q6_K_XL's and UD-Q6_K's the 8-bit file's. What each holds where the model's 8-bit file holds Q8_0:
 
 | | UD-IQ4_XS | UD-Q4_K_M | UD-Q4_K_XL | UD-Q5_K_M | UD-Q5_K_XL | UD-Q6_K_XL |
 |---|---|---|---|---|---|---|
@@ -47,10 +48,16 @@ and UD-Q6_K_XL's the 8-bit file's. What each holds where the model's 8-bit file 
 | experts: down | Q4_K | Q5_K (0 to 31), Q6_K (32 to 39) | Q5_K (0 to 15), Q6_K (16 to 39) | Q6_K | Q6_K | Q6_K |
 | attn_qkv_gate | Q5_K | Q8_0 | Q8_0 | Q6_K | Q8_0 | Q8_0 |
 | the mixers' up products (hc_attn_up, hc_ffn_up) | Q6_K | Q8_0 | Q8_0 | Q8_0 | Q8_0 | Q8_0 |
-| the output matrix | Q6_K | Q8_0 | Q6_K | Q8_0 | Q8_0 | Q8_0 |
-| the embedding | Q5_K | Q5_K | IQ4_NL | Q5_K | Q6_K | Q8_0 |
+| the output matrix | Q6_K | Q8_0 | Q8_0 | Q8_0 | Q8_0 | Q8_0 |
+| the embedding | Q5_K | Q5_K | Q8_0 | Q5_K | Q6_K | Q8_0 |
 | the n-gram layer's ple_key and ple_value | BF16 | BF16 | BF16 | BF16 | BF16 | BF16 |
 | the n-gram table | IQ4_NL | IQ4_NL | IQ4_NL | Q5_1 | Q5_1 | Q8_0 |
+
+**unsloth's Dynamic v3.5.** On 28 December 2026 unsloth made eleven of its files anew with other calibration text, under the names they had. Of Keyhole's list UD-Q4_K_XL, UD-Q3_K_XL and UD-Q2_K_XL are
+those since; the speeds in the tables are of the files before them, whose experts have the same packings. Their distance from the 8-bit file is about what it was, and a file downloaded before runs as it did
+([results/files.md](../results/files.md#unsloths-dynamic-v35-2027-01-01)). UD-IQ2_XXS stays the one before: the new one packs an expert's gate and up in two ways, which the engine does not read.
+UD-IQ3_S and UD-Q6_K came into the list with v3.5. Neither was run on the reference PC: their packings are all ones that other files here have, each exact to its file, and the room they take is reckoned from their headers. UD-IQ3_S ran on a Radeon Vega Frontier Edition of 16 GB as a file of one's own, and wrote at 67.7 tok/s once the card was tuned
+([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8280130138)); nobody has reported UD-Q6_K yet.
 
 ## How the engine reads them
 
@@ -90,6 +97,7 @@ words ([modes.md](modes.md)):
 | UD-Q5_K_M | `qwen4-35b-q5km` | 16 GB |
 | UD-Q5_K_XL | `qwen4-35b-q5kxl` | 17 GB |
 | UD-Q6_K_XL | `qwen4-35b-q6kxl` | 17 GB |
+| UD-Q6_K | `qwen4-35b-q6k` | 17 GB |
 
 (`app/models/catalog.mjs` lists the words and `chat.sh` turns each into the engine's flags; the app reckons the RAM
 from this PC's and the context's size, `app/fit.mjs`.) Every word is exact to
@@ -109,8 +117,8 @@ there for 70.55 at 16 GB, the IQ4_NL-experts file 88.41 at 16 GB (`results/archi
 
 ## The files with packings under 4 bits
 
-For a PC whose VRAM and RAM do not hold a 4-bit file's experts, the engine runs eleven smaller files of the model:
-three more of unsloth's (the same repository, revision `3260a77d`), and the eight builds of ISTA-DASLab's GSQ-RCO
+For a PC whose VRAM and RAM do not hold a 4-bit file's experts, the engine runs twelve smaller files of the model:
+four more of unsloth's (the same repository, revision `3260a77d`), and the eight builds of ISTA-DASLab's GSQ-RCO
 (`ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF`, revision `38e9fe26`, in `models/Qwen4-35B-A3B-GSQ-RCO-GGUF/`), which give each
 tensor a packing of its own by a search and fit the codes to the model. Their experts are in Q2_0, Q2_K, Q3_K and the
 IQ packings from IQ1_S to IQ3_S, by layer and by matrix, beside IQ4_XS, Q4_K and Q5_K. UD-IQ4_XS stays the file the app
@@ -119,8 +127,9 @@ starts with; these are smaller, and further from the 8-bit file. The measurement
 
 | file | launcher word | the first part (the second), GB | the routed experts, GB | distance from the 8-bit file: mean KL on code, prose | written like for like, tok/s (against UD-IQ4_XS's 198) | against the lab's reference of the file as stored: picks of 1,840 that differ; KL |
 |---|---|---|---|---|---|---|
-| UD-Q3_K_XL | `qwen4-35b-q3kxl` | 19.4 (11.5) | 16.1 | 1.53e-2, 3.03e-2 | 194 (−2%) | every pick, KL −7.0e-10 |
-| UD-Q2_K_XL | `qwen4-35b-q2kxl` | 16.2 (11.5) | 13.3 | 2.93e-2, 5.58e-2 | 204 (+3%) | 167; 2.7e-4 |
+| UD-Q3_K_XL (v3.5) | `qwen4-35b-q3kxl` | 19.4 (11.5) | 16.1 | 1.51e-2, 3.20e-2 | 194 (−2%) | every pick, KL −1.1e-9 |
+| UD-IQ3_S (v3.5) | `qwen4-35b-iq3s` | 18.4 (11.5) | 15.5 | not measured | not run on the reference PC | not checked |
+| UD-Q2_K_XL (v3.5) | `qwen4-35b-q2kxl` | 16.2 (11.5) | 13.3 | 3.13e-2, 7.13e-2 | 204 (+3%) | every pick, KL −2.8e-9 |
 | UD-IQ2_XXS | `qwen4-35b-iq2xxs` | 11.9 (11.5) | 9.3 | 6.78e-2, 1.12e-1 | 222 (+12%) | 282; 6.2e-4 |
 | GSQ-RCO Q4_K_S (4.5 bits) | `qwen4-35b-gsq-q4ks` | 20.9 (21.8) | 16.9 | 1.55e-2, 3.66e-2 | 197 (0%) | 182; 2.3e-4 |
 | GSQ-RCO Q3_K_XL (4.0) | `qwen4-35b-gsq-q3kxl` | 18.8 (21.8) | 14.8 | 2.14e-2, 2.54e-2 | 205 (+4%) | 242; 6.3e-4 |

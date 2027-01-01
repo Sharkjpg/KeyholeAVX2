@@ -3014,6 +3014,10 @@ The text was the same in every run of a row (the `written:` line's md5 `6c27cc72
 37 not pinned in the first row, 12 to 18 for 144 to 254 beside other work. The calls' cost is the constant of a fit and moves by 10 us from run to run;
 the CPU's experts together took 12.4 to 12.9 ms a token for 13.3 to 15.2 in the first row, and 14.0 to 14.5 for 22.0 to 25.4 beside other work.
 
+**A processor of 32 cores (2027-01-01).** The owner of a Threadripper 2990WX (32 cores, 64 threads, 64 GB of DDR4 at 3,200) with an RX 9070 XT measured NemoChonk-Nano's IQ3_XXS in the app on 0.1.34, with and without `KEYHOLE_POOL_PIN=1`
+([discussion 110](https://github.com/iTroy0/Keyhole/discussions/110)): written at 133.6 tok/s for 120.9, the CPU's experts 4.4 ms of a token for 5.0, the GPU's part 2.3 ms both times. Without it the pool has 59 workers there, two on most cores; with it 31, one a core.
+Since then the engine pins the pool by itself on more than 32 hardware threads, where every core has two threads numbered alike; `KEYHOLE_POOL_PIN=0` is as before. One PC, one run each. Not checked: any other processor of that size, and Linux.
+
 ## A served token against the benchmark's: where the difference goes
 
 ### The draw

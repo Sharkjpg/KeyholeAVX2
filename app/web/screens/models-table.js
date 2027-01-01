@@ -4,6 +4,7 @@
 // program has the file here; Make). A row's name is a
 // button that shows the file in the panel beside the table, where everything else about it is (models-detail.js). The
 // columns with numbers sort; the files can be narrowed to those that fit this PC or are on it.
+import { release } from "../figures.js";
 import { el } from "../ui/dom.js";
 import { gb, getWords, itemOf, making, nameOf, usable } from "./files.js";
 import { shortWords } from "./models-picks.js";
@@ -85,6 +86,7 @@ export function table(app, m, ui, on) {
                 el("span", { class: "check-sign " + (item?.here ? "fine" : item?.got ? "some" : "none"), title: item?.here ? "on this PC" : item?.got ? "partly downloaded" : "not on this PC" }),
                 entry.says ? el("span", { class: "file-named" }, el("span", {}, el("b", {}, short(m, entry.id)),
                     picks?.begin === entry.id && !picks.least.length && el("span", { class: "tag good" }, "best here"), picks?.fastest === entry.id && el("span", { class: "tag good" }, "fastest")), el("span", { class: "file-says" }, entry.says)) : el("b", {}, short(m, entry.id)),
+                release(entry, item) && el("span", { class: "tag version" }, entry.version),
                 app.fits?.fastest === entry.id && el("span", { class: "tag good" }, "fastest"), app.fits?.nearest === entry.id && el("span", { class: "tag good" }, "nearest 8-bit"))),
             el("td", { class: "file-size num" }, gb(item?.size ?? 0)),
             nears && el("td", { class: "file-near" }, nearCell(entry)),

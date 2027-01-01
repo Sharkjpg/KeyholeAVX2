@@ -127,7 +127,7 @@ export function reader(log, effort, take = null) {
             Object.assign(n, { passes: n.passes + +m[2], drafted: n.drafted + +m[1], made: n.made + +m[3], held: n.held + +m[4] });
             s.pass = { perPass: m[1] / Math.max(1, +m[2]), kept: +m[3] ? m[4] / m[3] : null };
         }],
-        [/^error: the engine has ended/, () => { s.ended = true; s.note ||= before; }], // code.sh's line, written when the engine's process is gone: what the log said last is why
+        [/^error: the engine has ended/, () => { s.ended = true; if (!s.note && before) s.note = `the engine ended and did not say why; its last line was: ${before}`; }], // written when the engine's process is gone
         [/panicked|^error(?!: the engine has ended)|^Error/, (m, line) => { s.note = line.trim(); }],
     ];
     let at = 0, held = "", before = ""; // how far the log is read, its last line if unfinished, and the line before the one at hand

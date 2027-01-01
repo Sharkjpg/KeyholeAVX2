@@ -3,6 +3,7 @@
 // file, where its experts are on this PC (VRAM at a load, the RAM a start locks, what the drive is read for); its
 // facts (its size, what a download would fetch, its distance, its packing, its words, where it comes from); and what
 // an extra gives, how a file made on this PC is made, and what a file here shares with another.
+import { release } from "../figures.js";
 import { el, number } from "../ui/dom.js";
 import { alreadyHere, gb, itemOf, tagsOf, toFetch } from "./files.js";
 import { bar, distance, packing, scored } from "./models-shared.js";
@@ -32,7 +33,7 @@ export function panel(app, m, entry, extra, parts) {
     const more = (extra && entry.about) || (entry.made && !item?.here && entry.how) || parts.shares;
     return el("aside", { class: "file-panel", "data-panel": entry.id, "aria-label": `${extra ? entry.what : entry.id}: its state and what can be done` },
         el("div", { class: "file-panel-head" }, el("span", { class: "panel-kind" }, extra ? `${m.name}, a part of it` : m.name), el("h2", {}, extra ? entry.what : entry.id),
-            !extra && el("div", { class: "panel-tags" }, tagsOf(app.fits, entry.id), entry.made && el("span", { class: "tag made-here" }, "made on this PC"))),
+            !extra && el("div", { class: "panel-tags" }, release(entry, item) && el("span", { class: "tag version" }, entry.version), tagsOf(app.fits, entry.id), entry.made && el("span", { class: "tag made-here" }, "made on this PC"))),
         el("div", { class: "panel-do" }, parts.state, parts.tools),
         parts.words && el("p", { class: "file-said small " + (parts.bad ? "bad-words" : "muted") }, parts.words),
         !extra && (isWhole(entry.fit) ? wholeBlock(app.fits?.byFile?.[entry.id] ?? {}, app.pc?.gpu) : fitBlock(entry, app.fits?.byFile?.[entry.id])),

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Keyhole without its window, for a terminal and for a program that starts the engine itself: the model files it runs and
+// Keyhole without its window. With no command, in a terminal, it is the app itself, drawn there (tui/main.mjs). With one, it is for a terminal and for a program that starts the engine itself: the model files it runs and
 // which of them are here, their downloads, and the engine served to other programs. It is the app's own catalog
 // (models/catalog.mjs), downloads (models/download.mjs), settings (settings.mjs) and starts (engine/modes.mjs), so a file
 // that came by one is there for the other, and a start here is the app's, flag for flag. docs/other-tools.md, "A program
@@ -39,6 +39,7 @@ export async function main(argv, own = {}) {
     const { read } = await import("./cli/args.mjs");
     try { asked = read(argv); } catch (e) {
         if (!e.usage) throw e;
+        if (!argv.length && process.stdin.isTTY && process.stdout.isTTY) return (await import("./tui/main.mjs")).terminal();
         if (!argv.length) say((await import("./cli/help.mjs")).overview());
         else say(`${e.message}\n${e.of ? `keyhole-cli ${e.of} --help says how it is used` : "keyhole-cli --help lists the commands"}`);
         return 2;

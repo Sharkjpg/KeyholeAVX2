@@ -1171,6 +1171,18 @@ impl Gpu {
         offered.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::khr::shader_integer_dot_product::NAME))
     }
 
+    /// Whether the card has an instruction for them, with the sum or without. Where it has neither the driver writes them out in ordinary ones, a good many
+    /// (Radeon RX Vega, RX 5000).
+    pub fn dots_in_one(&self) -> bool {
+        if !self.dots() {
+            return false;
+        }
+        let mut dots = vk::PhysicalDeviceShaderIntegerDotProductProperties::default();
+        let mut all = vk::PhysicalDeviceProperties2::default().push_next(&mut dots);
+        unsafe { self.instance.get_physical_device_properties2(self.physical, &mut all) };
+        dots.integer_dot_product_accumulating_saturating4x8_bit_packed_signed_accelerated | dots.integer_dot_product4x8_bit_packed_signed_accelerated != 0
+    }
+
     /// The VRAM that is free by the system's own count of what every program holds, and never more than the budget leaves: for a load that has to lie
     /// in VRAM whole. On an RX 7900 GRE beside 1.2 GB of other programs' the budget left 16.29 GB, and a load of 15.9 found no room.
     pub fn vram_unheld(&self) -> Option<u64> {

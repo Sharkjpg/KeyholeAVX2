@@ -15,23 +15,38 @@ const ELEMENTS: usize = 64;
 const SCALES: usize = 32;
 const SUMS_16: usize = 36;
 const SUMS_32: usize = 44;
+/// The places of these three behind the first.
+pub(super) const BESIDE: [usize; 3] = [0, SUMS_16 - SCALES, SUMS_32 - SCALES];
+/// The greatest number that an input becomes.
+pub(super) const GREATEST: usize = 127;
 /// Under the greatest of 32 numbers: they may all be nought.
 const LEAST: f32 = 1e-30;
 const STEP: f32 = 1.0 / 127.0;
 
 /// Bytes of a product's inputs as `fix` leaves them.
 pub fn fixed_bytes(cols: usize, positions: usize) -> usize {
-    positions.div_ceil(SIDE) * (cols / HALF) * ELEMENTS * 64
+    positions.div_ceil(SIDE) * (cols / HALF) * if singles::on() { singles::ELEMENTS } else { ELEMENTS } * 64
 }
 
-/// Word `i` of element `e` of half-block `h` for the side of position `t`.
-fn at(cols: usize, t: usize, h: usize, e: usize, i: usize) -> usize {
-    ((t / SIDE * (cols / HALF) + h) * ELEMENTS + e) * 16 + i
+/// Word `i` of element `e` of half-block `h`, which has so many, for the side of position `t`.
+fn at(elements: usize, cols: usize, t: usize, h: usize, e: usize, i: usize) -> usize {
+    ((t / SIDE * (cols / HALF) + h) * elements + e) * 16 + i
+}
+
+/// The elements of a half-block, and those of a group's scales and of the sums of 16 and of 32.
+fn places(singles: bool) -> (usize, [usize; 3]) {
+    if singles { (singles::ELEMENTS, BESIDE.map(|at| singles::NUMBERS + at)) } else { (ELEMENTS, [SCALES, SUMS_16, SUMS_32]) }
 }
 
 /// As `slabs::fix`, with its bindings and its workgroups.
 pub fn fix(cols: usize) -> Kernel {
-    let (least, step) = (hex(LEAST), hex(STEP));
+    let (least, step, singles) = (hex(LEAST), hex(STEP), singles::on());
+    let (elements, [scales, sums_16, sums_32]) = places(singles);
+    let leaves = if singles {
+        singles::LEAVES
+    } else {
+        "    y[here + ((quad >> 3u) * 8u + row / 2u) * 16u + (row & 1u) * 8u + (quad & 7u)] = b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u);\n"
+    };
     let text = [
         POS,
         &functions::wgsl(),
@@ -67,24 +82,23 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let b = vec4<u32>(n & vec4<i32>(255));
     let here = ((group.y / {SIDE}u) * {}u + h) * {}u;
     let row = group.y % {SIDE}u;
-    y[here + ((quad >> 3u) * 8u + row / 2u) * 16u + (row & 1u) * 8u + (quad & 7u)] = b.x | (b.y << 8u) | (b.z << 16u) | (b.w << 24u);
-    if ((quad & 7u) == 0u) {{
-        y[here + ({SCALES}u + (quad >> 3u)) * 16u + row] = bitcast<u32>(greatest(mine) * {step});
+{leaves}    if ((quad & 7u) == 0u) {{
+        y[here + ({scales}u + (quad >> 3u)) * 16u + row] = bitcast<u32>(greatest(mine) * {step});
     }}
     atomicAdd(&added[8u * two + (quad >> 2u)], n.x + n.y + n.z + n.w);
     workgroupBarrier();
     if (quad < 8u) {{
-        y[here + ({SUMS_16}u + quad) * 16u + row] = bitcast<u32>(f32(atomicLoad(&added[8u * two + quad])) * (greatest(4u * two + quad / 2u) * {step}));
+        y[here + ({sums_16}u + quad) * 16u + row] = bitcast<u32>(f32(atomicLoad(&added[8u * two + quad])) * (greatest(4u * two + quad / 2u) * {step}));
     }}
     if (quad < 4u) {{
         let sum = atomicLoad(&added[8u * two + 2u * quad]) + atomicLoad(&added[8u * two + 2u * quad + 1u]);
-        y[here + ({SUMS_32}u + quad) * 16u + row] = bitcast<u32>(f32(sum) * (greatest(4u * two + quad) * {step}));
+        y[here + ({sums_32}u + quad) * 16u + row] = bitcast<u32>(f32(sum) * (greatest(4u * two + quad) * {step}));
     }}
 }}
 ",
             cols / 4,
             cols / HALF,
-            ELEMENTS * 16
+            elements * 16
         ),
     ]
     .concat();
@@ -98,14 +112,18 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 let most = f32::from_bits(x.iter().map(|v| v.abs().to_bits()).max().unwrap()).max(LEAST);
                 let (up, down) = (127.0 * recip(most), most * STEP);
                 let n: Vec<i32> = x.iter().map(|v| (v * up).round_ties_even().clamp(-127.0, 127.0) as i32).collect();
-                for (q, n) in n.chunks_exact(4).enumerate() {
-                    y[at(cols, t, h, piece * 8 + row / 2, row % 2 * 8 + q)] = n.iter().enumerate().map(|(k, n)| (*n as u8 as u32) << (8 * k)).sum();
+                let at = |e: usize, i: usize| at(elements, cols, t, h, e, i);
+                if singles {
+                    singles::leave(cols, y, t, 32 * g, &n);
                 }
-                y[at(cols, t, h, SCALES + piece, row)] = down.to_bits();
+                for (q, n) in n.chunks_exact(4).enumerate().filter(|_| !singles) {
+                    y[at(piece * 8 + row / 2, row % 2 * 8 + q)] = n.iter().enumerate().map(|(k, n)| (*n as u8 as u32) << (8 * k)).sum();
+                }
+                y[at(scales + piece, row)] = down.to_bits();
                 for (i, n) in n.chunks_exact(16).enumerate() {
-                    y[at(cols, t, h, SUMS_16 + 2 * piece + i, row)] = (n.iter().sum::<i32>() as f32 * down).to_bits();
+                    y[at(sums_16 + 2 * piece + i, row)] = (n.iter().sum::<i32>() as f32 * down).to_bits();
                 }
-                y[at(cols, t, h, SUMS_32 + piece, row)] = (n.iter().sum::<i32>() as f32 * down).to_bits();
+                y[at(sums_32 + piece, row)] = (n.iter().sum::<i32>() as f32 * down).to_bits();
             }
         }
     });
@@ -118,13 +136,13 @@ pub(super) struct Coarse {
     scales: Vec<f32>,
 }
 
-pub(super) fn coarse(cols: usize, y: &[u32], t: usize) -> Coarse {
-    let row = t % SIDE;
+pub(super) fn coarse(cols: usize, y: &[u32], t: usize, singles: bool) -> Coarse {
+    let (row, (elements, [scales, ..])) = (t % SIDE, places(singles));
     let x = (0..cols).map(|j| {
         let (h, piece, q) = (j / HALF, j % HALF / 32, j % 32 / 4);
-        (y[at(cols, t, h, piece * 8 + row / 2, row % 2 * 8 + q)] >> (8 * (j % 4))) as u8 as i8 as i32
+        if singles { singles::number(cols, y, t, j) } else { (y[at(elements, cols, t, h, piece * 8 + row / 2, row % 2 * 8 + q)] >> (8 * (j % 4))) as u8 as i8 as i32 }
     });
-    Coarse { x: x.collect(), scales: (0..cols / 32).map(|g| f32::from_bits(y[at(cols, t, g / 4, SCALES + g % 4, row)])).collect() }
+    Coarse { x: x.collect(), scales: (0..cols / 32).map(|g| f32::from_bits(y[at(elements, cols, t, g / 4, scales + g % 4, row)])).collect() }
 }
 
 /// A quarter's sum `s` with half-block `h` of a row and a position's inputs added to it.

@@ -79,7 +79,8 @@ card is at its power limit all the while, so an operation saved is time saved. T
 
 - **Whole numbers.** Of each 128 numbers that a product takes, the greatest sets a power of two, by which they are rounded to whole numbers of 16 bits. A weight, in every packing here but BF16, is a
   signed byte times a factor that a group of weights shares. So the products of a group are whole numbers and their sum is exact, in whatever order the card adds it up, and AMD's cards multiply four signed bytes at once and
-  add them in one instruction (Vulkan's integer dot product): a 16-bit number goes in as two bytes, X = 256 H + L. Where the driver does not offer it the start ends and says so.
+  add them in one instruction (Vulkan's integer dot product): a 16-bit number goes in as two bytes, X = 256 H + L. A card that has no such instruction, as a Radeon RX Vega or RX 5000, multiplies one weight at a time in 32-bit floats, and adds up so few products at once
+  that a float holds their sum without rounding (`engine/src/slabs/singles.rs`): the same sums, so the same bits ([what it costs](../results/glimmer.md#on-a-card-without-the-instruction-for-four-bytes)).
 - **Slabs.** A slab is 64 rows with 64 threads along it, a thread a row, and what they load at a time lies side by side in memory. The bits of 128 weights are laid out anew at the load, so that four
   weights become four bytes in few steps, their scale beside them. Every weight comes back as the file has it: a test holds all 16 packings to ggml's decoders.
 - **One order for the floats** that begin with a group's sum, whatever the number of positions: groups in turn, four quarters, four parts, each a chain of fused multiply-adds (order X, at the head of `slabs.rs`).

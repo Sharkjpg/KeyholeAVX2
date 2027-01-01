@@ -72,7 +72,8 @@ memory on the Start page, 188 MB while a long reply streams, and no GPU memory; 
 the window or picked with the button, up to 8 a message, while the model sees pictures; each is scaled to at most 1,568
 pixels on its longer side and sent as a PNG. `/` at the start opens the list of skills ("Skills" below). The switch
 beside it, **Ask first** or **Ask first: off**, is the same as **Allow everything** ("What it may do" below); it starts as
-the setting **Asks before commands** says.
+the setting **Asks before commands** says. Beside **Send** stands the **effort**: another one counts from your next message on, with the engine running on. Every model's prompt begins with its
+effort, so the engine reads the chat again once, and the line under the box says about how long that takes. A reply under way keeps the effort it began with, with all its steps.
 
 **Replies** are drawn from their Markdown as text, never as HTML (`app/web/text.js`): headings, lists, tables, quotes, formulas
 in LaTeX (`$..$`, `\(..\)`, `$$..$$`, `\[..\]`; drawn by the window's own browser as MathML, `app/web/formula.js`; one with a command it does not know stays as written),
@@ -455,6 +456,10 @@ An engine that serves is stopped first (the button says so), and the rig is held
 start. A measurement stopped (its Stop, the window closed, a restart) asks its engine to stop through its stop file, as the
 app's own engine is asked, and ends it 3 s later only if it is still there; if the host itself is gone, the engine does
 not run on and the rig is freed at once (`app/engine/watch.mjs`). It takes about two minutes.
+
+A run whose engine ends by itself fails the measurement, and the tab says why in the engine's own words. An engine that crashes gives none, as where the graphics card's driver falls: the
+tab then says that, with the status Windows has for it (`0xC0000005`) and the engine's last line, which is no cause but says how far it was. What the failed runs printed is kept in
+`results\cache\measure-last.log`, under a line with this PC's card, driver and RAM: that is the file to attach to a report.
 
 The engine says itself how far a run is: the app starts it with `KEYHOLE_PROGRESS=1`, and it prints a line `progress {JSON}` at most
 every 100 ms ([setup.md](setup.md#the-launch-scripts-switches)). The lines are made of the counters that a run keeps anyway and prints at its
@@ -1166,6 +1171,7 @@ After the restart the new version runs with your rights ([SECURITY.md](../SECURI
 | the host's browser | `%LOCALAPPDATA%\Keyhole\browser\` | while it runs, the profile of the browser without a window that Look and Show use, in a folder of each start's own, removed when the browser has ended; what a page stored goes with each look |
 | the models' files | `models\` in Keyhole's folder, or the folder **Model files** names | each model in a folder of its own, as its repository names it; while a shard comes, `NAME.part` and its lock `NAME.part.lock` (the downloader's process id) |
 | the engine's log | `results\cache\code.log` in Keyhole's folder | counts and seconds of each request, never what was said; emptied at each start of the engine, the last one first copied to `results\cache\logs\code-DATE-TIME.log` (the newest 40 kept) |
+| what a failed Measure printed | `results\cache\measure-last.log` in Keyhole's folder | the engine's lines of the last measurement that failed, with this PC's card, driver, processor and RAM |
 | the app's log | `results\cache\app.log` in Keyhole's folder | the host's lines: counts of requests, tokens and calls by kind, the seconds of each start and stop; never what was said, a command or a path of yours (the line of a failed update or make, or the stack of a failure that ended the host, carries the error's own words, which may name a file of Keyhole's folder or of the temporary folder); your home folder is written as `~` in every line; emptied at each start of the app, the last one first copied to `results\cache\logs\app-DATE-TIME.log` (the newest 40 kept), and offered on the Start page where that run did not close |
 
 A conversation deleted on the page takes its log, its pictures, its jobs' output and what was kept ready of it with it. Conversations are plain files, readable by

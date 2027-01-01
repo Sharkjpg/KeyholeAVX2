@@ -469,7 +469,7 @@ Words for a person go there too. The last line is `done` or `error`.
 | `loading` | the engine was started; a second time where it ended as it loaded with Faster reading on, and was started again without it | `pid` (its process) |
 | `ready` | the model is loaded: requests are answered from here on | `model`, `url`, `context` |
 | `done` | last, when it was asked to stop: Ctrl+C, SIGTERM, `keyhole-cli stop` | `model`, `stopped` (true), `exit_code` (0) |
-| `error` | last, when it could not start, or the engine ended by itself | `message` (words to show; the engine's own last ones where it ended), `stopped` (false), `exit_code` (1) |
+| `error` | last, when it could not start, or the engine ended by itself | `message` (words to show; where the engine ended, its own on why, or that it gave none, with its status and its last line), `stopped` (false), `exit_code` (1) |
 
 These lines are of the scripted engine of the checks (`keyhole-cli serve qwen4-35b-iq4xs --ctx 65536 --port 8099 --json`, the
 file here without its extras, ended by `keyhole-cli stop`):

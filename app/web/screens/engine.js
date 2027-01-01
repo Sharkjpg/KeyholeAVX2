@@ -238,8 +238,8 @@ function picker(app, files, set) {
         el("label", { class: "field-row" }, el("span", {}, "Model"),
             el("select", { "data-name": "file", onchange: e => toFile(e.target.value) },
                 [...new Set(files.map(f => f.family))].map(name => el("optgroup", { label: name },
-                    files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, f.id + (f.more ? " (for experiments)" : ""))))))),
-        file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, `${gb(item?.size ?? 0)} · ${file.quant}`), tagsOf(app.fits, file.id)),
+                    files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, [f.id, F.release(f, app.models?.find(i => i.id === f.id)), f.more && "(for experiments)"].filter(Boolean).join(" "))))))),
+        file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, `${gb(item?.size ?? 0)} · ${file.quant}`), F.release(file, item) && el("span", { class: "tag version" }, file.version), tagsOf(app.fits, file.id)),
         // The mode: a switch where the file has more than one, with what the chosen one does under it.
         file && el("div", { class: "field-row modes-row" }, el("span", {}, "Mode"), el("div", { class: "mode-pick", "data-name": "mode" },
             file.modes.length > 1

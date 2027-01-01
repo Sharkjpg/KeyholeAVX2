@@ -431,6 +431,13 @@ try {
         [...document.querySelectorAll(".side .now .stat")].map(s => [...s.children].map(c => c.textContent).join(" "))]`), ["\u2013".repeat(15), 2, ["\u2013 tokens a pass", "\u2013 drafts kept", "0 requests", "0 written"]]); // this start has a drafting head
     await page.run(`(() => { const box = document.querySelector(".box"); box.value = "Hello"; box.dispatchEvent(new Event("input")); document.querySelector(".send").click(); })()`);
     await page.until(`document.querySelector(".reply")?.textContent.includes("(the script is over)") && document.querySelector(".send")`, "the reply");
+    // The effort beside Send: the model's own, and another from the next message on, said under the box until it is taken back.
+    const think = word => page.run(`(() => { const e = document.querySelector(".composer .effort"); e.value = "${word}"; e.dispatchEvent(new Event("change")); })()`), under = `document.querySelector(".composer .under").textContent`;
+    assert.deepStrictEqual(await page.run(`[...document.querySelectorAll(".composer .effort option")].map(o => o.textContent + (o.selected ? " *" : ""))`), ["low effort *", "medium effort", "xhigh effort"]);
+    await think("medium");
+    await page.until(`${under}.startsWith("Medium effort from your next message on.")`, "the other effort said");
+    await think("low");
+    await page.until(`${under}.startsWith("Enter sends") && document.querySelector(".side .run-pill").textContent === "low effort"`, "the first effort again");
     // The right bar: what runs; the context window held; the memory, with where the load put the experts (the scripted
     // engine's figures: 3,589 in VRAM and room for 8,642 in RAM, of Flash-Next's 24,576); this PC's parts, the drive's
     // figure in its hover text, as a plain figure; none of its values cut, none of it a control. The scripted engine's
@@ -674,7 +681,7 @@ try {
     // the panel under its whole name, with what can be done to it. The picks are files that fit this PC.
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='family-qwen4-35b']").getAttribute("aria-pressed"), ${SHOWN}, document.querySelector(".file-panel h2").textContent, [...document.querySelectorAll(".file-panel .file-tools .btn")].map(b => b.textContent),
         [...document.querySelectorAll(".model-pick .pick-kind")].map(k => k.textContent), document.querySelector("[data-name=pick-smallest] .pick-name").textContent, document.querySelector(".models-pc").textContent.startsWith("This PC: ")]`),
-        ["true", [11, ["UD-IQ4_XS"], []], "Qwen4-35B-A3B-UD-IQ4_XS", ["Check", "Delete"], ["Fastest here", "Nearest the 8-bit file", "Smallest that fits"], "Qwen4-35B-A3B-UD-IQ2_XXS", true]);
+        ["true", [13, ["UD-IQ4_XS"], []], "Qwen4-35B-A3B-UD-IQ4_XS", ["Check", "Delete"], ["Fastest here", "Nearest the 8-bit file", "Smallest that fits"], "Qwen4-35B-A3B-UD-IQ2_XXS", true]);
     assert.ok(await page.run(`document.querySelector(".mfiles").getBoundingClientRect().top < innerHeight / 2`), "the table begins in the window's upper half, everything over it in view");
     // In the panel: what an extra gives; for a file made on this PC from another, how it is made, and in its row what it
     // is made from while that is not here; for a file here that shares a part with another file here, which part, with
@@ -754,9 +761,9 @@ try {
     // The table narrowed to the files here, and sorted by size: the smallest first, then the largest.
     await page.run(`${field("only-here")}.click()`);
     await page.until(`document.querySelectorAll(".model tr.file").length === 1`, "the files here alone");
-    assert.strictEqual(await page.run(`document.querySelector(".files-count").textContent`), "1 of 11 files");
+    assert.strictEqual(await page.run(`document.querySelector(".files-count").textContent`), "1 of 13 files");
     await page.run(`${field("only-all")}.click()`);
-    await page.until(`document.querySelectorAll(".model tr.file").length === 11`, "every file again");
+    await page.until(`document.querySelectorAll(".model tr.file").length === 13`, "every file again");
     const firstRow = `document.querySelector(".model tr.file").dataset.file`;
     await page.run(`${field("sort-size")}.click()`);
     await page.until(`${firstRow} === "Qwen4-35B-A3B-UD-IQ2_XXS"`, "the smallest file first");
@@ -819,7 +826,7 @@ try {
     if (await page.run(`document.querySelector(".screen").hidden`)) await page.run(clickText(".place", "Engine"));
     await page.until(`document.querySelector(".notice.bad")`, "the Start page's word of the end");
     assert.deepStrictEqual(await page.run(`[document.querySelector(".top-state .lamp").className, document.querySelector(".notice.bad").textContent]`), ["lamp stop", "The engine stopped by itself. The GPU's driver reset the GPU while the engine ran, and the engine lost it: nothing is wrong with the model's files. "
-        + "Start again. If it happens again at the same point, update the GPU's driver, and close what else uses the GPU. Its log's last word: Error: the device was lost. Open the log"]);
+        + "Start again. If it happens again at the same point, update the GPU's driver, and close what else uses the GPU. Its log's last word: the device was lost. Open the log"]);
     assert.deepStrictEqual(await page.run(contrast([".notice.bad", ".notice.bad .said-words", ".top-state .state"])), []);
     await shot("8-start-ended-dark");
 

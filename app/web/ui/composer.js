@@ -1,5 +1,6 @@
 // The message box: what the person writes, the pictures they add (pasted, dropped or picked), whether the model asks
 // first, and Send, which is Stop while a reply is written. Enter sends; Shift+Enter starts a new line; Esc stops.
+import { efforts, readsAgain } from "../figures.js";
 import { el, fill, sign } from "./dom.js";
 import { follow, jump } from "./log.js";
 import { statusLine } from "./line.js";
@@ -56,10 +57,19 @@ const more = el("button", { type: "button", class: "icon-btn", "aria-label": "Ad
     onclick: () => (page.state.status.sees ? picker.click() : ((page.hint = "This model does not see pictures."), drawComposer())) }, sign("attach"));
 const asks = el("input", { type: "checkbox", checked: true, onchange: e => post("/api/allow", { all: !e.target.checked }) }), asksWords = el("span");
 const asksSwitch = el("label", { class: "switch asks" }, asks, asksWords);
+// The effort of the messages from the next one on, beside Send, where the app has an engine (app.mjs, `thinkNow`). `before`: the one the chat was read with last, while another is chosen.
+const effort = el("select", { class: "effort", "aria-label": "Effort", title: "How long the model thinks, from your next message on", onchange: e => think(e.target.value) });
+let before = null;
+async function think(word) {
+    const { app, status: s, effort: was } = page.state, answer = await post("/api/app/settings", { set: { effort: word, effortFor: app.ran.mode } });
+    if (answer.status === 200) before ??= was;
+    page.hint = answer.status !== 200 ? `Not changed: ${answer.error}.` : word === before ? "" : `${word[0].toUpperCase()}${word.slice(1)} effort from your next message on. ${readsAgain(s.used, s.counts?.peakRead)}`.trim();
+    drawComposer();
+}
 const under = el("p", { class: "under" });
 const claudeBar = el("p", { class: "claude-bar", role: "status", hidden: true });
 export const composer = el("footer", { class: "composer" }, jump, el("div", { class: "column" }, claudeBar, statusLine, waiting,
-    el("div", { class: "entry" }, menu, box, el("div", { class: "controls" }, more, picker, asksSwitch, action)), under));
+    el("div", { class: "entry" }, menu, box, el("div", { class: "controls" }, more, picker, asksSwitch, effort, action)), under));
 export const focusBox = () => box.focus();
 
 function tall() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 260) + "px"; }
@@ -87,6 +97,14 @@ export function drawComposer() {
     asksWords.textContent = state.allow ? "Ask first: off" : "Ask first"; // the switch keeps its name; what each state means is in its title
     asksSwitch.title = state.allow ? "Commands run at once, and a command can do whatever you can do on this PC" : "Asks before commands, new sites and files outside this folder";
     asksSwitch.classList.toggle("off", !!state.allow);
+    const ran = state.app?.ran, words = ran ? efforts(ran.own ? state.app.settings?.own?.find(p => p.id === ran.own.id)?.family : ran.mode) : [];
+    if (effort.dataset.words !== words.join(" ")) { // only when they change: a list that is open is not replaced
+        effort.dataset.words = words.join(" ");
+        fill(effort, words.map(w => el("option", { value: w }, `${w} effort`)));
+    }
+    effort.hidden = !words.length;
+    if (effort.value !== state.effort) effort.value = state.effort;
+    if (state.busy) before = null;
     const claude = state.app?.claude?.open;
     claudeBar.hidden = !claude;
     claudeBar.textContent = claude ? "Claude Code is using the engine in its terminal. The chat waits until that terminal is closed." : "";

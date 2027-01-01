@@ -352,8 +352,9 @@ impl List<'_> {
         }
         let x = if slabs::whole_inputs(w) { self.fix(x, n) } else { x };
         let rounded = self.inputs == Inputs::Bytes && slabs::whole_inputs(w);
-        let make = || slabs::few_by(w, m, n, rows, slabs::deep(w, m, n, rows), rounded);
-        self.step(format!("few {w} {m} {n} {rows} {rounded}"), make, vec![self.pos, matrix, x, y, table], slabs::few_groups(w, m, n, rows, rows));
+        let some = slabs::singles::together(rows);
+        let make = || slabs::few_by(w, m, n, some, slabs::deep(w, m, n, some), rounded);
+        self.step(format!("few {w} {m} {n} {some} {rounded}"), make, vec![self.pos, matrix, x, y, table], slabs::few_groups(w, m, n, some, rows));
     }
 
     /// Where rows of `cols` numbers stand as 16-bit floats for the next product.

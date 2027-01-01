@@ -190,6 +190,9 @@ export const reply = (context, effort) => Math.min(Math.max(context >> 2, effort
 export const effort = (e, context) => `Thinking up to ${(reply(context, e) / 2).toLocaleString("en-US")} tokens`
     + ({ low: ": fastest", xhigh: ": slowest", max: ": slowest" }[e] ?? "");
 
+/** What another effort costs a chat of `used` tokens, in a sentence: every model's prompt begins with its effort, so the engine reads all of the chat again, once, here at `rate` tokens a second. "" for a short one. */
+export const readsAgain = (used, rate) => (used < 4000 ? "" : `The model reads this chat of ${Math.round(used).toLocaleString("en-US")} tokens again first${rate > 0 ? `, in about ${Math.max(1, Math.round(used / rate))} s` : ""}.`);
+
 /** A context's longest reply at an effort (`reply`); a larger context costs speed only as it fills (docs/modes.md): by
  *  Qwen3.8-Flash-Next's default mode's measure, or a mode of another model's own. */
 export const context = (n, e, mode) => {
@@ -197,6 +200,9 @@ export const context = (n, e, mode) => {
         + (n > 131072 && !exactAlone(mode) ? "; the attention's keys and values in 16 bits, to fit VRAM: a little further from exact" : "")
         + (n > 262144 && !exactAlone(mode) ? "; the old ones in RAM, 9 GB of the RAM for experts" : "");
 };
+
+/** The release that a file of the catalog says beside its name (unsloth's v3.5), or "": not where the one on this PC is an earlier one. */
+export const release = (file, item) => (item?.older ? "" : file?.version ?? "");
 
 /** Whether a model file or extra (the host's list, app/models/download.mjs) has a download or a check under way, and
  *  how far it is: the share done, 0 to 1. The Models screen's line and its tab's mark, and the top bar's mark. */

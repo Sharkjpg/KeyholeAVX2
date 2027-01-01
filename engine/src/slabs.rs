@@ -10,7 +10,7 @@
 //! **The inputs are whole numbers of 16 bits** (`fix`): the greatest of each 128 inputs of a position sets a power of two, with which they
 //! are rounded, to at most 32,639. A weight is a signed byte times its group's factor in every packing, but for BF16. So the products of a
 //! group are whole numbers too, and their sum is exact in whatever order: X = 256 H + L, two products of four signed bytes with the
-//! card's instruction for them (`precise::SDOT4`). Floats begin with a group's sum.
+//! card's instruction for them (`precise::SDOT4`), or on a card without it the same sums another way (`singles`). Floats begin with a group's sum.
 //!
 //! **Order X of the sums**, the same for any number of positions and on both processors. For each half-block, from +0, group after group: b = fma(f32(sum
 //! of the group), factor, b), and with a packing whose weights have a least value b = fma(f32(sum of the group's inputs), -least, b). For each quarter,
@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 pub mod coarse;
 pub mod own;
+pub mod singles;
 pub mod units;
 
 /// Rows of a slab, and weights of a half-block.
@@ -845,7 +846,7 @@ fn group_text(weights: Weights, form: &Form, g: usize) -> String {
 fn of_slab(text: &str, s: usize) -> String {
     let own = |name: &str| {
         let (letter, number) = name.split_at(1);
-        name == "least" || name != "f32" && "cdefglnv".contains(letter) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        name == "least" || name != "f32" && "cdefglnvw".contains(letter) && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
     };
     let mut out = String::with_capacity(text.len() + text.len() / 4);
     let mut name = String::new();
@@ -869,7 +870,7 @@ fn of_slab(text: &str, s: usize) -> String {
 
 /// Bytes of a product's inputs as `fix` leaves them.
 pub fn fixed_bytes(cols: usize, positions: usize) -> usize {
-    positions.div_ceil(SIDE) * (cols / HALF) * ELEMENTS * 64
+    positions.div_ceil(SIDE) * (cols / HALF) * if singles::on() { singles::ELEMENTS } else { ELEMENTS } * 64
 }
 
 /// Where position `t`'s part of half-block `h` stands among these: word `i` of element `e` of those that a position has there.
@@ -879,7 +880,7 @@ fn fixed_at(cols: usize, t: usize, h: usize, e: usize, i: usize) -> usize {
 
 /// A product's inputs as whole numbers: of each 128 of a position X = round(x 2^k), a tie to the even one, with the greatest k for which none is beyond
 /// `GREATEST` (100 at the most: what is so small is nought). They are written as two words of signed bytes for four of them, the lower bytes and the
-/// upper ones; and 2^-k beside them, and the sums of 16 and of 32 where `sums`.
+/// upper ones, or for `singles` as four floats; and 2^-k beside them, and the sums of 16 and of 32 where `sums`.
 ///
 /// | binding | holds | |
 /// |---|---|---|
@@ -890,6 +891,15 @@ fn fixed_at(cols: usize, t: usize, h: usize, e: usize, i: usize) -> usize {
 /// Dispatch `fix_groups`.
 pub fn fix(cols: usize, sums: bool) -> Kernel {
     let limit = (GREATEST as f32 / 16_384.0).to_bits() & 0x7f_ffff;
+    let singles = singles::on();
+    // What a half-block has, and how much further on all lies that stands behind its numbers.
+    let (elements, moved) = if singles { (singles::ELEMENTS, singles::NUMBERS - POWERS) } else { (ELEMENTS, 0) };
+    let [powers, sums_16, sums_32] = [POWERS, SUMS_16, SUMS_32].map(|at| at + moved);
+    let leaves = if singles {
+        singles::LEAVES.to_string()
+    } else {
+        format!("    let at = here + ((quad >> 3u) * {SIDE}u + row) * 16u + 2u * (quad & 7u);\n    y[at] = bytes(n);\n    y[at + 1u] = bytes((n + vec4<i32>(128)) >> vec4<u32>(8u));\n")
+    };
     let mut b = format!(
         "{POS}
 @group(0) @binding(1) var<storage, read> x: array<vec4<f32>>;
@@ -924,17 +934,14 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let n = vec4<i32>(round(v * bitcast<f32>(u32(up + 127) << 23u)));
     let here = ((group.y / {SIDE}u) * {}u + h) * {}u + (group.y % {SIDE}u) * 0u;
     let row = group.y % {SIDE}u;
-    let at = here + ((quad >> 3u) * {SIDE}u + row) * 16u + 2u * (quad & 7u);
-    y[at] = bytes(n);
-    y[at + 1u] = bytes((n + vec4<i32>(128)) >> vec4<u32>(8u));
-    if (quad == 0u) {{
+{leaves}    if (quad == 0u) {{
         y[here + {}u + row] = u32(127 - up) << 23u;
     }}
 ",
         cols / 4,
         cols / HALF,
-        ELEMENTS * 16,
-        POWERS * 16
+        elements * 16,
+        powers * 16
     );
     b = b.replace(&format!(" + (group.y % {SIDE}u) * 0u"), "");
     if sums {
@@ -942,10 +949,10 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
             "    atomicAdd(&added[8u * two + (quad >> 2u)], n.x + n.y + n.z + n.w);
     workgroupBarrier();
     if (quad < 8u) {{
-        y[here + ({SUMS_16}u + quad) * 16u + row] = bitcast<u32>(f32(atomicLoad(&added[8u * two + quad])));
+        y[here + ({sums_16}u + quad) * 16u + row] = bitcast<u32>(f32(atomicLoad(&added[8u * two + quad])));
     }}
     if (quad < 4u) {{
-        y[here + ({SUMS_32}u + quad) * 16u + row] = bitcast<u32>(f32(atomicLoad(&added[8u * two + 2u * quad]) + atomicLoad(&added[8u * two + 2u * quad + 1u])));
+        y[here + ({sums_32}u + quad) * 16u + row] = bitcast<u32>(f32(atomicLoad(&added[8u * two + 2u * quad]) + atomicLoad(&added[8u * two + 2u * quad + 1u])));
     }}
 "
         );
@@ -962,16 +969,19 @@ fn main(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
                 let by = f32::from_bits(((up + 127) as u32) << 23);
                 let n: Vec<i32> = x.iter().map(|v| (v * by).round_ties_even() as i32).collect();
                 let bytes = |n: &[i32]| n.iter().enumerate().map(|(k, n)| (*n as u8 as u32) << (8 * k)).sum::<u32>();
-                for (q, n) in n.chunks_exact(4).enumerate() {
+                if singles {
+                    singles::leave(cols, y, t, h * HALF, &n);
+                }
+                for (q, n) in n.chunks_exact(4).enumerate().filter(|_| !singles) {
                     let at = fixed_at(cols, t, h, q / 8, 2 * (q % 8));
                     y[at] = bytes(n);
                     y[at + 1] = bytes(&std::array::from_fn::<i32, 4, _>(|k| (n[k] + 128) >> 8));
                 }
-                let beside = |first: usize, i: usize| ((t / SIDE * (cols / HALF) + h) * ELEMENTS + first + i) * 16 + t % SIDE;
-                y[beside(POWERS, 0)] = ((127 - up) as u32) << 23;
+                let beside = |first: usize, i: usize| ((t / SIDE * (cols / HALF) + h) * elements + first + i) * 16 + t % SIDE;
+                y[beside(powers, 0)] = ((127 - up) as u32) << 23;
                 if sums {
-                    n.chunks_exact(16).enumerate().for_each(|(i, n)| y[beside(SUMS_16, i)] = (n.iter().sum::<i32>() as f32).to_bits());
-                    n.chunks_exact(32).enumerate().for_each(|(i, n)| y[beside(SUMS_32, i)] = (n.iter().sum::<i32>() as f32).to_bits());
+                    n.chunks_exact(16).enumerate().for_each(|(i, n)| y[beside(sums_16, i)] = (n.iter().sum::<i32>() as f32).to_bits());
+                    n.chunks_exact(32).enumerate().for_each(|(i, n)| y[beside(sums_32, i)] = (n.iter().sum::<i32>() as f32).to_bits());
                 }
             }
         }
@@ -991,16 +1001,20 @@ struct Fixed {
     powers: Vec<f32>,
 }
 
-fn fixed(cols: usize, y: &[u32], t: usize) -> Fixed {
+fn fixed(cols: usize, y: &[u32], t: usize, singles: bool) -> Fixed {
+    let (elements, powers) = if singles { (singles::ELEMENTS, singles::NUMBERS) } else { (ELEMENTS, POWERS) };
     let x = (0..cols)
         .map(|j| {
+            if singles {
+                return singles::number(cols, y, t, j);
+            }
             let (h, q, k) = (j / HALF, j % HALF / 4, j % 4);
             let at = fixed_at(cols, t, h, q / 8, 2 * (q % 8));
             let byte = |w: u32| (w >> (8 * k)) as u8 as i8 as i32;
             256 * byte(y[at + 1]) + byte(y[at])
         })
         .collect();
-    let powers = (0..cols / HALF).map(|h| f32::from_bits(y[((t / SIDE * (cols / HALF) + h) * ELEMENTS + POWERS) * 16 + t % SIDE])).collect();
+    let powers = (0..cols / HALF).map(|h| f32::from_bits(y[((t / SIDE * (cols / HALF) + h) * elements + powers) * 16 + t % SIDE])).collect();
     Fixed { x, powers }
 }
 
@@ -1115,10 +1129,10 @@ pub fn few(weights: Weights, rows: usize, cols: usize, positions: usize) -> Kern
 pub fn few_by(weights: Weights, rows: usize, cols: usize, positions: usize, deep: usize, rounded: bool) -> Kernel {
     assert!(!rounded || whole_inputs(weights), "{weights} takes floats");
     let (form, cut, sums) = (Form::of(weights), cut(cols), Sums::of(rows, cols));
-    let (halves, leaves) = (cut.halves, sums.count());
+    let (halves, leaves, singles) = (cut.halves, sums.count(), singles::on());
     let slabs = |line: &dyn Fn(usize) -> String| (0..deep).map(line).collect::<String>();
     let each = |line: &dyn Fn(usize, usize) -> String| (0..positions).map(|p| slabs(&|s| line(p, s))).collect::<String>();
-    let mut b = [POS, if whole_inputs(weights) { SDOT4 } else { "" }, &head(weights, rows, cols, deep)].concat();
+    let mut b = [POS, if !whole_inputs(weights) { "" } else if singles { singles::SINGLES } else { SDOT4 }, &head(weights, rows, cols, deep)].concat();
     b += &format!("    let from_here = group.y * {positions}u;\n");
     b += &each(&|p, s| format!("    var t{p}_{s} = 0.0;\n"));
     // A group has a part, quarter by quarter, or one quarter.
@@ -1134,6 +1148,7 @@ pub fn few_by(weights: Weights, rows: usize, cols: usize, positions: usize, deep
     let step = if positions >= LONG && sums.quarters == 1 { "        workgroupBarrier();\n" } else { "" };
     b += &format!("    for (var h = begins; h < ends; h++) {{\n{step}{}", load_text(&form, "h", deep));
     b += &match (whole_inputs(weights), rounded) {
+        (true, _) if singles => singles::half_block(weights, &form, cols, positions, deep, rounded),
         (_, true) => coarse::half_block(weights, &form, cols, positions, deep),
         (true, _) => half_block(weights, &form, cols, positions, deep),
         _ => half_block_of_floats(&form, cols, positions),
@@ -1171,7 +1186,7 @@ pub fn few_by(weights: Weights, rows: usize, cols: usize, positions: usize, deep
             return;
         }
         if rounded {
-            let inputs: Vec<coarse::Coarse> = (0..count).map(|t| coarse::coarse(cols, b.u32s(2), t)).collect();
+            let inputs: Vec<coarse::Coarse> = (0..count).map(|t| coarse::coarse(cols, b.u32s(2), t, singles)).collect();
             for r in 0..rows {
                 let row = row_bytes(weights, cols, matrix, r);
                 for (t, input) in inputs.iter().enumerate() {
@@ -1180,7 +1195,7 @@ pub fn few_by(weights: Weights, rows: usize, cols: usize, positions: usize, deep
             }
             return;
         }
-        let inputs: Vec<Fixed> = (0..count).map(|t| fixed(cols, b.u32s(2), t)).collect();
+        let inputs: Vec<Fixed> = (0..count).map(|t| fixed(cols, b.u32s(2), t, singles)).collect();
         for r in 0..rows {
             let row = row_bytes(weights, cols, matrix, r);
             for (t, input) in inputs.iter().enumerate() {
@@ -1416,7 +1431,7 @@ mod tests {
         let (x, y) = (inputs(cols, count), fixed_inputs(cols, count));
         let mut greatest = 0;
         for (t, x) in x.chunks_exact(cols).enumerate() {
-            let got = fixed(cols, &y, t);
+            let got = fixed(cols, &y, t, singles::on());
             for (j, x) in x.iter().enumerate() {
                 greatest = greatest.max(got.x[j].abs());
                 let half = got.powers[j / HALF] / 2.0;
@@ -1448,6 +1463,37 @@ mod tests {
                     same_on_the_card(&kernel, &room(weights, rows, cols, count), few_groups_by(rows, cols, positions, count, deep));
                 }
             }
+        }
+    }
+
+    /// The products of a card that has no instruction for four bytes at once (`singles`): its kernels give their twins' bits, and those are the other way's.
+    #[test]
+    fn one_weight_at_a_time() {
+        let cols = 512;
+        // One float a group, two and four of them.
+        for (weights, rows) in [(Weights::Kq(Kq::Q4k), 100), (Weights::Kq(Kq::Iq2xs), 320), (Weights::Kq(Kq::Iq3xxs), 256)] {
+            let [at_once, one_by_one] = [false, true].map(|singles| {
+                singles::WAY.set(Some(singles));
+                [(8, 8, 2, false), (16, 19, 1, false), (32, 37, 1, true)].map(|(positions, count, deep, rounded)| {
+                    let (fix, x, bytes) = if rounded { (coarse::fix(cols), numbers(7, cols * count, 1.0), coarse::fixed_bytes(cols, count)) } else { (fix(cols, true), inputs(cols, count), fixed_bytes(cols, count)) };
+                    let mut made = Room::new(Pos { count: count as u32, ..Default::default() }, [floats(&x), vec![0; bytes / 4]]);
+                    let (kernel, groups) = (few_by(weights, rows, cols, positions, deep, rounded), few_groups_by(rows, cols, positions, count, deep));
+                    if singles {
+                        text_is_sound(&fix);
+                        same_on_the_card(&fix, &made, fix_groups(cols, count));
+                    }
+                    made.twin(&fix, fix_groups(cols, count));
+                    let mut room = room(weights, rows, cols, count);
+                    room.0[2] = made.0[2].clone();
+                    if singles {
+                        text_is_sound(&kernel);
+                        same_on_the_card(&kernel, &room, groups);
+                    }
+                    room.twin(&kernel, groups);
+                    room.0[3].clone()
+                })
+            });
+            assert!(at_once == one_by_one, "{weights}");
         }
     }
 

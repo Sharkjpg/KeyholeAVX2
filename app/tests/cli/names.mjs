@@ -40,7 +40,7 @@ export function names(folder, sparse) {
     assert.throws(() => pickedStart("muse-glimmer", given({ pc: pc(4, 32) })), /no file of Muse Glimmer 1\.5 loads on this PC/);
     for (const [name, message] of [
         ["nothing", "there is no model nothing: keyhole-cli list names them"], [undefined, "which model? keyhole-cli list names them"],
-        ["qwen4-35b-iq4sx", "there is no model qwen4-35b-iq4sx: did you mean qwen4-35b-iq4xs? keyhole-cli list names them"],
+        ["qwen4-35b-iq4sx", "there is no model qwen4-35b-iq4sx: did you mean qwen4-35b-iq4xs or qwen4-35b-iq3s? keyhole-cli list names them"],
         ["q4_k_l", "there is no model q4_k_l: did you mean qwen4-35b-q4km or qwen4-35b-q4kxl? keyhole-cli list names them"],
         ["q5", "there is no model q5: did you mean qwen4-35b-q5km, qwen4-35b-q5kxl or qwen4-35b-unc-q5km? keyhole-cli list names them"],
         ["D:\\models\\my finetune.gguf", "my finetune.gguf is not a file of Keyhole's list: a model file of your own is added in Keyhole's window, with \"Use own model\", and served here by the name it has there"],

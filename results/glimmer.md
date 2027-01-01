@@ -16,7 +16,7 @@ Everything was measured from 30 December 2026 to 1 January 2027 on the reference
 - What the card has no room for costs little in an old part of the context, 3.7 ms a run for 8,192 positions, and much in the model itself, 31 ms a run for each GB ([the same place](#what-the-card-has-no-room-for)).
 - A conversation of 14,578 tokens is parked in 0.32 s and back in 0.12 ([parked and kept](#conversations-parked-and-kept)).
 - The model and its draft model are loaded in 6.7 to 8 s, as the drive reads that day ([the load](#the-load)).
-- No other card has run it. In an emulator of an RX 9070 its kernels gave this card's bits ([cards that are not here](#on-radeon-cards-that-are-not-here)).
+- One other card has run it, a Radeon Vega Frontier Edition, and wrote at 9.6 tok/s with release 0.1.34, for want of an instruction; the kernels for such a card came after that and wait for one ([what they do](#on-a-card-without-the-instruction-for-four-bytes)). In an emulator of an RX 9070 the model's kernels gave this card's bits ([cards that are not here](#on-radeon-cards-that-are-not-here)).
 
 The Benchmark tab's test, in one sitting on 31 December (commit 20777252; [the commands](#written-replies)), in tokens a second:
 
@@ -352,6 +352,46 @@ IQ3_XXS with its draft model is loaded in 6.7 s for 13.1 before, without it in 5
 Claude Code was given one small task with IQ3_XXS at a context of 65,536 (`KEYHOLE_CTX=65536 bash code.sh muse-glimmer-gsq-iq3xxs -p TASK`): a module of statistics, four unit tests for it, and to run them. It took three kinds of tools. Both files were right and the tests passed, 81 s with the load. Replies that call tools came at 179 to 217 tok/s, one of 473 tokens at 125.
 Each new turn, of 100 to 280 tokens, was read in 0.3 to 0.8 s, and everything before it was kept.
 
+## On a card without the instruction for four bytes
+
+**Status:** Measured on the RX 7900 GRE with its instruction left out (`KEYHOLE_DOTS=0`), 1 January 2027, and counted for an RX 5700 by AMD's compiler. No card that needs it has run it yet.
+
+A Radeon Vega Frontier Edition of 16 GB ran release 0.1.34 ([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8267320006)). It wrote the Benchmark tab's reply at 9.6 tok/s and read its long prompt at 30.3, with the whole model in its memory: 399 ms for a written run, without the drafts. Its driver offers the product of four signed bytes with four,
+but the chip has no instruction for it, so the driver writes ordinary ones in its place, and the kernels are little else than that product. The RX 5000 chips have none either.
+
+On a card whose driver says so the products now take one weight at a time, in 32-bit floats (`engine/src/slabs/singles.rs`). What goes in is the same whole numbers, kept as floats, and no more products are added up at once than stay below 2^24, where a float still holds every whole number: eight of IQ3_XXS's and IQ2_XS's, a whole group of 32 of Q4_K's, which the draft model
+is in. So every sum is what it was, and every bit. A card whose driver does not offer the product at all runs the model too now; the start ended with an error there.
+
+The same build on the RX 7900 GRE, IQ3_XXS with its draft model, 200 tokens of the code prompt, two runs each in turn:
+
+| | one weight at a time | the card's instruction |
+|---|---:|---:|
+| Writes, exactly | 77.3 and 78.7 tok/s | 101.0 and 103.2 |
+| A written run, without the drafts | 40.1 and 40.2 ms | 32.6 and 31.8 |
+| Reads the prompt of 1,354 tokens exactly | 235.9 and 235.3 tok/s | 410.3 and 410.1 |
+| The same in one byte, as a card without matrix units does with Faster reading | 296.2 and 295.9 tok/s | 608.6 and 607.6 |
+
+Both ways print the exact gate's hash, `cc5280acedfc20c4`, and with the prompt in one byte `5f7d7e515c7fca26`. A unit test (`one_weight_at_a_time`) holds three packings' kernels to their twins and to the other way's sums, and another (`a_float_holds_the_sums`) the bound of 2^24 for all fifteen.
+
+Two other ways lost, in a test build: in whole numbers a written run took 51.9 ms for 40.6, and 103.6 where the kernel put each input together from its two bytes. And a workgroup takes 16 positions of a prompt and not 32, whose inputs fill the card's scalar cache: 291 tok/s for 188.
+
+**What AMD's compiler makes of it for an RX 5700** (Radeon GPU Analyzer 2.13.0, gfx1010), a product of 19,968 x 6,656 weights in IQ3_XXS and one of the draft model's, and the same with the instruction that the chip has not:
+
+| | vector instructions | before | bytes of code | before |
+|---|---:|---:|---:|---:|
+| IQ3_XXS, a written run of 8 | 3,167 | 6,674 | 20,600 | 68,576 |
+| IQ3_XXS, a prompt in one byte, as many products | 5,093 | 6,689 | 31,700 | 83,260 |
+| Q4_K, 4,096 x 6,656, a written run of 8 | 1,478 | 3,407 | 10,620 | 33,616 |
+
+```
+[KEYHOLE_DOTS=0] $E run $MODEL $F/glimmer-code-prompt.bin --tokens 200 --head $DRAFT --ctx 32768 --hash
+[KEYHOLE_DOTS=0] KEYHOLE_READ16=1 KEYHOLE_READ16_UNITS=0 KEYHOLE_WRITE16=0 $E run ...        # the prompt in one byte
+KEYHOLE_DOTS=0 $E kernels $MODEL DIR --lengths 8,32 --head $DRAFT                            # no GPU
+rga -s vk-spv-offline -c gfx1010 -a STATISTICS.csv --isa ISA.txt --comp DIR/kNUMBER.spv
+```
+
+**Not checked:** any of it on a Vega or an RX 5000 card. A Vega's Windows driver has another compiler than the analyzer, so neither these counts nor this card's times say how fast it will be there.
+
 ## On Radeon cards that are not here
 
 **Status:** Read from machine code, and run in an emulator. No speed. None of these cards has run the model.
@@ -369,7 +409,7 @@ rga -s vk-spv-offline -c gfx1102 -c gfx1150 -c gfx1201 -a STATISTICS.csv --isa I
 ```
 
 **The operation for four bytes.** The products live on one instruction that multiplies four signed bytes and adds them up. On the RX 6000 chips it is there: a product of 4,096 x 6,656 weights in IQ3_XXS for 8 positions has 512 of them among 781 vector instructions, and among 782 on the RX 7900 GRE's. RX 5000 (gfx1010) has none, and 2,048 multiplications and 992 additions
-stand in for the 512: it would work there, and more slowly. For Vega AMD's compiler no longer builds.
+stand in for the 512: it would work there, and more slowly. For Vega AMD's compiler no longer builds. (Since 1 January such a card takes [another way](#on-a-card-without-the-instruction-for-four-bytes).)
 
 **Not checked:** the speed; the kernels one after another in a whole run, which only a card shows; Linux's driver, whose compiler is another.
 

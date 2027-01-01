@@ -136,8 +136,14 @@ export const fitHere = (file, pc, ctx = 0, loads = null) => {
 /** A start's RAM as the engine's variables, for `file` at a context of `ctx` on this PC: KEYHOLE_RAM_GB, the one `env`
  *  holds (the settings', a flag's) else this PC's own default where there is one; and KEYHOLE_RAM_ROOMS=1 for a file
  *  whose layers' experts differ in size, where whole slots of that RAM do not hold the experts VRAM lacks: RAM then
- *  keeps each expert at its own size (engine/src/store.rs, `own_rooms`). One that `env` holds stays as it is. */
-export function ramVars(file, pc, ctx, env = {}, loads = null) {
+ *  keeps each expert at its own size (engine/src/store.rs, `own_rooms`). One that `env` holds stays as it is. Of a file of one's own no record says
+ *  what its experts take: `most` is the GB its family's starts ask for (engine/modes.mjs), and where this PC leaves less, that. 16 GB asked of a PC of 16
+ *  left Windows nothing, and the engine ended for want of memory (issue #88). */
+export function ramVars(file, pc, ctx, env = {}, loads = null, most = null) {
+    if (most != null && env.KEYHOLE_RAM_GB == null) {
+        const room = pc?.ram ? Math.max(8, Math.min(ramMost(pc.ram), Math.floor((pc.ram - reserve(pc.ram)) / GB))) : most;
+        return room < most ? { KEYHOLE_RAM_GB: String(room) } : {};
+    }
     if (dense(file)) return {}; // it has no experts for RAM, and takes the RAM of a long context by itself
     const auto = fitHere(file, pc, ctx, loads), gb = env.KEYHOLE_RAM_GB ?? auto.ram;
     const own = env.KEYHOLE_RAM_ROOMS == null && gb != null && !!file?.fit?.sizes && !keysAtOnce(file) && auto.lacks != null && ramHolds(file.fit, (+gb - auto.pool) * GB, false) < auto.lacks;

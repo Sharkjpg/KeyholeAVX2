@@ -282,6 +282,8 @@ button.model-pick:hover { background: var(--hover); }
 .panel-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .panel-tags:empty { display: none; }
 .tag.made-here { background: var(--chip); color: var(--second); text-transform: none; letter-spacing: 0; white-space: nowrap; }
+/* A file's release, as its makers number it: a pill in the numbers' type, apart from what the page itself says of a file. */
+.tag.version { padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); font-family: var(--mono); font-weight: 600; text-transform: none; letter-spacing: 0; white-space: nowrap; }
 .panel-do { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .panel-do .file-state { flex-wrap: wrap; white-space: normal; }
 /* What the file waits for, as the panel's one button to see first. */

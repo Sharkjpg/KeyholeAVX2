@@ -79,7 +79,7 @@ export function tell(h) {
         const { tally, flying } = h;
         if (!tally) return null;
         const live = h.status.live(), mine = !!flying && live.id === flying.id;
-        return { since: tally.since, written: tally.written + (mine ? live.written : 0), wrote: tally.wrote,
+        return { since: tally.since, written: tally.written + (mine ? live.written : 0), wrote: tally.wrote, ...(h.effort && h.effort !== h.opts.effort && { effort: h.effort }), // another is chosen for the next message
             ...(mine && !flying.begun && live.reading && { reading: live.reading, ...(live.left != null && { left: Math.round(live.left) }) }), ...(tally.took !== undefined && { took: tally.took, how: tally.how }) };
     };
     const told = () => { const now = JSON.stringify(turnView()); if (now !== h.toldTurn) emit({ type: "turn", turn: JSON.parse((h.toldTurn = now)) }); };

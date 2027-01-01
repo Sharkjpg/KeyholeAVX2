@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { KEYHOLE, engineExe } from "../common.mjs";
 import { othersNow } from "../bench.mjs";
-import { cause } from "../engine/ended.mjs";
+import { status, whyEnded } from "../engine/ended.mjs";
 import { asked } from "../engine/faster.mjs";
 import { address } from "../engine/lan.mjs";
 import { served } from "../engine/modes.mjs";
@@ -94,7 +94,7 @@ export async function serve(name, given, { engine = [engineExe()], json = false 
                 vars.KEYHOLE_READ16 = "0";
                 continue;
             }
-            throw new Error(json && words ? cause(words) : `the engine ended by itself, with status ${code}: its last lines above say why, and "What can go wrong" in docs/setup.md what to do`);
+            throw new Error(json && words ? whyEnded(words, code) : `the engine ended by itself, with ${status(code)}: its last lines above say why, and "What can go wrong" in docs/setup.md what to do`);
         }
     } finally {
         rig.release();
