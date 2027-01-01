@@ -886,12 +886,12 @@ Exactly, the gate of prompts read again (`again ... --ways 90,300,1100,2500 --ti
 
 **Qwen4-35B-A3B's UD-IQ4_XS** with Faster reading, by the app's Measure: writes at 248.9 tok/s, reads the code prompt at 1,276.6, the pieces of 300 at 1,458.2 and 16,384 tokens at 2,603.0, with 4,833 experts in VRAM beside 4.0 GB of other programs.
 
-**The unit tests**: 906 of the library's 908 pass, and the 16 of `main.rs`. Two fail on this PC every time:
+**The unit tests**: of the library's 908, 7 are marked `#[ignore]`; 899 of the other 901 pass, and the 16 of `main.rs`. Two fail on this PC every time:
 
 - `slabs::tests::one_weight_at_a_time`: 675 of 16,384 words of `fix 512` differ, all 675 in the sign of a zero alone. It is the way for cards without an instruction for four bytes, which this card does not take by itself.
 - `nemo::commands::tests::a_long_run_in_steps`: `lockstep` asks for equal `Sizes`, and the card's have `aside` and `zeros` false where the twin's have them true. It ends before it computes anything, and says that the card holds 12 experts and the twin 12.
 
-In one process the tests slow down until some fail that pass alone: each `Gpu` opened on Linux leaves its "vram held" thread, which reads every program's fdinfo once a second and never ends. 726 of them were counted. So 767 tests passed in one process, and the other 141, those that failed in it among them, were run in a process each.
+In one process the run does not end. The servers of the tests never end either and go past the 1,024 files that a program on Linux may have open, so some tests fail and others wait for good. Each `Gpu` opened on Linux also leaves its "vram held" thread, which reads every program's fdinfo once a second: 726 of them were counted. So the tests that failed or did not finish in one process were run in a process each.
 
 **Not checked:** Windows; a desktop that leaves IQ3_XXS all of its room at 32,768; NemoChonk-Nano's gates against the reference, whose check files were not made here.
 
