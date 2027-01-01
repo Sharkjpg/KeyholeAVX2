@@ -41,7 +41,7 @@ export const next = (all, on, off = [], by = 1) => { const open = all.filter(x =
 /** What the row's file writes and reads a second: as measured on this PC, else the reference PC's figures, which say whose they are. */
 function speeds(state, row) {
     const here = state.app?.bench?.last?.[row.word]?.got, there = NUMBERS.files[row.word];
-    return here?.writing ? { writes: here.writing, reads: here.long, where: "measured here" } : there ? { writes: there.writing, reads: there.faster?.long ?? there.long, where: `on an ${NUMBERS.pc.split(" 16 GB")[0].replace("Radeon ", "")}`, elsewhere: true } : null;
+    return here?.writing ? { writes: here.writing, reads: here.long, where: "measured here" } : there ? { writes: there.faster?.writing ?? there.writing, reads: there.faster?.long ?? there.long, where: `on an ${NUMBERS.pc.split(" 16 GB")[0].replace("Radeon ", "")}`, elsewhere: true } : null;
 }
 const COMING = ["starting", "downloading", "checking", "queued"];
 const share = ({ job: j, got, part, size: all }) => (j.state === "checking" ? j.got / Math.max(1, j.of) : (got - part + (j.got ?? 0)) / Math.max(1, all));

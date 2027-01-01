@@ -60,8 +60,8 @@ These are without Faster reading, as the app read until release 0.1.33. **With i
 | UD-IQ4_XS | 2,011.80 | 1,597.92 | **3,064.66** | 0.1.34, 2026-12-31 |
 | UD-Q5_K_M | 1,456.08 | 1,436.91 | **2,765.21** | 0.1.34, 2026-12-31 |
 | NemoChonk-Nano GSQ-RCO-IQ3_XXS | 1,639.85 | 800.69 | **3,263.88** | 0.1.34, 2026-12-31 |
-| Muse Glimmer GSQ-RCO-IQ3_XXS | 1,078.80 | 1,000.60 | **1,085.90** | 0.1.34, 2026-12-31 |
-| Muse Glimmer GSQ-RCO-IQ2_XS | 1,080.30 | 995.70 | **1,084.90** | 0.1.34, 2026-12-31 |
+| Muse Glimmer GSQ-RCO-IQ3_XXS | 1,121.40 | 1,070.90 | **1,116.40** | 0.1.35, 2027-01-01 |
+| Muse Glimmer GSQ-RCO-IQ2_XS | 1,122.20 | 1,070.90 | **1,114.30** | 0.1.35, 2027-01-01 |
 
 ```
 node app/release/measure.mjs --reads --files qwen4-35b-iq4xs,qwen4-35b-q5km,nemochonk-gsq-iq3xxs,muse-glimmer-gsq-iq3xxs,muse-glimmer-gsq-iq2xs

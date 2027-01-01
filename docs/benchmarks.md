@@ -50,8 +50,8 @@ By file, on the RX 7900 GRE 16 GB beside a Ryzen 7 7800X3D and 32 GB of RAM:
 
 | File | Writes | Reads | Keyhole |
 |---|---:|---:|---|
-| **GSQ-RCO-IQ3_XXS**, 13 GB | **134** | **1,086** | 0.1.34 |
-| GSQ-RCO-IQ2_XS, 11 GB | **183** | **1,085** | 0.1.34 |
+| **GSQ-RCO-IQ3_XXS**, 13 GB | **189** | **1,116** | 0.1.35 |
+| GSQ-RCO-IQ2_XS, 11 GB | **257** | **1,114** | 0.1.35 |
 
 IQ2_XS writes another text in this test, one that the draft model guesses more easily: 6.3 tokens a pass for 4.6. A pass takes as long with either file.
 

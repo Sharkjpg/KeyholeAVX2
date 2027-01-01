@@ -40,7 +40,7 @@ Anthropic's API. Windows 11, and Linux ([docs/linux-app.md](docs/linux-app.md));
 | `results/cache/`, `models/` | Local inputs, outputs and model files. Not in git. |
 | `assets/banners/` | The project's banners: `keyhole/hero-banner-dark.svg` (the README's), and `keyhole/tiers-1280x640.png` (GitHub's link preview) and `tiers-1280x320.png` (the README's strip before it), drawn from `src/tiers.html` by `node assets/banners/keyhole/src/render.mjs`. |
 | `assets/diagrams/` | `architecture.svg`: one layer of Qwen4-35B-A3B, its two compute paths (the README's "How it works"). |
-| `assets/screenshots/` | The README's pictures of the app (`chat.png`, `engine.png`, `preview.png`, `start.png`, `models.png`): the real app against its scripted engine, which says the lines of a real session's log (`src/session.log`: counts and timings, made by `src/session.mjs`), paths put as stand-ins, drawn by `node assets/screenshots/src/capture.mjs`. |
+| `assets/screenshots/` | The README's pictures of the app (`chat.png`, `engine.png`, `preview.png`, `start.png`, `models.png`): the real app against its scripted engine, which says the lines of a real session's log (`src/session.log`: counts and timings, made by `src/session.mjs`), paths put as stand-ins, drawn by `node assets/screenshots/src/capture.mjs`. `terminal-*.png`: the app in a terminal, for [docs/terminal.md](docs/terminal.md); the chat and the engine's screen are of a real run of UD-IQ4_XS. |
 
 ## Read next, by task
 

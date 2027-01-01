@@ -1525,7 +1525,7 @@ nearer. unsloth measures against the model at full precision and on more text, a
 UD-IQ2_XXS ends at the load: "layer 0's experts' gate is IQ2_XXS and its up IQ2_XS, where the engine reads both in one packing". The one before it stays in the list. Not checked: the speeds of the three, whose experts have the
 packings they had, and any task.
 
-**The other seven of the eleven** (2027-01-01, from their headers at the same revision; none was downloaded whole). UD-IQ3_S and UD-Q6_K are in the list too, which had neither before:
+**The other seven of the eleven** (2027-01-01, from their headers at the same revision; UD-IQ3_S alone was downloaded whole). UD-IQ3_S and UD-Q6_K are in the list too, which had neither before:
 
 | file | bytes | SHA-256 | an expert's gate, up and down, by layers |
 |---|---|---|---|
@@ -1534,4 +1534,6 @@ packings they had, and any task.
 
 What the list says of their room is reckoned: 1,523,712 bytes of VRAM an expert of UD-IQ3_S in the mean, and some 6,900 of them on a card of 16 GB as the reference PC's loads leave it. On a Radeon Vega Frontier Edition release 0.1.33 held 7,404 of them, and wrote the Benchmark tab's reply at 55.8 tok/s and at 67.7 once the card was tuned; it read the long prompt at 139.8 and then
 233.6 ([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8280130138)). UD-Q6_K has run nowhere yet that we know of. UD-IQ2_XS, UD-IQ3_XXS and UD-Q8_K_XL have an expert's gate and up in one packing in every layer, as the engine needs, and are not in the list; UD-IQ1_S and UD-IQ1_M have them in two in 20 and in all 40 layers, as UD-IQ2_XXS in 32, and would not load.
-Not checked: these two files' gate, their distance from the 8-bit file and their speed on the reference PC.
+UD-IQ3_S on the RX 7900 GRE, with the commands of the three above: against its own reference the same most likely token at 46 of 46 positions, a KL of 6.7e-5 and 44 of 1,840 picks that differ, since the engine loads some of its tensors in Q8_0 as it does other low-bit files'; the hash `f9461418bdbed02c` at 1, 8, 16 and 46 positions a run. From the 8-bit file a KL of 1.90e-2 on code and 3.59e-2 on prose, the same most likely token at 235 and 244 of 249. In the Benchmark tab of release 0.1.34, with Faster reading, it wrote at 393.2 tok/s with 7,126 experts in VRAM, and read a tool's result at 1,559 tok/s and the long prompt at 3,013; other work ran on the PC meanwhile.
+
+Not checked: UD-Q6_K's gate, its distance from the 8-bit file and its speed.

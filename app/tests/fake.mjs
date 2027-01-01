@@ -159,7 +159,7 @@ export function pdfOf(words) {
 class Going {
     constructor({ nano, whole = null, drafts, tokens, written, batch, vram }) {
         const layers = nano ? 28 : 40, each = nano ? 512 : 256, shape = Array.from({ length: layers }, (_, l) => 1 + 0.13 * Math.sin(l * 0.42 + 0.6) + 0.07 * Math.sin(l * 1.3)), all = shape.reduce((a, b) => a + b);
-        this.hold = process.env.FAKE_RUN_HOLD === (written >= 100 ? "write" : batch < tokens ? "tool" : "long") ? "run" : process.env.FAKE_RUN_HOLD === "load" ? "load" : "";
+        this.hold = process.env.FAKE_RUN_HOLD === (written >= 100 ? "write" : batch < tokens ? "tool" : tokens > 2000 ? "long" : "prompt") ? "run" : process.env.FAKE_RUN_HOLD === "load" ? "load" : "";
         const upTo = l => Math.round(vram * shape.slice(0, l).reduce((a, b) => a + b, 0) / all);
         Object.assign(this, { nano, whole, drafts, tokens, written, batch, vram, layers, each, tells: process.env.KEYHOLE_PROGRESS === "1" && !process.env.FAKE_NO_PROGRESS });
         this.held = { vram: shape.map((_, l) => upTo(l + 1) - upTo(l)), ram: [] };

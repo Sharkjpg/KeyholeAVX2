@@ -844,9 +844,10 @@ try {
         const other = await begin({ listening: undefined, chats: path.join(home, "left", "chats") }), q = await page(other), held = !WINDOWS || fs.existsSync(engineExe()); // without a built engine there is no job on Windows
         await q.post("/api/allow", { all: true });
         const sent = () => fake.seen.at(-1).messages.at(-1).content, answers = port => new Promise(done => { const c = net.connect(port, "127.0.0.1", () => { c.destroy(); done(true); }).on("error", () => done(false)); });
-        const beats = name => `setInterval(() => require('fs').writeFileSync('${name}', String(Date.now())), 100);`, beating = name => Date.now() - +(fs.readFileSync(name, "utf8") || Date.now()) < 1500;
+        const beats = name => `setInterval(() => require('fs').writeFileSync('${name}', String(Date.now())), 100); setTimeout(() => process.exit(), 120000);`, // where there is no job to end them they end by themselves, long after this check
+             beating = name => Date.now() - +(fs.readFileSync(name, "utf8") || Date.now()) < 1500;
         fs.writeFileSync("serves.js", `${beats("child.txt").replace("setInterval", "if (process.argv[2]) setInterval")}
-            if (!process.argv[2]) { require("child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" }); require("http").createServer().listen(0, "127.0.0.1", function () { require("fs").writeFileSync("port.txt", String(this.address().port)); }); }`);
+            if (!process.argv[2]) { require("child_process").spawn(process.execPath, [__filename, "child"], { stdio: "ignore" }); require("http").createServer().listen(0, "127.0.0.1", function () { require("fs").writeFileSync("port.txt", String(this.address().port)); }); setTimeout(() => process.exit(), 120000); }`);
         fs.writeFileSync("runs.js", beats("runs.txt"));
         const mine = net.createServer().listen(0, "127.0.0.1"); // a server of the person's own, there since before the task
         await new Promise(resolve => mine.once("listening", resolve));

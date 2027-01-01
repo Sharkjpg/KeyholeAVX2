@@ -145,7 +145,7 @@ export const MODELS = [
             // As UD-Q6_K above: not run on the reference PC, its room reckoned from its header. A Vega Frontier Edition of 16 GB held 7,404 of its experts (issue #88).
             { id: "Qwen4-35B-A3B-UD-IQ3_S", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", low: true, quant: "experts IQ3_XXS to Q4_K by layer, the rest Q8_0 to Q4_K",
                 shards: ud("UD-IQ3_S", [18365120608, 11520258240], ["2a4b83f05d1f335012f9dc1368c8ddfc7ab409d4a00361c6fe8931e075be80bf", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),
-                modes: [EXACT("qwen4-35b-iq3s")], fit: { experts: N35, slot: 1716224, mean: 1523712, vram: 6900,
+                modes: [EXACT("qwen4-35b-iq3s")], fit: { experts: N35, slot: 1716224, mean: 1523712, vram: 6900, kl: 1.90e-2,
                     sizes: [[1716224, 16], [1470464, 16], [1265664, 8]] } },
             { id: "Qwen4-35B-A3B-UD-Q2_K_XL", folder: "Qwen4-35B-A3B-UD-GGUF", ...UNSLOTH_35, kind: "q35-4bit", low: true, quant: "experts IQ3_XXS, IQ3_S and IQ4_XS, the rest Q8_0, the shared expert Q5_K",
                 shards: anew(ud("UD-Q2_K_XL", [16161538144, 11520258240], ["ba1ed0ef5fb65487e798b3cda07960e525329a6de4f99370507962f0cf124e70", "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"]),

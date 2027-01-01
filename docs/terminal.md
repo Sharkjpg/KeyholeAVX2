@@ -1,7 +1,7 @@
 # Keyhole in a terminal
 
 `keyhole-cli` with no command, in a terminal, is the app itself drawn as text: the same models, chats, tools, permissions and settings as in the window ([app.md](app.md)), and the same engine. A chat begun in the window goes
-on here, and the other way round. It needs nothing beside what Keyhole brings, and works over SSH. The model works in the folder you start it in.
+on here, and the other way round. It needs nothing beside what Keyhole brings. It should work over SSH as well; that was not tried yet. The model works in the folder you start it in.
 
 ```
 cd ~/my-game
@@ -13,6 +13,8 @@ One Keyhole runs at a time, since one engine fits the graphics card: close the w
 There are four screens, named in the first line: Chat, Engine, Models and Log. Tab goes to the next, Shift+Tab to the one before, and Esc from any of them back to the chat. The last line names the keys of the screen you are on.
 
 ## Models
+
+![The Models screen: the name, the files with their speeds, the chosen one's effort and context, and the last chats](../assets/screenshots/terminal-models.png)
 
 Your files, the ones this PC would do best with, and your chats. ↑ and ↓ choose, Enter starts a model, downloads one that is not here (Enter again goes on with a paused one), or opens a chat. Beside the list stands what the chosen file writes and
 reads a second, as the Benchmark tab measured it on this PC, or else on the reference PC, which it then says; and what it takes of the graphics card and of RAM.
@@ -28,6 +30,8 @@ reads a second, as the Benchmark tab measured it on this PC, or else on the refe
 | `q` | leaves |
 
 ## Chat
+
+![A chat on a wide terminal: edits of a file in frames, and the engine's speed, memory, experts and loads beside them](../assets/screenshots/terminal-chat.png)
 
 What you said stands on a strip, what the model writes, changes and runs in frames of their own, and its small steps (thinking, a file read, a search) on one line together. On a terminal of 112 columns and 24 lines or more the engine's panels stand
 beside it: the speed as it writes, the memory, where the experts lie, and this PC's loads. On a smaller one the last line says the speed, the share of the context that is used and the engine's VRAM.
@@ -48,6 +52,8 @@ When the model wants to run a command, write a file, or read outside the folder,
 longer than the screen has to be scrolled to its end before it can be allowed, and no key counts in the first half second. What may be allowed, and what is never asked, is the app's ([app.md](app.md#what-it-may-do-what-it-asks-what-it-never-does)).
 
 ## Engine and Log
+
+![The Engine screen: the writing speed as a graph, the reply in figures, the loads, the experts, the memory and the log's last lines](../assets/screenshots/terminal-engine.png)
 
 Engine shows the writing speed of the last replies as a graph, the reply and the session in figures, the loads of the graphics card, the processor and the drive, the experts, the memory, and the engine's last lines. `x`, pressed twice, stops the engine.
 Log is the engine's whole log, as it is written; ↑ and ↓ go back through it, End comes to the newest.

@@ -56,8 +56,8 @@ and UD-Q6_K_XL's and UD-Q6_K's the 8-bit file's. What each holds where the model
 **unsloth's Dynamic v3.5.** On 28 December 2026 unsloth made eleven of its files anew with other calibration text, under the names they had. Of Keyhole's list UD-Q4_K_XL, UD-Q3_K_XL and UD-Q2_K_XL are
 those since; the speeds in the tables are of the files before them, whose experts have the same packings. Their distance from the 8-bit file is about what it was, and a file downloaded before runs as it did
 ([results/files.md](../results/files.md#unsloths-dynamic-v35-2027-01-01)). UD-IQ2_XXS stays the one before: the new one packs an expert's gate and up in two ways, which the engine does not read.
-UD-IQ3_S and UD-Q6_K came into the list with v3.5. Neither was run on the reference PC: their packings are all ones that other files here have, each exact to its file, and the room they take is reckoned from their headers. UD-IQ3_S ran on a Radeon Vega Frontier Edition of 16 GB as a file of one's own, and wrote at 67.7 tok/s once the card was tuned
-([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8280130138)); nobody has reported UD-Q6_K yet.
+UD-IQ3_S and UD-Q6_K came into the list with v3.5. UD-IQ3_S wrote the Benchmark tab's reply of 3,000 tokens at 393 tok/s on the reference PC, with Faster reading on, and on a Radeon Vega Frontier Edition of 16 GB at 67.7 once the card was tuned
+([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8280130138)). UD-Q6_K was not run on the reference PC: its packings are all ones that other files here have, each exact to its file, and the room it takes is reckoned from its header. Nobody has reported it yet.
 
 ## How the engine reads them
 
@@ -128,7 +128,7 @@ starts with; these are smaller, and further from the 8-bit file. The measurement
 | file | launcher word | the first part (the second), GB | the routed experts, GB | distance from the 8-bit file: mean KL on code, prose | written like for like, tok/s (against UD-IQ4_XS's 198) | against the lab's reference of the file as stored: picks of 1,840 that differ; KL |
 |---|---|---|---|---|---|---|
 | UD-Q3_K_XL (v3.5) | `qwen4-35b-q3kxl` | 19.4 (11.5) | 16.1 | 1.51e-2, 3.20e-2 | 194 (−2%) | every pick, KL −1.1e-9 |
-| UD-IQ3_S (v3.5) | `qwen4-35b-iq3s` | 18.4 (11.5) | 15.5 | not measured | not run on the reference PC | not checked |
+| UD-IQ3_S (v3.5) | `qwen4-35b-iq3s` | 18.4 (11.5) | 15.5 | 1.90e-2, 3.59e-2 | not measured so | 44; 6.7e-5 |
 | UD-Q2_K_XL (v3.5) | `qwen4-35b-q2kxl` | 16.2 (11.5) | 13.3 | 3.13e-2, 7.13e-2 | 204 (+3%) | every pick, KL −2.8e-9 |
 | UD-IQ2_XXS | `qwen4-35b-iq2xxs` | 11.9 (11.5) | 9.3 | 6.78e-2, 1.12e-1 | 222 (+12%) | 282; 6.2e-4 |
 | GSQ-RCO Q4_K_S (4.5 bits) | `qwen4-35b-gsq-q4ks` | 20.9 (21.8) | 16.9 | 1.55e-2, 3.66e-2 | 197 (0%) | 182; 2.3e-4 |
