@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "keyhole-engine"
-version = "0.1.35"
+version = "0.1.36"
 dependencies = [
  "ash",
  "image",

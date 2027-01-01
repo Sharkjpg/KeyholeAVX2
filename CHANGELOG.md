@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.36 (2027-01-01)
 
 ### The engine (`engine/`)
 
