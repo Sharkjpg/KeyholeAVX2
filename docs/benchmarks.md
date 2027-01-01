@@ -20,6 +20,7 @@ With UD-IQ4_XS, 32 GB, the app's default:
 | RX 6950 XT 16 GB | **181** | **928** | Ryzen 7 5700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
 | RX 6800 16 GB | **155** | **724** | Ryzen 7 5800X | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/75) |
 | Vega Frontier Edition 16 GB | **86** | **380** | Core i5-9600K | 16&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
+| Radeon 780M | **53** | **326** | Ryzen 7 8745H | 48&nbsp;GB | [0.1.34](https://github.com/iTroy0/Keyhole/issues/118) |
 | Radeon 890M | **47** | – | Ryzen AI 9 HX PRO 370 | 96&nbsp;GB | [0.1.18](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7823217281) |
 | Radeon 740M, UD-Q2_K_XL | **19** | **65** | Ryzen 5 220 | 32&nbsp;GB | [0.1.26](https://github.com/iTroy0/Keyhole/issues/37) |
 

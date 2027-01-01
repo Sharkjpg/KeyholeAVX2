@@ -77,7 +77,7 @@ at 210.8 tok/s and read at 1,096), shown over a [scripted conversation](assets/s
    seconds.
 
 Best with a 16 GB card, 32 GB of RAM and an NVMe SSD. It has run on the RX 9070 XT, RX 9070, RX 7900 XTX, RX 7900 XT, RX 7900 GRE,
-RX 7800 XT, RX 6950 XT, RX 6800, Vega Frontier Edition, RTX 4070, RTX 3090, and on the integrated Radeon 890M, 880M and 740M. From source: [docs/setup.md](docs/setup.md).
+RX 7800 XT, RX 6950 XT, RX 6800, Vega Frontier Edition, RTX 4070, RTX 3090, and on the integrated Radeon 890M, 880M, 780M and 740M. From source: [docs/setup.md](docs/setup.md).
 
 ### Linux
 

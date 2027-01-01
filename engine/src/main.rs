@@ -136,10 +136,8 @@ mod cli;
 
 /// An error ends the engine with its message on a line of its own, `error: ...`, and status 1.
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("error: {e}");
-        std::process::exit(1);
-    }
+    let failed = run().inspect_err(|e| eprintln!("error: {e}")).is_err();
+    keyhole_engine::gpu::stop::leave(failed as u8)
 }
 
 fn run() -> io::Result<()> {

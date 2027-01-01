@@ -52,6 +52,9 @@ export const present = (models, item, shard) => {
     const n = size(path.join(where(models, item), shard.name));
     return item.made ? n != null : n === shard.size || !!shard.older?.some(o => o.size === n);
 };
+/** Whether the file under a shard's name is another than the shard and than its earlier releases, by its size: a person's
+ *  own, or another program's. Nothing here writes over such a file or deletes it. */
+const foreign = (models, item, shard) => !present(models, item, shard) && size(path.join(where(models, item), shard.name)) !== undefined;
 /** A GET by node:http(s), its redirects followed, answered as fetch answers where a download reads it: `ok`, `status`,
  *  the headers (an object, by lower-case name) and the body, read as it comes. Not Node's fetch: on the project's PC its body came from Hugging Face's CDN at
  *  0.8 MB/s, whatever the request's headers, where this took 15.2 MB/s and curl 15.0 (a ranged request of 60 MB,
@@ -183,11 +186,18 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         }
     }
 
+    /** Refuses what would write over a file that is not the list's (`foreign`), or delete it. */
+    function spare(item) {
+        const s = item.shards.find(s => foreign(folder(), item, s));
+        if (s) throw refuse(409, `another file has the name ${s.name} in ${where(folder(), item)}, and Keyhole neither writes over it nor deletes it: move it or give it another name, or run it as it is with "Use own model"`);
+    }
+
     /** What the page shows: each item, whether its shards are here and whether one is an earlier release, how much of
      *  them came, and its job's state (a queued download with its place in the queue). A shard here that is one file with
      *  other items' shards (a hard link) names them (`with`), and one that is another program's file as well, that program's
      *  folder (`lent`); one not here whose bytes another item has here, which a download links to, names that item
-     *  (`link`), and one that another program has, its folder (`from`). */
+     *  (`link`), and one that another program has, its folder (`from`). Beside a file that is not the list's (`foreign`) no
+     *  shard counts as come: that is no download that waits to go on. */
     function view() {
         learn();
         return catalog.map(item => {
@@ -196,7 +206,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
                 return { name: s.name, size: s.size, here: there, older: olderShard(item, s) === true, part: size(at(item, s) + ".part") ?? 0,
                     with: there ? sharedWith(item, s) : [], lent: there ? others?.whose(s, at(item, s)) ?? "" : "", link, from: there || link || item.made ? "" : others?.of(s)?.by ?? "" };
             });
-            const whole = s => s.here && !s.older; // an earlier release comes again, as a shard not here does
+            const theirs = item.shards.some(s => foreign(folder(), item, s)), whole = s => s.here && !s.older && !theirs; // an earlier release comes again, as a shard not here does
             return { id: item.id, folder: where(folder(), item), here: shards.every(s => s.here), older: shards.some(s => s.older), size: item.shards.reduce((n, s) => n + s.size, 0),
                 got: shards.reduce((n, s) => n + (whole(s) ? s.size : s.part), 0), part: shards.reduce((n, s) => n + (whole(s) ? 0 : s.part), 0), shards,
                 job: job && { state: job.state, file: job.file, got: job.got, of: job.of, rate: job.rate, copy: !!job.copy, error: job.error, bad: job.bad, place: job.state === "queued" ? queue.indexOf(item.id) + 1 : 0 } };
@@ -248,7 +258,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         try { fs.linkSync(file, link); } catch { try { fs.symlinkSync(file, link, "file"); } catch { return false; } }
         try {
             await proven(job, shard, link, other);
-            named(link, target, shard);
+            named(link, item, shard);
         } finally {
             fs.rmSync(link, { force: true }); // the link's own name: gone already where it was given the shard's
         }
@@ -267,8 +277,10 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         const why = `${other.file} is not the ${shard.name} expected (its SHA-256 differs), so it was not used`;
         throw Object.assign(new Error(`${why}: start the download to fetch it`), { unfit: why });
     }
-    /** Gives a shard's checked bytes at `file` its name, over what stood there. */
-    function named(file, target, shard) {
+    /** Gives a shard's checked bytes at `file` its name, over an earlier release of it, and over nothing else that came there meanwhile. */
+    function named(file, item, shard) {
+        const target = at(item, shard);
+        spare(item);
         try { fs.renameSync(file, target); } catch (e) {
             throw new Error(`${shard.name} came whole, but could not take its name (${e.code ?? e.message}): stop whatever reads it, then start it again`);
         }
@@ -292,7 +304,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
             }
             await into(job, item, shard, part, other);
             await proven(job, shard, part, other);
-            named(part, target, shard);
+            named(part, item, shard);
             if (other) say(`models: ${shard.name} copied from ${other.file}`);
         } finally {
             job.copy = false;
@@ -390,6 +402,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
     /** A download under way: the room for it looked at again (others may have filled the drive meanwhile), then its
      *  missing shards and its earlier releases, one after another. */
     const begin = id => job(id, "download", "a download", async (j, it) => {
+        spare(it);
         room(it, []);
         j.updated = older(it);
         if (j.updated && running()) throw new Error("the engine may read this file: stop it first, then update it");
@@ -406,6 +419,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         if (underWay(j)) throw refuse(409, `${item.id} is being checked: stop the check first`);
         if (older(item) && running()) throw refuse(409, "the engine may read this file: stop it first, then update it");
         aloof(item);
+        spare(item);
         const now = current(), before = [now, ...queue].filter(Boolean).map(find);
         room(item, before);
         if (!now) return begin(id);
@@ -438,6 +452,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
         if (running()) throw refuse(409, "the engine may read this file: stop it first");
         if (underWay(j) || j?.state === "queued") throw refuse(409, "pause or cancel its download first");
         aloof(item);
+        spare(item);
         jobs.delete(id);
         for (const s of item.shards) for (const f of [at(item, s), at(item, s) + ".part", at(item, s) + ".link"]) fs.rmSync(f, { force: true });
         say(`models: ${item.id} deleted`);
@@ -445,13 +460,13 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
     }
     /** What a cancel deletes of a file: its shards' parts, and while the file is not whole, the shards that came whole
      *  (a file made on this PC keeps its shards; a shard linked from another file is only this file's name for it; an
-     *  earlier release whose update is cancelled stays). */
+     *  earlier release whose update is cancelled stays). Beside a file that is not the list's (`foreign`) the parts alone. */
     function drop(item) {
         aloof(item);
-        const whole = item.shards.every(s => here(item, s));
+        const keeps = item.made || item.shards.every(s => here(item, s)) || item.shards.some(s => foreign(folder(), item, s));
         for (const s of item.shards) {
             fs.rmSync(at(item, s) + ".part", { force: true });
-            if (!whole && !item.made) fs.rmSync(at(item, s), { force: true });
+            if (!keeps) fs.rmSync(at(item, s), { force: true });
         }
     }
     /** Takes a queued download out of the queue: nothing of it was under way. */

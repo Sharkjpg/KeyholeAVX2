@@ -16,7 +16,7 @@ Everything was measured from 30 December 2026 to 1 January 2027 on the reference
 - What the card has no room for costs little in an old part of the context, 3.7 ms a run for 8,192 positions, and much in the model itself, 31 ms a run for each GB ([the same place](#what-the-card-has-no-room-for)).
 - A conversation of 14,578 tokens is parked in 0.32 s and back in 0.12 ([parked and kept](#conversations-parked-and-kept)).
 - The model and its draft model are loaded in 6.7 to 8 s, as the drive reads that day ([the load](#the-load)).
-- One other card has run it, a Radeon Vega Frontier Edition, and wrote at 9.6 tok/s with release 0.1.34, for want of an instruction; the kernels for such a card came after that and wait for one ([what they do](#on-a-card-without-the-instruction-for-four-bytes)). In an emulator of an RX 9070 the model's kernels gave this card's bits ([cards that are not here](#on-radeon-cards-that-are-not-here)).
+- Three other cards have run it ([their runs](benchmarks.md#muse-glimmer-15-30b)). A Radeon 780M, which has the PC's RAM for its memory, writes at 26.8 tok/s with release 0.1.35, in 16 bits as this card does, and keeps as many of the draft model's guesses: 6.12 tokens a pass for 6.21. A Radeon Vega Frontier Edition writes at 26.4 tok/s with release 0.1.35, where it wrote at 9.6 with 0.1.34: its products go without an instruction that the chip lacks ([what they do](#on-a-card-without-the-instruction-for-four-bytes)). An RX 9070 wrote the same reply at 156.8 tok/s in exact mode, where this card writes at 134.7, and read its prompt of 1,354 tokens at 426 tok/s; each run ended in a crash after its last line, so that the Benchmark tab kept nothing of it ([issue #117](https://github.com/iTroy0/Keyhole/issues/117)). In an emulator of an RX 9070 the model's kernels gave this card's bits ([cards that are not here](#on-radeon-cards-that-are-not-here)).
 
 The Benchmark tab's test, in one sitting on 31 December (commit 20777252; [the commands](#written-replies)), in tokens a second:
 
@@ -354,7 +354,7 @@ Each new turn, of 100 to 280 tokens, was read in 0.3 to 0.8 s, and everything be
 
 ## On a card without the instruction for four bytes
 
-**Status:** Measured on the RX 7900 GRE with its instruction left out (`KEYHOLE_DOTS=0`), 1 January 2027, and counted for an RX 5700 by AMD's compiler. No card that needs it has run it yet.
+**Status:** Measured on the RX 7900 GRE with its instruction left out (`KEYHOLE_DOTS=0`), 1 January 2027, and counted for an RX 5700 by AMD's compiler. In release 0.1.35, with which a Radeon Vega Frontier Edition writes 2.75 times as fast as with 0.1.34 ([issue #88](https://github.com/iTroy0/Keyhole/issues/88)).
 
 A Radeon Vega Frontier Edition of 16 GB ran release 0.1.34 ([issue #88](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8267320006)). It wrote the Benchmark tab's reply at 9.6 tok/s and read its long prompt at 30.3, with the whole model in its memory: 399 ms for a written run, without the drafts. Its driver offers the product of four signed bytes with four,
 but the chip has no instruction for it, so the driver writes ordinary ones in its place, and the kernels are little else than that product. The RX 5000 chips have none either.
@@ -390,7 +390,19 @@ KEYHOLE_DOTS=0 $E kernels $MODEL DIR --lengths 8,32 --head $DRAFT               
 rga -s vk-spv-offline -c gfx1010 -a STATISTICS.csv --isa ISA.txt --comp DIR/kNUMBER.spv
 ```
 
-**Not checked:** any of it on a Vega or an RX 5000 card. A Vega's Windows driver has another compiler than the analyzer, so neither these counts nor this card's times say how fast it will be there.
+**On a card that needs it**: the Radeon Vega Frontier Edition of [issue #88](https://github.com/iTroy0/Keyhole/issues/88) (16 GB, driver 31.0.21927.6001, Core i5-9600K, 16 GB of RAM, Windows 10), by the Benchmark tab with each release, GSQ-RCO-IQ3_XXS, all 52 blocks in its memory, prompts in 8 bits but for the one before the reply:
+
+| | 0.1.34 | 0.1.35 |
+|---|---:|---:|
+| The reply of 3,000 tokens, tok/s | 9.6 | **26.4** |
+| Tokens a pass | 4.42 | 4.61 |
+| The code prompt, 1,354 tokens, tok/s | 31.1 | **61.0** |
+| Pieces of 300, tok/s | 30.0 | **60.0** |
+| 16,384 tokens, tok/s | 30.3 | **57.8** |
+
+A written run takes 139 ms there without the drafts, for 399 before, and the drafts 35. The graphics chip is still all that limits it.
+
+**Not checked:** an RX 5000 card.
 
 ## On Radeon cards that are not here
 

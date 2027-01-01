@@ -245,7 +245,7 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
         None => None,
         Some((head, g)) => Some(drafter(&mut *exec, &mut files, head, &g, &mut embed)?),
     };
-    Ok(Glimmer { shape: Arc::new(shape), sizes, exec, kernels, tables, plans: HashMap::new(), drafter, embed, handed: Default::default(), pictures: vec![], patch, turns, norm, pos: 0, most: 0, from: 0, back: None, wrote: vec![], weighs: None, reach: None, pace: super::pace::Pace::new(sizes.own), rounds: how.rounds })
+    Ok(Glimmer { shape: Arc::new(shape), sizes, exec: std::mem::ManuallyDrop::new(exec), kernels, tables, plans: HashMap::new(), drafter, embed, handed: Default::default(), pictures: vec![], patch, turns, norm, pos: 0, most: 0, from: 0, back: None, wrote: vec![], weighs: None, reach: None, pace: super::pace::Pace::new(sizes.own), rounds: how.rounds })
 }
 
 /// The draft model's weights into their places.

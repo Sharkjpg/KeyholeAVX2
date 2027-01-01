@@ -49,7 +49,7 @@ const row = (name, f) => at`| ${{ raw: name }} | **${whole(writes(f))}** | **${w
 const table = (section, word) => {
   const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: writes(files[word]), reads: files[word].long, version: files[word].version, faster: files[word].faster?.long, with: [files[word].faster?.version], plain: !files[word].faster } : c)).sort((a, b) => b.writes - a.writes);
   const report = (version, from) => (from ? `[${version}](https://github.com/iTroy0/Keyhole/${from})` : version);
-  const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${c.reads == null ? '–' : `**${whole(c.faster ?? c.reads)}**${c.plain ? '\\*' : ''}`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
+  const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${(c.faster ?? c.reads) == null ? '–' : `**${whole(c.faster ?? c.reads)}**${c.plain ? '\\*' : ''}`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
     + `${report(c.version, c.from)}${c.faster && (c.with[0] !== c.version || c.with[1] !== c.from) ? `, ${report(...c.with)}` : ''} |\n`);
   return { find: /(?<=\n\| Graphics card \|[^\n]*\n\|[-:|]+\|\n)(?:\|[^\n]*\n)+/g, now: rows.join(''), section, from: 'app/cards.json' };
 };

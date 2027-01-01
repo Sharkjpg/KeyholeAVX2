@@ -61,7 +61,7 @@ export function tuneCard(again) {
             put(words, "", "title");
             return put(words, "benchmark-words", "className");
         }
-        const file = fileOf(app, word()), t = tuneOf(st, word()), under = tuning(app), mine = !!job && job.file === file?.id, far = under ? progress(job) : null, end = mine && job.since !== seen ? ended(job) : null, own = !!pick?.own;
+        const file = fileOf(app, word()), t = tuneOf(st, word()), under = tuning(app), mine = !!job && job.file === file?.id, far = under ? progress(job) : null, end = mine && job.since !== seen ? ended(job) : null;
         if (end) told = job.since;
         const off = under || going || measuring || !!app.tune?.forgetting || !file || t?.covers === false, saved = !!t?.entry;
         // Re-check judges a tune that runs or that a driver's update left unverified; a checked entry runs as it is, and one that the engine's defaults
@@ -79,8 +79,8 @@ export function tuneCard(again) {
         results(t, app.pc?.gpu?.name).forEach(([name, got], i) => { put(rows[i].name, name); put(rows[i].got, got); });
         const [text, more] = !pick ? ["Choose a file to tune this card for."] : question === "forget" ? ["Forget this card's tune of this file? The defaults run from the engine's next start."]
             : question ? ["A reply is being written: the engine stops for the tune, and the reply with it."] : going ? ["The tune begins."]
-            : under ? [mine ? far.words : `A tune of ${job.file} is under way: this file waits for it.`] : said?.word === word() ? [said.text, said] : end ? [end.words, end]
-            : own ? ["A file of your own is not tuned here."] : [`${stateWords(t)}${t?.covers && running(app) ? " The engine stops for a tune and starts again after." : ""}`];
+            : under ? [mine ? far.words : `A tune of ${job.name} is under way: this file waits for it.`] : said?.word === word() ? [said.text, said] : end ? [end.words, end]
+            : [`${stateWords(t)}${t?.covers && running(app) ? " The engine stops for a tune and starts again after." : ""}`];
         put(words, text);
         put(words, more?.title ?? "", "title");
         put(words, `benchmark-words${more?.bad ? " bad" : ""}`, "className");

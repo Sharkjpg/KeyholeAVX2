@@ -316,6 +316,8 @@ pub mod stop {
     static WATCHED: Once = Once::new();
     static LISTENED: Once = Once::new();
     static BEFORE_END: std::sync::OnceLock<fn(bool)> = std::sync::OnceLock::new();
+    /// The first device opened, and every event made on it: what `watch` and `leave` release.
+    static OPENED: std::sync::OnceLock<(wgpu::Device, ash::Device, Arc<Mutex<Vec<vk::Event>>>)> = std::sync::OnceLock::new();
 
     #[cfg(windows)]
     #[repr(C)]
@@ -485,10 +487,24 @@ pub mod stop {
         let _ = BEFORE_END.set(f);
     }
 
+    /// Ends the process with `status` once its work is done and said. Where it opened a GPU, as a stop ends it: nothing of the
+    /// driver's is given back first. On an RX 9070 under Windows the engine ended every run of Muse Glimmer with an access violation
+    /// there, after its last line (issue #117), so that the app's Measure took the run for a failed one.
+    pub fn leave(status: u8) -> ! {
+        use std::io::Write;
+        let _ = (std::io::stdout().flush(), std::io::stderr().flush());
+        if let Some((device, raw, events)) = OPENED.get() {
+            release(device, raw, events);
+            unsafe { TerminateProcess(GetCurrentProcess(), status as u32) };
+        }
+        std::process::exit(status as i32)
+    }
+
     /// Starts the watcher, once a process: it waits for a stop to be asked, releases the GPU and
     /// ends the process.
     pub(super) fn watch(device: wgpu::Device, raw: ash::Device, events: Arc<Mutex<Vec<vk::Event>>>) {
         WATCHED.call_once(|| {
+            let _ = OPENED.set((device.clone(), raw.clone(), events.clone()));
             listen();
             let (on_panic, file) = ((device.clone(), raw.clone(), events.clone()), std::env::var_os("KEYHOLE_STOP").filter(|f| !f.is_empty()).map(std::path::PathBuf::from));
             let before = std::panic::take_hook();

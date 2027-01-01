@@ -7,7 +7,8 @@
 export const running = app => ["waiting", "starting", "loading", "ready"].includes(app.phase);
 /** Whether a tune is under way. */
 export const tuning = app => ["waiting", "running"].includes(app.tune?.job?.state);
-export const fileOf = (app, word) => (app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === word)) ?? null;
+/** The catalog's file that `word` starts; for one of one's own by its word on the Benchmark tab, "own:ID", what the host's tunes know it by (app/tune.mjs). */
+export const fileOf = (app, word) => (app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === word)) ?? ((app.bench?.files ?? []).some(f => f.own && f.word === word) ? { id: word } : null);
 const day = date => { const d = new Date(`${date}T12:00:00`); return Number.isNaN(+d) ? date : d.toLocaleDateString("en-GB", { day: "numeric", month: "long" }); };
 const pct = x => `${x >= 0 ? "+" : ""}${(100 * x).toFixed(1)}%`, count = n => Number(n ?? 0).toLocaleString("en-US");
 /** A sentence of the engine's, as it stands alone. */

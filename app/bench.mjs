@@ -86,6 +86,8 @@ const MEASURED = measured(Object.keys(REFERENCE.words));
 /** A file of one's own as a word of a measurement: "own:" and its id in the settings (`own`). */
 export const OWN_PREFIX = "own:";
 export const ownWord = p => `${OWN_PREFIX}${p.id}`;
+/** Those of one's own files that Measure and Tune take: Qwen4-35B-A3B's by their last check, whose model file is there. */
+export const ownOnes = owns => owns.filter(p => p.family === "Qwen4-35B-A3B" && !!p.model && fs.existsSync(p.model));
 
 /** Those whose files are in the models' folder `models`, as { word, file, reference, layers, experts }, or with its `blocks` in place of these two for a
  *  model without experts; then the files of one's own
@@ -94,7 +96,7 @@ export const ownWord = p => `${OWN_PREFIX}${p.id}`;
  *  start of it runs (app/engine/modes.mjs, `ownPlan`), and its report says that it does not compare with the table's. */
 export const measurable = (models, owns = []) => [
     ...MEASURED.filter(s => s.file.shards.every(sh => present(models, s.file, sh))).map(s => ({ word: s.word, file: s.file.id, reference: !!REFERENCE.words[s.word] })),
-    ...owns.filter(p => p.family === "Qwen4-35B-A3B" && !!p.model && fs.existsSync(p.model)).map(p => ({ word: ownWord(p), file: p.name, reference: false, own: true })),
+    ...ownOnes(owns).map(p => ({ word: ownWord(p), file: p.name, reference: false, own: true })),
 ].map(f => { const { layers, experts, blocks } = testOf(f.word); return { ...f, ...(blocks ? { blocks } : { layers, experts }) }; });
 
 /** The engine's arguments for a `run` of `prompt` writing `tokens`, from a start's (plan's) arguments for `serve`: the

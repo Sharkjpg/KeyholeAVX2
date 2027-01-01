@@ -88,7 +88,9 @@ trait Exec {
 pub struct Glimmer {
     shape: Arc<Shape>,
     sizes: Sizes,
-    exec: Box<dyn Exec>,
+    /// It lives as long as the program: dropped, it would take the kernels from under the commands recorded ahead (`card::Card`), which a
+    /// driver need not bear (`gpu::stop::leave`).
+    exec: std::mem::ManuallyDrop<Box<dyn Exec>>,
     kernels: Kernels,
     tables: Tables,
     plans: std::collections::HashMap<Kind, Arc<Plan>>,

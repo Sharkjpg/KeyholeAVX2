@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **Fixed: Measure of Muse Glimmer failed on an RX 9070 under Windows**, in 0.1.34 and 0.1.35. The engine did all the work, printed the result, and crashed only while it ended, in giving the driver back what it held; chatting was not affected, for a stop never gives anything back. Now every command of the engine ends like a stop.
+  The crash could not be made to happen on an RX 7900 GRE, and no RX 9000 card has run the mend yet. Found through @webFF723's report ([#117](https://github.com/iTroy0/Keyhole/issues/117)).
+
+### The app (`app/`)
+
+- **Tune for a file of your own.** The Benchmark tab's **Tune this card** takes the files under **Use own model** too, where they are Qwen4-35B-A3B's by their check, as `keyhole-cli tune` did already. Its state, Re-check, Forget and the report work as for the list's files. Asked for by @2spring ([#88](https://github.com/iTroy0/Keyhole/issues/88)).
+- **Fixed: a model file of your own could be replaced or deleted.** A file put into Keyhole's models folder under the name of one of its list, but of another size (another release of it, for example), was taken for a download that had been paused, where the file's second part lay beside it.
+  **Resume** then put the list's file in its place, and **Cancel** deleted it. Now Keyhole writes over no file there that it does not know and deletes none: **Download** says that another file has the name. All earlier versions do this; with them, keep your own files in another folder. Found by @2spring
+  ([#88](https://github.com/iTroy0/Keyhole/issues/88)).
+
 ## 0.1.35 (2027-01-01)
 
 ### The engine (`engine/`)

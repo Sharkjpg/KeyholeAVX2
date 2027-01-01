@@ -191,6 +191,29 @@ try {
     assert.deepStrictEqual(fs.readdirSync(dir), []);
     await d.start("m");
 
+    // 4b. A person's own file under a shard's name, of another size, beside the file's other shard: no download that waits, and nothing writes
+    // over it or deletes it: no download, cancel or delete, nor a download under way when it was put there, which goes on once it is gone.
+    {
+        const own = Buffer.from("a person's own file"), put = () => fs.writeFileSync(path.join(dir, "a.gguf"), own), both = () => [fs.readFileSync(path.join(dir, "a.gguf")).equals(own), fs.existsSync(path.join(dir, "mmproj-a.gguf"))];
+        put();
+        assert.deepStrictEqual([state().here, state().got, state().part], [false, 0, 0]);
+        for (const step of ["start", "remove"]) assert.throws(() => d[step]("m"), e => e.status === 409 && /^another file has the name a\.gguf in /.test(e.message), step);
+        d.cancel("m");
+        assert.deepStrictEqual(both(), [true, true]);
+        fs.rmSync(path.join(dir, "a.gguf"));
+        slow = 20;
+        const late = d.start("m");
+        await until(() => state().job?.state === "downloading", "the download");
+        put();
+        slow = 0;
+        await late;
+        assert.deepStrictEqual([state().job.state, /^another file has the name a\.gguf in /.test(state().job.error), ...both()], ["error", true, true, true]);
+        [asked.length] = [0];
+        fs.rmSync(path.join(dir, "a.gguf"));
+        await d.start("m");
+        assert.deepStrictEqual([state().here, asked], [true, []]);
+    }
+
     // 5. One download at a time: a file asked for while another downloads is queued, and comes after it, its shared
     // shard linked to the first's, not fetched; one that leaves the queue (a pause) does not come. A download the drive
     // has no room for is refused at once, counting what is still to come of the downloads before it.

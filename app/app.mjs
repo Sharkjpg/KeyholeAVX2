@@ -467,7 +467,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // would take it, from `engine inspect`, for the Start page and the Benchmark tab. Its shapes are of exact mode's kernels:
     // it runs without Faster reading, whose kernels are others.
     const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
-    const tunes = tuner({ root: repo, engine, folder: modelsFolder, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
+    const tunes = tuner({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || bench.busy() });
     let closing = false; // the host's end: a tune stopped then does not start the engine again
     // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and
@@ -566,7 +566,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         try {
             const said = await inspect(engine, files);
             const family = Object.hasOwn(FAMILIES, said.family) ? said.family : "", now = settings.get().own, at = now.findIndex(p => p.id === id && JSON.stringify(ownFiles(p, false)) === JSON.stringify(files));
-            if (at >= 0 && now[at].family !== family) try { settings.set({ own: now.map((p, i) => (i === at ? { ...p, family } : p)) }); } catch {}
+            if (at >= 0 && now[at].family !== family) try { settings.set({ own: now.map((p, i) => (i === at ? { ...p, family } : p)) }); tunes.look(); } catch {}
             hooks.say(`app: the engine checked a model's files: ${said.ok ? "it would start" : "it would not start"}${family ? `, ${family}` : ""}, ${said.errors.length} errors, ${said.warnings.length} warnings`);
             return said;
         } finally { checking = null; tell(); }
@@ -886,6 +886,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 const next = { ...p, id, family: same ? old.family : "" }; // other files: the family is the next check's to say
                 const set = settings.set({ own: old ? now.map(q => (q.id === id ? next : q)) : [...now, next], ownId: id });
                 hooks.settings?.(set);
+                if (old && !same) tunes.look();
                 tell();
                 return { id, settings: set };
             },
@@ -893,6 +894,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 const id = ownOf(String(b.id ?? "")).id, s = settings.get();
                 const set = settings.set({ own: s.own.filter(p => p.id !== id), ...(s.ownId === id && { ownId: "" }) });
                 hooks.settings?.(set);
+                tunes.look();
                 tell();
                 return { settings: set };
             },

@@ -134,6 +134,7 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | RX 9070 XT 16 GB (Mesa 26.3.2), Ryzen 9 5900X, 31 GB of DDR4, Linux | 0.1.20, UD-IQ4_XS | **274.1** | 4.22 | **899.1** | **1,162.5** | – | 6,652 | [issue #24](https://github.com/iTroy0/Keyhole/issues/24) |
 | Radeon 890M, integrated in a Ryzen AI 9 HX PRO 370, 62 GB of RAM (the GPU up to 42 GB of it), Linux | 0.1.22, UD-IQ2_XXS, the card's own tune | **73.1** | 4.87 | **281.9** | **254.4** | **262.4** | 10,240 | [issue #17](https://github.com/iTroy0/Keyhole/issues/17#issuecomment-7915450344) |
 | Radeon 890M, integrated in a Ryzen AI 9 HX PRO 370, one 48 GB module of RAM (16 GB of it set aside for the GPU), Linux | 0.1.22, UD-IQ2_XXS, the card's own tune | **40.8** | 4.87 | **205.2** | **194.7** | **178.7** | 10,240 | [issue #28](https://github.com/iTroy0/Keyhole/issues/28) |
+| Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.34, UD-IQ4_XS, the card's own tune, read with Faster reading | **53.4** | 4.21 | **376.1** | **229.6** | **326.4** | 10,240 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
 | RX 7900 XTX 24 GB (driver 32.0.32031.5009), Ryzen 9 7950X, 64 GB of RAM | 0.1.24, UD-Q4_K_XL | **352.1** | 4.74 | **902.4** | **1,582.2** | **2,474.1** | 8,663 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29) |
 | The same PC | 0.1.24, UD-IQ4_XS | **389.7** | 4.38 | **2,799.6** | **1,868.1** | **2,769.8** | 10,240 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8003180165) |
 | The same PC | 0.1.27, UD-IQ4_XS | **418.8** | 4.38 | **2,988.7** | **1,962.1** | **2,989.1** | 10,240 | [issue #29](https://github.com/iTroy0/Keyhole/issues/29#issuecomment-8074948712) |
@@ -400,7 +401,14 @@ reply the share of the picks that came from VRAM, RAM and the drive, and the mil
 
 ## Muse Glimmer 1.5 30B
 
-Its two files in the same test on the reference PC, with the commands, are in [glimmer.md](glimmer.md#what-holds-now). Nobody else has sent a run yet.
+Its two files in the same test on the reference PC, with the commands, are in [glimmer.md](glimmer.md#what-holds-now). Other PCs, by the app's Benchmark tab:
+
+| PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Blocks in VRAM | Record |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.35, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **26.8** | 6.12 | **166.9** | **132.1** | **172.9** | 52 of 52 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
+| Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.35, GSQ-RCO-IQ3_XXS, prompts read in 8 bits | **26.4** | 4.61 | **61.0** | **60.0** | **57.8** | 52 of 52 | [issue #88](https://github.com/iTroy0/Keyhole/issues/88) |
+
+The Radeon 780M takes 182 ms for a written run without the drafts, in which it reads the model's 13 GB once from the PC's RAM: some 70 GB a second, near all that such RAM gives. The Vega is limited by its chip ([why, and how it was before](glimmer.md#on-a-card-without-the-instruction-for-four-bytes)).
 
 ## How to repeat one
 

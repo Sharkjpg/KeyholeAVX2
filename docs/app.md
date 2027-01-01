@@ -327,7 +327,9 @@ the model would go without one, a line that says what that costs, with **Downloa
 
 The folder the files go to is beside the title, with **Change folder…** (the setting **Model files**). A download takes
 each missing shard from the file's repository at the revision Keyhole pins (`app/models/catalog.mjs`) into `NAME.part`;
-**Pause** keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file. A shard is checked
+**Pause** keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file. A file of your own
+in that folder under the name of one of the list, known by its size, is neither written over nor deleted: **Download** says that
+another file has the name, and **Use own model** runs yours as it is. A shard is checked
 by its SHA-256 before it takes its name: one that differs is deleted and never used. A shard whose bytes another file
 already has here (two files' second parts that are one n-gram table, such as UD-Q4_K_M's and UD-IQ4_XS's, or each of
 Swift-Qwen4-35B-A3B's files and unsloth's of the same packing) is a hard link to it, not fetched again, whichever of the two came first;
@@ -546,7 +548,8 @@ file chosen, **Tune**, **Re-check** (the verdict alone on the saved tune, offere
 unverified) and **Forget** (asked first: the defaults run from the engine's next start). Under them, whose kernel shapes run (this card's own, its
 family's built-in ones, the defaults), and what the tune gained in writing and in reading, with "left as built" for a gain too small to
 keep; then a sentence: when the card was tuned and with which driver, when it was checked and the defaults found best, that the driver
-changed since and the defaults run until a Re-check, or that it is not tuned yet. The Start page has one small line under
+changed since and the defaults run until a Re-check, or that it is not tuned yet. A file of one's own (**Use own model**) that is
+Qwen4-35B-A3B's by its last check is tuned like the list's. The Start page has one small line under
 the file chosen, for every card a tune covers: the link **Tune for this card**, which opens the tab at that card, and the state in a few
 words, marked where a tune can matter. No window pops up, and a tune starts from the tab's card only. While another file's
 tune is under way, the card says so and its buttons wait.
