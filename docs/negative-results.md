@@ -623,6 +623,20 @@ One line an area; every entry is below, in the order listed. Overturned ones are
   thread before `hurry` rose from 12,343/12,320 to 19,559/19,547 (+58.6%). Reverted `READERS` to 8 so
   decode does not regress; depth 16 would only help if confined to prompt reads where urgent waits do not
   compete with read-ahead. Not checked on the reference PC's NVMe.
+- **Disabling Btrfs `compress=zstd:1` via `chattr +C` NOCOW for `O_DIRECT` throughput on NemoChonk-Nano**
+  (measured, 2027-01-01, Linux, `CT2000P3PSSD8` DRAM-less QLC, Btrfs `compress=zstd:1`,
+  `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_S.gguf`, 31.71 GiB, `ssdprobe` ABBA `--secs 4`).
+  An initial comparison against the original file (12,774 extents, 11,778 encoded zstd, 1.44 GiB) showed
+  3.10 -> 4.10 GB/s and 4 KB latency 139 -> 59 us, but that gap was a pSLC vs QLC confounder on the drive:
+  inside `Qwen3.8-Flash-Next-IQ4_NL-00002-of-00002.gguf` (619 extents, only 1 encoded, `m` flag),
+  0.5 GB `lat` windows alternated between 139 us (at 37.9 and 73.8 GB) and 59 us (at 55.8 and 91.7 GB).
+  Controlled with two freshly written copies in the same settled pSLC state, `COW-FRESH` (`compress=zstd:1`,
+  11,936 extents, 11,718 encoded / 1.43 GiB) and `NOCOW-FRESH` (`chattr +C`, 27 extents, 0 encoded) matched
+  on throughput: `raw8` 3.97/4.04 vs 3.98/4.01 GB/s, `raw16` 4.11/4.12 vs 4.07/4.07 GB/s, `lat` 60 us (57/65)
+  vs 59 us (56/64). The only real cost of `zstd:1` on this mostly incompressible file (95.5% unencoded) was
+  +29% kernel CPU (`stime` 1.20 s vs 0.93 s via `resource.getrusage`). Note also for future SSD benchmarks
+  on this drive: immediately after a 32 GiB copy, background SLC folding/GC spikes 4 KB `p90` latency from
+  64 us to 2.2 to 3.5 ms and drags `raw8` down to 0.94 to 2.59 GB/s for roughly 1 to 2 minutes.
 - **Streaming `gate`+`up` ahead of `down` on arriving SSD experts (`KEYHOLE_STREAM_SSD=2`)** (measured, 2026-12-31,
   Linux, `CT2000P3PSSD8` / Btrfs, RX 7900 GRE / RADV, `power_dpm_force_performance_level=auto`, Flash-Next IQ4_NL,
   `--vram-gb 6.0 --tokens 128`, exact mode, bit-identical). Computing `gate` and `up` as soon as both matrices
