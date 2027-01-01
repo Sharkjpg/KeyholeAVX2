@@ -185,11 +185,10 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     contextsOf[OWN] = ownContexts["Qwen4-35B-A3B"];
     let checking = null;
     let claudeAt = "", terminal = null; // Claude Code's command, if this PC has one, and its terminal while it is open
-    // The engine's log, once a second while it runs: this engine's load (its own line of what went where), and its
-    // last lines (counts and seconds, as the engine writes them). The last load under each mode and context is kept
-    // beside the settings, so that the start screen shows this PC's own figures after its first start.
+    // The engine's log: fed by host/start.mjs's single incremental poll (`onLog`) when running inside the host, so the
+    // log is read once instead of twice. Falls back to the 1 s tail poll only when nothing has fed `onLog`.
     const kept = loadsFile(settings.file);
-    let loads = loadsKept(settings.file), load = null, tail = [], size = -1;
+    let loads = loadsKept(settings.file), load = null, tail = [], size = -1, fed = false;
     /** The load of the engine that runs, kept as this PC's last one of its file and context; what the one before had proven of the card stays (`works`). */
     function keep(now) {
         const key = `${ran.mode} ${ran.context}`, faster = now.faster ?? loads[key]?.faster;
@@ -200,8 +199,30 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     /** Whether a long prompt of the start `word` has been read with Faster reading on this PC, by this release, whose kernels may be new, and with the card's driver of now
      *  (engine/faster.mjs): an engine that ends later ends of something else. */
     const borne = () => `${VERSION}, driver ${pc?.gpu?.driver || "unknown"}`, works = word => Object.entries(loads).some(([key, l]) => key.startsWith(`${word} `) && l.faster === borne());
+    function takeLog(lines, seen = null) {
+        let changed = false;
+        if (!load && ran && seen) {
+            keep({ ...seen, when: Date.now() });
+            // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
+            if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
+            watchLoads(); // and, twice a second from now on, the loads it puts on the GPU, the CPU and the drive
+            changed = true;
+        }
+        if (load && ran && !works(ran.mode) && used && asksFaster(JSON.parse(used).env) && proven(lines)) {
+            keep({ ...load, faster: borne() });
+            changed = true;
+        }
+        return changed;
+    }
+    const onLog = (text, seen = null) => {
+        fed = true;
+        const lines = text.split(/\r?\n/).filter(line => line.trim()).map(line => line.slice(0, 300));
+        if (lines.length) tail = [...tail, ...lines].slice(-14);
+        if (takeLog(lines, seen)) tell();
+        else if (lines.length) hooks.emit({ type: "tail", tail });
+    };
     const watching = setInterval(() => {
-        if (!winpid && phase !== "ended") return;
+        if (fed || (!winpid && phase !== "ended")) return;
         const now = fs.statSync(log, { throwIfNoEntry: false })?.size ?? 0;
         if (now === size) return;
         size = now;
@@ -209,17 +230,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         try { const fd = fs.openSync(log, "r"), bytes = Buffer.alloc(Math.min(now, 16384)); fs.readSync(fd, bytes, 0, bytes.length, now - bytes.length); fs.closeSync(fd); text = bytes.toString("utf8"); } catch { return; }
         const lines = text.split(/\r?\n/).filter(line => line.trim());
         tail = lines.slice(-14).map(line => line.slice(0, 300));
-        if (!load && ran) {
-            const seen = loadOf(lines); // engine/load.mjs: the lines of the load, the drive's among them
-            if (seen) {
-                keep({ ...seen, when: Date.now() });
-                // The look's line of the model's file follows this load at once; the rest of the look stays as it was.
-                if (seen.drive && checked?.lines) checked = { ...checked, lines: withDrive(checked.lines) };
-                watchLoads(); // and, twice a second from now on, the loads it puts on the GPU, the CPU and the drive
-            }
-        }
-        if (load && !works(ran.mode) && used && asksFaster(JSON.parse(used).env) && proven(lines)) keep({ ...load, faster: borne() });
-        tell();
+        if (takeLog(lines, loadOf(lines))) tell();
+        else hooks.emit({ type: "tail", tail });
     }, 1000);
     watching.unref();
     // This PC's parts (pc.mjs), read once, for the panels.
@@ -577,7 +589,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         settings.set({ mode: choice.mode, effort: choice.effort, effortFor: choice.effortFor, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
         hooks.move(choice.folder);
         hooks.effort(choice.thinks);
-        [phase, ran, why, holder, said, winpid, since, load, tail, size, usage, advised] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, null, null];
+        [phase, ran, why, holder, said, winpid, since, load, tail, size, fed, usage, advised] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, false, null, null];
         const gone = () => mine !== attempt || mine.abort.signal.aborted;
         tell(); // the page hears of the start before its answer comes back
         // This PC's defaults for the file (fit.mjs): the context where the choice is "auto", the RAM to lock where no setting
@@ -747,6 +759,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             if (terminal) { hooks.say("app: the window is closed; the engine stays until Claude Code's terminal is closed"); await new Promise(resolve => closed.push(resolve)); }
             return stop();
         },
+        onLog,
         routes: {
             "POST /api/app/check": () => { look(); tunes.look(); return {}; }, // this PC looked at again, each file's tune with it
             // The logs, opened on this PC: the engine's (results/cache/code.log), the last run's that did not close, or the

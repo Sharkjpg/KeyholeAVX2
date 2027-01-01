@@ -120,7 +120,8 @@ export async function start(opts) {
     const whenEnded = new Promise(resolve => (ended = resolve));
     const tell = pageEvents(h), chats = chatFiles(h, tell), mcp = mcpLink(h, tell), link = engineLink(h);
     // What the engine's log says goes into the conversation whose turn it is too (chat-log.mjs), where there is a log.
-    const keep = opts.log ? chatLog(h, chats) : null, readLog = () => reader(opts.log, opts.effort, keep?.take);
+    // The same incremental poll feeds app.mjs's tail and load so the log file is read once instead of twice.
+    const keep = opts.log ? chatLog(h, chats) : null, readLog = () => reader(opts.log, opts.effort, text => { keep?.take(text); h.app?.onLog?.(text, h.status?.view().load ?? null); });
     h.status = readLog();
     // Background commands (jobs.mjs): each one's row on the page and in its conversation follows how it stands.
     h.jobs = jobs({ folder: path.join(path.dirname(opts.chats), "jobs"), update(job, view) {
