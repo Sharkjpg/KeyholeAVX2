@@ -503,6 +503,36 @@ impl Store {
         self.pending[self.slot_of[id as usize] as usize] == 0
     }
 
+    /// Starts reading `ids` at the front of the line without changing `now` or `worth`,
+    /// keeping every expert currently in `keep` pinned so none can be evicted. Returns how
+    /// many new reads were queued.
+    pub fn peek_front(&mut self, ids: &[u32], keep: &[u32]) -> io::Result<usize> {
+        while self.finish(false)? {}
+        let mut pinned_prev = Vec::with_capacity(keep.len());
+        for &k in keep {
+            let s = self.slot_of[k as usize];
+            if s != NONE && !self.pinned[s as usize] {
+                self.pinned[s as usize] = true;
+                pinned_prev.push(s as usize);
+            }
+        }
+        let mut started = 0;
+        let res = (|| -> io::Result<()> {
+            for &id in ids {
+                if self.slot_of[id as usize] == NONE {
+                    self.fill(id, false, None, 0.0)?;
+                    started += 1;
+                }
+            }
+            Ok(())
+        })();
+        for s in pinned_prev {
+            self.pinned[s] = false;
+        }
+        res?;
+        Ok(started)
+    }
+
     /// Starts reading these experts into RAM unless they are there or on their way, and
     /// returns at once. Each takes the place of the expert unused the longest (or least worthy).
     pub fn prefetch(&mut self, ids: &[u32]) -> io::Result<()> {

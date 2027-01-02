@@ -578,6 +578,25 @@ impl CpuSplit<'_> {
         // asked for all of them; every position's picks; the halves' h′, for the trace.
         let (mut ids, mut asked, mut all_picks, mut rows) = (Vec::<u32>::new(), false, Vec::<u32>::with_capacity(count * 3 * used), Vec::<u32>::new());
         let (mut in_vram, mut read, mut fetched, mut computed) = (0, 0, 0, 0);
+        let wavefront = !self.no_wait && {
+            static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *ON.get_or_init(|| std::env::var("KEYHOLE_WAVEFRONT").is_ok_and(|v| v != "0"))
+        };
+        let peek_missing = |store: &Store, slot: &[u32], x_back: *const u8, p_from: usize, p_n: usize, p_l: usize| -> Vec<u32> {
+            // Safety: caller checked the GPU event signalling these picks are written.
+            let back = unsafe { std::slice::from_raw_parts(x_back.add(p_from * stride + p_n * d * 4), p_n * 12 * used) };
+            let picks: Vec<u32> = back.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
+            let mut out = vec![];
+            for row in picks.chunks(3 * used) {
+                for &e in row[..used].iter().take_while(|&&e| e != NONE) {
+                    let id = (p_l * experts + e as usize) as u32;
+                    if slot[id as usize] == NONE && !store.holds(id) && !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+            }
+            out
+        };
         for (half, (from, to)) in [(0, h), (h, count)].into_iter().enumerate() {
             let (n, [to_cpu, to_gpu]) = (to - from, events[half]);
             let (t0, late_for_it) = (Instant::now(), half == 0 && self.times.is_some() && self.gpu.is_set(to_cpu));
@@ -698,7 +717,43 @@ impl CpuSplit<'_> {
             let t2 = Instant::now();
             cpu::experts_many(&self.store, &groups[0], &x, &mut self.many[0]);
             let t3 = Instant::now();
-            self.store.wait(&rest).map_err(&release)?; // it starts no read: what the store gave stays valid
+            if wavefront && !rest.is_empty() {
+                // While waiting for this half's SSD reads, peek the next half-layer's picks as
+                // soon as the GPU writes them and submit its exact SSD misses into the queue.
+                let next = match half {
+                    0 if !asked => Some((events[1][0], h, count - h, l)),
+                    1 if l + 1 < layers => Some((self.events[l + 1][0], 0, h, l + 1)),
+                    _ => None,
+                };
+                let mut peeked = next.is_none();
+                let keep: Vec<u32> = own.iter().copied().filter(|&id| self.store.holds(id)).collect();
+                while rest.iter().any(|&id| !self.store.arrived(id)) {
+                    if !peeked {
+                        if let Some((ev, p_from, p_n, p_l)) = next {
+                            if self.gpu.is_set(ev) {
+                                let miss = peek_missing(self.store, self.slot, self.x_back, p_from, p_n, p_l);
+                                if !miss.is_empty() {
+                                    self.store.peek_front(&miss, &keep).map_err(&release)?;
+                                }
+                                peeked = true;
+                            }
+                        }
+                    }
+                    self.store.wait_on(&rest).map_err(&release)?;
+                }
+                if !peeked {
+                    if let Some((ev, p_from, p_n, p_l)) = next {
+                        if self.gpu.is_set(ev) {
+                            let miss = peek_missing(self.store, self.slot, self.x_back, p_from, p_n, p_l);
+                            if !miss.is_empty() {
+                                self.store.peek_front(&miss, &keep).map_err(&release)?;
+                            }
+                        }
+                    }
+                }
+            } else {
+                self.store.wait(&rest).map_err(&release)?; // it starts no read: what the store gave stays valid
+            }
             let t4 = Instant::now();
             cpu::experts_many(&self.store, &groups[1], &x, &mut self.many[1]);
             let t5 = Instant::now();
