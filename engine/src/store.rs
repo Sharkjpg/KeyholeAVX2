@@ -104,7 +104,7 @@ mod experts_tests;
 
 pub use copy::mix;
 use copy::{ns, smaller, Copy, Form, Mix, Read};
-use readers::{Page, Readers};
+use readers::Readers;
 use crate::cpu::Act;
 use crate::gguf;
 use crate::kquant_kernels::Layout;
@@ -114,7 +114,7 @@ use crate::tiers::Worth;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 #[cfg(windows)]
-use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -440,7 +440,6 @@ impl Holder {
 
 pub struct Store {
     readers: Readers,
-    small: File, // the first file, unbuffered, for `read`
     offsets: [Vec<u64>; 3], // file offset of each layer's gate, up and down tensor
     files: Vec<[usize; 3]>, // [layer] the file each of them is in, by its place in `Experts::files`
     parts: Range<usize>,    // the matrices an expert has: 0..3, or 1..3 without a gate
@@ -611,7 +610,8 @@ impl Experts {
         // A qwen4exp file that holds its head (Qwen4-35B-A3B's, docs/qwen4-35b.md) counts its drafting block among
         // its blocks: not a layer of the model.
         let drafting = g.ints.get("qwen4exp.nextn_predict_layers").map_or(0, |&n| n as usize);
-        let layers = layers.checked_sub(drafting).filter(|&l| l > 0).ok_or_else(|| bad(format!("{layers} blocks, of which {drafting} drafting layers")))?;
+        // (And a damaged header may state any count: no more than the file has tensors, or the lists below fill the memory.)
+        let layers = layers.checked_sub(drafting).filter(|l| (1..=g.tensors.len()).contains(l)).ok_or_else(|| bad(format!("{layers} blocks, of which {drafting} drafting layers, and {} tensors", g.tensors.len())))?;
         let tensor = |l: usize, part: &str, what: &str| {
             let name = format!("blk.{l}.ffn_{part}_exps.{what}");
             g.tensors.get(&name).ok_or_else(|| bad(format!("the model file has no tensor {name}")))
@@ -848,7 +848,6 @@ impl Store {
         let file_bytes = files.iter().map(|file| Ok(std::fs::metadata(file)?.len())).sum::<io::Result<u64>>()?;
         Ok(Store {
             readers: Readers::new(&files, mix.as_ref().map(|m| m.path.as_path()), format, t0)?,
-            small: open_unbuffered(&files[0])?,
             offsets: [0, 1, 2].map(|p| places.iter().map(|l| l[p].map_or(0, |place| place.offset)).collect()),
             files: places.iter().map(|l| l.map(|place| place.map_or(0, |place| place.file))).collect(),
             parts,
@@ -1101,21 +1100,6 @@ impl Store {
             (at - skew as u64, (skew + m.stored).div_ceil(PAGE) * PAGE, skew, skew + m.stored)
         });
         Read { file: self.files[l][part], offset: at - skew as u64, len: (skew + stored).div_ceil(PAGE) * PAGE, skew, need: skew + stored, to, slot, part, form, queued: ns(self.t0), kind: 0, other, hold: self.unlocked(slot as usize, part) }
-    }
-
-    /// `out.len()` bytes at `offset` of the model file that holds the experts, the first of them if
-    /// there are more, read unbuffered (see the top of this file).
-    pub fn read(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
-        let skew = (offset % PAGE as u64) as usize;
-        let mut pages: Vec<Page> = (0..(skew + out.len()).div_ceil(PAGE)).map(|_| Page([0; PAGE])).collect();
-        // Safety: the pages are one allocation of plain bytes, aligned as unbuffered reads need.
-        let bytes = unsafe { std::slice::from_raw_parts_mut(pages.as_mut_ptr() as *mut u8, pages.len() * PAGE) };
-        let n = self.small.seek_read(bytes, offset - skew as u64)?;
-        if n < skew + out.len() {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("{n} bytes at {offset}")));
-        }
-        out.copy_from_slice(&bytes[skew..][..out.len()]);
-        Ok(())
     }
 
     /// One matrix (0 gate, 1 up, 2 down) of an expert that `get` has put in RAM, packed as in

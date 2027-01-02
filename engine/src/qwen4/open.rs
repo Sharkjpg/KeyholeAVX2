@@ -746,7 +746,9 @@ impl Qwen4 {
         let attend_class = class_source.clone().map(|source| make("attention", source));
         // KEYHOLE_KVRAM (kvram.rs): the cache's kernels, from the attention's own sources.
         let kv_slots = super::kvram::asked(ctx);
-        super::kvram::long_check(&gpu.device.limits(), ctx, blocks, kv_slots, kv * dim * if kv16 { 2 } else { 4 })?; // past 262,144 positions: what grows with the context fits the card
+        let key_width = kv * dim * if kv16 { 2 } else { 4 }; // bytes of a position's keys in a layer
+        super::kvram::long_check(&gpu.device.limits(), ctx, blocks, kv_slots, key_width)?; // past 262,144 positions: what grows with the context fits the card
+        binds(&gpu.device.limits(), ctx, batch_max.clamp(1, ctx), key_width, head.is_some() || kv_slots.is_none())?;
         let kv_kernels = kv_slots.map(|slots| {
             let sources = [prep_source.clone(), scores_source[0].clone(), attend_source.clone(), class_source[0].clone(), group_source.clone()];
             super::kvram::Kernels::make(&mut make, sources, [attend_scores[0], attend, attend_class[0], attend_group], blocks, ctx, slots, 4 * kv * dim * if kv16 { 2 } else { 4 } / 16)
@@ -775,6 +777,10 @@ impl Qwen4 {
         let asked = std::env::var("KEYHOLE_LEND").ok().and_then(|n| n.parse::<usize>().ok()).filter(|_| batch_max >= LEND_FROM).map_or(0, |n| n.min(ctx));
         let model_path = path;
         let head_file = head.map(|(path, _, _)| if path == model_path { crate::sources::read_model(path) } else { gguf::read(path) }.and_then(|g| g.readable().map(|_| g))).transpose()?; // read once: here, and to load the head; the model's own file where it holds its head (mtp.rs)
+        let head_typ = match (head, &head_file) {
+            (Some((path, _, _)), Some(hg)) => super::mtp::fits(&g, hg).map_err(|why| io::Error::new(io::ErrorKind::InvalidData, format!("{} does not fit this model as its drafting head: {why}", path.display())))?,
+            _ => gguf::Q4_0,
+        };
         let (weights, head_weights) = if asked > LEND_FROM { (stored(&g, &experts_or_cpu), head_file.as_ref().map(|hg| stored(hg, &cpu))) } else { (0, None) };
         let head_stored = head_file.as_ref().map(|hg| stored(hg, &cpu)); // for KEYHOLE_VRAM_WATCH's ledger
         let (vram, keys_least) = (gpu.vram(), (2 * z.attention * kv_floats * 4) as u64);
@@ -1069,17 +1075,6 @@ impl Qwen4 {
         // its norms and its indexer, its shapes the model's. The products of eh_proj's halves, the mixers' down, up and
         // the output mixer's down, the attention's two, the shared expert's two, the output matrix; then its normed
         // inputs and its experts' two kernels.
-        let head_typ = match &head_file {
-            Some(hg) => {
-                let l = hg.ints.get(&key("block_count")).map_or(0, |&n| n as usize).saturating_sub(1);
-                let typ = hg.tensors.get(&format!("blk.{l}.nextn.eh_proj.weight")).map(|t| t.typ);
-                match typ {
-                    Some(t @ (gguf::Q4_0 | gguf::Q8_0)) => t,
-                    _ => return Err(io::Error::other(format!("{} is not a head the engine reads: its layer {l}'s eh_proj is not Q4_0 or Q8_0", head.map_or(Path::new(""), |h| h.0).display()))),
-                }
-            }
-            None => gguf::Q4_0,
-        };
         let head_q8 = head_typ == gguf::Q8_0;
         // With KEYHOLE_HEAD_LIST=K, the head's logits are those of a list of tokens only (`head_list`).
         let head_list = match head.and(std::env::var("KEYHOLE_HEAD_LIST").ok()) {
@@ -2004,10 +1999,6 @@ impl Qwen4 {
                 let mut file = File::open(path)?;
                 let l = hg.ints.get(&key("block_count")).map_or(0, |&n| n as usize).saturating_sub(1);
                 let name = |s: &str| format!("blk.{l}.{s}");
-                let shaped = |name: &str, dims: &[usize]| hg.tensors.get(name).is_some_and(|t| t.dims.iter().map(|&n| n as usize).eq(dims.iter().copied()));
-                if !shaped("token_embd.weight", &[d, vocab]) || !shaped(&name("nextn.eh_proj.weight"), &[2 * d, d]) || !shaped(&name("ffn_gate_exps.weight"), &[d, ff, experts]) || !shaped(&name("ffn_down_exps.weight"), &[ff, d, experts]) {
-                    return Err(io::Error::other(format!("{} is not this model's head: its layer {l} has not the model's shapes", path.display())));
-                }
                 let mut weights = |list: &[&str], typ| load(&hg, &mut file, &gpu, &list.iter().map(|s| name(s)).collect::<Vec<_>>(), typ);
                 // Written by the CPU, and by k::HEAD_NEXT between the steps of a chain (`draft::Chain`).
                 let [run, fan] = [0; 2].map(|_| gpu.buffer(16, BufferUsages::UNIFORM | BufferUsages::STORAGE | BufferUsages::COPY_DST));
@@ -2312,8 +2303,9 @@ impl Qwen4 {
         let head_first = reach(head_reach(max * room_x), ctx, key_bytes, one);
         let head_slots = head_room.as_ref().map_or(0, |[k, _]| (k.size() / one as u64) as usize);
         let head_holes = head_slots.saturating_sub(head_first); // each buffer's, at the load
+        let mut kept_out; // whether one binding's length keeps experts out of VRAM that it had room for (`too_many`)
         let (hot, recent, slot, home, held, shared_buffers, shared_raw, shared_at) = loop {
-            tries += 1;
+            (tries, kept_out) = (tries + 1, false);
             // As many experts as fit with the keys: a buffer is as long as its keys at least, and
             // has `first` slots and `spare` more below its experts' count.
             // Of slots by layer (`ones`), each buffer's own size, and its first slot past the keys (`below`).
@@ -2327,7 +2319,7 @@ impl Qwen4 {
             let fits = room.max((shared as u64 * keys) as f64);
             let least = ones.iter().copied().min().unwrap_or(one);
             let mut n = ((vram_bytes.max(0.0) / one as f64) as usize).min(((fits + ((holes.len() + 2 * head_holes) * one) as f64).max(0.0) / least as f64) as usize);
-            let (hot, recent, home, held, own) = loop {
+            let (hot, recent, home, held, own, firsts) = loop {
                 let (hot, recent) = plan(warm, n);
                 let held: Vec<usize> = hot.chunks(experts).map(|layer| layer.iter().filter(|&&h| h).count()).collect();
                 let lent = lenders(&held, holes.len());
@@ -2363,18 +2355,20 @@ impl Qwen4 {
                 // [buffer]: its slots' bytes, those of its layers (`deal_by_size` gives each buffer layers of one size).
                 let own: Vec<usize> = (0..shared).map(|b| (0..layers).filter(|&l| home[l] == b).map(|l| ones[l]).max().unwrap_or(one)).collect();
                 assert!((0..layers).all(|l| home[l] >= shared || ones[l] == own[home[l]]), "a shared buffer with slots of two sizes");
+                let firsts: Vec<usize> = own.iter().map(|&own| below(first, one, own)).collect();
                 let over = held[..shared].iter().zip(&own).map(|(&held, &own)| size(held, 0, own)).sum::<u64>() as f64 - fits;
-                if over <= 0.0 || n == 0 {
-                    break (hot, recent, home, held, own);
+                let long = too_many(&held[..shared], &firsts, &own, limit);
+                if (over <= 0.0 && long == 0) || n == 0 {
+                    break (hot, recent, home, held, own, firsts);
                 }
-                n -= ((over / one as f64).ceil() as usize).clamp(1, n);
+                kept_out = over <= 0.0;
+                n -= ((over / one as f64).ceil() as usize).max(long).clamp(1, n);
             };
             // Room that is left, where --vram-gb asks for fewer experts than fit: slots for them
             // to move to when the keys come, as far as a full context's keys reach. So a hot
             // set that is pinned beside a full context's keys stays the same experts throughout.
-            let firsts: Vec<usize> = own.iter().map(|&own| below(first, one, own)).collect();
             let most = own.iter().zip(&firsts).map(|(&own, &first)| below(reach(key_room(ctx), ctx, key_bytes, one), one, own).saturating_sub(first)).max().unwrap_or(0);
-            let spare = spare_slots(&held[..shared], &firsts, most, keys, &own, fits);
+            let spare = spare_slots(&held[..shared], &firsts, most, keys, &own, fits, limit);
             let sizes: Vec<u64> = held[..shared].iter().zip(&own).map(|(&held, &own)| size(held, spare, own)).collect();
             let mut slot = vec![NONE; layers * experts];
             let (mut next, mut lent) = (firsts.iter().map(|&first| first as u32).collect::<Vec<u32>>(), holes.iter());
@@ -2467,6 +2461,9 @@ impl Qwen4 {
             }
         };
         let t_made = t_open.elapsed().as_secs_f64();
+        if kept_out {
+            println!("  VRAM has room for more experts than the {} it holds: they lie in {shared} buffers, and this GPU binds {:.2} GB of one at most to a kernel", hot.iter().filter(|&&h| h).count(), limit as f64 / 1e9);
+        }
         // Where VRAM holds every expert, RAM is for those that leave it as a full context's keys take their slots
         // (`make_room`; of the head's two buffers and the lent rows' block, every one may), with the room a batch's layer and
         // the next one's need beside them, and a pass's moves on their way (`late_on`). A layer may lose all that its buffer

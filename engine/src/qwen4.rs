@@ -514,7 +514,7 @@ mod kvram; // old positions' keys and values in RAM (KEYHOLE_KVRAM)
 mod foresight; // run --foresight: h′, picks and VRAM's experts of every written position, for lab/foresight.py
 mod twin; // two sets of kernel shapes in one load, run in turn (engine tune's verdict)
 
-use layout::{spare, reach, head_reach, fewest, below, slot_sizes, deal_by_size, spare_slots, vacate, staying, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
+use layout::{spare, reach, head_reach, fewest, below, slot_sizes, deal_by_size, spare_slots, too_many, binds, vacate, staying, returning, Dims, row_widths, beside, ledger, lay_out, clear_of};
 use encode::{chosen, enc, Ahead, Enc, Made, dispatch};
 use warm::WarmUp;
 use cpu_part::{cpu_view, CpuPart, CpuSplit, ReadRule};

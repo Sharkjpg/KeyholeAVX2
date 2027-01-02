@@ -192,7 +192,7 @@ pub fn chat(model: &Path, warm: &Path, vram_gb: f64, ram_gb: f64, ctx: usize, ef
             _ => {}
         }
         messages.push(Message { role: Role::User, content: line.to_string(), reasoning: String::new(), calls: vec![], pictures: vec![] });
-        let own = &mut |before: &[u32], _: &Message| turns.iter().find(|t| t.0 == before.len() && held.starts_with(before)).map(|t| held[t.0..t.1].to_vec());
+        let own = &mut |before: &[u32], _: &Message| turns.iter().find(|t| t.0 == before.len()).and_then(|t| format.behind(&tok, &held[..t.1], before));
         let prompt = format.render(&tok, &messages, &[], effort, None, 0, own).map_err(io::Error::other)?;
         if prompt.len() >= ctx {
             messages.pop();

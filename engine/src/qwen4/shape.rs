@@ -1,7 +1,9 @@
 //! What a model file must hold for the load (open.rs), checked from its header alone, before any RAM is locked or the
-//! GPU is opened: the settings the load reads, every tensor of every layer it reads with the packing it reads it in,
-//! and the shapes the kernels are written for (docs/qwen4exp.md section 3). A file that falls short is refused in well
-//! under a second, its name and what it lacks said, where the load stopped part way on a panic, the RAM locked.
+//! GPU is opened: the settings the load reads, every tensor of every layer it reads with the packing it reads it in and
+//! the shape its settings give it (`Sizes`), and the shapes the kernels are written for (docs/qwen4exp.md section 3). A
+//! file that falls short is refused in well under a second, its name and what it lacks said, where the load stopped part
+//! way on a panic, the RAM locked; or went on, for the kernels step through a tensor by the settings and bind it whole:
+//! with a tensor of another shape than theirs they computed nonsense and said nothing.
 //!
 //! `check` runs after `fit` (fit.rs), at the load and in `engine inspect`: the packings it repacks in Q8_0 where the load
 //! has no product for a file's are then the ones the load reads, and one it cannot repack is its own refusal.
@@ -17,6 +19,112 @@ pub struct Shape {
     pub layers: usize,
     pub experts: usize,
     pub used: usize,
+}
+
+/// The sizes that the shapes of a model's tensors follow from, by its settings, its embedding and its first layer's experts.
+#[derive(Clone, Copy)]
+pub(super) struct Sizes {
+    d: usize,
+    vocab: usize,
+    dd: usize, // the width of the streams together
+    streams: usize,
+    low: usize, // the mixers' low rank
+    heads: usize, // the sparse attention's query heads, its key heads, and a head's width
+    kv: usize,
+    dim: usize,
+    keys: usize, // the linear attention's key heads, its value heads, and a head's width
+    values: usize,
+    dk: usize,
+    ff: usize, // an expert's hidden width, the shared expert's too
+    experts: usize,
+}
+
+/// A tensor's name, or its layer's part of it, and its shape as the file gives one: columns first, then rows.
+type Shaped = (&'static str, Vec<usize>);
+
+impl Sizes {
+    /// None where the header does not say them, or says one that no model has (0, or past 2^20: their products would overflow).
+    pub(super) fn of(g: &Gguf) -> Option<Sizes> {
+        let int = |name: &str| g.ints.get(&format!("qwen4exp.{name}")).map(|&n| n as usize);
+        let dims = |name: &str| g.tensors.get(name).map(|t| t.dims.iter().map(|&n| n as usize).collect::<Vec<usize>>());
+        let ([d, vocab], [_, ff, experts]) = (dims("token_embd.weight")?[..].try_into().ok()?, dims("blk.0.ffn_gate_exps.weight")?[..].try_into().ok()?);
+        let (streams, low) = (int("hyper_connection.count")?, int("hyper_connection.low_rank")?);
+        let (heads, kv, dim) = (int("attention.head_count")?, int("attention.head_count_kv")?, int("attention.key_length")?);
+        let (keys, values, dk) = (int("ssm.group_count")?, int("ssm.time_step_rank")?, int("ssm.state_size")?);
+        let said = [d, vocab, streams, low, heads, kv, dim, keys, values, dk, ff, experts];
+        said.iter().all(|n| (1..=1 << 20).contains(n)).then_some(Sizes { d, vocab, dd: streams * d, streams, low, heads, kv, dim, keys, values, dk, ff, experts })
+    }
+
+    /// The tensors of a layer, one of sparse attention or a linear one, that the load reads.
+    pub(super) fn layer(&self, sparse: bool) -> Vec<Shaped> {
+        let Sizes { d, dd, streams, low, heads, kv, dim, keys, values, dk, ff, experts, .. } = *self;
+        let mut all = vec![
+            ("hc_attn_norm.weight", vec![dd]),
+            ("hc_attn_down_inject.weight", vec![dd, low + streams]),
+            ("hc_attn_up.weight", vec![low, dd]),
+            ("hc_ffn_norm.weight", vec![dd]),
+            ("hc_ffn_down_inject.weight", vec![dd, low + streams]),
+            ("hc_ffn_up.weight", vec![low, dd]),
+            ("ffn_gate_inp.weight", vec![d, experts]),
+            ("ffn_gate_inp_shexp.weight", vec![d]),
+            ("ffn_gate_shexp.weight", vec![d, ff]),
+            ("ffn_up_shexp.weight", vec![d, ff]),
+            ("ffn_down_shexp.weight", vec![ff, d]),
+            ("ffn_gate_exps.weight", vec![d, ff, experts]),
+            ("ffn_up_exps.weight", vec![d, ff, experts]),
+            ("ffn_down_exps.weight", vec![ff, d, experts]),
+        ];
+        match sparse {
+            true => all.extend([
+                ("attn_q.weight", vec![d, 2 * heads * dim]),
+                ("attn_k.weight", vec![d, kv * dim]),
+                ("attn_v.weight", vec![d, kv * dim]),
+                ("attn_output.weight", vec![heads * dim, d]),
+                ("attn_q_norm.weight", vec![dim]),
+                ("attn_k_norm.weight", vec![dim]),
+                ("indexer.q_proj.weight", vec![d, 4 * 128]),
+                ("indexer.k_proj.weight", vec![d, 128]),
+                ("indexer.q_norm.weight", vec![128]),
+                ("indexer.k_norm.weight", vec![128]),
+            ]),
+            false => all.extend([
+                ("attn_qkv_gate.weight", vec![d, 2 * (keys + values) * dk]),
+                ("ssm_beta_alpha.weight", vec![d, 2 * values]),
+                ("ssm_out.weight", vec![values * dk, d]),
+                ("ssm_conv1d.weight", vec![4, (2 * keys + values) * dk]),
+                ("ssm_a", vec![values]),
+                ("ssm_dt.bias", vec![values]),
+                ("ssm_norm.weight", vec![dk]),
+            ]),
+        }
+        all
+    }
+
+    /// What the n-gram layer has beside them.
+    fn ngram(&self) -> Vec<Shaped> {
+        let Sizes { d, dd, .. } = *self;
+        vec![("ple_key.weight", vec![d, dd]), ("ple_value.weight", vec![d, d]), ("ple_norm_key.weight", vec![dd]), ("ple_norm_query.weight", vec![dd]), ("ple_norm_conv.weight", vec![dd]), ("ple_conv1d.weight", vec![4, dd])]
+    }
+
+    /// The model's tensors of no layer but the n-gram table.
+    fn outer(&self) -> Vec<Shaped> {
+        let Sizes { d, vocab, dd, low, .. } = *self;
+        vec![("token_embd.weight", vec![d, vocab]), ("output_hc_norm.weight", vec![dd]), ("output_hc_down.weight", vec![dd, low]), ("output_hc_up.weight", vec![low, dd]), ("output.weight", vec![d, vocab])]
+    }
+
+    /// A drafting head's (mtp.rs), its block's beside those of a layer of sparse attention, and the two tables of its file.
+    pub(super) fn head(&self) -> [Vec<Shaped>; 2] {
+        let Sizes { d, vocab, dd, low, .. } = *self;
+        let block = [("nextn.eh_proj.weight", vec![2 * d, d]), ("nextn.enorm.weight", vec![d]), ("nextn.hnorm.weight", vec![dd]), ("nextn.hc_head_norm.weight", vec![dd]), ("nextn.hc_head_down.weight", vec![dd, low]), ("nextn.hc_head_up.weight", vec![low, dd])];
+        [self.layer(true).into_iter().chain(block).collect(), vec![("token_embd.weight", vec![d, vocab]), ("output.weight", vec![d, vocab])]]
+    }
+}
+
+/// The shape of tensor `name` where it is another than `want`; a dimension of 1 after its last is none.
+pub(super) fn misshapen<'a>(g: &'a Gguf, name: &str, want: &[usize]) -> Option<&'a [u64]> {
+    let have = &g.tensors.get(name)?.dims[..];
+    let own = have.iter().rposition(|&n| n != 1).map_or(0, |last| last + 1);
+    (!have[..own].iter().map(|&n| n as usize).eq(want.iter().copied())).then_some(have)
 }
 
 /// What every refusal ends with: which files the engine runs.
@@ -83,23 +191,45 @@ pub fn check(g: &Gguf, path: &Path) -> io::Result<Shape> {
 
     // The n-gram (engram, PLE) layer and its table.
     let ple_layer = g.arrays[&key("ple.layers")][0] as usize;
+    let sizes = Sizes::of(g).ok_or_else(|| shape(format!("one of its sizes is 0 or past any model's: {heads} heads over {kv}, {} and {} of the linear attention, a low rank of {}, experts of {exps:?}", int("ssm.group_count").unwrap_or(0), int("ssm.time_step_rank").unwrap_or(0), int("hyper_connection.low_rank").unwrap_or(0))))?;
+    // The shape of every tensor the load reads, as its settings give it.
+    let sized = |at: &str, tensors: Vec<Shaped>| -> io::Result<()> {
+        for (part, want) in tensors {
+            if let Some(have) = misshapen(g, &format!("{at}{part}"), &want) {
+                return Err(shape(format!("tensor {at}{part} is {have:?}, where the file's settings make it {want:?}")));
+            }
+        }
+        Ok(())
+    };
     let (per, width) = (int("ple.heads_per_ngram")?, int("embedding_length_per_layer_input")?);
     if !(ple_layer < layers && int("ple.ngram_size")? == 3 && per * 2 * width == d && int("ple.conv_kernel")? == 4) {
         return Err(shape(format!("an n-gram layer at layer {ple_layer} of {layers}, of {}-grams, {per} heads of {width}, a convolution of {}", int("ple.ngram_size")?, int("ple.conv_kernel")?)));
     }
-    let [multipliers, sizes, offsets] = ["ple.layer_multipliers", "ple.head_vocab_sizes", "ple.head_offsets"].map(|name| g.arrays[&key(name)].len());
-    if !(multipliers >= 3 && sizes >= 2 * per && offsets >= 2 * per) {
-        return Err(shape(format!("the n-gram constants are short: {multipliers} multipliers, {sizes} sizes and {offsets} offsets for {per} heads")));
+    let [multipliers, counts, offsets] = ["ple.layer_multipliers", "ple.head_vocab_sizes", "ple.head_offsets"].map(|name| &g.arrays[&key(name)]);
+    if !(multipliers.len() >= 3 && counts.len() >= 2 * per && offsets.len() >= 2 * per) {
+        return Err(shape(format!("the n-gram constants are short: {} multipliers, {} sizes and {} offsets for {per} heads", multipliers.len(), counts.len(), offsets.len())));
     }
     packed(crate::sources::PLE, &crate::sources::TABLE_TYPES)?;
     if tensor(crate::sources::PLE)?.dims.first() != Some(&(width as u64)) {
         return Err(shape(format!("the n-gram table's rows are {:?}, a head's width {width}", tensor(crate::sources::PLE)?.dims)));
+    }
+    // Each head's rows lie in the table: a token's row is read at its hash's rest by the head's count, from its first on.
+    let rows = tensor(crate::sources::PLE)?.dims.get(1).copied().unwrap_or(1);
+    for (head, (&count, &first)) in counts.iter().zip(offsets).take(2 * per).enumerate() {
+        if count == 0 || first.checked_add(count).is_none_or(|end| end > rows) {
+            return Err(shape(format!("the n-gram table has {rows} rows, and its head {head} has {count} from row {first} on")));
+        }
     }
 
     // The indexer, which the load sizes by layer 3's.
     let (q_proj, k_proj) = (tensor("blk.3.indexer.q_proj.weight")?, tensor("blk.3.indexer.k_proj.weight")?);
     if q_proj.dims[..] != [d as u64, 512] || k_proj.dims.get(1) != Some(&128) {
         return Err(shape(format!("an indexer of {:?} and {:?}", q_proj.dims, k_proj.dims)));
+    }
+
+    // And it pools the keys of four positions, a number of the kernels' own.
+    if let Some(&ratio) = g.arrays.get(&key("attention.compress_ratios")).and_then(|all| all.iter().find(|&&n| n != 0 && n != 4)) {
+        return Err(shape(format!("an indexer over blocks of {ratio} positions, where the kernels take 4")));
     }
 
     // Every tensor of every layer that the load reads, in the packing it reads it in (open.rs, the layers' loop), as `fit`
@@ -122,6 +252,10 @@ pub fn check(g: &Gguf, path: &Path) -> io::Result<Shape> {
         return Err(bad(format!("tensor output_hc_up.weight is {} and blk.0.hc_ffn_up.weight {}, where the engine reads output_hc_up in IQ4_NL, Q8_0 or BF16, and in IQ4_NL or Q8_0 in hc_ffn_up's packing unless that is a K-quant: {RUNS}", gguf::type_name(out_up), gguf::type_name(ffn_up))));
     }
     let layer = |l: usize, part: &str, wanted: &[u32]| packed(&format!("blk.{l}.{part}"), wanted);
+    let sparse = |l: usize| g.tensors.contains_key(&format!("blk.{l}.attn_q.weight"));
+    if !(0..layers).any(sparse) {
+        return Err(shape("no layer of sparse attention".into()));
+    }
     for l in 0..layers {
         for part in ["hc_attn_norm.weight", "hc_ffn_norm.weight", "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"] {
             layer(l, part, f32)?;
@@ -145,8 +279,9 @@ pub fn check(g: &Gguf, path: &Path) -> io::Result<Shape> {
                 layer(l, part, f32)?;
             }
             layer(l, "ple_conv1d.weight", &[gguf::F16, gguf::BF16])?;
+            sized(&format!("blk.{l}."), sizes.ngram())?;
         }
-        match g.tensors.contains_key(&format!("blk.{l}.attn_q.weight")) {
+        match sparse(l) {
             // A sparse-attention layer, with its indexer.
             true => {
                 for part in ["attn_q.weight", "attn_output.weight"] {
@@ -174,9 +309,11 @@ pub fn check(g: &Gguf, path: &Path) -> io::Result<Shape> {
                 }
             }
         }
+        sized(&format!("blk.{l}."), sizes.layer(sparse(l)))?;
     }
     packed("output_hc_norm.weight", f32)?;
     packed("output.weight", q8_or_k)?;
+    sized("", sizes.outer())?;
     Ok(Shape { d, layers, experts, used })
 }
 
@@ -300,58 +437,64 @@ mod tests {
     pub(crate) fn header() -> Gguf {
         let mut g = Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens: (0..16).map(|t| t.to_string()).collect(), merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
         g.strings.insert("general.architecture".into(), "qwen4exp".into());
-        for (name, n) in [("block_count", 4), ("embedding_length", 256), ("expert_used_count", 2), ("attention.head_count", 4), ("attention.head_count_kv", 2), ("attention.key_length", 256), ("ssm.group_count", 2), ("ssm.time_step_rank", 4), ("ssm.state_size", 128), ("hyper_connection.count", 4), ("hyper_connection.low_rank", 8), ("rope.dimension_count", 64), ("ssm.conv_kernel", 4), ("ple.heads_per_ngram", 4), ("embedding_length_per_layer_input", 32), ("ple.eos_token_id", 1), ("ple.ngram_size", 3), ("ple.conv_kernel", 4), ("attention.indexer.top_k", 2048), ("ple.image_token_id", 2)] {
+        for (name, n) in [("block_count", 4), ("embedding_length", 256), ("expert_used_count", 2), ("attention.head_count", 4), ("attention.head_count_kv", 2), ("attention.key_length", 256), ("ssm.group_count", 2), ("ssm.time_step_rank", 4), ("ssm.state_size", 128), ("hyper_connection.count", 4), ("hyper_connection.low_rank", 32), ("rope.dimension_count", 64), ("ssm.conv_kernel", 4), ("ple.heads_per_ngram", 4), ("embedding_length_per_layer_input", 32), ("ple.eos_token_id", 1), ("ple.ngram_size", 3), ("ple.conv_kernel", 4), ("attention.indexer.top_k", 2048), ("ple.image_token_id", 2)] {
             g.ints.insert(format!("qwen4exp.{name}"), n);
         }
         for name in ["attention.layer_norm_rms_epsilon", "rope.freq_base"] {
             g.floats.insert(format!("qwen4exp.{name}"), 1e-6);
         }
-        for (name, values) in [("ple.layers", vec![1]), ("ple.layer_multipliers", vec![1, 2, 3]), ("ple.head_vocab_sizes", vec![7; 8]), ("ple.head_offsets", vec![0; 8])] {
+        for (name, values) in [("ple.layers", vec![1]), ("ple.layer_multipliers", vec![1, 2, 3]), ("ple.head_vocab_sizes", vec![7; 8]), ("ple.head_offsets", (0..8).map(|head| 8 * head + 1).collect()), ("attention.compress_ratios", vec![0, 0, 0, 4])] {
             g.arrays.insert(format!("qwen4exp.{name}"), values);
         }
         let mut add = |name: String, dims: &[u64], typ: u32| drop(g.tensors.insert(name, Tensor { dims: dims.to_vec(), typ, offset: 0, file: PathBuf::from("small.gguf") }));
         add("token_embd.weight".into(), &[256, 16], gguf::Q8_0);
         add("output.weight".into(), &[256, 16], gguf::Q8_0);
         add("per_layer_token_embd.weight".into(), &[32, 64], gguf::Q8_0);
-        for name in ["output_hc_down.weight", "output_hc_up.weight"] {
-            add(name.into(), &[256, 32], gguf::Q8_0);
-        }
-        add("output_hc_norm.weight".into(), &[256], gguf::F32);
+        add("output_hc_down.weight".into(), &[1024, 32], gguf::Q8_0);
+        add("output_hc_up.weight".into(), &[32, 1024], gguf::Q8_0);
+        add("output_hc_norm.weight".into(), &[1024], gguf::F32);
         for l in 0..4 {
             let mut part = |p: &str, dims: &[u64], typ: u32| add(format!("blk.{l}.{p}"), dims, typ);
-            for p in ["hc_attn_norm.weight", "hc_ffn_norm.weight", "ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"] {
-                part(p, &[256], gguf::F32);
+            part("ffn_gate_inp.weight", &[256, 8], gguf::F32);
+            part("ffn_gate_inp_shexp.weight", &[256], gguf::F32);
+            for mixer in ["hc_attn", "hc_ffn"] {
+                part(&format!("{mixer}_norm.weight"), &[1024], gguf::F32);
+                part(&format!("{mixer}_down_inject.weight"), &[1024, 36], gguf::Q8_0);
+                part(&format!("{mixer}_up.weight"), &[32, 1024], gguf::Q8_0);
             }
-            for p in ["hc_attn_down_inject.weight", "hc_attn_up.weight", "hc_ffn_down_inject.weight", "hc_ffn_up.weight", "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight"] {
-                part(p, &[256, 32], gguf::Q8_0);
+            for p in ["ffn_gate_shexp.weight", "ffn_up_shexp.weight"] {
+                part(p, &[256, 64], gguf::Q8_0);
             }
+            part("ffn_down_shexp.weight", &[64, 256], gguf::Q8_0);
             for p in ["ffn_gate_exps.weight", "ffn_up_exps.weight"] {
                 part(p, &[256, 64, 8], gguf::IQ4_NL);
             }
             part("ffn_down_exps.weight", &[64, 256, 8], gguf::IQ4_NL);
             if l == 1 {
-                part("ple_key.weight", &[256, 32], gguf::Q8_0);
-                part("ple_value.weight", &[256, 32], gguf::Q8_0);
+                part("ple_key.weight", &[256, 1024], gguf::Q8_0);
+                part("ple_value.weight", &[256, 256], gguf::Q8_0);
                 for p in ["ple_norm_key.weight", "ple_norm_query.weight", "ple_norm_conv.weight"] {
-                    part(p, &[32], gguf::F32);
+                    part(p, &[1024], gguf::F32);
                 }
-                part("ple_conv1d.weight", &[4, 32], gguf::F16);
+                part("ple_conv1d.weight", &[4, 1024], gguf::F16);
             }
             if l == 3 {
-                for p in ["attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight"] {
-                    part(p, &[256, 256], gguf::Q8_0);
-                }
-                for p in ["attn_q_norm.weight", "attn_k_norm.weight", "indexer.q_norm.weight", "indexer.k_norm.weight"] {
-                    part(p, &[128], gguf::F32);
+                part("attn_q.weight", &[256, 2048], gguf::Q8_0);
+                part("attn_k.weight", &[256, 512], gguf::Q8_0);
+                part("attn_v.weight", &[256, 512], gguf::Q8_0);
+                part("attn_output.weight", &[1024, 256], gguf::Q8_0);
+                for (p, n) in [("attn_q_norm.weight", 256), ("attn_k_norm.weight", 256), ("indexer.q_norm.weight", 128), ("indexer.k_norm.weight", 128)] {
+                    part(p, &[n], gguf::F32);
                 }
                 part("indexer.q_proj.weight", &[256, 512], gguf::BF16);
                 part("indexer.k_proj.weight", &[256, 128], gguf::BF16);
             } else {
-                for p in ["attn_qkv_gate.weight", "ssm_beta_alpha.weight", "ssm_out.weight"] {
-                    part(p, &[256, 256], gguf::Q8_0);
-                }
-                for p in ["ssm_conv1d.weight", "ssm_a", "ssm_dt.bias", "ssm_norm.weight"] {
-                    part(p, &[128], gguf::F32);
+                part("attn_qkv_gate.weight", &[256, 1536], gguf::Q8_0);
+                part("ssm_beta_alpha.weight", &[256, 8], gguf::Q8_0);
+                part("ssm_out.weight", &[512, 256], gguf::Q8_0);
+                part("ssm_conv1d.weight", &[4, 1024], gguf::F32);
+                for (p, n) in [("ssm_a", 4), ("ssm_dt.bias", 4), ("ssm_norm.weight", 128)] {
+                    part(p, &[n], gguf::F32);
                 }
             }
         }
@@ -374,6 +517,32 @@ mod tests {
         assert_eq!(check(&with_head, Path::new("model.gguf")).unwrap().layers, 4);
     }
 
+    /// A tensor of another shape than the file's settings give it: the kernels step through it by the settings, so the model
+    /// wrote nonsense and nothing said why. Every tensor but the routed experts' is tried, each a column and a row longer.
+    #[test]
+    fn a_tensor_of_another_shape_than_the_settings_say_is_named() {
+        let g = header();
+        for name in g.tensors.keys() {
+            for dim in 0..g.tensors[name].dims.len() {
+                let mut other = header();
+                other.tensors.get_mut(name).unwrap().dims[dim] *= 2;
+                let said = said(&other);
+                // The settings' own source (the embedding's width, the experts) may make another tensor the odd one.
+                let sources = ["token_embd.weight", "blk.0.ffn_gate_exps.weight", "per_layer_token_embd.weight"].contains(&name.as_str());
+                assert!(if sources { said != "accepted" || name.starts_with("per_layer") } else { said.contains(&format!("tensor {name} is [")) || name.contains("indexer") && said.contains("an indexer of") }, "{name}, dimension {dim}: {said}");
+            }
+        }
+        // As in a model whose shared expert is four times an expert's width; and a dimension of 1 behind the last is none.
+        let mut wide = header();
+        for part in ["gate", "up"] {
+            wide.tensors.get_mut(&format!("blk.2.ffn_{part}_shexp.weight")).unwrap().dims = vec![256, 256];
+        }
+        assert!(said(&wide).contains("tensor blk.2.ffn_gate_shexp.weight is [256, 256], where the file's settings make it [256, 64]): the engine's kernels are written for"), "{}", said(&wide));
+        let mut ones = header();
+        ones.tensors.get_mut("blk.3.attn_q_norm.weight").unwrap().dims = vec![256, 1];
+        assert_eq!(said(&ones), "accepted");
+    }
+
     /// What the load stopped at on a panic (open.rs, the asserts and `tensor`'s and `int`'s panics; gguf.rs `tensor`) is an
     /// error that names the file and what is wrong.
     #[test]
@@ -392,6 +561,12 @@ mod tests {
             ("another width", Box::new(|g: &mut Gguf| { g.ints.insert("qwen4exp.ssm.state_size".into(), 64); }), "a qwen4exp of another shape (4 streams, a width of 256, a state of 64"),
             ("too many experts a token", Box::new(|g: &mut Gguf| { g.ints.insert("qwen4exp.expert_used_count".into(), 9); }), "9 a token"),
             ("an n-gram layer past the layers", Box::new(|g: &mut Gguf| { g.arrays.insert("qwen4exp.ple.layers".into(), vec![7]); }), "an n-gram layer at layer 7 of 4"),
+            ("an n-gram head of no rows", Box::new(|g: &mut Gguf| { g.arrays.get_mut("qwen4exp.ple.head_vocab_sizes").unwrap()[5] = 0; }), "the n-gram table has 64 rows, and its head 5 has 0 from row 41 on"),
+            ("an n-gram head past its table", Box::new(|g: &mut Gguf| { g.arrays.get_mut("qwen4exp.ple.head_offsets").unwrap()[7] = 58; }), "its head 7 has 7 from row 58 on"),
+            ("a first row below 0", Box::new(|g: &mut Gguf| { g.arrays.get_mut("qwen4exp.ple.head_offsets").unwrap()[0] = -1i64 as u64; }), "its head 0 has 7 from row"),
+            ("value heads of 0", Box::new(|g: &mut Gguf| { g.ints.insert("qwen4exp.ssm.time_step_rank".into(), 0); }), "one of its sizes is 0 or past any model's"),
+            ("blocks of 8 positions", Box::new(|g: &mut Gguf| { g.arrays.insert("qwen4exp.attention.compress_ratios".into(), vec![0, 0, 0, 8]); }), "an indexer over blocks of 8 positions"),
+            ("no sparse attention", Box::new(|g: &mut Gguf| { g.tensors.remove("blk.3.attn_q.weight"); }), "no layer of sparse attention"),
             ("another architecture", Box::new(|g: &mut Gguf| { g.strings.insert("general.architecture".into(), "llama".into()); }), "no chat format is known for the architecture \"llama\""),
             ("drafting layers past the blocks", Box::new(|g: &mut Gguf| { g.ints.insert("qwen4exp.nextn_predict_layers".into(), 5); }), "4 blocks, of which 5 drafting layers"),
         ];

@@ -184,7 +184,7 @@ impl Readers {
             let other = self.other.as_deref().map(open).transpose()?; // KEYHOLE_MIX's other file
             let (line, report, drive, format, t0) = (self.line.clone(), self.report.clone(), self.drive.clone(), self.format, self.t0);
             let (mut own, mut narrow) = (vec![], vec![]); // where a read that is converted lands first; one widened, before that
-            std::thread::spawn(move || loop {
+            let work = move || loop {
                 let job = {
                     let (lock, wake) = &*line;
                     let mut line = lock.lock().unwrap();
@@ -213,7 +213,8 @@ impl Readers {
                 if report.send((job.slot, result, [job.queued, started, ended, job.kind, bytes, job.part as u64])).is_err() {
                     return;
                 }
-            });
+            };
+            std::thread::Builder::new().name("expert reads".into()).spawn(work)?; // stop::CRITICAL
             *have += 1;
         }
         Ok(())

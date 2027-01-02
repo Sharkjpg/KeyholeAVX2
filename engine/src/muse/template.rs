@@ -4,14 +4,12 @@ use super::*;
 use crate::json::Json;
 use crate::prompt::Prompt;
 use crate::server::conversation::{Call, Message, Role, Tool};
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
-/// The first lines of the system message, before the day.
+/// The first lines of the system message, and what stands between them and the day.
 const FIRST: &str = "You are an open source large language model trained by Meta Superintelligence Labs
 
 Knowledge cutoff: 2026-02-28.";
+const DATE: &str = "\n\nCurrent date: ";
 
 /// What stands before the tools' declarations, a line each, and behind them.
 const TOOLS: &str = r#"In this environment you have access to a set of tools you can use to answer the user's question.
@@ -95,34 +93,14 @@ pub fn schema(format: &Json) -> Option<&Json> {
     format.get("json_schema").unwrap_or(format).get("schema").filter(|s| json && matches!(s, Json::Object(_)))
 }
 
-/// The conversations whose day is remembered, and for how long each is: one that goes on longer is read anew once a day.
-const DAYS: usize = 64;
-const KEPT: Duration = Duration::from_secs(24 * 3600);
-
-/// A conversation, by a hash of all that is said up to its first question, with the day of that question and when it was asked.
-pub(super) type Day = (u64, String, Instant);
-
-/// The day that the prompts of a conversation name: that of its first question, for `KEPT` from then on.
-pub fn day(messages: &[Message]) -> String {
-    static KNOWN: Mutex<Vec<Day>> = Mutex::new(vec![]);
-    day_among(&mut KNOWN.lock().unwrap(), messages, crate::tokenizer::today(), Instant::now())
-}
-
-/// `day` by the conversations `known`, where it is `today`; the one asked for last goes behind the others.
-pub(super) fn day_among(known: &mut Vec<Day>, messages: &[Message], today: String, now: Instant) -> String {
-    let asked = messages.iter().position(|m| m.role == Role::User).map_or(messages.len(), |at| at + 1);
-    let mut hash = DefaultHasher::new();
-    messages[..asked].iter().for_each(|m| (m.role as u8, &m.content).hash(&mut hash));
-    let key = hash.finish();
-    let before = known.iter().position(|k| k.0 == key).map(|at| known.remove(at));
-    // One without an answer begins now, whatever began with the same words before.
-    let goes_on = messages.iter().any(|m| m.role == Role::Assistant);
-    let (key, day, asked) = before.filter(|k| goes_on && now - k.2 < KEPT).unwrap_or((key, today, now));
-    known.push((key, day.clone(), asked));
-    if known.len() > DAYS {
-        known.remove(0);
-    }
-    day
+/// Whether the conversation `held` begins with `before`, a prompt's first tokens, but for the day that each of them names (`system`).
+pub fn but_for_the_day(tok: &Tokenizer, held: &[u32], before: &[u32]) -> bool {
+    let count = |text: &str| tok.encode_text(text).len();
+    // Behind two marks with a header between them, and a third. Its digits are as many tokens on every day.
+    let from = 3 + count("system") + count(&format!("{FIRST}{DATE}"));
+    let to = from + count("2026-12-30");
+    let same = |at: std::ops::Range<usize>| held.get(at.clone()).is_some_and(|there| Some(there) == before.get(at));
+    same(0..from) && same(to..before.len())
 }
 
 /// A name in a header, which is one line.
@@ -155,7 +133,7 @@ fn system(own: &str, tools: &[Tool], effort: Effort, schema: Option<&Json>, day:
     let words = [("Reasoning effort", "Reasoning strength"), ("Reasoning Effort", "Reasoning Strength"), ("reasoning effort", "reasoning strength"), ("REASONING EFFORT", "REASONING STRENGTH")];
     let own = words.iter().fold(esc(own), |text, (from, to)| text.replace(from, to));
     let named = own.to_lowercase().contains("reasoning strength:");
-    let mut parts = vec![FIRST.to_string(), format!("Current date: {day}.")];
+    let mut parts = vec![format!("{FIRST}{DATE}{day}.")];
     if !own.is_empty() {
         parts.push(own);
     }
@@ -258,10 +236,11 @@ fn assistant(p: &mut Prompt, marks: Marks, m: &Message, end: u32) {
 }
 
 /// The conversation as the template renders it, up to where the model starts writing. `schema`: what an answer in JSON is to match (`schema`);
-/// `day`: the day that the prompt names (`day`). A tool's result names its tool by the call it answers (`Message::calls`).
+/// `day`: the day that the prompt names. A tool's result names its tool by the call it answers (`Message::calls`).
 ///
 /// `own` may give, for an assistant's message and the tokens before it, the tokens the model wrote for that turn from its first `<|start|>`
-/// on: they stand in for the template's rendering of the message.
+/// on: they stand in for the template's rendering of the message. Where the conversation began on another day it gives them with all that stands
+/// before them there (`Format::behind`), and the prompt goes on with that day.
 pub fn render(tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Effort, schema: Option<&Json>, day: &str, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
     tok.render_begins(); // a conversation's texts are most often those of the render before (`encode_text_kept`)
     let (mut p, marks) = (Prompt::new(tok), Marks::of(tok));
@@ -281,7 +260,12 @@ pub fn render(tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Eff
                 asked = &m.calls;
                 let end = end(m, rest.get(i + 1), marks);
                 // A mark ended what stands before, so no text waits to be tokenized.
-                match own(&p.ids, m).filter(|turn| !marked(tok, turn)).and_then(|turn| begun(turn, marks)) {
+                let mut turn = own(&p.ids, m);
+                if let Some(whole) = turn.as_mut().filter(|turn| turn.first() == Some(&marks.begin)) {
+                    let behind = whole.split_off(p.ids.len());
+                    p.ids = std::mem::replace(whole, behind);
+                }
+                match turn.filter(|turn| !marked(tok, turn)).and_then(|turn| begun(turn, marks)) {
                     Some(turn) => {
                         let ended = turn.last() == Some(&marks.eom);
                         p.ids.extend(turn);

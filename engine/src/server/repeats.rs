@@ -3,8 +3,10 @@
 
 use super::generate::Answer;
 use super::conversation::{Message, Tool};
+use super::Format;
 use crate::json::Json;
 use crate::qwen;
+use crate::tokenizer::Tokenizer;
 
 /// A turn the model wrote that the context holds: `held[from..to]`, from where the prompt it answered begins the turn
 /// (`Format::turn_begins`) to its last token run (the one that ended the turn is not), the reply read from it, and the tools
@@ -75,16 +77,12 @@ fn same_by(said: &Answer, m: &Message, tools: &[Tool], alike_text: impl Fn(&str,
 
 /// The tokens of the model's turn that `m`, an assistant's message of a request, sends back, if the context
 /// holds that turn right after `before` (the request's prompt up to the message): the prompt then holds
-/// them in place of the template's rendering of `m` (`Format::render`).
-pub(super) fn own(turns: &[Turn], held: &[u32], before: &[u32], m: &Message) -> Option<Vec<u32>> {
-    own_of(false, turns, held, before, m)
-}
-
-/// `own`; with `parts`, of a format whose turns hold several texts and thoughts (`Format::parts`).
-pub(super) fn own_of(parts: bool, turns: &[Turn], held: &[u32], before: &[u32], m: &Message) -> Option<Vec<u32>> {
-    let same = if parts { same_in_parts } else { same };
+/// them in place of the template's rendering of `m` (`Format::render`). Or the whole conversation up to that turn's end
+/// (`Format::behind`).
+pub(super) fn own(format: Format, tok: &Tokenizer, turns: &[Turn], held: &[u32], before: &[u32], m: &Message) -> Option<Vec<u32>> {
+    let same = if format.parts() { same_in_parts } else { same };
     let t = turns.iter().find(|t| t.from == before.len() && same(&t.said, m, &t.tools))?;
-    held.get(t.from..t.to).filter(|_| held.starts_with(before)).map(<[u32]>::to_vec)
+    format.behind(tok, held.get(..t.to)?, before)
 }
 
 /// A loop in a reply's thinking (the module's documentation): this many tokens in a row each the token a period before

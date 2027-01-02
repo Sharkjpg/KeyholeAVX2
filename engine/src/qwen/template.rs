@@ -1,5 +1,6 @@
 //! Rendering a conversation into the tokens of a prompt, as each model file's chat template renders it.
 
+use crate::gguf::Gguf;
 use crate::json::Json;
 use crate::prompt::{declare, Prompt};
 use crate::server::conversation::{Message, Role, Tool};
@@ -25,16 +26,17 @@ pub enum Template {
     Qwen4,
 }
 
-/// FNV-1a of a template's bytes (`qwen4exp`).
-fn fnv(template: &str) -> u64 {
-    template.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
-}
-
-/// The template of a `qwen4exp` file: Qwen4-35B-A3B's, told by its text (FNV-1a `ae90f9368635a80a`, 11,373 bytes of
-/// unsloth's Q8_0 file), or Flash-Next's for any other, as before Qwen4-35B-A3B was known.
-pub fn qwen4exp(template: Option<&str>) -> Template {
-    match template.map(fnv) {
-        Some(0xae90_f936_8635_a80a) => Template::Qwen4,
+/// The template of a `qwen4exp` file, told by the words that its own (`tokenizer.chat_template`) tells the model its calls'
+/// form with. Other makers' files write the same prompts from other texts: Qwen's own of Qwen4-35B-A3B, in ISTA-DASLab's
+/// files and in the uncensored copy, parts an assistant's turn otherwise than unsloth's, for a mask in training. (Told by
+/// the hash of unsloth's text alone, those files were spoken to in Flash-Next's format.) A file with neither's words, or
+/// with no template, is of the model that has its width: 2,048 is Qwen4-35B-A3B's.
+pub fn qwen4exp(g: &Gguf) -> Template {
+    let words = |words: &str| g.strings.get("tokenizer.chat_template").is_some_and(|text| text.contains(words));
+    match (words("If you choose to call a function, use exactly this format:"), words("If you choose to call a function ONLY reply in the following format")) {
+        (true, false) => Template::Qwen4,
+        (false, true) => Template::FlashNext,
+        _ if g.ints.get("qwen4exp.embedding_length") == Some(&2048) => Template::Qwen4,
         _ => Template::FlashNext,
     }
 }

@@ -123,10 +123,17 @@ impl Sums {
 }
 
 pub fn cut(cols: usize) -> Cut {
-    assert!(cols > 0 && cols % 256 == 0, "rows of {cols} weights: no whole number of blocks");
-    let halves = cols / HALF;
-    let parts = [4, 2, 1].map(|p| p * cols.div_ceil(STRETCH)).into_iter().find(|p| halves % p == 0).unwrap_or_else(|| panic!("rows of {cols} weights do not divide into equal parts"));
-    Cut { parts, halves: halves / parts }
+    let parts = parts(cols).unwrap_or_else(|| panic!("rows of {cols} weights do not divide into equal parts"));
+    Cut { parts, halves: cols / HALF / parts }
+}
+
+fn parts(cols: usize) -> Option<usize> {
+    [4, 2, 1].map(|p| p * cols.div_ceil(STRETCH)).into_iter().find(|p| cols > 0 && cols % 256 == 0 && cols / HALF % p == 0)
+}
+
+/// Whether there are products for rows of so many weights: whole blocks, and equal parts of them.
+pub fn cuts(cols: usize) -> bool {
+    parts(cols).is_some()
 }
 
 /// Where a field of a half-block lies, in bits from the first word: of the half-block's own words, or of those its block has once.

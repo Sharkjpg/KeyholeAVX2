@@ -48,6 +48,14 @@ const SMALL: f32 = 1.0 / 16.0;
 pub const MOST: f32 = 60.0;
 /// The rows of the longest run whose rows see each other by `lines`.
 pub const ROWS: usize = 32;
+/// The blocks that `join` asks for at once, where they are many.
+const AT_ONCE: usize = 8;
+
+/// So many positions, filled up to a number of blocks that `join` goes over.
+pub fn filled(positions: usize) -> usize {
+    let blocks = positions.div_ceil(BLOCK);
+    BLOCK * if blocks > 3 * AT_ONCE { blocks.next_multiple_of(AT_ONCE) } else { blocks }
+}
 
 /// What a row sees of the run that it stands in, itself always.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,7 +91,7 @@ impl Sight {
 
     /// The span of a window for pieces of so many rows.
     pub fn spanned(window: usize, rows: usize) -> usize {
-        (BLOCK - 1 + window - 1 + rows).next_multiple_of(BLOCK)
+        filled(BLOCK - 1 + window - 1 + rows)
     }
 
     pub fn blocks(&self) -> usize {
@@ -788,7 +796,6 @@ impl Turn {
 pub fn join(sight: &Sight, parts: Sums, turn: Turn) -> Kernel {
     use Access::*;
     sight.sound();
-    const AT_ONCE: usize = 8;
     let (heads, blocks) = (sight.heads, sight.blocks());
     let Turn { goes_on, ends, gated } = turn;
     let (carries, gated) = (goes_on || !ends, gated && ends);

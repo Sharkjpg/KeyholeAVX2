@@ -95,20 +95,19 @@ pub(super) struct Move {
     pub(super) goes: Option<u32>,
 }
 
-/// What `Nemo::gives` leaves for the choice of the next trades: the picks that the CPU computed, each with its row of the pass, and the experts that
-/// came into VRAM behind it; None where the trades before are not ready yet, and none are chosen.
+/// What `Nemo::gives` leaves for the choice of the next trades: the picks that the CPU computed, each with its row of the pass, what the drafting head
+/// would have in VRAM, and the experts that came into VRAM behind the pass; None where the trades before are not ready yet, and none are chosen.
 pub(super) struct Gave {
     from_ram: Vec<(usize, u32)>,
+    wanted: Option<u32>,
     came: Option<Vec<u32>>,
 }
 
-/// What was put off when a pass ended (`Nemo::what_is_due`): how many of its positions stand, their picks, and what the drafting head would have
-/// in VRAM.
+/// What was put off when a pass ended (`Nemo::what_is_due`): how many of its positions stand, and their picks.
 pub(super) struct Due {
     pub(super) stand: usize,
     pub(super) routed: Vec<u32>,
     pub(super) gave: Gave,
-    pub(super) wanted: Option<u32>,
 }
 
 /// The trades that a pass chose. Until they go to the card, those that come keep their places in RAM and are the
@@ -207,7 +206,7 @@ impl Nemo {
                 Some(gave) => gave?,
                 None => self.gives()?,
             };
-            return self.chooses(gave, count, self.wanted_by_the_head());
+            return self.chooses(gave, count);
         }
         self.all_landed(); // what of the last trades is still in `Leaving`, before it is written again
         self.room_again();
@@ -221,27 +220,29 @@ impl Nemo {
     /// the pass.
     pub(super) fn gives(&mut self) -> io::Result<Gave> {
         let (m, stages) = (self.shape.moe, self.shape.stages.len());
-        // Before those trades make others the CPU's own.
+        // Before those trades make others the CPU's own, the head's too: RAM counts as holding what leaves before its bytes are there, and the next trades
+        // are chosen before the run in which they land.
         let picked = self.routed.iter().enumerate().map(|(i, &e)| (i / m.used / stages, (i / m.used % stages * m.experts) as u32 + e));
         let from_ram = picked.filter(|&(_, id)| self.slot[id as usize] == NONE && self.store.holds(id)).collect();
+        let wanted = self.wanted_by_the_head();
         if !self.chosen.ready(&m) || self.chosen.out.is_some() && !self.exec.aside_done() {
-            return Ok(Gave { from_ram, came: None });
+            return Ok(Gave { from_ram, wanted, came: None });
         }
         let Chosen { pairs, out, .. } = std::mem::take(&mut self.chosen);
         self.store.copy_all(); // what of the last trades is still in `Leaving`, before it is written again
         self.give(&pairs.iter().map(|&(up, down)| self.trade(up, down)).collect::<Vec<Move>>(), out)?;
-        Ok(Gave { from_ram, came: Some(pairs.into_iter().map(|(up, _)| up).collect()) })
+        Ok(Gave { from_ram, wanted, came: Some(pairs.into_iter().map(|(up, _)| up).collect()) })
     }
 
     /// The next trades, by the picks of the first `count` rows of the pass and by what the head would have. Those that go are copied out beside the
     /// next pass.
-    pub(super) fn chooses(&mut self, gave: Gave, count: usize, wanted: Option<u32>) -> io::Result<()> {
+    pub(super) fn chooses(&mut self, gave: Gave, count: usize) -> io::Result<()> {
         let Some(came) = gave.came else { return Ok(()) };
         let (m, stages) = (self.shape.moe, self.shape.all_stages().len());
         let mut up: Vec<u32> = gave.from_ram.into_iter().filter(|&(row, _)| row < count).map(|(_, id)| id).collect();
         up.sort_unstable();
         up.dedup();
-        up.extend(wanted);
+        up.extend(gave.wanted);
         up.retain(|&id| self.slot[id as usize] == NONE && self.store.holds(id));
         // Few enough that RAM has places for those a stage waits for.
         let most = (count * MOVES).min(MOVING).min(self.store.slots / 4);

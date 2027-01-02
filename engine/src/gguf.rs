@@ -459,10 +459,14 @@ fn scalar(t: u32) -> Option<usize> {
 
 /// The dimensions of a tensor, from those its entry stores. llama.cpp writes four for every tensor since 15 December 2026 (its
 /// commit 70c67e1c), a 1 for each that the tensor does not have; before, and in the files its Python scripts write, an entry stores the
-/// tensor's own alone, and is taken as it is (the first matrix of an adapter of rank 1 is stored as [columns, 1]).
+/// tensor's own alone, and is taken as it is (the first matrix of an adapter of rank 1 is stored as [columns, 1]). One that stores none
+/// holds one number, as ggml has it: every tensor has a first dimension.
 fn shape(mut stored: Vec<u64>) -> Vec<u64> {
     if stored.len() == 4 {
         stored.truncate(stored.iter().rposition(|&d| d != 1).map_or(1, |last| last + 1));
+    }
+    if stored.is_empty() {
+        stored.push(1);
     }
     stored
 }
@@ -584,6 +588,9 @@ fn read_file(path: &Path) -> io::Result<Gguf> {
         let dims = shape((0..n_dims).map(|_| r.u64(&name)).collect::<io::Result<Vec<_>>>()?);
         let (typ, offset) = (r.u32(&name)?, r.u64(&name)?);
         let (weights, bytes) = block(typ).ok_or_else(|| invalid(format!("tensor {name} is of ggml type {typ}, which ggml does not have")))?;
+        if dims.contains(&0) {
+            return Err(invalid(format!("tensor {name} is {dims:?}, which holds nothing: the file is damaged")));
+        }
         if dims.first().is_some_and(|&d| d % weights != 0) {
             return Err(invalid(format!("tensor {name}'s rows of {} weights are not whole blocks of {} ({weights} weights)", dims[0], type_name(typ))));
         }
@@ -707,13 +714,14 @@ mod tests {
     /// file that stores its own alone: a model's check, its tune and its load hold the shapes against lists of one to three.
     #[test]
     fn dimensions_a_tensor_does_not_have_are_left_out() {
-        let stored: [(&str, &[u64], &[u64]); 7] = [
+        let stored: [(&str, &[u64], &[u64]); 8] = [
             ("experts", &[32, 2, 4, 1], &[32, 2, 4]),
             ("matrix", &[32, 2, 1, 1], &[32, 2]),
             ("one-row", &[32, 1, 1, 1], &[32]),
             ("norm", &[7, 1, 1, 1], &[7]),
             ("one-number", &[1, 1, 1, 1], &[1]),
             ("one-expert-row", &[32, 1, 4, 1], &[32, 1, 4]),
+            ("no-dimension", &[], &[1]),
             ("picture-patches", &[2, 2, 3, 5], &[2, 2, 3, 5]),
         ];
         for (name, dims, own) in stored {
@@ -759,6 +767,10 @@ mod tests {
         assert!(refusal("type", &file(3, &[], &[entry("x.weight", &[32], 4, 0)], 32)).contains("ggml type 4"));
         assert!(refusal("blocks", &file(3, &[], &[entry("x.weight", &[33], Q8_0, 0)], 64)).contains("whole blocks of Q8_0"));
         assert!(refusal("weights", &file(3, &[], &[entry("x.weight", &[1 << 32, 1 << 32], F32, 0)], 32)).contains("more weights"));
+        // A tensor without a row, or whose rows hold nothing: what reads a header divides by both.
+        for dims in [[32u64, 0], [0, 32]] {
+            assert!(refusal("nothing", &file(3, &[], &[entry("x.weight", &dims, Q8_0, 0)], 64)).contains(&format!("tensor x.weight is {dims:?}, which holds nothing")));
+        }
     }
 
     /// Every refusal names its file; a file of a split model that is missing is named as such; a file cut

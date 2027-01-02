@@ -16,6 +16,10 @@ mod plan;
 mod saved;
 mod served;
 pub mod shape;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+pub(crate) mod tiny;
 mod twin;
 
 pub use commands::{COMMANDS, command};

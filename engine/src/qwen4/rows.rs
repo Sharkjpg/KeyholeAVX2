@@ -818,15 +818,17 @@ impl Qwen4 {
         *reader.ahead.lock().unwrap() = Some((tokens.to_vec(), self.before));
     }
 
-    /// The whole embedding table as the file stores it, read from the file.
+    /// The whole embedding table as the file stores it, read from its own file, unbuffered: the experts' may be another
+    /// (a split made otherwise than the catalog's, or the tensors that KEYHOLE_MIX takes).
     pub(super) fn embed_table(&self) -> io::Result<Vec<u8>> {
         // Read during the load already (`RowReads::span_ahead`), where KEYHOLE_TABLE=1 asked for it.
         if let Some(table) = self.row_reads.span_taken(self.embedding, self.vocab * self.embed_len()) {
             return table;
         }
+        let (file, mut pages) = (crate::store::open_unbuffered(&self.row_reads.path)?, crate::nemo::embed::Pages::default());
         let mut table = vec![0; self.vocab * self.embed_len()];
         for (i, part) in table.chunks_mut(1 << 26).enumerate() {
-            self.store.read(self.embedding + (i << 26) as u64, part)?;
+            part.copy_from_slice(pages.read(&file, self.embedding + (i << 26) as u64, part.len())?);
         }
         Ok(table)
     }

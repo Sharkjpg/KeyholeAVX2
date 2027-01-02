@@ -472,7 +472,10 @@ fn pipeline(input: &Path, src: &Header, plan: &Plan, range: std::ops::Range<usiz
                 loop {
                     let n = left.min(CHUNK / unit * unit);
                     let Ok(mut buf) = free_in_rx.recv() else { return Ok(()) };
-                    f.read_exact(&mut buf[..n])?;
+                    f.read_exact(&mut buf[..n]).map_err(|e| match e.kind() {
+                        io::ErrorKind::UnexpectedEof => io::Error::new(e.kind(), format!("IN is cut short: it ends inside its tensor {}", src.infos[i].name)),
+                        _ => e,
+                    })?;
                     left -= n;
                     if to_worker.send(Piece { tensor: i, buf, len: n, last: left == 0, made: false }).is_err() {
                         return Ok(()); // the later stages stopped
@@ -838,7 +841,8 @@ mod tests {
         let bytes = std::fs::read(&src).unwrap();
         std::fs::write(&src, &bytes[..bytes.len() - 1000]).unwrap();
         let err = make(&recipe(fp, false), &src, Some(&out), None, None, 2).unwrap_err();
-        assert!(!out.exists() && !writing(&out).exists(), "{err}");
+        assert_eq!(err, "IN is cut short: it ends inside its tensor output.weight");
+        assert!(!out.exists() && !writing(&out).exists());
         assert_eq!(make(&recipe(fp, false), &src, Some(&src), None, None, 2).unwrap_err(), "OUT is IN");
         // OUT a hard link to IN: IN keeps its bytes.
         std::fs::hard_link(&src, &out).unwrap();

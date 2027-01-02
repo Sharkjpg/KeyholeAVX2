@@ -140,8 +140,8 @@ impl Card {
         self.gpu.signal_cpu_written(&mut encoder, self.done);
         self.gpu.submit([encoder.finish()]);
         self.record_ahead();
+        self.settle(0); // one after another: each has a wait's limit to itself
         self.gpu.wait_polling(self.done);
-        self.free.extend(self.under_way.drain(..)); // all that came before is done too
         // Safety: the run is done, and what it copied there is seen.
         unsafe { std::slice::from_raw_parts(seen as *const f32, bytes / 4) }.to_vec()
     }
@@ -254,6 +254,8 @@ impl Exec for Card {
             });
             let reel = self.gpu.reel(acts.collect())?;
             if self.reels.len() == REELS {
+                // A run of its kind may be under way, and the driver gives the memory of its commands to the next kind at once.
+                self.settle(0);
                 let gone = self.reels.remove(0).0;
                 self.ahead.retain(|a| a.0 != gone);
             }
@@ -309,5 +311,48 @@ impl Exec for Card {
         // Safety: the run is done.
         unsafe { self.gpu.raw().destroy_query_pool(pool, None) };
         all.chunks_exact(2).map(|t| [t[0], t[1]]).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::glimmer_kernels::draft;
+    use crate::nemo_kernels::Pos;
+
+    /// A run that the card has not begun goes by the commands that it was submitted with, though its kind has given way since to others.
+    #[test]
+    fn a_run_under_way_keeps_its_commands() {
+        let Some(gpu) = Gpu::of_a_test() else { return };
+        const ROW: usize = 1024;
+        let all = ROW * (REELS + UNDER_WAY);
+        let mut card = Card::new(gpu, &[(Buf::Pos, 16), (Buf::Q, all), (Buf::K, all)], |_| false);
+        let row = |buf: Buf, i: usize| Slice { buf, at: i * ROW, bytes: ROW };
+        let kernel = Arc::new(draft::keep(ROW / 4, 0, 1));
+        let pos = Slice { buf: Buf::Pos, at: 0, bytes: 16 };
+        // Each kind copies a row of its own.
+        let go = |card: &mut Card, i: usize| {
+            let plan = Plan { steps: vec![Step { kernel: kernel.clone(), binds: vec![pos, row(Buf::Q, i), row(Buf::K, i)], groups: [1; 3] }], begins: vec![] };
+            let run = Run { rows: 32, deep: 2048, logits: Logits::None, inputs: super::super::plan::Inputs::Bytes };
+            card.run(Kind::Part(run, i), &plan, &[]);
+        };
+        card.write(pos, &Pos { count: 1, ..Default::default() }.bytes());
+        (0..REELS).for_each(|i| go(&mut card, i));
+        card.write(row(Buf::Q, 0), gpu::bytes(&[7.0; ROW / 4]));
+        // The card waits, and with it the first kind's second run, while others are made.
+        let held = card.gpu.event();
+        let mut encoder = card.encoder();
+        card.gpu.wait_for_cpu_kernels(&mut encoder, held);
+        card.gpu.submit([encoder.finish()]);
+        let gpu = card.gpu.clone();
+        let frees = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            gpu.set(held);
+        });
+        go(&mut card, 0);
+        (REELS..REELS + UNDER_WAY - 1).for_each(|i| go(&mut card, i));
+        frees.join().unwrap();
+        assert_eq!(card.read(row(Buf::K, 0)), [7.0; ROW / 4]);
+        card.rest();
     }
 }

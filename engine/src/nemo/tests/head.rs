@@ -563,13 +563,17 @@ fn the_heads_steps_side_by_side() {
     }
 }
 
-/// Files that are no head of this model, in words that name what is wrong with them.
+/// Files that are no head of this model, in words that name what is wrong with them: where the load stops, and where a head is looked for before it
+/// (`crate::drafter`), so that one which `--mtp` names or finds is left out.
 #[test]
 fn heads_that_are_refused() {
     let pair = Pair::new("head-refused", 6);
+    let model = gguf::read(&pair.small.path).unwrap();
     let says = |words: &str| {
         let e = pair.small.try_open(pair.how(3, 20), (64, 64, 0)).err().unwrap_or_else(|| panic!("not refused: {words}")).to_string();
         assert!(e.starts_with("the drafting head") && e.contains(words), "{e}, not {words}");
+        let e = crate::nemo::head::fits(&model, &gguf::read(&pair.head).unwrap()).unwrap_err();
+        assert!(e.contains(words), "{e}, not {words}");
     };
     let (whole, g) = (std::fs::read(&pair.head).unwrap(), gguf::read(&pair.head).unwrap());
     // A number of a table's first and last bytes, and one between them, which is not looked at.
@@ -592,7 +596,6 @@ fn heads_that_are_refused() {
     std::fs::remove_file(&pair.head).unwrap();
     assert_eq!(pair.small.try_open(pair.how(3, 20), (64, 64, 0)).err().unwrap().kind(), io::ErrorKind::NotFound);
     // And the settings one by one.
-    let model = gguf::read(&pair.small.path).unwrap();
     type Change = fn(&mut gguf::Gguf);
     let cases: [(Change, &str); 6] = [
         (|g| drop(g.strings.insert("general.architecture".into(), "qwen4exp".into())), "architecture is not nemochonk"),
@@ -627,9 +630,7 @@ fn drafts_that_cannot_be() {
 
 /// Drafts that pick the very expert that leaves VRAM behind them, until it is wanted there more than any other: it is not chosen to come
 /// back before what left has landed.
-#[test]
-fn the_heads_expert_that_has_just_left() {
-    let pair = Pair::new("head-left", 6);
+fn the_expert_that_has_just_left(pair: &Pair) {
     let mut nemo = pair.small.open(pair.how(3, 60), (64, 64, 0));
     let mut probe = pair.small.open(pair.how(12, 60), (64, 64, 0));
     let (mut next, mut left) = (any(41, 64), 0);
@@ -656,6 +657,17 @@ fn the_heads_expert_that_has_just_left() {
     assert!(left > 5, "{left}");
     placed(&mut nemo, &pair.small.path);
     in_vram(&mut nemo, &pair.head);
+}
+
+/// With a copy engine, which has brought it out beside the pass, and without one, where the queue does so behind the pass.
+#[test]
+fn the_heads_expert_that_has_just_left() {
+    let pair = Pair::new("head-left", 6);
+    for apart in [true, false] {
+        super::super::twin::APART.set(apart);
+        the_expert_that_has_just_left(&pair);
+    }
+    super::super::twin::APART.set(true);
 }
 
 /// A run of which only the first tokens stand, and a run that the model's own experts are missing for: behind either the head has what it

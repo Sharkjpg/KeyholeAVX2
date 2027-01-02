@@ -22,8 +22,8 @@
 //! Both halves go by the marks' numbers and never by their spelling, so a message, a file or a reply that writes `<|eot|>` says those
 //! characters and nothing more. The rendering is checked against the file's own template (`lab/glimmerfixture.py`). Where it differs on
 //! purpose:
-//! - A conversation names the day of its first question for a day from then on (`day`), where the template names today: the day stands in front
-//!   of all that is said, and at every midnight the whole conversation would be read anew.
+//! - A conversation that the server still holds, in the context, in RAM or on the drive, goes on with the day it began on (`but_for_the_day`), where the
+//!   template names today: the day stands in front of all that is said, and at every midnight the whole conversation would be read anew.
 //! - The efforts are the APIs' (`effort`), where the template refuses the words it does not know. With `none` and no tools the prompt opens
 //!   the answer, `<|start|>assistant to=user<|message|>`, so that nothing is thought.
 //! - Arguments that are no JSON object (a call that a limit cut) are a call without parameters, where the template refuses them; and a tool's
@@ -41,7 +41,7 @@ mod tests;
 
 pub use reader::Reader;
 pub use recipients::Recipients;
-pub use template::{day, effort, render, schema, Effort};
+pub use template::{but_for_the_day, effort, render, schema, Effort};
 
 /// The marks a conversation is written and read with, for a check of a file's vocabulary; in the order of `Marks`.
 pub const MARKS: [&str; 6] = ["<|begin_of_text|>", "<|start|>", "<|message|>", "<|eom|>", "<|eot|>", "<|end_of_text|>"];

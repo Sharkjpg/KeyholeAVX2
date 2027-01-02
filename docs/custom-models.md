@@ -35,7 +35,8 @@ Its files have no n-gram table. What the engine computes, each tensor as the fil
 - **The other large matrices**, the output matrix among them, in Q8_0, BF16, Q6_K, Q5_K and all of those but MXFP4. In F16 they are refused.
 - **The table of tokens** in any packing above, and so the small tensors (norms, routers, the streams' weights): these are made 32-bit floats as they load, which loses nothing.
 - **A drafting block in the model's own file** is passed over. The model drafts with the head's own file, which `--mtp default` finds beside the model or in the models' folder; the one made for
-  the model as it was released serves uncensored copies too.
+  the model as it was released serves uncensored copies too. It holds copies of the model's table of tokens and output matrix: for a fine-tune whose own are others it does not fit, and the model writes
+  without it.
 
 Of 53 files in 21 repositories 43 are taken, by their headers. The ten others say why not: seven have packings of their makers' own, which ggml does not have (ilmmatias' ZNQ files, magnitudedev's), or two
 banks of experts (V3sr's DualBank), and three leave out a setting of the recurrent layers (`ssm.state_size`, peasantsmith's Maya files).
@@ -127,13 +128,17 @@ Some fine-tunes end their turn in the middle of their thinking, with no answer a
 with the app's tools at effort xhigh: it wrote the closing tags of a call that it had never opened (`</parameter>`, `</function>`), and then its turn's end.
 Such a reply was empty, and the next one often was too, since the chat then held the broken one.
 
-The server closes the thinking in the place of that end, as the model's template closes it, and the model goes on to its answer or its
-call. The log says so: `msg_N: the model ended its turn in the middle of its thinking, after T tokens, and the server closes the thinking: the
+With that file the cause was the engine's own. It was written to in Qwen3.8-Flash-Next's chat format, since it holds another text of
+Qwen4-35B-A3B's template than unsloth's files do ([qwen4-35b.md](qwen4-35b.md#5-the-chat-format)). Measured on 2027-01-02: five requests from around the
+stops in that chat, 9 to 17 messages long, each sent twelve times and drawn at the model's own sampling. In the other model's format it ended its
+turn in its thinking in 23 of 60 replies, after 23 to 640 tokens; in its own format in none of 60.
+
+Where a model does so all the same, the server closes the thinking in the place of that end, as the model's template closes it, and the model goes
+on to its answer or its call. The log says so: `msg_N: the model ended its turn in the middle of its thinking, after T tokens, and the server closes the thinking: the
 reply goes on`. If its next word is the end of its turn again, the reply ends there. A reply whose thinking the model closes itself
 is the same as before, so nothing changes for the models of the catalog.
 
-Measured on 2027-01-02: five requests from around the stops in that chat, 9 to 17 messages long, each sent four times and drawn at the model's own sampling.
-In 8 of the 20 replies the model ended its turn in its thinking, after 22 to 140 tokens, and all 8 went on with a call of a tool. In the other 12 it closed its thinking itself.
+In the 23 replies above the model went on with a call of a tool each time.
 
 ## Before a start: inspect
 

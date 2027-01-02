@@ -1,7 +1,8 @@
 //! What a file of Muse Glimmer is: the numbers of its header and the packing of each matrix, all checked before anything is loaded.
 
+use super::plan::WEIGHED;
 use crate::gguf::{self, BF16, F16, F32, Gguf, Q8_0, Tensor, type_name};
-use crate::glimmer_kernels::attention::HEAD;
+use crate::glimmer_kernels::{attention::HEAD, draft::spans};
 use crate::kquants::Kq;
 use crate::nemo_kernels::products::{Old, Weights};
 use crate::slabs;
@@ -125,6 +126,31 @@ pub fn rounded(g: &Gguf) -> Vec<(usize, String)> {
     ROUNDED.iter().map(|&typ| (here(typ), type_name(typ))).filter(|(n, _)| *n > 0).collect()
 }
 
+/// A size that the header has under this name, and a number of its others: none of them is 0.
+pub(super) fn int(g: &Gguf, key: &str) -> Result<usize, String> {
+    match g.ints.get(key) {
+        Some(&v) if v > 0 => Ok(v as usize),
+        Some(_) => Err(format!("the file's {key} is 0")),
+        None => Err(format!("the file has no {key}")),
+    }
+}
+
+pub(super) fn float(g: &Gguf, key: &str) -> Result<f64, String> {
+    match g.floats.get(key) {
+        Some(&v) if v as f32 > 0.0 && (v as f32).is_finite() => Ok(v),
+        Some(v) => Err(format!("the file's {key} is {v}, not a number above 0")),
+        None => Err(format!("the file has no {key}")),
+    }
+}
+
+/// The packing of a matrix of the file, if there is a product for it and for rows of that length.
+pub(super) fn packed(name: &str, t: &Tensor, packing: Option<Weights>) -> Result<Weights, String> {
+    if !slabs::cuts(t.dims[0] as usize) {
+        return Err(format!("tensor {name} has rows of {} weights, which the products do not divide into equal parts", t.dims[0]));
+    }
+    packing.ok_or_else(|| format!("tensor {name} is in {}, which this model has no product for", type_name(t.typ)))
+}
+
 impl Shape {
     pub fn of(g: &Gguf) -> Result<Shape, String> {
         let arch = g.strings.get("general.architecture").map(String::as_str).unwrap_or("");
@@ -132,22 +158,21 @@ impl Shape {
             return Err(format!("the file is of the architecture \"{arch}\", not of {ARCH}"));
         }
         let key = |k: &str| format!("{ARCH}.{k}");
-        let int = |k: &str| g.ints.get(&key(k)).map(|&v| v as usize).ok_or_else(|| format!("the file has no {}", key(k)));
-        let float = |k: &str| g.floats.get(&key(k)).copied().ok_or_else(|| format!("the file has no {}", key(k)));
+        let (int, float) = (|k: &str| int(g, &key(k)), |k: &str| float(g, &key(k)));
         let count = int("block_count")?;
         let (width, hidden, heads, kv) = (int("embedding_length")?, int("feed_forward_length")?, int("attention.head_count")?, int("attention.head_count_kv")?);
         let (head, value) = (int("attention.key_length")?, int("attention.value_length")?);
         if head != HEAD || value != HEAD {
             return Err(format!("the file's heads have {head} and {value} numbers, not {HEAD}"));
         }
-        if count == 0 || width % 512 != 0 || width == 0 || hidden % 256 != 0 || hidden == 0 || kv == 0 || heads % kv != 0 || heads / kv % 4 != 0 {
+        if count > 255 || width % 512 != 0 || hidden % 256 != 0 || heads % kv != 0 || heads / kv % 4 != 0 {
             return Err(format!("{count} blocks of width {width} and {hidden}, {heads} heads on {kv}: not sizes that the kernels take"));
         }
         // Which blocks have the window: a list, or every one but each n-th.
         let windowed: Vec<bool> = match g.arrays.get(&key("attention.sliding_window_pattern")) {
             Some(list) => list.iter().map(|&v| v != 0).collect(),
             None => {
-                let every = int("attention.sliding_window_pattern")?.max(1);
+                let every = int("attention.sliding_window_pattern")?;
                 (0..count).map(|b| (b + 1) % every != 0).collect()
             }
         };
@@ -163,7 +188,7 @@ impl Shape {
         };
         let matrix = |name: &str, rows: usize, cols: usize| -> Result<Weights, String> {
             let t = sized(name, &[cols, rows])?;
-            packing(t.typ).ok_or_else(|| format!("tensor {name} is in {}, which this model has no product for", type_name(t.typ)))
+            packed(name, t, packing(t.typ))
         };
         let floats = |name: &str, len: usize| match sized(name, &[len])?.typ {
             F32 => Ok(()),
@@ -177,6 +202,9 @@ impl Shape {
         if vocab % 4 != 0 || !g.tokens.is_empty() && g.tokens.len() != vocab {
             return Err(format!("the embedding has {vocab} rows, the vocabulary {} tokens", g.tokens.len()));
         }
+        if !(WEIGHED..=256).contains(&spans(vocab)) {
+            return Err(format!("the embedding has {vocab} rows, where the kernels take 64,516 to 262,144"));
+        }
         floats("output_norm.weight", width)?;
         let mut shape = Shape {
             blocks: vec![],
@@ -185,7 +213,7 @@ impl Shape {
             heads,
             kv,
             vocab,
-            window: int("attention.sliding_window")?.max(1),
+            window: int("attention.sliding_window")?,
             longest: int("context_length")?,
             eps: float("attention.layer_norm_rms_epsilon")? as f32,
             base: float("rope.freq_base")?,

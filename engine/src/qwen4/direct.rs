@@ -384,6 +384,25 @@ struct Reading {
     of: Vec<(vk::Event, Vec<u32>)>,
 }
 
+/// Of each run, the event its last kernels that read RAM set: what the store's writes into those slots wait for
+/// (`read_by_then`, `Store::gpu_reads_from`).
+type Last = std::sync::Arc<std::sync::Mutex<[Option<vk::Event>; 2]>>;
+
+/// A wait, spinning, until the GPU has set every event of `last`; for as long as any wait for the GPU takes at most
+/// (`gpu::Patience`), since one that was reset never sets them.
+pub(super) fn read_by_then(gpu: &Gpu, last: Last) -> Box<dyn Fn()> {
+    let raw = gpu.raw();
+    Box::new(move || {
+        for event in last.lock().unwrap().iter().flatten() {
+            let mut patience = crate::gpu::Patience::new("the experts that the GPU reads from RAM");
+            while !unsafe { raw.get_event_status(*event) }.unwrap_or_else(|e| crate::gpu::stop::fatal("reading an event", e)) {
+                std::hint::spin_loop();
+                patience.turn();
+            }
+        }
+    })
+}
+
 /// An expert the kernel lays out (`Direct::encode`, `encode_staged`): its layer, where its three
 /// matrices start in the store's RAM (bytes from its first byte), and the byte where its slot
 /// starts in the scratch or among the indexer's scores.
@@ -408,9 +427,7 @@ pub(super) struct Direct {
     lays: Lays,
     one: usize, // bytes of an expert's place in a room of the copy engine: the store's largest expert
     reading: [Reading; 2],
-    /// Of each run, the event its last kernels that read RAM set: what the store's writes into
-    /// those slots wait for (`Store::gpu_reads_from`).
-    last: std::sync::Arc<std::sync::Mutex<[Option<vk::Event>; 2]>>,
+    last: Last,
     staged: Option<Staged>, // the copy engine's part, made as the taking begins, where VRAM had the room
     taking: Taking,
 }
@@ -464,15 +481,8 @@ impl Direct {
         let room = room.max(1);
         let params = gpu.buffer(room as u64 * stride, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
         // A write into a slot the GPU may still read waits for the last event of each run.
-        let last: std::sync::Arc<std::sync::Mutex<[Option<vk::Event>; 2]>> = Default::default();
-        let (events, raw) = (last.clone(), gpu.raw());
-        store.gpu_reads_from(Box::new(move || {
-            for event in events.lock().unwrap().iter().flatten() {
-                while !unsafe { raw.get_event_status(*event) }.expect("reading an event") {
-                    std::hint::spin_loop();
-                }
-            }
-        }));
+        let last: Last = Default::default();
+        store.gpu_reads_from(read_by_then(gpu, last.clone()));
         let taking = Taking::Not(Box::new(Asked { importer, pieces, holder: store.holder() }));
         Some(Direct { pieces: vec![], piece, reach: 0, kernel, layout, binds: vec![], params, stride, room, lays, one: store.expert_bytes(), reading: Default::default(), last, staged: None, taking })
     }

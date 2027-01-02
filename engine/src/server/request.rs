@@ -308,7 +308,8 @@ fn conversation(body: &Json, format: Format) -> Result<(Vec<Message>, Vec<Tool>)
     Ok((messages, tools))
 }
 
-/// The model's own tokens for an assistant's message, given the prompt's tokens before it (`own`, `Format::render`).
+/// The model's own tokens for an assistant's message, given the prompt's tokens before it (`own`, `Format::render`), or those of the whole
+/// conversation up to there (`Format::behind`).
 pub type Own<'a> = &'a mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>;
 
 /// The prompt of a chat-completions request in tokens, with the turns `own` gives, and the tools it

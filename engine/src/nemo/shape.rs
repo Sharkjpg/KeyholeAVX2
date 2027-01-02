@@ -335,6 +335,7 @@ impl Shape {
             return Err(format!("the file's architecture is not {ARCH}"));
         }
         let shape = Shape::of_settings(&Settings(g))?;
+        shape.is_in_whole_units()?;
         let types = shape.tensors().into_iter().filter_map(|t| shape.packed(&t, g.tensors.get(&t.name)?.typ).map(|typ| (t.name, typ))).collect();
         let shape = shape.with(types);
         shape.holds_its_tensors(g)?;
@@ -415,8 +416,8 @@ impl Shape {
             ff: the_one(&ff, "expert_feed_forward_length")?,
             scale: s.float("expert_weights_scale")?,
         };
-        // The heads that the makers' code takes at most; the experts whose scores every card's workgroup memory holds.
-        for (name, n, most) in [("ssm.group_count", heads, 256), ("expert_count", moe.experts, 1024)] {
+        // The heads that the makers' code takes at most; the experts whose scores every card's workgroup memory holds, and the positions whose shares it does.
+        for (name, n, most) in [("ssm.group_count", heads, 256), ("expert_count", moe.experts, 1024), ("attention.indexer.top_k", attention.top, 4096)] {
             if n > most {
                 return Err(format!("setting {ARCH}.{name} is {n}; the engine takes {most} at most"));
             }
@@ -448,6 +449,20 @@ impl Shape {
             head: false,
             packings: Packings::default(),
         })
+    }
+
+    /// Whether the rows of every matrix are whole units of the kernels': 32 weights, 256 of an expert, whose matrices RAM holds by such blocks. A matrix in BF16 may have
+    /// rows of any length. And the kernels read a position's logits four at a time.
+    fn is_in_whole_units(&self) -> Result<(), String> {
+        for (name, n, unit) in [("embedding_length", self.width, 32), ("feed_forward_length", self.dense, 32), ("moe_latent_size", self.moe.latent, 256), ("expert_feed_forward_length", self.moe.ff, 256)] {
+            if n % unit != 0 {
+                return Err(format!("setting {ARCH}.{name} is {n}; the engine takes multiples of {unit}"));
+            }
+        }
+        if self.vocab % 4 != 0 {
+            return Err(format!("tensor {EMBEDDING} has {} rows; the engine takes multiples of 4", self.vocab));
+        }
+        Ok(())
     }
 
     /// This shape in a file that has these tensors, by name, in other ggml types than the 4-bit one, each one that `packed` lets it have.
@@ -485,11 +500,13 @@ impl Shape {
     /// `typ`, where a tensor that the 4-bit file has as `usual` says may be in it too. The embedding's rows are read on the CPU and the kernels have in F32 what the
     /// 4-bit file has so, whatever the packing; an expert's matrix is in one that the CPU computes too (`lanes`).
     fn packed(&self, usual: &Stored, typ: u32) -> Option<u32> {
+        // Two of ggml's packings have shorter blocks than the 256 weights that are read at a time.
+        let read = gguf::dequantizes(typ) && (Kq::of(typ).is_none() || usual.dims[0] % 256 == 0);
         let may = match usual.typ {
-            Q8_0 if usual.name == EMBEDDING => gguf::dequantizes(typ),
+            Q8_0 if usual.name == EMBEDDING => read,
             Q8_0 => typ == BF16 || PACKED.iter().any(|kq| kq.typ() == typ),
             MXFP4 => EXPERTS.iter().any(|kq| kq.typ() == typ),
-            F32 => gguf::dequantizes(typ),
+            F32 => read,
             _ => false,
         };
         (may && typ != usual.typ).then_some(typ)
@@ -786,11 +803,11 @@ impl Settings<'_> {
         }
     }
 
-    /// A number the file holds in 32 bits, above 0.
+    /// A number the file holds in 32 bits, above 0, and not one too small to stand in a kernel's text (`functions::hex`).
     fn float(&self, name: &str) -> Result<f32, String> {
         match self.0.floats.get(&key(name)) {
-            Some(&v) if v as f32 > 0.0 && (v as f32).is_finite() => Ok(v as f32),
-            Some(v) => Err(format!("setting {ARCH}.{name} is {v}, not a number above 0")),
+            Some(&v) if v > 0.0 && (v as f32).is_normal() => Ok(v as f32),
+            Some(v) => Err(format!("setting {ARCH}.{name} is {v:?}, no number above 0 that the engine takes")),
             None => Err(no_setting(name)),
         }
     }
@@ -971,9 +988,17 @@ mod tests {
             (int("block_count", 8), "nemochonk.feed_forward_length has 7 numbers for 8 blocks"),
             (int("embedding_length", 1 << 40), "nemochonk.embedding_length is 1099511627776"),
             (int("vocab_size", 65), "nemochonk.vocab_size is 65, and token_embd.weight has 64 rows"),
+            // Sizes that are no whole units of the kernels', as a file whose matrices are in BF16 may have them.
+            (int("embedding_length", 260), "nemochonk.embedding_length is 260; the engine takes multiples of 32"),
+            (list("feed_forward_length", &[250, 0, 0, 0, 0, 0, 250]), "nemochonk.feed_forward_length is 250; the engine takes multiples of 32"),
+            (int("moe_latent_size", 288), "nemochonk.moe_latent_size is 288; the engine takes multiples of 256"),
+            (int("attention.indexer.top_k", 8192), "nemochonk.attention.indexer.top_k is 8192; the engine takes 4096 at most"),
+            (list("expert_feed_forward_length", &[0, 0, 128, 128, 0, 128, 0]), "nemochonk.expert_feed_forward_length is 128; the engine takes multiples of 256"),
+            (tensor("token_embd.weight", |t| t.dims[1] = 66), "tensor token_embd.weight has 66 rows; the engine takes multiples of 4"),
             (int("nextn_predict_layers", 7), "nemochonk.nextn_predict_layers leaves the model no block"),
             (float("ssm.decay_min", 0.1), "nemochonk.ssm.decay_min asks for a floor"),
-            (float("expert_weights_scale", 0.0), "nemochonk.expert_weights_scale is 0, not a number above 0"),
+            (float("expert_weights_scale", 0.0), "nemochonk.expert_weights_scale is 0.0, no number above 0"),
+            (float("attention.layer_norm_epsilon", 1e-40), "nemochonk.attention.layer_norm_epsilon is 1e-40, no number above 0"),
             (float("attention.layer_norm_epsilon", f64::NAN), "nemochonk.attention.layer_norm_epsilon is NaN"),
             (Box::new(|g| drop(g.strings.insert(key("router_bias_space"), "logit".into()))), "nemochonk.router_bias_space is \"logit\""),
             (gone("router_bias_space"), "no setting nemochonk.router_bias_space"),
@@ -1007,6 +1032,7 @@ mod tests {
             (tensor("blk.2.ffn_up_exps.weight", |t| t.typ = Q8_0), "tensor blk.2.ffn_up_exps.weight is Q8_0, where the engine reads it in MXFP4"),
             // Packings that no kernel computes, or that the card alone does.
             (tensor("blk.0.attn_k.weight", |t| t.typ = gguf::Q4_0), "tensor blk.0.attn_k.weight is Q4_0, where the engine reads it in Q8_0"),
+            (tensor("blk.2.indexer.k_norm.weight", |t| t.typ = MXFP4), "tensor blk.2.indexer.k_norm.weight is MXFP4, where the engine reads it in F32"),
             (tensor("blk.3.ffn_up_exps.weight", |t| t.typ = gguf::BF16), "tensor blk.3.ffn_up_exps.weight is BF16, where the engine reads it in MXFP4"),
             (tensor("blk.3.ffn_up_exps.weight", |t| t.typ = gguf::Q6_K), "tensor blk.3.ffn_up_exps.weight is Q6_K, where the engine reads it in MXFP4"),
             (tensor("blk.0.attn_output.weight", |t| t.dims.reverse()), "tensor blk.0.attn_output.weight is [256, 128], where the file's settings make it [128, 256]"),

@@ -119,10 +119,39 @@ pub(super) fn deal_by_size(order: &[usize], ones: &[usize], home: &mut [usize], 
 /// below them, of `one` bytes each (each buffer's own: `slot_sizes`), and is as long as its
 /// `keys` at least, so a slot below the keys' end costs nothing. (Priced at an expert each, a
 /// pinned hot set smaller than a full context's keys got too few and left VRAM while it had
-/// room: at 131,072 positions all of 180, with 4 GB free.)
-pub(super) fn spare_slots(held: &[usize], first: &[usize], most: usize, keys: u64, one: &[usize], fits: f64) -> usize {
-    let bytes = |spare: usize| held.iter().zip(first).zip(one).map(|((&held, &first), &one)| keys.max((first + spare + held) as u64 * one as u64)).sum::<u64>() as f64;
-    (0..=most).rev().find(|&spare| bytes(spare) <= fits).unwrap_or(0)
+/// room: at 131,072 positions all of 180, with 4 GB free.) No buffer grows past the `limit` bytes
+/// that one binding takes.
+pub(super) fn spare_slots(held: &[usize], first: &[usize], most: usize, keys: u64, one: &[usize], fits: f64, limit: u64) -> usize {
+    let bytes = |spare: usize| held.iter().zip(first).zip(one).map(move |((&held, &first), &one)| keys.max((first + spare + held) as u64 * one as u64));
+    (0..=most).rev().find(|&spare| bytes(spare).sum::<u64>() as f64 <= fits && bytes(spare).all(|bytes| bytes <= limit)).unwrap_or(0)
+}
+
+/// How many of the experts in VRAM have to leave, each shared buffer losing its share of them, for no buffer to be longer than
+/// the `limit` bytes that one binding takes; 0 where none is. `held`, `first` and `one` as `spare_slots` has them. The kernels
+/// bind a buffer whole, and wgpu binds 2^31 - 1 bytes at most, whatever the card's own limit is: two layers of Qwen3.8-Flash-Next's
+/// 512 experts are 2.83 GB in 4 bits, so a card with room for three experts in four or more was asked for longer buffers, and the
+/// load ended on a panic. Where the shares are not even the next plan may still hold one too long, and is asked again.
+pub(super) fn too_many(held: &[usize], first: &[usize], one: &[usize], limit: u64) -> usize {
+    let all: usize = held.iter().sum();
+    let past = |(held, first, one): (usize, usize, usize)| held.saturating_sub(((limit / one as u64) as usize).saturating_sub(first));
+    held.iter().zip(first).zip(one).map(|((&held, &first), &one)| (all * past((held, first, one))).div_ceil(held.max(1))).max().unwrap_or(0)
+}
+
+/// Whether the card binds what grows with the context and a kernel reads whole, by its `limits` (wgpu's 2^31 - 1 bytes at most, see
+/// `too_many`): a layer's keys, or values, of `key_bytes` a position, where the whole context's lie in one buffer (`whole`: the
+/// drafting head's always do, the layers' without KEYHOLE_KVRAM); and the indexer's scores of a piece of `batch` positions. What
+/// does not fit is said with the most that does, where the load ended on a panic of wgpu's.
+pub(super) fn binds(limits: &wgpu::Limits, ctx: usize, batch: usize, key_bytes: usize, whole: bool) -> io::Result<()> {
+    let most = limits.max_buffer_size.min(limits.max_storage_buffer_binding_size as u64);
+    let (keys, row) = (ctx as u64 * key_bytes as u64, k::score_row(ctx) as u64 * 4);
+    if whole && keys > most {
+        let fit = most / key_bytes as u64 / 1024 * 1024;
+        return Err(io::Error::other(format!("a context of {ctx} positions: a layer's keys (or values) take {keys} bytes in one buffer, and this GPU binds {most} at most to a kernel: at most {fit} positions (KEYHOLE_KV16=1 halves the bytes)")));
+    }
+    if batch as u64 * row > most {
+        return Err(io::Error::other(format!("pieces of {batch} positions (--batch) in a context of {ctx}: the indexer's scores take {} bytes in one buffer, and this GPU binds {most} at most to a kernel: at most {} positions a piece", batch as u64 * row, most / row)));
+    }
+    Ok(())
 }
 
 /// Who leaves a shared buffer of `slots` slots and who moves, when its slots below `need` go

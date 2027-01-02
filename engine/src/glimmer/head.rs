@@ -18,9 +18,9 @@
 
 use super::pace;
 use super::plan::{Attention, Buf, Inputs, Kernels, List, Plan, Sizes, Slice, Tables};
-use super::shape::{ALIGN, Shape, packing};
+use super::shape::{self, ALIGN, Shape, packing};
 use crate::gguf::{self, BF16, F32, Gguf, Tensor, type_name};
-use crate::glimmer_kernels::attention::{HEAD, Own, Sight};
+use crate::glimmer_kernels::attention::{HEAD, Own, ROWS, Sight};
 use crate::glimmer_kernels::draft::{self, Conv, LIST};
 use crate::nemo_kernels::products::Weights;
 use crate::slabs::{self, Sums};
@@ -151,8 +151,7 @@ impl Head {
         if arch != ARCH {
             return Err(format!("the file is of the architecture \"{arch}\", not of {ARCH}"));
         }
-        let int = |k: &str| g.ints.get(&format!("{ARCH}.{k}")).map(|&v| v as usize).ok_or_else(|| format!("the file has no {ARCH}.{k}"));
-        let float = |k: &str| g.floats.get(&format!("{ARCH}.{k}")).copied().ok_or_else(|| format!("the file has no {ARCH}.{k}"));
+        let (int, float) = (|k: &str| shape::int(g, &format!("{ARCH}.{k}")), |k: &str| shape::float(g, &format!("{ARCH}.{k}")));
         let taps: Vec<usize> = g.arrays.get(&format!("{ARCH}.target_layers")).ok_or("the file names no blocks of the main model")?.iter().map(|&v| v as usize).collect();
         let mut head = Head {
             blocks: vec![],
@@ -175,7 +174,10 @@ impl Head {
         if head.width != main.width || int("attention.key_length")? != HEAD || int("conv_kernel_size")? != 2 || int("selector_top_k")? != draft::LEAST {
             return Err("it is no draft model of this one, or of another kind".into());
         }
-        if head.taps.is_empty() || head.taps.iter().any(|&b| b >= main.blocks.len()) || !(2..=64).contains(&head.rows) || head.kv == 0 || head.heads % head.kv != 0 || head.heads / head.kv % 4 != 0 {
+        let count = int("block_count")?;
+        let sizes = count <= 255 && (2..=ROWS).contains(&head.rows) && head.hidden % 256 == 0 && head.heads % head.kv == 0 && head.heads / head.kv % 4 == 0;
+        let pairs = head.group % 4 == 0 && head.width % head.group == 0 && head.rank % 16 == 0 && (head.mask as usize) < main.vocab;
+        if head.taps.is_empty() || head.taps.iter().any(|&b| b >= main.blocks.len()) || !sizes || !pairs {
             return Err("its numbers are none that the kernels take".into());
         }
         // Other models of this family have more: each would change what the kernels here compute.
@@ -201,14 +203,13 @@ impl Head {
             let (rows, cols) = head.size(m);
             let t = sized(&m.name(b), &[cols, rows])?;
             // One of 16 bits is rounded to 8 at the load: what it makes is a guess, and its product takes half the time.
-            let of = if t.typ == BF16 { Some(Weights::Q8) } else { packing(t.typ) };
-            of.ok_or_else(|| format!("tensor {} is in {}, which this model has no product for", m.name(b), type_name(t.typ)))
+            shape::packed(&m.name(b), t, if t.typ == BF16 { Some(Weights::Q8) } else { packing(t.typ) })
         };
         let floats = |name: &str, dims: &[usize]| match sized(name, dims)?.typ {
             F32 => Ok(()),
             typ => Err(format!("tensor {name} is in {}, not in F32", type_name(typ))),
         };
-        for b in 0..int("block_count")? {
+        for b in 0..count {
             let mut packed = [Weights::Bf16; 9];
             for (to, m) in packed.iter_mut().zip(Matrix::OF_A_BLOCK) {
                 *to = matrix(m, b, &head)?;

@@ -4,9 +4,9 @@
 use super::head::{self, Head, Pairs};
 use super::plan::{Buf, Inputs, Kernels, PIECE as PIECE_, Sizes, Slice, Tables};
 use super::shape::{ALIGN, Matrix, Norm, Shape};
-use super::{Drafter, Exec, Glimmer, LENGTHS, READ, READ_BYTES, card::Card, long, twin::Twin};
+use super::{Drafter, Exec, Glimmer, LENGTHS, LONG, READ, READ_BYTES, card::Card, long, twin::Twin};
 use crate::gguf::{self, BF16, Gguf, Q8_0, Tensor};
-use crate::glimmer_kernels::attention::{BLOCK, HEAD, Sight, Turns, safe};
+use crate::glimmer_kernels::attention::{BLOCK, HEAD, Turns, filled, safe};
 use crate::gpu::Gpu;
 use crate::nemo::embed::{Embedding, Pages};
 use crate::nemo_kernels::products::Weights;
@@ -155,8 +155,10 @@ fn invalid(e: impl Into<String>) -> io::Error {
 pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     let shape = Shape::of(g).map_err(|e| invalid(format!("{}: {e}", model.display())))?;
     let rows = READ;
-    let ctx = how.ctx.clamp(1, shape.longest).next_multiple_of(BLOCK);
-    let mut sizes = Sizes { ctx, held: ctx, aside: 0, ring: (4 * shape.window).next_multiple_of(BLOCK).max(Sight::spanned(shape.window, rows)), rows, ends: *LENGTHS.last().unwrap(), long: 0, own: false };
+    let ctx = filled(how.ctx.clamp(1, shape.longest));
+    // Room for the longest run behind the window; and no context goes back by a piece or more, for the card may hold no more of the blocks without one (`Sizes::held`).
+    let ring = (4 * shape.window).clamp(shape.window + LONG, shape.window + PIECE_ - BLOCK).next_multiple_of(BLOCK);
+    let mut sizes = Sizes { ctx, held: ctx, aside: 0, ring, rows, ends: *LENGTHS.last().unwrap(), long: 0, own: false };
     let tensor = |name: &str| &g.tensors[name];
     let mut head = match &how.head {
         None => None,
@@ -183,8 +185,10 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
     }
     // The other runs too, where a draft model makes them long enough: one of a row or two takes longer so.
     let writes = how.writes.unwrap_or_else(|| std::env::var("KEYHOLE_WRITE16").map_or(how.rounds, |v| v == "1"));
-    if let Some((h, _)) = head.as_mut().filter(|_| writes) {
-        h.own = shape.on_units() && shape.packings().chain(h.packings()).all(slabs::units::takes) && gpu.as_ref().is_some_and(slabs::own::fits);
+    if let Some((h, _)) = head.as_mut().filter(|_| writes && gpu.as_ref().is_some_and(slabs::own::fits)) {
+        let mut matrices = Matrix::ALL.into_iter().map(|m| shape.size(m)).chain(head::Matrix::OF_A_BLOCK.into_iter().chain(head::Matrix::ENDS).map(|m| h.size(m)));
+        let cut = matrices.all(|(rows, cols)| slabs::own::cuts(rows, cols));
+        h.own = cut && shape.on_units() && shape.packings().chain(h.packings()).all(slabs::units::takes);
         sizes.own = h.own;
     }
     // The rows of a prompt's longest run, the better one first: in 8 bits as many as read fastest, where the card has the 300 MB more that they take.

@@ -66,6 +66,17 @@ fn writer() -> bool {
     *WRITER.get_or_init(|| std::env::var_os("KEYHOLE_WRITER").is_none_or(|v| v != "0"))
 }
 
+/// Sets its flag once it goes, also where the thread that holds it unwinds. The thread that makes commands beside a run
+/// (`step_inner`) goes on until the flag is set, and `std::thread::scope` waits for it before it lets a panic through: a
+/// panic of the main thread in a layer's CPU part left the engine waiting for good, its RAM and VRAM held.
+struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Ends<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Whether the commands behind a run's last layer (`guess_found`'s, `head_run`'s catch-up and
 /// `guess_step`'s) go in one submission, not three: on an RX 9070 XT a submission of one small
 /// command buffer took 446 us of the CPU at the median, in the time the CPU waits for the logits
@@ -543,7 +554,7 @@ impl Qwen4 {
                                     }
                                     (next, makes, behind, ready)
                                 });
-                                let mut done = Ok(());
+                                let (mut done, ends) = (Ok(()), Ends(&stop));
                                 for l in 0..layers {
                                     encoding += mark.elapsed().as_secs_f64();
                                     if let Err(e) = cpu.layer(l, count, &mut since) {
@@ -553,7 +564,7 @@ impl Qwen4 {
                                     mark = Instant::now();
                                     layers_done = Some(mark);
                                 }
-                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                drop(ends);
                                 let (made, makes, behind, ready) = maker.join().expect("the thread that makes the next runs' commands");
                                 (done, made, makes, behind, ready)
                             })
@@ -737,7 +748,7 @@ impl Qwen4 {
                             }
                             (next, behind)
                         });
-                        let mut done = Ok(());
+                        let (mut done, ends) = (Ok(()), Ends(&stop));
                         for l in 0..layers {
                             encoding += mark.elapsed().as_secs_f64();
                             if let Err(e) = cpu.layer(l, count, &mut since) {
@@ -747,7 +758,7 @@ impl Qwen4 {
                             mark = Instant::now();
                             layers_done = Some(mark);
                         }
-                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        drop(ends);
                         writing.thread().unpark();
                         let (made, behind) = writing.join().expect("the thread that makes a run's commands");
                         (done, made, behind)
@@ -1016,5 +1027,33 @@ impl Qwen4 {
             t.unnamed[2] += copied.elapsed().as_secs_f64();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Ends;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    /// A panic in a layer's CPU part gets out of the scope whose other thread goes on until it is told to end.
+    #[test]
+    fn a_panic_beside_the_thread_that_makes_commands_gets_out() {
+        let (send, out) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let stop = AtomicBool::new(false);
+            let run = || {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        while !stop.load(Relaxed) {
+                            std::thread::yield_now();
+                        }
+                    });
+                    let _ends = Ends(&stop);
+                    std::panic::resume_unwind(Box::new("a layer's CPU part"));
+                })
+            };
+            send.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()).unwrap();
+        });
+        assert_eq!(out.recv_timeout(std::time::Duration::from_secs(20)), Ok(true));
     }
 }

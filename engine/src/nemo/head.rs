@@ -180,37 +180,46 @@ fn alike(a: &gguf::Tensor, b: &gguf::Tensor) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether two tables in one packing hold the same bytes at either end.
+fn same(a: &gguf::Tensor, b: &gguf::Tensor) -> io::Result<bool> {
+    let bytes = a.bytes();
+    let ends = |t: &gguf::Tensor| -> io::Result<Vec<u8>> {
+        let (file, mut pages, some) = (crate::store::open_unbuffered(&t.file)?, Pages::default(), ENDS.min(bytes));
+        let first = pages.read(&file, t.offset, some)?.to_vec();
+        Ok([&first, pages.read(&file, t.offset + (bytes - some) as u64, some)?].concat())
+    };
+    Ok(b.bytes() == bytes && ends(a)? == ends(b)?)
+}
+
 /// The packing of the head in the file whose header is `head` if it is one of the model of header `main`, or why it is not (`crate::drafter`).
 pub fn fits(main: &Gguf, head: &Gguf) -> Result<u32, String> {
-    let mut shape = Shape::of(main)?;
-    of_the_model(main, &shape, head)?;
-    shape.head = true;
-    has_these(head, &shape.head_tensors(), "")?;
+    goes_with(main, &mut Shape::of(main)?, head)?;
     Ok(head.tensors[OUTPUT].typ)
 }
 
-/// What the load reads of the model with the head in the file `path`: the entries of the model's own tensors and of the head's block. The
-/// head's copies of the embedding and of the output matrix must be the model's, and are read no second time; of a model in other packings
-/// than the head's they must be alike, and the head goes by the model's. `shape`, the model's, has the head from here on.
-pub(super) fn joined(g: &Gguf, shape: &mut Shape, path: &Path) -> io::Result<Gguf> {
-    let named = |what: String| io::Error::new(io::ErrorKind::InvalidData, format!("the drafting head {}: {what}", path.display()));
-    let head = gguf::read(path).map_err(|e| io::Error::new(e.kind(), format!("the drafting head: {e}")))?;
-    of_the_model(g, shape, &head).map_err(named)?;
+/// Whether the head of header `head` is one of the model of header `g`, by its settings, its tensors and its copies of the embedding and of the
+/// output matrix, which must be the model's; of a model in other packings than the head's they must be alike. `shape`, the model's, has the head
+/// from here on.
+fn goes_with(g: &Gguf, shape: &mut Shape, head: &Gguf) -> Result<(), String> {
+    of_the_model(g, shape, head)?;
     shape.head = true;
-    has_these(&head, &shape.head_tensors(), "").map_err(named)?;
+    has_these(head, &shape.head_tensors(), "")?;
     for name in [EMBEDDING, OUTPUT] {
         let (own, model) = (&head.tensors[name], &g.tensors[name]);
-        let bytes = own.bytes();
-        let ends = |t: &gguf::Tensor| -> io::Result<Vec<u8>> {
-            let (file, mut pages, some) = (crate::store::open_unbuffered(&t.file)?, Pages::default(), ENDS.min(bytes));
-            let first = pages.read(&file, t.offset, some)?.to_vec();
-            Ok([&first, pages.read(&file, t.offset + (bytes - some) as u64, some)?].concat())
-        };
-        let same = if model.typ == own.typ { model.bytes() == bytes && ends(own)? == ends(model)? } else { alike(own, model)? };
-        if !same {
-            return Err(named(format!("its tensor {name} is not the model's")));
+        let same = if model.typ == own.typ { same(own, model) } else { alike(own, model) };
+        if !same.map_err(|e| format!("its tensor {name} could not be held against the model's: {e}"))? {
+            return Err(format!("its tensor {name} is not the model's"));
         }
     }
+    Ok(())
+}
+
+/// What the load reads of the model with the head in the file `path`: the entries of the model's own tensors and of the head's block. The
+/// head's copies of the embedding and of the output matrix are read no second time: it goes by the model's. `shape`, the model's, has the head
+/// from here on.
+pub(super) fn joined(g: &Gguf, shape: &mut Shape, path: &Path) -> io::Result<Gguf> {
+    let head = gguf::read(path).map_err(|e| io::Error::new(e.kind(), format!("the drafting head: {e}")))?;
+    goes_with(g, shape, &head).map_err(|what| io::Error::new(io::ErrorKind::InvalidData, format!("the drafting head {}: {what}", path.display())))?;
     // A drafting block in the model's own file gives way to the head's.
     let own = format!("blk.{}.", shape.blocks.len());
     let mut tensors: HashMap<String, gguf::Tensor> = g.tensors.iter().filter(|(name, _)| !name.starts_with(&own)).map(|(name, t)| (name.clone(), t.clone())).collect();

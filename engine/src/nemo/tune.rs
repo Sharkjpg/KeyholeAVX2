@@ -92,12 +92,13 @@ pub fn defaults(card: &Card, g: &Gguf) -> [String; 5] {
 /// The longest row whose kernels are written for a hash, several times the model's longest: a damaged tune file may name any.
 const LONGEST: usize = 1 << 16;
 
-/// The hash of the texts of the kernels that an entry names, as this engine writes them; None where it does not read.
+/// The hash of the texts of the kernels that an entry names, as this engine writes them; None where it does not read, or names a shape that no race has: `Shared` is made
+/// for some matrices alone, and `Sixteen` has other bits.
 pub fn hash(entry: &str) -> Option<String> {
     let Shapes(named) = entry.parse().ok()?;
     let texts: Vec<String> = named
         .iter()
-        .filter(|n| n.rows > 0 && (32..=LONGEST).contains(&n.cols) && n.cols % 32 == 0)
+        .filter(|n| n.rows > 0 && (32..=LONGEST).contains(&n.cols) && n.cols % 32 == 0 && !matches!(n.shape, products::Shape::Shared | products::Shape::Sixteen(_)))
         .flat_map(|n| [End::Plain, End::Phi].map(|end| products::product(n.weights, n.rows, n.cols, end, n.shape).text))
         .collect();
     (!texts.is_empty()).then(|| format!("{:016x}", fnv(texts.concat().as_bytes())))
@@ -253,5 +254,7 @@ mod tests {
         assert_eq!([hash("3072x4097@1=row"), hash("nothing"), hash("")], [None, None, None]);
         // Of a damaged file: a row longer than any model's, whose text would fill the memory.
         assert_eq!([hash("1x3200000@1=row"), hash("1x9223372036854775776@64+=m16a")], [None, None]);
+        // And a shape that no tune names, on a matrix that it is not made for.
+        assert_eq!([hash("64x96@64+=shared"), hash("BF16:64x96@64+=sixteen32")], [None, None]);
     }
 }

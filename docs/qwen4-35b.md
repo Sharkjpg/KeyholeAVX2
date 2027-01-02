@@ -115,9 +115,12 @@ token of the vocabulary as a whole is that token, without its merges. The engine
 
 ## 5. The chat format
 
-The file's chat template (11,373 bytes, FNV-1a `0xae90f9368635a80a`) is another text than
-Flash-Next's (9,004 bytes). The engine picks it by its hash (`qwen::qwen4exp`, `Template::Qwen4`); a
-`qwen4exp` file of any other template is rendered as Flash-Next's, as before. What differs:
+The file's chat template is another text than Flash-Next's (9,004 bytes), and there are two of it that write
+the same prompts: 11,373 bytes in unsloth's files, and Qwen's own of 11,670 in ISTA-DASLab's GSQ-RCO files and
+the uncensored copy, which parts an assistant's turn otherwise for a mask in training. The engine tells a
+file's by the sentence before the call's form (`qwen::qwen4exp`, `Template::Qwen4`), and a file with neither
+model's sentence by its width. (Until 2027-01-02 it knew the first text by its hash alone and took every other
+for Flash-Next's, those two kinds of file among them.) What differs:
 
 | | Qwen4-35B-A3B | Flash-Next |
 |---|---|---|

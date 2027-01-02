@@ -837,6 +837,39 @@ fn saves_that_give_way() {
     }
 }
 
+/// A chat changed in an earlier place is parked as it was, and the drive gets what changed: it was written whole again.
+#[test]
+fn a_chat_changed_far_back_is_not_written_whole() {
+    let twin = ways().pop().expect("the twin at least");
+    let path = testfile::dir(&format!("served-changed-{twin}")).join("small.gguf");
+    let kept = testfile::dir(&format!("served-changed-chats-{twin}"));
+    tiny::write_of(&path, VOCAB as u64, 40, 7);
+    let mut s = Server::new(Box::new(opened(&path, twin, 4096)), &head(), Format::Mistral, "small".into());
+    s.saves(&kept, 1 << 30, vec![path.clone()]);
+    let mut any = drawn(5);
+    let text: Vec<u32> = (0..3600).map(|_| 1000 + any(300) as u32).collect();
+    s.claim(Some("a"));
+    s.m.batch(&text[..2400]).unwrap();
+    s.m.pin(Stay::Asked);
+    s.m.batch(&text[2400..]).unwrap();
+    s.held = text.clone();
+    assert!(s.save(&|| false).unwrap().contains("3600 tokens"));
+    // A mark in the first chunk of its rows, which stays as long as nobody writes that again.
+    let rows = kept.join("a").join("rows");
+    let mut bytes = std::fs::read(&rows).unwrap();
+    bytes[..4].copy_from_slice(b"mark");
+    std::fs::write(&rows, bytes).unwrap();
+    // The same up to token 2,500, then another message.
+    let prompt: Vec<u32> = text[..2500].iter().copied().chain((0..40).map(|i| 1300 + i)).collect();
+    assert!(s.switch(&prompt, &[], Some("a")).unwrap().unwrap().contains("3600 tokens parked"));
+    s.claim(Some("a"));
+    assert_eq!(s.m.rewind(s.kept(&prompt, &[])), 2400);
+    s.m.batch(&prompt[2400..]).unwrap();
+    s.held = prompt;
+    assert!(s.save(&|| false).unwrap().contains("2540 tokens"));
+    assert!(std::fs::read(&rows).unwrap().starts_with(b"mark"));
+}
+
 /// Chats and conversations without a name in any order: gone on with, asked again, changed in an earlier place, left by their client,
 /// broken off by the drive, deleted, kept no longer and kept again, their files cut or gone, the engine started anew with another
 /// context. Every token that the context then holds is the likeliest behind those before it.

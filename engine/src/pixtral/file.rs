@@ -70,6 +70,11 @@ impl Sizes {
         if !fits || [s.hidden, s.out].iter().any(|&n| n == 0 || n % 64 != 0) || s.blocks == 0 || s.longest == 0 || s.longest > LONGEST || s.longest % UNIT != 0 {
             return Err(format!("its sizes are not ones the kernels take: a width of {} in {} heads, {} hidden values, rows of {}, {} blocks, pictures of up to {} pixels", s.width, s.heads, s.hidden, s.out, s.blocks, s.longest));
         }
+        // Each divides, or is under a root, and the first stands in a kernel's text (`functions::hex`).
+        let above = |v: f32| v > 0.0 && v.is_normal();
+        if !(above(s.eps) && above(s.base as f32) && s.std.into_iter().all(above) && s.mean.iter().all(|v| v.is_finite())) {
+            return Err(format!("no numbers come of its settings: an epsilon of {}, a base of {}, colours with a mean of {:?} and a deviation of {:?}", s.eps, s.base, s.mean, s.std));
+        }
         Ok(s)
     }
 }

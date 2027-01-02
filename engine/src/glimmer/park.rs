@@ -116,9 +116,9 @@ impl Glimmer {
         Ok(())
     }
 
-    /// The context is another text now, of `pos` positions, whose rings hold what was written from `from` up to `most`.
+    /// The context is another text now, of `pos` positions, whose rings hold what was written from `from` up to `most`. That one went back nowhere.
     pub(super) fn holds(&mut self, pos: usize, most: usize, from: usize) {
-        (self.pos, self.most, self.from, self.back) = (pos, most, from, Some(0));
+        (self.pos, self.most, self.from, self.back) = (pos, most, from, None);
         if let Some(d) = &mut self.drafter {
             d.waiting = (pos, 0);
         }

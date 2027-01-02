@@ -91,29 +91,35 @@ impl Kind {
     }
 }
 
-/// A matrix of the projector file, `name` of dims [n_in, n_out], held for a product of `rows`
-/// rows of `cols` (both at least the tensor's, `cols` of whole blocks of 32): the rows beyond its
-/// n_out and the columns beyond its n_in are zeros (ffn_up's 4,304 rows and ffn_down's 4,304
-/// columns made 4,320).
-fn matrix(g: &gguf::Gguf, file: &mut File, name: &str, rows: usize, cols: usize) -> io::Result<(Kind, Vec<u8>)> {
+/// A block's matrices: each one's name, and the rows and columns its product takes.
+const MATRICES: [(&str, usize, usize); 4] = [("attn_qkv.weight", QKV, C), ("attn_out.weight", C, C), ("ffn_up.weight", FFP, C), ("ffn_down.weight", C, FFP)];
+
+/// How a matrix of the projector file, `name` of dims [n_in, n_out], goes to a product of `rows` rows of `cols` (both at least
+/// the tensor's, `cols` of whole blocks of 32), and its n_in; by the header alone.
+fn goes_as(g: &gguf::Gguf, name: &str, rows: usize, cols: usize) -> io::Result<(Kind, usize)> {
     let t = g.tensors.get(name).ok_or_else(|| io::Error::other(format!("the projector has no tensor {name}")))?;
     let n_in = match t.dims[..] {
         [n_in, n_out] if n_in as usize <= cols && n_out as usize <= rows && cols % 32 == 0 => n_in as usize,
         _ => return Err(io::Error::other(format!("{name} is {:?}, not a matrix of at most {rows} rows of {cols}", t.dims))),
     };
-    let raw = g.bytes(file, name, t.typ)?;
-    // Each of its rows of `width` bytes at the start of a row of `wide` bytes, the rest zeros.
-    let widen = |raw: &[u8], width: usize, wide: usize| {
-        let mut out = vec![0u8; rows * wide];
-        raw.chunks_exact(width).zip(out.chunks_exact_mut(wide)).for_each(|(row, to)| to[..width].copy_from_slice(row));
-        out
-    };
     match t.typ {
-        gguf::Q8_0 if n_in == cols => Ok((Kind::Q8, split_q8(&widen(&raw, cols / 32 * 34, cols / 32 * 34)))), // rows of zeros: scale 0, codes 0
-        gguf::BF16 => Ok((Kind::Bf16, widen(&raw, 2 * n_in, 2 * cols))),
-        gguf::F16 => Ok((Kind::F16, widen(&raw, 2 * n_in, 2 * cols))),
+        gguf::Q8_0 if n_in == cols => Ok((Kind::Q8, n_in)),
+        gguf::BF16 => Ok((Kind::Bf16, n_in)),
+        gguf::F16 => Ok((Kind::F16, n_in)),
         typ => Err(io::Error::other(format!("{name} is {} and {n_in} wide: the encoder reads matrices of Q8_0 in whole blocks, BF16 and F16", gguf::type_name(typ)))),
     }
+}
+
+/// That matrix (`goes_as`), held for its product: the rows beyond its n_out and the columns beyond its n_in are zeros (ffn_up's
+/// 4,304 rows and ffn_down's 4,304 columns made 4,320).
+fn matrix(g: &gguf::Gguf, file: &mut File, name: &str, rows: usize, cols: usize) -> io::Result<(Kind, Vec<u8>)> {
+    let (kind, n_in) = goes_as(g, name, rows, cols)?;
+    let raw = g.bytes(file, name, g.tensors[name].typ)?;
+    // Each of its rows of `width` bytes at the start of a row of `wide` bytes, the rest zeros.
+    let (width, wide) = if kind == Kind::Q8 { (cols / 32 * 34, cols / 32 * 34) } else { (2 * n_in, 2 * cols) };
+    let mut out = vec![0u8; rows * wide];
+    raw.chunks_exact(width).zip(out.chunks_exact_mut(wide)).for_each(|(row, to)| to[..width].copy_from_slice(row));
+    Ok((kind, if kind == Kind::Q8 { split_q8(&out) } else { out })) // rows of zeros in Q8_0: scale 0, codes 0
 }
 
 /// A projector's vector `v` into its `room`, from the room's start, the rest left as it is: a longer one is refused,
@@ -776,15 +782,39 @@ fn bytes_of(v: &[f32]) -> Vec<u8> {
 
 /// Refuses a projector file (`mmproj-...gguf`) that is not one the encoder reads, Qwen3.8-Flash-Next's or
 /// Qwen4-35B-A3B's: a qwen3vl_merger of 27 blocks of 1152 without deepstack features (no
-/// `v.deepstack.*` tensor), of any width out. `g` is the header of the file at `path`.
+/// `v.deepstack.*` tensor), of any width out that its working buffers take, each matrix in a packing and shape its products
+/// take and the same for every block, its tables whole. `g` is the header of the file at `path`. The file is opened when the
+/// first picture comes: what was not looked at here ended the engine there, with the conversation it held.
 pub fn fits(g: &gguf::Gguf, path: &Path) -> io::Result<()> {
     let int = |key: &str| g.ints.get(&format!("clip.vision.{key}")).map_or(0, |&v| v as usize);
     let shape = (int("block_count"), int("embedding_length"), int("attention.head_count"), int("feed_forward_length"), int("patch_size"), int("spatial_merge_size"));
     let fit = g.strings.get("clip.projector_type").is_some_and(|t| t == "qwen3vl_merger") && shape == (LAYERS, C, HEADS, FF, PATCH, 2) && int("projection_dim") > 0;
-    match fit && !g.tensors.keys().any(|name| name.starts_with("v.deepstack")) {
-        true => Ok(()),
-        false => Err(io::Error::other(format!("{} is not a projector this encoder reads (a qwen3vl_merger of 27 blocks of 1152, without deepstack features)", path.display()))),
+    let refused = |why: String| io::Error::other(format!("{} is not a projector this encoder reads ({why})", path.display()));
+    if !fit || g.tensors.keys().any(|name| name.starts_with("v.deepstack")) {
+        return Err(refused("a qwen3vl_merger of 27 blocks of 1152, without deepstack features".into()));
     }
+    let width = int("projection_dim");
+    if width > 4 * C {
+        return Err(refused(format!("its rows are {width} wide, and it has room for {}", 4 * C)));
+    }
+    let of = |name: &str, rows: usize, cols: usize| goes_as(g, name, rows, cols).map(|(kind, _)| kind).map_err(|e| refused(e.to_string()));
+    for (name, rows, cols) in MATRICES {
+        let first = of(&format!("v.blk.0.{name}"), rows, cols)?;
+        for l in 1..LAYERS {
+            let kind = of(&format!("v.blk.{l}.{name}"), rows, cols)?;
+            if kind != first {
+                return Err(refused(format!("v.blk.{l}.{name} is {kind:?} and block 0's {first:?}, where its blocks hold a matrix alike")));
+            }
+        }
+    }
+    (of("mm.0.weight", MERGED, MERGED)?, of("mm.2.weight", width, MERGED)?);
+    for (name, values) in [("v.patch_embd.weight", C * 3 * PATCH * PATCH), ("v.patch_embd.weight.1", C * 3 * PATCH * PATCH), ("v.position_embd.weight", SIDE * SIDE * C)] {
+        let dims = g.tensors.get(name).map(|t| &t.dims[..]).unwrap_or_default();
+        if dims.iter().try_fold(1u64, |all, &n| all.checked_mul(n)) != Some(values as u64) {
+            return Err(refused(format!("{name} is {dims:?}, where it takes {values} values")));
+        }
+    }
+    Ok(())
 }
 
 impl Vision {
@@ -813,7 +843,7 @@ impl Vision {
         for l in 0..LAYERS {
             let p = |n: &str| format!("v.blk.{l}.{n}");
             let mut held = vec![];
-            for (name, rows, cols) in [("attn_qkv.weight", QKV, C), ("attn_out.weight", C, C), ("ffn_up.weight", FFP, C), ("ffn_down.weight", C, FFP)] {
+            for (name, rows, cols) in MATRICES {
                 held.push(matrix(&g, &mut file, &p(name), rows, cols)?);
             }
             let these: [Kind; 4] = std::array::from_fn(|i| held[i].0);
@@ -1056,6 +1086,39 @@ pub(crate) mod tests {
         let g = gguf::read(&path).unwrap();
         let said = matrix(&g, &mut File::open(&path).unwrap(), "mm.0.wei", 64, 64).err().unwrap().to_string();
         assert!(said.contains("is [32], not a matrix"), "{said}");
+    }
+
+    /// What the load stopped at on an assertion, when the first picture came, is said of the file by its header.
+    #[test]
+    fn a_projector_is_looked_at_whole_before_a_picture_comes() {
+        let header = || {
+            let mut g = gguf::Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens: vec![], merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
+            g.strings.insert("clip.projector_type".into(), "qwen3vl_merger".into());
+            for (key, n) in [("block_count", 27), ("embedding_length", 1152), ("attention.head_count", 16), ("feed_forward_length", 4304), ("patch_size", 16), ("spatial_merge_size", 2), ("projection_dim", 2048)] {
+                g.ints.insert(format!("clip.vision.{key}"), n);
+            }
+            let mut add = |name: &str, dims: &[u64]| drop(g.tensors.insert(name.into(), gguf::Tensor { dims: dims.to_vec(), typ: gguf::F16, offset: 0, file: "small.gguf".into() }));
+            for l in 0..27 {
+                for (name, dims) in [("attn_qkv", [1152, 3456]), ("attn_out", [1152, 1152]), ("ffn_up", [1152, 4304]), ("ffn_down", [4304, 1152])] {
+                    add(&format!("v.blk.{l}.{name}.weight"), &dims);
+                }
+            }
+            for (name, dims) in [("mm.0.weight", &[4608, 4608][..]), ("mm.2.weight", &[4608, 2048]), ("v.patch_embd.weight", &[16, 16, 3, 1152]), ("v.patch_embd.weight.1", &[16, 16, 3, 1152]), ("v.position_embd.weight", &[1152, 2304])] {
+                add(name, dims);
+            }
+            g
+        };
+        let said = |change: &dyn Fn(&mut gguf::Gguf)| {
+            let mut g = header();
+            change(&mut g);
+            fits(&g, Path::new("eyes.gguf")).err().map_or_else(|| "taken".into(), |e| e.to_string())
+        };
+        assert_eq!(said(&|_| ()), "taken");
+        assert!(said(&|g| g.tensors.get_mut("v.blk.9.ffn_up.weight").unwrap().typ = gguf::BF16).contains("(v.blk.9.ffn_up.weight is Bf16 and block 0's F16, where its blocks hold a matrix alike)"));
+        assert!(said(&|g| g.tensors.get_mut("v.position_embd.weight").unwrap().dims = vec![1152, 1024]).contains("v.position_embd.weight is [1152, 1024], where it takes 2654208 values"));
+        assert!(said(&|g| { g.tensors.remove("v.patch_embd.weight.1"); }).contains("v.patch_embd.weight.1 is []"));
+        assert!(said(&|g| { g.ints.insert("clip.vision.projection_dim".into(), 5120); }).contains("its rows are 5120 wide"));
+        assert!(said(&|g| { g.tensors.remove("v.blk.26.attn_out.weight"); }).contains("the projector has no tensor v.blk.26.attn_out.weight"));
     }
 
     #[test]

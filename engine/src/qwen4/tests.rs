@@ -140,13 +140,59 @@ fn a_spare_slot_below_the_keys_end_costs_nothing() {
     let (keys, full) = (131072 * 2048, reach(131072, 131072, 2048, one));
     let held = [vec![7; 12], vec![8; 12]].concat();
     let (first, ones) = ([1; 24], [one; 24]);
-    assert_eq!(spare_slots(&held, &first, full - 1, keys, &ones, 10.85e9), 97);
+    let binding = i32::MAX as u64;
+    assert_eq!(spare_slots(&held, &first, full - 1, keys, &ones, 10.85e9, binding), 97);
     // No more room than the keys' own bytes: the slots below their end, of which the fullest buffer has 97 less its own 9.
-    assert_eq!(spare_slots(&held, &first, full - 1, keys, &ones, 24.0 * keys as f64), 88);
+    assert_eq!(spare_slots(&held, &first, full - 1, keys, &ones, 24.0 * keys as f64, binding), 88);
     // Buffers longer than their keys (65,536 positions, 110 experts each): a spare slot is an expert's bytes in each.
     let (held, taken) = (vec![110; 24], 24 * 111 * one);
-    assert_eq!(spare_slots(&held, &first, 48, 65536 * 2048, &ones, (taken + 24 * 10 * one + one - 1) as f64), 10);
-    assert_eq!(spare_slots(&held, &first, 48, 65536 * 2048, &ones, (taken - 1) as f64), 0); // no room for the experts themselves: none to spare
+    assert_eq!(spare_slots(&held, &first, 48, 65536 * 2048, &ones, (taken + 24 * 10 * one + one - 1) as f64, binding), 10);
+    assert_eq!(spare_slots(&held, &first, 48, 65536 * 2048, &ones, (taken - 1) as f64, binding), 0); // no room for the experts themselves: none to spare
+}
+
+/// A card with much VRAM: no shared buffer grows past the 2^31 - 1 bytes that one binding takes, with its spare slots or without,
+/// and the experts in VRAM are as many as its buffers then hold, or nearly.
+#[test]
+fn no_buffer_of_experts_grows_past_one_binding() {
+    use super::{spare_slots, too_many};
+    let limit = i32::MAX as u64;
+    // Qwen3.8-Flash-Next in 4 bits, every expert in VRAM: 24 buffers of two layers of 512 are 2.83 GB each; 776 of 1,024 fit.
+    let one = 2_764_800usize;
+    let (first, ones) = ([1usize; 24], [one; 24]);
+    assert!(1025 * one as u64 > limit);
+    // As the load asks again and again, each time with the experts dealt anew: the fullest buffer holds 3% more than the others.
+    let deal = |n: usize| -> Vec<usize> { (0..24).map(|b| (n / 24 + if b == 0 { n / 24 * 3 / 100 } else { 0 }).min(1024)).collect() };
+    let (mut n, mut asked) = (24 * 1024, 0);
+    while let long @ 1.. = too_many(&deal(n), &first, &ones, limit) {
+        (n, asked) = (n - long.min(n), asked + 1);
+    }
+    let held = deal(n);
+    assert!(held.iter().all(|&held| (held + 1) as u64 * one as u64 <= limit), "{held:?}");
+    assert!(held[0] >= 774 && asked < 8, "{} experts in the fullest buffer after {asked} plans", held[0]);
+    // One whose buffers fit is not asked for less, and its spare slots end where the binding does, whatever VRAM has.
+    assert_eq!(too_many(&[775; 24], &first, &ones, limit), 0);
+    assert_eq!(spare_slots(&[770; 24], &first, 100, 0, &ones, 1e12, limit), 5);
+    assert_eq!(too_many(&[0; 24], &first, &ones, limit), 0);
+    // Slots by layer: each buffer by its own slots.
+    assert_eq!(too_many(&[512, 512], &[1, 1], &[1_835_008, 5_222_400], limit), 204); // the second takes 410: 102 too many, and as many of the first's
+}
+
+/// What grows with the context and is bound whole: the largest context and the longest piece that fit are said, and the
+/// contexts and pieces that people run pass.
+#[test]
+fn a_context_or_a_piece_past_one_binding_is_said() {
+    use super::binds;
+    let card = wgpu::Limits { max_storage_buffer_binding_size: i32::MAX as u32, max_buffer_size: 1 << 32, ..Default::default() };
+    for (ctx, key_bytes) in [(262_144, 2048), (1_048_576, 1024), (1_048_000, 2048)] {
+        assert!(binds(&card, ctx, 1024, key_bytes, true).is_ok(), "{ctx} positions of {key_bytes} bytes");
+    }
+    // 32-bit keys at 1,048,576 are 2^31 bytes, one more than a binding takes; the cache's rows alone fit.
+    let said = binds(&card, 1_048_576, 1024, 2048, true).unwrap_err().to_string();
+    assert!(said.contains("take 2147483648 bytes in one buffer, and this GPU binds 2147483647 at most") && said.contains("at most 1047552 positions"), "{said}");
+    assert!(binds(&card, 1_048_576, 1024, 2048, false).is_ok());
+    // The indexer's scores, 1 MiB a position there.
+    let said = binds(&card, 1_048_576, 2048, 1024, true).unwrap_err().to_string();
+    assert!(said.contains("pieces of 2048 positions") && said.contains("at most 2047 positions a piece"), "{said}");
 }
 
 /// Slots of each layer's size (`slot_sizes`): where layers differ, each layer gets its own, but

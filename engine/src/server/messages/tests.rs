@@ -1,5 +1,5 @@
 use super::*;
-use crate::server::request::effort;
+use crate::server::{repeats::own, request::effort};
 use super::super::{format::Format, generate::Answer, Rendered};
 use crate::qwen;
 use crate::sampling::{Penalties, Sampling};
@@ -704,7 +704,7 @@ fn a_call_the_limit_would_cut_is_ended() {
     let turns = [Turn { from, to: held.len(), said: said.clone(), tools: vec![] }];
     let back = body(&format!(r#", {{"role": "assistant", "content": [{{"type": "thinking", "thinking": "Hm.", "signature": "keyhole"}}, {{"type": "tool_use", "id": "toolu_1_0", "name": "write", "input": {}}}]}},
         {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "toolu_1_0", "content": "cut off: go on"}}]}}"#, input(&said)));
-    let p = prompt(&tok, Format::Qwen, &back, &mut |before, m| own(&turns, &held, before, m)).unwrap().0;
+    let p = prompt(&tok, Format::Qwen, &back, &mut |before, m| own(Format::Qwen, &tok, &turns, &held, before, m)).unwrap().0;
     assert!(p.starts_with(&held));
     assert_eq!(crate::gguf::text(&vocab, &p[held.len()..]), "<|im_end|>\n<|im_start|>user\n<tool_response>\ncut off: go on\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n");
     assert_eq!(p, prompt(&tok, Format::Qwen, &back, &mut |_: &[u32], _: &Message| None).unwrap().0);
@@ -752,7 +752,7 @@ fn a_default_filled_in_is_the_same_call() {
     let (held, turns) = reply(&tok, &vocab, &declared, &first, call, true);
     let sent = |input: &str| body(&format!(r#", {{"role": "assistant", "content": [{{"type": "thinking", "thinking": "Hm.", "signature": "keyhole"}}, {{"type": "tool_use", "id": "toolu_1_0", "name": "Edit", "input": {input}}}]}},
         {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "toolu_1_0", "content": "done"}}]}}"#));
-    let render = |b: &Json| prompt(&tok, Format::Qwen, b, &mut |before, m| own(&turns, &held, before, m)).unwrap().0;
+    let render = |b: &Json| prompt(&tok, Format::Qwen, b, &mut |before, m| own(Format::Qwen, &tok, &turns, &held, before, m)).unwrap().0;
     assert!(render(&sent(r#"{"replace_all": false, "file_path": "C:/a.js", "old_string": "x = 1", "new_string": "x = 2"}"#)).starts_with(&held));
     assert!(!render(&sent(r#"{"replace_all": true, "file_path": "C:/a.js", "old_string": "x = 1", "new_string": "x = 2"}"#)).starts_with(&held));
 }
@@ -776,7 +776,7 @@ fn a_call_not_run_comes_back_as_the_model_wrote_it() {
     let input = format!(r#"{{"__unparsedToolInput": {{"raw": {}, "len": {}}}}}"#, Json::from(said.calls[0].arguments.as_str()), said.calls[0].arguments.len());
     let back = body(&format!(r#", {{"role": "assistant", "content": [{{"type": "thinking", "thinking": "Writing.", "signature": "keyhole"}}, {{"type": "text", "text": {}}}, {{"type": "tool_use", "id": "toolu_1_0", "name": "Write", "input": {input}}}]}},
         {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "toolu_1_0", "is_error": true, "content": "InputValidationError: Write was called with input that could not be parsed as JSON."}}]}}"#, Json::from(said.content.as_str())));
-    let render = |remembered: bool| prompt(&tok, Format::Qwen, &back, &mut |before, m| if remembered { own(&turns, &held, before, m) } else { None });
+    let render = |remembered: bool| prompt(&tok, Format::Qwen, &back, &mut |before, m| if remembered { own(Format::Qwen, &tok, &turns, &held, before, m) } else { None });
     assert!(render(true).is_ok_and(|(p, _)| p.starts_with(&held)), "the model's own turn, by the rule for a call cut short");
     assert!(render(false).is_ok_and(|(p, _)| !p.starts_with(&held)), "the template's, where the context does not hold it");
 }
@@ -796,7 +796,7 @@ fn a_turn_comes_back_as_the_model_wrote_it() {
         {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "toolu_1_0", "content": "done"}}]}}"#));
     let think = r#"{"type": "thinking", "thinking": "Let me fix it.", "signature": "keyhole"}, "#;
     let input = r#"{"path": "a.txt", "replace_all": false, "limit": 1}"#;
-    let render = |b: &Json, remembered: bool| prompt(&tok, Format::Qwen, b, &mut |before, m| if remembered { own(&turns, &held, before, m) } else { None }).unwrap().0;
+    let render = |b: &Json, remembered: bool| prompt(&tok, Format::Qwen, b, &mut |before, m| if remembered { own(Format::Qwen, &tok, &turns, &held, before, m) } else { None }).unwrap().0;
     let after = "<|im_end|>\n<|im_start|>user\n<tool_response>\ndone\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n";
     for b in [back(think, "Fixing.", input), back("", "Fixing.", input), back(think, "Fixing.\\n", r#"{"limit": 1.0, "replace_all": false, "path": "a.txt"}"#)] {
         assert!(!render(&b, false).starts_with(&held), "the template writes false where the model wrote False");
@@ -814,14 +814,14 @@ fn a_turn_comes_back_as_the_model_wrote_it() {
     let chat = Json::parse(&format!(r#"{{"tools": [{{"type": "function", "function": {{"name": "Edit", "parameters": {schema}}}}}], "messages": [{{"role": "user", "content": "Fix it."}},
         {{"role": "assistant", "content": "Fixing.", "tool_calls": [{{"id": "call_1_0", "type": "function", "function": {{"name": "Edit", "arguments": {}}}}}]}},
         {{"role": "tool", "tool_call_id": "call_1_0", "content": "done"}}]}}"#, Json::from(turns[0].said.calls[0].arguments.as_str()))).unwrap();
-    let p = super::super::prompt(&tok, Format::Qwen, &chat, &mut |before, m| own(&turns, &held, before, m), 0).unwrap().0;
+    let p = super::super::prompt(&tok, Format::Qwen, &chat, &mut |before, m| own(Format::Qwen, &tok, &turns, &held, before, m), 0).unwrap().0;
     assert!(p.starts_with(&held) && crate::gguf::text(&vocab, &p[held.len()..]) == after);
 
     // A reply cut off at its limit: the reader holds back its last newline, the client sends back the text without it.
     let (held, turns) = reply(&tok, &vocab, &declared, &first, "Hm.\n</think>\n\nThe answer is 89.\":\n", false);
     assert_eq!(turns[0].said.content, "The answer is 89.\":");
     let cut = body(r#", {"role": "assistant", "content": [{"type": "thinking", "thinking": "Hm.", "signature": "keyhole"}, {"type": "text", "text": "The answer is 89.\":"}]}, {"role": "user", "content": "Go on."}"#);
-    let p = prompt(&tok, Format::Qwen, &cut, &mut |before, m| own(&turns, &held, before, m)).unwrap().0;
+    let p = prompt(&tok, Format::Qwen, &cut, &mut |before, m| own(Format::Qwen, &tok, &turns, &held, before, m)).unwrap().0;
     assert!(!prompt(&tok, Format::Qwen, &cut, none).unwrap().0.starts_with(&held));
     assert_eq!(crate::gguf::text(&vocab, &p[held.len()..]), "<|im_end|>\n<|im_start|>user\nGo on.<|im_end|>\n<|im_start|>assistant\n<think>\n");
     assert!(p.starts_with(&held));
@@ -836,7 +836,7 @@ fn a_turn_comes_back_as_the_model_wrote_it() {
     let without = body(&format!(r#", {{"role": "assistant", "content": [{think}]}}, {{"role": "user", "content": "Go on."}}"#));
     let other = body(&format!(r#", {{"role": "assistant", "content": [{think}, {{"type": "tool_use", "id": "toolu_1_0", "name": "Read", "input": {{}}}}]}},
         {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "toolu_1_0", "content": "x"}}]}}"#));
-    let render = |b: &Json| prompt(&tok, Format::Qwen, b, &mut |before, m| own(&turns, &held, before, m)).unwrap().0;
+    let render = |b: &Json| prompt(&tok, Format::Qwen, b, &mut |before, m| own(Format::Qwen, &tok, &turns, &held, before, m)).unwrap().0;
     assert!(render(&with_call).starts_with(&held) && render(&without).starts_with(&held));
     assert!(!render(&other).starts_with(&held), "another call is not the model's turn");
 }
@@ -1212,7 +1212,7 @@ fn a_short_step_is_never_the_models_own_tokens() {
     let (held, turns) = reply(&tok, &vocab, &declared, &first, wrote, true);
     let back = body(r#", {"role": "assistant", "content": [{"type": "thinking", "thinking": "Let me fix it.", "signature": "keyhole"}, {"type": "tool_use", "id": "toolu_1_0", "name": "Edit", "input": {"path": "a.txt", "replace_all": false}}]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1_0", "content": "done"}]}"#);
-    let render = |short: usize| super::prompt(&tok, Format::Qwen, &back, &mut |before, m| own(&turns, &held, before, m), short).unwrap();
+    let render = |short: usize| super::prompt(&tok, Format::Qwen, &back, &mut |before, m| own(Format::Qwen, &tok, &turns, &held, before, m), short).unwrap();
     let (whole, _, cut) = render(0);
     assert!(whole.starts_with(&held) && cut.at == 0 && cut.steps == 1);
     let (short, _, cut) = render(1);

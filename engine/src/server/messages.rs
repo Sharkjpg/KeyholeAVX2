@@ -50,7 +50,6 @@ pub(super) use convert::prompt;
 use convert::{content, Blocks};
 use super::generate::Reply;
 use super::http::{gone, Outbox, PING};
-use super::repeats::own;
 use super::request::{judged, left_out, unread, Own, Refused};
 use super::shed::rendered;
 use super::wire::{Client, Refusal};
@@ -225,7 +224,7 @@ impl Server {
             }
             Err(None) => return Ok(()), // the client has gone
         };
-        let turns: Own = &mut |before, m| if self.format.parts() { self.own_turn(before, m) } else { own(&self.turns, &self.held, before, m) };
+        let turns: Own = &mut |before, m| self.own_turn(before, m);
         match rendered(self.shed, self.edge, &mut |short| prompt(&self.tok, self.format, &b, &mut *turns, short)) {
             Ok(((p, ..), _, made)) => {
                 let mut count = vec![("input_tokens".to_string(), Json::from(p.len()))];

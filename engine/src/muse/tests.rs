@@ -1,4 +1,3 @@
-use super::template::day_among;
 use super::*;
 use crate::gguf::{self, Gguf};
 use crate::json::Json;
@@ -126,6 +125,8 @@ fn the_models_vocabulary() {
             assert_eq!(marks(&tok, &tok.encode_text(&text)), [0; 0], "{text:?}");
         }
     }
+    let prompt = |day: &str| render(&tok, &[say(Role::User, "a")], &[], effort(None).unwrap(), None, day, &mut |_, _| None).unwrap();
+    assert!(["2026-12-31", "2027-01-08", "2030-10-10"].iter().all(|day| prompt(day) != prompt("2026-12-30") && but_for_the_day(&tok, &prompt("2026-12-30"), &prompt(day))));
     for to in ["self", "commentary", "user", "Read", "mcp__pages__open", "get_weather", "functions.exec", "Üben", "7zip"] {
         let (whole, parts) = (tok.encode_text(&format!("assistant to={to}")), [tok.encode_text("assistant"), tok.encode_text(&format!(" to={to}"))].concat());
         println!("{whole:?} {:?}", whole.iter().map(|&t| gguf::text(&g.tokens, &[t])).collect::<Vec<_>>());
@@ -183,23 +184,25 @@ fn efforts_and_schemas() {
     }
 }
 
-/// A conversation keeps the day of its first question, for 24 hours; one that begins with the same words another day has that day's. (The
-/// days here are of 10 hours each, so that a midnight comes sooner.)
+/// A conversation that the server holds goes on with the day it began on, whatever day it is, and one that differs from it in anything else is another.
 #[test]
 fn a_conversation_keeps_its_day() {
-    let (mut known, begun) = (vec![], std::time::Instant::now());
-    let mut day = |today: &str, said: &[(Role, &str)]| {
-        let now = begun + std::time::Duration::from_secs(36_000 * today.parse::<u64>().unwrap());
-        day_among(&mut known, &said.iter().map(|(role, text)| say(*role, text)).collect::<Vec<_>>(), today.into(), now)
+    let g = small();
+    let tok = Tokenizer::new(&g);
+    let first = |text: &str| Message { pictures: vec![(0, [2, 1])], ..say(Role::User, text) };
+    let on = |day: &str, asked: &str, held: &[u32]| {
+        let messages = [first(asked), say(Role::Assistant, "b"), say(Role::User, "c")];
+        render(&tok, &messages, &[], effort(None).unwrap(), None, day, &mut |before, _| Format::Muse.behind(&tok, held, before)).unwrap()
     };
-    let (first, on) = ([(Role::System, "s"), (Role::User, "a")], [(Role::System, "s"), (Role::User, "a"), (Role::Assistant, "b"), (Role::User, "c")]);
-    assert_eq!([day("1", &first), day("1", &on), day("2", &on), day("3", &on)], ["1"; 4]);
-    assert_eq!([day("4", &on), day("5", &on)], ["4"; 2], "a program that asks with the same beginning for weeks is told the day");
-    assert_eq!([day("5", &first), day("6", &on)], ["5"; 2], "asked anew");
-    assert_eq!(day("6", &[(Role::System, "t"), (Role::User, "a"), (Role::Assistant, "b")]), "6", "another conversation, known to no one here");
-    // The last ones asked for are kept.
-    (0..70).for_each(|k| drop(day("7", &[(Role::User, &format!("question {k}"))])));
-    assert_eq!((day("8", &on), day("8", &[(Role::User, "question 69"), (Role::Assistant, "b")])), ("8".into(), "7".into()));
+    let begun = render(&tok, &[first("a")], &[], effort(None).unwrap(), None, "2026-12-30", &mut |_, _| None).unwrap();
+    // A turn that the template would write otherwise.
+    let held = [&begun[..begun.len() - 1 - "assistant".len()], &tok.encode("<|start|>assistant to=commentary<|message|>b")].concat();
+    let same = on("2026-12-30", "a", &held);
+    assert!(same.starts_with(&held));
+    assert_eq!((on("2026-12-31", "a", &held), on("2027-11-08", "a", &held)), (same.clone(), same));
+    for other in [on("2026-12-31", "A", &held), on("2026-12-31", "a", &[])] {
+        assert!(gguf::text(&g.tokens, &other).contains("Current date: 2026-12-31.") && !other.starts_with(&held[held.len() - 9..]));
+    }
 }
 
 /// More text than the context could hold is refused before it is tokenized, reckoned at the vocabulary's longest token.

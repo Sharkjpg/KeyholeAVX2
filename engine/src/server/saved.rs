@@ -432,9 +432,9 @@ impl Shelf {
         self.best(prompt, marks).map_or(0, |(i, s)| self.all[i].states[s].pos)
     }
 
-    /// The model's own turn for message `m` after `before`, from a saved chat (`Server::own_turn`).
-    pub(super) fn own(&self, before: &[u32], m: &conversation::Message) -> Option<Vec<u32>> {
-        self.all.iter().find_map(|k| repeats::own(&k.turns, &k.held, before, m))
+    /// What `own` gives of the turns and the tokens of a saved chat (`Server::own_turn`).
+    pub(super) fn own(&self, own: impl Fn(&[Turn], &[u32]) -> Option<Vec<u32>>) -> Option<Vec<u32>> {
+        self.all.iter().find_map(|k| own(&k.turns, &k.held))
     }
 
     /// The most tokens of `prompt` that a saved chat holds (`Server::shared`).
@@ -571,12 +571,13 @@ impl Server {
     }
 
     /// The context leaves for RAM (`switch`), for a request of chat `id`: the chat it is, with what the drive has of it. Of
-    /// that same chat it is none: the context that goes on with it writes the chat's files, and the one set aside no longer
-    /// knows what they hold.
+    /// that same chat it is none: the context goes on with it from an earlier place and writes the chat's files, from that
+    /// place on, and the one set aside no longer knows what they hold.
     pub(super) fn set_aside(&mut self, id: Option<&str>) -> Option<Live> {
         let back = self.m.went_back().unwrap_or(usize::MAX);
-        let live = self.live.take()?;
-        Some(Live { clean: live.clean.min(back), ..live }).filter(|l| Some(l.id.as_str()) != id)
+        let live = self.live.as_mut()?;
+        live.clean = live.clean.min(back);
+        if Some(live.id.as_str()) == id { None } else { self.live.take() }
     }
 
     /// Before the context is given to a request of chat `id`: what the drive lacks of the chat it holds is written, where
@@ -867,6 +868,53 @@ mod tests {
         assert_eq!(places(9500, None), [1600, 6000]);
         let k = kept();
         assert_eq!([63, 64, 989, 990, 4999, 5000, 9000].map(|n| k.from(n).map(|i| k.states[i].pos)), [None, Some(64), Some(64), Some(990), Some(990), Some(5000), Some(5000)]);
+    }
+
+    /// Muse Glimmer's turns may have several texts, which a client joins otherwise than the reply did. Such a turn was known in the context and not in a chat
+    /// kept on the drive, which was then read again from there on.
+    #[test]
+    fn a_turn_of_several_texts_is_known_in_a_kept_chat() {
+        use crate::server::scripted::{head_of, Scripted};
+        let mut k = kept();
+        k.turns[0].said.content = "One.\n\nTwo.".into();
+        let (before, own, said) = (k.held[..100].to_vec(), k.held[100..900].to_vec(), k.turns[0].said.clone());
+        let m = conversation::Message { role: conversation::Role::Assistant, content: "One.\nTwo.".into(), reasoning: said.reasoning, calls: said.calls, pictures: vec![] };
+        let g = head_of(Format::Muse);
+        let mut server = Server::new(Box::new(Scripted::new(&g, 10_000, Default::default())), &g, Format::Muse, "scripted".into());
+        server.shelf = Some(Shelf { dir: PathBuf::new(), cap: 0, model: String::new(), plan: plan(), all: vec![k], others: vec![], speed: 0.0, unnamed: false });
+        assert_eq!(server.own_turn(&before, &m), Some(own));
+    }
+
+    /// A conversation of Muse Glimmer's goes on with the day that its own first lines name, whether the context has it, RAM or the drive; one that the server
+    /// does not hold names today. On another day than its own each was read again from its beginning.
+    #[test]
+    fn a_conversation_held_goes_on_with_its_own_day() {
+        use crate::server::{request, scripted::{head_of, Script, Scripted}};
+        let (g, script) = (head_of(Format::Muse), Arc::new(Script::default()));
+        script.parks.store(1, std::sync::atomic::Ordering::Relaxed);
+        let mut server = Server::new(Box::new(Scripted::new(&g, 10_000, script)), &g, Format::Muse, "scripted".into());
+        let ask = |messages: &str| Json::parse(&format!(r#"{{"messages": [{messages}]}}"#)).unwrap();
+        let first = format!(r#"{{"role": "user", "content": "{}"}}"#, "Hello. ".repeat(200)); // long enough to be parked
+        let (first, on) = (ask(&first), ask(&format!(r#"{first}, {{"role": "assistant", "content": "Hi."}}, {{"role": "user", "content": "And now?"}}"#)));
+        let prompt = |s: &Server, body: &Json| s.read(body, request::prompt).map(|r| r.prompt).ok().unwrap();
+        // The first question as it was asked on another day, and the reply.
+        let begun = crate::gguf::text(&g.tokens, &prompt(&server, &first)).replace(&crate::tokenizer::today(), "2026-12-30");
+        let held = server.tok.encode(&format!("{begun} to=user<|message|>Hi."));
+        let from = Format::Muse.turn_begins(&server.tok.encode(&begun), &server.tok);
+        let turn = Turn { from, to: held.len(), said: Answer { content: "Hi.".into(), ..Answer::default() }, tools: vec![] };
+        let goes_on = |s: &Server| prompt(s, &on).starts_with(&held);
+        assert!(!goes_on(&server));
+        server.m.batch(&held).unwrap();
+        (server.held, server.turns) = (held.clone(), vec![turn.clone()]);
+        assert!(goes_on(&server), "in the context");
+        server.switch(&server.tok.encode("Another."), &[], None).unwrap();
+        (server.held, server.turns) = (vec![], vec![]);
+        assert!(server.parked.len() == 1 && goes_on(&server), "in RAM");
+        server.parked.clear();
+        let all = vec![Kept { held: held.clone(), turns: vec![turn], ..kept() }];
+        server.shelf = Some(Shelf { dir: PathBuf::new(), cap: 0, model: String::new(), plan: plan(), all, others: vec![], speed: 0.0, unnamed: false });
+        assert!(goes_on(&server), "on the drive");
+        assert!(!prompt(&server, &first).starts_with(&held[..from]), "asked anew");
     }
 
     #[test]

@@ -238,7 +238,7 @@ So we found no loss of quality in our tests. In one byte it is farther off: behi
 ## 10. The chat format and the tokenizer
 
 (`engine/src/muse.rs`) The model's turn is as many messages as it takes, each behind a header that says whom it is for: its thinking is a message to itself, a call one to the tool, its answer the one to the user. The engine renders a conversation as the file's own template does; the header of
-`muse.rs` lists where it differs on purpose, above all that a conversation keeps the day of its first question for 24 hours, since the day stands in front of all that is said. A mark spelled out in a message is text and not a mark.
+`muse.rs` lists where it differs on purpose, above all that a conversation goes on with the day it began on for as long as the server holds it, in the context, in RAM or on the drive: the day stands in front of all that is said, and with another one all of it would be read again. A conversation that the server does not hold names today. A mark spelled out in a message is text and not a mark.
 
 The template has four efforts, low, medium, high and xhigh, and names each to the model as a number (8, 32, 256, 512). A request that says nothing gets high. `none` gives low, and where there are no tools the prompt then opens the answer itself, so that nothing is thought. The file asks for temperature 1, top_p 0.95 and top_k 64.
 

@@ -19,6 +19,7 @@ With UD-IQ4_XS, 32 GB, the app's default:
 | RX 7900 GRE 16 GB | **326** | **3,065** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.30, 0.1.34 |
 | RX 7800 XT 16 GB | **270** | **2,325** | Intel, 16 threads, 2.6 GHz | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/54), [0.1.32](https://github.com/iTroy0/Keyhole/issues/67) |
 | RX 6950 XT 16 GB | **181** | **928** | Ryzen 7 5700X | 32&nbsp;GB | [0.1.30](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
+| RX 6900 XT 16 GB | **165** | **966** | Ryzen 5 5600 | 16&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/143) |
 | RX 6800 16 GB | **155** | **724** | Ryzen 7 5800X | 32&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/75) |
 | Vega Frontier Edition 16 GB | **86** | **380** | Core i5-9600K | 16&nbsp;GB | [0.1.32](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
 | Radeon 780M | **53** | **326** | Ryzen 7 8745H | 48&nbsp;GB | [0.1.34](https://github.com/iTroy0/Keyhole/issues/118) |
@@ -57,6 +58,7 @@ With GSQ-RCO-IQ3_XXS, 13 GB. Of this model Faster reading writes the replies fas
 | RX 9070 XT 16 GB | **258** | **1,414** | Ryzen 7 7800X3D | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/135) |
 | RX 9070 16 GB | **254** | **1,188** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/138) |
 | RX 7900 GRE 16 GB | **189** | **1,116** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.35 |
+| RX 6900 XT 16 GB | **107** | **383** | Ryzen 5 5600 | 16&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/142) |
 | RX 6800 XT 16 GB | **94** | **280** | Core i3-12100F | 32&nbsp;GB | [0.1.34](https://github.com/iTroy0/Keyhole/issues/137) |
 | Radeon 780M | **27** | **173** | Ryzen 7 8745H | 48&nbsp;GB | [0.1.35](https://github.com/iTroy0/Keyhole/issues/118#issuecomment-8287578398) |
 | Vega Frontier Edition 16 GB | **26** | **58** | Core i5-9600K | 16&nbsp;GB | [0.1.35](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8287491357) |

@@ -84,7 +84,7 @@ impl Format {
     /// which `qwen.rs` was not checked against.)
     pub fn of(g: &Gguf) -> Result<Format, String> {
         match g.strings.get("general.architecture").map(String::as_str) {
-            Some("qwen4exp") => Ok(match qwen::qwen4exp(g.strings.get("tokenizer.chat_template").map(String::as_str)) {
+            Some("qwen4exp") => Ok(match qwen::qwen4exp(g) {
                 qwen::Template::FlashNext => Format::Qwen,
                 template => Format::Templated(template),
             }),
@@ -113,9 +113,16 @@ impl Format {
     pub fn render(self, tok: &Tokenizer, messages: &[Message], tools: &[Tool], effort: Option<&str>, answer: Option<&Json>, old: usize, own: &mut dyn FnMut(&[u32], &Message) -> Option<Vec<u32>>) -> Result<Vec<u32>, String> {
         match self.template() {
             Some(template) => qwen::render(tok, template, messages, tools, qwen::effort_in(template, effort)?, old, own),
-            None if self == Format::Muse => muse::render(tok, messages, tools, muse::effort(effort)?, answer.and_then(muse::schema), &muse::day(messages), own),
+            None if self == Format::Muse => muse::render(tok, messages, tools, muse::effort(effort)?, answer.and_then(muse::schema), &crate::tokenizer::today(), own),
             None => mistral::render(tok, messages, tools, mistral::effort(effort)?, answer.and_then(mistral::schema).as_ref(), own),
         }
+    }
+
+    /// What stands behind `before`, a prompt's first tokens, in the conversation `held` that begins with them. All of `held` where the two differ in the
+    /// day alone that Muse Glimmer's prompts name: the prompt then goes on with the conversation's own (`muse::render`).
+    pub fn behind(self, tok: &Tokenizer, held: &[u32], before: &[u32]) -> Option<Vec<u32>> {
+        let another_day = || self == Format::Muse && muse::but_for_the_day(tok, held, before);
+        held.strip_prefix(before).or_else(|| another_day().then_some(held)).map(<[u32]>::to_vec)
     }
 
     /// The reader of the reply to `prompt`, which declared `tools`.
@@ -228,7 +235,7 @@ impl Format {
         }
     }
 
-    /// Whether a turn of the model's may hold several texts and several thoughts, each a message of its own (`repeats::own_of`).
+    /// Whether a turn of the model's may hold several texts and several thoughts, each a message of its own (`repeats::own`).
     pub(super) fn parts(self) -> bool {
         self == Format::Muse
     }

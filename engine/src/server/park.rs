@@ -308,9 +308,9 @@ impl Server {
     /// The model's own turn for message `m` after `before`: the context's, a parked conversation's or a chat's kept on the
     /// drive (`repeats::own`), so that a request of any of them renders as the context would have it.
     pub(super) fn own_turn(&self, before: &[u32], m: &conversation::Message) -> Option<Vec<u32>> {
-        let own = |turns: &[Turn], held: &[u32]| super::repeats::own_of(self.format.parts(), turns, held, before, m);
+        let own = |turns: &[Turn], held: &[u32]| super::repeats::own(self.format, &self.tok, turns, held, before, m);
         let parked = || self.parked.iter().find_map(|s| own(&s.turns, &s.held));
-        own(&self.turns, &self.held).or_else(parked).or_else(|| self.shelf.as_ref()?.own(before, m))
+        own(&self.turns, &self.held).or_else(parked).or_else(|| self.shelf.as_ref()?.own(own))
     }
 }
 

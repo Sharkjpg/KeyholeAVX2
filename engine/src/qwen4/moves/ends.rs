@@ -111,8 +111,11 @@ fn a_case() {
             p.jobs.as_ref().unwrap().send(PieceJob { regions: vec![], after: 1, event: None, id: 1, pack: vec![] }).unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
-        // What is read back never comes.
+        // A write into a slot of RAM that the GPU was to read, and never says it has.
+        "ram" => crate::qwen4::direct::read_by_then(&gpu, std::sync::Arc::new([None, Some(gpu.event())].into()))(),
+        // What is read back never comes; nor does the end of a run of Muse Glimmer's.
         "read" => gpu.read_take(&[], std::sync::Arc::new(1.into()), |_, _| ()),
+        "run" => gpu.wait_polling(gpu.event()),
         // The loop's own limit, on any card.
         "patience" => {
             let mut patience = Patience::new("a test");
@@ -155,7 +158,9 @@ fn a_wait_that_would_never_end_ends_the_engine() {
         ("mover", "the moves' thread"),
         ("mark", "the queue's mark before a prompt's moves"),
         ("queue", "the experts copied out of VRAM"),
+        ("ram", "the experts that the GPU reads from RAM"),
         ("read", "what is read back from the GPU"),
+        ("run", "the runs under way"),
         ("patience", "a test"),
     ];
     let these: Vec<_> = all.into_iter().filter(|(case, _)| gpu.dma.is_some() || !BY_ENGINE.contains(case)).collect();

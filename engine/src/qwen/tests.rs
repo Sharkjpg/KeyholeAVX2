@@ -509,3 +509,25 @@ fn efforts() {
     assert_eq!(trim("\x0b\t x \u{a0}\n"), "x \u{a0}");
 }
 
+
+/// A file's template is told by what it writes, not by its text to the letter: Qwen's own of Qwen4-35B-A3B (ISTA-DASLab's
+/// files, the uncensored copy) and unsloth's are two texts of one format. The lines are the files'.
+#[test]
+fn a_files_template_is_told_by_its_words() {
+    let of = |template: Option<&str>, width: u64| {
+        let mut g = crate::gguf::Gguf { ints: Default::default(), floats: Default::default(), strings: Default::default(), arrays: Default::default(), tokens: vec![], merges: vec![], token_types: vec![], tensors: Default::default(), taken: Default::default(), lora: None, promoted: Default::default(), converted: Default::default() };
+        g.ints.insert("qwen4exp.embedding_length".into(), width);
+        g.strings.extend(template.map(|t| ("tokenizer.chat_template".to_string(), t.to_string())));
+        qwen4exp(&g)
+    };
+    let qwen4 = r"{{- '</tools>\n\nIf you choose to call a function, use exactly this format:\n' -}}";
+    let flash = r"{{- '\n\nIf you choose to call a function ONLY reply in the following format with NO suffix:\n\n<tool_call>' }}";
+    for (turn, width) in [("{{- '<|im_start|>assistant\\n' -}}", 2048), ("{#- Keep prefilled tags outside the assistant loss mask. -#}", 2048), ("", 2560)] {
+        assert_eq!(of(Some(&format!("{qwen4}\n{turn}")), width), Template::Qwen4, "{turn}");
+        assert_eq!(of(Some(&format!("{flash}\n{turn}")), width), Template::FlashNext, "{turn}");
+    }
+    // Neither's words, or no template: the model's, by its width.
+    for text in [None, Some("{%- for m in messages %}{{ m.content }}{%- endfor %}")] {
+        assert_eq!([2048, 2560].map(|width| of(text, width)), [Template::Qwen4, Template::FlashNext], "{text:?}");
+    }
+}

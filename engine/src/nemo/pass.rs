@@ -317,7 +317,7 @@ impl Nemo {
         self.stats.tokens += stand;
         if let Some(Ok(gave)) = self.gave.take_if(|gave| gave.is_ok()) {
             // The card has nothing to do until it gets the next draft's commands: the rest is done beside it.
-            self.due = Some(Due { stand, routed: self.routed.clone(), gave, wanted: self.wanted_by_the_head() });
+            self.due = Some(Due { stand, routed: self.routed.clone(), gave });
             return Ok(());
         }
         let routed = std::mem::take(&mut self.routed);
@@ -333,9 +333,9 @@ impl Nemo {
     /// What was put off when the last pass ended, until now, when the processor would else wait for the card: the pass's picks are counted, and the
     /// next trades chosen by them.
     pub(super) fn what_is_due(&mut self) -> io::Result<()> {
-        let Some(Due { stand, routed, gave, wanted }) = self.due.take() else { return Ok(()) };
+        let Some(Due { stand, routed, gave }) = self.due.take() else { return Ok(()) };
         self.counts(stand, &routed);
-        self.chooses(gave, stand, wanted)
+        self.chooses(gave, stand)
     }
 
     /// Counts the picks of `stand` positions, for what VRAM and RAM keep.

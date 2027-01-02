@@ -587,9 +587,10 @@ pub mod stop {
 
     /// The threads of the engine's own that the model cannot go on without, by their names: the one that packs and copies the
     /// moves that arrive late, the one of a prompt's piece's moves (qwen4/moves.rs) and the one that waits for the experts
-    /// the copy engine stages (qwen4/direct.rs), and those that read rows of the file (qwen4/rows.rs). The main thread, or the GPU, waits for what they do. Not a request's
-    /// thread (server/door.rs), whose panic is that request's alone.
-    pub const CRITICAL: [&str; 4] = ["moves", "piece moves", "staged copies", "row reads"];
+    /// the copy engine stages (qwen4/direct.rs), those that read rows of the file (qwen4/rows.rs) and those that read experts
+    /// (store/readers.rs). The main thread, or the GPU, waits for what they do. Not a request's thread (server/door.rs), whose
+    /// panic is that request's alone.
+    pub const CRITICAL: [&str; 5] = ["moves", "piece moves", "staged copies", "row reads", "expert reads"];
 
     /// Starts the watcher, once a process: it waits for a stop to be asked, releases the GPU and
     /// ends the process.
@@ -2290,7 +2291,9 @@ impl Gpu {
     /// layers in one command buffer, some 0.2 ms of the CPU) and maps what `read_ask` asked for,
     /// which would otherwise wait for the next poll or submission.
     pub fn wait_polling(&self, event: vk::Event) {
+        let mut patience = Patience::new("the runs under way");
         while !self.is_set(event) {
+            patience.turn();
             self.device.poll(wgpu::Maintain::Poll);
         }
         self.wait_for_gpu(event); // as it does once the process is stopping

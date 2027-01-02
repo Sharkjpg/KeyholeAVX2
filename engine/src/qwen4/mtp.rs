@@ -7,9 +7,13 @@
 
 use super::*;
 
+/// The bytes of a buffer that wgpu binds to a kernel at most, whatever the card's own limit is.
+const BOUND: usize = i32::MAX as usize;
+
 /// Whether the head in `head`'s file fits `model`: its architecture, a head layer as its last block, every tensor the
-/// head's load reads (open.rs) there in the packing its kernels read (Q4_0 or Q8_0, the norms F32, the indexer BF16),
-/// and the model's shapes (the embedding, the attention's projections, the experts). Gives the head's packing, or why not.
+/// head's load reads (open.rs) there in the packing its kernels read (Q4_0 or Q8_0, the norms F32, the indexer BF16) and
+/// in the shape that the model's settings give it (`Sizes::head`); and its experts, which the kernels bind whole, within
+/// one binding. Gives the head's packing, or why not.
 pub fn fits(model: &Gguf, head: &Gguf) -> Result<u32, String> {
     let arch = |g: &Gguf| g.strings.get("general.architecture").cloned().unwrap_or_default();
     if arch(head) != arch(model) {
@@ -33,17 +37,15 @@ pub fn fits(model: &Gguf, head: &Gguf) -> Result<u32, String> {
             Some(_) => {}
         }
     }
-    let dims = |g: &Gguf, name: &str| g.tensors.get(name).map(|t| t.dims.clone());
-    let embd = dims(model, "token_embd.weight").ok_or("the model has no token_embd")?;
-    let (d, vocab) = (embd[0], embd[1]);
-    let experts = dims(model, "blk.0.ffn_gate_exps.weight").ok_or("the model has no experts in layer 0")?;
-    let attention = (0..).map(|l| format!("blk.{l}.attn_q.weight")).take(256).find(|n| model.tensors.contains_key(n)).ok_or("the model has no attention layer")?;
-    let shapes = [("token_embd.weight".to_string(), vec![d, vocab]), (at("nextn.eh_proj.weight"), vec![2 * d, d]), (at("ffn_gate_exps.weight"), experts.clone()), (at("ffn_down_exps.weight"), vec![experts[1], experts[0], experts[2]]), (at("attn_q.weight"), dims(model, &attention).unwrap())];
-    for (name, want) in shapes {
-        let have = dims(head, &name).unwrap_or_default();
-        if have != want {
+    let [block, tables] = super::shape::Sizes::of(model).ok_or("the model's settings do not say what shape a head has")?.head();
+    for (name, want) in tables.into_iter().map(|(name, want)| (name.to_string(), want)).chain(block.into_iter().map(|(part, want)| (at(part), want))) {
+        if let Some(have) = super::shape::misshapen(head, &name, &want) {
             return Err(format!("its {name} is {have:?}, where the model's shapes make it {want:?}"));
         }
+    }
+    let experts: usize = ["gate", "up", "down"].map(|part| head.tensors[&at(&format!("ffn_{part}_exps.weight"))].bytes()).iter().sum();
+    if experts > BOUND {
+        return Err(format!("its experts are {:.2} GB in {}, and a GPU binds {:.2} at most to a kernel", experts as f64 / 1e9, gguf::type_name(typ), BOUND as f64 / 1e9));
     }
     if !head.tokens.is_empty() && !model.tokens.is_empty() && head.tokens.len() != model.tokens.len() {
         return Err(format!("its vocabulary has {} tokens, the model's {}", head.tokens.len(), model.tokens.len()));
@@ -105,22 +107,24 @@ mod tests {
         line.split_whitespace().map(String::from).collect()
     }
 
-    /// A model of width 64, 8 tokens, experts of 32 rows (2 of them), an attention layer 0 whose q is 128 rows; and a
-    /// head of `typ` that fits it, its last block 1, or with `wrong` one tensor's packing or shape changed.
+    /// A model of width 64, 8 tokens, experts of 32 rows (2 of them), an attention layer 0 whose q is 128 rows, 4 streams
+    /// and a low rank of 32; and a head of `typ` that fits it, its last block 1, or with `wrong` one tensor's packing or
+    /// shape changed.
     fn model(path: &Path) {
-        write(path, &[("general.architecture", V::Str("qwen4exp")), ("qwen4exp.block_count", V::U32(1))], &[("token_embd.weight", &[64, 8], gguf::Q8_0, None), ("blk.0.ffn_gate_exps.weight", &[64, 32, 2], gguf::Q8_0, None), ("blk.0.attn_q.weight", &[64, 128], gguf::Q8_0, None)]);
+        let settings = ["block_count", "attention.head_count", "attention.head_count_kv", "attention.key_length", "ssm.group_count", "ssm.time_step_rank", "ssm.state_size", "hyper_connection.count", "hyper_connection.low_rank"].map(|name| format!("qwen4exp.{name}"));
+        let settings: Vec<(&str, V)> = [("general.architecture", V::Str("qwen4exp"))].into_iter().chain(settings.iter().map(String::as_str).zip([1, 1, 1, 64, 1, 1, 32, 4, 32].map(V::U32))).collect();
+        write(path, &settings, &[("token_embd.weight", &[64, 8], gguf::Q8_0, None), ("blk.0.ffn_gate_exps.weight", &[64, 32, 2], gguf::Q8_0, None), ("blk.0.attn_q.weight", &[64, 128], gguf::Q8_0, None)]);
     }
 
     fn head(path: &Path, typ: u32, wrong: Option<(&str, &[u64], u32)>) {
         let at = |s: &str| format!("blk.1.{s}");
         let mut t: Vec<(String, Vec<u64>, u32)> = vec![("token_embd.weight".into(), vec![64, 8], typ), ("output.weight".into(), vec![64, 8], typ), (at("nextn.eh_proj.weight"), vec![128, 64], typ), (at("ffn_gate_exps.weight"), vec![64, 32, 2], typ), (at("ffn_up_exps.weight"), vec![64, 32, 2], typ), (at("ffn_down_exps.weight"), vec![32, 64, 2], typ), (at("attn_q.weight"), vec![64, 128], typ)];
-        for s in ["hc_attn_down_inject", "hc_attn_up", "hc_ffn_down_inject", "hc_ffn_up", "nextn.hc_head_down", "nextn.hc_head_up", "attn_k", "attn_v", "attn_output", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp"] {
-            t.push((at(&format!("{s}.weight")), vec![64, 1], typ));
-        }
-        for s in ["nextn.enorm", "nextn.hnorm", "hc_attn_norm", "hc_ffn_norm", "nextn.hc_head_norm", "attn_q_norm", "attn_k_norm", "indexer.q_norm", "indexer.k_norm", "ffn_gate_inp", "ffn_gate_inp_shexp"] {
-            t.push((at(&format!("{s}.weight")), vec![64], gguf::F32));
-        }
-        t.extend(["indexer.q_proj", "indexer.k_proj"].map(|s| (at(&format!("{s}.weight")), vec![64, 1], gguf::BF16)));
+        let products: [(&str, [u64; 2]); 11] = [("hc_attn_down_inject", [256, 36]), ("hc_attn_up", [32, 256]), ("hc_ffn_down_inject", [256, 36]), ("hc_ffn_up", [32, 256]), ("nextn.hc_head_down", [256, 32]), ("nextn.hc_head_up", [32, 256]), ("attn_k", [64, 64]), ("attn_v", [64, 64]), ("attn_output", [64, 64]), ("ffn_gate_shexp", [64, 32]), ("ffn_up_shexp", [64, 32])];
+        t.extend(products.iter().chain(&[("ffn_down_shexp", [32, 64])]).map(|(s, dims)| (at(&format!("{s}.weight")), dims.to_vec(), typ)));
+        let norms: [(&str, u64); 10] = [("nextn.enorm", 64), ("nextn.hnorm", 256), ("hc_attn_norm", 256), ("hc_ffn_norm", 256), ("nextn.hc_head_norm", 256), ("attn_q_norm", 64), ("attn_k_norm", 64), ("indexer.q_norm", 128), ("indexer.k_norm", 128), ("ffn_gate_inp_shexp", 64)];
+        t.extend(norms.iter().map(|(s, n)| (at(&format!("{s}.weight")), vec![*n], gguf::F32)));
+        t.push((at("ffn_gate_inp.weight"), vec![64, 2], gguf::F32));
+        t.extend([("indexer.q_proj", 512), ("indexer.k_proj", 128)].map(|(s, rows)| (at(&format!("{s}.weight")), vec![64, rows], gguf::BF16)));
         if let Some((name, dims, typ)) = wrong {
             let entry = t.iter_mut().find(|(n, _, _)| n == name).expect("a head's tensor");
             (entry.1, entry.2) = (dims.to_vec(), typ);
@@ -139,11 +143,13 @@ mod tests {
             head(&d.join("h.gguf"), typ, None);
             assert_eq!(fits(&g, &gguf::read(&d.join("h.gguf")).unwrap()), Ok(typ));
         }
-        let cases: [((&str, &[u64], u32), &str); 4] = [
+        let cases: [((&str, &[u64], u32), &str); 6] = [
             (("blk.1.nextn.eh_proj.weight", &[256, 64], gguf::Q4_K), "its head is Q4_K"),
             (("blk.1.attn_k.weight", &[64, 1], gguf::F16), "its blk.1.attn_k.weight is F16"),
             (("token_embd.weight", &[64, 9], gguf::Q8_0), "its token_embd.weight is [64, 9]"),
             (("blk.1.ffn_gate_exps.weight", &[64, 32, 4], gguf::Q8_0), "blk.1.ffn_gate_exps.weight is [64, 32, 4]"),
+            (("output.weight", &[64, 4], gguf::Q8_0), "its output.weight is [64, 4], where the model's shapes make it [64, 8]"),
+            (("blk.1.ffn_down_shexp.weight", &[64, 64], gguf::Q8_0), "blk.1.ffn_down_shexp.weight is [64, 64], where the model's shapes make it [32, 64]"),
         ];
         for (wrong, want) in cases {
             head(&d.join("bad.gguf"), gguf::Q8_0, Some(wrong));
@@ -152,6 +158,27 @@ mod tests {
         }
         // The model itself, which holds no head.
         assert!(fits(&g, &g).unwrap_err().contains("not a head"));
+    }
+
+    /// Qwen3.8-Flash-Next's head has 512 experts of 1,638,400 weights a matrix: in 4 bits they fit one binding, in 8 they
+    /// do not, and the load ended on an assertion. By the headers alone.
+    #[test]
+    fn a_head_whose_experts_outgrow_a_binding_is_refused() {
+        let d = dir("large");
+        let m = d.join("model.gguf");
+        model(&m);
+        head(&d.join("h.gguf"), gguf::Q8_0, None);
+        let (mut g, mut h) = (gguf::read(&m).unwrap(), gguf::read(&d.join("h.gguf")).unwrap());
+        g.tensors.get_mut("blk.0.ffn_gate_exps.weight").unwrap().dims = vec![64, 1 << 16, 256];
+        for (part, dims) in [("gate", [64, 1 << 16, 256]), ("up", [64, 1 << 16, 256]), ("down", [1 << 16, 64, 256])] {
+            h.tensors.get_mut(&format!("blk.1.ffn_{part}_exps.weight")).unwrap().dims = dims.to_vec();
+        }
+        for (name, dims) in [("ffn_gate_shexp", [64, 1 << 16]), ("ffn_up_shexp", [64, 1 << 16]), ("ffn_down_shexp", [1 << 16, 64]), ("ffn_gate_inp", [64, 256])] {
+            h.tensors.get_mut(&format!("blk.1.{name}.weight")).unwrap().dims = dims.to_vec();
+        }
+        assert_eq!(fits(&g, &h).unwrap_err(), "its experts are 3.42 GB in Q8_0, and a GPU binds 2.15 at most to a kernel");
+        h.tensors.values_mut().filter(|t| t.typ == gguf::Q8_0).for_each(|t| t.typ = gguf::Q4_0);
+        assert_eq!(fits(&g, &h), Ok(gguf::Q4_0));
     }
 
     #[test]

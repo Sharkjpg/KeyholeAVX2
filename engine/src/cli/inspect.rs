@@ -257,7 +257,8 @@ fn head(args: &[String], model: &Path, g: &gguf::Gguf, parts: &mut Vec<(&str, Js
             let typ = r.file.as_ref().map_or(Json::Null, |(_, t)| t.as_str().into());
             match (&r.mode, &r.file) {
                 (Some(drafter::Mode::Strict(_)), None) => errors.push(format!("--head: {}", r.refused.first().map_or(String::new(), |(p, why)| format!("{}: {why}", p.display())))),
-                (Some(drafter::Mode::Default | drafter::Mode::Custom(_)), None) => warnings.push(format!("no {} fits this model: it writes without one", r.what)),
+                (Some(drafter::Mode::Custom(named)), None) => warnings.push(format!("no {} fits this model: it writes without one{}", r.what, r.refused.iter().find(|(p, _)| p == named).map_or(String::new(), |(p, why)| format!(" ({}: {why})", p.display())))),
+                (Some(drafter::Mode::Default), None) => warnings.push(format!("no {} fits this model: it writes without one", r.what)),
                 _ => {}
             }
             warnings.extend(r.note);

@@ -182,6 +182,17 @@ fn a_file_that_does_not_fit_is_refused_by_its_header() {
         assert!(e.contains(says) && e.contains("small.gguf"), "{e}");
     }
     tiny::write(&path, 64);
+    // Numbers that a picture's rows would be none with, in the place of the file's own.
+    let whole = std::fs::read(&path).unwrap();
+    let after = |from: usize, what: &[u8]| from + whole[from..].windows(what.len()).position(|w| w == what).unwrap();
+    for (key, own, v) in [("clip.vision.attention.layer_norm_epsilon", 1e-5f32, -1.0f32), ("clip.vision.attention.layer_norm_epsilon", 1e-5, 1e-40), ("clip.rope.freq_base", 10000.0, 0.0), ("clip.vision.image_std", 0.2613026, 0.0), ("clip.vision.image_mean", 0.4578275, f32::NAN)] {
+        let mut file = whole.clone();
+        file[after(after(0, key.as_bytes()), &own.to_le_bytes())..][..4].copy_from_slice(&v.to_le_bytes());
+        std::fs::write(&path, file).unwrap();
+        let e = header(&path).map(|_| ()).unwrap_err().to_string();
+        assert!(e.contains("no numbers come of its settings"), "{key}: {e}");
+    }
+    std::fs::write(&path, &whole).unwrap();
     let (sizes, layout) = header(&path).unwrap();
     assert_eq!((sizes.blocks, sizes.mean[2], layout.block_bytes), (3, 0.40821072, 4 * 2 * 64 * 64 + 3 * 2 * 64 * 128 + 2 * 4 * 64));
     assert!(layout.blocks[2] < layout.blocks[1], "the blocks do not stand in their order in the file");

@@ -151,12 +151,16 @@ const PRE: [&str; 5] = ["qwen35", "qwen4", "tekken-num3", "llama4", "inkling2"];
 /// by those, a request could hold eight times the text, and no conversation is made of them.
 const LONGEST: usize = 128;
 
-/// Whether `Tokenizer::new` can make the tokenizer of the model in `g`: a vocabulary and its merges, and a pre-tokenizer
-/// the engine knows (`PRE`). Said in words where not, before anything loads: `new` panics on such a file, and a server
-/// makes it only after the load.
+/// Whether `Tokenizer::new` can make the tokenizer of the model in `g`: a vocabulary and its merges, a pre-tokenizer
+/// the engine knows (`PRE`), and a token for each row of the embedding, of which the model chooses one. Said in words where
+/// not, before anything loads: `new` panics on such a file, and a server makes it only after the load.
 pub fn check(g: &Gguf) -> Result<(), String> {
     if g.tokens.is_empty() || g.merges.is_empty() {
         return Err("the model file has no vocabulary or no merges (tokenizer.ggml.tokens, tokenizer.ggml.merges): it is not a complete model file".into());
+    }
+    let rows = g.tensors.get("token_embd.weight").and_then(|t| t.dims.get(1)).copied();
+    if let Some(rows) = rows.filter(|&rows| rows != g.tokens.len() as u64) {
+        return Err(format!("the model file has {} tokens (tokenizer.ggml.tokens) and {rows} rows for them in token_embd.weight: its tokenizer is another model's, or was changed without the rows", g.tokens.len()));
     }
     match g.strings.get("tokenizer.ggml.pre").map(String::as_str) {
         Some(pre) if PRE.contains(&pre) => Ok(()),
@@ -173,7 +177,8 @@ impl Tokenizer {
         }
         let ids = g.tokens.iter().enumerate().map(|(i, t)| (t.clone(), i as u32)).collect();
         let ranks = g.merges.iter().enumerate().map(|(i, m)| (m.clone(), i as u32)).collect();
-        let mut special: Vec<_> = g.tokens.iter().zip(&g.token_types).enumerate().filter(|(_, (_, &t))| t == 3 || t == 4).map(|(i, (t, _))| (t.clone(), i as u32)).collect();
+        // A control token of no text, which some files have, is not one that a text can hold: it would be found in every text, at its start.
+        let mut special: Vec<_> = g.tokens.iter().zip(&g.token_types).enumerate().filter(|(_, (name, &t))| (t == 3 || t == 4) && !name.is_empty()).map(|(i, (t, _))| (t.clone(), i as u32)).collect();
         special.sort_by_key(|(t, _)| std::cmp::Reverse(t.len()));
         let (pre, whole) = match g.strings.get("tokenizer.ggml.pre").map(String::as_str) {
             Some("qwen35") => (qwen_pieces_each as fn(&str, &mut dyn FnMut(&str)), false),
@@ -317,7 +322,8 @@ impl Tokenizer {
             let p = &text[parts[at].start..parts[at].end];
             match self.ids.get(p) {
                 Some(&id) => out.push(id),
-                None => out.extend(p.chars().map(|c| self.ids[&c.to_string()])), // as llama.cpp: byte by byte
+                // As llama.cpp: byte by byte, and a byte that the vocabulary has no token for is left out.
+                None => out.extend(p.chars().filter_map(|c| self.ids.get(&c.to_string()))),
             }
             at = parts[at].next;
         }
@@ -385,6 +391,25 @@ mod tests {
         assert!(check(&g).unwrap_err().starts_with("the model file names no pre-tokenizer"));
         g.merges.clear();
         assert!(check(&g).unwrap_err().starts_with("the model file has no vocabulary or no merges"));
+    }
+
+    /// A vocabulary with gaps, as another program may write it: a control token of no text is found in no text, where the
+    /// search for special tokens had found it at every place without an end, and a byte without a token is left out. One that
+    /// has fewer tokens than the embedding has rows is refused: the model can choose a token of which nobody knows the text.
+    #[test]
+    fn a_vocabulary_with_gaps() {
+        let tokens = ["a", "b", "<s>", ""].map(String::from).to_vec();
+        let strings = [("tokenizer.ggml.pre".to_string(), "qwen4".to_string())].into();
+        let mut g = Gguf { strings, tokens, merges: vec!["a b".into()], token_types: vec![1, 1, 3, 3], ..Default::default() };
+        let tok = Tokenizer::new(&g);
+        assert_eq!((tok.special_at("<s>a"), tok.special_at("<a")), (Some((3, 2)), None));
+        assert_eq!(tok.encode("<s>a<bc"), [2, 0, 1]);
+        for rows in [3, 5] {
+            g.tensors.insert("token_embd.weight".into(), crate::gguf::Tensor { dims: vec![32, rows], typ: crate::gguf::Q8_0, offset: 0, file: "small.gguf".into() });
+            assert!(check(&g).unwrap_err().starts_with(&format!("the model file has 4 tokens (tokenizer.ggml.tokens) and {rows} rows for them in token_embd.weight")));
+        }
+        g.tensors.get_mut("token_embd.weight").unwrap().dims[1] = 4;
+        assert_eq!(check(&g), Ok(()));
     }
 
     #[test]

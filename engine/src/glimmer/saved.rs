@@ -85,9 +85,9 @@ impl Glimmer {
             let slices = |caches: &[Cache], places: Range<usize>| -> Vec<Slice> { caches.iter().flat_map(|c| c.at(places.clone())).collect() };
             let mut into = if old.is_empty() { slices(&all, from..to) } else { slices(&old, from..to) };
             // The last pieces have their places on the card too.
-            let held = all[0].room / PIECE;
-            if !old.is_empty() && from / PIECE + held >= pos.div_ceil(PIECE) {
-                into.extend(slices(&all, from % all[0].room..from % all[0].room + to - from));
+            let held = self.sizes.held;
+            if !old.is_empty() && from / PIECE + held / PIECE >= pos.div_ceil(PIECE) {
+                into.extend(slices(&all, from % held..from % held + to - from));
             }
             for (i, slice) in into.into_iter().enumerate() {
                 let at = (plan.at(i % plan.units.len(), from / 4) - first) as usize;

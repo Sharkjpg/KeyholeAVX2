@@ -41,6 +41,9 @@ pub fn fit(g: &mut Gguf, layers: usize) -> io::Result<Fitted> {
     }
     let mut fitted = Fitted::default();
     let layers = layers.min(g.tensors.len()); // a header may state any count of blocks: no more layers than it has tensors
+    if layers == 0 {
+        return Ok(fitted); // none to fit: what such a file lacks is said by the check behind this one (`shape::check`)
+    }
     let typ = |g: &Gguf, name: &str| g.tensors.get(name).map(|t| t.typ);
     let kq = |t: u32| Kq::dense(t).is_some(); // the packings a fixed weight has a product in (the experts have more)
     let names = |part: &str| (0..layers).map(|l| format!("blk.{l}.{part}")).collect::<Vec<_>>();
@@ -246,6 +249,12 @@ mod tests {
         let shexp: Vec<String> = (0..3).flat_map(|l| ["gate", "up", "down"].map(|m| format!("blk.{l}.ffn_{m}_shexp.weight"))).collect();
         let mut g = header(3, &shexp.iter().map(|n| (n.as_str(), gguf::Q5_K)).collect::<Vec<_>>());
         assert_eq!(fit(&mut g, 3).unwrap(), Fitted::default());
+    }
+
+    /// A header that states no blocks ended the engine here, before the check that says so.
+    #[test]
+    fn a_header_without_blocks_is_left_to_the_check() {
+        assert_eq!(fit(&mut header(2, &[]), 0).unwrap(), Fitted::default());
     }
 
     #[test]

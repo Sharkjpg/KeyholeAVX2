@@ -93,6 +93,12 @@ pub fn cutting(rows: usize, cols: usize, count: usize) -> Cutting {
     Cutting { tiles: count.div_ceil(16) as u32, parts, across, stretches }
 }
 
+/// Whether a row of such a matrix has a half-block for each of its parts.
+pub fn cuts(rows: usize, cols: usize) -> bool {
+    let cut = cutting(rows, cols, 1);
+    cols / HALF >= (cut.stretches * cut.parts) as usize
+}
+
 /// Whether this card's units make these products, of every packing that `units::takes`.
 pub fn fits(gpu: &crate::gpu::Gpu) -> bool {
     crate::mma::rounded::fits(gpu) && (lay::split() || lay::halves_apart(gpu))
