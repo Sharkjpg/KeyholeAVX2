@@ -63,7 +63,6 @@ pub fn bar(moves: usize, rounds: usize) {
     let (_back, back_at, back) = gpu.host_raw(bytes, true); // `back`
     let (_slots, slots, _) = gpu.vram_raw(bytes).expect("VRAM"); // slots of VRAM alone, as the engine's are now
     let (_bar, bar, _, bar_at) = gpu.vram_mapped(bytes).expect("VRAM the CPU writes (Resizable BAR on?)");
-    let event = gpu.event();
     let picks = |round: usize| -> Vec<usize> { (0..moves).map(|k| (round * moves + k) * 37 % POOL).collect() };
     let mb = bytes as f64 / 1e6;
     println!("kbench bar: {moves} moves a pass ({mb:.1} MB each way), {rounds} rounds a line, the median");
@@ -89,7 +88,7 @@ pub fn bar(moves: usize, rounds: usize) {
     for (name, regions) in [("out of VRAM into RAM", &out), ("from RAM into VRAM", &into)] {
         let ms = median((0..rounds).map(|_| {
             let t0 = Instant::now();
-            dma.wait(unsafe { dma.copy(regions, None) });
+            dma.wait(unsafe { dma.copy(regions, false) });
             t0.elapsed().as_secs_f64() * 1e3
         }).collect());
         println!("  the copy engine alone, {name}: {ms:.2} ms ({:.1} GB/s)", mb / ms);
@@ -134,11 +133,11 @@ pub fn bar(moves: usize, rounds: usize) {
             }
             false => {
                 pack(&source, &round, ram_at as usize, 4, how);
-                dma.wait(unsafe { dma.copy(&(0..moves).map(|k| (ram, (k * ONE) as u64, slots, (k * ONE) as u64, ONE as u64)).collect::<Regions>(), None) });
+                dma.wait(unsafe { dma.copy(&(0..moves).map(|k| (ram, (k * ONE) as u64, slots, (k * ONE) as u64, ONE as u64)).collect::<Regions>(), false) });
             }
         }
         unsafe { std::ptr::write_bytes(back_at, 0, moves * ONE) };
-        dma.wait(unsafe { dma.copy(&(0..moves).map(|k| (vram, (k * ONE) as u64, back, (k * ONE) as u64, ONE as u64)).collect::<Regions>(), Some(event)) });
+        dma.wait(unsafe { dma.copy(&(0..moves).map(|k| (vram, (k * ONE) as u64, back, (k * ONE) as u64, ONE as u64)).collect::<Regions>(), true) });
         let got = unsafe { std::slice::from_raw_parts(back_at, moves * ONE) };
         let same = (0..moves).filter(|&k| got[k * ONE..][..ONE] == want[k * ONE..][..ONE]).count();
         println!("  read back, {name}: {same} of {moves} experts the same bytes");
@@ -194,8 +193,8 @@ fn pass(dma: &Dma, source: &[u8], picks: &[usize], threads: usize, bar_way: bool
     // Out first, as the engine gives them: at once as now, by chunk with the BAR (each chunk's
     // slots are written once its copies are done).
     let outs: Vec<Copying> = match bar_way {
-        false => vec![unsafe { dma.copy(&(0..moves).map(|k| region(k, slots, back)).collect::<Regions>(), None) }],
-        true => chunks.iter().map(|c| unsafe { dma.copy(&c.clone().map(|k| region(k, slots, back)).collect::<Regions>(), None) }).collect(),
+        false => vec![unsafe { dma.copy(&(0..moves).map(|k| region(k, slots, back)).collect::<Regions>(), false) }],
+        true => chunks.iter().map(|c| unsafe { dma.copy(&c.clone().map(|k| region(k, slots, back)).collect::<Regions>(), false) }).collect(),
     };
     let (sync, mut first) = (Barrier::new(threads), Some(outs));
     let (ins, packed) = std::thread::scope(|s| {
@@ -215,7 +214,7 @@ fn pass(dma: &Dma, source: &[u8], picks: &[usize], threads: usize, bar_way: bool
                         }
                         sync.wait();
                         if t == 0 && !bar_way {
-                            ins.push(unsafe { dma.copy(&c.clone().map(|k| region(k, ram, slots)).collect::<Regions>(), None) });
+                            ins.push(unsafe { dma.copy(&c.clone().map(|k| region(k, ram, slots)).collect::<Regions>(), false) });
                         }
                     }
                     (ins, outs.map(|o| o.collect::<Vec<Copying>>()).unwrap_or_default())

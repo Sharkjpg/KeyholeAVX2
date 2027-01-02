@@ -45,19 +45,57 @@ pub struct Dma {
 /// Copies given to the copy engine (`Dma::copy`), until `Dma::wait` says they are done.
 pub struct Copying {
     commands: vk::CommandBuffer,
-    fence: vk::Fence,
+    landed: Arc<Landed>,
+}
+
+impl Copying {
+    /// What says whether these copies are done, also for others than the one who waits for them (`Dma::wait`).
+    pub fn landed(&self) -> Arc<Landed> {
+        self.landed.clone()
+    }
+
+    /// Whether the copies are done (`Landed::done`).
+    pub fn done(&self) -> bool {
+        self.landed.done()
+    }
+}
+
+/// Whether copies of the copy engine are done, by the fence of their submission, which `Dma::wait` lets go of. Each
+/// `Dma::copy` has one of its own, so that no other copies can be taken for them. The engine's queue cannot set an event for
+/// this: Vulkan allows vkCmdSetEvent on a graphics or compute queue alone, and Mesa's driver writes a packet there that the
+/// copy engine does not know.
+pub struct Landed {
+    raw: ash::Device,
+    fence: std::sync::Mutex<Option<vk::Fence>>, // None once it was waited for
+}
+
+impl Landed {
+    /// Whether the copies are done, and what those given with `seen` wrote into RAM is there for the CPU.
+    pub fn done(&self) -> bool {
+        // The lock is held while the driver is asked, so that `Dma::wait` does not destroy the fence meanwhile.
+        let fence = self.fence.lock().unwrap();
+        fence.is_none_or(|fence| unsafe { self.raw.get_fence_status(fence) }.unwrap_or_else(|e| stop::fatal("asking whether copies are done", e)))
+    }
 }
 
 impl Dma {
+    /// Copies that are never done, as after a reset of the copy engine: their work is never given to it.
+    #[cfg(test)]
+    pub(crate) fn never(&self) -> Copying {
+        let info = vk::CommandBufferAllocateInfo::default().command_pool(*self.pool.lock().unwrap()).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
+        let (commands, fence) = unsafe { (self.raw.allocate_command_buffers(&info).unwrap()[0], self.raw.create_fence(&vk::FenceCreateInfo::default(), None).unwrap()) };
+        Copying { commands, landed: Arc::new(Landed { raw: self.raw.clone(), fence: std::sync::Mutex::new(Some(fence)) }) }
+    }
+
     /// Copies `regions` of raw buffers made here (`host_raw`, `vram_raw`, `alias_raw`), each (from,
     /// its byte, to, its byte, bytes), on the copy engine: after all it was given before is done,
     /// and with no barrier between them, so no region may be written by one and touched by another.
-    /// With `event`, the engine then sets it, with what the copies wrote into RAM seen by the CPU,
-    /// as `Gpu::signal_cpu`'s does. What they write into VRAM reaches wgpu's queue once `wait` has
+    /// With `seen`, what these copies and those before them wrote into RAM is seen by the CPU once they
+    /// are done (`Copying::done`, `wait`). What they write into VRAM reaches wgpu's queue once `wait` has
     /// returned, at the next barrier (`Gpu::barrier`).
     ///
     /// Safety: no other work touches the regions until `wait` returns, and the buffers live until then.
-    pub unsafe fn copy(&self, regions: &[(vk::Buffer, u64, vk::Buffer, u64, u64)], event: Option<vk::Event>) -> Copying {
+    pub unsafe fn copy(&self, regions: &[(vk::Buffer, u64, vk::Buffer, u64, u64)], seen: bool) -> Copying {
         let pool = self.pool.lock().unwrap();
         let info = vk::CommandBufferAllocateInfo::default().command_pool(*pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1);
         let commands = self.raw.allocate_command_buffers(&info).unwrap_or_else(|e| stop::fatal("making work for the copy engine", e))[0];
@@ -68,23 +106,34 @@ impl Dma {
         for &(from, a, to, b, bytes) in regions {
             self.raw.cmd_copy_buffer(commands, from, to, &[vk::BufferCopy { src_offset: a, dst_offset: b, size: bytes }]);
         }
-        if let Some(event) = event {
-            let seen = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
-            self.raw.cmd_pipeline_barrier(commands, transfer, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[seen], &[], &[]);
-            self.raw.cmd_set_event(commands, event, transfer);
+        if seen {
+            let there = vk::MemoryBarrier::default().src_access_mask(vk::AccessFlags::TRANSFER_WRITE).dst_access_mask(vk::AccessFlags::HOST_READ);
+            self.raw.cmd_pipeline_barrier(commands, transfer, vk::PipelineStageFlags::HOST, vk::DependencyFlags::empty(), &[there], &[], &[]);
         }
         self.raw.end_command_buffer(commands).unwrap_or_else(|e| stop::fatal("recording copies", e));
         let fence = self.raw.create_fence(&vk::FenceCreateInfo::default(), None).unwrap_or_else(|e| stop::fatal("making a fence for copies", e));
         wrote_host(); // what the CPU packed into RAM, which the copies read
         self.raw.queue_submit(self.queue, &[vk::SubmitInfo::default().command_buffers(&[commands])], fence).unwrap_or_else(|e| stop::fatal("giving the copy engine its copies", e));
-        Copying { commands, fence }
+        Copying { commands, landed: Arc::new(Landed { raw: self.raw.clone(), fence: std::sync::Mutex::new(Some(fence)) }) }
     }
 
-    /// Waits until the copies of `copy` are done, and frees their work.
+    /// Waits until the copies of `copy` are done, and frees their work. Not longer than `gpu_wait_limit`, as `Gpu::wait_for_gpu`.
     pub fn wait(&self, work: Copying) {
+        // Only this call, which has the copies' one `Copying`, takes the fence away.
+        let fence = work.landed.fence.lock().unwrap().expect("copies are waited for once");
+        let (began, a_time) = (Instant::now(), gpu_wait_limit().min(Duration::from_secs(1)).as_nanos() as u64);
         unsafe {
-            self.raw.wait_for_fences(&[work.fence], true, u64::MAX).unwrap_or_else(|e| stop::fatal("waiting for the copy engine", e));
-            self.raw.destroy_fence(work.fence, None);
+            loop {
+                match self.raw.wait_for_fences(&[fence], true, a_time) {
+                    Ok(()) => break,
+                    Err(vk::Result::TIMEOUT) => overdue("the copy engine", began),
+                    Err(e) => stop::fatal("waiting for the copy engine", e),
+                }
+            }
+            let mut held = work.landed.fence.lock().unwrap();
+            *held = None;
+            self.raw.destroy_fence(fence, None);
+            drop(held);
             self.raw.free_command_buffers(*self.pool.lock().unwrap(), &[work.commands]);
         }
     }
@@ -114,7 +163,8 @@ pub struct Gpu {
     /// `host_word` gives.
     pub uncached: bool,
     /// The copy engine, where the device has a queue family that only copies (AMD's DMA engine) and
-    /// KEYHOLE_DMA is not 0: copies on it run beside the queue wgpu runs (`dma`).
+    /// KEYHOLE_DMA is not 0: copies on it run beside the queue wgpu runs (`dma`). Mesa's driver on Linux shows the family
+    /// only where it is asked to (`ask_for_the_copy_engine`).
     pub dma: Option<Dma>,
     /// The device can take RAM the process allocated itself as memory of its own
     /// (VK_EXT_external_memory_host), which `import` makes buffers of.
@@ -278,8 +328,8 @@ fn linux_evicted(pci: &str) -> u64 {
     sum
 }
 
-/// How long `wait_for_gpu` waits for one event before it takes the GPU's work as lost: KEYHOLE_GPU_WAIT_S, 30 s
-/// unless set (0: forever, as before). A written pass takes milliseconds, and a long read's piece seconds.
+/// How long `wait_for_gpu`, and every other wait for the GPU or its copy engine (`Patience`, `Dma::wait`), waits
+/// before it takes the GPU's work as lost: KEYHOLE_GPU_WAIT_S, 30 s unless set (0: forever, as before). A written pass takes milliseconds, and a long read's piece seconds.
 fn gpu_wait_limit() -> Duration {
     static LIMIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| match std::env::var("KEYHOLE_GPU_WAIT_S").ok().and_then(|v| v.parse::<f64>().ok()) {
@@ -287,6 +337,37 @@ fn gpu_wait_limit() -> Duration {
         Some(s) if s.is_finite() && s > 0.0 => Duration::from_secs_f64(s),
         _ => Duration::from_secs(30),
     })
+}
+
+/// Ends the process with a line that says so (`stop::fatal`) where `what` has been waited for since `began` for longer
+/// than `gpu_wait_limit`; not once the process is stopping (`stop`), whose watcher ends it.
+fn overdue(what: &str, began: Instant) {
+    if began.elapsed() > gpu_wait_limit() && !stop::stopping() {
+        stop::fatal(&format!("waiting {:.0} s for {what}, most likely after a reset of the GPU (`journalctl -k` says \"ring ... timeout\"; KEYHOLE_GPU_WAIT_S sets the wait)", began.elapsed().as_secs_f64()), vk::Result::TIMEOUT);
+    }
+}
+
+/// The limit of `wait_for_gpu` for a loop that waits for something else the GPU, its copy engine or a thread that waits
+/// for them does: `turn` once a turn of the loop.
+pub struct Patience {
+    what: &'static str,
+    turns: u32,
+    since: Option<Instant>,
+}
+
+impl Patience {
+    /// For `what`, as the line that ends the process names it.
+    pub fn new(what: &'static str) -> Patience {
+        Patience { what, turns: 0, since: None }
+    }
+
+    /// Another turn without what is waited for. The clock is read every 256 turns alone, for loops that spin.
+    pub fn turn(&mut self) {
+        self.turns = self.turns.wrapping_add(1);
+        if self.turns % 256 == 0 {
+            overdue(self.what, *self.since.get_or_insert_with(Instant::now));
+        }
+    }
 }
 
 /// What Windows keeps of a card's VRAM for itself, in bytes: programs together never held more than the heap less this
@@ -303,7 +384,8 @@ const WINDOWS_KEEPS: u64 = 500_000_000;
 /// console's closing (the first one asks, and does not end the process). Then no event is reset any more (`stopping`), every event the GPU may wait
 /// on is set, again every 5 ms, until the device has nothing left to run (2 s at most), and the
 /// process ends at once (TerminateProcess: nothing of the GPU's is waiting any more). A panic of
-/// the main thread makes the same release before the process ends. A second Ctrl+C, or a script's
+/// the main thread makes the same release before the process ends, and one of a thread that the model cannot go on without
+/// (`CRITICAL`) makes it and then ends the process. A second Ctrl+C, or a script's
 /// hard end some seconds after it asked (code.sh, rig.sh), ends it as before.
 pub mod stop {
     use ash::vk;
@@ -503,6 +585,12 @@ pub mod stop {
         std::process::exit(status as i32)
     }
 
+    /// The threads of the engine's own that the model cannot go on without, by their names: the one that packs and copies the
+    /// moves that arrive late, the one of a prompt's piece's moves (qwen4/moves.rs) and the one that waits for the experts
+    /// the copy engine stages (qwen4/direct.rs), and those that read rows of the file (qwen4/rows.rs). The main thread, or the GPU, waits for what they do. Not a request's
+    /// thread (server/door.rs), whose panic is that request's alone.
+    pub const CRITICAL: [&str; 4] = ["moves", "piece moves", "staged copies", "row reads"];
+
     /// Starts the watcher, once a process: it waits for a stop to be asked, releases the GPU and
     /// ends the process.
     pub(super) fn watch(device: wgpu::Device, raw: ash::Device, events: Arc<Mutex<Vec<vk::Event>>>) {
@@ -513,8 +601,17 @@ pub mod stop {
             let before = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 before(info);
-                if std::thread::current().name() == Some("main") {
+                let thread = std::thread::current();
+                let name = thread.name().unwrap_or_default();
+                let critical = CRITICAL.contains(&name);
+                if name == "main" || critical {
                     release(&on_panic.0, &on_panic.1, &on_panic.2);
+                }
+                // The main thread's panic ends the process by itself. Another's ends that thread alone, and the main
+                // thread would wait for good for what it was to do. With a panic's status.
+                if critical {
+                    eprintln!("error: the engine's thread \"{name}\" ended in a panic (above). Start the engine again");
+                    unsafe { TerminateProcess(GetCurrentProcess(), 101) };
                 }
             }));
             std::thread::spawn(move || {
@@ -565,6 +662,33 @@ pub mod stop {
             let began = super::started().expect("/proc says when this process began");
             assert!(began <= std::time::SystemTime::now());
         }
+    }
+}
+
+/// On Linux with KEYHOLE_DMA=1, asks Mesa's driver for the card's copy engine (`Dma`), whose queue it shows no program
+/// that does not ask (driconf's radv_enable_transfer_queue, which it also reads from the environment under that name). One
+/// that is set already stays as it is. Called first thing in a program's `main`, before it has threads: the driver reads the
+/// environment once Vulkan starts, and no other thread may read it while it changes. Elsewhere it does nothing: the drivers
+/// of Windows show the queue by themselves.
+pub fn ask_for_the_copy_engine() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("KEYHOLE_DMA").is_some_and(|v| v == "1") && std::env::var_os(RADV_COPIES).is_none() {
+        std::env::set_var(RADV_COPIES, "true");
+    }
+}
+
+#[cfg(target_os = "linux")]
+const RADV_COPIES: &str = "radv_enable_transfer_queue";
+
+/// The load's line on the copy engine: whether a queue for the copies was `found`, and if so whether it `computes` too
+/// (`KEYHOLE_DMA=compute`: the driver's compute queue, not the copy engine); where none was, what `KEYHOLE_DMA` has to do with it.
+fn copies_line(found: Option<bool>, asked: Option<&str>) -> String {
+    match (found, asked) {
+        (Some(false), _) => "the card's copy engine: found".into(),
+        (Some(true), _) => "the card's copy engine: not used, the driver's compute queue makes its copies (KEYHOLE_DMA=compute)".into(),
+        (None, Some("0")) => "the card's copy engine: not used (KEYHOLE_DMA=0)".into(),
+        (None, None) if cfg!(target_os = "linux") => "the card's copy engine: none found (KEYHOLE_DMA=1 asks Mesa's driver for it)".into(),
+        (None, _) => "the card's copy engine: none found".into(),
     }
 }
 
@@ -928,11 +1052,13 @@ impl Gpu {
             .any(|e| e.extension_name_as_c_str() == Ok(ash::ext::memory_budget::NAME));
         let events = Arc::new(std::sync::Mutex::new(vec![]));
         stop::watch(device.clone(), raw.clone(), events.clone());
+        let computes = copier.map(|f| unsafe { instance.get_physical_device_queue_family_properties(physical) }[f as usize].queue_flags.contains(vk::QueueFlags::COMPUTE));
         let dma = copier.and_then(|family| unsafe {
             let info = vk::CommandPoolCreateInfo::default().queue_family_index(family).flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
             let pool = raw.create_command_pool(&info, None).ok()?;
             Some(Dma { families: [0, family], raw: raw.clone(), queue: raw.get_device_queue(family, 0), pool: Arc::new(std::sync::Mutex::new(pool)) })
         });
+        eprintln!("{}", copies_line(dma.as_ref().and(computes), std::env::var("KEYHOLE_DMA").ok().as_deref()));
         let period = unsafe { instance.get_physical_device_properties(physical) }.limits.timestamp_period as f64;
         let watch_mb = std::env::var("KEYHOLE_VRAM_WATCH").ok().and_then(|v| v.parse::<f64>().ok()).filter(|mb| mb.is_finite() && *mb > 0.0).unwrap_or(0.0);
         let wave = wave_of(&adapter);
@@ -1792,10 +1918,7 @@ impl Gpu {
             std::hint::spin_loop();
             spins = spins.wrapping_add(1);
             if spins % (1 << 16) == 0 {
-                let began = *since.get_or_insert_with(Instant::now);
-                if began.elapsed() > gpu_wait_limit() && !stop::stopping() {
-                    stop::fatal(&format!("waiting {:.0} s for an event at {caller} ({:#x}), most likely after a reset of the GPU (`journalctl -k` says \"ring ... timeout\"; KEYHOLE_GPU_WAIT_S sets the wait)", began.elapsed().as_secs_f64(), vk::Handle::as_raw(event)), vk::Result::TIMEOUT);
-                }
+                overdue(&format!("an event at {caller} ({:#x})", vk::Handle::as_raw(event)), *since.get_or_insert_with(Instant::now));
             }
         }
         if stop::stopping() {
@@ -2151,7 +2274,9 @@ impl Gpu {
     /// each one's bytes to `take`, with its index.
     pub fn read_take(&self, staging: &[&wgpu::Buffer], left: Arc<AtomicUsize>, mut take: impl FnMut(usize, &[u8])) {
         // Spinning: Maintain::Wait would also wait for work submitted after these copies.
+        let mut patience = Patience::new("what is read back from the GPU");
         while left.load(Ordering::Acquire) > 0 {
+            patience.turn();
             self.device.poll(wgpu::Maintain::Poll);
         }
         for (i, buffer) in staging.iter().enumerate() {

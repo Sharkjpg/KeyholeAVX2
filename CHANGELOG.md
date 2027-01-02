@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### The engine (`engine/`)
+
+- **The card's copy engine on Linux, behind a switch** (`KEYHOLE_DMA=1`, off by default). Mesa's driver hides it from programs that do not ask. On an RX 9070 XT UD-IQ4_XS writes 2.6% faster with it (nine runs each), VRAM's share held the same, and reads 17,814 tokens 4.0% faster; there it is faster than `KEYHOLE_DMA=compute`. The load says which queue makes the copies ([results/writing.md](results/writing.md#the-cards-copy-engine-under-linux-2026-12-30)).
+- **A copy engine or a thread that stops answering ends the engine with a message** after `KEYHOLE_GPU_WAIT_S` (30 s), where it waited for good. A panic on a thread that the model waits for ends it at once. The copy engine's queue is given no command any more that Vulkan does not allow on it.
+
 ## 0.1.36 (2027-01-01)
 
 ### The engine (`engine/`)

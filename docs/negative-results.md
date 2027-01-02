@@ -437,6 +437,7 @@ The unnamed lists at the head of this area, one a pass of kernel rewrites that k
 | UD-IQ4_XS's experts by expert on the matrix units | measured | no gain | 778.13 and 750.42 tok/s for the row kernel's 774.17 and 766.93 | — |
 | The scratch from RAM at the default load | measured | lost | 759.71 and 772.05 tok/s for 781.97 and 768.56 | — |
 | The scratch's own room in VRAM (a switch, built and taken out) | measured | lost | 1,054.6 tok/s for 1,409.4; the code reply 58.0 for 118.3 | 2026-12-13 |
+| Under Linux, a shorter sleep of the thread that waits for the queue's mark before a prompt's moves | measured | no gain | 10 us 1,959.65 and 1,952.16 tok/s, none 1,953.85, for 1,952.85 and 1,949.59 with 50 | 2026-12-30 |
 
 ### NemoChonk-Nano
 
@@ -3082,6 +3083,11 @@ settings; the commands and every number are in [results/cards.md](../results/car
   392.59, 400.16, 333.53 for 610.77, 629.31, 585.93 and wrote 43.27, 67.14, 63.65 for 94.15, 133.93, 126.88.
   The packed scratch already has room in the batch's rows, and the path's taking of the store's RAM (6.3 to
   15.0 GB host-visible) is the cost. [results/reading.md](../results/reading.md#a-long-read-on-the-rx-9070-xt-the-balances-prices-and-the-scratchs-room-2026-12-13).
+- **A shorter sleep before a prompt's moves, under Linux** (a switch, built and taken out, 2026-12-30, `KEYHOLE_DMA=1`). The thread
+  that has the copy engine copy a prompt's moves (`moves.rs`, `Pieces`) looks for the queue's mark and sleeps 50 us between two looks.
+  A read of 17,814 tokens in one job, tokens a second: 50 us 1,952.85 and 1,949.59, 10 us 1,959.65 and 1,952.16, no sleep at all
+  1,953.85. A chunk waited 4.97, 4.97, 4.97, 4.91 and 4.94 ms for the mark: the wait is the GPU's work before it. It stays at 50.
+  [results/writing.md](../results/writing.md#the-cards-copy-engine-under-linux-2026-12-30) has the runs with the copy engine.
 
 ## NemoChonk-Nano
 

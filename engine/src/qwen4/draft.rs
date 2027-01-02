@@ -1126,7 +1126,7 @@ impl Qwen4 {
                                 return None;
                             }
                             p.pack_part(chunk.moves.clone());
-                            Some(dma.copy(&chunk.regions, None))
+                            Some(dma.copy(&chunk.regions, false))
                         })
                         .collect(),
                     _ => {

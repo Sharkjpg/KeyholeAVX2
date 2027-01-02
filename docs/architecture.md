@@ -207,7 +207,9 @@ hot set for the read tokens served 19.8% of the written picks (`results/archive/
    written picks from 40.1% to 49.7% (`results/archive/writing-history.md`, "What holds today").
 
 The card's copy engine (AMD's DMA engine, a queue beside wgpu's) copies the experts that leave and come while the head
-drafts (`moves.rs`, `moves_dma`; `KEYHOLE_DMA=0`: wgpu's queue). On Flash-Next the CPU packs those that come straight
+drafts (`moves.rs`, `moves_dma`; `KEYHOLE_DMA=0`: wgpu's queue). Mesa's driver on Linux hides that queue from programs, so there
+the engine has it only with `KEYHOLE_DMA=1` (`gpu.rs`, `ask_for_the_copy_engine`); with `KEYHOLE_DMA=compute` the driver's
+compute queue makes the copies. On Flash-Next the CPU packs those that come straight
 into their slots through the window the card opens on its memory (Resizable BAR); Qwen4-35B-A3B's words set
 `KEYHOLE_BAR=0`, since with the experts' buffers mapped, past about 2,900 of them the GPU's experts took twice as long
 (`results/archive/writing-history.md`, "VRAM the CPU writes"). Where RAM holds every expert VRAM lacks (Qwen4-35B-A3B in 4 to 6

@@ -2920,9 +2920,10 @@ impl Qwen4 {
         let back = match std::env::var_os("KEYHOLE_BACK").is_some_and(|v| v == "0") {
             true => None,
             false => {
-                let ((buffer, at, raw), event) = (gpu.host_raw((moved_room * one) as u64, true), gpu.event());
-                store.copies_from(gpu.watcher(event));
-                Some((Back { buffer, at: at as *const u8, event, owed: false }, raw))
+                let (buffer, at, raw) = gpu.host_raw((moved_room * one) as u64, true);
+                let back = Back::new(&gpu, buffer, at);
+                store.copies_from(back.watcher(&gpu));
+                Some((back, raw))
             }
         };
         let (back, back_raw) = back.map_or((None, None), |(back, raw)| (Some(back), Some(raw)));

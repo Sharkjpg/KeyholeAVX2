@@ -328,12 +328,13 @@ impl Staged {
         let done = [gpu.event(), gpu.event()];
         let (copies, waiting) = std::sync::mpsc::channel::<(crate::gpu::Copying, vk::Event)>();
         let (engine, raw) = (dma.clone(), gpu.raw());
-        let thread = std::thread::spawn(move || {
+        let work = move || {
             for (copying, event) in waiting {
                 engine.wait(copying);
-                unsafe { raw.set_event(event) }.expect("setting an event");
+                unsafe { raw.set_event(event) }.unwrap_or_else(|e| crate::gpu::stop::fatal("setting an event", e));
             }
-        });
+        };
+        let thread = std::thread::Builder::new().name("staged copies".into()).spawn(work).expect("a thread for the staged copies"); // stop::CRITICAL
         Some(Staged { dma, rooms, binds, done, copies: Some(copies), thread: Some(thread) })
     }
 }
@@ -645,7 +646,7 @@ impl Direct {
         gpu.reset(s.done[who]);
         // Safety: the copies read RAM that stays as it is until the event is set (`Store::gpu_reading`)
         // and write the run's room, which nothing else uses until the kernel below has read it.
-        let copying = unsafe { s.dma.copy(&regions, None) };
+        let copying = unsafe { s.dma.copy(&regions, false) };
         s.copies.as_ref().expect("the copy engine's thread").send((copying, s.done[who])).expect("the copy engine's thread");
         gpu.wait_for_copies(enc, s.done[who]);
         waited(enc); // KEYHOLE_TIMELINE: the GPU's clock once the copies are there

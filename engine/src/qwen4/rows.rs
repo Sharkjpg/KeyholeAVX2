@@ -233,7 +233,7 @@ impl RowReads {
         for _ in 0..threads {
             let file = crate::store::open_unbuffered(path)?;
             let line = line.clone();
-            std::thread::spawn(move || {
+            let work = move || {
                 // A row of today's models spans two pages at most; a longer one (a wider model's) gets more, kept.
                 let mut pages: Vec<Page> = (0..2).map(|_| Page([0; PAGE])).collect();
                 let mut seen = 0;
@@ -276,7 +276,8 @@ impl RowReads {
                         }
                     }
                 }
-            });
+            };
+            std::thread::Builder::new().name("row reads".into()).spawn(work)?; // stop::CRITICAL
         }
         Ok(RowReads { line, ahead: std::sync::Mutex::new(None), next: std::sync::Mutex::new((vec![], 0)), asked: std::sync::Mutex::new(vec![]), held: std::sync::Mutex::new(None), threads, path: path.to_path_buf(), span: std::sync::Mutex::new(None) })
     }
