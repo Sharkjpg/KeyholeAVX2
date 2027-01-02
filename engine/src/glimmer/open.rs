@@ -4,7 +4,7 @@
 use super::head::{self, Head, Pairs};
 use super::plan::{Buf, Inputs, Kernels, PIECE as PIECE_, Sizes, Slice, Tables};
 use super::shape::{ALIGN, Matrix, Norm, Shape};
-use super::{Drafter, Exec, Glimmer, LENGTHS, READ, card::Card, long, twin::Twin};
+use super::{Drafter, Exec, Glimmer, LENGTHS, READ, READ_BYTES, card::Card, long, twin::Twin};
 use crate::gguf::{self, BF16, Gguf, Q8_0, Tensor};
 use crate::glimmer_kernels::attention::{BLOCK, HEAD, Sight, Turns, safe};
 use crate::gpu::Gpu;
@@ -187,6 +187,9 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
         h.own = shape.on_units() && shape.packings().chain(h.packings()).all(slabs::units::takes) && gpu.as_ref().is_some_and(slabs::own::fits);
         sizes.own = h.own;
     }
+    if how.rounds && sizes.long == 0 && !sizes.own {
+        sizes.rows = READ_BYTES;
+    }
     let head_ = head.as_ref().map(|(h, _)| h);
     let sized = |held: usize, aside: usize| Sizes { held: held.min(ctx), aside, ..sizes };
     let room = |sizes: &Sizes, ram: bool| shape.buffers(sizes, &tables, head_).iter().filter(|b| shape.in_ram(sizes, b.0) == ram).map(|b| b.1).sum::<usize>();
@@ -237,7 +240,7 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
             exec.write(shape.norm(b, n), super::bytes(&files.floats(tensor(&n.name(b)))?));
         }
     }
-    let kernels = Kernels::of(&shape, &sizes, &tables, head_, &[&LENGTHS[..], &[READ]].concat(), if sizes.own { Inputs::Own } else if how.rounds { Inputs::Bytes } else { Inputs::Whole });
+    let kernels = Kernels::of(&shape, &sizes, &tables, head_, &[&LENGTHS[..], &[READ], if sizes.rows > READ { &[READ_BYTES] } else { &[] }].concat(), if sizes.own { Inputs::Own } else if how.rounds { Inputs::Bytes } else { Inputs::Whole });
     exec.make(kernels.all().cloned().collect());
     let output = (tensor("output.weight"), shape.output, Slice { buf: Buf::Output, at: 0, bytes: shape.output_bytes() });
     let every = shape.blocks.iter().enumerate().flat_map(|(b, block)| Matrix::ALL.map(|m| (tensor(&m.name(b)), block.packing(m), shape.matrix(b, m))));

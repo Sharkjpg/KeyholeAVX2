@@ -375,6 +375,22 @@ A run has 320 tokens there on an RX 7900 GRE, ten times what the other kernels t
 Each run of 32 tokens has its products' inputs rounded to one byte in place of two, so that the greatest of each 32 of them becomes 127 (`slabs/coarse.rs`). A product for 32 positions then takes 224.5 us in IQ2_S, 192.5 in IQ3_XXS and 220.5 in IQ3_S, where the exact one takes 192, 170 and 191 for 16
 (`$KB tiles 3 rounded deep=1 packings=IQ2_S,IQ3_XXS,IQ3_S counts=32`). In three sittings 14,579 tokens went in 51, 50 and 45% faster than exactly.
 
+**Runs of 128, and fewer inputs asked for ahead** (2027-01-01, issue 137). `$E run $MODEL PROMPT.bin --head $DRAFT --ctx 32768 --hash` with `KEYHOLE_READ16=1`, IQ3_XXS, before and after in tokens a second:
+
+| Card | Prompt | Before | After | |
+|---|---:|---:|---:|---:|
+| RX 6800 XT | 1,354 tokens | 297 | 364 | +23% |
+| RX 6800 XT | 1,200 tokens | 298 | 364 | +22% |
+| RX 6800 XT | 16,384 tokens | 276 | 334 | +21% |
+| RX 6800 XT, `--held 16384` | 16,384 tokens | 266 | 330 | +24% |
+| RX 9070 XT, `KEYHOLE_READ16_UNITS=0`, `--ctx 8192` | 1,354 tokens | 734 | 920 | +25% |
+
+The RX 6800 XT was held at about 1,190 MHz, where it took 112 to 127 W; both cards ran on Linux with Mesa's driver. The hash of the logits behind each prompt is the same before and after. On the RX 9070 XT's matrix units nothing changed: 1,690 tokens a second for 1,685.
+
+- **The inputs asked for ahead.** A product's kernel asked for a word of each of the 64 lines of its inputs at once. Mesa's compiler had no scalar registers for so many, and moved about 100 of them out and back. With four of the lines IQ3_XXS takes 379 us for 423. AMD's own compiler moves none of them out (Radeon GPU Analyzer 2.13, gfx1030), so on Windows this part may bring nothing. That was not measured.
+- **Runs of 128.** The kernel still has 32 positions a group, and four of its groups now read the same weights: 12.9 T weights a second of IQ3_XXS for 11.2 with 32, and 13.2 with 256. The attention goes over 32 rows at a time as before. A run is submitted in four parts, so that none keeps the card longer than a run of 32 did.
+- **The price** is about 300 MiB more of the card's memory: 12,697 MiB at most for 12,392.
+
 ### How far off it is
 
 `$E close $MODEL LONG.bin --ctx 32768 --tokens 200` writes 200 tokens behind the text read exactly, and computes the same tokens, exactly, behind the text read with rounding:

@@ -40,6 +40,10 @@ use std::time::Instant;
 const LENGTHS: [usize; 7] = [1, 2, 4, 6, 8, 12, 16];
 /// The rows of a run of a prompt that leaves no logits.
 const READ: usize = 32;
+/// The most rows of one that is read in 8 bits (`Inputs::Bytes`), which goes in as many parts as it has 32 of them: each group of a product's threads reads and
+/// decodes the same weights, and those of the others find them in the card's cache. An RX 6800 XT multiplied 12.9 T weights a second of IQ3_XXS with 128 rows, 12.0
+/// with 64 and 11.2 with 32.
+const READ_BYTES: usize = 4 * READ;
 /// The most rows of one that is read in 16 bits on the card's matrix units, and the fewest: a run reads all matrices from the card's memory once, which takes
 /// as long as computing some twenty rows.
 const LONG: usize = 512;
@@ -231,7 +235,7 @@ impl Glimmer {
 
     /// The most tokens of a run of a prompt.
     pub fn reads(&self) -> usize {
-        if self.rounds { self.sizes.long.max(READ) } else { READ }
+        if self.rounds { self.sizes.long.max(self.sizes.rows) } else { READ }
     }
 
     /// The most tokens of a run that leaves its logits.
@@ -323,14 +327,14 @@ impl Glimmer {
         let inputs = if self.sizes.own && !long { Inputs::Own } else { inputs };
         assert!(count > 0 && count <= if long { self.sizes.long } else { self.sizes.rows } && self.pos + count <= self.sizes.ctx, "{count} tokens from position {} on", self.pos);
         assert!(logits == Logits::None || count <= self.sizes.ends, "logits of {count} tokens");
-        self.planned(Kind::Main(Run { inputs, ..Run::of(if long { long_room(count) } else { room(count) }, self.pos + count, logits, &self.sizes) }))
+        self.planned(Kind::Main(Run { inputs, ..Run::of(if long { long_room(count) } else if count > READ { count } else { room(count) }, self.pos + count, logits, &self.sizes) }))
     }
 
     /// What the products take of a run of so many tokens of a prompt whose logits nobody reads.
     fn inputs(&self, count: usize) -> Inputs {
         match count {
             _ if !self.rounds => Inputs::Whole,
-            READ => Inputs::Bytes,
+            READ.. if count % READ == 0 && count <= self.sizes.rows => Inputs::Bytes,
             LONG_FROM.. if count <= self.sizes.long => Inputs::Halves,
             _ => Inputs::Whole,
         }
@@ -565,9 +569,10 @@ impl Glimmer {
         let mut left = tokens;
         while !left.is_empty() {
             let most = left.len().min(by);
-            // As long a run as there is, where the card's units read it; what is too short for that in runs of 32.
+            // As long a run as there is, where the card's units read it; what is too short for that, or has none, in runs of 32 or some times as many.
             let long = most.min(self.sizes.long);
-            let (some, rest) = left.split_at(if self.inputs(long) == Inputs::Halves { long } else { most.min(READ) });
+            let short = if self.rounds && most > READ { most.min(self.sizes.rows) / READ * READ } else { most.min(READ) };
+            let (some, rest) = left.split_at(if self.inputs(long) == Inputs::Halves { long } else { short });
             self.ran(some, None, Logits::None, self.inputs(some.len()))?;
             left = rest;
         }

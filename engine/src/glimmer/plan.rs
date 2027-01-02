@@ -132,7 +132,7 @@ pub struct Sizes {
 pub enum Inputs {
     /// Whole numbers of 16 bits, exact mode's (`slabs::fix`).
     Whole,
-    /// Numbers rounded to a byte (`slabs::coarse`): a long prompt that is read faster and not exactly, 32 rows a run.
+    /// Numbers rounded to a byte (`slabs::coarse`): a long prompt that is read faster and not exactly, 32 rows a run or some times as many (`Sizes::rows`).
     Bytes,
     /// 16-bit floats, on the card's matrix units with a row a thread (`slabs::own`): the runs of up to 32 rows of a load that writes so.
     Own,
@@ -176,7 +176,12 @@ const APART: usize = 1 << 18;
 impl Run {
     /// The submissions that a run goes in. One of a million positions would keep the card for more than a second, and with it the screen that it draws.
     pub fn parts(&self) -> usize {
-        if self.inputs == Inputs::Halves { self.deep.div_ceil(APART) } else { 1 }
+        match self.inputs {
+            Inputs::Halves => self.deep.div_ceil(APART),
+            // As long as a run of 32 keeps the card: on a slow one a system may end what takes some seconds.
+            Inputs::Bytes => self.rows.div_ceil(super::READ),
+            _ => 1,
+        }
     }
 
     /// The kind for a run that ends at position `end` of the context.
@@ -243,7 +248,7 @@ impl Kernels {
         for &rows in lengths {
             for end in [rows, sizes.ctx] {
                 let logits = if rows > sizes.ends { Logits::None } else { Logits::Likely };
-                let inputs = if inputs == Inputs::Bytes && rows != super::READ { Inputs::Whole } else { inputs };
+                let inputs = if inputs == Inputs::Bytes && rows < super::READ { Inputs::Whole } else { inputs };
                 shape.plan(sizes, Run { inputs, ..Run::of(rows, end, logits, sizes) }, tables, taps, &mut all);
             }
             if let Some(h) = head {
@@ -315,6 +320,8 @@ pub struct Attention {
     pub gated: bool,
     /// Pieces of positions.
     pub pieces: usize,
+    /// The pieces of all rows that stand before those of 32 of them (`Shape::pieces`).
+    pub of_rows: usize,
 }
 
 impl List<'_> {
@@ -352,7 +359,8 @@ impl List<'_> {
         }
         let x = if slabs::whole_inputs(w) { self.fix(x, n) } else { x };
         let rounded = self.inputs == Inputs::Bytes && slabs::whole_inputs(w);
-        let some = slabs::singles::together(rows);
+        // The inputs of 32 positions are what the card's cache holds of them: a longer run is more groups of the same kernel.
+        let some = slabs::singles::together(rows.min(super::READ));
         let make = || slabs::few_by(w, m, n, some, slabs::deep(w, m, n, some), rounded);
         self.step(format!("few {w} {m} {n} {some} {rounded}"), make, vec![self.pos, matrix, x, y, table], slabs::few_groups(w, m, n, some, rows));
     }
@@ -475,22 +483,28 @@ impl List<'_> {
             }
             return;
         }
-        let left = sight.left().map(|n| 4 * n * rows);
+        let left = sight.left().map(|n| 4 * n * rows.min(ROWS));
         let of = |buf: Buf, i: usize| Slice { buf, at: 0, bytes: left[i] };
-        for i in 0..a.pieces {
-            let piece = piece(i);
+        // What `attend` leaves for `join` stands in the same place for each `ROWS` rows of a longer run: more of it would not fit the card's cache, nor its memory.
+        let parts = rows.div_ceil(ROWS);
+        for (i, part) in (0..a.pieces).flat_map(|i| (0..parts).map(move |part| (i, part))) {
+            let piece = if parts == 1 { piece(i) } else { piece(a.of_rows * (1 + part) + i) };
+            let some = rows.min(ROWS);
             let (cache, sight) = match a.old {
                 Some(_) if i < old && brings => (fetched(i), Sight { room: PIECE, ..sight }),
                 Some((cache, room, _)) if i < old => (cache, Sight { room, ..sight }),
                 _ => (a.cache, sight),
             };
             let binds = [self.pos, piece, queries, cache[0], cache[1], of(Buf::Values, 0), of(Buf::Sums, 1)].into_iter().chain(a.lines).collect();
-            let groups = [sight.blocks() as u32, sight.kv as u32, rows as u32];
+            let groups = [sight.blocks() as u32, sight.kv as u32, some as u32];
             self.step(format!("attend {sight:?}"), || attention::attend(&sight), binds, groups);
-            if i == 0 {
+            if (i, part) == (0, 0) {
                 beside(self);
             }
-            fetch(self, i + 1);
+            if part == 0 {
+                fetch(self, i + 1);
+            }
+            let totals = Slice { at: part * some * 4 * attention::totals(sight.heads), bytes: some * 4 * attention::totals(sight.heads), ..totals };
             let turn = Turn { goes_on: i > 0, ends: i + 1 == a.pieces, gated: a.gated };
             let binds = [self.pos, piece, of(Buf::Values, 0), of(Buf::Sums, 1)]
                 .into_iter()
@@ -498,7 +512,7 @@ impl List<'_> {
                 .chain((turn.goes_on || !turn.ends).then_some(totals))
                 .chain(turn.ends.then_some(mixed))
                 .collect();
-            self.step(format!("join {turn:?} {sight:?} {}", a.sums), || attention::join(&sight, a.sums, turn), binds, [sight.heads as u32, rows as u32, 1]);
+            self.step(format!("join {turn:?} {sight:?} {}", a.sums), || attention::join(&sight, a.sums, turn), binds, [sight.heads as u32, some as u32, 1]);
         }
     }
 }
@@ -534,11 +548,15 @@ impl Shape {
     /// What a block's attention sees in a run of `rows`.
     fn sight(&self, sizes: &Sizes, b: usize, run: &Run) -> Sight {
         let (window, room, span) = match self.blocks[b].windowed {
-            true => (Some(self.window), sizes.ring, Sight::spanned(self.window, run.rows)),
+            true => (Some(self.window), sizes.ring, Sight::spanned(self.window, run.rows.min(ROWS))),
             false => (None, sizes.held, run.deep.min(PIECE)),
         };
         let short = Sight { heads: self.heads, kv: self.kv, window, own: Own::Line, room, span };
-        if run.inputs == Inputs::Halves { Sight { own: Own::Before, span: room, ..short } } else { short }
+        match run.inputs {
+            Inputs::Halves => Sight { own: Own::Before, span: room, ..short },
+            _ if run.rows > ROWS => Sight { own: Own::Before, ..short },
+            _ => short,
+        }
     }
 
     fn cache_bytes(&self, sizes: &Sizes, b: usize) -> usize {
@@ -556,7 +574,7 @@ impl Shape {
         let inner = self.heads * HEAD;
         let left = |m: Matrix| self.size(m).0 * sizes.sums(self.size(m)).count();
         let ends = self.vocab * sizes.sums((self.vocab, self.width)).count();
-        let spans = [Sight { heads: self.heads, kv: self.kv, window: None, own: Own::Line, room: sizes.held, span: PIECE.min(sizes.held) }, Sight { heads: self.heads, kv: self.kv, window: Some(self.window), own: Own::Line, room: sizes.ring, span: Sight::spanned(self.window, rows) }];
+        let spans = [Sight { heads: self.heads, kv: self.kv, window: None, own: Own::Line, room: sizes.held, span: PIECE.min(sizes.held) }, Sight { heads: self.heads, kv: self.kv, window: Some(self.window), own: Own::Line, room: sizes.ring, span: Sight::spanned(self.window, rows.min(ROWS)) }];
         // What the attention's kernels leave for each other; those on the matrix units (`attention::tree`) a row's totals of each stretch alone. What is written as
         // the next product takes it needs no place of its own there.
         let between: [usize; 2] = std::array::from_fn(|i| if sizes.own { 0 } else { spans.iter().map(|s| s.left()[i]).max().unwrap() });
@@ -571,8 +589,6 @@ impl Shape {
             (Buf::K, left(Matrix::K)),
             (Buf::V, left(Matrix::V)),
             (Buf::Queries, inner),
-            (Buf::Values, between[0]),
-            (Buf::Sums, between[1]),
             (Buf::Totals, attention::totals(self.heads) * stretches),
             (Buf::Mixed, passed(inner)),
             (Buf::Out, left(Matrix::O).max(left(Matrix::Down))),
@@ -607,6 +623,7 @@ impl Shape {
         }
         all.extend([(Buf::Pos, 16), (Buf::Lines, 4 * attention::ROWS), (Buf::Path, 4 * attention::PATH), (Buf::Pieces, self.pieces(sizes).len() * ALIGN), (Buf::Fixed, sizes.fixed(self.width.max(inner).max(self.hidden), rows))]);
         all.extend(numbers.map(|(buf, a_row)| (buf, 4 * a_row * rows)));
+        all.extend([(Buf::Values, between[0]), (Buf::Sums, between[1])].map(|(buf, a_row)| (buf, 4 * a_row * rows.min(ROWS))));
         all.extend(long.map(|(buf, a_row)| (buf, 4 * a_row * sizes.long)));
         all.push((Buf::Fixed, 2 * self.width.max(inner).max(self.hidden) * sizes.long));
         all.extend(ends.map(|(buf, a_row)| (buf, 4 * a_row * sizes.ends)));
@@ -623,9 +640,12 @@ impl Shape {
         each
     }
 
-    /// The pieces of the attention, which a run's plan names by their number: all rows, from each multiple of `PIECE` on.
+    /// The pieces of the attention, which a run's plan names by their number: all rows, from each multiple of `PIECE` on; behind them, where a run may have more
+    /// than `ROWS`, the same for its first `ROWS`, for the next ones, and so on.
     pub fn pieces(&self, sizes: &Sizes) -> Vec<Piece> {
-        (0..sizes.ctx.div_ceil(PIECE)).map(|i| Piece { first: (i * PIECE) as u32, row: 0, rows: 1 << 16 }).collect()
+        let of = |row: usize, rows: usize| (0..sizes.ctx.div_ceil(PIECE)).map(move |i| Piece { first: (i * PIECE) as u32, row: row as u32, rows: rows as u32 });
+        let some = (0..sizes.rows.div_ceil(ROWS)).filter(|_| sizes.rows > ROWS).flat_map(|part| of(part * ROWS, ROWS));
+        of(0, 1 << 16).chain(some).collect()
     }
 
     /// Whether the card's matrix units have a kernel for every matrix, and for the attention.
@@ -679,6 +699,7 @@ impl Shape {
                 lines: (rows <= ROWS).then_some(Slice { buf: Buf::Lines, at: 0, bytes: 4 * ROWS }),
                 gated: true,
                 pieces,
+                of_rows: sizes.ctx.div_ceil(PIECE),
             };
             if keys_alone {
                 list.keys_filed(&attention);
