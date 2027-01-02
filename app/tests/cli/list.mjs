@@ -22,7 +22,7 @@ export function lists(folder, sparse) {
     // In a pipe: a heading, a row a file in the catalog's order, the folder; the first columns as they always were.
     const lines = table(list).split("\n");
     assert.deepEqual([lines.length, lines.at(-1)], [LISTED.length + 2, `The models' folder: ${folder}`]);
-    assert.ok(lines[0].startsWith("NAME ") && /^Qwen4-35B-A3B-UD-Q5_K_M +42\.4 GB  31%   yes   qwen4-35b-q5km +experts Q5_K and Q6_K, the rest Q8_0 and Q6_K$/.test(lines.find(l => l.startsWith(q5.id))), lines.find(l => l.startsWith(q5.id)));
+    assert.ok(lines[0].startsWith("NAME ") && /^Qwen4-35B-A3B-UD-Q5_K_M +42\.4 GB  31%   yes +qwen4-35b-q5km +experts Q5_K and Q6_K, the rest Q8_0 and Q6_K$/.test(lines.find(l => l.startsWith(q5.id))), lines.find(l => l.startsWith(q5.id)));
     assert.ok(lines.find(l => l.startsWith("Qwen4-35B-A3B-Q8_0 ")).endsWith("every matrix Q8_0; qwen4-35b starts it never waiting"));
     // On a terminal: no row wider than it, the names whole where they have the room, else the short ones in their place.
     for (const columns of [72, 80, 100, 120, 200]) {
@@ -36,8 +36,9 @@ export function lists(folder, sparse) {
     const small = (bytes, ram = 34e9, context = 0) => models({ settings: { ...settings, context }, pc: { ram, gpu: { name: "a card", bytes: bytes * 2 ** 30 } }, env: {} }), nano = (of, name) => of.models.find(m => m.name === `NemoChonk-Nano-95B-A7B-Preview-${name}`);
     assert.deepEqual([nano(small(4), "GSQ-RCO-IQ2_XXS").why, nano(small(8, 34e9, 131072), "UD-Q4_K_XL").why, nano(small(8, 8e9), "GSQ-RCO-IQ3_XXS").why], ["NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_XXS does not load on this PC: it lacks 1 GB of VRAM",
         "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL does not load on this PC's card at a context of 131,072: 65,536 is the longest it has the VRAM for", "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ3_XXS does not load on this PC: it lacks 3 GB of RAM"]);
-    assert.ok(!list.models.some(m => "loads" in m || "why" in m) && !small(4).models.some(m => m.name.startsWith("Qwen") && "loads" in m));
-    assert.deepEqual([small(4), list].map(l => [/IQ2_XXS +28\.1 GB +no +too big /.test(table(l)), /too big for it does not load/.test(table(l, 200).replaceAll("\n", " "))]), [[true, true], [false, false]]);
+    assert.deepEqual(list.models.filter(m => "loads" in m || "why" in m).map(m => m.name), ["Muse-Glimmer-1.5-30B-Q8_0"]);
+    assert.ok(!small(4).models.some(m => m.name.startsWith("Qwen") && "loads" in m));
+    assert.deepEqual([small(4), list].map(l => [/IQ2_XXS +28\.1 GB +no +too big /.test(table(l)), /too big for it does not load/.test(table(l, 200).replaceAll("\n", " "))]), [[true, true], [false, true]]);
     // Muse Glimmer has no experts: no RAM to lock; what a card has no room for lies in RAM, and it is too big for one that has not the room with every block there.
     const muse = of => { const m = of.models.find(m => m.family === "Muse-Glimmer-1.5-30B"); return [m.fits, m.ram_gb, m.context, m.context_max, m.why ?? ""]; };
     // The app's context, chosen for another file, is taken as far as this PC holds it: past the card's room RAM has a part of it.

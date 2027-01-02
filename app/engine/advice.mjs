@@ -60,7 +60,7 @@ export const CAUSES = [
         // tokenizer.rs, the GGUF reader): the engine names the file.
         test: /trace is from another model|the model file has no|of another shape|not a GGUF|is not a qwen4exp|another model's vision file|its rows are \d+ wide|pre-tokenizer|tokenizer\.ggml|special token|<\|im_start\|>|n-gram table|cut short|truncated|unexpected end of file|bad magic/i,
         says: () => "A file the start reads is not the model's, or is damaged. On the Models page, Check reads a file's SHA-256 and says whether it is whole; "
-            + "download it again where it is not. A model of one's own: Check under \"Use own model\" names the file.",
+            + "download it again where it is not. For a file of your own, the line under it on the Start page says what the engine found.",
     },
     {
         cause: "vulkan",

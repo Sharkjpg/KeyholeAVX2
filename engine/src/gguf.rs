@@ -44,7 +44,7 @@ pub struct Tensor {
 
 /// ggml's tensor types, each with its number, its name and its block: weights, and the bytes they take.
 /// Numbers ggml no longer gives a type are not here.
-const TYPES: [(u32, &str, u64, u64); 34] = [
+const TYPES: [(u32, &str, u64, u64); 35] = [
     (0, "F32", 1, 4),
     (1, "F16", 1, 2),
     (2, "Q4_0", 32, 18),
@@ -77,6 +77,7 @@ const TYPES: [(u32, &str, u64, u64); 34] = [
     (34, "TQ1_0", 256, 54),
     (35, "TQ2_0", 256, 66),
     (39, "MXFP4", 32, 17),
+    (40, "NVFP4", 64, 36),
     (41, "Q1_0", 128, 18),
     (42, "Q2_0", 64, 18),
 ];
@@ -84,6 +85,25 @@ const TYPES: [(u32, &str, u64, u64); 34] = [
 /// The types the engine reads, of the files it runs: their fixed weights, experts, drafting heads, vision parts
 /// and LoRA adapters.
 pub const READ: [u32; 23] = [F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ4_NL, Q4_K, Q5_K, Q6_K, IQ4_XS, Q2_K, Q3_K, Q2_0, IQ3_S, IQ3_XXS, IQ2_S, IQ2_XS, IQ2_XXS, IQ1_M, IQ1_S];
+
+/// Whether `dequantize` reads a row of this type.
+pub fn dequantizes(typ: u32) -> bool {
+    READ.contains(&typ) || typ == MXFP4
+}
+
+/// A row of a tensor of type `typ`, as the file stores it, to its weights: each ggml's f32 value (kquants.rs, cpu.rs).
+pub fn dequantize(typ: u32, row: &[u8], out: &mut [f32]) {
+    use crate::cpu;
+    match typ {
+        F32 | F16 | BF16 | Q8_0 => crate::lora::decode(typ, row, out),
+        Q4_0 => out.copy_from_slice(&cpu::q4_row(row)),
+        Q4_1 => out.copy_from_slice(&cpu::q4_1_row(row)),
+        Q5_0 => out.copy_from_slice(&cpu::q5_0_row(row)),
+        Q5_1 => out.copy_from_slice(&cpu::q5_1_row(row)),
+        IQ4_NL => out.copy_from_slice(&cpu::iq4nl_row(row)),
+        _ => crate::kquants::Kq::of(typ).unwrap_or_else(|| panic!("a row in {} is not read here", type_name(typ))).dequantize(row, out),
+    }
+}
 
 /// The weights of a block of ggml type `typ` and the bytes it takes, if ggml has the type.
 fn block(typ: u32) -> Option<(u64, u64)> {
@@ -224,6 +244,18 @@ impl Gguf {
         Ok(f32s(&self.bytes(file, name, F32)?))
     }
 
+    /// A tensor's numbers, whatever packing the file has them in.
+    pub fn floats(&self, file: &mut File, name: &str) -> io::Result<Vec<f32>> {
+        match self.tensors.get(name) {
+            Some(t) if t.typ != F32 && dequantizes(t.typ) => {
+                let mut out = vec![0.0; t.dims.iter().product::<u64>() as usize];
+                dequantize(t.typ, &self.bytes(file, name, t.typ)?, &mut out);
+                Ok(out)
+            }
+            _ => self.f32s(file, name),
+        }
+    }
+
     /// Gives tensor `name` the packing Q8_0, for the products the engine runs in Q8_0: `bytes` then reads it as its
     /// file has it, as f32 (F32, F16, BF16, Q8_0, the K-quants and IQ4_XS, each as ggml dequantizes it) and repacks
     /// each row as ggml-quants.c's quantize_row_q8_0_ref does. Not the file's bits: a Q8_0 tensor of the file is
@@ -254,17 +286,26 @@ fn to_q8_0(stored: &Tensor, raw: &[u8]) -> Vec<u8> {
 /// The same for `rows` rows of it.
 pub fn rows_to_q8_0(stored: &Tensor, rows: usize, raw: &[u8]) -> Vec<u8> {
     let cols = stored.dims[0] as usize;
-    let row_in = raw.len() / rows.max(1);
-    let mut out = vec![0u8; rows * cols / 32 * 34];
+    debug_assert_eq!(raw.len(), rows * row_bytes(stored.typ, cols));
+    remade(stored.typ, Q8_0, cols, raw)
+}
+
+/// Rows of `cols` weights of type `typ`, as type `to` has them: Q8_0, F32, F16 or BF16.
+pub fn remade(typ: u32, to: u32, cols: usize, raw: &[u8]) -> Vec<u8> {
+    let (row_in, row_out) = (row_bytes(typ, cols), row_bytes(to, cols));
+    let mut out = vec![0u8; raw.len() / row_in * row_out];
     let mut row = vec![0f32; cols];
-    for (from, to) in raw.chunks_exact(row_in).zip(out.chunks_exact_mut(cols / 32 * 34)) {
-        match crate::kquants::Kq::of(stored.typ) {
-            Some(kq) => kq.dequantize(from, &mut row),
-            None => crate::lora::decode(stored.typ, from, &mut row),
-        }
-        crate::lora::encode(Q8_0, &row, to);
+    for (from, into) in raw.chunks_exact(row_in).zip(out.chunks_exact_mut(row_out)) {
+        dequantize(typ, from, &mut row);
+        crate::lora::encode(to, &row, into);
     }
     out
+}
+
+/// Bytes of a row of `cols` weights of type `typ`.
+pub fn row_bytes(typ: u32, cols: usize) -> usize {
+    let (weights, bytes) = block(typ).unwrap_or_else(|| panic!("{} is not a tensor type", type_name(typ)));
+    cols / weights as usize * bytes as usize
 }
 
 /// Tokens -> text. The vocabulary is stored GPT-2 style: one character per byte, with the

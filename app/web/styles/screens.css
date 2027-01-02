@@ -72,12 +72,17 @@
 .form .setting > :is(.setting-note, .setting-says, .setting-wrong) { grid-column: 2; }
 .all-settings { color: var(--muted); }
 .pick { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-/* A model of one's own (screens/own.js): its files' rows, the engine's check of them, and its buttons. */
-.own .field-row { grid-template-columns: 96px minmax(0, 1fr); }
-.own .segments { justify-self: start; }
-.own-check { display: flex; flex-direction: column; gap: 8px; }
-.own-list { margin: 4px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+/* A file of one's own (screens/own.js): what it is started with, and the fold that names these files, under the fields of the card. */
+.own-with { align-items: baseline; }
+.own-beside { margin: 0; overflow-wrap: anywhere; }
+.own-beside b { font-weight: 600; }
+.own { margin-left: 70px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-control); }
+.choose .own .field-row { grid-template-columns: 92px minmax(0, 1fr); }
+.choose .own .segments { justify-self: start; }
+.choose .own .segments button { flex: none; padding: 0 12px; }
+.own-at { overflow: hidden; color: var(--muted); font-size: var(--small); text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; } /* cut at its start */
 .own-go { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.none-do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .modes-row { align-items: start; }
 .modes-row > span:first-child { padding-top: 5px; } /* on the middle of the switch, 28 pixels tall */
 .file-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: -4px 0 0 70px; }
@@ -175,14 +180,12 @@
 .screen[data-screen="models"] > .screen-column { gap: 10px; } /* what stands over the table, close together */
 /* The title with the folder and its button on one line, and the words under them; in a narrow screen the folder under the title. */
 .models-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 14px; }
-.models-head .lede { max-width: none; margin-top: 0; }
-.models-head > :is(.models-folder, .lede) { grid-column: 1 / -1; }
+.models-head > .models-folder { grid-column: 1 / -1; }
 .models-head > .actions { grid-area: 1 / 2; }
 @container (min-width: 860px) {
     .models-head { grid-template-columns: auto minmax(0, 1fr) auto; }
     .models-head > .models-folder { grid-area: 1 / 2; }
-    .models-head > .lede { grid-column: 1 / 3; }
-    .models-head > .actions { grid-area: 1 / 3 / span 2; align-self: start; }
+    .models-head > .actions { grid-area: 1 / 3; align-self: center; }
 }
 .models-folder { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; color: var(--muted); font-size: var(--small); }
 .models-folder .path { min-width: 0; color: var(--second); font-size: var(--small); overflow-wrap: anywhere; }
@@ -214,6 +217,13 @@ button.model-pick:hover { background: var(--hover); }
 .family { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-control); background: none; color: var(--second); font: inherit; font-weight: 500; cursor: pointer; }
 .family:hover { background: var(--hover); }
 .family[aria-pressed="true"] { background: var(--here); color: var(--text); }
+/* A family's kinds under its tab: words on a line, the chosen one underlined. */
+.kinds { display: flex; flex-wrap: wrap; gap: 0 18px; border-bottom: 1px solid var(--line); }
+.kind { display: inline-flex; align-items: center; gap: 7px; height: 30px; margin-bottom: -1px; padding: 0 1px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font: inherit; font-size: var(--small); font-weight: 500; cursor: pointer; }
+.kind:hover { color: var(--text); }
+.kind[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--text); }
+.kind .count { color: var(--faint); font-family: var(--mono); font-size: var(--tiny); }
+.kind .check-sign { transform: none; }
 .family .count { color: var(--faint); font-family: var(--mono); font-size: var(--tiny); }
 .family .check-sign { transform: none; }
 .model { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -239,6 +249,8 @@ button.model-pick:hover { background: var(--hover); }
 .col-sort:hover { color: var(--text); }
 .mfiles tbody th, .mfiles tbody td { padding: 0 10px; border-top: 1px solid var(--line); vertical-align: middle; }
 .mfiles tbody th { padding: 4px 6px; font-weight: 500; text-align: left; }
+.mfiles.mine tbody th { max-width: 300px; } /* a file of one's own may have any name: a long one is cut */
+.mfiles.mine .file-named > span:first-child { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mfiles tbody tr:hover > * { background: var(--hover); }
 .mfiles tbody tr.chosen > * { background: var(--here); }
 .mfiles tbody tr.chosen > th { box-shadow: inset 2px 0 0 var(--accent); }

@@ -94,7 +94,9 @@ impl Files {
     }
 
     fn floats(&mut self, t: &gguf::Tensor) -> io::Result<Vec<f32>> {
-        Ok(gguf::f32s(self.weights(t, 0, length(t))?))
+        let mut out = vec![0.0; length(t)];
+        gguf::dequantize(t.typ, self.weights(t, 0, length(t))?, &mut out);
+        Ok(out)
     }
 }
 
@@ -103,13 +105,13 @@ fn length(t: &gguf::Tensor) -> usize {
     t.dims.iter().product::<u64>() as usize
 }
 
-/// Whether the lower halves of all numbers of the matrices that the file has in F32 are zero.
+/// Whether the lower halves of all numbers of the matrices that the 4-bit file has in F32 are zero, as 32-bit floats.
 fn halves_are_zero(shape: &Shape, g: &Gguf, files: &mut Files) -> io::Result<bool> {
     for b in shape.all_blocks() {
         for t in shape.weights(b).into_iter().filter(|t| matches!(t, Tensor::Router | Tensor::IdxWeight)) {
             for part in shape.stored(b, t) {
                 let t = &g.tensors[&part.name];
-                if !files.weights(t, 0, length(t))?.chunks_exact(4).all(|v| v[0] == 0 && v[1] == 0) {
+                if t.typ != gguf::BF16 && !files.floats(t)?.iter().all(|v| v.to_bits() as u16 == 0) {
                     return Ok(false);
                 }
             }
@@ -143,7 +145,7 @@ fn laid(packing: Weights, (buf, begins): (Buf, u64), all: usize, first: usize, f
             vec![at(4 * first, out.len())]
         }
         Weights::Kq(kq) => pack_piece(kq, stored, first / 256, all / 256, out).into_iter().map(|(from, bytes)| at(from, bytes)).collect(),
-        Weights::Mxfp4 => unreachable!("no fixed weight is in MXFP4"),
+        Weights::Mxfp4 | Weights::Old(_) => unreachable!("no fixed weight is in {packing}"),
     }
 }
 
@@ -154,8 +156,18 @@ fn fill(exec: &mut dyn Exec, g: &Gguf, files: &mut Files, buf: (Buf, u64), packi
     let (mut before, mut out) = (0, vec![]);
     for t in parts {
         for first in (0..length(t)).step_by(PIECE) {
-            let stored = files.weights(t, first, PIECE.min(length(t) - first))?;
-            let to = laid(packing, buf, all, before + first, t.typ, stored, &mut out);
+            let count = PIECE.min(length(t) - first);
+            let stored = files.weights(t, first, count)?;
+            // Numbers that the kernels have in F32 or in its upper halves, whatever the file has them in; of those in F32 `laid` takes the halves by itself.
+            let made = match packing {
+                Weights::Bf16 if !matches!(t.typ, F32 | gguf::BF16) => Some(gguf::BF16),
+                Weights::F32 if t.typ != F32 => Some(F32),
+                _ => None,
+            };
+            let to = match made {
+                Some(typ) => laid(packing, buf, all, before + first, typ, &gguf::remade(t.typ, typ, count, stored), &mut out),
+                None => laid(packing, buf, all, before + first, t.typ, stored, &mut out),
+            };
             exec.write(&to, &out);
         }
         before += length(t);

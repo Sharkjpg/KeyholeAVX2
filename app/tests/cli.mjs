@@ -159,7 +159,7 @@ try {
     let [code, out, err] = await whole(["list", "--json"]);
     assert.deepEqual([code, err, JSON.parse(out).models.filter(m => m.installed).map(m => m.name)], [0, "", [IQ4]]);
     [code, out] = await whole(["list"]);
-    assert.ok(code === 0 && new RegExp(`^${IQ4} +32\\.0 GB  yes   (yes|no |-  )   qwen4-35b-iq4xs +experts IQ4_XS`, "m").test(out) && out.trim().endsWith(`The models' folder: ${folder}`), out);
+    assert.ok(code === 0 && new RegExp(`^${IQ4} +32\\.0 GB  yes   (yes|no|-) +qwen4-35b-iq4xs +experts IQ4_XS`, "m").test(out) && out.trim().endsWith(`The models' folder: ${folder}`), out);
     // The command a terminal finds in Keyhole's folder: keyhole-cli.cmd on Windows, which cmd runs, the shell script keyhole-cli elsewhere.
     const [program, before] = WINDOWS ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/c", path.join(KEYHOLE, "keyhole-cli.cmd")]] : [path.join(KEYHOLE, "keyhole-cli"), []];
     const command = spawnSync(program, [...before, "list", "--json"], { encoding: "utf8", env: { ...env, KEYHOLE_MODELS: folder }, windowsHide: true });

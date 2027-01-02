@@ -186,7 +186,7 @@ try {
     // 1. Nothing runs before a start; the scripts' words are the modes; every call of the app's needs the token.
     await until(s => s.app?.modes, "the launch script's modes");
     assert.deepStrictEqual([state.app.phase, state.status.state, state.status.ready, state.app.modes.map(m => m.word)], ["idle", "Not started", false, ["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen4-35b-q5km", "qwen4-35b-q4km", "qwen4-35b-q4", "qwen4-35b-q4kxl", "qwen4-35b-q5kxl", "qwen4-35b-q6kxl", "qwen4-35b-q6k", "qwen4-35b-q3kxl", "qwen4-35b-iq3s", "qwen4-35b-q2kxl", "qwen4-35b-iq2xxs",
-        "qwen4-35b-gsq-q3k", "qwen4-35b-gsq-q3kxl", "qwen4-35b-gsq-q4ks", "qwen4-35b-gsq-q3kxxs", "qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3s", "qwen4-35b-gsq-q2kxl", "qwen4-35b-gsq-iq2s", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen4-35b-unc-iq4xs", "qwen4-35b-unc-q4km", "qwen4-35b-unc-q5km", "qwen4-35b-unc-iq3s", "qwen4-35b-unc-iq2xs", "qwen4-35b-unc-iq2xxs", "qwen4-35b-swift", "qwen4-35b-swift-exact", "qwen4-35b-swift-q5km", "qwen4-35b-swift-q4km", "qwen4-35b-swift-q4kxl", "qwen4-35b-swift-q5kxl", "qwen4-35b-swift-q6kxl", "qwen", "qwen-exact", "qwen-q8", "nemochonk-q4kxl", "nemochonk-gsq-iq3xxs", "nemochonk-gsq-iq3s", "nemochonk-gsq-iq2s", "nemochonk-gsq-iq2xs", "nemochonk-gsq-iq2xxs", "muse-glimmer-gsq-iq3xxs", "muse-glimmer-gsq-iq2xs"]]);
+        "qwen4-35b-gsq-q3k", "qwen4-35b-gsq-q3kxl", "qwen4-35b-gsq-q4ks", "qwen4-35b-gsq-q3kxxs", "qwen4-35b-gsq-iq3xxs", "qwen4-35b-gsq-iq3s", "qwen4-35b-gsq-q2kxl", "qwen4-35b-gsq-iq2s", "qwen4-35b-unc-q8", "qwen4-35b-unc", "qwen4-35b-unc-iq4xs", "qwen4-35b-unc-q4km", "qwen4-35b-unc-q5km", "qwen4-35b-unc-iq3s", "qwen4-35b-unc-iq2xs", "qwen4-35b-unc-iq2xxs", "qwen4-35b-swift", "qwen4-35b-swift-exact", "qwen4-35b-swift-q5km", "qwen4-35b-swift-q4km", "qwen4-35b-swift-q4kxl", "qwen4-35b-swift-q5kxl", "qwen4-35b-swift-q6kxl", "muse-glimmer-gsq-iq3xxs", "muse-glimmer-gsq-iq2xs", "muse-glimmer-int4", "muse-glimmer-q5km", "muse-glimmer-q8", "muse-glimmer-unc", "muse-glimmer-unc-gsq", "muse-glimmer-unc-iq2m", "muse-glimmer-unc-q4km", "nemochonk-q4kxl", "nemochonk-gsq-iq3xxs", "nemochonk-gsq-iq3s", "nemochonk-gsq-iq2s", "nemochonk-gsq-iq2xs", "nemochonk-gsq-iq2xxs", "nemochonk-q3kxl", "nemochonk-iq3xxs", "nemochonk-q2kxl", "nemochonk-iq2xxs", "nemochonk-unc", "nemochonk-unc-iq2s", "nemochonk-unc-iq2xxs", "nemochonk-unc-q4kxl", "qwen", "qwen-exact", "qwen-q8"]]);
     // A start is a file and a mode, each pair a word: a kept word (the settings' mode) is the same file and mode. The UD
     // files run as the 4-bit-experts file does (results/files.md); the files being checked have no start yet.
     assert.deepStrictEqual([wordOf({ file: "Qwen4-35B-A3B-UD-Q5_K_M", mode: "Exact" }), wordOf({ file: "Qwen4-35B-A3B-Q8_0", mode: "Never waiting" }), wordOf("qwen4-35b-q4"), STARTS.find(s => s.word === "qwen4-35b-q4").file.id,
@@ -194,7 +194,7 @@ try {
     // The side bar's File of each start: the catalog's name of the file after its model's, unsloth's files included.
     assert.deepStrictEqual(state.app.modes.map(m => typeOf(m)), ["UD-IQ4_XS", "Q8_0", "Q8_0", "UD-Q5_K_M", "UD-Q4_K_M", "Q8_0-experts-IQ4_NL", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q6_K",
         "UD-Q3_K_XL", "UD-IQ3_S", "UD-Q2_K_XL", "UD-IQ2_XXS", "Q3_K", "Q3_K_XL", "Q4_K_S", "Q3_K_XXS", "IQ3_XXS", "IQ3_S", "Q2_K_XL", "IQ2_S",
-        "Q8_0", "Q8_0-experts-IQ4_NL", "AD-IQ4_XS", "AD-Q4_K_M", "AD-Q5_K_M", "AD-IQ3_S", "AD-IQ2_XS", "AD-IQ2_XXS", "IQ4_XS", "Q8_0", "Q5_K_M", "Q4_K_M", "Q4_K_XL", "Q5_K_XL", "Q6_K_XL", "IQ4_NL", "IQ4_NL", "Q8_0", "UD-Q4_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_XS"]);
+        "Q8_0", "Q8_0-experts-IQ4_NL", "AD-IQ4_XS", "AD-Q4_K_M", "AD-Q5_K_M", "AD-IQ3_S", "AD-IQ2_XS", "AD-IQ2_XXS", "IQ4_XS", "Q8_0", "Q5_K_M", "Q4_K_M", "Q4_K_XL", "Q5_K_XL", "Q6_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_XS", "INT4-Q4_K", "UD-Q5_K_M", "Q8_0", "IQ3_XXS", "GSQ-RCO-IQ3_XXS", "IQ2_M", "Q4_K_M", "UD-Q4_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "UD-Q3_K_XL", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-IQ2_XXS", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ2_S", "UD-IQ2_XXS", "UD-Q4_K_XL", "IQ4_NL", "IQ4_NL", "Q8_0"]);
     const ud = plan({ file: "Qwen4-35B-A3B-UD-IQ4_XS", mode: "Exact" }, { KEYHOLE_CTX: "262144" }, repo);
     // Each of Swift's files starts as unsloth's file of its packing does, flag for flag and variable for variable, its own
     // file in its place.
@@ -265,12 +265,16 @@ try {
     // A Radeon 890M that may use 17 GB in a PC of 31 GB held all 10,240 experts of UD-IQ2_XXS at 32,768, and 8 GB of RAM were
     // locked for experts and the page said the PC lacked 3 GB to load it: the records' card held all 10,240 too, so its count
     // is the file's, and the context's keys taken from it left 8,769. By the room that card had, every expert stays, and 2
-    // GB are asked for; at 131,072, where the keys take the room of some, and with a card that has less, as before. This
+    // GB are asked for; at 131,072, where the keys take the room of some, and with a GPU that has less, what those take and 1 GB more, not 8. This
     // PC's own load says it by itself: all of them there and none said to leave, or some.
     const iq2 = FILES.find(f => f.id === "Qwen4-35B-A3B-UD-IQ2_XXS"), m890 = { ram: 31 * 2 ** 30, gpu: { bytes: 17e9, integrated: true } };
     const small = (ctx, seen = null, pc = m890) => { const f = fit(iq2, pc, ctx, seen); return [f.ram, f.more, f.lacks, f.loaded, f.fits]; };
-    assert.deepStrictEqual([small(32768), small(131072), small(32768, null, { ...m890, gpu: { ...m890.gpu, bytes: 15e9 } })], [[2, 0, 0, 10240, true], [8, 3, 6082, 10042, true], [8, 1, 3868, 7843, true]]);
-    assert.deepStrictEqual([small(32768, { vram: 10240 }), small(65536, { vram: 10240, stay: 8876 }), small(32768, { vram: 9000 })].map(f => f.slice(0, 3)), [[2, 0, 0], [8, 3, 1364], [8, 3, 2711]]);
+    assert.deepStrictEqual([small(32768), small(131072), small(32768, null, { ...m890, gpu: { ...m890.gpu, bytes: 15e9 } })], [[2, 0, 0, 10240, true], [5, 0, 3158, 10240, true], [3, 0, 945, 10240, true]]);
+    assert.deepStrictEqual([small(32768, { vram: 10240 }), small(65536, { vram: 10240, stay: 8876 }), small(32768, { vram: 9000 })].map(f => f.slice(0, 3)), [[2, 0, 0], [3, 0, 1364], [4, 0, 2711]]);
+    // A Radeon 740M that may use 10 GB of a PC's 31: 11 GB were locked for the 2,770 experts that its memory lacked, and the whole PC was slow (issue
+    // #128). Now 8 at the first start, where fewer are reckoned there than the 7,470 it held, and 6 once a load has said so; each holds every expert.
+    const m740 = { ram: 31 * 2 ** 30, gpu: { bytes: 10.81e9, integrated: true } };
+    assert.deepStrictEqual([small(32768, null, m740), small(32768, { vram: 7470 }, m740)], [[8, 0, 5553, 6158, true], [6, 0, 4241, 7470, true]]);
     // On a card of its own the 8 GB stay the most a start asks for, and the engine gives back what it finds it does not need.
     assert.deepStrictEqual([small(32768, null, { ram: 32 * 2 ** 30, gpu: { bytes: 2 ** 34 } }), small(32768, { vram: 10240 }, { ram: 32 * 2 ** 30, gpu: { bytes: 2 ** 34 } })].map(f => f.slice(0, 3)), [[8, 0, 0], [8, 0, 0]]);
     // A laptop of 16 GB with an 8 GB card (an RTX 3070 Laptop GPU's). Where its card is not read, no file is said to fit
@@ -364,7 +368,7 @@ try {
         .concat(["qwen4-35b", "qwen"].map(word => plan(word, { KEYHOLE_MODELS: stand }, repo).env?.KEYHOLE_REJECT)), ["1", "0", undefined, undefined, undefined]);
     // Faster reading reaches Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer alone, on unless it is switched off, and both a start and the page have it only where the card can: the last
     // model on every card. A card not known yet is asked, for the engine knows. What an earlier version kept under the setting's old name says nothing.
-    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs", "own"].map(word => launch(keptSettings.get(), word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", "1", undefined]);
+    assert.deepStrictEqual(["qwen4-35b-iq4xs", "qwen4-35b-exact", "qwen4-35b", "qwen", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs", "own:mine"].map(word => launch(keptSettings.get(), word).env.KEYHOLE_READ16), ["1", "1", undefined, undefined, "1", "1", "1"]); // one's own as its family's
     assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, undefined].map(gpu => ["qwen4-35b-iq4xs", "nemochonk-q4kxl", "muse-glimmer-gsq-iq3xxs"].map(word => described(gpu).some(item => item.key === "faster" && item.only.words.includes(word)))),
         [[true, true, true], [false, false, true], [false, false, true]]);
     assert.deepStrictEqual([{ fast: true }, { name: "Radeon RX 6800" }, null].map(gpu => ["qwen4-35b-iq4xs", "muse-glimmer-gsq-iq3xxs"].map(word => launch({ faster: true }, word, gpu).env.KEYHOLE_READ16)), [["1", "1"], [undefined, "1"], ["1", "1"]]);

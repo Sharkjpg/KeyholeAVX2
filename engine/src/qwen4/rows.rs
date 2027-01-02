@@ -121,21 +121,11 @@ impl Held {
 const TABLE_TASKS: usize = 16;
 const TABLE_TASKS_FROM: usize = 256;
 
-/// A row of the embedding table of type `typ`, `d` weights stored as the file has them, to its weights: each ggml's f32
-/// value (kquants.rs, cpu.rs).
+/// A row of the embedding table of type `typ`, `d` weights stored as the file has them, to its weights.
 fn embed_row_of(typ: u32, d: usize, row: &[u8]) -> Vec<f32> {
-    match crate::kquants::Kq::of(typ) {
-        Some(kq) => {
-            let mut weights = vec![0f32; d];
-            kq.dequantize(row, &mut weights);
-            weights
-        }
-        None if typ == gguf::IQ4_NL => cpu::iq4nl_row(row),
-        None if typ == gguf::Q4_0 => cpu::q4_row(row),
-        // A bf16 is the high half of its f32 (ggml's GGML_BF16_TO_FP32).
-        None if typ == gguf::BF16 => row.chunks_exact(2).map(|h| f32::from_bits((u16::from_le_bytes([h[0], h[1]]) as u32) << 16)).collect(),
-        None => cpu::q8_row(row),
-    }
+    let mut weights = vec![0f32; d];
+    gguf::dequantize(typ, row, &mut weights);
+    weights
 }
 
 #[cfg(test)]

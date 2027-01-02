@@ -274,6 +274,14 @@ pub enum Tensor {
     HeadNorm,
 }
 
+impl Tensor {
+    /// Whether it is a list of numbers or a small matrix that the kernels have in F32 (or the routers' kind, `Sizes::floats`), and no product's packed matrix.
+    pub fn numbers(self) -> bool {
+        use Tensor::*;
+        matches!(self, Conv | Heads | KeyNorm | QueryNorm | IdxWeight | MixerNorm | MoeNorm | FfnNorm | Router | Bias | RoutedNorm | EmbedNorm | StateNorm | HeadNorm)
+    }
+}
+
 /// Bytes from a uniform to the next, and from a joint's numbers to the next.
 pub const UNIFORM: u64 = 256;
 pub const JOINT_BYTES: u64 = 256;

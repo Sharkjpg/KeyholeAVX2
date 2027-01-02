@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The reference PC's numbers (app/numbers.json) put into the pages that give them, and with them the benchmarks' two tables of
+// The reference PC's numbers (app/numbers.json) put into the pages that give them, and with them the benchmarks' three tables of
 // graphics cards (app/cards.json):
 //
 //   node docs/numbers.mjs           writes them into the pages
@@ -47,10 +47,10 @@ const row = (name, f) => at`| ${{ raw: name }} | **${whole(writes(f))}** | **${w
 /** The graphics cards measured with the file of `word`, in the section of its model: a row each, the fastest writer first, the reference PC's with the numbers of
  *  app/numbers.json, the others' with a link to their report. */
 const table = (section, word) => {
-  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: writes(files[word]), reads: files[word].long, version: files[word].version, faster: files[word].faster?.long, with: [files[word].faster?.version], plain: !files[word].faster } : c)).sort((a, b) => b.writes - a.writes);
+  const numbered = cards[word].map((c) => (c.reference ? { ...c, writes: writes(files[word]), reads: files[word].long, version: files[word].version, faster: files[word].faster?.long, with: [files[word].faster?.version], plain: !files[word].faster } : { ...c, writes: c.quick ?? c.writes })).sort((a, b) => b.writes - a.writes);
   const report = (version, from) => (from ? `[${version}](https://github.com/iTroy0/Keyhole/${from})` : version);
   const rows = numbered.map((c) => `| ${c.card}${c.gb ? ` ${c.gb} GB` : ''}${c.file ? `, ${c.file}` : ''} | **${whole(c.writes)}** | ${(c.faster ?? c.reads) == null ? '–' : `**${whole(c.faster ?? c.reads)}**${c.plain ? '\\*' : ''}`} | ${c.cpu} | ${c.ram}&nbsp;GB | `
-    + `${report(c.version, c.from)}${c.faster && (c.with[0] !== c.version || c.with[1] !== c.from) ? `, ${report(...c.with)}` : ''} |\n`);
+    + `${report(c.version, c.from)}${c.faster && !c.quick && (c.with[0] !== c.version || c.with[1] !== c.from) ? `, ${report(...c.with)}` : ''} |\n`);
   return { find: /(?<=\n\| Graphics card \|[^\n]*\n\|[-:|]+\|\n)(?:\|[^\n]*\n)+/g, now: rows.join(''), section, from: 'app/cards.json' };
 };
 /** The same in the full record: a file's row without Faster reading, and one of its prompts with it. */
@@ -72,6 +72,7 @@ const PAGES = {
     ...[...qwen4, ...muse].map((f) => row(sized(f), f)),
     table('Qwen4-35B-A3B', 'qwen4-35b-iq4xs'),
     table('NemoChonk-Nano-95B-A7B', 'nemochonk-gsq-iq3xxs'),
+    table('Muse Glimmer 1.5 30B', 'muse-glimmer-gsq-iq3xxs'),
     ...qwen4.map((f) => at`| ${{ raw: f.name }} | **${whole(f.writing)}** (${faster(f, 'writing')}x) | ${whole(f.l.writing)} | **${whole(f.tool)}** (${faster(f, 'tool')}x) | ${whole(f.l.tool)} |`),
   ],
   'results/benchmarks.md': [

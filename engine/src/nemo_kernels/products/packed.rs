@@ -96,6 +96,10 @@ pub(super) fn packed(kq: Kq) -> Option<Packed> {
     let eights = |grid: &[u64]| Some(Table::of(kq, grid.iter().map(|e| halves(&e.to_le_bytes())).collect()));
     let (table, step) = match kq {
         Kq::Q4k => (None, Q4K),
+        Kq::Q5k => (None, Q5K),
+        Kq::Q6k => (None, Q6K),
+        Kq::Q3k => (None, Q3K),
+        Kq::Q2k => (None, Q2K),
         Kq::Iq4xs => (None, IQ4XS),
         Kq::Iq3s => (fours(&grids::IQ3S_GRID), IQ3S),
         Kq::Iq3xxs => (fours(&grids::IQ3XXS_GRID), IQ3XXS),
@@ -296,6 +300,127 @@ fn unit(m: u32, r: u32, u: u32) -> Unit {
 fn weights(n: Unit, v: u32) -> vec4<f32> {
     let c = (select(n.a, n.b, v >= 4u)[v % 4u] >> n.shift) & 0x0f0f0f0fu;
     return fma(vec4<f32>(n.d), vec4<f32>(unpack4xU8(c)), vec4<f32>(n.m));
+}
+";
+
+/// Q5_K as the file stores it: a block is 11 vec4, Q4_K's first, then 32 bytes of fifth bits, unit u's at bit u of each, then Q4_K's codes.
+const Q5K: &str = r"
+struct Unit {
+    a: vec4<u32>,  // the 32 bytes that hold its codes' low four bits
+    b: vec4<u32>,
+    ha: vec4<u32>, // and those of their fifth
+    hb: vec4<u32>,
+    u: u32,        // its place in the block: which half of a byte is its own, and which bit
+    d: f32,        // d times its scale, exact
+    m: f32,        // and dmin times its minimum, below 0
+}
+
+fn unit(m: u32, r: u32, u: u32) -> Unit {
+    let at = m + (r * (UNITS / 8u) + u / 8u) * 11u;
+    let h = w[at];
+    let j = u % 8u;
+    let i = 8u * (j % 4u);
+    let first = vec2<u32>(extractBits(h.y, i, 6u), extractBits(h.z, i, 6u));
+    let last = vec2<u32>(extractBits(h.w, i, 4u) | (extractBits(h.y, i + 6u, 2u) << 4u), extractBits(h.w, i + 4u, 4u) | (extractBits(h.z, i + 6u, 2u) << 4u));
+    let s = vec2<f32>(select(first, last, j >= 4u));
+    let d = unpack2x16float(h.x) * s;
+    let c = at + 3u + j / 2u * 2u;
+    return Unit(w[c], w[c + 1u], w[at + 1u], w[at + 2u], j, d.x, -d.y);
+}
+
+fn weights(n: Unit, v: u32) -> vec4<f32> {
+    let low = (select(n.a, n.b, v >= 4u)[v % 4u] >> (4u * (n.u % 2u))) & 0x0f0f0f0fu;
+    let fifth = (select(n.ha, n.hb, v >= 4u)[v % 4u] >> n.u) & 0x01010101u;
+    return fma(vec4<f32>(n.d), vec4<f32>(unpack4xU8(low | (fifth << 4u))), vec4<f32>(n.m));
+}
+";
+
+/// Q6_K: a block's 128 bytes of low four bits, of which each 64 have units 4 h to 4 h + 3, its 64 bytes of upper two bits and 16 scales with a sign, one for
+/// 16 weights, 13 vec4; then the blocks' d.
+const Q6K: &str = r"
+struct Unit {
+    a: vec4<u32>,  // the 32 bytes that hold its codes' low four bits
+    b: vec4<u32>,
+    ha: vec4<u32>, // and those of their upper two
+    hb: vec4<u32>,
+    u: u32,        // its place in its half of the block
+    d: vec2<f32>,  // the factors of its first and its last 16 weights, exact
+}
+
+fn unit(m: u32, r: u32, u: u32) -> Unit {
+    let b = r * (UNITS / 8u) + u / 8u;
+    let at = m + b * 13u;
+    let a = u % 8u;
+    let c = at + a / 4u * 4u + a % 2u * 2u;
+    let h = at + 8u + a / 4u * 2u;
+    let s = bitcast<i32>(w[at + 12u][a / 2u] >> (16u * (a % 2u)));
+    return Unit(w[c], w[c + 1u], w[h], w[h + 1u], a % 4u, scale_of(m + ROWS * UNITS / 8u * 13u, b) * vec2<f32>(f32(extractBits(s, 0u, 8u)), f32(extractBits(s, 8u, 8u))));
+}
+
+fn weights(n: Unit, v: u32) -> vec4<f32> {
+    let low = (select(n.a, n.b, v >= 4u)[v % 4u] >> (4u * (n.u / 2u))) & 0x0f0f0f0fu;
+    let high = (select(n.ha, n.hb, v >= 4u)[v % 4u] >> (2u * n.u)) & 0x03030303u;
+    return n.d[v / 4u] * (vec4<f32>(unpack4xU8(low | (high << 4u))) - 32.0);
+}
+";
+
+/// Q3_K: a block's 32 bytes of third bits, unit u's at bit u of each, and its 64 bytes of low two bits, of which each 32 have units 4 h to 4 h + 3, 6 vec4;
+/// then a vec4 a block: 16 scales of six bits, one for 16 weights, and d.
+const Q3K: &str = r"
+struct Unit {
+    a: vec4<u32>,  // the 32 bytes that hold its codes' low two bits
+    b: vec4<u32>,
+    ha: vec4<u32>, // and those of their third
+    hb: vec4<u32>,
+    u: u32,        // its place in the block
+    d: vec2<f32>,  // the factors of its first and its last 16 weights, exact
+}
+
+fn unit(m: u32, r: u32, u: u32) -> Unit {
+    let b = r * (UNITS / 8u) + u / 8u;
+    let at = m + b * 6u;
+    let a = u % 8u;
+    let t = w[m + ROWS * UNITS / 8u * 6u + b];
+    // Scales 2 a and 2 a + 1: the low four bits of those below 8 are the lower halves of the first eight bytes and of the others the upper ones, and the upper
+    // two of scale g are at 2 (g / 4) of byte 8 + g % 4.
+    let low = t[a % 4u / 2u] >> (16u * (a % 2u) + 4u * (a / 4u));
+    let top = t.z >> (16u * (a % 2u) + 2u * (a / 2u));
+    let s = vec2<u32>(low & 15u, (low >> 8u) & 15u) | (vec2<u32>(top & 3u, (top >> 8u) & 3u) << vec2<u32>(4u));
+    let c = at + 2u + a / 4u * 2u;
+    return Unit(w[c], w[c + 1u], w[at], w[at + 1u], a, unpack2x16float(t.w).x * (vec2<f32>(s) - 32.0));
+}
+
+fn weights(n: Unit, v: u32) -> vec4<f32> {
+    let low = (select(n.a, n.b, v >= 4u)[v % 4u] >> (2u * (n.u % 4u))) & 0x03030303u;
+    let third = (select(n.ha, n.hb, v >= 4u)[v % 4u] >> n.u) & 0x01010101u;
+    return n.d[v / 4u] * (vec4<f32>(unpack4xU8(low | (third << 2u))) - 4.0);
+}
+";
+
+/// Q2_K: a block's 16 bytes of 4-bit scales and minimums, one of each for 16 weights, and its 64 bytes of codes, of which each 32 have units 4 h to 4 h + 3,
+/// 5 vec4; then the blocks' d and dmin.
+const Q2K: &str = r"
+struct Unit {
+    a: vec4<u32>, // the 32 bytes that hold its codes
+    b: vec4<u32>,
+    shift: u32,   // where in each byte its own two bits are
+    d: vec2<f32>, // d times the scales of its first and its last 16 weights, exact
+    m: vec2<f32>, // and dmin times their minimums, below 0
+}
+
+fn unit(m: u32, r: u32, u: u32) -> Unit {
+    let b = r * (UNITS / 8u) + u / 8u;
+    let at = m + b * 5u;
+    let a = u % 8u;
+    let d = unpack2x16float(w[m + ROWS * UNITS / 8u * 5u + b / 4u][b % 4u]);
+    let s = w[at][a / 2u] >> (16u * (a % 2u));
+    let c = at + 1u + a / 4u * 2u;
+    return Unit(w[c], w[c + 1u], 2u * (a % 4u), d.x * vec2<f32>(vec2<u32>(s & 15u, (s >> 8u) & 15u)), -d.y * vec2<f32>(vec2<u32>((s >> 4u) & 15u, (s >> 12u) & 15u)));
+}
+
+fn weights(n: Unit, v: u32) -> vec4<f32> {
+    let c = (select(n.a, n.b, v >= 4u)[v % 4u] >> n.shift) & 0x03030303u;
+    return fma(vec4<f32>(n.d[v / 4u]), vec4<f32>(unpack4xU8(c)), vec4<f32>(n.m[v / 4u]));
 }
 ";
 

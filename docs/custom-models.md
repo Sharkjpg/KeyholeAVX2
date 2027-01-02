@@ -1,12 +1,11 @@
 # Your own model files
 
-This page is about files of the architecture qwen4exp. Of NemoChonk-Nano and Muse Glimmer the engine takes the catalog's files alone
-([nemochonk.md](nemochonk.md), [muse-glimmer.md](muse-glimmer.md)). The engine runs Qwen4-35B-A3B and Qwen3.8-Flash-Next as the catalog has them, and
-other people's files of the same models, fine-tunes among them, in the packings the engine computes (F32, F16, BF16,
+The engine runs Qwen4-35B-A3B, Muse Glimmer 1.5, NemoChonk-Nano and Qwen3.8-Flash-Next as the catalog has them, and
+other people's files of the same models, fine-tunes and uncensored copies among them, in the packings the engine computes (F32, F16, BF16,
 Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, IQ4_NL, Q4_K, Q5_K, Q6_K and IQ4_XS, and under 4 bits Q2_0, Q2_K, Q3_K and the IQ packings from
 IQ1_S to IQ3_S: [quants.md](quants.md)). Such a file is given by its path; three things then differ from a file of the
-catalog, each with a flag, and `engine inspect` says what a start would find before anything loads. The app's "Use own
-model" takes the same files and asks `inspect` first ([app.md](app.md)). A fine-tune the catalog lists,
+catalog, each with a flag, and `engine inspect` says what a start would find before anything loads. In the app it is added to the list of files and started like any other,
+once the engine has looked at it ([app.md](app.md)). A fine-tune the catalog lists,
 Swift-Qwen4-35B-A3B's files in unsloth's recipes, needs none of this: the app downloads and starts them as a model of
 its own, with the stock model's head and vision file ([qwen4-35b.md](qwen4-35b.md), section 11).
 
@@ -17,6 +16,29 @@ The record of what was measured is [results/files.md](../results/files.md#other-
 Since its commit 70c67e1c, llama.cpp stores four dimensions for every tensor of a file it writes (`llama-quantize`, `llama-gguf-split`), a 1 for
 each that the tensor does not have; its Python scripts still store the tensor's own alone. The engine takes both for the same shape. Release
 0.1.27 and those before it refuse such a file of Qwen4-35B-A3B: "a qwen4exp of another shape (token_embd.weight is [2048, 248320, 1, 1])".
+
+## Muse Glimmer 1.5
+
+A file of this model has neither an n-gram table nor experts, so of what follows only the draft model and `inspect` are for it. Its matrices may be in any of the packings above, each in
+its own, and so may its embedding, whose rows are read from the file as they are needed; one in F16 or F32 is made Q8_0 as it loads, and the load says so. What a card has no room for lies in RAM
+([muse-glimmer.md](muse-glimmer.md)). Two kinds of files are refused, each with a sentence: those of the first Muse Glimmer (August 2026, "30B" without the "1.5"), whose system text,
+draft model and vision part are others, and those in NVFP4, which the engine does not compute. Of 35 files of the 45 most used repositories, by their headers, 34 are taken ([the record](../results/glimmer.md#other-makers-files)).
+
+Its draft model (`dflash-*.gguf`) and its vision file (`mmproj*.gguf`) are found as below: `--mtp default` and `--vision default` take the first that fits beside the model, in the folders beside its
+folder and in those of the models' folder (`KEYHOLE_MODELS`). One made for the model as it was released serves its uncensored copies and fine-tunes too; how well it guesses for them the run says.
+
+## NemoChonk-Nano
+
+Its files have no n-gram table. What the engine computes, each tensor as the file has it and none repacked:
+
+- **The experts** in MXFP4, Q4_K, IQ4_XS, Q3_K, Q2_K and the IQ packings from IQ1_S to IQ3_S, `up` and `down` each in its own, another for each layer.
+- **The other large matrices**, the output matrix among them, in Q8_0, BF16, Q6_K, Q5_K and all of those but MXFP4. In F16 they are refused.
+- **The table of tokens** in any packing above, and so the small tensors (norms, routers, the streams' weights): these are made 32-bit floats as they load, which loses nothing.
+- **A drafting block in the model's own file** is passed over. The model drafts with the head's own file, which `--mtp default` finds beside the model or in the models' folder; the one made for
+  the model as it was released serves uncensored copies too.
+
+Of 53 files in 21 repositories 43 are taken, by their headers. The ten others say why not: seven have packings of their makers' own, which ggml does not have (ilmmatias' ZNQ files, magnitudedev's), or two
+banks of experts (V3sr's DualBank), and three leave out a setting of the recurrent layers (`ssm.state_size`, peasantsmith's Maya files).
 
 ## The n-gram table: --ple
 
@@ -76,7 +98,7 @@ A start writes with a drafting head ([../results/drafting.md](../results/draftin
 
 | Flag | Head |
 |---|---|
-| `--mtp default` | the first that fits of: the `mtp-*.gguf` files beside the model (the 4-bit copies first), those in the folders beside its folder (the app keeps Qwen4-35B-A3B's in `models/Qwen4-35B-A3B-GGUF`), and the model's own file where it holds its head as a last layer in Q4_0 or Q8_0 |
+| `--mtp default` | the first that fits of: the `mtp-*.gguf` files beside the model (the 4-bit copies first), those in the folders beside its folder and in the models' folder that `KEYHOLE_MODELS` names (the app keeps Qwen4-35B-A3B's in `models/Qwen4-35B-A3B-GGUF`), and the model's own file where it holds its head as a last layer in Q4_0 or Q8_0 |
 | `--mtp FILE` | that file's |
 | `--mtp off`, `--no-mtp` | none |
 | `--head FILE` | that file's, as before: a head that does not fit stops the load |
@@ -106,7 +128,7 @@ engine inspect MODEL.gguf [--ple TABLE.gguf] [--mtp default|off|FILE | --head FI
 ```
 
 reads the files' headers alone (no GPU, no RAM held, a second or so) and says: the architecture and the packings, the
-model's shape and which model of the catalog it is of (`family`), where its n-gram table comes from or that it is
+model's shape and which model of the catalog it is of (`family`), what its experts or its blocks take of VRAM and RAM (`vram`), where its n-gram table comes from or that it is
 missing, the tensors the load would repack, whether the file holds every setting and tensor the load reads in a packing
 it reads, its tokenizer (a pre-tokenizer the engine knows) and the chat format's special tokens, the head the flags
 choose or why each one tried does not fit, whether a vision file is the model's, whether a warm-up trace given with

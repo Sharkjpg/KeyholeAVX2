@@ -3,13 +3,14 @@
 // make here, being made, being checked) with what can be done (Use it; Download; Pause and Cancel; Resume or Retry, and
 // Cancel; Make, and Stop), whether it fits this PC, and whether it is the fastest or the nearest the 8-bit file of those
 // that fit (app/fit.mjs); and the line of the files that other programs have here.
+import { ownOf } from "../figures.js";
 import { el, number } from "../ui/dom.js";
 import { post } from "../ui/page.js";
 
 export const gb = n => (n < 1e8 ? `${Math.round(n / 1e6)} MB` : `${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)} GB`);
 const act = async (route, body, again) => { const answer = await post(route, body); again(answer.status === 200 ? "" : `${answer.error}.`); };
-/** The page's view of a catalog item's file (app/models/download.mjs, `view`), by its id. */
-export const itemOf = (app, id) => (app.models ?? []).find(i => i.id === id);
+/** The page's view of a catalog item's file (app/models/download.mjs, `view`), by its id; a file of one's own is its own (app/app.mjs, `shownOwn`). */
+export const itemOf = (app, id) => (app.models ?? []).find(i => i.id === id) ?? ownOf(app, id) ?? undefined;
 /** Whether an item's download is under way or waits its turn. */
 export { busy, jobShare } from "../figures.js";
 export const coming = item => ["queued", "starting", "downloading"].includes(item?.job?.state) || (item?.job?.state === "checking" && !item.here);
@@ -21,7 +22,7 @@ export const partName = k => `${["first", "second", "third", "fourth"][k] ?? `${
 export const linkedOf = item => (item?.shards ?? []).map((s, k) => ({ ...s, k })).filter(s => s.link || s.from);
 export const toFetch = item => (item?.size ?? 0) - linkedOf(item).reduce((n, s) => n + s.size, 0);
 /** Whether a file not here takes no download: all of it is on this PC already. */
-export const usable = item => !!item && !item.here && item.shards.every(s => s.here || s.link || s.from);
+export const usable = item => !!item && !item.here && item.shards.length > 0 && item.shards.every(s => s.here || s.link || s.from);
 /** Those parts in words: "its second part is Qwen4-35B-A3B-UD-IQ4_XS's, already here", "it is in the Hugging Face cache,
  *  already here"; "" where there are none. */
 export function alreadyHere(item) {
@@ -46,6 +47,10 @@ export function foundLine(app, show, use) {
         use && el("button", { type: "button", class: "btn small", "data-name": "use-found", title: "Check by the SHA-256 and link into Keyhole's folder: nothing is downloaded, and nothing moves", onclick: () => use(ready.map(i => i.id)) }, ready.length === 1 ? "Use it" : "Use them"));
 }
 
+/** Whether a download of a file stopped on its way: something of it came, and the file is not whole here, or what came is of a newer release of one that is. (An earlier release
+ *  that is here may share parts with the newer one: those count as come, and nothing stopped.) */
+export const halted = item => item?.got > 0 && (!item.here || item.part > 0);
+
 /** A file's state and its buttons. A download shows its progress, Pause (what came is kept) and Cancel (what came is
  *  deleted); a queued one, its place, Pause (it leaves the queue) and Cancel; a paused or failed one, how much came,
  *  Resume or Retry, and Cancel. A check of a file that is here shows its progress and Stop. A file made on this PC
@@ -67,7 +72,7 @@ export function fileState(item, file, again) {
     if (whole) return el("span", { class: "file-state" }, el("i", { class: "check-sign fine", "aria-hidden": "true" }), "on this PC");
     if (job?.state === "error") return el("span", { class: "file-state" }, el("span", { class: "bad-words small", title: job.error }, "failed"),
         button("Retry", "/api/app/download", "Download it again, from where it stopped"), item.got > 0 && cancel());
-    if (item?.got > 0) return el("span", { class: "file-state" }, el("span", { class: "small muted" }, `paused at ${gb(item.got)} of ${gb(item.size)}`),
+    if (halted(item)) return el("span", { class: "file-state" }, el("span", { class: "small muted" }, `paused at ${gb(item.got)} of ${gb(item.size)}`),
         button("Resume", "/api/app/download", "Go on from where it stopped"), cancel());
     if (item?.here && item.older) return el("span", { class: "file-state" }, el("span", { class: "small", title: file.news || "" }, "an earlier release"),
         button("Update", "/api/app/download", `${file.news || "A newer release is out"}. Download it over this one, checked by its SHA-256`));
@@ -119,7 +124,7 @@ export function fitMark(f) {
 /** The records' tags of a file among those that fit this PC: the fastest, and the nearest the 8-bit file's output; and of the models with picks
  *  of their own, NemoChonk-Nano and Muse Glimmer, the file to begin with here and the fastest (app/fit/picks.mjs). */
 export const tagsOf = (fits, id) => [
-    Object.values(fits?.picks ?? {}).filter(p => p.begin === id && !p.least.length).map(p => el("span", { class: "tag good", title: "slower" in p ? "Of this model's files, the one with the least in RAM on this PC, and of those the largest" : p.keeps ? "Of the files that this PC holds, the fastest that keeps 99% or more of the full model's score, by its makers' tests" : "This PC holds no file that keeps 99% of the full model's score: this one is the best of those it holds, by its makers' tests" }, "best for this PC")),
-    Object.values(fits?.picks ?? {}).some(p => p.fastest === id && !("slower" in p)) && el("span", { class: "tag good", title: "Of the files that this PC holds, the one that wrote fastest on the reference PC" }, "fastest"), // of Muse Glimmer's it is always the best for this PC too
+    Object.values(fits?.picks ?? {}).filter(p => p.begin === id && !p.least.length).map(p => el("span", { class: "tag good", title: "slower" in p ? "Of this model's files, the one with the least in RAM on this PC, and of those the largest that leaves the context its room" : !p.scored ? "The largest of this model's files whose experts this PC's memory holds, or nearly" : p.keeps ? "Of the files that this PC holds, the fastest that keeps 99% or more of the full model's score, by its makers' tests" : "This PC holds no file that keeps 99% of the full model's score: this one is the best of those it holds, by its makers' tests" }, "best for this PC")),
+    Object.values(fits?.picks ?? {}).some(p => p.fastest === id) && el("span", { class: "tag good", title: Object.values(fits.picks).some(p => p.fastest === id && "slower" in p) ? "Of the files with the least in RAM on this PC, the smallest: every token reads all of it" : "Of the files that this PC holds, the one that wrote fastest on the reference PC" }, "fastest"),
     fits?.fastest === id && el("span", { class: "tag good", title: "Of the files that fit this PC, the one that wrote the same reply fastest (results/files.md, like for like)" }, "fastest"),
     fits?.nearest === id && el("span", { class: "tag good", title: "Of the files that fit this PC, the one whose output is nearest the 8-bit file's (results/files.md, the KL on a code reply)" }, "nearest the 8-bit file")];

@@ -134,24 +134,20 @@ and **Dismiss**; and a line where the settings' file could not be taken whole, w
   release of a file it uses, with **Update it**. A start that cannot run (a file made on this PC that is gone, a LoRA
   adapter on a drive that is not plugged in) says why, and **Start** waits.
 - **No models detected**, in place of the choices, when no model file the engine can start is here: the folder it
-  looked in, and **Go to Models**. Where the folder **Model files** names is not there (its drive not plugged in), the
+  looked in, **Go to Models**, and **Add a file of your own**. Where the folder **Model files** names is not there (its drive not plugged in), the
   card says so instead.
-- **Use own model**, under the choices: a GGUF file of Qwen4-35B-A3B or Qwen3.8-Flash-Next that is not in the
-  catalog, a fine-tune most often. **Model** (its first part, where it is split), **N-gram table** (the n-gram, engram
-  or PLE table, which a fine-tune's file often leaves out: a file of the table alone, unsloth's
-  `engram/Qwen4-35B-A3B-engram-IQ4_NL.gguf_file`, or the `-00002-of-00002.gguf` part of unsloth's split files),
-  **Drafting head** (Default: the first `mtp-*.gguf` beside the model or in the folders beside its folder that fits it,
-  else the head inside the model's file; Custom file; Off) and **Vision**, each typed or chosen in Windows' file dialog (a link, as
-  Hugging Face's cache has them, keeps its own name, by which a split file's other parts are found).
-  **Check** asks the engine about the files' headers (`keyhole-engine inspect`, no GPU, a second or two) and shows what
-  it said: whether a start would stop and why, the family, where the n-gram table comes from (a missing one with what
-  to choose), the tensors repacked in Q8_0 as they load, the head chosen or why each was refused, whether the vision
-  file fits. **Save** keeps it by its name (16 at most; the name is the model's id the server gives), **Saved** switches
-  between them, **Delete** forgets one. **Start this model** starts the one saved with the effort, context and folder
-  chosen above, exact, as `bash chat.sh own` does (`setup.md`, "The launch scripts' switches") and, by its name,
-  `keyhole-cli serve NAME`; its files are checked
-  again first, and a start that would stop says why and does not begin. A check that said a start would stop holds
-  the button.
+- **Your own files** stand in the same list, under the files of the catalog: another maker's file of Qwen4-35B-A3B, Muse Glimmer 1.5 or
+  Qwen3.8-Flash-Next, a fine-tune, an uncensored copy. **Add a file of your own…**, the list's last entry, opens the file dialog (of a split file choose the first part);
+  the engine reads the file's header (`keyhole-engine inspect`, no GPU, a second) and says which model it is, and the file is on the list, chosen, under its
+  own name. It stays where it is: nothing is copied or moved. A file of another model is refused with the engine's reason. Everything on the card is then as for a file of the catalog: its model and
+  packing, where it will lie in this PC's memory, the efforts and contexts of its model, the settings, **Start**.
+- **With**, a line that only a file of your own has: the drafting head or draft model and the vision file it would be started with. The engine finds them by
+  itself, beside the file, in the folders beside its folder and in the models' folder, and takes the first that fits; where it finds none, the line under it offers the
+  catalog's to download. **Change…** opens the file's path, its name (the model's id the server gives; 16 files at most), and for each of the two **Find it**, **A file…** or **None**. For
+  Qwen4-35B-A3B it has the **N-gram table** too (the engram or PLE table), which a fine-tune's file often leaves out; where it is missing the card says so, with
+  **Choose the table…**: any file that holds it will do, such as the `-00002-of-00002.gguf` part of unsloth's split files. **Remove from the list** forgets the file and leaves it on
+  the drive. Before each start the engine looks at the files again, and a start that would stop says why and does not begin. `bash chat.sh own` starts one from a terminal
+  (`setup.md`, "The launch scripts' switches"), and, by its name here, `keyhole-cli serve NAME`.
 - **Beside the list**: the effort (the chosen model's own: low, high and xhigh for Qwen4-35B-A3B, low, high and max for
   NemoChonk-Nano, low, medium, high and xhigh for Muse Glimmer), the context, a line of what they give (how long a reply may think and be), the **RAM for experts**, **Vision** and the mode's **LoRA adapter** (the Settings screen's
   rows, here as well), a line naming any setting the chosen mode's engine does not take,
@@ -203,10 +199,11 @@ leaves, so a few GB of their experts are read from the drive.
   more), within what Windows and the other programs leave: all but 12 GB of RAM, or all but three
   eighths of a smaller PC's; 8 GB at least, and at most all of the PC's RAM but 4 GB (28 on a 32 GB PC, 60 on a
   64 GB one). On an integrated GPU, whose memory is the PC's RAM and whose size is the engine's own budget of it (not the
-  part the BIOS sets aside), where it holds every expert, with the context full too, the start asks only for what the load
-  needs beside them: two layers' experts and 1 GB, and past 131,072 the old positions' keys and values (2 GB for UD-IQ4_XS
-  at 131,072, 11 at 524,288; 2 for UD-IQ2_XXS at 32,768 on a GPU that may use 17 GB). That figure was not yet run on such a
-  PC. On any PC the figure is the most a start locks: where the load finds that VRAM holds every expert, the engine gives
+  part the BIOS sets aside), a start locks no more than what the experts its memory lacks take, and 1 GB more, with no 8 GB at
+  least: what lies there twice is RAM that Windows lacks (on a Radeon 740M that may use 10 GB of a PC's 31, UD-IQ2_XXS at 32,768 takes 8 GB at the
+  first start and 6 once a load has said how many experts are there; it took 11, and the PC was slow). Where it holds every expert, with the context full
+  too, that is what the load needs beside them: two layers' experts and 1 GB, and past 131,072 the old positions' keys and values (2 GB for UD-IQ4_XS
+  at 131,072, 11 at 524,288; 2 for UD-IQ2_XXS at 32,768 on a GPU that may use 17 GB). On any PC the figure is the most a start locks: where the load finds that VRAM holds every expert, the engine gives
   back what the experts that leave as the context fills, and a batch, do not need (UD-IQ2_XXS at 32,768 on a 16 GB card:
   0.71 GB of the 8 stay locked), and the log says so. On a PC of 32 GB with a 16 GB card, at 131,072 or 262,144: 20
   GB for UD-Q5_K_M, 15 for the IQ4_NL-experts file, 14 for UD-IQ4_XS, and 21 for the 8-bit files and Flash-Next (whose
@@ -275,8 +272,7 @@ each with its adapter's name, and those left closed (a VPN's, a virtual machine'
 address and key for the network's other devices, on the Start page too, before a start, with the word that they work
 once the engine runs; and the log's last lines, folded, with **Open the logs** (the folder of
 the engine's and the app's logs, the engine's selected). Where settings changed since the start, a line says which, from what to
-what, with **Restart now**, which starts the engine again with them, the same model and mode. The Start page's
-**Use own model** is folded until opened, unless a model of one's own was saved.
+what, with **Restart now**, which starts the engine again with them, the same model and mode.
 The screens and the side bar are not drawn again while you scroll them or anything in them, hold the mouse down in them
 or have text selected there; what is newest is drawn once you let go (`app/web/ui/hold.js`), and a block of code with a
 scroll of its own keeps it across the drawings (`app/web/screens/parts.js`).
@@ -292,9 +288,9 @@ start", where **Dismiss** puts it away. On the PC of the records Windows 11 wrot
 
 ## Models
 
-Every file the app knows, a tab a model. Over the tabs, a download under way, whatever model is shown: its file, what
+Every file the app knows, a tab a family of models; under it its kinds: the original, other makers' builds of it, its uncensored copies and its fine-tunes. Over the tabs, a download under way, whatever model is shown: its file, what
 came of it, its speed, the time left and the folder it comes into, **Pause** and **Cancel**, and how many wait after it
-(a check by its SHA-256 has **Stop**); its model's tab and the top bar's **Models** carry how far it is. Then a line on
+(a check by its SHA-256 has **Stop**); its model's tabs and the top bar's **Models** carry how far it is. Then a line on
 this PC as the fit is reckoned for it (its card, what other programs hold of its VRAM, its RAM and what of it the
 experts may take, and the context: the last start's, or a file's longest where it takes less), and up to three files picked for it of those that fit: the fastest, the nearest the
 8-bit file, and the smallest. Where none of Qwen4-35B-A3B's 4- and 5-bit files fits, the picks are the files that read
@@ -310,6 +306,10 @@ words (`14 GB RAM`, or `21 GB RAM + 10 GB drive` where the drive would be read),
 model's files, and its state in a word, with
 **Download**, **Use it** or **Make** where that is what it waits for. The columns with numbers sort; **Fits this PC** and **On this
 PC** narrow the table.
+
+**Your files** is a tab of its own once you have added one: each with its model, its size and what it takes of this PC's memory, and in the panel what it would be started with, where it
+lies, **Start…**, which leads to the Start page with it chosen, and **Remove from the list**. **Add a file…** over the table takes one from the file dialog, and **Import from a
+folder…** looks through a folder for files of the catalog and for others that Keyhole runs (below).
 
 A row's name shows the file in the panel beside the table (over it where the window is too narrow for both, and the
 page scrolls to it): its whole name and
@@ -329,7 +329,7 @@ The folder the files go to is beside the title, with **Change folder…** (the s
 each missing shard from the file's repository at the revision Keyhole pins (`app/models/catalog.mjs`) into `NAME.part`;
 **Pause** keeps what came and **Resume** goes on from there; **Cancel** deletes what came of the file. A file of your own
 in that folder under the name of one of the list, known by its size, is neither written over nor deleted: **Download** says that
-another file has the name, and **Use own model** runs yours as it is. A shard is checked
+another file has the name, and **Add a file…** runs yours as it is. A shard is checked
 by its SHA-256 before it takes its name: one that differs is deleted and never used. A shard whose bytes another file
 already has here (two files' second parts that are one n-gram table, such as UD-Q4_K_M's and UD-IQ4_XS's, or each of
 Swift-Qwen4-35B-A3B's files and unsloth's of the same packing) is a hard link to it, not fetched again, whichever of the two came first;
@@ -448,7 +448,7 @@ an article read 300 at a time, then a long read: the first 16,384 tokens of the 
 (`engine/fixtures/qwen-long-16k.bin`), in the engine's own pieces as the app reads a long prompt, which the card's matrix
 units take where they are on. NemoChonk-Nano's test is the same, of as many tokens: the article and the documents in that model's own tokens, and as its code prompt the same file of code in
 the model's chat format, with a Python program asked for, whose code is drawn as the app has it drawn, with one seed (`app/bench/tests.mjs`); Muse Glimmer's is made in the same way. Up to release 0.1.29 NemoChonk-Nano's wrote
-1,500 tokens of another answer: a result kept from then is not compared with. A file of one's own (**Use own model**) that is Qwen4-35B-A3B's by its last check is offered
+1,500 tokens of another answer: a result kept from then is not compared with. A file of your own of one of these models is offered
 too, by its name and marked so: it runs as a start of it does, and its report says that its numbers do not compare with
 the reference PC's or with the tables of [benchmarks.md](benchmarks.md), which hold the catalog's files only. The line under the tab's name says whether it is measured with **Faster reading**,
 and so does the report, by what the engine says at its load. A result with it is held against none without it, and the reference PC's prompts beside it were read with it too. The code prompt is then read in a run of its own, and the reply is written behind the prompt read without it, so that every PC writes the same text: behind a prompt read in
@@ -548,8 +548,8 @@ file chosen, **Tune**, **Re-check** (the verdict alone on the saved tune, offere
 unverified) and **Forget** (asked first: the defaults run from the engine's next start). Under them, whose kernel shapes run (this card's own, its
 family's built-in ones, the defaults), and what the tune gained in writing and in reading, with "left as built" for a gain too small to
 keep; then a sentence: when the card was tuned and with which driver, when it was checked and the defaults found best, that the driver
-changed since and the defaults run until a Re-check, or that it is not tuned yet. A file of one's own (**Use own model**) that is
-Qwen4-35B-A3B's by its last check is tuned like the list's. The Start page has one small line under
+changed since and the defaults run until a Re-check, or that it is not tuned yet. A file of your own that is
+Qwen4-35B-A3B's is tuned like the list's. The Start page has one small line under
 the file chosen, for every card a tune covers: the link **Tune for this card**, which opens the tab at that card, and the state in a few
 words, marked where a tune can matter. No window pops up, and a tune starts from the tab's card only. While another file's
 tune is under way, the card says so and its buttons wait.
@@ -596,8 +596,8 @@ filter on top (`/` or Ctrl+F), shows the settings whose name or words hold every
 Advanced too (which opens while it holds one); Enter goes to the first, Esc empties it. Who looks for the tune of the card or the
 measurement here finds one line that leads to the Benchmark tab.
 
-The start's file, mode, effort, context and folder are chosen on the Start page and kept here too, and so are the models
-of one's own ("Use own model" above) and the one chosen. The rest, with the
+The start's file, mode, effort, context and folder are chosen on the Start page and kept here too, and so are your
+own files and the one chosen. The rest, with the
 default and the range that `app/settings.mjs` checks:
 
 | Setting | Default | Range | What it does |
@@ -1190,7 +1190,7 @@ For someone changing it: the app is Node.js with no dependencies, a part a file.
 | `app/app.mjs` | the app's hold on the engine: starts, stops and restarts, the rig, Claude Code's terminal, what the page is told of it |
 | `app/settings.mjs`, `fit.mjs`, `pc.mjs`, `checks.mjs`, `resets.mjs` | the settings and their rules, this PC's defaults (NemoChonk-Nano's, Muse Glimmer's and their picks in `fit/`), its parts and loads, the look at this PC, the GPU's resets |
 | `app/engine/` | the launch table (`modes.mjs`: a word to the engine's files and flags, as `chat.sh` has them), the engine's check of a file of one's own (`inspect.mjs`), the rig's lock (`rig.mjs`), a record beside it of the engine that runs (`running.mjs`), the engine's process and log (`serve.mjs`, `load.mjs`), its watcher (`watch.mjs`), the chats kept ready on the drive (`saved.mjs`), the key for the network's other devices, this PC's addresses they are let in on and those left closed, and the one shown (`lan.mjs`) |
-| `app/models/` | the catalog, downloads, SHA-256, files made on this PC (`make.mjs`) |
+| `app/models/` | the catalog, downloads, SHA-256, files made on this PC (`make.mjs`), files of one's own (`own.mjs`: what the engine says of each, kept with its size and date) |
 | `app/proxy.mjs` | the proxy that `HTTPS_PROXY` names, for downloads and updates |
 | `app/host/` | the host: `start.mjs` wires the parts; `server.mjs` and `routes.mjs` the page's calls; `message.mjs` your message, sent and sent again; `turn.mjs` a turn and making room; `allow.mjs` what is asked; `chats.mjs`, `chat-log.mjs` the conversations; `changes.mjs`, `preview.mjs`, `watch.mjs`, `dev-server.mjs`, `servers.mjs` the preview pane; `browser.mjs` the host's own browser without a window, for Look and Show; `jobs.mjs` (background commands), `left.mjs` (the servers that commands left running, ended when a new conversation begins), `skills.mjs`, `mcp-link.mjs`, `status.mjs` (the engine's log as the page shows it), `tell.mjs` (what the page is told), `updates.mjs`, `update-install.mjs`, `update-key.mjs` (the signature of an update), `shell.mjs` (`Keyhole.exe`'s link), `window.mjs` (the Edge window) |
 | `app/tools/` | the model's tools, one a file; `index.mjs` declares them; `glob.mjs` reads a search's patterns and `walk.mjs` gives a folder's files in its order; `text.mjs` a file's bytes as text, in whichever encoding; `run.mjs` runs a program and ends it with all it started, and `output.mjs` gives its output; `words.mjs` a system's error in words; `job.mjs` the job they run in; `listening.mjs` the ports listened on; `loaded.mjs` what the model is told of a page beyond its picture |

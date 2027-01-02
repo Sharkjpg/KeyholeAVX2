@@ -189,7 +189,7 @@ export function downloads({ folder, tell, done = () => {}, say = () => {}, get =
     /** Refuses what would write over a file that is not the list's (`foreign`), or delete it. */
     function spare(item) {
         const s = item.shards.find(s => foreign(folder(), item, s));
-        if (s) throw refuse(409, `another file has the name ${s.name} in ${where(folder(), item)}, and Keyhole neither writes over it nor deletes it: move it or give it another name, or run it as it is with "Use own model"`);
+        if (s) throw refuse(409, `another file has the name ${s.name} in ${where(folder(), item)}, and Keyhole neither writes over it nor deletes it: move it or give it another name, or run it as it is: add it as a file of your own`);
     }
 
     /** What the page shows: each item, whether its shards are here and whether one is an earlier release, how much of

@@ -61,7 +61,7 @@ const asksSwitch = el("label", { class: "switch asks" }, asks, asksWords);
 const effort = el("select", { class: "effort", "aria-label": "Effort", title: "How long the model thinks, from your next message on", onchange: e => think(e.target.value) });
 let before = null;
 async function think(word) {
-    const { app, status: s, effort: was } = page.state, answer = await post("/api/app/settings", { set: { effort: word, effortFor: app.ran.mode } });
+    const { app, status: s, effort: was } = page.state, answer = await post("/api/app/settings", { set: { effort: word, effortFor: app.ran.like } });
     if (answer.status === 200) before ??= was;
     page.hint = answer.status !== 200 ? `Not changed: ${answer.error}.` : word === before ? "" : `${word[0].toUpperCase()}${word.slice(1)} effort from your next message on. ${readsAgain(s.used, s.counts?.peakRead)}`.trim();
     drawComposer();
@@ -97,7 +97,7 @@ export function drawComposer() {
     asksWords.textContent = state.allow ? "Ask first: off" : "Ask first"; // the switch keeps its name; what each state means is in its title
     asksSwitch.title = state.allow ? "Commands run at once, and a command can do whatever you can do on this PC" : "Asks before commands, new sites and files outside this folder";
     asksSwitch.classList.toggle("off", !!state.allow);
-    const ran = state.app?.ran, words = ran ? efforts(ran.own ? state.app.settings?.own?.find(p => p.id === ran.own.id)?.family : ran.mode) : [];
+    const ran = state.app?.ran, words = ran ? efforts(ran.like) : [];
     if (effort.dataset.words !== words.join(" ")) { // only when they change: a list that is open is not replaced
         effort.dataset.words = words.join(" ");
         fill(effort, words.map(w => el("option", { value: w }, `${w} effort`)));

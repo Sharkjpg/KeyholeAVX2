@@ -2,7 +2,7 @@
 // scripts, the scripted engine in its demo mode (a session's history in its log, and one task that reads, edits and
 // runs a command), and a headless Edge. No model, no outside request.
 //
-//   node app/tests/preview.mjs DIR [--benchmark | --glimmer] [--native app/native/target/release/Keyhole.exe]
+//   node app/tests/preview.mjs DIR [--benchmark | --glimmer | --own | --lists] [--native app/native/target/release/Keyhole.exe]
 //                                          the pictures go to DIR: each screen (engine-start, chat, engine,
 //                                          restart-choices, models, models-file, models-found, settings, settings-filter: its filter in use) in both
 //                                          looks at six sizes, as NAME-LOOK-WIDTH.png:
@@ -20,10 +20,10 @@
 //                                          glimmer-settings, glimmer-chat and glimmer-engine (the same screens of a model without experts), and glimmer-long-start,
 //                                          glimmer-long-engine and glimmer-long-models (with a context longer than the card holds),
 //                                          glimmer-small-start, glimmer-small-engine and glimmer-small-models (with a card that has not the
-//                                          room for the whole model); and the Benchmark tab in each of its states (preview-benchmark.mjs). Under each picture's name, what it may hide: a text
+//                                          room for the whole model); list-MODEL (the Models screen of each model and each of its kinds); and the Benchmark tab in each of its states (preview-benchmark.mjs). Under each picture's name, what it may hide: a text
 //                                          under WCAG AA's contrast, a text cut with no sign, a control past the edge.
 //
-// --benchmark, --glimmer: the Benchmark tab's pictures alone, or the screens of a model without experts.
+// --benchmark, --glimmer, --own, --lists: the Benchmark tab's pictures alone, the screens of a model without experts, the Start page with files of one's own, or the lists of every model.
 // --native: in Keyhole.exe's own window (WebView2) at the size it opens with, in place of the headless Edge.
 import fs from "node:fs";
 import path from "node:path";
@@ -34,6 +34,7 @@ import { gitBash } from "../tools/run.mjs";
 import { open } from "./browser.mjs";
 import { pdfOf } from "./fake.mjs";
 import { benchmark } from "./preview-benchmark.mjs";
+import { own } from "./preview-own.mjs";
 import { MODEL_FILES, removed, scratch, sparse } from "./scratch.mjs";
 
 const out = path.resolve(process.argv[2] ?? "preview"), at = process.argv.indexOf("--native"), native = at > 0 ? path.resolve(process.argv[at + 1]) : "";
@@ -69,9 +70,10 @@ const settings = store(box.settings), models = path.join(box.home, "models");
 sparse(models, MODEL_FILES);
 settings.set({ models });
 process.chdir(box.work);
+const picks = { file: "", folder: "" }; // what the file's and the folder's dialogs give, so that no real one opens
 let others = 0.86e9; // what other programs hold of the card: the same in every run, so that two runs' pictures can be compared
 const host = await start({ engine: `http://127.0.0.1:${box.port}`, ctx: 0, effort: "medium", log: box.log, bash: gitBash(), chats: path.join(box.home, "chats"), quiet: true, window: true,
-    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine, others: async () => others } });
+    claudeConfig: path.join(box.home, "claude.json"), app: { repo: box.repo, bash: gitBash(), settings, engine: box.engine, others: async () => others, dialog: async (from, file) => (file ? picks.file : picks.folder) } });
 const page = await open(host.url + "/", box.home, { width: 1240, height: 860, motion: "reduce", native });
 const shot = async name => { await new Promise(resolve => setTimeout(resolve, 400)); await page.shot(path.join(out, name + ".png")); console.log("  " + name); };
 const SIZES = [[1240, 860], [760, 860], [480, 560], [1100, 860], [1000, 860], [900, 860]];
@@ -373,12 +375,28 @@ const glimmer = async () => {
     await page.click("look again"); // the Benchmark tab's pictures are of a card as before
     await go("Engine");
 };
+/** The Models screen of each model and each of its kinds: how long its list is, what stands beside each file and which are picked. */
+const lists = async () => {
+    await go("Models");
+    const names = of => page.run(`[...document.querySelectorAll("[data-name^=${of}-]")].map(b => b.dataset.name)`), press = name => page.run(`document.querySelector("[data-name='${name}']").click()`);
+    await page.until(`document.querySelector("[data-name^=family-]")`, "the models");
+    for (const family of (await names("family")).filter(name => name !== "family-own")) {
+        await press(family);
+        const kinds = await names("kind");
+        for (const kind of kinds.length ? kinds : [""]) {
+            if (kind) await press(kind);
+            await every(`list-${(kind || family).replace(/^(kind|family)-/, "")}`, SIZES.slice(0, 3));
+        }
+    }
+};
 try {
-    const alone = ["--benchmark", "--glimmer"].find(part => process.argv.includes(part));
+    const alone = ["--benchmark", "--glimmer", "--own", "--lists"].find(part => process.argv.includes(part)), drawn = part => !alone || alone === part;
     if (!alone) await screens();
     await page.until(`document.querySelector(".place")`, "the page");
-    if (alone !== "--benchmark") await glimmer();
-    if (alone !== "--glimmer") await benchmark({ page, every, go, box, settings, models });
+    if (drawn("--own")) await own({ page, every, go, box, settings, models, picks });
+    if (drawn("--glimmer")) await glimmer();
+    if (drawn("--lists")) await lists();
+    if (drawn("--benchmark")) await benchmark({ page, every, go, box, settings, models });
 } finally {
     if (page.errors.length) console.log("the page's errors:\n" + [...new Set(page.errors)].join("\n"));
     page.close();

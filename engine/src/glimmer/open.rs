@@ -5,7 +5,7 @@ use super::head::{self, Head, Pairs};
 use super::plan::{Buf, Inputs, Kernels, PIECE as PIECE_, Sizes, Slice, Tables};
 use super::shape::{ALIGN, Matrix, Norm, Shape};
 use super::{Drafter, Exec, Glimmer, LENGTHS, READ, card::Card, long, twin::Twin};
-use crate::gguf::{BF16, Gguf, Tensor};
+use crate::gguf::{self, BF16, Gguf, Q8_0, Tensor};
 use crate::glimmer_kernels::attention::{BLOCK, HEAD, Sight, Turns, safe};
 use crate::gpu::Gpu;
 use crate::nemo::embed::{Embedding, Pages};
@@ -44,6 +44,8 @@ pub struct Opening {
 const PIECE: usize = 32 << 20;
 /// Bytes of VRAM that a load leaves beside its buffers, for the driver's own.
 const SPARE: usize = 300_000_000;
+/// A load that would leave less than this of what is counted as free asks the card first whether it gives as much.
+const DOUBTED: u64 = 1_500_000_000;
 /// And where the card holds a part of a long context: so much for other programs too, as a load of the other models leaves. It costs some 22,000 positions of the part.
 const ROOMY: usize = 600_000_000;
 
@@ -71,14 +73,14 @@ impl Files {
     }
 
     fn floats(&mut self, t: &Tensor) -> io::Result<Vec<f32>> {
-        Ok(crate::gguf::f32s(self.read(t, 0, t.bytes())?))
+        Ok(gguf::f32s(self.read(t, 0, t.bytes())?))
     }
 
-    /// Rows of a matrix as packing `w` has them: the file's bytes, or one of 16 bits rounded to 8 (`Head::of`).
+    /// Rows of a matrix as packing `w` has them: the file's bytes, or one of 16 bits or more rounded to 8 (`shape::packing`, `Head::of`).
     fn rows(&mut self, t: &Tensor, w: Weights, first: usize, rows: usize) -> io::Result<Vec<u8>> {
         let row = t.bytes() / t.dims[1] as usize;
         let stored = self.read(t, first * row, rows * row)?;
-        Ok(if t.typ == BF16 && w == Weights::Q8 { crate::gguf::rows_to_q8_0(t, rows, stored) } else { stored.to_vec() })
+        Ok(if w == Weights::Q8 && t.typ != Q8_0 { gguf::rows_to_q8_0(t, rows, stored) } else { stored.to_vec() })
     }
 
     /// A small matrix into its place, its rows in the kernels' order for the turning (`head::side_by_side`).
@@ -194,11 +196,22 @@ pub fn open(model: &Path, g: &Gguf, how: Opening) -> io::Result<Glimmer> {
             let pieces = |most: usize| (1..most.div_ceil(PIECE_)).rev().map(|n| n * PIECE_).filter(|&n| n >= 2 * PIECE_);
             let helds: Vec<usize> = how.held.map_or_else(|| [ctx].into_iter().chain(pieces(ctx)).filter(|&held| held >= LEAST.min(ctx)).collect(), |held| vec![held.next_multiple_of(PIECE_).max(2 * PIECE_)]);
             let asides = how.aside.map_or(0..=shape.blocks.len(), |n| n..=n);
-            asides
-                .flat_map(|aside| helds.iter().map(move |&held| (held, aside)))
-                .map(|(held, aside)| sized(held, aside))
-                .find(|s| room(s, false) + how.left + spared(s.aside == 0 && s.held > LEAST) <= free as usize)
-                .ok_or_else(|| io::Error::other(format!("the graphics card has {:.1} GB free: too little for this model, even with its matrices in RAM", free as f64 / 1e9)))?
+            let fitting = |free: u64| {
+                asides
+                    .clone()
+                    .flat_map(|aside| helds.iter().map(move |&held| (held, aside)))
+                    .map(|(held, aside)| sized(held, aside))
+                    .find(|s| room(s, false) + how.left + spared(s.aside == 0 && s.held > LEAST) <= free as usize)
+                    .ok_or_else(|| io::Error::other(format!("the graphics card has {:.1} GB free: too little for this model, even with its matrices in RAM", free as f64 / 1e9)))
+            };
+            let fits = fitting(free)?;
+            // What is free may be less than every count says: on an RX 7900 GRE beside 0.6 GB of other programs' 16.1 GB were free, and at 15.6 it gave no more.
+            // So where little would be left, as much is made first and given back at once, and where the card refuses some of it, what it gave is all there is.
+            let all = (room(&fits, false) + how.left) as u64;
+            match gpu.as_ref().filter(|_| how.room.is_none() && all + DOUBTED > free).map(|gpu| gpu.vram_holding(all + SPARE as u64, 0, 16 << 20)) {
+                Some(Err(Some((_, _, left)))) => fitting(all + SPARE as u64 - left)?,
+                _ => fits,
+            }
         }
         _ => sized(how.held.map_or(ctx, |held| held.next_multiple_of(PIECE_).max(2 * PIECE_)), how.aside.unwrap_or(0)),
     };
@@ -278,7 +291,11 @@ fn drafter(exec: &mut dyn Exec, files: &mut Files, head: Head, g: &Gguf, embed: 
     let mut masks = vec![0u8; 4 * head.width * head.rows];
     embed.rows(&vec![head.mask; head.rows], &mut masks)?;
     exec.write(Slice { buf: Buf::Noise, at: 0, bytes: masks.len() }, &masks);
-    let mut table = |name: &str| files.read(tensor(name), 0, tensor(name).bytes()).map(<[u8]>::to_vec);
+    let mut table = |name: &str| -> io::Result<Vec<u8>> {
+        let t = tensor(name);
+        let stored = files.read(t, 0, t.bytes())?;
+        Ok(if t.typ == BF16 { stored.to_vec() } else { gguf::remade(t.typ, BF16, t.dims[0] as usize, stored) })
+    };
     let pairs = Pairs { before: table(head::PAIRS[0])?, after: table(head::PAIRS[1])?, rank: head.rank, sums: head.sums(head::Matrix::Gate) };
     Ok(Drafter { turns: Turns::new(head.base), pairs, head, waiting: (0, 0) })
 }

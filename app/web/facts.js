@@ -27,7 +27,7 @@ export function engineState(state) {
 
 const GIB = 2 ** 30;
 /** The model's experts in all: by the mode that runs (the catalog, figures.js), else by the model the log names. */
-const expertsOf = state => (state.app?.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === state.app?.ran?.mode))?.fit?.experts ?? F.MODES[state.app?.ran?.mode]?.experts ?? F.expertsOf(state.status?.model);
+const expertsOf = state => (state.app?.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === (state.app?.ran?.like ?? state.app?.ran?.mode)))?.fit?.experts ?? F.MODES[state.app?.ran?.mode]?.experts ?? F.expertsOf(state.status?.model);
 
 /** The engine's memory as the panels draw it (ui/memory.js), in GB of 2^30 bytes as Windows' Task Manager counts them,
  *  so that the two agree. For VRAM and RAM each: the engine's part, the other programs' and the whole (the card's, this
@@ -73,7 +73,7 @@ export function pcParts(state) {
  *  the session, and the log's last word of trouble. Where the app owns the engine and none has been started, there are
  *  none; without the app (code.sh's chat window), the facts are the log's. */
 export function facts(state, now = Date.now()) {
-    const app = state.app, s = state.status ?? {}, ran = app?.ran, load = s.load ?? app?.load, held = memory(state)?.experts, whole = F.dense(ran?.mode ?? s.model); // whole: a model without experts, so without picks
+    const app = state.app, s = state.status ?? {}, ran = app?.ran, load = s.load ?? app?.load, held = memory(state)?.experts, goes = ran?.like ?? ran?.mode, whole = F.dense(goes ?? s.model); // whole: a model without experts, so without picks
     const rows = Object.fromEntries((s.rows ?? []).map(([name, value]) => [name, value]));
     if (app ? !ran : !s.ready && !rows.Memory) return []; // nothing started yet, or (code.sh's chat window) nothing loaded yet
     const running = ["waiting", "starting", "loading", "ready"].includes(app?.phase);
@@ -81,7 +81,7 @@ export function facts(state, now = Date.now()) {
     const up = running && app.phase !== "waiting" ? Math.round((now - app.since) / 1000) : 0;
     const many = (n, one, more) => `${number(n)} ${n === 1 ? one : more}`;
     const out = [];
-    if (ran?.own) out.push({ name: "Mode", text: `${ran.own.name}, a model of one's own, exact (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
+    if (ran?.own) out.push({ name: "Mode", text: `${ran.own.name}, a file of your own, exact, effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
     else if (ran) out.push({ name: "Mode", text: `${F.startOf(state.app, ran.mode) ? `${F.startOf(state.app, ran.mode).file}, ${F.startOf(state.app, ran.mode).mode.toLowerCase()}${s.counts?.fast ? `, faster reading${s.counts.short ? " and writing" : ""}` : ""}` : F.MODES[ran.mode]?.name ?? ran.mode} (${ran.mode}), effort ${state.effort}, a context of ${number(ran.context)}`, word: ran.mode });
     else if (rows.Mode || rows.Model) out.push({ name: "Mode", text: [rows.Model, rows.Mode].filter(Boolean).join(", ") });
     if (rows.Files) out.push({ name: "Files", text: rows.Files });
@@ -91,7 +91,7 @@ export function facts(state, now = Date.now()) {
     const pct = Math.round((100 * (s.used ?? 0)) / s.room);
     out.push({ name: "Context held", text: s.room ? `${number(s.used ?? 0)} of ${number(s.room)} tokens (${pct}%)` : "not known yet" });
     if (!whole) out.push(s.tiers ? { name: "Picks by tier", text: `VRAM ${s.tiers[0]}%, RAM ${s.tiers[1]}%, SSD ${s.tiers[2]}%`, tiers: s.tiers } : { name: "Picks by tier", text: s.counts?.requests ? "told once the next message is sent" : "no reply written yet" }); // the engine writes a reply's picks before its next prompt
-    out.push({ name: "Made room", text: [!F.exactAlone(ran?.mode) && many(notes("shed"), "shed", "sheds"), many(notes("compact"), "summary", "summaries")].filter(Boolean).join(", ") }); // a model of exact mode alone has no shed
+    out.push({ name: "Made room", text: [!F.exactAlone(goes) && many(notes("shed"), "shed", "sheds"), many(notes("compact"), "summary", "summaries")].filter(Boolean).join(", ") }); // a model of exact mode alone has no shed
     if (rows["Last reply"]) out.push({ name: "Last reply", text: rows["Last reply"] });
     if (rows.Session) out.push({ name: "Session", text: rows.Session + (rows.Kept ? `; ${rows.Kept}` : "") });
     if (s.note) out.push({ name: "The log says", text: s.note, said: true });

@@ -658,6 +658,23 @@ impl Experts {
         let rooms = if std::env::var("KEYHOLE_RAM_ROOMS").as_deref() == Ok("1") { Rooms::Own } else { Rooms::Largest };
         Ok(Experts { experts, per_token: used, cols, ff, act: Some(act), rooms, files: vec![first.file.clone()], places })
     }
+
+    /// Of each layer, the bytes of one of its experts as the file has it, and those that RAM sets aside for it where it keeps each at its own size;
+    /// and whether RAM does that for this file where it is asked to (`own_rooms`).
+    pub fn sizes(&self) -> (Vec<[usize; 2]>, bool) {
+        let bytes = |part: usize, place: &Place| {
+            let (rows, cols) = if part == 2 { (self.cols, self.ff) } else { (self.ff, self.cols) };
+            rows * match place.packing {
+                Packing::Plain(format) => format.row_bytes(cols),
+                Packing::Kq(kq) => kq.row_bytes(cols),
+            }
+        };
+        let of = |layer: &[Option<Place>; 3]| layer.iter().enumerate().filter_map(|(part, place)| Some(bytes(part, place.as_ref()?))).fold([0, 0], |[stored, room], b| [stored + b, room + room_of(b)]);
+        let each: Vec<[usize; 2]> = self.places.iter().map(of).collect();
+        let low = self.places.iter().flatten().flatten().any(|place| matches!(place.packing, Packing::Kq(kq) if !Kq::DENSE.contains(&kq)));
+        let own = low && each.iter().any(|e| e[1] != each[0][1]);
+        (each, own)
+    }
 }
 
 impl Store {

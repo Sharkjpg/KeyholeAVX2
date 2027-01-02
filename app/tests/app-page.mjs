@@ -130,7 +130,7 @@ try {
     assert.deepStrictEqual(await page.run(`[${PLACES}, document.querySelector(".place[aria-current=page]").textContent, document.querySelector(".top-state .state").textContent, document.querySelector(".top-state .lamp").className,
         document.body.classList.contains("no-side"), getComputedStyle(document.querySelector(".side")).display, [...document.querySelectorAll(".screen h2")].map(h => h.textContent), ${field("go-models")}.textContent,
         !!${field("start")}, !!${field("file")}, document.querySelectorAll(".screen-head .lede").length, document.querySelector(".pc-sum").textContent.replace(/\\d+ of \\d+/, "N of M").replace(/not fine: [^·]*·/, m => m.includes("the model files") ? "not fine: the model files ·" : m)]`),
-        [["Chat", "Engine", "Models", "Benchmark", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected", "Use own model"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model files · look again"]);
+        [["Chat", "Engine", "Models", "Benchmark", "Settings"], "Engine", "Not running", "lamp idle", true, "none", ["No models detected"], "Go to Models", false, false, 0, "This PC: N of M fine; not fine: the model files · look again"]);
     assert.deepStrictEqual(await page.run(contrast(NONE)), []);
     await shot("1-start-none-dark");
     await look("light");
@@ -667,16 +667,18 @@ try {
     fs.linkSync(path.join(ud, "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"), path.join(swift, "Swift-Qwen4-35B-A3B-IQ4_XS-00002-of-00002.gguf"));
     await page.run(clickText(".place", "Models"));
     await lookAgain();
-    // The models' screen: no word of the drive over the models; a tab a model in the catalog's order (a model that uses
-    // another's extras by that one's name and what sets it apart), with a mark on the tab of each model that has a file here.
+    // The models' screen: no word of the drive over the models; a tab a family of models in the catalog's order, and under it its kinds (the model itself,
+    // and those that use its extras, by what sets each apart), with a mark on the tab of each that has a file here.
     const looked = `[...document.querySelectorAll(".pc-sum .link")].some(b => b.textContent.startsWith("look again"))`;
     // One model is shown at a time, and one file or extra of it in the panel: a tab, then a row or an extra's button.
-    const family = async id => { await page.run(`document.querySelector("[data-name='family-${id}']").click()`); await page.until(`document.querySelector("[data-name='family-${id}']").getAttribute("aria-pressed") === "true"`, `the model ${id}`); };
+    const tab = async name => { await page.run(`document.querySelector("[data-name='${name}']").click()`); await page.until(`document.querySelector("[data-name='${name}']").getAttribute("aria-pressed") === "true"`, name); };
+    const family = async id => { await tab(`family-${id.replace(/^(qwen4-35b|muse-glimmer)-.+/, "$1")}`); if (await page.run(`!!document.querySelector("[data-name='kind-${id}']")`)) await tab(`kind-${id}`); };
     const shown = async id => { await page.run(`(document.querySelector("[data-name='file-${id}']") ?? document.querySelector("[data-name='part-${id}']")).click()`); await page.until(`document.querySelector("[data-panel='${id}']")`, `the panel of ${id}`); };
     const SHOWN = `[document.querySelectorAll(".model tr.file").length, [...document.querySelectorAll(".model tr.file.here b")].map(b => b.textContent), [...document.querySelectorAll(".part.here b")].map(b => b.textContent)]`;
-    await page.until(`document.querySelectorAll(".family").length === 7 && document.querySelector("[data-name='family-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
-    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".screen .notice")].filter(n => !n.closest(".model")).length, [...document.querySelectorAll(".family")].map(b => [b.title.split(":")[0], b.firstChild.textContent, !!b.querySelector(".check-sign")])]`),
-        [0, [["Qwen4-35B-A3B", "Qwen4", true], ["Qwen4-35B-A3B-GSQ-RCO", "Qwen4 GSQ-RCO", false], ["Qwen4-35B-A3B-Uncensored", "Qwen4 Uncensored", false], ["Swift-Qwen4-35B-A3B", "Qwen4 Swift", true], ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", true], ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Nano", false], ["Muse-Glimmer-1.5-30B", "Muse Glimmer 1.5", false]]]);
+    await page.until(`document.querySelectorAll(".family").length === 4 && document.querySelector("[data-name='kind-qwen4-35b-swift'] .check-sign") && ${looked}`, "the models' screen");
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".screen .notice")].filter(n => !n.closest(".model")).length, ...[".family", ".kind"].map(tabs => [...document.querySelectorAll(tabs)].map(b => [b.title.split(":")[0], b.firstChild.textContent, !!b.querySelector(".check-sign")]))]`),
+        [0, [["Qwen4-35B-A3B", "Qwen4", true], ["Muse-Glimmer-1.5-30B", "Muse Glimmer 1.5", false], ["NemoChonk-Nano-95B-A7B-Preview", "NemoChonk-Nano", false], ["Qwen3.8-Flash-Next", "Qwen3.8-Flash-Next", true]],
+            [["Qwen4-35B-A3B", "Original", true], ["Qwen4-35B-A3B-GSQ-RCO", "GSQ-RCO", false], ["Qwen4-35B-A3B-Uncensored", "Uncensored", false], ["Swift-Qwen4-35B-A3B", "Swift", true]]]);
     // The model shown is the first with a file here: a row a file, under its name within the model, and its file here in
     // the panel under its whole name, with what can be done to it. The picks are files that fit this PC.
     assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name='family-qwen4-35b']").getAttribute("aria-pressed"), ${SHOWN}, document.querySelector(".file-panel h2").textContent, [...document.querySelectorAll(".file-panel .file-tools .btn")].map(b => b.textContent),
@@ -740,8 +742,38 @@ try {
         assert.ok((await words(".file-panel .file-said")).endsWith("mmproj-F16.gguf is not the mmproj-F16.gguf expected (its SHA-256 differs), so it was not used: start the download to fetch it"), await words(".file-panel .file-said"));
         assert.strictEqual(await words("[data-name=models-found]"), "Already on this PC, in the Hugging Face cache: Qwen4-35B-A3B-UD-Q4_K_M. No download needed. Use it");
         await page.run(`(() => { const real = window.fetch; window.fetch = (at, o) => String(at).endsWith("/api/app/pick") ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify({ folder: empty }))}, { status: 200 })) : real(at, o); document.querySelector("[data-name=import-models]").click(); setTimeout(() => (window.fetch = real), 500); })()`);
-        await page.until(`document.querySelector("[data-name=import-told]")`, "what the folder has");
-        assert.strictEqual(await words("[data-name=import-told]"), `None of the files listed here is in ${fs.realpathSync.native(empty)}. Keyhole runs these files alone, byte for byte: another build of the same model, or another size of it, is not one of them.`);
+        await page.until(`/^No file/.test(document.querySelector("[data-name=import-told]")?.textContent)`, "what the folder has");
+        assert.strictEqual(await words("[data-name=import-told]"), `No file of a model that Keyhole runs is in ${fs.realpathSync.native(empty)}.`);
+        // A file there of a model that Keyhole runs and that is not in the list is offered; added, it has a tab beside the families, and its panel leads to the Start
+        // page with it chosen: the same card, with what it would be started with. Taken off the list there, it is gone from both, and the file stays.
+        const theirs = path.join(empty, "Muse-Glimmer-1.5-30B-RP-Q4_K_M.gguf");
+        sparse(empty, { "Muse-Glimmer-1.5-30B-RP-Q4_K_M.gguf": 11.14e9 });
+        { const f = fs.openSync(theirs, "r+"); fs.writeSync(f, "muse"); fs.closeSync(f); }
+        await page.run(`(() => { const real = window.fetch; window.fetch = (at, o) => String(at).endsWith("/api/app/pick") ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify({ folder: empty }))}, { status: 200 })) : real(at, o); document.querySelector("[data-name=import-models]").click(); setTimeout(() => (window.fetch = real), 500); })()`);
+        await page.until(`document.querySelector("[data-name=add-offered]")`, "the file offered");
+        assert.strictEqual(await words("[data-name=models-offered]"), `In ${fs.realpathSync.native(empty)}, and not in the list: Muse-Glimmer-1.5-30B-RP-Q4_K_M. Add itNot now`);
+        await page.run(`document.querySelector("[data-name=add-offered]").click()`);
+        await page.until(`document.querySelector(".file-panel [data-name=own-start]") && !document.querySelector("[data-name=models-offered]")`, "the file added, and shown");
+        assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=family-own]").getAttribute("aria-pressed"), [...document.querySelectorAll(".mfiles tbody tr")].map(r => [...r.children].map(c => c.textContent)), document.querySelector(".file-panel h2").textContent, document.querySelectorAll(".parts-strip, .model-pick, .kind").length]`),
+            ["true", [["Muse-Glimmer-1.5-30B-RP-Q4_K_MMuse-Glimmer-1.5-30B", "11 GB", await page.run(`document.querySelector(".mfiles .file-fit").textContent`), "here"]], "Muse-Glimmer-1.5-30B-RP-Q4_K_M", 0]);
+        await page.run(`document.querySelector(".file-panel [data-name=own-start]").click()`);
+        await page.until(`document.querySelector("[data-name=own-change]")`, "the Start page with it");
+        assert.deepStrictEqual(await page.run(`[document.querySelector("[data-name=file]").selectedOptions[0].textContent, document.querySelector("[data-name=file]").selectedOptions[0].parentElement.label, [...document.querySelector("[data-name=file]").options].at(-1).textContent,
+            document.querySelector(".file-facts").textContent, document.querySelector(".own-beside").textContent, document.querySelectorAll(".spread").length, document.querySelector("[data-name=start]").disabled, [...document.querySelectorAll("[data-name^=effort-]")].map(b => b.textContent)]`),
+            ["Muse-Glimmer-1.5-30B-RP-Q4_K_M", "Your own files", "Add a file of your own…", "11 GB · Muse-Glimmer-1.5-30B · IQ3_XXS and Q4_K", "draft model none found · vision file none found · Change…", 1, false, ["low", "medium", "high", "xhigh"]]);
+        await page.run(`document.querySelector("[data-name=own-change]").click()`);
+        await page.until(`document.querySelector("[data-name=own-delete]")`, "the fold of its files");
+        assert.deepStrictEqual(await page.run(contrast([".own-beside", ".own .field-row > span", ".own-at", ".own button"])), []);
+        await page.run(`document.querySelector("[data-name=own-delete]").click()`);
+        await page.until(`![...document.querySelector("[data-name=file]").options].some(o => o.value.startsWith("own:"))`, "the list without it");
+        assert.ok(fs.existsSync(theirs));
+        fs.rmSync(theirs);
+        await pick("file", "Qwen3.8-Flash-Next-IQ4_NL"); // the start that was chosen before, for what follows
+        await page.until(CHOSEN, "its modes");
+        await pick("mode", "qwen");
+        await page.run(clickText(".place", "Models"));
+        await page.until(`document.querySelector(".family") && !document.querySelector("[data-name=family-own]")`, "the Models screen without the tab");
+        await family("qwen4-35b");
         await page.run(`document.querySelector("[data-name=cancel-mmproj-F16]")?.click()`);
         fs.rmSync(hub, { recursive: true });
         for (const [name, was] of Object.entries(were)) if (was === undefined) delete process.env[name]; else process.env[name] = was;
@@ -749,11 +781,12 @@ try {
         await page.until(`!${FOUND}`, "the line to go");
         await family("nemochonk");
     }
-    // NemoChonk-Nano's six files: a row each with the score that its makers give it, and a panel with a Download.
+    // NemoChonk-Nano's ten files: a row each with the score that its makers give it, where they do, and a panel with a Download.
     await shown("NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL");
     assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".model tr.file")].map(r => [r.className, r.querySelector(".file-pick b").textContent, r.querySelector(".file-size").textContent, r.querySelector(".file-near").textContent, r.querySelector(".file-do").textContent]),
         document.querySelectorAll(".model tr.file .btn, .file-panel .btn").length, document.querySelector(".file-panel .file-state").textContent, [...document.querySelectorAll(".panel-facts dt")].map(t => t.textContent), document.querySelector(".model-about").textContent.startsWith("A preview by Mistral and NVIDIA: 95 billion weights")]`),
-        [[["file chosen", "UD-Q4_K_XL", "53 GB", "as released", "Download"], ["file", "GSQ-RCO-IQ3_XXS", "37 GB", "99.8%", "Download"], ["file", "GSQ-RCO-IQ3_S", "40 GB", "99.9%", "Download"], ["file", "GSQ-RCO-IQ2_S", "34 GB", "98.7%", "Download"], ["file", "GSQ-RCO-IQ2_XS", "31 GB", "95.0%", "Download"], ["file", "GSQ-RCO-IQ2_XXS", "28 GB", "95.8%", "Download"]], 7, "Download", ["Size on disk", "To download", "Score kept", "Speed", "Packing", "Start word", "From"], true]);
+        [[["file chosen", "UD-Q4_K_XL", "53 GB", "as released", "Download"], ["file", "GSQ-RCO-IQ3_XXS", "37 GB", "99.8%", "Download"], ["file", "GSQ-RCO-IQ3_S", "40 GB", "99.9%", "Download"], ["file", "GSQ-RCO-IQ2_S", "34 GB", "98.7%", "Download"], ["file", "GSQ-RCO-IQ2_XS", "31 GB", "95.0%", "Download"], ["file", "GSQ-RCO-IQ2_XXS", "28 GB", "95.8%", "Download"],
+            ["file", "UD-Q3_K_XL", "50 GB", "none given", "Download"], ["file", "UD-IQ3_XXS", "41 GB", "none given", "Download"], ["file", "UD-Q2_K_XL", "38 GB", "none given", "Download"], ["file", "UD-IQ2_XXS", "27 GB", "none given", "Download"]], 11, "Download", ["Size on disk", "To download", "Score kept", "Speed", "Packing", "Start word", "From"], true]);
     await family("qwen4-35b");
     const stateOf = async id => { await shown(id); return page.run(`document.querySelector(".file-panel .file-state").textContent`); };
     assert.deepStrictEqual([await stateOf("mtp-Qwen4-35B-A3B-Q4_0"), await stateOf("Qwen4-35B-A3B-Q8_0-experts-IQ4_NL"), await page.run(`[document.querySelector("[data-name='sort-near']").textContent, ...["Qwen4-35B-A3B-Q8_0-experts-IQ4_NL", "Qwen4-35B-A3B-Q8_0", "Qwen4-35B-A3B-UD-IQ4_XS"].map(id => document.querySelector("[data-file='" + id + "'] .file-do").textContent)]`)],
@@ -782,8 +815,18 @@ try {
     await page.run(`${field("cancel-Qwen4-35B-A3B-UD-Q5_K_M")}.click()`);
     await page.until(`${field("download-Qwen4-35B-A3B-UD-Q5_K_M")}`, "the download cancelled");
     assert.strictEqual(fs.existsSync(part), false);
+    // A file whole here in its earlier release, whose second part the newer one kept: no download stopped there, so the row says what it is and the panel offers the
+    // newer release, not to go on.
+    const XL = "Qwen4-35B-A3B-UD-Q4_K_XL", releasedBefore = ITEMS.find(i => i.id === XL).shards.map(s => [s.name, s.older?.[0].size ?? s.size]);
+    sparse(ud, Object.fromEntries(releasedBefore));
+    await lookAgain();
+    await shown(XL);
+    await page.until(`document.querySelector(".file-panel .file-state")?.textContent.startsWith("an earlier release")`, "the earlier release said");
+    assert.deepStrictEqual(await page.run(`[[...document.querySelectorAll(".file-panel .file-state .btn")].map(b => b.textContent), document.querySelector("[data-file='${XL}'] .file-do").textContent]`), [["Update"], "an earlier release"]);
+    for (const [name] of releasedBefore) fs.rmSync(path.join(ud, name));
+    await lookAgain();
     // Every part of the screen drawn, a file that reads the drive in the panel: each text against its ground, in both looks.
-    const MODELS = [".screen h1", ".lede", ".models-folder", ".models-folder .path", ".models-pc", ".pick-kind", ".pick-name", ".pick-says", ".family", ".family .count", ".model-about", ".only", ".files-count", ".mfiles thead th", ".col-sort",
+    const MODELS = [".screen h1", ".lede", ".models-folder", ".models-folder .path", ".models-pc", ".pick-kind", ".pick-name", ".pick-says", ".family", ".family .count", ".kind", ".kind .count", ".model-about", ".only", ".files-count", ".mfiles thead th", ".col-sort",
         ".file-pick b", ".file-size", ".near .num", ".near-words", ".ram-words span", ".file-brief", ".model .btn", ".fit", ".tag", ".panel-kind", ".file-panel h2", ".file-state", ".panel-fit .line", ".panel-fit .line .num", ".panel-fit .note",
         ".panel-facts dt", ".panel-facts dd", ".file-quant code", ".model-extras", ".model-extras .btn", ".part", ".part .num", ".screen h2", ".check b", ".check .says"];
     await shown("Qwen4-35B-A3B-Q8_0");

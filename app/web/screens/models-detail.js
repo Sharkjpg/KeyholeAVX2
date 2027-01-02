@@ -10,7 +10,7 @@ import { bar, distance, packing, scored } from "./models-shared.js";
 import { isWhole, wholeBlock } from "./whole.js";
 
 /** Where a file's experts are on this PC, by app/fit.mjs's reckoning. */
-function fitBlock(entry, f) {
+export function fitBlock(entry, f) {
     if (!f || f.fits == null) return null;
     const experts = entry.fit?.experts ?? 0, drive = f.fits ? 0 : f.drive, how = f.seen != null ? "at this PC's last start of this file" : "at a load, reckoned for this PC";
     const line = (what, says) => el("span", { class: "line" }, el("span", {}, what), el("span", { class: "num" }, says));
@@ -42,7 +42,8 @@ export function panel(app, m, entry, extra, parts) {
             fetch && fact("To download", fetch),
             !extra && scored(entry) && fact("Score kept", entry.fit.released ? "its experts are as the makers released them; the makers of the smaller files give none for it" : `${entry.fit.score.toFixed(1)}% of the full model's, by its makers' own tests; not measured by Keyhole`),
             !extra && entry.fit?.head && entry.fit.tps && fact("Speed", `${entry.fit.tps} tok/s written on the reference PC (16 GB card, 32 GB of RAM)`),
-            !extra && !scored(entry) && !isWhole(entry.fit) && (d && !d.own ? fact("From BF16", `KLD ${d.is.toFixed(4)}, its publisher's own (llama.cpp, WikiText-2)`)
+            !extra && !scored(entry) && entry.kind === "nemo" && !entry.own && fact("Score kept", "its makers give none"),
+            !extra && !scored(entry) && entry.kind !== "nemo" && (d || !isWhole(entry.fit)) && (d && !d.own ? fact("From BF16", `KLD ${d.is.toFixed(4)}, its publisher's own (llama.cpp, WikiText-2)`)
                 : fact("From the 8-bit file", !d ? "not measured" : d.is === 0 ? "it is the 8-bit file" : `KL ${d.is.toFixed(4)} on a code reply`)),
             !extra && entry.quant && fact("Packing", el("span", { class: "file-quant" }, packing(entry.quant))),
             !extra && entry.modes?.length > 0 && fact(entry.modes.length === 1 ? "Start word" : "Start words", el("span", { class: "num" }, entry.modes.map(mode => mode.word).join(", "))),

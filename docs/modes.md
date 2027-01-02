@@ -46,9 +46,14 @@ replies are used: code after a 1,354-token code prompt, and prose after a 46-tok
 | `qwen-exact` | the same | exact, with the head where its file is | yes |
 | `qwen-q8` (experimental) | Qwen3.8-Flash-Next, the 8-bit file | exact, without the head | yes, among the experimental files |
 | `nemochonk-q4kxl` | NemoChonk-Nano-95B-A7B, a preview by Mistral AI and NVIDIA, unsloth's UD-Q4_K_XL file | exact, the one mode it has; with the head where its file is given (`--head`) | yes |
-| `nemochonk-gsq-iq3xxs`, `-gsq-iq3s`, `-gsq-iq2s`, `-gsq-iq2xs`, `-gsq-iq2xxs` | the same model, ISTA-DASLab's GSQ-RCO files of 28 to 40 GB | exact, as `nemochonk-q4kxl`, with the same head | IQ3_XXS and IQ2_XXS; the other three have not been run, and are shown and not offered |
+| `nemochonk-gsq-iq3xxs`, `-gsq-iq3s`, `-gsq-iq2s`, `-gsq-iq2xs`, `-gsq-iq2xxs` | the same model, ISTA-DASLab's GSQ-RCO files of 28 to 40 GB | exact, as `nemochonk-q4kxl`, with the same head | yes |
+| `nemochonk-q3kxl`, `-iq3xxs`, `-q2kxl`, `-iq2xxs` | the same model, unsloth's files under 4 bits, 27 to 50 GB | the same | yes |
+| `nemochonk-unc`, `-unc-iq2s`, `-unc-iq2xxs`, `-unc-q4kxl` | NemoChonk-Nano-95B-A7B-Uncensored: Abiray's GSQ-RCO-IQ3_XXS and IQ2_S, Kujirachan's UD-IQ2_XXS and UD-Q4_K_XL, 27 to 53 GB | the same, with the original's head and vision file | yes |
 | `muse-glimmer-gsq-iq3xxs` | Muse Glimmer 1.5 30B, a model by Meta without experts, ISTA-DASLab's GSQ-RCO-IQ3_XXS file (13 GB) | exact, the one mode it has; with its draft model where that file is | yes |
 | `muse-glimmer-gsq-iq2xs` | the same model, the IQ2_XS file (11 GB), for cards of 12 and 8 GB | the same | yes |
+| `muse-glimmer-int4`, `-q5km`, `-q8` | the same model in larger files: Meta's own 4-bit file (16 GB), unsloth's UD-Q5_K_M (19 GB) and Q8_0 (30 GB), for cards of 20 to 32 GB | the same, with the draft model of the first | yes |
+| `muse-glimmer-unc`, `-unc-iq2m`, `-unc-q4km` | Muse-Glimmer-1.5-30B-Uncensored, AtomicChat's files IQ3_XXS, IQ2_M and Q4_K_M (11, 10 and 17 GB) | the same, with the original's draft model and vision file | yes |
+| `muse-glimmer-unc-gsq` | the GSQ-RCO-IQ3_XXS file of the original with the refusals taken out, by Kujirachan (13 GB) | the same | yes |
 | `qwen-lean` (experimental) | the 4-bit file, two attention projections in 4 bits | never waiting, 16-bit keys and values | no: `chat.sh` only |
 | `qwen-fixed8` (experimental) | the 4-bit file, its always-used tensors from the 8-bit file | never waiting | no: `chat.sh` only |
 

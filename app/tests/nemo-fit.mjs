@@ -69,7 +69,7 @@ for (const [at, want] of [
     [pc(16, 32), { begin: X3, fastest: X2, nearest: X3, smallest: X2 }], [pc(24, 32), { begin: X3, fastest: X2, nearest: "GSQ-RCO-IQ3_S", smallest: X2 }], [pc(8, 48), { begin: X3, fastest: X2, nearest: "GSQ-RCO-IQ3_S", smallest: X2 }],
     [pc(16, 64), { begin: X3, fastest: X2, nearest: UD, smallest: X2 }], [pc(8, 32), { begin: X2, nearer: X3 }], [pc(12, 32), { begin: X2, fastest: X2, nearest: X2, smallest: X2, nearer: X3 }],
     [pc(16, 16), { begin: X2, least: [X2, "GSQ-RCO-IQ2_S", X3] }], [shared(32), { begin: X2, least: [X2, "GSQ-RCO-IQ2_S", X3] }], [shared(64), { begin: X3, fastest: X2, nearest: UD, smallest: X2 }], [pc(4, 32), {}],
-]) assert.deepStrictEqual(picked(at), { begin: null, fastest: null, nearest: null, smallest: null, nearer: null, least: [], keeps: want.begin === X3, ...want }, `${Math.round(at.gpu.bytes / GIB)} GB beside ${Math.round(at.ram / GIB)} GB`);
+]) assert.deepStrictEqual(picked(at), { begin: null, fastest: null, nearest: null, smallest: null, nearer: null, least: [], keeps: want.begin === X3, scored: true, ...want }, `${Math.round(at.gpu.bytes / GIB)} GB beside ${Math.round(at.ram / GIB)} GB`);
 assert.ok(!ALL.some(f => !f.fit.tps && Object.values(picked(pc(16, 64))).flat().includes(name(f.id))));
 // Where the one to begin with keeps less than 99% and no nearer one loads, nothing says that it keeps them.
 const alone = picked(pc(10.6, 32), 262144);
@@ -77,10 +77,13 @@ assert.deepStrictEqual([alone.begin, alone.nearer, alone.keeps], [X2, null, fals
 // At a context that no file loads at, the one for the auto context is still named; a PC not read has no pick.
 assert.deepStrictEqual([picked(pc(8, 32), 262144).begin, name(picked(pc(8, 32), 262144).auto), picked(null).begin], [null, X2, null]);
 // Once each has a speed the fastest is told too, and it is not the one to begin with where it keeps less of the score.
-const timed = ALL.map(f => ({ ...f, fit: { ...f.fit, tps: f.fit.tps ?? 150 } })), byFile = fits(pc(16, 32)).byFile, p = picksOf(timed, byFile);
-assert.deepStrictEqual([name(p.fastest), name(p.begin)], [X2, X3]);
-// Every file says in a line which PC it is for, has a nearness, and is reckoned at each context that the Start page offers.
-for (const f of ALL) assert.ok(f.says.length > 20 && f.says.length < 70 && nearnessOf(f) >= 90 && f.fit.head.experts === 512, f.id);
+const timed = model => ALL.filter(f => f.model === model).map(f => ({ ...f, fit: { ...f.fit, tps: f.fit.tps ?? 250 - f.fit.mean / 3e4 } })), on = (model, at) => picksOf(timed(model), fits(at).byFile), p = on("nemochonk", pc(16, 32));
+assert.deepStrictEqual([name(p.fastest), name(p.begin)], [X2, X3]); // unsloth's smallest is smaller and faster, but its makers give no score of it
+// The uncensored copies, whose makers give none either: the largest that VRAM and RAM hold, or nearly.
+const free = at => { const q = on("nemochonk-unc", at); return [q.begin, q.fastest, ...q.least, q.keeps, q.scored].map(id => (typeof id === "string" ? id.replace("NemoChonk-Nano-95B-A7B-Uncensored-", "") : id)); }, [C3, C2] = ["GSQ-RCO-IQ3_XXS", "UD-IQ2_XXS"];
+assert.deepStrictEqual([[16, 32], [8, 32], [16, 64], [16, 16], [4, 32]].map(([card, ram]) => free(pc(card, ram))), [[C3, C2, false, false], [C2, null, false, false], ["UD-Q4_K_XL", C2, true, false], [C2, null, C2, "GSQ-RCO-IQ2_S", C3, false, false], [null, null, false, false]]);
+// Every file says in a line which PC it is for, has a nearness where its makers give a score, and is reckoned at each context that the Start page offers.
+for (const f of ALL) assert.ok(f.says.length > 20 && f.says.length < 70 && (nearnessOf(f) >= 90 || !f.fit.score) && f.fit.head.experts === 512, f.id);
 assert.strictEqual(fitsAt(pc(8, 32), [262144])[262144][NAME + X2].short, vramShort(of(X2), pc(8, 32), 262144));
 // Qwen4-35B-A3B's tags and figures know nothing of all this.
 assert.deepStrictEqual([fits(pc(16, 32)).fastest, fits(pc(16, 32)).nearest], ["Qwen4-35B-A3B-UD-IQ4_XS", "Qwen4-35B-A3B-UD-Q5_K_M"]);

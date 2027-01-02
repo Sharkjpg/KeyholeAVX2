@@ -483,8 +483,8 @@ setInterval(() => {}, 1000);
         try {
             await third.look();
             assert.deepStrictEqual([third.of(catalog[0].shards[0]), third.closed().map(c => [c.by, c.todo])], [null, [["Lemonade's folder", process.platform === "win32" ? "" : "sudo usermod -aG lemonade $USER"]]]);
-            assert.deepStrictEqual(await third.name(mine), { ids: ["n"], cut: false });
-            assert.deepStrictEqual(await third.name(models), { ids: [], cut: false });
+            assert.deepStrictEqual(await third.name(mine), { ids: ["n"], cut: false, others: [] });
+            assert.deepStrictEqual(await third.name(models), { ids: [], cut: false, others: [] });
         } finally { fs.promises.opendir = opendir; }
         assert.deepStrictEqual(third.of(catalog[1].shards[0]), { file: path.join(mine, "deep", "deeper", "B.GGUF"), by: mine, dir: mine });
         fs.rmSync(mine, { recursive: true });

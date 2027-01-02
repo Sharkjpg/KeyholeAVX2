@@ -286,11 +286,12 @@ if (process.argv[2] === "serve") {
     if (stop) setInterval(() => { if (existsSync(stop)) { console.error("the engine stops as asked, in 0 ms: nothing of the GPU's was left waiting"); process.exit(0); } }, 50);
 }
 
-// Run as `inspect MODEL [--ple FILE] [--mtp default|FILE | --no-mtp] [--vision FILE] --json`, it stands in for the
+// Run as `inspect MODEL [--ple FILE] [--mtp default|FILE | --no-mtp] [--vision default|FILE] --json`, it stands in for the
 // engine's check of a model of one's own (engine/src/cli/inspect.rs) in app/tests/own.mjs: one JSON object of the
-// engine's form, and status 1 where a start would stop. A model file whose text begins with "flash" is Flash-Next's,
-// any other Qwen4-35B-A3B's; one that begins with "no-table" has no n-gram table unless --ple gives one, and "not gguf"
-// is none. FAKE_INSPECT_MS: how long it takes.
+// engine's form, and status 1 where a start would stop. A model file whose text begins with "flash" is Flash-Next's, with "muse"
+// Muse Glimmer's, with "llama" of a model that the engine does not run, any other Qwen4-35B-A3B's; one that begins with "no-table" has no n-gram table unless --ple gives one, and "not gguf"
+// is none. `default` finds a drafting head (mtp-*), a draft model (dflash-*) or a vision file (mmproj*) as the engine does: in the model's folder, then in
+// those of KEYHOLE_MODELS, one whose text begins with "head", "draft" or "eyes". FAKE_INSPECT_MS: how long it takes.
 // The engine's `run` of a prompt file, for "Measure this PC" (app/bench.mjs, app/tests/bench.mjs, app-page.mjs): the lines
 // the real engine's run prints that the app reads, for a prompt of the file's tokens (4 bytes each), --tokens written and
 // --batch: a line of its load's on stderr as it begins, its line "loaded in" once loaded, and the rest at its end. With KEYHOLE_PROGRESS=1 it
@@ -481,13 +482,26 @@ if (process.argv[2] === "inspect") {
     const model = args[0], text = await headOf(model), name = model.split(/[\\/]/).pop().replace(/\.gguf$/, "");
     const tuned = await tuneFile();
     if (text.startsWith("not gguf")) { console.log(JSON.stringify({ ok: false, file: model, name, errors: [`${model}: it is not a GGUF file`], warnings: [] })); process.exit(1); }
+    if (text.startsWith("llama")) { console.log(JSON.stringify({ ok: false, file: model, name, architecture: "llama", errors: ["this engine serves qwen4exp, nemochonk and muse-glimmer models, and this file is of llama"], warnings: [] })); process.exit(1); }
+    const muse = text.startsWith("muse"), path = await import("node:path"), dir = path.dirname(model), all = process.env.KEYHOLE_MODELS;
+    const folders = [dir, ...(all && fs.existsSync(all) ? fs.readdirSync(all, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => path.join(all, d.name)).filter(d => d !== dir) : [])];
+    /** The first file whose name begins with `named` and whose text with `is`. */
+    const beside = async (named, is) => { for (const f of folders.flatMap(d => fs.readdirSync(d).filter(f => f.startsWith(named) && f.endsWith(".gguf")).map(f => path.join(d, f)))) if ((await headOf(f)).startsWith(is)) return f; return null; };
     const ple = flag("--ple") ? { status: "from --ple", file: flag("--ple"), type: "IQ4_NL" } : text.startsWith("no-table") ? { status: "missing" } : { status: "in the model's file", file: model, type: "Q8_0" };
-    const asked = args.includes("--no-mtp") ? "off" : flag("--mtp") === "default" ? "default" : flag("--mtp") ? "custom" : "none";
-    const mtp = { mode: asked, file: asked === "custom" ? flag("--mtp") : null, type: asked === "custom" ? "Q4_0" : null, own_layer: false, refused: asked === "default" ? [{ file: model, why: "its head is Q4_K, where the head's kernels read Q4_0 or Q8_0" }] : [] };
+    const asked = args.includes("--no-mtp") ? "off" : flag("--mtp") === "default" ? "default" : flag("--mtp") ? "custom" : "none", found = asked === "default" ? await beside(muse ? "dflash-" : "mtp-", muse ? "draft" : "head") : null;
+    const mtp = { mode: asked, file: asked === "custom" ? flag("--mtp") : found, type: asked === "custom" || found ? "Q4_0" : null, own_layer: false, refused: asked === "default" && !found ? [{ file: model, why: "its head is Q4_K, where the head's kernels read Q4_0 or Q8_0" }] : [] };
+    const sees = flag("--vision") && (flag("--vision") === "default" ? { mode: "default", file: await beside("mmproj", "eyes") } : { mode: "custom", file: flag("--vision") });
+    const vision = sees && { ...sees, fits: !!sees.file, refused: [] };
+    if (muse) {
+        console.log(JSON.stringify({ ok: true, file: model, name, architecture: "muse-glimmer", general_name: name, types: { F32: 313, IQ3_XXS: 160, Q4_K: 80 }, gb: 11.14, packed: ["IQ3_XXS", "Q4_K"], shape: { width: 6656, layers: 52 }, family: "Muse-Glimmer-1.5-30B",
+            vram: { blocks: Array(52).fill(200e6), output: 590e6 }, repacked_q8_0: [], mtp, ...(vision && { vision }), errors: [], warnings: [] }));
+        process.exit(0);
+    }
     const errors = ple.status === "missing" ? [`${model} has no per_layer_token_embd.weight, the model's n-gram (engram, PLE) table: give it with --ple FILE`] : [];
     const repacked = [{ tensors: "attn_q.weight", count: 1, from: ["Q4_K"] }, { tensors: "attn_q.weight", count: 1, from: ["Q6_K"] }];
-    console.log(JSON.stringify({ ok: !errors.length, file: model, name, architecture: "qwen4exp", general_name: name, types: { Q4_K: 2 }, gb: 0.01, shape: { width: 2048, layers: 40, experts: 256, used: 8 },
-        family: text.startsWith("flash") ? "Qwen3.8-Flash-Next" : "Qwen4-35B-A3B", ple, repacked_q8_0: repacked, mtp, ...(flag("--vision") && { vision: { file: flag("--vision"), fits: true } }),
+    console.log(JSON.stringify({ ok: !errors.length, file: model, name, architecture: "qwen4exp", general_name: name, types: { Q4_K: 2 }, gb: 0.01, packed: ["IQ4_XS", "Q4_K"], shape: { width: 2048, layers: 40, experts: 256, used: 8 },
+        ...(!text.startsWith("flash") && { vram: { experts: 10240, sizes: [[1703936, 1716224, 40]], rooms: false, beside: 2113e6 } }),
+        family: text.startsWith("flash") ? "Qwen3.8-Flash-Next" : "Qwen4-35B-A3B", ple, repacked_q8_0: repacked, mtp, ...(vision && { vision }),
         tune: tuneState(tuned, !text.startsWith("flash")), tune_entry: text.startsWith("flash") ? null : tuned.entry, tune_covers: !text.startsWith("flash"), errors,
         warnings: ["repacked in Q8_0 as they load, 2 tensors the engine has no product for in their file's packing there: 2 attn_q.weight (Q4_K, Q6_K)",
             ...(/^tune: /.test(tuneLine(tuned, !text.startsWith("flash"))) ? [tuneLine(tuned, !text.startsWith("flash"))] : [])] }));

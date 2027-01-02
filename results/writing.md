@@ -3070,6 +3070,17 @@ The kernel's log had no ring timeout in any run with the queue. Khronos' validat
 queue may not have. Not run: another card, another version of Mesa, a long session, and memory short enough for the driver to move
 buffers out of VRAM.
 
+**Under Windows** (2027-01-02), where the engine has had the copy engine all along, the same change costs nothing. On an RX 7900 GRE (driver 32.0.32031.5009), the engine without it and with it in turn, 1,500 tokens of the code reply each, tokens a second:
+
+| File | Without | With |
+|---|---|---|
+| Qwen4-35B-A3B UD-IQ4_XS, 6,162 experts in VRAM | 264.92, 273.74, 274.11, 274.09 | 272.45, 270.10, 274.20, 244.31 |
+| NemoChonk-Nano GSQ-RCO-IQ3_XXS, 4,832 experts in VRAM | 162.44, 161.28, 161.43 | 162.64, 162.45, 164.12 |
+
+Each file's text is the same with both. (Other work was on the PC during the run at 244.31.) The gates of UD-IQ4_XS, UD-Q5_K_M, UD-IQ4_XS's long piece and NemoChonk-Nano's IQ3_XXS print their hashes with the copy engine and with `KEYHOLE_DMA=0`.
+The commands: `KEYHOLE_TIMES=1 KEYHOLE_SPARE_GB=0.6 KEYHOLE_BAR=0 KEYHOLE_HEAD_LIST=65536 KEYHOLE_TABLE=1 KEYHOLE_HALVES=0 KEYHOLE_WARM=share KEYHOLE_DEEP=0.9 KEYHOLE_FEW=1 $E run $MUX $C4/warm-wiki-1200.bin $F/qwen-code-prompt.bin --tokens 1500 --ctx 32768 --vram-gb 10.5 --ram-gb 14 --head $HEAD4Q --draft 8`,
+and `KEYHOLE_SPARE_GB=0.6 $E run $MG-IQ3_XXS.gguf $F/nemo-warm-1200.bin $F/nemo-code-prompt.bin --tokens 1500 --ctx 32768 --vram-gb 13 --ram-gb 20 --head $HN`.
+
 ## A served token against the benchmark's: where the difference goes
 
 ### The draw

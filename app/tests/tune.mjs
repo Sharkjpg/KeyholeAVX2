@@ -213,14 +213,14 @@ try {
     await post("/api/app/stop");
     await until(s => s.app.phase === "idle", "the engine stopped");
 
-    // 9. A file of one's own, wherever it is: no account and no tune before its check has said that it is Qwen4-35B-A3B's; then both, by its word, with its own
-    // path and name; no more account once it is deleted from the list.
-    const mine = path.join(box.work, "mine.gguf");
+    // 9. A file of one's own, wherever it is: once the engine has said that it is Qwen4-35B-A3B's an account and a tune, by its word, with its own
+    // path and name; no more account once it is off the list.
+    const mine = path.join(box.work, "My-Qwen4.gguf");
     fs.linkSync(path.join(box.repo, "models", "Qwen4-35B-A3B-UD-GGUF", `${IQ4}-00001-of-00002.gguf`), mine);
-    const saved = await post("/api/app/own-save", { own: { name: "My-Qwen4", model: mine, mtp: "off" } }), { id } = saved, own = `own:${id}`;
-    assert.equal(saved.status, 200, saved.error);
-    assert.deepEqual(await post("/api/app/tune", { word: own }), { status: 409, error: "My-Qwen4 is not Qwen4-35B-A3B's by its last check, or its file is not there" });
-    assert.equal((await post("/api/app/own-check", { id })).check.family, "Qwen4-35B-A3B");
+    const added = await post("/api/app/own-add", { file: mine }), own = added.word;
+    assert.equal(added.status, 200, added.error);
+    await until(s => s.app.settings.own.length === 1, "the own file on the list");
+    assert.equal((await post("/api/app/own-save", { own: { ...state.app.settings.own[0], mtp: "off" } })).status, 200);
     await until(s => !!s.app.tune.files[own], "the own file's account");
     assert.ok(state.app.bench.files.some(f => f.word === own && f.own), "on the tab's list");
     assert.equal((await post("/api/app/tune", { word: own })).status, 200);
@@ -228,7 +228,7 @@ try {
     [j, asked] = [job(), seenTunes().at(-1)];
     assert.deepEqual([j.file, j.name, asked.tune[0], asked.tune.includes("--name"), asked.tune.at(-1)], [own, "My-Qwen4", mine, false, "--json"]);
     assert.match(j.report.text, /, My-Qwen4 \(a file of one's own\)/);
-    assert.equal((await post("/api/app/own-delete", { id })).status, 200);
+    assert.equal((await post("/api/app/own-delete", { id: state.app.settings.own[0].id })).status, 200);
     await until(s => !s.app.tune.files[own], "its account gone with it");
     console.log("ok: each file's account, refusals, a tune, a re-check, a verdict judged twice, one without the shapes that gave other bits, a stop, a failure, a tune while the engine runs (stopped and started again), Forget, a driver update, a file of one's own");
 } finally {

@@ -1,13 +1,13 @@
 //! Small made-up models of this architecture as files, for the tests: seven blocks with every kind of part, two stages of
 //! twelve experts of which a token picks three, random weights in the packings of the 4-bit file (Q8_0, MXFP4 and F32), and
 //! four dimensions stored for every tensor, as llama.cpp stores them. Their shape is `Shape::small`. Others have a packing for each matrix
-//! and each stage's experts (`mixed`).
+//! and each stage's experts (`mixed`), or what else other makers' files have (`write_others`).
 //!
 //! The names and sizes stand here a second time, written out as numbers: what `shape` says of a file is held against them.
 //! They are those of the lab's small models (lab/nemochonk.py, `tiny`), whose random numbers are others.
 
 use super::shape::{EMBEDDING, OUTPUT, PACKED, Shape};
-use crate::gguf::{BF16, F32, MXFP4, Q8_0};
+use crate::gguf::{self, BF16, F16, F32, MXFP4, Q8_0};
 use crate::kquants::Kq;
 use crate::nemo_kernels::products::made::blocks;
 use crate::nemo_kernels::testing::numbers;
@@ -29,7 +29,27 @@ fn typ_of(name: &str, usual: u32, cols: u64) -> u32 {
         (MXFP4, _) => [Kq::Iq2xs, Kq::Iq3s, Kq::Iq1s, Kq::Iq2xs, Kq::Iq2xxs][block % 5].typ(),
         (Q8_0, EMBEDDING | "ssm_alpha.weight" | "ssm_beta.weight" | "indexer.attn_k.weight" | "indexer.attn_q_b.weight") => BF16,
         (Q8_0, OUTPUT) => Kq::Iq4xs.typ(),
-        (Q8_0, "attn_q.weight" | "attn_k.weight" | "attn_v.weight" | "attn_gate.weight" | "attn_output.weight" | "ffn_up_shexp.weight" | "ffn_down_shexp.weight") if cols % 256 == 0 => PACKED[turn % PACKED.len()].typ(),
+        (Q8_0, "attn_q.weight" | "attn_k.weight" | "attn_v.weight" | "attn_gate.weight" | "attn_output.weight" | "ffn_up_shexp.weight" | "ffn_down_shexp.weight") if cols % 256 == 0 => PACKED[turn % 9].typ(),
+        _ => usual,
+    }
+}
+
+/// What other makers' files have where the 4-bit one and ISTA-DASLab's do not: experts in Q3_K and Q2_K, matrices in Q5_K and Q6_K, a table of the vocabulary in
+/// Q6_K, and the small tensors, F32 in both, in 16 bits or packed too.
+fn typ_of_others(name: &str, usual: u32) -> u32 {
+    let last = name.rsplit_once("blk.").map_or(name, |(_, rest)| rest.split_once('.').unwrap().1);
+    let block: usize = name.strip_prefix("blk.").map_or(0, |rest| rest.split('.').next().unwrap().parse().unwrap());
+    match (usual, last) {
+        (MXFP4, "ffn_up_exps.weight") => [Kq::Q3k, Kq::Q2k, Kq::Q4k][block % 3].typ(),
+        (MXFP4, _) => [Kq::Q2k, Kq::Iq4xs, Kq::Q3k][block % 3].typ(),
+        (Q8_0, EMBEDDING) => Kq::Q6k.typ(),
+        (Q8_0, OUTPUT) => Kq::Q5k.typ(),
+        (Q8_0, "attn_k.weight" | "ffn_up.weight" | "ffn_up_shexp.weight" | "ffn_latent_down.weight") => Kq::Q6k.typ(),
+        (Q8_0, "attn_v.weight" | "ffn_down.weight" | "ffn_down_shexp.weight" | "ffn_latent_up.weight") => Kq::Q5k.typ(),
+        (F32, "indexer.proj.weight") => Kq::Q3k.typ(),
+        (F32, "ffn_gate_inp.weight") => Q8_0,
+        (F32, _) if last.contains("norm") || last.starts_with("ssm") => F16,
+        (F32, _) if last.contains("hc_") => BF16,
         _ => usual,
     }
 }
@@ -48,33 +68,63 @@ pub fn write(path: &Path, top: usize, seed: u64) {
 
 /// The same with keys, values and indexer keys of 256 numbers in the place of 32: a text's rows are eight times as long.
 pub fn write_wide(path: &Path, top: usize, seed: u64) {
-    Made { tensors: vec![], seed: seed * 1000, key: 256, mixed: false }.model(path, 64, top);
+    Made { tensors: vec![], seed: seed * 1000, key: 256, mixed: None }.model(path, 64, top);
 }
 
 /// The same with a vocabulary of `vocab` tokens, a multiple of 32. The file names none of them.
 pub fn write_of(path: &Path, vocab: u64, top: usize, seed: u64) {
-    Made { tensors: vec![], seed: seed * 1000, key: 32, mixed: false }.model(path, vocab, top);
+    Made { tensors: vec![], seed: seed * 1000, key: 32, mixed: None }.model(path, vocab, top);
 }
 
 /// The models of `write` and, with `wide`, of `write_wide`, in the packings that `mixed` gives them.
 pub fn write_mixed(path: &Path, wide: bool, top: usize, seed: u64) {
-    Made { tensors: vec![], seed: seed * 1000, key: if wide { 256 } else { 32 }, mixed: true }.model(path, 64, top);
+    Made { tensors: vec![], seed: seed * 1000, key: if wide { 256 } else { 32 }, mixed: Some(Mixed::Ours) }.model(path, 64, top);
 }
 
 /// The drafting head of such a model: a file in the 4-bit one's packings, whose embedding and output matrix are near the model's.
 pub fn write_mixed_head(path: &Path, wide: bool, top: usize, seed: u64) {
-    Made { tensors: vec![], seed: seed * 1000, key: if wide { 256 } else { 32 }, mixed: true }.head(path, 64, top);
+    Made { tensors: vec![], seed: seed * 1000, key: if wide { 256 } else { 32 }, mixed: Some(Mixed::Ours) }.head(path, 64, top);
+}
+
+/// A model in the packings of `typ_of_others`, with a drafting block behind the model's own; and with `plain` the same one without that block and with its small
+/// tensors in F32, each number as the other file's packing has it.
+pub fn write_others(path: &Path, top: usize, seed: u64, plain: bool) {
+    let mut made = Made { tensors: vec![], seed: seed * 1000, key: 32, mixed: Some(Mixed::Others) };
+    made.tables(64);
+    made.blocks();
+    if plain {
+        for (_, dims, typ, bytes) in made.tensors.iter_mut().filter(|t| typ_of_others(&t.0, F32) == t.2) {
+            let mut v = vec![0.0; dims.iter().product::<u64>() as usize];
+            gguf::dequantize(*typ, bytes, &mut v);
+            (*typ, *bytes) = (F32, v.iter().flat_map(|v| v.to_le_bytes()).collect());
+        }
+        return made.file(path, top, &KINDS, &[]);
+    }
+    made.drafting();
+    made.file(path, top, &[&KINDS[..], &["*E"]].concat(), &[("nemochonk.nextn_predict_layers", V::U32(1))]);
+}
+
+/// The drafting head of `write_others`' model.
+pub fn write_others_head(path: &Path, top: usize, seed: u64) {
+    Made { tensors: vec![], seed: seed * 1000, key: 32, mixed: Some(Mixed::Others) }.head(path, 64, top);
 }
 
 /// The drafting head of the model that `write_of` makes with the same numbers: its embedding and output matrix, and one block more, an
 /// attention with experts on one plain residual.
 pub fn write_head(path: &Path, vocab: u64, top: usize, seed: u64) {
-    Made { tensors: vec![], seed: seed * 1000, key: 32, mixed: false }.head(path, vocab, top);
+    Made { tensors: vec![], seed: seed * 1000, key: 32, mixed: None }.head(path, vocab, top);
 }
 
 /// The drafting head of the model that `write_wide` makes.
 pub fn write_wide_head(path: &Path, top: usize, seed: u64) {
-    Made { tensors: vec![], seed: seed * 1000, key: 256, mixed: false }.head(path, 64, top);
+    Made { tensors: vec![], seed: seed * 1000, key: 256, mixed: None }.head(path, 64, top);
+}
+
+/// Whose packings a file's tensors are in, where not in the 4-bit file's: `typ_of`'s or `typ_of_others`'.
+#[derive(Clone, Copy, PartialEq)]
+enum Mixed {
+    Ours,
+    Others,
 }
 
 struct Made {
@@ -82,36 +132,47 @@ struct Made {
     seed: u64,
     /// Numbers of a key.
     key: u64,
-    /// Whether the matrices and experts are in `typ_of`'s packings.
-    mixed: bool,
+    mixed: Option<Mixed>,
 }
 
 impl Made {
     fn model(mut self, path: &Path, vocab: u64, top: usize) {
-        // Gains near these keep the numbers of a pass near 1, the logits a few units apart and the hidden values partly cut off.
+        self.tables(vocab);
+        self.blocks();
+        self.file(path, top, &KINDS, &[]);
+    }
+
+    /// The embedding and the output matrix. Gains near these keep the numbers of a pass near 1, the logits a few units apart and the hidden values partly cut off.
+    fn tables(&mut self, vocab: u64) {
         self.matrix("token_embd.weight", Q8_0, &[256, vocab], 16.0);
         self.matrix("output.weight", Q8_0, &[256, vocab], 2.0);
+    }
+
+    fn blocks(&mut self) {
         self.norm("output_norm", 256, None);
         self.floats("hc_head_read.weight", &[3], &[0.78, 0.055, 0.52]);
         for (b, kind) in KINDS.iter().enumerate() {
             self.block(&format!("blk.{b}."), kind);
         }
-        self.file(path, top, &KINDS, &[]);
     }
 
     fn head(mut self, path: &Path, vocab: u64, top: usize) {
-        self.matrix("token_embd.weight", Q8_0, &[256, vocab], 16.0);
-        self.matrix("output.weight", Q8_0, &[256, vocab], 2.0);
-        if std::mem::replace(&mut self.mixed, false) {
+        self.tables(vocab);
+        if self.mixed.take().is_some() {
             self.tensors.iter_mut().for_each(|t| t.3 = in_q8(t.2, &t.3));
             self.tensors.iter_mut().for_each(|t| t.2 = Q8_0);
         }
+        self.drafting();
+        self.file(path, top, &[&KINDS[..], &["*E"]].concat(), &[("nemochonk.nextn_predict_layers", V::U32(1))]);
+    }
+
+    /// The block of a drafting head, behind the model's.
+    fn drafting(&mut self) {
         self.seed += 500;
         self.block("blk.7.", "*E");
-        self.tensors.retain(|t| !t.0.contains("hc_"));
+        self.tensors.retain(|t| !(t.0.starts_with("blk.7.") && t.0.contains("hc_")));
         self.matrix("blk.7.nextn.eh_proj.weight", Q8_0, &[512, 256], 1.0);
         ["enorm", "hnorm", "shared_head_norm"].iter().for_each(|name| self.norm(&format!("blk.7.nextn.{name}"), 256, None));
-        self.file(path, top, &[&KINDS[..], &["*E"]].concat(), &[("nemochonk.nextn_predict_layers", V::U32(1))]);
     }
 
     /// The tensors made so far as the file of a model of these blocks.
@@ -170,13 +231,25 @@ impl Made {
 
     fn floats(&mut self, name: &str, dims: &[u64], v: &[f32]) {
         assert_eq!(dims.iter().product::<u64>() as usize, v.len(), "{name}");
-        self.put(name, dims, F32, v.iter().flat_map(|v| v.to_le_bytes()).collect());
+        let typ = self.typ(name, F32, dims[0]);
+        let mut bytes = vec![0; gguf::row_bytes(typ, v.len())];
+        crate::lora::encode(typ, v, &mut bytes);
+        self.put(name, dims, typ, bytes);
+    }
+
+    /// The type that the file has this tensor in.
+    fn typ(&self, name: &str, usual: u32, cols: u64) -> u32 {
+        match self.mixed {
+            None => usual,
+            Some(Mixed::Ours) => typ_of(name, usual, cols),
+            Some(Mixed::Others) => typ_of_others(name, usual),
+        }
     }
 
     /// Random weights whose product with numbers near 1 comes out near `gain`.
     fn matrix(&mut self, name: &str, typ: u32, dims: &[u64], gain: f32) {
         let (count, size) = (dims.iter().product::<u64>() as usize, gain / (dims[0] as f32).sqrt());
-        let typ = if self.mixed { typ_of(name, typ, dims[0]) } else { typ };
+        let typ = self.typ(name, typ, dims[0]);
         if typ == BF16 {
             let v = self.random(count, size);
             return self.put(name, dims, typ, v.iter().flat_map(|v| ((v.to_bits() >> 16) as u16).to_le_bytes()).collect());
@@ -191,7 +264,7 @@ impl Made {
             let bytes = made(probe * size / is);
             return self.put(name, dims, typ, bytes);
         }
-        if typ == F32 {
+        if typ == F32 || typ == F16 {
             let v = self.random(count, size);
             return self.floats(name, dims, &v);
         }
@@ -307,16 +380,10 @@ impl Made {
     }
 }
 
-/// A table in one of the packings that `typ_of` gives one, brought to Q8_0: every number to the nearest of 255 steps of its 32's largest.
+/// A table in any packing brought to Q8_0: every number to the nearest of 255 steps of its 32's largest.
 fn in_q8(typ: u32, bytes: &[u8]) -> Vec<u8> {
-    let v: Vec<f32> = match PACKED.into_iter().find(|kq| kq.typ() == typ) {
-        Some(kq) => {
-            let mut v = vec![0.0; bytes.len() / kq.block_bytes() * 256];
-            kq.dequantize(bytes, &mut v);
-            v
-        }
-        None => bytes.chunks_exact(2).map(|half| f32::from_le_bytes([0, 0, half[0], half[1]])).collect(),
-    };
+    let mut v = vec![0.0; bytes.len() / gguf::row_bytes(typ, 256) * 256];
+    gguf::dequantize(typ, bytes, &mut v);
     let unit = |v: &[f32]| {
         let d = crate::lora::f16_bits(v.iter().fold(0f32, |most, v| most.max(v.abs())) / 127.0);
         let step = crate::cpu::q8_row(&[&d.to_le_bytes()[..], &[1; 32]].concat())[0];

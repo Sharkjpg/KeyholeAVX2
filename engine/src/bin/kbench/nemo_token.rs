@@ -86,7 +86,7 @@ fn matrix(random: &mut Random, pool: &Pool, weights: Weights, rows: usize, cols:
         }
         Weights::Bf16 => to.extend((0..rows * cols).flat_map(|_| ((random.float(0.5 * size, 1.5 * size, true).to_bits() >> 16) as u16).to_le_bytes())),
         Weights::F32 => to.extend(random.floats(4 * (rows * cols) as u64, 0.5 * size, 1.5 * size, true)),
-        Weights::Kq(kq) => panic!("{}: this benchmark's model has the packings of UD-Q4_K_XL alone", kq.name()),
+        Weights::Kq(_) | Weights::Old(_) => panic!("{weights}: this benchmark's model has the packings of UD-Q4_K_XL alone"),
     }
     to.resize(to.len().next_multiple_of(16), 0);
 }

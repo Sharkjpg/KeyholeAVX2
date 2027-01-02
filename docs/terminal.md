@@ -26,7 +26,8 @@ reads a second, as the Benchmark tab measured it on this PC, or else on the refe
 | `s` | the settings that a start of this file takes: ← and → change one, figures can be typed, `d` puts the default back |
 | `/` | searches the files and chats as you type; Esc ends it |
 | `a` | every file of the list, or the few again |
-| `p`, Delete | pauses a download; deletes a file, pressed twice |
+| `p`, Delete | pauses a download; deletes a file, pressed twice, or takes one of your own off the list, which leaves the file where it is |
+| `+` | adds a model file of your own ([app.md](app.md)) by its path, typed or pasted |
 | `q` | leaves |
 
 ## Chat

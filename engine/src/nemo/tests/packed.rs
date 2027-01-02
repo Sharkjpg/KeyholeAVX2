@@ -5,6 +5,7 @@ use super::head::{Pair, going_back, parts_of_runs, the_heads_drafts_are_written}
 use super::kept::{kept_and_taken_back, parked_and_taken_back};
 use super::*;
 use crate::kquant_kernels as kk;
+use crate::nemo::moves::Move;
 use crate::nemo::plan::Tensor;
 
 /// A small model, or with `wide` one of long rows, in a packing for each tensor, and the file of its drafting head.
@@ -114,6 +115,67 @@ fn one_text_in_any_packings() {
 fn one_text_in_any_packings_on_the_card() {
     if Gpu::of_a_test().is_some() {
         one_text("card-text", false);
+    }
+}
+
+/// An expert that leaves VRAM, comes back and leaves again before the processor has come to turn it is turned once at the prompt's end. Turned twice its numbers would be
+/// others, some of them none at all, for as long as it stays in memory: a chat ended so with "no score of the next token is a number" (issue 127).
+#[test]
+fn an_expert_that_left_vram_twice_is_turned_once() {
+    let small = mixed("twice", false, 6).small;
+    let mut nemo = small.open(how(&small, None, 5, 40), (64, 64, 0));
+    let (m, mut turned) = (nemo.shape.moe, 0);
+    for s in 0..3 {
+        let of = (s * m.experts) as u32..((s + 1) * m.experts) as u32;
+        let (mut down, mut up) = (of.clone().find(|&id| nemo.slot[id as usize] != NONE).unwrap(), of.clone().find(|&id| nemo.slot[id as usize] == NONE).unwrap());
+        assert!(nemo.store.holds(up));
+        for _ in 0..3 {
+            nemo.trade_now(&[Move { stage: s, slot: nemo.slot[down as usize], comes: Some(up), goes: Some(down) }]).unwrap();
+            (down, up) = (up, down);
+        }
+        nemo.cpu.turn_all(&m, &mut nemo.store);
+        turned += nemo.store.formed(up) as usize;
+    }
+    assert!(turned > 0 || !lines::takes(crate::lanes::Kind::Kq(Kq::Iq3s), m.latent), "no expert was turned at all");
+    placed(&mut nemo, &small.path);
+}
+
+/// A file with all that other makers' have: the text is that of the same numbers in F32 without the drafting block, whatever the cut and wherever the experts lie;
+/// and with a head beside it the drafts are written, its own block left out.
+fn others(name: &str, twin: bool) {
+    let dir = dir(&format!("nemo-others-{name}"));
+    let (head, plain) = (dir.join("head.gguf"), dir.join("plain"));
+    std::fs::create_dir_all(&plain).unwrap();
+    tiny::write_others(&dir.join("small.gguf"), 6, 6, false);
+    tiny::write_others(&plain.join("small.gguf"), 6, 6, true);
+    tiny::write_others_head(&head, 6, 6);
+    let (pair, plain) = (Pair { small: Small::of(dir), head }, Small::of(plain));
+    let small = &pair.small;
+    let (g, without) = (gguf::read(&small.path).unwrap(), gguf::read(&plain.path).unwrap());
+    let inside = g.tensors.keys().filter(|name| name.starts_with("blk.7.")).count();
+    assert!(inside > 20 && g.tensors.len() == without.tensors.len() + inside);
+    let text = tokens(1, 90);
+    let mut right = plain.open(how(&plain, None, 12, 40), (64, 64, 0));
+    let want = (read(&mut right, &text, 1), carried(&mut right));
+    says_something(&want.0);
+    for (slots, places, cut) in [(0, 40, 25), (3, 7, 1), (4, 14, 4), (12, 40, 90)] {
+        let mut nemo = small.open(Opening { twin, ..how(small, None, slots, places) }, (4, 8, 2));
+        let got = (read(&mut nemo, &text, cut), carried(&mut nemo));
+        assert!(got == want, "{slots} slots, {places} places, pieces of {cut}");
+        placed(&mut nemo, &small.path);
+    }
+    the_heads_drafts_are_written(&pair, Opening { twin, ..how(small, Some(&pair.head), 3, 12) }, false);
+}
+
+#[test]
+fn what_other_makers_files_have() {
+    others("twin", true);
+}
+
+#[test]
+fn what_other_makers_files_have_on_the_card() {
+    if Gpu::of_a_test().is_some() {
+        others("card", false);
     }
 }
 

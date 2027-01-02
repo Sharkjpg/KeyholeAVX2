@@ -8,7 +8,7 @@
 import { FILES, longest } from "./models/catalog.mjs";
 import { fitDense, heldAt, vramShort as denseShort } from "./fit/dense.mjs";
 import { fitNano, vramShort as nanoShort } from "./fit/nemochonk.mjs";
-import { BUDGET, CARD, CONTEXTS, GB, GIB, KV_SHARE, OTHERS, ramMost, reserve, sparing } from "./fit/pc.mjs";
+import { BUDGET, BUDGETED, CARD, CONTEXTS, GB, GIB, KV_SHARE, OTHERS, ramMost, reserve, sparing } from "./fit/pc.mjs";
 import { picksOf, picksWhole } from "./fit/picks.mjs";
 import { ramHolds, ramTakes } from "./web/figures.js";
 export { CONTEXTS, heldAt, ramMost, reserve, sparing };
@@ -86,39 +86,40 @@ export function fit(file, pc, ctx = 0, seen = null) {
     const keys = pooled ? Math.min(full, CACHE) * KV16 + Math.max(0, full - 262144) * BESIDE : full * kv, pool = pooled ? Math.max(full - CACHE, CACHE) * KV16 : 0;
     // An integrated GPU's memory is the PC's RAM: what the engine takes of it (every expert, the keys, and what the records'
     // card held beside its experts) is no longer there to lock.
-    const taken = pc.gpu?.integrated ? Math.min(card * BUDGET, f.experts * inCard + keys + CARD - f.vram * inCard) : 0;
-    const free = Math.floor((total - reserve(total) - taken) / GB), room = Math.max(8, Math.min(ramMost(total), free));
-    if (!card) return { ram: room, need: null, room, fits: null, more: Math.max(0, 8 - free), drive: null, context, vram: null, pool: Math.round(pool / GB * 100) / 100, lacks: null, rooms: false, loaded: null, full, seen: null };
+    const shares = !!pc.gpu?.integrated, taken = shares ? Math.min(card * BUDGET, f.experts * inCard + keys + CARD - f.vram * inCard) : 0;
+    // So a start there locks no more than what the experts its GPU lacks take, and not 8 GB at least: every GB that RAM holds twice is one that Windows
+    // lacks. On a PC of 32 GB with a Radeon 740M, whose GPU held 7,470 of UD-IQ2_XXS's experts, 11 GB were locked for the other 2,770, and the whole
+    // PC was slow (issue #128). `least`: what the load needs of RAM whatever the GPU holds, the old positions' keys and values past 131,072 (`pool`) and
+    // two layers' experts (a batch's layer and the next one's, read ahead: engine/src/qwen4/open.rs refuses less), and 1 GB more.
+    const least = shares ? Math.ceil((pool + ramTakes(f, (2 * f.experts) / layers, false)) / GB) + 1 : 8;
+    const free = Math.floor((total - reserve(total) - taken) / GB), room = Math.max(least, Math.min(ramMost(total), free));
+    if (!card) return { ram: room, need: null, room, fits: null, more: Math.max(0, least - free), drive: null, context, vram: null, pool: Math.round(pool / GB * 100) / 100, lacks: null, rooms: false, loaded: null, full, seen: null };
     // The experts a load holds in VRAM: this PC's own last load of the file at this context (`seen`: its count, and the
     // engine's own count of those that stay as the context fills, where it said one), else the records' count, moved by
-    // this card's bytes and by the VRAM this PC's other programs hold in place of the records' OTHERS (an integrated
-    // GPU's are the PC's RAM, whose reserve takes them).
-    const others = pc.gpu.integrated ? OTHERS : pc.gpu.others ?? OTHERS;
-    const beside = (card - CARD + OTHERS - others) / inCard, taking = Math.ceil(keys / inCard);
-    const loaded = seen?.vram ?? Math.max(0, Math.round(f.vram + beside));
+    // this card's bytes and by the VRAM this PC's other programs hold in place of the records' OTHERS. An integrated GPU's are the
+    // PC's RAM, whose reserve takes them; its bytes stand against the records' card's budget, and its count is of the experts that card had
+    // room for (`room`), where it held every one of the file: 6,162 and 3,826 reckoned for the 7,470 and 4,939 that the Radeon 740M held.
+    const others = shares ? OTHERS : pc.gpu.others ?? OTHERS;
+    const beside = shares ? (card - BUDGETED) / inCard : (card - CARD + OTHERS - others) / inCard, taking = Math.ceil(keys / inCard);
+    const most = Math.max(0, Math.round((shares ? f.room ?? f.vram : f.vram) + beside)), loaded = seen?.vram ?? most;
     // Whether VRAM holds every expert with the context full too: this PC's own load held them all and said of none that it
     // leaves (it says how many stay where some do), or, reckoned, the card has the room, by what the records' card had room
     // for (`room`) where that card held every expert of the file: its count is then the file's own 10,240, and the keys
     // taken from it made every card look too small for them.
     const whole = seen ? seen.vram >= f.experts && seen.stay == null : Math.round((f.room ?? f.vram) + beside) - taking >= f.experts;
-    const inVram = whole ? f.experts : seen?.stay ?? Math.max(0, loaded - taking), lacks = Math.max(0, f.experts - inVram);
+    const inVram = whole ? f.experts : seen?.stay ?? Math.min(f.experts, Math.max(0, loaded - taking)), lacks = Math.max(0, f.experts - inVram);
     // RAM holds the experts VRAM lacks in slots of the largest one's size. A file whose layers' experts differ (`sizes`)
     // can have each kept at its own size instead (KEYHOLE_RAM_ROOMS=1: `ramVars`), which takes up to a third less RAM
     // and a little time at each expert that enters: so only where whole slots do not fit this PC.
     const gbOf = bytes => Math.ceil(bytes / GB + 1); // and 1 GB more: the slots' pages, and a few experts more than a load's count
     const rooms = !!f.sizes && gbOf(ramTakes(f, lacks, false) + pool) > room, left = ramTakes(f, lacks, rooms) + pool, need = gbOf(left);
-    // An integrated GPU whose memory holds every expert, a full context's keys beside them: RAM's copies of experts would
-    // serve nothing, so a start asks only for what the load needs of RAM whatever VRAM holds, the old positions' keys and
-    // values past 131,072 (`pool`) and two layers' experts (a batch's layer and the next one's, read ahead:
-    // engine/src/qwen4/open.rs refuses less), and 1 GB more. Not run on such a PC: a figure too small is refused at the
-    // load in words (the engine's "RAM for N experts is too little"), not a crash.
-    const layer = f.experts / layers, all = pc.gpu?.integrated && whole;
-    const ram = all ? Math.min(room, Math.max(need, Math.ceil((pool + ramTakes(f, 2 * layer, rooms)) / GB) + 1)) : Math.max(8, Math.min(room, need));
+    // On an integrated GPU a figure too small is refused at the load in words (the engine's "RAM for N experts is too little"), not a crash.
+    const ram = Math.max(least, Math.min(room, need));
     // It fits where the RAM locked holds every expert VRAM lacks: the GB more that `need` asks for sets the RAM default
     // where this PC has the room, and is no part of whether the experts fit (UD-IQ2_XXS's 10,240 take 9.5 GB, and an
     // 8 GB laptop's 10 GB of room held them all, where `need` said 11 and the page "reads 1 GB from the drive").
     const over = left - ram * GB, fits = !f.drive && over <= 0;
-    return { ram, need, room, fits, more: Math.max(0, (all ? ram : 8) - free), drive: fits ? 0 : Math.max(1, Math.round(over / GB)),
+    return { ram, need, room, fits, more: Math.max(0, (shares ? ram : 8) - free), drive: fits ? 0 : Math.max(1, Math.round(over / GB)),
         context, vram: Math.round((card / GIB - 0.6) * 10) / 10, pool: Math.round(pool / GB * 100) / 100, lacks, rooms, loaded: whole ? f.experts : Math.min(loaded, f.experts), full, seen: seen ? seen.when ?? 0 : null };
 }
 
@@ -136,15 +137,15 @@ export const fitHere = (file, pc, ctx = 0, loads = null) => {
 /** A start's RAM as the engine's variables, for `file` at a context of `ctx` on this PC: KEYHOLE_RAM_GB, the one `env`
  *  holds (the settings', a flag's) else this PC's own default where there is one; and KEYHOLE_RAM_ROOMS=1 for a file
  *  whose layers' experts differ in size, where whole slots of that RAM do not hold the experts VRAM lacks: RAM then
- *  keeps each expert at its own size (engine/src/store.rs, `own_rooms`). One that `env` holds stays as it is. Of a file of one's own no record says
- *  what its experts take: `most` is the GB its family's starts ask for (engine/modes.mjs), and where this PC leaves less, that. 16 GB asked of a PC of 16
- *  left Windows nothing, and the engine ended for want of memory (issue #88). */
+ *  keeps each expert at its own size (engine/src/store.rs, `own_rooms`). One that `env` holds stays as it is. Of a file of one's own that the engine has not
+ *  said the sizes of (models/own.mjs), `most` is the GB its family's starts ask for (engine/modes.mjs), and where this PC leaves less, that. 16 GB asked of a
+ *  PC of 16 left Windows nothing, and the engine ended for want of memory (issue #88). */
 export function ramVars(file, pc, ctx, env = {}, loads = null, most = null) {
-    if (most != null && env.KEYHOLE_RAM_GB == null) {
+    if (dense(file)) return {}; // it has no experts for RAM, and takes the RAM of a long context by itself
+    if (most != null && !file?.fit && env.KEYHOLE_RAM_GB == null) {
         const room = pc?.ram ? Math.max(8, Math.min(ramMost(pc.ram), Math.floor((pc.ram - reserve(pc.ram)) / GB))) : most;
         return room < most ? { KEYHOLE_RAM_GB: String(room) } : {};
     }
-    if (dense(file)) return {}; // it has no experts for RAM, and takes the RAM of a long context by itself
     const auto = fitHere(file, pc, ctx, loads), gb = env.KEYHOLE_RAM_GB ?? auto.ram;
     const own = env.KEYHOLE_RAM_ROOMS == null && gb != null && !!file?.fit?.sizes && !keysAtOnce(file) && auto.lacks != null && ramHolds(file.fit, (+gb - auto.pool) * GB, false) < auto.lacks;
     return { ...(gb != null && { KEYHOLE_RAM_GB: String(gb) }), ...(own && { KEYHOLE_RAM_ROOMS: "1" }) };
@@ -177,25 +178,26 @@ export const fastest = (pc, ctx = 0, loads = null) => best(pc, ctx, f => f?.tps 
 export const nearest = (pc, ctx = 0, loads = null) => best(pc, ctx, f => f?.kl != null, (a, b) => a.kl - b.kl, loads);
 
 /** Every file's defaults at the context the settings name (0: auto), by its id, the two tags' files, and the files picked of a model that has
- *  picks of its own, by the model's id (`picks`: NemoChonk-Nano's and Muse Glimmer's, app/fit/picks.mjs): what the page is told. `loads`: this PC's own
+ *  picks of its own, by the model's id (`picks`: each of NemoChonk-Nano's and Muse Glimmer's kinds', app/fit/picks.mjs): what the page is told. `loads`: this PC's own
  *  (app.mjs), whose counts stand in for the reckoned ones. Where none loads at a context chosen, `auto` is the one to begin with at the auto one.
- *  A model without experts is reckoned at the context that a start of it would take in place of one that does not load here. */
-export const fits = (pc, ctx = 0, loads = null) => {
-    const byFile = Object.fromEntries(FILES.map(f => [f.id, fitHere(f, pc, dense(f) ? heldAt(f, pc, ctx) : ctx, loads)]));
-    return { byFile, fastest: pc ? fastest(pc, ctx, loads) : null, nearest: pc ? nearest(pc, ctx, loads) : null, picks: { nemochonk: nanoPicks(pc, ctx, loads, byFile), "muse-glimmer": picksWhole(MUSE, byFile) } };
+ *  A model without experts is reckoned at the context that a start of it would take in place of one that does not load here. `own`: the files of one's own,
+ *  as files of the catalog (models/own.mjs). */
+export const fits = (pc, ctx = 0, loads = null, own = []) => {
+    const byFile = Object.fromEntries([...FILES, ...own].map(f => [f.id, fitHere(f, pc, dense(f) && f.fit ? heldAt(f, pc, ctx) : ctx, loads)]));
+    return { byFile, fastest: pc ? fastest(pc, ctx, loads) : null, nearest: pc ? nearest(pc, ctx, loads) : null, picks: Object.fromEntries(Object.entries(PICKED).map(([id, { files, pick }]) => {
+        const picks = pick(files, byFile);
+        return [id, ctx && !picks.begin && pick === picksOf ? { ...picks, auto: beginOf(id, pc, 0, loads) } : picks];
+    })) };
 };
-const NANO = FILES.filter(nano), MUSE = FILES.filter(dense);
-function nanoPicks(pc, ctx, loads, byFile) {
-    const picks = picksOf(NANO, byFile);
-    return ctx && !picks.begin ? { ...picks, auto: beginNano(pc, 0, loads) } : picks;
-}
+/** The models that have picks of their own, by id, with their files and how they are picked: a family's kinds each have theirs. */
+const PICKED = Object.fromEntries(Object.entries(Object.groupBy(FILES.filter(f => nano(f) || dense(f)), f => f.model)).map(([id, files]) => [id, { files, pick: nano(files[0]) ? picksOf : picksWhole }]));
 /** The file to begin with on this PC of a model that has picks of its own, by its id, or null where none loads here or this PC is not read; with `among`, of
- *  the files with those ids alone (the ones on this PC): NemoChonk-Nano's, and either's by the model's id. */
+ *  the files with those ids alone (the ones on this PC). */
 export const beginNano = (pc, ctx = 0, loads = null, among = null) => beginOf("nemochonk", pc, ctx, loads, among);
 export function beginOf(model, pc, ctx = 0, loads = null, among = null) {
-    const [files, pick] = { nemochonk: [NANO, picksOf], "muse-glimmer": [MUSE, picksWhole] }[model];
+    const { files, pick } = PICKED[model];
     return pick(files.filter(f => !among || among.includes(f.id)), Object.fromEntries(files.map(f => [f.id, fitHere(f, pc, ctx, loads)]))).begin;
 }
 /** Every file's defaults at each of `contexts`, by context and id: the Start page's RAM row follows the context chosen
  *  there before it is started (the settings' context changes only at a start). */
-export const fitsAt = (pc, contexts, loads = null) => Object.fromEntries(contexts.map(n => [n, Object.fromEntries(FILES.map(f => [f.id, fitHere(f, pc, n, loads)]))]));
+export const fitsAt = (pc, contexts, loads = null, own = []) => Object.fromEntries(contexts.map(n => [n, Object.fromEntries([...FILES, ...own].map(f => [f.id, fitHere(f, pc, n, loads)]))]));

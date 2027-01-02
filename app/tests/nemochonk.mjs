@@ -33,7 +33,7 @@ try {
     // 1. The catalog's entry: the 4-bit file, of two parts and one mode, first of the model's six, and the drafting head and the vision file beside it. While it is being checked no start has its word, and
     // a download of it is refused.
     assert.deepStrictEqual([FILES.filter(f => f.model === file.model).length, file.modes, file.shards.length, bytes(file), longest(file, file.modes[0]), STARTS.some(s => s.word === WORD), WORDS.some(w => w.word === WORD)],
-        [6, [{ word: WORD, name: "Exact" }], 2, 53382844864, 262144, !file.checking, !file.checking]);
+        [10, [{ word: WORD, name: "Exact" }], 2, 53382844864, 262144, !file.checking, !file.checking]);
     assert.deepStrictEqual([more, ...[head, eyes].map(x => [x.kind, x.folder, x.repo, x.revision, bytes(x)])], [[], ...[["head", 3530492736], ["vision", 3375479264]].map(([kind, size]) => [kind, file.folder, file.repo, file.revision, size])]);
     if (file.checking) assert.throws(() => downloads({ folder: () => path.join(box.home, "none"), tell: () => {} }).start(file.id), /is being checked on the engine: not offered yet/);
 
@@ -82,16 +82,19 @@ try {
     const [drafting, seeing] = [["--head", head], ["--vision", eyes]].map(([flag, x]) => ` ${flag} ${there.replaceAll("\\", "/")}/${x.folder}/${x.shards[0].name}`);
     assert.deepStrictEqual(await Promise.all([asked({}), asked({ KEYHOLE_HEAD: "0" }), asked({ KEYHOLE_CTX: "262144" }), asked({ KEYHOLE_VISION: "0" })]), [drafting + seeing, seeing, drafting + seeing, drafting]);
 
-    // ISTA-DASLab's files of the same model: each its own word and one file, started as the 4-bit file is, with the model's own drafting head and vision file.
-    const gsq = FILES.filter(f => f.model === file.model && f !== file);
-    assert.deepStrictEqual(gsq.map(f => [f.kind, f.modes, f.shards.length, longest(f, f.modes[0]), f.fit.sizes.reduce((n, [, layers]) => n + layers, 0), f.fit.sizes[0][0] === f.fit.slot]),
-        ["iq3xxs", "iq3s", "iq2s", "iq2xs", "iq2xxs"].map(kind => ["nemo", [{ word: `nemochonk-gsq-${kind}`, name: "Exact" }], 1, 262144, 28, true]));
-    for (const f of gsq) {
+    // The other files, ISTA-DASLab's, unsloth's and the uncensored copies': each its own word and one file, started as the 4-bit file is, with the model's own drafting head and vision file.
+    const further = FILES.filter(f => f.kind === "nemo" && f !== file);
+    assert.deepStrictEqual(further.filter(f => f.fit.sizes).map(f => [f.modes, f.shards.length, longest(f, f.modes[0]), f.fit.sizes.reduce((n, [, layers]) => n + layers, 0), f.fit.sizes[0][0] === f.fit.slot]),
+        ["gsq-iq3xxs", "gsq-iq3s", "gsq-iq2s", "gsq-iq2xs", "gsq-iq2xxs", "q3kxl", "iq3xxs", "q2kxl", "iq2xxs", "unc", "unc-iq2s", "unc-iq2xxs"].map(kind => [[{ word: `nemochonk-${kind}`, name: "Exact" }], 1, 262144, 28, true]));
+    // `mean` and `slot` are of the same layers as `sizes`; the last uncensored file is the 4-bit file's twin.
+    for (const f of further.filter(f => f.fit.sizes)) assert.ok(f.fit.sizes.every(([bytes], i, all) => !i || bytes < all[i - 1][0]) && (f.fit.score || Math.abs(f.fit.sizes.reduce((n, [bytes, layers]) => n + bytes * layers, 0) / 28 - f.fit.mean - 8192) < 2), f.id);
+    assert.deepStrictEqual(further.at(-1).fit, Object.fromEntries(Object.entries(file.fit).filter(([key]) => key !== "tps")));
+    for (const f of further) {
         const word = f.modes[0].word, line = `models/${f.folder}/${f.shards[0].name} engine/fixtures/nemo-warm-1200.bin --ctx 32768 --ram-gb 24`;
         assert.deepStrictEqual([words(plan(word, {}, box.repo)), words(plan(word, {}, box.repo, [], () => true)), (await sh({ KEYHOLE_MODELS: none }, word))[0].split("\n")[0]], [line, `${line} --head ${HEAD} --vision ${EYES}`, `serve ${of(line)}`]);
         // RAM keeps each expert at its own size without being asked, so more of them than slots of the largest would.
         const at = { ram: 32 * GIB, gpu: { bytes: 16 * GIB } }, got = fit(f, at);
-        assert.deepStrictEqual([got.context, got.ram, got.rooms, ramVars(f, at, 131072), got.drive < fit(file, at).drive / 2], [131072, got.fits ? Math.min(21, got.need) : 21, true, { KEYHOLE_RAM_GB: String(got.ram) }, true], word);
+        assert.deepStrictEqual([got.context, got.ram, got.rooms, ramVars(f, at, 131072), got.drive < fit(file, at).drive], [131072, got.fits ? Math.min(21, got.need) : 21, !!f.fit.sizes, { KEYHOLE_RAM_GB: String(got.ram) }, !!f.fit.sizes], word);
     }
 
     // 5. What it takes, whose figures by PC are held to the engine's in nemo-fit.mjs: here what a load of this PC's own changes in them, and what a

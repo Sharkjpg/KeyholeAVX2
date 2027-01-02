@@ -326,7 +326,7 @@ its mode too: `Qwen4-35B-A3B-UD-IQ4_XS` and `qwen4-35b-iq4xs` are one. For a per
 them share may be left out (`UD-IQ4_XS`, `iq4xs`); a program does best to give the whole name. `nemochonk` alone is the file of NemoChonk-Nano, and `muse-glimmer` that of Muse Glimmer, that suits this PC's VRAM and RAM
 ([app.md](app.md#defaults-from-this-pc)), for `pull`, and for `serve` and `tune` the one of the model's files here that suits it best.
 
-`serve` and `tune` take **a model file of your own** too, by the name it has in the app under **Use own model**
+`serve` and `tune` take **a model file of your own** too, by the name it has in the app
 ([app.md](app.md)), where it is added and taken out. Its start is the app's: the engine looks at its files first, and what
 would stop its load is said. Such a name may be one of the list's as well, for the same file kept in another folder: it is
 the list's file where that is here, else yours. `pull` and `remove` do not take one: Keyhole neither downloads nor deletes it.

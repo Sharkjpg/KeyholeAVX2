@@ -28,14 +28,14 @@ export const away = (item, at) => moved(at.s, item) && !(at.auto[item.key] != nu
 /** How many settings, of those a reset of all puts back, are counted as changed. */
 export const changed = at => (at.app.schema ?? []).filter(item => away(item, at)).length;
 
-/** What the rows are drawn for: the settings, the start of the mode `word` (its file in the catalog), this PC's defaults
+/** What the rows are drawn for: the settings, the start of the mode `word` (its file in the catalog; `word` of the rows is the one that it goes by), this PC's defaults
  *  for that file (app/fit.mjs) by the setting they stand for when it is not set, the file's whole reckoning (`fitted`: the
  *  RAM that holds every expert, what this PC leaves), and the context the start takes: `ctx` where the Start page has
  *  chosen one not started yet, else the settings'. */
 export function scope(app, word, ctx = 0) {
     const file = (app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === word));
     const f = (ctx && app.fitsAt?.[ctx]?.[file?.id]) || app.fits?.byFile?.[file?.id] || {};
-    return { app, s: app.settings, word, auto: { ramGb: f.ram ?? null, vramGb: f.vram ?? null }, fitted: f, ctxNow: ctx || app.settings.context || f.context || 32768 };
+    return { app, s: app.settings, word: F.goesBy(app, word), auto: { ramGb: f.ram ?? null, vramGb: f.vram ?? null }, fitted: f, ctxNow: ctx || app.settings.context || f.context || 32768 };
 }
 /** Whether a start of the mode `word` takes the setting. */
 export const takes = (item, word) => !item.only || item.only.words.includes(word);
@@ -108,9 +108,9 @@ function ramShort(at) {
  *  results/long-context.md and results/glimmer.md: Flash-Next's, NemoChonk-Nano's, Muse Glimmer's, and Qwen4-35B-A3B's by the bits of its
  *  context's keys and values, 16 past 131,072 positions and 32 up to there), and what the ones kept take now. */
 function savedNote(at) {
-    const { chats = 0, bytes = 0 } = at.app.saved ?? {}, own = at.word === "own" && at.s.own?.find(p => p.id === at.s.ownId)?.family;
+    const { chats = 0, bytes = 0 } = at.app.saved ?? {};
     const of = id => (at.app.catalog ?? []).some(m => m.id === id && m.files.some(f => f.modes.some(x => x.word === at.word)));
-    const size = (own ? own === "Qwen3.8-Flash-Next" : of("flash-next")) ? "6" : of("nemochonk") ? "2.5" : of("muse-glimmer") ? "1.5" : at.ctxNow > 131072 ? "2.7" : "5";
+    const size = of("flash-next") ? "6" : of("nemochonk") ? "2.5" : of("muse-glimmer") ? "1.5" : at.ctxNow > 131072 ? "2.7" : "5";
     return el("p", { class: "setting-note plain", "data-name": "saved-note" }, `100,000 tokens ≈ ${size} GB on the drive.`,
         at.s.saved && ` Kept now: ${chats} chat${chats === 1 ? "" : "s"}, ${(bytes / 1e9).toFixed(1)} GB.`);
 }

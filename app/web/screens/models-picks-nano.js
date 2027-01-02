@@ -22,17 +22,19 @@ function none(m, by, full, auto, others) {
  *  a few words. Gives the band's parts under this PC's line. */
 export function nanoPicks(app, m, p, tile, fitWords) {
     const by = app.fits?.byFile ?? {}, entryOf = id => m.files.find(e => e.id === id);
+    // Files that no maker gives a score of, the uncensored copies', are picked by their size.
+    const scores = p.scored ? ` ${SCORES}` : "";
     const says = e => [gb(itemOf(app, e.id)?.size ?? 0), scoreWords(e), fitWords(by[e.id]), itemOf(app, e.id)?.here ? "on this PC" : ""].filter(Boolean).join(" · ");
     if (p.least.length) {
         const kinds = ["Least from the drive", "Nearer the full model", "Nearest of the three"], n = p.least.length;
-        return [el("p", { class: "picks-note" }, `No file of this model fits this PC whole. ${n > 1 ? `These ${many(n)} read` : "This one reads"} the least from the drive${n > 1 ? ", each nearer the full model than the one before" : ""}. ${SCORES}`),
+        return [el("p", { class: "picks-note" }, `No file of this model fits this PC whole. ${n > 1 ? `These ${many(n)} read` : "This one reads"} the least from the drive${n > 1 ? `, each ${scores ? "nearer the full model" : "larger"} than the one before` : ""}.${scores}`),
             el("div", { class: "model-picks" }, p.least.map((id, i) => tile(kinds[i], ["least", "nearer", "nearest"][i], entryOf(id), i ? "" : "warm", says(entryOf(id)))))];
     }
-    if (!p.begin) { const why = none(m, by, Object.values(by).find(f => f?.atOnce)?.full ?? 0, p.auto, Object.entries(by).some(([id, f]) => id.startsWith("Qwen4-35B-A3B-") && f?.fits != null && !(f.more > 0))); return why ? [el("p", { class: "picks-note", "data-name": "picks-none" }, why)] : []; }
+    if (!p.begin) { const why = none(m, by, m.files.map(e => by[e.id]).find(f => f?.atOnce)?.full ?? 0, p.auto, Object.entries(by).some(([id, f]) => id.startsWith("Qwen4-35B-A3B-") && f?.fits != null && !(f.more > 0))); return why ? [el("p", { class: "picks-note", "data-name": "picks-none" }, why)] : []; }
     const roles = [["begin", "Best for this PC", "good"], ["fastest", "Fastest here", "good"], ["nearest", "Nearest the full model", "good"], ["smallest", "Smallest", ""], ["nearer", "Nearer the full model, slower", "warm"]].filter(([key]) => p[key]);
     const ids = [...new Set(roles.map(([key]) => p[key]))];
     return [el("div", { class: "model-picks" }, ids.map(id => {
         const mine = roles.filter(([key]) => p[key] === id);
         return tile(mine.map(([, words], i) => (i ? words.replace(/^./, c => c.toLowerCase()) : words)).join(", "), mine[0][0], entryOf(id), mine[0][2], says(entryOf(id)));
-    })), el("p", { class: "picks-note" }, `${short(m, p.begin)}: ${p.keeps ? "the fastest here that keeps 99% of the full model's score" : "this PC's memory holds its experts, or nearly"}. ${SCORES}`)];
+    })), el("p", { class: "picks-note" }, `${short(m, p.begin)}: ${!scores ? "the largest whose experts this PC's memory holds, or nearly" : p.keeps ? "the fastest here that keeps 99% of the full model's score" : "this PC's memory holds its experts, or nearly"}.${scores}`)];
 }

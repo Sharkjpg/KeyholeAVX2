@@ -158,6 +158,7 @@ not compare. Other PCs that have run the engine: [limits.md](../docs/limits.md).
 | The same PC | 0.1.30, UD-IQ4_XS, the card's own tune | **181.1** | 4.38 | **756.7** | **853.2** | **928.4** | 6,338 | [issue #45](https://github.com/iTroy0/Keyhole/issues/45#issuecomment-8145701547) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.32, UD-IQ4_XS, the card's own tune | **85.6** | 4.38 | – | **335** | **380** | – | [issue #56](https://github.com/iTroy0/Keyhole/issues/56#issuecomment-8181797590) |
 | Radeon 740M, integrated in a Ryzen 5 220, 31 GB of RAM (the GPU up to 10 GB of it; driver 32.0.21032.4002) | 0.1.26, UD-Q2_K_XL, the card's own tune | **18.5** | 8.72 | **78.3** | **45.3** | **65.1** | 4,939 | [issue #37](https://github.com/iTroy0/Keyhole/issues/37) |
+| RX 7900 GRE 16 GB (driver 32.0.32029.2010), Ryzen 7 5700X3D, 32 GB of RAM, Windows 10 | 0.1.35, UD-IQ4_XS, the family's built-in shapes, read with Faster reading | **282.9** | 4.38 | **1,803.0** | **1,326.6** | **2,646.7** | 6,513 | [issue #124](https://github.com/iTroy0/Keyhole/issues/124) |
 
 The long read is the first 16,384 tokens of the README's long prompt (`engine/fixtures/qwen-long-16k.bin`: `p100k.bin`'s
 first 16,384, [archive/cards-history.md](archive/cards-history.md#the-engine-on-an-nvidia-card-an-rtx-4070-with-a-ryzen-7-9800x3d) says how that is made), read in the engine's own pieces of up to
@@ -406,6 +407,8 @@ Its two files in the same test on the reference PC, with the commands, are in [g
 
 | PC | Release, file | Writing, tok/s | Tokens a pass | The code prompt, tok/s | Pieces of 300, tok/s | A long read of 16,384, tok/s | Blocks in VRAM | Record |
 |---|---|---:|---:|---:|---:|---:|---:|---|
+| Radeon RX 9070 XT 16 GB (driver 32.0.32031.5009), Ryzen 7 5700X3D, 24 GB of RAM, Windows 11 | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **257.6** | 6.72 | **1,345.4** | **1,021.3** | **1,430.4** | 52 of 52 | [issue #129](https://github.com/iTroy0/Keyhole/issues/129) |
+| Radeon RX 9070 16 GB (driver 32.0.32031.5009), Ryzen 7 9700X, 32 GB of RAM, Windows 11 | 0.1.36, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **235.3** | 6.72 | **1,091.0** | **809.2** | **1,057.7** | 52 of 52 | [issue #117](https://github.com/iTroy0/Keyhole/issues/117) |
 | Radeon 780M, integrated in a Ryzen 7 8745H (driver 32.0.32031.5009), 48 GB of RAM (the GPU up to 30 GB of it), Windows 11 | 0.1.35, GSQ-RCO-IQ3_XXS, read and written with Faster reading | **26.8** | 6.12 | **166.9** | **132.1** | **172.9** | 52 of 52 | [issue #118](https://github.com/iTroy0/Keyhole/issues/118) |
 | Radeon Vega Frontier Edition 16 GB (driver 31.0.21927.6001), Core i5-9600K, 16 GB of RAM, Windows 10 | 0.1.35, GSQ-RCO-IQ3_XXS, prompts read in 8 bits | **26.4** | 4.61 | **61.0** | **60.0** | **57.8** | 52 of 52 | [issue #88](https://github.com/iTroy0/Keyhole/issues/88) |
 | RX 9070 XT 16 GB (Mesa 26.3.2), Ryzen 9 5900X, 31 GB of DDR4, Linux, 3.8 GB of VRAM held by other programs | 0.1.36, GSQ-RCO-IQ2_XS, read and written with Faster reading | **328.4** | 7.98 | **1,626.6** | **1,331.6** | **1,663.2** | 52 of 52 | [cards.md](cards.md#muse-glimmer-and-the-newer-16-bit-reads-on-an-rx-9070-xt-under-linux-2027-01-01) |
@@ -414,7 +417,10 @@ Its two files in the same test on the reference PC, with the commands, are in [g
 
 The RX 9070 XT's IQ3_XXS rows are of a card that the desktop left too little room: with all 52 blocks in VRAM, at a context of 8,192, it writes the same reply at 257 tok/s.
 
-The Radeon 780M takes 182 ms for a written run without the drafts, in which it reads the model's 13 GB once from the PC's RAM: some 70 GB a second, near all that such RAM gives. The Vega is limited by its chip ([why, and how it was before](glimmer.md#on-a-card-without-the-instruction-for-four-bytes)).
+On the RX 9000 cards the draft model's guesses are kept as often in both, 6.72 tokens a pass; without the draft model the RX 9070 XT wrote 52.5 tokens a second, a pass each. Without Faster reading the RX 9070 wrote the reply at 156.8
+(0.1.35, 5.02 tokens a pass).
+
+The Radeon 780M takes 182 ms for a written run without the drafts, in which it reads the model's 13 GB once from the PC's RAM: some 70 GB a second, near all that such RAM gives. So the smaller file is the faster one there: GSQ-RCO-IQ2_XS wrote at 37.7 on the same PC, with 7.83 tokens a pass. The Vega is limited by its chip ([why, and how it was before](glimmer.md#on-a-card-without-the-instruction-for-four-bytes)).
 
 ## How to repeat one
 

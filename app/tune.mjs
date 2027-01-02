@@ -10,12 +10,13 @@
 // a change of the settings. A file whose account could not be had has none: the page then says nothing of it.
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { ownOnes, ownWord } from "./bench.mjs";
+import { ownOnes } from "./bench.mjs";
 import { KEYHOLE, engineExe } from "./common.mjs";
 import { holder, take } from "./engine/rig.mjs";
 import { plan } from "./engine/modes.mjs";
 import { FILES, STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
+import { ownWord } from "./settings.mjs";
 import { onBattery, PLUG_IN } from "./tune/power.mjs";
 import { tuneReport } from "./tune/report.mjs";
 import { sweepStops, tuneArgs, tuneRun } from "./tune/run.mjs";
@@ -24,6 +25,8 @@ const refuse = (status, words) => Object.assign(new Error(words), { status });
 const UNDER_WAY = ["waiting", "running"];
 /** The files a tune may cover: Qwen4-35B-A3B's and its fine-tunes', and NemoChonk-Nano's (the engine says which it covers). */
 const CANDIDATES = FILES.filter(f => !f.checking && /Qwen4-35B-A3B|NemoChonk/.test(f.family) && STARTS.some(s => s.file.id === f.id));
+/** Those of one's own files that are of such a model by their last check. */
+const ownCovered = owns => ownOnes(owns, ["Qwen4-35B-A3B", "NemoChonk-Nano-95B-A7B"]);
 /** A file's first start: the word a tune of it is planned from. */
 const wordOf = file => STARTS.find(s => s.file.id === file.id).word;
 
@@ -55,7 +58,7 @@ export function inspectTune({ program, model, env, cwd }) {
 /** Tuning: `root` Keyhole's folder, `engine` the engine's command, `folder()` the models' folder, `vars(word)` a start's
  *  variables and flags as "Measure this PC" has them (a context of 32,768; { env, flags }), `env(vars)` the process's
  *  environment for them, `running()` whether an engine serves, `pc()` this PC's parts; `tell()` and `say(line)` as the
- *  app's; `owns()` the files of one's own (the settings' `own`), each known here by its word, "own:ID" (bench.mjs). */
+ *  app's; `owns()` the files of one's own (the settings' `own`), each known here by its word, "own:ID". */
 export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, owns = () => [], vars, env = v => ({ ...process.env, ...v }), running = () => false, pc = () => null, tell = () => {}, say = () => {} }) {
     // job: { word, file, name, check, state, since, step, card, said, verdict, done, error, report, abort }: `state` waiting (for
     // the engine to stop and the rig), running, done, stopped or error; `file` the file's id, or the word of one of one's own, and `name` its name; `step` the last progress event (searching or
@@ -71,7 +74,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, owns
         verdict: job.verdict, done: job.done, error: job.error, report: job.report, restart: job.restart, holder: job.holder } });
     /** The files here among those a tune may cover, each with what it is known by, its start's word and its model's path. */
     const here = () => [...CANDIDATES.filter(f => f.shards.every(s => present(folder(), f, s))).map(f => ({ id: f.id, word: wordOf(f), model: path.join(folder(), f.folder, f.shards[0].name) })),
-        ...ownOnes(owns()).map(p => ({ id: ownWord(p), word: ownWord(p), model: p.model }))];
+        ...ownCovered(owns()).map(p => ({ id: ownWord(p), word: ownWord(p), model: p.model }))];
 
     /** Looks at each file's tune again (one look at a time: one asked during a look comes after it). */
     function look() {
@@ -94,7 +97,7 @@ export function tuner({ root = KEYHOLE, engine = [engineExe(root)], folder, owns
     function planned(word) {
         const own = owns().find(p => ownWord(p) === word), s = own ? null : STARTS.find(x => x.word === word);
         if (!own && (!s || !CANDIDATES.includes(s.file))) throw refuse(400, `${word || "that"} is not a file a tune covers: one of Qwen4-35B-A3B's or NemoChonk-Nano's`);
-        if (own && !ownOnes([own]).length) throw refuse(409, `${own.name} is not Qwen4-35B-A3B's by its last check, or its file is not there`);
+        if (own && !ownCovered([own]).length) throw refuse(409, `${own.name} is not of a model that a tune covers, by its last check, or its file is not there`);
         if (!own && !s.file.shards.every(sh => present(folder(), s.file, sh))) throw refuse(409, `${s.file.id} is not downloaded`);
         const file = own ? { id: word, name: own.name, quant: "a file of one's own" } : { id: s.file.id, name: s.file.id, quant: s.file.quant };
         if (files[file.id]?.covers === false) throw refuse(409, `a tune is of the files whose experts are in K-quants or IQ4_XS (unsloth's); ${file.name} takes the engine's own shapes`);

@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { DATA, KEYHOLE, engineExe, fold } from "./common.mjs";
 import { status, whyEnded } from "./engine/ended.mjs";
 import { take } from "./engine/rig.mjs";
-import { plan } from "./engine/modes.mjs";
+import { FAMILIES, likeOf, plan } from "./engine/modes.mjs";
 import { ask, stopFile, watched } from "./engine/serve.mjs";
 import { loadOf } from "./engine/load.mjs";
 import { cardsOf } from "./bench/cards.mjs";
@@ -43,8 +43,9 @@ import { shapesOf } from "./tune/shapes.mjs";
 import { STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
 import { watch } from "./pc.mjs";
+import { goesBy, isOwn, ownWord } from "./settings.mjs";
 import { VERSION } from "./version.mjs";
-import { drafting } from "./web/figures.js";
+import { drafting, shortOf } from "./web/figures.js";
 import { ISSUES } from "./web/issue.js";
 import NUMBERS from "./numbers.json" with { type: "json" };
 
@@ -83,21 +84,18 @@ export function referenceOf(word, fast = false) {
 
 /** The starts that can be measured, those with a reference first. */
 const MEASURED = measured(Object.keys(REFERENCE.words));
-/** A file of one's own as a word of a measurement: "own:" and its id in the settings (`own`). */
-export const OWN_PREFIX = "own:";
-export const ownWord = p => `${OWN_PREFIX}${p.id}`;
-/** Those of one's own files that Measure and Tune take: Qwen4-35B-A3B's by their last check, whose model file is there. */
-export const ownOnes = owns => owns.filter(p => p.family === "Qwen4-35B-A3B" && !!p.model && fs.existsSync(p.model));
+/** The families whose files are measured: those that have a test (app/bench/tests.mjs), so all but Flash-Next. */
+const TESTED = Object.keys(FAMILIES).filter(name => FAMILIES[name].kind !== "flash");
+/** Those of one's own files (`owns`: the settings' `own`) that are of `families` by their last check and whose model file is there. */
+export const ownOnes = (owns, families = TESTED) => owns.filter(p => families.includes(p.family) && !!p.model && fs.existsSync(p.model));
 
 /** Those whose files are in the models' folder `models`, as { word, file, reference, layers, experts }, or with its `blocks` in place of these two for a
- *  model without experts; then the files of one's own
- *  (`owns`: the settings' `own`, app/web/screens/own.js) that are Qwen4-35B-A3B's by their last check and whose model
- *  file is there, as { word: "own:ID", file: their name, reference: false, own: true, ... }. One of those is measured as a
- *  start of it runs (app/engine/modes.mjs, `ownPlan`), and its report says that it does not compare with the table's. */
+ *  model without experts; then the files of one's own (`ownOnes`), as { word: "own:ID", file: their name, reference: false, own: true, ... }. One of those
+ *  is measured as a start of it runs (app/engine/modes.mjs, `ownPlan`), by the test of its family's model, and its report says that it does not compare with the table's. */
 export const measurable = (models, owns = []) => [
-    ...MEASURED.filter(s => s.file.shards.every(sh => present(models, s.file, sh))).map(s => ({ word: s.word, file: s.file.id, reference: !!REFERENCE.words[s.word] })),
-    ...ownOnes(owns).map(p => ({ word: ownWord(p), file: p.name, reference: false, own: true })),
-].map(f => { const { layers, experts, blocks } = testOf(f.word); return { ...f, ...(blocks ? { blocks } : { layers, experts }) }; });
+    ...MEASURED.filter(s => s.file.shards.every(sh => present(models, s.file, sh))).map(s => [s.word, { word: s.word, file: s.file.id, reference: !!REFERENCE.words[s.word] }]),
+    ...ownOnes(owns).map(p => [likeOf(p.family), { word: ownWord(p), file: p.name, reference: false, own: true }]),
+].map(([like, f]) => { const { layers, experts, blocks } = testOf(like); return { ...f, ...(blocks ? { blocks } : { layers, experts }) }; });
 
 /** The engine's arguments for a `run` of `prompt` writing `tokens`, from a start's (plan's) arguments for `serve`: the
  *  model and its warm-up, which a model without experts has not, the prompt, then the start's flags without the vision file (a run reads
@@ -142,12 +140,12 @@ export const pcLine = pc => [pc?.gpu ? `${pc.gpu.name}, ${pc.gpu.integrated ? "i
  *  of where the time goes, app/bench/where.mjs) and `shapes` (the kernel shapes its load took, app/tune/shapes.mjs: tuned,
  *  checked, built in or the defaults): its title and its text in Markdown, which the tab's Share fills GitHub's form for a new
  *  issue with (app/web/issue.js). `own`: the name of a file of one's own measured (`measurable`), whose numbers stand beside
- *  no reference and which the report says do not compare with the table's; never its path. `headless`: NemoChonk-Nano's reply was
+ *  no reference and which the report says do not compare with the table's; never its path; `like`: the catalog's word that it goes by. `headless`: NemoChonk-Nano's reply was
  *  written without its drafting head: its tokens a pass are then those of drafts copied from the context alone, and the row says so; or Muse Glimmer's without its draft model. `fast`: measured with
  *  Faster reading, which the title and the text say; `bits`: what it rounds to, and `short`: the reply was written in 16 bits too; `unborne`: why the engine ended with it on, where
  *  the measurement went without it for that. */
-export function report({ word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false, bits = 16, short: writes = false, unborne = "" }) {
-    const start = STARTS.find(s => s.word === word), ref = own ? null : referenceOf(word, fast), file = own ?? start?.file.id ?? word, { experts, nemo, blocks } = testOf(word);
+export function report({ word, like = word, got, pc, ram = null, extra = [], why = [], shapes = null, own = null, headless = false, fast = false, bits = 16, short: writes = false, unborne = "" }) {
+    const start = STARTS.find(s => s.word === word), ref = own ? null : referenceOf(word, fast), file = own ?? start?.file.id ?? word, { experts, nemo, blocks } = testOf(like);
     const short = own ? `${own} (own file)` : file.replace(/^Qwen4-35B-A3B-(UD-)?/, "").replace(/^NemoChonk-Nano-95B-A7B-Preview-/, "NemoChonk-Nano ").replace(/^Muse-Glimmer-1\.5-30B-/, "Muse Glimmer 1.5 ");
     const title = `Benchmark: ${pc?.gpu?.name ?? "a PC"}, ${short}${fast ? ", Faster reading" : ""}, Keyhole ${VERSION}`;
     const drafts = blocks ? `${headless ? "no" : "the"} draft model` : !nemo ? "the drafting head" : headless ? "no drafting head: drafts copied from the context alone" : "the drafting head, and drafts copied from the context";
@@ -198,13 +196,14 @@ const limitsOf = (args, v) => {
 };
 
 /** Where a run wrote without a drafting head (it said no tokens a pass, `pass`), how its start gets one, for the verdict
- *  ({ change }): from the Models page where its plan found none there (`made.without`), on its own card for a file of one's
+ *  ({ change }): from the Models page where its plan found none there (`made.without`), on the Start page for a file of one's
  *  own (`own`); no change to name where a setting or a switch (`env`) leaves the head out. Null where the head drafted.
- *  Muse Glimmer's head is its draft model. Of its `test` (tests.mjs): the runs of the two other models say tokens a pass without one too. */
-function headlessOf(pass, made, own, env, { nemo, blocks }) {
-    if (nemo || blocks ? made.args.includes("--head") : pass != null) return null; // NemoChonk-Nano's drafts copied from the context are told as a head's
-    if (own) return { change: own.mtp !== "off" && env.KEYHOLE_HEAD !== "0" ? "Under \"Use own model\", set Drafting head to Custom file and choose a head's file (mtp-*.gguf)." : null };
-    return { change: drafting(made.without) ? `Download the ${blocks ? "draft model" : "drafting head"} on the Models page.` : null };
+ *  Muse Glimmer's head is its draft model, which its load names (`load`), and so does the run's `text` the head that the engine found for a file of one's own. Of its `test` (tests.mjs): the runs of the two other models say tokens a pass without one too. */
+function headlessOf({ pass, load, text, made, own, env }, { nemo, blocks }) {
+    if (blocks ? load?.drafts : nemo ? made.args.includes("--head") || /^MTP: (default|custom), /m.test(text) : pass != null) return null; // NemoChonk-Nano's drafts copied from the context are told as a head's
+    const what = blocks ? "draft model" : "drafting head";
+    if (own) return { change: own.mtp !== "off" && env.KEYHOLE_HEAD !== "0" ? `None was found that fits it: with the file chosen, the Start page offers the ${what} to download, or takes one of your own.` : null };
+    return { change: drafting(made.without) ? `Download the ${what} on the Models page.` : null };
 }
 
 /** Measuring: `root` Keyhole's folder (the rig, the prompts), `engine` the engine's command ([the exe], or a stand-in's
@@ -226,7 +225,9 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     // does: "loading" the model until its line "loaded in", then "running" (the prompt read, and the reply written), `stepSince` when that began, and
     // `live` how far it is, as the engine tells it (bench/progress.mjs; null where it does not).
     let job = null, under = Promise.resolve();
-    const results = history(kept);
+    const results = history(kept), profileOf = word => (isOwn(word) ? owns().find(p => ownWord(p) === word) ?? null : null);
+    /** The catalog's word that a start of `word` goes by, and its test. */
+    const like = word => goesBy(word, profileOf(word)?.family), testFor = word => testOf(like(word));
     const busy = () => !!job && UNDER_WAY.includes(job.state);
     const live = paced(() => { if (busy() && job.live) far(job.live); }, EVERY);
     /** Whether a start of `word` asks for Faster reading now: by the setting, or by the variable in the app's own environment. */
@@ -235,7 +236,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     // `cards`: what other PCs gave for it.
     const view = () => {
         const files = measurable(folder(), owns()).map(f => ({ ...f, ...(asks(f.word) && { fast: true }) })), parts = pc(), entries = results.all();
-        return { files, last: Object.fromEntries(files.map(f => [f.word, newest(entries, f.word, testOf(f.word), e => shows(e, !!f.fast))]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
+        return { files, last: Object.fromEntries(files.map(f => [f.word, newest(entries, f.word, testFor(f.word), e => shows(e, !!f.fast))]).filter(([, e]) => e).map(([w, e]) => [w, { ...e, line: keptLine(e) }])),
             cards: Object.fromEntries(files.map(f => [f.word, cardsOf(f.word, parts, !!f.fast)])),
             job: job && (({ abort, before, ...told }) => ({ ...told, before: before && { at: before.at, got: before.got }, lastTime: lastTime(job) }))(job) };
     };
@@ -243,11 +244,11 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
     /** Begins a measurement of `word`: refused while one is under way, while the engine serves, or where its files are
      *  not here. What follows is told to the page. */
     function start(word) {
-        const own = String(word).startsWith(OWN_PREFIX) ? owns().find(p => ownWord(p) === word) ?? null : null, s = own ? null : MEASURED.find(m => m.word === word);
-        if (!s && !own) throw refuse(400, `${word || "that"} is not a file this measures: one of Qwen4-35B-A3B's, in exact mode, or a file of one's own of it, or one of NemoChonk-Nano's or Muse Glimmer's`);
+        const own = profileOf(word), s = own ? null : MEASURED.find(m => m.word === word);
+        if (!s && !own) throw refuse(400, `${word || "that"} is not a file this measures: one of Qwen4-35B-A3B's, in exact mode, of NemoChonk-Nano's or of Muse Glimmer's`);
         if (busy()) throw refuse(409, "this PC is being measured already");
         if (running()) throw refuse(409, "the engine is running: stop it first");
-        if (!measurable(folder(), owns()).some(m => m.word === word)) throw refuse(409, own ? `${own.name} is not Qwen4-35B-A3B's by its last check, or its file is not there` : `${s.file.id} is not downloaded`);
+        if (!measurable(folder(), owns()).some(m => m.word === word)) throw refuse(409, own ? `${own.name} is not of a model that this measures, by its last check, or its file is not there` : `${s.file.id} is not downloaded`);
         const abort = new AbortController();
         job = { word, file: own ? own.name : s.file.id, own: !!own, asked: asks(word), fast: asks(word), version: VERSION, state: "waiting", since: Date.now(), holder: "", step: "", stepSince: 0, live: null, error: "", got: {}, drafts: null, runs: {}, experts: null, verdict: null, report: null, before: null, changed: null, abort };
         tell();
@@ -260,7 +261,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
      *  by its short name; or null: of a PC that holds none, the one picked reads the drive too. For the models that have picks of their own (app/fit/picks.mjs). */
     const otherFile = ({ file }, parts) => {
         const id = beginOf(file.model, parts), at = id && id !== file.id ? fit(STARTS.find(x => x.file.id === id).file, parts) : null;
-        return at?.fits || at?.nearly ? id.slice(file.family.length + 1) : null;
+        return at?.fits || at?.nearly ? shortOf(file.family, id) : null;
     };
     /** A step of the run under way, told to the page. */
     const step = name => { [job.step, job.stepSince] = [name, Date.now()]; tell(); };
@@ -296,7 +297,7 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
 
     async function run(word, abort, own) {
         let rig = null;
-        const test = testOf(word);
+        const test = testFor(word);
         try {
             const v = vars(word), made = plan(own ? { own } : word, v.env, root, v.flags);
             if (made.error) throw new Error(made.error);
@@ -331,12 +332,12 @@ export function bencher({ root = KEYHOLE, engine = [engineExe(root)], folder, ow
             // An integrated GPU's bytes are the driver's budget of the PC's RAM (app/pc.mjs), other programs' part out of it
             // already: the rules on a card's own memory are not for it.
             const shared = parts?.gpu?.integrated === true;
-            const headless = headlessOf(a.pass, made, own, v.env, test), bits = +(quick?.text?.split("\n").map(line => READS16.exec(line)?.[1]).find(Boolean) ?? 0), fast = bits > 0; // Faster reading, by the engine's own word
+            const headless = headlessOf({ pass: a.pass, load: write.load, text: first.text, made, own, env: v.env }, test), bits = +(quick?.text?.split("\n").map(line => READS16.exec(line)?.[1]).find(Boolean) ?? 0), fast = bits > 0; // Faster reading, by the engine's own word
             const ref = referenceOf(word, fast), theirs = shared ? null : otherVram, beside = theirs != null && parts?.gpu ? { ...parts, gpu: { ...parts.gpu, others: theirs } } : parts;
-            const told = test.blocks ? verdictWhole({ got, ref, load: write.load, others: theirs, headless, instead: otherFile(s(word), sparing(beside, v.env.KEYHOLE_SPARE_GB)) })
-                : verdict({ got, ref, write, card: shared ? null : card, others: theirs, headless, limits, experts: test.experts, instead: test.nemo ? otherFile(s(word), parts) : null });
+            const told = test.blocks ? verdictWhole({ got, ref, load: write.load, others: theirs, headless, instead: own ? null : otherFile(s(word), sparing(beside, v.env.KEYHOLE_SPARE_GB)) })
+                : verdict({ got, ref, write, card: shared ? null : card, others: theirs, headless, limits, experts: test.experts, instead: test.nemo && !own ? otherFile(s(word), parts) : null });
             const why = test.blocks ? whereWhole({ write, drafts: job.drafts, others: otherVram, card, verdict: told.line }) : where({ write, read, others: otherVram, card, env: { ...v.env, ...made.env }, verdict: told.line, nemo: test.nemo });
-            const shown = report({ word, got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: test.blocks ? null : shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast, ...(fast && { bits, short: WRITES16.test(first.text) }), unborne });
+            const shown = report({ word, like: like(word), got, pc: parts, ram: write.load?.lockedGb ?? limits.ram, extra: v.extra ?? [], why, shapes: test.blocks ? null : shapesOf(first.text, runEnv), own: own?.name ?? null, headless: !!headless, fast, ...(fast && { bits, short: WRITES16.test(first.text) }), unborne });
             const entry = { at: new Date().toISOString(), version: VERSION, word, file: job.file, gpu: parts?.gpu?.name ?? null, driver: parts?.gpu?.driver || null, ctx: CTX, ...(editionOf(test, fast) && { edition: editionOf(test, fast) }), ...(fast && { fast }), ...(!fast && job.asked && { asked: true }),
                 got, drafts: job.drafts, runs, experts: job.experts, limit: told.limit, verdict: told, report: shown };
             const before = results.last(word, test, fast);

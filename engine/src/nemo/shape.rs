@@ -6,7 +6,7 @@
 //! own (`Shape::packings`).
 
 use super::plan::Tensor;
-use crate::gguf::{self, BF16, Gguf, F32, MXFP4, Q8_0};
+use crate::gguf::{self, BF16, F32, Gguf, MXFP4, Q8_0};
 use crate::kquants::Kq;
 use crate::nemo_kernels::experts::Two;
 use crate::nemo_kernels::products::Weights;
@@ -31,9 +31,11 @@ pub const ARCH: &str = "nemochonk";
 const MOST: u64 = 65_535;
 
 /// ggml's packings of blocks of 256 weights that a matrix or an expert may be in, beside those of the 4-bit file.
-pub const PACKED: [Kq; 9] = [Kq::Q4k, Kq::Iq4xs, Kq::Iq3s, Kq::Iq3xxs, Kq::Iq2s, Kq::Iq2xs, Kq::Iq2xxs, Kq::Iq1m, Kq::Iq1s];
+pub const PACKED: [Kq; 13] = [Kq::Q4k, Kq::Iq4xs, Kq::Iq3s, Kq::Iq3xxs, Kq::Iq2s, Kq::Iq2xs, Kq::Iq2xxs, Kq::Iq1m, Kq::Iq1s, Kq::Q3k, Kq::Q2k, Kq::Q5k, Kq::Q6k];
+/// Those of them that an expert's may have.
+pub const EXPERTS: [Kq; 11] = [Kq::Q4k, Kq::Iq4xs, Kq::Iq3s, Kq::Iq3xxs, Kq::Iq2s, Kq::Iq2xs, Kq::Iq2xxs, Kq::Iq1m, Kq::Iq1s, Kq::Q3k, Kq::Q2k];
 
-/// How the kernels name the packing of a tensor of ggml type `typ`; None for one they do not compute.
+/// How the kernels name the packing of a matrix of ggml type `typ`; None for one they do not compute.
 pub fn weights_of(typ: u32) -> Option<Weights> {
     match typ {
         F32 => Some(Weights::F32),
@@ -353,13 +355,13 @@ impl Shape {
             Some(other) => return Err(format!("setting {ARCH}.router_bias_space is \"{other}\"; the engine adds the router's bias to the score alone (\"score\")")),
             None => return Err(no_setting("router_bias_space")),
         }
-        for (name, what) in [("ssm.decay_min", "a floor under the DeltaProduct's decay"), ("nextn_predict_layers", "a drafting block in the model's own file")] {
-            if s.0.ints.get(&key(name)).is_some_and(|&n| n != 0) || s.0.floats.get(&key(name)).is_some_and(|&n| n != 0.0) {
-                return Err(format!("setting {ARCH}.{name} asks for {what}, which the engine does not compute"));
-            }
+        let floor = "ssm.decay_min";
+        if s.0.ints.get(&key(floor)).is_some_and(|&n| n != 0) || s.0.floats.get(&key(floor)).is_some_and(|&n| n != 0.0) {
+            return Err(format!("setting {ARCH}.{floor} asks for a floor under the DeltaProduct's decay, which the engine does not compute"));
         }
 
-        let count = s.number("block_count")?;
+        // A file may hold a drafting block behind the model's own: no block of the model, and passed over (the head is a file of its own, `nemo::head`).
+        let count = s.number("block_count")?.checked_sub(s.drafting()).filter(|&n| n > 0).ok_or_else(|| format!("setting {ARCH}.nextn_predict_layers leaves the model no block"))?;
         if count > 255 {
             return Err(format!("setting {ARCH}.block_count is {count}; the engine takes 255 at most"));
         }
@@ -455,7 +457,7 @@ impl Shape {
             return self;
         }
         let of = |t: &Stored| weights_of(t.typ).expect("a packing that a file may have");
-        let weights: Vec<(usize, Tensor)> = (0..self.blocks.len()).flat_map(|b| self.weights(b).into_iter().map(move |t| (b, t))).collect();
+        let weights: Vec<(usize, Tensor)> = (0..self.blocks.len()).flat_map(|b| self.weights(b).into_iter().filter(|t| !t.numbers()).map(move |t| (b, t))).collect();
         for (b, t) in weights {
             let stored = self.stored(b, t);
             if !stored.iter().any(|t| self.packings.types.contains_key(&t.name)) {
@@ -480,22 +482,22 @@ impl Shape {
         self.packings.rows.get(&(block, weight)).cloned().unwrap_or_else(|| vec![(Weights::Q8, self.size(block, weight).0)])
     }
 
-    /// `typ`, where a tensor that the 4-bit file has as `usual` says may be in it too. The embedding is read by rows on the CPU, in Q8_0 or
-    /// BF16; an expert's matrix is one of ggml's blocks of 256 weights, as the store reads them.
+    /// `typ`, where a tensor that the 4-bit file has as `usual` says may be in it too. The embedding's rows are read on the CPU and the kernels have in F32 what the
+    /// 4-bit file has so, whatever the packing; an expert's matrix is in one that the CPU computes too (`lanes`).
     fn packed(&self, usual: &Stored, typ: u32) -> Option<u32> {
-        let blocks = PACKED.iter().any(|kq| kq.typ() == typ) && usual.dims[0] % 256 == 0;
         let may = match usual.typ {
-            Q8_0 if usual.name == EMBEDDING => typ == BF16,
-            Q8_0 => typ == BF16 || blocks,
-            MXFP4 => blocks,
+            Q8_0 if usual.name == EMBEDDING => gguf::dequantizes(typ),
+            Q8_0 => typ == BF16 || PACKED.iter().any(|kq| kq.typ() == typ),
+            MXFP4 => EXPERTS.iter().any(|kq| kq.typ() == typ),
+            F32 => gguf::dequantizes(typ),
             _ => false,
         };
-        may.then_some(typ)
+        (may && typ != usual.typ).then_some(typ)
     }
 
     /// Whether the file has each of this shape's tensors in its shape and type, and no other.
     fn holds_its_tensors(&self, g: &Gguf) -> Result<(), String> {
-        has_these(g, &self.tensors())
+        has_these(g, &self.tensors(), &format!("blk.{}.", self.blocks.len()))
     }
 
     /// The tensors of the drafting head's file: the embedding and the output matrix as the 4-bit file has them, and the head's own block.
@@ -523,7 +525,7 @@ impl Shape {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => e.insert(File::open(path).map_err(named)?),
             };
-            g.f32s(file, name).map_err(named)
+            g.floats(file, name).map_err(named)
         };
         for [_, mix] in self.joints().into_iter().filter_map(|j| j.write) {
             let m = floats(&mix)?;
@@ -594,7 +596,7 @@ impl Shape {
         use Tensor::*;
         let (width, d, a, m) = (self.width, &self.delta, &self.attention, &self.moe);
         let q8 = |name: &str, cols: usize, rows: usize| self.as_packed(stored(block, name, &[cols, rows], Q8_0));
-        let f32s = |name: &str, dims: &[usize]| stored(block, name, dims, F32);
+        let f32s = |name: &str, dims: &[usize]| self.as_packed(stored(block, name, dims, F32));
         let delta = self.block(block).mixer == Mixer::Delta;
         match weight {
             Input if delta => vec![
@@ -711,8 +713,8 @@ impl Shape {
 
     /// Every tensor of the file, the embedding and the output matrix first.
     pub fn tensors(&self) -> Vec<Stored> {
-        let whole = |name: &str, dims: &[usize], typ: u32| Stored { name: name.into(), dims: own(&dims.iter().map(|&d| d as u64).collect::<Vec<_>>()), typ };
-        let table = |name: &str| self.as_packed(whole(name, &[self.width, self.vocab], Q8_0));
+        let whole = |name: &str, dims: &[usize], typ: u32| self.as_packed(Stored { name: name.into(), dims: own(&dims.iter().map(|&d| d as u64).collect::<Vec<_>>()), typ });
+        let table = |name: &str| whole(name, &[self.width, self.vocab], Q8_0);
         let mut all = vec![table(EMBEDDING), table(OUTPUT), whole("output_norm.weight", &[self.width], F32)];
         for joint in self.joints() {
             if let Some([write, mix]) = &joint.write {
@@ -726,8 +728,9 @@ impl Shape {
     }
 }
 
-/// Whether the file has each of these tensors in its shape and type, and no other.
-pub(super) fn has_these(g: &Gguf, expected: &[Stored]) -> Result<(), String> {
+/// Whether the file has each of these tensors in its shape and type, and no other but those whose names begin with `beside`, if that says anything: a drafting
+/// block's in the model's own file.
+pub(super) fn has_these(g: &Gguf, expected: &[Stored], beside: &str) -> Result<(), String> {
     for want in expected {
         let t = g.tensors.get(&want.name).ok_or_else(|| format!("the file has no tensor {}", want.name))?;
         if own(&t.dims) != want.dims {
@@ -738,7 +741,7 @@ pub(super) fn has_these(g: &Gguf, expected: &[Stored]) -> Result<(), String> {
         }
     }
     let known: HashSet<&str> = expected.iter().map(|t| t.name.as_str()).collect();
-    match g.tensors.keys().filter(|name| !known.contains(name.as_str())).min() {
+    match g.tensors.keys().filter(|name| !known.contains(name.as_str()) && (beside.is_empty() || !name.starts_with(beside))).min() {
         Some(name) => Err(format!("the file has a tensor {name}, which the engine does not know")),
         None => Ok(()),
     }
@@ -792,15 +795,20 @@ impl Settings<'_> {
         }
     }
 
-    /// A list of a number for each block.
+    /// How many of the file's blocks are drafting ones, behind the model's.
+    fn drafting(&self) -> usize {
+        self.0.ints.get(&key("nextn_predict_layers")).map_or(0, |&n| n as usize)
+    }
+
+    /// A list of a number for each block of the model; the file's may have one for each drafting block too, which is left out.
     fn by_block(&self, name: &str, blocks: usize) -> Result<Vec<usize>, String> {
         let list = self.0.arrays.get(&key(name)).ok_or_else(|| format!("the file has no list {ARCH}.{name}, a number for each block"))?;
-        if list.len() != blocks {
+        if list.len() != blocks && list.len() != blocks + self.drafting() {
             return Err(format!("setting {ARCH}.{name} has {} numbers for {blocks} blocks", list.len()));
         }
         match list.iter().find(|&&n| n > MOST) {
             Some(n) => Err(format!("setting {ARCH}.{name} has {n}, no size that the engine takes")),
-            None => Ok(list.iter().map(|&n| n as usize).collect()),
+            None => Ok(list[..blocks].iter().map(|&n| n as usize).collect()),
         }
     }
 }
@@ -875,7 +883,7 @@ mod tests {
     fn the_real_head_has_the_shapes_block() {
         let Some(path) = real_file().map(|path| path.with_file_name("mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf")).filter(|path| path.is_file()) else { return };
         let shape = Shape { head: true, ..Shape::nano() };
-        assert_eq!(has_these(&gguf::read(&path).unwrap(), &shape.head_tensors()), Ok(()));
+        assert_eq!(has_these(&gguf::read(&path).unwrap(), &shape.head_tensors(), ""), Ok(()));
         assert_eq!(shape.head_tensors().len(), 29);
         assert_eq!((shape.block(40), shape.block_of(28), shape.all_blocks(), shape.all_stages()), (Block { mixer: Mixer::Attention, ffn: Ffn::Experts(28) }, 40, 0..41, 0..29));
     }
@@ -963,7 +971,7 @@ mod tests {
             (int("block_count", 8), "nemochonk.feed_forward_length has 7 numbers for 8 blocks"),
             (int("embedding_length", 1 << 40), "nemochonk.embedding_length is 1099511627776"),
             (int("vocab_size", 65), "nemochonk.vocab_size is 65, and token_embd.weight has 64 rows"),
-            (int("nextn_predict_layers", 1), "nemochonk.nextn_predict_layers asks for a drafting block"),
+            (int("nextn_predict_layers", 7), "nemochonk.nextn_predict_layers leaves the model no block"),
             (float("ssm.decay_min", 0.1), "nemochonk.ssm.decay_min asks for a floor"),
             (float("expert_weights_scale", 0.0), "nemochonk.expert_weights_scale is 0, not a number above 0"),
             (float("attention.layer_norm_epsilon", f64::NAN), "nemochonk.attention.layer_norm_epsilon is NaN"),
@@ -997,13 +1005,10 @@ mod tests {
                 "a tensor blk.1.ffn_gate_exps.weight, which the engine does not know",
             ),
             (tensor("blk.2.ffn_up_exps.weight", |t| t.typ = Q8_0), "tensor blk.2.ffn_up_exps.weight is Q8_0, where the engine reads it in MXFP4"),
-            (tensor("blk.0.attn_k.weight", |t| t.typ = gguf::Q5_K), "tensor blk.0.attn_k.weight is Q5_K, where the engine reads it in Q8_0"),
-            (tensor("blk.2.ffn_gate_inp.weight", |t| t.typ = gguf::BF16), "tensor blk.2.ffn_gate_inp.weight is BF16, where the engine reads it in F32"),
-            // Rows that are no whole blocks of 256, a table that the CPU reads, a matrix whose halves are taken apart, a list of numbers.
-            (tensor("blk.0.attn_output.weight", |t| t.typ = gguf::IQ3_S), "tensor blk.0.attn_output.weight is IQ3_S, where the engine reads it in Q8_0"),
-            (tensor("token_embd.weight", |t| t.typ = gguf::IQ4_XS), "tensor token_embd.weight is IQ4_XS, where the engine reads it in Q8_0"),
-            (tensor("blk.3.ffn_norm.weight", |t| t.typ = gguf::BF16), "tensor blk.3.ffn_norm.weight is BF16, where the engine reads it in F32"),
+            // Packings that no kernel computes, or that the card alone does.
+            (tensor("blk.0.attn_k.weight", |t| t.typ = gguf::Q4_0), "tensor blk.0.attn_k.weight is Q4_0, where the engine reads it in Q8_0"),
             (tensor("blk.3.ffn_up_exps.weight", |t| t.typ = gguf::BF16), "tensor blk.3.ffn_up_exps.weight is BF16, where the engine reads it in MXFP4"),
+            (tensor("blk.3.ffn_up_exps.weight", |t| t.typ = gguf::Q6_K), "tensor blk.3.ffn_up_exps.weight is Q6_K, where the engine reads it in MXFP4"),
             (tensor("blk.0.attn_output.weight", |t| t.dims.reverse()), "tensor blk.0.attn_output.weight is [256, 128], where the file's settings make it [128, 256]"),
         ];
         for (change, words) in cases {

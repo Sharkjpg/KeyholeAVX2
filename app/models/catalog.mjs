@@ -64,6 +64,10 @@ const N35 = 40 * 256, NFLASH = 48 * 512, NNEMO = 28 * 512;
 const NEMO_GSQ = { repo: "ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF", revision: "e91443894077fb5c48c426c242fe05e277bf9137", folder: "NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF", kind: "nemo" };
 /** The experts of the model's drafting head, 512 in MXFP4: as large as the 4-bit file's. */
 const NEMO_HEAD = { experts: 512, slot: 3350528, mean: 3342336 };
+/** Files of NemoChonk-Nano by other makers: unsloth's in the folder of its 4-bit file, and the two uncensored edits. Their drafting head and vision file are the original's. */
+const NEMO_UD = { repo: "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", revision: "230bd63684ec5070de38c6feecec8ce2767de429", folder: "NemoChonk-Nano-95B-A7B-Preview-GGUF", kind: "nemo" };
+const NEMO_ABIRAY = { repo: "Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF", revision: "f6c90266dd2b4d1124bef0f4a921accab38e2edb", folder: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF", kind: "nemo" };
+const NEMO_CHIPS = { repo: "Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF", revision: "82a2f5fbd88cf35797a47271f5ddaf3bf5b003c5", folder: "NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF", kind: "nemo" };
 const nemoGsq = (name, size, sha256) => [{ name: `NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-${name}.gguf`, size, sha256 }];
 /** A file of unsloth's Qwen4-35B-A3B repository in two parts, in its folder there. */
 const ud = (name, sizes, sums) => sizes.map((size, i) => ({ name: `Qwen4-35B-A3B-${name}-0000${i + 1}-of-00002.gguf`, at: `${name}/Qwen4-35B-A3B-${name}-0000${i + 1}-of-00002.gguf`, size, sha256: sums[i] }));
@@ -79,12 +83,17 @@ const HEAD = "Writes a few tokens ahead, which the model checks in one pass: rep
 const VISION = "Lets the model see the pictures attached to a message. Optional.";
 const SLOWER = "replies come slower", BLIND = "the model does not see pictures";
 /** ISTA-DASLab's files of Muse Glimmer 1.5 at the revision they were read at: the model's, its draft model's and its vision file, at the repository's root. */
+/** Muse Glimmer's files of other makers: Meta's own in 4 bits, unsloth's, and the two uncensored edits. Their draft model and vision file are the ones beside ISTA-DASLab's. */
+const MUSE_META = { repo: "meta-models/Muse-Glimmer-1.5-30B-GGUF", revision: "916bf4e6737f6e99751310a7d4c569f21da516aa", folder: "Muse-Glimmer-1.5-30B-GGUF" };
+const MUSE_UD = { repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF", revision: "3fd47b689ebdc2e160b537717cae869a85e1811a", folder: "Muse-Glimmer-1.5-30B-UD-GGUF" };
+const MUSE_ATOMIC = { repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF", revision: "c4b679d3abdb77d18bfb3c8bab7cf8848471c458", folder: "Muse-Glimmer-1.5-30B-Uncensored-GGUF" };
+const MUSE_CHIPS = { repo: "Kujirachan/Muse-Glimmer-1.5-30B-GSQ-RCO-CHiPS-Abliterated-GGUF", revision: "a4dbcaca03b023c94b4e592b4d0e68b7ae00da64", folder: "Muse-Glimmer-1.5-30B-GSQ-RCO-CHiPS-Abliterated-GGUF" };
 const MUSE = { repo: "ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", revision: "910b6e20c9764098ef08b708df2e2be98a3c8394", folder: "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF" };
 
 export const MODELS = [
     {
         id: "qwen4-35b", name: "Qwen4-35B-A3B", tab: "Qwen4",
-        about: "Flash-Next's architecture, smaller: 256 experts a layer, 35 billion weights. On a 16 GB card with 32 GB of RAM its 4- and 5-bit files read nothing from the drive.",
+        about: "35 billion weights, 256 experts a layer. On a 16 GB card with 32 GB of RAM its 4- and 5-bit files read nothing from the drive.",
         extras: [
             { id: "mtp-Qwen4-35B-A3B-Q8_0", what: "the drafting head", kind: "head", about: HEAD, lack: SLOWER, folder: "Qwen4-35B-A3B-GGUF", ...UNSLOTH_HEAD, news: HEAD_NEWS,
                 shards: [{ name: "mtp-Qwen4-35B-A3B-Q8_0.gguf", at: "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", size: 2006805984, sha256: "09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
@@ -279,27 +288,74 @@ export const MODELS = [
         ],
     },
     {
-        id: "flash-next", name: "Qwen3.8-Flash-Next",
-        about: "The model Keyhole is built for: 125 billion weights, 512 experts a layer, 102 GB in 4 bits. Its experts do not fit 32 GB: the engine keeps the ones it uses most in VRAM and RAM and reads the rest from the drive.",
+        id: "muse-glimmer", name: "Muse-Glimmer-1.5-30B", short: "Muse Glimmer 1.5",
+        about: "By Meta: 28 billion weights, every one of them used for every token, in exact mode. So it belongs on the graphics card: one of 16 GB holds the 3-bit file with its draft model and a context of 131,072 tokens. What a card has no room for lies in RAM, a longer context first, and replies come slower the more of the model lies there.",
         extras: [
-            { id: "mtp-Qwen3.8-Flash-Next-Q4_0", what: "the drafting head", kind: "head", about: HEAD, lack: SLOWER, folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36",
-                shards: [{ name: "mtp-Qwen3.8-Flash-Next-Q4_0.gguf", size: 2199652640, sha256: "a27ac69780379db307a1aabbd9ab1aaf8e9df935c0609d505629dc60455a22de" }] },
-            { id: "mmproj-Qwen3.8-Flash-Next-Q8_0", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36",
-                shards: [{ name: "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf", size: 616703104, sha256: "b2e9b5e4a44c107f8867e67dbf09b607fd99ae33c1a97a60a6720aeb252a9dad" }] },
+            { id: "dflash-Muse-Glimmer-1.5-30B-Q4_K", what: "the draft model", kind: "head", about: "Guesses the next few tokens, which the model checks in one pass: replies come faster, and the text stays the model's own. Optional.", lack: SLOWER, ...MUSE,
+                shards: [{ name: "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf", size: 1883988992, sha256: "0293c28e24edb27727b0609e0bcf26a19dc1b9b3d19bdf5f34274e08a0be1745" }] },
+            { id: "mmproj-Muse-Glimmer-1.5-30B-Q8_0", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, ...MUSE,
+                shards: [{ name: "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", size: 2055298080, sha256: "8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107" }] },
         ],
         files: [
-            { id: "Qwen3.8-Flash-Next-IQ4_NL", folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36", kind: "flash",
-                quant: "experts IQ4_NL, the rest Q8_0 and IQ4_NL",
-                shards: [{ name: "Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf", size: 10945568, sha256: "fff211678a8e954f8872998f549728653e3e4a285af2cee9c1d2e4017cc488f7" },
-                    { name: "Qwen3.8-Flash-Next-IQ4_NL-00002-of-00002.gguf", size: 102037963584, sha256: "cda8655e452be8307cc4035a6aabe9c6e000ad0be5d6a9281f79d7573cd41a96" }],
-                modes: [NEVER("qwen"), EXACT("qwen-exact")],
-                fit: { experts: NFLASH, slot: 2777088, vram: 3400, drive: true, kl: 0.0323 } },
-            { id: "Qwen3.8-Flash-Next-Q8_0", folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36", kind: "flash-q8", more: true,
+            // By their headers 52 blocks of width 6,656, their matrices in packings of their own; the embedding, 2.7 GB of each file, stays on the drive, where a token's row is read as it
+            // is needed. `whole`, `draft` and `position` by Windows' count of the engine's VRAM on the RX 7900 GRE behind a prompt and its reply: 13.27 GB of the first file
+            // and 11.69 of the second at a context of 32,768; 1.80 less without the draft model. `whole` has 0.22 GB more, which the first picture takes and
+            // which stay taken (13.31 GB before and 13.53 after it): counted without the vision file too. `blocks` by the packings of their matrices as the engine lays them out.
+            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS", ...MUSE, kind: "muse", says: "For a card of 16 GB, which holds all of it",
+                quant: "matrices IQ1_S to Q4_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", size: 12627774976, sha256: "744d7b43e7b256047920671588dc3e6ad6fb23b99f5cc68e512cfc856c620762" }],
+                modes: [EXACT("muse-glimmer-gsq-iq3xxs")], fit: { whole: 11.25e9, draft: 1.8e9, position: 13312, kl: 0.0995,
+                    blocks: [177, 171, 149, 189, 188, 171, 193, 207, 143, 174, 181, 182, 170, 189, 182, 150, 180, 155, 200, 188, 191, 195, 206, 198, 218, 204, 192, 200, 190, 199, 198, 195, 201, 187, 189, 197, 181, 204, 174, 192, 191, 182, 175, 183, 207, 196, 184, 178, 176, 174, 184, 201] } },
+            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS", ...MUSE, kind: "muse", says: "For cards of 12 and 8 GB: less of it lies in RAM",
+                quant: "matrices IQ1_S to Q3_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf", size: 10989277440, sha256: "06ad2611f6118d314d478f52d9b99bc74e58e6185b6f7fe923e3d97ce81f9484" }],
+                modes: [EXACT("muse-glimmer-gsq-iq2xs")], fit: { whole: 9.68e9, draft: 1.8e9, position: 13312, kl: 0.2307,
+                    blocks: [126, 170, 139, 149, 149, 138, 164, 151, 155, 165, 143, 147, 145, 152, 132, 141, 123, 142, 133, 145, 157, 176, 174, 156, 170, 184, 164, 168, 174, 188, 165, 157, 162, 157, 162, 172, 183, 185, 176, 163, 163, 171, 181, 164, 155, 157, 164, 158, 153, 144, 160, 170] } },
+            // Meta's own file in 4 bits, whose weights were trained for that (its card: 2.0% less accurate than the full model on average); unsloth's in 5 bits, and the one in 8,
+            // from which the others' distance is counted. What they take is reckoned from their headers as the two above measure.
+            { id: "Muse-Glimmer-1.5-30B-INT4-Q4_K", ...MUSE_META, kind: "muse", says: "Meta's own in 4 bits, for a card of 20 or 24 GB",
+                quant: "every matrix Q4_K",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", size: 15686273440, sha256: "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91" }],
+                modes: [EXACT("muse-glimmer-int4")], fit: { whole: 15.86e9, draft: 1.8e9, position: 13312, kl: 0.043,
+                    blocks: [274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274, 274] } },
+            { id: "Muse-Glimmer-1.5-30B-UD-Q5_K_M", ...MUSE_UD, kind: "muse", says: "For a card of 24 GB",
+                quant: "matrices Q5_K, some Q6_K and Q4_K",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-UD-Q5_K_M.gguf", size: 19194299168, sha256: "522167651d54599f1531eff28071d08617be6128256eb2079afae07f0662f349" }],
+                modes: [EXACT("muse-glimmer-q5km")], fit: { whole: 19.09e9, draft: 1.8e9, position: 13312, kl: 0.0036,
+                    blocks: [329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329, 329] } },
+            { id: "Muse-Glimmer-1.5-30B-Q8_0", ...MUSE_UD, kind: "muse", says: "For a card of 32 GB: the nearest to the model as Meta released it",
                 quant: "every matrix Q8_0",
-                shards: [{ name: "Qwen3.8-Flash-Next-Q8_0-00001-of-00002.gguf", size: 10945568, sha256: "f4ad75b0b71b50c63359a3f3a36b4886e74a8ed464eb7d1f6c5680c742825f2e" },
-                    { name: "Qwen3.8-Flash-Next-Q8_0-00002-of-00002.gguf", size: 162613871424, sha256: "f83d260b401e8ae5e64bd1ed5b9ec5017521e0804364bac844dbeae244fc8c64" }],
-                modes: [EXACT("qwen-q8")],
-                fit: { experts: NFLASH, slot: 5235602, vram: 1800, drive: true, kl: 0 } },
+                shards: [{ name: "Muse-Glimmer-1.5-30B-Q8_0.gguf", size: 29612982336, sha256: "3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f" }],
+                modes: [EXACT("muse-glimmer-q8")], fit: { whole: 29.21e9, draft: 1.8e9, position: 13312, kl: 0,
+                    blocks: [518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518, 518] } },
+        ],
+    },
+    {
+        id: "muse-glimmer-unc", name: "Muse-Glimmer-1.5-30B-Uncensored", short: "Muse Glimmer 1.5 Uncensored",
+        about: "Two makers' edits of Muse Glimmer 1.5 that answer where the original refuses: a direction of refusal taken out of the weights. AtomicChat's own tests give 0 refusals of 181 harmful questions where the original refuses 128, and 90.6% of 500 questions of MMLU for 89.8%. The draft model and the vision file are the original's.",
+        extras: [], uses: "muse-glimmer",
+        files: [
+            // By their headers, as the original's. `kld` is AtomicChat's own figure for its files, the mean KL from the model in BF16; Kujirachan gives none.
+            { id: "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS", ...MUSE_ATOMIC, kind: "muse", says: "For a card of 16 GB. By AtomicChat",
+                quant: "matrices IQ3_XXS and IQ3_S, some Q5_K, IQ2_S and Q4_K",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf", size: 11142406592, sha256: "ea4ebcef8c4090f1680733495f98aff51dd2eb3728f2d6b9b34c7a1b1d3e81d9" }],
+                modes: [EXACT("muse-glimmer-unc")], fit: { whole: 12.02e9, draft: 1.8e9, position: 13312, kld: 0.08991,
+                    blocks: [197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197, 197] } },
+            { id: "Muse-Glimmer-1.5-30B-Uncensored-GSQ-RCO-IQ3_XXS", ...MUSE_CHIPS, kind: "muse", says: "For a card of 16 GB: the original's GSQ-RCO-IQ3_XXS, its refusals taken out by Kujirachan",
+                quant: "matrices IQ1_S to Q4_K by block, the rest Q8_0 and BF16",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-CHiPS-Abliterated-IQ3_XXS.gguf", size: 12627774976, sha256: "961ce9e42b80121d9f0889cfbec3fb326eeb12f9aedbcbc0e4e938cad37d6738" }],
+                modes: [EXACT("muse-glimmer-unc-gsq")], fit: { whole: 11.25e9, draft: 1.8e9, position: 13312,
+                    blocks: [177, 171, 149, 189, 188, 171, 193, 207, 143, 174, 181, 182, 170, 189, 182, 150, 180, 155, 200, 188, 191, 195, 206, 198, 218, 204, 192, 200, 190, 199, 198, 195, 201, 187, 189, 197, 181, 204, 174, 192, 191, 182, 175, 183, 207, 196, 184, 178, 176, 174, 184, 201] } },
+            { id: "Muse-Glimmer-1.5-30B-Uncensored-IQ2_M", ...MUSE_ATOMIC, kind: "muse", says: "For cards of 12 and 8 GB. By AtomicChat",
+                quant: "matrices IQ2_S and IQ3_S, some Q5_K and Q4_K",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-Uncensored-IQ2_M.gguf", size: 9845178816, sha256: "f1dd056f021fe6d74ecbfc1b24e27e4bc7d48213cb9dc6bbc40565bc11d188c6" }],
+                modes: [EXACT("muse-glimmer-unc-iq2m")], fit: { whole: 10.38e9, draft: 1.8e9, position: 13312, kld: 0.17517,
+                    blocks: [178, 178, 178, 178, 178, 178, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164, 164] } },
+            { id: "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M", ...MUSE_ATOMIC, kind: "muse", says: "For a card of 24 GB. By AtomicChat",
+                quant: "matrices Q4_K, some Q6_K",
+                shards: [{ name: "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf", size: 16935316192, sha256: "8550cacbb313e343263de526873a3b2300da712b92e7600be4e3b1301c7381a3" }],
+                modes: [EXACT("muse-glimmer-unc-q4km")], fit: { whole: 17.16e9, draft: 1.8e9, position: 13312, kld: 0.02527,
+                    blocks: [310, 310, 310, 310, 310, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 274, 274, 310, 310, 310, 310, 310, 310, 310, 310] } },
         ],
     },
     {
@@ -355,32 +411,86 @@ export const MODELS = [
                 shards: nemoGsq("IQ2_XXS", 28141301344, "b989bc6f1353aae89e4678e8c46031fb3d699c4a245674e8d875a4c1f46b7906"),
                 modes: [EXACT("nemochonk-gsq-iq2xxs")], fit: { experts: NNEMO, slot: 2023424, mean: 1687845, fixed: 2.31e9, vram: 6640, head: NEMO_HEAD, score: 95.8, tps: 171,
                     sizes: [[2023424, 1], [1925120, 3], [1826816, 6], [1728512, 8], [1630208, 1], [1605632, 2], [1531904, 1], [1507328, 2], [1433600, 1], [1384448, 2], [1310720, 1]] } },
+            // unsloth's under 4 bits, by their headers as the files above; `vram` reckoned from what those loads held.
+            { id: "NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL", ...NEMO_UD,
+                says: "unsloth's, near the 4-bit file: for 64 GB of RAM",
+                quant: "experts MXFP4, IQ3_S and IQ3_XXS by layer, the rest Q8_0, Q6_K and BF16",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL.gguf", size: 49906151968, sha256: "47fc2bff47fa9bfa7298aac15229bb436e843fd4d1340b29928a1d7f48687821" }],
+                modes: [EXACT("nemochonk-q3kxl")], fit: { experts: NNEMO, slot: 3350528, mean: 3172937, fixed: 3.74e9, vram: 3107, head: NEMO_HEAD,
+                    sizes: [[3350528, 15], [3031040, 9], [2883584, 4]] } },
+            { id: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS", ...NEMO_UD,
+                says: "unsloth's: for 48 GB of RAM",
+                quant: "experts IQ2_S to MXFP4 by layer, the rest Q8_0, Q6_K and BF16",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS.gguf", size: 41400149536, sha256: "188ff74867fc4e4658269c961164232537bb8a7bc1666b6d91a780c1a5861e29" }],
+                modes: [EXACT("nemochonk-iq3xxs")], fit: { experts: NNEMO, slot: 3031040, mean: 2598034, fixed: 3.58e9, vram: 3856, head: NEMO_HEAD,
+                    sizes: [[3031040, 4], [2883584, 5], [2686976, 1], [2564096, 7], [2416640, 4], [2392064, 2], [2367488, 1], [2244608, 4]] } },
+            { id: "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL", ...NEMO_UD,
+                says: "unsloth's: for a 16 GB card and 32 GB of RAM",
+                quant: "experts IQ2_XS to IQ3_S by layer, the rest Q6_K, Q8_0 and BF16",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf", size: 38325811744, sha256: "fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329" }],
+                modes: [EXACT("nemochonk-q2kxl")], fit: { experts: NNEMO, slot: 2711552, mean: 2392649, fixed: 3.45e9, vram: 4241, head: NEMO_HEAD,
+                    sizes: [[2711552, 2], [2564096, 11], [2416640, 2], [2392064, 1], [2244608, 1], [2220032, 8], [2121728, 3]] } },
+            { id: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS", ...NEMO_UD,
+                says: "unsloth's smallest: for an 8 GB card, or 16 GB of RAM",
+                quant: "experts IQ1_S to IQ2_S by layer, the rest Q8_0, Q6_K, Q5_K and Q4_K",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf", size: 26760020512, sha256: "72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839" }],
+                modes: [EXACT("nemochonk-iq2xxs")], fit: { experts: NNEMO, slot: 1925120, mean: 1625527, fixed: 2.98e9, vram: 6530, head: NEMO_HEAD,
+                    sizes: [[1925120, 1], [1826816, 8], [1728512, 6], [1531904, 2], [1433600, 11]] } },
         ],
     },
     {
-        id: "muse-glimmer", name: "Muse-Glimmer-1.5-30B", short: "Muse Glimmer 1.5",
-        about: "By Meta: 28 billion weights, every one of them used for every token, in exact mode. So it belongs on the graphics card: one of 16 GB holds the 3-bit file with its draft model and a context of 131,072 tokens. What a card has no room for lies in RAM, a longer context first, and replies come slower the more of the model lies there.",
+        id: "nemochonk-unc", name: "NemoChonk-Nano-95B-A7B-Uncensored", short: "NemoChonk-Nano Uncensored",
+        about: "Two makers' edits of NemoChonk-Nano that answer where the original refuses. Abiray's are ISTA-DASLab's GSQ-RCO files with 72 matrices changed, and answer nearly as those do (a KL of 0.014, by their maker). Kujirachan's are made from unsloth's: of 90 harmful questions in their maker's test the original refused 70, and this one none.",
+        extras: [], uses: "nemochonk",
+        files: [
+            { id: "NemoChonk-Nano-95B-A7B-Uncensored-GSQ-RCO-IQ3_XXS", ...NEMO_ABIRAY,
+                says: "For a 16 GB card and 32 GB of RAM. By Abiray",
+                quant: "experts IQ2_XXS to IQ3_S by layer, the rest IQ2_XS to Q4_K, Q8_0 and BF16",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ3_XXS.gguf", size: 37211627104, sha256: "984210d68ac0537b1e1a7c1ef5efe07e54124b26650b60ffa9a6e624167b20b9" }],
+                modes: [EXACT("nemochonk-unc")], fit: { experts: NNEMO, slot: 2711552, mean: 2283813, fixed: 2.84e9, vram: 4710, head: NEMO_HEAD,
+                    sizes: [[2711552, 1], [2564096, 6], [2416640, 3], [2367488, 2], [2269184, 2], [2220032, 7], [2170880, 1], [2121728, 2], [2023424, 1], [1925120, 2], [1728512, 1]] } },
+            { id: "NemoChonk-Nano-95B-A7B-Uncensored-GSQ-RCO-IQ2_S", ...NEMO_ABIRAY,
+                says: "For a 12 GB card and 32 GB of RAM. By Abiray",
+                quant: "experts IQ1_M to IQ3_S by layer, the rest IQ1_M to Q4_K, Q8_0 and BF16",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ2_S.gguf", size: 34279095904, sha256: "531d9f748beecf98b5229b24d6137839013acef7d294c3d928ad03f808be0e07" }],
+                modes: [EXACT("nemochonk-unc-iq2s")], fit: { experts: NNEMO, slot: 2564096, mean: 2086327, fixed: 2.74e9, vram: 5205, head: NEMO_HEAD,
+                    sizes: [[2564096, 2], [2416640, 3], [2367488, 1], [2269184, 2], [2220032, 4], [2121728, 2], [2023424, 5], [1925120, 2], [1826816, 4], [1728512, 2], [1507328, 1]] } },
+            { id: "NemoChonk-Nano-95B-A7B-Uncensored-UD-IQ2_XXS", ...NEMO_CHIPS,
+                says: "For an 8 GB card, or 16 GB of RAM. By Kujirachan",
+                quant: "experts IQ1_S to IQ2_S by layer, the rest Q8_0, Q6_K, Q5_K and Q4_K",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-IQ2_XXS.gguf", size: 26760020512, sha256: "22ca351ca3000f96892ea4c49de0f746f66d5e9a3c662b6dd3a72182409dce1a" }],
+                modes: [EXACT("nemochonk-unc-iq2xxs")], fit: { experts: NNEMO, slot: 1925120, mean: 1625527, fixed: 2.98e9, vram: 6530, head: NEMO_HEAD,
+                    sizes: [[1925120, 1], [1826816, 8], [1728512, 6], [1531904, 2], [1433600, 11]] } },
+            { id: "NemoChonk-Nano-95B-A7B-Uncensored-UD-Q4_K_XL", ...NEMO_CHIPS,
+                says: "For 64 GB of RAM: the experts as released. By Kujirachan",
+                quant: "experts MXFP4, the routers F32, the rest Q8_0",
+                shards: [{ name: "NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-Q4_K_XL-00001-of-00002.gguf", at: "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-Q4_K_XL-00001-of-00002.gguf", size: 49524185280, sha256: "770271c109ad686dd39f10202c591d447de70db07903e2bd0c0979bba6af91e6" },
+                    { name: "NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-Q4_K_XL-00002-of-00002.gguf", at: "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-Q4_K_XL-00002-of-00002.gguf", size: 3858659584, sha256: "43ef75f24aad7fce425efc8c299771490bab5b3fc736d287d5b530f670b84abf" }],
+                modes: [EXACT("nemochonk-unc-q4kxl")], fit: { experts: NNEMO, slot: 3350528, mean: 3342336, fixed: 4.5e9, vram: 2760, head: NEMO_HEAD, released: true } },
+        ],
+    },
+    {
+        id: "flash-next", name: "Qwen3.8-Flash-Next",
+        about: "The model Keyhole is built for: 125 billion weights, 512 experts a layer, 102 GB in 4 bits. Its experts do not fit 32 GB: the engine keeps the ones it uses most in VRAM and RAM and reads the rest from the drive.",
         extras: [
-            { id: "dflash-Muse-Glimmer-1.5-30B-Q4_K", what: "the draft model", kind: "head", about: "Guesses the next few tokens, which the model checks in one pass: replies come faster, and the text stays the model's own. Optional.", lack: SLOWER, ...MUSE,
-                shards: [{ name: "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf", size: 1883988992, sha256: "0293c28e24edb27727b0609e0bcf26a19dc1b9b3d19bdf5f34274e08a0be1745" }] },
-            { id: "mmproj-Muse-Glimmer-1.5-30B-Q8_0", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, ...MUSE,
-                shards: [{ name: "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", size: 2055298080, sha256: "8934867026bc5c3a34ae42a2fc56b122c30c4e3e8c6724c3ec5ab598371dc107" }] },
+            { id: "mtp-Qwen3.8-Flash-Next-Q4_0", what: "the drafting head", kind: "head", about: HEAD, lack: SLOWER, folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36",
+                shards: [{ name: "mtp-Qwen3.8-Flash-Next-Q4_0.gguf", size: 2199652640, sha256: "a27ac69780379db307a1aabbd9ab1aaf8e9df935c0609d505629dc60455a22de" }] },
+            { id: "mmproj-Qwen3.8-Flash-Next-Q8_0", what: "the vision file", kind: "vision", about: VISION, lack: BLIND, folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36",
+                shards: [{ name: "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf", size: 616703104, sha256: "b2e9b5e4a44c107f8867e67dbf09b607fd99ae33c1a97a60a6720aeb252a9dad" }] },
         ],
         files: [
-            // By their headers 52 blocks of width 6,656, their matrices in packings of their own; the embedding, 2.7 GB of each file, stays on the drive, where a token's row is read as it
-            // is needed. `whole`, `draft` and `position` by Windows' count of the engine's VRAM on the RX 7900 GRE behind a prompt and its reply: 13.27 GB of the first file
-            // and 11.69 of the second at a context of 32,768; 1.80 less without the draft model. `whole` has 0.22 GB more, which the first picture takes and
-            // which stay taken (13.31 GB before and 13.53 after it): counted without the vision file too. `blocks` by the packings of their matrices as the engine lays them out.
-            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS", ...MUSE, kind: "muse", says: "For a card of 16 GB, which holds all of it",
-                quant: "matrices IQ1_S to Q4_K by block, the rest Q8_0 and BF16",
-                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf", size: 12627774976, sha256: "744d7b43e7b256047920671588dc3e6ad6fb23b99f5cc68e512cfc856c620762" }],
-                modes: [EXACT("muse-glimmer-gsq-iq3xxs")], fit: { whole: 11.25e9, draft: 1.8e9, position: 13312,
-                    blocks: [177, 171, 149, 189, 188, 171, 193, 207, 143, 174, 181, 182, 170, 189, 182, 150, 180, 155, 200, 188, 191, 195, 206, 198, 218, 204, 192, 200, 190, 199, 198, 195, 201, 187, 189, 197, 181, 204, 174, 192, 191, 182, 175, 183, 207, 196, 184, 178, 176, 174, 184, 201] } },
-            { id: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS", ...MUSE, kind: "muse", says: "For cards of 12 and 8 GB: less of it lies in RAM",
-                quant: "matrices IQ1_S to Q3_K by block, the rest Q8_0 and BF16",
-                shards: [{ name: "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf", size: 10989277440, sha256: "06ad2611f6118d314d478f52d9b99bc74e58e6185b6f7fe923e3d97ce81f9484" }],
-                modes: [EXACT("muse-glimmer-gsq-iq2xs")], fit: { whole: 9.68e9, draft: 1.8e9, position: 13312,
-                    blocks: [126, 170, 139, 149, 149, 138, 164, 151, 155, 165, 143, 147, 145, 152, 132, 141, 123, 142, 133, 145, 157, 176, 174, 156, 170, 184, 164, 168, 174, 188, 165, 157, 162, 157, 162, 172, 183, 185, 176, 163, 163, 171, 181, 164, 155, 157, 164, 158, 153, 144, 160, 170] } },
+            { id: "Qwen3.8-Flash-Next-IQ4_NL", folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36", kind: "flash",
+                quant: "experts IQ4_NL, the rest Q8_0 and IQ4_NL",
+                shards: [{ name: "Qwen3.8-Flash-Next-IQ4_NL-00001-of-00002.gguf", size: 10945568, sha256: "fff211678a8e954f8872998f549728653e3e4a285af2cee9c1d2e4017cc488f7" },
+                    { name: "Qwen3.8-Flash-Next-IQ4_NL-00002-of-00002.gguf", size: 102037963584, sha256: "cda8655e452be8307cc4035a6aabe9c6e000ad0be5d6a9281f79d7573cd41a96" }],
+                modes: [NEVER("qwen"), EXACT("qwen-exact")],
+                fit: { experts: NFLASH, slot: 2777088, vram: 3400, drive: true, kl: 0.0323 } },
+            { id: "Qwen3.8-Flash-Next-Q8_0", folder: "Qwen3.8-Flash-Next-GGUF", repo: "ggml-org/Qwen3.8-Flash-Next-GGUF", revision: "a3e717e66206086bffa2be26abbbf22e84e93f36", kind: "flash-q8", more: true,
+                quant: "every matrix Q8_0",
+                shards: [{ name: "Qwen3.8-Flash-Next-Q8_0-00001-of-00002.gguf", size: 10945568, sha256: "f4ad75b0b71b50c63359a3f3a36b4886e74a8ed464eb7d1f6c5680c742825f2e" },
+                    { name: "Qwen3.8-Flash-Next-Q8_0-00002-of-00002.gguf", size: 162613871424, sha256: "f83d260b401e8ae5e64bd1ed5b9ec5017521e0804364bac844dbeae244fc8c64" }],
+                modes: [EXACT("qwen-q8")],
+                fit: { experts: NFLASH, slot: 5235602, vram: 1800, drive: true, kl: 0 } },
         ],
     },
 ];

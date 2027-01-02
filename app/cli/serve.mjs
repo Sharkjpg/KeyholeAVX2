@@ -13,17 +13,28 @@ import { launch as launchEngine } from "../engine/serve.mjs";
 import { dense, fitHere } from "../fit.mjs";
 import { releaseHome, tidy } from "../host/update-install.mjs";
 import { appOpen } from "../logs.mjs";
-import { ITEMS } from "../models/catalog.mjs";
-import { ONLY, takes } from "../settings.mjs";
+import { ITEMS, MODELS } from "../models/catalog.mjs";
+import { lacking } from "../models/own.mjs";
+import { ONLY, goesBy, takes } from "../settings.mjs";
 import { SIGNS, gb, say } from "../terminal.mjs";
 import { VERSION } from "../version.mjs";
 import { asStarted } from "../web/figures.js";
-import { choices, noLoad, planned, startFor } from "./plan.mjs";
+import { choices, looked, noLoad, planned, startFor } from "./plan.mjs";
 import { portTaken } from "./port.mjs";
 import { inWords } from "./words.mjs";
 
 /** Whether the engine at `port` has loaded its model (GET /health, 503 until then). */
 const ready = port => fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }).then(r => r.status === 200, () => false);
+
+/** What a start of a file of one's own goes without, by its kind ("mtp", "vision"), each with why: the file that was named for it is gone, or the engine found none
+ *  that fits. A pull brings neither: it is of the list's files. */
+function ownLacks({ own, file, said }, made, vars) {
+    const extras = MODELS.find(m => m.id === file.of)?.extras ?? [], kinds = { mtp: ["head", own.mtpFile, "KEYHOLE_HEAD"], vision: ["vision", own.vision, "KEYHOLE_VISION"] }, none = lacking(own, said);
+    return Object.entries(kinds).flatMap(([id, [kind, named, off]]) => {
+        const x = extras.find(e => e.kind === kind && !e.made);
+        return made.without.includes(id) ? [{ ...x, id, why: `there is no ${named}` }] : none.includes(x?.id) && vars[off] !== "0" ? [{ ...x, id, why: "none that fits lies beside the file or in the models' folder" }] : [];
+    });
+}
 
 /** Serves a file as the app would start it, its engine's lines on this terminal, until it is asked to stop (Ctrl+C, a
  *  signal, `keyhole-cli stop`) or ends by itself; gives the exit status. Without `name`, the file the app would start.
@@ -32,24 +43,22 @@ const ready = port => fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSi
  *  output (docs/other-tools.md, "A serve, as JSON lines"), and the engine's lines go to standard error. */
 export async function serve(name, given, { engine = [engineExe()], json = false } = {}) {
     const line = json ? event => process.stdout.write(`${JSON.stringify(event)}\n`) : () => {};
-    const start = startFor(name, given);
+    const start = await looked(startFor(name, given), given, engine);
     // A model that lies whole in VRAM finds its room beside what other programs hold of the card: its context is reckoned with that, where no engine is among them.
     if (dense(start.file) && given.pc?.gpu && !(await running(KEYHOLE)).line) given = { ...given, pc: { ...given.pc, gpu: { ...given.pc.gpu, others: await othersNow(engine) } } };
     if (dense(start.file) && given.flags?.KEYHOLE_RAM_GB != null) say(`--ram-gb is for models with experts: ${start.file.id} lies in the GPU's memory`);
-    const chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = await planned(start, chosen, given, engine);
+    const chosen = choices(start, given), { vars } = chosen, { file, own } = start, made = planned(start, chosen, given, engine);
     if (!name) say(`${file.id}: no name was given, so the file that the app would start`);
-    const f = dense(file) ? asStarted(fitHere(file, given.pc, +vars.KEYHOLE_CTX, given.loads), made.used.length > 0) : null, not = f ? noLoad(file, f) : "";
+    const f = dense(file) ? asStarted(fitHere(file, given.pc, +vars.KEYHOLE_CTX, given.loads), own ? !!start.said.mtp?.file : made.used.length > 0) : null, not = f ? noLoad(file, f) : "";
     if (not) say(not); // the engine is started all the same, and ends where there is no room
     if (f?.fits && f.moved > 0) say(`${file.id}: the card has no room for ${gb(f.moved)} of the model, which lie in RAM: each GB there slows replies down`);
     if (f?.fits && f.slowsAt > 0) say(`${file.id}: the older part of this context lies in RAM, which takes ${gb(f.old)}: a chat slows down faster past ${f.slowsAt.toLocaleString("en-US")} tokens`);
-    if (asked(vars) && !takes(ONLY.quick, start.word)) {
+    if (asked(vars) && !takes(ONLY.quick, goesBy(start.word, own?.family))) {
         say(`--faster-reading is for the exact modes of Qwen4-35B-A3B's files and for NemoChonk-Nano's and Muse Glimmer's: ${file.id} is read as without it`);
         delete vars.KEYHOLE_READ16;
     }
-    // Of a file of one's own the plan names what it lacks by its kind, and a pull does not bring it.
-    const kinds = { mtp: ["head", own?.mtpFile], vision: ["vision", own?.vision] };
-    const lacks = [...made.without, ...made.faster].map(id => (own ? { ...ITEMS.find(i => i.kind === kinds[id][0]), id, at: kinds[id][1] } : ITEMS.find(i => i.id === id)));
-    for (const x of lacks) say(`${x.what} is not here${x.lack ? `, so ${x.lack}` : ", which writes faster"}: ${own ? `there is no ${x.at}` : `keyhole-cli pull ${file.id} brings it`}`);
+    const lacks = own ? ownLacks(start, made, vars) : [...made.without, ...made.faster].map(id => ({ ...ITEMS.find(i => i.id === id), why: `keyhole-cli pull ${file.id} brings it` }));
+    for (const x of lacks) say(`${x.what} is not here${x.lack ? `, so ${x.lack}` : ", which writes faster"}: ${x.why}`);
     const end = new AbortController(), port = +(vars.KEYHOLE_PORT ?? 8080), url = `http://127.0.0.1:${port}/v1`, context = +vars.KEYHOLE_CTX, key = vars.KEYHOLE_LAN_KEY;
     let run = null;
     const stop = () => { end.abort(); run?.stop(); };

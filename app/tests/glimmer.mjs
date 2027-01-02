@@ -24,7 +24,7 @@ import { fitted } from "./glimmer/fit.mjs";
 import { measuredWhole } from "./glimmer/measured.mjs";
 import { MODEL_FILES, removed, scratch, sparse } from "./scratch.mjs";
 
-const WORD = "muse-glimmer-gsq-iq3xxs", SMALL = "muse-glimmer-gsq-iq2xs", model = MODELS.find(m => m.id === "muse-glimmer"), [file, small, ...others_] = FILES.filter(f => f.model === model.id), [draft, eyes, ...more] = model.extras, GIB = 2 ** 30;
+const WORD = "muse-glimmer-gsq-iq3xxs", SMALL = "muse-glimmer-gsq-iq2xs", model = MODELS.find(m => m.id === "muse-glimmer"), [file, small, ...larger] = FILES.filter(f => f.model === model.id), others_ = FILES.filter(f => f.model === "muse-glimmer-unc"), MUSE = [file, small, ...larger, ...others_], WORDS = MUSE.map(f => f.modes[0].word), [draft, eyes, ...more] = model.extras, GIB = 2 ** 30;
 const DIR = "models/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", [GGUF, GGUF2, DRAFT, EYES] = [file, small, draft, eyes].map(x => `${DIR}/${x.shards[0].name}`);
 const box = await scratch("keyhole-glimmer-"), LOADED = "loaded in 8.7 s: 52 blocks in VRAM, keys and values for 131072 positions; it writes with the draft model";
 /** The same line of a context longer than the card holds; and of a card with less room than the model takes, which has a part of the context too. */
@@ -33,16 +33,20 @@ const FASTER = "  long prompts are read in 16 bits, faster (KEYHOLE_READ16=1)";
 delete process.env.KEYHOLE_NO_GPU; // for the engine's unit tests alone, set for every job on GitHub: the starts below are held to their variables, one by one
 let host = null, page = null;
 try {
-    // 1. The catalog's entries: two files of one part and one mode each, the draft model and the vision file, from one repository at one revision.
-    assert.deepStrictEqual([others_, more, [file, small].map(f => [f.modes, f.shards.map(s => s.name), bytes(f)]), [draft, eyes].map(x => [x.kind, bytes(x)])],
-        [[], [], [[[{ word: WORD, name: "Exact" }], [path.basename(GGUF)], 12627774976], [[{ word: SMALL, name: "Exact" }], [path.basename(GGUF2)], 10989277440]], [["head", 1883988992], ["vision", 2055298080]]]);
+    // 1. The catalog's entries: the original's files and those of its uncensored copies, of one part and one mode each; the first two with the draft model and the vision file from one
+    // repository at one revision, which serve the others too. What each takes of VRAM is its blocks, its output matrix and what stands beside them.
+    assert.deepStrictEqual(MUSE.map(f => [f.id.replace(/^Muse-Glimmer-1\.5-30B-/, ""), f.modes.map(m => `${m.word} ${m.name}`).join(), f.shards.length, f.kind]), [["GSQ-RCO-IQ3_XXS", WORD], ["GSQ-RCO-IQ2_XS", SMALL], ["INT4-Q4_K", "muse-glimmer-int4"], ["UD-Q5_K_M", "muse-glimmer-q5km"], ["Q8_0", "muse-glimmer-q8"],
+        ["Uncensored-IQ3_XXS", "muse-glimmer-unc"], ["Uncensored-GSQ-RCO-IQ3_XXS", "muse-glimmer-unc-gsq"], ["Uncensored-IQ2_M", "muse-glimmer-unc-iq2m"], ["Uncensored-Q4_K_M", "muse-glimmer-unc-q4km"]].map(([id, word]) => [id, `${word} Exact`, 1, "muse"]));
+    for (const f of MUSE) { const blocks = f.fit.blocks.reduce((n, b) => n + 1e6 * b, 0); assert.ok(f.fit.blocks.length === 52 && f.fit.whole - blocks > 1.1e9 && f.fit.whole - blocks < 2.3e9 && f.says.startsWith("For a card") || /^(Meta's own|For cards)/.test(f.says), f.id); }
+    assert.deepStrictEqual([more, [file, small].map(f => [f.modes, f.shards.map(s => s.name), bytes(f)]), [draft, eyes].map(x => [x.kind, bytes(x)])],
+        [[], [[[{ word: WORD, name: "Exact" }], [path.basename(GGUF)], 12627774976], [[{ word: SMALL, name: "Exact" }], [path.basename(GGUF2)], 10989277440]], [["head", 1883988992], ["vision", 2055298080]]]);
     assert.deepStrictEqual([path.basename(GGUF2), small.shards[0].sha256], ["Muse-Glimmer-1.5-30B-GSQ-RCO-IQ2_XS.gguf", "06ad2611f6118d314d478f52d9b99bc74e58e6185b6f7fe923e3d97ce81f9484"]);
     assert.deepStrictEqual([file, small, draft, eyes].map(x => [x.repo, x.revision, x.folder]), Array(4).fill(["ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF", "910b6e20c9764098ef08b708df2e2be98a3c8394", "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF"]));
     assert.deepStrictEqual([longest(file, file.modes[0]), contexts(WORD).slice(-3), contexts(SMALL).at(-1), contexts("qwen4-35b-iq4xs").at(-1)], [1048576, [262144, 524288, 1048576], 1048576, 524288]);
 
     // 2. Their command lines: the file, the context and, where they are and unless they are off, the draft model and the vision file; whatever else the caller's environment holds. Nothing
     // of them is in another start. Two conversations parked in RAM, as in every exact mode, or as many as the switch says.
-    const words = p => p.args.map(a => a.replaceAll("\\", "/")).join(" "), its = [[WORD, GGUF], [SMALL, GGUF2]], loud = Object.fromEntries(["KV16", "KVRAM", "PARK", "SHED", "SPARE_GB", "RAM_GB", "READ16", "HALVES", "DEEP"].map(name => [`KEYHOLE_${name}`, "1"]));
+    const words = p => p.args.map(a => a.replaceAll("\\", "/")).join(" "), its = MUSE.map(f => [f.modes[0].word, `models/${f.folder}/${f.shards[0].name}`]), loud = Object.fromEntries(["KV16", "KVRAM", "PARK", "SHED", "SPARE_GB", "RAM_GB", "READ16", "HALVES", "DEEP"].map(name => [`KEYHOLE_${name}`, "1"]));
     for (const [word, gguf] of its) {
         const plain = plan(word, {}, box.repo), all = plan(word, { ...loud, KEYHOLE_CTX: "131072" }, box.repo, [], () => true);
         assert.deepStrictEqual([words(plain), plain.env, plain.used, plain.without, plain.faster, plain.error], [`${gguf} --ctx 32768`, { KEYHOLE_SAMPLING: "model", KEYHOLE_PARK: "2" }, [], [draft.id, eyes.id], [], undefined]);
@@ -50,7 +54,8 @@ try {
         assert.deepStrictEqual([["HEAD", "VISION"].map(name => words(plan(word, { [`KEYHOLE_${name}`]: "0" }, box.repo, [], () => true))), served(all.args, loud, 8080).slice(-4).join(" ")],
             [[`${gguf} --ctx 32768 --vision ${EYES}`, `${gguf} --ctx 32768 --head ${DRAFT}`], "--port 8080 --ctx 131072"]);
     }
-    for (const s of KNOWN.filter(s => s.file.model !== model.id)) assert.ok(!/glimmer/i.test(words(plan(s.word, {}, box.repo, [], () => true))), s.word);
+    assert.deepStrictEqual(its.slice(0, 2), [[WORD, GGUF], [SMALL, GGUF2]]);
+    for (const s of KNOWN.filter(s => s.file.kind !== "muse")) assert.ok(!/glimmer/i.test(words(plan(s.word, {}, box.repo, [], () => true))), s.word);
     // chat.sh's words give the engine the same line and the same variables (its engine here a script that prints them): the room left free on the card only where the caller names it.
     const spy = path.join(box.home, "spy.sh"), there = path.join(box.home, "there").replaceAll("\\", "/"), at = line => line.replaceAll("models/", `${there}/`);
     const sh = (env, word) => new Promise(resolve => execFile(gitBash(), [path.join(KEYHOLE, "chat.sh"), word], { encoding: "utf8", env: shellEnv(gitBash(), { KEYHOLE_RIG_HELD: "1", KEYHOLE_MODELS: there, ...env, KEYHOLE_ENGINE: spy, KEYHOLE_COMMAND: "serve" }) }, (error, out, err) => resolve([out, err, error ? 1 : 0])));
@@ -58,7 +63,7 @@ try {
     assert.deepStrictEqual(await sh({}, WORD), [`serve ${at(GGUF)} --ctx 32768\nKEYHOLE_PARK=2\nKEYHOLE_SAMPLING=model\n`, "", 0]);
     assert.match((await sh({ KEYHOLE_SPARE_GB: "1.2" }, WORD))[0], /\nKEYHOLE_SPARE_GB=1\.2\n/);
     sparse(path.join(there, draft.folder), { [draft.shards[0].name]: bytes(draft), [eyes.shards[0].name]: bytes(eyes) });
-    for (const [word] of its) for (const env of [{}, { KEYHOLE_CTX: "262144" }, { KEYHOLE_HEAD: "0" }, { KEYHOLE_VISION: "0" }]) assert.strictEqual((await sh(env, word))[0].split("\n")[0], `serve ${at(words(plan(word, env, box.repo, [], () => true)))}`);
+    for (const [i, [word]] of its.entries()) for (const env of [{}, { KEYHOLE_CTX: "262144" }, { KEYHOLE_HEAD: "0" }, { KEYHOLE_VISION: "0" }].slice(0, i < 2 ? 4 : 1)) assert.strictEqual((await sh(env, word))[0].split("\n")[0], `serve ${at(words(plan(word, env, box.repo, [], () => true)))}`);
 
     // 3. The settings, every one set away from its default: this start gets those that mean something to it, and no flag at all.
     const set = { saved: true, faster: true, savedGb: 30, shed: 8192, shedWhole: 3, ramGb: 20, vramGb: 9, spareGb: 2, think: 1536, presence: 1.5, repetition: 1.1, preserve: false, head: false, headNever: false, draft: 4, vision: false, waitHeaviest: 2, waitShare: 0.16, port: 8099, models: "M", lora: "F.gguf", lora35: "Q.gguf",
@@ -69,7 +74,7 @@ try {
     assert.deepStrictEqual(TAKEN, ["saved", "faster", "savedGb", "spareGb", "think", "presence", "repetition", "head", "showPreview", "pickSkills", "vision", "port", "lan", "models", "switches"]);
     // Faster reading, on unless it is switched off, needs no matrix units for this model: on a card without them the page has it for its starts alone, and for the others' where the card has them.
     const reading = gpu => { const { only, any, check, says, saysWhole } = described(gpu).find(item => item.key === "faster"); assert.deepStrictEqual([any, check], [undefined, undefined]); assert.ok([says, saysWhole].every(words => /No loss of quality in our tests/.test(words) && !/lossless|experiment|not exact/i.test(words))); return only.words; };
-    assert.deepStrictEqual([ADVANCED.faster.default, reading({}), reading(null)], [true, [WORD, SMALL], [WORD, SMALL]]);
+    assert.deepStrictEqual([ADVANCED.faster.default, reading({}), reading(null)], [true, WORDS, WORDS]);
     assert.ok([WORD, SMALL, "qwen4-35b-iq4xs", "nemochonk-gsq-iq3xxs"].every(word => reading({ fast: true }).includes(word)));
 
     // 4. What they take of this PC, and which of them is picked for it.
@@ -161,20 +166,23 @@ try {
     await page.until(`${field("benchmark-doing")}.textContent === "done"`, "the measurement's end", 1200);
     assert.deepStrictEqual(await page.run(`[${tab}, [...document.querySelectorAll(".benchmark-shares")].map(b => b.textContent), [...document.querySelectorAll(".benchmark-figure b")].map(b => b.textContent), ${field("benchmark-note")}.innerText.split("\\n").filter(Boolean),
         [...document.querySelectorAll(".benchmark-runs tbody tr")].filter(r => !r.hidden).map(r => r.textContent), [...document.querySelectorAll(".benchmark-others tbody th")].map(h => h.textContent).filter(name => name !== "RX 7900 GRE")]`), [0, "Nothing to tune for this model: its kernels are the same on every card.",
-        ["The model's blocksVRAM 52\u2003RAM 0", "Writing, ms a passmodel 29.8\u2003drafts 7.3\u2003sampling 0.0"], ["125.1", "380", "355", "4.64"], ["Limit: the GPU.", "647 passes of 37.1 ms."], ["ms a token8.02.62.8", "Load, s6.86.86.8"], ["This PC"]]); // beside the reference PC's card, unless this PC has its parts
+        ["The model's blocksVRAM 52\u2003RAM 0", "Writing, ms a passmodel 29.8\u2003drafts 7.3\u2003sampling 0.0"], ["125.1", "380", "355", "4.64"], ["Limit: the GPU.", "647 passes of 37.1 ms."], ["ms a token8.02.62.8", "Load, s6.86.86.8"], ["RX 9070 XT", "RX 9070", "This PC", "Radeon 780M", "Vega Frontier Edition"]]); // beside the reference PC's card, unless this PC has its parts
     await silent("the Benchmark tab with a measurement");
     await shot("glimmer-benchmark");
-    // The Models screen: its tab, which leads a card of 16 GB to the larger file, its draft model and its vision file, its files with the VRAM they take, and the panel; no column for a nearness that nobody has measured.
+    // The Models screen: its tab, which leads a card of 16 GB to the larger file, its draft model and its vision file, its files with the VRAM they take, and the panel, with how far each is from the 8-bit file.
     await go("Models");
     await page.until(`${field("family-muse-glimmer")}`, "the Models");
     await page.run(`${field("family-muse-glimmer")}.click()`);
     await page.until(`document.querySelector(".file-panel")?.dataset.panel === ${JSON.stringify(file.id)}`, "its panel");
-    assert.deepStrictEqual(await picked(), [[["Best for this PC", "GSQ-RCO-IQ3_XXS", "13 GB · all of it in VRAM · on this PC"], ["Smallest that fits", "GSQ-RCO-IQ2_XS", "11 GB · all of it in VRAM · on this PC"]], "GSQ-RCO-IQ3_XXS: the largest file that lies whole in this card's VRAM.",
-        [["GSQ-RCO-IQ3_XXSbest hereFor a card of 16 GB, which holds all of it", "13 GB", "13.9 of 16 GB+ 3.3 GB RAM", "here"], ["GSQ-RCO-IQ2_XSFor cards of 12 and 8 GB: less of it lies in RAM", "11 GB", "13.8 of 16 GB+ 3.3 GB RAM", "here"]]]);
+    assert.deepStrictEqual(await picked(), [[["Best for this PC", "GSQ-RCO-IQ3_XXS", "13 GB · all of it in VRAM · on this PC"], ["Fastest here", "GSQ-RCO-IQ2_XS", "11 GB · all of it in VRAM · on this PC"],
+        ["Larger, slower here", "INT4-Q4_K", "16 GB · 2.8 GB of it in RAM"]], "GSQ-RCO-IQ3_XXS: the largest file that lies whole in this card's VRAM beside a context of 131,072.",
+        [["GSQ-RCO-IQ3_XXSbest hereFor a card of 16 GB, which holds all of it", "13 GB", "KL 0.0995", "13.9 of 16 GB+ 3.3 GB RAM", "here"], ["GSQ-RCO-IQ2_XSfastestFor cards of 12 and 8 GB: less of it lies in RAM", "11 GB", "KL 0.2307", "13.8 of 16 GB+ 3.3 GB RAM", "here"],
+            ["INT4-Q4_KMeta's own in 4 bits, for a card of 20 or 24 GB", "16 GB", "KL 0.0430", "14.1 of 16 GB+ 6.1 GB RAM", "Download"], ["UD-Q5_K_MFor a card of 24 GB", "19 GB", "KL 0.0036", "14.1 of 16 GB+ 9.1 GB RAM", "Download"],
+            ["Q8_0For a card of 32 GB: the nearest to the model as Meta released it", "30 GB", "the 8-bit file", "needs 1 GB more RAM", "Download"]]]);
     assert.deepStrictEqual(await page.run(`[document.querySelector(".family[aria-pressed=true]").firstChild.textContent, [...document.querySelectorAll(".part")].map(p => p.textContent), [...document.querySelectorAll(".mfiles th[scope=col]")].map(h => h.textContent),
         [...document.querySelectorAll(".panel-fit > *")].map(l => l.textContent).filter(Boolean), [...document.querySelectorAll(".panel-facts dt")].map(t => t.textContent)]`),
-        ["Muse Glimmer 1.5", ["the draft model1.9 GBhere", "the vision file2.1 GBhere"], ["File", "Size", "VRAM on this PC", "State"],
-            ["Fits this PC.", "A chat slows down faster past 128k tokens.", "VRAM at 262,144 tokens13.9 of 16 GB", "Of it for the context1.7 GB", "RAM for the context3.3 GB", "Longest context in VRAM131,072", "Longest, partly in RAM1,048,576"], ["Size on disk", "Packing", "Start word", "From"]]);
+        ["Muse Glimmer 1.5", ["the draft model1.9 GBhere", "the vision file2.1 GBhere"], ["File", "Size", "From 8-bit", "VRAM on this PC", "State"],
+            ["Fits this PC.", "A chat slows down faster past 128k tokens.", "VRAM at 262,144 tokens13.9 of 16 GB", "Of it for the context1.7 GB", "RAM for the context3.3 GB", "Longest context in VRAM131,072", "Longest, partly in RAM1,048,576"], ["Size on disk", "From the 8-bit file", "Packing", "Start word", "From"]]);
     await silent("its files", ".files-split");
     await shot("glimmer-models");
     // Started: the engine is given the command above and none of the settings left out.
@@ -257,8 +265,10 @@ try {
     await go("Models");
     await page.run(`${field("family-muse-glimmer")}.click()`);
     await page.until(`document.querySelectorAll(".model-pick").length === 2 && /Muse/.test(document.querySelector(".pick-name").textContent)`, "its picks on that card");
-    assert.deepStrictEqual(await picked(), [[["Best for this PC, fastest here, smallest that fits", "GSQ-RCO-IQ2_XS", "11 GB · 1.0 GB of it in RAM · on this PC"], ["Larger, slower here", "GSQ-RCO-IQ3_XXS", "13 GB · 2.4 GB of it in RAM · on this PC"]], "GSQ-RCO-IQ2_XS: the least of it lies in RAM here, and each GB there slows replies down.",
-        [["GSQ-RCO-IQ3_XXSFor a card of 16 GB, which holds all of it", "13 GB", "10.1 of 12 GB+ 2.4 GB RAM", "here"], ["GSQ-RCO-IQ2_XSbest herefastestFor cards of 12 and 8 GB: less of it lies in RAM", "11 GB", "10.1 of 12 GB+ 1.0 GB RAM", "here"]]]);
+    assert.deepStrictEqual(await picked(), [[["Best for this PC, fastest here", "GSQ-RCO-IQ2_XS", "11 GB · 1.0 GB of it in RAM · on this PC"], ["Larger, slower here", "GSQ-RCO-IQ3_XXS", "13 GB · 2.4 GB of it in RAM · on this PC"]], "GSQ-RCO-IQ2_XS: the least of it lies in RAM here, and each GB there slows replies down.",
+        [["GSQ-RCO-IQ3_XXSFor a card of 16 GB, which holds all of it", "13 GB", "KL 0.0995", "10.1 of 12 GB+ 2.4 GB RAM", "here"], ["GSQ-RCO-IQ2_XSbest herefastestFor cards of 12 and 8 GB: less of it lies in RAM", "11 GB", "KL 0.2307", "10.1 of 12 GB+ 1.0 GB RAM", "here"],
+            ["INT4-Q4_KMeta's own in 4 bits, for a card of 20 or 24 GB", "16 GB", "KL 0.0430", "10.0 of 12 GB+ 6.9 GB RAM", "Download"], ["UD-Q5_K_MFor a card of 24 GB", "19 GB", "KL 0.0036", "10.1 of 12 GB+ 9.8 GB RAM", "Download"],
+            ["Q8_0For a card of 32 GB: the nearest to the model as Meta released it", "30 GB", "the 8-bit file", "needs 5 GB more RAM", "Download"]]]);
     await silent("its files on that card", ".files-split");
     await shot("glimmer-models-small-card");
     // A card with no room for it at all, and one whose room other programs hold.

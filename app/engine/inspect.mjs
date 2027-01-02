@@ -19,14 +19,14 @@ export function brief(program, args, options, ms = 0) {
 /** What `keyhole-engine inspect` says of a model of one's own (`files`, as settings.mjs's `ownFiles` gives them): the
  *  engine's one JSON object (engine/src/cli/inspect.rs: ok, the family, the n-gram table, the drafting head chosen or
  *  refused, the vision file, errors and warnings), read from the files' headers alone, so in a second or two and with no
- *  GPU. `program` is the engine's command ([the exe], or a stand-in's [node, script]); it is run with no shell, each
+ *  GPU. `folder`: the models' folder, where the engine looks too for a drafting head and a vision file that the profile names none of. `program` is the engine's command ([the exe], or a stand-in's [node, script]); it is run with no shell, each
  *  file one argument. An exit status of 1 (a start would stop) still gives the object; an engine that says nothing a
  *  reading takes, or takes more than `ms`, gives an object of the same form with the reason in `errors`. `repacked`
  *  sums the engine's `repacked_q8_0` by tensor: its tensors in all and each name's count and packings. */
-export async function inspect(program, files, ms = 30000) {
+export async function inspect(program, files, ms = 30000, folder = "") {
     const head = files.mtp === "off" ? ["--no-mtp"] : ["--mtp", files.mtp === "custom" ? files.mtpFile : "default"];
-    const args = ["inspect", files.model, ...(files.ple ? ["--ple", files.ple] : []), ...head, ...(files.vision ? ["--vision", files.vision] : []), "--json"];
-    const done = await brief(program[0], [...program.slice(1), ...args], {}, ms);
+    const args = ["inspect", files.model, ...(files.ple ? ["--ple", files.ple] : []), ...head, ...(files.vision === "off" ? [] : ["--vision", files.vision || "default"]), "--json"];
+    const done = await brief(program[0], [...program.slice(1), ...args], folder ? { env: { ...process.env, KEYHOLE_MODELS: folder } } : {}, ms);
     let said = null;
     try { said = JSON.parse(done.out.trim().split(/\r?\n/).filter(line => line.startsWith("{")).at(-1)); } catch {}
     if (!said || typeof said !== "object") {

@@ -256,7 +256,7 @@ impl Make for Nemo {
         assert!(pictures.iter().all(|p| p.across <= side && p.patches / p.across <= side), "a picture longer than the table that turns");
         let n = pictures.iter().map(|p| p.patches).sum();
         let mut parts = vec![(vec![], 0)];
-        parts.extend(self.layout.blocks.iter().map(|&at| (vec![Span { at, to: 0, bytes: self.layout.block_bytes, apart: false }], 1)));
+        parts.extend(self.layout.blocks.iter().map(|&at| (vec![Span { at, to: 0, bytes: self.layout.block_bytes, apart: false, made: None }], 1)));
         parts.push((self.layout.last.to_vec(), 2));
         Work { lists: vec![self.begin(n, slice), self.block(pictures, n, slice, round), self.end(pictures, n, slice)], parts }
     }

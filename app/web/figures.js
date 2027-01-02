@@ -13,11 +13,26 @@ export const dense = word => /^muse-glimmer/i.test(word ?? "");
  *  of picks stood in for, and lists no setting that such a start does not take. */
 export const exactAlone = word => /^nemochonk/i.test(word ?? "") || dense(word);
 
+/** The file of one's own that a start of `word` is of ("own:ID": app/models/own.mjs), or null. */
+export const ownOf = (app, word) => (/^own:/.test(word ?? "") ? (app?.catalog ?? []).find(m => m.id === "own")?.files.find(f => f.id === word) ?? null : null);
+/** The catalog's word that a start of `word` goes by in its settings, its efforts and whatever the screens say of its model: its own, or for a file of one's own its family's. */
+export const goesBy = (app, word) => ownOf(app, word)?.like ?? word;
+/** A file's name as the screens say it: a file of one's own has the one that it was given. */
+export const nameOf = file => file?.name || file?.id || "";
+
 /** A start's word as the catalog names it: its file, its mode, its model (the app's `modes`). */
 export const startOf = (app, word) => app?.modes?.find(m => m.word === word) ?? null;
 /** A start's file type, as the side bar names it: the catalog's name of the file after its model's
  *  (Qwen4-35B-A3B-UD-IQ4_XS: UD-IQ4_XS; Qwen3.8-Flash-Next-IQ4_NL: IQ4_NL). Empty without a start. */
-export const typeOf = start => (start?.file.startsWith(`${start.model}-`) ? start.file.slice(start.model.length + 1) : "");
+export const typeOf = start => (start?.file && shortOf(start.model, start.file) !== start.file ? shortOf(start.model, start.file) : "");
+/** A file's name without the words that its model's name begins with too: "UD-IQ4_XS" of Qwen4-35B-A3B-UD-IQ4_XS, and of a file of the uncensored models whose
+ *  maker named it otherwise what sets it apart from the original. */
+export function shortOf(model, id) {
+    const [a, b] = [model, id].map(name => String(name ?? "").split("-"));
+    let same = 0;
+    while (same < a.length && same < b.length - 1 && a[same] === b[same]) same++;
+    return b.slice(same).join("-");
+}
 
 /** The figures (app/fit/dense.mjs) of a start of a model without experts that has its draft model (`drafts`), or goes without it: its file is not here, or it is switched
  *  off. Those of another model as they are. */

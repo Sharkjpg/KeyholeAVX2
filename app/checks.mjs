@@ -10,6 +10,7 @@ import { engineExe } from "./common.mjs";
 import { plan } from "./engine/modes.mjs";
 import { FILES, ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { present } from "./models/download.mjs";
+import { shortOf } from "./web/figures.js";
 
 const FILE = "The model's file";
 
@@ -96,7 +97,7 @@ export async function checks({ repo, bash, env, port, ours, last = null, dialogs
             const of = key => named(mine.flatMap(f => f.modes.flatMap(x => starts[x.word]?.[key] ?? [])));
             const [used, lacks, faster] = ["used", "without", "faster"].map(of);
             // Another model's extras by that model's name (the uncensored copy's are the stock model's), its own as "its".
-            const files = mine.map(f => f.id.slice(m.name.length + 1)).join(", "), whose = m.uses ? `${MODELS.find(u => u.id === m.uses)?.name}'s` : "";
+            const files = mine.map(f => shortOf(m.name, f.id)).join(", "), whose = m.uses ? `${MODELS.find(u => u.id === m.uses)?.name}'s` : "";
             const kinds = [...new Set(used.map(kindOf))];
             const says = lacks.length ? `${files}; without ${lacks.map(x => `${whose ? `${whose} ${x.what.replace(/^the /, "")}` : x.what} (${x.lack})`).join(" or ")}`
                 : `${files}${kinds.length ? `; ${whose || "its"} ${kinds.join(" and ")} here` : ""}${faster.length ? `; ${faster.map(x => x.what).join(" and ")}, made on the Models page, would draft faster` : ""}`;

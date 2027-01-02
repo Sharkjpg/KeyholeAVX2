@@ -1,9 +1,9 @@
 //! What a file of Muse Glimmer is: the numbers of its header and the packing of each matrix, all checked before anything is loaded.
 
-use crate::gguf::{BF16, F32, Gguf, Q8_0, Tensor, type_name};
+use crate::gguf::{self, BF16, F16, F32, Gguf, Q8_0, Tensor, type_name};
 use crate::glimmer_kernels::attention::HEAD;
 use crate::kquants::Kq;
-use crate::nemo_kernels::products::Weights;
+use crate::nemo_kernels::products::{Old, Weights};
 use crate::slabs;
 
 pub const ARCH: &str = "muse-glimmer";
@@ -104,14 +104,25 @@ pub struct Shape {
     pub output: Weights,
 }
 
-/// How the kernels name a tensor's packing; None for one that has no product here.
+/// How the kernels name a tensor's packing; None for one that has no product here. Numbers of 16 and 32 bits that are no BF16 are rounded to 8 at the
+/// load (`ROUNDED`).
 pub(super) fn packing(typ: u32) -> Option<Weights> {
     let weights = match typ {
         BF16 => Weights::Bf16,
         Q8_0 => Weights::Q8,
-        _ => Weights::Kq(Kq::of(typ)?),
+        _ if ROUNDED.contains(&typ) => Weights::Q8,
+        _ => Kq::of(typ).map(Weights::Kq).or_else(|| Old::of(typ).map(Weights::Old))?,
     };
     slabs::has(weights).then_some(weights)
+}
+
+/// What a matrix of the file may be in beside the packings that have a product: the load makes Q8_0 of it.
+const ROUNDED: [u32; 2] = [F16, F32];
+
+/// The matrices of the model whose header is `g` that are not computed as the file has them: how many, and in what they are there.
+pub fn rounded(g: &Gguf) -> Vec<(usize, String)> {
+    let here = |typ: u32| g.tensors.iter().filter(|(name, t)| t.typ == typ && t.dims.len() == 2 && name.as_str() != "token_embd.weight").count();
+    ROUNDED.iter().map(|&typ| (here(typ), type_name(typ))).filter(|(n, _)| *n > 0).collect()
 }
 
 impl Shape {
@@ -160,7 +171,7 @@ impl Shape {
         };
         let Some(vocab) = g.tensors.get("token_embd.weight").and_then(|t| t.dims.get(1)).map(|&v| v as usize) else { return Err("the file has no embedding".into()) };
         let table = sized("token_embd.weight", &[width, vocab])?;
-        if table.typ != BF16 && table.typ != Q8_0 {
+        if !gguf::dequantizes(table.typ) {
             return Err(format!("the embedding is in {}, which is not read here", type_name(table.typ)));
         }
         if vocab % 4 != 0 || !g.tokens.is_empty() && g.tokens.len() != vocab {

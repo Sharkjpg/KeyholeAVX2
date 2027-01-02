@@ -15,8 +15,10 @@ Everything was measured from 30 December 2026 to 1 January 2027 on the reference
 - IQ3_XXS takes 13.27 GB of VRAM with its draft model at a context of 32,768 and IQ2_XS 11.69, by Windows' count, and each further position 13,312 bytes ([the memory](#what-the-card-has-no-room-for)).
 - What the card has no room for costs little in an old part of the context, 3.7 ms a run for 8,192 positions, and much in the model itself, 31 ms a run for each GB ([the same place](#what-the-card-has-no-room-for)).
 - A conversation of 14,578 tokens is parked in 0.32 s and back in 0.12 ([parked and kept](#conversations-parked-and-kept)).
+- Files of other makers run too: of 35 files in the 45 most downloaded repositories 34 are taken by their headers, and eleven were run here. From the 8-bit file's own output IQ3_XXS is 0.099 away on a code reply (KL), IQ2_XS 0.231, Meta's 4-bit file 0.043 and
+  UD-Q5_K_M 0.004; of the uncensored copies GSQ-RCO-IQ3_XXS writes at 210 tok/s on the reference card and IQ2_M at 269 ([other makers' files](#other-makers-files)).
 - The model and its draft model are loaded in 6.7 to 8 s, as the drive reads that day ([the load](#the-load)).
-- Three other cards have run it ([their runs](benchmarks.md#muse-glimmer-15-30b)). A Radeon 780M, which has the PC's RAM for its memory, writes at 26.8 tok/s with release 0.1.35, in 16 bits as this card does, and keeps as many of the draft model's guesses: 6.12 tokens a pass for 6.21. A Radeon Vega Frontier Edition writes at 26.4 tok/s with release 0.1.35, where it wrote at 9.6 with 0.1.34: its products go without an instruction that the chip lacks ([what they do](#on-a-card-without-the-instruction-for-four-bytes)). An RX 9070 wrote the same reply at 156.8 tok/s in exact mode, where this card writes at 134.7, and read its prompt of 1,354 tokens at 426 tok/s; each run ended in a crash after its last line, so that the Benchmark tab kept nothing of it ([issue #117](https://github.com/iTroy0/Keyhole/issues/117)). In an emulator of an RX 9070 the model's kernels gave this card's bits ([cards that are not here](#on-radeon-cards-that-are-not-here)).
+- Four other cards have run it ([their runs](benchmarks.md#muse-glimmer-15-30b)). With release 0.1.36 and Faster reading an RX 9070 XT writes at 257.6 tok/s and an RX 9070 at 235.3, over kernels that had run in an emulator alone ([cards that are not here](#on-radeon-cards-that-are-not-here)); the RX 9070 wrote at 156.8 in exact mode, for 134.7 here. A Radeon 780M, which has the PC's RAM for its memory, writes at 26.8 tok/s with release 0.1.35, in 16 bits as this card does, and keeps as many of the draft model's guesses: 6.12 tokens a pass for 6.21. A Radeon Vega Frontier Edition writes at 26.4 tok/s with release 0.1.35, where it wrote at 9.6 with 0.1.34: its products go without an instruction that the chip lacks ([what they do](#on-a-card-without-the-instruction-for-four-bytes)).
 
 The Benchmark tab's test, in one sitting on 31 December (commit 20777252; [the commands](#written-replies)), in tokens a second:
 
@@ -279,6 +281,56 @@ The first 500 tokens by IQ2_XS on the same card, told to take no more VRAM than 
 These are not a smaller card's speeds: the arithmetic and the memory are still the RX 7900 GRE's.
 
 **Windows' count, not the driver's.** The load goes by what every program holds of the card by Windows' count. The driver's own budget left 0.8 GB too much (16.29 GB beside 1.2 GB of other programs', where a load of 15.9 found no room).
+
+## Other makers' files
+
+2 January 2027. What there is beside ISTA-DASLab's two files, which of it runs, how right it is computed, how far it is from the 8-bit file and how fast it is. The files in the app's list are in
+[docs/muse-glimmer.md](../docs/muse-glimmer.md#2-the-files) with their hashes.
+
+**Which are taken.** The headers of 35 files of the model's 45 most downloaded repositories, each given to the engine as a file of its full length with nothing behind the header (`$E inspect FILE --json`): 34 are taken. Refused is NVIDIA's NVFP4 file, by the tensor and its type;
+so is the first Muse Glimmer of August 2026, which is another model. What the 34 have beside the packings of ISTA-DASLab's files: matrices in Q5_K, Q6_K, Q4_0, Q5_0, Q5_1 and IQ4_NL, an embedding in Q4_K or Q8_0, and the output matrix in any of these.
+
+**How right they are computed.** Each against `lab/glimmer.py` on the same file, in 32-bit floats, over 69 tokens: `python -I lab/glimmer.py run FILE TOKENS.bin STATE 3000 --logits all --tensors all`, `check STATE CHECK.bin`, `$E verify FILE CHECK.bin --ways 1,16`.
+Runs of 1 and of 16 tokens gave one hash for each file, and the likeliest token was the reference's at all 69 places:
+
+| File | Its packings | KL on average |
+|---|---|---:|
+| UD-IQ2_XXS, unsloth's | IQ2_XXS, IQ2_S, IQ1_M, Q5_K and others | 1.47e-7 |
+| Uncensored-IQ3_XXS, AtomicChat's | IQ3_XXS, IQ3_S, Q5_K, IQ2_S, Q4_K | 2.06e-7 |
+| INT4-Q4_K, Meta's | Q4_K | 1.80e-7 |
+| GSQ-RCO-IQ3_S, ISTA-DASLab's | IQ1_S to Q4_K, Q8_0, BF16 | 1.10e-7 |
+
+**How far they are from the 8-bit file.** unsloth's Q8_0 wrote the likeliest 200 tokens behind `$F/glimmer-code-prompt.bin`, and each other file computed the same 200: `$E close Q8_0.gguf $F/glimmer-code-prompt.bin --tokens 200 --rows KEPT.bin --with FILE`, where KEPT.bin keeps what the 8-bit file computed for the next call. Everything exact. On this PC 27 of the 8-bit file's 52
+blocks lay in RAM, 14 GB:
+
+| File | GB | KL on average | At most | The same likeliest token |
+|---|---:|---:|---:|---:|
+| UD-Q5_K_M | 19.2 | 0.0036 | 0.08 | 196 of 200 |
+| INT4-Q4_K | 15.7 | 0.0430 | 1.58 | 188 of 200 |
+| GSQ-RCO-IQ3_XXS | 12.6 | 0.0995 | 1.25 | 180 of 200 |
+| GSQ-RCO-IQ2_XS | 11.0 | 0.2307 | 9.61 | 171 of 200 |
+
+AtomicChat gives KLs of its own for its files, over WikiText-2 and from the model in BF16: 0.0899 for IQ3_XXS, 0.1752 for IQ2_M and 0.0253 for Q4_K_M. ISTA-DASLab gives scores, the share of the full model's over its benchmarks: 99.7% for IQ3_XXS, 98.8 for IQ3_S, 98.1 for IQ2_S and
+95.9 for IQ2_XS. GSQ-RCO-IQ3_S is larger than IQ3_XXS and has the lower score, so it is not in the app's list.
+
+**How fast they are.** The Benchmark tab's test, a reply of 3,000 tokens drawn as the app draws one, and its long prompt of 16,384 tokens, with the original's draft model: `KEYHOLE_SAMPLING=model $E run FILE $F/glimmer-code-prompt.bin --tokens 3000 --ctx 32768 --head $DRAFT --temperature 1 --seed 1`, and the
+same with `KEYHOLE_READ16=1 KEYHOLE_WRITE16=1` for Faster reading. Tokens a second, and the tokens of a run:
+
+| File | Writes exactly | With Faster reading | Reads exactly | With Faster reading |
+|---|---:|---:|---:|---:|
+| Uncensored-GSQ-RCO-IQ3_XXS | 169.9 (6.70 a run) | 210.4 (6.91) | 388 | 1,117 |
+| Uncensored-IQ3_XXS | 142.3 (5.53) | 187.9 (6.37) | 412 | 1,100 |
+| Uncensored-IQ2_M | 179.1 (7.42) | 268.9 (8.73) | 368 | 1,111 |
+| INT4-Q4_K, 2.7 GB of it in RAM | 41.3 (6.03) | 53.1 (7.35) | 185 | 816 |
+| GSQ-RCO-IQ3_XXS in the same sitting | 134.3 (5.06) | 194.8 (6.41) | 386 | |
+
+Each file writes a text of its own, and how well the draft model guesses it makes most of the difference: a run takes 37.7 to 41.4 ms exactly with every file that lies whole in VRAM, and 32.5 to 33.9 with Faster reading. The draft model was made for the original, and guesses the uncensored
+copies' texts as well as the original's. Two of the replies came to their end before 3,000 tokens: Uncensored-GSQ-RCO-IQ3_XXS's after 2,739, and Uncensored-IQ2_M's after 2,471 and 2,173.
+
+**What lies in RAM costs the most.** The first 400 tokens of that reply by two files for larger cards, exactly and with Faster reading: Uncensored-Q4_K_M, 3.9 GB of it in RAM, at 20.2 and 22.9 tok/s; UD-Q5_K_M, 5.9 GB there, at 15.1 and 19.1. A run took 178 and 255 ms, for 32 of a file that lies whole in VRAM.
+Q8_0 does not start here with the draft model at a context of 32,768. 16.1 GB of it would lie in RAM, and Windows lets a card have half the PC's, 16 GB; the app says so before a download ("needs 1 GB more RAM"). At 8,192 without the draft model it starts, as above.
+
+Not checked: how well any of them answers. That the uncensored copies do not refuse, and how much they lose by it, are their makers' figures.
 
 ## Conversations parked and kept
 

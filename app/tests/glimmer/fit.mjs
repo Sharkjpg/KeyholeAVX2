@@ -73,9 +73,12 @@ export function fitted(large, small, word) {
     // No RAM is locked for it, whatever is set for the others.
     assert.deepStrictEqual([ramVars(large, pc(16), 131072), ramVars(large, pc(16), 131072, { KEYHOLE_RAM_GB: "20" }), vramShort(large, pc(12), 32768), vramShort(large, pc(4), 32768)], [{}, {}, 0, 2]);
 
-    // The picks: a card of 16 GB and more is led to the larger file, all of it in VRAM; one of 12, 8 or 6 GB to the smaller, less of it in RAM; where one alone loads, to that one. No other model's tag moves.
-    const picked = (card, ram, others) => { const { begin, fastest, smallest, slower } = fits(pc(card, others && { others }, ram)).picks["muse-glimmer"]; return [begin, fastest, smallest, slower].map(id => (id === large.id ? "L" : id === small.id ? "S" : id)).join(" "); };
-    assert.deepStrictEqual([[24], [16], [12], [8], [6], [8, 16], [4], [16, 32, 5.5e9]].map(at => picked(...at)), ["L null S null", "L null S null", "S S S L", "S S S L", "S S S L", "S S S L", "null null null null", "S S S L"].map(p => p.replaceAll("null", "")));
+    // The picks: a card is led to the largest file that lies whole in its VRAM with room for a context of 65,536 beside it, one of 12 GB and less to the file with the least in RAM; the fastest
+    // is the smallest of those with as little there, and beside them stands the larger one with the least in RAM. The uncensored copies have picks of their own. No other model's tag moves.
+    const picked = (card, ram, others, kind = "muse-glimmer") => { const { begin, fastest, slower } = fits(pc(card, others && { others }, ram)).picks[kind]; return [begin, fastest, slower].map(id => id?.replace(/^Muse-Glimmer-1\.5-30B-(GSQ-RCO-|UD-|Uncensored-)?/, "") ?? "none").join(", "); };
+    assert.deepStrictEqual([[32, 64], [24, 64], [20], [16], [12], [8], [6], [8, 16], [4], [16, 32, 5.5e9]].map(at => picked(...at)), ["Q8_0, IQ2_XS, none", "Q5_K_M, IQ2_XS, Q8_0", "INT4-Q4_K, IQ2_XS, Q5_K_M", "IQ3_XXS, IQ2_XS, INT4-Q4_K", "IQ2_XS, IQ2_XS, IQ3_XXS",
+        "IQ2_XS, IQ2_XS, IQ3_XXS", "IQ2_XS, IQ2_XS, IQ3_XXS", "IQ2_XS, IQ2_XS, IQ3_XXS", "none, none, none", "IQ2_XS, IQ2_XS, IQ3_XXS"]);
+    assert.deepStrictEqual([[24, 64], [16], [12]].map(([card, ram]) => picked(card, ram, undefined, "muse-glimmer-unc")), ["Q4_K_M, IQ2_M, none", "GSQ-RCO-IQ3_XXS, IQ2_M, Q4_K_M", "IQ2_M, IQ2_M, GSQ-RCO-IQ3_XXS"]);
     assert.deepStrictEqual([beginOf("muse-glimmer", pc(12)), beginOf("muse-glimmer", pc(12), 0, null, [large.id]), beginOf("muse-glimmer", null), fits(pc(16)).fastest], [small.id, large.id, null, "Qwen4-35B-A3B-UD-IQ4_XS"]);
 
     // After a load that found no room, in VRAM or in RAM: what would find it.

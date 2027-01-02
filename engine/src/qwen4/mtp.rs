@@ -1,56 +1,11 @@
-//! Which drafting head (MTP, results/drafting.md) a start writes with, for models of other people's making too:
-//! - `--head FILE`: that file's head, and a file that does not fit the model stops the load, as it always has.
-//! - `--mtp default` (or `auto`): the first head that fits the model of, in this order, the `mtp-*.gguf` files in the
-//!   model's folder, those in the folders beside it (the app's catalog keeps Qwen4-35B-A3B's head in
-//!   Qwen4-35B-A3B-GGUF), and the model's own file where it holds its head as a last layer
-//!   (`nextn_predict_layers`) in a packing the head's kernels read.
-//! - `--mtp FILE`: that file's head.
-//! - `--mtp off` (or `none`), `--no-mtp`: no head.
-//!
-//! A head chosen with --mtp that does not fit the model (`fits`), or a default that finds none, is said on a line of
-//! the load's and the model writes without a head: the text is the same, written a token a pass. A fine-tune's head
-//! may fit and still draft worse (its weights drifted from the base model's); the drafts kept are said for every
-//! reply (KEYHOLE_TURNS) and by `run`, which is how to judge whether a head helps.
+//! Qwen's drafting head (MTP, results/drafting.md) as a file of its own or as the last layer of the model's: whether one fits a model, for
+//! the choice of one (`crate::drafter`).
 //!
 //! A file with the size of Qwen4-35B-A3B's head as unsloth released it on 2026-12-07 (or of its 4-bit copy) and other
 //! bytes is said on a line of the load and by `inspect`: such a file is, by its name and size, the release before,
 //! which drafts fewer tokens a pass (`HEADS_OF_DEC_7`).
 
 use super::*;
-use crate::sources;
-use std::path::PathBuf;
-
-/// How the head is chosen (module documentation).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Mode {
-    Strict(PathBuf),
-    Default,
-    Custom(PathBuf),
-    Off,
-}
-
-/// The head's mode from the flags; None where none of --head, --mtp and --no-mtp is given (no head).
-pub fn mode(args: &[String]) -> io::Result<Option<Mode>> {
-    // A value is a word that is not another flag: `--head --ctx 4096` gives no file named --ctx.
-    let value = |name: &str| args.iter().position(|a| a == name).map(|i| args.get(i + 1).filter(|v| !v.is_empty() && !v.starts_with("--")).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{name} needs a value after it"))));
-    let head = value("--head").transpose()?;
-    let mtp = value("--mtp").transpose()?;
-    let off = args.iter().any(|a| a == "--no-mtp");
-    let given = [head.is_some(), mtp.is_some(), off].iter().filter(|&&b| b).count();
-    if given > 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "give one of --head FILE, --mtp default|off|FILE and --no-mtp"));
-    }
-    Ok(match (head, mtp, off) {
-        (Some(file), _, _) => Some(Mode::Strict(PathBuf::from(file))),
-        (_, _, true) => Some(Mode::Off),
-        (_, Some(m), _) => Some(match m.as_str() {
-            "default" | "auto" => Mode::Default,
-            "off" | "none" | "0" => Mode::Off,
-            file => Mode::Custom(PathBuf::from(file)),
-        }),
-        _ => None,
-    })
-}
 
 /// Whether the head in `head`'s file fits `model`: its architecture, a head layer as its last block, every tensor the
 /// head's load reads (open.rs) there in the packing its kernels read (Q4_0 or Q8_0, the norms F32, the indexer BF16),
@@ -96,28 +51,6 @@ pub fn fits(model: &Gguf, head: &Gguf) -> Result<u32, String> {
     Ok(typ)
 }
 
-/// The files `--mtp default` tries, in order (module documentation).
-pub fn candidates(model: &Path) -> Vec<PathBuf> {
-    let heads_in = |dir: &Path| {
-        let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().is_some_and(|n| {
-            let n = n.to_string_lossy().to_lowercase();
-            n.starts_with("mtp-") && n.ends_with(".gguf")
-        })).collect();
-        // The 4-bit copy first, as the app takes it for the files whose experts are 4 or 5 bits.
-        found.sort_by_key(|p| (!p.to_string_lossy().contains("Q4_0"), p.clone()));
-        found
-    };
-    let dir = model.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut all = heads_in(dir);
-    if let Some(up) = dir.parent() {
-        let mut beside: Vec<PathBuf> = std::fs::read_dir(up).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.as_path() != dir).collect();
-        beside.sort();
-        all.extend(beside.iter().flat_map(|d| heads_in(d)));
-    }
-    all.push(model.to_path_buf());
-    all
-}
-
 /// Qwen4-35B-A3B's drafting head as unsloth released it on 2026-12-07 (`MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf`, revision
 /// 252c8a4), and its 4-bit copy (`make head-q4`): each file's size in bytes and its `fingerprint`. The release before
 /// has the same name and size and other bytes, and drafts fewer tokens a pass: on an RX 9070 XT 2.62 for 4.21 on the
@@ -150,89 +83,9 @@ fn other_release(file: &Path, releases: &[(u64, u64)]) -> bool {
     releases.iter().find(|(s, _)| *s == size).is_some_and(|&(_, print)| fingerprint(file).is_ok_and(|p| p != print))
 }
 
-/// What the load and `inspect` say of a head file that is not the release of 2026-12-07 (`HEADS_OF_DEC_7`).
-pub fn earlier_note(file: &Path) -> String {
-    format!("{} has the size of Qwen4-35B-A3B's drafting head but not the bytes of its release of 2026-12-07 (unsloth's revision 252c8a4); the release before it drafts fewer tokens a pass (2.62 for 4.21 on the code reply). The app's Models screen offers the current file", file.display())
-}
-
-/// What the flags choose for the model at `model` (header `g`): the head's file and packing, or none, and the files
-/// tried that did not fit, each with why; `earlier`, whether the file chosen is an earlier release of Qwen4-35B-A3B's
-/// head (`earlier_note`).
-#[derive(Debug, Default)]
-pub struct Resolved {
-    pub mode: Option<Mode>,
-    pub file: Option<(PathBuf, String)>,
-    pub refused: Vec<(PathBuf, String)>,
-    pub earlier: bool,
-}
-
-impl Mode {
-    /// The mode's word, as `inspect` and /v1/models say it.
-    pub fn word(&self) -> &'static str {
-        match self {
-            Mode::Strict(_) => "head",
-            Mode::Default => "default",
-            Mode::Custom(_) => "custom",
-            Mode::Off => "off",
-        }
-    }
-}
-
-/// The head the flags choose (module documentation), checked against the model by `fits`; nothing loaded, nothing said.
-/// --head's file is checked too, for `inspect`: the load still stops at it where it does not fit.
-pub fn resolve(args: &[String], model: &Path, g: &Gguf) -> io::Result<Resolved> {
-    let read = |p: &Path| if p == model { sources::read_model(p) } else { gguf::read(p) };
-    let trial = |p: &Path| read(p).map_err(|e| e.to_string()).and_then(|h| fits(g, &h).map(|typ| (gguf::type_name(typ), other_release(p, &HEADS_OF_DEC_7))));
-    let mode = mode(args)?;
-    let mut out = Resolved { mode: mode.clone(), ..Resolved::default() };
-    let files = match &mode {
-        None | Some(Mode::Off) => vec![],
-        Some(Mode::Strict(file) | Mode::Custom(file)) => vec![file.clone()],
-        Some(Mode::Default) => candidates(model),
-    };
-    for file in files {
-        match trial(&file) {
-            Ok((typ, earlier)) => {
-                (out.file, out.earlier) = (Some((file, typ)), earlier);
-                break;
-            }
-            // The model's own file is tried last by default, and most models' files hold no head: not a refusal to say,
-            // unless it holds one the engine cannot draft with.
-            Err(why) if mode == Some(Mode::Default) && file.as_path() == model && why.contains("not a head") => {}
-            Err(why) => out.refused.push((file, why)),
-        }
-    }
-    Ok(out)
-}
-
-/// What a start writes with: the head's file for `open_with`, or None, from the flags' mode, with a line that says
-/// which and why. `model` is the model's file, `g` its header as the load reads it (with --ple's table).
-pub fn choose(args: &[String], model: &Path, g: &Gguf) -> io::Result<Option<PathBuf>> {
-    if let Some(Mode::Strict(file)) = mode(args)? {
-        if other_release(&file, &HEADS_OF_DEC_7) {
-            println!("MTP: warning: {}", earlier_note(&file));
-        }
-        return Ok(Some(file)); // open_with checks it and stops at a misfit, as before --mtp
-    }
-    let r = resolve(args, model, g)?;
-    let own = |p: &Path| if p == model { " (the model file's own head layer)" } else { "" };
-    let refused = || r.refused.iter().map(|(p, why)| format!("{}: {why}", p.display())).collect::<Vec<_>>().join("; ");
-    match (&r.mode, &r.file) {
-        (None, _) => {}
-        (Some(Mode::Off), _) => println!("MTP: off: the model writes without a drafting head"),
-        (Some(m), Some((file, typ))) => {
-            println!("MTP: {}, {} ({typ}){}", m.word(), file.display(), own(file));
-            if r.earlier {
-                println!("MTP: warning: {}", earlier_note(file));
-            }
-        }
-        (Some(Mode::Custom(_)), None) => println!("MTP: warning: {}; writing without a drafting head", refused()),
-        (Some(_), None) => {
-            let tried = if r.refused.is_empty() { String::new() } else { format!(" ({})", refused()) };
-            println!("MTP: warning: no drafting head fits this model beside it or in its file{tried}; writing without one");
-        }
-    }
-    Ok(r.file.map(|(file, _)| file))
+/// What the load and `inspect` say of a head file that is not the release of 2026-12-07 (`HEADS_OF_DEC_7`) but has its size.
+pub fn earlier(file: &Path) -> Option<String> {
+    other_release(file, &HEADS_OF_DEC_7).then(|| format!("{} has the size of Qwen4-35B-A3B's drafting head but not the bytes of its release of 2026-12-07 (unsloth's revision 252c8a4); the release before it drafts fewer tokens a pass (2.62 for 4.21 on the code reply). The app's Models screen offers the current file", file.display()))
 }
 
 impl Qwen4 {
@@ -245,25 +98,11 @@ impl Qwen4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drafter::{choose, resolve};
     use crate::sources::testfile::{dir, write, V};
 
     fn args(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
-    }
-
-    #[test]
-    fn the_flags_give_the_mode() {
-        let m = |line: &str| mode(&args(line)).unwrap();
-        assert_eq!(m("run m w"), None);
-        assert_eq!(m("run m w --head h.gguf --draft 3"), Some(Mode::Strict("h.gguf".into())));
-        assert_eq!(m("run m w --mtp default"), Some(Mode::Default));
-        assert_eq!(m("run m w --mtp auto"), Some(Mode::Default));
-        assert_eq!(m("run m w --mtp off"), Some(Mode::Off));
-        assert_eq!(m("run m w --no-mtp"), Some(Mode::Off));
-        assert_eq!(m("run m w --mtp C:/heads/mtp.gguf"), Some(Mode::Custom("C:/heads/mtp.gguf".into())));
-        assert!(mode(&args("run m w --mtp default --head h.gguf")).is_err());
-        assert!(mode(&args("run m w --no-mtp --mtp default")).is_err());
-        assert!(mode(&args("run m w --mtp")).err().unwrap().to_string().contains("--mtp needs a value"));
     }
 
     /// A model of width 64, 8 tokens, experts of 32 rows (2 of them), an attention layer 0 whose q is 128 rows; and a

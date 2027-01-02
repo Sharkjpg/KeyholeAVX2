@@ -80,8 +80,10 @@ fn windows(form: &Form) -> Vec<Window> {
         }
     }
     // The half float, one for the half-block or for some quarters; of a block's the first ones read as they are (`Maker::shared`).
-    if let (Half(bit), of) = form.d {
-        all.push(Window { half: true, at: bit, bits: 16, from: [std::array::from_fn(|g| bit + 32 * g / of * 16); 2] });
+    for at in [Some(form.d.0), form.dmin] {
+        if let Some(Half(bit)) = at {
+            all.push(Window { half: true, at: bit, bits: 16, from: [std::array::from_fn(|g| bit + 32 * g / form.d.1 * 16); 2] });
+        }
     }
     all
 }
@@ -262,7 +264,7 @@ pub(super) fn walk(mut s: Spv, weights: Weights, on: &Ground) -> Vec<u32> {
                     }
                 }
                 let [a, from_flipped, less] = scale.map(|var| s.load(h2, var));
-                let now = Scale { a, from_flipped, less: form.low.map(|_| less) };
+                let now = Scale { a, from_flipped, less: form.dmin.map(|_| less) };
                 let halves = |s: &mut Spv, two: [u32; 2]| -> Vec<u32> { two.iter().flat_map(|&two| [0, 1].map(|c| s.op(op::COMPOSITE_EXTRACT, h, &[two, c]))).collect() };
                 let own = maker.quad(s, step, &now);
                 let own = halves(s, own);

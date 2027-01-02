@@ -21,6 +21,38 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// The GGUF files that may belong to the model at `path` beside its own, by their names in small letters (`named`): those in its folder, then those in
+/// the folders beside it, then those in the folders of the models' folder that KEYHOLE_MODELS names, where the app keeps what its list brings. In each folder
+/// first those whose names have the first of these `packings`, then the second's, then the others. For what a start looks for by itself: a draft model
+/// (drafter.rs), a vision file (cli/serve.rs).
+pub fn beside(path: &Path, named: fn(&str) -> bool, packings: &[&str]) -> Vec<PathBuf> {
+    let files_in = |dir: &Path| {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file() && p.file_name().is_some_and(|n| {
+            let n = n.to_string_lossy().to_lowercase();
+            named(&n) && n.ends_with(".gguf")
+        })).collect();
+        let place = |p: &PathBuf| packings.iter().position(|packing| p.file_name().is_some_and(|n| n.to_string_lossy().contains(packing))).unwrap_or(packings.len());
+        found.sort_by_key(|p| (place(p), p.clone()));
+        found
+    };
+    let folders_in = |dir: &Path| {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        found.sort();
+        found
+    };
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut folders = vec![dir.to_path_buf()];
+    let up = dir.parent().map(Path::to_path_buf);
+    for around in up.into_iter().chain(std::env::var_os("KEYHOLE_MODELS").filter(|v| !v.is_empty()).map(PathBuf::from)) {
+        for folder in folders_in(&around) {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+    }
+    folders.iter().flat_map(|folder| files_in(folder)).collect()
+}
+
 /// The n-gram table's name in a GGUF file.
 pub const PLE: &str = "per_layer_token_embd.weight";
 

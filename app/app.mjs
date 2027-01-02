@@ -20,10 +20,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CTX as BENCH_CTX, OWN_PREFIX, bencher, othersNow } from "./bench.mjs";
-import { engineExe } from "./common.mjs";
+import { CTX as BENCH_CTX, bencher, othersNow } from "./bench.mjs";
+import { engineExe, fold } from "./common.mjs";
 import { checks, fileLine } from "./checks.mjs";
-import { dense, earlierFigures, fitHere, fits, fitsAt, ramVars, sparing } from "./fit.mjs";
+import { dense, earlierFigures, fitHere, fits, fitsAt, heldAt, ramVars, sparing } from "./fit.mjs";
 import { ITEMS, MODELS, STARTS } from "./models/catalog.mjs";
 import { advice } from "./engine/advice.mjs";
 import { asked as asksFaster, leftOut, proven } from "./engine/faster.mjs";
@@ -31,26 +31,30 @@ import { cause, whyEnded } from "./engine/ended.mjs";
 import { brief, inspect } from "./engine/inspect.mjs";
 import { address, addresses } from "./engine/lan.mjs";
 import { loadOf, loadsFile, loadsKept } from "./engine/load.mjs";
-import { FAMILIES, WORDS, plan, ramAsked, served } from "./engine/modes.mjs";
+import { FAMILIES, WORDS, nameOf, plan, ramAsked, served } from "./engine/modes.mjs";
 import { take } from "./engine/rig.mjs";
 import { savedChats } from "./engine/saved.mjs";
 import { answers, launch as launchEngine, patience } from "./engine/serve.mjs";
 import { downloads, httpGet, present } from "./models/download.mjs";
 import { elsewhere } from "./models/elsewhere.mjs";
 import { maker } from "./models/make.mjs";
+import { keeper, lacking } from "./models/own.mjs";
 import { parts, watch as pcWatch } from "./pc.mjs";
 import { resets, wevtutil } from "./resets.mjs";
 import { tuner } from "./tune.mjs";
-import { ADVANCED, AUTO, CONTEXTS, OWN, PLAIN, SWITCHES, contexts, described, file as realFile, folder as real, launch, ownFiles, spareSet, takes } from "./settings.mjs";
+import { ADVANCED, AUTO, CONTEXTS, OWN, PLAIN, SWITCHES, contexts, described, file as realFile, folder as real, goesBy, isOwn, launch, ownFiles, ownWord, spareSet, startWord, takes } from "./settings.mjs";
 import { VERSION } from "./version.mjs";
 import { asStarted, drafting, effortOf } from "./web/figures.js";
 
 /** The catalog as the page shows it: each model and its files, their packing, modes and flags, without the shards' hashes
  *  (`sums`: whether every shard has one, so that it can be checked). */
+const shownFile = f => ({ id: f.id, says: f.says ?? "", version: f.version ?? "", news: f.news ?? "", repo: f.repo ?? "", quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.length > 0 && f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, low: !!f.low, fit: f.fit ?? null,
+    modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) });
 const SHOWN = MODELS.map(m => ({ id: m.id, name: m.name, short: m.short ?? "", tab: m.tab ?? "", about: m.about, uses: m.uses ?? "",
     extras: m.extras.map(x => ({ id: x.id, what: x.what, about: x.about ?? "", lack: x.lack ?? "", made: x.made ?? "", from: x.from ?? "", how: x.how ?? "", news: x.news ?? "", sums: x.shards.every(s => !!s.sha256) })),
-    files: m.files.map(f => ({ id: f.id, says: f.says ?? "", version: f.version ?? "", news: f.news ?? "", repo: f.repo ?? "", quant: f.quant, kind: f.kind, made: f.made ?? "", from: f.from ?? "", how: f.how ?? "", sums: f.shards.every(s => !!s.sha256), checking: !!f.checking, more: !!f.more, low: !!f.low, fit: f.fit ?? null,
-        modes: f.modes.map(x => ({ word: x.word, name: x.name, more: !!x.more })) })) }));
+    files: m.files.map(shownFile) }));
+/** The model that the files of one's own stand under, where there are any; each with its name, its family's model and the word that it goes by. */
+const OWN_MODEL = { id: "own", name: "Your own files", short: "", tab: "Your files", about: "Files that you added: another maker's file of a model in the list, a fine-tune or an uncensored copy. They stay where they are on your drive.", uses: "", extras: [] };
 
 const refuse = (status, words) => Object.assign(new Error(words), { status });
 const WINDOWS = process.platform === "win32";
@@ -176,11 +180,21 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     let advised = null; // what to do after a start that ended or could not begin, by its words (engine/advice.mjs), or null
     const modes = WORDS; // the words a start takes, and what each is
     const contextsOf = Object.fromEntries(modes.map(m => [m.word, contexts(m.word)])); // and the contexts each takes
-    // A file of one's own: its contexts by its family (a profile not yet checked as Qwen4-35B-A3B's), and the check that
-    // runs now, by the profile's id or "" for files not saved (the page waits for its answer).
-    const ownContexts = Object.fromEntries(Object.keys(FAMILIES).map(family => [family, contexts(OWN, family)]));
-    contextsOf[OWN] = ownContexts["Qwen4-35B-A3B"];
-    let checking = null;
+    // The files of one's own (models/own.mjs): what the engine said of each, and each as a file of the catalog, by its word.
+    const ask = async files => {
+        const said = await inspect(engine, files, 30000, modelsFolder());
+        hooks.say(`app: the engine looked at a file of one's own: ${said.ok ? "it would start" : "it would not start"}${FAMILIES[said.family] ? `, ${said.family}` : ""}, ${said.errors.length} errors, ${said.warnings.length} warnings`);
+        return said;
+    };
+    const added = keeper({ list: () => settings.get().own, ask, kept: path.join(path.dirname(settings.file), "own-files.json"), release: VERSION, tell: () => tell(),
+        learned: (id, family) => { try { settings.set({ own: settings.get().own.map(p => (p.id === id ? { ...p, family } : p)) }); tunes.look(); } catch {} } });
+    const owns = () => settings.get().own.map(p => ({ ...added.entry(p), here: added.exists(p.model) })), ownThere = () => settings.get().own.filter(p => added.exists(p.model));
+    /** The profile of a start's word, where it is of a file of one's own; that word's family, and the catalog's word whose settings, switches and efforts it takes. */
+    const profileOf = word => (isOwn(word) ? settings.get().own.find(p => ownWord(p) === word) ?? null : null), like = word => goesBy(word, profileOf(word)?.family);
+    /** What the settings give a start of `word` (settings.mjs, `launch`). */
+    const setFor = (word, card = pc?.gpu) => launch(settings.get(), word, card, profileOf(word)?.family);
+    /** Whether a start of `word` with the variables `env` has a drafting head or a draft model to write with. */
+    const draftsWith = (word, env) => { const p = profileOf(word); return p ? env.KEYHOLE_HEAD !== "0" && !!added.said(p)?.mtp?.file : drafting(plan(word, env, repo).used); };
     let claudeAt = "", terminal = null; // Claude Code's command, if this PC has one, and its terminal while it is open
     // The engine's log: fed by host/start.mjs's single incremental poll (`onLog`) when running inside the host, so the
     // log is read once instead of twice. Falls back to the 1 s tail poll only when nothing has fed `onLog`.
@@ -309,10 +323,11 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     if (crashed) hooks.say(`app: the app's last run ended without closing${crashed.log ? `; its log is kept as ${path.relative(repo, crashed.log)}` : ""}`);
     const trouble = settings.trouble?.() ?? null;
     if (trouble) hooks.say(`app: the settings file could not be taken whole: ${trouble.why}; it is kept as ${path.basename(trouble.kept)}`);
-    const view = () => ({ phase, holder, why, slowed: slowed?.ready && !settings.get().faster ? slowed.why : "", lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf, repo, load, loads, tail, pc: pcNow(), usage, hw,
-        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(launch(settings.get(), ran.mode, cardThen)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
-        mcp: hooks.mcp?.() ?? null, models: fetched.view(), catalog: SHOWN, fits: fits(pcNow(), settings.get().context, loads), fitsAt: fitsAt(pcNow(), CONTEXTS, loads), make: makes.view(), bench: bench.view(), tune: tunes.view(), starts: startsNow(), reset, update: updates?.view() ?? null,
-        own: { contexts: ownContexts, families: Object.keys(FAMILIES), checking } });
+    const view = (own = owns()) => ({ phase, holder, why, slowed: slowed?.ready && !settings.get().faster ? slowed.why : "", lanNear, advice: advised?.says ?? "", crashed: crashed && { since: crashed.since, log: crashed.log ? path.relative(repo, crashed.log) : "" }, said: said.slice(-6), since, ran, engine: winpid || null, modes, settings: settings.get(), absent: settings.absent?.() ?? [], trouble: settings.trouble?.() ?? null, contexts: CONTEXTS, contextsOf: { ...contextsOf, ...Object.fromEntries(settings.get().own.map(p => [ownWord(p), contexts(OWN, p.family)])) }, chosen: startWord(settings.get()), repo, load, loads, tail, pc: pcNow(), usage, hw,
+        schema: described(pc?.gpu), switches: SWITCHES, saved: saved.view(), stale: !!ran && !!child && !!used && same(setFor(ran.mode, cardThen)) !== same(JSON.parse(used)), changed: changedSince(), teardown, checks: checked, claude: { found: !!claudeAt, open: !!terminal, folder: terminal?.folder },
+        mcp: hooks.mcp?.() ?? null, models: fetched.view(), catalog: own.length ? [...SHOWN, shownOwn(own)] : SHOWN, fits: fits(pcNow(), settings.get().context, loads, own), fitsAt: fitsAt(pcNow(), CONTEXTS, loads, own), make: makes.view(), bench: bench.view(), tune: tunes.view(), starts: startsNow(), reset, update: updates?.view() ?? null,
+        checking: added.checking() });
+    const shownOwn = own => ({ ...OWN_MODEL, files: own.map(f => ({ ...shownFile(f), name: f.name, family: f.family, of: f.of, like: like(f.id), here: f.here, size: f.size, path: f.path, folder: f.folder, own: settings.get().own.find(p => p.id === f.own), said: added.said(settings.get().own.find(p => p.id === f.own)) })) });
     // Where the network's other devices reach the engine started last, the key they need, and this PC's addresses they
     // are let in on and those left closed to them (engine/lan.mjs); `lanTold`, the addresses that engine was last given.
     let lan = null, lanTold = "", lanBusy = Promise.resolve();
@@ -421,7 +436,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // linked to in place of a download.
     const modelsFolder = () => { const named = settings.get().models; return named ? (path.isAbsolute(named) ? named : path.join(repo, named)) : path.join(repo, "models"); };
     const programs = elsewhere({ folder: modelsFolder });
-    const fetched = downloads({ folder: modelsFolder, others: programs, tell: () => tell(), done: (id, how) => { if (how?.updated) remake(id); look(); tunes.look(); }, say: line => hooks.say(line), get,
+    const fetched = downloads({ folder: modelsFolder, others: programs, tell: () => tell(), done: (id, how) => { if (how?.updated) remake(id); look(); tunes.look(); added.look(true); }, say: line => hooks.say(line), get,
         running: () => !!child || starting() || phase === "stopping", sums: path.join(path.dirname(settings.file), "sums.json") });
     const remake = id => {
         for (const m of ITEMS.filter(i => i.from === id && i.shards.every(s => present(modelsFolder(), i, s)))) {
@@ -431,14 +446,19 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     const makes = maker({ folder: modelsFolder, root: repo, engine, tell: () => tell(), running: () => !!child || starting() || phase === "stopping" || tunes.busy(), done: () => { look(); tunes.look(); }, say: line => hooks.say(line), kept: (file, sha) => fetched.keep(file, sha), older: id => fetched.older(id) });
     /** Each start's word with what a start of it would lack now (app/engine/modes.mjs): why it cannot start, the extras
      *  it would go without, and the ones made on this PC that would make it faster. */
-    const startsNow = () => Object.fromEntries(STARTS.map(s => {
-        const p = plan(s.word, launch(settings.get(), s.word, pc?.gpu).env, repo);
-        return [s.word, { error: absentFor(s.word) || p.error || "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [] }];
-    }));
+    const startsNow = () => Object.fromEntries([...STARTS.map(s => {
+        const p = plan(s.word, setFor(s.word).env, repo);
+        return [s.word, { error: absentFor(s.word) || p.error || "", used: p.used ?? [], without: p.without ?? [], faster: p.faster ?? [], drafts: drafting(p.used) }];
+    }), ...settings.get().own.map(p => {
+        // Of a file of one's own by the engine's own word of it: what stops its load, and the draft model that it found.
+        const word = ownWord(p), said = added.said(p), set = setFor(word).env, made = plan({ own: p }, set, repo, [], added.exists), off = { head: set.KEYHOLE_HEAD === "0", vision: set.KEYHOLE_VISION === "0" };
+        return [word, { error: (added.exists(p.model) ? "" : made.error) || (said && !said.ok ? said.errors[0] ?? "the engine does not read it" : "") || (said ? made.error ?? "" : ""), used: [], faster: [], drafts: draftsWith(word, set),
+            without: lacking(p, said).filter(id => !off[ITEMS.find(i => i.id === id).kind]) }];
+    })]);
     /** The settings a start of `word` reads that name a folder or a file which is not there now (settings.mjs, `absent`):
      *  why it cannot start, or "". A file of one's own names its own files, not the models' folder. */
     function absentFor(word) {
-        const gone = (settings.absent?.() ?? []).filter(a => a.key !== "folder" && takes(ADVANCED[a.key]?.only, word) && !(a.key === "models" && word === OWN));
+        const gone = (settings.absent?.() ?? []).filter(a => a.key !== "folder" && takes(ADVANCED[a.key]?.only, like(word)) && !(isOwn(word) && ["models", "lora", "lora35"].includes(a.key)));
         return gone.length ? `${gone.map(a => a.path).join(" and ")} ${gone.length === 1 ? "is not there: plug in its drive" : "are not there: plug in their drives"}, or choose another in the settings` : "";
     }
     /** Refuses what would write into the models' folder while the folder the settings name is not there: a drive not
@@ -451,23 +471,22 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     // "Measure this PC" (bench.mjs): each run as a start of the file would be at the README's context, this PC's settings
     // and all (its RAM, its models' folder, its switches), but no LoRA adapter (the model as it is released); the switches
     // and flags of the settings go into its report (Faster reading by the engine's own word, bench.mjs). Its results are kept beside the settings (benchmarks.json). A file of
-    // one's own ("own:ID") takes the settings a start of one takes (OWN), and its family's RAM where none is set, as a start.
+    // one's own ("own:ID") takes the settings that a start of it takes, and its family's RAM where none is set, as a start.
     const measured = word => {
-        const own = String(word).startsWith(OWN_PREFIX), given = launch(settings.get(), own ? OWN : word, pc?.gpu), file = own ? null : STARTS.find(s => s.word === word)?.file, auto = fitHere(file, pcNow(), BENCH_CTX, loads);
-        const family = own && settings.get().own.find(p => OWN_PREFIX + p.id === word)?.family;
+        const own = profileOf(word), given = setFor(word), file = fileOf(word), auto = fitHere(file, pcNow(), BENCH_CTX, loads);
         delete given.env.KEYHOLE_LORA;
         const extra = [...(settings.get().switches ?? []).filter(sw => given.env[sw.name] === sw.value).map(sw => `${sw.name}=${sw.value}`), ...given.flags];
-        return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads, own ? ramAsked(family) : null) }, flags: given.flags, extra,
+        return { env: { ...given.env, KEYHOLE_CTX: String(BENCH_CTX), ...ramVars(file, pcNow(), BENCH_CTX, given.env, loads, own ? ramAsked(own.family) : null) }, flags: given.flags, extra,
             ramDefault: auto.ram, ramSet: given.env.KEYHOLE_RAM_GB != null };
     };
-    const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
+    const bench = bencher({ root: repo, engine, folder: modelsFolder, owns: ownThere, env, pc: () => pc, tell: () => tell(), far: live => hooks.emit({ type: "bench", live }), say: line => hooks.say(line), kept: path.join(path.dirname(settings.file), "benchmarks.json"),
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || tunes.busy(), vars: measured });
     // "Tune for this card" (tune.mjs): the engine's tune of a start's file with its files, flags and switches as "Measure
     // this PC" runs it (a context of 32,768, no LoRA adapter), with the engine stopped; and each file's tune as a load
     // would take it, from `engine inspect`, for the Start page and the Benchmark tab. Its shapes are of exact mode's kernels:
     // it runs without Faster reading, whose kernels are others.
     const tuned = word => { const v = measured(word); delete v.env.KEYHOLE_READ16; return v; };
-    const tunes = tuner({ root: repo, engine, folder: modelsFolder, owns: () => settings.get().own ?? [], env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
+    const tunes = tuner({ root: repo, engine, folder: modelsFolder, owns: ownThere, env, pc: () => pc, tell: () => tell(), say: line => hooks.say(line), vars: tuned,
         running: () => !!child || starting() || phase === "stopping" || makes.busy() || bench.busy() });
     let closing = false; // the host's end: a tune stopped then does not start the engine again
     // What this PC has (app/checks.mjs): before the first start (no load kept yet), after a start that failed, and
@@ -484,11 +503,11 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         const searched = programs.look().then(() => tell(), e => hooks.say(`models: other programs' folders were not looked through: ${e.message}`));
         await Promise.race([reading, new Promise(resolve => setTimeout(resolve, 3000).unref())]); // this PC's parts, for the RAM's figure
         readOthers();
-        const s = settings.get(), given = launch(s), file = STARTS.find(x => x.word === s.mode)?.file;
+        const s = settings.get(), given = launch(s), file = fileOf(startWord(s));
         // What the next start of the settings' mode locks for experts: the setting, else this PC's own figure for its file.
         // A model without experts lies in VRAM: a start of it locks none, and takes RAM for what of the model and its context the card has no room for.
-        const its = dense(file) ? fits(pcNow(), s.context).byFile[file.id] : null;
-        const auto = file && fitHere(file, pcNow(), s.context, loads).ram, ram = its ? { gb: ((its.old ?? 0) + (its.moved ?? 0)) / 1e9, file: file.id, whole: true } : s.ramGb != null ? { gb: s.ramGb, file: file?.id ?? s.mode, auto: false } : auto != null ? { gb: auto, file: file.id, auto: true } : null;
+        const its = dense(file) ? (file.fit ? fitHere(file, pcNow(), heldAt(file, pcNow(), s.context), loads) : {}) : null, name = file?.name ?? file?.id ?? s.mode;
+        const auto = file && fitHere(file, pcNow(), s.context, loads).ram, ram = its ? { gb: ((its.old ?? 0) + (its.moved ?? 0)) / 1e9, file: name, whole: true } : s.ramGb != null ? { gb: s.ramGb, file: name, auto: false } : auto != null ? { gb: auto, file: name, auto: true } : null;
         const lines = withDrive(await checks({ repo, bash, env: env(given.env), starts: startsNow(), port: +(given.env.KEYHOLE_PORT ?? 8080), ours: !!child, dialogs: dialog !== pick, engine, ram }).catch(e => [{ what: "The look", ok: false, says: e.message, todo: "" }]));
         await Promise.race([searched, new Promise(resolve => setTimeout(resolve, 5000).unref())]); // a folder on a drive that does not answer: it is told when it does
         for (const c of programs.closed()) lines.push({ what: `The models in ${c.by}`, ok: "optional", says: `${c.dir} is closed to your user, so Keyhole cannot see whether a file it runs is there already`,
@@ -497,6 +516,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         hooks.say(`app: looked at this PC: ${lines.filter(l => l.ok === true).length} fine, ${lines.filter(l => l.ok === false).length} not fine, ${lines.filter(l => l.ok !== true && l.ok !== false).length} for some uses`);
         tell();
     }
+    setTimeout(() => added.look(), 0); // files of one's own that have changed, or that this release has not looked at
     setTimeout(look, 0); // at every opening (about 2 s), once the host holds this owner: the start screen sums it up in one line
 
     // Claude Code on this engine: its command, if this PC has one, and the terminal it runs in while it is open.
@@ -533,44 +553,29 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
 
     /** A saved model of one's own by its id, or a refusal. */
     const ownOf = id => settings.get().own.find(p => p.id === id) ?? (() => { throw refuse(400, "there is no model of one's own by that id"); })();
-    /** Checks a start's choices, each by its rule; a mode must be one of the modes' words, or `own` with the id of a
-     *  model of one's own (`own`, else the one the settings have chosen). `effort` is the word chosen, which the settings keep with the start it was
+    /** Checks a start's choices, each by its rule; a mode must be one of the modes' words, or the word of a file of one's own ("own:ID", or `own` with its id, else
+     *  the one the settings have chosen). `effort` is the word chosen, which the settings keep with the start it was
      *  chosen for (`effortFor`, this one where the call does not say), and `thinks` the model's own effort by it. */
     function choose(b) {
-        const mode = String(b.mode ?? "");
-        if (mode !== OWN && !modes.some(m => m.word === mode)) throw refuse(400, "a mode is one of the launch script's words");
-        const own = mode === OWN ? ownOf(typeof b.own === "string" ? b.own : settings.get().ownId) : null, takes = contexts(mode, own?.family);
-        const effort = b.effort ?? settings.get().effort, effortFor = PLAIN.effortFor.check(b.effortFor ?? (b.effort == null ? settings.get().effortFor : mode)), context = b.context ?? settings.get().context;
+        const asked = String(b.mode ?? ""), own = isOwn(asked) ? ownOf(asked !== OWN ? asked.slice(OWN.length + 1) : typeof b.own === "string" ? b.own : settings.get().ownId) : null, mode = own ? ownWord(own) : asked;
+        if (!own && !modes.some(m => m.word === mode)) throw refuse(400, "a mode is one of the launch script's words");
+        const takes = contexts(mode, own?.family), goes = word => (isOwn(word) ? like(word) : word);
+        const effort = b.effort ?? settings.get().effort, effortFor = PLAIN.effortFor.check(goes(b.effortFor ?? (b.effort == null ? settings.get().effortFor : mode))), context = b.context ?? settings.get().context;
         if (!["low", "medium", "high", "xhigh", "max"].includes(effort)) throw refuse(400, "the effort is low, medium, high, xhigh or max");
         if (context !== AUTO && !takes.includes(context)) throw refuse(400, `the context of ${own ? own.name : mode} is one of ${takes.join(", ")}, or 0 for this PC's longest`);
-        return { mode, effort, effortFor, thinks: effortOf(own ? own.family : mode, effort, effortFor), context, folder: real(b.folder ?? settings.get().folder), ...(own && { own: { id: own.id, name: own.name } }) };
+        return { mode, like: like(mode), effort, effortFor, thinks: effortOf(like(mode), effort, effortFor), context, folder: real(b.folder ?? settings.get().folder), ...(own && { own: { id: own.id, name: own.name } }) };
     }
 
     /** The settings' effort taken by the chat of the engine that runs, from its next message on: it goes with each request (host/turn.mjs), so that no start is needed. */
     function thinkNow() {
         if (!ran) return;
-        const { effort, effortFor, own } = settings.get(), thinks = effortOf(ran.own ? own.find(p => p.id === ran.own.id)?.family : ran.mode, effort, effortFor);
+        const { effort, effortFor } = settings.get(), thinks = effortOf(ran.like, effort, effortFor);
         Object.assign(ran, { effort, effortFor, thinks });
         hooks.effort(thinks);
     }
 
-    /** The catalog's file of a start's word; undefined for a model of one's own. */
-    const fileOf = word => STARTS.find(s => s.word === word)?.file;
-
-    /** Checks a model of one's own with the engine (`inspect`), one check at a time. With `id`, a saved one: the family
-     *  found is kept with it, for its starts' flags (app/engine/modes.mjs). */
-    async function check(files, id = "") {
-        if (checking) throw refuse(409, "a check of a model's files is running: wait for it");
-        checking = { id, since: Date.now() };
-        tell();
-        try {
-            const said = await inspect(engine, files);
-            const family = Object.hasOwn(FAMILIES, said.family) ? said.family : "", now = settings.get().own, at = now.findIndex(p => p.id === id && JSON.stringify(ownFiles(p, false)) === JSON.stringify(files));
-            if (at >= 0 && now[at].family !== family) try { settings.set({ own: now.map((p, i) => (i === at ? { ...p, family } : p)) }); tunes.look(); } catch {}
-            hooks.say(`app: the engine checked a model's files: ${said.ok ? "it would start" : "it would not start"}${family ? `, ${family}` : ""}, ${said.errors.length} errors, ${said.warnings.length} warnings`);
-            return said;
-        } finally { checking = null; tell(); }
-    }
+    /** The file of a start's word: the catalog's, or one of one's own as one of these. */
+    const fileOf = word => { const p = profileOf(word); return p ? added.entry(p) : STARTS.find(s => s.word === word)?.file; };
 
     /** A start: the rig waited for and taken, the port found free, the engine started. The choices and the settings
      *  reach the engine as arguments and variables of its process, never as text of a command line, and each value has
@@ -592,7 +597,7 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
     }
     async function beginning(choice, mine, held) {
         const wished = choice; // as it was asked for, its context perhaps "auto"
-        settings.set({ mode: choice.mode, effort: choice.effort, effortFor: choice.effortFor, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
+        settings.set({ mode: choice.own ? OWN : choice.mode, effort: choice.effort, effortFor: choice.effortFor, context: choice.context, folder: choice.folder, ...(choice.own && { ownId: choice.own.id }) });
         hooks.move(choice.folder);
         hooks.effort(choice.thinks);
         [phase, ran, why, holder, said, winpid, since, load, tail, size, fed, usage, advised] = ["starting", choice, "", "", [], 0, Date.now(), null, [], -1, false, null, null];
@@ -605,31 +610,32 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
         if (gone()) return ended(mine);
         // The context and the RAM where the settings say "auto": the chosen file's on this PC, reckoned at each start, and
         // kept "auto" (so that a start of another file reckons its own).
-        const file = fileOf(choice.mode), asked = choice.context, given = launch(settings.get(), choice.mode, (cardThen = pc?.gpu ?? null));
+        const file = fileOf(choice.mode), asked = choice.context, given = setFor(choice.mode, (cardThen = pc?.gpu ?? null));
         // A model without experts takes a longer context where it goes without its draft model.
-        const drafts = dense(file) && drafting(plan(choice.mode, given.env, repo).used), autoNow = () => asStarted(fitHere(file, pcNow(), 0, loads), drafts).context ?? 32768;
+        const drafts = dense(file) && draftsWith(choice.mode, given.env), autoNow = () => asStarted(fitHere(file, pcNow(), 0, loads), drafts).context ?? 32768;
         ran = choice = { ...choice, context: asked === AUTO ? autoNow() : asked };
         used = JSON.stringify(given);
         startedWith = settings.get();
         const port = +(given.env.KEYHOLE_PORT ?? 8080), key = given.env.KEYHOLE_LAN_KEY;
         hooks.port(port);
         const lanAt = await lanStart(port, key);
-        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(file, pcNow(), choice.context, given.env, loads, choice.own ? ramAsked(settings.get().own.find(p => p.id === choice.own.id)?.family) : null) };
+        const vars = { ...given.env, ...lanAt, ...("KEYHOLE_SAVED_GB" in given.env && { KEYHOLE_SAVED: saved.folder }), KEYHOLE_CTX: String(choice.context), ...ramVars(file, pcNow(), choice.context, given.env, loads, choice.own ? ramAsked(profileOf(choice.mode)?.family) : null) };
         hooks.say(`app: a start for a context of ${choice.context}`);
         tell();
         // A model of one's own is checked again first (its files may have changed since it was saved): a start that would
         // stop at its load is said here, in the engine's own words, and the family found gives the flags.
         let own = null;
         if (choice.own) {
-            own = settings.get().own.find(p => p.id === choice.own.id);
+            own = profileOf(choice.mode);
             if (!own) return failed(mine, "that model of one's own is no longer saved");
-            const said = await check(ownFiles(own, false), own.id).catch(e => ({ ok: false, errors: [e.message] }));
+            const said = await added.check(own).catch(e => ({ ok: false, errors: [e.message] }));
             if (gone()) return ended(mine);
             if (!said.ok) return failed(mine, `${own.name} would not start: ${said.errors.join("; ") || "the engine's check says so"}`);
-            own = settings.get().own.find(p => p.id === own.id) ?? own;
+            own = profileOf(choice.mode) ?? own;
         }
-        let made = plan(own ? { own } : choice.mode, vars, repo, given.flags);
-        const away = absentFor(own ? OWN : choice.mode);
+        const planned = () => plan(own ? { own } : choice.mode, vars, repo, given.flags);
+        let made = planned();
+        const away = absentFor(choice.mode);
         if (away || made.error) return failed(mine, away || made.error);
         const rig = (held.rig = await take(repo, { signal: mine.abort.signal, told: who => { if (!gone()) { [phase, holder] = who ? ["waiting", who] : ["starting", ""]; tell(); } } }));
         if (!rig) return ended(mine);
@@ -644,7 +650,8 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
             const context = autoNow();
             if (context !== choice.context) {
                 ran = choice = { ...choice, context };
-                made = plan(choice.mode, Object.assign(vars, { KEYHOLE_CTX: String(context) }), repo, given.flags);
+                vars.KEYHOLE_CTX = String(context);
+                made = planned();
                 hooks.say(`app: beside what other programs hold of the GPU now, a context of ${context}`);
             }
         }
@@ -854,7 +861,16 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 return { folder: dir, wide: hooks.wide(dir) };
             },
             // A folder where another program keeps its models, looked through for the files Keyhole runs.
-            "POST /api/app/elsewhere": async b => { const dir = real(b.folder), seen = await programs.name(dir); tell(); return { folder: dir, ...seen }; },
+            // `others`: what it has of the models that Keyhole runs beside the files of the list, by the engine's look at each header (24 at most), for the page to offer.
+            "POST /api/app/elsewhere": async b => {
+                const dir = real(b.folder), { others, ...seen } = await programs.name(dir), mine = settings.get().own.map(p => fold(p.model)), more = [];
+                tell();
+                for (const file of others.filter(f => !mine.includes(fold(f))).slice(0, 24)) {
+                    const { family, name } = await ask(ownFiles({ model: file }, false)).catch(() => ({}));
+                    if (FAMILIES[family]) more.push({ file, name: name ?? nameOf(file), family });
+                }
+                return { folder: dir, ...seen, others: more };
+            },
             "POST /api/app/folder": b => { const dir = real(b.folder); return { folder: dir, wide: hooks.wide(dir) }; },
             "POST /api/app/settings": async b => {
                 const now = settings.set(b.set ?? {});
@@ -866,41 +882,41 @@ export function owner({ repo, bash, settings, log, hooks, opens, updates, crashe
                 tell();
                 return { settings: settings.get() };
             },
-            // Models of one's own: a check of their files by the engine (a saved one by `id`, or the files of `own`, each
-            // checked by settings.mjs's rules first), a save (a new one is given an id from its name), a delete, a choice.
-            "POST /api/app/own-check": async b => {
-                const saved = typeof b.id === "string" && b.id ? ownOf(b.id) : null;
+            // Files of one's own. One is added by its path, or by the file dialog where the call names none: the engine reads its header, and where it is of a
+            // model that Keyhole runs it is kept, under its file's name; one that lacks something (an n-gram table) is kept too, and the page says what. A file
+            // that is there already is that one. A save changes one's name or the files beside it; a delete takes it off the list, and its file stays.
+            "POST /api/app/own-add": async b => {
+                const chosen = typeof b.file === "string" && b.file ? b.file : await dialog(typeof b.from === "string" && path.isAbsolute(b.from) ? b.from : "", true, PICKS.model);
+                if (!chosen) return { word: "" };
                 let files;
-                try { files = ownFiles(saved ?? b.own, !saved); } catch (e) { throw refuse(400, e.message); }
-                return { check: await check(files, saved?.id ?? "") };
+                try { files = ownFiles({ model: chosen }); } catch (e) { throw refuse(400, e.message); }
+                const there = settings.get().own.find(p => fold(p.model) === fold(files.model));
+                if (there) return { word: ownWord(there) };
+                const said = await ask(files);
+                if (!FAMILIES[said.family]) throw refuse(409, said.errors[0] ?? "it is not a file of a model that Keyhole runs");
+                const now = settings.get().own, plain = nameOf(files.model).replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 60) || "model", stem = plain.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "model";
+                const free = (first, key, join) => { for (let n = 1; ; n++) { const one = n === 1 ? first : join(n); if (!now.some(p => p[key].toLowerCase() === one.toLowerCase())) return one; } };
+                const p = { id: free(stem, "id", n => `${stem}-${n}`), name: free(plain, "name", n => `${plain}-${n}`), ...files, family: said.family };
+                hooks.settings?.(settings.set({ own: [...now, p] }));
+                added.keep(p, said);
+                tunes.look();
+                tell();
+                return { word: ownWord(p) };
             },
             "POST /api/app/own-save": b => {
-                const p = b.own, now = settings.get().own;
-                if (typeof p !== "object" || p === null) throw refuse(400, "a model of one's own is given as its names and files");
-                let id = typeof p.id === "string" && p.id ? p.id : "";
-                if (!id) {
-                    const stem = String(p.name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "model";
-                    for (let n = 1; !id || now.some(q => q.id === id); n++) id = n === 1 ? stem : `${stem}-${n}`;
-                }
-                const old = now.find(q => q.id === id), same = old && JSON.stringify(ownFiles(old, false)) === JSON.stringify(ownFiles(p, false));
-                const next = { ...p, id, family: same ? old.family : "" }; // other files: the family is the next check's to say
-                const set = settings.set({ own: old ? now.map(q => (q.id === id ? next : q)) : [...now, next], ownId: id });
+                const p = b.own, now = settings.get().own, old = ownOf(String(p?.id ?? "")), same = JSON.stringify(ownFiles(old, false)) === JSON.stringify(ownFiles(p));
+                const set = settings.set({ own: now.map(q => (q.id === old.id ? { ...p, family: p.model === old.model ? old.family : "" } : q)) });
                 hooks.settings?.(set);
-                if (old && !same) tunes.look();
-                tell();
-                return { id, settings: set };
-            },
-            "POST /api/app/own-delete": b => {
-                const id = ownOf(String(b.id ?? "")).id, s = settings.get();
-                const set = settings.set({ own: s.own.filter(p => p.id !== id), ...(s.ownId === id && { ownId: "" }) });
-                hooks.settings?.(set);
-                tunes.look();
+                if (!same) { added.look(); tunes.look(); }
                 tell();
                 return { settings: set };
             },
-            "POST /api/app/own-choose": b => {
-                const id = b.id === "" ? "" : ownOf(String(b.id ?? "")).id, set = settings.set({ ownId: id });
+            "POST /api/app/own-delete": b => {
+                const id = ownOf(String(b.id ?? "")).id, s = settings.get();
+                if (ran?.own?.id === id && (child || starting())) throw refuse(409, "it is the model that runs now: stop it first");
+                const set = settings.set({ own: s.own.filter(p => p.id !== id), ...(s.ownId === id && { ownId: "", ...(s.mode === OWN && { mode: PLAIN.mode.default }) }) });
                 hooks.settings?.(set);
+                tunes.look();
                 tell();
                 return { settings: set };
             },

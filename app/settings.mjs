@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { newKey } from "./engine/lan.mjs";
-import { FAMILIES } from "./engine/modes.mjs";
+import { FAMILIES, likeOf, longestOf } from "./engine/modes.mjs";
 import { KNOWN, STARTS, longest } from "./models/catalog.mjs";
 import { dense, ramMost } from "./fit.mjs";
 import os from "node:os";
@@ -14,7 +14,7 @@ import os from "node:os";
 export const CONTEXTS = [32768, 49152, 65536, 98304, 131072, 262144, 524288, 1048576];
 /** The longest context of a mode, by its word; for a file of one's own, by its family. */
 const most = (mode, family) => {
-    if (mode === OWN) return family === "Qwen3.8-Flash-Next" ? 131072 : 262144; // a file of one's own: as its family's 8-bit and never-waiting words
+    if (isOwn(mode)) return longestOf(family);
     const start = STARTS.find(s => s.word === mode);
     return start ? longest(start.file, start.mode) : 131072;
 };
@@ -44,8 +44,15 @@ export function file(v) {
     return fs.lstatSync(v).isSymbolicLink() ? path.join(fs.realpathSync.native(path.dirname(v)), path.basename(v)) : real;
 }
 
-/** The mode's word of a start of a file of one's own: `ownId` says which (`own`). */
-export const OWN = "own";
+/** The mode of a start of a file of one's own, as the settings keep it: `ownId` says which (`own`). Everywhere else such a start has a word of its own,
+ *  "own:" and the file's id (`ownWord`), as each start of the catalog has one. */
+export const OWN = "own", OWN_PREFIX = `${OWN}:`;
+export const ownWord = p => `${OWN_PREFIX}${p.id}`;
+export const isOwn = word => word === OWN || String(word ?? "").startsWith(OWN_PREFIX);
+/** The word of the start that the settings `s` hold. */
+export const startWord = s => (s.mode === OWN ? `${OWN_PREFIX}${s.ownId}` : s.mode);
+/** The catalog's word whose settings, switches and efforts a start of `word` takes: its own, or for a file of one's own the one that its family goes by. */
+export const goesBy = (word, family) => (isOwn(word) ? likeOf(family) : word);
 /** At most this many files of one's own are kept. */
 export const OWN_MOST = 16;
 /** A file a profile of one's own names, by `what` it is: there, by its whole path (`there`), or by its form alone
@@ -58,13 +65,13 @@ function named(v, what, there) {
     try { return file(v); } catch (e) { throw refuse(`${what}: ${e.message}`); }
 }
 /** The files of a model of one's own (the model's GGUF file, its first part where it is split; the n-gram table's
- *  file, or ""; the drafting head: "default", "off" or "custom" with its file; the vision file, or ""), each checked
- *  as `named` checks it. What `keyhole-engine inspect` is asked about, and what a start gives the engine. */
+ *  file, or ""; the drafting head: "default", "off" or "custom" with its file; the vision file, "" for the one that the engine finds, or "off"), each
+ *  checked as `named` checks it. What `keyhole-engine inspect` is asked about, and what a start gives the engine. */
 export function ownFiles(v, there = true) {
     if (typeof v !== "object" || v === null || Array.isArray(v)) throw refuse("a model of one's own is given as its names and files");
     const maybe = (x, what) => (x == null || x === "" ? "" : named(x, what, there));
     const mtp = one(["default", "off", "custom"], "the drafting head")(v.mtp ?? "default");
-    return { model: named(v.model, "the model's file", there), ple: maybe(v.ple, "the n-gram table's file"), mtp, mtpFile: mtp === "custom" ? named(v.mtpFile, "the drafting head's file", there) : "", vision: maybe(v.vision, "the vision file") };
+    return { model: named(v.model, "the model's file", there), ple: maybe(v.ple, "the n-gram table's file"), mtp, mtpFile: mtp === "custom" ? named(v.mtpFile, "the drafting head's file", there) : "", vision: v.vision === "off" ? "off" : maybe(v.vision, "the vision file") };
 }
 /** A model of one's own as the settings keep it: an id (small letters, digits and -), a name (the model's id the server
  *  gives, `--name`: letters, digits and . _ -), its files (`ownFiles`) and the family its last check found, or "". */
@@ -146,18 +153,17 @@ export const PLAIN = {
 // Muse Glimmer has no experts, so no RAM or VRAM to give them (`experts`). It takes what every exact mode does, and has the drafting head's
 // switch, for its draft model.
 const wordsOf = test => KNOWN.filter(test).map(s => s.word);
-// A file of one's own (`own`) is served and exact, with a drafting head unless it is off: it takes those settings, not a
-// LoRA adapter or a switch of one family alone.
+// A file of one's own takes what the start that its family goes by takes (`goesBy`), but for a LoRA adapter.
 const FLASH = wordsOf(s => s.file.kind.startsWith("flash")), Q35 = wordsOf(s => s.file.kind.startsWith("q35")), QWEN = [...FLASH, ...Q35];
 const EXACT = wordsOf(s => s.mode.name === "Exact" && QWEN.includes(s.word));
 export const ONLY = {
     flash: { says: "Qwen3.8-Flash-Next only.", words: FLASH },
     q35: { says: "Qwen4-35B-A3B only.", words: Q35 },
-    served: { says: "Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: [...QWEN, OWN] },
-    experts: { says: "", words: [...wordsOf(s => !dense(s.file)), OWN] },
-    exact: { says: "The exact modes only.", words: [...wordsOf(s => s.mode.name === "Exact"), OWN] },
-    head: { says: "The exact modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: [...EXACT.filter(word => word !== "qwen-q8"), OWN] },
-    drafts: { says: "The exact modes only.", words: [...EXACT.filter(word => word !== "qwen-q8"), ...wordsOf(s => s.file.kind === "nemo" || dense(s.file)), OWN] },
+    served: { says: "Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: QWEN },
+    experts: { says: "", words: wordsOf(s => !dense(s.file)) },
+    exact: { says: "The exact modes only.", words: wordsOf(s => s.mode.name === "Exact") },
+    head: { says: "The exact modes of Qwen3.8-Flash-Next and Qwen4-35B-A3B only.", words: EXACT.filter(word => word !== "qwen-q8") },
+    drafts: { says: "The exact modes only.", words: [...EXACT.filter(word => word !== "qwen-q8"), ...wordsOf(s => s.file.kind === "nemo" || dense(s.file))] },
     quick: { says: "Qwen4-35B-A3B's exact modes, NemoChonk-Nano and Muse Glimmer only.", words: wordsOf(s => (s.file.kind.startsWith("q35") || s.file.kind === "nemo" || dense(s.file)) && s.mode.name === "Exact") },
     whole: { says: "Muse Glimmer only.", words: wordsOf(s => dense(s.file)) },
     qwen: { says: "qwen and qwen4-35b only.", never: true, words: wordsOf(s => s.mode.name === "Never waiting") },
@@ -281,12 +287,13 @@ const ALL = { ...PLAIN, ...ADVANCED };
 /** The GB of the GPU's memory that the person has set to be left free, or null where the setting stands at its default. */
 export const spareSet = set => (set.spareGb == null || set.spareGb === ADVANCED.spareGb.default ? null : set.spareGb);
 
-/** What the launch scripts are given for the settings `set` at a start of the word `word`: variables of their process
- *  (the scripts' switches, docs/setup.md) and flags for the engine after the mode's own, without what that word's engine
+/** What the launch scripts are given for the settings `set` at a start of the word `start`, of a file of one's own with its `family`: variables of their
+ *  process (the scripts' switches, docs/setup.md) and flags for the engine after the mode's own, without what that word's engine
  *  does not take (ONLY); with no word, all of them. `gpu`: this PC's card (pc.mjs), where it is known: one that cannot read
  *  faster is not asked to. Each value has passed its setting's check. */
-export function launch(set, word, gpu = null) {
-    const s = Object.fromEntries(Object.entries(set).filter(([key]) => takes(ADVANCED[key]?.only, word)));
+export function launch(set, start, gpu = null, family = "") {
+    const word = goesBy(start, family), loras = ["lora", "lora35"]; // an adapter is made for the released model's weights
+    const s = Object.fromEntries(Object.entries(set).filter(([key]) => takes(ADVANCED[key]?.only, word) && !(isOwn(start) && loras.includes(key))));
     s.switches = (set.switches ?? []).filter(sw => takes(SWITCHES.find(known => known.name === sw.name)?.only, word));
     const env = {}, flags = [];
     if (s.shed != null) env.KEYHOLE_SHED = String(s.shed);

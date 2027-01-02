@@ -4,9 +4,9 @@
 // the app: the context, the shed of stale steps, the port. `node app/engine/modes.mjs WORD` prints the command a start
 // of WORD would run, for a comparison with `KEYHOLE_DRY=1 KEYHOLE_COMMAND=serve bash chat.sh WORD`.
 //
-// A file of one's own (settings.mjs, `own`: a fine-tune of one of the two families, with its n-gram table, drafting head
-// and vision file named apart) is no word of the catalog's: its flags follow its family, as `keyhole-engine inspect`
-// names it, and its files' paths, as chat.sh's word `own` has them from KEYHOLE_OWN_MODEL and the variables beside it.
+// A file of one's own (settings.mjs, `own`: another maker's file of one of the families, a fine-tune, an uncensored copy) is no word of the catalog's:
+// its flags follow its family, as `keyhole-engine inspect` names it, and its files' paths, as chat.sh's word `own` has them from KEYHOLE_OWN_MODEL and
+// the variables beside it. Everything else of it, its settings, its contexts and its efforts, is as the catalog's start that its family names (`like`).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,20 +19,27 @@ export const WORDS = STARTS.map(({ word, file, mode }) => ({ word, file: file.id
     text: `${file.id}, ${mode.name.toLowerCase()}: ${file.quant}` }));
 
 const FLASH = "Qwen3.8-Flash-Next-GGUF", Q35 = "Qwen4-35B-A3B-GGUF";
-/** The families a file of one's own can be of, by the names `keyhole-engine inspect` gives them (engine/src/cli/inspect.rs):
- *  each one's warm-up (which experts 1,200 tokens of an article used: the cache's file where it is there, else its twin
- *  the repository carries) and the RAM a file of one's own of it locks for experts unless a setting names another (the
- *  catalog's 4- and 5-bit files' 16 GB, Flash-Next's 24). */
+/** The families a file of one's own can be of, by the names `keyhole-engine inspect` gives them (engine/src/cli/inspect.rs): `model`, the catalog's model
+ *  whose extras serve it too, and `kind`, what its files are there; `like`, the catalog's start whose settings and efforts one of them takes; `longest`, its
+ *  longest context; of a model with experts its warm-up (which experts 1,200 tokens of an article used: the cache's file where it is there, else its
+ *  twin the repository carries) and the GB of RAM it locks for them unless a setting names another (the catalog's 4- and 5-bit files' 16, the others' 24); and `sheds`, whether its
+ *  server takes the shed of stale steps. */
 export const FAMILIES = {
-    "Qwen4-35B-A3B": { warm: ["results/cache/qwen4-35b/warm-wiki-1200.bin", "engine/fixtures/qwen4-35b-warm-wiki-1200.bin"], ram: 16 },
-    "Qwen3.8-Flash-Next": { warm: ["results/cache/qwen-engine/warm-wiki-1200.bin", "engine/fixtures/qwen-warm-wiki-1200.bin"], ram: 24 },
+    "Qwen4-35B-A3B": { model: "qwen4-35b", kind: "q35-4bit", like: "qwen4-35b-iq4xs", longest: 262144, sheds: true, warm: ["results/cache/qwen4-35b/warm-wiki-1200.bin", "engine/fixtures/qwen4-35b-warm-wiki-1200.bin"], ram: 16 },
+    "Qwen3.8-Flash-Next": { model: "flash-next", kind: "flash", like: "qwen-exact", longest: 131072, sheds: true, warm: ["results/cache/qwen-engine/warm-wiki-1200.bin", "engine/fixtures/qwen-warm-wiki-1200.bin"], ram: 24 },
+    "NemoChonk-Nano-95B-A7B": { model: "nemochonk", kind: "nemo", like: "nemochonk-gsq-iq3xxs", longest: 262144, warm: Array(2).fill("engine/fixtures/nemo-warm-1200.bin"), ram: 24 },
+    "Muse-Glimmer-1.5-30B": { model: "muse-glimmer", kind: "muse", like: "muse-glimmer-gsq-iq3xxs", longest: 1048576 },
 };
-/** The GB of RAM that a start of a file of one's own asks for its experts: its family's, or where no check has named the family yet the least that any asks. */
-export const ramAsked = family => FAMILIES[family]?.ram ?? Math.min(...Object.values(FAMILIES).map(f => f.ram));
+/** A file of one's own whose family no check has named yet is taken as one of Qwen4-35B-A3B's. */
+const UNKNOWN = "Qwen4-35B-A3B";
+export const likeOf = family => (FAMILIES[family] ?? FAMILIES[UNKNOWN]).like;
+export const longestOf = family => (FAMILIES[family] ?? FAMILIES[UNKNOWN]).longest;
+/** The GB of RAM that a start of a file of one's own asks for its experts: its family's, or null of a model without experts. */
+export const ramAsked = family => (FAMILIES[family] ?? FAMILIES[UNKNOWN]).ram ?? null;
 /** NemoChonk-Nano's warm-up: the experts its publisher's counts of use rank first, in the form of the two above. */
 const NEMO_WARM = "engine/fixtures/nemo-warm-1200.bin", NEMO = "NemoChonk-Nano-95B-A7B-Preview-GGUF";
-/** Muse Glimmer's draft model and its vision file, beside each of its files. */
-const MUSE_DRAFT = "dflash-Muse-Glimmer-1.5-30B-Q4_K", MUSE_EYES = "mmproj-Muse-Glimmer-1.5-30B-Q8_0";
+/** Muse Glimmer's draft model and its vision file, and the folder they are in, which serve every maker's files of it. */
+const MUSE_DRAFT = "dflash-Muse-Glimmer-1.5-30B-Q4_K", MUSE_EYES = "mmproj-Muse-Glimmer-1.5-30B-Q8_0", MUSE_HOME = "Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF";
 
 /** A start's word from a word, or from a file and a mode (its word, or its name: "Exact", "Never waiting"). */
 export function wordOf(choice) {
@@ -51,7 +58,7 @@ export function wordOf(choice) {
  *  (keyhole-cli's pull asks it as if the files it brings first were there already). The word of a file that is still being
  *  checked on the engine is planned too, though no start has it (the app and keyhole-cli take the words of STARTS alone). */
 export function plan(choice, env = {}, root = KEYHOLE, extra = [], exists = fs.existsSync) {
-    if (choice?.own) return ownPlan(choice.own, env, root, extra);
+    if (choice?.own) return ownPlan(choice.own, env, root, extra, exists);
     const word = wordOf(choice), start = KNOWN.find(s => s.word === word);
     if (!start) return { error: `${typeof choice === "string" ? choice : JSON.stringify(choice)} is not a start: ${WORDS.map(w => w.word).join(", ")}` };
     const { file } = start, exact = start.mode.name === "Exact";
@@ -94,8 +101,8 @@ export function plan(choice, env = {}, root = KEYHOLE, extra = [], exists = fs.e
         // Muse Glimmer has no experts: nothing to warm up, no part for RAM and no share of the card to choose. Its engine refuses the flags of
         // the others by their names. It drafts with its draft model where that is (KEYHOLE_HEAD=0: without), sees pictures through its vision file where that is,
         // and parks conversations as every exact mode does (`parkVars`).
-        const draft = path.join(models, file.folder, `${MUSE_DRAFT}.gguf`), drafts = env.KEYHOLE_HEAD !== "0" && wanted(draft, MUSE_DRAFT) ? ["--head", draft] : [];
-        return { args: [model, "--ctx", ctx, ...drafts, ...sees(path.join(models, file.folder, `${MUSE_EYES}.gguf`), MUSE_EYES), ...extra], env: { KEYHOLE_SAMPLING: vars.KEYHOLE_SAMPLING, KEYHOLE_PARK: env.KEYHOLE_PARK ?? "2" }, used, without, faster };
+        const draft = path.join(models, MUSE_HOME, `${MUSE_DRAFT}.gguf`), drafts = env.KEYHOLE_HEAD !== "0" && wanted(draft, MUSE_DRAFT) ? ["--head", draft] : [];
+        return { args: [model, "--ctx", ctx, ...drafts, ...sees(path.join(models, MUSE_HOME, `${MUSE_EYES}.gguf`), MUSE_EYES), ...extra], env: { KEYHOLE_SAMPLING: vars.KEYHOLE_SAMPLING, KEYHOLE_PARK: env.KEYHOLE_PARK ?? "2" }, used, without, faster };
     } else {
         // Qwen4-35B-A3B and its uncensored copy, as chat.sh's qwen4-35b words. The 8-bit files: 24 GB of RAM. The files whose
         // experts are in 4 or 5 bits (the one made from the 8-bit file, unsloth's UD files, results/files.md): the head's 4-bit
@@ -188,31 +195,38 @@ function q35Vars(vars, env, ctx, { exact, q4, head, seen = false }) {
 /** A start of a file of one's own: `own` is a profile of the settings (settings.mjs, `own`), its `family` the one its
  *  last check found (`keyhole-engine inspect`). Exact, as the catalog's 4-bit words run: the model's file and its family's
  *  warm-up, the n-gram table given apart where the profile names one (`--ple`, which a fine-tune's file often leaves
- *  out), the drafting head as the profile chooses it (`--mtp default`: the first head in the model's folder or the ones
- *  beside it that fits, else none; `--mtp FILE`; `--no-mtp`; a head that does not fit is said in the log and the model
- *  writes without it), its vision file served unless KEYHOLE_VISION=0, and the profile's name as the model's id
- *  (`--name`). KEYHOLE_HEAD=0, as for every word, starts it without a head. Qwen4-35B-A3B's variables are the 4-bit
+ *  out), the drafting head or draft model as the profile chooses it (`--mtp default`: the first that fits in the model's folder, in the ones
+ *  beside it and in those of the models' folder, which KEYHOLE_MODELS names to the engine; `--mtp FILE`; `--no-mtp`; one that does not fit is said in the
+ *  log and the model writes without it), its vision file in the same way (`--vision default`, `--vision FILE` or none) unless KEYHOLE_VISION=0, and the
+ *  profile's name as the model's id (`--name`). KEYHOLE_HEAD=0, as for every word, starts it without a head. Qwen4-35B-A3B's variables are the 4-bit
  *  words' (q35Vars), with rejection sampling where a head drafts drawn text; Flash-Next's long prompts stay off the
- *  matrix units, as its words have it. `used` and `without` name the profile's files: "mtp", "vision". */
-function ownPlan(own, env, root, extra) {
-    const family = FAMILIES[own.family], there = p => !!p && fs.existsSync(path.isAbsolute(p) ? p : path.join(root, p));
-    if (!family) return { error: `${own.name} is not a file of Qwen4-35B-A3B or Qwen3.8-Flash-Next by its last check: check it again before a start` };
+ *  matrix units, as its words have it; NemoChonk-Nano has none of these switches, and Muse Glimmer neither warm-up nor RAM for experts.
+ *  `used` and `without` name the profile's files: "mtp", "vision". */
+function ownPlan(own, env, root, extra, exists) {
+    const family = FAMILIES[own.family], there = p => !!p && exists(path.isAbsolute(p) ? p : path.join(root, p));
+    if (!family) return { error: `${own.name} is not a file of a model that Keyhole runs, by its last check` };
     if (!there(own.model)) return { error: `${own.name} needs its model file, ${own.model}, which is not there` };
     if (own.ple && !there(own.ple)) return { error: `${own.name} needs its n-gram table's file, ${own.ple}, which is not there` };
     const vars = { KEYHOLE_SPARE_GB: env.KEYHOLE_SPARE_GB ?? "0.6", KEYHOLE_SAMPLING: env.KEYHOLE_SAMPLING ?? "model" }, ctx = String(env.KEYHOLE_CTX ?? 32768), used = [], without = [];
     const wanted = (f, id) => { const found = there(f); (found ? used : without).push(id); return found; };
-    const warm = there(family.warm[0]) ? family.warm[0] : family.warm[1];
+    vars.KEYHOLE_MODELS = path.resolve(root, env.KEYHOLE_MODELS || "models");
     const mtp = env.KEYHOLE_HEAD === "0" || own.mtp === "off" ? ["--no-mtp"]
         : own.mtp === "custom" ? (wanted(own.mtpFile, "mtp") ? ["--mtp", own.mtpFile] : ["--no-mtp"]) : ["--mtp", "default"];
     const head = mtp[0] === "--mtp";
+    const sees = own.vision === "off" || env.KEYHOLE_VISION === "0" ? [] : !own.vision ? ["--vision", "default"] : wanted(own.vision, "vision") ? ["--vision", own.vision] : [];
+    const last = [...mtp, ...sees, "--name", own.name, ...extra], done = args => ({ args, env: vars, used, without, faster: [], family: own.family });
+    if (family.kind === "muse") {
+        if (env.KEYHOLE_SPARE_GB == null) delete vars.KEYHOLE_SPARE_GB; // its engine has numbers of its own
+        parkVars(vars, env, true);
+        return done([own.model, "--ctx", ctx, ...last]);
+    }
+    const warm = there(family.warm[0]) ? family.warm[0] : family.warm[1];
     if (own.family === "Qwen4-35B-A3B") {
         if (head) vars.KEYHOLE_REJECT = env.KEYHOLE_REJECT ?? "1";
         q35Vars(vars, env, ctx, { exact: true, q4: true, head });
-    } else vars.KEYHOLE_MMA = env.KEYHOLE_MMA ?? "0";
+    } else if (family.kind === "flash") vars.KEYHOLE_MMA = env.KEYHOLE_MMA ?? "0";
     parkVars(vars, env, true);
-    const sees = own.vision && env.KEYHOLE_VISION !== "0" && wanted(own.vision, "vision") ? ["--vision", own.vision] : [];
-    const args = [own.model, warm, "--ctx", ctx, "--ram-gb", String(env.KEYHOLE_RAM_GB ?? family.ram), ...(own.ple ? ["--ple", own.ple] : []), ...mtp, ...sees, "--name", own.name, ...extra];
-    return { args, env: vars, used, without, faster: [], family: own.family };
+    return done([own.model, warm, "--ctx", ctx, "--ram-gb", String(env.KEYHOLE_RAM_GB ?? family.ram), ...(own.ple ? ["--ple", own.ple] : []), ...last]);
 }
 
 /** The server's flags after the mode's, as code.sh adds them: the context (the flags' --ctx, else 16,384), and for
@@ -223,7 +237,7 @@ function ownPlan(own, env, root, extra) {
 export function served(args, env = {}, port = 8080, family = "") {
     const at = args.indexOf("--ctx"), ctx = at >= 0 ? +args[at + 1] : 16384;
     let shed = [];
-    if (Object.hasOwn(FAMILIES, family) || /Qwen3\.8-Flash-Next|Qwen4-35B-A3B/.test(path.basename(args[0] ?? ""))) {
+    if (FAMILIES[family]?.sheds || /Qwen3\.8-Flash-Next|Qwen4-35B-A3B/.test(path.basename(args[0] ?? ""))) {
         const m = +(env.KEYHOLE_SHED ?? 0), w = +(env.KEYHOLE_SHED_WHOLE ?? (ctx >= 131072 ? 4 : 2));
         if (m > 0) shed = ["--shed", String(m), "--shed-whole", String(w)];
     }

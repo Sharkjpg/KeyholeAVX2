@@ -21,7 +21,7 @@ import { conversation } from "./items.mjs";
 import { keys } from "./keys.mjs";
 import { log, logOf } from "./log.mjs";
 import { shining } from "./logo.mjs";
-import { contextsOf, effortsOf, groups, keysOf, models, next, rowsOf, thinks } from "./models.mjs";
+import { contextsOf, effortsOf, groups, keysOf, modelOf, models, next, rowsOf, thinks } from "./models.mjs";
 import { figures, pace as pacer } from "./now.mjs";
 import { screen as display } from "./screen.mjs";
 import { SETTINGS_KEYS, settings as settingsScreen, settingsOf, stepped } from "./settings.mjs";
@@ -31,24 +31,25 @@ import { SCREENS, foot, top } from "./top.mjs";
 
 const COMMANDS = [["/model", "choose another model"], ["/new", "a new chat"], ["/chats", "open an earlier chat"], ["/effort", "how hard it thinks: /effort low"], ["/engine", "what the engine does, in graphs"], ["/log", "the engine's log"], ["/folder", "work in another folder: /folder PATH"], ["/stop", "stop the engine, and keep Keyhole open"], ["/quit", "stop the engine and leave"]];
 const CHAT_KEYS = [["enter", "send"], ["esc", "stop"], ["/", "commands"], ["tab", "next screen"], ["ctrl+o", "all of it"], ["ctrl+c", "leave"]], ENGINE_KEYS = [["tab", "next screen"], ["esc", "back to the chat"], ["x", "stop the engine"], ["ctrl+c", "leave"]], LOG_KEYS = [["↑↓", "scroll"], ["end", "the newest"], ["tab", "next screen"], ["esc", "back to the chat"], ["ctrl+c", "leave"]];
+const ADD_KEYS = [["enter", "add the GGUF file with this path"], ["esc", "back"]];
 const SCROLLS = { up: 1, down: -1, "page-up": 10, "page-down": -10 };
 
 /** The terminal's face on a host that runs; `file`: the engine's log. `quit()` ends it. Gives its parts, for the checks: what it drew last, and its keys. */
 export function face(host, { input, output, file = "", depth = depthOf(process.env), home = os.homedir(), folder = process.cwd(), ended = () => {} }) {
     const state = empty(), show = display(output, depth), box = editor(), talk = conversation(), pace = pacer(), read = logOf(file), post = (route, body) => call(host.url, host.token, route, body).then(r => { if (r.status !== 200) say(r.error); return r; });
     let view = "models", opened = Date.now(), known = false, whole = false, hint = "", hinted = 0, sure = 0, due = null, drawn = 0, last = [], asked = null;
-    let at = 0, everything = false, search = null, draft = null, knobs = null; // the Models screen: the chosen row, what is listed and searched for, a start's choices, and the settings over it
+    let at = 0, everything = false, search = null, adding = null, draft = null, knobs = null; // the Models screen: the chosen row, what is listed and searched for, the path of a file of one's own being typed, a start's choices, and the settings over it
     const back = { chat: { up: 0, most: null }, log: { up: 0, most: null } }; // how far each is scrolled back
     const questions = asks(post, () => soon());
     const say = words => { hint = words ? clean(String(words)) : ""; hinted = Date.now(); soon(); };
     /** Draws it in `wait` ms at the latest: at once after a key, and some twelve times a second while a reply comes, since the processor computes a part of the model. */
     const soon = (wait = 80) => { const when = Date.now() + wait; if (due && when >= drawn) return; clearTimeout(due); drawn = when; due = setTimeout(draw, wait); };
     const running = () => (known && !state.app) || ["waiting", "starting", "loading", "ready"].includes(state.app?.phase); // a host without the app has an engine of its own
-    const go = to => { if (to !== view) opened = Date.now(); view = to; knobs = null; if (to === "models") { at = 0; search = null; draft = null; } soon(); };
+    const go = to => { if (to !== view) opened = Date.now(); view = to; knobs = null; if (to === "models") { at = 0; search = adding = null; draft = null; } soon(); };
     const drafted = () => (draft ??= { effort: state.app?.settings?.effort, effortFor: state.app?.settings?.effortFor ?? "", context: state.app?.settings?.context ?? 0 });
     const listed = () => groups(state, { everything, search: search ?? "" });
     /** The words of the efforts that the running model has. */
-    const words = () => { const ran = state.app?.ran; return ran ? efforts(ran.own ? state.app.settings?.own?.find(o => o.id === ran.own.id)?.family : ran.mode) : []; };
+    const words = () => { const ran = state.app?.ran; return ran ? efforts(ran.like) : []; };
 
     function draw() {
         clearTimeout(due); due = null;
@@ -65,7 +66,7 @@ export function face(host, { input, output, file = "", depth = depthOf(process.e
         else {
             const all = listed(), rows = rowsOf(all), row = rows[(at = Math.max(0, Math.min(at, rows.length - 1)))];
             if (knobs) { settingsScreen(c, { app: state.app, ...knobs }); keysNow = SETTINGS_KEYS; }
-            else { models(c, { state, all, chosen: row, draft: drafted(), everything, search, since: opened }); keysNow = keysOf(row, search); }
+            else { models(c, { state, all, chosen: row, draft: drafted(), everything, search, adding, since: opened }); keysNow = adding != null ? ADD_KEYS : keysOf(row, search); }
         }
         const asks_ = known && questions.of(state)?.id; // a question the model's work waits on: heard once, and told on every other screen
         if (asks_ && asks_ !== asked) show.bell();
@@ -84,8 +85,8 @@ export function face(host, { input, output, file = "", depth = depthOf(process.e
         if ((await post("/api/send", { text: words })).status !== 200) box.set(words);
     }
     async function think(word) {
-        const was = state.effort, mode = state.app.ran.mode;
-        if ((await post("/api/app/settings", { set: { effort: word, effortFor: mode } })).status !== 200) return;
+        const was = state.effort, { like } = state.app.ran;
+        if ((await post("/api/app/settings", { set: { effort: word, effortFor: like } })).status !== 200) return;
         before ??= was; draft = null;
         say(`${word[0].toUpperCase()}${word.slice(1)} effort${word === before ? ", as it was." : ` from your next message on. ${readsAgain(state.status?.used ?? 0, state.status?.counts?.peakRead)}`}`.trim());
     }
@@ -106,16 +107,31 @@ export function face(host, { input, output, file = "", depth = depthOf(process.e
     async function choose(row) {
         if (!row) return;
         if (row.kind === "chat") { back.chat = { up: 0, most: null }; if ((await post("/api/open", { id: row.chat.id })).status === 200) go("chat"); return; }
-        const { app } = state, own = row.kind === "own", d = drafted(), same = running() && (own ? app.ran?.own?.id === row.own.id : app.ran?.mode === row.word);
-        if (!own && !row.item?.here) return void (await post("/api/app/download", { file: row.file.id }));
-        if (!own && app.starts?.[row.word]?.error) return say(app.starts[row.word].error);
+        const { app } = state, d = drafted(), same = running() && app.ran?.mode === row.word;
+        if (!row.file.own && !row.item?.here) return void (await post("/api/app/download", { file: row.file.id }));
+        if (app.starts?.[row.word]?.error) return say(app.starts[row.word].error);
         if (same && d.context === app.settings.context) return go("chat");
-        const made = { mode: row.word, folder, effort: d.effort, effortFor: d.effortFor, context: d.context, ...(own && { own: row.own.id }) };
+        const made = { mode: row.word, folder, effort: d.effort, effortFor: d.effortFor, context: d.context };
         if ((await post(running() ? "/api/app/restart" : "/api/app/start", made)).status === 200) { back.chat = { up: 0, most: null }; go("chat"); }
     }
 
+    /** A file of one's own added by its path, as typed or pasted, and chosen: the engine reads its header and says which model it is (app.mjs, `own-add`). */
+    async function add(typed) {
+        const file = typed.trim().replace(/^(["'])(.*)\1$/, "$2").replace(/^~(?=$|[\\/])/, home);
+        if (!file) return;
+        say("The engine reads its header…");
+        const added = await post("/api/app/own-add", { file: path.resolve(state.folder || folder, file) });
+        if (added.status !== 200) return; // `post` has said why
+        say("It is on the list. Enter starts it.");
+        at = Math.max(0, rowsOf(listed()).findIndex(r => r.word === added.word));
+    }
     /** The keys of the Models screen. */
     function pick(k) {
+        if (adding != null) {
+            if (k.key === "enter") { const typed = adding; adding = null; return void add(typed); }
+            if (k.key === "esc") adding = null; else if (k.key === "back") adding = [...adding].slice(0, -1).join(""); else if (k.text || k.paste) adding += clean(k.text ?? k.paste).replace(/\n/g, " ");
+            return;
+        }
         if (k.text?.length > 1 && [...k.text].length > 1) return [...k.text].forEach(text => pick({ text })); // typed faster than they came: each is a key of its own
         const all = rowsOf(listed()), row = all[at], typed = k.text ?? "", key = typed.toLowerCase(), model = row && row.kind !== "chat", moves = { up: -1, down: 1, "page-up": -10, "page-down": 10, home: -all.length, end: all.length }[k.key];
         if (moves) { at = Math.max(0, Math.min(all.length - 1, at + moves)); return; }
@@ -126,14 +142,16 @@ export function face(host, { input, output, file = "", depth = depthOf(process.e
             return;
         }
         if (k.key === "esc") { if (running() || state.chat.items.length) go("chat"); }
-        else if (key === "q") quit(); else if (key === "/") { search = ""; at = 0; } else if (key === "a") { everything = !everything; at = 0; }
+        else if (key === "q") quit(); else if (key === "/") { search = ""; at = 0; } else if (key === "a") { everything = !everything; at = 0; } else if (key === "+") adding = "";
         else if (key === "e" && model) {
-            const d = drafted(), to = next(effortsOf(row), thinks(row, d), [], typed === "E" ? -1 : 1), app = state.app, live = running() && (row.kind === "own" ? app.ran?.own?.id === row.own.id : app.ran?.mode === row.word);
-            if (live) think(to); else draft = { ...d, effort: to, effortFor: row.word };
+            const d = drafted(), to = next(effortsOf(row), thinks(row, d), [], typed === "E" ? -1 : 1), app = state.app, live = running() && app.ran?.mode === row.word;
+            if (live) think(to); else draft = { ...d, effort: to, effortFor: modelOf(row) };
         } else if (key === "c" && model) { const d = drafted(), { all: open, off } = contextsOf(state.app, row, d); draft = { ...d, context: next(open, d.context, off, typed === "C" ? -1 : 1) }; }
-        else if (key === "s" && model) knobs = { list: settingsOf(state.app, row.word), at: 0, typed: "", word: row.word, id: row.file?.id, name: row.file?.id ?? row.own.name };
+        else if (key === "s" && model) knobs = { list: settingsOf(state.app, modelOf(row)), at: 0, typed: "", word: modelOf(row), id: row.file.id, name: row.file.own ? row.name : row.file.id };
         else if (key === "p" && row?.item?.job) post("/api/app/pause", { file: row.file.id });
-        else if (k.key === "delete" && row?.kind === "model" && row.item?.here) {
+        else if (k.key === "delete" && row?.file?.own) {
+            if (sure === row.word) { sure = 0; post("/api/app/own-delete", { id: row.file.own.id }).then(r => r.status === 200 && say(`${row.name} is off the list; its file stays.`)); } else { sure = row.word; say(`Take ${row.name} off the list? Its file stays where it is. Press delete once more.`); return; }
+        } else if (k.key === "delete" && row?.kind === "model" && row.item?.here) {
             if (sure === row.file.id) { sure = 0; post("/api/app/delete", { file: row.file.id }).then(r => r.status === 200 && say(`${row.file.id} is deleted.`)); } else { sure = row.file.id; say(`Delete ${row.file.id}, ${(row.item.size / 1e9).toFixed(1)} GB? Press delete once more.`); return; }
         }
     }

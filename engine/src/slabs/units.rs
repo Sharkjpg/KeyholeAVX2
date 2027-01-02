@@ -69,10 +69,6 @@ pub fn cutting(_: Weights, rows: usize, _: usize) -> Cutting {
     }
 }
 
-fn named(name: &str) -> Option<Weights> {
-    std::iter::once(Weights::Q8).chain(Kq::ALL.map(Weights::Kq)).find(|w| w.to_string() == name)
-}
-
 /// The words of a kernel, given what stands behind MARKER in its text.
 pub fn from_marker(rest: &str) -> Option<Vec<u32>> {
     let v: Vec<&str> = rest.split(' ').collect();
@@ -200,7 +196,7 @@ pub(super) fn scaling(weights: Weights) -> (f32, f32, bool) {
         Weights::Kq(Kq::Iq4xs) => (-32.0, 1.0, false),
         Weights::Kq(Kq::Q3k) => (-32.0, 0.03125, false),
         Weights::Kq(Kq::Q6k) => (0.0, 0.25, true),
-        Weights::Kq(Kq::Q20) => (0.0, 0.015625, false), // it has no scale: d alone
+        Weights::Kq(Kq::Q20) | Weights::Old(_) | Weights::Q8 => (0.0, Form::of(weights).bare(), false), // they have no scale: d alone
         _ => (0.0, 1.0, false),
     }
 }
@@ -443,12 +439,15 @@ pub fn product(weights: Weights, rows: u32, cols: u32, cut: Cutting, halves: boo
         };
         // What the weights of group `n` of a half are multiplied by, and what is added to them.
         let group = |s: &mut Spv, half: u32, n: usize| -> (u32, Option<u32>) {
-            let (d_at, per) = form.d;
-            let d = field(s, d_at, half, n * form.group / per, 16, 16);
+            let d = field(s, form.d.0, half, form.half_of(n), 16, 16);
             let d = float(s, d);
             let (plus, by, signed) = scaling(weights);
             let by = s.cf(by);
-            let Some((at, width, stride)) = form.scale else { let a = s.fmul(d, by); return (twice(s, a), None) };
+            let Some((at, width, stride)) = form.scale else {
+                let a = s.fmul(d, by);
+                let more = form.dmin.map(|at| { let m = field(s, at, half, form.half_of(n), 16, 16); let m = float(s, m); twice(s, m) });
+                return (twice(s, a), more);
+            };
             let scale = field(s, at, half, n, stride, width);
             let scale = if signed {
                 let (scale, width) = (s.bitcast(i, scale), s.cu(width as u32));

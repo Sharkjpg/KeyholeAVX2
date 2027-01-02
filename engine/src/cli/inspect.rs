@@ -1,7 +1,7 @@
 //! `inspect`: what a start of a model would find, from its files' headers alone, before anything loads (no GPU, no
 //! RAM locked): whether the engine runs it, its packings, its n-gram table, the tensors the load would repack in Q8_0
 //! (qwen4/fit.rs) and whether it holds every setting and tensor the load reads (qwen4/shape.rs), its tokenizer and the
-//! chat format's special tokens, the drafting head the flags choose (qwen4/mtp.rs), the kernel shapes this PC's card
+//! chat format's special tokens, the drafting head the flags choose (drafter.rs), the kernel shapes this PC's card
 //! would take (crate::tune: its adapter is listed, not opened), the vision file, a warm-up trace
 //! given with --warm, and the values of serve's flags given after the model. The app's "Use own model" asks it of a
 //! file before a start (app/app.mjs, `inspect`), so that a file the engine would stop at is said there.
@@ -13,13 +13,14 @@
 use super::chat::{warmed, Loading};
 use super::flags::{count, flag, word};
 use super::open::{others, others_of_glimmer};
-use super::serve::{vision_fits, Serving};
+use super::serve::{Eyes, Serving};
+use keyhole_engine::drafter;
 use keyhole_engine::gguf;
 use keyhole_engine::glimmer;
 use keyhole_engine::json::{object, Json};
 use keyhole_engine::nemo;
 use keyhole_engine::qwen4::shape;
-use keyhole_engine::qwen4::{fit, mtp};
+use keyhole_engine::qwen4::fit;
 use keyhole_engine::sources;
 use keyhole_engine::store::Experts;
 use keyhole_engine::tiers::Trace;
@@ -90,6 +91,7 @@ pub fn report(model: &Path, args: &[String]) -> Json {
     parts.push(("types", Json::Object(types.into_iter().map(|(k, n)| (k, n.into())).collect())));
     let bytes: usize = g.tensors.values().map(|t| t.bytes()).sum();
     parts.push(("gb", Json::Number(format!("{:.2}", bytes as f64 / 1e9))));
+    parts.push(("packed", packed(&g)));
     // What serve would refuse of a model with a path of its own: another model's flags and switches (inspect's own two left out).
     let own = args.iter().position(|a| a == "--warm").map_or(0..0, |i| i..(i + 2).min(args.len()));
     let given: Vec<String> = args.iter().enumerate().filter(|(i, a)| !own.contains(i) && *a != "--json").map(|(_, a)| a.clone()).collect();
@@ -101,10 +103,15 @@ pub fn report(model: &Path, args: &[String]) -> Json {
                 let sizes = [("width", s.width), ("layers", s.blocks.len()), ("hidden", s.hidden), ("windowed", windowed), ("window", s.window), ("tensors", g.tensors.len())];
                 parts.push(("shape", object(sizes.map(|(name, n)| (name, n.into())))));
                 parts.push(("family", if (s.width, s.blocks.len()) == (6656, 52) { "Muse-Glimmer-1.5-30B".into() } else { Json::Null }));
+                let blocks = (0..s.blocks.len()).map(|b| s.block_bytes(b).into()).collect();
+                parts.push(("vram", object([("blocks", Json::Array(blocks)), ("output", s.output_bytes().into())])));
             }
             Err(e) => errors.push(format!("{}: {e}", model.display())),
         }
         reads(model, &g, vision_file(args).is_some(), &mut errors);
+        let rounded = glimmer::shape::rounded(&g);
+        parts.push(("repacked_q8_0", Json::Array(rounded.iter().map(|(n, from)| object([("tensors", "matrices".into()), ("count", (*n).into()), ("from", Json::Array(vec![from.as_str().into()]))])).collect())));
+        head(args, model, &g, &mut parts, &mut errors, &mut warnings);
         eyes(args, model, &g, &mut parts, &mut errors);
         match others_of_glimmer(&given, switch) {
             Some(why) => errors.push(why),
@@ -119,10 +126,12 @@ pub fn report(model: &Path, args: &[String]) -> Json {
                 let sizes = [("width", s.width), ("layers", blocks), ("stages", s.stages.len()), ("experts", experts), ("expert_width", s.moe.ff), ("used", s.moe.used), ("tensors", g.tensors.len())];
                 parts.push(("shape", object(sizes.map(|(name, n)| (name, n.into())))));
                 parts.push(("family", if (s.width, blocks, experts) == (3072, 40, 512) { "NemoChonk-Nano-95B-A7B".into() } else { Json::Null }));
+                parts.push(("vram", takes(&g, &s.experts(&g), blocks)));
             }
             Err(e) => errors.push(format!("{}: {e}", model.display())),
         }
         reads(model, &g, vision_file(args).is_some(), &mut errors);
+        head(args, model, &g, &mut parts, &mut errors, &mut warnings);
         eyes(args, model, &g, &mut parts, &mut errors);
         warm(args, &g, &mut parts, &mut errors);
         match others(&given, switch) {
@@ -188,23 +197,70 @@ pub fn report(model: &Path, args: &[String]) -> Json {
         Err(e) => errors.push(e.to_string()),
     }
     // The experts as the store takes them, layer by layer: some in Q8_0 beside others in a K-quant are refused there alone.
-    if errors.is_empty() {
-        errors.extend(Experts::of_qwen4(model).err().map(|e| e.to_string()));
+    match Experts::of_qwen4(model) {
+        Ok(experts) => parts.push(("vram", takes(&g, &experts, layers))),
+        Err(e) if errors.is_empty() => errors.push(e.to_string()),
+        Err(_) => {}
     }
-    // The drafting head.
-    let head = match mtp::resolve(args, model, &g) {
+    head(args, model, &g, &mut parts, &mut errors, &mut warnings);
+    tune(&g, &mut parts, &mut errors, &mut warnings);
+    eyes(args, model, &g, &mut parts, &mut errors);
+    warm(args, &g, &mut parts, &mut errors);
+    // serve's flags given after the model: each value as a start reads it (main.rs, serve.rs `Serving`, chat.rs `Loading`).
+    for e in flags(args) {
+        errors.push(e.to_string());
+    }
+    finish(parts, errors, warnings)
+}
+
+/// The packings of a model's experts, or of every matrix of a model without them, the one of the most bytes first; those of a drafting head's own block aside.
+fn packed(g: &gguf::Gguf) -> Json {
+    let drafting: Vec<String> = g.tensors.keys().filter_map(|name| name.split_once(".nextn.")).map(|(block, _)| format!("{block}.")).collect();
+    let of = |is: &dyn Fn(&str, &gguf::Tensor) -> bool| {
+        let mut all: BTreeMap<String, usize> = BTreeMap::new();
+        g.tensors.iter().filter(|(name, t)| is(name, t) && !drafting.iter().any(|block| name.starts_with(block))).for_each(|(_, t)| *all.entry(gguf::type_name(t.typ)).or_default() += t.bytes());
+        all
+    };
+    let experts = of(&|name, _| name.contains("_exps."));
+    let all = if experts.is_empty() { of(&|name, t| t.dims.len() > 1 && name != sources::PLE) } else { experts };
+    let mut sorted: Vec<(String, usize)> = all.into_iter().collect();
+    sorted.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    Json::Array(sorted.into_iter().map(|(name, _)| name.as_str().into()).collect())
+}
+
+/// What a load of a file of `blocks` blocks takes: its experts in all, the bytes of one by its layer, as [as VRAM holds it, as RAM does, the layers of that size], whether
+/// RAM may keep each at its own size (`Experts::sizes`), and the bytes that VRAM holds beside them: every other tensor of its layers and its output, in the
+/// packing that the load has made of it, without the token embedding, the n-gram table and a drafting head's block, which are not there.
+fn takes(g: &gguf::Gguf, experts: &Experts, blocks: usize) -> Json {
+    let (each, own) = experts.sizes();
+    let mut sizes: Vec<([usize; 2], usize)> = vec![];
+    for size in &each {
+        match sizes.iter_mut().find(|(s, _)| s == size) {
+            Some((_, n)) => *n += 1,
+            None => sizes.push((*size, 1)),
+        }
+    }
+    sizes.sort_by_key(|(size, _)| std::cmp::Reverse(size[1]));
+    let apart = |name: &str| name.contains("_exps.") || name == sources::PLE || name == "token_embd.weight" || name.starts_with(&format!("blk.{blocks}."));
+    let beside: usize = g.tensors.iter().filter(|(name, _)| !apart(name)).map(|(_, t)| t.bytes()).sum();
+    let sizes = sizes.into_iter().map(|([stored, room], n)| Json::Array(vec![stored.into(), room.into(), n.into()])).collect();
+    object([("experts", (each.len() * experts.experts).into()), ("sizes", Json::Array(sizes)), ("rooms", Json::Bool(own)), ("beside", beside.into())])
+}
+
+/// The drafting head or draft model that the flags choose, and why the others were refused.
+fn head(args: &[String], model: &Path, g: &gguf::Gguf, parts: &mut Vec<(&str, Json)>, errors: &mut Vec<String>, warnings: &mut Vec<String>) {
+    let name = |p: &Path| Json::from(p.display().to_string().as_str());
+    let head = match drafter::resolve(args, model, g) {
         Ok(r) => {
-            let refused: Vec<Json> = r.refused.iter().map(|(p, why)| object([("file", name(p).as_str().into()), ("why", why.as_str().into())])).collect();
-            let chosen = r.file.as_ref().map_or(Json::Null, |(p, _)| name(p).as_str().into());
+            let refused: Vec<Json> = r.refused.iter().map(|(p, why)| object([("file", name(p)), ("why", why.as_str().into())])).collect();
+            let chosen = r.file.as_ref().map_or(Json::Null, |(p, _)| name(p));
             let typ = r.file.as_ref().map_or(Json::Null, |(_, t)| t.as_str().into());
             match (&r.mode, &r.file) {
-                (Some(mtp::Mode::Strict(_)), None) => errors.push(format!("--head: {}", r.refused.first().map_or(String::new(), |(p, why)| format!("{}: {why}", p.display())))),
-                (Some(mtp::Mode::Default | mtp::Mode::Custom(_)), None) => warnings.push("no drafting head fits this model: it writes without one".into()),
+                (Some(drafter::Mode::Strict(_)), None) => errors.push(format!("--head: {}", r.refused.first().map_or(String::new(), |(p, why)| format!("{}: {why}", p.display())))),
+                (Some(drafter::Mode::Default | drafter::Mode::Custom(_)), None) => warnings.push(format!("no {} fits this model: it writes without one", r.what)),
                 _ => {}
             }
-            if let (true, Some((p, _))) = (r.earlier, &r.file) {
-                warnings.push(mtp::earlier_note(p));
-            }
+            warnings.extend(r.note);
             let own = r.file.as_ref().is_some_and(|(p, _)| p == model);
             object([("mode", r.mode.as_ref().map_or("none", |m| m.word()).into()), ("file", chosen), ("type", typ), ("own_layer", Json::Bool(own)), ("refused", Json::Array(refused))])
         }
@@ -214,14 +270,6 @@ pub fn report(model: &Path, args: &[String]) -> Json {
         }
     };
     parts.push(("mtp", head));
-    tune(&g, &mut parts, &mut errors, &mut warnings);
-    eyes(args, model, &g, &mut parts, &mut errors);
-    warm(args, &g, &mut parts, &mut errors);
-    // serve's flags given after the model: each value as a start reads it (main.rs, serve.rs `Serving`, chat.rs `Loading`).
-    for e in flags(args) {
-        errors.push(e.to_string());
-    }
-    finish(parts, errors, warnings)
 }
 
 /// The tokenizer, and the special tokens the chat format writes and reads, with `pictures` a picture's too.
@@ -236,15 +284,26 @@ fn vision_file(args: &[String]) -> Option<&str> {
     Some(args.get(at + 1).map(String::as_str).filter(|file| !file.starts_with("--")).unwrap_or(""))
 }
 
-/// The vision file, with --vision: its header against the model's (serve.rs `vision_fits`).
+/// The vision file, with --vision: its header against the model's, or the one that `default` finds (serve.rs `Eyes`).
 fn eyes(args: &[String], model: &Path, g: &gguf::Gguf, parts: &mut Vec<(&str, Json)>, errors: &mut Vec<String>) {
-    let Some(file) = vision_file(args) else { return };
-    let fits = match file.is_empty() {
-        true => Err(io::Error::new(io::ErrorKind::InvalidInput, "--vision needs a file (the model's vision part, mmproj-*.gguf) after it")),
-        false => vision_fits(Path::new(file), model, g),
+    let eyes = match Eyes::read(args) {
+        Ok(None) => return,
+        Ok(Some(eyes)) => eyes,
+        Err(e) => {
+            errors.push(e.to_string());
+            return parts.push(("vision", object([("mode", "custom".into()), ("file", "".into()), ("fits", Json::Bool(false))])));
+        }
     };
-    errors.extend(fits.as_ref().err().map(io::Error::to_string));
-    parts.push(("vision", object([("file", file.into()), ("fits", Json::Bool(fits.is_ok()))])));
+    let (mode, named) = match &eyes {
+        Eyes::Default => ("default", Json::Null),
+        Eyes::File(file) => ("custom", file.display().to_string().as_str().into()),
+    };
+    let found = eyes.find(model, g);
+    errors.extend(found.as_ref().err().map(io::Error::to_string));
+    let (file, refused) = found.map_or((None, vec![]), |seen| (seen.file, seen.refused));
+    let fits = file.is_some();
+    let refused = refused.iter().map(|(p, why)| object([("file", p.display().to_string().as_str().into()), ("why", why.as_str().into())])).collect();
+    parts.push(("vision", object([("mode", mode.into()), ("file", file.map_or(named, |(file, _)| file.display().to_string().as_str().into())), ("fits", Json::Bool(fits)), ("refused", Json::Array(refused))])));
 }
 
 /// A warm-up trace, with --warm: whether it is this model's.

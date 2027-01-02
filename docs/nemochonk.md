@@ -104,6 +104,27 @@ What the files hold:
 
 All five were downloaded and run (section 12).
 
+**Further files in the app's list**: unsloth's under 4 bits, and two makers' uncensored copies, which answer where the original refuses. Their drafting head and vision file are the two above.
+
+| File | Bytes | Its experts | SHA-256 |
+|---|---:|---|---|
+| `NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL.gguf`, by unsloth | 49,906,151,968 | MXFP4, IQ3_S and IQ3_XXS | `47fc2bff47fa9bfa7298aac15229bb436e843fd4d1340b29928a1d7f48687821` |
+| `NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS.gguf`, by unsloth | 41,400,149,536 | IQ2_S to MXFP4, Q3_K and Q2_K among them | `188ff74867fc4e4658269c961164232537bb8a7bc1666b6d91a780c1a5861e29` |
+| `NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf`, by unsloth | 38,325,811,744 | IQ2_XS to IQ3_S, and Q2_K | `fd09188dc98e3e33729367362be9d7287440c0c5a727de7b8f621d54efbad329` |
+| `NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf`, by unsloth | 26,760,020,512 | IQ1_S to IQ2_S | `72a642e0b534291b6af359d08813d31d674d33cd0c5312ee035c0dc081b55839` |
+| `NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ3_XXS.gguf`, by Abiray | 37,211,627,104 | as in GSQ-RCO-IQ3_XXS | `984210d68ac0537b1e1a7c1ef5efe07e54124b26650b60ffa9a6e624167b20b9` |
+| `NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-IQ2_S.gguf`, by Abiray | 34,279,095,904 | as in GSQ-RCO-IQ2_S | `531d9f748beecf98b5229b24d6137839013acef7d294c3d928ad03f808be0e07` |
+| `NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-IQ2_XXS.gguf`, by Kujirachan | 26,760,020,512 | as in UD-IQ2_XXS | `22ca351ca3000f96892ea4c49de0f746f66d5e9a3c662b6dd3a72182409dce1a` |
+| `NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-Q4_K_XL-00001-of-00002.gguf`, by Kujirachan | 49,524,185,280 | as in UD-Q4_K_XL | `770271c109ad686dd39f10202c591d447de70db07903e2bd0c0979bba6af91e6` |
+| `NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-UD-Q4_K_XL-00002-of-00002.gguf`, by Kujirachan | 3,858,659,584 | its second part | `43ef75f24aad7fce425efc8c299771490bab5b3fc736d287d5b530f670b84abf` |
+
+unsloth's are in the repository of the 4-bit file, at its revision; Abiray's in `Abiray/NemoChonk-Nano-95B-A7B-Preview-Uncensored-GSQ-RCO-GGUF` at `f6c90266dd2b4d1124bef0f4a921accab38e2edb`, ISTA-DASLab's files with 72 matrices changed
+(a KL of 0.014 from them, by their maker); Kujirachan's in `Kujirachan/NemoChonk-Nano-95B-A7B-Preview-CHiPS-Abliterated-GGUF` at `82a2f5fbd88cf35797a47271f5ddaf3bf5b003c5`, of whose 90 harmful questions, in its maker's test, the original refused 70 and this one none.
+None of their makers gives a score as ISTA-DASLab does.
+
+**Any other file of the model** runs too where its tensors are in packings that the engine computes, experts in Q3_K and Q2_K, matrices in Q5_K and Q6_K and small tensors in 16 bits among them: which files it takes, and which not, is in
+[custom-models.md](custom-models.md#nemochonk-nano).
+
 The load holds the header to what the kernels compute, before it takes any memory: every setting, and every tensor by its
 name, shape and type (`nemo/shape.rs`). A file that says anything else is refused in a sentence that names the setting or
 the tensor. So are a mix of the streams that is not diagonal (section 4) and a decay rate that is not below 0
@@ -690,8 +711,7 @@ context, parked and kept, a file that cannot be read, twenty pictures at once, a
 - **Never waiting**: there is no such mode for this model. Every token waits for the experts it picked, and nothing stands in for one.
 - **Pictures without the vision file**: a request's picture is then told to the model in a line of text. Video there is none.
 - **LoRA adapters** (`KEYHOLE_LORA`): a start with one is refused.
-- **Other files** than the six of section 2: one with a tensor in a packing that the model's kernels do not take there is refused at the load, with that tensor
-  named. unsloth's files under 4 bits are such, for they have tensors in Q2_K, Q3_K, Q5_K and Q6_K.
+- **Some files of other makers**: one with a tensor in a packing that the model's kernels do not take there is refused at the load, with that tensor named ([custom-models.md](custom-models.md#nemochonk-nano)).
 - **Stale steps left out** (`--shed`), **16-bit keys** and **old keys in RAM**: none of them. `--shed` is refused.
 
 ## 15. Not checked

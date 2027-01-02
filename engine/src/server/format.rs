@@ -89,6 +89,7 @@ impl Format {
                 template => Format::Templated(template),
             }),
             Some("nemochonk") => Ok(Format::Mistral),
+            Some("muse-glimmer") if g.ints.get("muse-glimmer.context_length") == Some(&muse::FIRST) => Err("it is a file of the first Muse Glimmer (August 2026), whose chat format Keyhole does not write: files of Muse Glimmer 1.5 run".into()),
             Some("muse-glimmer") => Ok(Format::Muse),
             other => Err(not_served(other)),
         }

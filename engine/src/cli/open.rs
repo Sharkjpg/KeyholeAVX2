@@ -1,6 +1,6 @@
 //! The model of `serve` and `chat`, opened by the architecture its file names, and what a start of NemoChonk-Nano or Muse Glimmer refuses
-//! before that: every flag and switch that is another model's. Each has exact mode alone, its drafting head's rule is fixed (`--head FILE`,
-//! without --draft and --sure), and a flag that did nothing would leave its user thinking that it did.
+//! before that: every flag and switch that is another model's. Each has exact mode alone, its drafting head's rule is fixed (--head, --mtp and
+//! --no-mtp choose the file, and there is no --draft or --sure), and a flag that did nothing would leave its user thinking that it did.
 
 use super::chat::{Loading, open_qwen};
 use keyhole_engine::gguf::Gguf;
@@ -15,7 +15,7 @@ use std::time::Instant;
 /// The flags that a start of NemoChonk-Nano takes, and whether a value follows each: those of either command, then `serve`'s
 /// own and `chat`'s. --twin runs it on the CPU, by the kernels' twins: slow, the same text, for a check on a PC whose card is
 /// busy or cannot hold it.
-const FLAGS: [(&str, bool); 5] = [("--ctx", true), ("--vram-gb", true), ("--ram-gb", true), ("--head", true), ("--twin", false)];
+const FLAGS: [(&str, bool); 7] = [("--ctx", true), ("--vram-gb", true), ("--ram-gb", true), ("--head", true), ("--mtp", true), ("--no-mtp", false), ("--twin", false)];
 const SERVES: [(&str, bool); 4] = [("--port", true), ("--name", true), ("--vision", true), ("--picture-tokens", true)];
 const CHATS: [(&str, bool); 7] = [
     ("--reasoning", true),
@@ -42,7 +42,7 @@ const NEMO: Own = Own { name: "NemoChonk-Nano", which: "waits for every expert i
 const GLIMMER: Own = Own {
     name: "Muse Glimmer",
     which: "has no experts, lies whole in the card's memory and runs its file's weights as they are",
-    flags: &[("--ctx", true), ("--head", true), ("--twin", false)],
+    flags: &[("--ctx", true), ("--head", true), ("--mtp", true), ("--no-mtp", false), ("--twin", false)],
     serves: &SERVES,
 };
 
@@ -138,12 +138,12 @@ mod tests {
             let args: Vec<String> = line.split(' ').map(String::from).collect();
             others_of_glimmer(&args, &|name| (name == set).then(|| "a.gguf".to_string())).unwrap_or_default()
         };
-        for line in ["engine serve m w --port 8081 --ctx 32768 --name --mine --head d.gguf --twin --vision v.gguf --picture-tokens 512", "serve m --port 8081", "engine chat m --reasoning low --temperature 0 --top-p 1 --top-k 0 --seed 2 --tokens 50 --head d.gguf --show-reasoning"] {
+        for line in ["engine serve m w --port 8081 --ctx 32768 --name --mine --head d.gguf --twin --vision v.gguf --picture-tokens 512", "serve m --port 8081 --mtp default", "serve m --no-mtp", "engine chat m --reasoning low --temperature 0 --top-p 1 --top-k 0 --seed 2 --tokens 50 --head d.gguf --show-reasoning"] {
             assert_eq!(asked(line, ""), "");
         }
-        for flag in ["--vram-gb 7", "--ram-gb 20", "--no-wait 0", "--mtp default", "--draft 3", "--ple p.gguf", "--shed 100", "--batch 512", "--still"] {
+        for flag in ["--vram-gb 7", "--ram-gb 20", "--no-wait 0", "--draft 3", "--ple p.gguf", "--shed 100", "--batch 512", "--still"] {
             let said = asked(&format!("engine serve m w --ctx 4096 {flag} --port 1"), "");
-            assert!(said.starts_with(&format!("{} is not for this model (Muse Glimmer), which has no experts", flag.split(' ').next().unwrap())) && said.ends_with("; its flags: --ctx, --head, --twin, --port, --name, --vision, --picture-tokens"), "{flag}: {said}");
+            assert!(said.starts_with(&format!("{} is not for this model (Muse Glimmer), which has no experts", flag.split(' ').next().unwrap())) && said.ends_with("; its flags: --ctx, --head, --mtp, --no-mtp, --twin, --port, --name, --vision, --picture-tokens"), "{flag}: {said}");
         }
         assert!(asked("engine chat m --port 1 --vram-gb 7", "KEYHOLE_LORA").starts_with("--port, --vram-gb, KEYHOLE_LORA are not for this model (Muse Glimmer)"));
     }
@@ -154,10 +154,10 @@ mod tests {
             let args: Vec<String> = line.split(' ').map(String::from).collect();
             others(&args, &|name| set.iter().find(|s| s.0 == name).map(|s| s.1.to_string())).unwrap_or_default()
         };
-        for line in ["engine serve m w --port 8081 --ctx 32768 --ram-gb 20 --vram-gb 7 --name --mine --head h.gguf --twin --vision v.gguf --picture-tokens 512", "engine chat m w --reasoning low --temperature 0 --top-p 1 --top-k 0 --seed 2 --tokens 50 --head h.gguf --show-reasoning"] {
+        for line in ["engine serve m w --port 8081 --ctx 32768 --ram-gb 20 --vram-gb 7 --name --mine --head h.gguf --twin --vision v.gguf --picture-tokens 512", "engine chat m w --reasoning low --temperature 0 --top-p 1 --top-k 0 --seed 2 --tokens 50 --head h.gguf --show-reasoning", "engine serve m w --port 8081 --mtp default --vision default", "engine serve m w --no-mtp"] {
             assert_eq!(asked(line, &[("KEYHOLE_LORA", "0"), ("KEYHOLE_MIX", ""), ("KEYHOLE_FIXED8", "0")]), "");
         }
-        for flag in ["--no-wait 0", "--wanted 2", "--mtp default", "--no-mtp", "--draft 3", "--sure 0.7", "--small-ram l.bin", "--ple p.gguf", "--shed 100", "--batch 512", "--still"] {
+        for flag in ["--no-wait 0", "--wanted 2", "--draft 3", "--sure 0.7", "--small-ram l.bin", "--ple p.gguf", "--shed 100", "--batch 512", "--still"] {
             let said = asked(&format!("engine serve m w --ctx 4096 {flag} --port 1"), &[]);
             assert!(said.starts_with(&format!("{} is not for this model (NemoChonk-Nano)", flag.split(' ').next().unwrap())), "{flag}: {said}");
         }

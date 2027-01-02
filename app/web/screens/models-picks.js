@@ -41,6 +41,7 @@ export function picks(app, files, pick, stock = [], m = null) {
         el("span", { class: "pick-kind" + (tone ? ` ${tone}` : "") }, kind), el("span", { class: "pick-name num" }, entry.id),
         el("span", { class: "pick-says" }, says ?? [gb(size(entry)), fitWords(by[entry.id]), itemOf(app, entry.id)?.here ? "on this PC" : ""].filter(Boolean).join(" · ")));
     const own = app.fits?.picks?.[m?.id], pc = thisPc(app);
+    if (m?.id === "own") return [pc]; // nobody has picked among the person's own files
     if (own) return [thisPc(app, m), m.files.some(e => isWhole(e.fit)) ? wholePicks(app, m, own, tile) : nanoPicks(app, m, own, tile, fitWords)];
     const reckoned = stock.filter(e => !e.checking && !e.made && by[e.id]?.fits != null);
     if (reckoned.length && !reckoned.some(e => !e.low && by[e.id].fits)) {

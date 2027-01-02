@@ -17,6 +17,8 @@ export const CARD = 16 * GIB;
 export const OTHERS = 1.0e9;
 /** The lowest share of a card seen in a driver's budget: an RTX 3070 Laptop GPU's 7.60 GB of 8.59 (`kbench mem`; the RX 7900 GRE's 0.949). */
 export const BUDGET = 0.885;
+/** What the driver's budget gave of the records' card (0.949 of it, above): what an integrated GPU's bytes, which are a budget already (app/pc.mjs), are held against. */
+export const BUDGETED = 0.949 * CARD;
 /** "auto" is the longest context whose full keys take at most this share of the card in 32 bits. */
 export const KV_SHARE = 0.45;
 export const CONTEXTS = [32768, 49152, 65536, 98304, 131072, 262144];

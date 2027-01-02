@@ -1,4 +1,4 @@
-use super::{held, keep, lock_pieces, locks_whole, own_rooms, smaller, GetCurrentProcess, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, VirtualUnlock, PAGE};
+use super::{held, keep, lock_pieces, locks_whole, own_rooms, smaller, Experts, GetCurrentProcess, Packing, Place, Rooms, SetProcessWorkingSetSize, VirtualAlloc, VirtualFree, VirtualUnlock, PAGE};
 use crate::kquants::Kq;
 
 #[test]
@@ -74,6 +74,19 @@ fn only_files_under_four_bits_keep_experts_at_their_own_sizes() {
     assert!(!own_rooms(&[low, low], &[100, 100], true)); // under 4 bits, every layer of one size
     assert!(own_rooms(&[four, low], &[200, 100], true));
     assert!(!own_rooms(&[four, low], &[200, 100], false)); // and only where it is asked for
+}
+
+/// What an expert takes by its layer: Qwen4-35B-A3B's 2,048 by 512 in IQ4_XS with its down in Q4_K, 1,703,936 bytes, and in RAM a page more a matrix; and
+/// whether RAM may keep each at its own size, by the rule that a store opens by.
+#[test]
+fn an_experts_bytes_are_those_of_its_layer() {
+    let model = |layers: &[[Kq; 3]]| Experts { experts: 256, per_token: 8, cols: 2048, ff: 512, act: None, rooms: Rooms::Largest, files: vec![],
+        places: layers.iter().map(|k| k.map(|kq| Some(Place { packing: Packing::Kq(kq), file: 0, offset: 0 }))).collect() };
+    let (four, low) = ([Kq::Iq4xs, Kq::Iq4xs, Kq::Q4k], [Kq::Iq3xxs, Kq::Iq3xxs, Kq::Q3k]);
+    let bytes = [1_703_936, 1_703_936 + 3 * PAGE];
+    assert_eq!(model(&[four, four]).sizes(), (vec![bytes; 2], false));
+    let small = 2 * 401_408 + 450_560;
+    assert_eq!(model(&[four, low]).sizes(), (vec![bytes, [small, small + 3 * PAGE]], true));
 }
 
 /// A lock writes to the pages it is given and to none beside them, in one piece and in many.

@@ -10,7 +10,7 @@
 //! end         the norm; four patches gathered to a row; three matrices with GELU between, each read when it is needed
 //! ```
 //!
-//! 50 blocks of width 1,536 with 16 heads, every matrix in Q8_0 and with a bias, every norm about its mean. **Most blocks see windows**: a patch reads
+//! 50 blocks of width 1,536 with 16 heads, every matrix with a bias and computed in Q8_0, which the load makes of other packings (`Span::made`), every norm about its mean. **Most blocks see windows**: a patch reads
 //! the 32 by 32 patches of its own square of the picture. In every fourth block and in the last it reads the whole picture. So the patches stand
 //! window behind window in all of the memory (`places::windows`): a window is then some rows one behind another, as a whole picture is, and the
 //! same kernels take either.
@@ -195,10 +195,11 @@ impl Layout {
     fn of(g: &Gguf, s: &Sizes) -> Result<Layout, String> {
         let find = |name: &str, typ: u32, dims: &[usize]| -> Result<Span, String> {
             let t = g.tensors.get(name).ok_or_else(|| format!("it has no tensor {name}"))?;
-            if t.typ != typ || t.dims.iter().map(|&d| d as usize).ne(dims.iter().copied()) {
+            if !gguf::dequantizes(t.typ) || t.dims.iter().map(|&d| d as usize).ne(dims.iter().copied()) {
                 return Err(format!("{name} is {} {:?}, where the encoder reads {} {dims:?}", gguf::type_name(t.typ), t.dims, gguf::type_name(typ)));
             }
-            Ok(Span { at: t.offset, to: 0, bytes: t.bytes(), apart: typ == Q8_0 })
+            let bytes = gguf::row_bytes(typ, dims[0]) * dims[1..].iter().product::<usize>();
+            Ok(Span { at: t.offset, to: 0, bytes, apart: typ == Q8_0, made: (t.typ != typ).then_some((t.typ, dims[0])) })
         };
         let mut end = 0;
         let block: Vec<Slice> = s.tensors().iter().map(|&(_, cols, rows)| {

@@ -46,6 +46,9 @@ pub use template::{day, effort, render, schema, Effort};
 /// The marks a conversation is written and read with, for a check of a file's vocabulary; in the order of `Marks`.
 pub const MARKS: [&str; 6] = ["<|begin_of_text|>", "<|start|>", "<|message|>", "<|eom|>", "<|eot|>", "<|end_of_text|>"];
 
+/// The context that the first Muse Glimmer was made for. It has the same marks as 1.5 and another system message, other efforts and no `commentary`.
+pub const FIRST: u64 = 131_072;
+
 /// The marks of a picture, which only a model that is shown pictures needs: its beginning, each of its places, its end.
 pub const PICTURE_MARKS: [&str; 3] = ["<|image_start|>", "<|patch|>", "<|image_end|>"];
 

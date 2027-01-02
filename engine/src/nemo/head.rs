@@ -19,8 +19,7 @@ use super::pass::Kind;
 use super::plan::{self, Buf, Plan, Sizes, Slice};
 use super::shape::{ARCH, EMBEDDING, OUTPUT, Shape, has_these};
 use super::{Nemo, embed::Pages};
-use crate::gguf::{self, BF16, Gguf, Q8_0};
-use crate::kquants::Kq;
+use crate::gguf::{self, Gguf};
 use crate::nemo_kernels::NONE;
 use crate::nemo_kernels::carry::OWN;
 use crate::nemo_kernels::products;
@@ -158,16 +157,9 @@ fn some_of(t: &gguf::Tensor, first: usize, count: usize) -> io::Result<Vec<f32>>
     let (file, mut pages) = (crate::store::open_unbuffered(&t.file)?, Pages::default());
     let all = t.dims.iter().product::<u64>();
     let bytes = |weights: usize| (weights as u64 * t.bytes() as u64 / all) as usize;
-    let stored = pages.read(&file, t.offset + bytes(first) as u64, bytes(count))?;
-    Ok(match t.typ {
-        Q8_0 => crate::cpu::q8_row(stored),
-        BF16 => stored.chunks_exact(2).map(|half| f32::from_le_bytes([0, 0, half[0], half[1]])).collect(),
-        typ => {
-            let mut out = vec![0.0; count];
-            Kq::of(typ).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("a table in {}", gguf::type_name(typ))))?.dequantize(stored, &mut out);
-            out
-        }
-    })
+    let mut out = vec![0.0; count];
+    gguf::dequantize(t.typ, pages.read(&file, t.offset + bytes(first) as u64, bytes(count))?, &mut out);
+    Ok(out)
 }
 
 /// Whether two tables of one model in two packings can be of the same numbers: at either end they differ by a tenth of their squares' sum
@@ -188,6 +180,15 @@ fn alike(a: &gguf::Tensor, b: &gguf::Tensor) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The packing of the head in the file whose header is `head` if it is one of the model of header `main`, or why it is not (`crate::drafter`).
+pub fn fits(main: &Gguf, head: &Gguf) -> Result<u32, String> {
+    let mut shape = Shape::of(main)?;
+    of_the_model(main, &shape, head)?;
+    shape.head = true;
+    has_these(head, &shape.head_tensors(), "")?;
+    Ok(head.tensors[OUTPUT].typ)
+}
+
 /// What the load reads of the model with the head in the file `path`: the entries of the model's own tensors and of the head's block. The
 /// head's copies of the embedding and of the output matrix must be the model's, and are read no second time; of a model in other packings
 /// than the head's they must be alike, and the head goes by the model's. `shape`, the model's, has the head from here on.
@@ -196,7 +197,7 @@ pub(super) fn joined(g: &Gguf, shape: &mut Shape, path: &Path) -> io::Result<Ggu
     let head = gguf::read(path).map_err(|e| io::Error::new(e.kind(), format!("the drafting head: {e}")))?;
     of_the_model(g, shape, &head).map_err(named)?;
     shape.head = true;
-    has_these(&head, &shape.head_tensors()).map_err(named)?;
+    has_these(&head, &shape.head_tensors(), "").map_err(named)?;
     for name in [EMBEDDING, OUTPUT] {
         let (own, model) = (&head.tensors[name], &g.tensors[name]);
         let bytes = own.bytes();
@@ -210,8 +211,10 @@ pub(super) fn joined(g: &Gguf, shape: &mut Shape, path: &Path) -> io::Result<Ggu
             return Err(named(format!("its tensor {name} is not the model's")));
         }
     }
-    let mut tensors: HashMap<String, gguf::Tensor> = g.tensors.iter().map(|(name, t)| (name.clone(), t.clone())).collect();
-    tensors.extend(head.tensors.into_iter().filter(|(name, _)| !g.tensors.contains_key(name)));
+    // A drafting block in the model's own file gives way to the head's.
+    let own = format!("blk.{}.", shape.blocks.len());
+    let mut tensors: HashMap<String, gguf::Tensor> = g.tensors.iter().filter(|(name, _)| !name.starts_with(&own)).map(|(name, t)| (name.clone(), t.clone())).collect();
+    tensors.extend(head.tensors.into_iter().filter(|(name, _)| name.starts_with(&own) || !g.tensors.contains_key(name)));
     Ok(Gguf { tensors, ..Gguf::default() })
 }
 
@@ -230,7 +233,7 @@ pub(super) fn of_the_model(g: &Gguf, shape: &Shape, head: &Gguf) -> Result<(), S
     // What the head's own block adds to the lists of a number for each block.
     let own = [("feed_forward_length", 0), ("expert_feed_forward_length", shape.moe.ff as u64), ("attention.head_count_kv", 1)];
     for (name, last) in own {
-        let want = g.arrays.get(&key(name)).map(|list| [&list[..], &[last]].concat());
+        let want = g.arrays.get(&key(name)).map(|list| [&list[..shape.blocks.len().min(list.len())], &[last]].concat());
         if head.arrays.get(&key(name)) != want.as_ref() {
             return Err(format!("setting {ARCH}.{name} is not the model's with {last} for the head's block behind it"));
         }

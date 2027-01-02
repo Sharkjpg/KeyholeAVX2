@@ -25,7 +25,7 @@
 
 use crate::kquant_grids as grids;
 use crate::kquants::Kq;
-use crate::nemo_kernels::products::Weights;
+use crate::nemo_kernels::products::{Old, Weights};
 use crate::nemo_kernels::{Access, Bound, Kernel, POS, fast};
 use crate::precise::SDOT4;
 use std::sync::Arc;
@@ -172,7 +172,7 @@ struct Form {
     scale: Option<(At, usize, usize)>,
     group: usize,
     low: Option<At>,
-    /// The half float, one for so many weights, and the least weights'.
+    /// The half float, one for so many weights, and the least weights': one for the block where `low` has a number for each group, else one beside each `d`.
     d: (At, usize),
     dmin: Option<At>,
 }
@@ -202,8 +202,25 @@ impl Form {
             },
             Weights::Q8 => Form { vecs: 8, words: 2, quads: Quads::Planes { bits: &[8], up: 0 }, d: (Half(1024), 32), ..base },
             Weights::Bf16 => Form { vecs: 16, ..base },
+            Weights::Old(old) => match old {
+                Old::Q40 => Form { vecs: 4, words: 2, quads: Quads::Planes { bits: &[4], up: 4 }, d: (Half(512), 32), ..base },
+                Old::Q41 => Form { vecs: 4, words: 4, quads: Quads::Planes { bits: &[4], up: 0 }, d: (Half(512), 32), dmin: Some(Half(576)), ..base },
+                Old::Q50 => Form { vecs: 5, words: 2, quads: Quads::Planes { bits: &[4, 1], up: 3 }, d: (Half(640), 32), ..base },
+                Old::Q51 => Form { vecs: 5, words: 4, quads: Quads::Planes { bits: &[4, 1], up: 0 }, d: (Half(640), 32), dmin: Some(Half(704)), ..base },
+                Old::Iq4nl => Form { vecs: 4, words: 2, quads: Quads::Pairs, d: (Half(512), 32), ..base },
+            },
             other => panic!("no layout for {other}"),
         }
+    }
+
+    /// What a group's factor is where the packing has no scales: this times its half float, for its numbers are so many times too great.
+    fn bare(&self) -> f32 {
+        if let Quads::Planes { up, .. } = self.quads { 1.0 / (1u32 << up) as f32 } else { 1.0 }
+    }
+
+    /// Which of the half floats is group `g`'s.
+    fn half_of(&self, g: usize) -> usize {
+        g * self.group / self.d.1
     }
 
     /// Words of a half-block, and of a block, for one row.
@@ -228,7 +245,12 @@ pub fn whole_inputs(weights: Weights) -> bool {
 
 pub fn takes_sums(weights: Weights) -> bool {
     let form = Form::of(weights);
-    form.low.is_some() || matches!(form.quads, Quads::Moved { .. })
+    form.dmin.is_some() || matches!(form.quads, Quads::Moved { .. })
+}
+
+/// The packing that a kernel's marker names.
+fn named(name: &str) -> Option<Weights> {
+    std::iter::once(Weights::Q8).chain(Kq::ALL.map(Weights::Kq)).chain(Old::ALL.map(Weights::Old)).find(|w| w.to_string() == name)
 }
 
 /// Bytes of a matrix in this layout, its rows filled up to whole workgroups.
@@ -240,6 +262,7 @@ pub fn bytes(weights: Weights, rows: usize, cols: usize) -> usize {
 pub fn file_row(weights: Weights, cols: usize) -> usize {
     match weights {
         Weights::Kq(kq) => kq.row_bytes(cols),
+        Weights::Old(old) => cols / 32 * old.unit(),
         Weights::Q8 => cols / 32 * 34,
         Weights::Bf16 => 2 * cols,
         other => panic!("no layout for {other}"),
@@ -258,7 +281,7 @@ struct Fields {
     lows: [u8; 16],
     shifts: [bool; 32],
     d: [u16; 8],
-    dmin: u16,
+    dmin: [u16; 8],
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -281,7 +304,7 @@ fn eight(seven: usize) -> u32 {
 }
 
 fn fields(weights: Weights, b: &[u8]) -> Fields {
-    let mut f = Fields { codes: [0; 256], quads: [0; 64], signs: [0; 8], scales: [0; 16], lows: [0; 16], shifts: [false; 32], d: [0; 8], dmin: 0 };
+    let mut f = Fields { codes: [0; 256], quads: [0; 64], signs: [0; 8], scales: [0; 16], lows: [0; 16], shifts: [false; 32], d: [0; 8], dmin: [0; 8] };
     // The i-th four bytes, and one bit, two or four of each byte.
     let four = |b: &[u8], i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
     const ONES: u32 = 0x0101_0101;
@@ -294,8 +317,42 @@ fn fields(weights: Weights, b: &[u8]) -> Fields {
             }
         }
         Weights::Bf16 => (0..256).for_each(|i| f.codes[i] = u16_at(b, 2 * i)),
+        Weights::Old(old) => {
+            for (k, unit) in b.chunks_exact(old.unit()).enumerate() {
+                f.d[k] = u16_at(unit, 0);
+                let after = match old {
+                    Old::Q41 | Old::Q51 => {
+                        f.dmin[k] = u16_at(unit, 2);
+                        4
+                    }
+                    _ => 2,
+                };
+                // Byte l of sixteen has weight l below and l + 16 above; bit j of the word before them is weight j's fifth.
+                let (fifths, q) = match old {
+                    Old::Q50 | Old::Q51 => (four(&unit[after..], 0), &unit[after + 4..]),
+                    _ => (0, &unit[after..]),
+                };
+                if old == Old::Iq4nl {
+                    for l in 0..8 {
+                        f.codes[16 * k + l] = (q[2 * l] & 15) as u16 | ((q[2 * l + 1] & 15) as u16) << 4;
+                        f.codes[16 * k + 8 + l] = (q[2 * l] >> 4) as u16 | ((q[2 * l + 1] >> 4) as u16) << 4;
+                    }
+                    continue;
+                }
+                // Code - 8 in four bits, or code - 16 in five.
+                let turned = match old {
+                    Old::Q40 => 8 * ONES,
+                    Old::Q50 => 16 * ONES,
+                    _ => 0,
+                };
+                for i in 0..8 {
+                    let fifth: u32 = (0..4).map(|l| (fifths >> (4 * i + l) & 1) << (8 * l + 4)).sum();
+                    f.quads[8 * k + i] = (four(q, i % 4) >> (4 * (i / 4)) & 15 * ONES | fifth) ^ turned;
+                }
+            }
+        }
         Weights::Kq(Kq::Q4k) => {
-            (f.d[0], f.dmin) = (u16_at(b, 0), u16_at(b, 2));
+            (f.d[0], f.dmin[0]) = (u16_at(b, 0), u16_at(b, 2));
             scales_and_lows(&b[4..16], &mut f);
             // Byte l of a chunk of 64 has weight l below and l + 32 above.
             for (c, q) in b[16..].chunks_exact(32).enumerate() {
@@ -305,7 +362,7 @@ fn fields(weights: Weights, b: &[u8]) -> Fields {
             }
         }
         Weights::Kq(Kq::Q5k) => {
-            (f.d[0], f.dmin) = (u16_at(b, 0), u16_at(b, 2));
+            (f.d[0], f.dmin[0]) = (u16_at(b, 0), u16_at(b, 2));
             scales_and_lows(&b[4..16], &mut f);
             let (high, low) = b[16..].split_at(32);
             for (c, q) in low.chunks_exact(32).enumerate() {
@@ -340,7 +397,7 @@ fn fields(weights: Weights, b: &[u8]) -> Fields {
             }
         }
         Weights::Kq(Kq::Q2k) => {
-            (f.d[0], f.dmin) = (u16_at(b, 80), u16_at(b, 82));
+            (f.d[0], f.dmin[0]) = (u16_at(b, 80), u16_at(b, 82));
             (0..16).for_each(|s| (f.scales[s], f.lows[s]) = (b[s] & 15, b[s] >> 4));
             for (n, q) in b[16..80].chunks_exact(32).enumerate() {
                 (0..32).for_each(|i| f.quads[32 * n + i] = four(q, i % 8) >> (2 * (i / 8)) & 3 * ONES);
@@ -510,7 +567,8 @@ fn words_of(form: &Form, f: &Fields, words: &mut [u32]) {
             (0..HALF / per).for_each(|i| put(at, i, 16, f.d[if per == HALF { 0 } else { h * (HALF / per) + i }] as u32));
         }
         if let Some(at) = form.dmin {
-            put(at, 0, 0, f.dmin as u32);
+            let here = if form.low.is_some() { 1 } else { HALF / form.d.1 };
+            (0..here).for_each(|i| put(at, i, 16, f.dmin[if here == 1 { 0 } else { h * here + i }] as u32));
         }
     }
 }
@@ -590,7 +648,7 @@ fn values(weights: Weights, code: usize) -> [i32; 8] {
         Weights::Kq(Kq::Iq2xs) => from(&mut grids::IQ2XS_GRID[code].to_le_bytes().into_iter().map(i32::from)),
         Weights::Kq(Kq::Iq2xxs) => from(&mut grids::IQ2XXS_GRID[code].to_le_bytes().into_iter().map(i32::from)),
         Weights::Kq(Kq::Iq1s | Kq::Iq1m) => from(&mut grids::IQ1S_GRID[code].to_le_bytes().into_iter().map(|b| 8 * (b as i8 as i32) + 1 + MOVED)),
-        Weights::Kq(Kq::Iq4xs) => from(&mut (0..2).map(|k| LEVELS[code >> (4 * k) & 15])),
+        Weights::Kq(Kq::Iq4xs) | Weights::Old(Old::Iq4nl) => from(&mut (0..2).map(|k| LEVELS[code >> (4 * k) & 15])),
         other => panic!("{other} has no table"),
     }
     v
@@ -688,10 +746,11 @@ fn bytes_of(weights: Weights, form: &Form, words: &[u32], h: usize) -> Bytes {
         if g >= HALF / form.group {
             return (0.0, 0.0);
         }
-        let d = whole(field(form.d.0, g * form.group / form.d.1, 16, 16) as u16);
-        let f = form.scale.map_or(if weights == Weights::Kq(Kq::Q20) { d / 64.0 } else { d }, |(at, width, stride)| factor(weights, d, field(at, g, stride, width)));
+        let d = whole(field(form.d.0, form.half_of(g), 16, 16) as u16);
+        let f = form.scale.map_or(d * form.bare(), |(at, width, stride)| factor(weights, d, field(at, g, stride, width)));
         let least = match (form.low, form.dmin, form.quads) {
             (Some(at), Some(least), _) => whole(field(least, 0, 0, 16) as u16) * field(at, g, form.scale.unwrap().2, form.scale.unwrap().1) as f32,
+            (None, Some(least), _) => -whole(field(least, form.half_of(g), 16, 16) as u16),
             (_, _, Quads::Moved { .. }) => f * MOVED as f32,
             _ => 0.0,
         };
@@ -821,20 +880,21 @@ fn quad_text(form: &Form, q: usize) -> String {
 /// The half floats of a half-block; and the factor and the least value of its group `g`.
 fn halves_text(form: &Form) -> String {
     let mut b: String = (0..HALF / form.d.1).map(|i| format!("        let d{i} = unpack2x16float({}).x;\n", field_text(form, form.d.0, i, 16, 16))).collect();
-    if let Some(least) = form.dmin {
+    if let Some((_, least)) = form.low.zip(form.dmin) {
         b += &format!("        let least = unpack2x16float({}).x;\n", field_text(form, least, 0, 0, 16));
     }
     b
 }
 
 fn group_text(weights: Weights, form: &Form, g: usize) -> String {
-    let d = format!("d{}", g * form.group / form.d.1);
+    let d = format!("d{}", form.half_of(g));
     let mut b = match form.scale {
         Some((at, width, stride)) => format!("        let f{g} = {};\n", factor_text(weights, &d, &field_text(form, at, g, stride, width))),
-        None if weights == Weights::Kq(Kq::Q20) => format!("        let f{g} = {d} * 0.015625;\n"),
+        None if form.bare() != 1.0 => format!("        let f{g} = {d} * {};\n", form.bare()),
         None => format!("        let f{g} = {d};\n"),
     };
     match (form.low, form.quads) {
+        (None, _) if form.dmin.is_some() => b += &format!("        let l{g} = -unpack2x16float({}).x;\n", field_text(form, form.dmin.unwrap(), form.half_of(g), 16, 16)),
         (Some(at), _) => b += &format!("        let l{g} = least * f32({});\n", field_text(form, at, g, form.scale.unwrap().2, form.scale.unwrap().1)),
         (_, Quads::Moved { .. }) => b += &format!("        let l{g} = f{g} * {MOVED}.0;\n"),
         _ => {}
@@ -1317,9 +1377,10 @@ mod tests {
     use crate::nemo_kernels::Pos;
     use crate::nemo_kernels::testing::{Room, floats, numbers, same_on_the_card, text_is_sound};
 
-    pub(super) const ALL: [Weights; 16] = [
+    pub(super) const ALL: [Weights; 21] = [
         Weights::Kq(Kq::Iq3xxs), Weights::Kq(Kq::Iq3s), Weights::Kq(Kq::Iq2s), Weights::Kq(Kq::Iq2xs), Weights::Kq(Kq::Iq2xxs), Weights::Kq(Kq::Iq1s), Weights::Kq(Kq::Iq1m), Weights::Kq(Kq::Q2k),
         Weights::Kq(Kq::Q3k), Weights::Kq(Kq::Q20), Weights::Kq(Kq::Iq4xs), Weights::Kq(Kq::Q4k), Weights::Kq(Kq::Q5k), Weights::Kq(Kq::Q6k), Weights::Q8, Weights::Bf16,
+        Weights::Old(Old::Q40), Weights::Old(Old::Q41), Weights::Old(Old::Q50), Weights::Old(Old::Q51), Weights::Old(Old::Iq4nl),
     ];
 
     /// Rows of random codes with half floats that are numbers.
@@ -1337,6 +1398,8 @@ mod tests {
         for b in all.chunks_exact_mut(rows * row / blocks) {
             let at: Vec<usize> = match weights {
                 Weights::Q8 => (0..8).map(|k| 34 * k).collect(),
+                Weights::Old(old @ (Old::Q41 | Old::Q51)) => (0..8).flat_map(|k| [old.unit() * k, old.unit() * k + 2]).collect(),
+                Weights::Old(old) => (0..8).map(|k| old.unit() * k).collect(),
                 Weights::Bf16 => (0..256).map(|k| 2 * k).collect(),
                 Weights::Kq(Kq::Q20) => (0..4).map(|k| 18 * k).collect(),
                 Weights::Kq(Kq::Q4k | Kq::Q5k) => vec![0, 2],
@@ -1364,6 +1427,7 @@ mod tests {
         match weights {
             Weights::Kq(kq) => kq.dequantize(row, out),
             Weights::Q8 => row.chunks_exact(34).zip(out.chunks_exact_mut(32)).for_each(|(b, out)| out.iter_mut().zip(&b[2..]).for_each(|(o, q)| *o = whole(u16_at(b, 0)) * *q as i8 as f32)),
+            Weights::Old(old) => crate::gguf::dequantize(old.typ(), row, out),
             _ => out.iter_mut().zip(row.chunks_exact(2)).for_each(|(o, b)| *o = f32::from_bits((u16_at(b, 0) as u32) << 16)),
         }
     }

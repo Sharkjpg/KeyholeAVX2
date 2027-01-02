@@ -26,7 +26,7 @@ const stat = file => fs.statSync(file, { bigint: true, throwIfNoEntry: false });
  *  other files here that use them, or a model of one's own (the settings' `own`) that may. */
 export function leaves(file, folder, own = []) {
     const extras = ITEMS.filter(i => i.extra && i.model === kin(file) && bytesHere(folder, i) > 0), others = FILES.filter(f => f.id !== file.id && kin(f) === kin(file) && bytesHere(folder, f) > 0).map(f => f.id);
-    const mine = own.filter(p => !p.family || p.family === Object.keys(FAMILIES).find(name => name === MODELS.find(m => m.id === kin(file)).name)).map(p => p.name), by = [...others, ...mine];
+    const mine = own.filter(p => !p.family || FAMILIES[p.family]?.model === kin(file)).map(p => p.name), by = [...others, ...mine];
     const items = [ITEMS.find(i => i.id === file.id), ...(by.length ? [] : extras)], ident = s => `${s.dev}:${s.ino}`;
     const files = items.flatMap(item => item.shards.flatMap(s => [s.name, `${s.name}.part`].flatMap(name => {
         const at = path.join(where(folder, item), name), here = stat(at);
@@ -52,7 +52,7 @@ const ask = question => new Promise(resolve => {
  *  nothing was deleted. Refused while an engine or another job runs, which may read the file, and while one of its parts
  *  is being downloaded. */
 export async function remove(name, given, { json = false, yes = false, answer = null } = {}) {
-    const { file } = listed(name, given, "Keyhole does not delete it, you do; \"Use own model\" in its window forgets the name"), folder = folderOf(given), away = notThere(given, folder);
+    const { file } = listed(name, given, "Keyhole does not delete it, you do; its window takes the name off the list"), folder = folderOf(given), away = notThere(given, folder);
     if (away) throw new Error(away);
     const { items, files, freed, stays, by } = leaves(file, folder, given.settings.own);
     if (!files.some(f => !f.what)) {

@@ -219,7 +219,7 @@ impl Cpu {
             store.age(&read);
         }
         // What was computed as the file has it, for the drive or a long run brought it into RAM, will most likely be computed again.
-        let again: Vec<u32> = all.into_iter().filter(|&id| store.holds(id) && !store.formed(id) && !self.fresh.contains(&id)).collect();
+        let again: Vec<u32> = all.into_iter().filter(|&id| store.holds(id) && !store.formed(id)).collect();
         self.to_turn(m, store, again.into_iter());
         stats.from_ram += from_ram;
         stats.from_ssd += from_ssd;
@@ -228,12 +228,17 @@ impl Cpu {
         Ok(())
     }
 
-    /// These experts' `down` is to be turned when there is time, if it can stand by its columns (`together`).
+    /// These experts' `down` is to be turned when there is time, if it can stand by its columns (`together`). An expert has one place in the line: one that waits there from
+    /// before, for it left VRAM, came back and left again meanwhile, would be turned twice by `turn`, which takes each as the file has it, and its numbers would be others.
     pub(super) fn to_turn(&mut self, m: &Moe, store: &Store, ids: impl Iterator<Item = u32>) {
-        self.fresh.extend(ids.filter(|&id| together(kind(store, id, DOWN), m).is_some()));
+        for id in ids.filter(|&id| together(kind(store, id, DOWN), m).is_some()) {
+            if !self.fresh.contains(&id) {
+                self.fresh.push_back(id);
+            }
+        }
     }
 
-    /// Turns the `down` of these experts, which RAM holds, to stand by its columns (`lanes::columns`, `lanes::lines`), if it can and unless it
+    /// Turns the `down` of these experts, each named once, which RAM holds, to stand by its columns (`lanes::columns`, `lanes::lines`), if it can and unless it
     /// does. One with an exponent that no block may have stays as it is, and is refused where it is used.
     pub(super) fn turn(&mut self, m: &Moe, store: &mut Store, ids: &[u32]) {
         let packing = |id: u32| kind(store, id, DOWN);

@@ -1,5 +1,5 @@
 // `keyhole-cli list` (app/cli.mjs): the model files Keyhole runs, for a person as a table, for a program as JSON; and, apart
-// from them, the files of one's own that the app has by a name ("Use own model").
+// from them, the files of one's own that the app has by a name ("Your own files" on its Start page).
 import fs from "node:fs";
 import { FAMILIES } from "../engine/modes.mjs";
 import { fastest, fitHere } from "../fit.mjs";
@@ -30,7 +30,7 @@ export function models({ flags = {}, env = process.env, settings, pc, loads, fou
             ram_gb: vars.KEYHOLE_RAM_GB == null ? null : +vars.KEYHOLE_RAM_GB, fits: fit.fits, ...(fit.nearly && { nearly: true }), ...(why && { loads: false, why }), ...(f.says && { about: f.says }), modes: f.modes.map(m => ({ word: m.word, name: m.name })) };
     });
     const own = (settings.own ?? []).map(p => {
-        const { vars } = choices(ownStart(p), given);
+        const { vars } = choices(ownStart(p, given.said?.(p)), given);
         return { name: p.name, family: p.family || null, path: p.model, installed: fs.existsSync(p.model), context: +vars.KEYHOLE_CTX, context_max: contexts(OWN, p.family).at(-1), ram_gb: +(vars.KEYHOLE_RAM_GB ?? FAMILIES[p.family]?.ram ?? 0) || null };
     });
     return { version: VERSION, folder: choices(STARTS[0], given).vars.KEYHOLE_MODELS, models: rows, own };
@@ -47,11 +47,11 @@ export function table({ models: rows, folder, own }, columns = Infinity, first =
         "WHAT IT IS": [m.about, m.made_from && `made here from ${m.made_from}`, m.quant, ...m.modes.slice(1).map(x => `${x.word} starts it ${x.name.toLowerCase()}`)].filter(Boolean).join("; "),
     }));
     const wide = name => Math.max(name.length, ...cells.map(c => c[name].length)), all = ["NAME", "SIZE", "HERE", "FITS", "SHORT NAME"], sum = names => names.reduce((n, name) => n + wide(name) + 2, 0);
-    const names = columns >= sum(all) ? all : ["SHORT NAME", "SIZE", "HERE", "FITS"], left = columns - sum(names) - 1, last = left >= 16 ? "WHAT IT IS" : "";
+    const names = columns > sum(all) - 2 ? all : ["SHORT NAME", "SIZE", "HERE", "FITS"], left = columns - sum(names) - 1, last = left >= 16 ? "WHAT IT IS" : "";
     const line = of => (names.map(name => (name === "SIZE" ? of(name).padStart(wide(name)) : of(name).padEnd(wide(name)))).join("  ") + (last && `  ${of(last).length > left ? `${of(last).slice(0, left - 1)}\u2026` : of(last)}`)).trimEnd();
     const under = columns === Infinity ? [] : ["", wrap(`FITS: this PC's VRAM and RAM hold all of its experts. A file that does not fit runs too, slower, since it reads the drive (near: seldom)${rows.some(m => m.loads === false) ? "; one too big for it does not load at the context a serve would take" : ""}.`, Math.min(columns - 1, 100)),
         ...(first && !rows.some(m => m.installed) ? [`keyhole-cli pull ${first} brings the one to begin with.`] : [])];
-    const mine = own.length ? ["", wrap("Your own files, by their names in Keyhole's window (\"Use own model\"), which serve and tune take:", Math.min(columns - 1, 100)), ...own.map(p => `${p.name.padEnd(Math.max(...own.map(o => o.name.length)))}  ${p.path}${p.installed ? "" : " (not there now)"}`)] : [];
+    const mine = own.length ? ["", wrap("Your own files, by the names they have in Keyhole's window, which serve and tune take:", Math.min(columns - 1, 100)), ...own.map(p => `${p.name.padEnd(Math.max(...own.map(o => o.name.length)))}  ${p.path}${p.installed ? "" : " (not there now)"}`)] : [];
     const had = rows.filter(m => m.found_in);
     const theirs = had.length ? [wrap(`On this PC already, in ${[...new Set(had.map(m => m.found_in))].join(" and ")}: ${inWords(had.map(m => m.name))}. keyhole-cli pull links ${had.length === 1 ? "it" : "each"}, with no download.`, Math.min(columns - 1, 100))] : [];
     return [line(name => name), ...cells.map(c => line(name => c[name])), ...under, `The models' folder: ${folder}`, ...theirs, ...mine].join("\n");

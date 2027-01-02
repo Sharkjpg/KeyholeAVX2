@@ -10,7 +10,7 @@ how to check a downloaded release by its signature.
 This page takes a clone from `git clone` to the model answering in the Keyhole app (`Keyhole.cmd`), in its chat or in
 Claude Code, and says what the terminal's scripts read. The engine runs four models: Qwen4-35B-A3B, in several files of
 32 to 60 GB whose experts all fit VRAM and RAM, two that read experts from the drive as they write, Qwen3.8-Flash-Next,
-102 GB in 4 bits, and NemoChonk-Nano, 53 GB, and Muse Glimmer 1.5, 11 or 13 GB, which has no experts and lies on the graphics card. Each step gives the command, its cost where a record has it, and a check.
+102 GB in 4 bits, and NemoChonk-Nano, 53 GB, and Muse Glimmer 1.5, 10 to 30 GB, which has no experts and lies on the graphics card. Each step gives the command, its cost where a record has it, and a check.
 
 Words used below:
 
@@ -194,7 +194,7 @@ A model by Meta under Apache 2.0, in ISTA-DASLab's files. `muse-glimmer-gsq-iq3x
 | `dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf`: the draft model, optional; the same text, written faster | 1,883,988,992 |
 | `mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf`: the vision file, optional: without it the model does not see pictures | 2,055,298,080 |
 
-Their SHA-256 are in [muse-glimmer.md](muse-glimmer.md#2-the-files). There is no warm-up file, for there are no experts. `keyhole-cli pull muse-glimmer` brings the file that suits this PC with both others.
+Their SHA-256 are in [muse-glimmer.md](muse-glimmer.md#2-the-files). There is no warm-up file, for there are no experts. `keyhole-cli pull muse-glimmer` brings the file that suits this PC with both others, and `keyhole-cli pull muse-glimmer-unc` the uncensored copy that does; the larger files and the other uncensored ones are in [the same section](muse-glimmer.md#2-the-files), and `keyhole-cli list` has the name of each.
 
 ### Write the large file anew, in order (worth a few minutes)
 
@@ -368,7 +368,7 @@ first group from its settings, and a terminal can set any.
 | `KEYHOLE_RAM_ROOMS=1` | `chat.sh`, the app | for a file with packings under 4 bits (the GSQ-RCO builds, UD-Q3_K_XL, UD-Q2_K_XL, UD-IQ2_XXS): RAM keeps each expert at its own size, and holds up to a half more of them; the first read after a load is slower ([quants.md](quants.md), "The files with packings under 4 bits") | `chat.sh`: whole slots; the app and `keyhole-cli` set it where whole slots of the start's RAM would not hold the experts VRAM lacks |
 | `KEYHOLE_HEAD=0` | `chat.sh`, the app | no drafting head, and of Muse Glimmer no draft model: its VRAM goes to experts, or stays free; exact modes write the same text slower | with it, where its file is |
 | `KEYHOLE_VISION=0` | `chat.sh`, the app | served without the vision file: no pictures | with it, where its file is |
-| `KEYHOLE_OWN_MODEL`, `KEYHOLE_OWN_PLE`, `KEYHOLE_OWN_MTP`, `KEYHOLE_OWN_VISION`, `KEYHOLE_OWN_NAME`, `KEYHOLE_OWN_FAMILY` | `chat.sh` (the word `own`) | a model file of one's own of either family (a fine-tune): its GGUF file (its first part, where it is split); its n-gram (engram, PLE) table's file, which a fine-tune's file often leaves out (`--ple`); its drafting head, `default`, `off` or a head's file (`--mtp`, `--no-mtp`); a vision file; the model's id the server gives (`--name`); its family, `Qwen4-35B-A3B` or `Qwen3.8-Flash-Next` (its warm-up, RAM and switches). The app's "Use own model" ([app.md](app.md)) starts the same | `own` stops without the model's file; no table given apart; the head `default`; no pictures; the file's name; the family `keyhole-engine inspect` reads from the file |
+| `KEYHOLE_OWN_MODEL`, `KEYHOLE_OWN_PLE`, `KEYHOLE_OWN_MTP`, `KEYHOLE_OWN_VISION`, `KEYHOLE_OWN_NAME`, `KEYHOLE_OWN_FAMILY` | `chat.sh` (the word `own`) | a model file of one's own (another maker's, a fine-tune): its GGUF file (its first part, where it is split); its n-gram (engram, PLE) table's file, which a fine-tune's file often leaves out (`--ple`); its drafting head or draft model, `default`, `off` or a file (`--mtp`, `--no-mtp`); its vision file, `default`, `off` or a file (`--vision`); the model's id the server gives (`--name`); its family, `Qwen4-35B-A3B`, `Muse-Glimmer-1.5-30B` or `Qwen3.8-Flash-Next` (its warm-up, RAM and switches). The app starts a file of your own the same way ([app.md](app.md)) | `own` stops without the model's file; no table given apart; the head and the vision file `default`, the first that fits; the file's name; the family `keyhole-engine inspect` reads from the file |
 | `KEYHOLE_SPARE_GB` | the engine | the GPU memory the engine leaves free for other programs, in GB (below) | 0.5 in the engine; the scripts and the app set 0.6 |
 | `KEYHOLE_LORA` | the engine | one LoRA adapter in llama.cpp's GGUF format, merged at the load; an adapter is made for one model's tensors, and `chat.sh` leaves out a Flash-Next one on a Qwen4-35B-A3B word ([modes.md](modes.md), "A LoRA adapter") | none |
 | `KEYHOLE_THINK` | the engine | a cap on a reply's thinking, in tokens; `0`: none | half of the reply's room ([modes.md](modes.md), "Effort") |

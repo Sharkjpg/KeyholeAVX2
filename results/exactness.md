@@ -11,6 +11,7 @@ Where a section further down says otherwise, this list is the later word. What w
 - The language of the kernels promises no bits: that they stay is this driver's compiler on this card, held by the hashes alone ([what moved one](#what-the-documentation-says-of-what-this-work-leans-on)).
 - A piece of a prompt of 512 positions or more has last bits of its own: its gate is the picks and the KL.
 - On an RX 9070 XT under Linux a step and a batch of 9 to 46 give two hashes, every pick the same ([there](cards.md#what-holds)).
+- NemoChonk-Nano up to 0.1.36: an expert that left VRAM twice between two prompts could be laid out twice in RAM, and its numbers were wrong from then on. Mended ([there](#nemochonk-nano-an-expert-laid-out-twice-for-the-processor-2027-01-02)).
 - Older sections give the hashes of AMD's driver before 2026-12-17 (`f6619eb5c28cdb77` for `16771c64595339a2`, `c01cb1a95f03ab1d` for `e93550f604997915`).
 
 ## unsloth's GGUF files of Qwen4-35B-A3B on the engine: the gate, the distance from the 8-bit file, the speeds
@@ -599,3 +600,19 @@ was still on its way: `Qwen4(MQ4, tensors_path=MQ4)`, then `expert-check`'s line
 - **The card:** 80 compute units of 64 lanes (AMD's figures: 5,120 stream processors). The
   rated 576 GB/s of its memory (256 bits at 18 Gbit/s) is the first pass's figure; AMD's own
   page did not load for me, so I could not confirm it.
+
+## NemoChonk-Nano: an expert laid out twice for the processor (2027-01-02)
+
+**What was reported** ([issue #127](https://github.com/iTroy0/Keyhole/issues/127), and once before on a card of 24 GB, [#112](https://github.com/iTroy0/Keyhole/issues/112)): on an RX 7900 XT 20 GB under Linux, GSQ-RCO-IQ3_S at a context of 131,072, the engine ended twice in "no score of the next token is a number".
+A chat of 58,000 to 68,000 tokens and small ones of some 3,500 took turns, as where an agent has each command checked in a chat of its own. Once it came 76 tokens behind such a change, once some 300. One of the two runs had moved 330,909 experts by then, the other 12,110.
+
+**The cause.** An expert that leaves VRAM is copied into RAM as the file has it, and waits in a line (`Cpu::fresh` in `nemo/hand.rs`) until the processor has time to turn its last matrix, which then stands by its columns. At a prompt's end all that still wait are turned in one call.
+One that had come back into VRAM and left it again while it stood in the line stood there twice, and that call turned it twice, the second time from bytes that were turned already. Its numbers in RAM were others from then on, and in VRAM too once it went there. In ggml's packings a block holds a scale in 16 bits, and bytes from elsewhere make any scale of it, infinity and what is no number among them.
+It takes an expert that leaves twice between two prompts' ends, and a line that is still full: where tokens wait for the drive, the processor empties it meanwhile. So it is for PCs whose memory holds every expert.
+
+**The mend.** An expert has one place in the line (`Cpu::to_turn`). The test `an_expert_that_left_vram_twice_is_turned_once` has an expert of each stage leave VRAM, come back and leave again, and holds all experts' bytes against the file's. Without the mend it fails at stage 0's expert 0, "in RAM by columns".
+
+**On the real model** (RX 7900 GRE, GSQ-RCO-IQ2_XXS at 131,072, with 6,672 experts in VRAM and room for 10,267 in RAM, `KEYHOLE_DMA=0` as under Linux): an engine made to let doubles into the line freely ended at its first prompt with those very words, in two starts of two.
+Left to itself it is rare. In 120 changes between a chat of 64,000 to 75,000 tokens and one of 3,800, behind which 125,753 experts had left VRAM to make room, none stood in the line twice, though at the end of 113 of 181 prompts some that waited there were back in VRAM.
+
+**Not checked:** that it is what those two PCs met. It fits what their logs say, and nothing else was found in the ways an expert goes. Neither has run the mend yet.

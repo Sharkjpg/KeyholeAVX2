@@ -1,4 +1,4 @@
-// The files of one's own that the app has by a name ("Use own model") in keyhole-cli: their part of the list and of the Tab
+// The files of one's own that the app has by a name in keyhole-cli: their part of the list and of the Tab
 // key, a serve of one and a tune of it, planned as the app plans its start, what the engine's check of its files refuses,
 // the names, and a pull and a remove, which are not for them. app/tests/cli.mjs runs it with its kit, on a copy of the app.
 import assert from "node:assert/strict";
@@ -33,7 +33,7 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
     assert.deepEqual(list.own, [row(fable, true, null, 262144, unknown), row(own[1], true, null, 262144, unknown), row(own[2], false, null, 262144, unknown), row(flash, true, "Qwen3.8-Flash-Next", 131072, ram(24)), row(own[4], true, "Qwen4-35B-A3B", 262144, ram(16))]);
     [code, out] = await whole(["list"]);
     const said = out.trimEnd().split("\n"), at = said.indexOf(`The models' folder: ${folder}`);
-    assert.deepEqual([at, said.slice(at + 1, at + 3), said[at + 5]], [LISTED.length + 1, ["", "Your own files, by their names in Keyhole's window (\"Use own model\"), which serve and tune take:"], `${"Gone".padEnd(Q5.length)}  ${gone} (not there now)`]);
+    assert.deepEqual([at, said.slice(at + 1, at + 3), said[at + 5]], [LISTED.length + 1, ["", "Your own files, by the names they have in Keyhole's window, which serve and tune take:"], `${"Gone".padEnd(Q5.length)}  ${gone} (not there now)`]);
     [code, out] = await whole(["__complete", "1", "serve", "F"]);
     assert.equal(out, "Fable-5\ta file of your own\nFlash-Tune\ta file of your own\n");
     assert.ok(!(await whole(["__complete", "1", "pull", "F"]))[1]);
@@ -47,12 +47,14 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
         assert.equal(await r.ended, 0, r.err);
         return { ...JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1)), said: lines(r.out), err: r.err };
     };
-    const given = launch(store(file).get(), "own"), vars = { ...given.env, KEYHOLE_CTX: "262144", ...less }, made = plan({ own: { ...fable, family: "Qwen4-35B-A3B" } }, vars, home, given.flags);
+    // Its RAM is reckoned from what the engine says of its experts, as UD-IQ4_XS's is, whose packings they have: 14 GB at most, on a PC that leaves as much.
     let ran = await start(["fable-5"]);
+    const own35 = +ran.args[5], given = launch(store(file).get(), "own", null, "Qwen4-35B-A3B"), vars = { ...given.env, KEYHOLE_MODELS: folder, KEYHOLE_CTX: "262144", KEYHOLE_RAM_GB: String(own35) }, made = plan({ own: { ...fable, family: "Qwen4-35B-A3B" } }, vars, home, given.flags);
+    assert.ok(own35 >= 8 && own35 <= ram(16), ran.args.join(" "));
     assert.deepEqual(ran.args, served(made.args, vars, port, made.family));
     for (const [name, value] of Object.entries({ ...vars, ...made.env })) assert.equal(ran.env[name], value, name);
     const { version, url, lan, ...first } = ran.said[0];
-    assert.deepEqual(first, { event: "start", model: "Fable-5", mode: "own", port, context: 262144, ram_gb: ram(16), without: [] });
+    assert.deepEqual(first, { event: "start", model: "Fable-5", mode: "own", port, context: 262144, ram_gb: own35, without: [] });
     fs.rmSync(head);
     ran = await start(["Fable-5", "--ctx", "64k", "--ram-gb", "9"]);
     assert.deepEqual([ran.args.slice(2, 6), ran.args.includes("--no-mtp"), ran.said[0].without], [["--ctx", "65536", "--ram-gb", "9"], true, ["mtp"]]);
@@ -68,13 +70,15 @@ export async function owns({ home, run, whole, until, lines, top, data, seen, po
     assert.deepEqual(await whole(["serve", "Flash-Tune", "--ctx", "262144"]), [1, "", "--ctx 262144: the context of Flash-Tune is a whole number of tokens from 4096 to 131072\n"]);
     const theirs = `Fable-5 is a file of your own (${fable.model}), not one of Keyhole's list: `;
     assert.deepEqual(await whole(["pull", "Fable-5"]), [1, "", `${theirs}there is nothing to download\n`]);
-    assert.deepEqual(await whole(["remove", "Fable-5", "--yes"]), [1, "", `${theirs}Keyhole does not delete it, you do; "Use own model" in its window forgets the name\n`]);
+    assert.deepEqual(await whole(["remove", "Fable-5", "--yes"]), [1, "", `${theirs}Keyhole does not delete it, you do; its window takes the name off the list\n`]);
     assert.ok(fs.existsSync(fable.model));
 
     // 4. A tune: the same start at the tune's context, without the served name and the vision file.
     [code, out, err] = await whole(["tune", "Fable-5", "--json"], { FAKE_TUNE: path.join(top, "tune.json"), FAKE_TUNE_MS: "100", KEYHOLE_TEST_BATTERY: "0" });
     assert.deepEqual([code, err, lines(out).at(-1).event], [0, "", "done"]);
-    assert.deepEqual(JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1)).tune, [fable.model, "--warm", made.args[1], "--ctx", "32768", "--ram-gb", String(ram(16)), "--ple", table, "--no-mtp", "--json"]);
+    const tuned = JSON.parse(fs.readFileSync(seen, "utf8").trim().split("\n").at(-1)).tune;
+    assert.ok(+tuned[6] >= 8 && +tuned[6] <= ram(16), tuned.join(" ")); // as its start's, reckoned
+    assert.deepEqual(tuned, [fable.model, "--warm", made.args[1], "--ctx", "32768", "--ram-gb", tuned[6], "--ple", table, "--no-mtp", "--json"]);
 
     // 5. The names: in any case of letters, as the catalog's; the file's own; a word near one; a path, which is no name. One
     // that is a name of the list's too is the list's file where that is here, else one's own.

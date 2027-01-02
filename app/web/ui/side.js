@@ -108,7 +108,7 @@ export function drawSide() {
     // The file's type: for a start the app made, from the catalog's name of the file (the mode's word alone named every
     // unsloth file Q8_0); for an engine started from a terminal, the type its log's name of the file ends with.
     const quant = F.typeOf(F.startOf(app, mode)) || (/\((IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)/.exec(s.model ?? "")?.[1] ?? "");
-    const head = c.head ? c.head.replace(/^on, up to (\d+) drafts a pass$/, "on, $1 drafts") : app?.ran && /^qwen(-exact)?$|^qwen4-35b/.test(mode) ? "starting" : "";
+    const head = c.head ? c.head.replace(/^on, up to (\d+) drafts a pass$/, "on, $1 drafts") : app?.ran && /^qwen(-exact)?$|^qwen4-35b/.test(app.ran.like ?? mode) ? "starting" : "";
     const state = el("span", { class: "panel-state" }, el("span", { class: "lamp " + shape }), loading ? `loading, ${since} s` : load && what === "Ready" ? `ready, loaded in ${load.seconds.toFixed(1)} s` : what.toLowerCase());
     // The speed big: the reply being written, or the prompt being read (once the engine has said how fast), else the last
     // reply's; and the request in flight as the graphs' last point.
@@ -134,10 +134,10 @@ export function drawSide() {
     // family, or the log's name without the file's type.
     const start = F.startOf(st.app, mode);
     const model = start?.short ?? start?.model ?? (words[0] ?? "Starting").replace(/\s*\((?:IQ4_NL|Q8_0|MXFP4|Q4_K_M)\)$/, "");
-    const modeName = start?.mode ?? F.MODES[mode]?.name ?? mode ?? (c.exact ? "Exact" : s.ready ? "Never waits" : "");
+    const modeName = start?.mode ?? F.MODES[mode]?.name ?? (app?.ran?.own ? "Exact" : mode) ?? (c.exact ? "Exact" : s.ready ? "Never waits" : "");
     const file = quant, drafts = head.replace(/^on, /, ""), drafting = !!head && head !== "off"; // a head writes ahead, or will once it is loaded
     const pill = (words, on, title) => el("span", { class: "run-pill" + (on === false ? " off" : ""), title }, on != null && el("i", { "aria-hidden": "true" }), words);
-    const pills = [st.effort && pill(`${st.effort} effort`), drafts && (F.dense(mode) ? pill("draft model", drafts !== "off", `The draft model: ${drafts}`) : pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`)),
+    const pills = [st.effort && pill(`${st.effort} effort`), drafts && (F.dense(app?.ran?.like ?? mode) ? pill("draft model", drafts !== "off", `The draft model: ${drafts}`) : pill(drafts === "off" ? "head" : `head ${drafts}`, drafts !== "off", `The drafting head: ${drafts}`)),
         s.ready && pill("vision", !!s.sees, `Pictures: ${s.sees ? "seen" : "off"}`), c.lora && pill(`LoRA ${c.lora}`)].filter(Boolean);
     // Drawn once the person no longer scrolls the bar, presses in it or has text selected in it (ui/hold.js).
     whenFree(side, () => fill(engineBox,

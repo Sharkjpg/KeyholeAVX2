@@ -19,7 +19,7 @@
 use super::pace;
 use super::plan::{Attention, Buf, Inputs, Kernels, List, Plan, Sizes, Slice, Tables};
 use super::shape::{ALIGN, Shape, packing};
-use crate::gguf::{BF16, F32, Gguf, Tensor, type_name};
+use crate::gguf::{self, BF16, F32, Gguf, Tensor, type_name};
 use crate::glimmer_kernels::attention::{HEAD, Own, Sight};
 use crate::glimmer_kernels::draft::{self, Conv, LIST};
 use crate::nemo_kernels::products::Weights;
@@ -132,6 +132,18 @@ pub struct Head {
     pub own: bool,
 }
 
+/// The packing of the draft model whose header is `head` if it fits the model of header `main`, or why not (`crate::drafter`). One made for the first Muse
+/// Glimmer or for 1.5 has that one's length of context, and would guess badly for the other.
+pub fn fits(main: &Gguf, head: &Gguf) -> Result<u32, String> {
+    let shape = Shape::of(main)?;
+    let longest = head.ints.get(&format!("{ARCH}.context_length")).map_or(0, |&n| n as usize);
+    if longest != shape.longest {
+        return Err(format!("it is the draft model of a Muse Glimmer with contexts of {longest} tokens, where this one's are {}", shape.longest));
+    }
+    Head::of(head, &shape)?;
+    Ok(head.tensors[&Matrix::Fuse.name(0)].typ)
+}
+
 impl Head {
     /// The draft model of `main` whose header is `g`.
     pub fn of(g: &Gguf, main: &Shape) -> Result<Head, String> {
@@ -213,8 +225,9 @@ impl Head {
         head.ends = [matrix(Matrix::Fuse, 0, &head)?, matrix(Matrix::Gate, 0, &head)?];
         ENDS.iter().try_for_each(|name| floats(name, &[head.width]))?;
         for name in PAIRS {
-            if sized(name, &[head.rank, main.vocab])?.typ != BF16 {
-                return Err(format!("tensor {name} is not in BF16"));
+            let typ = sized(name, &[head.rank, main.vocab])?.typ;
+            if !gguf::dequantizes(typ) {
+                return Err(format!("tensor {name} is in {}, which is not read here", type_name(typ)));
             }
         }
         Ok(head)
@@ -468,7 +481,7 @@ pub fn side_by_side(i: usize) -> usize {
     head + if j < HEAD / 2 { 2 * j } else { 2 * (j - HEAD / 2) + 1 }
 }
 
-/// The two tables by which a token's score depends on the one before it, as the file has them, in BF16.
+/// The two tables by which a token's score depends on the one before it, in BF16: as the file has them, or made so at the load.
 pub struct Pairs {
     pub before: Vec<u8>,
     pub after: Vec<u8>,

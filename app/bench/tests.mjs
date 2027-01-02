@@ -18,7 +18,7 @@ const at = name => `engine/fixtures/${name}`;
 const QWEN4 = { code: at("qwen-code-prompt.bin"), tool: at("qwen4-35b-wiki-1200.bin"), long: at("qwen-long-16k.bin"), draw: [], layers: 40, experts: 40 * 256, fastEdition: 2 };
 const NEMO = { code: at("nemo-code-prompt.bin"), tool: at("nemo-wiki-1200.bin"), long: at("nemo-long-16k.bin"), draw: ["--temperature", "1", "--min-p", "0.005", "--seed", "1"], layers: 28, experts: 28 * 512, nemo: true, edition: 2 };
 const MUSE = { code: at("glimmer-code-prompt.bin"), tool: at("glimmer-wiki-1200.bin"), long: at("glimmer-long-16k.bin"), draw: ["--temperature", "1", "--seed", "1"], blocks: 52 };
-/** The texts for a start's word; a file of one's own is Qwen4-35B-A3B's. */
+/** The texts for a start's word; for a file of one's own the word that its family goes by (app/settings.mjs, `goesBy`). */
 export const testOf = word => ({ nemo: NEMO, muse: MUSE })[STARTS.find(s => s.word === word)?.file.kind] ?? QWEN4;
 
 /** The starts that can be measured: the files of Qwen4-35B-A3B's own weights in exact mode (unsloth's, the one made here, ISTA-DASLab's GSQ-RCO builds),

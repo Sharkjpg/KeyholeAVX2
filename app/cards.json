@@ -1,5 +1,5 @@
 {
-    "about": "The graphics cards of docs/benchmarks.md, a row a card, its newest report: a new one takes the old one's place, and every run that was sent stays in results/benchmarks.md. By the word of the file that was measured: tokens a second in the one test of the app's Benchmark tab (app/bench/tests.mjs), `writes` 3,000 tokens of code and `reads` a prompt of 16,384 without Faster reading (null: not measured), and `faster` the same prompt with it, of the release and the report in `with`; `plain`: a card that can read so and was not measured with it; the processor, the PC's RAM in GB, the release, and where the report is, below https://github.com/iTroy0/Keyhole/. `file` and `word`: a row of another file than its list's, as the page names that file, and the word under which the tab shows the row. `reference`: the reference PC, whose numbers are app/numbers.json's. docs/numbers.mjs writes the page's two tables from this file, and the tab shows its rows beside this PC's.",
+    "about": "The graphics cards of docs/benchmarks.md, a row a card, its newest report: a new one takes the old one's place, and every run that was sent stays in results/benchmarks.md. By the word of the file that was measured: tokens a second in the one test of the app's Benchmark tab (app/bench/tests.mjs), `writes` 3,000 tokens of code and `reads` a prompt of 16,384 without Faster reading (null: not measured), and `faster` the same prompt with it, of the release and the report in `with`; `quick`, of Muse Glimmer, whose replies go faster with it too, the writing with it (`writes` null: not measured without); `plain`: a card that can read so and was not measured with it; the processor, the PC's RAM in GB, the release, and where the report is, below https://github.com/iTroy0/Keyhole/. `file` and `word`: a row of another file than its list's, as the page names that file, and the word under which the tab shows the row. `reference`: the reference PC, whose numbers are app/numbers.json's. docs/numbers.mjs writes the page's three tables from this file, and the tab shows its rows beside this PC's.",
     "cards": {
         "qwen4-35b-iq4xs": [
             { "card": "RX 7900 XTX", "gb": 24, "writes": 419, "reads": 2989, "plain": true, "cpu": "Ryzen 9 7950X", "ram": 64, "version": "0.1.27", "from": "issues/29#issuecomment-8074948712" },
@@ -20,6 +20,13 @@
             { "card": "RX 7900 GRE", "gb": 16, "cpu": "Ryzen 7 7800X3D", "ram": 32, "reference": true },
             { "card": "RX 9070 XT", "gb": 16, "writes": 180.9, "reads": 1435, "faster": 2851, "with": ["0.1.33", "issues/86"], "cpu": "Ryzen 7 9800X3D", "ram": 32, "version": "0.1.32", "from": "issues/66" },
             { "card": "Vega Frontier Edition", "gb": 16, "writes": 31.5, "reads": 184, "cpu": "Core i5-9600K", "ram": 16, "version": "0.1.32", "from": "issues/56#issuecomment-8184589343" }
+        ],
+        "muse-glimmer-gsq-iq3xxs": [
+            { "card": "RX 9070 XT", "gb": 16, "writes": null, "reads": null, "quick": 257.6, "faster": 1430, "with": ["0.1.36", "issues/129#issuecomment-8289686281"], "cpu": "Ryzen 7 5700X3D", "ram": 24, "version": "0.1.36", "from": "issues/129#issuecomment-8289686281" },
+            { "card": "RX 9070", "gb": 16, "writes": 156.8, "reads": null, "quick": 235.3, "faster": 1058, "with": ["0.1.36", "issues/117#issuecomment-8288698612"], "cpu": "Ryzen 7 9700X", "ram": 32, "version": "0.1.36", "from": "issues/117#issuecomment-8288698612" },
+            { "card": "RX 7900 GRE", "gb": 16, "cpu": "Ryzen 7 7800X3D", "ram": 32, "reference": true },
+            { "card": "Radeon 780M", "writes": null, "reads": null, "quick": 26.8, "faster": 173, "with": ["0.1.35", "issues/118#issuecomment-8287578398"], "cpu": "Ryzen 7 8745H", "ram": 48, "version": "0.1.35", "from": "issues/118#issuecomment-8287578398" },
+            { "card": "Vega Frontier Edition", "gb": 16, "writes": 26.4, "reads": null, "faster": 58, "with": ["0.1.35", "issues/88#issuecomment-8287491357"], "cpu": "Core i5-9600K", "ram": 16, "version": "0.1.35", "from": "issues/88#issuecomment-8287491357" }
         ]
     }
 }

@@ -217,6 +217,20 @@ impl Kq {
         Kq::DENSE.into_iter().find(|kq| kq.typ() == typ)
     }
 
+    /// Has a block of any bytes take `d` for its scale, and for that of its minimums a half of it, where it has any.
+    pub fn scaled(self, block: &mut [u8], d: u16) {
+        let half = if d & 0x7c00 > 0x0400 { d - 0x0400 } else { d };
+        match self {
+            // Its d is the upper nibbles of its four words of scales.
+            Kq::Iq1m => (0..4).for_each(|i| block[49 + 2 * i] = block[49 + 2 * i] & 0x0f | ((d >> (4 * i) & 15) as u8) << 4),
+            Kq::Q4k | Kq::Q5k => block[..4].copy_from_slice(&[d.to_le_bytes(), half.to_le_bytes()].concat()),
+            Kq::Q2k => block[80..84].copy_from_slice(&[d.to_le_bytes(), half.to_le_bytes()].concat()),
+            Kq::Q3k => block[108..110].copy_from_slice(&d.to_le_bytes()),
+            Kq::Q6k => block[208..210].copy_from_slice(&d.to_le_bytes()),
+            _ => block[..2].copy_from_slice(&d.to_le_bytes()),
+        }
+    }
+
     /// Its ggml tensor type.
     pub const fn typ(self) -> u32 {
         match self {

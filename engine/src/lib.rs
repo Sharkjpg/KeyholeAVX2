@@ -44,6 +44,7 @@ compile_error!("the engine runs on Windows and Linux; other Unix systems have no
 
 pub mod reel;
 pub mod cpu;
+pub mod drafter; // which drafting head or draft model a start writes with
 pub mod functions;
 pub mod gguf;
 pub mod glimmer;

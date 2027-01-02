@@ -3,7 +3,8 @@
 // Lemonade and LM Studio are set to, and in a folder the person names. A file is taken for one of the catalog's by its
 // SHA-256, which Hugging Face's cache names it by, or by its size to the byte (and by its name too, where two files of the
 // catalog have one size). That only finds it: the downloads read its SHA-256 before they use it. Another program's files
-// are read and linked to, never written, moved or deleted.
+// are read and linked to, never written, moved or deleted. In a folder the person names, the model files that are none of the catalog's are told too: one of a model
+// that Keyhole runs can be added as a file of one's own (own.mjs).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -39,6 +40,7 @@ const DEEP = 6; // how many folders deep a place is looked into: a file in Huggi
 const MOST = 50000; // the names looked at in a place: far more than a folder of models has, a second or two of a drive's time
 const PASS = /^(\.|(datasets|spaces)--|node_modules$)/i; // folders with no model in them, left out
 const SUM = /^[0-9a-f]{64}$/;
+const LEAST = 1e9, PART = /-(\d{5})-of-\d{5}\.gguf$/i, ASIDE = /^(mmproj|mtp|dflash|imatrix)|[-_.](mmproj|imatrix)[-_.]/i; // a model's file: of a GB and more, the first of its parts, and not a part beside one
 
 /** What other programs have of the catalog's files. `folder()`: Keyhole's own models' folder, left out of the search. */
 export function elsewhere({ catalog = ITEMS, folder = () => "", list = places } = {}) {
@@ -50,7 +52,7 @@ export function elsewhere({ catalog = ITEMS, folder = () => "", list = places } 
         wanted.set(s.sha256, w);
         sized.set(s.size, new Set([...(sized.get(s.size) ?? []), w]));
     }
-    let found = new Map(), closed = [], cut = new Set(), under = null; // found: by SHA-256, [{ file, by, dir }]; closed: the places this user may not open; cut: those of more names than are looked at
+    let found = new Map(), closed = [], cut = new Set(), rest = new Map(), under = null; // rest: by its place, the other model files there; found: by SHA-256, [{ file, by, dir }]; closed: the places this user may not open; cut: those of more names than are looked at
     const named = []; // the folders the person named, while the app runs
     const wrong = new Map(); // a file whose SHA-256 was not the one it was found for: its size and time of writing then
     const stat = file => { try { return fs.statSync(file, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; } };
@@ -71,31 +73,33 @@ export function elsewhere({ catalog = ITEMS, folder = () => "", list = places } 
             if (!sum && !/\.gguf$/i.test(e.name)) continue;
             const size = await fs.promises.stat(file).then(s => (s.isFile() ? s.size : -1), () => -1);
             const ones = sum ? [sum].filter(w => w.size === size) : [...(sized.get(size) ?? [])];
+            if (!ones.length && size >= LEAST && (PART.exec(e.name)?.[1] ?? "00001") === "00001" && !ASIDE.test(e.name)) left.rest.push(file);
             for (const w of ones.length > 1 ? ones.filter(w => w.names.has(e.name.toLowerCase())) : ones) got.set(w.sha256, [...(got.get(w.sha256) ?? []), { file, by, dir }]);
         }
     }
     /** Looks through every place anew, those a person named first; one look at a time. */
     const look = () => (under ??= (async () => {
-        const got = new Map(), shut = [], long = new Set(), own = fold(path.resolve(folder() || "."));
+        const got = new Map(), shut = [], long = new Set(), others = new Map(), own = fold(path.resolve(folder() || "."));
         for (const place of [...named, ...list()]) {
             if (fold(place.dir) === own) continue;
-            const left = { names: MOST, cut: false };
+            const left = { names: MOST, cut: false, rest: [] };
             try { await through(place, got, own, left); } catch (e) { if (["EACCES", "EPERM"].includes(e.code)) shut.push(place); } // not there: nothing is
             if (left.cut) long.add(fold(place.dir));
+            others.set(fold(place.dir), left.rest);
         }
-        [found, closed, cut] = [got, shut, long];
+        [found, closed, cut, rest] = [got, shut, long, others];
     })().finally(() => (under = null)));
 
     return {
         look,
-        /** Looks through a folder the person names too, from now on: { ids, cut }, the catalog's items it has a file of, and
-         *  whether it has more names than are looked at (MOST). */
+        /** Looks through a folder the person names too, from now on: { ids, cut, others }, the catalog's items it has a file of,
+         *  whether it has more names than are looked at (MOST), and the model files there that are none of the catalog's. */
         async name(dir) {
             await under;
             if (!named.some(p => fold(p.dir) === fold(dir))) named.unshift({ by: dir, dir });
             await look();
             const has = s => (found.get(s.sha256) ?? []).some(f => fold(f.dir) === fold(dir));
-            return { ids: catalog.filter(i => !i.made && i.shards.some(has)).map(i => i.id), cut: cut.has(fold(dir)) };
+            return { ids: catalog.filter(i => !i.made && i.shards.some(has)).map(i => i.id), cut: cut.has(fold(dir)), others: rest.get(fold(dir)) ?? [] };
         },
         /** Whether the place `dir` has more names than are looked at (MOST), so that a file may be there and not be found. */
         cut: dir => cut.has(fold(dir)),

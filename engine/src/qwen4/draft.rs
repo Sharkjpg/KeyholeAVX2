@@ -61,7 +61,7 @@ fn profiling() -> u8 {
 /// whether --no-wait is given; none where the head makes none), for `open_with`, and the
 /// confidence, for `Qwen4::sure`.
 pub fn head_flags(args: &[String]) -> io::Result<(Option<(std::path::PathBuf, usize, usize)>, f64)> {
-    let head = value(args, "--head", "a value")?; // as mtp.rs `mode` says it
+    let head = value(args, "--head", "a value")?; // as drafter.rs `mode` says it
     let sure = match value(args, "--sure", "a number")? {
         None => BY_RULE,
         Some(p) => p.parse().ok().filter(|p: &f64| !p.is_nan()).ok_or_else(|| wrong(format!("--sure is {p}: it takes a number")))?,
@@ -116,17 +116,17 @@ pub(super) fn lookup() -> Option<lookup::Lookup> {
     lookup::Lookup::new(COPIED - 1, |missed| (0.15 + 1.5 * missed).clamp(0.3, 0.9))
 }
 
-/// `head_flags`, with the head chosen by --mtp default|off|FILE or --no-mtp too (mtp.rs) for the model at `model`.
+/// `head_flags`, with the head chosen by --mtp default|off|FILE or --no-mtp too (`crate::drafter`) for the model at `model`, whichever it is.
 /// Without those flags, `head_flags` as it is.
 pub fn head_choice(args: &[String], model: &Path) -> io::Result<(Option<(std::path::PathBuf, usize, usize)>, f64)> {
-    let mode = super::mtp::mode(args)?;
+    let mode = crate::drafter::mode(args)?;
     let (strict, sure) = head_flags(args)?;
     match mode {
-        None | Some(super::mtp::Mode::Strict(_)) => Ok((strict, sure)),
+        None | Some(crate::drafter::Mode::Strict(_)) => Ok((strict, sure)),
         Some(_) => {
             let g = crate::sources::read_model(model)?;
             let (draft, copied) = draft_counts(args)?;
-            Ok((super::mtp::choose(args, model, &g)?.map(|file| (file, draft, copied)), sure))
+            Ok((crate::drafter::choose(args, model, &g)?.map(|file| (file, draft, copied)), sure))
         }
     }
 }

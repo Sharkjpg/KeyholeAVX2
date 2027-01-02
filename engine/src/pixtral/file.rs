@@ -97,6 +97,24 @@ pub struct Span {
     /// Of a matrix in Q8_0, whose units of 32 weights are a half float and 32 codes in the file: they are taken apart, all codes first and the half
     /// floats behind them, as the products read them.
     pub apart: bool,
+    /// Of a tensor that the file has in another packing than the encoder reads: that one, and the weights of a row. Its rows are made anew as they are read,
+    /// in Q8_0 where they are taken `apart`, else in F32; `bytes` is what they come to.
+    pub made: Option<(u32, usize)>,
+}
+
+impl Span {
+    /// The bytes of its least part: in the file, and as it is wanted.
+    fn unit(&self) -> (usize, usize) {
+        match self.made {
+            Some((typ, cols)) => (gguf::row_bytes(typ, cols), gguf::row_bytes(self.wanted(), cols)),
+            None if self.apart => (UNIT_OF_Q8, UNIT_OF_Q8),
+            None => (1, 1),
+        }
+    }
+
+    fn wanted(&self) -> u32 {
+        if self.apart { gguf::Q8_0 } else { F32 }
+    }
 }
 
 /// Bytes of a unit of Q8_0 in the file.
@@ -125,7 +143,7 @@ impl Layout {
             if t.typ != typ || t.dims.iter().map(|&d| d as usize).ne(dims.iter().copied()) {
                 return Err(format!("{name} is {} {:?}, where the encoder reads {} {dims:?}", gguf::type_name(t.typ), t.dims, gguf::type_name(typ)));
             }
-            Ok(Span { at: t.offset, to: 0, bytes: t.bytes(), apart: false })
+            Ok(Span { at: t.offset, to: 0, bytes: t.bytes(), apart: false, made: None })
         };
         let (w, h) = (s.width, s.hidden);
         let tensors: [(&str, u32, &[usize]); 9] = [
@@ -211,17 +229,28 @@ impl Weights {
     /// The bytes of `spans` into `memory`, which is only written. After an error it holds some of them.
     pub fn read(&self, spans: &[Span], memory: &mut [u8]) -> io::Result<()> {
         assert!(spans.iter().all(|s| s.to + s.bytes <= memory.len() && (!s.apart || s.bytes % UNIT_OF_Q8 == 0)));
-        // Each piece's first byte within its span, and its bytes.
+        // Each piece's first unit within its span, and its units.
         let pieces_of = |s: Span| {
-            let piece = if s.apart { PIECE / UNIT_OF_Q8 * UNIT_OF_Q8 } else { PIECE };
-            (0..s.bytes).step_by(piece).map(move |p| (s, p, piece.min(s.bytes - p)))
+            let (stored, wanted) = s.unit();
+            let (all, some) = (s.bytes / wanted, (PIECE / stored.max(wanted)).max(1));
+            (0..all).step_by(some).map(move |p| (s, p, some.min(all - p)))
         };
         let pieces: Vec<(Span, usize, usize)> = spans.iter().copied().flat_map(pieces_of).collect();
         let (next, memory) = (AtomicUsize::new(0), Shared(memory.as_mut_ptr()));
         crate::cpu::run(READERS.min(pieces.len()), &|r| {
             let Reader { file, pages, failed } = &mut *self.readers[r].lock().unwrap();
-            while let Some(&(span, from, bytes)) = pieces.get(next.fetch_add(1, Relaxed)) {
-                match pages.read(file, span.at + from as u64, bytes) {
+            while let Some(&(span, first, units)) = pieces.get(next.fetch_add(1, Relaxed)) {
+                let (stored, wanted) = span.unit();
+                let (from, bytes) = (first * wanted, units * wanted);
+                let made;
+                let read = match (pages.read(file, span.at + (first * stored) as u64, units * stored), span.made) {
+                    (Ok(read), Some((typ, cols))) => {
+                        made = gguf::remade(typ, span.wanted(), cols, read);
+                        Ok(&made[..])
+                    }
+                    (read, _) => read,
+                };
+                match read {
                     Ok(read) if span.apart => {
                         let halves = span.to + span.bytes / UNIT_OF_Q8 * 32;
                         for (unit, u) in read.chunks_exact(UNIT_OF_Q8).zip(from / UNIT_OF_Q8..) {

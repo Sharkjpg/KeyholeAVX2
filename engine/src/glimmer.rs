@@ -7,7 +7,7 @@
 
 mod card;
 mod commands;
-mod head;
+pub(crate) mod head;
 mod open;
 mod pace;
 mod park;

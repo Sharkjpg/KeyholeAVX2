@@ -7,7 +7,8 @@
 //! guess   MODEL TOKENS.bin --head DRAFT.gguf              what the draft model guesses behind the text's last token
 //! park    MODEL TOKENS.bin OTHER.bin [--tokens 48] [--drive]    writes behind a text, parks it (with --drive as the files of a kept chat, in memory), reads another
 //!         one, takes the first back and writes again: the same bits
-//! close   MODEL TOKENS.bin [--tokens 200]                how far the same reply, computed exactly, lies apart behind a text read exactly and read rounded
+//! close   MODEL TOKENS.bin [--tokens 200]                how far the same reply, computed exactly, lies apart behind a text read exactly and read rounded; or with
+//!         --with FILE[,FILE] [--rows KEPT.bin]   how far other files of the model lie from this one, which writes the reply: each reads the text and computes the same reply, exactly
 //! kernels MODEL DIR [--lengths 1,8,16,32] [--split]        the SPIR-V of every kernel of such runs and of the draft model's into DIR, for the compilers of other cards; --split: as an RX 9000 card gets them
 //! passes  MODEL TOKENS.bin [--at N] [--deep N] [--ways 1,6,8] [--times 8]    what a run of so many tokens costs behind N of the text (again and again from its beginning), kernel by kernel
 //! ```
@@ -60,7 +61,11 @@ impl Words<'_> {
 
     /// The same, its replies written in 16 bits or not (`Opening::writes`).
     fn written(&self, least: usize, writes: Option<bool>) -> io::Result<Glimmer> {
-        let path = self.path(1, "a model")?;
+        self.opened(self.path(1, "a model")?, least, writes)
+    }
+
+    /// The same of the file at `path`, whichever the command names.
+    fn opened(&self, path: &Path, least: usize, writes: Option<bool>) -> io::Result<Glimmer> {
         let g = crate::sources::read_model(path)?;
         let began = Instant::now();
         let ctx = self.count("--ctx", 8192)?.max(least);
@@ -468,10 +473,74 @@ fn park(words: &Words) -> io::Result<()> {
     if before == behind { Ok(()) } else { Err(io::Error::other("another text")) }
 }
 
+/// Two computations of the same positions, `vocab` scores each: the KL of the second from the first on average and at most, and at how many of them the likeliest token
+/// is the same.
+fn apart(first: &[f32], second: &[f32], vocab: usize) -> (f64, f64, usize) {
+    let (mut all, mut most, mut same, mut count) = (0f64, 0f64, 0, 0);
+    for (a, b) in first.chunks_exact(vocab).zip(second.chunks_exact(vocab)) {
+        let kl: f64 = log_softmax(a).iter().zip(&log_softmax(b)).map(|(p, q)| p.exp() * (p - q)).sum();
+        (all, most, count) = (all + kl, most.max(kl), count + 1);
+        same += (likeliest(a) == likeliest(b)) as usize;
+    }
+    (all / count as f64, most, same)
+}
+
+/// The likeliest reply that the model writes behind the text, and the same one computed by each of these files. With --rows FILE what the model computed is kept there, and taken
+/// from there by a later call: on Windows a card gets half the PC's RAM at the most, and what a file had of it comes back only as the process ends.
+fn beside(words: &Words, text: &[u32], files: &str) -> io::Result<()> {
+    let (count, kept) = (words.count("--tokens", 200)?, words.word("--rows")?.map(Path::new));
+    let least = text.len() + count + 16;
+    let read = |model: &mut Glimmer| -> io::Result<Vec<f32>> {
+        model.rounds = false;
+        model.read(text, text.len())
+    };
+    let (reply, rows): (Vec<u32>, Vec<f32>) = match kept.filter(|path| path.is_file()) {
+        Some(path) => {
+            let all = std::fs::read(path)?;
+            let (reply, rows) = all.split_at((4 * count).min(all.len()));
+            (reply.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect(), crate::gguf::f32s(rows))
+        }
+        None => {
+            let mut model = words.written(least, Some(false))?;
+            let (mut reply, mut rows, vocab) = (vec![], read(&mut model)?, model.shape().vocab);
+            while reply.len() < count {
+                reply.push(likeliest(&rows[rows.len() - vocab..]));
+                if reply.len() < count {
+                    rows.extend(model.run(&reply[reply.len() - 1..], true)?);
+                }
+            }
+            model.close();
+            if let Some(path) = kept {
+                let all: Vec<u8> = reply.iter().flat_map(|t| t.to_le_bytes()).chain(rows.iter().flat_map(|v| v.to_le_bytes())).collect();
+                std::fs::write(path, all)?;
+            }
+            (reply, rows)
+        }
+    };
+    for file in files.split(',').map(Path::new) {
+        let mut model = words.opened(file, least, Some(false))?;
+        let mut other = read(&mut model)?;
+        for some in reply[..count - 1].chunks(model.longest().min(32)) {
+            other.extend(model.run(some, true)?);
+        }
+        let vocab = model.shape().vocab;
+        model.close();
+        if other.len() != rows.len() {
+            return Err(wrong(format!("{} numbers are kept, and {count} tokens of this model have {}", rows.len(), other.len())));
+        }
+        let (kl, most, same) = apart(&rows, &other, vocab);
+        println!("{}: a reply of {count} tokens, KL {kl:.3e} on average, {most:.2e} at most; the likeliest token is the same at {same}", crate::sources::display_name(file));
+    }
+    Ok(())
+}
+
 /// Writes a reply behind a text that was read exactly, the likeliest token each time, and computes the same reply behind the text read rounded; with --own N the text's last
 /// N tokens stand in for the reply. With --writes what follows the text is computed in 16 bits the second time too, by a load that writes so.
 fn close(words: &Words) -> io::Result<()> {
     let (mut text, own) = (crate::nemo::record::tokens(words.path(2, "a file of tokens")?)?, words.word("--own")?.is_some());
+    if let Some(files) = words.word("--with")? {
+        return beside(words, &text, files);
+    }
     let count = words.count(if own { "--own" } else { "--tokens" }, 200)?;
     let mut reply = if own { text.split_off(text.len() - count) } else { vec![] };
     let least = text.len() + count + 16;
@@ -501,25 +570,20 @@ fn close(words: &Words) -> io::Result<()> {
     if own {
         rest(&mut model, &mut rows)?;
     }
+    let vocab = model.shape().vocab;
     if words.0.iter().any(|a| a == "--writes") {
         model.close(); // a card of 16 GB has no room for two
         model = words.written(least, Some(true))?;
     }
     let mut other = read(&mut model, true)?;
     rest(&mut model, &mut other)?;
-    let vocab = model.shape().vocab;
-    let (mut all, mut most, mut same, mut less) = (0f64, 0f64, 0, vec![]);
-    for ((a, b), &token) in rows.chunks_exact(vocab).zip(other.chunks_exact(vocab)).zip(&reply) {
-        let (p, q) = (log_softmax(a), log_softmax(b));
-        less.push((-p[token as usize], p[token as usize] - q[token as usize]));
-        let kl: f64 = p.iter().zip(&q).map(|(p, q)| p.exp() * (p - q)).sum();
-        (all, most) = (all + kl, most.max(kl));
-        same += (likeliest(a) == likeliest(b)) as usize;
-    }
+    let (kl, most, same) = apart(&rows, &other, vocab);
     println!("{} tokens read in {:.1} s exactly ({:.0} tok/s) and in {:.1} s rounded ({:.0} tok/s)", text.len(), seconds[0], text.len() as f64 / seconds[0], seconds[1], text.len() as f64 / seconds[1]);
-    println!("{} of {count} tokens behind them: KL {:.2e} on average, {most:.2e} at most; the likeliest token is the same at {same}", if own { "the text's own rest" } else { "a reply" }, all / count as f64);
+    println!("{} of {count} tokens behind them: KL {:.2e} on average, {most:.2e} at most; the likeliest token is the same at {same}", if own { "the text's own rest" } else { "a reply" }, kl);
     if own {
         // The text was not written by the model: how likely it makes the tokens that do stand there, in nats a token.
+        let cost = |row: &[f32], token: u32| -log_softmax(row)[token as usize];
+        let less: Vec<(f64, f64)> = rows.chunks_exact(vocab).zip(other.chunks_exact(vocab)).zip(&reply).map(|((a, b), &token)| (cost(a, token), cost(b, token) - cost(a, token))).collect();
         let mean = |of: fn(&(f64, f64)) -> f64| less.iter().map(of).sum::<f64>() / count as f64;
         let (first, more) = (mean(|l| l.0), mean(|l| l.1));
         let spread = (less.iter().map(|l| (l.1 - more).powi(2)).sum::<f64>() / (count as f64 * (count as f64 - 1.0))).sqrt();

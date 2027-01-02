@@ -10,11 +10,11 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 
 /// What `serve` takes from the command line beside the model, the warm-up trace and the sizes main.rs reads, read and
-/// checked before anything loads: --name NAME, --vision MMPROJ.gguf [--picture-tokens N], --shed MARK [--shed-whole K]
+/// checked before anything loads: --name NAME, --vision MMPROJ.gguf|default [--picture-tokens N], --shed MARK [--shed-whole K]
 /// [--shed-whole-tokens T] (main.rs's documentation), with `Loading`'s for the load.
 pub struct Serving {
     name: Option<String>,
-    vision: Option<(PathBuf, Option<usize>)>, // and --picture-tokens, where it is given
+    vision: Option<(Eyes, Option<usize>)>, // and --picture-tokens, where it is given
     shed: Option<(usize, usize, usize)>, // the mark, the steps whole at most, the tokens they may hold
 }
 
@@ -26,7 +26,7 @@ impl Serving {
             None => None,
         };
         let cap = count(args, "--picture-tokens", 0, 1, u32::MAX as usize).map(|cap| (cap > 0).then_some(cap))?;
-        let vision = word(args, "--vision", "a file (the model's vision part, mmproj-*.gguf)")?.map(|file| (PathBuf::from(file), cap));
+        let vision = Eyes::read(args)?.map(|eyes| (eyes, cap));
         // A mark of 0 is none, as KEYHOLE_SHED=0 is for the launch scripts.
         let whole = count(args, "--shed-whole", server::WHOLE, 0, usize::MAX)?.max(1);
         let tokens = count(args, "--shed-whole-tokens", server::WHOLE_TOKENS, 0, usize::MAX)?;
@@ -35,6 +35,41 @@ impl Serving {
             false => None,
         };
         Ok(Serving { name, vision, shed })
+    }
+}
+
+/// --vision: a file, or with `default` the first that fits the model of the mmproj*.gguf files that `sources::beside` finds. With none of them the model
+/// does not see pictures, and the start goes on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Eyes {
+    File(PathBuf),
+    Default,
+}
+
+/// What `Eyes::find` found: the file with its kind, and those that did not fit, each with why.
+pub struct Seen {
+    pub file: Option<(PathBuf, Kind)>,
+    pub refused: Vec<(PathBuf, String)>,
+}
+
+impl Eyes {
+    pub fn read(args: &[String]) -> io::Result<Option<Eyes>> {
+        Ok(word(args, "--vision", "a file (the model's vision part, mmproj-*.gguf)")?.map(|file| if file == "default" { Eyes::Default } else { Eyes::File(PathBuf::from(file)) }))
+    }
+
+    /// The file for the model of header `g`. One that was named and does not fit is an error.
+    pub fn find(&self, model: &Path, g: &keyhole_engine::gguf::Gguf) -> io::Result<Seen> {
+        if let Eyes::File(file) = self {
+            return Ok(Seen { file: Some((file.clone(), vision_fits(file, model, g)?)), refused: vec![] });
+        }
+        let mut refused = vec![];
+        for file in keyhole_engine::sources::beside(model, |name| name.contains("mmproj"), &["Q8_0", "F16"]) {
+            match vision_fits(&file, model, g) {
+                Ok(kind) => return Ok(Seen { file: Some((file, kind)), refused }),
+                Err(e) => refused.push((file, e.to_string())),
+            }
+        }
+        Ok(Seen { file: None, refused })
     }
 }
 
@@ -66,7 +101,7 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
     }
     // Every flag, before the port is taken and anything is read: a wrong one ends the start at once.
     let args: Vec<String> = std::env::args().collect();
-    let flags = || -> io::Result<_> { Ok((Serving::read(&args)?, keyhole_engine::qwen4::mtp::mode(&args)?.map_or("none", |m| m.word()), Loading::read(&args, model)?)) };
+    let flags = || -> io::Result<_> { Ok((Serving::read(&args)?, keyhole_engine::drafter::mode(&args)?.map_or("none", |m| m.word()), Loading::read(&args, model)?)) };
     let (serving, mtp, mut loading) = flags().map_err(|e| own_error(&args, model, e))?;
     // Before the model loads: a port in use fails at once, and /health says that it loads. 127.0.0.1 comes first in any
     // case: Windows gives a program every address of a port that another one holds on 127.0.0.1.
@@ -81,9 +116,21 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
     keyhole_engine::sources::require_table(&g, model)?; // before the port's wait for a load that would stop
     let format = server::Format::of(&g).map_err(|e| io::Error::other(format!("{}: {e}", model.display())))?; // before the model loads too
     // And the tokenizer, the chat format's tokens, the warm-up trace and the vision part, from their headers.
-    let trace = before_load(model, &g, format, warm, serving.vision.is_some())?;
-    if let Some((file, cap)) = &serving.vision {
-        loading.eyes = vision_fits(file, model, &g)?.room(file, *cap)?;
+    let eyes = match &serving.vision {
+        None => None,
+        Some((eyes, cap)) => {
+            let found = eyes.find(model, &g)?.file;
+            match (&found, eyes) {
+                (Some((file, _)), Eyes::Default) => println!("vision: default, {}", file.display()),
+                (None, _) => println!("vision: warning: no vision file fits this model beside it: it does not see pictures"),
+                _ => {}
+            }
+            found.map(|(file, kind)| (file, kind, *cap))
+        }
+    };
+    let trace = before_load(model, &g, format, warm, eyes.is_some())?;
+    if let Some((file, kind, cap)) = &eyes {
+        loading.eyes = kind.room(file, *cap)?;
     }
     let head = loading.head.0.as_ref().map(|h| h.0.clone());
     let m = open_model(model, &g, trace.as_ref(), vram_gb, ram_gb, ctx, loading)?;
@@ -93,7 +140,7 @@ pub fn serve(model: &Path, warm: &Path, port: u16, vram_gb: f64, ram_gb: f64, ct
     let ple = keyhole_engine::sources::ple().map_or(keyhole_engine::json::Json::Null, |p| file_name(p).as_str().into());
     server.files(vec![("file", file_name(model).as_str().into()), ("ple", ple), ("mtp", mtp.into())]);
     // --vision MMPROJ.gguf [--picture-tokens N]: the model sees the pictures of a request (server.rs `sees`).
-    if let Some((file, cap)) = &serving.vision {
+    if let Some((file, _, cap)) = &eyes {
         let cap = server.sees(file, *cap)?;
         println!("  pictures are seen: the vision part is read when the first one comes, and a picture is {cap} tokens at most");
     }
@@ -130,7 +177,8 @@ mod tests {
     #[test]
     fn serve_s_flags_are_checked_before_the_load() {
         let s = Serving::read(&args("serve m w --name own --vision v.gguf --picture-tokens 512 --shed 49152 --shed-whole 3")).unwrap();
-        assert_eq!((s.name.as_deref(), s.vision, s.shed), (Some("own"), Some((PathBuf::from("v.gguf"), Some(512))), Some((49152, 3, server::WHOLE_TOKENS))));
+        assert_eq!((s.name.as_deref(), s.vision, s.shed), (Some("own"), Some((Eyes::File(PathBuf::from("v.gguf")), Some(512))), Some((49152, 3, server::WHOLE_TOKENS))));
+        assert_eq!(Serving::read(&args("serve m w --vision default")).unwrap().vision, Some((Eyes::Default, None)));
         let s = Serving::read(&args("serve m w --shed 0")).unwrap();
         assert_eq!((s.name, s.vision, s.shed), (None, None, None));
         for (line, said) in [

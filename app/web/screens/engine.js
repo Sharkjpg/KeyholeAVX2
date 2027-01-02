@@ -1,7 +1,7 @@
 // The Engine screen. With no engine running, the Start page: what to start (a model file on this PC, from a list, and
 // its mode, each mode with what it does; with none on this PC, a way to the Models screen), and in a column beside it
 // what this start needs (the effort, the context, the RAM, the folder the model works in, a way to every setting);
-// where its experts will sit, and Start; under them a model of one's own (own.js), started with the same choices. With one running: its state and
+// where its experts will sit, and Start. A file of one's own stands in the same list and starts with the same choices (own.js). With one running: its state and
 // what can be done (stop, restart with other choices), its speed by request, its facts, the memory it holds of VRAM and
 // RAM and this PC's parts (as in the side bar, ui/memory.js), the session by context length, the addresses and settings
 // for other programs (connect.js), and the log's last lines.
@@ -13,7 +13,7 @@ import { page, post, redraw } from "../ui/page.js";
 import { speedFigures, speedGraphs, speedTable } from "../ui/speeds.js";
 import { coming, foundLine, gb, itemOf, making, tagsOf, toFetch } from "./files.js";
 import { connectCard, nearLan } from "./connect.js";
-import { ownCard } from "./own.js";
+import { addFile, adding, ownRows } from "./own.js";
 import { card, checkSummary, drawn, head } from "./parts.js";
 import { changed, scope, set as keep, settingRow, settingsVersion, takes } from "./setting-row.js";
 import { tuneKey } from "./tune.js";
@@ -23,7 +23,7 @@ import { isWhole, wholeSpread } from "./whole.js";
 
 let draft = null, effortFor = "", wide = { folder: "", why: "" }, said = "", begun = false, choosing = false, drawnFor = [];
 /** The start chosen here, by its mode's word: the Settings screen folds away the settings its engine does not take. */
-export const chosenWord = () => draft?.mode ?? page.state.app?.settings.mode;
+export const chosenWord = () => draft?.mode ?? page.state.app?.chosen ?? page.state.app?.settings.mode;
 /** The Start page again over a running engine, with Restart with these (the Settings screen's way back to it). */
 export const restartWith = () => { choosing = true; drawnFor = []; };
 /** The engine started again at once with the settings as they are now, and the choices the Start page would offer (the
@@ -55,18 +55,21 @@ const contextsOf = (app, mode) => {
 /** The chosen start's file in the app's catalog, this PC's defaults for it (app/fit.mjs), and the context a choice of 0
  *  ("auto") comes to. */
 const fileOf = (app, word) => (app.catalog ?? []).flatMap(m => m.files).find(f => f.modes.some(x => x.word === word));
+/** Its size and whether it is here: the host's view of a file of the catalog, or a file of one's own itself. */
+const itemFor = (app, file) => (file?.own ? file : (app.models ?? []).find(i => i.id === file?.id));
 const autoOf = (app, word, ctx = 0) => F.asStarted((ctx && app.fitsAt?.[ctx]?.[fileOf(app, word)?.id]) || app.fits?.byFile?.[fileOf(app, word)?.id] || {}, draftsOf(app, word));
 /** Whether a start of `word` has its draft model, by the host's plan (app.starts). */
-const draftsOf = (app, word) => F.drafting(app.starts?.[word]?.used);
+const draftsOf = (app, word) => !!app.starts?.[word]?.drafts;
 const ctxOf = (app, word, n) => n || autoOf(app, word).context || 32768;
 /** The files on this PC that a start can run, in the catalog's order, each with its model's name: the Start page's
  *  list. Null until the app has looked at the models' folder. */
-const onPc = app => (app.models == null ? null : (app.catalog ?? []).flatMap(m => m.files.filter(f => !f.checking && f.modes.length && app.models.some(i => i.id === f.id && i.here)).map(f => ({ ...f, model: m.id, family: m.name }))));
+const onPc = app => (app.models == null ? null : (app.catalog ?? []).flatMap(m => m.files.filter(f => !f.checking && f.modes.length && itemFor(app, f)?.here).map(f => ({ ...f, model: m.id, family: m.name }))));
 /** A file's mode for daily use (the first not for experiments): the one chosen with the file. */
 const daily = file => (file.modes.find(m => !m.more) ?? file.modes[0]).word;
 /** The file offered first of those on this PC: the catalog's first there; of NemoChonk-Nano's, the one to begin with here (app/fit/picks.mjs),
  *  else the one of them that loads and reads the least from the drive. */
 function first(app, files) {
+    if (!files.length) return null;
     const p = app.fits?.picks?.[files[0].model], by = app.fits?.byFile ?? {}, reads = f => (by[f.id]?.short > 0 || by[f.id]?.more > 0 ? Infinity : by[f.id]?.drive ?? 0);
     if (!p) return files[0];
     return files.find(f => f.id === p.begin) ?? files.filter(f => f.model === files[0].model).reduce((a, b) => (reads(b) < reads(a) ? b : a));
@@ -75,9 +78,9 @@ let offered = ""; // the mode offered before the app had read this PC: offered a
 /** The first start's line over the choices: the chosen file's size, this PC's card, and where its experts will be
  *  (app/fit.mjs). None before the app has read this PC. */
 function lede(app) {
-    const file = fileOf(app, draft.mode), item = (app.models ?? []).find(i => i.id === file?.id), f = autoOf(app, draft.mode, ctxOf(app, draft.mode, draft.context)), card = app.pc?.gpu?.bytes;
+    const file = fileOf(app, draft.mode), item = itemFor(app, file), f = autoOf(app, draft.mode, ctxOf(app, draft.mode, draft.context)), card = app.pc?.gpu?.bytes;
     if (!file || !item || f.fits == null || f.short > 0) return null;
-    const size = `${file.id} is ${gb(item.size)}${card ? ` and this PC's card holds ${Math.round(card / 2 ** 30)} GB` : ""}`;
+    const size = `${F.nameOf(file)} is ${gb(item.size)}${card ? ` and this PC's card holds ${Math.round(card / 2 ** 30)} GB` : ""}`;
     if (isWhole(f)) return `${size}: all of it is computed there.`;
     return `${size}: the engine keeps the experts it uses most in VRAM, `
         + (f.fits ? "the others in RAM, so no token reads the drive." : f.nearly ? "nearly all others in RAM, so that a token seldom waits for the drive." : "more in RAM, and reads the rest from the drive when a token picks them.");
@@ -106,13 +109,14 @@ function progress(app) {
     return app.load ? `Loaded in ${app.load.seconds.toFixed(1)} s. Waiting for the engine to answer…` : `Loading the model: ${Math.round((Date.now() - app.since) / 1000)} s; ${expected(app).words}…`;
 }
 
-/** The settings set away from their defaults that the mode `word`'s engine does not take: a start of it leaves them out. For
- *  a model of exact mode alone, those of the never-waiting modes are not named: it has none to leave them for. */
-function leftOut(app, word) {
-    const s = app.settings, unnamed = only => !only.says || (F.exactAlone(word) && only.never), note = only => only.says.replace(/\.$/, "");
+/** The settings set away from their defaults that the mode `start`'s engine does not take: a start of it leaves them out. For
+ *  a model of exact mode alone, those of the never-waiting modes are not named: it has none to leave them for. A LoRA adapter is made for the released model's
+ *  weights: a file of one's own goes without. */
+function leftOut(app, start) {
+    const s = app.settings, word = F.goesBy(app, start), own = word !== start, loras = own ? (app.schema ?? []).filter(i => ["lora", "lora35"].includes(i.key) && i.only?.words.includes(word) && s[i.key]) : [], unnamed = only => !only.says || (F.exactAlone(word) && only.never), note = only => only.says.replace(/\.$/, "");
     const items = (app.schema ?? []).filter(item => item.only && !item.only.words.includes(word) && !unnamed(item.only) && JSON.stringify(s[item.key] ?? null) !== JSON.stringify(item.default));
     const switches = (s.switches ?? []).map(sw => [sw.name, (app.switches ?? []).find(known => known.name === sw.name)?.only]).filter(([, only]) => only?.says && !only.words.includes(word));
-    return [...items.map(item => `${item.label} (${note(item.only)})`), ...switches.map(([name, only]) => `${name} (${note(only)})`)];
+    return [...loras.map(item => `${item.label} (made for the released model)`), ...items.map(item => `${item.label} (${note(item.only)})`), ...switches.map(([name, only]) => `${name} (${note(only)})`)];
 }
 
 /** Where the experts sit under the choices made: the Start card's row under the mode, and the Engine screen's card while
@@ -122,14 +126,14 @@ function leftOut(app, word) {
  *  reckoning for this PC: the same as the model line's and the Models screen's. While a load runs before its line, the
  *  bar fills over the time this PC's last load took. A model without experts has a bar of its own (whole.js). */
 function spread(app) {
-    const ctx = ctxOf(app, draft.mode, draft.context), file = fileOf(app, draft.mode), f = autoOf(app, draft.mode, ctx);
+    const ctx = ctxOf(app, draft.mode, draft.context), file = fileOf(app, draft.mode), f = autoOf(app, draft.mode, ctx), goes = F.goesBy(app, draft.mode);
     const filling = app.phase === "loading" && !app.load && app.ran?.mode === draft.mode && app.ran?.context === ctx;
     const part = filling ? Math.min(1, (Date.now() - app.since) / expected(app).ms) : 1;
-    if (F.dense(draft.mode)) return isWhole(f) ? wholeSpread(f, app.pc.gpu, { drafts: draftsOf(app, draft.mode), part }) : el("p", { class: "spread-source", "data-name": "spread" }, "What it takes of the graphics card shows once this PC's is read.");
-    const total = file?.fit?.experts ?? F.MODES[draft.mode]?.experts ?? F.EXPERTS;
+    if (F.dense(goes)) return isWhole(f) ? wholeSpread(f, app.pc.gpu, { drafts: draftsOf(app, draft.mode), part }) : el("p", { class: "spread-source", "data-name": "spread" }, file?.own && !file.fit ? "What it takes of the graphics card shows once the engine has read its header." : "What it takes of the graphics card shows once this PC's is read.");
+    const total = file?.fit?.experts ?? F.MODES[draft.mode]?.experts ?? F.expertsOf(F.MODEL(goes));
     const live = app.ran && app.ran.mode === draft.mode && app.ran.context === ctx && (app.phase === "loading" || app.phase === "ready") ? app.load : null;
     const vram = live?.vram ?? f.loaded;
-    if (vram == null) return el("p", { class: "spread-source", "data-name": "spread" }, app.pc?.ram ? "Where the experts sit is reckoned once this PC's GPU is read; a start says it." : "Where the experts sit shows once this PC is read.");
+    if (vram == null) return el("p", { class: "spread-source", "data-name": "spread" }, file?.own ? "Where its experts sit shows at its first start on this PC." : app.pc?.ram ? "Where the experts sit is reckoned once this PC's GPU is read; a start says it." : "Where the experts sit shows once this PC is read.");
     // A full context's keys take back from VRAM what the reckoning says (the engine's own count where a load said one).
     const back = f.lacks != null && f.loaded != null ? Math.max(0, f.loaded - (total - f.lacks)) : 0, stay = Math.min(vram, live?.stay ?? Math.max(0, vram - back));
     // Past 131,072 a 35B start's old keys and values take `pool` GB of the RAM locked before any expert (app/fit.mjs); a
@@ -199,8 +203,25 @@ function none(app) {
             : el("p", { class: "muted" }, "Keyhole found no model file it can start in ", el("code", { class: "path", title: folder }, folder || "the models' folder"),
                 ". Download one on the Models screen, or name there the folder your model files are in."),
         !away && foundLine(app, () => redraw.go("models")),
-        el("p", {}, el("button", { type: "button", class: "btn primary", "data-name": "go-models", onclick: () => redraw.go("models") }, "Go to Models")));
+        el("p", { class: "none-do" }, el("button", { type: "button", class: "btn primary", "data-name": "go-models", onclick: () => redraw.go("models") }, "Go to Models"),
+            el("button", { type: "button", class: "btn", "data-name": "own-add", disabled: adding(), onclick: () => add(app) }, "Add a file of your own…"), said && el("span", { class: "go-words", role: "status" }, said)));
 }
+/** A file of one's own added, and chosen: the dialog, then the engine's look at it (own.js). */
+async function add(app) {
+    if (asking) return;
+    [asking, said] = [true, "Choose the model's GGUF file in the dialog…"];
+    again();
+    const got = await addFile({ from: fileOf(app, draft?.mode)?.path ?? "" });
+    asking = false;
+    said = got.said;
+    if (got.word) draft = { ...draft, mode: got.word };
+    again();
+}
+/** The Start page with the file of the start `word` chosen, from another screen. */
+redraw.start = word => { wanted = word; redraw.go("engine"); };
+let wanted = "";
+/** The last entry of the list of files, which adds one. */
+const ADD = "+";
 /** A log opened on this PC (app.mjs, "open-log": the engine's, the last run's, or their folder); a refusal is said by Start. */
 const openLog = async which => { const answer = await post("/api/app/open-log", { which }); if (answer.status !== 200) { said = `${answer.error}.`; again(); } };
 /** The app's last run, where it ended without closing (its host ended on a failure, the PC lost power): when, and its log
@@ -231,23 +252,25 @@ const troubleNotice = app => app.trouble && el("p", { class: "notice warm", "dat
 /** The file to start, from those on this PC, and its mode: each mode the file has, with what it does. Another file
  *  chosen keeps the mode's name where it has that mode, else takes its mode for daily use. */
 function picker(app, files, set) {
-    const file = files.find(f => f.modes.some(m => m.word === draft.mode)) ?? null, item = (app.models ?? []).find(i => i.id === file?.id);
+    const file = files.find(f => f.modes.some(m => m.word === draft.mode)) ?? null, item = itemFor(app, file), goes = F.goesBy(app, draft.mode);
     const named = file?.modes.find(m => m.word === draft.mode)?.name, chosen = file?.modes.find(m => m.word === draft.mode) ?? file?.modes[0];
     const toFile = id => { const next = files.find(f => f.id === id); set("mode", next.modes.find(m => m.name === named && !m.more)?.word ?? daily(next)); };
     return el("div", { class: "pick" },
         el("label", { class: "field-row" }, el("span", {}, "Model"),
-            el("select", { "data-name": "file", onchange: e => toFile(e.target.value) },
+            el("select", { "data-name": "file", onchange: e => (e.target.value === ADD ? add(app) : toFile(e.target.value)) },
                 [...new Set(files.map(f => f.family))].map(name => el("optgroup", { label: name },
-                    files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, [f.id, F.release(f, app.models?.find(i => i.id === f.id)), f.more && "(for experiments)"].filter(Boolean).join(" "))))))),
-        file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, `${gb(item?.size ?? 0)} · ${file.quant}`), F.release(file, item) && el("span", { class: "tag version" }, file.version), tagsOf(app.fits, file.id)),
+                    files.filter(f => f.family === name).map(f => el("option", { value: f.id, selected: f === file }, [F.nameOf(f), F.release(f, app.models?.find(i => i.id === f.id)), f.more && "(for experiments)"].filter(Boolean).join(" "))))),
+                el("option", { value: ADD }, "Add a file of your own…"))),
+        file && el("p", { class: "file-facts small" }, el("span", { class: "muted" }, [item?.size > 0 && gb(item.size), file.own && F.MODEL(file.like), file.quant].filter(Boolean).join(" · ")), F.release(file, item) && el("span", { class: "tag version" }, file.version), tagsOf(app.fits, file.id)),
         // The mode: a switch where the file has more than one, with what the chosen one does under it.
         file && el("div", { class: "field-row modes-row" }, el("span", {}, "Mode"), el("div", { class: "mode-pick", "data-name": "mode" },
             file.modes.length > 1
                 ? el("div", { class: "segments", role: "group", "aria-label": "Mode" }, file.modes.map(m => el("button", { type: "button", "data-name": `mode-${m.word}`, "aria-pressed": String(m.word === chosen.word), onclick: () => set("mode", m.word) },
                     m.name, m.more && el("span", { class: "tag" }, "experimental"))))
                 : el("div", { class: "mode-one" }, el("b", {}, chosen.name), chosen.more && el("span", { class: "tag" }, "experimental"), el("span", { class: "faint small" }, "this file's one mode")),
-            el("p", { class: "mode-says" }, SAYS[F.dense(chosen.word) ? "Whole" : chosen.name] ?? ""))),
-        file && el("div", { class: "field-row spread-row" }, el("span", {}, F.dense(chosen.word) ? "Memory" : "Experts"), spread(app)),
+            el("p", { class: "mode-says" }, SAYS[F.dense(goes) ? "Whole" : chosen.name] ?? ""))),
+        file && el("div", { class: "field-row spread-row" }, el("span", {}, F.dense(goes) ? "Memory" : "Experts"), spread(app)),
+        file?.own && ownRows(app, file, again, () => { draft = { ...draft, mode: daily(first(app, files.filter(f => f !== file)) ?? { modes: [{ word: app.settings.mode }] }) }; again(); }),
         file && lacks(app, draft.mode),
         file && better(app, file),
         file && tuneLine(app, draft.mode));
@@ -260,7 +283,7 @@ function better(app, file) {
     if (!p?.begin || p.begin === file.id || running(app)) return null;
     const why = isWhole(f) ? f.moved > 0 && "less of it lies in RAM" : p.keeps && f.fits === false && !f.nearly && "a token of it seldom waits for the drive";
     if (!why) return null;
-    return el("p", { class: "start-lacks muted small", "data-name": "better" }, `${p.begin.slice(file.family.length + 1)} is the file for this PC: ${why}. `,
+    return el("p", { class: "start-lacks muted small", "data-name": "better" }, `${F.shortOf(file.family, p.begin)} is the file for this PC: ${why}. `,
         el("button", { type: "button", class: "link", onclick: () => redraw.go("models") }, "See Models"));
 }
 
@@ -270,7 +293,7 @@ function better(app, file) {
  *  made on this PC that would make it faster, with a button that makes it. One line at most. */
 function lacks(app, word) {
     const st = app.starts?.[word], extra = id => (app.catalog ?? []).flatMap(m => m.extras).find(x => x.id === id);
-    if (!st) return null;
+    if (!st || (st.error && fileOf(app, word)?.said?.ple?.status === "missing")) return null; // own.js says what to do about a missing n-gram table
     if (st.error) return el("p", { class: "start-lacks notice bad" }, `${st.error}.`);
     const missing = st.without.map(extra).filter(Boolean), quicker = st.faster.map(extra).filter(Boolean);
     const told = answer => { said = answer.status === 200 ? "" : `${answer.error}.`; again(); };
@@ -308,22 +331,22 @@ function choices(app) {
     const s = app.settings, left = leftOut(app, draft.mode), auto = autoOf(app, draft.mode), ctx = ctxOf(app, draft.mode, draft.context), held = contextsOf(app, draft.mode);
     // The settings a start is chosen with, as the Settings screen has them: the RAM, reckoned for the context chosen here,
     // pictures and the mode's LoRA adapter. The rest are there.
-    const at = scope(app, draft.mode, ctx), item = key => (app.schema ?? []).find(i => i.key === key), altered = changed(at);
-    const rows = [["ramGb", "RAM"], ["vision", "Vision"], ["lora", "LoRA"], ["lora35", "LoRA"]].map(([key, short]) => [item(key), short]).filter(([i]) => i && takes(i, draft.mode));
+    const at = scope(app, draft.mode, ctx), goes = at.word, item = key => (app.schema ?? []).find(i => i.key === key), altered = changed(at);
+    const rows = [["ramGb", "RAM"], ["vision", "Vision"], ...(goes === draft.mode ? [["lora", "LoRA"], ["lora35", "LoRA"]] : [])].map(([key, short]) => [item(key), short]).filter(([i]) => i && takes(i, goes));
     const set = (name, value) => { draft = { ...draft, [name]: value }; again(); };
-    const recent = (s.recent ?? []).filter(dir => dir !== draft.folder), effort = F.effortOf(draft.mode, draft.effort, effortFor);
+    const recent = (s.recent ?? []).filter(dir => dir !== draft.folder), effort = F.effortOf(goes, draft.effort, effortFor);
     return card("What to start", null, el("div", { class: "choose" },
         picker(app, files, set),
         el("div", { class: "form" },
             el("div", { class: "field-row" }, el("span", {}, "Effort"), el("div", { class: "segments", role: "group", "aria-label": "Effort" },
-                F.efforts(draft.mode).map(e => el("button", { type: "button", "data-name": "effort-" + e, "aria-pressed": String(effort === e), onclick: () => { effortFor = draft.mode; set("effort", e); } }, e)))),
+                F.efforts(goes).map(e => el("button", { type: "button", "data-name": "effort-" + e, "aria-pressed": String(effort === e), onclick: () => { effortFor = goes; set("effort", e); } }, e)))),
             el("label", { class: "field-row" }, el("span", {}, "Context"), el("select", { "data-name": "context", onchange: e => set("context", Number(e.target.value)) },
                 // A context of 0 is "auto": the chosen file's longest exact one on this PC, reckoned at each start (app/fit.mjs).
                 // Of a file whose keys are in 32 bits at every length (`atOnce`) all of them are exact. Past what the card holds, RAM has a part of a model's without experts.
                 el("option", { value: "0", selected: !draft.context }, `Auto: ${(auto.context ?? 32768) / 1024}k tokens`),
                 allContexts(app, draft.mode).map(n => el("option", { value: String(n), selected: draft.context === n, disabled: !held.includes(n) },
                     `${n / 1024}k tokens` + (!held.includes(n) ? " (more than this PC holds)" : autoOf(app, draft.mode, n).slowsAt > 0 ? " (partly in RAM)" : auto.atOnce ? "" : n === auto.context ? " (longest exact)" : n > 262144 ? " (16-bit keys, old ones in RAM)" : n > 131072 ? " (16-bit keys)" : ""))))),
-            el("p", { class: "hint-line muted small" }, `${F.effort(effort, ctx)}. ${F.context(ctx, effort, draft.mode)}.`),
+            el("p", { class: "hint-line muted small" }, `${F.effort(effort, ctx)}. ${F.context(ctx, effort, goes)}.`),
             rows.map(([i, short]) => settingRow(i, at, short)),
             left.length > 0 && el("p", { class: "mode-left notice warm" }, el("b", {}, "Left out for this mode: "), left.join("; "), "."),
             el("div", { class: "field-row" }, el("span", {}, "Folder"), el("div", { class: "folder-row" },
@@ -369,7 +392,8 @@ export function answered(app) {
 export function drawEngine(root) {
     const st = page.state, app = st.app, s = st.status, c = s.counts ?? {}, settings = app.settings;
     // The last start's choices until the person makes others here (a context of 0 is one: auto).
-    if (!draft) [draft, effortFor] = [{ mode: settings.mode, effort: settings.effort, context: settings.context, folder: settings.folder || st.folder }, settings.effortFor ?? ""];
+    if (!draft) [draft, effortFor] = [{ mode: app.chosen ?? settings.mode, effort: settings.effort, context: settings.context, folder: settings.folder || st.folder }, settings.effortFor ?? ""];
+    if (wanted) [draft, wanted] = [{ ...draft, mode: wanted }, ""];
     // A mode whose file is not on this PC gives way to the first file there, in its mode for daily use.
     const files = onPc(app);
     if (files?.length && (!files.some(f => f.modes.some(m => m.word === draft.mode)) || (app.pc && offered === draft.mode))) {
@@ -387,7 +411,7 @@ export function drawEngine(root) {
     // typed in, would be taken away by a drawing: while one of the screen's fields has the focus, only a change of the
     // first kind draws it.
     const chosen = [app.phase, JSON.stringify(draft), wide.why, said, choosing, app.why, app.holder, JSON.stringify(app.load), app.modes?.length, JSON.stringify(app.loads), JSON.stringify(app.checks),
-        JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.slowed, app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.own), tuneKey(app), st.status?.served?.tune, st.busy].join("|");
+        JSON.stringify(settings), JSON.stringify(app.absent), JSON.stringify(app.trouble), JSON.stringify(app.crashed), app.slowed, app.advice, app.stale, settingsVersion(), JSON.stringify(app.mcp), JSON.stringify(app.reset), JSON.stringify(app.fits), JSON.stringify(app.update), JSON.stringify(app.catalog?.find(m => m.id === "own")), app.checking, tuneKey(app), st.status?.served?.tune, st.busy].join("|");
     const moving = [JSON.stringify(s), JSON.stringify(app.models), JSON.stringify(app.starts), JSON.stringify(app.make), JSON.stringify(app.tail), JSON.stringify(app.usage), JSON.stringify(app.hw), JSON.stringify(app.pc), st.chat.items.length, loading && Math.floor(Date.now() / 1000)].join("|");
     const typing = root.contains(document.activeElement) && document.activeElement.matches("select, textarea, input:not([type=checkbox], [type=button])");
     freshen(app); // a tune's progress, in place (screens/tune-line.js)
@@ -403,12 +427,11 @@ export function drawEngine(root) {
             slowedNotice(app),
             app.phase === "ended" && endedNotice(app),
             choices(app),
-            ownCard(app, draft, again, running(app)),
-            !running(app) && files?.length > 0 && connectCard({ url: `http://127.0.0.1:${app.settings?.port ?? 8080}`, id: fileOf(app, draft.mode)?.id ?? "", ctx: ctxOf(app, draft.mode, draft.context), lan: nearLan(app) }, again, app, () => restartNow(app)),
+            !running(app) && files?.length > 0 && connectCard({ url: `http://127.0.0.1:${app.settings?.port ?? 8080}`, id: F.nameOf(fileOf(app, draft.mode)), ctx: ctxOf(app, draft.mode, draft.context), lan: nearLan(app) }, again, app, () => restartNow(app)),
             card(null, null, checkSummary(app), el("button", { type: "button", class: "link small", onclick: () => redraw.go("models") }, "Every line, and the models' files")));
     }
     const ready = app.phase === "ready", rows = facts(st), { what, now } = engineState(st), held = memory(st), hw = hardware(st), parts = pcParts(st);
-    const expect = F.MODES[app.ran?.mode]?.tps; // the records' speed of this mode, said until this session has its own
+    const goes = app.ran?.like ?? app.ran?.mode, expect = F.MODES[app.ran?.mode]?.tps; // the records' speed of this mode, said until this session has its own
     const pace = parseFloat(s.speed), live = s.state === "Writing" && pace > 0 ? { w: pace } : s.state === "Reading" && pace > 0 ? { r: pace } : null, lines = speedFigures(c.speeds ?? [], live);
     drawn(root,
         head("Engine", ready ? `${what}${now ? `: ${now}` : ""}` : progress(app),
@@ -419,7 +442,7 @@ export function drawEngine(root) {
         resetNotice(app),
         slowedNotice(app),
         app.stale && changedNotice(app),
-        loading && card(F.dense(app.ran?.mode) ? "Where the model will lie" : "Where the experts will sit", null, spread(app)),
+        loading && card(F.dense(goes) ? "Where the model will lie" : "Where the experts will sit", null, spread(app)),
         ready && el("div", { class: "kpis" },
             el("div", { class: "kpi" }, el("span", {}, "Writing, this session"), el("b", { class: "num" }, c.session ? c.session.toFixed(1) : "–"),
                 el("small", {}, c.peakWrite ? `tok/s; best ${c.peakWrite.toFixed(1)}` : expect ? `tok/s; this mode: ${expect}` : "tok/s")),
@@ -427,7 +450,7 @@ export function drawEngine(root) {
                 el("small", {}, s.state === "Reading" && s.speed ? `${s.speed} now` : c.lastRead ? `tok/s; last ${number(Math.round(c.lastRead))}, best ${number(Math.round(c.peakRead))}` : "tok/s")),
             el("div", { class: "kpi" }, el("span", {}, "Tokens a pass"), el("b", { class: "num" }, c.perPass ? c.perPass.toFixed(2) : "–"),
                 el("small", {}, c.keptShare != null ? `${(100 * c.keptShare).toFixed(0)}% of drafts kept` : c.head?.startsWith("on") ? `${c.head.replace(/^on, up to (\d+) drafts a pass$/, "the head on, $1 drafts").replace(/^on$/, "the draft model on")}; no reply yet` : "no head")),
-            F.dense(app.ran?.mode) ? el("div", { class: "kpi" }, el("span", {}, "Context held"), el("b", { class: "num" }, s.room ? `${Math.round((100 * (s.used ?? 0)) / s.room)}%` : "–"), el("small", {}, s.room ? `${number(s.used ?? 0)} of ${number(s.room)} tokens` : "not known yet"))
+            F.dense(goes) ? el("div", { class: "kpi" }, el("span", {}, "Context held"), el("b", { class: "num" }, s.room ? `${Math.round((100 * (s.used ?? 0)) / s.room)}%` : "–"), el("small", {}, s.room ? `${number(s.used ?? 0)} of ${number(s.room)} tokens` : "not known yet"))
                 : el("div", { class: "kpi" }, el("span", {}, "Picks from VRAM"), el("b", { class: "num" }, s.tiers ? `${s.tiers[0]}%` : "–"),
                 el("small", {}, s.tiers ? `RAM ${s.tiers[1]}%, drive ${s.tiers[2]}%${c.stood != null ? `; stood in ${c.stood.toFixed(1)}%` : c.exact && !c.fast ? "; exact" : ""}` : c.requests ? "told once the next message is sent" : "no reply yet"))),
         // Two stacks, the graphs on the left and the words and tables on the right: each card follows the one over it, however
@@ -440,7 +463,7 @@ export function drawEngine(root) {
             (held || hw) && part("hardware", card(hw ? "Hardware" : "Memory", hw ? "Windows' counts" : memorySource(held), el("div", { class: "hw" }, hardwareRows(held, hw, true))))),
             el("div", { class: "stack" },
                 part("running", card("Running", null, el("dl", { class: "facts" }, rows.map(f => el("div", { class: "fact" }, el("dt", {}, f.name), el("dd", {}, factValue(f))))))),
-                c.bands?.length > 0 && part("session", card("This session by context length", null, bands(c.bands, app.ran?.mode))),
+                c.bands?.length > 0 && part("session", card("This session by context length", null, bands(c.bands, goes))),
                 parts.length > 0 && part("pc", card("This PC", null, partsList(parts))))),
         ready && connectCard(s.served, again, app, () => restartNow(app)),
         (app.tail ?? []).length > 0 && el("details", { class: "card log-card", open: logOpen, ontoggle: e => { logOpen = e.target.open; } },

@@ -13,6 +13,7 @@
 
 use super::{Access, Kernel, POS};
 use crate::functions;
+use crate::gguf;
 use crate::kquant_kernels as kk;
 use crate::kquants::Kq;
 use crate::lanes::{Kind, Matrix, product_all};
@@ -34,6 +35,58 @@ pub enum Weights {
     Bf16,
     F32,
     Kq(Kq),
+    /// Muse Glimmer's products alone compute these (`crate::slabs`).
+    Old(Old),
+}
+
+/// ggml's packings of 32 weights under a half float of their own, in 4 or 5 bits: a code and that is a weight; in two of them a least value lies beside the
+/// half float, and in the last one a code stands for a level of sixteen.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Old {
+    Q40,
+    Q41,
+    Q50,
+    Q51,
+    Iq4nl,
+}
+
+impl Old {
+    pub const ALL: [Old; 5] = [Old::Q40, Old::Q41, Old::Q50, Old::Q51, Old::Iq4nl];
+
+    /// Its ggml tensor type.
+    pub const fn typ(self) -> u32 {
+        match self {
+            Old::Q40 => gguf::Q4_0,
+            Old::Q41 => gguf::Q4_1,
+            Old::Q50 => gguf::Q5_0,
+            Old::Q51 => gguf::Q5_1,
+            Old::Iq4nl => gguf::IQ4_NL,
+        }
+    }
+
+    pub fn of(typ: u32) -> Option<Old> {
+        Old::ALL.into_iter().find(|old| old.typ() == typ)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Old::Q40 => "Q4_0",
+            Old::Q41 => "Q4_1",
+            Old::Q50 => "Q5_0",
+            Old::Q51 => "Q5_1",
+            Old::Iq4nl => "IQ4_NL",
+        }
+    }
+
+    /// Bytes of 32 weights in the file.
+    pub const fn unit(self) -> usize {
+        match self {
+            Old::Q40 | Old::Iq4nl => 18,
+            Old::Q41 => 20,
+            Old::Q50 => 22,
+            Old::Q51 => 24,
+        }
+    }
 }
 
 impl Weights {
@@ -44,6 +97,7 @@ impl Weights {
             Weights::Bf16 => Kind::Bf16,
             Weights::F32 => Kind::F32,
             Weights::Kq(kq) => Kind::Kq(kq),
+            Weights::Old(old) => panic!("{}: no matrix of these products", old.name()),
         }
     }
 
@@ -63,6 +117,7 @@ impl Weights {
                     format!("{step}\nfn unit(m: u32, r: u32, u: u32) -> Unit {{\n    return unit_of(m, ROWS, UNITS / 8u, r, u);\n}}\n").into()
                 }
             },
+            Weights::Old(old) => panic!("{}: no matrix of these products", old.name()),
         }
     }
 
@@ -155,6 +210,7 @@ impl fmt::Display for Weights {
             Weights::Bf16 => "BF16",
             Weights::F32 => "F32",
             Weights::Kq(kq) => kq.name(),
+            Weights::Old(old) => old.name(),
         })
     }
 }
@@ -1524,6 +1580,7 @@ pub fn bytes(weights: Weights, rows: usize, cols: usize) -> usize {
         Weights::Bf16 => 64 * units,
         Weights::F32 => 128 * units,
         Weights::Kq(kq) => kk::vram_bytes(kq, rows, cols),
+        Weights::Old(old) => panic!("{}: no matrix of these products", old.name()),
     };
     bytes.next_multiple_of(16)
 }
@@ -1536,6 +1593,7 @@ pub fn row(weights: Weights, rows: usize, cols: usize, r: usize) -> Vec<(usize, 
         Weights::Bf16 => vec![(2 * r * cols, 2 * cols)],
         Weights::F32 => vec![(4 * r * cols, 4 * cols)],
         Weights::Kq(kq) => kk::stretches(kq, r * cols / 256, cols / 256, rows * cols / 256),
+        Weights::Old(old) => panic!("{}: no matrix of these products", old.name()),
     }
 }
 
@@ -1560,7 +1618,7 @@ pub(crate) mod made {
 
     pub const ALL: [Weights; 4] = [Weights::Q8, Weights::Mxfp4, Weights::Bf16, Weights::F32];
     /// ggml's packings that the model's files have, for matrices whose rows are whole blocks of 256.
-    pub const PACKED: [Weights; 9] = [Weights::Kq(Kq::Q4k), Weights::Kq(Kq::Iq4xs), Weights::Kq(Kq::Iq3s), Weights::Kq(Kq::Iq3xxs), Weights::Kq(Kq::Iq2s), Weights::Kq(Kq::Iq2xs), Weights::Kq(Kq::Iq2xxs), Weights::Kq(Kq::Iq1m), Weights::Kq(Kq::Iq1s)];
+    pub const PACKED: [Weights; 13] = [Weights::Kq(Kq::Q4k), Weights::Kq(Kq::Iq4xs), Weights::Kq(Kq::Iq3s), Weights::Kq(Kq::Iq3xxs), Weights::Kq(Kq::Iq2s), Weights::Kq(Kq::Iq2xs), Weights::Kq(Kq::Iq2xxs), Weights::Kq(Kq::Iq1m), Weights::Kq(Kq::Iq1s), Weights::Kq(Kq::Q3k), Weights::Kq(Kq::Q2k), Weights::Kq(Kq::Q5k), Weights::Kq(Kq::Q6k)];
 
     /// Random blocks of one of ggml's packings as a file has them, each block's d one of `scales` (half floats), and dmin a half of it.
     pub fn blocks(kq: Kq, blocks: usize, seed: u64, scales: &[u16]) -> Vec<u8> {
@@ -1573,16 +1631,7 @@ pub(crate) mod made {
         };
         let mut all: Vec<u8> = (0..blocks * kq.block_bytes()).map(|_| next() as u8).collect();
         for block in all.chunks_exact_mut(kq.block_bytes()) {
-            let d = scales[next() as usize % scales.len()];
-            match kq {
-                // Its d is the upper nibbles of its four words of scales.
-                Kq::Iq1m => (0..4).for_each(|i| block[49 + 2 * i] = block[49 + 2 * i] & 0x0f | ((d >> (4 * i) & 15) as u8) << 4),
-                Kq::Q4k => {
-                    block[..2].copy_from_slice(&d.to_le_bytes());
-                    block[2..4].copy_from_slice(&(if d & 0x7c00 > 0x0400 { d - 0x0400 } else { d }).to_le_bytes());
-                }
-                _ => block[..2].copy_from_slice(&d.to_le_bytes()),
-            }
+            kq.scaled(block, scales[next() as usize % scales.len()]);
         }
         all
     }
@@ -1614,6 +1663,7 @@ pub(crate) mod made {
             Weights::Bf16 => numbers(seed, units * 32, 0.05).chunks_exact(2).map(|v| v[0].to_bits() >> 16 | v[1].to_bits() & 0xffff_0000).collect(),
             Weights::F32 => numbers(seed, units * 32, 0.05).iter().map(|v| v.to_bits()).collect(),
             Weights::Kq(_) => unreachable!("answered above"),
+            Weights::Old(_) => unreachable!("{weights}: no matrix of these products"),
         };
         let mut heads: Vec<u8> = match weights {
             Weights::Q8 => (0..units)
@@ -1666,6 +1716,7 @@ pub(crate) mod made {
             Weights::Bf16 => words.iter_mut().step_by(3).for_each(|w| *w = one_of(&[0x8000_0000, 0x0001_8001, 0x007f_807f, 0x0080_8080, 0x5f00_df00, 0x3f80_0000])),
             Weights::F32 => words.iter_mut().step_by(3).for_each(|w| *w = one_of(&[0, 0x8000_0000, 1, 0x8000_0001, 0x007f_ffff, 0x807f_ffff, 0x0080_0000, 0x5f00_0000, 0xdf00_0000])),
             Weights::Kq(_) => unreachable!("answered above"),
+            Weights::Old(_) => unreachable!("{weights}: no matrix of these products"),
         }
         words
     }
@@ -1703,6 +1754,7 @@ pub(crate) mod made {
                 kq.dequantize(&block, &mut out);
                 out[i % 256]
             }
+            Weights::Old(_) => unreachable!("{weights}: no matrix of these products"),
         }
     }
 
@@ -1868,7 +1920,7 @@ mod tests {
         let (cols, all, count) = (768, 200, 5);
         let gpu = Gpu::of_a_test();
         let (mut at, mut first, mut words) = (0, 3, vec![]);
-        let parts: Vec<Part> = [(PACKED[1], 24), (PACKED[2], 37), (Weights::Bf16, 5), (PACKED[2], 16), (PACKED[5], 33), (Weights::Q8, 9), (PACKED[0], 40)]
+        let parts: Vec<Part> = [(PACKED[1], 24), (PACKED[2], 37), (Weights::Bf16, 5), (PACKED[2], 16), (PACKED[5], 33), (Weights::Q8, 9), (PACKED[0], 20), (PACKED[11], 7), (PACKED[12], 6), (PACKED[9], 3)]
             .into_iter()
             .enumerate()
             .map(|(k, (weights, rows))| {
@@ -1982,7 +2034,7 @@ mod tests {
         assert_eq!([(18_528, 3072, 2), (18_528, 3072, 9), (512, 3072, 63), (4096, 768, 64)].map(|(r, c, n)| shapes.of(q8, r, c, n) == shape(q8, r, c, n)), [true; 4]);
         assert_eq!((shapes.of(Weights::Bf16, 512, 3072, 4096), shapes.of(q8, 512, 3072, 4096)), (Shape::Row, shape(q8, 512, 3072, 4096)));
         assert_eq!("".parse(), Ok(Shapes::default()));
-        for wrong in ["18528x3072=row", "18528@1=row", "1x32@6=row", "1x32@1", "1x32@1=m0", "1x32@1=m33", "1x32@1=8x8", "1x32@1=x4", "1x32@1=rows", "1x32@1=2t8x8", "1x32@1=t1x1", "1x32@1=0t1x1", "Q5_K:64x256@1=row", "Q6_K:64x256@1=row"] {
+        for wrong in ["18528x3072=row", "18528@1=row", "1x32@6=row", "1x32@1", "1x32@1=m0", "1x32@1=m33", "1x32@1=8x8", "1x32@1=x4", "1x32@1=rows", "1x32@1=2t8x8", "1x32@1=t1x1", "1x32@1=0t1x1", "Q4_0:64x256@1=row"] {
             assert!(wrong.parse::<Shapes>().is_err(), "{wrong}");
         }
         // Whatever the lengths have in common, `shape` gives all of them one.

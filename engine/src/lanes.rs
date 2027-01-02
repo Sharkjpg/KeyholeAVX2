@@ -3,8 +3,8 @@
 //! of one computed in VRAM, and the twins of the GPU's products run fast enough to compute a whole model.
 //!
 //! `plain` is the definition and what a processor without AVX2 runs; `wide` gives its bits by AVX-512 or AVX2, as
-//! `crate::simd` says. ggml's packings that an expert is in are `packed`'s where the processor has AVX-512 VBMI, else `narrow`'s;
-//! the others `loose` writes as units that `wide` reads.
+//! `crate::simd` says. ggml's packings of a grid are `packed`'s where the processor has AVX-512 VBMI, else `narrow`'s; others `loose`
+//! writes as units that `wide` reads, and Q5_K and Q6_K, which no expert is in and the GPU alone computes but in a check, are `plain`'s.
 
 pub mod columns;
 pub mod lines;
@@ -145,6 +145,14 @@ fn laid(path: Simd, x: &[f32], out: &mut [f32]) {
     }
 }
 
+/// The path that computes a matrix of this kind: `path`, or the plain one where that has nothing for it.
+fn path_of(path: Simd, kind: Kind) -> Simd {
+    match kind {
+        Kind::Kq(kq) if !packed::takes(path, kind) && !narrow::takes(path, kind) && !loose::takes(kq) => Simd::Scalar,
+        _ => path,
+    }
+}
+
 /// Whether the exponents of these rows are all ones that a block of MXFP4 may have: 0 and 1 stand for factors too small to be
 /// ordinary numbers, 255 for none. What a product makes of others means nothing.
 fn sound(m: &Matrix, rows: Range<usize>) -> bool {
@@ -189,7 +197,7 @@ fn product_by(path: Simd, m: &Matrix, xs: &[&[f32]], ys: &mut [&mut [f32]]) {
         return product_by(path, &Matrix::stored(m.kind, m.rows, m.cols, &stored), xs, ys);
     }
     assert!(xs.len() == ys.len() && xs.iter().all(|x| x.len() == m.cols));
-    let one = wide::turned(m.cols);
+    let (path, one) = (path_of(path, m.kind), wide::turned(m.cols));
     let mut ready = Lines::default();
     let ready = ready.room(xs.len() * one);
     for (v, x) in xs.iter().enumerate() {
@@ -211,7 +219,7 @@ fn product_all_by(path: Simd, m: &Matrix, count: usize, x: &[f32], y: &mut [f32]
     if let Some(stored) = m.together() {
         return product_all_by(path, &Matrix::stored(m.kind, m.rows, m.cols, &stored), count, x, y, bend);
     }
-    let (rows, cols) = (m.rows, m.cols);
+    let (path, rows, cols) = (path_of(path, m.kind), m.rows, m.cols);
     assert!(x.len() >= count * cols && y.len() >= count * rows);
     if count == 0 || rows == 0 || cols == 0 {
         y[..count * rows].fill(0.0);
@@ -549,7 +557,7 @@ mod tests {
         }
     }
 
-    const PACKED: [Kq; 9] = [Kq::Iq3s, Kq::Iq3xxs, Kq::Iq2s, Kq::Iq2xs, Kq::Iq2xxs, Kq::Iq1m, Kq::Iq1s, Kq::Iq4xs, Kq::Q4k];
+    const PACKED: [Kq; 13] = [Kq::Iq3s, Kq::Iq3xxs, Kq::Iq2s, Kq::Iq2xs, Kq::Iq2xxs, Kq::Iq1m, Kq::Iq1s, Kq::Iq4xs, Kq::Q4k, Kq::Q3k, Kq::Q2k, Kq::Q5k, Kq::Q6k];
 
     /// The same for ggml's packings, where a processor with AVX-512 VBMI has a way more than its path says: `narrow`'s, or `loose`'s.
     #[test]
@@ -575,6 +583,9 @@ mod tests {
                                 let mut y = vec![vec![1f32; rows]; count];
                                 product_by(path, &m, &xs, &mut y.iter_mut().map(|y| &mut y[..]).collect::<Vec<_>>());
                                 check(&y, path.word());
+                            }
+                            if !narrow::takes(Simd::Avx2, kind) && !loose::takes(kq) {
+                                continue;
                             }
                             let turned: Vec<Vec<f32>> = xs.iter().map(|x| { let mut out = vec![0f32; wide::turned(cols)]; laid(path, x, &mut out); out }).collect();
                             let mut y = vec![vec![1f32; rows - 2]; count];

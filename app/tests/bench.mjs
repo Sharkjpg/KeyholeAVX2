@@ -188,11 +188,11 @@ try {
     let grown = null; // of a long reply the last of its text, never from the middle of a character
     for (let i = 0; i < 1000; i++) grown = merged(grown, { at: "writing", text: "", newest: "\u{1f511}" });
     assert.ok(grown.text.length <= 400 && grown.text.length >= 398 && /^(\u{1f511})+$/u.test(grown.text), String(grown.text.length));
-    // Told on at most every so many ms, the last always.
+    // Told on at most every so many ms, the last always. How often that is follows from how long the 20 asks take, which a busy PC stretches.
     const at0 = Date.now(), times = [], ask = paced(() => times.push(Date.now() - at0), 60);
     for (let i = 0; i < 20; i++) { ask(); await new Promise(resolve => setTimeout(resolve, 10)); }
     await new Promise(resolve => setTimeout(resolve, 120));
-    assert.ok(times.length >= 3 && times.length <= 8 && times.slice(1).every((t, i) => t - times[i] >= 55), times.join(" "));
+    assert.ok(times.length >= 3 && times.length < 20 && times.slice(1).every((t, i) => t - times[i] >= 55), times.join(" "));
 
     // Other PCs' numbers of a file (app/cards.json), the fastest writer first, the reference PC's from app/numbers.json; a PC of this one's parts marked, by its
     // whole name: an RX 7900 GRE is no RX 7900 XTX, an RX 9070 no XT. A file without a list has the reference PC's own, and one that it was not measured with none.
@@ -411,7 +411,7 @@ try {
         vars: () => ({ env: { KEYHOLE_MODELS: models, KEYHOLE_CTX: "32768" }, flags: [], extra: [] }) });
     assert.ok(ob.view().files.some(f => f.word === "own:a1" && f.own));
     assert.throws(() => ob.start("own:zz"), e => e.status === 400);
-    assert.throws(() => ob.start("own:b2"), e => e.status === 409 && /not Qwen4-35B-A3B's/.test(e.message));
+    assert.throws(() => ob.start("own:b2"), e => e.status === 409 && /not of a model that this measures/.test(e.message));
     assert.throws(() => ob.start("own:c3"), e => e.status === 409);
     await ob.start("own:a1");
     const ownJob = ob.view().job;
@@ -420,7 +420,7 @@ try {
     assert.equal(ownJob.report.title.replace(/Keyhole [\d.]+$/, "Keyhole V"), "Benchmark: AMD Radeon RX 7900 GRE, Swift-Qwen4-35B-A3B-IQ4_XS (own file), Keyhole V");
     assert.ok(ownJob.report.text.includes("\n- A file of one's own, not one of the app's catalog: its numbers do not compare with the reference PC's"), ownJob.report.text);
     assert.ok(ownJob.report.text.includes("| A long read, 16,384 tokens, tok/s | **11,702.9** | – |"), ownJob.report.text);
-    assert.deepEqual([ownJob.verdict.limit, ownJob.verdict.change], ["head", "Under \"Use own model\", set Drafting head to Custom file and choose a head's file (mtp-*.gguf)."]);
+    assert.deepEqual([ownJob.verdict.limit, ownJob.verdict.change], ["head", "None was found that fits it: with the file chosen, the Start page offers the drafting head to download, or takes one of your own."]);
     for (const part of [mine, "my models"]) assert.ok(!ownJob.report.text.includes(part), part);
 
     // NemoChonk-Nano's files: a test of as many tokens as Qwen4-35B-A3B's, its own; a report that counts them and its 14,336 experts beside the reference PC's, with no

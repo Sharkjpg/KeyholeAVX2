@@ -47,7 +47,17 @@ With GSQ-RCO-IQ3_XXS, 37 GB:
 
 ## Muse Glimmer 1.5 30B
 
-By file, on the RX 7900 GRE 16 GB beside a Ryzen 7 7800X3D and 32 GB of RAM:
+With GSQ-RCO-IQ3_XXS, 13 GB. Of this model Faster reading writes the replies faster too:
+
+| Graphics card | Writes | Reads | Processor | RAM | Keyhole |
+|---|---:|---:|---|---:|---|
+| RX 9070 XT 16 GB | **258** | **1,430** | Ryzen 7 5700X3D | 24&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/129#issuecomment-8289686281) |
+| RX 9070 16 GB | **235** | **1,058** | Ryzen 7 9700X | 32&nbsp;GB | [0.1.36](https://github.com/iTroy0/Keyhole/issues/117#issuecomment-8288698612) |
+| RX 7900 GRE 16 GB | **189** | **1,116** | Ryzen 7 7800X3D | 32&nbsp;GB | 0.1.35 |
+| Radeon 780M | **27** | **173** | Ryzen 7 8745H | 48&nbsp;GB | [0.1.35](https://github.com/iTroy0/Keyhole/issues/118#issuecomment-8287578398) |
+| Vega Frontier Edition 16 GB | **26** | **58** | Core i5-9600K | 16&nbsp;GB | [0.1.35](https://github.com/iTroy0/Keyhole/issues/88#issuecomment-8287491357) |
+
+By file, on the RX 7900 GRE:
 
 | File | Writes | Reads | Keyhole |
 |---|---:|---:|---|

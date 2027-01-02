@@ -96,12 +96,7 @@ fn packed(kq: Kq, blocks: usize) -> Vec<u8> {
                     (state >> 32) as u8
                 })
                 .collect();
-            let d = 0x1400u16 + (b % 7 * 100) as u16;
-            match kq {
-                Kq::Iq1m => (0..4).for_each(|i| block[49 + 2 * i] = block[49 + 2 * i] & 0x0f | ((d >> (4 * i) & 15) as u8) << 4),
-                Kq::Q4k => block[..4].copy_from_slice(&[d.to_le_bytes(), (d - 0x400).to_le_bytes()].concat()),
-                _ => block[..2].copy_from_slice(&d.to_le_bytes()),
-            }
+            kq.scaled(&mut block, 0x1400u16 + (b % 7 * 100) as u16);
             block
         })
         .collect();

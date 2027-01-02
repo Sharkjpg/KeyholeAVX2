@@ -40,8 +40,8 @@ In the engine's code a **block** is one of the 52, and a **run** what goes throu
 
 ## 2. The files
 
-All four are ISTA-DASLab's, `ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF` at revision `910b6e20c9764098ef08b708df2e2be98a3c8394`. The last two go with either of the first and may
-be left out: with the draft model the text is the same and comes faster, and with the vision file the model sees pictures.
+The first four are ISTA-DASLab's, `ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF` at revision `910b6e20c9764098ef08b708df2e2be98a3c8394`. The draft model and the vision file go with every other
+file here and may be left out: with the draft model the text is the same and comes faster, and with the vision file the model sees pictures.
 
 | File | Bytes | SHA-256 |
 |---|---:|---|
@@ -54,8 +54,33 @@ be left out: with the draft model the text is the same and comes faster, and wit
 lies in RAM ([section 8](#8-where-everything-lies)). The bits leave out the embedding, 2.69 GB of either file in BF16, which stays on the drive. A search gave each other tensor a
 packing of its own: the matrices of keys and values are in Q8_0, the others from IQ1_S to Q4_K in the one file, to Q3_K in the other, and the output matrix is in IQ4_XS and in Q3_K.
 
-The load holds the header to what the kernels compute before it takes any memory, every setting and every tensor by its name, shape and type (`glimmer/shape.rs`), and refuses a file that says
-anything else in a sentence that names it.
+**The model in larger files.** For a card with more room, and for whoever wants to lose less:
+
+| File | Bytes | Its matrices | SHA-256 |
+|---|---:|---|---|
+| `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`, by Meta | 15,686,273,440 | Q4_K | `ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91` |
+| `Muse-Glimmer-1.5-30B-UD-Q5_K_M.gguf`, by unsloth | 19,194,299,168 | Q5_K, some Q6_K and Q4_K | `522167651d54599f1531eff28071d08617be6128256eb2079afae07f0662f349` |
+| `Muse-Glimmer-1.5-30B-Q8_0.gguf`, by unsloth | 29,612,982,336 | Q8_0 | `3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f` |
+
+Meta's is in `meta-models/Muse-Glimmer-1.5-30B-GGUF` at revision `916bf4e6737f6e99751310a7d4c569f21da516aa` and was trained with its rounding in mind; unsloth's are in
+`unsloth/Muse-Glimmer-1.5-30B-GGUF` at `3fd47b689ebdc2e160b537717cae869a85e1811a`.
+
+**Uncensored copies.** Two makers took a direction of refusal out of the weights, so that the model answers where the original refuses:
+
+| File | Bytes | Its matrices | SHA-256 |
+|---|---:|---|---|
+| `Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf` | 11,142,406,592 | IQ3_XXS and IQ3_S, some Q5_K, IQ2_S and Q4_K | `ea4ebcef8c4090f1680733495f98aff51dd2eb3728f2d6b9b34c7a1b1d3e81d9` |
+| `Muse-Glimmer-1.5-30B-Uncensored-IQ2_M.gguf` | 9,845,178,816 | IQ2_S and IQ3_S, some Q5_K and Q4_K | `f1dd056f021fe6d74ecbfc1b24e27e4bc7d48213cb9dc6bbc40565bc11d188c6` |
+| `Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf` | 16,935,316,192 | Q4_K, some Q6_K | `8550cacbb313e343263de526873a3b2300da712b92e7600be4e3b1301c7381a3` |
+| `Muse-Glimmer-1.5-30B-GSQ-RCO-CHiPS-Abliterated-IQ3_XXS.gguf` | 12,627,774,976 | as in GSQ-RCO-IQ3_XXS | `961ce9e42b80121d9f0889cfbec3fb326eeb12f9aedbcbc0e4e938cad37d6738` |
+
+The first three are AtomicChat's, `AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF` at revision `c4b679d3abdb77d18bfb3c8bab7cf8848471c458`, the last one is Kujirachan's,
+`Kujirachan/Muse-Glimmer-1.5-30B-GSQ-RCO-CHiPS-Abliterated-GGUF` at `a4dbcaca03b023c94b4e592b4d0e68b7ae00da64`, for which 13 of the original file's 731 tensors were changed. AtomicChat's own tests give 0
+refusals of 181 harmful questions where the original refuses 128, and 90.6% of 500 questions of MMLU for 89.8%. What was measured of all of these here is in
+[results/glimmer.md](../results/glimmer.md#other-makers-files).
+
+**Any other file of the model** runs too, a fine-tune among them, where its matrices are in packings that the engine computes: [custom-models.md](custom-models.md). The load holds the header to what the
+kernels compute before it takes any memory, every setting and every tensor by its name, shape and type (`glimmer/shape.rs`), and refuses a file that says anything else in a sentence that names it.
 
 ## 3. A token from start to end
 
